@@ -9,90 +9,84 @@ import {
   MentionAutocomplete,
   buildMentionPickerModel,
   type MentionMember,
-  type WorkspaceHandleRouteSummary,
 } from '@/components/mention-autocomplete';
-import { mentionSelectionContent } from '@/lib/mention-suggestions';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pickerPath = resolve(here, '..', 'components', 'mention-autocomplete.tsx');
-const membersRoutePath = resolve(here, '..', '..', '..', 'api', 'src', 'routes', 'members.ts');
+const aiSettingsPath = resolve(here, '..', 'app', '(app)', 'settings', 'ai', 'page.tsx');
+const spaceChatPath = resolve(here, '..', 'components', 'space-chat.tsx');
+const threadPanelPath = resolve(here, '..', 'components', 'thread-panel.tsx');
 
 const MEMBERS: MentionMember[] = [
   { id: 'u-ana', name: 'Ana Ortiz', avatar_url: null, kind: 'human' },
   { id: 'u-defty', name: 'Defty', avatar_url: null, kind: 'agent', agent_slug: 'defty', agent_is_active: true },
 ];
 
-const CLAUDE_ROUTE: WorkspaceHandleRouteSummary = {
-  handle: 'claude',
-  provider: 'anthropic',
-  model: 'claude-sonnet-4',
-  label: 'Defty · claude-sonnet-4',
-  available: true,
-  unavailable_reason: null,
-  defty_user_id: 'u-defty',
-};
+test('connected agent employees with slug claude/chatgpt or handle_aliases match cleanly in the Agents section', () => {
+  const membersWithConnectedAgents: MentionMember[] = [
+    ...MEMBERS,
+    {
+      id: 'u-agent-claude',
+      name: 'Claude Code',
+      avatar_url: null,
+      kind: 'agent',
+      agent_slug: 'claude',
+      agent_wake_mode: 'external_chat',
+      agent_is_active: true,
+    },
+    {
+      id: 'u-agent-codex',
+      name: 'Codex Runner',
+      avatar_url: null,
+      kind: 'agent',
+      agent_slug: 'codex',
+      handle_aliases: ['chatgpt'],
+      agent_wake_mode: 'manual',
+      agent_is_active: true,
+    },
+  ];
 
-const CHATGPT_ROUTE_NEEDS_KEY: WorkspaceHandleRouteSummary = {
-  handle: 'chatgpt',
-  provider: 'openai',
-  model: 'gpt-5',
-  label: 'Defty · gpt-5',
-  available: false,
-  unavailable_reason: 'Needs API key',
-  defty_user_id: 'u-defty',
-};
-
-test('configured @claude and @chatgpt routes produce selectable buttons with provider/availability labels and zero not-set-up warning', () => {
   const claudeModel = buildMentionPickerModel({
     query: 'cla',
-    members: MEMBERS,
-    handleRoutes: [CLAUDE_ROUTE, CHATGPT_ROUTE_NEEDS_KEY],
+    members: membersWithConnectedAgents,
   });
-  assert.equal(claudeModel.workspaceRoutes.length, 1);
-  assert.equal(claudeModel.workspaceRoutes[0]!.handle, 'claude');
+  assert.equal(claudeModel.agents.length, 1);
+  assert.equal(claudeModel.agents[0]!.id, 'u-agent-claude');
   assert.equal(claudeModel.unboundAiHandle, null);
-  assert.equal(claudeModel.allOptions.length, 1);
-  assert.deepEqual(mentionSelectionContent(claudeModel.allOptions[0]!), [{ type: 'text', text: '@claude ' }]);
+  assert.deepEqual(claudeModel.allOptions, [{ type: 'person', id: 'u-agent-claude', name: 'Claude Code' }]);
 
   const claudeHtml = renderToStaticMarkup(createElement(MentionAutocomplete, {
     query: 'cla',
-    initialMembers: MEMBERS,
-    initialHandleRoutes: [CLAUDE_ROUTE, CHATGPT_ROUTE_NEEDS_KEY],
+    initialMembers: membersWithConnectedAgents,
     onSelect() {},
     onClose() {},
   }));
-  assert.match(claudeHtml, /data-workspace-route="claude"/);
-  assert.match(claudeHtml, /Workspace AI routes/);
+  assert.match(claudeHtml, /Claude Code/);
   assert.match(claudeHtml, /@claude/);
-  assert.match(claudeHtml, /Anthropic · claude-sonnet-4/);
-  assert.match(claudeHtml, />Ready</);
-  assert.doesNotMatch(claudeHtml, /is not set up to answer inside Deft/i);
+  assert.match(claudeHtml, /Listener/);
+  assert.doesNotMatch(claudeHtml, /Workspace AI routes/);
+  assert.doesNotMatch(claudeHtml, /isn(?:&#x27;|')t connected as a workspace agent yet/);
 
   const chatgptModel = buildMentionPickerModel({
     query: 'chat',
-    members: MEMBERS,
-    handleRoutes: [CLAUDE_ROUTE, CHATGPT_ROUTE_NEEDS_KEY],
+    members: membersWithConnectedAgents,
   });
-  assert.equal(chatgptModel.workspaceRoutes.length, 1);
-  assert.equal(chatgptModel.workspaceRoutes[0]!.handle, 'chatgpt');
+  assert.equal(chatgptModel.agents.length, 1);
+  assert.equal(chatgptModel.agents[0]!.id, 'u-agent-codex');
   assert.equal(chatgptModel.unboundAiHandle, null);
-  assert.deepEqual(mentionSelectionContent(chatgptModel.allOptions[0]!), [{ type: 'text', text: '@chatgpt ' }]);
 
   const chatgptHtml = renderToStaticMarkup(createElement(MentionAutocomplete, {
     query: 'chat',
-    initialMembers: MEMBERS,
-    initialHandleRoutes: [CLAUDE_ROUTE, CHATGPT_ROUTE_NEEDS_KEY],
+    initialMembers: membersWithConnectedAgents,
     onSelect() {},
     onClose() {},
   }));
-  assert.match(chatgptHtml, /data-workspace-route="chatgpt"/);
-  assert.match(chatgptHtml, /@chatgpt/);
-  assert.match(chatgptHtml, /OpenAI · gpt-5/);
-  assert.match(chatgptHtml, />Needs key</);
-  assert.doesNotMatch(chatgptHtml, /is not set up to answer inside Deft/i);
+  assert.match(chatgptHtml, /Codex Runner/);
+  assert.match(chatgptHtml, /Manual pickup/);
+  assert.doesNotMatch(chatgptHtml, /isn(?:&#x27;|')t connected as a workspace agent yet/);
 });
 
-test('a human named Claude colliding with @claude hides the workspace route and shows the human member instead', () => {
+test('a human named Claude matches in People and suppresses the unbound guidance card', () => {
   const membersWithHumanClaude: MentionMember[] = [
     ...MEMBERS,
     { id: 'u-claude', name: 'Claude', avatar_url: null, kind: 'human' },
@@ -101,120 +95,88 @@ test('a human named Claude colliding with @claude hides the workspace route and 
   const model = buildMentionPickerModel({
     query: 'cla',
     members: membersWithHumanClaude,
-    handleRoutes: [CLAUDE_ROUTE],
   });
   assert.equal(model.humans.length, 1);
   assert.equal(model.humans[0]!.id, 'u-claude');
-  assert.equal(model.workspaceRoutes.length, 0);
+  assert.equal(model.agents.length, 0);
   assert.equal(model.unboundAiHandle, null);
-  assert.deepEqual(model.allOptions, [{ type: 'person', id: 'u-claude', name: 'Claude' }]);
-
-  // Also ensure searching by provider ("anthropic") cannot surface a colliding route.
-  const byProvider = buildMentionPickerModel({
-    query: 'anthropic',
-    members: membersWithHumanClaude,
-    handleRoutes: [CLAUDE_ROUTE],
-  });
-  assert.equal(byProvider.workspaceRoutes.length, 0);
 
   const html = renderToStaticMarkup(createElement(MentionAutocomplete, {
     query: 'cla',
     initialMembers: membersWithHumanClaude,
-    initialHandleRoutes: [CLAUDE_ROUTE],
     onSelect() {},
     onClose() {},
   }));
   assert.match(html, />Claude</);
-  assert.doesNotMatch(html, /data-workspace-route="claude"/);
-  assert.doesNotMatch(html, /Workspace AI routes/);
-  assert.doesNotMatch(html, /is not set up to answer inside Deft/i);
+  assert.doesNotMatch(html, /data-unbound-ai-guidance=/);
 });
 
-test('an active agent employee colliding with @claude takes precedence over the workspace route', () => {
-  const membersWithClaudeAgent: MentionMember[] = [
-    ...MEMBERS,
-    {
-      id: 'u-agent-claude',
-      name: 'Claude Worker',
-      avatar_url: null,
-      kind: 'agent',
-      agent_slug: 'claude',
-      agent_is_active: true,
-    },
-  ];
+test('unbound @claude and @chatgpt render the two honest CTAs (Personal MCP and Connected Agent) with zero workspace-route copy', () => {
+  for (const [query, handle] of [['cla', 'claude'], ['chat', 'chatgpt']] as const) {
+    const model = buildMentionPickerModel({
+      query,
+      members: MEMBERS,
+    });
+    assert.equal(model.agents.length, 0);
+    assert.equal(model.unboundAiHandle, handle);
 
-  const model = buildMentionPickerModel({
-    query: 'cla',
-    members: membersWithClaudeAgent,
-    handleRoutes: [CLAUDE_ROUTE],
-  });
-  assert.equal(model.agents.length, 1);
-  assert.equal(model.agents[0]!.id, 'u-agent-claude');
-  assert.equal(model.workspaceRoutes.length, 0);
-  assert.equal(model.unboundAiHandle, null);
-});
-
-test('unconfigured @chatgpt still shows honest setup guidance when only @claude is configured', () => {
-  const model = buildMentionPickerModel({
-    query: 'chat',
-    members: MEMBERS,
-    handleRoutes: [CLAUDE_ROUTE],
-  });
-  assert.equal(model.workspaceRoutes.length, 0);
-  assert.equal(model.unboundAiHandle, 'chatgpt');
-
-  const html = renderToStaticMarkup(createElement(MentionAutocomplete, {
-    query: 'chat',
-    initialMembers: MEMBERS,
-    initialHandleRoutes: [CLAUDE_ROUTE],
-    onSelect() {},
-    onClose() {},
-  }));
-  assert.doesNotMatch(html, /data-workspace-route=/);
-  assert.match(html, /@chatgpt is not set up to answer inside Deft/);
-  assert.match(html, /\/settings\/mcp-access/);
-  assert.match(html, /\/settings\/ai/);
-});
-
-test('disabled aliases (empty handleRoutes) and peopleOnly contexts show no workspace route button', () => {
-  const disabledModel = buildMentionPickerModel({
-    query: 'cla',
-    members: MEMBERS,
-    handleRoutes: [],
-  });
-  assert.equal(disabledModel.workspaceRoutes.length, 0);
-  assert.equal(disabledModel.unboundAiHandle, 'claude');
-
-  const disabledHtml = renderToStaticMarkup(createElement(MentionAutocomplete, {
-    query: 'cla',
-    initialMembers: MEMBERS,
-    initialHandleRoutes: [],
-    onSelect() {},
-    onClose() {},
-  }));
-  assert.doesNotMatch(disabledHtml, /data-workspace-route=/);
-  assert.doesNotMatch(disabledHtml, /Workspace AI routes/);
-  assert.match(disabledHtml, /@claude is not set up to answer inside Deft/);
+    const html = renderToStaticMarkup(createElement(MentionAutocomplete, {
+      query,
+      initialMembers: MEMBERS,
+      onSelect() {},
+      onClose() {},
+    }));
+    assert.match(html, new RegExp(`data-unbound-ai-guidance="${handle}"`));
+    assert.match(html, new RegExp(`@${handle} isn(?:&#x27;|')t connected as a workspace agent yet\\.`));
+    assert.match(html, /href="\/settings\/mcp-access"/);
+    assert.match(html, /Use Deft inside Claude \/ ChatGPT \(Personal MCP\)/);
+    assert.match(html, /href="\/settings\/agent-employees\/create"/);
+    assert.match(html, /Put Claude \/ ChatGPT on call here \(Connected Agent\)/);
+    assert.doesNotMatch(html, /\/settings\/ai/);
+    assert.doesNotMatch(html, /Workspace AI routes/i);
+    assert.doesNotMatch(html, /workspace provider|API key|handle route/i);
+  }
 
   const peopleOnlyModel = buildMentionPickerModel({
     query: 'cla',
     members: MEMBERS,
-    handleRoutes: [CLAUDE_ROUTE],
     peopleOnly: true,
   });
-  assert.equal(peopleOnlyModel.workspaceRoutes.length, 0);
   assert.equal(peopleOnlyModel.unboundAiHandle, null);
 });
 
-test('static hygiene: mention-autocomplete.tsx uses zero raw Tailwind colors or hex literals and members route stays credential-free', () => {
+test('Workspace AI routes and handle_routes are removed from mention-autocomplete.tsx and settings/ai/page.tsx', () => {
   const pickerSource = readFileSync(pickerPath, 'utf8');
+  assert.doesNotMatch(pickerSource, /Workspace AI routes/);
+  assert.doesNotMatch(pickerSource, /handle_routes/);
+  assert.doesNotMatch(pickerSource, /\/api\/members\/handle-routes/);
+  assert.doesNotMatch(pickerSource, /data-workspace-route/);
+  assert.doesNotMatch(pickerSource, /WorkspaceHandleRouteSummary/);
+
   const rawTailwindColor = /\b(?:bg|text|border|ring|fill|stroke|from|to|via)-(?:slate|gray|zinc|red|amber|green|emerald|blue|indigo|purple)-\d{2,3}\b/;
   assert.doesNotMatch(pickerSource, rawTailwindColor, 'must not use raw Tailwind color utility classes');
   assert.doesNotMatch(pickerSource, /#[0-9a-fA-F]{3,8}\b/, 'must not use raw #hex color literals');
 
-  const membersSource = readFileSync(membersRoutePath, 'utf8');
-  assert.match(membersSource, /memberRoutes\.get\('\/handle-routes'/);
-  assert.match(membersSource, /isHandleRouteAliasesEnabled/);
-  assert.match(membersSource, /resolveMentionHandleDestination/);
-  assert.match(membersSource, /resolveHandleRouteProvider/);
+  const aiSettingsSource = readFileSync(aiSettingsPath, 'utf8');
+  assert.doesNotMatch(aiSettingsSource, /handle_routes/);
+  assert.doesNotMatch(aiSettingsSource, /HandleRoutesSection|HandleRouteCard|AddCustomHandleCard/);
+  assert.doesNotMatch(aiSettingsSource, /Handle routes|Workspace @handle routes/);
+  assert.match(aiSettingsSource, /data-defty-ai-scope-callout/);
+  assert.match(aiSettingsSource, /href="\/settings\/mcp-access"/);
+  assert.match(aiSettingsSource, /href="\/settings\/agent-employees"/);
+});
+
+test('space-chat.tsx and thread-panel.tsx no longer render via @ Defty handle-route attribution', () => {
+  const spaceChatSource = readFileSync(spaceChatPath, 'utf8');
+  const threadPanelSource = readFileSync(threadPanelPath, 'utf8');
+
+  for (const [label, source] of [
+    ['space-chat.tsx', spaceChatSource],
+    ['thread-panel.tsx', threadPanelSource],
+  ] as const) {
+    assert.doesNotMatch(source, /via @/, `${label} must not render via @ attribution`);
+    assert.doesNotMatch(source, /routed_handle/, `${label} must not reference routed_handle`);
+    assert.doesNotMatch(source, /routed_model/, `${label} must not reference routed_model`);
+    assert.doesNotMatch(source, /data-defty-route-attribution/, `${label} must not render Defty route attribution badge`);
+  }
 });

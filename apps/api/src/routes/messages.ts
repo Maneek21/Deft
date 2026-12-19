@@ -476,9 +476,7 @@ messageRoutes.post('/:spaceId', async (c) => {
 
     // Normalize plain @defty / @deft / @agent and plain agent-employee aliases
     // into structured mentions (shared with the human MCP tools).
-    const normalized = await normalizeChatMentions(user.org_id, parsed.data.content);
-    if (!normalized.ok) return c.json({ error: normalized.error, code: normalized.code }, 409);
-    const normalizedContent = normalized.content;
+    const normalizedContent = await normalizeChatMentions(user.org_id, parsed.data.content);
 
     const attachmentIds = normalizeAttachmentIds(parsed.data.file_ids, normalizedContent);
     if (attachmentIds.length > MAX_MESSAGE_ATTACHMENTS) {
@@ -510,13 +508,9 @@ messageRoutes.post('/:spaceId', async (c) => {
     // openai / openrouter / ollama), and the key usually lives in org config,
     // not env. Gating on Anthropic here silently dropped Defty whenever the
     // org ran on OpenAI/etc. with no Anthropic key.
-    const matchedWorkspaceRoute = normalized.matchedRoutes?.[0];
     const deftyWakeInput = {
       orgId: user.org_id, userId: user.id, spaceId, content: normalizedContent, mentionedUserIds,
       parentId: parsed.data.parent_id ?? null, notice,
-      ...(matchedWorkspaceRoute
-        ? { routedHandle: matchedWorkspaceRoute.handle, modelRouteOverride: matchedWorkspaceRoute.route }
-        : {}),
     };
     const deftyWake = await planDeftyWake(deftyWakeInput);
 

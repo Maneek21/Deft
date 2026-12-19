@@ -249,23 +249,9 @@ function renderSimpleMarkdown(text: string): string {
 
 const inlineFormat = formatChatInline;
 
-function formatDeftyRouteAttribution(meta: Record<string, unknown> | null | undefined): string | null {
-  if (!meta) return null;
-  const rawHandle = typeof meta.routed_handle === 'string'
-    ? meta.routed_handle.trim().replace(/^@+/, '').toLowerCase()
-    : '';
-  const rawModel = typeof meta.routed_model === 'string' ? meta.routed_model.trim() : '';
-  const cleanModel = rawModel.replace(/^Defty\s*·\s*/i, '').trim();
-  if (rawHandle && cleanModel) return `via @${rawHandle} · ${cleanModel}`;
-  if (rawHandle) return `via @${rawHandle}`;
-  if (cleanModel) return cleanModel;
-  return null;
-}
-
 function shouldGroup(prev: Message, curr: Message) {
   if (prev.user_id !== curr.user_id) return false;
   if (prev.is_deleted || curr.is_deleted) return false;
-  if (formatDeftyRouteAttribution(prev.metadata) !== formatDeftyRouteAttribution(curr.metadata)) return false;
   return new Date(curr.created_at).getTime() - new Date(prev.created_at).getTime() < 5 * 60 * 1000;
 }
 
@@ -1845,9 +1831,6 @@ export function SpaceChat({
 
             // Detect system messages (task status changes, BYOA mention notices, etc.)
             const msgMeta = ((msg as any).metadata ?? {}) as Record<string, unknown>;
-            const routeAttribution = (sender.isDefty || msgMeta.is_agent_reply === true)
-              ? formatDeftyRouteAttribution(msgMeta)
-              : null;
             const isSystemMessage = isTrustedSystemMessage(msgMeta);
             const settledNote = isSystemMessage ? settledNotes.get(msg.id) : undefined;
             const continuationGate = approvalContinuationGate({
@@ -2321,16 +2304,6 @@ export function SpaceChat({
                             {personName(msg.user_name)}
                           </button>
                           {sender.isAgent && <AIBadge />}
-                          {routeAttribution && (
-                            <span
-                              data-defty-route-attribution=""
-                              className="inline-flex max-w-full items-center truncate rounded-full px-1.5 text-[11px] font-medium leading-4"
-                              style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}
-                              title={routeAttribution}
-                            >
-                              {routeAttribution}
-                            </span>
-                          )}
                           {sender.isAgent && <AgentStateNote state={agentStates.get(msg.user_id)} />}
                           {/* The time, and with a mouse the dot of a message whose end takes none: they wrap together. */}
                           <span className="inline-flex items-baseline whitespace-nowrap">

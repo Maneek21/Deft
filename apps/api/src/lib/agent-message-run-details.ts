@@ -69,7 +69,7 @@ const AGENT_METADATA_FOR_EVERYONE = new Set([
   'approval_confirmation_for_message_id', 'confirmed_action_ids', 'rejected_action_ids', 'requested_by_user_id',
   'approval_proposal_original_content', 'approval_resolution_message_id',
   'approval_rejection_result_for_action_id', 'approval_execution_result_for_action_id',
-  'agent_action_id', 'source_message_id', 'provider', 'routed_handle', 'routed_model',
+  'agent_action_id', 'source_message_id', 'provider',
 ]);
 /** Keys that make a message an agent-run message wherever they appear. */
 const AGENT_RUN_MARKER_KEYS = [

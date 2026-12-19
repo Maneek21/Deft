@@ -106,17 +106,11 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
       parentId = await threadRootId(parent.id, ctx.org_id);
     }
     // Same mention normalisation as the web route, before storage and the wake decision.
-    const normalized = await normalizeChatMentions(ctx.org_id, rawContent);
-    if (!normalized.ok) return errorResult(`message_post: ${normalized.error}`);
-    const content = normalized.content;
+    const content = await normalizeChatMentions(ctx.org_id, rawContent);
     // A08: wake Defty under exactly the web route's conditions (lib/defty-wake.ts).
-    const matchedWorkspaceRoute = normalized.matchedRoutes?.[0];
     const deftyWakeInput = {
       orgId: ctx.org_id, userId: ctx.user_id, spaceId, content, parentId,
       mentionedUserIds: await resolveMentionedUserIds(content, ctx.org_id),
-      ...(matchedWorkspaceRoute
-        ? { routedHandle: matchedWorkspaceRoute.handle, modelRouteOverride: matchedWorkspaceRoute.route }
-        : {}),
     };
     const deftyWake = await planDeftyWake(deftyWakeInput);
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;
@@ -167,9 +161,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
   const result = await withIdempotency('send_message', args, ctx, async () => {
     // Same mention normalisation as the web route, before any write (including
     // creating a DM space), storage and the wake decision.
-    const normalized = await normalizeChatMentions(ctx.org_id, rawContent);
-    if (!normalized.ok) return errorResult(`send_message: ${normalized.error}`);
-    const content = normalized.content;
+    const content = await normalizeChatMentions(ctx.org_id, rawContent);
     const target = args.target && typeof args.target === 'object' && !Array.isArray(args.target)
       ? args.target
       : {};
@@ -223,13 +215,9 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
     }
 
     // A08: wake Defty under exactly the web route's conditions (lib/defty-wake.ts).
-    const matchedWorkspaceRoute = normalized.matchedRoutes?.[0];
     const deftyWakeInput = {
       orgId: ctx.org_id, userId: ctx.user_id, spaceId: spaceId!, content, parentId,
       mentionedUserIds: await resolveMentionedUserIds(content, ctx.org_id),
-      ...(matchedWorkspaceRoute
-        ? { routedHandle: matchedWorkspaceRoute.handle, modelRouteOverride: matchedWorkspaceRoute.route }
-        : {}),
     };
     const deftyWake = await planDeftyWake(deftyWakeInput);
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;

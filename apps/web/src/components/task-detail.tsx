@@ -737,6 +737,8 @@ function DescriptionEditor({ value, onChange, onBlur }: { value: string; onChang
   );
 }
 
+const WORK_RECORD_HANDOFF_UI_ENABLED = process.env.NEXT_PUBLIC_FEATURE_WORK_RECORD_HANDOFF === 'true';
+
 function TaskWorkRecordHandoffSection({
   taskId,
   currentUserId,
@@ -2179,7 +2181,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
             );
           })()}
 
-          <TaskWorkRecordHandoffSection taskId={task.id} currentUserId={user?.id} />
+          {WORK_RECORD_HANDOFF_UI_ENABLED && (
+            <TaskWorkRecordHandoffSection taskId={task.id} currentUserId={user?.id} />
+          )}
 
           {/* Task 6.1 — tab navigation strip */}
           <div className="border-t border-[var(--ghost-border)] px-4 pt-3">

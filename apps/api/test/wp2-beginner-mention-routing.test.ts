@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import { normalizePlainAgentMentions } from '../src/lib/agent-mention-normalization.js';
 import {
   formatProviderUnavailableReply,
-  normalizeWorkspaceHandleMentions,
   resolveMentionHandleDestination,
 } from '../src/lib/mention-handle-routing.js';
 
@@ -19,81 +18,59 @@ const pickerSource = readFileSync(
 const DEFTY_ID = 'user-defty';
 
 describe('WP2 everyday @defty / @claude / @chatgpt mention routing', () => {
-  test('unbound @claude and @chatgpt stay unbound with honest setup guidance and zero silent substitution', () => {
+  test('unbound @claude and @chatgpt stay unbound with honest two-path guidance and never route to Defty', () => {
     const claude = resolveMentionHandleDestination({
       handle: '@claude',
       activeEmployees: [],
       humanNames: ['Ana'],
-      workspaceHandleRoutes: {},
       deftyUserId: DEFTY_ID,
       deftyProviderReady: true,
     });
     assert.equal(claude.kind, 'unbound');
-    assert.match(claude.guidance, /Personal AI connections/i);
+    assert.match(claude.guidance, /not connected/i);
+    assert.match(claude.guidance, /Personal AI connections \(MCP\)/i);
+    assert.match(claude.guidance, /Connected Agent/i);
+    assert.doesNotMatch(claude.guidance, /workspace route|Settings -> AI/i);
 
     const chatgpt = resolveMentionHandleDestination({
       handle: '@chatgpt',
       activeEmployees: [],
       humanNames: ['Ana'],
-      workspaceHandleRoutes: {},
       deftyUserId: DEFTY_ID,
       deftyProviderReady: true,
     });
     assert.equal(chatgpt.kind, 'unbound');
+    assert.match(chatgpt.guidance, /not connected/i);
+    assert.match(chatgpt.guidance, /Personal AI connections \(MCP\)/i);
+    assert.match(chatgpt.guidance, /Connected Agent/i);
+    assert.doesNotMatch(chatgpt.guidance, /workspace route|Settings -> AI/i);
 
-    // No rewriting of unbound handles in message text.
-    const unchanged = normalizeWorkspaceHandleMentions({
-      content: 'Hey @claude and @chatgpt please review this',
-      workspaceHandleRoutes: {},
-      activeEmployees: [],
-      humanNames: ['Ana'],
-      deftyUserId: DEFTY_ID,
-    });
+    // Unbound handles remain plain text with zero silent rewriting.
+    const unchanged = normalizePlainAgentMentions(
+      'Hey @claude and @chatgpt please review this',
+      [],
+      ['Ana'],
+    );
     assert.equal(unchanged.content, 'Hey @claude and @chatgpt please review this');
-    assert.equal(unchanged.matchedRoutes.length, 0);
+    assert.deepEqual(unchanged.resolvedUserIds, []);
   });
 
-  test('explicit workspace handle routes resolve honestly as Defty · <model> without substituting other handles', () => {
-    const routes = {
-      claude: { provider: 'anthropic' as const, model: 'claude-sonnet-4-5' },
-    };
-
-    const claude = resolveMentionHandleDestination({
-      handle: 'claude',
-      activeEmployees: [],
-      humanNames: ['Ana'],
-      workspaceHandleRoutes: routes,
-      deftyUserId: DEFTY_ID,
-      deftyProviderReady: true,
-    });
-    assert.equal(claude.kind, 'workspace_route');
-    assert.equal(claude.routedVia, 'defty');
-    assert.equal(claude.label, 'Defty · claude-sonnet-4-5');
-
-    // @chatgpt is NOT configured, so it must remain unbound (no silent substitution).
-    const chatgpt = resolveMentionHandleDestination({
-      handle: 'chatgpt',
-      activeEmployees: [],
-      humanNames: ['Ana'],
-      workspaceHandleRoutes: routes,
-      deftyUserId: DEFTY_ID,
-      deftyProviderReady: true,
-    });
-    assert.equal(chatgpt.kind, 'unbound');
-
-    const rewritten = normalizeWorkspaceHandleMentions({
-      content: 'Ask @claude to check, leave @chatgpt plain',
-      workspaceHandleRoutes: routes,
-      activeEmployees: [],
-      humanNames: ['Ana'],
-      deftyUserId: DEFTY_ID,
-    });
-    assert.equal(rewritten.content, `Ask <@${DEFTY_ID}|Defty> to check, leave @chatgpt plain`);
-    assert.equal(rewritten.matchedRoutes.length, 1);
-    assert.equal(rewritten.matchedRoutes[0]!.handle, 'claude');
+  test('only @defty / @deft / @agent resolve to Defty', () => {
+    for (const handle of ['@defty', 'deft', '@AGENT']) {
+      const dest = resolveMentionHandleDestination({
+        handle,
+        activeEmployees: [],
+        humanNames: ['Ana'],
+        deftyUserId: DEFTY_ID,
+        deftyProviderReady: true,
+      });
+      assert.equal(dest.kind, 'defty');
+      assert.equal(dest.userId, DEFTY_ID);
+      assert.equal(dest.label, 'Defty');
+    }
   });
 
-  test('an active connected employee takes precedence over a workspace route for the same handle', () => {
+  test('active connected agent_employees own @claude / @chatgpt handles via slug or handleAliases', () => {
     const claudeWorker = {
       userId: 'user-agent-claude',
       name: 'Claude Code',
@@ -105,14 +82,21 @@ describe('WP2 everyday @defty / @claude / @chatgpt mention routing', () => {
       handle: 'claude',
       activeEmployees: [claudeWorker],
       humanNames: ['Ana'],
-      workspaceHandleRoutes: {
-        claude: { provider: 'anthropic', model: 'claude-sonnet-4-5' },
-      },
       deftyUserId: DEFTY_ID,
       deftyProviderReady: true,
     });
     assert.equal(dest.kind, 'employee');
     assert.equal(dest.employee.userId, 'user-agent-claude');
+
+    const bySlug = resolveMentionHandleDestination({
+      handle: '@claude',
+      activeEmployees: [{ userId: 'user-agent-claude-2', name: 'Claude Worker', slug: 'claude' }],
+      humanNames: ['Ana'],
+      deftyUserId: DEFTY_ID,
+      deftyProviderReady: true,
+    });
+    assert.equal(bySlug.kind, 'employee');
+    assert.equal(bySlug.employee.userId, 'user-agent-claude-2');
 
     const plain = normalizePlainAgentMentions('Hey @claude check PR 42', [claudeWorker], ['Ana']);
     assert.equal(plain.content, 'Hey <@user-agent-claude|Claude Code> check PR 42');
@@ -120,41 +104,34 @@ describe('WP2 everyday @defty / @claude / @chatgpt mention routing', () => {
   });
 
   test('human name collisions return ambiguous and never commandeer an existing person handle', () => {
-    const destVsRoute = resolveMentionHandleDestination({
-      handle: 'claude',
-      activeEmployees: [],
-      humanNames: ['Claude'],
-      workspaceHandleRoutes: {
-        claude: { provider: 'anthropic', model: 'claude-sonnet-4-5' },
-      },
-      deftyUserId: DEFTY_ID,
-      deftyProviderReady: true,
-    });
-    assert.equal(destVsRoute.kind, 'ambiguous');
-    assert.equal(destVsRoute.candidates.length, 2);
-
     const destVsEmployee = resolveMentionHandleDestination({
       handle: 'claude',
       activeEmployees: [{ userId: 'user-agent-claude', name: 'Claude Worker', slug: 'claude' }],
       humanNames: ['Claude'],
-      workspaceHandleRoutes: {},
       deftyUserId: DEFTY_ID,
       deftyProviderReady: true,
     });
     assert.equal(destVsEmployee.kind, 'ambiguous');
+    assert.equal(destVsEmployee.candidates.length, 2);
 
-    // Workspace route normalizer must NOT hijack @claude when a human is named Claude.
-    const untouched = normalizeWorkspaceHandleMentions({
-      content: 'Hi @claude can you review?',
-      workspaceHandleRoutes: {
-        claude: { provider: 'anthropic', model: 'claude-sonnet-4-5' },
-      },
+    const humanOnly = resolveMentionHandleDestination({
+      handle: 'claude',
       activeEmployees: [],
       humanNames: ['Claude'],
       deftyUserId: DEFTY_ID,
+      deftyProviderReady: true,
     });
+    assert.equal(humanOnly.kind, 'unbound');
+    assert.match(humanOnly.guidance, /workspace member, not an agent/i);
+
+    const untouched = normalizePlainAgentMentions(
+      'Hi @claude can you review?',
+      [{ userId: 'user-agent-claude', name: 'Claude Worker', slug: 'claude' }],
+      ['Claude'],
+    );
     assert.equal(untouched.content, 'Hi @claude can you review?');
-    assert.equal(untouched.matchedRoutes.length, 0);
+    assert.deepEqual(untouched.resolvedUserIds, []);
+    assert.deepEqual(untouched.ambiguousAliases, ['claude']);
   });
 
   test('zero-setup provider unavailable reply is role-aware and always gives a Personal MCP escape hatch', () => {
@@ -171,11 +148,13 @@ describe('WP2 everyday @defty / @claude / @chatgpt mention routing', () => {
     assert.match(ollamaReply, /Ollama endpoint/);
   });
 
-  test('mention picker matches agent slugs, shows pickup status, and offers honest unbound @claude/@chatgpt guidance', () => {
+  test('mention picker matches agent slugs, shows pickup status, and offers honest two-path unbound @claude/@chatgpt guidance', () => {
     assert.match(pickerSource, /agent_slug/);
     assert.match(pickerSource, /Manual pickup/);
     assert.match(pickerSource, /COMMON_UNBOUND_AI_HANDLES/);
     assert.match(pickerSource, /\/settings\/mcp-access/);
-    assert.match(pickerSource, /does not listen for @mentions here/);
+    assert.match(pickerSource, /\/settings\/agent-employees\/create/);
+    assert.match(pickerSource, /Connected Agent/);
+    assert.doesNotMatch(pickerSource, /handle_routes/);
   });
 });

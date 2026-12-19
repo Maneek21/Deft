@@ -1,7 +1,7 @@
 /**
- * Pure unit tests for independent runtime kill-switches and rollback safety
- * across Personal MCP compact profiles, workspace handle routes, implicit
- * agent thread follow-up, and external decision cards.
+ * Pure unit tests for independent runtime feature flags and rollback safety
+ * across Personal MCP compact profiles, implicit agent thread follow-up, and
+ * external decision cards (default OFF).
  */
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,7 +10,6 @@ import {
   getAgentRolloutFlagsSnapshot,
   isAgentThreadFollowEnabled,
   isExternalDecisionCardsEnabled,
-  isHandleRouteAliasesEnabled,
   isMcpCompactProfilesEnabled,
 } from '../src/lib/agent-rollout-flags.js';
 import {
@@ -19,10 +18,7 @@ import {
   parseMcpToolProfile,
 } from '../src/lib/mcp-tool-profiles.js';
 import { HUMAN_READ_TOOLS, HUMAN_TOOLS, HUMAN_WRITE_TOOLS } from '../src/lib/mcp-tools/human/registry.js';
-import {
-  normalizeWorkspaceHandleMentions,
-  resolveMentionHandleDestination,
-} from '../src/lib/mention-handle-routing.js';
+import { resolveMentionHandleDestination } from '../src/lib/mention-handle-routing.js';
 import {
   decideEmployeeThreadFollow,
   hasExplicitChatMention,
@@ -95,11 +91,6 @@ function makeExternalDecisionHarness() {
   };
 }
 
-const SAMPLE_WORKSPACE_ROUTES = {
-  claude: { provider: 'anthropic' as const, model: 'claude-sonnet-4-5' },
-  chatgpt: { provider: 'openai' as const, model: 'gpt-4o' },
-};
-
 const ACTIVE_STUDIO_EMPLOYEE = {
   id: 'emp_studio',
   userId: 'user_studio',
@@ -127,11 +118,25 @@ const SAMPLE_THREAD_FOLLOW_INPUT = {
 };
 
 describe('Independent agent rollout flags and kill-switch parsing', () => {
-  test('all four flags default to ON when unset and disable on false/0/off case-insensitively', () => {
-    const cases: Array<{
+  test('only the three real flags exist; mcp_compact_profiles & agent_thread_follow default ON, external_decision_cards defaults OFF', () => {
+    assert.deepEqual(AGENT_ROLLOUT_FLAG_ENV_VARS, {
+      mcp_compact_profiles: 'DEFT_MCP_COMPACT_PROFILES',
+      agent_thread_follow: 'DEFT_AGENT_THREAD_FOLLOW',
+      external_decision_cards: 'DEFT_EXTERNAL_DECISION_CARDS',
+    });
+    assert.equal('handle_route_aliases' in AGENT_ROLLOUT_FLAG_ENV_VARS, false);
+
+    assert.deepEqual(getAgentRolloutFlagsSnapshot({}), {
+      mcp_compact_profiles: true,
+      agent_thread_follow: true,
+      external_decision_cards: false,
+    });
+
+    // Default-ON flags disable only on false/0/off (case-insensitive, trimmed).
+    const defaultOnCases: Array<{
       key: string;
       check: (env?: Record<string, string | undefined>) => boolean;
-      snapshotField: keyof ReturnType<typeof getAgentRolloutFlagsSnapshot>;
+      snapshotField: 'mcp_compact_profiles' | 'agent_thread_follow';
     }> = [
       {
         key: 'DEFT_MCP_COMPACT_PROFILES',
@@ -139,52 +144,63 @@ describe('Independent agent rollout flags and kill-switch parsing', () => {
         snapshotField: 'mcp_compact_profiles',
       },
       {
-        key: 'DEFT_HANDLE_ROUTE_ALIASES',
-        check: isHandleRouteAliasesEnabled,
-        snapshotField: 'handle_route_aliases',
-      },
-      {
         key: 'DEFT_AGENT_THREAD_FOLLOW',
         check: isAgentThreadFollowEnabled,
         snapshotField: 'agent_thread_follow',
       },
-      {
-        key: 'DEFT_EXTERNAL_DECISION_CARDS',
-        check: isExternalDecisionCardsEnabled,
-        snapshotField: 'external_decision_cards',
-      },
     ];
 
-    assert.deepEqual(getAgentRolloutFlagsSnapshot({}), {
-      mcp_compact_profiles: true,
-      handle_route_aliases: true,
-      agent_thread_follow: true,
-      external_decision_cards: true,
-    });
-
-    for (const item of cases) {
-      // Unset -> ON
+    for (const item of defaultOnCases) {
       assert.equal(item.check({}), true, `${item.key} should default ON when unset`);
 
-      // Explicit false-like values (case-insensitive + trimmed) -> OFF
       for (const offValue of ['false', '0', 'off', 'FALSE', 'OFF', '  False  ', ' 0 ', ' Off ']) {
         const env = { [item.key]: offValue };
         assert.equal(item.check(env), false, `${item.key}=${JSON.stringify(offValue)} should disable flag`);
         const snapshot = getAgentRolloutFlagsSnapshot(env);
         assert.equal(snapshot[item.snapshotField], false);
-        for (const other of cases) {
+        assert.equal(snapshot.external_decision_cards, false);
+        for (const other of defaultOnCases) {
           if (other.key !== item.key) {
             assert.equal(snapshot[other.snapshotField], true, `disabling ${item.key} must not affect ${other.key}`);
           }
         }
       }
 
-      // Explicit truthy / non-disabled values -> ON
       for (const onValue of ['true', 'TRUE', '1', 'on', 'yes', '']) {
         const env = { [item.key]: onValue };
         assert.equal(item.check(env), true, `${item.key}=${JSON.stringify(onValue)} should keep flag ON`);
         assert.equal(getAgentRolloutFlagsSnapshot(env)[item.snapshotField], true);
       }
+    }
+
+    // Default-OFF flag (DEFT_EXTERNAL_DECISION_CARDS) is enabled ONLY on true/1/on (case-insensitive, trimmed).
+    assert.equal(isExternalDecisionCardsEnabled({}), false);
+    for (const offValue of ['', '   ', 'false', '0', 'off', 'FALSE', 'yes', 'enabled', '2']) {
+      const env = { DEFT_EXTERNAL_DECISION_CARDS: offValue };
+      assert.equal(
+        isExternalDecisionCardsEnabled(env),
+        false,
+        `DEFT_EXTERNAL_DECISION_CARDS=${JSON.stringify(offValue)} must stay OFF`,
+      );
+      assert.deepEqual(getAgentRolloutFlagsSnapshot(env), {
+        mcp_compact_profiles: true,
+        agent_thread_follow: true,
+        external_decision_cards: false,
+      });
+    }
+
+    for (const onValue of ['true', 'TRUE', '  True  ', '1', ' 1 ', 'on', 'ON', '  On ']) {
+      const env = { DEFT_EXTERNAL_DECISION_CARDS: onValue };
+      assert.equal(
+        isExternalDecisionCardsEnabled(env),
+        true,
+        `DEFT_EXTERNAL_DECISION_CARDS=${JSON.stringify(onValue)} must enable flag`,
+      );
+      assert.deepEqual(getAgentRolloutFlagsSnapshot(env), {
+        mcp_compact_profiles: true,
+        agent_thread_follow: true,
+        external_decision_cards: true,
+      });
     }
   });
 
@@ -192,30 +208,34 @@ describe('Independent agent rollout flags and kill-switch parsing', () => {
     await withEnv(
       {
         DEFT_MCP_COMPACT_PROFILES: undefined,
-        DEFT_HANDLE_ROUTE_ALIASES: undefined,
         DEFT_AGENT_THREAD_FOLLOW: undefined,
         DEFT_EXTERNAL_DECISION_CARDS: undefined,
       },
       () => {
         assert.deepEqual(getAgentRolloutFlagsSnapshot(), {
           mcp_compact_profiles: true,
-          handle_route_aliases: true,
           agent_thread_follow: true,
-          external_decision_cards: true,
+          external_decision_cards: false,
         });
 
         process.env.DEFT_MCP_COMPACT_PROFILES = 'off';
         assert.equal(isMcpCompactProfilesEnabled(), false);
-        assert.equal(isHandleRouteAliasesEnabled(), true);
+        assert.equal(isAgentThreadFollowEnabled(), true);
+        assert.equal(isExternalDecisionCardsEnabled(), false);
+
+        process.env.DEFT_EXTERNAL_DECISION_CARDS = 'on';
+        assert.equal(isExternalDecisionCardsEnabled(), true);
 
         process.env.DEFT_MCP_COMPACT_PROFILES = 'true';
+        delete process.env.DEFT_EXTERNAL_DECISION_CARDS;
         assert.equal(isMcpCompactProfilesEnabled(), true);
+        assert.equal(isExternalDecisionCardsEnabled(), false);
       },
     );
   });
 });
 
-describe('Independent rollback rehearsals (disable one route while keeping the other three ON)', () => {
+describe('Independent rollback rehearsals across all three rollout flags', () => {
   test('rehearsal 1: DEFT_MCP_COMPACT_PROFILES=false degrades ?profile=core/work to full without expanding permissions', async () => {
     const allTools = Object.keys(HUMAN_TOOLS).map((name) => ({ name }));
     const readOnlyAuthorized = [...HUMAN_READ_TOOLS].map((name) => ({ name }));
@@ -223,14 +243,12 @@ describe('Independent rollback rehearsals (disable one route while keeping the o
     await withEnv(
       {
         DEFT_MCP_COMPACT_PROFILES: 'false',
-        DEFT_HANDLE_ROUTE_ALIASES: undefined,
         DEFT_AGENT_THREAD_FOLLOW: undefined,
-        DEFT_EXTERNAL_DECISION_CARDS: undefined,
+        DEFT_EXTERNAL_DECISION_CARDS: 'true',
       },
       async () => {
         assert.deepEqual(getAgentRolloutFlagsSnapshot(), {
           mcp_compact_profiles: false,
-          handle_route_aliases: true,
           agent_thread_follow: true,
           external_decision_cards: true,
         });
@@ -257,17 +275,7 @@ describe('Independent rollback rehearsals (disable one route while keeping the o
           );
         }
 
-        // Other 3 routes remain active and unaffected.
-        const routeRes = resolveMentionHandleDestination({
-          handle: 'claude',
-          activeEmployees: [],
-          humanNames: ['Ana'],
-          workspaceHandleRoutes: SAMPLE_WORKSPACE_ROUTES,
-          deftyUserId: 'user_defty',
-          deftyProviderReady: true,
-        });
-        assert.equal(routeRes.kind, 'workspace_route');
-
+        // Other routes remain active and unaffected.
         const followRes = decideEmployeeThreadFollow(SAMPLE_THREAD_FOLLOW_INPUT);
         assert.deepEqual(followRes, {
           followEmployeeId: 'emp_studio',
@@ -296,137 +304,16 @@ describe('Independent rollback rehearsals (disable one route while keeping the o
     );
   });
 
-  test('rehearsal 2: DEFT_HANDLE_ROUTE_ALIASES=false disables workspace handle routes while @defty and active employees keep working', async () => {
-    const activeEmployee = {
-      userId: 'user_agent_coder',
-      name: 'Coder Agent',
-      slug: 'coder',
-      handleAliases: ['claude-worker'],
-    };
-
+  test('rehearsal 2: DEFT_AGENT_THREAD_FOLLOW=false stops implicit thread follow-ups cleanly while explicit mentions stay unaffected', async () => {
     await withEnv(
       {
         DEFT_MCP_COMPACT_PROFILES: undefined,
-        DEFT_HANDLE_ROUTE_ALIASES: 'false',
-        DEFT_AGENT_THREAD_FOLLOW: undefined,
-        DEFT_EXTERNAL_DECISION_CARDS: undefined,
-      },
-      async () => {
-        assert.deepEqual(getAgentRolloutFlagsSnapshot(), {
-          mcp_compact_profiles: true,
-          handle_route_aliases: false,
-          agent_thread_follow: true,
-          external_decision_cards: true,
-        });
-
-        // Workspace handle routes (@claude / @chatgpt) behave as unbound with zero silent substitution.
-        const claude = resolveMentionHandleDestination({
-          handle: '@claude',
-          activeEmployees: [activeEmployee],
-          humanNames: ['Ana'],
-          workspaceHandleRoutes: SAMPLE_WORKSPACE_ROUTES,
-          deftyUserId: 'user_defty',
-          deftyProviderReady: true,
-        });
-        assert.equal(claude.kind, 'unbound');
-        assert.match(claude.guidance, /not set up to answer inside Deft/i);
-
-        const chatgpt = resolveMentionHandleDestination({
-          handle: '@chatgpt',
-          activeEmployees: [activeEmployee],
-          humanNames: ['Ana'],
-          workspaceHandleRoutes: SAMPLE_WORKSPACE_ROUTES,
-          deftyUserId: 'user_defty',
-          deftyProviderReady: true,
-        });
-        assert.equal(chatgpt.kind, 'unbound');
-
-        const rewritten = normalizeWorkspaceHandleMentions({
-          content: 'Hey @claude and @chatgpt can you help?',
-          workspaceHandleRoutes: SAMPLE_WORKSPACE_ROUTES,
-          activeEmployees: [activeEmployee],
-          humanNames: ['Ana'],
-          deftyUserId: 'user_defty',
-        });
-        assert.equal(rewritten.content, 'Hey @claude and @chatgpt can you help?');
-        assert.deepEqual(rewritten.matchedRoutes, []);
-
-        // Explicit @defty continues working unchanged.
-        const defty = resolveMentionHandleDestination({
-          handle: '@defty',
-          activeEmployees: [activeEmployee],
-          humanNames: ['Ana'],
-          workspaceHandleRoutes: SAMPLE_WORKSPACE_ROUTES,
-          deftyUserId: 'user_defty',
-          deftyProviderReady: true,
-        });
-        assert.equal(defty.kind, 'defty');
-        assert.equal(defty.userId, 'user_defty');
-
-        // Direct active employee mentions continue working unchanged.
-        const directEmp = resolveMentionHandleDestination({
-          handle: '@coder',
-          activeEmployees: [activeEmployee],
-          humanNames: ['Ana'],
-          workspaceHandleRoutes: SAMPLE_WORKSPACE_ROUTES,
-          deftyUserId: 'user_defty',
-          deftyProviderReady: true,
-        });
-        assert.equal(directEmp.kind, 'employee');
-        assert.equal(directEmp.employee.userId, 'user_agent_coder');
-
-        // Human member sharing a disabled route name stays an ordinary human mention (no false ambiguity).
-        const humanClaude = resolveMentionHandleDestination({
-          handle: '@claude',
-          activeEmployees: [],
-          humanNames: ['Claude'],
-          workspaceHandleRoutes: SAMPLE_WORKSPACE_ROUTES,
-          deftyUserId: 'user_defty',
-          deftyProviderReady: true,
-        });
-        assert.equal(humanClaude.kind, 'unbound');
-        assert.match(humanClaude.guidance, /workspace member/i);
-
-        // Other 3 routes remain active and unaffected.
-        assert.equal(parseMcpToolProfile('core'), 'core');
-        assert.deepEqual(decideEmployeeThreadFollow(SAMPLE_THREAD_FOLLOW_INPUT), {
-          followEmployeeId: 'emp_studio',
-          reason: 'single_employee_thread',
-        });
-        const { deps } = makeExternalDecisionHarness();
-        const proposalRes = await createExternalDecisionProposal(
-          {
-            orgId: 'org_acme',
-            employeeId: 'emp_marketing',
-            employeeSlug: 'marketing-agent',
-            proposal: {
-              external_system: 'mailchimp',
-              external_operation: 'send_campaign',
-              summary: 'Send Q2 newsletter',
-              target_ref: 'mailchimp:campaign_2',
-              target_version: 'v1',
-              expires_at: '2026-06-01T14:00:00.000Z',
-            },
-          },
-          deps,
-        );
-        assert.equal(proposalRes.ok, true);
-      },
-    );
-  });
-
-  test('rehearsal 3: DEFT_AGENT_THREAD_FOLLOW=false stops implicit thread follow-ups cleanly while explicit mentions stay unaffected', async () => {
-    await withEnv(
-      {
-        DEFT_MCP_COMPACT_PROFILES: undefined,
-        DEFT_HANDLE_ROUTE_ALIASES: undefined,
         DEFT_AGENT_THREAD_FOLLOW: 'false',
-        DEFT_EXTERNAL_DECISION_CARDS: undefined,
+        DEFT_EXTERNAL_DECISION_CARDS: 'true',
       },
       async () => {
         assert.deepEqual(getAgentRolloutFlagsSnapshot(), {
           mcp_compact_profiles: true,
-          handle_route_aliases: true,
           agent_thread_follow: false,
           external_decision_cards: true,
         });
@@ -463,23 +350,23 @@ describe('Independent rollback rehearsals (disable one route while keeping the o
           handle: '@studio',
           activeEmployees: [{ userId: 'user_studio', name: 'Studio', slug: 'studio' }],
           humanNames: ['Alice'],
-          workspaceHandleRoutes: SAMPLE_WORKSPACE_ROUTES,
           deftyUserId: 'user_defty',
           deftyProviderReady: true,
         });
         assert.equal(explicitEmployee.kind, 'employee');
 
-        // Other 3 routes remain active and unaffected.
-        assert.equal(parseMcpToolProfile('core'), 'core');
-        const routeRes = resolveMentionHandleDestination({
+        // Unbound @claude stays unbound with honest two-path guidance.
+        const unboundClaude = resolveMentionHandleDestination({
           handle: 'claude',
           activeEmployees: [],
           humanNames: ['Alice'],
-          workspaceHandleRoutes: SAMPLE_WORKSPACE_ROUTES,
           deftyUserId: 'user_defty',
           deftyProviderReady: true,
         });
-        assert.equal(routeRes.kind, 'workspace_route');
+        assert.equal(unboundClaude.kind, 'unbound');
+
+        // Other routes remain active and unaffected.
+        assert.equal(parseMcpToolProfile('core'), 'core');
 
         const { deps } = makeExternalDecisionHarness();
         const proposalRes = await createExternalDecisionProposal(
@@ -503,81 +390,121 @@ describe('Independent rollback rehearsals (disable one route while keeping the o
     );
   });
 
-  test('rehearsal 4: DEFT_EXTERNAL_DECISION_CARDS=false refuses new proposals while allowing in-flight decisions to authorize, report, verify, reject, and invalidate', async () => {
+  test('rehearsal 3: DEFT_EXTERNAL_DECISION_CARDS defaults OFF and when disabled refuses new proposals while allowing in-flight decisions to settle', async () => {
     const { deps, advanceMs } = makeExternalDecisionHarness();
     const expiresAt = '2026-06-01T15:00:00.000Z';
 
-    // Step 1: Before rollback (flag ON), create three in-flight decisions.
-    const inFlightComplete = await createExternalDecisionProposal(
-      {
-        orgId: 'org_acme',
-        employeeId: 'emp_marketing',
-        employeeSlug: 'marketing-agent',
-        proposal: {
-          external_system: 'mailchimp',
-          external_operation: 'send_campaign',
-          summary: 'Send approved Q2 launch email',
-          target_ref: 'mailchimp:campaign_42',
-          target_version: 'v3',
-          audience_hash: 'sha256:audience_v1',
-          expires_at: expiresAt,
-          idempotency_key: 'rollback-inflight-1',
-        },
-      },
-      deps,
-    );
-    assert.equal(inFlightComplete.ok, true);
-
-    const inFlightReject = await createExternalDecisionProposal(
-      {
-        orgId: 'org_acme',
-        employeeId: 'emp_marketing',
-        employeeSlug: 'marketing-agent',
-        proposal: {
-          external_system: 'mailchimp',
-          external_operation: 'send_campaign',
-          summary: 'Draft campaign to reject during rollback',
-          target_ref: 'mailchimp:campaign_43',
-          target_version: 'v1',
-          expires_at: expiresAt,
-          idempotency_key: 'rollback-inflight-2',
-        },
-      },
-      deps,
-    );
-    assert.equal(inFlightReject.ok, true);
-
-    const inFlightInvalidate = await createExternalDecisionProposal(
-      {
-        orgId: 'org_acme',
-        employeeId: 'emp_marketing',
-        employeeSlug: 'marketing-agent',
-        proposal: {
-          external_system: 'mailchimp',
-          external_operation: 'send_campaign',
-          summary: 'Campaign invalidated by upstream revision during rollback',
-          target_ref: 'mailchimp:campaign_44',
-          target_version: 'v1',
-          expires_at: expiresAt,
-          idempotency_key: 'rollback-inflight-3',
-        },
-      },
-      deps,
-    );
-    assert.equal(inFlightInvalidate.ok, true);
-
-    // Step 2: Disable DEFT_EXTERNAL_DECISION_CARDS independently.
+    // Step 0: With default env (unset), new proposals are refused immediately.
     await withEnv(
       {
         DEFT_MCP_COMPACT_PROFILES: undefined,
-        DEFT_HANDLE_ROUTE_ALIASES: undefined,
+        DEFT_AGENT_THREAD_FOLLOW: undefined,
+        DEFT_EXTERNAL_DECISION_CARDS: undefined,
+      },
+      async () => {
+        const defaultBlocked = await createExternalDecisionProposal(
+          {
+            orgId: 'org_acme',
+            employeeId: 'emp_marketing',
+            employeeSlug: 'marketing-agent',
+            proposal: {
+              external_system: 'mailchimp',
+              external_operation: 'send_campaign',
+              summary: 'Blocked by default-OFF policy',
+              target_ref: 'mailchimp:campaign_default_off',
+              target_version: 'v1',
+              expires_at: expiresAt,
+            },
+          },
+          deps,
+        );
+        assert.equal(defaultBlocked.ok, false);
+        assert.equal(defaultBlocked.code, 'FEATURE_DISABLED');
+      },
+    );
+
+    // Step 1: With flag explicitly ON, create three in-flight decisions.
+    let inFlightCompleteId = '';
+    let inFlightRejectId = '';
+    let inFlightInvalidateId = '';
+    await withEnv(
+      {
+        DEFT_EXTERNAL_DECISION_CARDS: 'true',
+      },
+      async () => {
+        const inFlightComplete = await createExternalDecisionProposal(
+          {
+            orgId: 'org_acme',
+            employeeId: 'emp_marketing',
+            employeeSlug: 'marketing-agent',
+            proposal: {
+              external_system: 'mailchimp',
+              external_operation: 'send_campaign',
+              summary: 'Send approved Q2 launch email',
+              target_ref: 'mailchimp:campaign_42',
+              target_version: 'v3',
+              audience_hash: 'sha256:audience_v1',
+              expires_at: expiresAt,
+              idempotency_key: 'rollback-inflight-1',
+            },
+          },
+          deps,
+        );
+        assert.equal(inFlightComplete.ok, true);
+        inFlightCompleteId = inFlightComplete.decision.decision_id;
+
+        const inFlightReject = await createExternalDecisionProposal(
+          {
+            orgId: 'org_acme',
+            employeeId: 'emp_marketing',
+            employeeSlug: 'marketing-agent',
+            proposal: {
+              external_system: 'mailchimp',
+              external_operation: 'send_campaign',
+              summary: 'Draft campaign to reject during rollback',
+              target_ref: 'mailchimp:campaign_43',
+              target_version: 'v1',
+              expires_at: expiresAt,
+              idempotency_key: 'rollback-inflight-2',
+            },
+          },
+          deps,
+        );
+        assert.equal(inFlightReject.ok, true);
+        inFlightRejectId = inFlightReject.decision.decision_id;
+
+        const inFlightInvalidate = await createExternalDecisionProposal(
+          {
+            orgId: 'org_acme',
+            employeeId: 'emp_marketing',
+            employeeSlug: 'marketing-agent',
+            proposal: {
+              external_system: 'mailchimp',
+              external_operation: 'send_campaign',
+              summary: 'Campaign invalidated by upstream revision during rollback',
+              target_ref: 'mailchimp:campaign_44',
+              target_version: 'v1',
+              expires_at: expiresAt,
+              idempotency_key: 'rollback-inflight-3',
+            },
+          },
+          deps,
+        );
+        assert.equal(inFlightInvalidate.ok, true);
+        inFlightInvalidateId = inFlightInvalidate.decision.decision_id;
+      },
+    );
+
+    // Step 2: Turn DEFT_EXTERNAL_DECISION_CARDS back OFF.
+    await withEnv(
+      {
+        DEFT_MCP_COMPACT_PROFILES: undefined,
         DEFT_AGENT_THREAD_FOLLOW: undefined,
         DEFT_EXTERNAL_DECISION_CARDS: 'false',
       },
       async () => {
         assert.deepEqual(getAgentRolloutFlagsSnapshot(), {
           mcp_compact_profiles: true,
-          handle_route_aliases: true,
           agent_thread_follow: true,
           external_decision_cards: false,
         });
@@ -642,7 +569,7 @@ describe('Independent rollback rehearsals (disable one route while keeping the o
         const authorized = await authorizeExternalDecision(
           {
             orgId: 'org_acme',
-            decisionId: inFlightComplete.decision.decision_id,
+            decisionId: inFlightCompleteId,
             actorUserId: 'user_reviewer',
             liveSnapshot: {
               target_ref: 'mailchimp:campaign_42',
@@ -662,7 +589,7 @@ describe('Independent rollback rehearsals (disable one route while keeping the o
             employeeId: 'emp_marketing',
             employeeSlug: 'marketing-agent',
             report: {
-              decision_id: inFlightComplete.decision.decision_id,
+              decision_id: inFlightCompleteId,
               outcome_status: 'reported',
               external_id: 'mc_send_777',
               detail: 'Sent after authorization during rollback window.',
@@ -682,7 +609,7 @@ describe('Independent rollback rehearsals (disable one route while keeping the o
         const verified = await verifyExternalDecisionOutcome(
           {
             orgId: 'org_acme',
-            decisionId: inFlightComplete.decision.decision_id,
+            decisionId: inFlightCompleteId,
             verifiedByUserId: 'user_operator',
             verificationSource: 'mailchimp_delivery_log',
             verificationNote: 'Confirmed send receipt during rollback.',
@@ -697,7 +624,7 @@ describe('Independent rollback rehearsals (disable one route while keeping the o
         const rejected = await rejectExternalDecision(
           {
             orgId: 'org_acme',
-            decisionId: inFlightReject.decision.decision_id,
+            decisionId: inFlightRejectId,
             actorUserId: 'user_reviewer',
             reason: 'Holding send until next week.',
           },
@@ -717,19 +644,10 @@ describe('Independent rollback rehearsals (disable one route while keeping the o
         );
         assert.equal(invalidated.ok, true);
         assert.equal(invalidated.invalidated_count, 1);
-        assert.equal(invalidated.invalidated[0]?.decision_id, inFlightInvalidate.decision.decision_id);
+        assert.equal(invalidated.invalidated[0]?.decision_id, inFlightInvalidateId);
 
-        // Other 3 routes remain active and unaffected.
+        // Other routes remain active and unaffected.
         assert.equal(parseMcpToolProfile('core'), 'core');
-        const routeRes = resolveMentionHandleDestination({
-          handle: 'claude',
-          activeEmployees: [],
-          humanNames: ['Alice'],
-          workspaceHandleRoutes: SAMPLE_WORKSPACE_ROUTES,
-          deftyUserId: 'user_defty',
-          deftyProviderReady: true,
-        });
-        assert.equal(routeRes.kind, 'workspace_route');
         assert.deepEqual(decideEmployeeThreadFollow(SAMPLE_THREAD_FOLLOW_INPUT), {
           followEmployeeId: 'emp_studio',
           reason: 'single_employee_thread',
@@ -738,7 +656,7 @@ describe('Independent rollback rehearsals (disable one route while keeping the o
     );
   });
 
-  test('regression: disabled handle aliases suppress implicit Defty thread follow-up and gate before ensureDeftyMembership', async () => {
+  test('regression: non-Defty @handle mentions (including sentence-final punctuation) suppress implicit Defty thread follow-up', async () => {
     const now = new Date('2026-06-01T12:05:00.000Z');
     const recentDeftyAt = new Date('2026-06-01T12:04:00.000Z');
 
@@ -751,89 +669,76 @@ describe('Independent rollback rehearsals (disable one route while keeping the o
     assert.equal(hasExplicitNonDeftyHandleMention('email ops@claude.ai about it'), false);
     assert.equal(hasExplicitNonDeftyHandleMention('check `@claude` in code'), false);
 
-    await withEnv(
+    const loadContext = async () => ({
+      deftyUserId: 'user_defty',
+      authorIsHuman: true,
+      latest: { userId: 'user_defty', createdAt: recentDeftyAt },
+      pending: null,
+      participantFirstNames: ['Alex'],
+    });
+
+    // Unaddressed follow-up inside a recent Defty thread still follows normally.
+    const unaddressedFollow = await shouldFollowThread(
       {
-        DEFT_HANDLE_ROUTE_ALIASES: 'false',
+        orgId: 'org_acme',
+        spaceId: 'space_gen',
+        triggerMessageId: 'msg_2',
+        spaceType: 'public',
+        parentId: 'msg_1',
+        authorId: 'user_alex',
+        content: 'Can you expand bullet 2?',
+        mentionsHuman: false,
       },
-      async () => {
-        const loadContext = async () => ({
-          deftyUserId: 'user_defty',
-          authorIsHuman: true,
-          latest: { userId: 'user_defty', createdAt: recentDeftyAt },
-          pending: null,
-          participantFirstNames: ['Alex'],
-        });
+      { loadContext, now: () => now },
+    );
+    assert.equal(unaddressedFollow, true);
 
-        // Unaddressed follow-up inside a recent Defty thread still follows normally.
-        const unaddressedFollow = await shouldFollowThread(
-          {
-            orgId: 'org_acme',
-            spaceId: 'space_gen',
-            triggerMessageId: 'msg_2',
-            spaceType: 'public',
-            parentId: 'msg_1',
-            authorId: 'user_alex',
-            content: 'Can you expand bullet 2?',
-            mentionsHuman: false,
-          },
-          { loadContext, now: () => now },
-        );
-        assert.equal(unaddressedFollow, true);
-
-        // Explicitly addressing @claude (including sentence-final "@claude.") when handle aliases are disabled MUST NOT wake Defty via implicit follow-up!
-        const disabledAliasFollow = await shouldFollowThread(
-          {
-            orgId: 'org_acme',
-            spaceId: 'space_gen',
-            triggerMessageId: 'msg_3',
-            spaceType: 'public',
-            parentId: 'msg_1',
-            authorId: 'user_alex',
-            content: '@claude can you check this instead?',
-            mentionsHuman: false,
-          },
-          { loadContext, now: () => now },
-        );
-        assert.equal(disabledAliasFollow, false);
-
-        const trailingPeriodFollow = await shouldFollowThread(
-          {
-            orgId: 'org_acme',
-            spaceId: 'space_gen',
-            triggerMessageId: 'msg_4',
-            spaceType: 'public',
-            parentId: 'msg_1',
-            authorId: 'user_alex',
-            content: 'Please check this @claude.',
-            mentionsHuman: false,
-          },
-          { loadContext, now: () => now },
-        );
-        assert.equal(trailingPeriodFollow, false);
-
-        // Verify defty-wake.ts gates handle-route processing with isHandleRouteAliasesEnabled()
-        // BEFORE calling ensureDeftyMembership and suppresses implicit follow-up in planDeftyWake.
-        const fs = await import('node:fs');
-        const deftyWakeSource = fs.readFileSync(
-          new URL('../src/lib/defty-wake.ts', import.meta.url),
-          'utf8',
-        );
-        assert.match(
-          deftyWakeSource,
-          /if\s*\(\s*isHandleRouteAliasesEnabled\(\)\s*&&/,
-          'normalizeChatMentions must gate handle-route resolution before getOrgAIConfig / ensureDeftyMembership',
-        );
-        assert.match(
-          deftyWakeSource,
-          /async function detectWorkspaceHandleRouteInContent[\s\S]*?if\s*\(!isHandleRouteAliasesEnabled\(\)\)\s*return null;/,
-          'detectWorkspaceHandleRouteInContent must short-circuit when handle aliases are disabled',
-        );
-        assert.match(
-          deftyWakeSource,
-          /if\s*\(hasExplicitNonDeftyHandleMention\(input\.content\)\)\s*return none;/,
-          'planDeftyWake must suppress implicit thread follow-up for explicitly addressed non-Defty handles',
-        );
+    // Explicitly addressing @claude (including sentence-final "@claude.") MUST NOT wake Defty via implicit follow-up!
+    const nonDeftyFollow = await shouldFollowThread(
+      {
+        orgId: 'org_acme',
+        spaceId: 'space_gen',
+        triggerMessageId: 'msg_3',
+        spaceType: 'public',
+        parentId: 'msg_1',
+        authorId: 'user_alex',
+        content: '@claude can you check this instead?',
+        mentionsHuman: false,
       },
+      { loadContext, now: () => now },
+    );
+    assert.equal(nonDeftyFollow, false);
+
+    const trailingPeriodFollow = await shouldFollowThread(
+      {
+        orgId: 'org_acme',
+        spaceId: 'space_gen',
+        triggerMessageId: 'msg_4',
+        spaceType: 'public',
+        parentId: 'msg_1',
+        authorId: 'user_alex',
+        content: 'Please check this @claude.',
+        mentionsHuman: false,
+      },
+      { loadContext, now: () => now },
+    );
+    assert.equal(trailingPeriodFollow, false);
+
+    // Verify defty-wake.ts suppresses implicit follow-up for non-Defty handles and has zero handle_routes references.
+    const fs = await import('node:fs');
+    const deftyWakeSource = fs.readFileSync(
+      new URL('../src/lib/defty-wake.ts', import.meta.url),
+      'utf8',
+    );
+    assert.match(
+      deftyWakeSource,
+      /if\s*\(hasExplicitNonDeftyHandleMention\(input\.content\)\)\s*return none;/,
+      'planDeftyWake must suppress implicit thread follow-up for explicitly addressed non-Defty handles',
+    );
+    assert.doesNotMatch(
+      deftyWakeSource,
+      /handle_routes|isHandleRouteAliasesEnabled|modelRouteOverride|routedHandle/,
+      'defty-wake.ts must not contain legacy handle-route routing code',
     );
   });
 });

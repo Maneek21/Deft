@@ -8,7 +8,8 @@
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { beforeEach, describe, mock, test } from 'node:test';
+import { after, before, beforeEach, describe, mock, test } from 'node:test';
+import 'zod';
 import { Hono } from 'hono';
 import {
   agentEmployees,
@@ -38,7 +39,6 @@ import {
 } from '../src/lib/mcp-tool-profiles.js';
 import {
   formatProviderUnavailableReply,
-  normalizeWorkspaceHandleMentions,
   resolveMentionHandleDestination,
 } from '../src/lib/mention-handle-routing.js';
 import { normalizePlainAgentMentions } from '../src/lib/agent-mention-normalization.js';
@@ -734,6 +734,16 @@ function createInMemoryChannelV2Server(options: {
 }
 
 // ─── Drill 1 — Marketing Revision, Audience Invalidation & Portable Handoff ──
+
+let prevExternalDecisionCardsFlag: string | undefined;
+before(() => {
+  prevExternalDecisionCardsFlag = process.env.DEFT_EXTERNAL_DECISION_CARDS;
+  process.env.DEFT_EXTERNAL_DECISION_CARDS = 'true';
+});
+after(() => {
+  if (prevExternalDecisionCardsFlag === undefined) delete process.env.DEFT_EXTERNAL_DECISION_CARDS;
+  else process.env.DEFT_EXTERNAL_DECISION_CARDS = prevExternalDecisionCardsFlag;
+});
 
 describe('Drill 1 — Marketing Revision, Audience Invalidation & Portable Handoff', () => {
   test('invalidates stale audience approvals, preserves unresolved external ops on takeover, redacts revoked source IDs, and requires independent verification', async () => {
@@ -2177,17 +2187,12 @@ describe('Drill 4 — Everyday Mentions & Direct Personal MCP Boundaries', () =>
       name: 'Claude',
       slug: 'claude',
     };
-    const workspaceHandleRoutes = {
-      claude: { provider: 'anthropic' as const, model: 'claude-sonnet-4-6' },
-      gemini: { provider: 'openrouter' as const, model: 'google/gemini-2.5-pro' },
-    };
 
-    // 1. Human named "Claude" collides with an active employee / workspace route named @claude.
+    // 1. Human named "Claude" collides with an active employee named @claude.
     const collisionWithEmployee = resolveMentionHandleDestination({
       handle: '@claude',
       activeEmployees: [claudeEmployee],
       humanNames: ['Claude', 'Alex'],
-      workspaceHandleRoutes,
       deftyUserId: DEFTY_USER_ID,
       deftyProviderReady: true,
     });
@@ -2198,33 +2203,18 @@ describe('Drill 4 — Everyday Mentions & Direct Personal MCP Boundaries', () =>
       { kind: 'employee', label: 'Claude' },
     ]);
 
-    const collisionWithRoute = resolveMentionHandleDestination({
-      handle: '@claude',
-      activeEmployees: [],
-      humanNames: ['Claude'],
-      workspaceHandleRoutes,
-      deftyUserId: DEFTY_USER_ID,
-      deftyProviderReady: true,
-    });
-    assert.equal(collisionWithRoute.kind, 'ambiguous');
-    assert.deepEqual(collisionWithRoute.candidates, [
-      { kind: 'human', label: 'Claude' },
-      { kind: 'workspace_route', label: 'Defty · claude-sonnet-4-6' },
-    ]);
-
-    // Human named "Claude" with no agent/route is NEVER hijacked.
+    // Human named "Claude" with no agent is NEVER hijacked.
     const humanOnly = resolveMentionHandleDestination({
       handle: '@claude',
       activeEmployees: [],
       humanNames: ['Claude'],
-      workspaceHandleRoutes: {},
       deftyUserId: DEFTY_USER_ID,
       deftyProviderReady: true,
     });
     assert.equal(humanOnly.kind, 'unbound');
     assert.match(humanOnly.guidance, /matches a workspace member, not an agent/i);
 
-    // Plain mention normalization and workspace route normalization refuse to commandeer @claude.
+    // Plain mention normalization refuses to commandeer @claude when a human shares the name.
     const normalizedPlain = normalizePlainAgentMentions(
       'Hey @claude can you review the draft?',
       [claudeEmployee],
@@ -2234,47 +2224,43 @@ describe('Drill 4 — Everyday Mentions & Direct Personal MCP Boundaries', () =>
     assert.deepEqual(normalizedPlain.resolvedUserIds, []);
     assert.deepEqual(normalizedPlain.ambiguousAliases, ['claude']);
 
-    const normalizedRoutes = normalizeWorkspaceHandleMentions({
-      content: 'Ask @claude and @chatgpt, or ask @gemini for a quick check.',
-      workspaceHandleRoutes,
-      activeEmployees: [],
-      humanNames: ['Claude'],
+    // Without a human collision, an active connected employee owns @claude cleanly.
+    const connectedClaude = resolveMentionHandleDestination({
+      handle: '@claude',
+      activeEmployees: [claudeEmployee],
+      humanNames: ['Alex'],
       deftyUserId: DEFTY_USER_ID,
+      deftyProviderReady: true,
     });
-    assert.equal(
-      normalizedRoutes.content,
-      `Ask @claude and @chatgpt, or ask <@${DEFTY_USER_ID}|Defty> for a quick check.`,
-    );
-    assert.deepEqual(normalizedRoutes.matchedRoutes, [
-      { handle: 'gemini', route: workspaceHandleRoutes.gemini },
-    ]);
+    assert.equal(connectedClaude.kind, 'employee');
+    assert.equal(connectedClaude.employee.userId, 'user-agent-claude');
 
-    // 2. Unbound @chatgpt returns honest setup guidance with zero silent fallback.
+    // 2. Unbound @chatgpt returns honest two-path setup guidance with zero silent fallback to Defty.
     const unboundChatGpt = resolveMentionHandleDestination({
       handle: '@chatgpt',
       activeEmployees: [claudeEmployee],
       humanNames: ['Alex'],
-      workspaceHandleRoutes,
       deftyUserId: DEFTY_USER_ID,
       deftyProviderReady: true,
     });
     assert.equal(unboundChatGpt.kind, 'unbound');
     assert.equal(unboundChatGpt.handle, 'chatgpt');
-    assert.match(unboundChatGpt.guidance, /Personal AI connections/i);
-    assert.match(unboundChatGpt.guidance, /not set up/i);
+    assert.match(unboundChatGpt.guidance, /not connected/i);
+    assert.match(unboundChatGpt.guidance, /Personal AI connections \(MCP\)/i);
+    assert.match(unboundChatGpt.guidance, /Connected Agent/i);
+    assert.doesNotMatch(unboundChatGpt.guidance, /workspace route|Settings -> AI/i);
 
-    // 3. Explicit non-colliding workspace route clearly identifies itself as Defty · <model>.
-    const explicitGemini = resolveMentionHandleDestination({
-      handle: '@gemini',
-      activeEmployees: [],
+    // 3. Explicit @defty resolves to Defty.
+    const explicitDefty = resolveMentionHandleDestination({
+      handle: '@defty',
+      activeEmployees: [claudeEmployee],
       humanNames: ['Alex'],
-      workspaceHandleRoutes,
       deftyUserId: DEFTY_USER_ID,
       deftyProviderReady: true,
     });
-    assert.equal(explicitGemini.kind, 'workspace_route');
-    assert.equal(explicitGemini.routedVia, 'defty');
-    assert.equal(explicitGemini.label, 'Defty · google/gemini-2.5-pro');
+    assert.equal(explicitDefty.kind, 'defty');
+    assert.equal(explicitDefty.userId, DEFTY_USER_ID);
+    assert.equal(explicitDefty.label, 'Defty');
 
     // 4. Missing reasoning provider yields honest role-aware guidance without silent substitution.
     const adminGuidance = formatProviderUnavailableReply({ role: 'admin', provider: 'anthropic' });

@@ -16,8 +16,8 @@ const DEFTY_HANDLE_TOKENS = new Set(['defty', 'deft', 'agent']);
  * Returns true when plain chat text (outside fenced/inline code and structured
  * mention markup) explicitly addresses a `@handle` other than Defty's own
  * aliases (`@defty`, `@deft`, `@agent`). Used to suppress implicit Defty
- * thread follow-up when a user addresses an unavailable or rollback-disabled
- * handle like `@claude` or `@chatgpt`.
+ * thread follow-up when a user addresses an unconnected or other-agent handle
+ * like `@claude` or `@chatgpt`.
  */
 export function hasExplicitNonDeftyHandleMention(content: string): boolean {
   const withoutCode = content
@@ -51,64 +51,9 @@ export interface ThreadFollowInput {
 export interface ThreadFollowContext {
   deftyUserId: string;
   authorIsHuman: boolean;
-  latest: { userId: string; createdAt: Date; metadata?: unknown; routedHandle?: string | null } | null;
+  latest: { userId: string; createdAt: Date; metadata?: unknown } | null;
   pending: { requesterId: string; createdAt: Date; resolvedAt: unknown } | null;
   participantFirstNames?: string[];
-}
-
-/**
- * Extracts a normalized workspace route handle (e.g. `claude`, `chatgpt`) from
- * a Defty message's metadata, or `null` if the reply used default Defty.
- */
-export function extractRoutedHandleFromMetadata(metadata: unknown): string | null {
-  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
-  const record = metadata as Record<string, unknown>;
-  const direct = typeof record.routed_handle === 'string' ? record.routed_handle.trim().toLowerCase() : '';
-  if (direct) return direct;
-  const nested = record.agent_run_details;
-  if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
-    const nestedHandle = (nested as Record<string, unknown>).routed_handle;
-    if (typeof nestedHandle === 'string' && nestedHandle.trim()) {
-      return nestedHandle.trim().toLowerCase();
-    }
-  }
-  return null;
-}
-
-/**
- * Looks up the latest non-deleted Defty message in a thread and returns its
- * routed handle (`routed_handle`) when that thread is bound to a workspace
- * handle route, or `null` if the latest Defty turn used default Defty (or no
- * Defty turn exists yet).
- */
-export async function resolveThreadRoutedHandle(
-  orgId: string,
-  spaceId: string,
-  parentId: string,
-  executor: Pick<CoreDatabaseTransaction, 'select'> = db,
-): Promise<string | null> {
-  if (!orgId || !spaceId || !parentId) return null;
-  const [defty] = await executor
-    .select({ id: users.id })
-    .from(users)
-    .where(eq(users.email, DEFTY_EMAIL))
-    .limit(1);
-  if (!defty) return null;
-
-  const [latestDefty] = await executor
-    .select({ metadata: messages.metadata })
-    .from(messages)
-    .where(and(
-      eq(messages.org_id, orgId),
-      eq(messages.space_id, spaceId),
-      eq(messages.user_id, defty.id),
-      eq(messages.is_deleted, false),
-      or(eq(messages.id, parentId), eq(messages.parent_id, parentId)),
-    ))
-    .orderBy(desc(messages.created_at), desc(messages.id))
-    .limit(1);
-
-  return extractRoutedHandleFromMetadata(latestDefty?.metadata);
 }
 
 interface ThreadFollowDependencies {
@@ -130,7 +75,7 @@ export async function shouldFollowThread(
   if (isAgentSilentNotice(input.notice)) return false;
   const context = await (dependencies.loadContext ?? loadThreadFollowContext)(input);
   if (!context || !context.authorIsHuman || context.deftyUserId === input.authorId) return false;
-  // A reply addressed to a different employee, an unavailable/disabled @handle,
+  // A reply addressed to a different employee, an unconnected `@handle`,
   // or to @here / @all belongs to that target rather than implicit Defty follow-up.
   const mentioned = parseMentions(input.content);
   if (mentioned.here || mentioned.all || mentioned.userIds.some(id => id !== context.deftyUserId)) return false;
@@ -201,7 +146,6 @@ export async function loadThreadFollowContext(
         userId: latest.userId,
         createdAt: latest.createdAt,
         metadata: latest.metadata,
-        routedHandle: extractRoutedHandleFromMetadata(latest.metadata),
       }
       : null,
     pending, participantFirstNames: participants.flatMap(({ name }) => {

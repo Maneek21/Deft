@@ -9,6 +9,14 @@
 >
 > **Personal connection boundary:** A Personal MCP token or OAuth grant acts strictly when you invoke Deft from your own AI client. It never creates an inbound `@mention` listener (such as `@chatgpt`, `@claude`, or a shared workspace employee) inside Deft.
 
+## Product Model: Three Clean Primitives
+
+Deft separates personal pull access, connected external agents, and built-in workspace AI into three explicit primitives:
+
+1. **Personal MCP pull apps (`/api/mcp/v1`):** Your own AI apps (Claude Desktop, Claude Code, ChatGPT, Cursor / Grok Build, T3 Code, or custom Streamable HTTP clients) connect using your own AI plan and act strictly as you — zero workspace API keys required. Quick setup defaults to the compact `?profile=core` URL while `?profile=work` and `?profile=full` remain available in **Connection diagnostics & advanced URLs**.
+2. **Connected Agent seats (`@deft/agent-bridge` + `deft.agent_channel.v2`):** External agents running on your own runtime (such as `@claude`, `@chatgpt`, or custom team runtimes) connect via `@deft/agent-bridge` and employee MCP credentials so they genuinely reply in Deft channels and tasks as themselves. New connected agents default to **Private** sharing and stay governed by employee trust, sharing scope, and approval policies.
+3. **Workspace AI (`@defty`):** Deft's built-in workspace assistant powered by optional workspace-configured LLM providers. Core workspace flows, personal MCP connections, and connected external agents all work without configuring workspace LLM keys.
+
 ## 1. Personal MCP Client Routes (`/api/mcp/v1`)
 
 | # | Client Route | Transport / Auth Surface | Server Contract & Automated Tests | Live External HTTPS Client Qualification (Read / Write) |
@@ -55,13 +63,12 @@ Shared Agent Channel v2 capabilities maintained in `v0.3.0-preview.171`:
 - Single-flight claims, renewable leases, fencing tokens, terminal outcomes, unified manual and Channel v2 work leases, identity-bound MCP, private channel-test reply targets, repeat-assignment revision tracking, and runtime reconciliation/attestation.
 - Schema head remains `0.3.0-preview.170.1`; existing Channel v2 tables require no migration from `v0.3.0-preview.170`.
 
-## 3. Independent Rollback Flags
+## 3. Feature & Rollback Flags
 
-Each new capability family in `v0.3.0-preview.171` can be turned off independently via environment variable (`false`, `0`, or `off`) without affecting ordinary chat, tasks, documents, or standard approval flows:
+Each capability family in `v0.3.0-preview.171` is controlled independently via environment variable (`true`/`1`/`on` or `false`/`0`/`off`) without affecting ordinary chat, tasks, documents, or standard approval flows:
 
-| Environment Variable | Default | Effect when set to `false` (`0` / `off`) |
+| Environment Variable | Default | Behaviour |
 | --- | --- | --- |
-| `DEFT_MCP_COMPACT_PROFILES` | `true` (enabled) | Disables `?profile=core` and `?profile=work` compact tool narrowing on `/api/mcp/v1`; requests degrade cleanly to `full` without expanding token permissions. |
-| `DEFT_HANDLE_ROUTE_ALIASES` | `true` (enabled) | Skips workspace `@claude` and `@chatgpt` handle route aliases while leaving ordinary chat mentions, `@defty`, and active agent employees untouched. |
-| `DEFT_AGENT_THREAD_FOLLOW` | `true` (enabled) | Suppresses implicit single-employee thread follow-up wakes on unaddressed thread replies while explicit `@mentions` continue unchanged. |
-| `DEFT_EXTERNAL_DECISION_CARDS` | `true` (enabled) | Blocks creation of new 4-state voluntary external decision proposal cards (`Accepted`, `Authorized`, `Reported`, `Verified`) while existing in-flight decisions remain visible and settleable and standard workspace approvals continue working normally. |
+| `DEFT_MCP_COMPACT_PROFILES` | `true` (default ON) | Enables `?profile=core` and `?profile=work` compact tool narrowing on `/api/mcp/v1`. When set to `false` (`0` / `off`), requests degrade cleanly to `full` without expanding token permissions. |
+| `DEFT_AGENT_THREAD_FOLLOW` | `true` (default ON) | Enables implicit single-employee thread follow-up wakes on unaddressed thread replies. When set to `false` (`0` / `off`), suppresses implicit follow-ups while explicit `@mentions` continue unchanged. |
+| `DEFT_EXTERNAL_DECISION_CARDS` | `false` (default OFF / opt-in) | Opt-in gate for 4-state voluntary external decision proposal cards (`Accepted`, `Authorized`, `Reported`, `Verified`). Off by default; set to `true` (`1` / `on`) to allow creation of new voluntary external decision proposal cards while existing in-flight decisions remain visible and settleable and standard workspace approvals continue working normally. |

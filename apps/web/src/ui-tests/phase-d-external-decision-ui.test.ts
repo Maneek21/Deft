@@ -453,6 +453,16 @@ test('production call sites import and render ExternalDecisionCard and WorkRecor
     /expected_version:\s*record\.version/,
     'task-detail.tsx must forward record.version as expected_version on handoff mutations',
   );
+  assert.match(
+    taskDetailSource,
+    /const WORK_RECORD_HANDOFF_UI_ENABLED\s*=\s*process\.env\.NEXT_PUBLIC_FEATURE_WORK_RECORD_HANDOFF\s*===\s*'true';/,
+    'task-detail.tsx must gate work-record handoff UI behind opt-in NEXT_PUBLIC_FEATURE_WORK_RECORD_HANDOFF',
+  );
+  assert.match(
+    taskDetailSource,
+    /\{WORK_RECORD_HANDOFF_UI_ENABLED\s*&&[\s\S]*?<TaskWorkRecordHandoffSection\b/,
+    'task-detail.tsx must only mount TaskWorkRecordHandoffSection when WORK_RECORD_HANDOFF_UI_ENABLED is true',
+  );
 
   // Verify redacted handoff_history (revoked_source_ids: [], revoked_source_count: 2) still surfaces count cleanly.
   const redactedModel = workRecordHandoffModelFromApi({

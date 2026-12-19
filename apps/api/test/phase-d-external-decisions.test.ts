@@ -4,7 +4,7 @@
  *
  * Pure zero-DB unit tests using the in-memory store.
  */
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,7 +34,18 @@ import {
 } from '../src/lib/external-decisions.js';
 import { isInterruptedApproval } from '../src/lib/agent-action-execution-lease.js';
 import { shouldSkipGenericApprovalResolution } from '../src/lib/agent-approval-resolver.js';
+import { isExternalDecisionCardsEnabled } from '../src/lib/agent-rollout-flags.js';
 import type { ToolContext } from '../src/lib/mcp-tools/types.js';
+
+let prevExternalDecisionCardsFlag: string | undefined;
+before(() => {
+  prevExternalDecisionCardsFlag = process.env.DEFT_EXTERNAL_DECISION_CARDS;
+  process.env.DEFT_EXTERNAL_DECISION_CARDS = 'true';
+});
+after(() => {
+  if (prevExternalDecisionCardsFlag === undefined) delete process.env.DEFT_EXTERNAL_DECISION_CARDS;
+  else process.env.DEFT_EXTERNAL_DECISION_CARDS = prevExternalDecisionCardsFlag;
+});
 
 const libDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/lib');
 
@@ -1721,4 +1732,149 @@ test('M4 strict freshness: target-ref-only decisions require snapshot under requ
   });
   assert.equal(matchingSnapshot.fresh, true);
   assert.equal(matchingSnapshot.verification_mode, 'snapshot_verified');
+});
+
+test('default env (DEFT_EXTERNAL_DECISION_CARDS unset) refuses new proposals while keeping existing in-flight decisions settleable', async () => {
+  const { clock, deps } = makeHarness();
+  const expiresAt = '2026-06-01T15:00:00.000Z';
+
+  // Create two in-flight decisions while explicitly enabled (test suite default).
+  const inFlightComplete = await createExternalDecisionProposal(
+    {
+      orgId: 'org_acme',
+      employeeId: 'emp_marketing',
+      employeeSlug: 'marketing-agent',
+      proposal: {
+        external_system: 'mailchimp',
+        external_operation: 'send_campaign',
+        summary: 'In-flight campaign before flag defaults OFF',
+        target_ref: 'mailchimp:camp_default_off_1',
+        target_version: 'v1',
+        expires_at: expiresAt,
+      },
+    },
+    deps,
+  );
+  assert.equal(inFlightComplete.ok, true);
+
+  const inFlightReject = await createExternalDecisionProposal(
+    {
+      orgId: 'org_acme',
+      employeeId: 'emp_marketing',
+      employeeSlug: 'marketing-agent',
+      proposal: {
+        external_system: 'mailchimp',
+        external_operation: 'send_campaign',
+        summary: 'In-flight campaign to reject when flag defaults OFF',
+        target_ref: 'mailchimp:camp_default_off_2',
+        target_version: 'v1',
+        expires_at: expiresAt,
+      },
+    },
+    deps,
+  );
+  assert.equal(inFlightReject.ok, true);
+
+  const saved = process.env.DEFT_EXTERNAL_DECISION_CARDS;
+  delete process.env.DEFT_EXTERNAL_DECISION_CARDS;
+  try {
+    // Unset env defaults OFF.
+    assert.equal(isExternalDecisionCardsEnabled(), false);
+
+    // New proposal creation is refused with FEATURE_DISABLED.
+    const refused = await createExternalDecisionProposal(
+      {
+        orgId: 'org_acme',
+        employeeId: 'emp_marketing',
+        employeeSlug: 'marketing-agent',
+        proposal: {
+          external_system: 'mailchimp',
+          external_operation: 'send_campaign',
+          summary: 'Should be refused by default OFF flag',
+          target_ref: 'mailchimp:camp_default_off_blocked',
+          target_version: 'v1',
+          expires_at: expiresAt,
+        },
+      },
+      deps,
+    );
+    assert.equal(refused.ok, false);
+    assert.equal(refused.code, 'FEATURE_DISABLED');
+
+    // MCP wrapper also refuses new proposals when unset.
+    const toolRes = await requestExternalDecisionTool(
+      {
+        external_system: 'mailchimp',
+        external_operation: 'send_campaign',
+        summary: 'Blocked via MCP when flag unset',
+        target_ref: 'mailchimp:camp_default_off_blocked_mcp',
+        target_version: 'v1',
+        expires_at: expiresAt,
+      },
+      makeToolContext(),
+      deps,
+    );
+    assert.equal(toolRes.isError, true);
+    const parsed = JSON.parse(toolRes.content[0]!.text) as { ok: boolean; code: string };
+    assert.equal(parsed.ok, false);
+    assert.equal(parsed.code, 'FEATURE_DISABLED');
+
+    // Existing in-flight decisions remain fully settleable (authorize -> report -> verify, and reject).
+    clock.advanceMs(60_000);
+    const auth = await authorizeExternalDecision(
+      {
+        orgId: 'org_acme',
+        decisionId: inFlightComplete.decision.decision_id,
+        actorUserId: 'user_reviewer',
+        liveSnapshot: { target_ref: 'mailchimp:camp_default_off_1', target_version: 'v1' },
+      },
+      deps,
+    );
+    assert.equal(auth.ok, true);
+    assert.equal(auth.state, 'authorized');
+
+    const rep = await reportExternalDecisionOutcome(
+      {
+        orgId: 'org_acme',
+        employeeId: 'emp_marketing',
+        employeeSlug: 'marketing-agent',
+        report: {
+          decision_id: inFlightComplete.decision.decision_id,
+          outcome_status: 'reported',
+          external_id: 'mc_default_off_1',
+          live_snapshot: { target_ref: 'mailchimp:camp_default_off_1', target_version: 'v1' },
+        },
+      },
+      deps,
+    );
+    assert.equal(rep.ok, true);
+    assert.equal(rep.state, 'reported');
+
+    const ver = await verifyExternalDecisionOutcome(
+      {
+        orgId: 'org_acme',
+        decisionId: inFlightComplete.decision.decision_id,
+        verifiedByUserId: 'user_operator',
+        verificationSource: 'mailchimp_log',
+      },
+      deps,
+    );
+    assert.equal(ver.ok, true);
+    assert.equal(ver.state, 'verified');
+
+    const rej = await rejectExternalDecision(
+      {
+        orgId: 'org_acme',
+        decisionId: inFlightReject.decision.decision_id,
+        actorUserId: 'user_reviewer',
+        reason: 'Settled while flag unset',
+      },
+      deps,
+    );
+    assert.equal(rej.ok, true);
+    assert.equal(rej.state, 'rejected');
+  } finally {
+    if (saved === undefined) delete process.env.DEFT_EXTERNAL_DECISION_CARDS;
+    else process.env.DEFT_EXTERNAL_DECISION_CARDS = saved;
+  }
 });

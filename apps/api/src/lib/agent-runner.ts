@@ -13,7 +13,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { db } from './db.js';
 import { orgs, agentMemory, wikiPages } from '@deft/db/schema';
 import { eq, and, or, desc, sql } from 'drizzle-orm';
-import { resolveReasonProvider, getOrgAIConfig, type KeyedAiProvider, type ModelRoute } from './org-ai-config.js';
+import { resolveReasonProvider, getOrgAIConfig, type KeyedAiProvider } from './org-ai-config.js';
 import { createAgentMessage } from './agent-llm.js';
 import { modelForCall } from './anthropic-model.js';
 import { llm } from './llm.js';
@@ -393,10 +393,6 @@ export async function runAgentQuery(params: {
    * (lib/document-edit-landing.ts askerRequestedDirect). Null or absent: none.
    */
   askerMessageText?: string | null;
-  /** Optional explicit workspace handle route (e.g. `claude`, `chatgpt`) routed via Defty. */
-  routedHandle?: string;
-  /** Explicit model route override for the handle route; resolves only this provider/model with no silent fallback. */
-  modelRouteOverride?: ModelRoute;
 }): Promise<{
   text: string;
   citations: any[];
@@ -439,24 +435,9 @@ export async function runAgentQuery(params: {
   const { content, orgId, userId, orgName, conversationHistory, mode = 'chat_mention', systemPromptOverride, agentEmployeeId } = params;
 
   // BYOK — resolve the org's chosen reasoning provider (anthropic | openai |
-  // openrouter | ollama) with env fallback. When an explicit handle route
-  // override is provided, resolve ONLY that provider/model and fail closed
-  // if it has no usable credential or is refused — never fall back.
-  const reasonProvider = params.modelRouteOverride
-    ? await resolveReasonProvider(orgId, params.modelRouteOverride)
-    : await resolveReasonProvider(orgId);
-  if (params.modelRouteOverride) {
-    const ollamaMissingBaseUrl = reasonProvider.provider === 'ollama' && !reasonProvider.baseUrl?.trim();
-    const keyedMissingKey = reasonProvider.provider !== 'ollama' && !reasonProvider.apiKey.trim();
-    if (ollamaMissingBaseUrl || keyedMissingKey) {
-      const handlePrefix = params.routedHandle ? `@${params.routedHandle} route ` : '';
-      throw new Error(
-        ollamaMissingBaseUrl
-          ? `${handlePrefix}ollama provider not configured (no usable Ollama endpoint)`
-          : `${handlePrefix}${reasonProvider.provider} API key not configured (org or env)`,
-      );
-    }
-  } else if (!reasonProvider.apiKey.trim() && reasonProvider.provider !== 'ollama') {
+  // openrouter | ollama) with env fallback.
+  const reasonProvider = await resolveReasonProvider(orgId);
+  if (!reasonProvider.apiKey.trim() && reasonProvider.provider !== 'ollama') {
     throw new Error(`${reasonProvider.provider} API key not configured (org or env)`);
   }
 

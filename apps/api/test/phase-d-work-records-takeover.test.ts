@@ -1732,23 +1732,34 @@ describe('Phase D Astra 6.3 security & correctness regressions (B3, M1, M2, M3, 
     };
 
     const createReportedDecision = async (keySuffix: string): Promise<string> => {
-      const created = await createExternalDecisionProposal(
-        {
-          orgId: ORG_A,
-          employeeId: EMP_A,
-          employeeSlug: 'primary-worker',
-          proposal: {
-            external_system: 'email',
-            external_operation: 'send_release',
-            summary: 'Send release note',
-            target_ref: 'email:release:1',
-            target_version: 'v1',
-            expires_at: '2026-12-18T18:00:00.000Z',
-            idempotency_key: `key-${keySuffix}`,
+      const prevFlag = process.env.DEFT_EXTERNAL_DECISION_CARDS;
+      process.env.DEFT_EXTERNAL_DECISION_CARDS = 'true';
+      let created;
+      try {
+        created = await createExternalDecisionProposal(
+          {
+            orgId: ORG_A,
+            employeeId: EMP_A,
+            employeeSlug: 'primary-worker',
+            proposal: {
+              external_system: 'email',
+              external_operation: 'send_release',
+              summary: 'Send release note',
+              target_ref: 'email:release:1',
+              target_version: 'v1',
+              expires_at: '2026-12-18T18:00:00.000Z',
+              idempotency_key: `key-${keySuffix}`,
+            },
           },
-        },
-        externalDeps,
-      );
+          externalDeps,
+        );
+      } finally {
+        if (prevFlag === undefined) {
+          delete process.env.DEFT_EXTERNAL_DECISION_CARDS;
+        } else {
+          process.env.DEFT_EXTERNAL_DECISION_CARDS = prevFlag;
+        }
+      }
       assert.equal(created.ok, true);
       const decisionId = created.decision.decision_id;
 

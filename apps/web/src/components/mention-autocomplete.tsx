@@ -15,6 +15,7 @@ export type MentionMember = {
   avatar_url: string | null;
   kind?: 'human' | 'agent' | 'system';
   agent_slug?: string | null;
+  handle_aliases?: string[] | null;
   agent_wake_mode?: string | null;
   agent_is_active?: boolean | null;
   agent_runtime_kind?: string | null;
@@ -22,52 +23,28 @@ export type MentionMember = {
 
 type Member = MentionMember;
 
-type ApiMember = Omit<Member, 'avatar_url'> & { avatar_url?: string | null; avatar?: string | null };
-
-export type WorkspaceHandleRouteSummary = {
-  handle: string;
-  provider: string;
-  model: string | null;
-  label: string;
-  available: boolean;
-  unavailable_reason?: string | null;
-  defty_user_id: string | null;
+type ApiMember = Omit<Member, 'avatar_url'> & {
+  avatar_url?: string | null;
+  avatar?: string | null;
+  agent_handle_aliases?: string[] | null;
 };
 
 const COMMON_UNBOUND_AI_HANDLES = ['claude', 'chatgpt'] as const;
 
-function formatProviderLabel(provider: string): string {
-  switch (provider.trim().toLowerCase()) {
-    case 'anthropic':
-      return 'Anthropic';
-    case 'openai':
-      return 'OpenAI';
-    case 'openrouter':
-      return 'OpenRouter';
-    case 'ollama':
-      return 'Ollama';
-    default:
-      return provider;
-  }
+function normalizeHandleToken(raw: string | null | undefined): string {
+  return typeof raw === 'string' ? raw.trim().replace(/^@+/, '').toLowerCase() : '';
 }
 
-export function workspaceRouteSubtitle(route: WorkspaceHandleRouteSummary): string {
-  const providerLabel = formatProviderLabel(route.provider);
-  const model = route.model?.trim();
-  return model ? `${providerLabel} · ${model}` : route.label || providerLabel;
-}
-
-export function workspaceRouteAvailabilityLabel(route: WorkspaceHandleRouteSummary): string {
-  if (route.available) return 'Ready';
-  if (route.unavailable_reason?.toLowerCase().includes('ollama')) return 'Needs URL';
-  if (route.unavailable_reason?.toLowerCase().includes('unavailable')) return 'Unavailable';
-  return 'Needs key';
+function normalizedMemberAliases(member: MentionMember): string[] {
+  if (!Array.isArray(member.handle_aliases)) return [];
+  return member.handle_aliases
+    .map((alias) => normalizeHandleToken(alias))
+    .filter((alias) => alias.length > 0);
 }
 
 export type MentionPickerModel = {
   humans: MentionMember[];
   agents: MentionMember[];
-  workspaceRoutes: WorkspaceHandleRouteSummary[];
   matchingGroups: MentionGroup[];
   specialOptions: Array<{ id: 'here' | 'all'; name: 'here' | 'all' }>;
   unboundAiHandle: (typeof COMMON_UNBOUND_AI_HANDLES)[number] | null;
@@ -75,71 +52,31 @@ export type MentionPickerModel = {
 };
 
 /**
- * Pure option-builder for the mention picker. Guarantees the picker agrees with
- * workspace `@handle` routing precedence:
- * 1. Human members and active agent employees always take precedence over any
- *    configured workspace handle route with the same handle.
- * 2. Configured workspace handle routes appear as selectable options (never as
- *    "not set up" warnings) outside `peopleOnly` contexts.
- * 3. Unconfigured `@claude`/`@chatgpt` handles still show honest setup guidance.
+ * Pure option-builder for the mention picker. Matches people and connected
+ * agents (by name, slug, and handle_aliases) and shows honest setup guidance
+ * when typing `@claude` or `@chatgpt` without a matching member or connected
+ * agent employee.
  */
 export function buildMentionPickerModel(params: {
   query: string;
   members: MentionMember[];
   groups?: MentionGroup[];
-  handleRoutes?: WorkspaceHandleRouteSummary[];
   peopleOnly?: boolean;
   noBroadcast?: boolean;
 }): MentionPickerModel {
-  const lowerQuery = params.query.toLowerCase();
+  const lowerQuery = params.query.trim().replace(/^@+/, '').toLowerCase();
   const peopleOnly = Boolean(params.peopleOnly);
   const noBroadcast = Boolean(params.noBroadcast);
 
   const filtered = params.members.filter((m) =>
     m.name.toLowerCase().includes(lowerQuery)
-    || (m.agent_slug?.toLowerCase().includes(lowerQuery) ?? false),
+    || (m.agent_slug?.toLowerCase().includes(lowerQuery) ?? false)
+    || normalizedMemberAliases(m).some((alias) => alias.includes(lowerQuery)),
   );
 
-  // Partition by kind: humans first, agents second (incl. Defty + BYOA), workspace routes, groups, special last.
+  // Partition by kind: humans first, agents second (incl. Defty + connected agents), groups, special last.
   const humans = filtered.filter((m) => m.kind !== 'agent');
   const agents = filtered.filter((m) => m.kind === 'agent');
-
-  const collidingHandles = new Set<string>();
-  for (const member of params.members) {
-    if (member.kind !== 'agent') {
-      const nameKey = member.name.trim().toLowerCase();
-      if (nameKey) collidingHandles.add(nameKey);
-    } else if (member.agent_is_active !== false) {
-      const nameKey = member.name.trim().toLowerCase();
-      if (nameKey) collidingHandles.add(nameKey);
-      const slugKey = member.agent_slug?.trim().toLowerCase();
-      if (slugKey) collidingHandles.add(slugKey);
-    }
-  }
-
-  const seenRouteHandles = new Set<string>();
-  const configuredRouteHandles = new Set<string>();
-  const workspaceRoutes: WorkspaceHandleRouteSummary[] = [];
-
-  if (!peopleOnly && Array.isArray(params.handleRoutes)) {
-    for (const route of params.handleRoutes) {
-      const handle = route.handle?.trim().toLowerCase();
-      if (!handle || seenRouteHandles.has(handle)) continue;
-      seenRouteHandles.add(handle);
-      configuredRouteHandles.add(handle);
-      if (collidingHandles.has(handle)) continue;
-
-      const subtitle = workspaceRouteSubtitle(route).toLowerCase();
-      const matches =
-        handle.includes(lowerQuery)
-        || route.label.toLowerCase().includes(lowerQuery)
-        || route.provider.toLowerCase().includes(lowerQuery)
-        || subtitle.includes(lowerQuery);
-      if (matches) {
-        workspaceRoutes.push({ ...route, handle });
-      }
-    }
-  }
 
   const matchingGroups = peopleOnly ? [] : matchingMentionGroups(params.groups ?? [], params.query);
 
@@ -147,9 +84,11 @@ export function buildMentionPickerModel(params: {
     ? COMMON_UNBOUND_AI_HANDLES.find(
       (handle) =>
         handle.startsWith(lowerQuery)
-        && !configuredRouteHandles.has(handle)
         && !params.members.some(
-          (m) => m.name.trim().toLowerCase() === handle || m.agent_slug?.trim().toLowerCase() === handle,
+          (m) =>
+            normalizeHandleToken(m.name) === handle
+            || normalizeHandleToken(m.agent_slug) === handle
+            || normalizedMemberAliases(m).includes(handle),
         ),
     ) ?? null
     : null;
@@ -159,17 +98,8 @@ export function buildMentionPickerModel(params: {
     : broadcastMentionOptions(params.query, { directMessage: noBroadcast })
       .map((name) => ({ id: name, name }));
 
-  // Workspace handle routes insert plain `@handle ` (via the group selection shape
-  // handled by `mentionSelectionContent`), so the composer draft stays readable
-  // and `normalizeChatMentions` routes the handle server-side without fake UUIDs.
   const allOptions: MentionSelection[] = [
     ...[...humans, ...agents].map((member) => ({ type: 'person' as const, id: member.id, name: member.name })),
-    ...workspaceRoutes.map((route) => ({
-      type: 'group' as const,
-      id: `route:${route.handle}`,
-      name: route.label,
-      handle: route.handle,
-    })),
     ...matchingGroups.map((group) => ({ ...group, type: 'group' as const })),
     ...specialOptions.map((option) => ({ ...option, type: 'person' as const })),
   ];
@@ -177,7 +107,6 @@ export function buildMentionPickerModel(params: {
   return {
     humans,
     agents,
-    workspaceRoutes,
     matchingGroups,
     specialOptions,
     unboundAiHandle,
@@ -217,7 +146,6 @@ type Props = {
   /** Optional pre-seeded data (used by server-rendered tests; normal clients fetch live). */
   initialMembers?: MentionMember[];
   initialGroups?: MentionGroup[];
-  initialHandleRoutes?: WorkspaceHandleRouteSummary[];
 };
 
 /** The gap between the composer and the list (mt-1 or mb-1), and the list's tallest (max-h-[240px]). */
@@ -274,6 +202,11 @@ function normalizeMembers(list: ApiMember[]): Member[] {
     avatar_url: member.avatar_url ?? member.avatar ?? null,
     kind: member.kind,
     agent_slug: member.agent_slug ?? null,
+    handle_aliases: Array.isArray(member.handle_aliases)
+      ? member.handle_aliases
+      : Array.isArray(member.agent_handle_aliases)
+        ? member.agent_handle_aliases
+        : null,
     agent_wake_mode: member.agent_wake_mode ?? null,
     agent_is_active: member.agent_is_active ?? null,
     agent_runtime_kind: member.agent_runtime_kind ?? null,
@@ -294,12 +227,10 @@ export function MentionAutocomplete({
   placement = 'above',
   initialMembers,
   initialGroups,
-  initialHandleRoutes,
 }: Props) {
   const deftyUserId = useDeftyUserId();
   const [members, setMembers] = useState<Member[]>(() => initialMembers ?? []);
   const [groups, setGroups] = useState<MentionGroup[]>(() => (peopleOnly ? [] : (initialGroups ?? [])));
-  const [handleRoutes, setHandleRoutes] = useState<WorkspaceHandleRouteSummary[]>(() => (peopleOnly ? [] : (initialHandleRoutes ?? [])));
   const sessionRef = useRef(api.getAccessToken());
   const [selectedIndex, setSelectedIndex] = useState(0);
   const ref = useRef<HTMLDivElement>(null);
@@ -311,9 +242,6 @@ export function MentionAutocomplete({
     const session = api.getAccessToken();
     sessionRef.current = session;
     const current = () => active && isSameWebSession(session, api.getAccessToken());
-    if (peopleOnly) {
-      setHandleRoutes([]);
-    }
     async function load() {
       try {
         const res = await api.get('/api/members');
@@ -323,9 +251,6 @@ export function MentionAutocomplete({
           const normalized = normalizeMembers(list);
           if (current()) {
             setMembers(normalized);
-            if (!peopleOnly && Array.isArray(data?.handle_routes)) {
-              setHandleRoutes(data.handle_routes);
-            }
           }
         }
       } catch {
@@ -343,23 +268,9 @@ export function MentionAutocomplete({
         // Member selection remains available when group discovery fails.
       }
     }
-    async function loadHandleRoutes() {
-      try {
-        const res = await api.get('/api/members/handle-routes');
-        if (res.ok) {
-          const data = await res.json();
-          if (current() && Array.isArray(data?.handle_routes)) {
-            setHandleRoutes(data.handle_routes);
-          }
-        }
-      } catch {
-        // Member selection remains available when workspace route discovery fails.
-      }
-    }
     void load();
     if (!peopleOnly) {
       void loadGroups();
-      void loadHandleRoutes();
     }
     return () => { active = false; };
   }, [peopleOnly]);
@@ -367,7 +278,6 @@ export function MentionAutocomplete({
   const {
     humans,
     agents,
-    workspaceRoutes,
     matchingGroups,
     specialOptions,
     unboundAiHandle,
@@ -376,7 +286,6 @@ export function MentionAutocomplete({
     query,
     members,
     groups,
-    handleRoutes,
     peopleOnly,
     noBroadcast,
   });
@@ -478,7 +387,7 @@ export function MentionAutocomplete({
       ref={ref}
       data-placement={side}
       data-dock-popup=""
-      className={`absolute ${side === 'below' ? 'top-full mt-1' : 'bottom-full mb-1'} left-0 w-[260px] max-w-full max-h-[240px] overflow-y-auto deft-menu-surface p-1 z-30`}
+      className={`absolute ${side === 'below' ? 'top-full mt-1' : 'bottom-full mb-1'} left-0 ${unboundAiHandle ? 'w-[300px]' : 'w-[260px]'} max-w-full max-h-[240px] overflow-y-auto deft-menu-surface p-1 z-30`}
       style={{
         ...(maxHeight !== undefined ? { maxHeight } : {}),
         // It grows from the edge of the box it belongs to (motion 170).
@@ -497,7 +406,7 @@ export function MentionAutocomplete({
           <span className="min-w-0 truncate">{member.name}</span>
         </button>
       ))}
-      {(agents.length > 0 || workspaceRoutes.length > 0) && humans.length > 0 && (
+      {agents.length > 0 && humans.length > 0 && (
         <div className="mx-2 my-1 h-px" style={{ background: 'var(--ghost-border)' }} />
       )}
       {agents.map((agent, i) => {
@@ -530,80 +439,47 @@ export function MentionAutocomplete({
           </button>
         );
       })}
-      {workspaceRoutes.length > 0 && (
-        <>
-          {agents.length > 0 && (
-            <div className="mx-2 my-1 h-px" style={{ background: 'var(--ghost-border)' }} />
-          )}
-          <div
-            className="px-2 pt-1 pb-0.5 text-[11px] font-medium"
-            style={{ color: 'var(--on-surface-variant)' }}
-          >
-            Workspace AI routes
-          </div>
-          {workspaceRoutes.map((route, i) => {
-            const idx = humans.length + agents.length + i;
-            const subtitle = workspaceRouteSubtitle(route);
-            const availability = workspaceRouteAvailabilityLabel(route);
-            return (
-              <button
-                key={`route:${route.handle}`}
-                data-workspace-route={route.handle}
-                onClick={() => select({ type: 'group', id: `route:${route.handle}`, name: route.label, handle: route.handle })}
-                type="button"
-                className={optionClass(selectedIndex === idx)}
-                onMouseEnter={() => setSelectedIndex(idx)}
-              >
-                <div
-                  className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full"
-                  style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}
-                >
-                  <AtSign size={12} strokeWidth={1.5} aria-hidden="true" />
-                </div>
-                <span className="min-w-0">
-                  <span className="block truncate">@{route.handle}</span>
-                  <span className="block truncate text-[11px] font-normal leading-4" style={{ color: 'var(--outline)' }}>
-                    {subtitle}
-                  </span>
-                </span>
-                <span
-                  className="ml-auto flex-shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-medium"
-                  title={route.unavailable_reason ?? undefined}
-                  style={{
-                    background: 'var(--surface-container-high)',
-                    color: route.available ? 'var(--primary)' : 'var(--on-surface-variant)',
-                  }}
-                >
-                  {availability}
-                </span>
-              </button>
-            );
-          })}
-        </>
-      )}
       {unboundAiHandle && (
         <div
-          className="mx-1 my-1 rounded-md px-2 py-1.5 text-[12px] leading-snug"
+          data-unbound-ai-guidance={unboundAiHandle}
+          className="mx-1 my-1 rounded-md p-2 text-[12px] leading-snug space-y-1.5"
           style={{ background: 'var(--surface-container)', color: 'var(--on-surface-variant)' }}
         >
           <p className="font-medium" style={{ color: 'var(--on-surface)' }}>
-            @{unboundAiHandle} is not set up to answer inside Deft
+            @{unboundAiHandle} isn&apos;t connected as a workspace agent yet.
           </p>
-          <p className="mt-0.5 text-[11px]">
-            Use Deft from your own app via{' '}
-            <Link href="/settings/mcp-access" className="underline" onClick={onClose}>
-              Personal AI connections
-            </Link>{' '}
-            (does not listen for @mentions here), or ask an admin in{' '}
-            <Link href="/settings/ai" className="underline" onClick={onClose}>
-              Settings &rarr; AI
+          <div className="space-y-1">
+            <Link
+              href="/settings/mcp-access"
+              onClick={onClose}
+              className="block rounded-md px-2 py-1.5 no-underline transition-colors hover:bg-[var(--surface-container-high)]"
+              style={{ border: '1px solid var(--ghost-border)' }}
+            >
+              <span className="block text-[12px] font-medium" style={{ color: 'var(--primary)' }}>
+                Use Deft inside Claude / ChatGPT (Personal MCP)
+              </span>
+              <span className="block text-[11px] leading-4" style={{ color: 'var(--on-surface-variant)' }}>
+                Uses your own subscription; prompt from inside the Claude/ChatGPT app
+              </span>
             </Link>
-            .
-          </p>
+            <Link
+              href="/settings/agent-employees/create"
+              onClick={onClose}
+              className="block rounded-md px-2 py-1.5 no-underline transition-colors hover:bg-[var(--surface-container-high)]"
+              style={{ border: '1px solid var(--ghost-border)' }}
+            >
+              <span className="block text-[12px] font-medium" style={{ color: 'var(--primary)' }}>
+                Put Claude / ChatGPT on call here (Connected Agent)
+              </span>
+              <span className="block text-[11px] leading-4" style={{ color: 'var(--on-surface-variant)' }}>
+                Connect a Claude Code, Codex, or bridge runtime so it replies in channels &amp; tasks
+              </span>
+            </Link>
+          </div>
         </div>
       )}
       {matchingGroups.map((group, i) => {
-        const idx = humans.length + agents.length + workspaceRoutes.length + i;
+        const idx = humans.length + agents.length + i;
         return (
           <button key={`group:${group.id}`} onClick={() => select({ ...group, type: 'group' })}
             type="button"
@@ -615,11 +491,11 @@ export function MentionAutocomplete({
           </button>
         );
       })}
-      {specialOptions.length > 0 && (humans.length > 0 || agents.length > 0 || workspaceRoutes.length > 0 || matchingGroups.length > 0) && (
+      {specialOptions.length > 0 && (humans.length > 0 || agents.length > 0 || matchingGroups.length > 0) && (
         <div className="mx-2 my-1 h-px" style={{ background: 'var(--ghost-border)' }} />
       )}
       {specialOptions.map((opt, i) => {
-        const idx = humans.length + agents.length + workspaceRoutes.length + matchingGroups.length + i;
+        const idx = humans.length + agents.length + matchingGroups.length + i;
         return (
           <button
             key={opt.id}

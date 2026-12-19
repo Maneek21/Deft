@@ -104,11 +104,11 @@ describe('WP1 direct Personal MCP interop and discovery', () => {
 
   test('MCP Access settings cover all six client routes and state personal non-listener boundary', () => {
     for (const required of [
-      'ChatGPT web (Hosted plugin)',
+      'ChatGPT web (Hosted connector)',
       'ChatGPT desktop (Codex host)',
       'Claude Desktop (Remote custom connector)',
-      'Cursor / Grok Build (Agents Window)',
-      'Grok Build (Terminal UI)',
+      'Cursor / Grok Build editor',
+      'Grok Build terminal',
       'T3 Code',
       'does not create an inbound',
     ]) {

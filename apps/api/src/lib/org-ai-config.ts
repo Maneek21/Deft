@@ -40,47 +40,11 @@ export type LLMTask = 'classify' | 'summarize' | 'reason' | 'extract';
 export type KeyedAiProvider = Exclude<LLMProvider, 'ollama'>;
 export const KEYED_AI_PROVIDERS: readonly KeyedAiProvider[] = ['anthropic', 'openai', 'openrouter'];
 
-export const HANDLE_ROUTE_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
-export const RESERVED_HANDLE_ROUTE_NAMES: ReadonlySet<string> = new Set([
-  'defty',
-  'deft',
-  'agent',
-  'here',
-  'all',
-  'everyone',
-  'channel',
-]);
-
-export function normalizeHandleRouteName(raw: string): string {
-  return raw.trim().toLowerCase();
-}
-
-export function validateHandleRouteName(
-  raw: string,
-): { ok: true; handle: string } | { ok: false; reason: string } {
-  const handle = normalizeHandleRouteName(raw);
-  if (!handle || handle.length > 40 || !HANDLE_ROUTE_NAME_PATTERN.test(handle)) {
-    return {
-      ok: false,
-      reason: `Handle "${raw}" must be 1-40 lowercase letters, digits, hyphens, or underscores starting with a letter or digit.`,
-    };
-  }
-  if (RESERVED_HANDLE_ROUTE_NAMES.has(handle)) {
-    return {
-      ok: false,
-      reason: `Handle "@${handle}" is reserved and cannot be configured as a workspace handle route.`,
-    };
-  }
-  return { ok: true, handle };
-}
-
 export type { ModelRoute } from '@deft/shared';
 
 export type OrgAIConfigStored = {
   api_keys?: Partial<Record<LLMProvider, string>>; // values are encrypted
   ai_models?: Partial<Record<LLMTask, ModelRoute>>;
-  /** Optional admin-configured workspace handle routes (e.g., claude, chatgpt) routed through Defty. */
-  handle_routes?: Record<string, ModelRoute>;
   ollama_url?: string;
   /** Stored key ID and refusal ID, separated by a colon. Older notices have only the key ID. */
   refused_keys?: Partial<Record<KeyedAiProvider, string>>;
@@ -89,14 +53,12 @@ export type OrgAIConfigStored = {
 export type OrgAIConfigRuntime = {
   api_keys?: Partial<Record<LLMProvider, string>>; // values are PLAIN
   ai_models?: Partial<Record<LLMTask, ModelRoute>>;
-  handle_routes?: Record<string, ModelRoute>;
   ollama_url?: string;
 };
 
 export type OrgAIConfigMasked = {
   api_keys: Record<LLMProvider, { configured: boolean; mask: string | null }>;
   ai_models: Partial<Record<LLMTask, ModelRoute>>;
-  handle_routes: Record<string, ModelRoute>;
   ollama_url: string | null;
   /** True when the env has a usable fallback for that provider. */
   env_fallback: Record<LLMProvider, boolean>;
@@ -167,7 +129,6 @@ export function decodeOrgAIConfig(stored: OrgAIConfigStored): OrgAIConfigRuntime
   return {
     api_keys,
     ai_models: stored.ai_models,
-    handle_routes: stored.handle_routes,
     ollama_url: stored.ollama_url,
   };
 }
@@ -342,27 +303,19 @@ export function selectReasonProvider(input: ReasonProviderSelectionInput): Reaso
   };
 }
 
-export type ResolvedHandleRouteProvider = ResolvedReasonProvider & ReasonProviderReadiness & {
-  handle: string;
-};
-
 /**
  * Resolves the full provider context for the agent's reasoning loop (the
  * `reason` task). Unlike resolveAnthropicModel/resolveAnthropicApiKey — which
  * assume Anthropic — this honors whichever provider the org pinned for `reason`
  * (anthropic | openai | openrouter | ollama), with env fallback per provider.
- * When `routeOverride` is supplied (e.g. for an explicit workspace handle route),
- * resolves ONLY that route and fails closed (`apiKey: ''`) if that provider has
- * no usable credential or is refused — never falling back to another provider.
  * Used by the provider-agnostic agent loop (agent-llm.ts).
  */
 export async function resolveReasonProvider(
   orgId: string | null | undefined,
-  routeOverride?: ModelRoute,
 ): Promise<ResolvedReasonProvider> {
   const stored = orgId ? await readStored(orgId).catch(() => null) : null;
   const cfg = stored && decodeOrgAIConfig(stored);
-  const resolved = resolveReasonProviderFromConfig(cfg, routeOverride);
+  const resolved = resolveReasonProviderFromConfig(cfg);
   const { provider } = resolved;
   if (stored && provider !== 'ollama' && cfg?.api_keys?.[provider] && resolved.apiKey) {
     resolved.workspaceKey = workspaceKeySnapshot(stored, provider);
@@ -370,50 +323,11 @@ export async function resolveReasonProvider(
   return resolved;
 }
 
-/**
- * Resolves an explicit workspace handle route (e.g. `@chatgpt` -> OpenAI) with
- * full readiness status. Always fails closed (`ready: false`, `apiKey: ''`,
- * `baseUrl: undefined`) when the configured provider lacks a usable credential
- * or is refused by `aiProviderAddress`, never silently substituting another provider.
- */
-export async function resolveHandleRouteProvider(
-  orgId: string | null | undefined,
-  handle: string,
-  route: ModelRoute,
-): Promise<ResolvedHandleRouteProvider> {
-  const stored = orgId ? await readStored(orgId).catch(() => null) : null;
-  const cfg = stored ? decodeOrgAIConfig(stored) : null;
-  const resolved = resolveReasonProviderFromConfig(cfg, route);
-  const { provider } = resolved;
-  if (stored && provider !== 'ollama' && cfg?.api_keys?.[provider] && resolved.apiKey) {
-    resolved.workspaceKey = workspaceKeySnapshot(stored, provider);
-  }
-  const readiness = selectReasonProvider({
-    route,
-    orgApiKeys: cfg?.api_keys ?? {},
-    envApiKeys: {
-      anthropic: env.ANTHROPIC_API_KEY,
-      openai: env.OPENAI_API_KEY,
-      openrouter: env.OPENROUTER_API_KEY,
-    },
-    orgOllamaUrl: cfg?.ollama_url,
-    envOllamaUrl: environmentAiAddress(process.env.OLLAMA_URL) || null,
-  });
-  return {
-    ...resolved,
-    ...readiness,
-    apiKey: readiness.ready ? resolved.apiKey : '',
-    baseUrl: readiness.ready ? resolved.baseUrl : undefined,
-    handle: normalizeHandleRouteName(handle),
-  };
-}
-
 /** No I/O: private destination admission supplies its locked configuration. */
 export function resolveReasonProviderFromConfig(
   cfg: OrgAIConfigRuntime | null,
-  routeOverride?: ModelRoute,
 ): ResolvedReasonProvider {
-  const route = routeOverride ?? cfg?.ai_models?.reason;
+  const route = cfg?.ai_models?.reason;
   const apiKeys = cfg?.api_keys ?? {};
   const ollamaUrl = cfg?.ollama_url;
 
@@ -453,9 +367,6 @@ export function resolveReasonProviderFromConfig(
 
   let baseUrl = typeof route?.baseUrl === 'string' ? route.baseUrl.trim() || undefined : route?.baseUrl;
   if (baseUrl !== undefined && typeof baseUrl !== 'string') {
-    if (routeOverride) {
-      return { provider: routeOverride.provider, model: routeOverride.model, apiKey: '', baseUrl: undefined };
-    }
     return { provider: 'anthropic', model: HARDCODED_DEFAULTS.reason, apiKey: '', baseUrl: undefined };
   }
   if (provider === 'openai' && !baseUrl) baseUrl = OPENAI_BASE_URL;
@@ -469,9 +380,6 @@ export function resolveReasonProviderFromConfig(
   // or restored from a backup) is never used: it resolves as "no provider".
   const address = aiProviderAddress(provider, baseUrl);
   if (!address.allowed) {
-    if (routeOverride) {
-      return { provider: routeOverride.provider, model: routeOverride.model, apiKey: '', baseUrl: undefined };
-    }
     return { provider: 'anthropic', model: HARDCODED_DEFAULTS.reason, apiKey: '', baseUrl: undefined };
   }
   return { provider, model, apiKey, baseUrl: address.baseUrl, reasoningEffort: route?.reasoning_effort };
@@ -479,11 +387,10 @@ export function resolveReasonProviderFromConfig(
 
 export async function resolveUsableReasonProvider(
   orgId: string | null | undefined,
-  routeOverride?: ModelRoute,
 ): Promise<ResolvedReasonProvider & ReasonProviderReadiness> {
   const [resolved, readiness] = await Promise.all([
-    resolveReasonProvider(orgId, routeOverride),
-    getReasonProviderReadiness(orgId, routeOverride),
+    resolveReasonProvider(orgId),
+    getReasonProviderReadiness(orgId),
   ]);
   return {
     ...resolved,
@@ -498,15 +405,14 @@ export async function hasUsableReasonProvider(orgId: string | null | undefined):
 
 export async function getReasonProviderReadiness(
   orgId: string | null | undefined,
-  routeOverride?: ModelRoute,
 ): Promise<ReasonProviderReadiness> {
-  let route: ModelRoute | undefined = routeOverride;
+  let route: ModelRoute | undefined;
   let apiKeys: Partial<Record<LLMProvider, string>> = {};
   let ollamaUrl: string | undefined;
 
   if (orgId) {
     const cfg = await getOrgAIConfig(orgId).catch(() => null);
-    if (!route) route = cfg?.ai_models?.reason;
+    route = cfg?.ai_models?.reason;
     apiKeys = cfg?.api_keys ?? {};
     ollamaUrl = cfg?.ollama_url;
   }
@@ -549,7 +455,6 @@ export async function getOrgAIConfigMasked(orgId: string): Promise<OrgAIConfigMa
   return {
     api_keys,
     ai_models: stored.ai_models ?? {},
-    handle_routes: stored.handle_routes ?? {},
     ollama_url: stored.ollama_url ?? null,
     env_fallback: {
       anthropic: Boolean(env.ANTHROPIC_API_KEY?.trim()),
@@ -587,25 +492,6 @@ export async function setOrgModelRoute(orgId: string, task: LLMTask, route: Mode
   if (route) ai_models[task] = route;
   else delete ai_models[task];
   await writeStored(orgId, { ...stored, ai_models });
-}
-
-/**
- * Sets or clears an admin-configured workspace handle route (e.g. `claude`,
- * `chatgpt`) stored in `orgs.ai_config.handle_routes`. Normalizes the handle
- * to lowercase/trimmed and rejects reserved (`defty`/`deft`/`agent`),
- * broadcast (`here`/`all`/`everyone`/`channel`), or malformed handles.
- * Pass `null` to delete the handle route.
- */
-export async function setOrgHandleRoute(orgId: string, handle: string, route: ModelRoute | null): Promise<void> {
-  const validated = validateHandleRouteName(handle);
-  if (!validated.ok) {
-    throw new Error(validated.reason);
-  }
-  const stored = await readStored(orgId);
-  const handle_routes = { ...(stored.handle_routes ?? {}) };
-  if (route) handle_routes[validated.handle] = route;
-  else delete handle_routes[validated.handle];
-  await writeStored(orgId, { ...stored, handle_routes });
 }
 
 /**

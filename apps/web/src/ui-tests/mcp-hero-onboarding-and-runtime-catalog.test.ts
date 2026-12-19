@@ -1,0 +1,309 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import test, { type TestContext } from 'node:test';
+import * as React from 'react';
+import * as jsxRuntime from 'react/jsx-runtime';
+import * as icons from 'lucide-react';
+import ts from 'typescript';
+import * as presets from '../lib/oauth-access-preset';
+import * as runtimeCatalog from '../lib/agent-runtime-catalog';
+import * as documentAccess from '../lib/agent-document-access';
+import * as postingOnly from '../lib/agent-posting-only';
+import { countUiDebt } from '../lib/ui-debt';
+
+const { act, createElement } = React;
+const { Window } = createRequire(new URL('../../../../packages/doc-schema/package.json', import.meta.url))('happy-dom');
+const readText = (relPath: string) => readFileSync(new URL(relPath, import.meta.url), 'utf8');
+const compile = (relPath: string) => ts.transpileModule(readText(relPath), {
+  fileName: relPath,
+  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+
+const mcpPageCompiled = compile('../app/(app)/settings/mcp-access/page.tsx');
+const createAgentCompiled = compile('../app/(app)/settings/agent-employees/create/page.tsx');
+
+const SAMPLE_DIAGNOSTICS = {
+  canonical_mcp_url: 'https://workspace.example.test/api/mcp/v1',
+  focused_core_url: 'https://workspace.example.test/api/mcp/v1?profile=core',
+  profile_urls: {
+    core: 'https://workspace.example.test/api/mcp/v1?profile=core',
+    work: 'https://workspace.example.test/api/mcp/v1?profile=work',
+    full: 'https://workspace.example.test/api/mcp/v1?profile=full',
+  },
+  profile_capabilities: [
+    {
+      profile: 'core',
+      label: 'Core',
+      summary: 'Compact everyday tools.',
+      includes: ['Chat, tasks, and workspace search'],
+      omits: ['Approval decisions and binary Drive uploads'],
+    },
+    {
+      profile: 'work',
+      label: 'Work',
+      summary: 'Collaboration and apps.',
+      includes: ['Core tools plus wiki and apps'],
+      omits: ['Approval decisions and binary Drive uploads'],
+    },
+    {
+      profile: 'full',
+      label: 'Full',
+      summary: 'All granted tools.',
+      includes: ['Approvals and binary Drive uploads'],
+      omits: ['None'],
+    },
+  ],
+  recovery_hints: ['Reconnect if scopes change.'],
+  protected_resource_metadata_url: 'https://workspace.example.test/.well-known/oauth-protected-resource',
+  path_protected_resource_metadata_url: 'https://workspace.example.test/.well-known/oauth-protected-resource/api/mcp/v1',
+  active_token_count: 1,
+  active_oauth_grant_count: 0,
+  last_used_at: null,
+  supported_profiles: ['core', 'work', 'full'],
+};
+
+async function mountCompiled(
+  t: TestContext,
+  code: string,
+  fixtures: Record<string, unknown>,
+) {
+  const win = new Window();
+  const document: Document = win.document;
+  const globals = { window: win, document, IS_REACT_ACT_ENVIRONMENT: true };
+  const previous: Record<string, PropertyDescriptor> = Object.getOwnPropertyDescriptors(globalThis);
+  Object.assign(globalThis, globals);
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    for (const key of Object.keys(globals)) {
+      if (previous[key]) Object.defineProperty(globalThis, key, previous[key]!);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+    await win.happyDOM.close();
+  });
+  const baseFixtures: Record<string, unknown> = {
+    react: React,
+    'react/jsx-runtime': jsxRuntime,
+    'lucide-react': icons,
+    ...fixtures,
+  };
+  const exports = {} as { default: React.ComponentType };
+  new Function('require', 'exports', code)((id: string) => {
+    if (!Object.hasOwn(baseFixtures, id)) throw new Error(`Unexpected dependency: ${id}`);
+    return baseFixtures[id];
+  }, exports);
+  await act(async () => root.render(createElement(exports.default)));
+  return { document, win };
+}
+
+test('Personal AI connections groups clients into 4 primary categories, highlights Claude + ChatGPT, defaults quick setup to ?profile=core, and preserves diagnostics', async (t) => {
+  const { document } = await mountCompiled(t, mcpPageCompiled, {
+    './page.module.css': { default: {} },
+    'next/link': {
+      __esModule: true,
+      default: ({ href, children, ...rest }: Record<string, unknown>) =>
+        createElement('a', { href, ...rest }, children as React.ReactNode),
+    },
+    '@/lib/oauth-access-preset': presets,
+    '@/components/app-header-context': { useSetPageContext() {} },
+    '@/components/settings-steps': { SettingsSteps: () => null },
+    '@/lib/api': {
+      api: {
+        get: async (path: string) => {
+          if (path === '/api/mcp-access/tokens') {
+            return Response.json({
+              is_guest: false,
+              tokens: [],
+              mcp_endpoint_url: 'https://workspace.example.test/api/mcp/v1',
+              diagnostics: SAMPLE_DIAGNOSTICS,
+            });
+          }
+          if (path === '/api/oauth/readiness') {
+            return Response.json({
+              https_ready: true,
+              mcp_endpoint_url: 'https://workspace.example.test/api/mcp/v1',
+              protected_resource_metadata: SAMPLE_DIAGNOSTICS.protected_resource_metadata_url,
+              authorization_server_metadata: 'https://workspace.example.test/.well-known/oauth-authorization-server',
+              authorization_endpoint: 'https://workspace.example.test/api/oauth/authorize',
+              token_endpoint: 'https://workspace.example.test/api/oauth/token',
+              registration_endpoint: 'https://workspace.example.test/api/oauth/register',
+              scopes: ['read:workspace', 'write:workspace', 'approve:actions'],
+            });
+          }
+          return Response.json({ grants: [], revoked_tokens: [], revoked_grants: [] });
+        },
+        post: async () => Response.json({
+          token: 'deft_pat_example',
+          token_id: 'tok-1',
+          mcp_endpoint_url: 'https://workspace.example.test/api/mcp/v1',
+        }),
+      },
+    },
+  });
+
+  assert.match(
+    document.body.textContent!,
+    /Uses your own AI plan and acts strictly as you — zero workspace API keys required\./,
+  );
+
+  // Open Add connection wizard -> verify 4 primary categories and default Claude selection
+  const clickExact = async (label: string) => {
+    const button = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === label);
+    assert.ok(button && !button.disabled, `Expected enabled button "${label}"`);
+    await act(async () => button.click());
+  };
+
+  await clickExact('Add connection');
+
+  const categories = Array.from(document.querySelectorAll('[data-client-category]'));
+  assert.deepEqual(
+    categories.map((section) => section.getAttribute('data-client-category')),
+    ['claude', 'chatgpt', 'coding-ide-cli', 'custom-mcp'],
+  );
+  assert.deepEqual(
+    categories.map((section) => section.querySelector('h3')?.textContent?.trim()),
+    ['Claude', 'ChatGPT', 'Coding IDE & CLI', 'Custom MCP Client'],
+  );
+
+  const selectedButton = document.querySelector('button[data-selected="true"]');
+  assert.ok(selectedButton, 'A default client must be selected');
+  assert.match(selectedButton.textContent ?? '', /^Claude Code/);
+
+  // Step through Claude Code -> quick setup snippet defaults to ?profile=core
+  await clickExact('Review access');
+  await clickExact('Continue to connect');
+  const claudeCodePre = document.querySelector('pre[aria-label="Claude Code CLI"]');
+  assert.ok(claudeCodePre, 'Claude Code CLI snippet rendered');
+  assert.match(claudeCodePre.textContent ?? '', /\?profile=core/);
+
+  // Back to Step 0 and pick Claude Desktop -> OAuth connector URL defaults to ?profile=core
+  await clickExact('Back');
+  await clickExact('Back');
+  const claudeDesktopBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+    b.textContent?.startsWith('Claude Desktop'),
+  );
+  assert.ok(claudeDesktopBtn);
+  await act(async () => claudeDesktopBtn.click());
+  await clickExact('Review access');
+  await clickExact('Continue to connect');
+  assert.match(
+    document.body.textContent!,
+    /https:\/\/workspace\.example\.test\/api\/mcp\/v1\?profile=core/,
+  );
+
+  // Expand Connection diagnostics & advanced URLs -> verify Copy for support, profile URLs, and RFC 9728 metadata
+  const diagToggle = Array.from(document.querySelectorAll('button')).find((b) =>
+    b.textContent?.includes('Connection diagnostics & advanced URLs'),
+  );
+  assert.ok(diagToggle);
+  await act(async () => diagToggle.click());
+  assert.ok(
+    document.querySelector('button[aria-label="Copy diagnostics for support"]'),
+    'Copy for support button must be present in diagnostics',
+  );
+  const bodyText = document.body.textContent ?? '';
+  assert.match(bodyText, /\?profile=core/);
+  assert.match(bodyText, /\?profile=work/);
+  assert.match(bodyText, /\?profile=full/);
+  assert.match(bodyText, /\/\.well-known\/oauth-protected-resource\/api\/mcp\/v1/);
+  assert.match(bodyText, /Profile toolsets/);
+});
+
+test('Connect an agent defaults to claude_code, puts OpenClaw and Hermes under advanced, and sets new agents to Private preset on creation', async (t) => {
+  const calls: Array<{ method: string; path: string; body?: unknown }> = [];
+  const { document } = await mountCompiled(t, createAgentCompiled, {
+    'next/navigation': { useRouter: () => ({ push() {} }) },
+    '@/lib/agent-runtime-catalog': runtimeCatalog,
+    '@/lib/agent-document-access': documentAccess,
+    '@/lib/agent-posting-only': postingOnly,
+    '@/components/agent-employee-access-form': { PostingChannelList: () => null },
+    '@/components/overlay-primitives': { AppDialog: ({ children }: { children: React.ReactNode }) => createElement('div', { role: 'dialog' }, children) },
+    '@/components/person-avatar': { PersonAvatar: () => null },
+    '@/lib/api': {
+      api: {
+        get: async (path: string) => {
+          calls.push({ method: 'GET', path });
+          return Response.json([]);
+        },
+        post: async (path: string, body: unknown) => {
+          calls.push({ method: 'POST', path, body });
+          return Response.json({
+            employee: { id: 'emp-new-1' },
+            api_key: 'deft_mcp_key',
+            channel_key: 'deft_ch_key',
+          });
+        },
+        put: async (path: string, body: unknown) => {
+          calls.push({ method: 'PUT', path, body });
+          return Response.json({ ok: true });
+        },
+      },
+    },
+  });
+
+  // Verify default selected runtime is Claude (claude_code) and Default sharing: Private is disclosed
+  const selectedRuntimeButton = document.querySelector('button[aria-pressed="true"]');
+  assert.ok(selectedRuntimeButton);
+  assert.match(selectedRuntimeButton.textContent ?? '', /Claude \(Claude Code \/ Agent SDK\)/);
+  assert.match(document.body.textContent ?? '', /Default sharing: Private/);
+  assert.doesNotMatch(document.body.textContent ?? '', /Claude Desktop/);
+  assert.doesNotMatch(document.body.textContent ?? '', /Coming later/);
+
+  // Submit -> creates employee with runtime_kind: 'claude_code' and explicitly sets preset: 'private'
+  const createBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+    b.textContent?.trim().startsWith('Create'),
+  );
+  assert.ok(createBtn && !createBtn.disabled);
+  await act(async () => createBtn.click());
+
+  const postCall = calls.find((c) => c.method === 'POST' && c.path === '/api/agent-employees');
+  assert.ok(postCall, 'Expected POST /api/agent-employees');
+  assert.equal((postCall.body as { runtime_kind: string }).runtime_kind, 'claude_code');
+  assert.equal((postCall.body as { wake_mode: string }).wake_mode, 'polling');
+
+  const putPresetCall = calls.find(
+    (c) => c.method === 'PUT' && c.path === '/api/agent-employees/emp-new-1/access-preset',
+  );
+  assert.ok(putPresetCall, 'Expected PUT /api/agent-employees/:id/access-preset');
+  assert.deepEqual(putPresetCall.body, {
+    preset: 'private',
+    allowed_user_ids: [],
+    allowed_team_ids: [],
+    dry_run: false,
+  });
+});
+
+test('mcp-access page keeps zero UI debt and compatibility matrix aligns with 3-primitive model and 3 clean flags', () => {
+  const mcpSource = readText('../app/(app)/settings/mcp-access/page.tsx');
+  assert.deepEqual(
+    countUiDebt(mcpSource, 'app/(app)/settings/mcp-access/page.tsx'),
+    { rawHex: 0, smallText: 0, uppercase: 0, nativeConfirm: 0, sparkles: 0 },
+  );
+
+  const matrix = readText('../../../../docs/mcp-client-compatibility-matrix.md');
+  assert.doesNotMatch(matrix, /DEFT_HANDLE_ROUTE_ALIASES/);
+  assert.doesNotMatch(matrix, /handle_routes/);
+  assert.match(matrix, /DEFT_MCP_COMPACT_PROFILES.*`true` \(default ON\)/);
+  assert.match(matrix, /DEFT_AGENT_THREAD_FOLLOW.*`true` \(default ON\)/);
+  assert.match(matrix, /DEFT_EXTERNAL_DECISION_CARDS.*`false` \(default OFF \/ opt-in\)/);
+  assert.match(matrix, /Personal MCP pull apps/);
+  assert.match(matrix, /Connected Agent seats/);
+  assert.match(matrix, /Workspace AI \(`@defty`\)/);
+
+  // Verify zero restricted public patterns in docs/mcp-client-compatibility-matrix.md
+  for (const restricted of [
+    /v2-14dec/i,
+    /docs\/superpowers/i,
+    /docs\/audits/i,
+    /audit/i,
+    /gemini/i,
+    /\bneon\b/i,
+    /\bcodex\b/i,
+    /\bastra\b/i,
+    /\bWP[0-6]\b/i,
+  ]) {
+    assert.doesNotMatch(matrix, restricted);
+  }
+});
