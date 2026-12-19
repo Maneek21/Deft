@@ -726,5 +726,27 @@ describe('WP0 repeat task assignment vs job retry', () => {
       readFileSync(resolve(apiRoot, 'src/lib/dispatch-agent-task.ts'), 'utf8'),
       /expectedAssigneeUserId:\s*assigneeUserId/,
     );
+    for (const writerFile of [
+      'src/lib/mcp-tools/writes.ts',
+      'src/workers/handlers/workflow-execute.ts',
+      'src/routes/agent.ts',
+      'src/routes/members.ts',
+    ]) {
+      assert.match(
+        readFileSync(resolve(apiRoot, writerFile), 'utf8'),
+        /buildTaskAssignmentRevisionMetadataSql/,
+        `${writerFile} must advance _agent_assignment_revision_id atomically on owner change`,
+      );
+    }
+    assert.match(
+      readFileSync(resolve(apiRoot, 'src/lib/mcp-tools/writes.ts'), 'utf8'),
+      /assignment_revision_id:\s*_rev/,
+      'employee MCP task_create must strip internal assignment_revision_id from public subtasks',
+    );
+    assert.match(
+      readFileSync(resolve(apiRoot, 'src/lib/agent-actions.ts'), 'utf8'),
+      /assignment_revision_id:\s*_rev/,
+      'native action create_task must strip internal assignment_revision_id from public subtasks',
+    );
   });
 });

@@ -21,6 +21,7 @@ import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared'
 import { emitToUser } from '../../socket.js';
 import { createNotificationIfAllowed } from '../../lib/notification-policy.js';
 import { guestTaskScopeSql, unrestrictedTaskCondition, visibleTaskSql } from '../../lib/task-visibility.js';
+import { buildTaskAssignmentRevisionMetadataSql } from '../../lib/task-assignment-revision.js';
 
 interface WorkflowExecuteJobData {
   workflow_id: string;
@@ -123,8 +124,19 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
           // theirs alone to write) never grants that on a
           // restricted task: it assigns one only to someone who may already
           // see it, checked in the same statement (lib/task-visibility.ts).
+          const assigneeChanged = action.user_id !== task.assignee_id;
+          // Advance the assignment revision atomically on real owner changes
+          // (preserving pending work on no-ops) so superseded jobs or unclaimed
+          // events cannot publish if the task later returns to the prior agent.
+          // Workflow rules intentionally remain saved-only (no automatic agent loop).
           const [assigned] = await db.update(tasks)
-            .set({ assignee_id: action.user_id, updated_at: new Date() })
+            .set({
+              assignee_id: action.user_id,
+              updated_at: new Date(),
+              ...(assigneeChanged
+                ? { metadata: buildTaskAssignmentRevisionMetadataSql(globalThis.crypto.randomUUID()) }
+                : {}),
+            })
             .where(and(eq(tasks.id, task.id), or(unrestrictedTaskCondition(), visibleTaskSql(action.user_id))))
             .returning({ id: tasks.id });
           if (!assigned) { results.push({ kind: 'assign_to', ok: false, error: 'assignee may not see the task' }); break; }

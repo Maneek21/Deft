@@ -2202,7 +2202,7 @@ export async function executeAction(
             task_id: task.id,
             identifier: task.identifier,
             title: params.title,
-            subtasks: bundle.subtasks,
+            subtasks: bundle.subtasks.map(({ assignment_revision_id: _rev, ...rest }) => rest),
             ...(bundle.skipped_mention_names ? { skipped_mention_names: bundle.skipped_mention_names } : {}),
             ...(linkedRecord ? { linked_record: linkedRecord } : {}),
           },

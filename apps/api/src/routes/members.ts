@@ -33,6 +33,7 @@ import {
 import { env } from '../lib/env.js';
 import { readAgentHandleAliases } from '../lib/mention-handle-routing.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
+import { buildTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import { evictActiveHuddleParticipants } from '../socket.js';
@@ -424,7 +425,11 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
 
   const reassignedTasks = await tx
     .update(tasks)
-    .set({ assignee_id: replacementUserId, updated_at: reassignedAt })
+    .set({
+      assignee_id: replacementUserId,
+      updated_at: reassignedAt,
+      metadata: buildTaskAssignmentRevisionMetadataSql(globalThis.crypto.randomUUID()),
+    })
     .where(and(
       eq(tasks.org_id, orgId),
       eq(tasks.assignee_id, memberId),
