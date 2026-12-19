@@ -2383,10 +2383,12 @@ taskRoutes.patch('/:id', async (c) => {
 
     let updatedTask: (typeof tasks.$inferSelect | typeof existingTask) | null = null;
     let audienceRefused = false;
+    let taskDeleted = false;
     const invalidStatusTransition: { value: { current_status: string; requested_status: string; allowed_next_statuses: string[] } | null } = { value: null };
     let assigneeActuallyChanged = assigneeRequestedChange;
     const statusRequestedChange = updateData.status !== undefined;
     let statusActuallyChanged = statusRequestedChange;
+    let committedPreviousStatus = existingTask.status;
     let committedAssignmentRevisionId: string | null = null;
     // A person tagged in a saved description is told without a separate
     // action. The description autosaves as the person types, so the
@@ -2396,19 +2398,18 @@ taskRoutes.patch('/:id', async (c) => {
     const publishDescription = typeof updateData.description === 'string';
     if (expectedUpdatedAt || labelsChanged || metadataPatch !== undefined || assigneeRequestedChange || statusRequestedChange || publishDescription) {
       updatedTask = await db.transaction(async (tx) => {
-        const [lockedTask] = await tx.select({
-          updated_at: tasks.updated_at,
-          metadata: tasks.metadata,
-          description: tasks.description,
-          assignee_id: tasks.assignee_id,
-          status: tasks.status,
-        })
+        const [lockedTask] = await tx.select()
           .from(tasks)
-          .where(eq(tasks.id, taskId))
+          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
           .for('update');
-        if (!lockedTask || (expectedUpdatedAt && lockedTask.updated_at.getTime() !== expectedUpdatedAt.getTime())) {
+        if (!lockedTask || lockedTask.is_deleted) {
+          taskDeleted = true;
           return null;
         }
+        if (expectedUpdatedAt && lockedTask.updated_at.getTime() !== expectedUpdatedAt.getTime()) {
+          return null;
+        }
+        committedPreviousStatus = lockedTask.status;
         if (statusRequestedChange) {
           if (updateData.status === lockedTask.status) {
             delete updateData.status;
@@ -2451,13 +2452,17 @@ taskRoutes.patch('/:id', async (c) => {
           updateData.metadata = merged;
         }
         if (Object.keys(updateData).length === 0 && !labelsChanged) {
-          return existingTask;
+          return lockedTask;
         }
         const [updated] = await tx.update(tasks)
           .set(updateData)
-          .where(eq(tasks.id, taskId))
+          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
           .returning();
-        if (updated && publishDescription && typeof updated.description === 'string') {
+        if (!updated) {
+          taskDeleted = true;
+          return null;
+        }
+        if (publishDescription && typeof updated.description === 'string') {
           await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
             { kind: 'task', id: taskId }, updated.description,
             { delay: TASK_DESCRIPTION_PUBLISH_DELAY_MS, revision: crypto.randomUUID(), previous: lockedTask.description });
@@ -2468,13 +2473,14 @@ taskRoutes.patch('/:id', async (c) => {
             await tx.insert(taskLabels).values(nextLabelIds.map((labelId) => ({ task_id: taskId, label_id: labelId })));
           }
         }
-        return updated ?? null;
+        return updated;
       });
     } else {
       const [updated] = await db.update(tasks)
         .set(updateData)
-        .where(eq(tasks.id, taskId))
+        .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
         .returning();
+      if (!updated) taskDeleted = true;
       updatedTask = updated ?? null;
     }
 
@@ -2487,6 +2493,9 @@ taskRoutes.patch('/:id', async (c) => {
         code: 'INVALID_TRANSITION',
         ...invalidStatusTransition.value,
       }, 400);
+    }
+    if (taskDeleted) {
+      return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
     if (!updatedTask) {
       const currentTask = await getVisibleTaskForOrg(taskId, user.org_id, user.id);
@@ -2627,13 +2636,16 @@ taskRoutes.patch('/:id', async (c) => {
     }
 
     // Notify assignee of status change (if they didn't make the change themselves)
-    if (parsed.data.status !== undefined && parsed.data.status !== existingTask.status) {
+    const committedNextStatus = statusActuallyChanged && typeof updateData.status === 'string'
+      ? updateData.status
+      : null;
+    if (committedNextStatus) {
       const assignee = updatedTask!.assignee_id;
       if (assignee && assignee !== user.id) {
         try {
           const [changerUser] = await db.select({ name: users.name }).from(users).where(eq(users.id, user.id)).limit(1);
           const taskId_str = `${project?.prefix || ''}-${updatedTask!.number}`;
-          const statusLabel = { backlog:'Backlog', todo:'To Do', in_progress:'In Progress', in_review:'In Review', done:'Done', cancelled:'Cancelled' }[parsed.data.status] || parsed.data.status;
+          const statusLabel = { backlog:'Backlog', todo:'To Do', in_progress:'In Progress', in_review:'In Review', done:'Done', cancelled:'Cancelled' }[committedNextStatus] || committedNextStatus;
           const notification = await createNotificationIfAllowed({
             org_id: user.org_id,
             user_id: assignee,
@@ -2656,10 +2668,10 @@ taskRoutes.patch('/:id', async (c) => {
         projectPrefix: project?.prefix ?? null,
         actorUserId: user.id,
         kind: 'task.status_changed',
-        idempotencyKey: `activity:${statusActivity?.id ?? `${taskId}:${existingTask.status}:${parsed.data.status}`}`,
+        idempotencyKey: `activity:${statusActivity?.id ?? `${taskId}:${committedPreviousStatus}:${committedNextStatus}`}`,
         payload: {
-          old_status: existingTask.status,
-          new_status: parsed.data.status,
+          old_status: committedPreviousStatus,
+          new_status: committedNextStatus,
         },
       });
     }
@@ -2667,7 +2679,7 @@ taskRoutes.patch('/:id', async (c) => {
     const io = getIO();
 
     // If status changed: broadcast and post system message in linked spaces
-    if (parsed.data.status !== undefined && parsed.data.status !== existingTask.status) {
+    if (committedNextStatus) {
       emitOrgTaskEvent(user.org_id, 'task:updated', { id: taskId, project_id: existingTask.project_id, changed_fields: ['status'] });
 
       // Task 5.7 — enqueue workflow-execute for rules matching this
@@ -2686,7 +2698,7 @@ taskRoutes.patch('/:id', async (c) => {
         for (const rule of matchingRules) {
           const cfg = (rule.trigger_config ?? {}) as Record<string, unknown>;
           const toStatus = (cfg as any).to_status;
-          if (toStatus && toStatus !== parsed.data.status) continue;
+          if (toStatus && toStatus !== committedNextStatus) continue;
           await enqueue(QUEUE_NAMES.AGENT_JOBS, 'workflow-execute', {
             workflow_id: rule.id,
             task_id: taskId,
@@ -2710,7 +2722,7 @@ taskRoutes.patch('/:id', async (c) => {
           .limit(1);
 
         const taskIdentifier = `${project?.prefix ?? ''}-${updatedTask!.number}`;
-        const statusLabel = parsed.data.status.replace(/_/g, ' ');
+        const statusLabel = committedNextStatus.replace(/_/g, ' ');
         const messageContent = `${userData?.name ?? 'Someone'} changed ${taskIdentifier} status to ${statusLabel}`;
 
         for (const { space_id } of linkedSpaces) {

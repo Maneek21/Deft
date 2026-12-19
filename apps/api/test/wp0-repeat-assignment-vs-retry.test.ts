@@ -1719,4 +1719,220 @@ describe('WP0 repeat task assignment vs job retry', () => {
       }
     }
   });
+
+  test('REST PATCH /api/tasks/:id deduplicates overlapping status automation, returns live row, and rejects concurrently deleted tasks with 404', async () => {
+    const revTools = await import('../src/lib/task-assignment-revision.js');
+    const { getProjectResolvedConfig } = await import('../src/lib/project-resolved-config.js');
+    const { isValidTransition, allowedNextStatuses } = await import('../src/lib/task-status-machine.js');
+    const orm = await import('drizzle-orm');
+    const schema = await import('@deft/db/schema');
+    const { existsSync, readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const ts = (await import('typescript')).default;
+
+    const apiRoot = existsSync(resolve(process.cwd(), 'src/routes/tasks.ts'))
+      ? process.cwd()
+      : resolve(process.cwd(), '..');
+    const rawTasksRoute = readFileSync(resolve(apiRoot, 'src/routes/tasks.ts'), 'utf8');
+    const ast = ts.createSourceFile('routes/tasks.ts', rawTasksRoute, ts.ScriptTarget.ES2022, true);
+    const patchStmt = ast.statements.find((s) => s.getText(ast).startsWith("taskRoutes.patch('/:id'"));
+    assert.ok(patchStmt, 'Expected PATCH /:id handler in routes/tasks.ts');
+    const compiledPatch = ts.transpileModule(patchStmt.getText(ast), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+    }).outputText;
+
+    const resolvedConfig = await getProjectResolvedConfig(PROJECT_ID);
+
+    async function buildHarness(initialUpdatedAt: Date) {
+      let liveRow: Record<string, any> = {
+        id: TASK_ID,
+        org_id: ORG_ID,
+        project_id: PROJECT_ID,
+        assignee_id: AGENT_USER_ID,
+        status: 'in_progress',
+        priority: 'p2',
+        title: 'Release checklist',
+        description: null,
+        number: 7,
+        recurrence: 'weekly',
+        is_deleted: false,
+        created_by: HUMAN_USER_ID,
+        metadata: null,
+        updated_at: initialUpdatedAt,
+      };
+      const counts = {
+        statusWrites: 0,
+        recurrences: 0,
+        workflows: 0,
+        linkedMessages: 0,
+        agentEvents: 0,
+        activities: 0,
+      };
+      let onBeforeLock: (() => Promise<void> | void) | null = null;
+      let patchHandler: any;
+
+      const mockDb: any = {
+        transaction: async (fn: (tx: any) => Promise<any>) => {
+          if (onBeforeLock) {
+            const hook = onBeforeLock;
+            onBeforeLock = null;
+            await hook();
+          }
+          return fn(mockDb);
+        },
+        select: () => {
+          let table: unknown;
+          const rows = () => {
+            if (table === schema.tasks) return liveRow.is_deleted ? [] : [structuredClone(liveRow)];
+            if (table === schema.projects) return [{ prefix: 'DE', name: 'Design' }];
+            if (table === schema.workflowRules) return [{ id: 'wf-done', trigger_config: { to_status: 'done' } }];
+            if (table === schema.projectSpaces) return [{ space_id: 'space-linked-1' }];
+            if (table === schema.users) return [{ name: 'Ana' }];
+            return [];
+          };
+          const q: any = {
+            from: (t: unknown) => { table = t; return q; },
+            where: () => q,
+            innerJoin: () => q,
+            limit: async () => rows(),
+            for: async () => rows(),
+            then: (yes: any, no: any) => Promise.resolve(rows()).then(yes, no),
+          };
+          return q;
+        },
+        update: (table: unknown) => ({
+          set: (patch: Record<string, any>) => ({
+            where: () => {
+              if (table === schema.tasks) {
+                if (liveRow.is_deleted) {
+                  return { returning: async () => [] };
+                }
+                if ('status' in patch) counts.statusWrites += 1;
+                liveRow = { ...liveRow, ...patch, updated_at: new Date(liveRow.updated_at.getTime() + 1000) };
+                return { returning: async () => [structuredClone(liveRow)] };
+              }
+              return { returning: async () => [] };
+            },
+          }),
+        }),
+        delete: () => ({ where: async () => [] }),
+        insert: (table: unknown) => ({
+          values: (vals: any) => {
+            if (table === schema.taskActivity) {
+              const items = Array.isArray(vals) ? vals : [vals];
+              counts.activities += items.length;
+              return { returning: async () => items.map((it: any, idx: number) => ({ id: `act-${idx}`, action: it.action, field: it.field })) };
+            }
+            if (table === schema.messages) {
+              counts.linkedMessages += 1;
+              return { returning: async () => [{ id: `msg-${counts.linkedMessages}`, ...vals }] };
+            }
+            return { returning: async () => [] };
+          },
+        }),
+      };
+
+      const scope = {
+        ...schema,
+        ...revTools,
+        ...orm,
+        db: mockDb,
+        taskRoutes: { patch: (_p: string, h: any) => { patchHandler = h; } },
+        updateTaskSchema: { safeParse: (d: unknown) => ({ success: true, data: d }) },
+        getVisibleTaskForOrg: async () => (liveRow.is_deleted ? null : structuredClone(liveRow)),
+        getProjectResolvedConfig: async () => resolvedConfig,
+        isValidTransition,
+        allowedNextStatuses,
+        validateAssignableAssigneeId: async (id: string) => id,
+        resolveAttentionBySource: async () => undefined,
+        nativeMentionsEnabled: () => true,
+        spawnNextRecurringTaskIfNeeded: async (p: { nextStatus: unknown }) => {
+          if (p.nextStatus === 'done' || p.nextStatus === 'cancelled') counts.recurrences += 1;
+          return { created: Boolean(p.nextStatus), nextTaskId: 'next-1' };
+        },
+        getIO: () => null,
+        emitOrgTaskEvent: () => {},
+        emitToUser: () => {},
+        emitCurrentMessageToSpaceViewers: async () => {},
+        createNotificationIfAllowed: async () => null,
+        noticeSenderName: async () => 'Ana',
+        formatAgentDispatchNotice: () => null,
+        withoutHiddenParent: async (r: unknown) => r,
+        taskAudienceChanged: () => false,
+        publishTaskChannelEventForAssignee: async () => { counts.agentEvents += 1; },
+        dispatchAgentEmployeeTask: async () => ({ queued: true }),
+        QUEUE_NAMES: { AGENT_JOBS: 'agent-jobs' },
+        enqueue: async (_q: string, name: string) => {
+          if (name === 'workflow-execute') counts.workflows += 1;
+        },
+      };
+
+      new Function(...Object.keys(scope), compiledPatch)(...Object.values(scope));
+      const callPatch = async (body: Record<string, unknown>) => patchHandler({
+        get: () => ({ id: HUMAN_USER_ID, org_id: ORG_ID }),
+        req: { param: () => TASK_ID, json: async () => body },
+        json: (payload: any, status = 200) => ({ status, body: payload }),
+      });
+      return {
+        callPatch,
+        counts,
+        getRow: () => liveRow,
+        setBeforeLock: (fn: () => Promise<void> | void) => { onBeforeLock = fn; },
+      };
+    }
+
+    // 1. Overlapping "Done" completions: 1 write, 1 recurrence, 1 workflow, 1 linked message, 1 agent event,
+    //    and delayed request returns live status 'done' (never stale 'in_progress').
+    {
+      const h = await buildHarness(new Date('2026-05-01T10:00:00.000Z'));
+      h.setBeforeLock(async () => {
+        const first = await h.callPatch({ status: 'done' });
+        assert.equal(first.status, 200);
+        assert.equal(first.body.status, 'done');
+      });
+      const delayed = await h.callPatch({ status: 'done' });
+      assert.equal(delayed.status, 200);
+      assert.equal(delayed.body.status, 'done', 'delayed overlapping PATCH must return live stored status');
+      assert.deepEqual(h.counts, {
+        statusWrites: 1,
+        recurrences: 1,
+        workflows: 1,
+        linkedMessages: 1,
+        agentEvents: 1,
+        activities: 1,
+      });
+    }
+
+    // 2. Concurrent deletion before lock (transactional status PATCH) -> 404 NOT_FOUND & zero side effects
+    {
+      const h = await buildHarness(new Date('2026-05-01T10:00:00.000Z'));
+      h.setBeforeLock(() => { h.getRow().is_deleted = true; });
+      const res = await h.callPatch({ status: 'done' });
+      assert.equal(res.status, 404);
+      assert.equal(res.body.code, 'NOT_FOUND');
+      assert.equal(h.getRow().status, 'in_progress');
+      assert.deepEqual(h.counts, {
+        statusWrites: 0,
+        recurrences: 0,
+        workflows: 0,
+        linkedMessages: 0,
+        agentEvents: 0,
+        activities: 0,
+      });
+    }
+
+    // 3. Version-checked concurrent PATCH still returns 409 TASK_STALE
+    {
+      const t0 = new Date('2026-05-01T10:00:00.000Z');
+      const h = await buildHarness(t0);
+      h.setBeforeLock(() => {
+        h.getRow().updated_at = new Date(t0.getTime() + 5000);
+      });
+      const res = await h.callPatch({ status: 'done', expected_updated_at: t0.toISOString() });
+      assert.equal(res.status, 409);
+      assert.equal(res.body.code, 'TASK_STALE');
+      assert.equal(h.counts.statusWrites, 0);
+      assert.equal(h.counts.workflows, 0);
+    }
+  });
 });
