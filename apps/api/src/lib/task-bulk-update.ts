@@ -201,72 +201,129 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   const candidateAssigneeChangedTasks = updates.assignee_id !== undefined
     ? targetTasks.filter((task) => task.assignee_id !== nextAssigneeId)
     : [];
-  const candidateAssigneeChangedIds = new Set(candidateAssigneeChangedTasks.map((task) => task.id));
   const assignmentRevisionByTaskId = new Map<string, string>();
+  let liveById = new Map<string, { id: string; assignee_id: string | null; status?: string }>();
   let actualAssigneeChangedTasks: typeof targetTasks = [];
   let actualAssigneeChangedIds = new Set<string>();
   let finalActivityRows = activityRows;
-  let finalUpdatedIds = updatedIds;
+  let finalUpdatedIds: string[] = [];
+  const committedUpdatedIds = new Set<string>();
+  const committedAssigneeChangedIds = new Set<string>();
 
   await db.transaction(async (tx) => {
-    if (candidateAssigneeChangedIds.size > 0) {
-      // Lock and re-read live owners inside the transaction so an overlapping
-      // same-owner edit never advances the revision or queues a redundant job.
-      const lockQuery = tx
-        .select({ id: tasks.id, assignee_id: tasks.assignee_id })
-        .from(tasks)
-        .where(and(
-          inArray(tasks.id, [...candidateAssigneeChangedIds]),
-          eq(tasks.org_id, actor.orgId),
-          eq(tasks.is_deleted, false),
-        ));
-      const lockedRows = typeof (lockQuery as { for?: unknown }).for === 'function'
-        ? await (lockQuery as { for: (mode: 'update') => Promise<Array<{ id: string; assignee_id: string | null }>> }).for('update')
-        : await lockQuery;
-      const liveAssigneeById = new Map(lockedRows.map((row) => [row.id, row.assignee_id]));
-      actualAssigneeChangedTasks = candidateAssigneeChangedTasks.filter((task) => {
-        const liveAssignee = liveAssigneeById.has(task.id) ? liveAssigneeById.get(task.id) : task.assignee_id;
-        return liveAssignee !== nextAssigneeId;
-      });
-      actualAssigneeChangedIds = new Set(actualAssigneeChangedTasks.map((task) => task.id));
-      for (const task of actualAssigneeChangedTasks) {
-        assignmentRevisionByTaskId.set(task.id, globalThis.crypto.randomUUID());
-      }
-      finalActivityRows = activityRows.filter((row) => !(
-        row.action === 'assigned'
-        && row.field === 'assignee_id'
-        && !actualAssigneeChangedIds.has(row.task_id)
+    // Lock and re-read all live candidate rows inside the transaction so:
+    // 1) concurrently deleted tasks are excluded before any write or side effect,
+    // 2) overlapping same-owner edits never advance the revision or queue duplicate work,
+    // 3) stale status transitions never trigger duplicate recurrence spawns.
+    const lockQuery = tx
+      .select({ id: tasks.id, assignee_id: tasks.assignee_id, status: tasks.status })
+      .from(tasks)
+      .where(and(
+        inArray(tasks.id, updatedIds),
+        eq(tasks.org_id, actor.orgId),
+        eq(tasks.is_deleted, false),
       ));
-      finalUpdatedIds = [...new Set(finalActivityRows.map((row) => row.task_id))];
+    const lockedRows = typeof (lockQuery as { for?: unknown }).for === 'function'
+      ? await (lockQuery as { for: (mode: 'update') => Promise<Array<{ id: string; assignee_id: string | null; status?: string }>> }).for('update')
+      : await lockQuery;
+    liveById = new Map(lockedRows.map((row) => [row.id, row]));
+
+    actualAssigneeChangedTasks = candidateAssigneeChangedTasks.filter((task) => {
+      const live = liveById.get(task.id);
+      if (!live) return false;
+      return live.assignee_id !== nextAssigneeId;
+    });
+    actualAssigneeChangedIds = new Set(actualAssigneeChangedTasks.map((task) => task.id));
+    for (const task of actualAssigneeChangedTasks) {
+      assignmentRevisionByTaskId.set(task.id, globalThis.crypto.randomUUID());
     }
 
+    const liveActivityRows = activityRows.filter((row) => {
+      const live = liveById.get(row.task_id);
+      if (!live) return false;
+      if (row.action === 'assigned' && row.field === 'assignee_id' && !actualAssigneeChangedIds.has(row.task_id)) {
+        return false;
+      }
+      if (
+        row.action === 'status_changed'
+        && row.field === 'status'
+        && updates.status !== undefined
+        && live.status === updates.status
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const liveLabelAdds = labelAdds.filter((row) => liveById.has(row.task_id));
+    const liveLabelRemoves = labelRemoves.filter((row) => liveById.has(row.task_id));
+
     const nonAssigneeCanonicalIds = [...new Set(
-      finalActivityRows
+      liveActivityRows
         .filter((row) => row.field !== 'labels' && !actualAssigneeChangedIds.has(row.task_id))
         .map((row) => row.task_id),
     )];
     if (nonAssigneeCanonicalIds.length) {
       const nonAssigneeUpdate = { ...updateData };
       delete nonAssigneeUpdate.assignee_id;
-      await tx.update(tasks).set(nonAssigneeUpdate).where(inArray(tasks.id, nonAssigneeCanonicalIds));
+      const updatedRows = await tx.update(tasks)
+        .set(nonAssigneeUpdate)
+        .where(and(
+          inArray(tasks.id, nonAssigneeCanonicalIds),
+          eq(tasks.org_id, actor.orgId),
+          eq(tasks.is_deleted, false),
+        ))
+        .returning({ id: tasks.id });
+      for (const row of updatedRows) committedUpdatedIds.add(row.id);
     }
+
     for (const task of actualAssigneeChangedTasks) {
       const revisionId = assignmentRevisionByTaskId.get(task.id)!;
       // Update ONLY the internal assignment revision keys against the live DB
       // row so concurrent custom-field edits saved after the initial read are
-      // never reverted.
-      await tx.update(tasks)
+      // never reverted, and guard against concurrent deletion.
+      const [updatedRow] = await tx.update(tasks)
         .set({
           ...updateData,
           metadata: buildTaskAssignmentRevisionMetadataSql(revisionId),
         })
-        .where(eq(tasks.id, task.id));
+        .where(and(
+          eq(tasks.id, task.id),
+          eq(tasks.org_id, actor.orgId),
+          eq(tasks.is_deleted, false),
+        ))
+        .returning({ id: tasks.id });
+      if (updatedRow) {
+        committedUpdatedIds.add(updatedRow.id);
+        committedAssigneeChangedIds.add(updatedRow.id);
+      }
     }
-    if (!nonAssigneeCanonicalIds.length && !actualAssigneeChangedTasks.length && finalUpdatedIds.length) {
-      await tx.update(tasks).set({ updated_at: new Date() }).where(inArray(tasks.id, finalUpdatedIds));
+
+    const labelOnlyIds = [...new Set([
+      ...liveLabelAdds.map((row) => row.task_id),
+      ...liveLabelRemoves.map((row) => row.task_id),
+    ])].filter((id) => !nonAssigneeCanonicalIds.includes(id) && !actualAssigneeChangedIds.has(id));
+    if (labelOnlyIds.length) {
+      const updatedLabelOnly = await tx.update(tasks)
+        .set({ updated_at: new Date() })
+        .where(and(
+          inArray(tasks.id, labelOnlyIds),
+          eq(tasks.org_id, actor.orgId),
+          eq(tasks.is_deleted, false),
+        ))
+        .returning({ id: tasks.id });
+      for (const row of updatedLabelOnly) committedUpdatedIds.add(row.id);
     }
-    if (labelAdds.length) await tx.insert(taskLabels).values(labelAdds).onConflictDoNothing();
-    for (const row of labelRemoves) {
+
+    const committedLabelAdds = liveLabelAdds.filter((row) => committedUpdatedIds.has(row.task_id));
+    const committedLabelRemoves = liveLabelRemoves.filter((row) => committedUpdatedIds.has(row.task_id));
+    finalActivityRows = liveActivityRows.filter((row) => committedUpdatedIds.has(row.task_id));
+    actualAssigneeChangedTasks = actualAssigneeChangedTasks.filter((task) => committedAssigneeChangedIds.has(task.id));
+    actualAssigneeChangedIds = committedAssigneeChangedIds;
+    finalUpdatedIds = [...committedUpdatedIds];
+
+    if (committedLabelAdds.length) await tx.insert(taskLabels).values(committedLabelAdds).onConflictDoNothing();
+    for (const row of committedLabelRemoves) {
       await tx.delete(taskLabels).where(and(eq(taskLabels.task_id, row.task_id), eq(taskLabels.label_id, row.label_id)));
     }
     if (updates.assignee_id !== undefined && nextAssigneeId && actualAssigneeChangedIds.size) {
@@ -310,7 +367,9 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
 
   if (isRecurrenceTerminalStatus(updates.status)) {
     for (const task of targetTasks) {
-      if (task.recurrence && task.status !== updates.status) {
+      if (!committedUpdatedIds.has(task.id)) continue;
+      const liveStatusBeforeUpdate = liveById.get(task.id)?.status ?? task.status;
+      if (task.recurrence && liveStatusBeforeUpdate !== updates.status) {
         await spawnNextRecurringTaskIfNeeded({
           task,
           nextStatus: updates.status,

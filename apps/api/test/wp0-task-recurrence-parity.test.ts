@@ -203,6 +203,58 @@ describe('WP0 task recurrence parity across REST, MCP, reviewed writes, and bulk
     assert.equal(insertedTasks.length, 0);
   });
 
+  test('never generates a next occurrence from a soft-deleted source task', async () => {
+    // Case 1: caller snapshot already marks task deleted
+    resetMocks();
+    const rDeletedParam = await spawnNextRecurringTaskIfNeeded({
+      task: { id: TASK_ID, created_by: ACTOR_USER_ID, metadata: null, recurrence: 'weekly', is_deleted: true },
+      nextStatus: 'done',
+      actorUserId: ACTOR_USER_ID,
+    });
+    assert.deepEqual(rDeletedParam, { created: false, nextTaskId: null });
+    assert.equal(insertedTasks.length, 0);
+
+    // Case 2: concurrent deletion — lock query with is_deleted = false returns no row
+    resetMocks();
+    txSelectQueue.push([]);
+    const rMissingLocked = await spawnNextRecurringTaskIfNeeded({
+      task: { id: TASK_ID, created_by: ACTOR_USER_ID, metadata: null, recurrence: 'weekly' },
+      nextStatus: 'done',
+      actorUserId: ACTOR_USER_ID,
+    });
+    assert.deepEqual(rMissingLocked, { created: false, nextTaskId: null });
+    assert.equal(insertedTasks.length, 0);
+
+    // Case 3: defense-in-depth — even if a row with is_deleted: true is returned, reject it
+    resetMocks();
+    txSelectQueue.push([{
+      id: TASK_ID,
+      org_id: ORG_ID,
+      project_id: PROJECT_ID,
+      title: 'Deleted weekly task',
+      description: null,
+      priority: 'p2',
+      assignee_id: null,
+      due_date: new Date('2027-01-04T00:00:00.000Z'),
+      estimation: null,
+      parent_task_id: null,
+      recurrence: 'weekly',
+      recurrence_source_id: null,
+      is_deleted: true,
+    }]);
+    const rDeletedRow = await spawnNextRecurringTaskIfNeeded({
+      task: { id: TASK_ID, created_by: ACTOR_USER_ID, metadata: null, recurrence: 'weekly' },
+      nextStatus: 'done',
+      actorUserId: ACTOR_USER_ID,
+    });
+    assert.deepEqual(rDeletedRow, { created: false, nextTaskId: null });
+    assert.equal(insertedTasks.length, 0);
+
+    // Verify SQL lock predicate explicitly filters out deleted rows
+    const recurrenceSrc = readSrc('lib/task-recurrence-service.ts');
+    assert.match(recurrenceSrc, /eq\(tasks\.is_deleted,\s*false\)/);
+  });
+
   test('all task-closing write surfaces (REST, employee/reviewed MCP, human MCP, native agent, bulk) invoke shared recurrence service', () => {
     const surfaces = [
       'routes/tasks.ts',

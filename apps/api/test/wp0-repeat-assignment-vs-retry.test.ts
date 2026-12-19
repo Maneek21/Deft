@@ -1300,4 +1300,237 @@ describe('WP0 repeat task assignment vs job retry', () => {
       assert.equal(insertedAgentActions.length, 1, `${dispatchPath}: human job must create 1 fallback`);
     }
   });
+
+  test('bulkUpdateTasks excludes concurrently deleted tasks before lock and never spawns recurrence or dispatches work for them', async () => {
+    const revTools = await import('../src/lib/task-assignment-revision.js');
+    const { PgDialect } = await import('drizzle-orm/pg-core');
+    const orm = await import('drizzle-orm');
+    const schema = await import('@deft/db/schema');
+    const { existsSync, readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const ts = (await import('typescript')).default;
+
+    const dialect = new PgDialect();
+    const compileSql = (clause: any) => dialect.sqlToQuery(clause);
+    const apiRoot = existsSync(resolve(process.cwd(), 'src/lib/task-bulk-update.ts'))
+      ? process.cwd()
+      : resolve(process.cwd(), '..');
+    const sourceFor = (relPath: string, prefix: string) => {
+      const src = readFileSync(resolve(apiRoot, 'src', relPath), 'utf8');
+      const ast = ts.createSourceFile(relPath, src, ts.ScriptTarget.ES2022, true);
+      const stmt = ast.statements.find((s) => s.getText(ast).startsWith(prefix));
+      assert.ok(stmt, `Expected statement starting with ${prefix} in ${relPath}`);
+      return stmt.getText(ast).replace(/^export /, '');
+    };
+    const bulkCode = `${sourceFor('lib/task-bulk-update.ts', 'function parseDate')}\n${sourceFor('lib/task-bulk-update.ts', 'export async function bulkUpdateTasks')}`;
+    const compiled = ts.transpileModule(bulkCode, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+    }).outputText;
+
+    const key = revTools.TASK_ASSIGNMENT_REVISION_METADATA_KEY;
+
+    async function runBulkDeleteScenario(mode: 'single' | 'mixed') {
+      const rows = new Map<string, Record<string, any>>();
+      rows.set('task-deleted', {
+        id: 'task-deleted',
+        org_id: ORG_ID,
+        project_id: PROJECT_ID,
+        assignee_id: HUMAN_USER_ID,
+        status: 'todo',
+        priority: 'p2',
+        due_date: null,
+        start_date: null,
+        estimation: null,
+        recurrence: 'weekly',
+        is_deleted: false,
+        created_by: HUMAN_USER_ID,
+        metadata: { [key]: 'rev-del-orig' },
+      });
+      if (mode === 'mixed') {
+        rows.set('task-already-agent', {
+          id: 'task-already-agent',
+          org_id: ORG_ID,
+          project_id: PROJECT_ID,
+          assignee_id: HUMAN_USER_ID, // flipped to AGENT_USER_ID before lock
+          status: 'todo',
+          priority: 'p2',
+          due_date: null,
+          start_date: null,
+          estimation: null,
+          recurrence: 'weekly',
+          is_deleted: false,
+          created_by: HUMAN_USER_ID,
+          metadata: { [key]: 'rev-live-agent' },
+        });
+        rows.set('task-live-human', {
+          id: 'task-live-human',
+          org_id: ORG_ID,
+          project_id: PROJECT_ID,
+          assignee_id: HUMAN_USER_ID,
+          status: 'todo',
+          priority: 'p2',
+          due_date: null,
+          start_date: null,
+          estimation: null,
+          recurrence: 'weekly',
+          is_deleted: false,
+          created_by: HUMAN_USER_ID,
+          metadata: { [key]: 'rev-live-human' },
+        });
+      }
+
+      const updateWhereSqls: string[] = [];
+      const activityInserted: Array<Record<string, any>> = [];
+      const dispatchedTaskIds: string[] = [];
+      const spawnedRecurrenceIds: string[] = [];
+      const emittedEvents: Array<{ event: string; payload: any }> = [];
+      let concurrentMutationRan = false;
+
+      const runConcurrentMutation = () => {
+        if (concurrentMutationRan) return;
+        concurrentMutationRan = true;
+        // Another user deletes task-deleted before the bulk transaction locks it.
+        rows.get('task-deleted')!.is_deleted = true;
+        if (mode === 'mixed') {
+          // And assigns task-already-agent to AGENT_USER_ID concurrently.
+          rows.get('task-already-agent')!.assignee_id = AGENT_USER_ID;
+        }
+      };
+
+      const applyMeta = (expr: any, oldMeta: Record<string, unknown> | null) => {
+        if (!expr?.queryChunks) return expr;
+        const q = compileSql(expr);
+        const norm = q.sql.replaceAll('"', '');
+        assert.equal(
+          norm,
+          "jsonb_set(COALESCE(tasks.metadata, '{}'::jsonb) - '_agent_dispatch_notice', '{_agent_assignment_revision_id}', to_jsonb($1::text), true)",
+        );
+        return { ...(oldMeta ?? {}), [key]: q.params[0] };
+      };
+
+      const mockDb: any = {
+        transaction: async (fn: (tx: any) => Promise<any>) => fn(mockDb),
+        select: () => {
+          let table: unknown;
+          const liveTasks = () => [...rows.values()].filter((r) => !r.is_deleted).map((r) => structuredClone(r));
+          const q: any = {
+            from: (t: unknown) => { table = t; return q; },
+            innerJoin: () => q,
+            where: () => q,
+            for: async () => (table === schema.tasks ? liveTasks() : []),
+            then: (yes: any, no: any) => Promise.resolve(table === schema.tasks ? liveTasks() : []).then(yes, no),
+          };
+          return q;
+        },
+        update: (table: unknown) => ({
+          set: (patch: Record<string, any>) => ({
+            where: (cond: any) => {
+              assert.equal(table, schema.tasks);
+              const q = compileSql(cond);
+              const norm = q.sql.replaceAll('"', '');
+              updateWhereSqls.push(norm);
+              assert.match(norm, /tasks\.is_deleted = \$\d+/, 'bulk task UPDATE must exclude deleted rows in SQL');
+              const matchingIds = [...rows.values()]
+                .filter((r) => !r.is_deleted && q.params.includes(r.id))
+                .map((r) => r.id);
+              const updated: Array<{ id: string }> = [];
+              for (const id of matchingIds) {
+                const cur = rows.get(id)!;
+                const nextMeta = 'metadata' in patch ? applyMeta(patch.metadata, cur.metadata) : cur.metadata;
+                rows.set(id, { ...cur, ...patch, metadata: nextMeta });
+                updated.push({ id });
+              }
+              return { returning: async () => updated };
+            },
+          }),
+        }),
+        delete: () => ({ where: async () => [] }),
+        insert: (table: unknown) => ({
+          values: (vals: any) => {
+            if (table === schema.taskActivity) {
+              activityInserted.push(...(Array.isArray(vals) ? vals : [vals]));
+            }
+            return {
+              onConflictDoNothing: async () => [],
+              then: (yes: any, no: any) => Promise.resolve([]).then(yes, no),
+            };
+          },
+        }),
+      };
+
+      const scope = {
+        ...schema,
+        ...revTools,
+        ...orm,
+        db: mockDb,
+        bulkTaskUpdateSchema: { safeParse: (d: unknown) => ({ success: true, data: d }) },
+        visibleTaskCondition: () => orm.sql.raw('true'),
+        BulkTaskUpdateError: Error,
+        getProjectResolvedConfig: async () => null,
+        isValidTransition: () => true,
+        resolveAssignableAssigneeId: async (id: string) => {
+          runConcurrentMutation();
+          return { id };
+        },
+        dispatchAgentEmployeeTask: async (p: { taskId: string }) => {
+          dispatchedTaskIds.push(p.taskId);
+          return { queued: true };
+        },
+        isRecurrenceTerminalStatus: (s: unknown) => s === 'done' || s === 'cancelled',
+        spawnNextRecurringTaskIfNeeded: async (p: { task: { id: string } }) => {
+          spawnedRecurrenceIds.push(p.task.id);
+          return { created: true, nextTaskId: `next-${p.task.id}` };
+        },
+        createNotificationIfAllowed: async () => null,
+        emitToUser: () => {},
+        emitOrgTaskEvent: (_orgId: string, event: string, payload: any) => {
+          emittedEvents.push({ event, payload });
+        },
+      };
+
+      const bulkUpdate = new Function(...Object.keys(scope), `${compiled}; return bulkUpdateTasks`)(...Object.values(scope));
+      const result = await bulkUpdate(
+        { task_ids: [...rows.keys()], updates: { assignee_id: AGENT_USER_ID, status: 'done' } },
+        { orgId: ORG_ID, userId: HUMAN_USER_ID },
+      );
+
+      assert.equal(concurrentMutationRan, true);
+      // In BOTH single and mixed mode, the deleted task must never be updated, logged, dispatched, or respawned.
+      const deletedRow = rows.get('task-deleted')!;
+      assert.equal(deletedRow.is_deleted, true);
+      assert.equal(deletedRow.status, 'todo');
+      assert.equal(deletedRow.assignee_id, HUMAN_USER_ID);
+      assert.equal(deletedRow.metadata[key], 'rev-del-orig');
+      assert.equal(result.updated_ids.includes('task-deleted'), false);
+      assert.equal(dispatchedTaskIds.includes('task-deleted'), false);
+      assert.equal(spawnedRecurrenceIds.includes('task-deleted'), false);
+      assert.equal(activityInserted.some((a) => a.task_id === 'task-deleted'), false);
+
+      if (mode === 'single') {
+        assert.equal(result.updated, 0);
+        assert.deepEqual(result.updated_ids, []);
+        assert.equal(updateWhereSqls.length, 0);
+        assert.equal(dispatchedTaskIds.length, 0);
+        assert.equal(spawnedRecurrenceIds.length, 0);
+        assert.equal(emittedEvents.length, 0);
+      } else {
+        assert.equal(result.updated, 2);
+        assert.deepEqual([...result.updated_ids].sort(), ['task-already-agent', 'task-live-human']);
+        // task-already-agent kept its existing revision & was NOT re-dispatched, while its status became done + respawned
+        assert.equal(rows.get('task-already-agent')!.status, 'done');
+        assert.equal(rows.get('task-already-agent')!.metadata[key], 'rev-live-agent');
+        // task-live-human got assigned + advanced revision + dispatched + respawned
+        assert.equal(rows.get('task-live-human')!.status, 'done');
+        assert.equal(rows.get('task-live-human')!.assignee_id, AGENT_USER_ID);
+        assert.notEqual(rows.get('task-live-human')!.metadata[key], 'rev-live-human');
+        assert.deepEqual(dispatchedTaskIds, ['task-live-human']);
+        assert.deepEqual([...spawnedRecurrenceIds].sort(), ['task-already-agent', 'task-live-human']);
+        assert.equal(emittedEvents.length, 1);
+        assert.deepEqual([...emittedEvents[0]!.payload.task_ids].sort(), ['task-already-agent', 'task-live-human']);
+      }
+    }
+
+    await runBulkDeleteScenario('single');
+    await runBulkDeleteScenario('mixed');
+  });
 });

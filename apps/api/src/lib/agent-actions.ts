@@ -2449,16 +2449,18 @@ export async function executeAction(
 
         let oldAssigneeId: string | null = existing.assignee_id;
         let assigneeChanged = false;
+        let lockedTaskFound = false;
         let nextAssignmentRevisionId: string | null = null;
         await db.transaction(async (tx) => {
           const lockQuery = tx
             .select({ assignee_id: tasks.assignee_id })
             .from(tasks)
-            .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId)));
+            .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)));
           const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
             ? await (lockQuery as { for: (mode: 'update') => Promise<Array<{ assignee_id: string | null }>> }).for('update')
             : await lockQuery;
           if (!locked) return;
+          lockedTaskFound = true;
           oldAssigneeId = locked.assignee_id;
           if (newAssigneeId === locked.assignee_id) {
             // Concurrent writer already assigned this exact owner: leave the
@@ -2470,8 +2472,9 @@ export async function executeAction(
           await tx.update(tasks).set({
             assignee_id: newAssigneeId,
             metadata: buildTaskAssignmentRevisionMetadataSql(nextAssignmentRevisionId),
-          }).where(eq(tasks.id, taskId));
+          }).where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)));
         });
+        if (!lockedTaskFound) return { success: false, result: null, error: 'Task not found' };
 
         // Resolve names for activity log
         let oldAssigneeName: string | null = null;

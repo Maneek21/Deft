@@ -36,6 +36,7 @@ export type SpawnNextRecurringTaskParams = {
     created_by: string | null;
     metadata: unknown;
     recurrence: string | null | undefined;
+    is_deleted?: boolean | null;
   };
   nextStatus: unknown;
   actorUserId: string;
@@ -54,7 +55,7 @@ export type SpawnNextRecurringTaskResult = {
 export async function spawnNextRecurringTaskIfNeeded(
   params: SpawnNextRecurringTaskParams,
 ): Promise<SpawnNextRecurringTaskResult> {
-  if (!isRecurrenceTerminalStatus(params.nextStatus) || !params.task.recurrence) {
+  if (!isRecurrenceTerminalStatus(params.nextStatus) || !params.task.recurrence || params.task.is_deleted) {
     return { created: false, nextTaskId: null };
   }
 
@@ -64,9 +65,16 @@ export async function spawnNextRecurringTaskIfNeeded(
 
   return db.transaction(async (tx) => {
     // The updated task, locked: closing it twice at once, or closing it,
-    // reopening it and closing it again, makes one next occurrence.
-    const [recurringTask] = await tx.select().from(tasks).where(eq(tasks.id, taskId)).for('no key update');
-    if (!recurringTask?.recurrence) return { created: false, nextTaskId: null };
+    // reopening it and closing it again, makes one next occurrence. Never
+    // generate a next occurrence from a soft-deleted source task.
+    const [recurringTask] = await tx
+      .select()
+      .from(tasks)
+      .where(and(eq(tasks.id, taskId), eq(tasks.is_deleted, false)))
+      .for('no key update');
+    if (!recurringTask || recurringTask.is_deleted || !recurringTask.recurrence) {
+      return { created: false, nextTaskId: null };
+    }
 
     const seriesId = recurringTask.recurrence_source_id || recurringTask.id;
     const series = and(
