@@ -23,6 +23,8 @@ import {
 } from './org-ai-config.js';
 import {
   formatProviderUnavailableReply,
+  readAgentHandleAliases,
+  resolveMentionHandleDestination,
 } from './mention-handle-routing.js';
 import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
 import {
@@ -97,34 +99,33 @@ async function resolveGroupMentionUserIds(content: string, orgId: string): Promi
  */
 export async function normalizeChatMentions(orgId: string, content: string): Promise<string> {
   let normalizedContent = content;
-  if (!hasCanonicalDeftyMention(normalizedContent)) {
-    const hasLegacyAgent = /(^|[^\p{L}\p{M}\p{N}_-])@(defty|deft|agent)(?![\p{L}\p{M}\p{N}_-])/iu.test(normalizedContent);
-    if (hasLegacyAgent) {
-      const deftyUserId = await ensureDeftyMembership(orgId);
-      normalizedContent = normalizedContent.replace(
-        /(^|[^\p{L}\p{M}\p{N}_-])@(defty|deft|agent)(?![\p{L}\p{M}\p{N}_-])/giu,
-        (_match, prefix) => `${prefix}<@${deftyUserId}|Defty>`,
-      );
-    }
+  const plainMentionScan = removeLegacyMentionTokens(normalizedContent);
+  const hasPlainToken = /(^|[^a-z0-9_])@[a-z0-9_-]/i.test(plainMentionScan);
+  const hasLegacyDefty = !hasCanonicalDeftyMention(normalizedContent)
+    && /(^|[^\p{L}\p{M}\p{N}_-])@(defty|deft|agent)(?![\p{L}\p{M}\p{N}_-])/iu.test(normalizedContent);
+
+  if (!hasPlainToken && !hasLegacyDefty) {
+    return normalizedContent;
   }
 
-  const plainMentionScan = removeLegacyMentionTokens(normalizedContent);
-  if (/(^|[^a-z0-9_])@[a-z0-9_-]/i.test(plainMentionScan)) {
-    const agentIdentities = await db
+  const [agentIdentities, humanNames] = await Promise.all([
+    db
       .select({
         userId: agentEmployees.user_id,
         name: agentEmployees.name,
         slug: agentEmployees.slug,
+        heartbeatOverrides: agentEmployees.heartbeat_overrides,
       })
       .from(agentEmployees)
       .innerJoin(users, eq(agentEmployees.user_id, users.id))
       .where(and(
         eq(agentEmployees.org_id, orgId),
         eq(agentEmployees.is_active, true),
-      ));
+      )),
     // Active human members of this org compete for the same token: a human
-    // whose whole name is the token makes it ambiguous, so it stays plain.
-    const humanNames = await db
+    // whose whole name is the token (including "Defty" or "Agent") makes it
+    // ambiguous, so it stays plain instead of being hijacked by Defty or an employee.
+    db
       .select({ name: users.name })
       .from(orgMembers)
       .innerJoin(users, eq(users.id, orgMembers.user_id))
@@ -132,13 +133,50 @@ export async function normalizeChatMentions(orgId: string, content: string): Pro
         eq(orgMembers.org_id, orgId),
         eq(orgMembers.is_active, true),
         eq(users.kind, 'human'),
-      ));
-    const activeEmployees = agentIdentities.flatMap((agent) => agent.userId ? [{
-      userId: agent.userId,
-      name: agent.name,
-      slug: agent.slug,
-    }] : []);
-    const competingHumanNames = humanNames.map((human) => human.name);
+      )),
+  ]);
+
+  const activeEmployees = agentIdentities.flatMap((agent) => agent.userId ? [{
+    userId: agent.userId,
+    name: agent.name,
+    slug: agent.slug,
+    handleAliases: readAgentHandleAliases(agent.heartbeatOverrides),
+  }] : []);
+  const competingHumanNames = humanNames.map((human) => human.name);
+
+  if (hasLegacyDefty) {
+    const matches = Array.from(
+      normalizedContent.matchAll(/(^|[^\p{L}\p{M}\p{N}_-])@(defty|deft|agent)(?![\p{L}\p{M}\p{N}_-])/giu),
+    );
+    const resolvableDeftyAliases = new Set<string>();
+    for (const match of matches) {
+      const alias = match[2]!.toLowerCase();
+      const dest = resolveMentionHandleDestination({
+        handle: alias,
+        activeEmployees,
+        humanNames: competingHumanNames,
+        deftyUserId: 'defty-placeholder',
+        deftyProviderReady: true,
+      });
+      if (dest.kind === 'defty') {
+        resolvableDeftyAliases.add(alias);
+      }
+    }
+    if (resolvableDeftyAliases.size > 0) {
+      const deftyUserId = await ensureDeftyMembership(orgId);
+      normalizedContent = normalizedContent.replace(
+        /(^|[^\p{L}\p{M}\p{N}_-])@(defty|deft|agent)(?![\p{L}\p{M}\p{N}_-])/giu,
+        (fullMatch, prefix: string, alias: string) => (
+          resolvableDeftyAliases.has(alias.toLowerCase())
+            ? `${prefix}<@${deftyUserId}|Defty>`
+            : fullMatch
+        ),
+      );
+    }
+  }
+
+  const remainingPlainScan = removeLegacyMentionTokens(normalizedContent);
+  if (/(^|[^a-z0-9_])@[a-z0-9_-]/i.test(remainingPlainScan)) {
     const plainAgentMentions = normalizePlainAgentMentions(
       normalizedContent,
       activeEmployees,

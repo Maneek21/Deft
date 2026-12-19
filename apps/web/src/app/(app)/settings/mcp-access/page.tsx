@@ -1646,44 +1646,20 @@ export default function McpAccessPage() {
                   >
                     {selectedSnippet.value}
                   </pre>
-                  <div
-                    className="space-y-3 rounded-xl border p-4 text-xs leading-5"
-                    style={{
-                      borderColor: 'var(--outline-variant)',
-                      background: 'var(--surface-container-low)',
-                      color: 'var(--on-surface)',
-                    }}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <h4 className="font-semibold">Need approvals or Drive file uploads? Use Full profile</h4>
-                        <p className="mt-1" style={muted}>
-                          Compact profiles (<code>?profile=core</code> and <code>?profile=work</code>) intentionally omit
-                          approval tools and binary Drive file uploads to keep everyday catalogs small.
-                        </p>
-                      </div>
-                      <CopyControl
-                        label="Full profile URL"
-                        value={resolvedProfileUrls.full}
-                        copied={copied}
-                        onCopy={copy}
-                      />
-                    </div>
-                    <code className="block break-all font-mono text-xs" style={muted}>
-                      {resolvedProfileUrls.full}
-                    </code>
-                    <ul className="list-disc space-y-1 pl-4" style={muted}>
-                      <li>
-                        Approval decisions (<code>approval_approve</code> / <code>approval_reject</code>) require{' '}
-                        <code>?profile=full</code> and the <code>approve:actions</code> scope (or legacy{' '}
-                        <code>write:workspace</code>).
-                      </li>
-                      <li>
-                        Binary Drive file uploads (<code>drive_upload_prepare</code> / <code>drive_upload_finalize</code>)
-                        require <code>?profile=full</code> and the <code>write:workspace</code> scope.
-                      </li>
-                    </ul>
-                  </div>
+                  <p className="text-xs leading-5" style={muted}>
+                    Quick setup defaults to the compact <code>?profile=core</code> catalog. Need{' '}
+                    <code>?profile=work</code>, <code>?profile=full</code> (approvals or binary Drive uploads), or
+                    RFC 9728 metadata? Open{' '}
+                    <button
+                      type="button"
+                      className="underline font-medium"
+                      style={{ color: 'var(--on-surface)' }}
+                      onClick={() => setDiagnosticsOpen(true)}
+                    >
+                      Connection diagnostics &amp; advanced URLs
+                    </button>{' '}
+                    below.
+                  </p>
                 </div>
                 {!tokenSaved && (
                   <p className="text-sm" style={muted}>
@@ -1951,6 +1927,16 @@ export default function McpAccessPage() {
                       <div className="min-w-0">
                         <dt className="font-medium">Full profile URL (approvals, Drive uploads, all granted tools)</dt>
                         <dd className="mt-1 break-all font-mono" style={muted}>{resolvedProfileUrls.full}</dd>
+                        <dd className="mt-1.5 space-y-1 text-xs" style={muted}>
+                          <p>
+                            Approval decisions (<code>approval_approve</code> / <code>approval_reject</code>) require{' '}
+                            <code>?profile=full</code> and <code>approve:actions</code> (or legacy <code>write:workspace</code>).
+                          </p>
+                          <p>
+                            Binary Drive uploads (<code>drive_upload_prepare</code> / <code>drive_upload_finalize</code>) require{' '}
+                            <code>?profile=full</code> and <code>write:workspace</code>.
+                          </p>
+                        </dd>
                       </div>
                       <CopyControl label="Full profile URL" value={resolvedProfileUrls.full} copied={copied} onCopy={copy} />
                     </div>

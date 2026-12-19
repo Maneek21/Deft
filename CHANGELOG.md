@@ -12,27 +12,26 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [0.3.0-preview.171] — 2026-12-18 (prerelease)
 
-This release expands how people work with AI inside Deft across everyday chat mentions, direct Personal MCP connections, shared workspace agents, and portable external work records.
+This release expands how people work with AI inside Deft across Personal MCP connections, connected runtime agents, and Defty workspace assistance.
 No database migration is required when upgrading from `0.3.0-preview.170`.
 
 ### Before you upgrade
 
 - **No new database migrations.** `DEFT_SCHEMA_HEAD` remains `0.3.0-preview.170.1`, so `pnpm db:upgrade` is a no-op from `0.3.0-preview.170`.
-- **Independent rollback switches.** Four environment variables default to enabled (`true`) and can be set to `false` independently without interrupting ordinary chat, tasks, or existing approvals:
-  - `DEFT_MCP_COMPACT_PROFILES` — narrows Personal MCP tool discovery when clients pass `?profile=core` or `?profile=work`.
-  - `DEFT_HANDLE_ROUTE_ALIASES` — routes explicit `@claude` and `@chatgpt` workspace mention handles.
-  - `DEFT_AGENT_THREAD_FOLLOW` — enables targeted single-employee follow-up replies inside an existing thread.
-  - `DEFT_EXTERNAL_DECISION_CARDS` — enables 4-state voluntary external decision cards.
-- **Personal MCP connections.** `/api/mcp/v1` adds a dedicated `approve:actions` scope for deciding (approving or rejecting) pending approvals (while keeping `read:workspace` for listing approvals and backward compatibility for `write:workspace` grants), supports optional `?profile=core|work|full` tool narrowing without ever expanding token permissions, returns `405 Method Not Allowed` with `Allow: POST` for non-POST requests, serves RFC 9728 protected-resource metadata on root and path-specific routes, and keeps diagnostics credential-free.
+- **Independent runtime switches.** Three environment variables control rollout behavior independently without interrupting ordinary chat, tasks, or existing approvals:
+  - `DEFT_MCP_COMPACT_PROFILES` (default `true`) — narrows Personal MCP tool discovery when clients pass `?profile=core` or `?profile=work`.
+  - `DEFT_AGENT_THREAD_FOLLOW` (default `true`) — enables targeted single-employee follow-up replies inside an existing thread.
+  - `DEFT_EXTERNAL_DECISION_CARDS` (default `false`, opt-in via `true|1|on`) — gates new 4-state voluntary external decision proposal cards while keeping existing in-flight decisions visible and settleable.
+- **Personal MCP connections.** `/api/mcp/v1` adds a dedicated `approve:actions` scope for deciding (approving or rejecting) pending approvals (while keeping `read:workspace` for listing approvals and backward compatibility for `write:workspace` grants), supports optional `?profile=core|work|full` tool narrowing (with OAuth resource canonicalization for profile-qualified URLs) without ever expanding token permissions, returns `405 Method Not Allowed` with `Allow: POST` for non-POST requests, serves RFC 9728 protected-resource metadata on root and path-specific routes, and keeps diagnostics credential-free.
 - **Live external client qualification.** Automated tests verify the Deft server contract for `/api/mcp/v1` and `deft.agent_channel.v2`. Live external HTTPS qualification across hosted and desktop MCP clients is tracked separately in [docs/mcp-client-compatibility-matrix.md](docs/mcp-client-compatibility-matrix.md).
 
 ### Agents & MCP
 
-- **Everyday `@defty`, `@claude`, and `@chatgpt` mention routing.** Configure explicit workspace handle routes in **Settings → AI**, with collision safety when a workspace member shares a handle and zero silent provider substitution when a requested route is unavailable.
-- **Direct Personal MCP setup guidance.** **Settings → Personal AI connections** includes direct setup guidance for ChatGPT web, ChatGPT desktop, Claude Desktop, Cursor / Grok Build Agents Window, Grok Build Terminal UI, and T3 Code, with an explicit disclosure that a personal MCP connection never creates an inbound `@mention` listener and a dedicated `approve:actions` scope for deciding approvals (distinct from `read:workspace` listing, with backward compatibility for `write:workspace`).
-- **Work in place.** Shared agents support targeted single-employee thread follow-ups, non-assignee task comment mentions, anchored document comment mentions with live access checks, and signed versioned Drive uploads kept outside model context.
-- **Shared agent governance and reliability.** Choose Private, Team, or Workspace invoke access presets with non-widening previews; coordinate manual and Channel v2 runs through unified work leases; keep channel-test replies private; track repeat-assignment revisions; keep recurring task completion consistent across REST, MCP, and reviewed writes; and connect external runtimes with the provider-neutral `@deft/agent-bridge` package.
-- **Compact work records and external decisions.** Carry compact work records across tools, run portable takeover with live source permission re-checks, and track 4-state voluntary external decisions (`Accepted`, `Authorized`, `Reported`, `Verified`) with automatic drift and expiry invalidation plus unconditional external-control disclosure.
+- **Collision-safe `@defty` and connected-agent mentions.** `@defty` remains Deft's single built-in workspace assistant; `@claude` and `@chatgpt` resolve only to real connected runtime agents (including persisted `handle_aliases`) with human-name collision protection and zero silent substitution. Unbound `@claude` / `@chatgpt` mentions guide users to **Personal AI connections (MCP)** or **Connected agents**.
+- **Streamlined Personal MCP onboarding.** **Settings → Personal AI connections** groups setup into 4 categories (**Claude**, **ChatGPT**, **Coding IDE & CLI**, **Custom MCP**) defaulting to `?profile=core`, with direct setup recipes for ChatGPT web, ChatGPT desktop, Claude Desktop, Cursor / Grok Build Agents Window, Grok Build Terminal UI, and T3 Code, an explicit disclosure that a personal MCP connection never creates an inbound `@mention` listener, and a dedicated `approve:actions` scope.
+- **Work in place.** Connected agents support targeted single-employee thread follow-ups, non-assignee task comment mentions, anchored document comment mentions with live access checks, and signed versioned Drive uploads kept outside model context.
+- **Connected agent governance and reliability.** New connected agents default atomically to explicit **Private** sharing on creation (while existing legacy employees keep their prior behavior until updated); switch between Private, Team, or Workspace invoke presets with non-widening previews; coordinate manual and Channel v2 runs through unified work leases; keep channel-test replies private; track repeat-assignment revisions; keep recurring task completion consistent across REST, MCP, and reviewed writes; and connect external runtimes with the provider-neutral `@deft/agent-bridge` package.
+- **Opt-in work records and external decisions.** Compact work records, portable takeover, and 4-state voluntary external decisions (`Accepted`, `Authorized`, `Reported`, `Verified`) remain available behind opt-in switches (`DEFT_EXTERNAL_DECISION_CARDS=true`, `NEXT_PUBLIC_FEATURE_WORK_RECORD_HANDOFF=true`) with automatic drift/expiry invalidation and unconditional external-control disclosure.
 
 ## [0.3.0-preview.170] — 2026-12-17 (prerelease)
 

@@ -10,9 +10,11 @@ import {
   AGENT_ACCESS_PRESETS,
   describeAgentOperatorProfile,
   mergeAccessPolicyIntoHeartbeatOverrides,
+  normalizeAgentAccessPolicy,
   previewAccessPresetTransition,
   type AgentAccessPolicy,
 } from '../lib/agent-access-policy.js';
+import { sanitizeHandleAliases } from '../lib/mention-handle-routing.js';
 import { POST_MESSAGES_ONLY_MARKER, isPostMessagesOnly, unknownReservedDisabledTool } from '../lib/agent-posting-only.js';
 import { lockMembership, recordMembershipChange } from '../lib/membership-guard.js';
 import { accessLossInTx, finishAccessLoss } from '../lib/document-access-change.js';
@@ -664,7 +666,45 @@ const createSchema = z.object({
   // historical App-blind employee credential contract.
   mcp_app_scopes: employeeMcpAppScopesSchema,
   mcp_resource_scopes: employeeMcpResourceScopesSchema,
+  access_preset: z.enum(['private', 'team', 'workspace']).optional(),
+  access_policy: z.object({
+    preset: z.enum(['private', 'team', 'workspace']),
+    allowed_user_ids: z.array(z.string()).optional(),
+    allowed_team_ids: z.array(z.string()).optional(),
+  }).optional(),
+  handle_aliases: z.array(z.string().trim().min(1).max(64)).max(10).optional(),
 });
+
+/**
+ * Build the initial `heartbeat_overrides` JSON written atomically inside the
+ * `POST /api/agent-employees` creation transaction.
+ *
+ * New employees always default explicitly to `preset: 'private'` so a failed
+ * follow-up request or interrupted browser session can never leave a freshly
+ * created agent workspace-invocable. Existing legacy employees without an
+ * explicit `access_policy` remain unaffected.
+ */
+export function buildInitialEmployeeHeartbeatOverrides(input: {
+  access_preset?: 'private' | 'team' | 'workspace';
+  access_policy?: AgentAccessPolicy;
+  handle_aliases?: string[];
+}): Record<string, unknown> {
+  const requestedPolicy: AgentAccessPolicy = input.access_policy ?? {
+    preset: input.access_preset ?? 'private',
+    allowed_user_ids: [],
+    allowed_team_ids: [],
+  };
+  const normalizedPolicy = normalizeAgentAccessPolicy(requestedPolicy);
+  const base = mergeAccessPolicyIntoHeartbeatOverrides(null, normalizedPolicy);
+  const aliases = sanitizeHandleAliases(input.handle_aliases);
+  if (aliases.length > 0) {
+    return {
+      ...base,
+      handle_aliases: aliases,
+    };
+  }
+  return base;
+}
 
 function roleToTitle(role: string): string {
   return role
@@ -1879,8 +1919,14 @@ agentEmployeeRoutes.post('/', async (c) => {
             .onConflictDoNothing();
         }
 
-        // 4. Create agent_employees record
+        // 4. Create agent_employees record with explicit initial access_policy
+        // (Private by default) persisted atomically inside the transaction.
         const slug = await uniqueEmployeeSlug(currentUser.org_id, data.name, tx);
+        const initialHeartbeatOverrides = buildInitialEmployeeHeartbeatOverrides({
+          access_preset: data.access_preset,
+          access_policy: data.access_policy,
+          handle_aliases: data.handle_aliases,
+        });
 
         const [employee] = await tx
           .insert(agentEmployees)
@@ -1908,6 +1954,7 @@ agentEmployeeRoutes.post('/', async (c) => {
             heartbeat_enabled: data.heartbeat_enabled,
             heartbeat_interval_min: data.heartbeat_interval_min,
             heartbeat_config: data.heartbeat_config || null,
+            heartbeat_overrides: initialHeartbeatOverrides,
             created_by: currentUser.id,
           })
           .returning();

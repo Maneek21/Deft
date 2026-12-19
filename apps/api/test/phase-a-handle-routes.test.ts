@@ -28,7 +28,7 @@ type MockDbState = {
   spaceType: 'public' | 'private' | 'dm' | 'group_dm' | 'agent_conversation';
   spaceName: string;
   triggerContent: string;
-  employees: Array<{ userId: string; name: string; slug: string }>;
+  employees: Array<{ userId: string; name: string; slug: string; heartbeatOverrides?: unknown }>;
   humanNames: Array<{ name: string }>;
   insertedMessages: Array<Record<string, unknown>>;
   enqueuedJobs: Array<{ queue: string; name: string; data: unknown; opts: unknown }>;
@@ -835,6 +835,33 @@ describe('Defty Handle-Routes Removal & Mention Routing Invariants', () => {
         assert.equal('routed_handle' in metadata, false);
         assert.equal('routed_model' in metadata, false);
       });
+    });
+
+    test('normalizeChatMentions protects human named Defty from alias hijack and resolves employee handle_aliases from heartbeat_overrides', async () => {
+      // 1. Human named "Defty" blocks plain @defty rewrite so Defty never hijacks a teammate's name.
+      state.humanNames = [{ name: 'Alice' }, { name: 'Defty' }];
+      state.employees = [];
+      const collidingDefty = await normalizeChatMentions(ORG_ID, 'Hey @defty can you review this?');
+      assert.equal(collidingDefty, 'Hey @defty can you review this?');
+
+      // 2. Employee with a custom name ("Release Helper") and persisted handle_aliases: ['claude']
+      // resolves @claude directly through normalizeChatMentions().
+      state.humanNames = [{ name: 'Alice' }];
+      state.employees = [
+        {
+          userId: 'user-emp-release',
+          name: 'Release Helper',
+          slug: 'release-helper',
+          heartbeatOverrides: { handle_aliases: ['@claude', 'CLAUDE', 'all', 'defty'] },
+        },
+      ];
+      const resolvedAlias = await normalizeChatMentions(ORG_ID, 'Please check @claude on PR #42');
+      assert.equal(resolvedAlias, 'Please check <@user-emp-release|Release Helper> on PR #42');
+
+      // 3. A human named "Claude" prevents @claude from resolving to the aliased employee.
+      state.humanNames = [{ name: 'Alice' }, { name: 'Claude' }];
+      const collidingAlias = await normalizeChatMentions(ORG_ID, 'Please check @claude on PR #42');
+      assert.equal(collidingAlias, 'Please check @claude on PR #42');
     });
   });
 });

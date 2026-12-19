@@ -660,7 +660,7 @@ const {
   dispatchAgentEmployeeTask,
   publishTaskChannelEventForAssignee,
 } = await import('../src/lib/dispatch-agent-task.js');
-const { agentEmployeeRoutes } = await import('../src/routes/agent-employees.js');
+const { agentEmployeeRoutes, buildInitialEmployeeHeartbeatOverrides } = await import('../src/routes/agent-employees.js');
 
 function buildRouteApp(actor: { id: string; org_id: string; role: 'owner' | 'admin' | 'member' }) {
   const app = new Hono();
@@ -1356,6 +1356,38 @@ describe('Phase C / WP4 — Shared Agent Access Presets, Invoke-ACL & Unified Op
         legacy_broad_project_access: true,
         is_malformed_policy: true,
       });
+    });
+
+    test('buildInitialEmployeeHeartbeatOverrides persists explicit Private preset atomically on new creations without altering legacy rows', () => {
+      // Default creation with no explicit preset -> explicit Private (never legacy workspace)
+      const defaultOverrides = buildInitialEmployeeHeartbeatOverrides({});
+      const resolvedDefault = readAgentAccessPolicy({
+        heartbeat_overrides: defaultOverrides,
+        project_ids: null,
+      });
+      assert.equal(resolvedDefault.preset, 'private');
+      assert.equal(resolvedDefault.is_default_legacy, false);
+      assert.deepEqual(resolvedDefault.allowed_user_ids, []);
+      assert.deepEqual(resolvedDefault.allowed_team_ids, []);
+
+      // Explicit workspace or team override + sanitized handle_aliases
+      const customOverrides = buildInitialEmployeeHeartbeatOverrides({
+        access_policy: {
+          preset: 'team',
+          allowed_user_ids: [MEMBER_BOB_ID],
+          allowed_team_ids: [TEAM_ENG_ID],
+        },
+        handle_aliases: ['@claude', 'defty', 'all', 'claude-ops'],
+      });
+      const resolvedCustom = readAgentAccessPolicy({
+        heartbeat_overrides: customOverrides,
+        project_ids: [PROJ_CORE_ID],
+      });
+      assert.equal(resolvedCustom.preset, 'team');
+      assert.equal(resolvedCustom.is_default_legacy, false);
+      assert.deepEqual(resolvedCustom.allowed_user_ids, [MEMBER_BOB_ID]);
+      assert.deepEqual(resolvedCustom.allowed_team_ids, [TEAM_ENG_ID]);
+      assert.deepEqual(customOverrides.handle_aliases, ['claude', 'claude-ops']);
     });
   });
 });

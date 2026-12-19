@@ -162,6 +162,7 @@ export default function CreateAgentEmployeePage() {
         connection_notes: connectionNotes.trim() || undefined,
         trust_level: trustLevel,
         max_daily_actions: maxDailyActions,
+        access_preset: 'private',
         mcp_resource_scopes: documentAccessScopes(documentAccess),
         ...accessCreateFields(postOnly, [...postSelected]),
         byoa_model_info: JSON.stringify({
@@ -177,20 +178,6 @@ export default function CreateAgentEmployeePage() {
       }
 
       const data = await res.json();
-
-      // New connected agents default explicitly to Private until shared with a team or workspace.
-      if (data.employee?.id) {
-        await api
-          .put(`/api/agent-employees/${data.employee.id}/access-preset`, {
-            preset: 'private',
-            allowed_user_ids: [],
-            allowed_team_ids: [],
-            dry_run: false,
-          })
-          .catch(() => {
-            // Best-effort: never hide the one-time credentials modal if the follow-up preset write fails.
-          });
-      }
 
       if (data.api_key) {
         setMcpModal({ apiKey: data.api_key, channelKey: data.channel_key ?? null, employeeId: data.employee.id });

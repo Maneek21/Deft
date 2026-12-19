@@ -177,6 +177,12 @@ test('Personal AI connections groups clients into 4 primary categories, highligh
   const claudeCodePre = document.querySelector('pre[aria-label="Claude Code CLI"]');
   assert.ok(claudeCodePre, 'Claude Code CLI snippet rendered');
   assert.match(claudeCodePre.textContent ?? '', /\?profile=core/);
+  // Quick setup keeps Full profile URL and detailed scope bullets tucked inside diagnostics
+  assert.equal(
+    document.querySelector('button[aria-label="Copy Full profile URL"]'),
+    null,
+    'Full profile URL copy control should stay hidden inside diagnostics during quick setup',
+  );
 
   // Back to Step 0 and pick Claude Desktop -> OAuth connector URL defaults to ?profile=core
   await clickExact('Back');
@@ -251,7 +257,7 @@ test('Connect an agent defaults to claude_code, puts OpenClaw and Hermes under a
   assert.doesNotMatch(document.body.textContent ?? '', /Claude Desktop/);
   assert.doesNotMatch(document.body.textContent ?? '', /Coming later/);
 
-  // Submit -> creates employee with runtime_kind: 'claude_code' and explicitly sets preset: 'private'
+  // Submit -> creates employee atomically with runtime_kind: 'claude_code' and access_preset: 'private'
   const createBtn = Array.from(document.querySelectorAll('button')).find((b) =>
     b.textContent?.trim().startsWith('Create'),
   );
@@ -262,17 +268,18 @@ test('Connect an agent defaults to claude_code, puts OpenClaw and Hermes under a
   assert.ok(postCall, 'Expected POST /api/agent-employees');
   assert.equal((postCall.body as { runtime_kind: string }).runtime_kind, 'claude_code');
   assert.equal((postCall.body as { wake_mode: string }).wake_mode, 'polling');
+  assert.equal((postCall.body as { access_preset: string }).access_preset, 'private');
 
   const putPresetCall = calls.find(
     (c) => c.method === 'PUT' && c.path === '/api/agent-employees/emp-new-1/access-preset',
   );
-  assert.ok(putPresetCall, 'Expected PUT /api/agent-employees/:id/access-preset');
-  assert.deepEqual(putPresetCall.body, {
-    preset: 'private',
-    allowed_user_ids: [],
-    allowed_team_ids: [],
-    dry_run: false,
-  });
+  assert.equal(putPresetCall, undefined, 'Private preset must be persisted atomically on POST, not via a racy follow-up PUT');
+
+  // Verify runtime catalog never advertises unsupported CLI flags
+  const catalogSource = readText('../lib/agent-runtime-catalog.ts');
+  assert.doesNotMatch(catalogSource, /--runtime\s+(?:claude-code|codex)/);
+  assert.match(catalogSource, /deft-agent-bridge --probe/);
+  assert.match(catalogSource, /DeftAgentBridgeWorker/);
 });
 
 test('mcp-access page keeps zero UI debt and compatibility matrix aligns with 3-primitive model and 3 clean flags', () => {

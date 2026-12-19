@@ -241,6 +241,45 @@ export async function getOAuthClient(clientId: string) {
   return client ?? null;
 }
 
+const ALLOWED_OAUTH_MCP_PROFILES = new Set(['core', 'work', 'full']);
+
+/**
+ * Canonicalize an RFC 8707 `resource` parameter for Deft's Personal MCP OAuth
+ * server. Clients configured with a focused profile URL (e.g.
+ * `https://host/api/mcp/v1?profile=core`) may echo that URL as `resource`.
+ * Accept exact canonical matches or a single valid `profile=core|work|full`
+ * query parameter on the exact same origin and pathname, returning the
+ * canonical resource URL. Return `null` for any other path, origin, credential,
+ * fragment, or query parameter.
+ */
+export function canonicalizeOAuthMcpResource(
+  rawResource: string | null | undefined,
+  canonicalUrl: string = mcpResourceUrl(),
+): string | null {
+  if (!rawResource) return canonicalUrl;
+  const trimmed = rawResource.trim();
+  if (!trimmed) return canonicalUrl;
+  if (trimmed === canonicalUrl) return canonicalUrl;
+  try {
+    const candidate = new URL(trimmed);
+    const canonical = new URL(canonicalUrl);
+    if (candidate.username || candidate.password || candidate.hash) return null;
+    if (candidate.origin !== canonical.origin) return null;
+    if (candidate.pathname !== canonical.pathname) return null;
+    const entries = Array.from(candidate.searchParams.entries());
+    if (entries.length === 0) return canonicalUrl;
+    if (entries.length === 1 && entries[0]![0] === 'profile') {
+      const profile = entries[0]![1].trim().toLowerCase();
+      if (ALLOWED_OAUTH_MCP_PROFILES.has(profile)) {
+        return canonicalUrl;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function validateAuthorizeRequest(params: {
   clientId: string;
   redirectUri: string;
@@ -262,8 +301,8 @@ export async function validateAuthorizeRequest(params: {
   }
   // A client stored before the redirect rule may still hold one it breaks.
   assertSafeRedirectUri(params.redirectUri, 'invalid_redirect_uri');
-  const resource = params.resource || mcpResourceUrl();
-  if (resource !== mcpResourceUrl()) {
+  const resource = canonicalizeOAuthMcpResource(params.resource);
+  if (!resource) {
     throw new OAuthMcpError(400, 'invalid_target', 'resource does not match this Deft MCP server');
   }
   return { client, resource };
@@ -322,7 +361,11 @@ export async function exchangeAuthorizationCode(params: {
   if (row.redirect_uri !== params.redirectUri) throw new OAuthMcpError(400, 'invalid_grant', 'redirect_uri mismatch');
   // A code issued before the redirect rule may name a URI it breaks.
   assertSafeRedirectUri(row.redirect_uri, 'invalid_grant');
-  if (row.resource !== (params.resource || mcpResourceUrl())) throw new OAuthMcpError(400, 'invalid_target', 'resource mismatch');
+  const requestedResource = canonicalizeOAuthMcpResource(params.resource);
+  const storedResource = canonicalizeOAuthMcpResource(row.resource) ?? row.resource;
+  if (!requestedResource || storedResource !== requestedResource) {
+    throw new OAuthMcpError(400, 'invalid_target', 'resource mismatch');
+  }
   if (row.code_challenge !== pkceS256(params.codeVerifier)) {
     throw new OAuthMcpError(400, 'invalid_grant', 'PKCE verification failed');
   }
@@ -402,8 +445,8 @@ export async function refreshOAuthAccessToken(params: {
   const [grant] = await db.select().from(oauthGrants).where(eq(oauthGrants.id, refresh.grant_id)).limit(1);
   if (!grant || grant.revoked_at) throw new OAuthMcpError(400, 'invalid_grant', 'OAuth grant revoked');
   if (grant.client_id !== params.clientId) throw new OAuthMcpError(400, 'invalid_grant', 'client_id mismatch');
-  const resource = params.resource || mcpResourceUrl();
-  if (resource !== mcpResourceUrl()) {
+  const resource = canonicalizeOAuthMcpResource(params.resource);
+  if (!resource) {
     throw new OAuthMcpError(400, 'invalid_target', 'resource does not match this Deft MCP server');
   }
   await db.update(oauthRefreshTokens).set({ revoked_at: new Date() }).where(eq(oauthRefreshTokens.id, refresh.id));

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
 import { oauthWellKnownRoutes } from '../src/routes/oauth-mcp.js';
+import { canonicalizeOAuthMcpResource } from '../src/lib/oauth-mcp.js';
 import { HUMAN_TOOLS, HUMAN_READ_TOOLS, HUMAN_WRITE_TOOLS } from '../src/lib/mcp-tools/human/registry.js';
 import {
   CORE_HUMAN_TOOL_NAMES,
@@ -117,5 +118,24 @@ describe('WP1 direct Personal MCP interop and discovery', () => {
         `mcp-access/page.tsx missing expected onboarding content: ${required}`,
       );
     }
+  });
+
+  test('OAuth resource canonicalization accepts canonical and valid ?profile=core|work|full URLs while rejecting unknown params or origins', () => {
+    const canonical = 'https://workspace.example.test/api/mcp/v1';
+
+    assert.equal(canonicalizeOAuthMcpResource(undefined, canonical), canonical);
+    assert.equal(canonicalizeOAuthMcpResource(canonical, canonical), canonical);
+    assert.equal(canonicalizeOAuthMcpResource(`${canonical}?profile=core`, canonical), canonical);
+    assert.equal(canonicalizeOAuthMcpResource(`${canonical}?profile=work`, canonical), canonical);
+    assert.equal(canonicalizeOAuthMcpResource(`${canonical}?profile=full`, canonical), canonical);
+
+    // Reject unknown profiles, extra query params, fragments, credentials, paths, and foreign origins
+    assert.equal(canonicalizeOAuthMcpResource(`${canonical}?profile=admin`, canonical), null);
+    assert.equal(canonicalizeOAuthMcpResource(`${canonical}?profile=core&extra=1`, canonical), null);
+    assert.equal(canonicalizeOAuthMcpResource(`${canonical}?foo=bar`, canonical), null);
+    assert.equal(canonicalizeOAuthMcpResource(`${canonical}#frag`, canonical), null);
+    assert.equal(canonicalizeOAuthMcpResource('https://user:pass@workspace.example.test/api/mcp/v1?profile=core', canonical), null);
+    assert.equal(canonicalizeOAuthMcpResource('https://evil.example.test/api/mcp/v1?profile=core', canonical), null);
+    assert.equal(canonicalizeOAuthMcpResource('https://workspace.example.test/api/mcp/v2?profile=core', canonical), null);
   });
 });

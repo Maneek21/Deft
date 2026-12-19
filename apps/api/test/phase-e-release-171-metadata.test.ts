@@ -109,6 +109,8 @@ describe('Release v0.3.0-preview.171 metadata, changelog, and compatibility matr
     for (const flag of ROLLBACK_FLAGS) {
       assert.ok(section171.includes(flag), `Changelog 0.3.0-preview.171 section missing rollback switch ${flag}`);
     }
+    assert.doesNotMatch(section171, /DEFT_HANDLE_ROUTE_ALIASES/, 'Changelog must not advertise retired DEFT_HANDLE_ROUTE_ALIASES');
+    assert.doesNotMatch(section171, /handle_routes/, 'Changelog must not advertise retired handle_routes');
   });
 
   test('docs/mcp-client-compatibility-matrix.md stamps release/date, lists all 6 client routes honestly as pending live HTTPS, and documents bridge + rollback flags', () => {

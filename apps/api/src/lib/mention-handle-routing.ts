@@ -33,6 +33,38 @@ function normalizeHandle(raw: string): string {
   return raw.trim().replace(/^@+/, '').toLowerCase();
 }
 
+/**
+ * Sanitize an array of optional agent handle aliases (e.g. `['claude']`) into
+ * normalized lowercase handle tokens, excluding broadcast handles and Defty's
+ * reserved aliases.
+ */
+export function sanitizeHandleAliases(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const aliases: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue;
+    const cleaned = normalizeHandle(entry);
+    if (!cleaned || !HANDLE_TOKEN.test(cleaned)) continue;
+    if (BROADCAST_HANDLES.includes(cleaned) || DEFTY_ALIASES.has(cleaned)) continue;
+    if (!seen.has(cleaned)) {
+      seen.add(cleaned);
+      aliases.push(cleaned);
+    }
+  }
+  return aliases;
+}
+
+/**
+ * Read optional `handle_aliases` persisted under `agent_employees.heartbeat_overrides`.
+ */
+export function readAgentHandleAliases(heartbeatOverrides: unknown): string[] {
+  if (!heartbeatOverrides || typeof heartbeatOverrides !== 'object' || Array.isArray(heartbeatOverrides)) {
+    return [];
+  }
+  return sanitizeHandleAliases((heartbeatOverrides as Record<string, unknown>).handle_aliases);
+}
+
 function aliasesForEmployee(agent: AgentMentionIdentity): string[] {
   const candidates = [agent.slug, agent.name, ...(agent.handleAliases ?? [])];
   return Array.from(

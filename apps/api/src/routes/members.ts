@@ -30,6 +30,7 @@ import {
   webSessions,
 } from '@deft/db/schema';
 import { env } from '../lib/env.js';
+import { readAgentHandleAliases } from '../lib/mention-handle-routing.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
@@ -874,6 +875,7 @@ memberRoutes.get('/', async (c) => {
       agent_wake_mode: agentEmployees.wake_mode,
       agent_is_active: agentEmployees.is_active,
       agent_runtime_kind: agentEmployees.runtime_kind,
+      agent_heartbeat_overrides: agentEmployees.heartbeat_overrides,
     })
       .from(orgMembers)
       .innerJoin(users, eq(orgMembers.user_id, users.id))
@@ -896,9 +898,15 @@ memberRoutes.get('/', async (c) => {
 
     // Clear expired statuses
     const now = new Date();
-    const result = members.map(member => {
+    const result = members.map(({ agent_heartbeat_overrides, ...member }) => {
       // is_defty is read before a guest's view hides the email address.
-      const m = { ...member, email: emailFor(viewer, member.id, member.email), is_defty: member.email === DEFTY_EMAIL };
+      const agentHandleAliases = readAgentHandleAliases(agent_heartbeat_overrides);
+      const m = {
+        ...member,
+        email: emailFor(viewer, member.id, member.email),
+        is_defty: member.email === DEFTY_EMAIL,
+        ...(agentHandleAliases.length > 0 ? { agent_handle_aliases: agentHandleAliases } : {}),
+      };
       if (m.status_expires_at && new Date(m.status_expires_at) < now) {
         // Auto-clear expired status (fire-and-forget DB update)
         db.update(users).set({ status_emoji: null, status_text: null, status_expires_at: null })
