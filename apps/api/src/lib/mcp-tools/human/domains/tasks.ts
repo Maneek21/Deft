@@ -22,7 +22,9 @@ import {
   publishTaskCommentMentionsForEmployees,
 } from '../../../dispatch-agent-task.js';
 import { buildTaskAssignmentRevisionMetadataSql } from '../../../task-assignment-revision.js';
+import { getProjectResolvedConfig } from '../../../project-resolved-config.js';
 import { spawnNextRecurringTaskIfNeeded } from '../../../task-recurrence-service.js';
+import { allowedNextStatuses, isValidTransition } from '../../../task-status-machine.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../../../people-visibility.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../../../project-lead.js';
 import { projectLifecycleRefusal, projectLifecycleWriteCondition } from '../../../project-lifecycle.js';
@@ -431,13 +433,34 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
     // Nothing left to change (only the current assignee was re-sent): write
     // nothing, so updated_at never moves and no concurrent edit is undone.
     if (Object.keys(updates).length === 0) return textResult(await withoutHiddenParent(existingTask, ctx.org_id, ctx.user_id));
+    const statusRequested = typeof updates.status === 'string';
+    let resolvedStatusConfig: Awaited<ReturnType<typeof getProjectResolvedConfig>> | null = null;
+    if (statusRequested) {
+      resolvedStatusConfig = await getProjectResolvedConfig(existingTask.project_id);
+      if (updates.status !== existingTask.status && !isValidTransition(existingTask.status, updates.status as string, resolvedStatusConfig)) {
+        return errorResult(JSON.stringify({
+          error: 'task_update: invalid status transition',
+          code: 'INVALID_TRANSITION',
+          current_status: existingTask.status,
+          requested_status: updates.status,
+          allowed_next_statuses: allowedNextStatuses(existingTask.status, resolvedStatusConfig),
+        }));
+      }
+    }
     const assigneeRequested = 'assignee_id' in updates;
     let assigneeChanged = false;
+    let statusChanged = false;
+    let committedNextStatus: string | null = null;
+    let previousStatus: string = existingTask.status;
     let previousAssigneeId: string | null = existingTask.assignee_id ?? null;
+    let previousPriority: string = existingTask.priority;
+    let previousTitle: string = existingTask.title;
+    let previousDescription: string | null = existingTask.description ?? null;
     let nextAssignmentRevisionId: string | null = null;
     let wroteTaskUpdate = false;
+    const invalidTransitionPayload: { value: { current_status: string; requested_status: string; allowed_next_statuses: string[] } | null } = { value: null };
     let task: typeof tasks.$inferSelect | undefined;
-    if (assigneeRequested) {
+    if (assigneeRequested || statusRequested) {
       const txResult = await db.transaction(async (tx) => {
         const lockQuery = tx
           .select()
@@ -446,28 +469,52 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
         const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
           ? await (lockQuery as { for: (mode: 'update') => Promise<Array<typeof tasks.$inferSelect>> }).for('update')
           : await lockQuery;
-        if (!locked) return { task: undefined, wrote: false };
+        if (!locked || locked.is_deleted) return { task: undefined, wrote: false };
+        previousStatus = locked.status;
         previousAssigneeId = locked.assignee_id ?? null;
-        if (updates.assignee_id === locked.assignee_id) {
-          // A concurrent writer already set this exact owner: drop assignee_id
-          // so we preserve the live assignment revision and queued work.
-          delete updates.assignee_id;
-          if (Object.keys(updates).length === 0) {
-            return { task: locked, wrote: false };
+        previousPriority = locked.priority;
+        previousTitle = locked.title;
+        previousDescription = locked.description ?? null;
+        if (statusRequested) {
+          const requestedStatus = updates.status as string;
+          if (requestedStatus === locked.status) {
+            delete updates.status;
+            statusChanged = false;
+          } else if (resolvedStatusConfig && !isValidTransition(locked.status, requestedStatus, resolvedStatusConfig)) {
+            invalidTransitionPayload.value = {
+              current_status: locked.status,
+              requested_status: requestedStatus,
+              allowed_next_statuses: allowedNextStatuses(locked.status, resolvedStatusConfig),
+            };
+            return { task: undefined, wrote: false };
+          } else {
+            statusChanged = true;
+            committedNextStatus = requestedStatus;
           }
-        } else {
-          assigneeChanged = true;
-          nextAssignmentRevisionId = globalThis.crypto.randomUUID();
-          // Update ONLY the internal assignment revision keys on the live row's
-          // JSONB metadata so concurrent custom-field edits committed between
-          // read and write are never overwritten.
-          updates.metadata = buildTaskAssignmentRevisionMetadataSql(nextAssignmentRevisionId);
+        }
+        if (assigneeRequested) {
+          if (updates.assignee_id === locked.assignee_id) {
+            // A concurrent writer already set this exact owner: drop assignee_id
+            // so we preserve the live assignment revision and queued work.
+            delete updates.assignee_id;
+          } else {
+            assigneeChanged = true;
+            nextAssignmentRevisionId = globalThis.crypto.randomUUID();
+            // Update ONLY the internal assignment revision keys on the live row's
+            // JSONB metadata so concurrent custom-field edits committed between
+            // read and write are never overwritten.
+            updates.metadata = buildTaskAssignmentRevisionMetadataSql(nextAssignmentRevisionId);
+          }
+        }
+        if (Object.keys(updates).length === 0) {
+          return { task: locked, wrote: false };
         }
         const [updated] = await tx
           .update(tasks)
           .set(updates)
           .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)))
           .returning();
+        if (!updated) return { task: undefined, wrote: false };
         return { task: updated, wrote: true };
       });
       task = txResult.task;
@@ -481,23 +528,30 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
       task = updated;
       wroteTaskUpdate = Boolean(updated);
     }
+    if (invalidTransitionPayload.value) {
+      return errorResult(JSON.stringify({
+        error: 'task_update: invalid status transition',
+        code: 'INVALID_TRANSITION',
+        ...invalidTransitionPayload.value,
+      }));
+    }
     if (!task) return errorResult('task_update: task not found');
     if (!wroteTaskUpdate) return textResult(await withoutHiddenParent(task, ctx.org_id, ctx.user_id));
     const activityEntries: Array<{ action: string; field: string; old_value: string | null; new_value: string | null }> = [];
-    if (typeof updates.status === 'string' && updates.status !== existingTask.status) {
-      activityEntries.push({ action: 'status_changed', field: 'status', old_value: existingTask.status, new_value: updates.status });
+    if (statusChanged && committedNextStatus) {
+      activityEntries.push({ action: 'status_changed', field: 'status', old_value: previousStatus, new_value: committedNextStatus });
     }
-    if (typeof updates.priority === 'string' && updates.priority !== existingTask.priority) {
-      activityEntries.push({ action: 'priority_changed', field: 'priority', old_value: existingTask.priority, new_value: updates.priority });
+    if (typeof updates.priority === 'string' && updates.priority !== previousPriority) {
+      activityEntries.push({ action: 'priority_changed', field: 'priority', old_value: previousPriority, new_value: updates.priority });
     }
     if (assigneeChanged) {
       activityEntries.push({ action: 'assigned', field: 'assignee_id', old_value: previousAssigneeId, new_value: (updates.assignee_id as string | null) ?? null });
     }
-    if (typeof updates.title === 'string' && updates.title !== existingTask.title) {
-      activityEntries.push({ action: 'title_changed', field: 'title', old_value: existingTask.title, new_value: updates.title });
+    if (typeof updates.title === 'string' && updates.title !== previousTitle) {
+      activityEntries.push({ action: 'title_changed', field: 'title', old_value: previousTitle, new_value: updates.title });
     }
-    if (typeof updates.description === 'string' && updates.description !== (existingTask.description ?? null)) {
-      activityEntries.push({ action: 'description_changed', field: 'description', old_value: existingTask.description ?? null, new_value: updates.description });
+    if (typeof updates.description === 'string' && updates.description !== previousDescription) {
+      activityEntries.push({ action: 'description_changed', field: 'description', old_value: previousDescription, new_value: updates.description });
     }
     if (activityEntries.length === 0) {
       await db.insert(taskActivity).values({ org_id: ctx.org_id, task_id: task.id, user_id: ctx.user_id, action: 'updated' });
@@ -512,10 +566,10 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
         new_value: entry.new_value,
       })));
     }
-    if (typeof updates.status === 'string' && updates.status !== existingTask.status) {
+    if (statusChanged && committedNextStatus) {
       await spawnNextRecurringTaskIfNeeded({
         task,
-        nextStatus: updates.status,
+        nextStatus: committedNextStatus,
         actorUserId: ctx.user_id,
       });
     }
@@ -530,14 +584,14 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
           : {}),
       });
     }
-    if (!assigneeChanged && typeof updates.status === 'string' && updates.status !== existingTask.status) {
+    if (!assigneeChanged && statusChanged && committedNextStatus) {
       await publishTaskChannelEventForAssignee({
         orgId: ctx.org_id,
         task,
         actorUserId: ctx.user_id,
         kind: 'task.status_changed',
-        idempotencyKey: `mcp:${task.id}:${existingTask.status}:${updates.status}`,
-        payload: { old_status: existingTask.status, new_status: updates.status },
+        idempotencyKey: `mcp:${task.id}:${previousStatus}:${committedNextStatus}`,
+        payload: { old_status: previousStatus, new_status: committedNextStatus },
       });
     }
     return textResult(await withoutHiddenParent(task, ctx.org_id, ctx.user_id));
@@ -562,12 +616,61 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
     if (existingTask.status === status) {
       return textResult({ ...(await withoutHiddenParent(existingTask, ctx.org_id, ctx.user_id)), unchanged: true, task_key: null });
     }
-    const [task] = await db
-      .update(tasks)
-      .set({ status })
-      .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)))
-      .returning();
-    if (!task) return errorResult('task_transition: task not found');
+    const resolvedConfig = await getProjectResolvedConfig(existingTask.project_id);
+    if (!isValidTransition(existingTask.status, status, resolvedConfig)) {
+      return errorResult(JSON.stringify({
+        error: 'task_transition: invalid status transition',
+        code: 'INVALID_TRANSITION',
+        current_status: existingTask.status,
+        requested_status: status,
+        allowed_next_statuses: allowedNextStatuses(existingTask.status, resolvedConfig),
+      }));
+    }
+    type TransitionTxOutcome =
+      | { kind: 'not_found' }
+      | { kind: 'unchanged'; task: typeof tasks.$inferSelect }
+      | { kind: 'invalid_transition'; current_status: string; allowed_next_statuses: string[] }
+      | { kind: 'updated'; task: typeof tasks.$inferSelect; previousStatus: string };
+    const txOutcome: TransitionTxOutcome = await db.transaction(async (tx): Promise<TransitionTxOutcome> => {
+      const lockQuery = tx
+        .select()
+        .from(tasks)
+        .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)));
+      const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
+        ? await (lockQuery as { for: (mode: 'update') => Promise<Array<typeof tasks.$inferSelect>> }).for('update')
+        : await lockQuery;
+      if (!locked || locked.is_deleted) return { kind: 'not_found' };
+      if (locked.status === status) return { kind: 'unchanged', task: locked };
+      if (!isValidTransition(locked.status, status, resolvedConfig)) {
+        return {
+          kind: 'invalid_transition',
+          current_status: locked.status,
+          allowed_next_statuses: allowedNextStatuses(locked.status, resolvedConfig),
+        };
+      }
+      const [updated] = await tx
+        .update(tasks)
+        .set({ status })
+        .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)))
+        .returning();
+      if (!updated) return { kind: 'not_found' };
+      return { kind: 'updated', task: updated, previousStatus: locked.status };
+    });
+    if (txOutcome.kind === 'not_found') return errorResult('task_transition: task not found');
+    if (txOutcome.kind === 'invalid_transition') {
+      return errorResult(JSON.stringify({
+        error: 'task_transition: invalid status transition',
+        code: 'INVALID_TRANSITION',
+        current_status: txOutcome.current_status,
+        requested_status: status,
+        allowed_next_statuses: txOutcome.allowed_next_statuses,
+      }));
+    }
+    if (txOutcome.kind === 'unchanged') {
+      return textResult({ ...(await withoutHiddenParent(txOutcome.task, ctx.org_id, ctx.user_id)), unchanged: true, task_key: null });
+    }
+    const task = txOutcome.task;
+    const previousStatus = txOutcome.previousStatus;
     const [project] = await db.select({ prefix: projects.prefix }).from(projects).where(eq(projects.id, task.project_id)).limit(1);
     await db.insert(taskActivity).values({
       org_id: ctx.org_id,
@@ -575,7 +678,7 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
       user_id: ctx.user_id,
       action: 'status_changed',
       field: 'status',
-      old_value: existingTask.status,
+      old_value: previousStatus,
       new_value: status,
     });
     await spawnNextRecurringTaskIfNeeded({
@@ -588,10 +691,10 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
       task,
       actorUserId: ctx.user_id,
       kind: 'task.status_changed',
-      idempotencyKey: `mcp:${task.id}:${existingTask.status}:${status}`,
+      idempotencyKey: `mcp:${task.id}:${previousStatus}:${status}`,
       projectPrefix: project?.prefix ?? null,
       payload: {
-        old_status: existingTask.status,
+        old_status: previousStatus,
         new_status: status,
         reason: args.reason ?? null,
       },
@@ -600,7 +703,7 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
       ...(await withoutHiddenParent(task, ctx.org_id, ctx.user_id)),
       task_key: taskReference(project?.prefix ?? null, task.number),
       transition: {
-        from: existingTask.status,
+        from: previousStatus,
         to: status,
         reason: args.reason ?? null,
       },

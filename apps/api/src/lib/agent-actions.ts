@@ -45,6 +45,8 @@ import { resolveSpaceTarget } from './resolve-space-target.js';
 import { createTaskBundle, loadCommittedTaskBundleRows, summarizeCreatedTaskBundle } from './task-bundle.js';
 import { bulkUpdateTasks, BulkTaskUpdateError } from './task-bulk-update.js';
 import { spawnNextRecurringTaskIfNeeded } from './task-recurrence-service.js';
+import { getProjectResolvedConfig } from './project-resolved-config.js';
+import { allowedNextStatuses, isValidTransition } from './task-status-machine.js';
 import { isTaskPriority, isTaskStatus, TASK_STATUS_MESSAGE } from './task-priority.js';
 import {
   agentToolPolicyError,
@@ -2235,34 +2237,68 @@ export async function executeAction(
         const [existing] = await db
           .select()
           .from(tasks)
-          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId)))
+          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)))
           .limit(1);
         if (!existing) return { success: false, result: null, error: 'Task not found' };
         if (!isTaskStatus(params.new_status)) {
           return { success: false, result: null, error: `Invalid status: ${TASK_STATUS_MESSAGE}` };
         }
-
-        const oldStatus = existing.status;
-        await db.update(tasks).set({ status: params.new_status }).where(eq(tasks.id, taskId));
-        if (params.new_status !== oldStatus) {
+        const resolvedConfig = await getProjectResolvedConfig(existing.project_id);
+        let oldStatus = existing.status;
+        let statusChanged = false;
+        let lockedTaskFound = false;
+        const invalidTransitionError: { value: string | null } = { value: null };
+        let updatedTaskRow: typeof tasks.$inferSelect = existing;
+        await db.transaction(async (tx) => {
+          const lockQuery = tx
+            .select()
+            .from(tasks)
+            .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)));
+          const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
+            ? await (lockQuery as { for: (mode: 'update') => Promise<Array<typeof tasks.$inferSelect>> }).for('update')
+            : await lockQuery;
+          if (!locked || locked.is_deleted) return;
+          lockedTaskFound = true;
+          oldStatus = locked.status;
+          updatedTaskRow = locked;
+          if (params.new_status === locked.status) return;
+          if (!isValidTransition(locked.status, params.new_status, resolvedConfig)) {
+            invalidTransitionError.value = `Invalid status transition from ${locked.status} to ${params.new_status}. Allowed: ${allowedNextStatuses(locked.status, resolvedConfig).join(', ')}`;
+            return;
+          }
+          const [updated] = await tx
+            .update(tasks)
+            .set({ status: params.new_status })
+            .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)))
+            .returning();
+          if (!updated) {
+            lockedTaskFound = false;
+            return;
+          }
+          statusChanged = true;
+          updatedTaskRow = updated;
+        });
+        if (!lockedTaskFound) return { success: false, result: null, error: 'Task not found' };
+        if (invalidTransitionError.value) return { success: false, result: null, error: invalidTransitionError.value };
+        if (statusChanged) {
           await spawnNextRecurringTaskIfNeeded({
-            task: existing,
+            task: updatedTaskRow,
             nextStatus: params.new_status,
             actorUserId: userId,
           });
-        }
 
-        await db.insert(taskActivity).values({
-          org_id: orgId,
-          task_id: taskId,
-          user_id: userId,
-          action: 'status_changed',
-          field: 'status',
-          old_value: oldStatus,
-          new_value: params.new_status,
-          agent_action_id: actionId,
-          acting_agent_employee_id: agentEmployeeId,
-        });
+          await db.insert(taskActivity).values({
+            org_id: orgId,
+            task_id: taskId,
+            user_id: userId,
+            action: 'status_changed',
+            field: 'status',
+            old_value: oldStatus,
+            new_value: params.new_status,
+            agent_action_id: actionId,
+            acting_agent_employee_id: agentEmployeeId,
+          });
+        }
 
         await db
           .update(agentActions)
@@ -2274,44 +2310,46 @@ export async function executeAction(
           })
           .where(eq(agentActions.id, actionId));
 
-        // Post system message in linked spaces
-        try {
-          const { projectSpaces, messages: msgTable, users: usersTable } = await import('@deft/db/schema');
-          const linkedSpaces = await db.select({ space_id: projectSpaces.space_id })
-            .from(projectSpaces)
-            .where(eq(projectSpaces.project_id, existing.project_id));
+        // Post system message in linked spaces only when status actually changed
+        if (statusChanged) {
+          try {
+            const { projectSpaces, messages: msgTable, users: usersTable } = await import('@deft/db/schema');
+            const linkedSpaces = await db.select({ space_id: projectSpaces.space_id })
+              .from(projectSpaces)
+              .where(eq(projectSpaces.project_id, updatedTaskRow.project_id));
 
-          if (linkedSpaces.length > 0) {
-            // Get project prefix
-            const [proj] = await db.select({ prefix: projects.prefix }).from(projects)
-              .where(eq(projects.id, existing.project_id)).limit(1);
-            const [actor] = await db.select({ name: usersTable.name }).from(usersTable)
-              .where(eq(usersTable.id, userId)).limit(1);
+            if (linkedSpaces.length > 0) {
+              // Get project prefix
+              const [proj] = await db.select({ prefix: projects.prefix }).from(projects)
+                .where(eq(projects.id, updatedTaskRow.project_id)).limit(1);
+              const [actor] = await db.select({ name: usersTable.name }).from(usersTable)
+                .where(eq(usersTable.id, userId)).limit(1);
 
-            const statusLabels: Record<string, string> = {
-              backlog: 'Backlog', todo: 'To Do', in_progress: 'In Progress',
-              in_review: 'In Review', done: 'Done', cancelled: 'Cancelled',
-            };
-            const content = `\u2713 Deft moved ${proj?.prefix || ''}-${existing.number} to ${statusLabels[params.new_status] || params.new_status}`;
+              const statusLabels: Record<string, string> = {
+                backlog: 'Backlog', todo: 'To Do', in_progress: 'In Progress',
+                in_review: 'In Review', done: 'Done', cancelled: 'Cancelled',
+              };
+              const content = `\u2713 Deft moved ${proj?.prefix || ''}-${updatedTaskRow.number} to ${statusLabels[params.new_status] || params.new_status}`;
 
-            for (const ls of linkedSpaces) {
-              const [msg] = await db.insert(msgTable).values({
-                org_id: orgId,
-                space_id: ls.space_id,
-                user_id: userId,
-                content,
-              }).returning();
+              for (const ls of linkedSpaces) {
+                const [msg] = await db.insert(msgTable).values({
+                  org_id: orgId,
+                  space_id: ls.space_id,
+                  user_id: userId,
+                  content,
+                }).returning();
 
-              const io = getIO();
-              if (io && msg) {
-                await emitCurrentMessageToSpaceViewers(io, ls.space_id, 'message:new', {
-                  ...msg, user_name: actor?.name || DEFTY_NAME, user_avatar: null,
-                });
+                const io = getIO();
+                if (io && msg) {
+                  await emitCurrentMessageToSpaceViewers(io, ls.space_id, 'message:new', {
+                    ...msg, user_name: actor?.name || DEFTY_NAME, user_avatar: null,
+                  });
+                }
               }
             }
+          } catch (err) {
+            console.error('Failed to post status change in chat:');
           }
-        } catch (err) {
-          console.error('Failed to post status change in chat:');
         }
 
         await logAuditEvent({

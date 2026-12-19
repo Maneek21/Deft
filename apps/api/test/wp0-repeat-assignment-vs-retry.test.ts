@@ -1935,4 +1935,240 @@ describe('WP0 repeat task assignment vs job retry', () => {
       assert.equal(h.counts.workflows, 0);
     }
   });
+
+  test('Personal MCP (task_update, task_transition) and Employee MCP (executeTaskUpdate) enforce locked status transitions, reject deleted tasks, and deduplicate automation', async () => {
+    const revTools = await import('../src/lib/task-assignment-revision.js');
+    const priorityTools = await import('../src/lib/task-priority.js');
+    const { getProjectResolvedConfig } = await import('../src/lib/project-resolved-config.js');
+    const { isValidTransition, allowedNextStatuses } = await import('../src/lib/task-status-machine.js');
+    const orm = await import('drizzle-orm');
+    const schema = await import('@deft/db/schema');
+    const { existsSync, readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const ts = (await import('typescript')).default;
+
+    const apiRoot = existsSync(resolve(process.cwd(), 'src/lib/mcp-tools/writes.ts'))
+      ? process.cwd()
+      : resolve(process.cwd(), '..');
+    const sourceFor = (relPath: string, prefix: string) => {
+      const src = readFileSync(resolve(apiRoot, 'src', relPath), 'utf8');
+      const ast = ts.createSourceFile(relPath, src, ts.ScriptTarget.ES2022, true);
+      const stmt = ast.statements.find((s) => s.getText(ast).startsWith(prefix));
+      assert.ok(stmt, `Expected statement starting with ${prefix} in ${relPath}`);
+      return stmt.getText(ast).replace(/^export /, '');
+    };
+    const bind = (source: string, scope: Record<string, unknown>, expr: string) => {
+      const compiled = ts.transpileModule(source, {
+        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+      }).outputText;
+      return new Function(...Object.keys(scope), `${compiled}; return ${expr}`)(...Object.values(scope));
+    };
+
+    const resolvedConfig = await getProjectResolvedConfig(PROJECT_ID);
+    const humanUpdateSrc = sourceFor('lib/mcp-tools/human/domains/tasks.ts', 'export async function humanTaskUpdate');
+    const humanTransSrc = sourceFor('lib/mcp-tools/human/domains/tasks.ts', 'export async function humanTaskTransition');
+    const empUpdateSrc = [
+      'async function loadAccessibleTaskForEmployee',
+      'export async function executeTaskUpdate',
+    ].map((p) => sourceFor('lib/mcp-tools/writes.ts', p)).join('\n')
+      .replaceAll("await import('../../socket.js')", '({ emitOrgTaskEvent: () => {} })');
+
+    function buildMcpHarness(initialStatus: string) {
+      let liveRow: Record<string, any> = {
+        id: TASK_ID,
+        org_id: ORG_ID,
+        project_id: PROJECT_ID,
+        assignee_id: AGENT_USER_ID,
+        status: initialStatus,
+        priority: 'p2',
+        title: 'MCP task',
+        description: '',
+        due_date: null,
+        number: 9,
+        recurrence: 'weekly',
+        is_deleted: false,
+        created_by: HUMAN_USER_ID,
+        metadata: null,
+        updated_at: new Date(),
+      };
+      const counts = { writes: 0, recurrences: 0, workflows: 0, channelEvents: 0, activities: 0 };
+      let onBeforeLock: (() => Promise<void> | void) | null = null;
+      const mockDb: any = {
+        transaction: async (fn: (tx: any) => Promise<any>) => {
+          if (onBeforeLock) {
+            const hook = onBeforeLock;
+            onBeforeLock = null;
+            await hook();
+          }
+          return fn(mockDb);
+        },
+        select: () => {
+          let table: unknown;
+          const rows = () => {
+            if (table === schema.tasks) return liveRow.is_deleted ? [] : [structuredClone(liveRow)];
+            if (table === schema.projects) return [{ prefix: 'DE', name: 'Design' }];
+            if (table === schema.workflowRules) return [{ id: 'wf-1', trigger_config: { to_status: 'done' } }];
+            return [];
+          };
+          const q: any = {
+            from: (t: unknown) => { table = t; return q; },
+            innerJoin: () => q,
+            where: () => q,
+            limit: async () => rows(),
+            for: async () => rows(),
+            then: (yes: any, no: any) => Promise.resolve(rows()).then(yes, no),
+          };
+          return q;
+        },
+        update: (table: unknown) => ({
+          set: (patch: Record<string, any>) => ({
+            where: () => {
+              if (table === schema.tasks) {
+                if (liveRow.is_deleted) return { returning: async () => [] };
+                counts.writes += 1;
+                liveRow = { ...liveRow, ...patch };
+                return { returning: async () => [structuredClone(liveRow)] };
+              }
+              return { returning: async () => [] };
+            },
+          }),
+        }),
+        insert: (table: unknown) => ({
+          values: async (vals: any) => {
+            if (table === schema.taskActivity) {
+              counts.activities += Array.isArray(vals) ? vals.length : 1;
+            }
+            return [];
+          },
+        }),
+      };
+
+      const scope = {
+        ...schema,
+        ...revTools,
+        ...priorityTools,
+        ...orm,
+        db: mockDb,
+        requireScope: () => null,
+        validTaskStatus: (s: unknown) => priorityTools.isTaskStatus(s),
+        withIdempotency: async (_k: string, _a: unknown, _c: unknown, fn: () => Promise<unknown>) => fn(),
+        userCanSeeTask: async () => !liveRow.is_deleted,
+        withoutHiddenParent: async (r: unknown) => r,
+        textResult: (data: unknown) => ({ isError: false, data }),
+        errorResult: (error: string) => ({ isError: true, error }),
+        taskReference: (p: string | null, n: number) => `${p ?? ''}-${n}`,
+        getProjectResolvedConfig: async () => resolvedConfig,
+        isValidTransition,
+        allowedNextStatuses,
+        spawnNextRecurringTaskIfNeeded: async () => {
+          counts.recurrences += 1;
+          return { created: true, nextTaskId: 'next-mcp-1' };
+        },
+        publishTaskChannelEventForAssignee: async () => { counts.channelEvents += 1; },
+        dispatchAgentEmployeeTask: async () => ({ queued: true }),
+        peopleViewer: async () => ({}),
+        personVisibleSql: () => orm.sql.raw('true'),
+        visibleTaskCondition: () => orm.sql.raw('true'),
+        currentAgentChannelEventAuthoritySql: () => orm.sql.raw('true'),
+        employeeUserId: async () => 'user-emp',
+        loadEmployeeProjectAccess: async () => ({ resolved: true, userId: 'user-emp', unrestricted: true }),
+        employeeProjectAccessAllows: () => true,
+        employeeMentionWriteError: () => null,
+        saveAgentMentions: async () => ({}),
+        invalidatePlatformContextCacheFor: () => {},
+        QUEUE_NAMES: { AGENT_JOBS: 'agent-jobs' },
+        enqueue: async (_q: string, name: string) => { if (name === 'workflow-execute') counts.workflows += 1; },
+        parseDueDate: () => null,
+      };
+
+      const humanUpdate = bind(humanUpdateSrc, scope, 'humanTaskUpdate');
+      const humanTransition = bind(humanTransSrc, scope, 'humanTaskTransition');
+      const empUpdate = bind(empUpdateSrc, scope, 'executeTaskUpdate');
+      return {
+        humanUpdate,
+        humanTransition,
+        empUpdate,
+        counts,
+        getRow: () => liveRow,
+        setBeforeLock: (fn: () => Promise<void> | void) => { onBeforeLock = fn; },
+      };
+    }
+
+    const humanCtx = { org_id: ORG_ID, user_id: HUMAN_USER_ID };
+    const empCtx = { org_id: ORG_ID, employee_id: 'emp-1', trust_level: 'autonomous' };
+
+    // 1. Personal MCP rejects direct backlog -> done and cancelled -> done (no writes, no recurrence)
+    for (const badInitial of ['backlog', 'cancelled']) {
+      for (const tool of ['humanUpdate', 'humanTransition'] as const) {
+        const h = buildMcpHarness(badInitial);
+        const res = tool === 'humanUpdate'
+          ? await h.humanUpdate({ task_id: TASK_ID, patch: { status: 'done' } }, humanCtx)
+          : await h.humanTransition({ task_id: TASK_ID, status: 'done' }, humanCtx);
+        assert.equal(res.isError, true, `${tool} must reject ${badInitial} -> done`);
+        assert.match(res.error, /INVALID_TRANSITION/);
+        assert.equal(h.getRow().status, badInitial);
+        assert.equal(h.counts.writes, 0);
+        assert.equal(h.counts.recurrences, 0);
+        assert.equal(h.counts.channelEvents, 0);
+      }
+    }
+
+    // 2. All 3 MCP writers: competing move to backlog before lock is rejected;
+    //    concurrent deletion before lock fails closed; overlapping Done deduplicates side effects.
+    for (const writer of ['humanUpdate', 'humanTransition', 'empUpdate'] as const) {
+      const invokeDone = async (h: ReturnType<typeof buildMcpHarness>) => (
+        writer === 'humanUpdate'
+          ? h.humanUpdate({ task_id: TASK_ID, patch: { status: 'done' } }, humanCtx)
+          : writer === 'humanTransition'
+            ? h.humanTransition({ task_id: TASK_ID, status: 'done' }, humanCtx)
+            : h.empUpdate({ caller_employee_slug: 'planner', task_id: TASK_ID, patch: { status: 'done' } }, empCtx, { skipReceipt: true, actionId: 'act-1' })
+      );
+
+      // 2a. Competing backlog move before lock -> INVALID_TRANSITION, zero side effects
+      {
+        const h = buildMcpHarness('in_progress');
+        h.setBeforeLock(() => { h.getRow().status = 'backlog'; });
+        const res = await invokeDone(h);
+        assert.equal(res.isError, true, `${writer}: competing backlog move must reject done`);
+        assert.match(res.error, /INVALID_TRANSITION/);
+        assert.equal(h.getRow().status, 'backlog');
+        assert.equal(h.counts.writes, 0);
+        assert.equal(h.counts.recurrences, 0);
+        assert.equal(h.counts.workflows, 0);
+        assert.equal(h.counts.channelEvents, 0);
+      }
+
+      // 2b. Concurrent deletion before lock -> not found, zero side effects
+      {
+        const h = buildMcpHarness('in_progress');
+        h.setBeforeLock(() => { h.getRow().is_deleted = true; });
+        const res = await invokeDone(h);
+        assert.equal(res.isError, true, `${writer}: concurrently deleted task must fail closed`);
+        assert.match(res.error, /not found/i);
+        assert.equal(h.counts.writes, 0);
+        assert.equal(h.counts.recurrences, 0);
+        assert.equal(h.counts.workflows, 0);
+        assert.equal(h.counts.channelEvents, 0);
+      }
+
+      // 2c. Overlapping Done completion -> 1 write, 1 recurrence, 1 workflow/channel event, live 'done' returned
+      {
+        const h = buildMcpHarness('in_progress');
+        h.setBeforeLock(async () => {
+          const first = await invokeDone(h);
+          assert.equal(first.isError, false);
+        });
+        const delayed = await invokeDone(h);
+        assert.equal(delayed.isError, false, `${writer}: overlapping Done should return live done cleanly`);
+        assert.equal(delayed.data.status, 'done');
+        assert.equal(h.counts.writes, 1);
+        assert.equal(h.counts.recurrences, 1);
+        if (writer === 'empUpdate') {
+          assert.equal(h.counts.workflows, 1);
+        } else {
+          assert.equal(h.counts.channelEvents, 1);
+        }
+      }
+    }
+  });
 });

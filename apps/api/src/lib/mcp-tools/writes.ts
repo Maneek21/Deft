@@ -731,16 +731,17 @@ export async function executeTaskUpdate(
         allowed_next_statuses: allowedNextStatuses(existingTask.status, resolvedConfig),
       }));
     }
+    let resolvedStatusConfig: Awaited<ReturnType<typeof getProjectResolvedConfig>> | null = null;
     if (patch.status && isTaskStatus(patch.status)) {
       if (patch.status !== existingTask.status) {
-        const resolvedConfig = await getProjectResolvedConfig(existingTask.project_id);
-        if (!isValidTransition(existingTask.status, patch.status, resolvedConfig)) {
+        resolvedStatusConfig = await getProjectResolvedConfig(existingTask.project_id);
+        if (!isValidTransition(existingTask.status, patch.status, resolvedStatusConfig)) {
           return errorResult(JSON.stringify({
             error: 'task_update: invalid status transition',
             code: 'INVALID_TRANSITION',
             current_status: existingTask.status,
             requested_status: patch.status,
-            allowed_next_statuses: allowedNextStatuses(existingTask.status, resolvedConfig),
+            allowed_next_statuses: allowedNextStatuses(existingTask.status, resolvedStatusConfig),
           }));
         }
         update.status = patch.status;
@@ -838,24 +839,85 @@ export async function executeTaskUpdate(
 
     const write = (executor: Pick<typeof db, 'update'>) => executor.update(tasks)
       .set(update)
-      .where(and(eq(tasks.id, args.task_id), eq(tasks.org_id, ctx.org_id),
+      .where(and(eq(tasks.id, args.task_id), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false),
         ctx.channel_event_id ? currentAgentChannelEventAuthoritySql(sql`${ctx.channel_event_id}`) : sql`true`))
       .returning();
     let notices: AgentMentionResult = {};
-    const updatedRows = typeof update.description === 'string'
-      ? await db.transaction(async tx => {
-        const [before] = await tx.select({ description: tasks.description }).from(tasks)
-          .where(and(eq(tasks.id, args.task_id), eq(tasks.org_id, ctx.org_id))).for('update');
-        if (!before) return [];
+    let statusActuallyChanged = false;
+    let committedNextStatus: string | null = null;
+    const invalidStatusTransition: { value: { current_status: string; requested_status: string; allowed_next_statuses: string[] } | null } = { value: null };
+    let updatedRow: typeof tasks.$inferSelect | null = null;
+    let row: (typeof tasks.$inferSelect | typeof existingTask) | null = null;
+
+    if (typeof update.description === 'string' || typeof update.status === 'string') {
+      const txResult = await db.transaction(async (tx) => {
+        const lockQuery = tx.select().from(tasks)
+          .where(and(eq(tasks.id, args.task_id), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)));
+        const [before] = typeof (lockQuery as { for?: unknown }).for === 'function'
+          ? await (lockQuery as { for: (mode: 'update') => Promise<Array<typeof tasks.$inferSelect>> }).for('update')
+          : await lockQuery;
+        if (!before || before.is_deleted) return { row: null, updated: null };
+
+        if (typeof update.status === 'string') {
+          const requestedStatus = update.status;
+          if (requestedStatus === before.status) {
+            delete update.status;
+            statusActuallyChanged = false;
+            const statusIdx = activityEntries.findIndex((entry) => entry.action === 'status_changed' && entry.field === 'status');
+            if (statusIdx >= 0) activityEntries.splice(statusIdx, 1);
+          } else if (resolvedStatusConfig && !isValidTransition(before.status, requestedStatus, resolvedStatusConfig)) {
+            invalidStatusTransition.value = {
+              current_status: before.status,
+              requested_status: requestedStatus,
+              allowed_next_statuses: allowedNextStatuses(before.status, resolvedStatusConfig),
+            };
+            return { row: null, updated: null };
+          } else {
+            statusActuallyChanged = true;
+            committedNextStatus = requestedStatus;
+            const statusEntry = activityEntries.find((entry) => entry.action === 'status_changed' && entry.field === 'status');
+            if (statusEntry) statusEntry.old_value = before.status;
+          }
+        }
+        if ('assignee_id' in update) {
+          if (update.assignee_id === before.assignee_id) {
+            delete update.assignee_id;
+            delete update.metadata;
+            const assignedIdx = activityEntries.findIndex((entry) => entry.action === 'assigned' && entry.field === 'assignee_id');
+            if (assignedIdx >= 0) activityEntries.splice(assignedIdx, 1);
+          } else {
+            const assignedEntry = activityEntries.find((entry) => entry.action === 'assigned' && entry.field === 'assignee_id');
+            if (assignedEntry) assignedEntry.old_value = before.assignee_id ?? null;
+          }
+        }
+        if (Object.keys(update).length === 0) {
+          return { row: before, updated: null };
+        }
         const saved = await write(tx);
-        if (saved[0]) notices = await saveAgentMentions(tx, ctx.org_id, ctx.employee_id, [{
-          kind: 'task', id: saved[0].id, previous: before.description, content: saved[0].description,
-        }]);
-        return saved;
-      })
-      : Object.keys(update).length > 0 ? await write(db) : null;
-    const updatedRow = updatedRows ? updatedRows[0] : null;
-    const row = updatedRows ? updatedRow : existingTask;
+        if (!saved[0]) return { row: null, updated: null };
+        if (typeof update.description === 'string') {
+          notices = await saveAgentMentions(tx, ctx.org_id, ctx.employee_id, [{
+            kind: 'task', id: saved[0].id, previous: before.description, content: saved[0].description,
+          }]);
+        }
+        return { row: saved[0], updated: saved[0] };
+      });
+      if (invalidStatusTransition.value) {
+        return errorResult(JSON.stringify({
+          error: 'task_update: invalid status transition',
+          code: 'INVALID_TRANSITION',
+          ...invalidStatusTransition.value,
+        }));
+      }
+      row = txResult.row;
+      updatedRow = txResult.updated;
+    } else if (Object.keys(update).length > 0) {
+      const updatedRows = await write(db);
+      updatedRow = updatedRows[0] ?? null;
+      row = updatedRow;
+    } else {
+      row = existingTask;
+    }
 
     if (!row) return errorResult(`task_update: task ${args.task_id} not found`);
 
@@ -864,7 +926,8 @@ export async function executeTaskUpdate(
       const commentId = opts?.commentId ?? crypto.randomUUID();
       const inserted = await db.execute<{ id: string }>(sql`insert into task_comments (id, org_id, task_id, user_id, content)
         select ${commentId}, ${ctx.org_id}, ${args.task_id}, ${shadowUserId}, ${comment}
-        where ${ctx.channel_event_id ? currentAgentChannelEventAuthoritySql(sql`${ctx.channel_event_id}`) : sql`true`}
+        where exists (select 1 from tasks t where t.id = ${args.task_id} and t.org_id = ${ctx.org_id} and t.is_deleted = false)
+          and ${ctx.channel_event_id ? currentAgentChannelEventAuthoritySql(sql`${ctx.channel_event_id}`) : sql`true`}
         returning id`);
       const commentRow = inserted.rows[0];
       if (!commentRow) return errorResult('task_update: source is no longer accessible');
@@ -893,10 +956,10 @@ export async function executeTaskUpdate(
       );
     }
 
-    if (updatedRow && update.status && update.status !== existingTask.status) {
+    if (updatedRow && statusActuallyChanged && committedNextStatus) {
       await spawnNextRecurringTaskIfNeeded({
         task: updatedRow,
-        nextStatus: update.status,
+        nextStatus: committedNextStatus,
         actorUserId: shadowUserId,
       });
 
@@ -913,7 +976,7 @@ export async function executeTaskUpdate(
         for (const rule of matchingRules) {
           const cfg = (rule.trigger_config ?? {}) as Record<string, unknown>;
           const toStatus = (cfg as any).to_status;
-          if (toStatus && toStatus !== update.status) continue;
+          if (toStatus && toStatus !== committedNextStatus) continue;
           await enqueue(QUEUE_NAMES.AGENT_JOBS, 'workflow-execute', {
             workflow_id: rule.id,
             task_id: args.task_id,
