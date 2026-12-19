@@ -3,7 +3,10 @@ import bcrypt from 'bcryptjs';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db } from './db.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
-import { readTaskAssignmentRevisionId } from './task-assignment-revision.js';
+import {
+  currentPendingTaskAssignmentEventSql,
+  readTaskAssignmentRevisionId,
+} from './task-assignment-revision.js';
 import {
   agentChannelConnections,
   agentChannelCursors,
@@ -630,22 +633,10 @@ export async function listPendingChannelEvents(params: {
                     cardinality(COALESCE(scoped_employee.project_ids, ARRAY[]::text[])) = 0
                     OR scoped_task.project_id = ANY(scoped_employee.project_ids)
                   )
-                  AND (
-                    agent_channel_events.kind <> 'task.assigned'
-                    OR agent_channel_events.status NOT IN ('pending', 'delivered')
-                    OR (
-                      scoped_task.assignee_id = scoped_employee.user_id
-                      AND scoped_task.status NOT IN ('done', 'cancelled')
-                      AND (
-                        NULLIF(scoped_task.metadata->>'_agent_assignment_revision_id', '') IS NULL
-                        OR NULLIF(agent_channel_events.payload->>'assignment_revision_id', '') IS NULL
-                        OR scoped_task.metadata->>'_agent_assignment_revision_id' = agent_channel_events.payload->>'assignment_revision_id'
-                      )
-                    )
-                  )
               )
             )
         )
+        AND ${currentPendingTaskAssignmentEventSql('agent_channel_events')}
         ${stateFilter}
         ${kindFilter}
         AND (claim_token IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= now())

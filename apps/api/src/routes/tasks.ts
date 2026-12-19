@@ -34,8 +34,10 @@ import {
 } from '../lib/dispatch-agent-task.js';
 import {
   mergeTaskMetadataPreservingAssignmentRevision,
+  readTaskDispatchNotice,
   stripReservedAssignmentRevisionKey,
   withTaskAssignmentRevision,
+  withTaskDispatchNotice,
 } from '../lib/task-assignment-revision.js';
 import { reserveNextTaskNumber } from '../lib/task-numbering.js';
 import { resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
@@ -1968,7 +1970,11 @@ async function createTaskForProject(
     }
     return created;
   } });
-  if (replayed) return { task: await withoutHiddenParent(task, orgId, userId), project };
+  if (replayed) {
+    const replayedTask = await withoutHiddenParent(task, orgId, userId);
+    const replayedNotice = readTaskDispatchNotice(task.metadata);
+    return { task: replayedTask, project, agentDispatchNotice: replayedNotice };
+  }
   const taskNumber = task.number;
 
   // Members reload task content through the audience-checked reads.
@@ -2023,7 +2029,18 @@ async function createTaskForProject(
   }
 
   const agentDispatchNotice = formatAgentDispatchNotice(agentDispatch);
-  return { task: task!, project, agentDispatchNotice };
+  let finalTask: Record<string, any> = task!;
+  if (agentDispatchNotice) {
+    const metadataWithNotice = withTaskDispatchNotice(task!.metadata, agentDispatchNotice);
+    finalTask = { ...task!, metadata: metadataWithNotice };
+    try {
+      await db
+        .update(tasks)
+        .set({ metadata: metadataWithNotice })
+        .where(and(eq(tasks.id, task!.id), eq(tasks.org_id, orgId)));
+    } catch {}
+  }
+  return { task: finalTask, project, agentDispatchNotice };
 }
 
 // POST /api/tasks — root endpoint for REST discoverability.
@@ -2297,15 +2314,15 @@ taskRoutes.patch('/:id', async (c) => {
     // Pass null explicitly to clear all custom fields while preserving the
     // server-owned assignment revision token.
     const metadataPatch = parsed.data.metadata;
-    const nextAssignmentRevisionId = parsed.data.assignee_id !== undefined ? crypto.randomUUID() : null;
-    const mergeMetadata = (current: unknown) => {
+    const assigneeRequestedChange = 'assignee_id' in updateData;
+    const computeMergedMetadata = (current: unknown, nextRevisionId: string | null) => {
       const base = metadataPatch !== undefined
         ? mergeTaskMetadataPreservingAssignmentRevision(current, metadataPatch)
         : (current && typeof current === 'object' && !Array.isArray(current)
             ? { ...(current as Record<string, unknown>) }
             : null);
-      return nextAssignmentRevisionId
-        ? withTaskAssignmentRevision(base, nextAssignmentRevisionId)
+      return nextRevisionId
+        ? withTaskAssignmentRevision(base, nextRevisionId)
         : base;
     };
     // Seeing a task is not deciding who else does: changing its audience
@@ -2329,12 +2346,10 @@ taskRoutes.patch('/:id', async (c) => {
     };
     const audienceRefusal = () => c.json({ error: 'Only the task\'s creator, its project\'s lead, or an owner or admin can change who sees it', code: 'FORBIDDEN' }, 403);
     if (metadataPatch !== undefined) {
-      updateData.metadata = mergeMetadata(existingTask.metadata);
+      updateData.metadata = computeMergedMetadata(existingTask.metadata, null);
       if (taskAudienceChanged(existingTask.metadata, updateData.metadata) && !await mayChangeAudience()) {
         return audienceRefusal();
       }
-    } else if (nextAssignmentRevisionId) {
-      updateData.metadata = mergeMetadata(existingTask.metadata);
     }
 
     // Task 0.6 — project_id moves are rejected earlier in the handler with
@@ -2343,34 +2358,62 @@ taskRoutes.patch('/:id', async (c) => {
     // nothing to handle here.
 
     if (Object.keys(updateData).length === 0) {
+      // Re-sending the current assignee with no other field changes is an
+      // idempotent no-op: return the current task without writing or advancing
+      // the assignment revision so pending work stays intact.
+      if (parsed.data.assignee_id !== undefined && keepsAssignee) {
+        return c.json(await withoutHiddenParent(existingTask, user.org_id, user.id));
+      }
       return c.json({ error: 'No fields to update', code: 'VALIDATION_ERROR' }, 400);
     }
 
-    let updatedTask: typeof tasks.$inferSelect | null = null;
+    let updatedTask: (typeof tasks.$inferSelect | typeof existingTask) | null = null;
     let audienceRefused = false;
+    let assigneeActuallyChanged = assigneeRequestedChange;
+    let committedAssignmentRevisionId: string | null = null;
     // A person tagged in a saved description is told without a separate
     // action. The description autosaves as the person types, so the
     // publication waits; a later save replaces the content and the earlier
     // publication stops at its content check, so only the save after a pause
     // tells anyone.
     const publishDescription = typeof updateData.description === 'string';
-    if (expectedUpdatedAt || labelsChanged || metadataPatch !== undefined || nextAssignmentRevisionId !== null || publishDescription) {
+    if (expectedUpdatedAt || labelsChanged || metadataPatch !== undefined || assigneeRequestedChange || publishDescription) {
       updatedTask = await db.transaction(async (tx) => {
-        const [lockedTask] = await tx.select({ updated_at: tasks.updated_at, metadata: tasks.metadata, description: tasks.description })
+        const [lockedTask] = await tx.select({
+          updated_at: tasks.updated_at,
+          metadata: tasks.metadata,
+          description: tasks.description,
+          assignee_id: tasks.assignee_id,
+        })
           .from(tasks)
           .where(eq(tasks.id, taskId))
           .for('update');
         if (!lockedTask || (expectedUpdatedAt && lockedTask.updated_at.getTime() !== expectedUpdatedAt.getTime())) {
           return null;
         }
-        if (metadataPatch !== undefined || nextAssignmentRevisionId !== null) {
+        let revisionForUpdate: string | null = null;
+        if (assigneeRequestedChange) {
+          if (updateData.assignee_id === lockedTask.assignee_id) {
+            delete updateData.assignee_id;
+            assigneeActuallyChanged = false;
+            const assignedIdx = activityEntries.findIndex((entry) => entry.action === 'assigned' && entry.field === 'assignee_id');
+            if (assignedIdx >= 0) activityEntries.splice(assignedIdx, 1);
+          } else {
+            revisionForUpdate = globalThis.crypto.randomUUID();
+            committedAssignmentRevisionId = revisionForUpdate;
+          }
+        }
+        if (metadataPatch !== undefined || revisionForUpdate !== null) {
           // The merge and the audience check again, on the metadata as it is now.
-          const merged = mergeMetadata(lockedTask.metadata);
+          const merged = computeMergedMetadata(lockedTask.metadata, revisionForUpdate);
           if (metadataPatch !== undefined && taskAudienceChanged(lockedTask.metadata, merged) && !await mayChangeAudience(tx)) {
             audienceRefused = true;
             return null;
           }
           updateData.metadata = merged;
+        }
+        if (Object.keys(updateData).length === 0 && !labelsChanged) {
+          return existingTask;
         }
         const [updated] = await tx.update(tasks)
           .set(updateData)
@@ -2411,7 +2454,7 @@ taskRoutes.patch('/:id', async (c) => {
 
     if (
       (updateData.status && ['done', 'cancelled'].includes(updateData.status))
-      || parsed.data.assignee_id !== undefined
+      || assigneeActuallyChanged
       || parsed.data.due_date !== undefined
     ) {
       await resolveAttentionBySource({
@@ -2422,7 +2465,7 @@ taskRoutes.patch('/:id', async (c) => {
           ? 'task_completed'
           : updateData.status === 'cancelled'
             ? 'task_cancelled'
-            : parsed.data.assignee_id !== undefined
+            : assigneeActuallyChanged
               ? 'task_reassigned'
               : 'task_due_date_changed',
         actorUserId: user.id,
@@ -2431,7 +2474,7 @@ taskRoutes.patch('/:id', async (c) => {
 
     // Only mutate the additional-assignee table after the guarded task update
     // succeeds, so a stale write cannot leave related state half-updated.
-    if (parsed.data.assignee_id !== undefined && updatedTask.assignee_id) {
+    if (assigneeActuallyChanged && updatedTask.assignee_id) {
       await db.delete(taskAssignees)
         .where(and(
           eq(taskAssignees.task_id, taskId),
@@ -2503,7 +2546,7 @@ taskRoutes.patch('/:id', async (c) => {
 
     // Notify assignee (if changed)
     let agentDispatchOnUpdate: Awaited<ReturnType<typeof dispatchAgentEmployeeTask>> | null = null;
-    if (parsed.data.assignee_id !== undefined) {
+    if (assigneeActuallyChanged) {
       const newAssignee = updateData.assignee_id;
       if (newAssignee && newAssignee !== user.id) {
         try {
@@ -2531,8 +2574,8 @@ taskRoutes.patch('/:id', async (c) => {
           orgId: user.org_id,
           assigneeUserId: newAssignee,
           assignedBy: user.id,
-          ...(nextAssignmentRevisionId
-            ? { assignmentRevisionId: nextAssignmentRevisionId, persistedRevision: true }
+          ...(committedAssignmentRevisionId
+            ? { assignmentRevisionId: committedAssignmentRevisionId, persistedRevision: true }
             : {}),
         });
       }

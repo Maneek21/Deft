@@ -36,6 +36,7 @@ import { APP_RUN_LEGACY_MCP_CUTOVER_ENABLED } from './env.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { detectBlocksCycle } from './task-dependency.js';
 import { dispatchAgentEmployeeTask } from './dispatch-agent-task.js';
+import { buildTaskAssignmentRevisionMetadataSql } from './task-assignment-revision.js';
 import { threadRootId } from './thread-root.js';
 import { checkReplyStorm, STORM_THRESHOLD } from './storm-detector.js';
 import { DEFTY_NAME } from './ensure-defty-membership.js';
@@ -2442,8 +2443,15 @@ export async function executeAction(
         const newAssigneeName = resolved.value.name;
 
         const oldAssigneeId = existing.assignee_id;
+        const assigneeChanged = newAssigneeId !== oldAssigneeId;
+        const nextAssignmentRevisionId = assigneeChanged ? globalThis.crypto.randomUUID() : null;
 
-        await db.update(tasks).set({ assignee_id: newAssigneeId }).where(eq(tasks.id, taskId));
+        await db.update(tasks).set({
+          assignee_id: newAssigneeId,
+          ...(nextAssignmentRevisionId
+            ? { metadata: buildTaskAssignmentRevisionMetadataSql(nextAssignmentRevisionId) }
+            : {}),
+        }).where(eq(tasks.id, taskId));
 
         // Resolve names for activity log
         let oldAssigneeName: string | null = null;
@@ -2497,12 +2505,15 @@ export async function executeAction(
         });
 
         // If new assignee is an agent employee, wake them up to work the task.
-        if (newAssigneeId && newAssigneeId !== oldAssigneeId) {
+        if (newAssigneeId && assigneeChanged) {
           await dispatchAgentEmployeeTask({
             taskId,
             orgId,
             assigneeUserId: newAssigneeId,
             assignedBy: userId,
+            ...(nextAssignmentRevisionId
+              ? { assignmentRevisionId: nextAssignmentRevisionId, persistedRevision: true }
+              : {}),
           });
         }
 

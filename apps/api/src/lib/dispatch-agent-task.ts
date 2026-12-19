@@ -58,12 +58,6 @@ export async function dispatchAgentEmployeeTask(params: {
     || (params.dedupeKey?.trim() ? `dedupe:${params.dedupeKey.trim()}` : crypto.randomUUID());
   const occurrenceId = params.occurrenceId?.trim() || taskId;
   try {
-    // Persist the latest assignment revision on the task before checking the
-    // assignee type so reassigning Agent -> Human -> Agent invalidates any
-    // earlier delayed job even if the task returns to the same agent before pickup.
-    if (!params.persistedRevision) {
-      await persistTaskAssignmentRevision({ taskId, orgId, assignmentRevisionId });
-    }
     const [assigneeUser] = await db
       .select({
         is_agent: users.is_agent,
@@ -111,6 +105,9 @@ export async function dispatchAgentEmployeeTask(params: {
       }, task.project_id))) {
         return { queued: false, reason: 'project_not_allowed' };
       }
+      // Enqueue BEFORE persisting a replacement revision when called outside an
+      // assignee write (e.g. "Check now" retry): if enqueue fails, the previous
+      // waiting revision remains intact and is never silently invalidated.
       await enqueue(QUEUE_NAMES.AGENT_JOBS, 'agent-employee-task', {
         taskId,
         orgId,
@@ -119,7 +116,16 @@ export async function dispatchAgentEmployeeTask(params: {
         assignmentRevisionId,
         occurrenceId,
       }, params.dedupeKey ? { dedupeKey: params.dedupeKey } : undefined);
+      if (!params.persistedRevision) {
+        await persistTaskAssignmentRevision({ taskId, orgId, assignmentRevisionId });
+      }
       return { queued: true, employeeId: assigneeUser.agent_employee_id };
+    }
+    // Non-agent assignment called directly without a pre-committed revision:
+    // advance the task revision so earlier delayed agent jobs cannot publish
+    // if the task later returns to the same agent before pickup.
+    if (!params.persistedRevision) {
+      await persistTaskAssignmentRevision({ taskId, orgId, assignmentRevisionId });
     }
     return { queued: false, reason: 'not_agent' };
   } catch (err) {

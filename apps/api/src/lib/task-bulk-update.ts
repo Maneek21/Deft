@@ -17,6 +17,8 @@ import { isRecurrenceTerminalStatus, spawnNextRecurringTaskIfNeeded } from './ta
 import { isValidTransition } from './task-status-machine.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { emitToUser, emitOrgTaskEvent } from '../socket.js';
+import { dispatchAgentEmployeeTask } from './dispatch-agent-task.js';
+import { withTaskAssignmentRevision } from './task-assignment-revision.js';
 
 export const bulkTaskUpdateSchema = z.object({
   task_ids: z.array(z.string().min(1)).min(1).max(50),
@@ -196,18 +198,72 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   if (updates.start_date !== undefined) updateData.start_date = nextStartDate ?? null;
   if (updates.estimation !== undefined) updateData.estimation = updates.estimation;
 
+  const assigneeChangedTasks = updates.assignee_id !== undefined
+    ? targetTasks.filter((task) => task.assignee_id !== nextAssigneeId)
+    : [];
+  const assigneeChangedIds = new Set(assigneeChangedTasks.map((task) => task.id));
+  const assignmentRevisionByTaskId = new Map<string, string>();
+  for (const task of assigneeChangedTasks) {
+    assignmentRevisionByTaskId.set(task.id, globalThis.crypto.randomUUID());
+  }
+
   await db.transaction(async (tx) => {
-    if (canonicalChangedIds.size) await tx.update(tasks).set(updateData).where(inArray(tasks.id, [...canonicalChangedIds]));
-    else await tx.update(tasks).set({ updated_at: new Date() }).where(inArray(tasks.id, updatedIds));
+    const nonAssigneeCanonicalIds = [...canonicalChangedIds].filter((id) => !assigneeChangedIds.has(id));
+    if (nonAssigneeCanonicalIds.length) {
+      const nonAssigneeUpdate = { ...updateData };
+      delete nonAssigneeUpdate.assignee_id;
+      await tx.update(tasks).set(nonAssigneeUpdate).where(inArray(tasks.id, nonAssigneeCanonicalIds));
+    }
+    for (const task of assigneeChangedTasks) {
+      const revisionId = assignmentRevisionByTaskId.get(task.id)!;
+      await tx.update(tasks)
+        .set({
+          ...updateData,
+          metadata: withTaskAssignmentRevision(task.metadata, revisionId),
+        })
+        .where(eq(tasks.id, task.id));
+    }
+    if (!canonicalChangedIds.size) {
+      await tx.update(tasks).set({ updated_at: new Date() }).where(inArray(tasks.id, updatedIds));
+    }
     if (labelAdds.length) await tx.insert(taskLabels).values(labelAdds).onConflictDoNothing();
     for (const row of labelRemoves) {
       await tx.delete(taskLabels).where(and(eq(taskLabels.task_id, row.task_id), eq(taskLabels.label_id, row.label_id)));
     }
-    if (updates.assignee_id !== undefined && nextAssigneeId) {
-      await tx.delete(taskAssignees).where(and(inArray(taskAssignees.task_id, updatedIds), eq(taskAssignees.user_id, nextAssigneeId)));
+    if (updates.assignee_id !== undefined && nextAssigneeId && assigneeChangedIds.size) {
+      await tx.delete(taskAssignees).where(and(inArray(taskAssignees.task_id, [...assigneeChangedIds]), eq(taskAssignees.user_id, nextAssigneeId)));
     }
     if (activityRows.length) await tx.insert(taskActivity).values(activityRows);
   });
+
+  const agentDispatchNotices: Array<{ task_id: string; queued: false; reason: string; message: string }> = [];
+  if (nextAssigneeId && assigneeChangedTasks.length) {
+    for (const task of assigneeChangedTasks) {
+      const dispatch = await dispatchAgentEmployeeTask({
+        taskId: task.id,
+        orgId: actor.orgId,
+        assigneeUserId: nextAssigneeId,
+        assignedBy: actor.userId,
+        assignmentRevisionId: assignmentRevisionByTaskId.get(task.id)!,
+        persistedRevision: true,
+      });
+      if (!dispatch.queued && dispatch.reason !== 'not_agent') {
+        const message = dispatch.reason === 'invoke_not_allowed'
+          ? 'Assignment saved, but you do not have permission to invoke this agent.'
+          : dispatch.reason === 'project_not_allowed'
+            ? 'Assignment saved, but this agent does not have access to this project.'
+            : dispatch.reason === 'posting_only'
+              ? 'Assignment saved, but this agent is configured for posting messages only and cannot accept task work.'
+              : 'Assignment saved, but queuing work for this agent failed. Use Check now or re-assign to retry.';
+        agentDispatchNotices.push({
+          task_id: task.id,
+          queued: false,
+          reason: dispatch.reason,
+          message,
+        });
+      }
+    }
+  }
 
   if (isRecurrenceTerminalStatus(updates.status)) {
     for (const task of targetTasks) {
@@ -248,5 +304,6 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
     updated: updatedIds.length,
     updated_ids: updatedIds,
     fields: [...new Set(activityRows.map((row) => row.field).filter(Boolean))],
+    ...(agentDispatchNotices.length ? { agent_dispatch_notices: agentDispatchNotices } : {}),
   };
 }

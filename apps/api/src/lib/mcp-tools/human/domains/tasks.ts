@@ -21,7 +21,7 @@ import {
   publishTaskChannelEventForAssignee,
   publishTaskCommentMentionsForEmployees,
 } from '../../../dispatch-agent-task.js';
-import { persistTaskAssignmentRevision } from '../../../task-assignment-revision.js';
+import { withTaskAssignmentRevision } from '../../../task-assignment-revision.js';
 import { spawnNextRecurringTaskIfNeeded } from '../../../task-recurrence-service.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../../../people-visibility.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../../../project-lead.js';
@@ -425,6 +425,14 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
     // Nothing left to change (only the current assignee was re-sent): write
     // nothing, so updated_at never moves and no concurrent edit is undone.
     if (Object.keys(updates).length === 0) return textResult(await withoutHiddenParent(existingTask, ctx.org_id, ctx.user_id));
+    const assigneeChanged = 'assignee_id' in updates && updates.assignee_id !== existingTask.assignee_id;
+    const nextAssignmentRevisionId = assigneeChanged ? globalThis.crypto.randomUUID() : null;
+    if (nextAssignmentRevisionId) {
+      // Commit the new assignment revision atomically with the assignee write so
+      // an overlapping REST/MCP update cannot have its newer revision clobbered
+      // after this handler resumes.
+      updates.metadata = withTaskAssignmentRevision(existingTask.metadata, nextAssignmentRevisionId);
+    }
     const [task] = await db.update(tasks).set(updates).where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false))).returning();
     if (!task) return errorResult('task_update: task not found');
     const activityEntries: Array<{ action: string; field: string; old_value: string | null; new_value: string | null }> = [];
@@ -463,19 +471,15 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
         actorUserId: ctx.user_id,
       });
     }
-    const assigneeChanged = 'assignee_id' in updates && updates.assignee_id !== existingTask.assignee_id;
     if (assigneeChanged && task.assignee_id) {
       await dispatchAgentEmployeeTask({
         taskId: task.id,
         orgId: ctx.org_id,
         assigneeUserId: task.assignee_id,
         assignedBy: ctx.user_id,
-      });
-    } else if (assigneeChanged && !task.assignee_id) {
-      await persistTaskAssignmentRevision({
-        taskId: task.id,
-        orgId: ctx.org_id,
-        assignmentRevisionId: globalThis.crypto.randomUUID(),
+        ...(nextAssignmentRevisionId
+          ? { assignmentRevisionId: nextAssignmentRevisionId, persistedRevision: true }
+          : {}),
       });
     }
     if (!assigneeChanged && typeof updates.status === 'string' && updates.status !== existingTask.status) {

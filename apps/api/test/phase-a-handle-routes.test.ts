@@ -906,6 +906,51 @@ describe('Defty Handle-Routes Removal & Mention Routing Invariants', () => {
         });
         assert.equal(normalDm.explicit, true, `${spaceType} must still wake Defty on unaddressed messages`);
       }
+
+      // 5. Inside a Defty DM / agent_conversation, a RESOLVED mention of another
+      // connected employee (typed @claude normalized to <@user-agent-claude|Claude Code>
+      // OR picker-selected directly) must NOT wake Defty, while explicit <@user-defty|Defty> does.
+      const origSelect = mockDb.select;
+      try {
+        for (const spaceType of ['dm', 'agent_conversation'] as const) {
+          state.spaceType = spaceType;
+          state.employees = [{ userId: 'user-agent-claude', name: 'Claude Code', slug: 'claude' }];
+          for (const raw of ['@claude please check', '<@user-agent-claude|Claude Code> please check']) {
+            const normalized = await normalizeChatMentions(ORG_ID, raw);
+            const mentionedUserIds = ['user-agent-claude'];
+            mockDb.select = (fields?: Record<string, unknown>) => ({
+              from: (table: unknown) =>
+                table === users && fields?.id && !mentionedUserIds.includes(DEFTY_ID)
+                  ? makeQueryResult([])
+                  : origSelect(fields).from(table),
+            }) as any;
+            const resolvedOther = await planDeftyWake({
+              orgId: ORG_ID,
+              userId: USER_ID,
+              spaceId: SPACE_ID,
+              content: normalized,
+              mentionedUserIds,
+            });
+            assert.equal(
+              resolvedOther.explicit,
+              false,
+              `${spaceType} must not wake Defty when "${raw}" resolves to another employee`,
+            );
+          }
+
+          mockDb.select = origSelect;
+          const explicitDefty = await planDeftyWake({
+            orgId: ORG_ID,
+            userId: USER_ID,
+            spaceId: SPACE_ID,
+            content: `<@${DEFTY_ID}|Defty> please check`,
+            mentionedUserIds: [DEFTY_ID],
+          });
+          assert.equal(explicitDefty.explicit, true, `${spaceType} must wake Defty on explicit Defty mention`);
+        }
+      } finally {
+        mockDb.select = origSelect;
+      }
     });
   });
 });

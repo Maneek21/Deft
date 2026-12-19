@@ -727,6 +727,9 @@ projectRoutes.post('/:id/tasks', async (c) => {
     if (rawMetadata && '_agent_assignment_revision_id' in rawMetadata) {
       delete rawMetadata._agent_assignment_revision_id;
     }
+    if (rawMetadata && '_agent_dispatch_notice' in rawMetadata) {
+      delete rawMetadata._agent_dispatch_notice;
+    }
     const createMetadata = initialAssignmentRevisionId
       ? { ...(rawMetadata ?? {}), _agent_assignment_revision_id: initialAssignmentRevisionId }
       : rawMetadata;
@@ -775,7 +778,29 @@ projectRoutes.post('/:id/tasks', async (c) => {
 
         return task!;
     } });
-    if (replayed) return c.json({ ...(await withoutHiddenParent(task, user.org_id, user.id)), project_prefix: project.prefix, project_name: project.name }, 201);
+    if (replayed) {
+      const replayedTask = await withoutHiddenParent(task, user.org_id, user.id);
+      const rawSavedNotice = task?.metadata && typeof task.metadata === 'object' && !Array.isArray(task.metadata)
+        ? (task.metadata as Record<string, unknown>)._agent_dispatch_notice
+        : null;
+      const replayedNotice = rawSavedNotice
+        && typeof rawSavedNotice === 'object'
+        && (rawSavedNotice as Record<string, unknown>).queued === false
+        && typeof (rawSavedNotice as Record<string, unknown>).reason === 'string'
+        && typeof (rawSavedNotice as Record<string, unknown>).message === 'string'
+          ? {
+              queued: false as const,
+              reason: String((rawSavedNotice as Record<string, unknown>).reason),
+              message: String((rawSavedNotice as Record<string, unknown>).message),
+            }
+          : null;
+      return c.json({
+        ...replayedTask,
+        project_prefix: project.prefix,
+        project_name: project.name,
+        ...(replayedNotice ? { agent_dispatch_notice: replayedNotice } : {}),
+      }, 201);
+    }
     const taskNumber = task.number;
 
     // Members reload task content through the audience-checked reads.
@@ -844,8 +869,25 @@ projectRoutes.post('/:id/tasks', async (c) => {
       console.error('Failed to enqueue duplicate-detect:');
     }
 
+    let finalTask: Record<string, any> = task!;
+    if (agentDispatchNotice) {
+      const baseMeta = task!.metadata && typeof task!.metadata === 'object' && !Array.isArray(task!.metadata)
+        ? { ...(task!.metadata as Record<string, unknown>) }
+        : {};
+      const metadataWithNotice = { ...baseMeta, _agent_dispatch_notice: agentDispatchNotice };
+      finalTask = { ...task!, metadata: metadataWithNotice };
+      try {
+        if (typeof (db as { update?: unknown }).update === 'function') {
+          await db
+            .update(tasks)
+            .set({ metadata: metadataWithNotice })
+            .where(and(eq(tasks.id, task!.id), eq(tasks.org_id, user.org_id)));
+        }
+      } catch {}
+    }
+
     return c.json({
-      ...task,
+      ...finalTask,
       project_prefix: project.prefix,
       project_name: project.name,
       ...(agentDispatchNotice ? { agent_dispatch_notice: agentDispatchNotice } : {}),

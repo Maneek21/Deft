@@ -15,6 +15,7 @@ import { and, eq, gt, inArray, isNotNull, sql } from 'drizzle-orm';
 import { agentChannelEvents, agentEmployees } from '@deft/db/schema';
 import { db } from './db.js';
 import { currentAgentChannelEventAuthoritySql } from './agent-channel-authority.js';
+import { currentPendingTaskAssignmentEventSql } from './task-assignment-revision.js';
 import { isPostMessagesOnly, postingOnlyColumnSql } from './agent-posting-only.js';
 
 export const UNIFIED_WORK_LEASE_DEFAULT_MS = 120_000;
@@ -288,6 +289,7 @@ export async function claimUnifiedWorkLease(
           AND NOT ${postingOnlyColumnSql(sql`emp.disabled_tools`)}
       )
       AND ${currentAgentChannelEventAuthoritySql(sql`event.id`)}
+      AND ${currentPendingTaskAssignmentEventSql('event')}
     RETURNING event.id, event.claim_token, event.lease_expires_at
   `);
 
@@ -314,6 +316,7 @@ export async function claimUnifiedWorkLease(
       claim_token: agentChannelEvents.claim_token,
       lease_expires_at: agentChannelEvents.lease_expires_at,
       authorized: currentAgentChannelEventAuthoritySql(agentChannelEvents.id),
+      assignment_current: currentPendingTaskAssignmentEventSql('agent_channel_events'),
     })
     .from(agentChannelEvents)
     .where(
@@ -325,7 +328,7 @@ export async function claimUnifiedWorkLease(
     )
     .limit(1);
 
-  if (!existing || !existing.authorized) {
+  if (!existing || !existing.authorized || existing.assignment_current === false) {
     return { ok: false, reason: 'not_found_or_unauthorized' };
   }
 
@@ -377,6 +380,7 @@ export async function renewUnifiedWorkLease(
           AND NOT ${postingOnlyColumnSql(sql`emp.disabled_tools`)}
       )
       AND ${currentAgentChannelEventAuthoritySql(sql`event.id`)}
+      AND ${currentPendingTaskAssignmentEventSql('event')}
     RETURNING event.id, event.claim_token, event.lease_expires_at
   `);
 
@@ -402,6 +406,7 @@ export async function renewUnifiedWorkLease(
       claim_token: agentChannelEvents.claim_token,
       lease_expires_at: agentChannelEvents.lease_expires_at,
       authorized: currentAgentChannelEventAuthoritySql(agentChannelEvents.id),
+      assignment_current: currentPendingTaskAssignmentEventSql('agent_channel_events'),
     })
     .from(agentChannelEvents)
     .where(
@@ -413,7 +418,7 @@ export async function renewUnifiedWorkLease(
     )
     .limit(1);
 
-  if (!existing || !existing.authorized) {
+  if (!existing || !existing.authorized || existing.assignment_current === false) {
     return { ok: false, reason: 'not_found_or_unauthorized' };
   }
   if (!ACTIVE_LEASE_EVENT_STATUS_SET.has(existing.status)) {

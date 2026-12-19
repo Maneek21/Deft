@@ -247,9 +247,15 @@ async function resolveExplicitDeftyWakeSource(params: {
   const [spaceRow] = await db.select({ type: spaces.type })
     .from(spaces).where(and(eq(spaces.id, params.spaceId), eq(spaces.org_id, params.orgId))).limit(1);
   if (spaceRow && (spaceRow.type === 'dm' || spaceRow.type === 'agent_conversation')) {
-    // An explicit non-Defty @handle (e.g. unbound @claude or @chatgpt) must never
-    // silently wake Defty even inside a Defty DM / agent_conversation.
-    if (hasExplicitNonDeftyHandleMention(params.content)) {
+    // Once explicit Defty mentions have been handled above, an explicit mention
+    // of another user/connected employee (resolved ID or structured `<@...>`) OR
+    // an unbound non-Defty `@handle` (e.g. `@claude` or `@chatgpt`) must never
+    // silently wake Defty via DM fallback.
+    if (
+      params.mentionedUserIds.length > 0
+      || hasExplicitNonDeftyHandleMention(params.content)
+      || /<@[^<>]+>/u.test(params.content)
+    ) {
       return null;
     }
     const deftyUserId = await ensureDeftyMembership(params.orgId);

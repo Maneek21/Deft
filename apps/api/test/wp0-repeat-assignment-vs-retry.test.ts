@@ -490,18 +490,74 @@ describe('WP0 repeat task assignment vs job retry', () => {
     assert.equal(readTaskAssignmentRevisionId(spoofed), 'latest');
     assert.equal(spoofed?.deal_value, '100');
 
-    // 7. Claim-time SQL in agent-channel.ts also guards pending/delivered task.assigned against stale assignee/revision/status
+    // 7. Channel claim, unified work lease, and manual MCP pickup all enforce the shared assignment revision SQL helpers
     const { existsSync, readFileSync } = await import('node:fs');
     const { resolve } = await import('node:path');
-    const candidatePaths = [
-      resolve(process.cwd(), 'src/lib/agent-channel.ts'),
-      resolve(process.cwd(), '../src/lib/agent-channel.ts'),
-    ];
-    const channelPath = candidatePaths.find((p) => existsSync(p));
-    assert.ok(channelPath, 'agent-channel.ts must be locatable from test working directory');
-    const channelSource = readFileSync(channelPath, 'utf8');
-    assert.match(channelSource, /scoped_task\.assignee_id = scoped_employee\.user_id/);
-    assert.match(channelSource, /scoped_task\.metadata->>'_agent_assignment_revision_id'/);
-    assert.match(channelSource, /scoped_task\.status NOT IN \('done', 'cancelled'\)/);
+    const apiRoot = existsSync(resolve(process.cwd(), 'src/lib/agent-channel.ts'))
+      ? process.cwd()
+      : resolve(process.cwd(), '..');
+    const channelSource = readFileSync(resolve(apiRoot, 'src/lib/agent-channel.ts'), 'utf8');
+    const leaseSource = readFileSync(resolve(apiRoot, 'src/lib/agent-work-lease.ts'), 'utf8');
+    const unreadSource = readFileSync(resolve(apiRoot, 'src/lib/mcp-tools/messages.ts'), 'utf8');
+    const pollSource = readFileSync(resolve(apiRoot, 'src/lib/mcp-tools/cooperative.ts'), 'utf8');
+    const revSource = readFileSync(resolve(apiRoot, 'src/lib/task-assignment-revision.ts'), 'utf8');
+    assert.match(channelSource, /currentPendingTaskAssignmentEventSql/);
+    assert.match(leaseSource, /currentPendingTaskAssignmentEventSql/);
+    assert.match(unreadSource, /currentPendingTaskAssignmentActionSql/);
+    assert.match(pollSource, /currentPendingTaskAssignmentActionSql/);
+    assert.match(revSource, /current_assigned_task\.assignee_id = current_assigned_emp\.user_id/);
+    assert.match(revSource, /current_assigned_task\.metadata->>'_agent_assignment_revision_id'/);
+    assert.match(revSource, /current_assigned_task\.status NOT IN \('done', 'cancelled'\)/);
+  });
+
+  test('failed Check now retry preserves the existing waiting assignment revision so the prior job still runs', async () => {
+    resetState();
+    const { readTaskAssignmentRevisionId } = await import('../src/lib/task-assignment-revision.js');
+
+    configureDispatchSelects();
+    const initial = await dispatchAgentEmployeeTask({
+      taskId: TASK_ID,
+      orgId: ORG_ID,
+      assigneeUserId: AGENT_USER_ID,
+      assignedBy: HUMAN_USER_ID,
+      assignmentRevisionId: 'valid-waiting-rev',
+    });
+    assert.deepEqual(initial, { queued: true, employeeId: EMPLOYEE_ID });
+    assert.equal(readTaskAssignmentRevisionId(persistedTaskMetadata), 'valid-waiting-rev');
+
+    // Simulate a failed manual retry (enqueue throws before persisting replacement revision)
+    const origPush = enqueuedJobs.push.bind(enqueuedJobs);
+    enqueuedJobs.push = () => {
+      throw new Error('simulated queue failure');
+    };
+    try {
+      configureDispatchSelects();
+      const retry = await dispatchAgentEmployeeTask({
+        taskId: TASK_ID,
+        orgId: ORG_ID,
+        assigneeUserId: AGENT_USER_ID,
+        assignedBy: HUMAN_USER_ID,
+        assignmentRevisionId: 'failed-retry-rev',
+      });
+      assert.deepEqual(retry, { queued: false, reason: 'enqueue_failed' });
+    } finally {
+      enqueuedJobs.push = origPush;
+    }
+
+    assert.equal(
+      readTaskAssignmentRevisionId(persistedTaskMetadata),
+      'valid-waiting-rev',
+      'failed retry must NOT overwrite the waiting assignment revision',
+    );
+
+    configureWorkerSelects([], { assignee_id: AGENT_USER_ID, status: 'todo' });
+    await handleAgentEmployeeTask({
+      id: 'job-valid-waiting-rev',
+      name: enqueuedJobs[0]!.name,
+      data: enqueuedJobs[0]!.data,
+    } as any);
+    assert.equal(channelEventsByKey.size, 1);
+    assert.equal(insertedAgentActions.length, 1);
+    assert.equal(emittedProgress.length, 1);
   });
 });

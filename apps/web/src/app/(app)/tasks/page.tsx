@@ -576,10 +576,24 @@ export default function TasksPage() {
         ? api.post('/api/tasks/bulk-delete', { task_ids: ids })
         : api.patch('/api/tasks/bulk', { task_ids: ids, updates: pendingBulkAction.updates })).catch(() => null);
       if (res?.ok) {
+        const bulkData = await res.json().catch(() => null) as {
+          agent_dispatch_notices?: Array<{ task_id?: string; message?: string }>;
+        } | null;
         setSelectedTaskIds(new Set());
         setSelectionMode(false);
         await loadTasks();
-        toast({ message: pendingBulkAction.success });
+        const notices = Array.isArray(bulkData?.agent_dispatch_notices) ? bulkData.agent_dispatch_notices : [];
+        if (notices.length > 0) {
+          const firstMessage = notices[0]?.message || 'Assignment saved, but queuing work for this agent failed.';
+          toast({
+            message: notices.length === 1
+              ? firstMessage
+              : `${notices.length} tasks were assigned, but queuing agent work failed. ${firstMessage}`,
+            tone: 'error',
+          });
+        } else {
+          toast({ message: pendingBulkAction.success });
+        }
       } else {
         const error = await res?.json().catch(() => null) as { error?: string } | null | undefined;
         toast({ message: error?.error ?? 'Bulk action failed', tone: 'error' });
