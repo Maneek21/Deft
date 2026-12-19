@@ -368,15 +368,21 @@ export async function humanTaskCreate(args: HumanTaskCreateArgs, ctx: HumanToolC
         orgId: ctx.org_id,
         assigneeUserId: assignedTask.assignee_id,
         assignedBy: ctx.user_id,
+        persistedRevision: true,
+        ...(assignedTask.assignment_revision_id
+          ? { assignmentRevisionId: assignedTask.assignment_revision_id }
+          : {}),
       });
     }
+    const { assignment_revision_id: _parentRev, ...publicTask } = task;
+    const publicSubtasks = bundle.subtasks.map(({ assignment_revision_id: _subRev, ...rest }) => rest);
     return textResult({
-      ...task,
+      ...publicTask,
       task_key: taskReference(project.prefix, task.number ?? null),
       project_name: project.name,
       assignee_name: assigneeResult.user?.name ?? null,
       assignee_email: assigneeResult.user?.email ?? null,
-      subtasks: bundle.subtasks,
+      subtasks: publicSubtasks,
     });
   });
 }

@@ -175,7 +175,7 @@ export async function dispatchAgentEmployeeTask(params: {
         if (!task || !(await employeeCanAccessProject({
           org_id: orgId,
           employee_id: employeeId,
-        }, task.project_id))) {
+        }, task.project_id, tx))) {
           return { queued: false, reason: 'project_not_allowed' };
         }
         if (
@@ -211,10 +211,16 @@ export async function dispatchAgentEmployeeTask(params: {
       return await runTransactionalDispatch(db);
     }
     // Non-agent assignment called directly without a pre-committed revision:
-    // advance the task revision so earlier delayed agent jobs cannot publish
-    // if the task later returns to the same agent before pickup.
+    // advance the task revision ONLY if the task is still assigned to this user,
+    // so a delayed creation callback for a human owner can never overwrite a
+    // newer agent assignment's revision.
     if (!params.persistedRevision) {
-      await persistTaskAssignmentRevision({ taskId, orgId, assignmentRevisionId });
+      await persistTaskAssignmentRevision({
+        taskId,
+        orgId,
+        assignmentRevisionId,
+        expectedAssigneeUserId: assigneeUserId,
+      });
     }
     return { queued: false, reason: 'not_agent' };
   } catch (err) {

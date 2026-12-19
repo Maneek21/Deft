@@ -2187,7 +2187,12 @@ export async function executeAction(
             taskId: createdTask.id,
             orgId,
             assigneeUserId: createdTask.assignee_id!,
-            assignedBy: userId, dedupeKey: `agent-action:${actionId}:task-dispatch:${createdTask.id}:${createdTask.assignee_id}`,
+            assignedBy: userId,
+            dedupeKey: `agent-action:${actionId}:task-dispatch:${createdTask.id}:${createdTask.assignee_id}`,
+            persistedRevision: true,
+            ...(createdTask.assignment_revision_id
+              ? { assignmentRevisionId: createdTask.assignment_revision_id }
+              : {}),
           });
         }
 

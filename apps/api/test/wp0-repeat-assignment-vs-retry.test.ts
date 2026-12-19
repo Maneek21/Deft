@@ -714,5 +714,17 @@ describe('WP0 repeat task assignment vs job retry', () => {
       readFileSync(resolve(apiRoot, 'src/routes/tasks.ts'), 'utf8'),
       /persistTaskDispatchNoticeIfCurrent/,
     );
+    assert.match(
+      readFileSync(resolve(apiRoot, 'src/lib/task-bundle.ts'), 'utf8'),
+      /withTaskAssignmentRevision/,
+    );
+    assert.match(
+      readFileSync(resolve(apiRoot, 'src/lib/dispatch-agent-task.ts'), 'utf8'),
+      /employeeCanAccessProject\(\{\s*org_id:\s*orgId,\s*employee_id:\s*employeeId,?\s*\},\s*task\.project_id,\s*tx\)/s,
+    );
+    assert.match(
+      readFileSync(resolve(apiRoot, 'src/lib/dispatch-agent-task.ts'), 'utf8'),
+      /expectedAssigneeUserId:\s*assigneeUserId/,
+    );
   });
 });

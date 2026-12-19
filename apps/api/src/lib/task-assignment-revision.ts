@@ -143,6 +143,8 @@ export async function persistTaskAssignmentRevision(params: {
   taskId: string;
   orgId: string;
   assignmentRevisionId: string;
+  /** When supplied, only stamp the revision if the task is still assigned to this user. */
+  expectedAssigneeUserId?: string;
   executor?: Pick<typeof db, 'update'>;
 }): Promise<void> {
   const exec = params.executor ?? db;
@@ -152,7 +154,13 @@ export async function persistTaskAssignmentRevision(params: {
     .set({
       metadata: buildTaskAssignmentRevisionMetadataSql(params.assignmentRevisionId),
     })
-    .where(and(eq(tasks.id, params.taskId), eq(tasks.org_id, params.orgId)));
+    .where(and(
+      eq(tasks.id, params.taskId),
+      eq(tasks.org_id, params.orgId),
+      ...(params.expectedAssigneeUserId !== undefined
+        ? [eq(tasks.assignee_id, params.expectedAssigneeUserId)]
+        : []),
+    ));
 }
 
 /**
