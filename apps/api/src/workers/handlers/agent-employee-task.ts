@@ -19,6 +19,7 @@ import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js
 import { emitTaskAgentProgress } from '../../socket.js';
 import { publishAgentChannelEvent } from '../../lib/agent-channel.js';
 import { employeeCanAccessProject } from '../../lib/mcp-tools/employee-project-access.js';
+import { readTaskAssignmentRevisionId } from '../../lib/task-assignment-revision.js';
 
 interface AgentEmployeeTaskData {
   taskId: string;
@@ -82,6 +83,7 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
     status: tasks.status,
     assignee_id: tasks.assignee_id,
     recurrence_source_id: tasks.recurrence_source_id,
+    metadata: tasks.metadata,
   })
     .from(tasks)
     .innerJoin(projects, and(
@@ -108,6 +110,13 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
   }
   if (task.status === 'done' || task.status === 'cancelled') {
     console.warn(`[agent-employee-task] Task ${logId(taskId)} is already ${task.status}, skipping stale assignment`);
+    return;
+  }
+  const currentAssignmentRevisionId = readTaskAssignmentRevisionId(task.metadata);
+  if (currentAssignmentRevisionId && currentAssignmentRevisionId !== assignmentRevisionId) {
+    console.warn(
+      `[agent-employee-task] Task ${logId(taskId)} assignment revision ${logId(assignmentRevisionId)} superseded by ${logId(currentAssignmentRevisionId)}, skipping stale job`,
+    );
     return;
   }
 

@@ -17,6 +17,11 @@ import { TaskFieldMenu } from './task-field-menu';
 import { taskDescriptionWithSource, type TaskSourceLink } from '@/lib/task-source-link';
 
 export type TaskQuickCreateDraft = {title:string;description?:string;status?:string;priority?:string;assignee_id?:string;due_date?:string};
+export type TaskQuickCreateNotice = { queued: false; reason: string; message: string };
+export type TaskQuickCreateResult = {
+  task?: Record<string, unknown>;
+  agentDispatchNotice?: TaskQuickCreateNotice | null;
+};
 
 type Props = {
   projectId: string;
@@ -31,7 +36,7 @@ type Props = {
   beforeCreate?: () => Promise<void>;
   onReview?: (draft: TaskQuickCreateDraft) => void | Promise<void>;
   onClose: () => void;
-  onCreated: () => void;
+  onCreated: (result?: TaskQuickCreateResult) => void;
 };
 
 const DEFAULT_STATUS_OPTIONS = [
@@ -53,6 +58,8 @@ export function TaskQuickCreate({ projectId, defaultStatus, initialTitle, initia
   const [dueDate, setDueDate] = useState(defaultDueDate || '');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [dispatchNotice, setDispatchNotice] = useState<string | null>(null);
+  const [savedTaskId, setSavedTaskId] = useState<string | null>(null);
   const [members, setMembers] = useState<{ id: string; name: string; avatar_url: string | null; kind?: string | null }[]>([]);
   const deftyId = useDeftyUserId();
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
@@ -98,7 +105,7 @@ export function TaskQuickCreate({ projectId, defaultStatus, initialTitle, initia
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!title.trim() || submitting) return;
+    if (!title.trim() || submitting || savedTaskId) return;
 
     setSubmitting(true);
     setError(null);
@@ -137,8 +144,34 @@ export function TaskQuickCreate({ projectId, defaultStatus, initialTitle, initia
         throw new Error(data.error || 'Failed to create task');
       }
 
+      const createdData = await res.json().catch(() => null) as Record<string, unknown> | null;
       createIntentRef.current.acknowledgeSuccess(intentKey);
-      onCreated();
+
+      const rawNotice = createdData?.agent_dispatch_notice;
+      const agentDispatchNotice: TaskQuickCreateNotice | null =
+        rawNotice
+        && typeof rawNotice === 'object'
+        && (rawNotice as Record<string, unknown>).queued === false
+        && typeof (rawNotice as Record<string, unknown>).message === 'string'
+          ? {
+              queued: false,
+              reason: typeof (rawNotice as Record<string, unknown>).reason === 'string'
+                ? String((rawNotice as Record<string, unknown>).reason)
+                : 'enqueue_failed',
+              message: String((rawNotice as Record<string, unknown>).message),
+            }
+          : null;
+
+      if (agentDispatchNotice) {
+        setSavedTaskId(typeof createdData?.id === 'string' ? createdData.id : 'saved');
+        setDispatchNotice(agentDispatchNotice.message);
+        setSubmitting(false);
+      }
+
+      onCreated({
+        task: createdData ?? undefined,
+        agentDispatchNotice,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong');
       setSubmitting(false);
@@ -281,6 +314,13 @@ export function TaskQuickCreate({ projectId, defaultStatus, initialTitle, initia
               </div>
             )}
 
+            {/* Agent handoff notice when task saved but agent was not queued */}
+            {dispatchNotice && (
+              <p role="status" className="rounded-md border border-[var(--ghost-border)] bg-[var(--surface-container-low)] px-3 py-2 text-[13px] leading-5 text-[var(--on-surface)]">
+                {dispatchNotice}
+              </p>
+            )}
+
             {/* Error */}
             {error && <p role="alert" className="text-[13px] leading-5 text-[var(--danger)]">{error}</p>}
 
@@ -296,10 +336,10 @@ export function TaskQuickCreate({ projectId, defaultStatus, initialTitle, initia
               </div>
               <div className="ml-auto flex items-center gap-2">
                 <button type="button" onClick={handleClose} className="deft-btn deft-btn-secondary">
-                  Cancel
+                  {savedTaskId ? 'Close' : 'Cancel'}
                 </button>
-                <button type="submit" disabled={!title.trim() || submitting} aria-busy={submitting} className="deft-btn deft-btn-primary">
-                  {submitting ? (onReview ? 'Preparing review...' : 'Creating...') : (onReview ? 'Review audience' : 'Create task')}
+                <button type="submit" disabled={!title.trim() || submitting || Boolean(savedTaskId)} aria-busy={submitting} className="deft-btn deft-btn-primary">
+                  {savedTaskId ? 'Task saved' : submitting ? (onReview ? 'Preparing review...' : 'Creating...') : (onReview ? 'Review audience' : 'Create task')}
                 </button>
               </div>
             </div>

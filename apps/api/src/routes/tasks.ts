@@ -32,6 +32,11 @@ import {
   publishTaskChannelEventForAssignee,
   publishTaskCommentMentionsForEmployees,
 } from '../lib/dispatch-agent-task.js';
+import {
+  mergeTaskMetadataPreservingAssignmentRevision,
+  stripReservedAssignmentRevisionKey,
+  withTaskAssignmentRevision,
+} from '../lib/task-assignment-revision.js';
 import { reserveNextTaskNumber } from '../lib/task-numbering.js';
 import { resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
@@ -1946,11 +1951,17 @@ async function createTaskForProject(
     throw Object.assign(new Error('Parent task not found'), { code: 'PARENT_NOT_FOUND' });
   }
 
+  const initialAssignmentRevisionId = assigneeId ? crypto.randomUUID() : null;
+  const sanitizedCreateMetadata = stripReservedAssignmentRevisionKey(data.metadata ?? undefined);
+  const createMetadata = initialAssignmentRevisionId
+    ? withTaskAssignmentRevision(sanitizedCreateMetadata, initialAssignmentRevisionId)
+    : sanitizedCreateMetadata;
+
   const { value: task, replayed } = await nativeCreate({
     orgId, userId, operation: `task:${projectId}`, key: requestKey, payload: data,
     replay: async (tx, id) => (await tx.select().from(tasks).where(and(eq(tasks.id, id), eq(tasks.org_id, orgId), eq(tasks.project_id, projectId), eq(tasks.created_by, userId), eq(tasks.is_deleted, false))).limit(1))[0],
     create: async (tx) => {
-    const created = await createNativeTask(tx,{...data,org_id:orgId,project_id:projectId,user_id:userId,assignee_id:assigneeId});
+    const created = await createNativeTask(tx,{...data,metadata:createMetadata,org_id:orgId,project_id:projectId,user_id:userId,assignee_id:assigneeId});
     // A person tagged in the new task's description is told without a separate action.
     if (typeof created.description === 'string') {
       await enqueueSavedNativeMentionPublication(tx, { orgId, userId }, { kind: 'task', id: created.id }, created.description, { previous: null });
@@ -1991,6 +2002,9 @@ async function createTaskForProject(
       orgId,
       assigneeUserId: task!.assignee_id,
       assignedBy: userId,
+      ...(initialAssignmentRevisionId
+        ? { assignmentRevisionId: initialAssignmentRevisionId, persistedRevision: true }
+        : {}),
     });
   }
 
@@ -2280,11 +2294,20 @@ taskRoutes.patch('/:id', async (c) => {
 
     // Task 4.11 — shallow-merge custom field updates into existing metadata
     // so the UI can PATCH a single field without clobbering the others.
-    // Pass null explicitly to clear all custom fields.
+    // Pass null explicitly to clear all custom fields while preserving the
+    // server-owned assignment revision token.
     const metadataPatch = parsed.data.metadata;
-    const mergeMetadata = (current: unknown) => (metadataPatch === null
-      ? null
-      : { ...((current as Record<string, unknown> | null) ?? {}), ...metadataPatch });
+    const nextAssignmentRevisionId = parsed.data.assignee_id !== undefined ? crypto.randomUUID() : null;
+    const mergeMetadata = (current: unknown) => {
+      const base = metadataPatch !== undefined
+        ? mergeTaskMetadataPreservingAssignmentRevision(current, metadataPatch)
+        : (current && typeof current === 'object' && !Array.isArray(current)
+            ? { ...(current as Record<string, unknown>) }
+            : null);
+      return nextAssignmentRevisionId
+        ? withTaskAssignmentRevision(base, nextAssignmentRevisionId)
+        : base;
+    };
     // Seeing a task is not deciding who else does: changing its audience
     // (taskAudienceChanged) needs its creator, its project's lead, or an owner
     // or admin. Checked here, and again against the row as locked for the
@@ -2310,6 +2333,8 @@ taskRoutes.patch('/:id', async (c) => {
       if (taskAudienceChanged(existingTask.metadata, updateData.metadata) && !await mayChangeAudience()) {
         return audienceRefusal();
       }
+    } else if (nextAssignmentRevisionId) {
+      updateData.metadata = mergeMetadata(existingTask.metadata);
     }
 
     // Task 0.6 — project_id moves are rejected earlier in the handler with
@@ -2329,7 +2354,7 @@ taskRoutes.patch('/:id', async (c) => {
     // publication stops at its content check, so only the save after a pause
     // tells anyone.
     const publishDescription = typeof updateData.description === 'string';
-    if (expectedUpdatedAt || labelsChanged || metadataPatch !== undefined || publishDescription) {
+    if (expectedUpdatedAt || labelsChanged || metadataPatch !== undefined || nextAssignmentRevisionId !== null || publishDescription) {
       updatedTask = await db.transaction(async (tx) => {
         const [lockedTask] = await tx.select({ updated_at: tasks.updated_at, metadata: tasks.metadata, description: tasks.description })
           .from(tasks)
@@ -2338,10 +2363,10 @@ taskRoutes.patch('/:id', async (c) => {
         if (!lockedTask || (expectedUpdatedAt && lockedTask.updated_at.getTime() !== expectedUpdatedAt.getTime())) {
           return null;
         }
-        if (metadataPatch !== undefined) {
+        if (metadataPatch !== undefined || nextAssignmentRevisionId !== null) {
           // The merge and the audience check again, on the metadata as it is now.
           const merged = mergeMetadata(lockedTask.metadata);
-          if (taskAudienceChanged(lockedTask.metadata, merged) && !await mayChangeAudience(tx)) {
+          if (metadataPatch !== undefined && taskAudienceChanged(lockedTask.metadata, merged) && !await mayChangeAudience(tx)) {
             audienceRefused = true;
             return null;
           }
@@ -2506,6 +2531,9 @@ taskRoutes.patch('/:id', async (c) => {
           orgId: user.org_id,
           assigneeUserId: newAssignee,
           assignedBy: user.id,
+          ...(nextAssignmentRevisionId
+            ? { assignmentRevisionId: nextAssignmentRevisionId, persistedRevision: true }
+            : {}),
         });
       }
     }

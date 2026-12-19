@@ -761,23 +761,56 @@ describe('Phase B / WP3 — BYOA Single-Employee Thread Follow-Up', () => {
       assert.deepEqual(removedTargets, { employeeIds: [], isDirect: false, followed: false });
     });
 
-    test('direct DM / agent_conversation behavior remains unchanged (isDirect: true, followed: false)', async () => {
-      state.spaceType = 'dm';
-      state.spaceMemberIds = [HUMAN_ALICE_ID, STUDIO_USER_ID];
+    test('direct DM / agent_conversation reaches Studio for ordinary or explicit Studio posts, but suppresses unbound @claude/@chatgpt and other-agent mentions', async () => {
+      for (const spaceType of ['dm', 'agent_conversation'] as const) {
+        resetState();
+        state.spaceType = spaceType;
+        state.spaceMemberIds = [HUMAN_ALICE_ID, STUDIO_USER_ID];
 
-      const dmTargets = await resolveAgentEmployeeMessageTargets({
-        orgId: ORG_ID,
-        spaceId: SPACE_ID,
-        actorUserId: HUMAN_ALICE_ID,
-        content: 'Quick question in DM',
-        parentId: PARENT_ID,
-      });
+        const ordinary = await resolveAgentEmployeeMessageTargets({
+          orgId: ORG_ID,
+          spaceId: SPACE_ID,
+          actorUserId: HUMAN_ALICE_ID,
+          content: 'Quick question in DM',
+          parentId: PARENT_ID,
+        });
+        assert.deepEqual(ordinary, {
+          employeeIds: [STUDIO_EMP_ID],
+          isDirect: true,
+          followed: false,
+        });
 
-      assert.deepEqual(dmTargets, {
-        employeeIds: [STUDIO_EMP_ID],
-        isDirect: true,
-        followed: false,
-      });
+        const explicitStudio = await resolveAgentEmployeeMessageTargets({
+          orgId: ORG_ID,
+          spaceId: SPACE_ID,
+          actorUserId: HUMAN_ALICE_ID,
+          content: `<@${STUDIO_USER_ID}|Studio> Quick question`,
+        });
+        assert.deepEqual(explicitStudio, {
+          employeeIds: [STUDIO_EMP_ID],
+          isDirect: true,
+          followed: false,
+        });
+
+        for (const unboundContent of [
+          '@claude summarize this',
+          'Please check @chatgpt.',
+          `<@${QA_USER_ID}|QA> summarize`,
+          '@defty summarize',
+        ]) {
+          const suppressed = await resolveAgentEmployeeMessageTargets({
+            orgId: ORG_ID,
+            spaceId: SPACE_ID,
+            actorUserId: HUMAN_ALICE_ID,
+            content: unboundContent,
+          });
+          assert.deepEqual(
+            suppressed,
+            { employeeIds: [], isDirect: true, followed: false },
+            `${spaceType} must not wake Studio for "${unboundContent}"`,
+          );
+        }
+      }
     });
   });
 });

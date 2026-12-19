@@ -19,6 +19,30 @@ const emittedProgress: Array<Record<string, unknown>> = [];
 let selectResponder: () => unknown[] = () => [];
 
 let publishShouldThrow: Error | null = null;
+let persistedTaskMetadata: Record<string, unknown> | null = null;
+
+function extractPersistedRevisionFromPatch(metadataPatch: unknown): string | null {
+  if (!metadataPatch || typeof metadataPatch !== 'object') return null;
+  if ('_agent_assignment_revision_id' in metadataPatch) {
+    const val = (metadataPatch as Record<string, unknown>)._agent_assignment_revision_id;
+    return typeof val === 'string' && val.trim() ? val.trim() : null;
+  }
+  const chunks = (metadataPatch as { queryChunks?: unknown[] }).queryChunks;
+  if (Array.isArray(chunks)) {
+    for (const chunk of chunks) {
+      if (typeof chunk === 'string' && chunk.trim().length > 0) {
+        return chunk.trim();
+      }
+      if (chunk && typeof chunk === 'object' && 'value' in chunk) {
+        const val = (chunk as { value?: unknown }).value;
+        if (typeof val === 'string' && val.trim().length > 0 && !val.includes('jsonb_set')) {
+          return val.trim();
+        }
+      }
+    }
+  }
+  return null;
+}
 
 function resetState() {
   channelEventsByKey.clear();
@@ -28,6 +52,7 @@ function resetState() {
   enqueuedJobs.length = 0;
   emittedProgress.length = 0;
   publishShouldThrow = null;
+  persistedTaskMetadata = null;
 }
 
 function makeSelectChain(rows: unknown[]) {
@@ -68,9 +93,19 @@ const mockDb = {
       };
     },
   }),
-  update: () => ({
+  update: (table?: unknown) => ({
     set: (patch: Record<string, unknown>) => ({
       where: () => {
+        const tableName = (table as any)?.[Symbol.for('drizzle:Name')] ?? '';
+        if (tableName === 'tasks' && 'metadata' in patch) {
+          const rev = extractPersistedRevisionFromPatch(patch.metadata);
+          if (rev) {
+            persistedTaskMetadata = {
+              ...(persistedTaskMetadata ?? {}),
+              _agent_assignment_revision_id: rev,
+            };
+          }
+        }
         // Record channel_event_id update on the latest action row if present.
         if ('channel_event_id' in patch && insertedAgentActions.length > 0) {
           insertedAgentActions[insertedAgentActions.length - 1]!.channel_event_id = patch.channel_event_id;
@@ -156,7 +191,7 @@ function configureDispatchSelects() {
 
 function configureWorkerSelects(
   existingActionForChannelEvent: Record<string, unknown>[] = [],
-  taskOverrides: Partial<{ assignee_id: string | null; status: string }> = {},
+  taskOverrides: Partial<{ assignee_id: string | null; status: string; metadata: Record<string, unknown> | null }> = {},
 ) {
   const queue = [
     [{ id: EMPLOYEE_ID, org_id: ORG_ID, user_id: AGENT_USER_ID, name: 'Studio', is_active: true, is_deleted: false }],
@@ -169,6 +204,7 @@ function configureWorkerSelects(
       status: taskOverrides.status ?? 'todo',
       assignee_id: taskOverrides.assignee_id !== undefined ? taskOverrides.assignee_id : AGENT_USER_ID,
       recurrence_source_id: SERIES_ID,
+      metadata: taskOverrides.metadata !== undefined ? taskOverrides.metadata : persistedTaskMetadata,
     }],
     existingActionForChannelEvent,
   ];
@@ -371,5 +407,101 @@ describe('WP0 repeat task assignment vs job retry', () => {
       assert.equal(insertedAgentActions.length, 0);
       assert.equal(emittedProgress.length, 0);
     }
+  });
+
+  test('delayed Agent -> Human -> Agent before pickup publishes ONLY the latest assignment revision and retries dedupe cleanly', async () => {
+    resetState();
+    const {
+      mergeTaskMetadataPreservingAssignmentRevision,
+      readTaskAssignmentRevisionId,
+    } = await import('../src/lib/task-assignment-revision.js');
+
+    // 1. Assign to Studio (rev = first)
+    configureDispatchSelects();
+    const first = await dispatchAgentEmployeeTask({
+      taskId: TASK_ID,
+      orgId: ORG_ID,
+      assigneeUserId: AGENT_USER_ID,
+      assignedBy: HUMAN_USER_ID,
+      assignmentRevisionId: 'first',
+    });
+    assert.deepEqual(first, { queued: true, employeeId: EMPLOYEE_ID });
+
+    // 2. Reassign to Human (rev = middle)
+    selectResponder = () => [{ is_agent: false, agent_employee_id: null }];
+    const middle = await dispatchAgentEmployeeTask({
+      taskId: TASK_ID,
+      orgId: ORG_ID,
+      assigneeUserId: HUMAN_USER_ID,
+      assignedBy: HUMAN_USER_ID,
+      assignmentRevisionId: 'middle',
+    });
+    assert.deepEqual(middle, { queued: false, reason: 'not_agent' });
+    assert.equal(readTaskAssignmentRevisionId(persistedTaskMetadata), 'middle');
+
+    // 3. Reassign back to Studio (rev = latest) BEFORE either job runs
+    configureDispatchSelects();
+    const latest = await dispatchAgentEmployeeTask({
+      taskId: TASK_ID,
+      orgId: ORG_ID,
+      assigneeUserId: AGENT_USER_ID,
+      assignedBy: HUMAN_USER_ID,
+      assignmentRevisionId: 'latest',
+    });
+    assert.deepEqual(latest, { queued: true, employeeId: EMPLOYEE_ID });
+    assert.equal(readTaskAssignmentRevisionId(persistedTaskMetadata), 'latest');
+    assert.equal(enqueuedJobs.length, 2);
+
+    // 4. Both delayed jobs run: ONLY 'latest' may publish!
+    for (const job of enqueuedJobs) {
+      configureWorkerSelects([], { assignee_id: AGENT_USER_ID, status: 'todo' });
+      await handleAgentEmployeeTask({
+        id: `job-${job.data.assignmentRevisionId}`,
+        name: job.name,
+        data: job.data,
+      } as any);
+    }
+
+    assert.deepEqual(
+      [...channelEventsByKey.values()].map((e) => (e.payload as any).assignment_revision_id),
+      ['latest'],
+      'superseded delayed assignment must not publish a second event',
+    );
+    assert.equal(insertedAgentActions.length, 1);
+    assert.equal(emittedProgress.length, 1);
+
+    // 5. Retrying the latest job keeps 1 event and 1 fallback action
+    configureWorkerSelects([{ id: insertedAgentActions[0]!.id }], { assignee_id: AGENT_USER_ID, status: 'todo' });
+    await handleAgentEmployeeTask({
+      id: 'job-latest',
+      name: enqueuedJobs[1]!.name,
+      data: enqueuedJobs[1]!.data,
+    } as any);
+    assert.equal(channelEventsByKey.size, 1);
+    assert.equal(insertedAgentActions.length, 1);
+
+    // 6. Client metadata clears/patches preserve server-owned assignment revision and reject spoofing
+    const cleared = mergeTaskMetadataPreservingAssignmentRevision(persistedTaskMetadata, null);
+    assert.equal(readTaskAssignmentRevisionId(cleared), 'latest');
+    const spoofed = mergeTaskMetadataPreservingAssignmentRevision(persistedTaskMetadata, {
+      deal_value: '100',
+      _agent_assignment_revision_id: 'forged',
+    });
+    assert.equal(readTaskAssignmentRevisionId(spoofed), 'latest');
+    assert.equal(spoofed?.deal_value, '100');
+
+    // 7. Claim-time SQL in agent-channel.ts also guards pending/delivered task.assigned against stale assignee/revision/status
+    const { existsSync, readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const candidatePaths = [
+      resolve(process.cwd(), 'src/lib/agent-channel.ts'),
+      resolve(process.cwd(), '../src/lib/agent-channel.ts'),
+    ];
+    const channelPath = candidatePaths.find((p) => existsSync(p));
+    assert.ok(channelPath, 'agent-channel.ts must be locatable from test working directory');
+    const channelSource = readFileSync(channelPath, 'utf8');
+    assert.match(channelSource, /scoped_task\.assignee_id = scoped_employee\.user_id/);
+    assert.match(channelSource, /scoped_task\.metadata->>'_agent_assignment_revision_id'/);
+    assert.match(channelSource, /scoped_task\.status NOT IN \('done', 'cancelled'\)/);
   });
 });

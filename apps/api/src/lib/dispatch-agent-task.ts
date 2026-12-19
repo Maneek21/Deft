@@ -33,6 +33,7 @@ import { removeLegacyMentionTokens } from './legacy-mention-tokens.js';
 import { normalizePlainAgentMentions } from './agent-mention-normalization.js';
 import { readAgentHandleAliases } from './mention-handle-routing.js';
 import { canActorInvokeEmployee } from './agent-access-policy.js';
+import { persistTaskAssignmentRevision } from './task-assignment-revision.js';
 
 export type AgentTaskDispatchResult =
   | { queued: true; employeeId: string }
@@ -47,6 +48,8 @@ export async function dispatchAgentEmployeeTask(params: {
   dedupeKey?: string;
   /** Distinguishes a new assignment to the same employee from a retry of an existing job. */
   assignmentRevisionId?: string;
+  /** True when the caller already persisted `assignmentRevisionId` onto `tasks.metadata` in the same DB write. */
+  persistedRevision?: boolean;
   /** Stable identifier for this task occurrence (defaults to taskId). */
   occurrenceId?: string;
 }): Promise<AgentTaskDispatchResult> {
@@ -55,6 +58,12 @@ export async function dispatchAgentEmployeeTask(params: {
     || (params.dedupeKey?.trim() ? `dedupe:${params.dedupeKey.trim()}` : crypto.randomUUID());
   const occurrenceId = params.occurrenceId?.trim() || taskId;
   try {
+    // Persist the latest assignment revision on the task before checking the
+    // assignee type so reassigning Agent -> Human -> Agent invalidates any
+    // earlier delayed job even if the task returns to the same agent before pickup.
+    if (!params.persistedRevision) {
+      await persistTaskAssignmentRevision({ taskId, orgId, assignmentRevisionId });
+    }
     const [assigneeUser] = await db
       .select({
         is_agent: users.is_agent,

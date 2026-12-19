@@ -213,6 +213,10 @@ function normalizeMembers(list: ApiMember[]): Member[] {
     agent_wake_mode: member.agent_wake_mode ?? null,
     agent_is_active: member.agent_is_active ?? null,
     agent_runtime_kind: member.agent_runtime_kind ?? null,
+    agent_channel_connected:
+      typeof member.agent_channel_connected === 'boolean'
+        ? member.agent_channel_connected
+        : null,
   }));
 }
 

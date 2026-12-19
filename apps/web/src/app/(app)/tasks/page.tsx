@@ -13,7 +13,7 @@ import { TaskBoard } from '@/components/task-board';
 import { TaskTable } from '@/components/task-table';
 import { TaskDetail } from '@/components/task-detail';
 import { TaskFilters, type Filters } from '@/components/task-filters';
-import { TaskQuickCreate } from '@/components/task-quick-create';
+import { TaskQuickCreate, type TaskQuickCreateResult } from '@/components/task-quick-create';
 import { registerOpenTaskQuickCreate } from '@/lib/quick-actions';
 import { TaskCalendarView } from '@/components/task-calendar-view';
 import { ProjectDocsTab } from '@/components/documents/project-docs-tab';
@@ -951,9 +951,37 @@ export default function TasksPage() {
     });
   }, [setQuery]);
 
-  const handleTaskCreated = () => {
+  const showAgentDispatchNotice = (createdData?: Record<string, unknown> | null, explicitNotice?: { message: string } | null) => {
+    const rawNotice = explicitNotice ?? (createdData?.agent_dispatch_notice as { queued?: unknown; message?: unknown } | null | undefined);
+    const noticeMessage = rawNotice && typeof rawNotice.message === 'string' && rawNotice.message.trim()
+      ? rawNotice.message.trim()
+      : null;
+    if (!noticeMessage) return;
+    const createdTaskId = typeof createdData?.id === 'string' ? createdData.id : null;
+    toast({
+      message: noticeMessage,
+      tone: 'error',
+      ...(createdTaskId
+        ? {
+            action: {
+              label: 'Open task',
+              run: async () => {
+                const detailRes = await api.get(`/api/tasks/${createdTaskId}`);
+                if (!detailRes.ok) return;
+                const detail = taskFromDetail(await detailRes.json(), projects);
+                setSelectedTask(detail);
+                setQuery({ task: `${detail.project_prefix}-${detail.number}` });
+              },
+            },
+          }
+        : {}),
+    });
+  };
+
+  const handleTaskCreated = (result?: TaskQuickCreateResult) => {
     loadTasks();
     setQuickCreateOpen(false);
+    showAgentDispatchNotice(result?.task, result?.agentDispatchNotice ?? null);
   };
 
   const handleInlineCreate = async (title: string, defaults: Record<string, unknown>) => {
@@ -966,8 +994,10 @@ export default function TasksPage() {
     const intentKey = await intent.keyFor(body);
     const res = await api.post(`/api/projects/${selectedProject.id}/tasks`, body, { headers: { 'Idempotency-Key': intentKey } });
     if (!res.ok) return false;
+    const createdData = await res.json().catch(() => null) as Record<string, unknown> | null;
     intent.acknowledgeSuccess(intentKey);
     await loadTasks();
+    showAgentDispatchNotice(createdData);
     return true;
   };
 

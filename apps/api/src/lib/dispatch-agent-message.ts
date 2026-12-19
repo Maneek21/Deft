@@ -40,9 +40,10 @@ export type TargetParams = {
 
 /**
  * Resolve which active BYOA employees a post wakes:
- *  1) Explicit mentions ALWAYS win (if any user/agent/broadcast is explicitly
- *     mentioned, implicit thread-follow is never invoked).
- *  2) Direct DM / `agent_conversation` wakes every non-author employee member.
+ *  1) Explicit mentions ALWAYS win (if any user, agent, broadcast, or unbound
+ *     `@handle` is explicitly mentioned, neither DM fan-out nor implicit
+ *     thread-follow may wake a different agent).
+ *  2) Unaddressed direct DM / `agent_conversation` wakes every non-author employee member.
  *  3) Otherwise, for thread replies (`parentId` set), implicit single-employee
  *     thread follow-up wakes the sole active BYOA employee in the thread.
  *
@@ -74,7 +75,7 @@ export async function resolveAgentEmployeeMessageTargets(params: TargetParams): 
       .from(spaceMembers)
       .where(eq(spaceMembers.space_id, params.spaceId));
     accessibleUserIds = new Set(members.map((member) => member.user_id));
-    if (isDirect) {
+    if (isDirect && !hasExplicitMention) {
       for (const member of members) {
         if (member.user_id !== params.actorUserId) targetUserIds.add(member.user_id);
       }

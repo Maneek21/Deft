@@ -201,3 +201,84 @@ test('space-chat.tsx and thread-panel.tsx no longer render via @ Defty handle-ro
     assert.doesNotMatch(source, /data-defty-route-attribution/, `${label} must not render Defty route attribution badge`);
   }
 });
+
+test('mounted MentionAutocomplete preserves agent_channel_connected through /api/members normalization for connected, offline, manual, paused, and unknown agents', async () => {
+  const { createRequire } = await import('node:module');
+  const { act } = await import('react');
+  const { createRoot } = await import('react-dom/client');
+  const { api } = await import('@/lib/api');
+
+  const requireDoc = createRequire(resolve(here, '..', '..', '..', '..', 'packages', 'doc-schema', 'package.json'));
+  const { Window } = requireDoc('happy-dom') as { Window: new (opts?: { url?: string }) => any };
+  const win = new Window({ url: 'https://workspace.example.test/spaces/general' });
+  const prevWindow = (globalThis as any).window;
+  const prevDocument = (globalThis as any).document;
+  const prevAct = (globalThis as any).IS_REACT_ACT_ENVIRONMENT;
+  const origGet = api.get.bind(api);
+  const origGetAccessToken = api.getAccessToken.bind(api);
+
+  Object.assign(globalThis, {
+    window: win,
+    document: win.document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+
+  const fakePayload = Buffer.from(JSON.stringify({ id: 'u-ana', org_id: 'org-1', sid: 'sess-1' })).toString('base64url');
+  const fakeToken = `eyJhbGciOiJub25lIn0.${fakePayload}.sig`;
+  (api as any).getAccessToken = () => fakeToken;
+
+  const fixtureMembers = [
+    { id: 'agent-connected', kind: 'agent', name: 'Runner Live', agent_slug: 'runner-live', agent_wake_mode: 'polling', agent_is_active: true, agent_channel_connected: true },
+    { id: 'agent-offline', kind: 'agent', name: 'Runner Down', agent_slug: 'runner-down', agent_wake_mode: 'polling', agent_is_active: true, agent_channel_connected: false },
+    { id: 'agent-unknown', kind: 'agent', name: 'Runner New', agent_slug: 'runner-new', agent_wake_mode: 'polling', agent_is_active: true },
+    { id: 'agent-manual', kind: 'agent', name: 'Runner Manual', agent_slug: 'runner-manual', agent_wake_mode: 'manual', agent_is_active: true, agent_channel_connected: false },
+    { id: 'agent-paused', kind: 'agent', name: 'Runner Paused', agent_slug: 'runner-paused', agent_wake_mode: 'polling', agent_is_active: false, agent_channel_connected: true },
+  ];
+
+  const requestedUrls: string[] = [];
+  (api as any).get = async (url: string) => {
+    requestedUrls.push(url);
+    if (url === '/api/members') return Response.json(fixtureMembers);
+    if (url === '/api/groups') return Response.json([]);
+    return Response.json([]);
+  };
+
+  const container = win.document.createElement('div');
+  win.document.body.appendChild(container);
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(createElement(MentionAutocomplete, {
+        query: 'runner',
+        onSelect() {},
+        onClose() {},
+      }));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+
+    assert.ok(requestedUrls.includes('/api/members'), 'picker must fetch /api/members');
+    const buttons = Array.from(container.querySelectorAll('button')).map((b: any) => b.textContent ?? '');
+    const rowFor = (name: string) => buttons.find((text) => text.includes(name)) ?? '';
+
+    assert.match(rowFor('Runner Live'), /Listener/, 'connected polling agent must show Listener');
+    assert.doesNotMatch(rowFor('Runner Live'), /Not connected|Offline/);
+    assert.match(rowFor('Runner Down'), /Offline/, 'disconnected polling agent must show Offline');
+    assert.doesNotMatch(rowFor('Runner Down'), /Not connected|Listener/);
+    assert.match(rowFor('Runner New'), /Not connected/, 'unknown connection status must show Not connected');
+    assert.match(rowFor('Runner Manual'), /Manual pickup/, 'manual wake mode must show Manual pickup');
+    assert.match(rowFor('Runner Paused'), /Paused/, 'inactive agent must show Paused');
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    (api as any).get = origGet;
+    (api as any).getAccessToken = origGetAccessToken;
+    if (prevWindow === undefined) delete (globalThis as any).window; else (globalThis as any).window = prevWindow;
+    if (prevDocument === undefined) delete (globalThis as any).document; else (globalThis as any).document = prevDocument;
+    if (prevAct === undefined) delete (globalThis as any).IS_REACT_ACT_ENVIRONMENT; else (globalThis as any).IS_REACT_ACT_ENVIRONMENT = prevAct;
+    await win.happyDOM.close();
+  }
+});

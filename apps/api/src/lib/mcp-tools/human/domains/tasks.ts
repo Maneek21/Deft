@@ -21,6 +21,7 @@ import {
   publishTaskChannelEventForAssignee,
   publishTaskCommentMentionsForEmployees,
 } from '../../../dispatch-agent-task.js';
+import { persistTaskAssignmentRevision } from '../../../task-assignment-revision.js';
 import { spawnNextRecurringTaskIfNeeded } from '../../../task-recurrence-service.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../../../people-visibility.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../../../project-lead.js';
@@ -469,6 +470,12 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
         orgId: ctx.org_id,
         assigneeUserId: task.assignee_id,
         assignedBy: ctx.user_id,
+      });
+    } else if (assigneeChanged && !task.assignee_id) {
+      await persistTaskAssignmentRevision({
+        taskId: task.id,
+        orgId: ctx.org_id,
+        assignmentRevisionId: globalThis.crypto.randomUUID(),
       });
     }
     if (!assigneeChanged && typeof updates.status === 'string' && updates.status !== existingTask.status) {
