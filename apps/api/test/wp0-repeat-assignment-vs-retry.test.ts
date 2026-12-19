@@ -63,7 +63,8 @@ function makeSelectChain(rows: unknown[]) {
     leftJoin: () => chain,
     where: () => chain,
     orderBy: () => chain,
-    limit: () => result,
+    limit: () => chain,
+    for: () => result,
     then: result.then.bind(result),
     catch: result.catch.bind(result),
     finally: result.finally.bind(result),
@@ -71,8 +72,27 @@ function makeSelectChain(rows: unknown[]) {
   return chain;
 }
 
-const mockDb = {
+const mockDb: any = {
   select: () => makeSelectChain(selectResponder()),
+  execute: async () => [],
+  transaction: async (fn: (tx: any) => Promise<unknown>) => {
+    const prevMetadata = persistedTaskMetadata ? { ...persistedTaskMetadata } : null;
+    const prevEnqueuedLen = enqueuedJobs.length;
+    const tx = {
+      select: () => mockDb.select(),
+      insert: (table: unknown) => mockDb.insert(table),
+      update: (table?: unknown) => mockDb.update(table),
+      execute: async () => [],
+      __isTx: true,
+    };
+    try {
+      return await fn(tx);
+    } catch (err) {
+      persistedTaskMetadata = prevMetadata;
+      enqueuedJobs.length = prevEnqueuedLen;
+      throw err;
+    }
+  },
   insert: (table: unknown) => ({
     values: (vals: Record<string, unknown>) => {
       const tableName = (table as any)?.[Symbol.for('drizzle:Name')] ?? '';
@@ -559,5 +579,140 @@ describe('WP0 repeat task assignment vs job retry', () => {
     assert.equal(channelEventsByKey.size, 1);
     assert.equal(insertedAgentActions.length, 1);
     assert.equal(emittedProgress.length, 1);
+  });
+
+  test('Check now commits revision + enqueue atomically in one transaction and aborts on intervening reassignment', async () => {
+    resetState();
+    const {
+      buildTaskAssignmentRevisionMetadataSql,
+      buildTaskDispatchNoticeMetadataSql,
+      persistTaskDispatchNoticeIfCurrent,
+      readTaskAssignmentRevisionId,
+    } = await import('../src/lib/task-assignment-revision.js');
+    const { PgDialect } = await import('drizzle-orm/pg-core');
+    const dialect = new PgDialect();
+
+    // 1. Atomic Check now retry: revision is written BEFORE enqueue inside the SAME tx executor
+    let revisionAtEnqueueTime: string | null = null;
+    let enqueueUsedTxExecutor = false;
+    const origPush = enqueuedJobs.push.bind(enqueuedJobs);
+    enqueuedJobs.push = ((item: any) => {
+      revisionAtEnqueueTime = readTaskAssignmentRevisionId(persistedTaskMetadata);
+      enqueueUsedTxExecutor = Boolean(item?.opts?.executor?.__isTx);
+      return origPush(item);
+    }) as typeof enqueuedJobs.push;
+    try {
+      configureDispatchSelects();
+      const res = await dispatchAgentEmployeeTask({
+        taskId: TASK_ID,
+        orgId: ORG_ID,
+        assigneeUserId: AGENT_USER_ID,
+        assignedBy: HUMAN_USER_ID,
+        assignmentRevisionId: 'atomic-retry-rev',
+      });
+      assert.deepEqual(res, { queued: true, employeeId: EMPLOYEE_ID });
+    } finally {
+      enqueuedJobs.push = origPush;
+    }
+    assert.equal(enqueueUsedTxExecutor, true, 'enqueue must run on the transaction executor');
+    assert.equal(
+      revisionAtEnqueueTime,
+      'atomic-retry-rev',
+      'revision must already be stamped inside tx before enqueue so early worker pickup cannot see an obsolete revision',
+    );
+
+    // 2. Intervening reassignment before Check now locks row -> stale_assignee, zero writes, zero jobs
+    const jobsBeforeStale = enqueuedJobs.length;
+    const staleQueue = [
+      [{ is_agent: true, agent_employee_id: EMPLOYEE_ID }],
+      [{ disabled_tools: [] }],
+      [{ project_id: PROJECT_ID, assignee_id: HUMAN_USER_ID, status: 'todo' }],
+    ];
+    selectResponder = () => staleQueue.shift() ?? [];
+    const staleRes = await dispatchAgentEmployeeTask({
+      taskId: TASK_ID,
+      orgId: ORG_ID,
+      assigneeUserId: AGENT_USER_ID,
+      assignedBy: HUMAN_USER_ID,
+      assignmentRevisionId: 'stale-retry-rev',
+    });
+    assert.deepEqual(staleRes, { queued: false, reason: 'stale_assignee' });
+    assert.equal(enqueuedJobs.length, jobsBeforeStale);
+    assert.equal(readTaskAssignmentRevisionId(persistedTaskMetadata), 'atomic-retry-rev');
+
+    // 3. Key-scoped JSONB SQL expressions never replace full metadata snapshots
+    const revSql = dialect.sqlToQuery(buildTaskAssignmentRevisionMetadataSql('rev-sql-1'));
+    assert.match(revSql.sql, /jsonb_set\(COALESCE\(.+, '\{\}'::jsonb\) - '_agent_dispatch_notice', '\{_agent_assignment_revision_id\}'/);
+    const noticeSql = dialect.sqlToQuery(
+      buildTaskDispatchNoticeMetadataSql({
+        queued: false,
+        reason: 'project_not_allowed',
+        message: 'Assignment saved, but this agent does not have access to this project.',
+      }),
+    );
+    assert.match(noticeSql.sql, /jsonb_set\(COALESCE\(.+, '\{\}'::jsonb\), '\{_agent_dispatch_notice\}'/);
+
+    // 4. persistTaskDispatchNoticeIfCurrent returns false when conditional WHERE matches 0 rows (reassigned) and true when current
+    let capturedWhereSql = '';
+    let mockRowsToReturn: Array<{ id: string }> = [];
+    const fakeExecutor = {
+      update: () => ({
+        set: () => ({
+          where: (cond: any) => {
+            capturedWhereSql = dialect.sqlToQuery(cond).sql;
+            return {
+              returning: async () => mockRowsToReturn,
+            };
+          },
+        }),
+      }),
+    };
+    const notice = { queued: false as const, reason: 'project_not_allowed', message: 'Blocked' };
+    mockRowsToReturn = [];
+    const stalePersist = await persistTaskDispatchNoticeIfCurrent({
+      taskId: TASK_ID,
+      orgId: ORG_ID,
+      expectedAssigneeUserId: AGENT_USER_ID,
+      expectedAssignmentRevisionId: 'old-rev',
+      notice,
+      executor: fakeExecutor as any,
+    });
+    assert.equal(stalePersist, false);
+    assert.match(capturedWhereSql, /assignee_id/);
+    assert.match(capturedWhereSql, /_agent_assignment_revision_id/);
+
+    mockRowsToReturn = [{ id: TASK_ID }];
+    const currentPersist = await persistTaskDispatchNoticeIfCurrent({
+      taskId: TASK_ID,
+      orgId: ORG_ID,
+      expectedAssigneeUserId: AGENT_USER_ID,
+      expectedAssignmentRevisionId: 'current-rev',
+      notice,
+      executor: fakeExecutor as any,
+    });
+    assert.equal(currentPersist, true);
+
+    // 5. Verify bulk, personal MCP, projects route, and tasks route all use the key-scoped helpers
+    const { existsSync, readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const apiRoot = existsSync(resolve(process.cwd(), 'src/lib/task-bulk-update.ts'))
+      ? process.cwd()
+      : resolve(process.cwd(), '..');
+    assert.match(
+      readFileSync(resolve(apiRoot, 'src/lib/task-bulk-update.ts'), 'utf8'),
+      /buildTaskAssignmentRevisionMetadataSql/,
+    );
+    assert.match(
+      readFileSync(resolve(apiRoot, 'src/lib/mcp-tools/human/domains/tasks.ts'), 'utf8'),
+      /buildTaskAssignmentRevisionMetadataSql/,
+    );
+    assert.match(
+      readFileSync(resolve(apiRoot, 'src/routes/projects.ts'), 'utf8'),
+      /persistTaskDispatchNoticeIfCurrent/,
+    );
+    assert.match(
+      readFileSync(resolve(apiRoot, 'src/routes/tasks.ts'), 'utf8'),
+      /persistTaskDispatchNoticeIfCurrent/,
+    );
   });
 });

@@ -23,7 +23,7 @@ import { db } from './db.js';
 import { agentEmployees, orgMembers, projects, tasks, users } from '@deft/db/schema';
 import { employeeNotPostingOnlyCondition, isPostMessagesOnly } from './agent-posting-only.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
-import { enqueue, QUEUE_NAMES } from './queues.js';
+import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
 import { publishAgentChannelEvent, type AgentChannelEventKind } from './agent-channel.js';
 import { employeeCanAccessProject } from './mcp-tools/employee-project-access.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
@@ -37,7 +37,16 @@ import { persistTaskAssignmentRevision } from './task-assignment-revision.js';
 
 export type AgentTaskDispatchResult =
   | { queued: true; employeeId: string }
-  | { queued: false; reason: 'not_agent' | 'posting_only' | 'project_not_allowed' | 'invoke_not_allowed' | 'enqueue_failed' };
+  | {
+      queued: false;
+      reason:
+        | 'not_agent'
+        | 'posting_only'
+        | 'project_not_allowed'
+        | 'invoke_not_allowed'
+        | 'stale_assignee'
+        | 'enqueue_failed';
+    };
 
 export async function dispatchAgentEmployeeTask(params: {
   taskId: string;
@@ -68,6 +77,7 @@ export async function dispatchAgentEmployeeTask(params: {
       .limit(1);
 
     if (assigneeUser?.is_agent && assigneeUser?.agent_employee_id) {
+      const employeeId = assigneeUser.agent_employee_id;
       // A "Post messages only" employee gets no task work (lib/agent-posting-only.ts).
       const [employee] = await db
         .select({
@@ -77,7 +87,7 @@ export async function dispatchAgentEmployeeTask(params: {
           project_ids: agentEmployees.project_ids,
         })
         .from(agentEmployees)
-        .where(and(eq(agentEmployees.id, assigneeUser.agent_employee_id), eq(agentEmployees.org_id, orgId)))
+        .where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgId)))
         .limit(1);
       if (!employee) return { queued: false, reason: 'not_agent' };
       if (isPostMessagesOnly(employee.disabled_tools)) return { queued: false, reason: 'posting_only' };
@@ -85,41 +95,120 @@ export async function dispatchAgentEmployeeTask(params: {
       if (!actorUserId || !(await canActorInvokeEmployee(orgId, employee, actorUserId))) {
         return { queued: false, reason: 'invoke_not_allowed' };
       }
-      const [task] = await db
-        .select({ project_id: tasks.project_id })
-        .from(tasks)
-        .innerJoin(projects, and(
-          eq(projects.id, tasks.project_id),
-          eq(projects.org_id, tasks.org_id),
-        ))
-        .where(and(
-          eq(tasks.id, taskId),
-          eq(tasks.org_id, orgId),
-          eq(tasks.is_deleted, false),
-          eq(projects.is_deleted, false),
-        ))
-        .limit(1);
-      if (!task || !(await employeeCanAccessProject({
-        org_id: orgId,
-        employee_id: assigneeUser.agent_employee_id,
-      }, task.project_id))) {
-        return { queued: false, reason: 'project_not_allowed' };
+
+      if (params.persistedRevision) {
+        const [task] = await db
+          .select({
+            project_id: tasks.project_id,
+            assignee_id: tasks.assignee_id,
+            status: tasks.status,
+          })
+          .from(tasks)
+          .innerJoin(projects, and(
+            eq(projects.id, tasks.project_id),
+            eq(projects.org_id, tasks.org_id),
+          ))
+          .where(and(
+            eq(tasks.id, taskId),
+            eq(tasks.org_id, orgId),
+            eq(tasks.is_deleted, false),
+            eq(projects.is_deleted, false),
+          ))
+          .limit(1);
+        if (!task || !(await employeeCanAccessProject({
+          org_id: orgId,
+          employee_id: employeeId,
+        }, task.project_id))) {
+          return { queued: false, reason: 'project_not_allowed' };
+        }
+        if (
+          (task.assignee_id !== undefined && task.assignee_id !== assigneeUserId)
+          || task.status === 'done'
+          || task.status === 'cancelled'
+        ) {
+          return { queued: false, reason: 'stale_assignee' };
+        }
+        await enqueue(QUEUE_NAMES.AGENT_JOBS, 'agent-employee-task', {
+          taskId,
+          orgId,
+          employeeId,
+          assignedBy,
+          assignmentRevisionId,
+          occurrenceId,
+        }, params.dedupeKey ? { dedupeKey: params.dedupeKey } : undefined);
+        return { queued: true, employeeId };
       }
-      // Enqueue BEFORE persisting a replacement revision when called outside an
-      // assignee write (e.g. "Check now" retry): if enqueue fails, the previous
-      // waiting revision remains intact and is never silently invalidated.
-      await enqueue(QUEUE_NAMES.AGENT_JOBS, 'agent-employee-task', {
-        taskId,
-        orgId,
-        employeeId: assigneeUser.agent_employee_id,
-        assignedBy,
-        assignmentRevisionId,
-        occurrenceId,
-      }, params.dedupeKey ? { dedupeKey: params.dedupeKey } : undefined);
-      if (!params.persistedRevision) {
-        await persistTaskAssignmentRevision({ taskId, orgId, assignmentRevisionId });
+
+      // Lock the task row, verify it still belongs to `assigneeUserId`, write
+      // the replacement revision, and insert the queue job inside ONE atomic
+      // transaction so:
+      //  - The job and its new revision become visible together (no worker can
+      //    pick up the job and see the previous revision).
+      //  - A failed queue insert rolls back the revision update, preserving
+      //    any prior waiting assignment.
+      //  - An intervening reassignment or completion aborts cleanly without
+      //    overwriting the newer owner's revision.
+      const runTransactionalDispatch = async (
+        tx: Pick<typeof db, 'select' | 'update'> & { execute?: QueueExecutor['execute'] },
+      ): Promise<AgentTaskDispatchResult> => {
+        const taskQuery = tx
+          .select({
+            project_id: tasks.project_id,
+            assignee_id: tasks.assignee_id,
+            status: tasks.status,
+          })
+          .from(tasks)
+          .innerJoin(projects, and(
+            eq(projects.id, tasks.project_id),
+            eq(projects.org_id, tasks.org_id),
+          ))
+          .where(and(
+            eq(tasks.id, taskId),
+            eq(tasks.org_id, orgId),
+            eq(tasks.is_deleted, false),
+            eq(projects.is_deleted, false),
+          ))
+          .limit(1);
+        const [task] = typeof (taskQuery as { for?: unknown }).for === 'function'
+          ? await (taskQuery as { for: (strength: 'update', config?: { of: typeof tasks }) => Promise<Array<{ project_id: string; assignee_id?: string | null; status?: string }>> }).for('update', { of: tasks })
+          : await taskQuery;
+        if (!task || !(await employeeCanAccessProject({
+          org_id: orgId,
+          employee_id: employeeId,
+        }, task.project_id))) {
+          return { queued: false, reason: 'project_not_allowed' };
+        }
+        if (
+          (task.assignee_id !== undefined && task.assignee_id !== assigneeUserId)
+          || task.status === 'done'
+          || task.status === 'cancelled'
+        ) {
+          return { queued: false, reason: 'stale_assignee' };
+        }
+        await persistTaskAssignmentRevision({
+          taskId,
+          orgId,
+          assignmentRevisionId,
+          executor: tx,
+        });
+        await enqueue(QUEUE_NAMES.AGENT_JOBS, 'agent-employee-task', {
+          taskId,
+          orgId,
+          employeeId,
+          assignedBy,
+          assignmentRevisionId,
+          occurrenceId,
+        }, {
+          ...(params.dedupeKey ? { dedupeKey: params.dedupeKey } : {}),
+          ...(typeof tx.execute === 'function' ? { executor: tx as QueueExecutor } : {}),
+        });
+        return { queued: true, employeeId };
+      };
+
+      if (typeof (db as { transaction?: unknown }).transaction === 'function') {
+        return await db.transaction(async (tx) => runTransactionalDispatch(tx));
       }
-      return { queued: true, employeeId: assigneeUser.agent_employee_id };
+      return await runTransactionalDispatch(db);
     }
     // Non-agent assignment called directly without a pre-committed revision:
     // advance the task revision so earlier delayed agent jobs cannot publish

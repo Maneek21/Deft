@@ -18,7 +18,7 @@ import { isValidTransition } from './task-status-machine.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { dispatchAgentEmployeeTask } from './dispatch-agent-task.js';
-import { withTaskAssignmentRevision } from './task-assignment-revision.js';
+import { buildTaskAssignmentRevisionMetadataSql } from './task-assignment-revision.js';
 
 export const bulkTaskUpdateSchema = z.object({
   task_ids: z.array(z.string().min(1)).min(1).max(50),
@@ -216,10 +216,13 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
     }
     for (const task of assigneeChangedTasks) {
       const revisionId = assignmentRevisionByTaskId.get(task.id)!;
+      // Update ONLY the internal assignment revision keys against the live DB
+      // row so concurrent custom-field edits saved after the initial read are
+      // never reverted.
       await tx.update(tasks)
         .set({
           ...updateData,
-          metadata: withTaskAssignmentRevision(task.metadata, revisionId),
+          metadata: buildTaskAssignmentRevisionMetadataSql(revisionId),
         })
         .where(eq(tasks.id, task.id));
     }

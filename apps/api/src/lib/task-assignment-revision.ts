@@ -132,6 +132,10 @@ export function buildTaskAssignmentRevisionMetadataSql(revisionId: string) {
   return sql`jsonb_set(COALESCE(${tasks.metadata}, '{}'::jsonb) - '_agent_dispatch_notice', '{_agent_assignment_revision_id}', to_jsonb(${revisionId}::text), true)`;
 }
 
+export function buildTaskDispatchNoticeMetadataSql(notice: PersistedAgentDispatchNotice) {
+  return sql`jsonb_set(COALESCE(${tasks.metadata}, '{}'::jsonb), '{_agent_dispatch_notice}', ${JSON.stringify(notice)}::jsonb, true)`;
+}
+
 /**
  * Atomically stamps `assignmentRevisionId` onto `tasks.metadata` in Postgres.
  */
@@ -149,6 +153,37 @@ export async function persistTaskAssignmentRevision(params: {
       metadata: buildTaskAssignmentRevisionMetadataSql(params.assignmentRevisionId),
     })
     .where(and(eq(tasks.id, params.taskId), eq(tasks.org_id, params.orgId)));
+}
+
+/**
+ * Atomically stores `_agent_dispatch_notice` onto the live row's `metadata`
+ * ONLY IF the task still has the exact same `assignee_id` and
+ * `_agent_assignment_revision_id` from creation. Never overwrites custom
+ * fields or a newer assignment. Returns true iff the notice was persisted.
+ */
+export async function persistTaskDispatchNoticeIfCurrent(params: {
+  taskId: string;
+  orgId: string;
+  expectedAssigneeUserId: string;
+  expectedAssignmentRevisionId: string;
+  notice: PersistedAgentDispatchNotice;
+  executor?: Pick<typeof db, 'update'>;
+}): Promise<boolean> {
+  const exec = params.executor ?? db;
+  if (typeof (exec as { update?: unknown }).update !== 'function') return false;
+  const rows = await exec
+    .update(tasks)
+    .set({
+      metadata: buildTaskDispatchNoticeMetadataSql(params.notice),
+    })
+    .where(and(
+      eq(tasks.id, params.taskId),
+      eq(tasks.org_id, params.orgId),
+      eq(tasks.assignee_id, params.expectedAssigneeUserId),
+      sql`COALESCE(${tasks.metadata}->>'_agent_assignment_revision_id', '') = ${params.expectedAssignmentRevisionId}`,
+    ))
+    .returning({ id: tasks.id });
+  return Array.isArray(rows) && rows.length > 0;
 }
 
 /**

@@ -21,7 +21,7 @@ import {
   publishTaskChannelEventForAssignee,
   publishTaskCommentMentionsForEmployees,
 } from '../../../dispatch-agent-task.js';
-import { withTaskAssignmentRevision } from '../../../task-assignment-revision.js';
+import { buildTaskAssignmentRevisionMetadataSql } from '../../../task-assignment-revision.js';
 import { spawnNextRecurringTaskIfNeeded } from '../../../task-recurrence-service.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../../../people-visibility.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../../../project-lead.js';
@@ -428,10 +428,10 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
     const assigneeChanged = 'assignee_id' in updates && updates.assignee_id !== existingTask.assignee_id;
     const nextAssignmentRevisionId = assigneeChanged ? globalThis.crypto.randomUUID() : null;
     if (nextAssignmentRevisionId) {
-      // Commit the new assignment revision atomically with the assignee write so
-      // an overlapping REST/MCP update cannot have its newer revision clobbered
-      // after this handler resumes.
-      updates.metadata = withTaskAssignmentRevision(existingTask.metadata, nextAssignmentRevisionId);
+      // Update ONLY the internal assignment revision keys on the live row's
+      // JSONB metadata so concurrent custom-field edits committed between read
+      // and write are never overwritten.
+      updates.metadata = buildTaskAssignmentRevisionMetadataSql(nextAssignmentRevisionId);
     }
     const [task] = await db.update(tasks).set(updates).where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false))).returning();
     if (!task) return errorResult('task_update: task not found');

@@ -22,6 +22,11 @@ import { reserveNextTaskNumber } from '../lib/task-numbering.js';
 import { resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
 import { dispatchAgentEmployeeTask } from '../lib/dispatch-agent-task.js';
+import {
+  persistTaskDispatchNoticeIfCurrent,
+  readTaskDispatchNotice,
+  withTaskDispatchNotice,
+} from '../lib/task-assignment-revision.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
 
 export const projectRoutes = new Hono();
@@ -780,20 +785,7 @@ projectRoutes.post('/:id/tasks', async (c) => {
     } });
     if (replayed) {
       const replayedTask = await withoutHiddenParent(task, user.org_id, user.id);
-      const rawSavedNotice = task?.metadata && typeof task.metadata === 'object' && !Array.isArray(task.metadata)
-        ? (task.metadata as Record<string, unknown>)._agent_dispatch_notice
-        : null;
-      const replayedNotice = rawSavedNotice
-        && typeof rawSavedNotice === 'object'
-        && (rawSavedNotice as Record<string, unknown>).queued === false
-        && typeof (rawSavedNotice as Record<string, unknown>).reason === 'string'
-        && typeof (rawSavedNotice as Record<string, unknown>).message === 'string'
-          ? {
-              queued: false as const,
-              reason: String((rawSavedNotice as Record<string, unknown>).reason),
-              message: String((rawSavedNotice as Record<string, unknown>).message),
-            }
-          : null;
+      const replayedNotice = readTaskDispatchNotice(task?.metadata);
       return c.json({
         ...replayedTask,
         project_prefix: project.prefix,
@@ -841,7 +833,7 @@ projectRoutes.post('/:id/tasks', async (c) => {
           ? { assignmentRevisionId: initialAssignmentRevisionId, persistedRevision: true }
           : {}),
       });
-      if (agentDispatch && !agentDispatch.queued && agentDispatch.reason !== 'not_agent') {
+      if (agentDispatch && !agentDispatch.queued && agentDispatch.reason !== 'not_agent' && agentDispatch.reason !== 'stale_assignee') {
         const message = agentDispatch.reason === 'invoke_not_allowed'
           ? 'Assignment saved, but you do not have permission to invoke this agent.'
           : agentDispatch.reason === 'project_not_allowed'
@@ -870,20 +862,24 @@ projectRoutes.post('/:id/tasks', async (c) => {
     }
 
     let finalTask: Record<string, any> = task!;
-    if (agentDispatchNotice) {
-      const baseMeta = task!.metadata && typeof task!.metadata === 'object' && !Array.isArray(task!.metadata)
-        ? { ...(task!.metadata as Record<string, unknown>) }
-        : {};
-      const metadataWithNotice = { ...baseMeta, _agent_dispatch_notice: agentDispatchNotice };
-      finalTask = { ...task!, metadata: metadataWithNotice };
+    if (agentDispatchNotice && task!.assignee_id && initialAssignmentRevisionId) {
       try {
-        if (typeof (db as { update?: unknown }).update === 'function') {
-          await db
-            .update(tasks)
-            .set({ metadata: metadataWithNotice })
-            .where(and(eq(tasks.id, task!.id), eq(tasks.org_id, user.org_id)));
+        const persisted = await persistTaskDispatchNoticeIfCurrent({
+          taskId: task!.id,
+          orgId: user.org_id,
+          expectedAssigneeUserId: task!.assignee_id,
+          expectedAssignmentRevisionId: initialAssignmentRevisionId,
+          notice: agentDispatchNotice,
+        });
+        if (persisted) {
+          finalTask = {
+            ...task!,
+            metadata: withTaskDispatchNotice(task!.metadata, agentDispatchNotice),
+          };
         }
-      } catch {}
+      } catch (err) {
+        console.error('Failed to persist agent dispatch notice on project task creation:', err);
+      }
     }
 
     return c.json({

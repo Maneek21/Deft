@@ -34,6 +34,7 @@ import {
 } from '../lib/dispatch-agent-task.js';
 import {
   mergeTaskMetadataPreservingAssignmentRevision,
+  persistTaskDispatchNoticeIfCurrent,
   readTaskDispatchNotice,
   stripReservedAssignmentRevisionKey,
   withTaskAssignmentRevision,
@@ -1121,6 +1122,9 @@ taskRoutes.post('/:id/agent-handoff', async (c) => {
     });
 
     if (!dispatch.queued) {
+      if (dispatch.reason === 'stale_assignee') {
+        return c.json({ error: 'Task assignee or status changed before handoff could be queued', code: 'TASK_STALE', reason: dispatch.reason }, 409);
+      }
       return c.json({ error: 'Could not queue this task for the agent employee', code: 'HANDOFF_FAILED', reason: dispatch.reason }, 500);
     }
 
@@ -1882,7 +1886,7 @@ const INVALID_SOURCE_MESSAGE = { error: 'source_message_id must reference a visi
 function formatAgentDispatchNotice(
   result: Awaited<ReturnType<typeof dispatchAgentEmployeeTask>> | null | undefined,
 ): { queued: false; reason: string; message: string } | null {
-  if (!result || result.queued || result.reason === 'not_agent') return null;
+  if (!result || result.queued || result.reason === 'not_agent' || result.reason === 'stale_assignee') return null;
   switch (result.reason) {
     case 'invoke_not_allowed':
       return {
@@ -2030,15 +2034,24 @@ async function createTaskForProject(
 
   const agentDispatchNotice = formatAgentDispatchNotice(agentDispatch);
   let finalTask: Record<string, any> = task!;
-  if (agentDispatchNotice) {
-    const metadataWithNotice = withTaskDispatchNotice(task!.metadata, agentDispatchNotice);
-    finalTask = { ...task!, metadata: metadataWithNotice };
+  if (agentDispatchNotice && task!.assignee_id && initialAssignmentRevisionId) {
     try {
-      await db
-        .update(tasks)
-        .set({ metadata: metadataWithNotice })
-        .where(and(eq(tasks.id, task!.id), eq(tasks.org_id, orgId)));
-    } catch {}
+      const persisted = await persistTaskDispatchNoticeIfCurrent({
+        taskId: task!.id,
+        orgId,
+        expectedAssigneeUserId: task!.assignee_id,
+        expectedAssignmentRevisionId: initialAssignmentRevisionId,
+        notice: agentDispatchNotice,
+      });
+      if (persisted) {
+        finalTask = {
+          ...task!,
+          metadata: withTaskDispatchNotice(task!.metadata, agentDispatchNotice),
+        };
+      }
+    } catch (err) {
+      console.error('Failed to persist agent dispatch notice on task creation:', err);
+    }
   }
   return { task: finalTask, project, agentDispatchNotice };
 }
