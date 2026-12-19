@@ -259,6 +259,7 @@ export function canonicalizeOAuthMcpResource(
   if (!rawResource) return canonicalUrl;
   const trimmed = rawResource.trim();
   if (!trimmed) return canonicalUrl;
+  if (trimmed.includes('#')) return null;
   if (trimmed === canonicalUrl) return canonicalUrl;
   try {
     const candidate = new URL(trimmed);

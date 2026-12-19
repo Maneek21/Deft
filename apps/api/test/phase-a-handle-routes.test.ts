@@ -837,12 +837,31 @@ describe('Defty Handle-Routes Removal & Mention Routing Invariants', () => {
       });
     });
 
-    test('normalizeChatMentions protects human named Defty from alias hijack and resolves employee handle_aliases from heartbeat_overrides', async () => {
-      // 1. Human named "Defty" blocks plain @defty rewrite so Defty never hijacks a teammate's name.
+    test('normalizeChatMentions and planDeftyWake protect human named Defty from alias hijack and resolve employee handle_aliases from heartbeat_overrides', async () => {
+      // 1. Human named "Defty" blocks BOTH plain @defty rewrite AND explicit Defty wake in planDeftyWake().
       state.humanNames = [{ name: 'Alice' }, { name: 'Defty' }];
       state.employees = [];
       const collidingDefty = await normalizeChatMentions(ORG_ID, 'Hey @defty can you review this?');
       assert.equal(collidingDefty, 'Hey @defty can you review this?');
+      const collidingWakePlan = await planDeftyWake({
+        orgId: ORG_ID,
+        userId: USER_ID,
+        spaceId: SPACE_ID,
+        content: collidingDefty,
+        mentionedUserIds: [],
+      });
+      assert.equal(collidingWakePlan.explicit, false);
+
+      // Without a competing human named Defty, plain @defty still wakes Defty.
+      state.humanNames = [{ name: 'Alice' }];
+      const cleanWakePlan = await planDeftyWake({
+        orgId: ORG_ID,
+        userId: USER_ID,
+        spaceId: SPACE_ID,
+        content: 'Hey @defty can you review this?',
+        mentionedUserIds: [],
+      });
+      assert.equal(cleanWakePlan.explicit, true);
 
       // 2. Employee with a custom name ("Release Helper") and persisted handle_aliases: ['claude']
       // resolves @claude directly through normalizeChatMentions().

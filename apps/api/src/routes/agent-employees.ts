@@ -4557,6 +4557,7 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
           heartbeat_enabled: live.heartbeat_enabled,
           heartbeat_interval_min: live.heartbeat_interval_min,
           heartbeat_config: live.heartbeat_config,
+          heartbeat_overrides: buildInitialEmployeeHeartbeatOverrides({}),
           daily_budget_cents: live.daily_budget_cents,
           trigger_subscriptions: live.trigger_subscriptions,
           // capability_packs column dropped (PR 4 C); not carried into the clone.

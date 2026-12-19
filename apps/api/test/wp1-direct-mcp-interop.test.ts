@@ -129,11 +129,13 @@ describe('WP1 direct Personal MCP interop and discovery', () => {
     assert.equal(canonicalizeOAuthMcpResource(`${canonical}?profile=work`, canonical), canonical);
     assert.equal(canonicalizeOAuthMcpResource(`${canonical}?profile=full`, canonical), canonical);
 
-    // Reject unknown profiles, extra query params, fragments, credentials, paths, and foreign origins
+    // Reject unknown profiles, extra query params, fragments (including empty trailing #), credentials, paths, and foreign origins
     assert.equal(canonicalizeOAuthMcpResource(`${canonical}?profile=admin`, canonical), null);
     assert.equal(canonicalizeOAuthMcpResource(`${canonical}?profile=core&extra=1`, canonical), null);
     assert.equal(canonicalizeOAuthMcpResource(`${canonical}?foo=bar`, canonical), null);
     assert.equal(canonicalizeOAuthMcpResource(`${canonical}#frag`, canonical), null);
+    assert.equal(canonicalizeOAuthMcpResource(`${canonical}#`, canonical), null);
+    assert.equal(canonicalizeOAuthMcpResource(`${canonical}?profile=core#`, canonical), null);
     assert.equal(canonicalizeOAuthMcpResource('https://user:pass@workspace.example.test/api/mcp/v1?profile=core', canonical), null);
     assert.equal(canonicalizeOAuthMcpResource('https://evil.example.test/api/mcp/v1?profile=core', canonical), null);
     assert.equal(canonicalizeOAuthMcpResource('https://workspace.example.test/api/mcp/v2?profile=core', canonical), null);

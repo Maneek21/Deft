@@ -97,17 +97,7 @@ async function resolveGroupMentionUserIds(content: string, orgId: string): Promi
  * employee. Any other token (including unbound `@claude` or `@chatgpt`) stays
  * plain text. Used by the web route and the human MCP post tools.
  */
-export async function normalizeChatMentions(orgId: string, content: string): Promise<string> {
-  let normalizedContent = content;
-  const plainMentionScan = removeLegacyMentionTokens(normalizedContent);
-  const hasPlainToken = /(^|[^a-z0-9_])@[a-z0-9_-]/i.test(plainMentionScan);
-  const hasLegacyDefty = !hasCanonicalDeftyMention(normalizedContent)
-    && /(^|[^\p{L}\p{M}\p{N}_-])@(defty|deft|agent)(?![\p{L}\p{M}\p{N}_-])/iu.test(normalizedContent);
-
-  if (!hasPlainToken && !hasLegacyDefty) {
-    return normalizedContent;
-  }
-
+async function loadOrgMentionCollisionContext(orgId: string) {
   const [agentIdentities, humanNames] = await Promise.all([
     db
       .select({
@@ -143,6 +133,21 @@ export async function normalizeChatMentions(orgId: string, content: string): Pro
     handleAliases: readAgentHandleAliases(agent.heartbeatOverrides),
   }] : []);
   const competingHumanNames = humanNames.map((human) => human.name);
+  return { activeEmployees, competingHumanNames };
+}
+
+export async function normalizeChatMentions(orgId: string, content: string): Promise<string> {
+  let normalizedContent = content;
+  const plainMentionScan = removeLegacyMentionTokens(normalizedContent);
+  const hasPlainToken = /(^|[^a-z0-9_])@[a-z0-9_-]/i.test(plainMentionScan);
+  const hasLegacyDefty = !hasCanonicalDeftyMention(normalizedContent)
+    && /(^|[^\p{L}\p{M}\p{N}_-])@(defty|deft|agent)(?![\p{L}\p{M}\p{N}_-])/iu.test(normalizedContent);
+
+  if (!hasPlainToken && !hasLegacyDefty) {
+    return normalizedContent;
+  }
+
+  const { activeEmployees, competingHumanNames } = await loadOrgMentionCollisionContext(orgId);
 
   if (hasLegacyDefty) {
     const matches = Array.from(
@@ -219,9 +224,26 @@ async function resolveExplicitDeftyWakeSource(params: {
       .limit(1);
     if (deftyMatch.length > 0) return 'mention';
   }
-  // Backwards-compat fallback: legacy `<@agent|Deft>` and freeform `@defty`/`@deft`/`@agent` still trigger Defty;
-  // an email address or hyphenated custom handle (`@agent-sales`) does not.
-  if (/(^|[^\p{L}\p{M}\p{N}_-])@(agent|defty|deft)(?![\p{L}\p{M}\p{N}_-])|<@agent\|Defty?>/iu.test(params.content)) return 'mention';
+  // Backwards-compat fallback: legacy `<@agent|Deft>` triggers Defty unconditionally,
+  // while freeform `@defty`/`@deft`/`@agent` triggers Defty ONLY when collision-free
+  // against active humans and active connected employees (same resolver as normalizeChatMentions).
+  if (/<@agent\|Defty?>/i.test(params.content)) return 'mention';
+  const plainDeftyMatches = Array.from(
+    params.content.matchAll(/(^|[^\p{L}\p{M}\p{N}_-])@(agent|defty|deft)(?![\p{L}\p{M}\p{N}_-])/giu),
+  );
+  if (plainDeftyMatches.length > 0) {
+    const { activeEmployees, competingHumanNames } = await loadOrgMentionCollisionContext(params.orgId);
+    for (const match of plainDeftyMatches) {
+      const dest = resolveMentionHandleDestination({
+        handle: match[2]!.toLowerCase(),
+        activeEmployees,
+        humanNames: competingHumanNames,
+        deftyUserId: 'defty-placeholder',
+        deftyProviderReady: true,
+      });
+      if (dest.kind === 'defty') return 'mention';
+    }
+  }
   const [spaceRow] = await db.select({ type: spaces.type })
     .from(spaces).where(and(eq(spaces.id, params.spaceId), eq(spaces.org_id, params.orgId))).limit(1);
   if (spaceRow && (spaceRow.type === 'dm' || spaceRow.type === 'agent_conversation')) {

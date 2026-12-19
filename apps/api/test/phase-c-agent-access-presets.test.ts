@@ -1,5 +1,8 @@
 import { beforeEach, describe, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
 import { sql } from 'drizzle-orm';
 import {
@@ -1388,6 +1391,14 @@ describe('Phase C / WP4 — Shared Agent Access Presets, Invoke-ACL & Unified Op
       assert.deepEqual(resolvedCustom.allowed_user_ids, [MEMBER_BOB_ID]);
       assert.deepEqual(resolvedCustom.allowed_team_ids, [TEAM_ENG_ID]);
       assert.deepEqual(customOverrides.handle_aliases, ['claude', 'claude-ops']);
+
+      // Clone creation path also persists initial Private heartbeat_overrides atomically
+      const routeSource = readFileSync(
+        resolve(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'routes', 'agent-employees.ts'),
+        'utf8',
+      );
+      const cloneInsertIdx = routeSource.indexOf('heartbeat_overrides: buildInitialEmployeeHeartbeatOverrides({})');
+      assert.ok(cloneInsertIdx > 0, 'POST /:id/clone must persist atomic Private heartbeat_overrides');
     });
   });
 });
