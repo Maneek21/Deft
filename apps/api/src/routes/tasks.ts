@@ -2222,15 +2222,16 @@ taskRoutes.patch('/:id', async (c) => {
       activityEntries.push({ action: 'description_changed', field: 'description', old_value: existingTask.description ?? null, new_value: parsed.data.description });
     }
 
+    let resolvedStatusConfig: Awaited<ReturnType<typeof getProjectResolvedConfig>> | null = null;
     if (parsed.data.status !== undefined && parsed.data.status !== existingTask.status) {
-      const resolvedConfig = await getProjectResolvedConfig(existingTask.project_id);
-      if (!isValidTransition(existingTask.status, parsed.data.status, resolvedConfig)) {
+      resolvedStatusConfig = await getProjectResolvedConfig(existingTask.project_id);
+      if (!isValidTransition(existingTask.status, parsed.data.status, resolvedStatusConfig)) {
         return c.json({
           error: 'Invalid status transition',
           code: 'INVALID_TRANSITION',
           current_status: existingTask.status,
           requested_status: parsed.data.status,
-          allowed_next_statuses: allowedNextStatuses(existingTask.status, resolvedConfig),
+          allowed_next_statuses: allowedNextStatuses(existingTask.status, resolvedStatusConfig),
         }, 400);
       }
       updateData.status = parsed.data.status;
@@ -2382,7 +2383,10 @@ taskRoutes.patch('/:id', async (c) => {
 
     let updatedTask: (typeof tasks.$inferSelect | typeof existingTask) | null = null;
     let audienceRefused = false;
+    const invalidStatusTransition: { value: { current_status: string; requested_status: string; allowed_next_statuses: string[] } | null } = { value: null };
     let assigneeActuallyChanged = assigneeRequestedChange;
+    const statusRequestedChange = updateData.status !== undefined;
+    let statusActuallyChanged = statusRequestedChange;
     let committedAssignmentRevisionId: string | null = null;
     // A person tagged in a saved description is told without a separate
     // action. The description autosaves as the person types, so the
@@ -2390,19 +2394,38 @@ taskRoutes.patch('/:id', async (c) => {
     // publication stops at its content check, so only the save after a pause
     // tells anyone.
     const publishDescription = typeof updateData.description === 'string';
-    if (expectedUpdatedAt || labelsChanged || metadataPatch !== undefined || assigneeRequestedChange || publishDescription) {
+    if (expectedUpdatedAt || labelsChanged || metadataPatch !== undefined || assigneeRequestedChange || statusRequestedChange || publishDescription) {
       updatedTask = await db.transaction(async (tx) => {
         const [lockedTask] = await tx.select({
           updated_at: tasks.updated_at,
           metadata: tasks.metadata,
           description: tasks.description,
           assignee_id: tasks.assignee_id,
+          status: tasks.status,
         })
           .from(tasks)
           .where(eq(tasks.id, taskId))
           .for('update');
         if (!lockedTask || (expectedUpdatedAt && lockedTask.updated_at.getTime() !== expectedUpdatedAt.getTime())) {
           return null;
+        }
+        if (statusRequestedChange) {
+          if (updateData.status === lockedTask.status) {
+            delete updateData.status;
+            statusActuallyChanged = false;
+            const statusIdx = activityEntries.findIndex((entry) => entry.action === 'status_changed' && entry.field === 'status');
+            if (statusIdx >= 0) activityEntries.splice(statusIdx, 1);
+          } else if (resolvedStatusConfig && !isValidTransition(lockedTask.status, updateData.status, resolvedStatusConfig)) {
+            invalidStatusTransition.value = {
+              current_status: lockedTask.status,
+              requested_status: updateData.status,
+              allowed_next_statuses: allowedNextStatuses(lockedTask.status, resolvedStatusConfig),
+            };
+            return null;
+          } else {
+            const statusEntry = activityEntries.find((entry) => entry.action === 'status_changed' && entry.field === 'status');
+            if (statusEntry) statusEntry.old_value = lockedTask.status;
+          }
         }
         let revisionForUpdate: string | null = null;
         if (assigneeRequestedChange) {
@@ -2412,6 +2435,8 @@ taskRoutes.patch('/:id', async (c) => {
             const assignedIdx = activityEntries.findIndex((entry) => entry.action === 'assigned' && entry.field === 'assignee_id');
             if (assignedIdx >= 0) activityEntries.splice(assignedIdx, 1);
           } else {
+            const assignedEntry = activityEntries.find((entry) => entry.action === 'assigned' && entry.field === 'assignee_id');
+            if (assignedEntry) assignedEntry.old_value = lockedTask.assignee_id ?? null;
             revisionForUpdate = globalThis.crypto.randomUUID();
             committedAssignmentRevisionId = revisionForUpdate;
           }
@@ -2456,6 +2481,13 @@ taskRoutes.patch('/:id', async (c) => {
     // The row lock makes the version check and update one atomic operation.
     // A concurrent writer cannot slip between them and be overwritten.
     if (audienceRefused) return audienceRefusal();
+    if (invalidStatusTransition.value) {
+      return c.json({
+        error: 'Invalid status transition',
+        code: 'INVALID_TRANSITION',
+        ...invalidStatusTransition.value,
+      }, 400);
+    }
     if (!updatedTask) {
       const currentTask = await getVisibleTaskForOrg(taskId, user.org_id, user.id);
       return c.json({

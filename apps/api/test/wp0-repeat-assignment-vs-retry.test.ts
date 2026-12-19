@@ -1533,4 +1533,190 @@ describe('WP0 repeat task assignment vs job retry', () => {
     await runBulkDeleteScenario('single');
     await runBulkDeleteScenario('mixed');
   });
+
+  test('bulkUpdateTasks revalidates status transitions under lock and derives activity old_value from locked live rows', async () => {
+    const revTools = await import('../src/lib/task-assignment-revision.js');
+    const { getProjectResolvedConfig } = await import('../src/lib/project-resolved-config.js');
+    const { isValidTransition } = await import('../src/lib/task-status-machine.js');
+    const orm = await import('drizzle-orm');
+    const schema = await import('@deft/db/schema');
+    const { existsSync, readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const ts = (await import('typescript')).default;
+
+    const apiRoot = existsSync(resolve(process.cwd(), 'src/lib/task-bulk-update.ts'))
+      ? process.cwd()
+      : resolve(process.cwd(), '..');
+    const sourceFor = (relPath: string, prefix: string) => {
+      const src = readFileSync(resolve(apiRoot, 'src', relPath), 'utf8');
+      const ast = ts.createSourceFile(relPath, src, ts.ScriptTarget.ES2022, true);
+      const stmt = ast.statements.find((s) => s.getText(ast).startsWith(prefix));
+      assert.ok(stmt, `Expected statement starting with ${prefix} in ${relPath}`);
+      return stmt.getText(ast).replace(/^export /, '');
+    };
+    const bulkCode = `${sourceFor('lib/task-bulk-update.ts', 'function parseDate')}\n${sourceFor('lib/task-bulk-update.ts', 'export async function bulkUpdateTasks')}`;
+    const compiled = ts.transpileModule(bulkCode, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+    }).outputText;
+
+    class TestBulkError extends Error {
+      code: string;
+      status: number;
+      constructor(message: string, code: string, status = 400) {
+        super(message);
+        this.code = code;
+        this.status = status;
+      }
+    }
+
+    const scenarios: Array<{
+      competingStatus: 'backlog' | 'cancelled' | 'in_review' | 'done';
+      competingAssignee?: string;
+      expectRejected: boolean;
+      expectFinalStatus: string;
+      expectActivityOldStatus?: string;
+      expectActivityOldAssignee?: string;
+      expectRecurrenceSpawns: number;
+    }> = [
+      { competingStatus: 'backlog', expectRejected: true, expectFinalStatus: 'backlog', expectRecurrenceSpawns: 0 },
+      { competingStatus: 'cancelled', expectRejected: true, expectFinalStatus: 'cancelled', expectRecurrenceSpawns: 0 },
+      {
+        competingStatus: 'in_review',
+        competingAssignee: 'user-bob',
+        expectRejected: false,
+        expectFinalStatus: 'done',
+        expectActivityOldStatus: 'in_review',
+        expectActivityOldAssignee: 'user-bob',
+        expectRecurrenceSpawns: 1,
+      },
+      { competingStatus: 'done', expectRejected: false, expectFinalStatus: 'done', expectRecurrenceSpawns: 0 },
+    ];
+
+    const resolvedConfig = await getProjectResolvedConfig(PROJECT_ID);
+
+    for (const sc of scenarios) {
+      let liveRow: Record<string, any> = {
+        id: TASK_ID,
+        org_id: ORG_ID,
+        project_id: PROJECT_ID,
+        assignee_id: HUMAN_USER_ID,
+        status: 'in_progress',
+        priority: 'p2',
+        due_date: null,
+        start_date: null,
+        estimation: null,
+        recurrence: 'weekly',
+        is_deleted: false,
+        created_by: HUMAN_USER_ID,
+        metadata: null,
+      };
+      const activityInserted: Array<Record<string, any>> = [];
+      let recurrenceSpawns = 0;
+      let competingRan = false;
+
+      const runCompetingEdit = () => {
+        if (competingRan) return;
+        competingRan = true;
+        liveRow = {
+          ...liveRow,
+          status: sc.competingStatus,
+          ...(sc.competingAssignee ? { assignee_id: sc.competingAssignee } : {}),
+        };
+      };
+
+      const mockDb: any = {
+        transaction: async (fn: (tx: any) => Promise<any>) => fn(mockDb),
+        select: () => {
+          const rows = () => [structuredClone(liveRow)];
+          const q: any = {
+            from: () => q,
+            innerJoin: () => q,
+            where: () => q,
+            for: async () => rows(),
+            then: (yes: any, no: any) => Promise.resolve(rows()).then(yes, no),
+          };
+          return q;
+        },
+        update: () => ({
+          set: (patch: Record<string, any>) => ({
+            where: () => {
+              liveRow = { ...liveRow, ...patch };
+              return { returning: async () => [{ id: TASK_ID }] };
+            },
+          }),
+        }),
+        delete: () => ({ where: async () => [] }),
+        insert: (table: unknown) => ({
+          values: (vals: any) => {
+            if (table === schema.taskActivity) {
+              activityInserted.push(...(Array.isArray(vals) ? vals : [vals]));
+            }
+            return {
+              onConflictDoNothing: async () => [],
+              then: (yes: any, no: any) => Promise.resolve([]).then(yes, no),
+            };
+          },
+        }),
+      };
+
+      const scope = {
+        ...schema,
+        ...revTools,
+        ...orm,
+        db: mockDb,
+        bulkTaskUpdateSchema: { safeParse: (d: unknown) => ({ success: true, data: d }) },
+        visibleTaskCondition: () => orm.sql.raw('true'),
+        BulkTaskUpdateError: TestBulkError,
+        getProjectResolvedConfig: async () => {
+          runCompetingEdit();
+          return resolvedConfig;
+        },
+        isValidTransition,
+        resolveAssignableAssigneeId: async (id: string) => ({ id }),
+        dispatchAgentEmployeeTask: async () => ({ queued: true }),
+        isRecurrenceTerminalStatus: (s: unknown) => s === 'done' || s === 'cancelled',
+        spawnNextRecurringTaskIfNeeded: async () => {
+          recurrenceSpawns += 1;
+          return { created: true, nextTaskId: 'next-1' };
+        },
+        createNotificationIfAllowed: async () => null,
+        emitToUser: () => {},
+        emitOrgTaskEvent: () => {},
+      };
+
+      const bulkUpdate = new Function(...Object.keys(scope), `${compiled}; return bulkUpdateTasks`)(...Object.values(scope));
+      const payload = sc.competingAssignee
+        ? { task_ids: [TASK_ID], updates: { status: 'done', assignee_id: AGENT_USER_ID } }
+        : { task_ids: [TASK_ID], updates: { status: 'done' } };
+
+      if (sc.expectRejected) {
+        await assert.rejects(
+          () => bulkUpdate(payload, { orgId: ORG_ID, userId: HUMAN_USER_ID }),
+          (err: any) => err?.code === 'INVALID_STATUS_TRANSITION',
+          `competing ${sc.competingStatus} -> done must be rejected under lock`,
+        );
+        assert.equal(liveRow.status, sc.expectFinalStatus);
+        assert.equal(activityInserted.length, 0);
+        assert.equal(recurrenceSpawns, 0);
+      } else {
+        await bulkUpdate(payload, { orgId: ORG_ID, userId: HUMAN_USER_ID });
+        assert.equal(liveRow.status, sc.expectFinalStatus);
+        assert.equal(recurrenceSpawns, sc.expectRecurrenceSpawns);
+        if (sc.expectActivityOldStatus) {
+          const statusLog = activityInserted.find((a) => a.action === 'status_changed');
+          assert.ok(statusLog, 'expected status_changed activity entry');
+          assert.equal(statusLog.old_value, sc.expectActivityOldStatus);
+          assert.equal(statusLog.new_value, 'done');
+        } else {
+          assert.equal(activityInserted.filter((a) => a.action === 'status_changed').length, 0);
+        }
+        if (sc.expectActivityOldAssignee) {
+          const assignLog = activityInserted.find((a) => a.action === 'assigned');
+          assert.ok(assignLog, 'expected assigned activity entry');
+          assert.equal(assignLog.old_value, sc.expectActivityOldAssignee);
+          assert.equal(assignLog.new_value, AGENT_USER_ID);
+        }
+      }
+    }
+  });
 });

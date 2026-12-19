@@ -111,11 +111,11 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
     throw new BulkTaskUpdateError('Dates must be valid ISO dates', 'VALIDATION_ERROR');
   }
 
+  const statusConfigs = new Map<string, Awaited<ReturnType<typeof getProjectResolvedConfig>>>();
   if (updates.status) {
-    const configs = new Map<string, Awaited<ReturnType<typeof getProjectResolvedConfig>>>();
     for (const task of targetTasks) {
-      if (!configs.has(task.project_id)) configs.set(task.project_id, await getProjectResolvedConfig(task.project_id));
-      if (!isValidTransition(task.status, updates.status, configs.get(task.project_id)!)) {
+      if (!statusConfigs.has(task.project_id)) statusConfigs.set(task.project_id, await getProjectResolvedConfig(task.project_id));
+      if (!isValidTransition(task.status, updates.status, statusConfigs.get(task.project_id)!)) {
         throw new BulkTaskUpdateError(
           `Cannot move every selected task to ${updates.status}`,
           'INVALID_STATUS_TRANSITION',
@@ -198,62 +198,126 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   if (updates.start_date !== undefined) updateData.start_date = nextStartDate ?? null;
   if (updates.estimation !== undefined) updateData.estimation = updates.estimation;
 
-  const candidateAssigneeChangedTasks = updates.assignee_id !== undefined
-    ? targetTasks.filter((task) => task.assignee_id !== nextAssigneeId)
-    : [];
   const assignmentRevisionByTaskId = new Map<string, string>();
-  let liveById = new Map<string, { id: string; assignee_id: string | null; status?: string }>();
+  type LockedBulkTaskRow = {
+    id: string;
+    assignee_id: string | null;
+    status?: string;
+    priority?: string;
+    due_date?: Date | null;
+    start_date?: Date | null;
+    estimation?: string | null;
+  };
+  let liveById = new Map<string, LockedBulkTaskRow>();
   let actualAssigneeChangedTasks: typeof targetTasks = [];
   let actualAssigneeChangedIds = new Set<string>();
-  let finalActivityRows = activityRows;
+  let finalActivityRows: Array<typeof taskActivity.$inferInsert> = [];
   let finalUpdatedIds: string[] = [];
   const committedUpdatedIds = new Set<string>();
   const committedAssigneeChangedIds = new Set<string>();
 
   await db.transaction(async (tx) => {
-    // Lock and re-read all live candidate rows inside the transaction so:
+    // Lock and re-read all live batch rows inside the transaction so:
     // 1) concurrently deleted tasks are excluded before any write or side effect,
-    // 2) overlapping same-owner edits never advance the revision or queue duplicate work,
-    // 3) stale status transitions never trigger duplicate recurrence spawns.
+    // 2) status transitions are revalidated against live statuses (rejecting
+    //    stale completions when a competing edit moved a task to backlog/cancelled),
+    // 3) overlapping same-owner edits never advance the revision or queue duplicate work,
+    // 4) activity old_value history reflects the live locked row rather than stale reads.
     const lockQuery = tx
-      .select({ id: tasks.id, assignee_id: tasks.assignee_id, status: tasks.status })
+      .select({
+        id: tasks.id,
+        assignee_id: tasks.assignee_id,
+        status: tasks.status,
+        priority: tasks.priority,
+        due_date: tasks.due_date,
+        start_date: tasks.start_date,
+        estimation: tasks.estimation,
+      })
       .from(tasks)
       .where(and(
-        inArray(tasks.id, updatedIds),
+        inArray(tasks.id, targetTasks.map((task) => task.id)),
         eq(tasks.org_id, actor.orgId),
         eq(tasks.is_deleted, false),
       ));
     const lockedRows = typeof (lockQuery as { for?: unknown }).for === 'function'
-      ? await (lockQuery as { for: (mode: 'update') => Promise<Array<{ id: string; assignee_id: string | null; status?: string }>> }).for('update')
+      ? await (lockQuery as { for: (mode: 'update') => Promise<LockedBulkTaskRow[]> }).for('update')
       : await lockQuery;
     liveById = new Map(lockedRows.map((row) => [row.id, row]));
 
-    actualAssigneeChangedTasks = candidateAssigneeChangedTasks.filter((task) => {
-      const live = liveById.get(task.id);
-      if (!live) return false;
-      return live.assignee_id !== nextAssigneeId;
-    });
+    if (updates.status !== undefined) {
+      for (const task of targetTasks) {
+        const live = liveById.get(task.id);
+        if (!live) continue;
+        const liveStatus = live.status ?? task.status;
+        if (liveStatus !== updates.status && !isValidTransition(liveStatus, updates.status, statusConfigs.get(task.project_id)!)) {
+          throw new BulkTaskUpdateError(
+            `Cannot move every selected task to ${updates.status}`,
+            'INVALID_STATUS_TRANSITION',
+          );
+        }
+      }
+    }
+
+    actualAssigneeChangedTasks = updates.assignee_id !== undefined
+      ? targetTasks.filter((task) => {
+        const live = liveById.get(task.id);
+        if (!live) return false;
+        const liveAssignee = 'assignee_id' in live ? live.assignee_id : task.assignee_id;
+        return liveAssignee !== nextAssigneeId;
+      })
+      : [];
     actualAssigneeChangedIds = new Set(actualAssigneeChangedTasks.map((task) => task.id));
     for (const task of actualAssigneeChangedTasks) {
       assignmentRevisionByTaskId.set(task.id, globalThis.crypto.randomUUID());
     }
 
-    const liveActivityRows = activityRows.filter((row) => {
-      const live = liveById.get(row.task_id);
-      if (!live) return false;
-      if (row.action === 'assigned' && row.field === 'assignee_id' && !actualAssigneeChangedIds.has(row.task_id)) {
-        return false;
+    const liveActivityRows: Array<typeof taskActivity.$inferInsert> = [];
+    for (const task of targetTasks) {
+      const live = liveById.get(task.id);
+      if (!live) continue;
+      const liveStatus = live.status ?? task.status;
+      const livePriority = live.priority ?? task.priority;
+      const liveAssigneeId = 'assignee_id' in live ? live.assignee_id : task.assignee_id;
+      const liveDueDate = 'due_date' in live ? live.due_date : task.due_date;
+      const liveStartDate = 'start_date' in live ? live.start_date : task.start_date;
+      const liveEstimation = 'estimation' in live ? live.estimation : task.estimation;
+      const pushLive = (action: string, field: string, oldValue: string | null, newValue: string | null) => {
+        liveActivityRows.push({
+          org_id: actor.orgId,
+          task_id: task.id,
+          user_id: actor.userId,
+          action,
+          field,
+          old_value: oldValue,
+          new_value: newValue,
+          agent_action_id: actor.agentActionId ?? null,
+          acting_agent_employee_id: actor.agentEmployeeId ?? null,
+        });
+      };
+      if (updates.status !== undefined && updates.status !== liveStatus) {
+        pushLive('status_changed', 'status', liveStatus, updates.status);
       }
-      if (
-        row.action === 'status_changed'
-        && row.field === 'status'
-        && updates.status !== undefined
-        && live.status === updates.status
-      ) {
-        return false;
+      if (updates.priority !== undefined && updates.priority !== livePriority) {
+        pushLive('priority_changed', 'priority', livePriority, updates.priority);
       }
-      return true;
-    });
+      if (updates.assignee_id !== undefined && nextAssigneeId !== liveAssigneeId) {
+        pushLive('assigned', 'assignee_id', liveAssigneeId, nextAssigneeId ?? null);
+      }
+      if (updates.due_date !== undefined && !sameDate(liveDueDate ?? null, nextDueDate)) {
+        pushLive('due_date_changed', 'due_date', liveDueDate?.toISOString() ?? null, nextDueDate?.toISOString() ?? null);
+      }
+      if (updates.start_date !== undefined && !sameDate(liveStartDate ?? null, nextStartDate)) {
+        pushLive('start_date_changed', 'start_date', liveStartDate?.toISOString() ?? null, nextStartDate?.toISOString() ?? null);
+      }
+      if (updates.estimation !== undefined && updates.estimation !== liveEstimation) {
+        pushLive('estimation_changed', 'estimation', liveEstimation ?? null, updates.estimation);
+      }
+    }
+    for (const row of activityRows) {
+      if (row.field === 'labels' && liveById.has(row.task_id)) {
+        liveActivityRows.push(row);
+      }
+    }
 
     const liveLabelAdds = labelAdds.filter((row) => liveById.has(row.task_id));
     const liveLabelRemoves = labelRemoves.filter((row) => liveById.has(row.task_id));
