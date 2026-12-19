@@ -553,10 +553,11 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
     if (typeof updates.description === 'string' && updates.description !== previousDescription) {
       activityEntries.push({ action: 'description_changed', field: 'description', old_value: previousDescription, new_value: updates.description });
     }
+    let statusActivityId: string | null = null;
     if (activityEntries.length === 0) {
       await db.insert(taskActivity).values({ org_id: ctx.org_id, task_id: task.id, user_id: ctx.user_id, action: 'updated' });
     } else {
-      await db.insert(taskActivity).values(activityEntries.map((entry) => ({
+      const activityInsert = db.insert(taskActivity).values(activityEntries.map((entry) => ({
         org_id: ctx.org_id,
         task_id: task.id,
         user_id: ctx.user_id,
@@ -565,6 +566,10 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
         old_value: entry.old_value,
         new_value: entry.new_value,
       })));
+      const insertedRows = typeof (activityInsert as { returning?: unknown }).returning === 'function'
+        ? await (activityInsert as { returning: (cols: unknown) => Promise<Array<{ id?: string; action?: string }>> }).returning({ id: taskActivity.id, action: taskActivity.action })
+        : (await activityInsert, []);
+      statusActivityId = insertedRows.find((row) => row?.action === 'status_changed')?.id ?? null;
     }
     if (statusChanged && committedNextStatus) {
       await spawnNextRecurringTaskIfNeeded({
@@ -590,7 +595,7 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
         task,
         actorUserId: ctx.user_id,
         kind: 'task.status_changed',
-        idempotencyKey: `mcp:${task.id}:${previousStatus}:${committedNextStatus}`,
+        idempotencyKey: `activity:${statusActivityId ?? globalThis.crypto.randomUUID()}`,
         payload: { old_status: previousStatus, new_status: committedNextStatus },
       });
     }
@@ -672,7 +677,7 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
     const task = txOutcome.task;
     const previousStatus = txOutcome.previousStatus;
     const [project] = await db.select({ prefix: projects.prefix }).from(projects).where(eq(projects.id, task.project_id)).limit(1);
-    await db.insert(taskActivity).values({
+    const transitionActivityInsert = db.insert(taskActivity).values({
       org_id: ctx.org_id,
       task_id: task.id,
       user_id: ctx.user_id,
@@ -681,6 +686,10 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
       old_value: previousStatus,
       new_value: status,
     });
+    const insertedTransitionActivity = typeof (transitionActivityInsert as { returning?: unknown }).returning === 'function'
+      ? await (transitionActivityInsert as { returning: (cols: unknown) => Promise<Array<{ id?: string }>> }).returning({ id: taskActivity.id })
+      : (await transitionActivityInsert, []);
+    const transitionActivityId = insertedTransitionActivity[0]?.id ?? null;
     await spawnNextRecurringTaskIfNeeded({
       task,
       nextStatus: status,
@@ -691,7 +700,7 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
       task,
       actorUserId: ctx.user_id,
       kind: 'task.status_changed',
-      idempotencyKey: `mcp:${task.id}:${previousStatus}:${status}`,
+      idempotencyKey: `activity:${transitionActivityId ?? globalThis.crypto.randomUUID()}`,
       projectPrefix: project?.prefix ?? null,
       payload: {
         old_status: previousStatus,

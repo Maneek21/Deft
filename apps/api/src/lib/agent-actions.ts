@@ -1829,11 +1829,16 @@ export async function executeAction(
     // Task 3.5 — close_task / reopen_task are thin wrappers over
     // update_task_status. Normalize to the canonical action here so the
     // existing case below handles the DB write, activity row, audit log,
-    // and chat broadcast without duplication.
+    // and chat broadcast without duplication, while preserving their
+    // documented shortcut semantics (close open tasks -> done; reopen
+    // done/cancelled tasks -> todo).
+    let statusShortcut: 'close_task' | 'reopen_task' | null = null;
     if (action === 'close_task') {
+      statusShortcut = 'close_task';
       action = 'update_task_status';
       params = { task_identifier: params.task_identifier, resolved_task_id: params.resolved_task_id, new_status: 'done' };
     } else if (action === 'reopen_task') {
+      statusShortcut = 'reopen_task';
       action = 'update_task_status';
       params = { task_identifier: params.task_identifier, resolved_task_id: params.resolved_task_id, new_status: 'todo' };
     }
@@ -2262,7 +2267,16 @@ export async function executeAction(
           oldStatus = locked.status;
           updatedTaskRow = locked;
           if (params.new_status === locked.status) return;
-          if (!isValidTransition(locked.status, params.new_status, resolvedConfig)) {
+          const shortcutAllowed = (
+            statusShortcut === 'close_task'
+            && ['backlog', 'todo', 'in_progress', 'in_review'].includes(locked.status)
+            && params.new_status === 'done'
+          ) || (
+            statusShortcut === 'reopen_task'
+            && ['done', 'cancelled'].includes(locked.status)
+            && params.new_status === 'todo'
+          );
+          if (!shortcutAllowed && !isValidTransition(locked.status, params.new_status, resolvedConfig)) {
             invalidTransitionError.value = `Invalid status transition from ${locked.status} to ${params.new_status}. Allowed: ${allowedNextStatuses(locked.status, resolvedConfig).join(', ')}`;
             return;
           }

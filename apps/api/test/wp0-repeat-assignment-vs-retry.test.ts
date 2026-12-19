@@ -1992,6 +1992,8 @@ describe('WP0 repeat task assignment vs job retry', () => {
         updated_at: new Date(),
       };
       const counts = { writes: 0, recurrences: 0, workflows: 0, channelEvents: 0, activities: 0 };
+      const channelEventKeys: string[] = [];
+      let activitySeq = 0;
       let onBeforeLock: (() => Promise<void> | void) | null = null;
       const mockDb: any = {
         transaction: async (fn: (tx: any) => Promise<any>) => {
@@ -2034,11 +2036,16 @@ describe('WP0 repeat task assignment vs job retry', () => {
           }),
         }),
         insert: (table: unknown) => ({
-          values: async (vals: any) => {
+          values: (vals: any) => {
+            const items = Array.isArray(vals) ? vals : [vals];
+            const returned = items.map((it: any) => ({ id: `act-${++activitySeq}`, action: it.action }));
             if (table === schema.taskActivity) {
-              counts.activities += Array.isArray(vals) ? vals.length : 1;
+              counts.activities += items.length;
             }
-            return [];
+            return {
+              returning: async () => returned,
+              then: (yes: any, no: any) => Promise.resolve(returned).then(yes, no),
+            };
           },
         }),
       };
@@ -2064,7 +2071,12 @@ describe('WP0 repeat task assignment vs job retry', () => {
           counts.recurrences += 1;
           return { created: true, nextTaskId: 'next-mcp-1' };
         },
-        publishTaskChannelEventForAssignee: async () => { counts.channelEvents += 1; },
+        publishTaskChannelEventForAssignee: async (input: { idempotencyKey: string }) => {
+          if (!channelEventKeys.includes(input.idempotencyKey)) {
+            channelEventKeys.push(input.idempotencyKey);
+            counts.channelEvents += 1;
+          }
+        },
         dispatchAgentEmployeeTask: async () => ({ queued: true }),
         peopleViewer: async () => ({}),
         personVisibleSql: () => orm.sql.raw('true'),
@@ -2089,6 +2101,7 @@ describe('WP0 repeat task assignment vs job retry', () => {
         humanTransition,
         empUpdate,
         counts,
+        channelEventKeys,
         getRow: () => liveRow,
         setBeforeLock: (fn: () => Promise<void> | void) => { onBeforeLock = fn; },
       };
@@ -2169,6 +2182,103 @@ describe('WP0 repeat task assignment vs job retry', () => {
           assert.equal(h.counts.channelEvents, 1);
         }
       }
+    }
+
+    // 3. Repeated legitimate Personal MCP transitions (in_progress -> in_review -> in_progress -> in_review)
+    //    must emit 3 distinct agent channel events using committed activity IDs (never suppressed on the 2nd review).
+    for (const tool of ['humanUpdate', 'humanTransition'] as const) {
+      const h = buildMcpHarness('in_progress');
+      for (const nextStatus of ['in_review', 'in_progress', 'in_review']) {
+        const res = tool === 'humanUpdate'
+          ? await h.humanUpdate({ task_id: TASK_ID, patch: { status: nextStatus } }, humanCtx)
+          : await h.humanTransition({ task_id: TASK_ID, status: nextStatus }, humanCtx);
+        assert.equal(res.isError, false, `${tool} should allow ${nextStatus}`);
+      }
+      assert.equal(h.counts.writes, 3);
+      assert.equal(h.counts.channelEvents, 3, `${tool}: repeated legitimate transitions must produce 3 distinct agent events`);
+      assert.equal(new Set(h.channelEventKeys).size, 3);
+      assert.ok(h.channelEventKeys.every((k) => k.startsWith('activity:act-')));
+    }
+
+    // 4. Native action shortcuts (close_task / reopen_task) preserve documented transitions
+    //    while ordinary update_task_status still enforces the status machine.
+    const actionsRaw = readFileSync(resolve(apiRoot, 'src/lib/agent-actions.ts'), 'utf8');
+    const normStart = actionsRaw.indexOf("let statusShortcut: 'close_task' | 'reopen_task' | null = null;");
+    const normEnd = actionsRaw.indexOf('switch (action) {', normStart);
+    const caseStart = actionsRaw.indexOf("case 'update_task_status': {", normEnd);
+    const caseEnd = actionsRaw.indexOf("case 'bulk_update_tasks': {", caseStart);
+    assert.ok(normStart > 0 && normEnd > normStart && caseStart > normEnd && caseEnd > caseStart);
+    const nativeSource = `async function runNative(action, params) {
+      ${actionsRaw.slice(normStart, normEnd)}
+      switch (action) {
+        ${actionsRaw.slice(caseStart, caseEnd)}
+      }
+    }`;
+    const compiledNative = ts.transpileModule(nativeSource, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+    }).outputText;
+
+    const nativeCases: Array<{ action: string; startStatus: string; params: Record<string, unknown>; expectOk: boolean; expectStatus: string }> = [
+      { action: 'close_task', startStatus: 'todo', params: { resolved_task_id: TASK_ID }, expectOk: true, expectStatus: 'done' },
+      { action: 'close_task', startStatus: 'in_progress', params: { resolved_task_id: TASK_ID }, expectOk: true, expectStatus: 'done' },
+      { action: 'reopen_task', startStatus: 'done', params: { resolved_task_id: TASK_ID }, expectOk: true, expectStatus: 'todo' },
+      { action: 'reopen_task', startStatus: 'cancelled', params: { resolved_task_id: TASK_ID }, expectOk: true, expectStatus: 'todo' },
+      { action: 'update_task_status', startStatus: 'backlog', params: { resolved_task_id: TASK_ID, new_status: 'done' }, expectOk: false, expectStatus: 'backlog' },
+      { action: 'update_task_status', startStatus: 'cancelled', params: { resolved_task_id: TASK_ID, new_status: 'done' }, expectOk: false, expectStatus: 'cancelled' },
+    ];
+    for (const nc of nativeCases) {
+      let row: Record<string, any> = {
+        id: TASK_ID,
+        org_id: ORG_ID,
+        project_id: PROJECT_ID,
+        status: nc.startStatus,
+        number: 11,
+        recurrence: null,
+        is_deleted: false,
+      };
+      const mockDb: any = {
+        transaction: async (fn: (tx: any) => Promise<any>) => fn(mockDb),
+        select: () => {
+          let table: unknown;
+          const rows = () => (table === schema.tasks ? [structuredClone(row)] : []);
+          const q: any = {
+            from: (t: unknown) => { table = t; return q; },
+            where: () => q,
+            limit: async () => rows(),
+            for: async () => rows(),
+          };
+          return q;
+        },
+        update: (table: unknown) => ({
+          set: (patch: Record<string, any>) => ({
+            where: () => {
+              if (table === schema.tasks) {
+                row = { ...row, ...patch };
+                return { returning: async () => [structuredClone(row)] };
+              }
+              return { returning: async () => [], then: (yes: any, no: any) => Promise.resolve([]).then(yes, no) };
+            },
+          }),
+        }),
+        insert: () => ({ values: async () => [] }),
+      };
+      const runNative = new Function(
+        'tasks', 'projects', 'agentActions', 'taskActivity', 'eq', 'and',
+        'db', 'orgId', 'userId', 'actionId', 'agentEmployeeId',
+        'isTaskStatus', 'TASK_STATUS_MESSAGE', 'getProjectResolvedConfig',
+        'isValidTransition', 'allowedNextStatuses', 'spawnNextRecurringTaskIfNeeded',
+        'getIO', 'logAuditEvent', 'DEFTY_NAME', 'emitCurrentMessageToSpaceViewers',
+        `${compiledNative}; return runNative`,
+      )(
+        schema.tasks, schema.projects, schema.agentActions, schema.taskActivity, orm.eq, orm.and,
+        mockDb, ORG_ID, HUMAN_USER_ID, 'act-native', null,
+        priorityTools.isTaskStatus, priorityTools.TASK_STATUS_MESSAGE, async () => resolvedConfig,
+        isValidTransition, allowedNextStatuses, async () => ({ created: false, nextTaskId: null }),
+        () => null, async () => {}, 'Defty', async () => {},
+      );
+      const res = await runNative(nc.action, nc.params);
+      assert.equal(res.success, nc.expectOk, `${nc.action} from ${nc.startStatus} expected success=${nc.expectOk}, got ${JSON.stringify(res)}`);
+      assert.equal(row.status, nc.expectStatus);
     }
   });
 });
