@@ -9,6 +9,10 @@
  *   a room of members only they are kept;
  * - retrieveContext with the room's readers leaves out such pages and
  *   decisions, not only org memory.
+ * The room of the delivery an agent is handling binds the same rule on the
+ * server: platform_context, memory_recall and memory_list hold company pages
+ * to that room's readers even when the call leaves the room out or names a
+ * room of members only.
  * Citing a message from the guest's room on an existing company page
  * (wiki_upsert, wiki_update) adds a citation and never moves the page's
  * origin, so the page stays hidden from the guest.
@@ -27,6 +31,9 @@ const mia = randomUUID(), gail = randomUUID(), ada = randomUUID(), employee = ra
 const guestRoom = randomUUID(), memberRoom = randomUUID();
 const guestTrigger = randomUUID(), memberTrigger = randomUUID(), citing = randomUUID();
 const adaSlug = `ada-${run}`;
+// Deliveries to the agent: one in the guest room by column, one naming the
+// guest room only in its payload, one in the members' room.
+const guestEvent = randomUUID(), guestPayloadEvent = randomUUID(), memberEvent = randomUUID();
 
 const keys = ['org-plain', 'org-from-room', 'decision-org', 'decision-room', 'cite-upsert', 'cite-update', 'cite-kept'] as const;
 type Key = typeof keys[number];
@@ -73,6 +80,15 @@ before(async () => {
     await q('INSERT INTO messages (id, org_id, space_id, user_id, content, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, NOW(), NOW())',
       [id, org, spaceId, mia, content]);
   }
+  for (const [id, spaceId, payloadSpaceId, sourceId] of [
+    [guestEvent, guestRoom, null, guestTrigger],
+    [guestPayloadEvent, null, guestRoom, guestTrigger],
+    [memberEvent, memberRoom, null, memberTrigger],
+  ] as const) {
+    await q(`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, payload, idempotency_key)
+      VALUES ($1, $2, $3, 'message.created', 'message', $4, $5, $6::jsonb, $7)`,
+    [id, org, employee, sourceId, spaceId, JSON.stringify(payloadSpaceId ? { space_id: payloadSpaceId } : {}), `guest-agent-${id}`]);
+  }
   // The most trusted page, so a short context list in a members' room keeps it.
   await page('org-plain', 'fact', null, 0.99);
   await page('org-from-room', 'fact', guestRoom);
@@ -90,6 +106,7 @@ after(async () => {
       'DELETE FROM notifications WHERE org_id = $1',
       'DELETE FROM job_queue WHERE org_id = $1',
       'DELETE FROM agent_actions WHERE org_id = $1',
+      'DELETE FROM agent_channel_events WHERE org_id = $1',
       'DELETE FROM wiki_ops_log WHERE org_id = $1',
       'DELETE FROM wiki_page_versions WHERE page_id IN (SELECT id FROM wiki_pages WHERE org_id = $1)',
       'DELETE FROM wiki_citations WHERE org_id = $1',
@@ -108,7 +125,10 @@ after(async () => {
   await closeDb();
 });
 
-const agentCtx = () => ({ org_id: org, employee_id: employee, employee_slug: adaSlug, trust_level: 'autonomous' as const });
+const agentCtx = (channel_event_id?: string) => ({
+  org_id: org, employee_id: employee, employee_slug: adaSlug, trust_level: 'autonomous' as const,
+  ...(channel_event_id ? { channel_event_id } : {}),
+});
 
 /** The fixture keys whose slug appears in `payload`. */
 function found(payload: unknown): Set<Key> {
@@ -190,6 +210,80 @@ describe('an agent answering in a room with a guest', { skip: !url }, () => {
     assertKeys(await ask(guestRoom), ['org-from-room', 'decision-room'], ['org-plain', 'decision-org'], 'guest room readers');
     assertKeys(await ask(memberRoom), ['org-plain', 'decision-org', 'org-from-room', 'decision-room'], [], 'member room readers');
     assertKeys(await ask(undefined), ['org-plain', 'decision-org'], [], 'the member alone');
+  });
+});
+
+describe('an agent handling a delivery from a room with a guest', { skip: !url }, () => {
+  test('platform_context binds the triggering message\'s room when the call leaves it out', async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const { platformContext, _clearPlatformContextCache } = await import('../src/lib/mcp-tools/context.js');
+    const context = async (trigger: { kind: string; space_id?: string; triggering_message_id?: string }, channelEventId?: string) => {
+      _clearPlatformContextCache();
+      return platformContext({ caller_employee_slug: adaSlug, trigger }, agentCtx(channelEventId));
+    };
+    try {
+      const fromMessage = await context({ kind: 'message', triggering_message_id: guestTrigger });
+      assert.ok(!fromMessage.isError, JSON.stringify(fromMessage));
+      assertKeys(found(fromMessage.content[0]!.text), ['org-from-room'], ['org-plain'], 'triggering message only');
+      const packets = JSON.parse(fromMessage.content[0]!.text).context_packets as Array<{ id: string; retrieval_hint: { args_template: Record<string, unknown> } }>;
+      const company = packets.find((packet) => packet.id === 'company_memory');
+      assert.equal(company?.retrieval_hint.args_template.space_id, guestRoom, 'a follow-up company recall keeps the room');
+
+      // The delivery alone binds the room too.
+      const fromDelivery = await context({ kind: 'channel_wake' }, guestEvent);
+      assert.ok(!fromDelivery.isError, JSON.stringify(fromDelivery));
+      assertKeys(found(fromDelivery.content[0]!.text), ['org-from-room'], ['org-plain'], 'delivery only');
+
+      // A call that names another room than the delivery's is refused.
+      for (const trigger of [
+        { kind: 'channel_wake', space_id: memberRoom },
+        { kind: 'message', triggering_message_id: memberTrigger },
+      ]) {
+        const mismatched = await context(trigger, guestEvent);
+        assert.ok(mismatched.isError, `refused: ${JSON.stringify(trigger)}`);
+        assert.ok(!found(mismatched.content[0]!.text).has('org-plain'));
+      }
+
+      // The same call with and without a room never shares a cached answer.
+      const unbound = await platformContext({ caller_employee_slug: adaSlug, trigger: { kind: 'channel_wake' } }, agentCtx());
+      assert.ok(found(unbound.content[0]!.text).has('org-plain'), 'unbound context keeps company pages');
+      const bound = await platformContext({ caller_employee_slug: adaSlug, trigger: { kind: 'channel_wake' } }, agentCtx(guestEvent));
+      assert.ok(!JSON.parse(bound.content[0]!.text)._cache_hit, 'a room-bound call is not served the unbound entry');
+      assert.ok(!found(bound.content[0]!.text).has('org-plain'));
+    } finally {
+      _clearPlatformContextCache();
+    }
+  });
+
+  test('memory_recall holds company pages to the delivery\'s room whatever room it names', async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const { memoryRecall } = await import('../src/lib/mcp-tools/memory.js');
+    const recall = async (channelEventId: string | undefined, space_id?: string) => {
+      const result = await memoryRecall({ caller_employee_slug: adaSlug, query: word, limit: 25, ...(space_id ? { space_id } : {}) }, agentCtx(channelEventId));
+      assert.ok(!result.isError, JSON.stringify(result));
+      return found((result.content[0] as { text: string }).text);
+    };
+    assertKeys(await recall(guestEvent), ['org-from-room'], ['org-plain', 'cite-kept'], 'delivery, no room named');
+    assertKeys(await recall(guestPayloadEvent), ['org-from-room'], ['org-plain', 'cite-kept'], 'delivery room in the payload only');
+    assertKeys(await recall(guestEvent, memberRoom), ['org-from-room'], ['org-plain', 'cite-kept'], 'delivery, members\' room named');
+    assertKeys(await recall(memberEvent), ['org-plain', 'org-from-room', 'cite-kept'], [], 'delivery in the members\' room');
+    assertKeys(await recall(undefined), ['org-plain', 'org-from-room', 'cite-kept'], [], 'no delivery, no room');
+  });
+
+  test('memory_list holds company pages to the delivery\'s room', async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const { memoryList } = await import('../src/lib/mcp-tools/memory.js');
+    const list = async (channelEventId: string | undefined, space_id?: string) => {
+      const result = await memoryList({ caller_employee_slug: adaSlug, limit: 100, ...(space_id ? { space_id } : {}) }, agentCtx(channelEventId));
+      assert.ok(!result.isError, JSON.stringify(result));
+      return found((result.content[0] as { text: string }).text);
+    };
+    assertKeys(await list(guestEvent), ['org-from-room'], ['org-plain', 'cite-kept'], 'delivery in the guest room');
+    assertKeys(await list(guestPayloadEvent), ['org-from-room'], ['org-plain', 'cite-kept'], 'delivery room in the payload only');
+    assertKeys(await list(guestEvent, memberRoom), ['org-from-room'], ['org-plain', 'cite-kept'], 'delivery, members\' room named');
+    assertKeys(await list(undefined, guestRoom), ['org-from-room'], ['org-plain', 'cite-kept'], 'guest room named');
+    assertKeys(await list(memberEvent), ['org-plain', 'org-from-room', 'cite-kept'], [], 'delivery in the members\' room');
+    assertKeys(await list(undefined), ['org-plain', 'org-from-room', 'cite-kept'], [], 'no delivery, no room');
   });
 });
 

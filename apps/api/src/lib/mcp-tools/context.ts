@@ -35,6 +35,7 @@ import { orgPageEveryReaderSeesCondition, retrieveContext, type ContextResult } 
 import { deftyConversationAudience, type DeftyAudience } from '../defty-audience.js';
 import { listTeamSummaries, teamAccessForEmployee } from './team-context.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
+import { resolveChannelEventSpaceId } from './cited-message.js';
 import { readEmployeeModuleDiscovery } from '../module-discovery.js';
 import { loadEmployeeProjectAccess } from './employee-project-access.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-visibility.js';
@@ -146,10 +147,9 @@ function matchesPlatformContextCandidateBoundary(
 
 function buildContextPackets(
   snippets: WikiSnippet[],
-  trigger: TriggerDescriptor | undefined,
+  spaceId: string | null,
   ctx: ToolContext,
 ): ContextPacket[] {
-  const spaceId = trigger?.space_id ?? null;
   const channelItems = spaceId
     ? snippets.filter((snippet) => isChannelSnippet(snippet, spaceId))
     : [];
@@ -189,6 +189,8 @@ function buildContextPackets(
           caller_employee_slug: ctx.employee_slug,
           query: '<query>',
           scope: 'org',
+          // Keeps the room's audience on the company pages a follow-up recall returns.
+          ...(spaceId ? { space_id: spaceId } : {}),
         },
       },
       item_count: companyItems.length,
@@ -275,11 +277,14 @@ function cacheKey(
   projectScope: { unrestricted: boolean; projectIds: string[] },
   projectLifecycleFingerprint: string,
   trigger: TriggerDescriptor | undefined,
+  roomSpaceId: string | undefined,
 ): string {
   const scopeIdentity = projectScope.unrestricted
     ? 'all'
     : hashArgs([...projectScope.projectIds].sort());
-  return `${employeeId}:${scopeIdentity}:${projectLifecycleFingerprint}:${hashArgs(trigger)}`;
+  // The room the answer is for is part of the key: a call bound to a room
+  // never shares an entry with an unbound call or one bound elsewhere.
+  return `${employeeId}:${scopeIdentity}:${projectLifecycleFingerprint}:${hashArgs(trigger)}:${hashArgs(roomSpaceId ?? null)}`;
 }
 
 async function loadProjectLifecycleFingerprint(
@@ -442,6 +447,8 @@ export async function platformContext(
 ): Promise<ToolResult> {
   const trigger = args.trigger;
   let triggerMessageContent = '';
+  let triggerMessageSpaceId: string | null = null;
+  let channelEventSpaceId: string | null = null;
 
   try {
     if (
@@ -475,10 +482,33 @@ export async function platformContext(
       }
 
       triggerMessageContent = message.content;
+      triggerMessageSpaceId = message.space_id;
+    }
+
+    // The room of the delivery being handled binds the answer to its
+    // readers, whatever room the call names or leaves out.
+    channelEventSpaceId = await resolveChannelEventSpaceId(ctx);
+    if (
+      channelEventSpaceId
+      && ((trigger?.space_id && trigger.space_id !== channelEventSpaceId)
+        || (triggerMessageSpaceId && triggerMessageSpaceId !== channelEventSpaceId))
+    ) {
+      return errorResult('The requested space is not the room of the delivery being handled.');
+    }
+    if (
+      channelEventSpaceId
+      && !trigger?.space_id
+      && !triggerMessageSpaceId
+      && !(await employeeCanAccessSpace(ctx.employee_id, ctx.org_id, channelEventSpaceId))
+    ) {
+      return errorResult('You do not have access to the requested space.');
     }
   } catch {
     return errorResult('Unable to validate the requested workspace context.');
   }
+  // The room the context is for: the one named, else the triggering
+  // message's, else the delivery's.
+  const effectiveSpaceId = trigger?.space_id ?? triggerMessageSpaceId ?? channelEventSpaceId ?? undefined;
 
   const projectAccess = await loadEmployeeProjectAccess(ctx).catch(() => null);
   if (!projectAccess?.resolved) {
@@ -501,9 +531,9 @@ export async function platformContext(
   // shown only when every one of them can see it: with a guest in the room,
   // only company pages that came out of the guest's own rooms.
   let roomAudience: DeftyAudience | undefined;
-  if (trigger?.space_id) {
+  if (effectiveSpaceId) {
     try {
-      roomAudience = await deftyConversationAudience(ctx.org_id, trigger.space_id, projectAccess.userId);
+      roomAudience = await deftyConversationAudience(ctx.org_id, effectiveSpaceId, projectAccess.userId);
     } catch {
       return errorResult('Unable to validate the requested workspace context.');
     }
@@ -514,6 +544,7 @@ export async function platformContext(
     projectAccess,
     projectLifecycleFingerprint,
     trigger,
+    effectiveSpaceId,
   )}:${viewer.guest ? 'guest' : 'member'}`;
   const cached = viewer.guest ? undefined : cacheGet(key);
   if (cached) {
@@ -619,7 +650,7 @@ export async function platformContext(
           org_id: ctx.org_id,
           user_id: projectAccess.userId,
           agent_employee_id: ctx.employee_id,
-          space_id: trigger?.space_id ?? undefined,
+          space_id: effectiveSpaceId,
           include_org: true,
           org_readers: roomAudience,
           types: ['wiki'],
@@ -628,7 +659,7 @@ export async function platformContext(
         wikiSnippets = results
           .map(snippetFromContextResult)
           .filter((snippet) =>
-            matchesPlatformContextCandidateBoundary(snippet, ctx.employee_id, trigger?.space_id),
+            matchesPlatformContextCandidateBoundary(snippet, ctx.employee_id, effectiveSpaceId),
           );
         // Also merge the employee's own memory_write rows (user_id IS NULL),
         // which retrieveContext intentionally omits when user_id is supplied.
@@ -653,7 +684,7 @@ export async function platformContext(
               ctx.org_id,
             ),
             created_via: wikiPages.created_via,
-            matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, trigger?.space_id),
+            matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, effectiveSpaceId),
             agent_employee_id: wikiPages.agent_employee_id,
           };
           let ownMemoryRows = await db
@@ -710,7 +741,7 @@ export async function platformContext(
             })),
           );
         }
-        if (trigger?.space_id) {
+        if (effectiveSpaceId) {
           const employeeResults = await retrieveContext({
             query: queryText,
             org_id: ctx.org_id,
@@ -728,9 +759,9 @@ export async function platformContext(
           );
         }
       } else {
-        const noQueryOrderBy = trigger?.space_id
+        const noQueryOrderBy = effectiveSpaceId
           ? [
-              desc(sql<number>`CASE WHEN ${wikiPageMatchesSpaceExpr(ctx.org_id, trigger.space_id)} THEN 1 ELSE 0 END`),
+              desc(sql<number>`CASE WHEN ${wikiPageMatchesSpaceExpr(ctx.org_id, effectiveSpaceId)} THEN 1 ELSE 0 END`),
               desc(wikiPages.confidence),
               desc(wikiPages.updated_at),
             ]
@@ -753,7 +784,7 @@ export async function platformContext(
               ctx.org_id,
             ),
             created_via: wikiPages.created_via,
-            matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, trigger?.space_id),
+            matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, effectiveSpaceId),
             agent_employee_id: wikiPages.agent_employee_id,
           })
           .from(wikiPages)
@@ -765,13 +796,13 @@ export async function platformContext(
               companyPageHold,
               or(
                 eq(wikiPages.scope, 'org'),
-                trigger?.space_id
+                effectiveSpaceId
                   ? or(
                       and(
                         eq(wikiPages.scope, 'space'),
-                        eq(wikiPages.space_id, trigger.space_id),
+                        eq(wikiPages.space_id, effectiveSpaceId),
                       ),
-                      eq(wikiPages.origin_space_id, trigger.space_id),
+                      eq(wikiPages.origin_space_id, effectiveSpaceId),
                     )
                   : undefined,
                 and(
@@ -860,7 +891,7 @@ export async function platformContext(
       teams: teamSummaries,
       ...moduleDiscovery,
       relevant_wiki_snippets: wikiSnippets,
-      context_packets: buildContextPackets(wikiSnippets, trigger, ctx),
+      context_packets: buildContextPackets(wikiSnippets, effectiveSpaceId ?? null, ctx),
       trigger_context: trigger ?? null,
       native_mentions: { enabled: nativeMentionsEnabled(), usage: NATIVE_MENTION_AGENT_GUIDANCE },
       _cache_hit: false,

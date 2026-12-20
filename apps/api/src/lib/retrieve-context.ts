@@ -1358,7 +1358,7 @@ export async function retrieveContextWithDiagnostics(
   // 4. The branches that do not rank by vector start now, while the
   //    embedding is on its way; each returns its own array.
   const memoryBranch = types.includes('memory')
-    ? read(() => fetchMemory(org_id, user_id, conversation_id, forIlike, words, limit, readers))
+    ? read(() => fetchMemory(org_id, user_id, conversation_id, forIlike, words, limit, org_readers))
     : Promise.resolve([]);
 
   // 5. Notes branch, which reads documents (F15): with user_id, the

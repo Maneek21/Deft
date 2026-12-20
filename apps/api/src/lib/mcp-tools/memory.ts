@@ -22,7 +22,8 @@ import {
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { invalidatePlatformContextCacheFor } from './context.js';
-import { deftyConversationAudience, type DeftyAudience } from '../defty-audience.js';
+import { wikiPageVisibleToAudienceSql, type DeftyAudience } from '../defty-audience.js';
+import { resolveChannelEventSpaceId, roomAudienceForSpaces } from './cited-message.js';
 import {
   orgPageEveryReaderSeesCondition,
   retrieveContext,
@@ -92,6 +93,12 @@ function recalledRoomPagesCondition(input: {
     or(eq(wikiPages.space_id, input.spaceId), input.includeOrg ? roomPageEveryReaderOpensCondition(input.readers) : undefined),
     retrievedWikiAudienceCondition(input.orgId, input.employeeUserId, input.spaceId, input.employeeId),
   );
+}
+
+/** Holds room (scope 'space') pages to those everyone who can read the room can see; undefined with no room. */
+function roomPageEveryReaderSeesCondition(audience: DeftyAudience | undefined) {
+  if (!audience) return undefined;
+  return sql`(${wikiPages.scope} IS DISTINCT FROM 'space' OR ${wikiPageVisibleToAudienceSql(audience)})`;
 }
 
 function wikiMatchedSpaceIdExpr(orgId: string, spaceId: string | undefined) {
@@ -164,12 +171,13 @@ export async function memoryRecall(
     if (spaceId && !(await canEmployeeSeeSpace(spaceId, ctx.org_id, ctx.employee_id))) {
       return errorResult(`memory_recall: employee cannot access space ${spaceId}`);
     }
-    // Everyone who can read the room the answer goes to. A company page comes
+    // Everyone who can read the room the answer goes to: the room named and
+    // the room of the delivery being handled, both. A company page comes
     // back only when every one of them can see it (with a guest in the room,
-    // only company pages from the guest's own rooms), whatever the scope.
-    const audience = spaceId
-      ? await deftyConversationAudience(ctx.org_id, spaceId, employee.user_id)
-      : undefined;
+    // only company pages from the guest's own rooms), whatever the scope, so
+    // naming another room cannot step out of the delivery's room.
+    const channelEventSpaceId = await resolveChannelEventSpaceId(ctx);
+    const audience = await roomAudienceForSpaces(ctx.org_id, [spaceId, channelEventSpaceId], employee.user_id);
     const companyPageHold = orgPageEveryReaderSeesCondition(audience);
     const retrievalScope = and(wikiRetrievalScopeCondition(ctx.org_id, spaceId, includeOrg), companyPageHold);
     const readers = scope === 'all' ? audience : undefined;
@@ -773,6 +781,8 @@ export type MemoryListArgs = {
   caller_employee_slug: string;
   type?: string;
   limit?: number;
+  /** Not in the tool's schema; honoured when a runtime sends it. */
+  space_id?: string;
 };
 
 export async function memoryList(
@@ -790,11 +800,21 @@ export async function memoryList(
     if (!employee?.user_id) {
       return errorResult('memory_list: employee shadow user not found');
     }
+    const spaceId = typeof args.space_id === 'string' ? args.space_id.trim() || undefined : undefined;
+    if (spaceId && !(await canEmployeeSeeSpace(spaceId, ctx.org_id, ctx.employee_id))) {
+      return errorResult(`memory_list: employee cannot access space ${spaceId}`);
+    }
+    // Inside a room (the delivery's, or one named), the list holds company
+    // and room pages to what everyone who can read that room can see.
+    const channelEventSpaceId = await resolveChannelEventSpaceId(ctx);
+    const audience = await roomAudienceForSpaces(ctx.org_id, [spaceId, channelEventSpaceId], employee.user_id);
     const conditions = [
       eq(wikiPages.org_id, ctx.org_id),
       eq(wikiPages.is_deleted, false),
       employeeMcpWikiVisibilityCondition(ctx.employee_id, employee.user_id, ctx.org_id),
       wikiScopeCondition('all', ctx.employee_id),
+      orgPageEveryReaderSeesCondition(audience),
+      roomPageEveryReaderSeesCondition(audience),
     ];
     if (args.type && VALID_TYPES.has(args.type)) {
       conditions.push(eq(wikiPages.type, args.type as 'fact'));

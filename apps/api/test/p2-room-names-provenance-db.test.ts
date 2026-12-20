@@ -457,6 +457,14 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
        VALUES ($1, $2, $3, $4, 'related', NOW())`,
       [randomUUID(), orgId, privOriginPageId, privSpaceOnlyPageId],
     );
+    // Links both ways between the guest-readable org page and the private
+    // room's page, which the guest cannot open: the guest's link views must
+    // drop both, while a member of the private room sees both.
+    await c.query(
+      `INSERT INTO wiki_links (id, org_id, source_page_id, target_page_id, context, created_at)
+       VALUES ($1, $3, $4, $5, 'related', NOW()), ($2, $3, $5, $4, 'related', NOW())`,
+      [randomUUID(), randomUUID(), orgId, guestPrivAuthorPageId, privSpaceOnlyPageId],
+    );
 
     // Ops log rows:
     // (a) create log embedding mixed readable public space_id + private origin_space_id/origin_space_name + private source_message_id
@@ -699,6 +707,18 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
       assert.equal(guestPageInList.origin_message_id, null, 'guest GET /api/wiki origin_message_id must be null');
       assert.equal(guestPageInList.link_count, 0, 'guest GET /api/wiki link_count must exclude hidden pages');
 
+      // The same page's links are real: a member of the private room sees both.
+      const listPrivForGuestPage = await reqJson(app, privMember, 'GET', '/api/wiki?limit=50');
+      assert.equal(listPrivForGuestPage.status, 200);
+      assert.equal(
+        listPrivForGuestPage.json.pages.find((p: any) => p.id === guestPrivAuthorPageId)?.link_count, 2,
+        'private-room member sees both links of the guest-readable page',
+      );
+      const privSlugForGuestPage = await reqJson(app, privMember, 'GET', `/api/wiki/${guestPrivAuthorSlug}`);
+      assert.equal(privSlugForGuestPage.status, 200);
+      assert.equal(privSlugForGuestPage.json.linked_pages.length, 1, 'private-room member sees the outgoing link');
+      assert.equal(privSlugForGuestPage.json.backlinks.length, 1, 'private-room member sees the incoming link');
+
       assert.equal((await reqJson(app, guest, 'GET', `/api/wiki/${privOriginSlug}`)).status, 404, 'guest cannot open unrelated private-origin org page');
       assert.equal((await reqJson(app, guest, 'GET', `/api/wiki/${pubOriginSlug}`)).status, 404, 'guest cannot open unrelated public-origin org page');
 
@@ -710,6 +730,9 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
       assert.equal(guestSlugRes.json.origin_space_id, guestSpaceId);
       assert.equal(guestSlugRes.json.origin_message_id, null);
       assert.equal(guestSlugRes.json.citations.length, 0, 'guest slug citations must exclude private citation');
+      assert.equal(guestSlugRes.json.linked_pages.length, 0, 'guest slug linked_pages must exclude the private room page');
+      assert.equal(guestSlugRes.json.backlinks.length, 0, 'guest slug backlinks must exclude the private room page');
+      assert.ok(!guestSlugRes.text.includes(privSpaceOnlyPageId), 'guest slug leaked the private room page');
 
       const exportGuest = await reqJson(app, guest, 'GET', '/api/wiki/export?format=json');
       assert.equal(exportGuest.status, 200, 'guest GET /api/wiki/export status');
@@ -909,7 +932,7 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
 
       const statsPriv = await reqJson(app, privMember, 'GET', '/api/wiki/stats');
       assert.equal(statsPriv.status, 200);
-      assert.equal(statsPriv.json.total_links, 1);
+      assert.equal(statsPriv.json.total_links, 3);
 
       const deftyPriv = await executeToolCall('search_knowledge', { query: `tokenrunway${run}` }, orgId, privMember.id);
       const deftyPrivHit = (deftyPriv.result as any[]).find((k) => k.id === privOriginPageId);

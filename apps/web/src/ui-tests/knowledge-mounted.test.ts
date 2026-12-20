@@ -70,7 +70,9 @@ const PAGES = TYPES.map((type, i) => ({
   id: `w${i}`, type, scope: 'org', title: ['Pricing principles', 'Beacon architecture', 'Launch plan', 'How we ship', 'Plain words', 'Status board', 'Office days', 'Support hours'][i],
   slug: `page-${i}`, summary: 'What the team agreed and where it applies, in enough words to need a second line on a phone.',
   confidence: [0.92, 0.6, 1, 0.3, 0.9, 0.85, 0.79, 0.8][i], tags: [], version: 1, space_id: null, created_via: 'memory_extract',
-  created_at: '2026-12-01T09:00:00Z', updated_at: '2026-12-12T09:00:00Z', link_count: 3,
+  // Edited two days before the run, so the row always reads "2d ago" (a
+  // fixed date reads as a plain date once it is a week old).
+  created_at: '2026-12-01T09:00:00Z', updated_at: new Date(Date.now() - 2 * 86_400_000).toISOString(), link_count: 3,
 }));
 const DETAIL = { ...PAGES[1], content: 'The service keeps one queue.', linked_pages: [], backlinks: [], citations: [] };
 const GRAPH = {
