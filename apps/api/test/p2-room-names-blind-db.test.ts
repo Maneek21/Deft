@@ -124,7 +124,8 @@ test('blind D-003 provenance and 027 reference boundary attacks', { skip: !canRu
     const deletedDecision = await page('deleted decision', { is_deleted: true });
     const foreignDecision = await page('foreign decision', {}, foreignOrg);
     const nonDecision = await page('not a decision', { type: 'fact' });
-    const friendPage = await page('shared author', { user_id: friend, origin_user_id: friend });
+    const friendPage = await page('shared author', { origin_space_id: sharedRoom, user_id: friend, origin_user_id: friend });
+    const sharedRoomHiddenAuthor = await page('shared room hidden author', { origin_space_id: sharedRoom, user_id: insider, origin_user_id: insider });
     // MCP wiki_search excludes decision rows. Mirror every adversarial origin
     // as a fact so its redaction assertions exercise provenance, not an empty lane.
     for (const source of [privateOrigin, archivedOrigin, publicOrigin, forged, foreign, foreignForged]) {
@@ -196,10 +197,16 @@ test('blind D-003 provenance and 027 reference boundary attacks', { skip: !canRu
       assert.equal(mixedLog.details.origin_space_name, null);
       assert.equal(mixedLog.details.source_message_id, null);
     });
-    for (const path of ['/api/wiki?limit=100', '/api/wiki/graph', '/api/wiki/export', `/api/wiki/blind-${privateOrigin}`,
-      `/api/wiki/blind-${publicOrigin}`, '/api/decisions?limit=100', `/api/spaces/knowledge/search?q=${term}`]) {
+    for (const path of ['/api/wiki?limit=100', '/api/wiki/graph', '/api/wiki/export', `/api/wiki/blind-${mixed}`,
+      '/api/decisions?limit=100', `/api/spaces/knowledge/search?q=${term}`]) {
       await t.test(`guest provenance and person redaction through ${path}`, async () => {
         absent(await request(guest, 'guest', path), [...hiddenProvenance, publicRoom, publicMessage, insider, hiddenName, hiddenAvatar], path);
+      });
+    }
+    for (const unrelated of [privateOrigin, publicOrigin]) {
+      await t.test(`guest cannot open unrelated org page /api/wiki/blind-${unrelated}`, async () => {
+        const res = await request(guest, 'guest', `/api/wiki/blind-${unrelated}`, 404);
+        absent(res, [...hiddenProvenance, publicRoom, publicMessage, insider, hiddenName, hiddenAvatar], `unrelated ${unrelated}`);
       });
     }
     await t.test('direct knowledge room URLs cannot bypass private/archived/guest boundaries', async () => {
@@ -210,10 +217,11 @@ test('blind D-003 provenance and 027 reference boundary attacks', { skip: !canRu
     await t.test('guest room and author fields depend on current shared rooms; system remains visible', async () => {
       const result = await request(guest, 'guest', '/api/knowledge?limit=100');
       absent(result, [...hiddenProvenance, publicRoom, publicMessage, insider, hiddenName, hiddenAvatar], 'guest knowledge');
-      const hidden = result.entries.find((r: any) => r.id === privateOrigin);
+      assert.equal(result.entries.find((r: any) => r.id === privateOrigin), undefined, 'unrelated org page stays hidden from guest');
+      const hidden = result.entries.find((r: any) => r.id === sharedRoomHiddenAuthor);
       assert.ok(hidden); assert.equal(hidden.author_name, null); assert.equal(hidden.origin_user_id, null); assert.equal(hidden.created_by, null);
       const shared = result.entries.find((r: any) => r.id === friendPage);
-      assert.equal(shared.created_by, friend); assert.equal(shared.author_name, `Person-${friend}`);
+      assert.ok(shared); assert.equal(shared.created_by, friend); assert.equal(shared.author_name, `Person-${friend}`);
       const logs = await request(guest, 'guest', '/api/wiki/log');
       absent(logs, [insider, hiddenName, hiddenAvatar], 'guest ops');
       assert.ok(logs.entries.some((r: any) => r.performed_by === 'system'));
@@ -286,7 +294,7 @@ test('blind D-003 provenance and 027 reference boundary attacks', { skip: !canRu
     })));
     const context = `DENORMALIZED-PRIVATE-${uuid()}`;
     await db.insert(crossReferences).values([
-      ...[publicOrigin, privateDecision, personalDecision, deletedDecision, foreignDecision, nonDecision].map(source_id => ({
+      ...[publicOrigin, sharedRoomHiddenAuthor, privateDecision, personalDecision, deletedDecision, foreignDecision, nonDecision].map(source_id => ({
         id: uuid(), org_id: org, source_type: 'decision', source_id, target_type: 'task', target_id: visibleTask,
         created_by: insider, context,
       })),
@@ -296,15 +304,20 @@ test('blind D-003 provenance and 027 reference boundary attacks', { skip: !canRu
       })),
     ]);
     await t.test('027 task references omit hidden/deleted/foreign/non-decision sources and stored context', async () => {
-      for (const [id, role] of [[owner, 'owner'], [guest, 'guest']] as const) {
-        const result = await request(id, role, `/api/tasks/${visibleTask}/references`);
-        assert.deepEqual(result.references.map((r: any) => r.source_id), [publicOrigin]);
-        assert.equal(result.references[0].context, null);
-        absent(result, [context, privateDecision, personalDecision, deletedDecision, foreignDecision, nonDecision], 'task refs');
-        if (role === 'guest') { assert.equal(result.references[0].author_name, null); assert.equal(result.references[0].author_avatar, null); }
-      }
+      const ownerResult = await request(owner, 'owner', `/api/tasks/${visibleTask}/references`);
+      assert.deepEqual(new Set(ownerResult.references.map((r: any) => r.source_id)), new Set([publicOrigin, sharedRoomHiddenAuthor]));
+      for (const ref of ownerResult.references) assert.equal(ref.context, null);
+      absent(ownerResult, [context, privateDecision, personalDecision, deletedDecision, foreignDecision, nonDecision], 'owner task refs');
+
+      const guestResult = await request(guest, 'guest', `/api/tasks/${visibleTask}/references`);
+      assert.deepEqual(guestResult.references.map((r: any) => r.source_id), [sharedRoomHiddenAuthor]);
+      assert.equal(guestResult.references[0].context, null);
+      assert.equal(guestResult.references[0].author_name, null);
+      assert.equal(guestResult.references[0].author_avatar, null);
+      absent(guestResult, [context, publicOrigin, privateDecision, personalDecision, deletedDecision, foreignDecision, nonDecision], 'guest task refs');
+
       const joined = await request(insider, 'member', `/api/tasks/${visibleTask}/references`);
-      assert.deepEqual(new Set(joined.references.map((r: any) => r.source_id)), new Set([publicOrigin, privateDecision, personalDecision]));
+      assert.deepEqual(new Set(joined.references.map((r: any) => r.source_id)), new Set([publicOrigin, sharedRoomHiddenAuthor, privateDecision, personalDecision]));
     });
     await t.test('027 decision references enforce task and project lifecycle; invalid sources 404', async () => {
       const refs = await request(owner, 'owner', `/api/decisions/${publicOrigin}/references`);
