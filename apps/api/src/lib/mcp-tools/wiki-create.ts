@@ -873,13 +873,26 @@ export async function executeWikiUpdate(
           update.space_id = spaceId;
           changedFields.push('space_id');
           // A page leaving its room keeps that room as where it came from
-          // (as memory_update's promotion does). Only the page's own room,
-          // and only when it leaves rooms altogether: a move to another room
-          // keeps no origin, and a source message never fills an empty
-          // origin (below).
+          // (as memory_update's promotion does). When a page moves into a
+          // different room, clear any prior room's origin and source message
+          // so the old room's guests cannot later inherit the new room's
+          // content; a source message never fills an empty origin (below).
           if (spaceId === null && existingPage.space_id && !existingPage.origin_space_id) {
             update.origin_space_id = existingPage.space_id;
             changedFields.push('origin_space_id');
+          } else if (spaceId !== null) {
+            if (existingPage.origin_space_id && existingPage.origin_space_id !== spaceId) {
+              update.origin_space_id = null;
+              changedFields.push('origin_space_id');
+            }
+            if (
+              existingPage.origin_message_id
+              && ((existingPage.space_id && existingPage.space_id !== spaceId)
+                || (existingPage.origin_space_id && existingPage.origin_space_id !== spaceId))
+            ) {
+              update.origin_message_id = null;
+              changedFields.push('origin_message_id');
+            }
           }
         }
       }
