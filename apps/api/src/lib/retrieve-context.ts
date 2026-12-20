@@ -32,7 +32,8 @@ import {
   type ModuleReadDiagnostic,
 } from './resource-search-service.js';
 import { isAgentToolDisabled } from './agent-tool-policy.js';
-import { wikiPageVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
+import { orgAgentMemoryVisibleToAudienceSql, wikiPageVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
+import { orgAgentMemoryReadableSql } from './guest-org-memory.js';
 import { emailKnowledgeAudienceCondition, EMAIL_KNOWLEDGE_ORIGIN } from './email-knowledge-visibility.js';
 
 // ─── Public types ─────────────────────────────────────────────────────────────
@@ -893,10 +894,12 @@ async function fetchMemory(
   forIlike: string,
   words: string[],
   limit: number,
+  readers?: DeftyAudience,
 ): Promise<ContextResult[]> {
   try {
     // Build scope conditions.
-    // Always include org-level memories for this org.
+    // Org-level memories for this org, unless the asker (or anyone else who
+    // reads the answer) has the limited view: a guest reads no org memory.
     //
     // PERF HAZARD: agent_memory has no index on (org_id, scope), so org-scope
     // reads are full-table scans. Acceptable while the table is small, but a
@@ -907,6 +910,8 @@ async function fetchMemory(
       and(
         eq(agentMemory.scope, 'org'),
         eq(agentMemory.org_id, org_id),
+        user_id ? orgAgentMemoryReadableSql(user_id, org_id) : undefined,
+        orgAgentMemoryVisibleToAudienceSql(readers),
       ),
     ];
 
@@ -1321,7 +1326,7 @@ export async function retrieveContextWithDiagnostics(
   // 4. The branches that do not rank by vector start now, while the
   //    embedding is on its way; each returns its own array.
   const memoryBranch = types.includes('memory')
-    ? read(() => fetchMemory(org_id, user_id, conversation_id, forIlike, words, limit))
+    ? read(() => fetchMemory(org_id, user_id, conversation_id, forIlike, words, limit, readers))
     : Promise.resolve([]);
 
   // 5. Notes branch, which reads documents (F15): with user_id, the

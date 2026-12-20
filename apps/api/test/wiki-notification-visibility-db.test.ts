@@ -237,9 +237,12 @@ for (const format of ['legacy-link', 'metadata'] as const) {
       const pageId = randomUUID(), noticeId = randomUUID(), slug = `wiki-notice-${randomUUID()}`;
       const canary = `CANARY-WIKI-${noticeId}`;
       await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING', [randomUUID(), room, viewer]);
-      await q(`INSERT INTO wiki_pages(id,org_id,scope,space_id,user_id,type,title,slug,content,created_via)
-        VALUES($1,$2,$3,$4,NULL,'fact',$5,$6,'Wiki source','manual')`,
-      [pageId, orgId, spaceScoped ? 'space' : 'org', spaceScoped ? room : null, canary, slug]);
+      // A guest reads a company page only when it came out of one of their
+      // rooms, so the guest's org page names the room it came from.
+      await q(`INSERT INTO wiki_pages(id,org_id,scope,space_id,origin_space_id,user_id,type,title,slug,content,created_via)
+        VALUES($1,$2,$3,$4,$5,NULL,'fact',$6,$7,'Wiki source','manual')`,
+      [pageId, orgId, spaceScoped ? 'space' : 'org', spaceScoped ? room : null,
+        transition === 'guest-org-revoked' ? room : null, canary, slug]);
       const { rows: [notice] } = await q(`INSERT INTO notifications(id,org_id,user_id,type,title,body,link,metadata)
         VALUES($1,$2,$3,'wiki_update',$4,$4,$5,$6) RETURNING *`,
       [noticeId, orgId, viewer, canary, `/knowledge?slug=${slug}`, JSON.stringify(format === 'metadata' ? { wiki_page_id: pageId } : {})]);
