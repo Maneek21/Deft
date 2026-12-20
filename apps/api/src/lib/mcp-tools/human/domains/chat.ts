@@ -92,7 +92,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
   if (isMessageTooLong(args.content)) return errorResult(MESSAGE_TOO_LONG_ERROR);
   const rawContent = typeof args.content === 'string' ? args.content.trim() : '';
   if (!rawContent) return errorResult('message_post requires content');
-  const result = await withIdempotency('message_post', args, ctx, async () => {
+  const result = await withIdempotency('message_post', args, ctx, async (saveReceipt) => {
     if (!(await userCanSeeSpace(ctx, spaceId))) return errorResult('message_post: space not found or not visible to user');
     if (!(await userIsSpaceMember(ctx, spaceId))) return errorResult('message_post: user is not a member of this space');
     let parentId: string | null = null;
@@ -114,14 +114,16 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
     };
     const deftyWake = await planDeftyWake(deftyWakeInput);
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;
-    const row = await db.transaction(async tx => {
+    const { row, receipt } = await db.transaction(async tx => {
       const [inserted] = await tx.insert(messages).values({
         org_id: ctx.org_id, space_id: spaceId, user_id: ctx.user_id, content, parent_id: parentId,
       }).returning();
       await enqueueNativeMentionPublication(tx, { orgId: ctx.org_id, userId: ctx.user_id },
         { kind: 'message', id: inserted!.id }, content);
       deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: inserted!.id });
-      return inserted;
+      const receipt = textResult({ id: inserted!.id });
+      await saveReceipt(tx, receipt);
+      return { row: inserted, receipt };
     });
     await finishDeftyWake(deftyWakeOutcome, { ...deftyWakeInput, messageId: row!.id });
     await dispatchAgentEmployeeMessage({
@@ -133,7 +135,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
       mentionedUserIds: deftyWakeInput.mentionedUserIds,
       parentId,
     });
-    return textResult({ id: row!.id });
+    return receipt;
   });
   return currentMessageWriteResult(result, ctx);
 }
@@ -158,7 +160,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
   const rawContent = typeof args.content === 'string' ? args.content.trim() : '';
   if (!rawContent) return errorResult('send_message requires content');
 
-  const result = await withIdempotency('send_message', args, ctx, async () => {
+  const result = await withIdempotency('send_message', args, ctx, async (saveReceipt) => {
     // Same mention normalisation as the web route, before any write (including
     // creating a DM space), storage and the wake decision.
     const content = await normalizeChatMentions(ctx.org_id, rawContent);
@@ -221,14 +223,24 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
     };
     const deftyWake = await planDeftyWake(deftyWakeInput);
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;
-    const row = await db.transaction(async tx => {
+    const { row, receipt } = await db.transaction(async tx => {
       const [inserted] = await tx.insert(messages).values({
         org_id: ctx.org_id, space_id: spaceId!, user_id: ctx.user_id, content, parent_id: parentId,
       }).returning();
       await enqueueNativeMentionPublication(tx, { orgId: ctx.org_id, userId: ctx.user_id },
         { kind: 'message', id: inserted!.id }, content);
       deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: inserted!.id });
-      return inserted;
+      const receipt = textResult({
+        id: inserted!.id,
+        target_kind: targetKind,
+        target_user_id: targetUser?.id ?? null,
+        target_user_name: targetUser?.name ?? null,
+        target_user_email: targetUser?.email ?? null,
+        space_name: spaceName,
+        url: `/chat?space=${encodeURIComponent(spaceId!)}&message=${encodeURIComponent(inserted!.id)}`,
+      });
+      await saveReceipt(tx, receipt);
+      return { row: inserted, receipt };
     });
     await finishDeftyWake(deftyWakeOutcome, { ...deftyWakeInput, messageId: row!.id });
 
@@ -242,15 +254,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       parentId,
     });
 
-    return textResult({
-      id: row!.id,
-      target_kind: targetKind,
-      target_user_id: targetUser?.id ?? null,
-      target_user_name: targetUser?.name ?? null,
-      target_user_email: targetUser?.email ?? null,
-      space_name: spaceName,
-      url: `/chat?space=${encodeURIComponent(spaceId!)}&message=${encodeURIComponent(row!.id)}`,
-    });
+    return receipt;
   });
   return currentMessageWriteResult(result, ctx);
 }

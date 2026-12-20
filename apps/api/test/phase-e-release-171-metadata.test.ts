@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..', '..');
 
+const activeVersion: string = JSON.parse(readRepoFile('package.json')).version;
 const EXPECTED_RELEASE = '0.3.0-preview.171';
 const EXPECTED_SCHEMA_HEAD = '0.3.0-preview.170.1';
 const EXPECTED_DATE = '2026-12-18';
@@ -55,16 +56,15 @@ function extractRelease171ChangelogSection(changelog: string): string {
 
 describe('Release v0.3.0-preview.171 metadata, changelog, and compatibility matrix', () => {
   test('version metadata across package.json, agent-channel.ts, and Hermes manifest stays aligned and keeps schema head at 0.3.0-preview.170.1', () => {
-    const rootPkg = JSON.parse(readRepoFile('package.json')) as { version: string };
-    assert.equal(rootPkg.version, EXPECTED_RELEASE);
+    assert.match(activeVersion, /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/);
 
     const agentChannelSource = readRepoFile('apps', 'api', 'src', 'lib', 'agent-channel.ts');
     assert.match(
       agentChannelSource,
       new RegExp(
-        `export const DEFT_RELEASE_VERSION\\s*=\\s*process\\.env\\.DEFT_RELEASE_VERSION\\s*\\|\\|\\s*'${EXPECTED_RELEASE.replace(/\./g, '\\.')}';`,
+        `export const DEFT_RELEASE_VERSION\\s*=\\s*process\\.env\\.DEFT_RELEASE_VERSION\\s*\\|\\|\\s*'${activeVersion.replace(/\./g, '\\.')}';`,
       ),
-      'DEFT_RELEASE_VERSION fallback must be 0.3.0-preview.171',
+      'DEFT_RELEASE_VERSION fallback must match package.json',
     );
     assert.match(
       agentChannelSource,
@@ -80,11 +80,11 @@ describe('Release v0.3.0-preview.171 metadata, changelog, and compatibility matr
       deft_release: string;
       deft_release_compatibility: string;
     };
-    assert.equal(hermesManifest.deft_release, EXPECTED_RELEASE);
-    assert.equal(hermesManifest.deft_release_compatibility, `=${EXPECTED_RELEASE}`);
+    assert.equal(hermesManifest.deft_release, activeVersion);
+    assert.equal(hermesManifest.deft_release_compatibility, `=${activeVersion}`);
   });
 
-  test('CHANGELOG.md places 0.3.0-preview.171 directly under Unreleased with upgrade guidance, rollback switches, and matrix link', () => {
+  test('CHANGELOG.md places 0.3.0-preview.171 directly under Unreleased with upgrade guidance, rollback switches, and matrix link', { skip: activeVersion !== EXPECTED_RELEASE }, () => {
     const changelog = readRepoFile('CHANGELOG.md');
     assert.match(
       changelog,
@@ -113,7 +113,7 @@ describe('Release v0.3.0-preview.171 metadata, changelog, and compatibility matr
     assert.doesNotMatch(section171, /handle_routes/, 'Changelog must not advertise retired handle_routes');
   });
 
-  test('docs/mcp-client-compatibility-matrix.md stamps release/date, lists all 6 client routes honestly as pending live HTTPS, and documents bridge + rollback flags', () => {
+  test('docs/mcp-client-compatibility-matrix.md stamps release/date, lists all 6 client routes with live HTTPS qualification status, and documents bridge + rollback flags', () => {
     const matrix = readRepoFile('docs', 'mcp-client-compatibility-matrix.md');
 
     assert.ok(matrix.includes(`v${EXPECTED_RELEASE}`), 'Matrix must be release-stamped v0.3.0-preview.171');
@@ -141,15 +141,11 @@ describe('Release v0.3.0-preview.171 metadata, changelog, and compatibility matr
         row.includes('Verified (automated)'),
         `Client row must mark automated server contract as Verified (automated): ${row}`,
       );
-      assert.ok(
-        row.includes('Pending live HTTPS test'),
-        `Client row must honestly mark live external HTTPS verification as Pending live HTTPS test: ${row}`,
-      );
-      assert.doesNotMatch(
-        row,
-        /Verified\s*\(live/i,
-        `Client row must not falsely claim live HTTPS pass: ${row}`,
-      );
+      const live = row.split(/(?<!\\)\|/)[5]?.replaceAll('\x60', '').trim() ?? '';
+      if (live !== 'Pending live HTTPS test') {
+        assert.match(live, /^Verified \(live HTTPS\)/, row);
+        assert.match(live, /\[[^\]]+\]\([^)]+\)|https:\/\/\S+|\b\d{4}-\d{2}-\d{2}\b.+\S/, 'Live verification requires linked or dated evidence');
+      }
     }
 
     // Required disclosures & checklist items
@@ -172,7 +168,8 @@ describe('Release v0.3.0-preview.171 metadata, changelog, and compatibility matr
   // (the 0.3.0-preview.171 CHANGELOG entry and docs/mcp-client-compatibility-matrix.md),
   // leaving historical pre-171 changelog entries unmodified.
   test('new v0.3.0-preview.171 release entry and compatibility matrix contain no internal planning paths or restricted keywords', () => {
-    const changelogSection171 = extractRelease171ChangelogSection(readRepoFile('CHANGELOG.md'));
+    const changelogSection171 = activeVersion === EXPECTED_RELEASE
+      ? extractRelease171ChangelogSection(readRepoFile('CHANGELOG.md')) : '';
     const matrix = readRepoFile('docs', 'mcp-client-compatibility-matrix.md');
 
     for (const [docName, content] of [

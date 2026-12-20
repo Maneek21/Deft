@@ -2336,6 +2336,38 @@ test('concurrent bridge polls grant one active claim per event', async () => {
   assert.ok(claims[0].claim_token);
 });
 
+test('renewal decodes UTC dates and competing status cannot reopen a terminal ack', async () => {
+  for (const outcome of ['completed', 'failed']) {
+    const event = await publishMessageEvent(`renew-race-${crypto.randomUUID()}`);
+    const claim = await claimChannelEvent(event.id);
+    const renewed = await renewAgentChannelEventLease({
+      principal: { org_id: orgId, employee_id: employeeId, employee_slug: employeeSlug, runtime_kind: 'hermes', trust_level: 'autonomous' },
+      eventId: event.id, claimToken: claim.claim_token, leaseMs: 120_000, signal: 'approval_pending',
+    });
+    assert.ok(renewed?.lease_expires_at instanceof Date);
+    assert.ok(Math.abs(renewed.lease_expires_at.getTime() - Date.now() - 120_000) < 10_000);
+    for (const date of [renewed.created_at, renewed.updated_at, renewed.delivered_at, renewed.claimed_at, renewed.acked_at]) {
+      assert.ok(date instanceof Date && Number.isFinite(date.getTime()));
+    }
+    const post = (path: string, state: string) => app.request(`/api/agent-channel/v1/${path}`, {
+      method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ event_id: event.id, claim_token: claim.claim_token, state }),
+    });
+    const progress = await post('status', 'working');
+    assert.equal(progress.status, 200, await progress.text());
+    const [pending] = await db.select().from(agentChannelEvents).where(eq(agentChannelEvents.id, event.id));
+    assert.equal(pending?.status, 'approval_pending');
+    const [status, ack] = await Promise.all([post('status', 'working'), post('ack', outcome)]);
+    assert.ok([200, 409].includes(status.status));
+    assert.equal(ack.status, 200, await ack.text());
+    assert.equal((await post('status', 'working')).status, 409);
+    const [terminal] = await db.select().from(agentChannelEvents).where(eq(agentChannelEvents.id, event.id));
+    assert.equal(terminal?.status, outcome);
+    assert.equal(terminal?.claim_token, null);
+    assert.equal(terminal?.lease_expires_at, null);
+  }
+});
+
 test('expired owners are fenced after another worker reclaims the event', async () => {
   const event = await publishMessageEvent(`agent-channel-fencing-${crypto.randomUUID()}`);
   const first = await claimChannelEvent(event.id, 'fencing-first');
@@ -2373,7 +2405,7 @@ test('expired owners are fenced after another worker reclaims the event', async 
   assert.equal(recorded?.work_outcome, 'needs_human');
   assert.match(recorded?.outcome_detail ?? '', /account owner/);
   assert.ok(recorded?.outcome_at);
-  assert.equal(recorded?.claim_token, second.claim_token);
+  assert.equal(recorded?.claim_token, null);
   assert.equal(recorded?.lease_expires_at, null);
 });
 

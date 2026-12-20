@@ -343,7 +343,7 @@ test('older capability manifests remain valid without optional arrays', async ()
     ['integrations/hermes/deft-platform/readiness.py', ',accepted_event_terminal_reconciliation_v1'],
   ]) {
     const target = join(root, file);
-    const source = await readFile(target, 'utf8');
+    const source = (await readFile(target, 'utf8')).replace(/\r?\n/g, '\n');
     assert.ok(source.includes(line));
     await writeFile(target, source.replace(line, ''));
   }

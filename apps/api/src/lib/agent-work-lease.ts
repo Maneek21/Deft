@@ -1,3 +1,4 @@
+import { parsePgTimestampUtc } from './pg-timestamp-utc.js';
 /**
  * Unified Work Lease Coordination (Phase C / WP4).
  *
@@ -143,17 +144,6 @@ function resultRows(result: unknown): Array<Record<string, unknown>> {
   return [];
 }
 
-function toValidDate(value: unknown): Date | null {
-  if (value instanceof Date) {
-    return Number.isFinite(value.getTime()) ? value : null;
-  }
-  if (typeof value === 'string' && value.trim().length > 0) {
-    const parsed = new Date(value);
-    return Number.isFinite(parsed.getTime()) ? parsed : null;
-  }
-  return null;
-}
-
 /**
  * Pure predicate: true iff the channel event currently holds an active,
  * non-expired lease in one of `ACTIVE_LEASE_EVENT_STATUSES`
@@ -170,7 +160,7 @@ export function isChannelLeaseActive(
   if (typeof event.claim_token !== 'string' || event.claim_token.trim().length === 0) {
     return false;
   }
-  const expiresAt = toValidDate(event.lease_expires_at);
+  const expiresAt = parsePgTimestampUtc(event.lease_expires_at);
   if (!expiresAt) return false;
   return expiresAt.getTime() > nowMs;
 }
@@ -295,7 +285,7 @@ export async function claimUnifiedWorkLease(
 
   const claimed = resultRows(result)[0];
   if (claimed) {
-    const leaseExpiresAt = toValidDate(claimed.lease_expires_at) ?? new Date(nowMs + leaseMs);
+    const leaseExpiresAt = parsePgTimestampUtc(claimed.lease_expires_at) ?? new Date(nowMs + leaseMs);
     return {
       ok: true,
       eventId: String(claimed.id),
@@ -386,7 +376,7 @@ export async function renewUnifiedWorkLease(
 
   const renewed = resultRows(result)[0];
   if (renewed) {
-    const leaseExpiresAt = toValidDate(renewed.lease_expires_at) ?? new Date(nowMs + leaseMs);
+    const leaseExpiresAt = parsePgTimestampUtc(renewed.lease_expires_at) ?? new Date(nowMs + leaseMs);
     return {
       ok: true,
       eventId: String(renewed.id),
@@ -427,7 +417,7 @@ export async function renewUnifiedWorkLease(
   if (existing.claim_token !== claimToken) {
     return { ok: false, reason: 'claim_mismatch' };
   }
-  const expiresAt = toValidDate(existing.lease_expires_at);
+  const expiresAt = parsePgTimestampUtc(existing.lease_expires_at);
   if (!expiresAt || expiresAt.getTime() <= nowMs) {
     return { ok: false, reason: 'lease_expired' };
   }

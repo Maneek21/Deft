@@ -866,6 +866,9 @@ agentChannelRoutes.post('/ack', async (c) => {
         runtime_session_key: parsed.data.runtime_session_key ?? event.runtime_session_key,
       }
     : {
+        claim_token: null,
+        claim_owner: null,
+        claimed_at: null,
         lease_expires_at: null,
         work_outcome: reportedOutcome,
         outcome_detail: parsed.data.detail ?? parsed.data.error ?? null,
@@ -2198,6 +2201,7 @@ agentChannelRoutes.post('/status', async (c) => {
       const renewed = await renewAgentChannelEventLease({
         principal,
         eventId: event.id,
+        signal,
         claimToken: parsed.data.claim_token,
         leaseMs: parsed.data.lease_ms,
       });
@@ -2205,19 +2209,8 @@ agentChannelRoutes.post('/status', async (c) => {
         return errorResponse(c, 409, 'STALE_CLAIM', 'The Agent Channel claim is missing, expired, or owned by another worker');
       }
       renewedLeaseExpiresAt = renewed.lease_expires_at ?? null;
-      const lifecyclePatch = buildAgentChannelLifecyclePatch(event, signal);
-      if (Object.keys(lifecyclePatch).length > 0) {
-        await db
-          .update(agentChannelEvents)
-          .set(lifecyclePatch)
-          .where(and(
-            eq(agentChannelEvents.id, event.id),
-            currentAgentChannelEventAuthoritySql(agentChannelEvents.id),
-            eq(agentChannelEvents.claim_token, parsed.data.claim_token),
-          ));
-      }
       if (parsed.data.detail) {
-        emitTaskProgress(event, principal.employee_id, signal);
+        emitTaskProgress(renewed, principal.employee_id, renewed.status);
       }
     }
   }
