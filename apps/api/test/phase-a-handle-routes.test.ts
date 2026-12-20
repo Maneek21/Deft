@@ -829,7 +829,7 @@ describe('Defty Handle-Routes Removal & Mention Routing Invariants', () => {
         await finishDeftyWake(outcome, { ...wakeInput, messageId: TRIGGER_MSG_ID });
         assert.equal(state.insertedMessages.length, 1);
         const reply = state.insertedMessages[0]!;
-        assert.match(String(reply.content), /Settings -> AI/);
+        assert.match(String(reply.content), /Settings → AI/);
         assert.match(String(reply.content), /Personal AI connections/);
         const metadata = reply.metadata as Record<string, unknown>;
         assert.equal('routed_handle' in metadata, false);

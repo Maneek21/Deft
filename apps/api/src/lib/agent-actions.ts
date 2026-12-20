@@ -2266,7 +2266,7 @@ export async function executeAction(
           lockedTaskFound = true;
           oldStatus = locked.status;
           updatedTaskRow = locked;
-          if (params.new_status === locked.status) return;
+          if (!statusShortcut && params.new_status === locked.status) return;
           const shortcutAllowed = (
             statusShortcut === 'close_task'
             && ['backlog', 'todo', 'in_progress', 'in_review'].includes(locked.status)
@@ -2276,7 +2276,7 @@ export async function executeAction(
             && ['done', 'cancelled'].includes(locked.status)
             && params.new_status === 'todo'
           );
-          if (!shortcutAllowed && !isValidTransition(locked.status, params.new_status, resolvedConfig)) {
+          if (statusShortcut ? !shortcutAllowed : !isValidTransition(locked.status, params.new_status, resolvedConfig)) {
             invalidTransitionError.value = `Invalid status transition from ${locked.status} to ${params.new_status}. Allowed: ${allowedNextStatuses(locked.status, resolvedConfig).join(', ')}`;
             return;
           }

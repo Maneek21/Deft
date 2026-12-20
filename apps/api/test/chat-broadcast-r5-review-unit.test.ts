@@ -14,6 +14,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { measureBroadcastScan } from './fixtures/broadcast-timing.js';
 import { parseBroadcast } from '../src/lib/mentions.js';
 
 const none = { here: false, all: false };
@@ -68,13 +69,11 @@ for (const [name, content, expected] of CASES) {
 const SHAPES = ['[', '](', '[a](', '[a](b "', '![x](', '[a]: ', '[a][', '<template>', '<template></template>',
   '<code>a b</code>', '&#6<!---->4;', '<script></script>', '`x` ', '[a [b] c](d) ', '@**all** '];
 
-test('the new shapes cost time in proportion to their length: 1,000,000 characters under 100 ms each', () => {
+test('the new shapes cost time in proportion to their length: 1,000,000 characters with bounded growth', () => {
   parseBroadcast(SHAPES.join('').repeat(50)); // warm up
   for (const shape of [...SHAPES, SHAPES.join('')]) {
     const content = shape.repeat(Math.ceil(1_000_000 / shape.length));
-    const started = performance.now();
-    parseBroadcast(content);
-    const took = performance.now() - started;
-    assert.ok(took < 100, `${JSON.stringify(shape)} took ${took.toFixed(1)} ms at 1 MB`);
+    const { took, pass } = measureBroadcastScan(content);
+    assert.ok(pass, `${JSON.stringify(shape)} took ${took.toFixed(1)} ms at 1 MB`);
   }
 });

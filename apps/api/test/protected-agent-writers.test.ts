@@ -72,7 +72,6 @@ const NOT_MANAGEMENT: Record<string, { n: number; why: string }> = {
   'routes/agent-channel.ts|POST /accept|update agent_channel_events': { n: 1, why: 'the agent accepting its own event over its channel key' },
   'routes/agent-channel.ts|POST /ack|update agent_channel_events': { n: 1, why: 'the agent acknowledging over its own channel key' },
   'routes/agent-channel.ts|POST /reply|update agent_channel_events': { n: 2, why: 'the agent replying over its own channel key' },
-  'routes/agent-channel.ts|POST /status|update agent_channel_events': { n: 1, why: 'the agent reporting its own runtime status' },
   'routes/agent-employees.ts|function cancelPendingCertification|update agent_certification_challenges': { n: 1, why: 'helper; both callers (certification start and reset) run it inside the choke point on its transaction' },
   'routes/agent-employees.ts|function cancelPendingCertification|update agent_channel_events': { n: 1, why: 'helper; both callers (certification start and reset) run it inside the choke point on its transaction' },
   'routes/agent-employees.ts|function installRequiredWorkspaceSkill|insert agent_employee_skills': { n: 1, why: 'only called by POST / for the new, member-level agent' },

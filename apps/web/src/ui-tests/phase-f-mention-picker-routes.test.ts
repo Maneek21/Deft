@@ -282,3 +282,14 @@ test('mounted MentionAutocomplete preserves agent_channel_connected through /api
     await win.happyDOM.close();
   }
 });
+
+test('restricted agents explain access without being selectable by keyboard or pointer', () => {
+  const members: MentionMember[] = [{ id: 'restricted', name: 'Research', kind: 'agent', avatar_url: null, agent_can_invoke: false }];
+  const model = buildMentionPickerModel({ query: 'research', members });
+  assert.deepEqual(model.allOptions, []);
+  const html = renderToStaticMarkup(createElement(MentionAutocomplete, {
+    query: 'research', initialMembers: members, onSelect() {}, onClose() {},
+  }));
+  assert.match(html, /Ask the agent owner for access/);
+  assert.doesNotMatch(html, /<button/);
+});

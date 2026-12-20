@@ -1,3 +1,4 @@
+import { publicApiBase } from '../lib/public-api-base.js';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { and, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
@@ -119,24 +120,8 @@ const createTokenSchema = z.object({
   scopes: z.array(z.enum(ALLOWED_SCOPES)).min(1).max(ALLOWED_SCOPES.length),
 });
 
-function publicBaseUrl(overrideBaseUrl?: string): string {
-  const fallback = `http://localhost:${process.env.API_PORT || '3001'}`;
-  const raw = overrideBaseUrl?.trim()
-    || process.env.DEFT_PUBLIC_URL?.trim()
-    || process.env.NEXT_PUBLIC_API_URL?.trim()
-    || fallback;
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return fallback;
-    const cleanPath = parsed.pathname.replace(/\/+$/, '');
-    return `${parsed.origin}${cleanPath}`;
-  } catch {
-    return fallback;
-  }
-}
-
 function endpointUrl(): string {
-  return `${publicBaseUrl()}/api/mcp/v1`;
+  return `${publicApiBase()}/api/mcp/v1`;
 }
 
 function toTimestampMs(value: Date | string | null | undefined): number | null {
@@ -155,7 +140,7 @@ export function buildPersonalMcpDiagnostics(params: {
   activeTokens: ReadonlyArray<{ last_used_at?: Date | string | null }>;
   activeGrants: ReadonlyArray<{ last_used_at?: Date | string | null }>;
 }): PersonalMcpDiagnostics {
-  const base = publicBaseUrl(params.baseUrl);
+  const base = publicApiBase(params.baseUrl);
   const canonicalMcpUrl = `${base}/api/mcp/v1`;
   const profileUrls: McpProfileUrls = {
     core: `${canonicalMcpUrl}?profile=core`,

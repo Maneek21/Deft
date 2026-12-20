@@ -1,5 +1,5 @@
+import { prepareAgentChannelToken } from './agent-token-material.js';
 import { parsePgTimestampUtc } from './pg-timestamp-utc.js';
-import { randomBytes } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db } from './db.js';
@@ -136,7 +136,9 @@ export async function getActiveAgentChannelRuntimeCorrelation(
   }
   if (rows.length > 1 || !autonomousTaskId) return null;
 
-  const boundTasks = await db.select({ authorized: currentAgentChannelEventAuthoritySql(agentChannelEvents.id) })
+  // Drizzle unqualifies columns in single-table projections. Keep this
+  // correlation explicit so the inner root cannot shadow the outer event.
+  const boundTasks = await db.select({ authorized: currentAgentChannelEventAuthoritySql(sql`agent_channel_events.id`) })
     .from(agentChannelEvents).where(and(
       eq(agentChannelEvents.org_id, orgId), eq(agentChannelEvents.agent_employee_id, employeeId),
       eq(agentChannelEvents.kind, 'task.assigned'), eq(agentChannelEvents.source_id, autonomousTaskId),
@@ -235,9 +237,8 @@ export type AgentChannelPrincipal = {
   runtime_kind: string;
 };
 
-const CHANNEL_TOKEN_ROUNDS = 10;
-
 export async function issueAgentChannelToken(params: {
+  prepared?: Awaited<ReturnType<typeof prepareAgentChannelToken>>;
   /** Run on the caller's transaction (lib/agent-management.ts) instead of a new connection. */
   executor?: Pick<typeof db, 'select' | 'insert' | 'update' | 'delete'>;
   orgId: string;
@@ -246,10 +247,9 @@ export async function issueAgentChannelToken(params: {
   createdBy: string;
   deactivateExisting?: boolean;
 }): Promise<{ raw: string; prefix: string; tokenId: string }> {
-  const raw = `deft_ch_${randomBytes(32).toString('base64url')}`;
+  const { raw, hash } = params.prepared ?? await prepareAgentChannelToken();
   const prefix = raw.slice(0, 18);
   const exec = params.executor ?? db;
-  const hash = await bcrypt.hash(raw, CHANNEL_TOKEN_ROUNDS);
 
   if (params.deactivateExisting ?? true) {
     await exec
@@ -281,7 +281,7 @@ export async function issueAgentChannelToken(params: {
 }
 
 export async function resolveAgentChannelBearer(bearer: string): Promise<AgentChannelPrincipal> {
-  if (!bearer || bearer.length < 16) {
+  if (!bearer?.startsWith('deft_ch_') || bearer.length < 18) {
     throw new McpAuthError(401, 'unauthorized', 'Missing or malformed channel bearer token');
   }
 
@@ -303,6 +303,8 @@ export async function resolveAgentChannelBearer(bearer: string): Promise<AgentCh
     .where(
       and(
         eq(agentChannelTokens.is_active, true),
+        eq(agentChannelTokens.org_id, agentEmployees.org_id),
+        eq(agentChannelTokens.token_prefix, bearer.slice(0, 18)),
         isNull(agentChannelTokens.revoked_at),
       ),
     );
@@ -571,7 +573,9 @@ export async function listPendingChannelEvents(params: {
   onlyKind?: 'certification.challenge';
 }) {
   const limit = Math.min(Math.max(params.limit ?? 25, 1), 100);
-  const workerId = params.workerId.trim().slice(0, 200);
+  // A runtime-supplied name cannot impersonate a manual MCP lease.
+  const requestedWorker = params.workerId.trim();
+  const workerId = (requestedWorker.startsWith('mcp-manual:') ? `channel:${requestedWorker}` : requestedWorker).slice(0, 200);
   if (!workerId) throw new Error('Agent Channel workerId is required');
   const leaseMs = boundedLeaseMs(params.leaseMs);
   let afterCreatedAt: Date | null = null;

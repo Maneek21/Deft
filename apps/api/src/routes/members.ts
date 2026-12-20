@@ -31,6 +31,7 @@ import {
   webSessions,
 } from '@deft/db/schema';
 import { env } from '../lib/env.js';
+import { canUserInvokeAgent, readAgentAccessPolicy } from '../lib/agent-access-policy.js';
 import { readAgentHandleAliases } from '../lib/mention-handle-routing.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { buildTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
@@ -881,6 +882,7 @@ memberRoutes.get('/', async (c) => {
       agent_wake_mode: agentEmployees.wake_mode,
       agent_is_active: agentEmployees.is_active,
       agent_runtime_kind: agentEmployees.runtime_kind,
+      agent_creator: agentEmployees.created_by,
       agent_heartbeat_overrides: agentEmployees.heartbeat_overrides,
       agent_channel_status: agentChannelConnections.status,
       agent_channel_last_seen_at: agentChannelConnections.last_seen_at,
@@ -914,7 +916,15 @@ memberRoutes.get('/', async (c) => {
     // Clear expired statuses
     const now = new Date();
     const channelConnectedWindowMs = 5 * 60_000;
-    const result = members.map(({ agent_heartbeat_overrides, agent_channel_status, agent_channel_last_seen_at, ...member }) => {
+    // Evaluate only visible members. Neither the policy nor its audience leaves this route.
+    const policies = members.map(m => readAgentAccessPolicy({ heartbeat_overrides: m.agent_heartbeat_overrides }));
+    const actorTeamIds = policies.some(policy => policy.preset === 'team')
+      ? (await db.select({ id: teamMembers.team_id }).from(teamMembers)
+          .innerJoin(teams, eq(teams.id, teamMembers.team_id))
+          .where(and(eq(teamMembers.org_id, user.org_id), eq(teamMembers.user_id, user.id),
+            eq(teams.org_id, user.org_id), eq(teams.is_archived, false)))).map(team => team.id)
+      : [];
+    const result = members.map(({ agent_creator, agent_heartbeat_overrides, agent_channel_status, agent_channel_last_seen_at, ...member }, index) => {
       // is_defty is read before a guest's view hides the email address.
       const agentHandleAliases = readAgentHandleAliases(agent_heartbeat_overrides);
       const isEmployeeAgent = Boolean(member.agent_slug);
@@ -932,6 +942,9 @@ memberRoutes.get('/', async (c) => {
         email: emailFor(viewer, member.id, member.email),
         is_defty: member.email === DEFTY_EMAIL,
         ...(agentHandleAliases.length > 0 ? { agent_handle_aliases: agentHandleAliases } : {}),
+        ...(isEmployeeAgent ? { agent_can_invoke: canUserInvokeAgent({
+          policy: policies[index]!, ownerUserId: agent_creator ?? '', actorUserId: user.id, actorTeamIds,
+        }) } : {}),
         ...(agentChannelConnected !== undefined ? { agent_channel_connected: agentChannelConnected } : {}),
       };
       if (m.status_expires_at && new Date(m.status_expires_at) < now) {

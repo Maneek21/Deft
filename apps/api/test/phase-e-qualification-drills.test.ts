@@ -29,7 +29,7 @@ import {
   isTransientBridgeError,
   type AgentChannelEvent,
   type FetchLike,
-} from '../../../packages/agent-bridge/dist/index.js';
+} from '../../../packages/agent-bridge/src/index.js';
 import { POST_MESSAGES_ONLY_MARKER } from '../src/lib/agent-posting-only.js';
 import {
   CORE_HUMAN_TOOL_NAMES,
@@ -2265,7 +2265,7 @@ describe('Drill 4 — Everyday Mentions & Direct Personal MCP Boundaries', () =>
     // 4. Missing reasoning provider yields honest role-aware guidance without silent substitution.
     const adminGuidance = formatProviderUnavailableReply({ role: 'admin', provider: 'anthropic' });
     const memberGuidance = formatProviderUnavailableReply({ role: 'member', provider: 'anthropic' });
-    assert.match(adminGuidance, /Settings -> AI/);
+    assert.match(adminGuidance, /Settings → AI/);
     assert.match(adminGuidance, /Settings -> Personal AI connections/);
     assert.match(memberGuidance, /Ask a workspace admin/);
     assert.match(memberGuidance, /Settings -> Personal AI connections/);

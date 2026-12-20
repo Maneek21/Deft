@@ -203,9 +203,15 @@ export const loginIpLimiter = withAuditBypass(rateLimiter({
   handler: (c) => c.json({ error: 'Too many login attempts. Try again in a minute.', code: 'RATE_LIMITED' }, 429),
 }));
 
-// Per-user for the agent surface. Agent calls hit Anthropic/OpenAI on every
-// request and burn dollars — 30/min/user prevents a runaway client from
-// draining a BYOK budget in seconds.
+// Polling approvals and reading history must not consume the model-call budget.
+export const agentReadLimiter = withAuditBypass(rateLimiter({
+  windowMs: 60 * 1000,
+  limit: positiveIntFromEnv('DEFT_AGENT_READ_RATE_LIMIT_PER_MINUTE', DEFAULT_LIMIT_PER_MINUTE),
+  standardHeaders: 'draft-7',
+  keyGenerator: userOrIpKey,
+  handler: (c) => c.json({ error: 'Too many agent reads.', code: 'AGENT_READ_RATE_LIMITED' }, 429),
+}));
+
 export const agentLimiter = withAuditBypass(rateLimiter({
   windowMs: 60 * 1000,
   limit: AGENT_LIMIT_PER_MINUTE,
@@ -216,6 +222,9 @@ export const agentLimiter = withAuditBypass(rateLimiter({
     code: 'AGENT_RATE_LIMITED',
   }, 429),
 }));
+
+export const agentRouteLimiter: MiddlewareHandler = (c, next) =>
+  (c.req.method === 'GET' ? agentReadLimiter : agentLimiter)(c, next);
 
 // Agent Channel clients poll continuously and may share one office/NAT IP.
 // Isolate each channel credential so one employee cannot exhaust another's

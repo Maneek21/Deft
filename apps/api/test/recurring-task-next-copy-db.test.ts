@@ -148,7 +148,7 @@ test('closing a task twice at the same moment makes one next copy', async () => 
     for (let tries = 0; tries < 200 && waiting < 3; tries += 1) {
       await new Promise((resolve) => setTimeout(resolve, 50));
       waiting = (await watcher.query(`SELECT count(*)::int AS n FROM pg_stat_activity
-        WHERE datname=current_database() AND wait_event_type='Lock' AND query ILIKE 'update "tasks"%'`)).rows[0].n;
+        WHERE datname=current_database() AND wait_event_type='Lock' AND (query ILIKE 'update "tasks"%' OR query ILIKE 'select %from "tasks"%for update%')`)).rows[0].n;
     }
     assert.equal(waiting, 3, 'all three requests wait to close the open task');
   } finally {

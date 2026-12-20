@@ -6,7 +6,7 @@ import {
   DeftAgentBridgeClient,
   DeftAgentBridgeWorker,
   type FetchLike,
-} from '../../../packages/agent-bridge/dist/index.js';
+} from '../../../packages/agent-bridge/src/index.js';
 import { McpAuthError } from '../src/lib/mcp-token.js';
 import {
   agentChannelDeliveryAttempts,

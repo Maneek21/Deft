@@ -16,7 +16,7 @@ import {
   type DeftAgentBridgeWorkerState,
   type FetchLike,
   type UnresolvedHandoffRecord,
-} from '../../../packages/agent-bridge/dist/index.js';
+} from '../../../packages/agent-bridge/src/index.js';
 
 const EXPECTED_TOKEN = 'deft_ch_test_secret_token_do_not_log_987654321';
 const BASE_URL = 'https://deft.local/api/agent-channel/v1';

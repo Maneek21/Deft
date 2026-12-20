@@ -51,10 +51,6 @@ type Template = {
   heartbeat_config?: string;
 };
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
-const MCP_ENDPOINT = `${API_BASE}/api/mcp/v1`;
-const CHANNEL_ENDPOINT = `${API_BASE}/api/agent-channel/v1`;
-
 export default function CreateAgentEmployeePage() {
   const router = useRouter();
 
@@ -87,7 +83,7 @@ export default function CreateAgentEmployeePage() {
   const [postChannelsError, setPostChannelsError] = useState<string | null>(null);
 
   // Success modal
-  const [mcpModal, setMcpModal] = useState<{ apiKey: string; channelKey: string | null; employeeId: string } | null>(null);
+  const [mcpModal, setMcpModal] = useState<{ apiKey: string; channelKey: string | null; employeeId: string; mcpUrl: string; channelUrl: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
   const [copiedChannelKey, setCopiedChannelKey] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
@@ -180,7 +176,13 @@ export default function CreateAgentEmployeePage() {
       const data = await res.json();
 
       if (data.api_key) {
-        setMcpModal({ apiKey: data.api_key, channelKey: data.channel_key ?? null, employeeId: data.employee.id });
+        setMcpModal({
+          apiKey: data.api_key,
+          channelKey: data.channel_key ?? null,
+          employeeId: data.employee.id,
+          mcpUrl: data.canonical_mcp_url || data.mcp_endpoint_url || '<deft-api-url>/api/mcp/v1',
+          channelUrl: data.channel_endpoint_url || '<deft-api-url>/api/agent-channel/v1',
+        });
       } else {
         // Fallback — shouldn't happen now that every employee is BYOA.
         router.push('/settings/agent-employees');
@@ -207,7 +209,8 @@ export default function CreateAgentEmployeePage() {
   };
 
   const handleCopyMcpUrl = () => {
-    navigator.clipboard.writeText(MCP_ENDPOINT);
+    if (!mcpModal) return;
+    navigator.clipboard.writeText(mcpModal.mcpUrl);
     setCopiedUrl(true);
     setTimeout(() => setCopiedUrl(false), 2000);
   };
@@ -221,7 +224,8 @@ export default function CreateAgentEmployeePage() {
   };
 
   const handleCopyChannelUrl = () => {
-    navigator.clipboard.writeText(CHANNEL_ENDPOINT);
+    if (!mcpModal) return;
+    navigator.clipboard.writeText(mcpModal.channelUrl);
     setCopiedChannelUrl(true);
     setTimeout(() => setCopiedChannelUrl(false), 2000);
   };
@@ -231,7 +235,7 @@ export default function CreateAgentEmployeePage() {
         {
           mcpServers: {
             deft: {
-              url: MCP_ENDPOINT,
+              url: mcpModal.mcpUrl,
               headers: {
                 Authorization: `Bearer ${mcpModal.apiKey}`,
               },
@@ -245,9 +249,9 @@ export default function CreateAgentEmployeePage() {
 
   const channelEnv = mcpModal
     ? [
-        `DEFT_CHANNEL_URL=${CHANNEL_ENDPOINT}`,
+        `DEFT_CHANNEL_URL=${mcpModal.channelUrl}`,
         `DEFT_CHANNEL_TOKEN=${mcpModal.channelKey ?? '<channel-token>'}`,
-        `DEFT_MCP_URL=${MCP_ENDPOINT}`,
+        `DEFT_MCP_URL=${mcpModal.mcpUrl}`,
         `DEFT_MCP_TOKEN=${mcpModal.apiKey}`,
       ].join('\n')
     : '';
@@ -692,7 +696,7 @@ export default function CreateAgentEmployeePage() {
               className="flex items-center gap-2 px-3 py-2 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] font-mono mb-4"
             >
               <code className="text-[12px] flex-1 break-all" style={{ color: 'var(--on-surface)' }}>
-                {MCP_ENDPOINT}
+                {mcpModal.mcpUrl}
               </code>
               <button
                 type="button"
@@ -714,7 +718,7 @@ export default function CreateAgentEmployeePage() {
               className="flex items-center gap-2 px-3 py-2 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] font-mono mb-4"
             >
               <code className="text-[12px] flex-1 break-all" style={{ color: 'var(--on-surface)' }}>
-                {CHANNEL_ENDPOINT}
+                {mcpModal.channelUrl}
               </code>
               <button
                 type="button"

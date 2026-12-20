@@ -11,7 +11,7 @@ import type { Context } from 'hono';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
-import { db } from '../lib/db.js';
+import { db, type DbTransaction } from '../lib/db.js';
 import { employeeNotPostingOnlyCondition } from '../lib/agent-posting-only.js';
 import {
   agentActions,
@@ -468,7 +468,7 @@ async function startRuntimeAttempt(params: {
   });
 }
 
-async function settleRuntimeAttempt(params: {
+async function settleRuntimeAttempt(writer: DbTransaction | typeof db, params: {
   event: typeof agentChannelEvents.$inferSelect;
   principal: AgentChannelPrincipal;
   runtimeRequestKey?: string | null;
@@ -478,7 +478,7 @@ async function settleRuntimeAttempt(params: {
   error?: string | null;
 }) {
   if (!params.runtimeRequestKey) return;
-  await db.update(agentChannelDeliveryAttempts)
+  await writer.update(agentChannelDeliveryAttempts)
     .set({
       status: params.status,
       response_json: {
@@ -498,7 +498,7 @@ async function settleRuntimeAttempt(params: {
     ));
 }
 
-async function closeFallbackWorkForEvent(params: {
+async function closeFallbackWorkForEvent(writer: DbTransaction | typeof db, params: {
   event: typeof agentChannelEvents.$inferSelect;
   principal: AgentChannelPrincipal;
   runtimeSessionKey?: string | null;
@@ -511,7 +511,7 @@ async function closeFallbackWorkForEvent(params: {
   const actionId = typeof payload.pending_action_id === 'string' ? payload.pending_action_id : null;
   if (!actionId) return;
   const now = new Date();
-  await db
+  await writer
     .update(agentActions)
     .set({
       approval_status: 'approved',
@@ -560,7 +560,7 @@ async function completeAutonomousReplyTransport(params: {
       ));
   }
   await updateAgentChannelCursor({ principal: params.principal, lastAckedEventId: params.event.id });
-  await closeFallbackWorkForEvent({
+  await closeFallbackWorkForEvent(db, {
     ...params,
     channelState: 'completed',
     transportReply: 'sent',
@@ -876,57 +876,66 @@ agentChannelRoutes.post('/ack', async (c) => {
         runtime_session_key: parsed.data.runtime_session_key ?? event.runtime_session_key,
       };
 
-  let updated = event;
-  if (Object.keys(patch).length > 0 || Object.keys(claimPatch).length > 0) {
-    const [updatedRow] = await db
+  const updated = await db.transaction(async tx => {
+    const [updatedRow] = await tx
       .update(agentChannelEvents)
-      .set({ ...patch, ...claimPatch })
+      .set({
+        ...patch,
+        ...claimPatch,
+        // A delayed received ack must not undo progress made while it was in flight.
+        ...(reportedOutcome ? {} : {
+          status: sql`CASE WHEN status = 'delivered' THEN 'acknowledged' ELSE status END`,
+          acked_at: sql`COALESCE(acked_at, now())`,
+        }),
+      })
       .where(and(
         eq(agentChannelEvents.id, event.id),
         currentAgentChannelEventAuthoritySql(agentChannelEvents.id),
         eq(agentChannelEvents.org_id, principal.org_id),
         eq(agentChannelEvents.agent_employee_id, principal.employee_id),
         eq(agentChannelEvents.claim_token, parsed.data.claim_token),
-        sql`${agentChannelEvents.lease_expires_at} > now()`,
+        inArray(agentChannelEvents.status, ['delivered', 'acknowledged', 'running', 'approval_pending']),
+        sql`${agentChannelEvents.lease_expires_at} > clock_timestamp()`,
       ))
       .returning();
-    if (!updatedRow) {
-      return errorResponse(c, 409, 'STALE_CLAIM', 'The Agent Channel claim expired before the acknowledgement committed');
+    if (!updatedRow) return null;
+    if (reportedOutcome) {
+      await settleRuntimeAttempt(tx, {
+        event,
+        principal,
+        runtimeRequestKey: parsed.data.runtime_request_key,
+        status: reportedOutcome,
+        runtimeResponseId: parsed.data.runtime_response_id,
+        reconciliation,
+        error: parsed.data.error ?? null,
+      });
+      await tx.update(agentEmployees)
+        .set({ last_work_outcome_at: now, updated_at: now })
+        .where(and(
+          eq(agentEmployees.id, principal.employee_id),
+          eq(agentEmployees.org_id, principal.org_id),
+        ));
+      await closeFallbackWorkForEvent(tx, {
+        event,
+        principal,
+        runtimeSessionKey: parsed.data.runtime_session_key ?? null,
+        detail: parsed.data.detail ?? null,
+        outcome: reportedOutcome,
+      });
     }
-    updated = updatedRow;
+    return updatedRow;
+  });
+  if (!updated) {
+    return errorResponse(c, 409, 'STALE_CLAIM', 'The Agent Channel claim expired before the acknowledgement committed');
   }
 
+  if (reportedOutcome) emitTaskProgress(updated, principal.employee_id, reportedOutcome);
   await touchAgentChannelConnection(principal, {
     status: parsed.data.state === 'failed' ? 'degraded' : 'connected',
     lastEventId: event.id,
     lastError: parsed.data.state === 'failed' ? patch.error ?? 'Runtime reported failure' : null,
   });
   await updateAgentChannelCursor({ principal, lastAckedEventId: event.id });
-  if (reportedOutcome) {
-    await settleRuntimeAttempt({
-      event,
-      principal,
-      runtimeRequestKey: parsed.data.runtime_request_key,
-      status: reportedOutcome,
-      runtimeResponseId: parsed.data.runtime_response_id,
-      reconciliation,
-      error: parsed.data.error ?? null,
-    });
-    await db.update(agentEmployees)
-      .set({ last_work_outcome_at: now, updated_at: now })
-      .where(and(
-        eq(agentEmployees.id, principal.employee_id),
-        eq(agentEmployees.org_id, principal.org_id),
-      ));
-    await closeFallbackWorkForEvent({
-      event,
-      principal,
-      runtimeSessionKey: parsed.data.runtime_session_key ?? null,
-      detail: parsed.data.detail ?? null,
-      outcome: reportedOutcome,
-    });
-    emitTaskProgress(event, principal.employee_id, reportedOutcome);
-  }
 
   return c.json({ ok: true, event: updated });
 });
@@ -1151,7 +1160,7 @@ agentChannelRoutes.post('/reply', async (c) => {
         eq(agentEmployees.id, principal.employee_id),
         eq(agentEmployees.org_id, principal.org_id),
       ));
-    await settleRuntimeAttempt({
+    await settleRuntimeAttempt(db, {
       event: settledEvent,
       principal,
       runtimeRequestKey: typeof storedRequest.runtime_request_key === 'string'
@@ -1171,7 +1180,7 @@ agentChannelRoutes.post('/reply', async (c) => {
     });
     await updateAgentChannelCursor({ principal, lastAckedEventId: event.id });
     if (reportedOutcome !== 'failed') {
-      await closeFallbackWorkForEvent({
+      await closeFallbackWorkForEvent(db, {
         event: settledEvent,
         principal,
         runtimeSessionKey,
@@ -2115,7 +2124,7 @@ agentChannelRoutes.post('/reply', async (c) => {
       eq(agentEmployees.org_id, principal.org_id),
     ));
 
-  await settleRuntimeAttempt({
+  await settleRuntimeAttempt(db, {
     event,
     principal,
     runtimeRequestKey: parsed.data.runtime_request_key,
@@ -2133,7 +2142,7 @@ agentChannelRoutes.post('/reply', async (c) => {
   });
   await updateAgentChannelCursor({ principal, lastAckedEventId: event.id });
   if (!replyFailed) {
-    await closeFallbackWorkForEvent({
+    await closeFallbackWorkForEvent(db, {
       event,
       principal,
       runtimeSessionKey: parsed.data.runtime_session_key ?? null,

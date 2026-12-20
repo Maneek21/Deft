@@ -19,6 +19,7 @@ export type MentionMember = {
   agent_wake_mode?: string | null;
   agent_is_active?: boolean | null;
   agent_runtime_kind?: string | null;
+  agent_can_invoke?: boolean;
   agent_channel_connected?: boolean | null;
 };
 
@@ -46,6 +47,7 @@ function normalizedMemberAliases(member: MentionMember): string[] {
 export type MentionPickerModel = {
   humans: MentionMember[];
   agents: MentionMember[];
+  unavailableAgents: MentionMember[];
   matchingGroups: MentionGroup[];
   specialOptions: Array<{ id: 'here' | 'all'; name: 'here' | 'all' }>;
   unboundAiHandle: (typeof COMMON_UNBOUND_AI_HANDLES)[number] | null;
@@ -77,7 +79,8 @@ export function buildMentionPickerModel(params: {
 
   // Partition by kind: humans first, agents second (incl. Defty + connected agents), groups, special last.
   const humans = filtered.filter((m) => m.kind !== 'agent');
-  const agents = filtered.filter((m) => m.kind === 'agent');
+  const agents = filtered.filter((m) => m.kind === 'agent' && m.agent_can_invoke !== false);
+  const unavailableAgents = filtered.filter((m) => m.kind === 'agent' && m.agent_can_invoke === false);
 
   const matchingGroups = peopleOnly ? [] : matchingMentionGroups(params.groups ?? [], params.query);
 
@@ -108,6 +111,7 @@ export function buildMentionPickerModel(params: {
   return {
     humans,
     agents,
+    unavailableAgents,
     matchingGroups,
     specialOptions,
     unboundAiHandle,
@@ -213,6 +217,7 @@ function normalizeMembers(list: ApiMember[]): Member[] {
     agent_wake_mode: member.agent_wake_mode ?? null,
     agent_is_active: member.agent_is_active ?? null,
     agent_runtime_kind: member.agent_runtime_kind ?? null,
+    agent_can_invoke: member.agent_can_invoke,
     agent_channel_connected:
       typeof member.agent_channel_connected === 'boolean'
         ? member.agent_channel_connected
@@ -285,6 +290,7 @@ export function MentionAutocomplete({
   const {
     humans,
     agents,
+    unavailableAgents,
     matchingGroups,
     specialOptions,
     unboundAiHandle,
@@ -387,7 +393,7 @@ export function MentionAutocomplete({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [onClose]);
 
-  if (allOptions.length === 0 && !unboundAiHandle) return null;
+  if (allOptions.length === 0 && !unboundAiHandle && unavailableAgents.length === 0) return null;
 
   return (
     <div
@@ -446,6 +452,12 @@ export function MentionAutocomplete({
           </button>
         );
       })}
+      {unavailableAgents.map((agent) => (
+        <div key={agent.id} aria-disabled="true" className="px-2 py-1.5 text-xs text-[var(--on-surface-variant)]">
+          <span className="block truncate font-medium">{agent.name}</span>
+          Ask the agent owner for access before mentioning this agent.
+        </div>
+      ))}
       {unboundAiHandle && (
         <div
           data-unbound-ai-guidance={unboundAiHandle}

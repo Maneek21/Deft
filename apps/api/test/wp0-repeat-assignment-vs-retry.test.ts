@@ -342,33 +342,20 @@ describe('WP0 repeat task assignment vs job retry', () => {
     );
   });
 
-  test('legacy queued jobs without assignmentRevisionId fall back to job.id so retries dedupe while new jobs deliver', async () => {
+  test('legacy queued jobs share a task revision across retries and different queue ids', async () => {
     resetState();
-    configureWorkerSelects();
-    await handleAgentEmployeeTask({
-      id: 'legacy-job-a',
-      name: 'agent-employee-task',
-      data: { taskId: TASK_ID, orgId: ORG_ID, employeeId: EMPLOYEE_ID, assignedBy: HUMAN_USER_ID },
-    } as any);
-    assert.equal(channelEventsByKey.size, 1);
-
-    // Retry of legacy-job-a
-    configureWorkerSelects([{ id: insertedAgentActions[0]!.id }]);
-    await handleAgentEmployeeTask({
-      id: 'legacy-job-a',
-      name: 'agent-employee-task',
-      data: { taskId: TASK_ID, orgId: ORG_ID, employeeId: EMPLOYEE_ID, assignedBy: HUMAN_USER_ID },
-    } as any);
+    const data = { taskId: TASK_ID, orgId: ORG_ID, employeeId: EMPLOYEE_ID, assignedBy: HUMAN_USER_ID };
+    for (const id of ['legacy-job-a', 'legacy-job-a', 'legacy-job-b']) {
+      configureWorkerSelects(insertedAgentActions.map(({ id }) => ({ id })));
+      await handleAgentEmployeeTask({ id, name: 'agent-employee-task', data } as any);
+    }
     assert.equal(channelEventsByKey.size, 1);
     assert.equal(insertedAgentActions.length, 1);
+    assert.equal(publishedInputs[0]!.idempotencyKey, `task:${TASK_ID}:assigned:${EMPLOYEE_ID}:rev:legacy`);
 
-    // Distinct new job legacy-job-b
-    configureWorkerSelects();
-    await handleAgentEmployeeTask({
-      id: 'legacy-job-b',
-      name: 'agent-employee-task',
-      data: { taskId: TASK_ID, orgId: ORG_ID, employeeId: EMPLOYEE_ID, assignedBy: HUMAN_USER_ID },
-    } as any);
+    configureWorkerSelects([], { metadata: { _agent_assignment_revision_id: 'persisted-revision' } });
+    await handleAgentEmployeeTask({ id: 'legacy-job-c', name: 'agent-employee-task', data } as any);
+    assert.equal(publishedInputs[3]!.idempotencyKey, `task:${TASK_ID}:assigned:${EMPLOYEE_ID}:rev:persisted-revision`);
     assert.equal(channelEventsByKey.size, 2);
     assert.equal(insertedAgentActions.length, 2);
   });

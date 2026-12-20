@@ -44,6 +44,7 @@ import {
   getActiveAgentChannelRuntimeCorrelation,
   publishAgentChannelEvent,
   renewAgentChannelEventLease,
+  resolveAgentChannelBearer,
 } from '../src/lib/agent-channel.js';
 import { loadAgentActivity } from '../src/lib/agent-activity.js';
 import { projectRoutes } from '../src/routes/projects.js';
@@ -108,7 +109,7 @@ before(async () => {
   employeeId = crypto.randomUUID();
   employeeSlug = `channel-agent-${ts}`;
   spaceId = crypto.randomUUID();
-  bearer = `deft-channel-test-${crypto.randomUUID()}`;
+  bearer = `deft_ch_test-${crypto.randomUUID()}`;
   const hash = await bcrypt.hash(bearer, 10);
 
   await db.insert(orgs).values({ id: orgId, name: 'Agent Channel Test', slug: `agent-channel-${ts}` });
@@ -2321,6 +2322,18 @@ test('GET /events returns pending events once and marks them delivered', async (
   assert.equal(updated?.delivery_count, 1);
 });
 
+test('channel bearer lookup rejects other credentials before reading the database and verifies the entire token', async () => {
+  const select = mock.method(apiDb, 'select');
+  try {
+    await assert.rejects(resolveAgentChannelBearer(`deft_${crypto.randomUUID()}`), /malformed/);
+    assert.equal(select.mock.callCount(), 0);
+    await assert.rejects(resolveAgentChannelBearer(`${bearer.slice(0, 18)}${crypto.randomUUID()}`), /Invalid/);
+    assert.equal((await resolveAgentChannelBearer(bearer)).employee_id, employeeId);
+  } finally {
+    select.mock.restore();
+  }
+});
+
 test('concurrent bridge polls grant one active claim per event', async () => {
   const event = await publishMessageEvent(`agent-channel-single-flight-${crypto.randomUUID()}`);
   const poll = (workerId: string) => app.request(
@@ -2497,7 +2510,7 @@ test('POST /ack records received/completed state and cursor', async () => {
     },
   });
   const claimed = await claimChannelEvent(event.id, 'ack-worker');
-  const res = await app.request('/api/agent-channel/v1/ack', {
+  const ack = () => app.request('/api/agent-channel/v1/ack', {
     method: 'POST',
     headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -2507,6 +2520,25 @@ test('POST /ack records received/completed state and cursor', async () => {
       runtime_session_key: 'hermes:deft:test',
     }),
   });
+  // A failure in the last write must leave the original claim retryable.
+  const transact = apiDb.transaction.bind(apiDb);
+  const failFallback = mock.method(apiDb, 'transaction', ((callback: any) => transact(async tx => {
+    const update = tx.update.bind(tx);
+    tx.update = ((table: any) => {
+      if (table === agentActions) throw new Error('injected fallback write failure');
+      return update(table);
+    }) as typeof tx.update;
+    return callback(tx);
+  })) as typeof apiDb.transaction);
+  try {
+    assert.equal((await ack()).status, 500);
+  } finally {
+    failFallback.mock.restore();
+  }
+  const [unchanged] = await db.select().from(agentChannelEvents).where(eq(agentChannelEvents.id, event.id));
+  assert.equal(unchanged?.status, 'delivered');
+  assert.equal(unchanged?.claim_token, claimed.claim_token);
+  const res = await ack();
   const body = await res.json() as any;
   assert.equal(res.status, 200, JSON.stringify(body));
   assert.equal(body.event.status, 'completed');

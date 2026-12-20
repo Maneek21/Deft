@@ -174,7 +174,7 @@ export function resolveMentionHandleDestination(params: {
 /**
  * Role-aware zero-setup guidance when `@defty` is mentioned in a workspace
  * without a usable reasoning provider. Never dead-ends a member: admins get
- * direct Settings -> AI setup guidance, and everyone gets the self-serve
+ * direct Settings → AI setup guidance, and everyone gets the self-serve
  * Personal MCP option (which needs no workspace AI key).
  */
 export function formatProviderUnavailableReply(params: {
@@ -188,11 +188,11 @@ export function formatProviderUnavailableReply(params: {
     return [
       `I need a usable reasoning model before I can answer here.`,
       `The workspace Defty route currently targets ${params.provider}, but no usable ${missingCredential} is configured.`,
-      `Configure a workspace provider in Settings -> AI, or use Deft directly from your own AI app (ChatGPT, Claude Desktop, Cursor, Grok Build, or T3 Code) via Settings -> Personal AI connections.`,
+      `Configure a workspace provider in Settings → AI, or use Deft directly from your own AI app (ChatGPT, Claude Desktop, Cursor, Grok Build, or T3 Code) via Settings -> Personal AI connections.`,
     ].join(' ');
   }
   return [
     `Defty is not configured to answer inside this workspace yet (${params.provider} has no usable ${missingCredential}).`,
-    `Ask a workspace admin to set up a provider in Settings -> AI, or connect your own AI app (ChatGPT, Claude Desktop, Cursor, Grok Build, or T3 Code) right now in Settings -> Personal AI connections.`,
+    `Ask a workspace admin to set up a provider in Settings → AI, or connect your own AI app (ChatGPT, Claude Desktop, Cursor, Grok Build, or T3 Code) right now in Settings -> Personal AI connections.`,
   ].join(' ');
 }

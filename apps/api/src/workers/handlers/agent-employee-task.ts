@@ -51,7 +51,6 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
     assignmentRevisionId: rawRevisionId,
     occurrenceId: rawOccurrenceId,
   } = job.data as AgentEmployeeTaskData;
-  const assignmentRevisionId = nonEmptyId(rawRevisionId) ?? nonEmptyId(job.id) ?? crypto.randomUUID();
   const occurrenceId = nonEmptyId(rawOccurrenceId) ?? taskId;
 
   console.log(`[agent-employee-task] Queueing task ${logId(taskId)} for employee ${logId(employeeId)}`);
@@ -113,6 +112,7 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
     return;
   }
   const currentAssignmentRevisionId = readTaskAssignmentRevisionId(task.metadata);
+  const assignmentRevisionId = nonEmptyId(rawRevisionId) ?? currentAssignmentRevisionId ?? 'legacy';
   if (currentAssignmentRevisionId && currentAssignmentRevisionId !== assignmentRevisionId) {
     console.warn(
       `[agent-employee-task] Task ${logId(taskId)} assignment revision ${logId(assignmentRevisionId)} superseded by ${logId(currentAssignmentRevisionId)}, skipping stale job`,

@@ -10,6 +10,7 @@
  * `agent_employees` row and never participates in bearer auth. Every row in
  * `agent_employees` is a BYOA agent.
  */
+import type { prepareEmployeeApiKey } from './agent-token-material.js';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { eq, and, isNotNull, isNull, notExists, sql } from 'drizzle-orm';
@@ -189,6 +190,7 @@ export type IssuedEmployeeMcpToken = Readonly<{
 export type DbExecutor = Pick<typeof db, 'select' | 'insert' | 'update' | 'delete' | 'transaction'>;
 
 export async function issueScopedEmployeeMcpToken(params: {
+  prepared?: Awaited<ReturnType<typeof prepareEmployeeApiKey>>;
   /** Run inside this transaction (a savepoint) instead of a new connection. */
   executor?: DbExecutor;
   orgId: string;
@@ -213,10 +215,10 @@ export async function issueScopedEmployeeMcpToken(params: {
   // the App operation. First-class employee credentials therefore always
   // carry the base module-read scope, while every App scope remains opt-in.
   const scopes: EmployeeMcpScope[] = ['read:modules', ...requestedResourceScopes, ...requestedAppScopes];
-  const raw = params.rawToken ?? randomBytes(32).toString('base64url');
+  const raw = params.prepared?.raw ?? params.rawToken ?? randomBytes(32).toString('base64url');
   if (raw.length < 16) throw new Error('issueScopedEmployeeMcpToken: token is too short');
   const prefix = raw.slice(0, 18);
-  const tokenHash = await bcrypt.hash(raw, params.bcryptRounds ?? BCRYPT_ROUNDS);
+  const tokenHash = params.prepared?.hash ?? await bcrypt.hash(raw, params.bcryptRounds ?? BCRYPT_ROUNDS);
   const now = new Date();
 
   return (params.executor ?? db).transaction(async (tx) => {

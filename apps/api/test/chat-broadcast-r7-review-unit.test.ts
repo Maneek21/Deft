@@ -3,9 +3,9 @@
 // react-markdown + remark-gfm + rehype-sanitize before it was written down.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { performance } from 'node:perf_hooks';
 import test from 'node:test';
 import { isRichText } from '../src/lib/broadcast-text.js';
+import { measureBroadcastScan } from './fixtures/broadcast-timing.js';
 import { parseBroadcast } from '../src/lib/mentions.js';
 
 const N = { here: false, all: false };
@@ -332,7 +332,7 @@ test('the rich-text rule is the web client\'s own', () => {
   }
 });
 
-// Every shape from rounds 5 and 6, and the new markdown ones: 1,000,000 characters under 100 ms each.
+// Every shape from rounds 5 and 6, and the new markdown ones: 1,000,000 characters with bounded growth.
 const SHAPES = ['[', '](', '[a](', '[a](b "', '![x](', '[a]: ', '[a][', '<template>', '<template></template>',
   '<code>a b</code>', '&#6<!---->4;', '<script></script>', '`x` ', '[a [b] c](d) ', '@**all** ',
   '*a', '**a', '_a', '~a', '~~a', '*a_', '[a', '![a', '[a][b]', B + '*', '&#64;', '<b>', '- ', '> ', '- a\n',
@@ -348,7 +348,7 @@ const SHAPES = ['[', '](', '[a](', '[a](b "', '![x](', '[a]: ', '[a][', '<templa
   // The stack's review: web addresses (a handle inside one is part of it).
   'https://a/', 'www.a/', 'a.b:', 'ab://x ', '<https://a/'];
 
-test('every shape costs time in proportion to its length: 1,000,000 characters under 100 ms each', () => {
+test('every shape costs time in proportion to its length: 1,000,000 characters with bounded growth', () => {
   const inputs: [string, string][] = SHAPES.map((shape) => [JSON.stringify(shape), shape.repeat(Math.ceil(1_000_000 / shape.length))]);
   inputs.push(['all shapes in turn', SHAPES.join('').repeat(Math.ceil(1_000_000 / SHAPES.join('').length))]);
   inputs.push(['"[x](" + spaces + "!"', '[x](' + ' '.repeat(1_000_000) + '!']);
@@ -365,11 +365,9 @@ test('every shape costs time in proportion to its length: 1,000,000 characters u
   const slow: string[] = [];
   const timings: [number, string][] = [];
   for (const [name, content] of inputs) {
-    const started = performance.now();
-    parseBroadcast(content);
-    const took = performance.now() - started;
+    const { took, pass } = measureBroadcastScan(content);
     timings.push([took, name]);
-    if (took >= 100) slow.push(`${name} took ${took.toFixed(1)} ms at 1 MB`);
+    if (!pass) slow.push(`${name} took ${took.toFixed(1)} ms at 1 MB`);
   }
   // Every time in the log, slowest first, so a run shows how close each shape is to the limit.
   timings.sort((a, b) => b[0] - a[0]);

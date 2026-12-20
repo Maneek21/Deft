@@ -142,7 +142,7 @@ import {
   inviteLimiter,
   appRuntimeLimiter,
   loginIpLimiter,
-  agentLimiter,
+  agentRouteLimiter,
   agentChannelLimiter,
   mcpLimiter,
   registerUploadLimits,
@@ -338,7 +338,7 @@ app.use('/api/mcp-drive-upload/*', uploadLimiter);
 app.route('/api/mcp-drive-upload', mcpDriveUploadRoutes);
 app.use('/api/*', authMiddleware);
 app.use('/api/*', defaultLimiter);
-app.use('/api/agent/*', agentLimiter);
+app.use('/api/agent/*', agentRouteLimiter);
 registerUploadLimits(app);
 app.route('/api/agent-webhooks', agentWebhookRoutes);
 app.route('/api/spaces', channelHookAdminRoutes);

@@ -1,4 +1,3 @@
-import { parsePgTimestampUtc } from './pg-timestamp-utc.js';
 /**
  * Unified Work Lease Coordination (Phase C / WP4).
  *
@@ -11,6 +10,7 @@ import { parsePgTimestampUtc } from './pg-timestamp-utc.js';
  * All lease claims and renewals fail closed when the employee is paused,
  * deleted, switched to posting-only, or loses source authority.
  */
+import { parsePgTimestampUtc } from './pg-timestamp-utc.js';
 import { randomUUID } from 'node:crypto';
 import { and, eq, gt, inArray, isNotNull, sql } from 'drizzle-orm';
 import { agentChannelEvents, agentEmployees } from '@deft/db/schema';
@@ -303,9 +303,10 @@ export async function claimUnifiedWorkLease(
     .select({
       id: agentChannelEvents.id,
       status: agentChannelEvents.status,
+      claim_owner: agentChannelEvents.claim_owner,
       claim_token: agentChannelEvents.claim_token,
       lease_expires_at: agentChannelEvents.lease_expires_at,
-      authorized: currentAgentChannelEventAuthoritySql(agentChannelEvents.id),
+      authorized: currentAgentChannelEventAuthoritySql(sql`agent_channel_events.id`),
       assignment_current: currentPendingTaskAssignmentEventSql('agent_channel_events'),
     })
     .from(agentChannelEvents)
@@ -323,6 +324,11 @@ export async function claimUnifiedWorkLease(
   }
 
   if (isChannelLeaseActive(existing, nowMs)) {
+    // A manual repeat observes the same fence without extending or rotating it.
+    if (workerId === `mcp-manual:${params.employeeId}` && existing.claim_owner === workerId
+      && existing.claim_token && existing.lease_expires_at) {
+      return { ok: true, eventId: existing.id, claimToken: existing.claim_token, leaseExpiresAt: existing.lease_expires_at };
+    }
     return { ok: false, reason: 'already_claimed' };
   }
 
@@ -395,7 +401,7 @@ export async function renewUnifiedWorkLease(
       status: agentChannelEvents.status,
       claim_token: agentChannelEvents.claim_token,
       lease_expires_at: agentChannelEvents.lease_expires_at,
-      authorized: currentAgentChannelEventAuthoritySql(agentChannelEvents.id),
+      authorized: currentAgentChannelEventAuthoritySql(sql`agent_channel_events.id`),
       assignment_current: currentPendingTaskAssignmentEventSql('agent_channel_events'),
     })
     .from(agentChannelEvents)
@@ -522,6 +528,7 @@ export async function loadActiveLeasedWorkRefs(
   orgId: string,
   employeeId: string,
   now: Date = new Date(),
+  includeOwnManualWork = false,
 ): Promise<ActiveLeasedWorkRefs> {
   const eventIds = new Set<string>();
   const actionIds = new Set<string>();
@@ -534,6 +541,7 @@ export async function loadActiveLeasedWorkRefs(
       source_kind: agentChannelEvents.source_kind,
       source_id: agentChannelEvents.source_id,
       status: agentChannelEvents.status,
+      claim_owner: agentChannelEvents.claim_owner,
       claim_token: agentChannelEvents.claim_token,
       lease_expires_at: agentChannelEvents.lease_expires_at,
       idempotency_key: agentChannelEvents.idempotency_key,
@@ -553,6 +561,7 @@ export async function loadActiveLeasedWorkRefs(
   const nowMs = now.getTime();
   for (const row of rows) {
     if (!isChannelLeaseActive(row, nowMs)) continue;
+    if (includeOwnManualWork && row.claim_owner === `mcp-manual:${employeeId}`) continue;
 
     addNonEmptyString(eventIds, row.id);
 

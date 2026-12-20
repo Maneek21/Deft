@@ -316,12 +316,12 @@ export function summarizeAccessPresetPreview(preview: AccessPresetTransitionPrev
   const widensAccess =
     proposedRank > currentRank ||
     projectsWidened ||
-    (proposedRank === currentRank && (addedTeamIds.length > 0 || addedUserIds.length > 0));
+    (preview.current.preset !== 'workspace' && (addedTeamIds.length > 0 || addedUserIds.length > 0));
 
   const narrowsAccess =
     proposedRank < currentRank ||
     projectsNarrowed ||
-    (proposedRank === currentRank && (removedTeamIds.length > 0 || removedUserIds.length > 0));
+    (preview.proposed.preset !== 'workspace' && (removedTeamIds.length > 0 || removedUserIds.length > 0));
 
   const hasChanges =
     preview.current.preset !== preview.proposed.preset ||

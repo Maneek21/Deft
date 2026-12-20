@@ -50,7 +50,7 @@ const USAGE = [
   '  --echo    Run a reference verification worker that echoes incoming chat, task, and document-comment events (for test employees only).',
   '',
   'Required environment variables:',
-  '  DEFT_CHANNEL_URL    Base URL of the Deft Agent Channel v1 endpoint (e.g. https://host/api/agent-channel/v1)',
+  '  DEFT_CHANNEL_URL    Base URL of the Deft Agent Channel v2 (path /api/agent-channel/v1)',
   '  DEFT_CHANNEL_TOKEN  Channel bearer token (never logged)',
   '',
   'Optional environment variables:',

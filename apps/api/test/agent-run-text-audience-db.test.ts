@@ -32,7 +32,7 @@ const taskEventId = randomUUID();
 const looseEventId = randomUUID();
 const turnId = randomUUID();
 const claimToken = `claim-${randomUUID()}`;
-const bearer = `deft-channel-w2a4-${randomUUID()}`;
+const bearer = `deft_ch_w2a4-${randomUUID()}`;
 let client: pg.Client | undefined;
 let unavailable = url ? '' : 'Set DEFT_TEST_DATABASE_URL to a disposable test database';
 let seeded = false;

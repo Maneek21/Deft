@@ -216,6 +216,14 @@ test('summarizeAccessPresetPreview identifies widening vs narrowing transitions 
     ],
     changes_broad_project_access: false,
   };
+  const mixed = summarizeAccessPresetPreview({
+    ...narrowingPreview,
+    current: narrowingPreview.proposed,
+    proposed: { ...narrowingPreview.proposed, preset: 'private', allowed_team_ids: [], allowed_user_ids: ['outside'] },
+  });
+  assert.equal(mixed.widensAccess, true);
+  assert.equal(mixed.narrowsAccess, true);
+  assert.deepEqual(mixed.addedUserIds, ['outside']);
   const narrowingSummary = summarizeAccessPresetPreview(narrowingPreview);
   assert.equal(narrowingSummary.widensAccess, false);
   assert.equal(narrowingSummary.narrowsAccess, true);

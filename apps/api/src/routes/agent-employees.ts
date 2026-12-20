@@ -1,3 +1,5 @@
+import { prepareAgentChannelToken, prepareEmployeeApiKey } from '../lib/agent-token-material.js';
+import { publicApiBase } from '../lib/public-api-base.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { eq, and, desc, sql, or, isNull, isNotNull, asc, gte, lt, inArray, notInArray } from 'drizzle-orm';
@@ -536,10 +538,9 @@ agentEmployeeRoutes.get('/:id/turns/:turn_id/receipt', async (c) => {
       .select({
         id: agentSessionTurns.id,
         employee_id: agentSessionTurns.employee_id,
-        created_at: agentSessionTurns.created_at,
       })
       .from(agentSessionTurns)
-      .where(eq(agentSessionTurns.id, turnId))
+      .where(and(eq(agentSessionTurns.id, turnId), eq(agentSessionTurns.org_id, user.org_id)))
       .limit(1);
     if (!turn || turn.employee_id !== id) {
       return c.json({ error: 'Turn not found', code: 'NOT_FOUND' }, 404);
@@ -552,13 +553,15 @@ agentEmployeeRoutes.get('/:id/turns/:turn_id/receipt', async (c) => {
     const rows = await db.execute(sql`
       SELECT r.*, ${actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id })} AS content_visible
       FROM action_receipts r
-      JOIN agent_actions ON agent_actions.id = r.action_id
+      JOIN agent_actions ON agent_actions.id = r.action_id AND agent_actions.org_id = r.org_id
+      JOIN agent_session_turns turn ON turn.id = ${turn.id} AND turn.org_id = r.org_id
+        AND turn.employee_id = agent_actions.agent_employee_id
       WHERE agent_actions.agent_employee_id = ${id}
         AND agent_actions.org_id = ${user.org_id}
         AND ${visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id })}
         AND ${visibleCaptureActionSql({ id: user.id, org_id: user.org_id })}
-        AND r.created_at BETWEEN ${turn.created_at}::timestamp - interval '5 seconds'
-                             AND ${turn.created_at}::timestamp + interval '30 seconds'
+        AND r.created_at BETWEEN turn.created_at - interval '5 seconds'
+                             AND turn.created_at + interval '30 seconds'
       ORDER BY r.created_at DESC
       LIMIT 1
     `);
@@ -741,30 +744,15 @@ async function uniqueEmployeeSlug(
 }
 
 function mcpEndpointUrl(): string {
-  const apiBase =
-    process.env.PUBLIC_API_BASE_URL ??
-    process.env.NEXT_PUBLIC_API_URL ??
-    process.env.API_BASE_URL ??
-    'http://localhost:3001';
-  return `${apiBase.replace(/\/$/, '')}/api/mcp/v1`;
+  return `${publicApiBase()}/api/mcp/v1`;
 }
 
 function hermesMcpEndpointUrl(): string {
-  const apiBase =
-    process.env.PUBLIC_API_BASE_URL ??
-    process.env.NEXT_PUBLIC_API_URL ??
-    process.env.API_BASE_URL ??
-    'http://localhost:3001';
-  return `${apiBase.replace(/\/$/, '')}/api/mcp/hermes/v1`;
+  return `${publicApiBase()}/api/mcp/hermes/v1`;
 }
 
 function agentChannelEndpointUrl(): string {
-  const apiBase =
-    process.env.PUBLIC_API_BASE_URL ??
-    process.env.NEXT_PUBLIC_API_URL ??
-    process.env.API_BASE_URL ??
-    'http://localhost:3001';
-  return `${apiBase.replace(/\/$/, '')}/api/agent-channel/v1`;
+  return `${publicApiBase()}/api/agent-channel/v1`;
 }
 
 export const HERMES_INTEGRATION_VERSION = '0.5.1';
@@ -1764,6 +1752,7 @@ async function cancelPendingCertification(orgId: string, employeeId: string, rea
 
 async function issueMcpToken({
   executor = db,
+  prepared,
   orgId,
   employeeId,
   employeeName,
@@ -1774,6 +1763,7 @@ async function issueMcpToken({
 }: {
   /** The choke point's transaction (lib/agent-management.ts), or a new connection. */
   executor?: DbExecutor;
+  prepared?: Awaited<ReturnType<typeof prepareEmployeeApiKey>>;
   orgId: string;
   employeeId: string;
   employeeName: string;
@@ -1782,8 +1772,8 @@ async function issueMcpToken({
   resourceScopes?: readonly EmployeeMcpResourceScope[];
   deactivateExisting?: boolean;
 }): Promise<{ raw: string; tokenId: string; scopes: readonly EmployeeMcpScope[] }> {
-  const keyId = crypto.randomBytes(32).toString('hex');
-  const rawApiKey = `deft_${keyId}`;
+  const key = prepared ?? await prepareEmployeeApiKey();
+  const rawApiKey = key.raw;
   const keyPrefix = rawApiKey.slice(0, 12);
 
   const issued = await issueScopedEmployeeMcpToken({
@@ -1792,11 +1782,10 @@ async function issueMcpToken({
     employeeId,
     name: `${employeeName} MCP token`,
     createdBy,
-    rawToken: rawApiKey,
+    prepared: key,
     scopes: appScopes,
     resourceScopes,
     revokeExisting: deactivateExisting,
-    bcryptRounds: 12,
   });
 
   if (deactivateExisting) {
@@ -2012,6 +2001,7 @@ agentEmployeeRoutes.post('/', async (c) => {
         api_key: issuedMcpToken.raw,
         mcp_token_id: issuedMcpToken.tokenId,
         mcp_scopes: issuedMcpToken.scopes,
+        canonical_mcp_url: mcpEndpointUrl(),
         channel_key: channelToken.raw,
         channel_endpoint_url: agentChannelEndpointUrl(),
       },
@@ -4151,8 +4141,11 @@ agentEmployeeRoutes.post('/:id/regenerate-token', async (c) => {
       .limit(1);
     if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
 
+    // Keep bcrypt off the pool while concurrent rotations wait for the same account locks.
+    const prepared = await prepareEmployeeApiKey();
     const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id, async (tx) => issueMcpToken({
       executor: tx,
+      prepared,
       orgId: user.org_id,
       employeeId: employee.id,
       employeeName: employee.name,
@@ -4414,8 +4407,11 @@ agentEmployeeRoutes.post('/:id/regenerate-channel-token', async (c) => {
       .limit(1);
     if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
 
+    // Keep bcrypt off the pool while concurrent rotations wait for the same account locks.
+    const prepared = await prepareAgentChannelToken();
     const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id, (tx) => issueAgentChannelToken({
       executor: tx,
+      prepared,
       orgId: user.org_id,
       employeeId: employee.id,
       employeeName: employee.name,

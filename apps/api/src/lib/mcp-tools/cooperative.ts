@@ -566,7 +566,7 @@ export async function pollPendingWork(
 
   // Load active leases FIRST so SQL exclusion runs before pagination limit
   // and newer leased items never hide older available work.
-  const leased = await loadActiveLeasedWorkRefs(ctx.org_id, ctx.employee_id);
+  const leased = await loadActiveLeasedWorkRefs(ctx.org_id, ctx.employee_id, new Date(), true);
   const leasedActionIds = [...leased.actionIds];
   const leasedEventIds = [...leased.eventIds];
   const leasedMessageIds = [...leased.messageIds];

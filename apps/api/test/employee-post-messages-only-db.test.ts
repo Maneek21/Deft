@@ -82,7 +82,7 @@ const make = (key: string): Employee => ({
   userId: `h2-u-${key}-${run}`,
   slug: `h2-${key}-${run}`,
   mcpToken: '',
-  channelBearer: `deft-channel-h2-${key}-${randomUUID()}`,
+  channelBearer: `deft_ch_h2-${key}-${randomUUID()}`,
   legacyKey: `deft_${randomUUID().replace(/-/g, '')}`,
 });
 const build = make('build'); // posting-only once the marker is set
@@ -190,10 +190,10 @@ after(async () => {
     }
     await db.delete(apiKeys).where(eq(apiKeys.org_id, orgId));
     await db.execute(sql`DELETE FROM mcp_tokens WHERE org_id = ${orgId}`);
-    await db.execute(sql`DELETE FROM agent_employee_skills WHERE agent_employee_id = ANY(${ids})`);
+    await db.execute(sql`DELETE FROM agent_employee_skills WHERE agent_employee_id IN ${ids}`);
     await db.execute(sql`DELETE FROM agent_employees WHERE org_id = ${orgId}`);
     await db.delete(orgMembers).where(inArray(orgMembers.org_id, [orgId, otherOrgId]));
-    await db.execute(sql`DELETE FROM users WHERE id = ANY(${[nadia, omar, priya, otherAdmin, ...all.map((e) => e.userId), ...createdUserIds]})`);
+    await db.execute(sql`DELETE FROM users WHERE id IN ${[nadia, omar, priya, otherAdmin, ...all.map((e) => e.userId), ...createdUserIds]}`);
     await db.delete(orgs).where(inArray(orgs.id, [orgId, otherOrgId]));
   } catch (err) {
     console.error('[H2] cleanup error', err);
@@ -511,7 +511,7 @@ test('H2-10: no mention, task or trigger work (including the agent-webhook trigg
     const [mention] = await db.insert(messages).values({ org_id: orgId, space_id: deploys, user_id: nadia, content: tag('mention') }).returning();
     await handleAgentEmployeeMessage({ id: randomUUID(), name: 'agent-employee-message', data: { messageId: mention!.id, spaceId: deploys, orgId, employeeId: e.id, isDM: false } } as any);
     const taskId = randomUUID();
-    await db.insert(tasks).values({ id: taskId, org_id: orgId, project_id: projectId, title: tag('assigned'), number: Math.floor(Math.random() * 1e6), created_by: nadia } as any);
+    await db.insert(tasks).values({ id: taskId, org_id: orgId, project_id: projectId, title: tag('assigned'), assignee_id: e.userId, number: Math.floor(Math.random() * 1e6), created_by: nadia } as any);
     await handleAgentEmployeeTask({ id: randomUUID(), name: 'agent-employee-task', data: { taskId, orgId, employeeId: e.id, assignedBy: nadia } } as any);
     await handleEmployeeTrigger({ id: randomUUID(), name: 'employee-trigger', data: { org_id: orgId, employee_id: e.id, trigger_kind: 'webhook', context: { hello: 'world' }, goal: 'h2' } } as any);
   };
