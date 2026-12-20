@@ -27,7 +27,7 @@ const url = safeTestDatabaseUrl();
 const unavailable = url ? '' : 'Set matching DATABASE_URL and DEFT_TEST_DATABASE_URL to a disposable test database';
 
 const run = randomUUID().slice(0, 8);
-const token = `quillprice${run}`;
+const token = `pricetoken${run}`;
 const org = randomUUID();
 const owner = randomUUID(), member = randomUUID(), guest = randomUUID(), formerMember = randomUUID(), outsider = randomUUID();
 const guestRoom = randomUUID(), otherRoom = randomUUID();
