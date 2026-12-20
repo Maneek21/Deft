@@ -59,6 +59,7 @@ import {
 } from '../lib/agent-document-comment-dispatch.js';
 import { CommentRefusal, replyToComment } from '../lib/document-comments.js';
 import { threadRootId } from '../lib/thread-root.js';
+import { getActiveAgentToolPolicy, isAgentToolDisabled } from '../lib/agent-tool-policy.js';
 import { chargeEmployeeChatPostOncePerAttempt, checkEmployeeChatPost } from '../lib/employee-chat-post-guard.js';
 import { currentAgentChannelEventAuthoritySql, currentEmployeeMessageAuthoritySql } from '../lib/agent-channel-authority.js';
 import { buildAgentChannelLifecyclePatch } from '../lib/agent-channel-lifecycle.js';
@@ -550,7 +551,7 @@ async function completeAutonomousReplyTransport(params: {
   if (Object.keys(lifecyclePatch).length > 0) {
     await db
       .update(agentChannelEvents)
-      .set({ ...lifecyclePatch, lease_expires_at: null })
+      .set({ ...lifecyclePatch, claim_token: null, claim_owner: null, claimed_at: null, lease_expires_at: null })
       .where(and(
         eq(agentChannelEvents.id, params.event.id),
         currentAgentChannelEventAuthoritySql(agentChannelEvents.id),
@@ -1131,6 +1132,9 @@ agentChannelRoutes.post('/reply', async (c) => {
         .update(agentChannelEvents)
         .set({
           ...lifecyclePatch,
+          claim_token: null,
+          claim_owner: null,
+          claimed_at: null,
           lease_expires_at: null,
           work_outcome: reportedOutcome,
           outcome_detail: summary,
@@ -1850,7 +1854,7 @@ agentChannelRoutes.post('/reply', async (c) => {
     }
   }
 
-  if (chatReply) {
+  if (chatReply || taskReply || documentCommentReply) {
     // Only the winning claimant reaches this point; charge its daily action
     // slot now. A refused charge, or a claim that turned out to carry a
     // different target than the one validated above (a concurrent request
@@ -1880,7 +1884,23 @@ agentChannelRoutes.post('/reply', async (c) => {
         })
         .where(ownClaim);
     };
-    if (executionThreadOf(claim.request_json && typeof claim.request_json === 'object'
+    if (taskReply || documentCommentReply) {
+      const tool = taskReply ? 'task_update' : 'document_comment';
+      const policy = await getActiveAgentToolPolicy(principal.org_id, principal.employee_id);
+      if (!policy) {
+        await releaseClaim();
+        return errorResponse(c, 403, 'EMPLOYEE_INACTIVE', 'Agent employee is inactive or unavailable');
+      }
+      if (policy.unhealthy) {
+        await releaseClaim();
+        return errorResponse(c, 409, 'EMPLOYEE_UNHEALTHY', 'Agent employee is unhealthy and cannot reply');
+      }
+      if (isAgentToolDisabled(policy.disabledTools, tool)) {
+        await releaseClaim();
+        return errorResponse(c, 403, 'TOOL_DISABLED', 'This agent employee cannot use ' + tool);
+      }
+    }
+    if (chatReply && executionThreadOf(claim.request_json && typeof claim.request_json === 'object'
       ? claim.request_json as Record<string, unknown>
       : requestJson) !== effectiveThreadId) {
       await releaseClaim();
@@ -2099,6 +2119,9 @@ agentChannelRoutes.post('/reply', async (c) => {
       .update(agentChannelEvents)
       .set({
         ...lifecyclePatch,
+        claim_token: null,
+        claim_owner: null,
+        claimed_at: null,
         lease_expires_at: null,
         work_outcome: reportedOutcome,
         outcome_detail: parsed.data.summary ?? (replyFailed ? text : null),

@@ -303,7 +303,7 @@ function makeTask(assigneeId: string | null = HUMAN_ASSIGNEE_ID) {
   };
 }
 
-describe('Phase B WP3 — Non-assignee task comment agent mentions', () => {
+describe('Non-assignee task comment agent mentions', () => {
   beforeEach(() => {
     resetState();
   });

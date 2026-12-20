@@ -2266,9 +2266,9 @@ describe('Drill 4 — Everyday Mentions & Direct Personal MCP Boundaries', () =>
     const adminGuidance = formatProviderUnavailableReply({ role: 'admin', provider: 'anthropic' });
     const memberGuidance = formatProviderUnavailableReply({ role: 'member', provider: 'anthropic' });
     assert.match(adminGuidance, /Settings → AI/);
-    assert.match(adminGuidance, /Settings -> Personal AI connections/);
+    assert.match(adminGuidance, /Settings → Personal AI connections/);
     assert.match(memberGuidance, /Ask a workspace admin/);
-    assert.match(memberGuidance, /Settings -> Personal AI connections/);
+    assert.match(memberGuidance, /Settings → Personal AI connections/);
   });
 
   test('strictly subsets personal MCP catalogs across core/work/full without granting extra permissions and keeps approve:actions distinct from read-only grants', () => {

@@ -55,7 +55,7 @@ import {
 } from '../attention.js';
 import {
   cancelUnifiedWorkLease,
-  claimUnifiedWorkLease,
+  claimManualPendingActions,
   filterUnclaimedChannelWork,
   loadActiveLeasedWorkRefs,
   renewUnifiedWorkLease,
@@ -636,54 +636,7 @@ export async function pollPendingWork(
   );
   const jsSkippedActiveLeases = pending.length - unclaimedPending.length;
 
-  // Atomically claim unclaimed channel events tied to returned pending actions
-  // so manual pollers hold a real fenced lease and cannot race with Channel v2.
-  type ClaimedPendingRow = (typeof unclaimedPending)[number] & {
-    claim_token?: string;
-    lease_expires_at?: string;
-  };
-  const claimedPending: ClaimedPendingRow[] = [];
-  const claimedByEventId = new Map<string, { claimToken: string; leaseExpiresAt: Date }>();
-  let raceSkippedActiveLeases = 0;
-
-  for (const row of unclaimedPending) {
-    if (claimedPending.length >= limit) break;
-    const eventId = typeof row.channel_event_id === 'string' ? row.channel_event_id.trim() : '';
-    if (!eventId) {
-      claimedPending.push(row);
-      continue;
-    }
-    const existingClaim = claimedByEventId.get(eventId);
-    if (existingClaim) {
-      claimedPending.push({
-        ...row,
-        claim_token: existingClaim.claimToken,
-        lease_expires_at: existingClaim.leaseExpiresAt.toISOString(),
-      });
-      continue;
-    }
-    const claim = await claimUnifiedWorkLease({
-      orgId: ctx.org_id,
-      employeeId: ctx.employee_id,
-      eventId,
-      workerId: `mcp-manual:${ctx.employee_id}`,
-    });
-    if (!claim.ok) {
-      raceSkippedActiveLeases += 1;
-      continue;
-    }
-    claimedByEventId.set(eventId, {
-      claimToken: claim.claimToken,
-      leaseExpiresAt: claim.leaseExpiresAt,
-    });
-    claimedPending.push({
-      ...row,
-      claim_token: claim.claimToken,
-      lease_expires_at: claim.leaseExpiresAt.toISOString(),
-    });
-  }
-
-  const page = claimedPending.slice(0, limit);
+  const { page, skipped: raceSkippedActiveLeases } = await claimManualPendingActions(unclaimedPending, ctx, limit);
   const skippedActiveLeases =
     sqlSkippedActiveLeases + jsSkippedActiveLeases + raceSkippedActiveLeases;
 

@@ -29,7 +29,7 @@ function createApp() {
   return app;
 }
 
-describe('WP1 direct Personal MCP interop and discovery', () => {
+describe('direct Personal MCP interop and discovery', () => {
   test('GET and DELETE on /api/mcp/v1 return honest 405 Method Not Allowed with Allow: POST', async () => {
     const app = createApp();
 

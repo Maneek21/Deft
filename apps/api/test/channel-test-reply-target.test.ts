@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Hono } from 'hono';
 import { agentChannelEvents, spaces } from '@deft/db/schema';
 
-const ORG_ID = 'org-wp0-1';
+const ORG_ID = 'org-1';
 const OPERATOR_USER_ID = 'user-operator-1';
 const AGENT_USER_ID = 'user-agent-1';
 const EMPLOYEE_ID = 'emp-studio-1';
@@ -365,7 +365,7 @@ function createApp() {
   return app;
 }
 
-describe('WP0 private Channel test reply destination', () => {
+describe('private Channel test reply destination', () => {
   test('POST /channel-test/start provisions a private operator-agent reply space and /reply succeeds', async () => {
     resetMocks();
     // 1) requireOwnerOrAdmin -> org_members lookup

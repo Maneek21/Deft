@@ -39,7 +39,7 @@ function makeEmployee(
   };
 }
 
-describe('Phase B / WP3 anchored document comment agent mentions', () => {
+describe('anchored document comment agent mentions', () => {
   test('mentioning an active agent with view access dispatches the anchored comment event with can_edit: false (never auto-grants edit rights)', async () => {
     const published: PublishAgentChannelEventInput[] = [];
     const roleChecks: Array<{ userId: string; orgId: string; documentId: string }> = [];

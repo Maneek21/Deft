@@ -27,6 +27,7 @@ import {
 } from './drive-files.js';
 import { driveFilesEnabled } from './drive-files-flag.js';
 import type { DriveActor } from './drive-locks.js';
+import { publicApiBase } from './public-api-base.js';
 import { env } from './env.js';
 
 export const MCP_DRIVE_UPLOAD_TTL_MS = 10 * 60_000;
@@ -149,11 +150,6 @@ type UploadTicket = {
   finalizedFile: DriveFileShape | null;
 };
 
-function defaultApiBaseUrl(): string {
-  const configured = env.DEFT_PUBLIC_URL || env.NEXT_PUBLIC_API_URL || `http://localhost:${env.API_PORT}`;
-  return configured.replace(/\/+$/, '');
-}
-
 function defaultDeps(): McpDriveUploadDeps {
   return {
     driveFilesEnabled,
@@ -169,7 +165,7 @@ function defaultDeps(): McpDriveUploadDeps {
     discardDriveFile,
     now: () => Date.now(),
     signingSecret: () => env.ENCRYPTION_KEY,
-    apiBaseUrl: defaultApiBaseUrl,
+    apiBaseUrl: publicApiBase,
     ttlMs: MCP_DRIVE_UPLOAD_TTL_MS,
     maxTickets: MCP_DRIVE_UPLOAD_MAX_TICKETS,
   };

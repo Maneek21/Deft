@@ -126,14 +126,12 @@ for (const [name, invoke] of [
     await clearFixtureClaim();
     const allowed = parsed(await invoke()).pending_actions.map(action => action.id);
     assert.ok(allowed.includes(taskActions.bound), 'currently assigned restricted task remains visible');
-    if (name === 'poll_pending_work') {
-      const [first] = await withClient(async client => (await client.query('SELECT claim_token FROM agent_channel_events WHERE id=$1', [taskEventId])).rows);
-      assert.ok(first.claim_token);
-      const repeated = parsed(await invoke()).pending_actions.find(action => action.id === taskActions.bound);
-      assert.equal(repeated?.claim_token, first.claim_token);
-      await withClient(client => client.query("UPDATE agent_channel_events SET claim_owner='bridge' WHERE id=$1", [taskEventId]));
-      assert.ok(!parsed(await invoke()).pending_actions.some(action => action.id === taskActions.bound));
-    }
+    const [first] = await withClient(async client => (await client.query('SELECT claim_token FROM agent_channel_events WHERE id=$1', [taskEventId])).rows);
+    assert.ok(first.claim_token);
+    const repeated = parsed(await invoke()).pending_actions.find(action => action.id === taskActions.bound);
+    assert.equal(repeated?.claim_token, first.claim_token);
+    await withClient(client => client.query("UPDATE agent_channel_events SET claim_owner='bridge' WHERE id=$1", [taskEventId]));
+    assert.ok(!parsed(await invoke()).pending_actions.some(action => action.id === taskActions.bound));
     assert.ok(!allowed.includes(taskActions.unbound), 'legacy unbound task assignment fails closed');
     assert.ok(!allowed.includes(taskActions.wrongKind), 'a message event cannot authorize task payloads');
     await withClient(client => client.query('UPDATE agent_employees SET project_ids=$1::text[] WHERE id=$2',[[outsideProjectId],employeeId]));
@@ -169,11 +167,12 @@ test('real mention and task workers bind pull fallbacks to canonical sources, in
   await handleAgentEmployeeTask({ id: randomUUID(),name: 'agent-employee-task',attempts: 0,
     data: {taskId,orgId,employeeId,assignedBy: humanId} });
   await withClient(async client => {
-    const mention = (await client.query("SELECT message_id FROM agent_actions WHERE org_id=$1 AND action='chat_mention' AND message_id=$2 AND id<>$3",[orgId,source.private,actions.private])).rows;
+    const mention = (await client.query("SELECT message_id,channel_event_id FROM agent_actions WHERE org_id=$1 AND action='chat_mention' AND message_id=$2 AND id<>$3",[orgId,source.private,actions.private])).rows;
     assert.equal(mention.length,1,'worker persists the verified canonical message column');
+    assert.ok(mention[0].channel_event_id);
     const taskRows = (await client.query("SELECT a.channel_event_id,e.source_id,e.source_kind,e.kind FROM agent_actions a LEFT JOIN agent_channel_events e ON e.id=a.channel_event_id WHERE a.org_id=$1 AND a.action='task_assigned' AND a.id<>ALL($2::text[])",[orgId,Object.values(taskActions)])).rows;
     assert.equal(taskRows.length,1,'retry reuses the original fallback');
     assert.ok(taskRows.every(row => row.channel_event_id && row.source_id === taskId && row.source_kind === 'task' && row.kind === 'task.assigned'));
-    assert.equal((await client.query(`SELECT count(*)::int AS n FROM agent_channel_events WHERE org_id=$1 AND idempotency_key=$2`, [orgId, `task:${taskId}:assigned:${employeeId}:rev:legacy`])).rows[0].n, 1);
+    assert.equal((await client.query(`SELECT count(*)::int AS n FROM agent_channel_events WHERE org_id=$1 AND idempotency_key=$2`, [orgId, `task:${taskId}:assigned:${employeeId}`])).rows[0].n, 1);
   });
 });

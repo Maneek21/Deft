@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ORG_ID = 'org-wp0-recon';
+const ORG_ID = 'org-recon';
 const EMPLOYEE_ID = 'emp-recon-1';
 const AGENT_USER_ID = 'user-agent-recon-1';
 const SPACE_ID = 'space-recon-1';
@@ -55,7 +55,7 @@ const runtimeCatalogSource = readFileSync(
   'utf8',
 );
 
-describe('WP0 lost-response reconciliation message evidence and setup copy', () => {
+describe('lost-response reconciliation message evidence and setup copy', () => {
   test('reconcileAgentChannelRuntimeAttempt counts committed messages as durable effects', async () => {
     const startedAt = new Date('2026-12-18T10:00:00.000Z');
     selectQueue = [

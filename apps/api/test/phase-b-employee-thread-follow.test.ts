@@ -279,7 +279,7 @@ const activeQa = {
   hasSpaceAccess: true,
 };
 
-describe('Phase B / WP3 — BYOA Single-Employee Thread Follow-Up', () => {
+describe('BYOA Single-Employee Thread Follow-Up', () => {
   beforeEach(() => {
     resetState();
   });

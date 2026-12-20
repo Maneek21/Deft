@@ -1,7 +1,7 @@
 import { publicApiBase } from '../lib/public-api-base.js';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { and, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { mcpTokens, oauthAccessTokens, oauthAuditEvents, oauthGrants } from '@deft/db/schema';
 import { issuePersonalMcpToken } from '../lib/mcp-token.js';
@@ -199,6 +199,7 @@ async function recentActionsForPersonalToken(orgId: string, userId: string, toke
     })
     .from(oauthAuditEvents)
     .where(and(
+      ne(oauthAuditEvents.event, 'mcp_idempotency_pending'),
       eq(oauthAuditEvents.org_id, orgId),
       eq(oauthAuditEvents.user_id, userId),
       eq(oauthAuditEvents.client_id, `personal-token:${tokenId}`),
@@ -218,6 +219,7 @@ async function recentActionsForGrant(orgId: string, userId: string, clientId: st
     })
     .from(oauthAuditEvents)
     .where(and(
+      ne(oauthAuditEvents.event, 'mcp_idempotency_pending'),
       eq(oauthAuditEvents.org_id, orgId),
       eq(oauthAuditEvents.user_id, userId),
       eq(oauthAuditEvents.client_id, clientId),

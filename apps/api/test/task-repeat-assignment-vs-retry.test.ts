@@ -1,7 +1,7 @@
 import { describe, test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 
-const ORG_ID = 'org-wp0-assign';
+const ORG_ID = 'org-assign';
 const EMPLOYEE_ID = 'emp-studio';
 const AGENT_USER_ID = 'user-agent-studio';
 const HUMAN_USER_ID = 'user-ana';
@@ -231,7 +231,7 @@ function configureWorkerSelects(
   selectResponder = () => queue.shift() ?? [];
 }
 
-describe('WP0 repeat task assignment vs job retry', () => {
+describe('repeat task assignment vs job retry', () => {
   test('a second assignment to the same employee publishes a fresh event while a retry of the same job deduplicates cleanly', async () => {
     resetState();
 
@@ -351,7 +351,7 @@ describe('WP0 repeat task assignment vs job retry', () => {
     }
     assert.equal(channelEventsByKey.size, 1);
     assert.equal(insertedAgentActions.length, 1);
-    assert.equal(publishedInputs[0]!.idempotencyKey, `task:${TASK_ID}:assigned:${EMPLOYEE_ID}:rev:legacy`);
+    assert.equal(publishedInputs[0]!.idempotencyKey, `task:${TASK_ID}:assigned:${EMPLOYEE_ID}`);
 
     configureWorkerSelects([], { metadata: { _agent_assignment_revision_id: 'persisted-revision' } });
     await handleAgentEmployeeTask({ id: 'legacy-job-c', name: 'agent-employee-task', data } as any);

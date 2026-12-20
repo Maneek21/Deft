@@ -37,9 +37,10 @@ function nonEmptyId(value: unknown): string | null {
 export function buildTaskAssignmentIdempotencyKey(params: {
   taskId: string;
   employeeId: string;
-  assignmentRevisionId: string;
+  assignmentRevisionId: string | null;
 }): string {
-  return `task:${params.taskId}:assigned:${params.employeeId}:rev:${params.assignmentRevisionId}`;
+  const key = `task:${params.taskId}:assigned:${params.employeeId}`;
+  return params.assignmentRevisionId ? `${key}:rev:${params.assignmentRevisionId}` : key;
 }
 
 export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
@@ -112,7 +113,7 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
     return;
   }
   const currentAssignmentRevisionId = readTaskAssignmentRevisionId(task.metadata);
-  const assignmentRevisionId = nonEmptyId(rawRevisionId) ?? currentAssignmentRevisionId ?? 'legacy';
+  const assignmentRevisionId = nonEmptyId(rawRevisionId) ?? currentAssignmentRevisionId;
   if (currentAssignmentRevisionId && currentAssignmentRevisionId !== assignmentRevisionId) {
     console.warn(
       `[agent-employee-task] Task ${logId(taskId)} assignment revision ${logId(assignmentRevisionId)} superseded by ${logId(currentAssignmentRevisionId)}, skipping stale job`,

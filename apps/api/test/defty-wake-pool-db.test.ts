@@ -208,3 +208,47 @@ test('errors, thrown writes and unsettled answers release reservations and expir
   assert.notEqual(JSON.parse(first.content[0]!.text).id, JSON.parse(second.content[0]!.text).id);
   assert.equal((await rows()).length, 2);
 });
+
+test('an expired reservation cannot commit a message over a live retry or its completed receipt', async () => {
+  for (const finishRetryFirst of [true, false]) {
+    const ctx = { ...mcpContext, client_id: randomUUID() };
+    const args = { space_id: spaceId, content: randomUUID(), idempotency_key: randomUUID() };
+    const originalReady = Promise.withResolvers<void>();
+    const retryReady = Promise.withResolvers<void>();
+    const allowOriginal = Promise.withResolvers<void>();
+    const allowRetry = Promise.withResolvers<void>();
+    const post = (ready: typeof originalReady, gate: typeof originalReady) =>
+      withIdempotency('message_post', args, ctx, save => db.transaction(async tx => {
+        const id = randomUUID();
+        ready.resolve();
+        await gate.promise;
+        await tx.insert(messages).values({ id, org_id: orgId, user_id: humanId, space_id: spaceId, content: args.content });
+        const result = textResult({ id });
+        await save(tx, result);
+        return result;
+      }));
+
+    const original = post(originalReady, allowOriginal);
+    await originalReady.promise;
+    await db.update(oauthAuditEvents).set({ created_at: new Date(Date.now() - 125_000) })
+      .where(and(eq(oauthAuditEvents.org_id, orgId), eq(oauthAuditEvents.client_id, ctx.client_id)));
+    const retry = post(retryReady, allowRetry);
+    await retryReady.promise;
+    if (finishRetryFirst) {
+      allowRetry.resolve();
+      await retry;
+    }
+    allowOriginal.resolve();
+    const lost = await original;
+    allowRetry.resolve();
+    const winner = await retry;
+    if (finishRetryFirst) assert.deepEqual(lost.content, winner.content);
+    else assert.match(lost.content[0]!.text, /in_progress/);
+    const posted = await db.select({ id: messages.id }).from(messages)
+      .where(and(eq(messages.org_id, orgId), eq(messages.content, args.content)));
+    assert.deepEqual(posted, [JSON.parse(winner.content[0]!.text)]);
+    const receipts = await db.select({ event: oauthAuditEvents.event }).from(oauthAuditEvents)
+      .where(and(eq(oauthAuditEvents.org_id, orgId), eq(oauthAuditEvents.client_id, ctx.client_id)));
+    assert.deepEqual(receipts, [{ event: 'mcp_idempotency_result' }]);
+  }
+});

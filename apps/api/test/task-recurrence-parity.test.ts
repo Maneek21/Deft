@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ORG_ID = 'org-wp0-recurr';
+const ORG_ID = 'org-recurr';
 const PROJECT_ID = 'proj-recurr-1';
 const ACTOR_USER_ID = 'user-actor-1';
 const TASK_ID = 'task-weekly-1';
@@ -94,7 +94,7 @@ const {
 const here = dirname(fileURLToPath(import.meta.url));
 const readSrc = (rel: string) => readFileSync(resolve(here, '..', 'src', rel), 'utf8');
 
-describe('WP0 task recurrence parity across REST, MCP, reviewed writes, and bulk updates', () => {
+describe('task recurrence parity across REST, MCP, reviewed writes, and bulk updates', () => {
   test('spawns next occurrence with next due date, series link, and cloned labels on done and cancelled', async () => {
     for (const terminalStatus of ['done', 'cancelled'] as const) {
       resetMocks();

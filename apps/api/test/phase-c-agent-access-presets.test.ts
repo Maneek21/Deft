@@ -675,7 +675,7 @@ function buildRouteApp(actor: { id: string; org_id: string; role: 'owner' | 'adm
   return app;
 }
 
-describe('Phase C / WP4 — Shared Agent Access Presets, Invoke-ACL & Unified Operator Profile', () => {
+describe('Shared Agent Access Presets, Invoke-ACL & Unified Operator Profile', () => {
   beforeEach(() => {
     resetState();
   });
@@ -1146,7 +1146,7 @@ describe('Phase C / WP4 — Shared Agent Access Presets, Invoke-ACL & Unified Op
     });
   });
 
-  describe('Astra 6.3 policy & dispatch regressions', () => {
+  describe('policy & dispatch regressions', () => {
     test('publishTaskChannelEventForAssignee blocks unauthorized or missing actor on private assignee and allows owner or explicitly allowed user', async () => {
       const privEmp = state.employees.find((e) => e.id === PRIVATE_EMP_ID)!;
       privEmp.heartbeat_overrides = {

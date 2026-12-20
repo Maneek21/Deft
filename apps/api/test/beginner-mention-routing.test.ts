@@ -17,7 +17,7 @@ const pickerSource = readFileSync(
 
 const DEFTY_ID = 'user-defty';
 
-describe('WP2 everyday @defty / @claude / @chatgpt mention routing', () => {
+describe('everyday @defty / @claude / @chatgpt mention routing', () => {
   test('unbound @claude and @chatgpt stay unbound with honest two-path guidance and never route to Defty', () => {
     const claude = resolveMentionHandleDestination({
       handle: '@claude',

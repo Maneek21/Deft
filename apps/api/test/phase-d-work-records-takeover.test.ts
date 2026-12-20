@@ -1201,7 +1201,7 @@ describe('REST work-records routes', () => {
   });
 });
 
-describe('Phase D Astra 6.3 security & correctness regressions (B3, M1, M2, M3, M5, m3)', () => {
+describe('work record security and correctness regressions', () => {
   let h: TestHarness;
 
   beforeEach(() => {
@@ -1497,6 +1497,36 @@ describe('Phase D Astra 6.3 security & correctness regressions (B3, M1, M2, M3, 
       h.deps,
     );
     assert.equal(deniedUpdate.isError, true);
+  });
+
+  test('upsert refuses a concurrent create or takeover between permission checks and the write', async () => {
+    const ctx: ToolContext = {
+      org_id: ORG_A, employee_id: EMP_A, employee_slug: 'worker', trust_level: 'standard',
+    };
+    for (const race of ['create', 'takeover']) {
+      const args = { work_record_id: 'race-' + race, anchor_kind: 'task' as const, anchor_id: 'task-1', goal: 'Original' };
+      if (race === 'takeover') await upsertWorkRecord({ ...args, org_id: ORG_A, owner_kind: 'employee', owner_id: EMP_A }, h.deps);
+      let reads = 0;
+      const result = await upsertWorkRecordTool({ ...args, goal: 'Overwrite' }, ctx, {
+        ...h.deps,
+        findRecordRow: async (orgId, id) => {
+          if (++reads === 2) {
+            if (race === 'create') {
+              await upsertWorkRecord({ ...args, org_id: orgId, owner_kind: 'employee', owner_id: EMP_B }, h.deps);
+            } else {
+              await takeoverWorkRecord({ org_id: orgId, work_record_id: id, next_owner_kind: 'employee',
+                next_owner_id: EMP_B, initiated_by_user_id: USER_ALICE }, h.deps);
+            }
+          }
+          return h.deps.findRecordRow!(orgId, id);
+        },
+      });
+      assert.equal(result.isError, true);
+      assert.match(result.content[0]!.text, /created concurrently|owned by another principal/);
+      const stored = await h.deps.findRecordRow!(ORG_A, args.work_record_id);
+      assert.equal(stored?.record.owner_id, EMP_B);
+      assert.equal(stored?.record.goal, 'Original');
+    }
   });
 
   test('M2: omitted expected_version in HTTP takeover and reconcile still binds to existing version and owner, returning 409 on concurrent ownership change', async () => {

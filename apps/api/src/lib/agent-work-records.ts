@@ -191,8 +191,8 @@ export type ListRecordRowsOptions = {
 };
 
 export type UpdateRecordExpectedOwner = {
-  ownerKind?: WorkRecordOwnerKind;
-  ownerId?: string;
+  ownerKind: WorkRecordOwnerKind;
+  ownerId: string;
 };
 
 export type WorkRecordDeps = {
@@ -204,7 +204,7 @@ export type WorkRecordDeps = {
   updateRecordRow?: (
     row: StoredWorkRecordRow,
     expectedVersion: number,
-    expectedOwner?: UpdateRecordExpectedOwner,
+    expectedOwner: UpdateRecordExpectedOwner,
   ) => Promise<boolean>;
   findHumanMember?: (orgId: string, userId: string) => Promise<ResolvedHumanOwner | null>;
   findEmployee?: (orgId: string, employeeId: string) => Promise<ResolvedEmployeeOwner | null>;
@@ -243,6 +243,8 @@ export type WorkRecordDeps = {
 };
 
 export type UpsertWorkRecordInput = {
+  expected_owner?: UpdateRecordExpectedOwner;
+  insert_only?: boolean;
   org_id: string;
   work_record_id?: string;
   anchor_kind: WorkRecordAnchorKind;
@@ -500,19 +502,15 @@ async function defaultInsertRecordRow(row: StoredWorkRecordRow): Promise<boolean
 async function defaultUpdateRecordRow(
   row: StoredWorkRecordRow,
   expectedVersion: number,
-  expectedOwner?: UpdateRecordExpectedOwner,
+  expectedOwner: UpdateRecordExpectedOwner,
 ): Promise<boolean> {
   const predicates = [
     eq(agentCooperativeLog.id, row.rowId),
     eq(agentCooperativeLog.org_id, row.orgId),
     sql`(${agentCooperativeLog.metadata}->>'version')::int = ${expectedVersion}`,
+    sql`${agentCooperativeLog.metadata}->>'owner_kind' = ${expectedOwner.ownerKind}`,
+    sql`${agentCooperativeLog.metadata}->>'owner_id' = ${expectedOwner.ownerId}`,
   ];
-  if (expectedOwner?.ownerKind !== undefined) {
-    predicates.push(sql`${agentCooperativeLog.metadata}->>'owner_kind' = ${expectedOwner.ownerKind}`);
-  }
-  if (expectedOwner?.ownerId !== undefined) {
-    predicates.push(sql`${agentCooperativeLog.metadata}->>'owner_id' = ${expectedOwner.ownerId}`);
-  }
 
   const updated = await db
     .update(agentCooperativeLog)
@@ -856,6 +854,8 @@ function mergeExternalOps(
 }
 
 const upsertInputSchema = z.object({
+  expected_owner: z.object({ ownerKind: z.enum(WORK_RECORD_OWNER_KINDS), ownerId: boundedTextIdSchema }).optional(),
+  insert_only: z.boolean().optional(),
   org_id: boundedTextIdSchema,
   work_record_id: boundedTextIdSchema.optional(),
   anchor_kind: z.enum(WORK_RECORD_ANCHOR_KINDS),
@@ -900,9 +900,19 @@ export async function upsertWorkRecord(
   const nowIso = d.now().toISOString();
   const workRecordId = data.work_record_id ?? d.generateId();
 
+  const expectedOwner = data.expected_owner ?? { ownerKind: data.owner_kind, ownerId: data.owner_id };
+  if (expectedOwner.ownerKind !== data.owner_kind || expectedOwner.ownerId !== data.owner_id) {
+    throw new WorkRecordError(403, 'owner_mismatch', 'Use takeover to transfer ownership.');
+  }
   const existingRow = await d.findRecordRow(data.org_id, workRecordId);
 
   if (existingRow) {
+    if (data.insert_only) {
+      throw new WorkRecordError(409, 'version_conflict', 'Work record was created concurrently');
+    }
+    if (existingRow.record.owner_kind !== expectedOwner.ownerKind || existingRow.record.owner_id !== expectedOwner.ownerId) {
+      throw new WorkRecordError(403, 'owner_mismatch', 'Work record is currently owned by another principal.');
+    }
     const canSeeExistingAnchor = await canPrincipalSeeWorkRecordAnchor(
       data.org_id,
       data.owner_kind,
@@ -976,10 +986,7 @@ export async function upsertWorkRecord(
         record: nextRecord,
       },
       existingRow.record.version,
-      {
-        ownerKind: existingRow.record.owner_kind,
-        ownerId: existingRow.record.owner_id,
-      },
+      expectedOwner,
     );
     if (!updated) {
       throw new WorkRecordError(409, 'version_conflict', 'Work record was updated concurrently');
@@ -992,6 +999,9 @@ export async function upsertWorkRecord(
     };
   }
 
+  if (data.expected_version !== undefined) {
+    throw new WorkRecordError(409, 'version_conflict', 'Work record no longer exists');
+  }
   const canSeeTargetAnchor = await canPrincipalSeeWorkRecordAnchor(
     data.org_id,
     data.owner_kind,
@@ -1784,6 +1794,8 @@ export async function upsertWorkRecordTool(
         replace_permitted_sources: true,
         outputs: parsed.data.outputs,
         unresolved_external_ops: parsed.data.unresolved_external_ops,
+        expected_owner: { ownerKind: 'employee', ownerId: ctx.employee_id },
+        insert_only: !existing,
         expected_version: parsed.data.expected_version ?? existing?.record.version,
       },
       d,

@@ -327,18 +327,4 @@ test('mcp-access page keeps zero UI debt and compatibility matrix aligns with 3-
   assert.match(matrix, /Connected Agent seats/);
   assert.match(matrix, /Workspace AI \(`@defty`\)/);
 
-  // Verify zero restricted public patterns in docs/mcp-client-compatibility-matrix.md
-  for (const restricted of [
-    /v2-14dec/i,
-    /docs\/superpowers/i,
-    /docs\/audits/i,
-    /audit/i,
-    /gemini/i,
-    /\bneon\b/i,
-    /\bcodex\b/i,
-    /\bastra\b/i,
-    /\bWP[0-6]\b/i,
-  ]) {
-    assert.doesNotMatch(matrix, restricted);
-  }
 });

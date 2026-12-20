@@ -1,5 +1,5 @@
 /**
- * Unified Work Lease Coordination (Phase C / WP4).
+ * Unified Work Lease Coordination (Phase C).
  *
  * Coordinates lease claims across Agent Channel v2 (`agent_channel_events`)
  * and manual MCP pull surfaces (`poll_pending_work` / `fetch_unread`) against
@@ -12,7 +12,7 @@
  */
 import { parsePgTimestampUtc } from './pg-timestamp-utc.js';
 import { randomUUID } from 'node:crypto';
-import { and, eq, gt, inArray, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import { agentChannelEvents, agentEmployees } from '@deft/db/schema';
 import { db } from './db.js';
 import { currentAgentChannelEventAuthoritySql } from './agent-channel-authority.js';
@@ -448,28 +448,56 @@ export async function cancelUnifiedWorkLease(
   const now = params.now ?? new Date();
   const nowMs = now.getTime();
 
-  const result = await db.execute(sql`
-    UPDATE agent_channel_events
-    SET status = 'cancelled',
-        work_outcome = 'cancelled',
-        outcome_detail = COALESCE(${reason}, agent_channel_events.outcome_detail),
-        outcome_at = now(),
-        completed_at = COALESCE(agent_channel_events.completed_at, now()),
-        claim_token = NULL,
-        claim_owner = NULL,
-        claimed_at = NULL,
-        lease_expires_at = NULL,
-        updated_at = now()
-    WHERE agent_channel_events.id = ${params.eventId}
-      AND agent_channel_events.org_id = ${params.orgId}
-      AND agent_channel_events.agent_employee_id = ${params.employeeId}
-      AND ${inArray(agentChannelEvents.status, [...ACTIVE_LEASE_EVENT_STATUSES])}
-      AND agent_channel_events.claim_token = ${claimToken}
-      AND ${gt(agentChannelEvents.lease_expires_at, now)}
-    RETURNING agent_channel_events.id, agent_channel_events.status, agent_channel_events.outcome_detail
-  `);
-
-  const cancelled = resultRows(result)[0];
+  const cancelled = await db.transaction(async tx => {
+    const result = await tx.execute(sql`
+      UPDATE agent_channel_events
+      SET status = 'cancelled',
+          work_outcome = 'cancelled',
+          outcome_detail = COALESCE(${reason}, agent_channel_events.outcome_detail),
+          outcome_at = now(),
+          completed_at = COALESCE(agent_channel_events.completed_at, now()),
+          claim_token = NULL,
+          claim_owner = NULL,
+          claimed_at = NULL,
+          lease_expires_at = NULL,
+          updated_at = now()
+      WHERE agent_channel_events.id = ${params.eventId}
+        AND agent_channel_events.org_id = ${params.orgId}
+        AND agent_channel_events.agent_employee_id = ${params.employeeId}
+        AND ${inArray(agentChannelEvents.status, [...ACTIVE_LEASE_EVENT_STATUSES])}
+        AND agent_channel_events.claim_token = ${claimToken}
+        AND ${gt(agentChannelEvents.lease_expires_at, now)}
+        AND EXISTS (
+          SELECT 1 FROM agent_employees emp
+          WHERE emp.id = agent_channel_events.agent_employee_id
+            AND emp.org_id = agent_channel_events.org_id
+            AND emp.is_active AND NOT emp.is_deleted
+            AND NOT ${postingOnlyColumnSql(sql`emp.disabled_tools`)}
+        )
+        AND ${currentAgentChannelEventAuthoritySql(agentChannelEvents.id)}
+        AND ${currentPendingTaskAssignmentEventSql()}
+      RETURNING id
+    `);
+    const event = resultRows(result)[0];
+    if (!event) return null;
+    // Older message deliveries recorded the link only on the event.
+    await tx.execute(sql`
+      UPDATE agent_actions AS action
+      SET approval_status = 'rejected', updated_at = now(),
+          result = jsonb_build_object('channel_event_id', event.id, 'work_outcome', 'cancelled')
+      FROM agent_channel_events AS event
+      WHERE event.id = ${params.eventId} AND event.org_id = ${params.orgId}
+        AND event.agent_employee_id = ${params.employeeId}
+        AND action.org_id = event.org_id AND action.agent_employee_id = event.agent_employee_id
+        AND action.approval_status = 'pending'
+        AND action.action IN ('chat_mention', 'task_assigned')
+        AND (action.channel_event_id = event.id OR (action.channel_event_id IS NULL AND (
+          action.id = event.payload->>'pending_action_id'
+          OR (action.action = 'chat_mention' AND event.source_kind = 'message' AND action.message_id = event.source_id)
+        )))
+    `);
+    return event;
+  });
   if (cancelled) {
     return {
       ok: true,
@@ -598,4 +626,63 @@ export async function loadActiveLeasedWorkRefs(
   }
 
   return { eventIds, actionIds, messageIds };
+}
+
+/** Both manual readers share the same fence. Resolve older unlinked actions
+ * in a batch, including terminal events so their fallbacks cannot resurface. */
+export async function claimManualPendingActions<T extends {
+  id: string; channel_event_id: string | null; message_id: string | null; action: string;
+}>(rows: T[], ctx: { org_id: string; employee_id: string }, limit: number) {
+  const unlinked = rows.filter(row => !row.channel_event_id);
+  const byAction = new Map<string, string>();
+  const byMessage = new Map<string, string>();
+  if (unlinked.length) {
+    const events = agentChannelEvents;
+    const messageIds = unlinked.flatMap(row => row.action === 'chat_mention' && row.message_id ? [row.message_id] : []);
+    const links = await db.select({
+      id: events.id,
+      action_id: sql<string | null>`${events.payload}->>'pending_action_id'`,
+      source_id: events.source_id,
+      source_kind: events.source_kind,
+    }).from(events).where(and(
+      eq(events.org_id, ctx.org_id), eq(events.agent_employee_id, ctx.employee_id),
+      or(
+        inArray(sql`${events.payload}->>'pending_action_id'`, unlinked.map(row => row.id)),
+        and(eq(events.source_kind, 'message'), eq(events.kind, 'message.created'), inArray(events.source_id, messageIds)),
+      ),
+    ));
+    for (const link of links) {
+      if (link.action_id) byAction.set(link.action_id, link.id);
+      if (link.source_kind === 'message' && link.source_id) byMessage.set(link.source_id, link.id);
+    }
+  }
+  const page: Array<T & { claim_token?: string; lease_expires_at?: string }> = [];
+  const skippedMessages = new Set<string>();
+  const claims = new Map<string, ClaimUnifiedWorkLeaseResult>();
+  let skipped = 0;
+  for (const row of rows) {
+    if (page.length >= limit) break;
+    const eventId = row.channel_event_id ?? byAction.get(row.id)
+      ?? (row.action === 'chat_mention' && row.message_id ? byMessage.get(row.message_id) : undefined);
+    if (!eventId) {
+      page.push(row);
+      continue;
+    }
+    const claim = claims.get(eventId) ?? await claimUnifiedWorkLease({
+      orgId: ctx.org_id, employeeId: ctx.employee_id, eventId, workerId: `mcp-manual:${ctx.employee_id}`,
+    });
+    claims.set(eventId, claim);
+    if (!claim.ok) {
+      skipped++;
+      if (row.message_id) skippedMessages.add(row.message_id);
+      continue;
+    }
+    page.push({
+      ...row,
+      channel_event_id: eventId,
+      claim_token: claim.claimToken,
+      lease_expires_at: claim.leaseExpiresAt.toISOString(),
+    });
+  }
+  return { page, skipped, skippedMessages };
 }

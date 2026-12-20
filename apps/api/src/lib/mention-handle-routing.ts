@@ -167,7 +167,7 @@ export function resolveMentionHandleDestination(params: {
   return {
     kind: 'unbound',
     handle,
-    guidance: `@${handle} is not connected to answer inside Deft. Use Deft inside your ${appLabel} app via Settings -> Personal AI connections (MCP), or connect a Claude Code, Codex, or bridge runtime as a Connected Agent so it can reply here.`,
+    guidance: `@${handle} is not connected to answer inside Deft. Use Deft inside your ${appLabel} app via Settings → Personal AI connections (MCP), or connect a Claude Code, Codex, or bridge runtime as a Connected Agent so it can reply here.`,
   };
 }
 
@@ -188,11 +188,11 @@ export function formatProviderUnavailableReply(params: {
     return [
       `I need a usable reasoning model before I can answer here.`,
       `The workspace Defty route currently targets ${params.provider}, but no usable ${missingCredential} is configured.`,
-      `Configure a workspace provider in Settings → AI, or use Deft directly from your own AI app (ChatGPT, Claude Desktop, Cursor, Grok Build, or T3 Code) via Settings -> Personal AI connections.`,
+      `Configure a workspace provider in Settings → AI, or use Deft directly from your own AI app (ChatGPT, Claude Desktop, Cursor, Grok Build, or T3 Code) via Settings → Personal AI connections.`,
     ].join(' ');
   }
   return [
     `Defty is not configured to answer inside this workspace yet (${params.provider} has no usable ${missingCredential}).`,
-    `Ask a workspace admin to set up a provider in Settings → AI, or connect your own AI app (ChatGPT, Claude Desktop, Cursor, Grok Build, or T3 Code) right now in Settings -> Personal AI connections.`,
+    `Ask a workspace admin to set up a provider in Settings → AI, or connect your own AI app (ChatGPT, Claude Desktop, Cursor, Grok Build, or T3 Code) right now in Settings → Personal AI connections.`,
   ].join(' ');
 }

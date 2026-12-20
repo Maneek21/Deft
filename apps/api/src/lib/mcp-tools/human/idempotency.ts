@@ -146,6 +146,12 @@ function fallbackDedupeSignature(toolName: string, args: Record<string, unknown>
   return createHash('sha256').update(`${toolName}:${stableJson(input)}`).digest('hex');
 }
 
+class ReservationLost extends Error {
+  constructor(readonly completed: ToolResult | null) {
+    super('Idempotency reservation superseded');
+  }
+}
+
 export async function withIdempotency(
   toolName: string,
   args: { idempotency_key?: unknown } & Record<string, unknown>,
@@ -183,53 +189,73 @@ export async function withIdempotency(
   const token = randomUUID();
   const deadline = Date.now() + 5_000;
   const audit = oauthAuditEvents;
-  const recent = sql`${audit.created_at} >= now() - interval '2 minutes'`;
-  // Leave both session-lease connections available to approval and plan execution.
-  // Each waiter releases its transaction before sleeping or reading viewer permissions.
+  // A message transaction may have begun minutes ago. Use wall time both
+  // here and at commit, and retire stale tokens when replacing a reservation.
+  const recent = sql`${audit.created_at} >= clock_timestamp() - interval '2 minutes'`;
+  const sameRequest = and(
+    eq(audit.org_id, ctx.org_id), eq(audit.user_id, ctx.user_id), eq(audit.client_id, clientId),
+    sql`${audit.metadata}->>'tool_name' = ${toolName}`,
+    sql`${audit.metadata}->>'bind' IS NOT DISTINCT FROM ${bind}::text`,
+    idempotencyKey
+      ? sql`${audit.metadata}->>'idempotency_key' = ${idempotencyKey}`
+      : sql`${audit.metadata}->>'fallback_signature' = ${fallbackSignature}`,
+  );
+  async function lockedRequest(tx: DbTransaction) {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
+    const [row] = await tx.select({ id: audit.id, event: audit.event, metadata: audit.metadata, recent })
+      .from(audit)
+      .where(and(sameRequest, sql`(
+        (${audit.event} = 'mcp_idempotency_result' AND ${idempotencyKey ? sql`true` : recent})
+        OR ${audit.event} = 'mcp_idempotency_pending'
+      )`))
+      .orderBy(desc(sql`${audit.event} = 'mcp_idempotency_result'`), desc(audit.created_at))
+      .limit(1);
+    return row;
+  }
+  const retry = () => errorResult('in_progress: Request still running. Retry with the same arguments.');
+  const replay = async (stored: ToolResult) =>
+    replayForViewer(options.replay ? await options.replay(stored) : stored, ctx);
   for (;;) {
     const reservation = await db.transaction(async tx => {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
-      const [existing] = await tx.select({ event: audit.event, metadata: audit.metadata })
-        .from(audit)
-        .where(and(
-          eq(audit.org_id, ctx.org_id), eq(audit.user_id, ctx.user_id), eq(audit.client_id, clientId),
-          sql`${audit.metadata}->>'tool_name' = ${toolName}`,
-          sql`${audit.metadata}->>'bind' IS NOT DISTINCT FROM ${bind}::text`,
-          idempotencyKey
-            ? sql`${audit.metadata}->>'idempotency_key' = ${idempotencyKey}`
-            : sql`${audit.metadata}->>'fallback_signature' = ${fallbackSignature} AND ${recent}`,
-          sql`(${audit.event} = 'mcp_idempotency_result'
-            OR (${audit.event} = 'mcp_idempotency_pending' AND ${recent}))`,
-        ))
-        .orderBy(desc(sql`${audit.event} = 'mcp_idempotency_result'`), desc(audit.created_at))
-        .limit(1);
-      if (existing?.event === 'mcp_idempotency_pending') return 'pending';
-      const stored = storedToolResult(existing?.metadata.result);
-      if (stored) return stored;
+      const existing = await lockedRequest(tx);
+      if (existing?.event === 'mcp_idempotency_result') return storedToolResult(existing.metadata.result) ?? 'pending';
+      if (existing?.recent) return 'pending';
+      if (existing) await tx.delete(audit).where(and(sameRequest, eq(audit.event, 'mcp_idempotency_pending')));
       await tx.insert(audit).values({ ...principal, id: token, event: 'mcp_idempotency_pending', metadata });
       return 'reserved';
     });
     if (reservation === 'reserved') break;
-    if (reservation !== 'pending') {
-      return replayForViewer(options.replay ? await options.replay(reservation) : reservation, ctx);
-    }
-    if (Date.now() >= deadline) return errorResult('in_progress: Request still running. Retry with the same arguments.');
+    if (reservation !== 'pending') return replay(reservation);
+    if (Date.now() >= deadline) return retry();
     await delay(50 + Math.random() * 75);
   }
 
   let saved = false;
-  const save = async (writer: DbTransaction | typeof db, result: ToolResult) => {
-    if (saved || result.isError || (options.store && !await options.store(result))) return;
+  const writeReceipt = async (writer: DbTransaction, result: ToolResult) => {
+    const existing = await lockedRequest(writer);
+    if (existing?.event === 'mcp_idempotency_result') {
+      throw new ReservationLost(storedToolResult(existing.metadata.result));
+    }
+    if (existing?.id !== token) throw new ReservationLost(null);
     await writer.insert(audit).values({
-      ...principal, event: 'mcp_idempotency_result',
+      ...principal, event: 'mcp_idempotency_result', created_at: sql`clock_timestamp()`,
       metadata: { ...metadata, result: options.storedAs ? options.storedAs(result) : result },
     });
     saved = true;
   };
+  const save = async (writer: DbTransaction | null, result: ToolResult) => {
+    // The settlement check may need a pooled connection of its own.
+    if (saved || result.isError || (options.store && !await options.store(result))) return;
+    if (writer) await writeReceipt(writer, result);
+    else await db.transaction(tx => writeReceipt(tx, result));
+  };
   try {
     const result = await execute(save);
-    await save(db, result);
+    await save(null, result);
     return result;
+  } catch (err) {
+    if (!(err instanceof ReservationLost)) throw err;
+    return err.completed ? replay(err.completed) : retry();
   } finally {
     await db.delete(audit).where(and(
       eq(audit.org_id, ctx.org_id), eq(audit.id, token), eq(audit.event, 'mcp_idempotency_pending'),

@@ -21,6 +21,7 @@ import { documentTextParamsForViewer } from '../document-draft-params.js';
 import { roomReadMarker } from '../room-read-marker.js';
 import {
   filterUnclaimedChannelWork,
+  claimManualPendingActions,
   loadActiveLeasedWorkRefs,
 } from '../agent-work-lease.js';
 
@@ -188,7 +189,7 @@ export async function fetchUnread(
     }
 
     const shadowUserId = emp.user_id;
-    const leased = await loadActiveLeasedWorkRefs(ctx.org_id, ctx.employee_id);
+    const leased = await loadActiveLeasedWorkRefs(ctx.org_id, ctx.employee_id, new Date(), true);
     const excludedMessageIds = [
       ...new Set([...leased.messageIds, ...leased.eventIds, ...leased.actionIds]),
     ];
@@ -197,6 +198,13 @@ export async function fetchUnread(
       eq(messages.org_id, ctx.org_id),
       eq(messages.is_deleted, false),
       ne(messages.user_id, shadowUserId),
+      // A cancelled mention must not come back through the unread message list.
+      sql`NOT EXISTS (
+        SELECT 1 FROM agent_channel_events cancelled
+        WHERE cancelled.org_id = ${messages.org_id} AND cancelled.agent_employee_id = ${ctx.employee_id}
+          AND cancelled.source_kind = 'message' AND cancelled.source_id = ${messages.id}
+          AND cancelled.kind = 'message.created' AND cancelled.status = 'cancelled'
+      )`,
       // Newer than the read marker, compared in SQL at full precision: a
       // marker can be the exact time of the message read up to.
       sql`${messages.created_at} > ${roomReadMarker(shadowUserId)}`,
@@ -347,25 +355,26 @@ export async function fetchUnread(
       leased.actionIds,
       leased.messageIds,
     );
+    const { page, skipped, skippedMessages } = await claimManualPendingActions(unclaimedActionRows, ctx, 25);
     const skippedActiveLeases =
-      sqlSkippedUnreadLeases
+      skipped + sqlSkippedUnreadLeases
       + sqlSkippedActionLeases
       + (visibleUnreadRows.length - unclaimedUnreadRows.length)
       + (actionRows.length - unclaimedActionRows.length);
 
     return textResult({
-      unread_messages: unreadMessages,
+      unread_messages: unreadMessages.filter(row => !skippedMessages.has(row.id)),
       // M7 fix round 5: a draft's text reaches only its requester. The
       // employee reads as its own user, so it sees the text of its own
       // drafts only; a person's draft is "Document draft, N bytes".
-      pending_actions: unclaimedActionRows.map((row) => {
+      pending_actions: page.map((row) => {
         const {
           user_id: _requester,
-          channel_event_id: _channelEventId,
+          channel_event_id: channelEventId,
           message_id: _messageId,
           ...shown
         } = documentTextParamsForViewer(row, shadowUserId);
-        return shown;
+        return row.claim_token && channelEventId ? { ...shown, channel_event_id: channelEventId } : shown;
       }),
       mention_attention: await boundMentionAttention(ctx),
       skipped_active_leases: skippedActiveLeases,

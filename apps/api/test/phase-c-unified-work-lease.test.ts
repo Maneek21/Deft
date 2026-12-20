@@ -1,5 +1,5 @@
 /**
- * Phase C / WP4 — Unified Manual + Channel v2 Lease Claim & Fail-Closed Cutoff.
+ * Unified Manual + Channel v2 Lease Claim & Fail-Closed Cutoff.
  *
  * Pure zero-DB unit tests using node:test module mocks against an in-memory
  * stateful store shared across Channel v2 lease operations (`agent-work-lease.ts`)
@@ -15,12 +15,12 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 
 const dialect = new PgDialect();
 
-const ORG_ID = 'org-wp4-1';
-const EMPLOYEE_ID = 'emp-wp4-1';
-const EMPLOYEE_USER_ID = 'user-agent-wp4-1';
-const EMPLOYEE_SLUG = 'wp4-agent';
-const HUMAN_USER_ID = 'user-human-wp4-1';
-const SPACE_ID = 'space-wp4-1';
+const ORG_ID = 'org-lease-1';
+const EMPLOYEE_ID = 'emp-lease-1';
+const EMPLOYEE_USER_ID = 'user-agent-lease-1';
+const EMPLOYEE_SLUG = 'lease-agent';
+const HUMAN_USER_ID = 'user-human-lease-1';
+const SPACE_ID = 'space-lease-1';
 
 type FakeEmployee = {
   id: string;
@@ -326,6 +326,7 @@ function makeSelectChain(fields?: Record<string, unknown>) {
 }
 
 const mockDb = {
+  transaction: async (fn: (tx: typeof mockDb) => Promise<unknown>): Promise<unknown> => fn(mockDb),
   select: (fields?: Record<string, unknown>) => makeSelectChain(fields),
   execute: async (query: SQL) => {
     const compiled = dialect.sqlToQuery(query);
@@ -433,8 +434,8 @@ const mockDb = {
       const allowedStatuses = statusMatch
         ? extractBoundList(statusMatch[1]!, params)
         : new Set<string>();
-      const claimToken = params[params.length - 2] as string;
-      const nowParam = params[params.length - 1];
+      const claimToken = params[4 + allowedStatuses.size] as string;
+      const nowParam = params[5 + allowedStatuses.size];
       const cutoffMs = nowParam instanceof Date
         ? nowParam.getTime()
         : typeof nowParam === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(nowParam)
@@ -520,7 +521,7 @@ const toolCtx = {
   trust_level: 'standard' as const,
 };
 
-describe('Phase C / WP4 — Unified Manual + Channel v2 Work Lease', () => {
+describe('Unified Manual + Channel v2 Work Lease', () => {
   beforeEach(() => {
     resetState();
   });
@@ -1299,105 +1300,110 @@ describe('Phase C / WP4 — Unified Manual + Channel v2 Work Lease', () => {
     assert.equal('user_id' in pollPayload.pending_actions[0], false);
   });
 
-  test('Finding 3: pollPendingWork atomically claims unclaimed channel_event_id items and excludes concurrent race losers', async () => {
-    const createdAt = new Date(state.nowMs);
-    seedEvent({
-      id: 'evt-manual-claim-1',
-      status: 'pending',
-      source_kind: 'task',
-      source_id: 'task-1',
-    });
-    seedEvent({
-      id: 'evt-race-lost-1',
-      status: 'pending',
-      source_kind: 'task',
-      source_id: 'task-2',
-    });
-
-    state.actions.push(
-      {
-        id: 'act-claim-win',
-        org_id: ORG_ID,
-        agent_employee_id: EMPLOYEE_ID,
-        user_id: HUMAN_USER_ID,
-        channel_event_id: 'evt-manual-claim-1',
-        message_id: null,
-        action: 'task_update',
-        params: { title: 'Manual poll wins lease' },
+  for (const [name, invoke] of [
+    ['poll_pending_work', () => pollPendingWork({}, toolCtx)],
+    ['fetch_unread', () => fetchUnread({ caller_employee_slug: EMPLOYEE_SLUG }, toolCtx)],
+  ] as const) {
+    test(name + ' atomically claims linked actions and excludes concurrent race losers', async () => {
+      const createdAt = new Date(state.nowMs);
+      seedEvent({
+        id: 'evt-manual-claim-1',
         status: 'pending',
-        approval_tier: 'full',
-        created_at: new Date(state.nowMs + 2_000),
-      },
-      {
-        id: 'act-claim-lose',
-        org_id: ORG_ID,
-        agent_employee_id: EMPLOYEE_ID,
-        user_id: HUMAN_USER_ID,
-        channel_event_id: 'evt-race-lost-1',
-        message_id: null,
-        action: 'task_update',
-        params: { title: 'Concurrent Channel v2 wins lease' },
+        source_kind: 'task',
+        source_id: 'task-1',
+      });
+      seedEvent({
+        id: 'evt-race-lost-1',
         status: 'pending',
-        approval_tier: 'full',
-        created_at: new Date(state.nowMs + 1_000),
-      },
-      {
-        id: 'act-no-event',
-        org_id: ORG_ID,
-        agent_employee_id: EMPLOYEE_ID,
-        user_id: HUMAN_USER_ID,
-        channel_event_id: null,
-        message_id: null,
-        action: 'task_create',
-        params: { title: 'Non-channel action' },
-        status: 'pending',
-        approval_tier: 'full',
-        created_at: createdAt,
-      },
-    );
+        source_kind: 'task',
+        source_id: 'task-2',
+      });
 
-    // Simulate a concurrent Channel v2 worker claiming evt-race-lost-1 right before pollPendingWork claims it
-    state.onBeforeClaim = (eventId: string) => {
-      if (eventId === 'evt-race-lost-1') {
-        const evt = state.events.get('evt-race-lost-1')!;
-        evt.status = 'delivered';
-        evt.claim_owner = 'channel-v2-concurrent';
-        evt.claim_token = 'tok-channel-v2-won';
-        evt.claimed_at = new Date(state.nowMs);
-        evt.lease_expires_at = new Date(Math.max(Date.now(), state.nowMs) + 120_000);
-      }
-    };
+      state.actions.push(
+        {
+          id: 'act-claim-win',
+          org_id: ORG_ID,
+          agent_employee_id: EMPLOYEE_ID,
+          user_id: HUMAN_USER_ID,
+          channel_event_id: 'evt-manual-claim-1',
+          message_id: null,
+          action: 'task_update',
+          params: { title: 'Manual poll wins lease' },
+          status: 'pending',
+          approval_tier: 'full',
+          created_at: new Date(state.nowMs + 2_000),
+        },
+        {
+          id: 'act-claim-lose',
+          org_id: ORG_ID,
+          agent_employee_id: EMPLOYEE_ID,
+          user_id: HUMAN_USER_ID,
+          channel_event_id: 'evt-race-lost-1',
+          message_id: null,
+          action: 'task_update',
+          params: { title: 'Concurrent Channel v2 wins lease' },
+          status: 'pending',
+          approval_tier: 'full',
+          created_at: new Date(state.nowMs + 1_000),
+        },
+        {
+          id: 'act-no-event',
+          org_id: ORG_ID,
+          agent_employee_id: EMPLOYEE_ID,
+          user_id: HUMAN_USER_ID,
+          channel_event_id: null,
+          message_id: null,
+          action: 'task_create',
+          params: { title: 'Non-channel action' },
+          status: 'pending',
+          approval_tier: 'full',
+          created_at: createdAt,
+        },
+      );
 
-    const pollPayload = parseToolPayload(await pollPendingWork({}, toolCtx));
-    assert.deepEqual(
-      pollPayload.pending_actions.map((a: { id: string }) => a.id),
-      ['act-claim-win', 'act-no-event'],
-    );
-    assert.equal(pollPayload.skipped_active_leases, 1);
+      // Simulate a concurrent Channel v2 worker claiming evt-race-lost-1 right before manual pickup
+      state.onBeforeClaim = (eventId: string) => {
+        if (eventId === 'evt-race-lost-1') {
+          const evt = state.events.get('evt-race-lost-1')!;
+          evt.status = 'delivered';
+          evt.claim_owner = 'channel-v2-concurrent';
+          evt.claim_token = 'tok-channel-v2-won';
+          evt.claimed_at = new Date(state.nowMs);
+          evt.lease_expires_at = new Date(Math.max(Date.now(), state.nowMs) + 120_000);
+        }
+      };
 
-    // Winner item carries real fenced lease token, lease_expires_at, AND channel_event_id for renew/cancel
-    const wonItem = pollPayload.pending_actions[0];
-    const claimedEvt = state.events.get('evt-manual-claim-1')!;
-    assert.equal(claimedEvt.status, 'delivered');
-    assert.equal(claimedEvt.claim_owner, `mcp-manual:${EMPLOYEE_ID}`);
-    assert.equal(wonItem.claim_token, claimedEvt.claim_token);
-    assert.equal(wonItem.lease_expires_at, claimedEvt.lease_expires_at?.toISOString());
-    assert.equal(wonItem.channel_event_id, 'evt-manual-claim-1');
+      const pollPayload = parseToolPayload(await invoke());
+      assert.deepEqual(
+        pollPayload.pending_actions.map((a: { id: string }) => a.id),
+        ['act-claim-win', 'act-no-event'],
+      );
+      assert.equal(pollPayload.skipped_active_leases, 1);
 
-    // Non-channel item has no claim_token or channel_event_id
-    assert.equal('claim_token' in pollPayload.pending_actions[1], false);
-    assert.equal('channel_event_id' in pollPayload.pending_actions[1], false);
+      // Winner item carries real fenced lease token, lease_expires_at, AND channel_event_id for renew/cancel
+      const wonItem = pollPayload.pending_actions[0];
+      const claimedEvt = state.events.get('evt-manual-claim-1')!;
+      assert.equal(claimedEvt.status, 'delivered');
+      assert.equal(claimedEvt.claim_owner, `mcp-manual:${EMPLOYEE_ID}`);
+      assert.equal(wonItem.claim_token, claimedEvt.claim_token);
+      assert.equal(wonItem.lease_expires_at, claimedEvt.lease_expires_at?.toISOString());
+      assert.equal(wonItem.channel_event_id, 'evt-manual-claim-1');
 
-    // Subsequent Channel v2 claim on evt-manual-claim-1 fails closed with already_claimed
-    const secondClaim = await claimUnifiedWorkLease({
-      orgId: ORG_ID,
-      employeeId: EMPLOYEE_ID,
-      eventId: 'evt-manual-claim-1',
-      workerId: 'channel-v2-late',
-      now: new Date(state.nowMs),
+      // Non-channel item has no claim_token or channel_event_id
+      assert.equal('claim_token' in pollPayload.pending_actions[1], false);
+      assert.equal('channel_event_id' in pollPayload.pending_actions[1], false);
+
+      // Subsequent Channel v2 claim on evt-manual-claim-1 fails closed with already_claimed
+      const secondClaim = await claimUnifiedWorkLease({
+        orgId: ORG_ID,
+        employeeId: EMPLOYEE_ID,
+        eventId: 'evt-manual-claim-1',
+        workerId: 'channel-v2-late',
+        now: new Date(state.nowMs),
+      });
+      assert.deepEqual(secondClaim, { ok: false, reason: 'already_claimed' });
     });
-    assert.deepEqual(secondClaim, { ok: false, reason: 'already_claimed' });
-  });
+  }
 
   test('Finding 3 & 4: renewWorkLease/cancelWorkLease delegate cleanly and cancelUnifiedWorkLease rejects expired claim_token', async () => {
     // Use real-clock future expiry so helpers using default now() observe the live lease

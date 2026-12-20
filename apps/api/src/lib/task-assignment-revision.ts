@@ -232,7 +232,6 @@ export function currentPendingTaskAssignmentEventSql(eventAlias = 'agent_channel
         AND current_assigned_task.status NOT IN ('done', 'cancelled')
         AND (
           NULLIF(current_assigned_task.metadata->>'_agent_assignment_revision_id', '') IS NULL
-          OR NULLIF(${ev('payload')}->>'assignment_revision_id', '') IS NULL
           OR current_assigned_task.metadata->>'_agent_assignment_revision_id' = ${ev('payload')}->>'assignment_revision_id'
         )
     )
@@ -262,7 +261,6 @@ export function currentPendingTaskAssignmentActionSql(actionAlias = 'agent_actio
         AND current_assigned_task.status NOT IN ('done', 'cancelled')
         AND (
           NULLIF(current_assigned_task.metadata->>'_agent_assignment_revision_id', '') IS NULL
-          OR NULLIF(${act('params')}->>'assignment_revision_id', '') IS NULL
           OR current_assigned_task.metadata->>'_agent_assignment_revision_id' = ${act('params')}->>'assignment_revision_id'
         )
     )
