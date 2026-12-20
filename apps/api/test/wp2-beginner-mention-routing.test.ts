@@ -136,7 +136,7 @@ describe('WP2 everyday @defty / @claude / @chatgpt mention routing', () => {
 
   test('zero-setup provider unavailable reply is role-aware and always gives a Personal MCP escape hatch', () => {
     const adminReply = formatProviderUnavailableReply({ role: 'admin', provider: 'anthropic' });
-    assert.match(adminReply, /Settings -> AI/);
+    assert.match(adminReply, /Settings → AI/);
     assert.match(adminReply, /Personal AI connections/);
     assert.doesNotMatch(adminReply, /Ask a workspace admin/);
 

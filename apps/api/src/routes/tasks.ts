@@ -2049,8 +2049,8 @@ async function createTaskForProject(
           metadata: withTaskDispatchNotice(task!.metadata, agentDispatchNotice),
         };
       }
-    } catch (err) {
-      console.error('Failed to persist agent dispatch notice on task creation:', err);
+    } catch {
+      console.error('Failed to persist agent dispatch notice on task creation.');
     }
   }
   return { task: finalTask, project, agentDispatchNotice };

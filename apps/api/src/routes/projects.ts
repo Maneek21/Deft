@@ -877,8 +877,8 @@ projectRoutes.post('/:id/tasks', async (c) => {
             metadata: withTaskDispatchNotice(task!.metadata, agentDispatchNotice),
           };
         }
-      } catch (err) {
-        console.error('Failed to persist agent dispatch notice on project task creation:', err);
+      } catch {
+        console.error('Failed to persist agent dispatch notice on project task creation.');
       }
     }
 

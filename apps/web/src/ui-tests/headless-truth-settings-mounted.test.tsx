@@ -109,7 +109,10 @@ test('first connection, access choices and hosted connector instructions', async
           await summary.click();
         }
         await click('Back');
-        for (const client of ['Claude / Claude Desktop', 'ChatGPT / hosted AI apps']) {
+        for (const [client, firstStep] of [
+          ['Claude Desktop (Remote custom connector)', /In Claude, open Settings/],
+          ['ChatGPT web (Hosted connector)', /In ChatGPT web, open Plugins/],
+        ] as const) {
           const option = page.getByRole('button').filter({ hasText: client });
           if (!before) assert.match(await option.innerText(), /account/i);
           await option.click();
@@ -117,6 +120,7 @@ test('first connection, access choices and hosted connector instructions', async
           await click('Continue to connect');
           const instructions = await page.locator('ol.list-decimal').innerText();
           if (!before) {
+            assert.match(instructions, firstStep);
             assert.match(instructions, /read-only/i);
             assert.match(instructions, /write permissions/i);
           }

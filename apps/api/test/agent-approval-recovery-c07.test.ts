@@ -125,7 +125,7 @@ async function insertTask(title: string): Promise<string> {
   const id = randomUUID();
   await f.client.query(
     `INSERT INTO tasks (id, org_id, project_id, number, title, status, priority, created_by)
-     VALUES ($1, $2, $3, (SELECT COALESCE(max(number), 0) + 1 FROM tasks WHERE project_id = $3), $4, 'todo', 'p2', $5)`,
+     VALUES ($1, $2, $3, (SELECT COALESCE(max(number), 0) + 1 FROM tasks WHERE project_id = $3), $4, 'in_progress', 'p2', $5)`,
     [id, f.orgId, f.projectId, title, f.requesterId],
   );
   return id;
@@ -187,12 +187,12 @@ test('C07-b: an interrupted approval of a non-repeatable action becomes failed a
   assert.match(row.error ?? '', /interrupted/i);
   assert.notEqual(row.executed_at, null);
   assert.equal(row.approved_by_user_id, original.approved_by_user_id);
-  assert.equal(await taskStatus(taskId), 'todo');
+  assert.equal(await taskStatus(taskId), 'in_progress');
 
   const again = await approve(actionId);
   assert.equal(again.status, 200, await again.clone().text());
   assert.equal((await again.json() as { status: string }).status, 'failed');
-  assert.equal(await taskStatus(taskId), 'todo');
+  assert.equal(await taskStatus(taskId), 'in_progress');
 });
 
 test('C07-c: an interrupted task creation is re-executed exactly once: one bundle, one dispatch', { skip: !canRun }, async () => {
@@ -678,6 +678,11 @@ test('C07-o: maintenance finishes the bookkeeping of a write whose request lost 
   const before = await state();
   assert.equal(before.receipts.length, 0);
 
+  // The executor stamps application time, but even a zero-age sweep requires
+  // executed_at < now() on the database. The two clocks can differ.
+  await waitFor(async () => (await f.client.query(
+    'SELECT executed_at < now() AS eligible FROM agent_actions WHERE id = $1', [actionId],
+  )).rows[0]?.eligible, 'the write to reach the database sweep cutoff');
   const first_ = await sweepOnce();
   assert.ok(first_.finalised >= 1);
   const after = await state();

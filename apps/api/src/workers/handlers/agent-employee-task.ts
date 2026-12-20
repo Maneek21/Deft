@@ -108,7 +108,7 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
     return;
   }
   if (task.status === 'done' || task.status === 'cancelled') {
-    console.warn(`[agent-employee-task] Task ${logId(taskId)} is already ${task.status}, skipping stale assignment`);
+    console.warn(`[agent-employee-task] Task ${logId(taskId)} is already closed, skipping stale assignment`);
     return;
   }
   const currentAssignmentRevisionId = readTaskAssignmentRevisionId(task.metadata);
