@@ -31,7 +31,12 @@ import {
 } from '@deft/db/schema';
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
-import { orgPageEveryReaderSeesCondition, retrieveContext, type ContextResult } from '../retrieve-context.js';
+import {
+  orgPageEveryReaderSeesCondition,
+  retrieveContext,
+  roomPageEveryReaderSeesCondition,
+  type ContextResult,
+} from '../retrieve-context.js';
 import { deftyConversationAudience, type DeftyAudience } from '../defty-audience.js';
 import { listTeamSummaries, teamAccessForEmployee } from './team-context.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
@@ -342,6 +347,28 @@ export function invalidatePlatformContextCacheFor(employeeId: string) {
   }
 }
 
+/**
+ * Keeps only the snippets whose page passes `roomPageHold` (a room page of
+ * another room that someone in this room cannot open is dropped), checked in
+ * SQL by page id whatever tier or scope the snippet reports. A snippet without
+ * a page id cannot be checked, so it is dropped too. Unchanged with no hold.
+ */
+async function heldToRoomReaders(
+  snippets: WikiSnippet[],
+  orgId: string,
+  roomPageHold: ReturnType<typeof roomPageEveryReaderSeesCondition>,
+): Promise<WikiSnippet[]> {
+  if (!roomPageHold || snippets.length === 0) return snippets;
+  const ids = [...new Set(snippets.map((snippet) => snippet.source_id).filter((id): id is string => typeof id === 'string' && id.length > 0))];
+  if (ids.length === 0) return [];
+  const held = new Set((await db
+    .select({ id: wikiPages.id })
+    .from(wikiPages)
+    .where(and(eq(wikiPages.org_id, orgId), inArray(wikiPages.id, ids), roomPageHold)))
+    .map((row) => row.id));
+  return snippets.filter((snippet) => typeof snippet.source_id === 'string' && held.has(snippet.source_id));
+}
+
 /** Re-verify cached wiki snippets and context packets against live employee visibility and room provenance. */
 async function filterCachedWikiSnippets(
   parsed: Record<string, unknown>,
@@ -383,6 +410,7 @@ async function filterCachedWikiSnippets(
       employeeMcpWikiVisibilityCondition(ctx.employee_id, employeeUserId, ctx.org_id),
       // Who is in the room now, not when the answer was cached.
       orgPageEveryReaderSeesCondition(roomAudience),
+      roomPageEveryReaderSeesCondition(roomAudience),
     ));
   const provenanceBySlug = new Map(visibleRows.map((row) => [row.slug, row]));
   const readableMatchedSpaces = await loadReadableSpaceIdSet(
@@ -446,14 +474,20 @@ export async function platformContext(
   ctx: ToolContext,
 ): Promise<ToolResult> {
   const trigger = args.trigger;
+  // A room the call names must be a real id: an empty or blank one is refused
+  // rather than read as "no room", so it can never stand in for the delivery's.
+  if (trigger?.space_id != null && (typeof trigger.space_id !== 'string' || trigger.space_id.trim() === '')) {
+    return errorResult('The requested space is invalid.');
+  }
+  const triggerSpaceId = typeof trigger?.space_id === 'string' ? trigger.space_id.trim() : undefined;
   let triggerMessageContent = '';
   let triggerMessageSpaceId: string | null = null;
   let channelEventSpaceId: string | null = null;
 
   try {
     if (
-      trigger?.space_id &&
-      !(await employeeCanAccessSpace(ctx.employee_id, ctx.org_id, trigger.space_id))
+      triggerSpaceId &&
+      !(await employeeCanAccessSpace(ctx.employee_id, ctx.org_id, triggerSpaceId))
     ) {
       return errorResult('You do not have access to the requested space.');
     }
@@ -474,7 +508,7 @@ export async function platformContext(
       if (!message) {
         return errorResult('The triggering message was not found.');
       }
-      if (trigger.space_id && trigger.space_id !== message.space_id) {
+      if (triggerSpaceId && triggerSpaceId !== message.space_id) {
         return errorResult('The triggering message does not belong to the requested space.');
       }
       if (!(await employeeCanAccessSpace(ctx.employee_id, ctx.org_id, message.space_id))) {
@@ -490,14 +524,14 @@ export async function platformContext(
     channelEventSpaceId = await resolveChannelEventSpaceId(ctx);
     if (
       channelEventSpaceId
-      && ((trigger?.space_id && trigger.space_id !== channelEventSpaceId)
+      && ((triggerSpaceId && triggerSpaceId !== channelEventSpaceId)
         || (triggerMessageSpaceId && triggerMessageSpaceId !== channelEventSpaceId))
     ) {
       return errorResult('The requested space is not the room of the delivery being handled.');
     }
     if (
       channelEventSpaceId
-      && !trigger?.space_id
+      && !triggerSpaceId
       && !triggerMessageSpaceId
       && !(await employeeCanAccessSpace(ctx.employee_id, ctx.org_id, channelEventSpaceId))
     ) {
@@ -506,9 +540,10 @@ export async function platformContext(
   } catch {
     return errorResult('Unable to validate the requested workspace context.');
   }
-  // The room the context is for: the one named, else the triggering
-  // message's, else the delivery's.
-  const effectiveSpaceId = trigger?.space_id ?? triggerMessageSpaceId ?? channelEventSpaceId ?? undefined;
+  // The room the context is for: the delivery's first (verified on the
+  // server; any other room named was refused above), else the one named,
+  // else the triggering message's.
+  const effectiveSpaceId = channelEventSpaceId ?? triggerSpaceId ?? triggerMessageSpaceId ?? undefined;
 
   const projectAccess = await loadEmployeeProjectAccess(ctx).catch(() => null);
   if (!projectAccess?.resolved) {
@@ -539,6 +574,9 @@ export async function platformContext(
     }
   }
   const companyPageHold = orgPageEveryReaderSeesCondition(roomAudience);
+  // Room pages, the employee's own included, are held the same way: a page
+  // of another room is shown only when everyone in this room can open it.
+  const roomPageHold = roomPageEveryReaderSeesCondition(roomAudience);
   const key = `${cacheKey(
     ctx.employee_id,
     projectAccess,
@@ -695,6 +733,7 @@ export async function platformContext(
               eq(wikiPages.is_deleted, false),
               sql`${wikiPages.type} != 'decision'`,
               employeeOwnMemoryCondition(ctx.employee_id),
+              roomPageHold,
               sql`search_vector @@ plainto_tsquery('english', ${cleanedQuery})`,
             ))
             .orderBy(desc(wikiPages.confidence), desc(wikiPages.updated_at))
@@ -710,6 +749,7 @@ export async function platformContext(
                   eq(wikiPages.is_deleted, false),
                   sql`${wikiPages.type} != 'decision'`,
                   employeeOwnMemoryCondition(ctx.employee_id),
+                  roomPageHold,
                   ilikeCond,
                 ))
                 .orderBy(desc(wikiPages.confidence), desc(wikiPages.updated_at))
@@ -758,6 +798,7 @@ export async function platformContext(
               .filter((snippet) => isEmployeeSnippet(snippet, ctx.employee_id)),
           );
         }
+        wikiSnippets = await heldToRoomReaders(wikiSnippets, ctx.org_id, roomPageHold);
       } else {
         const noQueryOrderBy = effectiveSpaceId
           ? [
@@ -794,6 +835,7 @@ export async function platformContext(
               eq(wikiPages.is_deleted, false),
               employeeMcpWikiVisibilityCondition(ctx.employee_id, projectAccess.userId, ctx.org_id),
               companyPageHold,
+              roomPageHold,
               or(
                 eq(wikiPages.scope, 'org'),
                 effectiveSpaceId

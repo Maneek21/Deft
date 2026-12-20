@@ -197,6 +197,17 @@ export function orgPageEveryReaderSeesCondition(readers: DeftyAudience | null | 
   return sql`(${wikiPages.scope} IS DISTINCT FROM 'org' OR ${wikiPageVisibleToAudienceSql(readers)})`;
 }
 
+/**
+ * Holds room (scope 'space') pages to those everyone who can read the
+ * conversation can see, the employee's own included; every other page passes.
+ * The room's own pages pass for its readers, guests included. Undefined when
+ * the conversation is not shared (nothing to hold).
+ */
+export function roomPageEveryReaderSeesCondition(readers: DeftyAudience | null | undefined): SQL | undefined {
+  if (!sharedAudience(readers)) return undefined;
+  return sql`(${wikiPages.scope} IS DISTINCT FROM 'space' OR ${wikiPageVisibleToAudienceSql(readers)})`;
+}
+
 /** A room's Knowledge page that everyone who can read the conversation can open. */
 export function roomPageEveryReaderOpensCondition(readers: DeftyAudience) {
   return and(eq(wikiPages.scope, 'space'), isNotNull(wikiPages.space_id), wikiPageVisibleToAudienceSql(readers));

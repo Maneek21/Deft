@@ -103,7 +103,8 @@ export async function resolveChannelEventSpaceId(
   if (!ctx.channel_event_id) return null;
   const [delivery] = await db
     .select({
-      space_id: sql<string | null>`coalesce(${agentChannelEvents.space_id}, nullif(${agentChannelEvents.payload}->>'space_id', ''))`,
+      // A blank column never hides the room the payload names.
+      space_id: sql<string | null>`coalesce(nullif(btrim(${agentChannelEvents.space_id}), ''), nullif(btrim(${agentChannelEvents.payload}->>'space_id'), ''))`,
     })
     .from(agentChannelEvents)
     .where(and(
@@ -130,6 +131,8 @@ export async function roomAudienceForSpaces(
   if (rooms.length === 0) return undefined;
   const audiences = await Promise.all(rooms.map((id) => deftyConversationAudience(orgId, id, askerId)));
   if (audiences.length === 1) return audiences[0];
+  // conversationId names the first room only: it is informational once
+  // rooms are combined, and the readers below are what hold the reads.
   if (audiences.some((audience) => audience.readerIds.length === 0)) {
     return { orgId, conversationId: rooms[0]!, askerId, shared: true, readerIds: [], narrowReaderIds: [], agentProjectScopes: [] };
   }

@@ -18,6 +18,7 @@ const url = safeTestDatabaseUrl();
 const unavailable = url ? '' : 'Set matching DATABASE_URL and DEFT_TEST_DATABASE_URL to a disposable test database';
 const orgId = randomUUID();
 const room = randomUUID();
+const otherRoom = randomUUID();
 const people = { author: randomUUID(), member: randomUUID(), outsider: randomUUID() };
 const scout = { employee: randomUUID(), user: randomUUID() };
 let client: pg.Client | undefined;
@@ -75,6 +76,10 @@ before(async () => {
   for (const id of [people.author, people.member, scout.user]) {
     await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), room, id]);
   }
+  await q("INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,'Harbour room','private',$3)", [otherRoom, orgId, people.author]);
+  for (const id of [people.author, scout.user]) {
+    await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), otherRoom, id]);
+  }
 });
 
 after(async () => {
@@ -84,7 +89,7 @@ after(async () => {
       await q(`DELETE FROM ${table} WHERE page_id IN (SELECT id FROM wiki_pages WHERE org_id=$1)`, [orgId]);
     }
     await q('DELETE FROM agent_actions WHERE org_id=$1', [orgId]);
-    await q('DELETE FROM space_members WHERE space_id=$1', [room]);
+    await q('DELETE FROM space_members WHERE space_id=ANY($1::text[])', [[room, otherRoom]]);
     for (const table of ['wiki_pages', 'spaces', 'org_members']) await q(`DELETE FROM ${table} WHERE org_id=$1`, [orgId]);
     await q('DELETE FROM agent_employees WHERE org_id=$1', [orgId]);
     await q('DELETE FROM orgs WHERE id=$1', [orgId]);
@@ -135,6 +140,18 @@ test('a page still moves into a room: with scope space its members read it', asy
   assert.ok(!result.isError, text(result));
   assert.equal((await row(target.id)).space_id, room);
   assert.deepEqual(await readers(target.id), ['author', 'member']);
+});
+
+test('a room page moved to another room keeps no origin, so it can still leave the new room for it later', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const target = await page({ scope: 'space', spaceId: room, author: people.author });
+  const moved = await update(target.slug, { space_id: otherRoom });
+  assert.ok(!moved.isError, text(moved));
+  assert.deepEqual(await row(target.id), { scope: 'space', space_id: otherRoom, origin_space_id: null, version: 2 });
+  assert.deepEqual(await readers(target.id), ['author']);
+  const left = await update(target.slug, { scope: 'org' });
+  assert.ok(!left.isError, text(left));
+  assert.deepEqual(await row(target.id), { scope: 'org', space_id: null, origin_space_id: otherRoom, version: 3 });
 });
 
 test('a page made private earlier that still names its room is read by its author alone', async (t) => {
