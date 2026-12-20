@@ -1296,7 +1296,10 @@ agentChannelRoutes.post('/reply', async (c) => {
           created_at: documentCommentReplies.created_at,
         })
         .from(documentCommentReplies)
-        .where(eq(documentCommentReplies.id, autonomousReplyEffectId))
+        .where(and(
+          eq(documentCommentReplies.id, autonomousReplyEffectId),
+          eq(documentCommentReplies.org_id, principal.org_id),
+        ))
         .limit(1);
       if (!stored) return null;
       if (

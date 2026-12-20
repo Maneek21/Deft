@@ -1241,6 +1241,13 @@ test('autonomous platform reply terminalizes transport without completing busine
     orgId, employeeId, eventId: event.id, workerId: `mcp-manual:${employeeId}`,
   });
   assert.equal(manualClaim.ok, false);
+  const supervisedPoll = await app.request(
+    `/api/agent-channel/v1/events?limit=100&worker_id=supervised-steal&lease_ms=30000&${channelCompatibilityQuery()}`,
+    { headers: { authorization: `Bearer ${bearer}` } },
+  );
+  assert.equal(supervisedPoll.status, 200);
+  const supervisedBody = await supervisedPoll.json() as { events: Array<{ id: string }> };
+  assert.equal(supervisedBody.events.some((item) => item.id === event.id), false);
 
   const replyKey = `autonomous-reply-${crypto.randomUUID()}`;
   const reply = await app.request('/api/agent-channel/v1/reply', {
@@ -3570,12 +3577,21 @@ test('a running assignment loses its lease rights after reassignment or revision
     ).where(eq(tasks.id, taskId));
     assert.deepEqual(await renewUnifiedWorkLease(owner), { ok: false, reason: 'not_found_or_unauthorized' });
     assert.deepEqual(await cancelUnifiedWorkLease(owner), { ok: false, reason: 'not_found' });
+    const staleStatus = await authorityPost('status', { event_id: event.id, state: 'working', claim_token: claim.claimToken });
+    assert.equal(staleStatus.status, 409, await staleStatus.text());
     const [running] = await db.select().from(agentChannelEvents).where(eq(agentChannelEvents.id, event.id));
     assert.equal(running?.status, 'running');
     assert.equal(running.claim_token, claim.claimToken);
     await db.update(agentChannelEvents).set({ lease_expires_at: new Date(Date.now() - 1000) })
       .where(eq(agentChannelEvents.id, event.id));
     assert.equal((await claimUnifiedWorkLease({ ...lease, workerId: 'another-worker' })).ok, false);
+    const supervisedStale = await app.request(
+      `/api/agent-channel/v1/events?limit=100&worker_id=supervised-stale&lease_ms=30000&${channelCompatibilityQuery()}`,
+      { headers: { authorization: `Bearer ${bearer}` } },
+    );
+    assert.equal(supervisedStale.status, 200);
+    const supervisedStaleBody = await supervisedStale.json() as { events: Array<{ id: string }> };
+    assert.equal(supervisedStaleBody.events.some((item) => item.id === event.id), false);
   }
 });
 

@@ -48,7 +48,7 @@ const claimableLeaseStatusSqlList = sql.join(
 );
 
 // /accept releases the delivery token while the autonomous runtime owns the reply.
-function acceptedAutonomousEventSql(alias = 'agent_channel_events') {
+export function acceptedAutonomousEventSql(alias = 'agent_channel_events') {
   const event = sql.identifier(alias);
   return sql<boolean>`(${event}.status = 'acknowledged' AND ${event}.acked_at IS NOT NULL AND ${event}.claim_token IS NULL)`;
 }

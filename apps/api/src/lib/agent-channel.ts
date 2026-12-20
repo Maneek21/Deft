@@ -5,9 +5,10 @@ import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, sql, type SQ
 import { db } from './db.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import {
-  currentPendingTaskAssignmentEventSql,
+  currentTaskAssignmentEventSql,
   readTaskAssignmentRevisionId,
 } from './task-assignment-revision.js';
+import { acceptedAutonomousEventSql } from './agent-work-lease.js';
 import {
   agentChannelConnections,
   agentChannelCursors,
@@ -641,7 +642,8 @@ export async function listPendingChannelEvents(params: {
               )
             )
         )
-        AND ${currentPendingTaskAssignmentEventSql('agent_channel_events')}
+        AND ${currentTaskAssignmentEventSql('agent_channel_events')}
+        AND NOT ${acceptedAutonomousEventSql('agent_channel_events')}
         ${stateFilter}
         ${kindFilter}
         AND (claim_token IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= now())
@@ -720,6 +722,7 @@ export async function renewAgentChannelEventLease(params: {
       AND claim_token = ${params.claimToken}
       AND lease_expires_at > clock_timestamp()
       AND ${currentAgentChannelEventAuthoritySql(sql`agent_channel_events.id`)}
+      AND ${currentTaskAssignmentEventSql('agent_channel_events')}
     RETURNING *
   `);
   const [row] = resultRows(result);
