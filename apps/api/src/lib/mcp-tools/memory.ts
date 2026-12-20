@@ -23,7 +23,12 @@ import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { invalidatePlatformContextCacheFor } from './context.js';
 import { deftyConversationAudience, type DeftyAudience } from '../defty-audience.js';
-import { retrieveContext, retrievedWikiAudienceCondition, roomPageEveryReaderOpensCondition } from '../retrieve-context.js';
+import {
+  orgPageEveryReaderSeesCondition,
+  retrieveContext,
+  retrievedWikiAudienceCondition,
+  roomPageEveryReaderOpensCondition,
+} from '../retrieve-context.js';
 import { wikiPageRelevantToSpaceCondition } from '../wiki-visibility.js';
 import {
   employeeMcpWikiVisibilityCondition,
@@ -159,10 +164,15 @@ export async function memoryRecall(
     if (spaceId && !(await canEmployeeSeeSpace(spaceId, ctx.org_id, ctx.employee_id))) {
       return errorResult(`memory_recall: employee cannot access space ${spaceId}`);
     }
-    const retrievalScope = wikiRetrievalScopeCondition(ctx.org_id, spaceId, includeOrg);
-    const readers = spaceId && scope === 'all'
+    // Everyone who can read the room the answer goes to. A company page comes
+    // back only when every one of them can see it (with a guest in the room,
+    // only company pages from the guest's own rooms), whatever the scope.
+    const audience = spaceId
       ? await deftyConversationAudience(ctx.org_id, spaceId, employee.user_id)
       : undefined;
+    const companyPageHold = orgPageEveryReaderSeesCondition(audience);
+    const retrievalScope = and(wikiRetrievalScopeCondition(ctx.org_id, spaceId, includeOrg), companyPageHold);
+    const readers = scope === 'all' ? audience : undefined;
     const roomPages = spaceId && readers
       ? recalledRoomPagesCondition({ orgId: ctx.org_id, employeeId: ctx.employee_id, employeeUserId: employee.user_id, spaceId, includeOrg, readers })
       : undefined;
@@ -200,6 +210,7 @@ export async function memoryRecall(
             eq(wikiPages.org_id, ctx.org_id),
             eq(wikiPages.is_deleted, false),
             employeeMcpWikiVisibilityCondition(ctx.employee_id, employee.user_id, ctx.org_id),
+            companyPageHold,
             or(and(wikiScopeCondition(scope, ctx.employee_id), retrievalScope), roomPages),
             ...terms.map((term) => {
               const pattern = `%${term}%`;
@@ -223,6 +234,7 @@ export async function memoryRecall(
       space_id: spaceId,
       include_org: includeOrg,
       readers,
+      org_readers: audience,
       types: ['wiki'],
       limit,
       hybrid: false, // FTS-only; pgvector is a separate phase

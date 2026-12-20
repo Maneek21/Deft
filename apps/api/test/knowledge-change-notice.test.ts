@@ -26,7 +26,12 @@ test('a notice holds the page id, the chat and the source message, and nothing e
 test('the room hears about a page only when the room may read it; otherwise its author is the only one who might', () => {
   const page = { id: 'p', org_id: 'org-1', user_id: 'owner-1', agent_employee_id: null, space_id: 'room-1' };
   const author = { author: 'owner-1', org: 'org-1' };
-  assert.deepEqual(knowledgeChangeAudience({ ...page, scope: 'org' }, 'room-1'), 'space:room-1', 'a workspace page');
+  assert.deepEqual(knowledgeChangeAudience({ ...page, scope: 'org', space_id: null, origin_space_id: 'room-1' }, 'room-1'), 'space:room-1', 'a workspace page from this room');
+  assert.deepEqual(knowledgeChangeAudience({ ...page, scope: 'org' }, 'room-1'), 'space:room-1', 'a workspace page of this room');
+  assert.deepEqual(knowledgeChangeAudience({ ...page, scope: 'org', space_id: null, origin_space_id: 'room-2' }, 'room-1'), author,
+    'a workspace page from another room: the room (and any guest in it) hears nothing, not even its id');
+  assert.equal(knowledgeChangeAudience({ id: 'p', org_id: 'org-1', scope: 'org', space_id: null, origin_space_id: null }, 'room-1'), null,
+    'a workspace page from no room, with no author: nobody');
   assert.deepEqual(knowledgeChangeAudience({ ...page, scope: 'space' }, 'room-1'), 'space:room-1', 'a page of this room');
   assert.deepEqual(knowledgeChangeAudience({ ...page, scope: 'space', space_id: 'room-2' }, 'room-1'), author, 'another room\'s page: its author, if they may');
   assert.deepEqual(knowledgeChangeAudience({ ...page, scope: 'user' }, 'room-1'), author, 'a private page: its author, if they may');
@@ -49,7 +54,7 @@ test('the author hears only when they may open the page and read the chat; else 
   }
   // A page the room may read is told to the room with no author check.
   const sent: unknown[] = [];
-  await deliverKnowledgeChange('knowledge:created', 'room-1', { id: 'q', scope: 'org' }, null, {
+  await deliverKnowledgeChange('knowledge:created', 'room-1', { id: 'q', scope: 'org', origin_space_id: 'room-1' }, null, {
     authorMayHear: async () => { throw new Error('not asked'); },
     send: (to, event, notice) => { sent.push([to, event, notice]); },
   });
@@ -66,7 +71,7 @@ test('a failed author check or send never rejects: nothing is sent, and the warn
     send: (to, event, notice) => { sent.push([to, event, notice]); },
   });
   assert.deepEqual(sent, [], 'nothing is sent');
-  await deliverKnowledgeChange('knowledge:created', 'room-1', { id: 'q', scope: 'org' }, null, {
+  await deliverKnowledgeChange('knowledge:created', 'room-1', { id: 'q', scope: 'org', origin_space_id: 'room-1' }, null, {
     authorMayHear: async () => true,
     send: () => { throw new Error('socket closed'); },
   });

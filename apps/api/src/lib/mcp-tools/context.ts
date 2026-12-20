@@ -31,7 +31,8 @@ import {
 } from '@deft/db/schema';
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
-import { retrieveContext, type ContextResult } from '../retrieve-context.js';
+import { orgPageEveryReaderSeesCondition, retrieveContext, type ContextResult } from '../retrieve-context.js';
+import { deftyConversationAudience, type DeftyAudience } from '../defty-audience.js';
 import { listTeamSummaries, teamAccessForEmployee } from './team-context.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
 import { readEmployeeModuleDiscovery } from '../module-discovery.js';
@@ -341,6 +342,7 @@ async function filterCachedWikiSnippets(
   parsed: Record<string, unknown>,
   ctx: ToolContext,
   employeeUserId: string,
+  roomAudience?: DeftyAudience,
 ): Promise<Record<string, unknown>> {
   const rawSnippets = Array.isArray(parsed.relevant_wiki_snippets)
     ? (parsed.relevant_wiki_snippets as WikiSnippet[])
@@ -374,6 +376,8 @@ async function filterCachedWikiSnippets(
       eq(wikiPages.is_deleted, false),
       inArray(wikiPages.slug, slugs),
       employeeMcpWikiVisibilityCondition(ctx.employee_id, employeeUserId, ctx.org_id),
+      // Who is in the room now, not when the answer was cached.
+      orgPageEveryReaderSeesCondition(roomAudience),
     ));
   const provenanceBySlug = new Map(visibleRows.map((row) => [row.slug, row]));
   const readableMatchedSpaces = await loadReadableSpaceIdSet(
@@ -493,6 +497,18 @@ export async function platformContext(
   // agent (whose shared spaces can change at any time) is never served from
   // or stored in the cache (lib/people-visibility.ts).
   const viewer = await peopleViewer(ctx.org_id, projectAccess.userId);
+  // Everyone who can read the room the context is for. A company page is
+  // shown only when every one of them can see it: with a guest in the room,
+  // only company pages that came out of the guest's own rooms.
+  let roomAudience: DeftyAudience | undefined;
+  if (trigger?.space_id) {
+    try {
+      roomAudience = await deftyConversationAudience(ctx.org_id, trigger.space_id, projectAccess.userId);
+    } catch {
+      return errorResult('Unable to validate the requested workspace context.');
+    }
+  }
+  const companyPageHold = orgPageEveryReaderSeesCondition(roomAudience);
   const key = `${cacheKey(
     ctx.employee_id,
     projectAccess,
@@ -507,7 +523,7 @@ export async function platformContext(
     try {
       const parsed = JSON.parse(cached.content[0]!.text) as Record<string, unknown>;
       parsed._cache_hit = true;
-      const filtered = await filterCachedWikiSnippets(parsed, ctx, projectAccess.userId);
+      const filtered = await filterCachedWikiSnippets(parsed, ctx, projectAccess.userId, roomAudience);
       return textResult(await mergeFreshEmployeeDiscovery(filtered, ctx));
     } catch {
       return errorResult('Unable to read cached workspace context. Retry platform_context.');
@@ -605,6 +621,7 @@ export async function platformContext(
           agent_employee_id: ctx.employee_id,
           space_id: trigger?.space_id ?? undefined,
           include_org: true,
+          org_readers: roomAudience,
           types: ['wiki'],
           limit: 5,
         });
@@ -699,6 +716,7 @@ export async function platformContext(
             org_id: ctx.org_id,
             user_id: projectAccess.userId,
             agent_employee_id: ctx.employee_id,
+            org_readers: roomAudience,
             types: ['wiki'],
             limit: 2,
           });
@@ -744,6 +762,7 @@ export async function platformContext(
               eq(wikiPages.org_id, ctx.org_id),
               eq(wikiPages.is_deleted, false),
               employeeMcpWikiVisibilityCondition(ctx.employee_id, projectAccess.userId, ctx.org_id),
+              companyPageHold,
               or(
                 eq(wikiPages.scope, 'org'),
                 trigger?.space_id

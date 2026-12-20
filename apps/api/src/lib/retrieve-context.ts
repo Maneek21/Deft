@@ -32,7 +32,7 @@ import {
   type ModuleReadDiagnostic,
 } from './resource-search-service.js';
 import { isAgentToolDisabled } from './agent-tool-policy.js';
-import { orgAgentMemoryVisibleToAudienceSql, wikiPageVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
+import { orgAgentMemoryVisibleToAudienceSql, sharedAudience, wikiPageVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { orgAgentMemoryReadableSql } from './guest-org-memory.js';
 import { emailKnowledgeAudienceCondition, EMAIL_KNOWLEDGE_ORIGIN } from './email-knowledge-visibility.js';
 
@@ -65,6 +65,14 @@ export interface RetrieveContextParams {
    * rooms that everyone who can read the conversation can open.
    */
   readers?: DeftyAudience;
+  /**
+   * Everyone who can read the conversation the answer is posted in, for
+   * company (scope 'org') pages and decisions only: a company page comes back
+   * only when every one of them can see it (a guest sees only those from
+   * their own rooms). Defaults to `readers`. Unlike `readers`, it never widens
+   * the search to other rooms' pages.
+   */
+  org_readers?: DeftyAudience;
   types?: Array<'wiki' | 'memory' | 'notes' | 'decisions' | 'tasks' | 'modules'>;
   limit?: number;
   /**
@@ -179,6 +187,16 @@ function wikiRetrievalScopeCondition(orgId: string, spaceId: string | undefined,
     : spaceRelevant;
 }
 
+/**
+ * Holds company (scope 'org') pages, decisions included, to those everyone
+ * who can read the conversation can see; every other page passes. Undefined
+ * when the conversation is not shared (nothing to hold).
+ */
+export function orgPageEveryReaderSeesCondition(readers: DeftyAudience | null | undefined): SQL | undefined {
+  if (!sharedAudience(readers)) return undefined;
+  return sql`(${wikiPages.scope} IS DISTINCT FROM 'org' OR ${wikiPageVisibleToAudienceSql(readers)})`;
+}
+
 /** A room's Knowledge page that everyone who can read the conversation can open. */
 export function roomPageEveryReaderOpensCondition(readers: DeftyAudience) {
   return and(eq(wikiPages.scope, 'space'), isNotNull(wikiPages.space_id), wikiPageVisibleToAudienceSql(readers));
@@ -279,7 +297,12 @@ export function startContextEmbedding(params: Pick<RetrieveContextParams, 'query
  * and is removed when the branches are merged, where a separate statement
  * removed it before. Nothing of it leaves retrieveContext.
  */
-type AudienceCheck = { readonly condition: SQL; readonly permitted: Set<string> };
+type AudienceCheck = {
+  readonly condition: SQL;
+  readonly permitted: Set<string>;
+  /** orgPageEveryReaderSeesCondition: a filter on every wiki and decision read. */
+  readonly companyPageHold?: SQL;
+};
 
 function audienceColumn(audience: AudienceCheck) {
   return sql<boolean>`coalesce((${audience.condition}), false)`;
@@ -366,6 +389,7 @@ async function runWikiQuery(
             eq(wikiPages.is_deleted, false),
             sql`${wikiPages.type} != 'decision'`,
             ...(user_id ? [visibleWikiPageCondition(user_id)] : []),
+            audience.companyPageHold,
             employeeWikiCondition(agent_employee_id),
             ...(retrievalScope ? [retrievalScope] : []),
             sql`search_vector @@ plainto_tsquery('english', ${forFTS})`,
@@ -402,6 +426,7 @@ async function runWikiQuery(
             eq(wikiPages.is_deleted, false),
             sql`${wikiPages.type} != 'decision'`,
             ...(user_id ? [visibleWikiPageCondition(user_id)] : []),
+            audience.companyPageHold,
             retrievalScope ?? or(eq(wikiPages.scope, 'org'), ...(user_id ? [and(eq(wikiPages.created_via, EMAIL_KNOWLEDGE_ORIGIN), eq(wikiPages.user_id, user_id), eq(wikiPages.scope, 'user'))] : [])),
             sql`search_vector @@ plainto_tsquery('english', ${forFTS})`,
           ),
@@ -442,6 +467,7 @@ async function runWikiQuery(
         eq(wikiPages.is_deleted, false),
         sql`${wikiPages.type} != 'decision'`,
         ...(user_id ? [visibleWikiPageCondition(user_id)] : []),
+        audience.companyPageHold,
         ...(retrievalScope ? [retrievalScope] : []),
         sql`search_vector @@ plainto_tsquery('english', ${forFTS})`,
       ),
@@ -677,6 +703,7 @@ async function fetchWikiIlike(
     eq(wikiPages.is_deleted, false),
     sql`${wikiPages.type} != 'decision'`,
     ...(user_id ? [visibleWikiPageCondition(user_id)] : []),
+    audience.companyPageHold,
     or(...matchClauses),
   ];
 
@@ -814,6 +841,7 @@ async function fetchDecisions(
           eq(wikiPages.is_deleted, false),
           eq(wikiPages.type, 'decision'),
           ...(user_id ? [visibleWikiPageCondition(user_id)] : []),
+          audience.companyPageHold,
           scopeCondition,
           matchCondition,
         ),
@@ -1287,6 +1315,7 @@ export async function retrieveContextWithDiagnostics(
     space_id,
     include_org = true,
     readers,
+    org_readers = readers,
     types = ['wiki', 'memory', 'notes', 'decisions', 'tasks', 'modules'],
     limit = 10,
     hybrid = true,
@@ -1321,6 +1350,9 @@ export async function retrieveContextWithDiagnostics(
   const audience: AudienceCheck = {
     condition: retrievedWikiAudienceCondition(org_id, user_id, space_id ?? conversation_id, agent_employee_id) ?? sql`true`,
     permitted: new Set<string>(),
+    // A company page or decision comes back only when everyone who reads the
+    // answer can see it: in a room with a guest, only those from the guest's rooms.
+    companyPageHold: orgPageEveryReaderSeesCondition(org_readers),
   };
 
   // 4. The branches that do not rank by vector start now, while the

@@ -937,18 +937,9 @@ export async function executeWikiUpdate(
       }
       sourceUserId = sourceUserId ?? shadowUserId;
 
-      if (!existingPage.origin_space_id && sourceSpaceId) {
-        update.origin_space_id = sourceSpaceId;
-        changedFields.push('origin_space_id');
-      }
-      if (!existingPage.origin_message_id && args.source_message_id) {
-        update.origin_message_id = args.source_message_id;
-        changedFields.push('origin_message_id');
-      }
-      if (!existingPage.origin_user_id && sourceUserId) {
-        update.origin_user_id = sourceUserId;
-        changedFields.push('origin_user_id');
-      }
+      // Where a page came from is set once, when it is made; an update only
+      // adds a citation (below). A company page's origin room decides which
+      // guests read it, so a later source message never fills an empty origin.
 
       const nextVersion = (existingPage.version ?? 1) + 1;
       await tx.insert(wikiPageVersions).values({
