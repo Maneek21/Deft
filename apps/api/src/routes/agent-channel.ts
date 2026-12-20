@@ -24,7 +24,8 @@ import {
   taskComments,
   tasks,
 } from '@deft/db/schema';
-import { markdownToJson } from '@deft/doc-schema';
+import { documentCommentReplies } from '@deft/db/documents';
+import { jsonToText, markdownToJson } from '@deft/doc-schema';
 import {
   extractBearer,
   McpAuthError,
@@ -1268,7 +1269,7 @@ agentChannelRoutes.post('/reply', async (c) => {
     if (!storedContent) {
       return { error: 'The stored autonomous reply has no original content to reconcile' };
     }
-    if (autonomousNotificationReply || documentCommentReply) return null;
+    if (autonomousNotificationReply) return null;
 
     const [employeeIdentity] = await db
       .select({ user_id: agentEmployees.user_id })
@@ -1283,7 +1284,38 @@ agentChannelRoutes.post('/reply', async (c) => {
     }
 
     let reply: Record<string, unknown> | null = null;
-    if (autonomousTaskReply) {
+    if (documentCommentReply) {
+      const [stored] = await db
+        .select({
+          id: documentCommentReplies.id,
+          org_id: documentCommentReplies.org_id,
+          comment_id: documentCommentReplies.comment_id,
+          author_user_id: documentCommentReplies.author_user_id,
+          body_text: documentCommentReplies.body_text,
+          is_deleted: documentCommentReplies.is_deleted,
+          created_at: documentCommentReplies.created_at,
+        })
+        .from(documentCommentReplies)
+        .where(eq(documentCommentReplies.id, autonomousReplyEffectId))
+        .limit(1);
+      if (!stored) return null;
+      if (
+        stored.org_id !== principal.org_id
+        || stored.comment_id !== documentCommentTarget?.commentId
+        || stored.author_user_id !== employeeIdentity.user_id
+        || stored.is_deleted
+        || stored.body_text !== jsonToText(markdownToJson(storedContent))
+      ) {
+        return { error: 'The durable document reply does not match the original autonomous request' };
+      }
+      reply = {
+        document_id: documentCommentTarget.documentId,
+        comment_id: stored.comment_id,
+        reply_id: stored.id,
+        user_id: stored.author_user_id,
+        created_at: stored.created_at.toISOString(),
+      };
+    } else if (autonomousTaskReply) {
       const [comment] = await db
         .select({
           id: taskComments.id,
@@ -1971,6 +2003,7 @@ agentChannelRoutes.post('/reply', async (c) => {
         documentCommentTarget!.documentId!,
         documentCommentTarget!.commentId!,
         bodyJson,
+        { replyId: autonomousReplyEffectId ?? undefined },
       );
       result = {
         isError: false,

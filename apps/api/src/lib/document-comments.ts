@@ -381,8 +381,10 @@ export async function createComment(userId: string, orgId: string, documentId: s
 }
 
 /** A reply by `userId` (comment or above) in a live thread of the document. */
-export async function replyToComment(userId: string, orgId: string, documentId: string, commentId: string, body: Body): Promise<{ id: string }> {
-  const id = randomUUID();
+export async function replyToComment(
+  userId: string, orgId: string, documentId: string, commentId: string, body: Body, options?: { replyId?: string },
+): Promise<{ id: string }> {
+  const id = options?.replyId ?? randomUUID();
   const text = bodyText(body);
   const { notices, thread } = await db.transaction(async (tx) => {
     await requireRole(tx, userId, orgId, documentId, 'comment');

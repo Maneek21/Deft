@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { and, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { oauthClients, oauthGrants, oauthAccessTokens, oauthRefreshTokens, oauthAuditEvents } from '@deft/db/schema';
 import {
@@ -401,6 +401,7 @@ oauthProtectedRoutes.get('/grants', async (c) => {
         eq(oauthAuditEvents.org_id, user.org_id),
         eq(oauthAuditEvents.user_id, user.id),
         eq(oauthAuditEvents.client_id, grant.client_id),
+        ne(oauthAuditEvents.event, 'mcp_idempotency_pending'),
         sql`${oauthAuditEvents.metadata}->>'grant_id' = ${grant.id}`,
       ))
       .orderBy(desc(oauthAuditEvents.created_at))

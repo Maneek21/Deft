@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import pg from 'pg';
 import { Hono } from 'hono';
 import dotenv from 'dotenv';
+import { db, oauthAuditEvents, oauthGrants } from '@deft/db';
+import { oauthProtectedRoutes } from '../src/routes/oauth-mcp.js';
 import { mcpAccessRoutes } from '../src/routes/mcp-access.js';
 
 dotenv.config({ path: resolve(process.cwd(), '.env'), quiet: true });
@@ -207,10 +209,28 @@ before(async () => {
     await next();
   });
   testApp.route('/api/mcp-access', mcpAccessRoutes);
+  testApp.route('/api/oauth', oauthProtectedRoutes);
 });
 
 after(async () => {
   await cleanup();
+});
+
+test('active OAuth grants exclude pending markers before limiting recent actions', async () => {
+  const grantId = randomUUID();
+  const owner = { org_id: ORG_ID, user_id: USER_ID, client_id: CLIENT_ID };
+  await db.insert(oauthGrants).values({ ...owner, id: grantId, app_name: 'Active client', scopes: ['read:tasks'] });
+  const audit = { ...owner, metadata: { grant_id: grantId, tool_name: 'task_update' } };
+  await db.insert(oauthAuditEvents).values([
+    { ...audit, event: 'mcp_idempotency_result', created_at: new Date(Date.now() - 60_000) },
+    ...Array.from({ length: 8 }, () => ({ ...audit, event: 'mcp_idempotency_pending' })),
+  ]);
+
+  const res = await testApp.request('/api/oauth/grants');
+  assert.equal(res.status, 200);
+  const body = await res.json() as { grants: Array<{ id: string; recent_actions: Array<{ event: string }> }> };
+  const grant = body.grants.find(row => row.id === grantId);
+  assert.deepEqual(grant?.recent_actions.map(row => row.event), ['mcp_idempotency_result']);
 });
 
 test('active personal MCP tokens include enriched task and message receipts', async () => {

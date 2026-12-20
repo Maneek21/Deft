@@ -16,7 +16,7 @@ import { and, eq, gt, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import { agentChannelEvents, agentEmployees } from '@deft/db/schema';
 import { db } from './db.js';
 import { currentAgentChannelEventAuthoritySql } from './agent-channel-authority.js';
-import { currentPendingTaskAssignmentEventSql } from './task-assignment-revision.js';
+import { currentTaskAssignmentEventSql } from './task-assignment-revision.js';
 import { isPostMessagesOnly, postingOnlyColumnSql } from './agent-posting-only.js';
 
 export const UNIFIED_WORK_LEASE_DEFAULT_MS = 120_000;
@@ -46,6 +46,12 @@ const claimableLeaseStatusSqlList = sql.join(
   CLAIMABLE_LEASE_EVENT_STATUSES.map((status) => sql.raw(`'${status}'`)),
   sql`, `,
 );
+
+// /accept releases the delivery token while the autonomous runtime owns the reply.
+function acceptedAutonomousEventSql(alias = 'agent_channel_events') {
+  const event = sql.identifier(alias);
+  return sql<boolean>`(${event}.status = 'acknowledged' AND ${event}.acked_at IS NOT NULL AND ${event}.claim_token IS NULL)`;
+}
 
 export type ChannelLeaseLike = {
   status?: string | null;
@@ -268,6 +274,7 @@ export async function claimUnifiedWorkLease(
       AND event.org_id = ${params.orgId}
       AND event.agent_employee_id = ${params.employeeId}
       AND event.status IN (${claimableLeaseStatusSqlList})
+      AND NOT ${acceptedAutonomousEventSql('event')}
       AND (event.claim_token IS NULL OR event.lease_expires_at IS NULL OR event.lease_expires_at <= now())
       AND EXISTS (
         SELECT 1
@@ -279,7 +286,7 @@ export async function claimUnifiedWorkLease(
           AND NOT ${postingOnlyColumnSql(sql`emp.disabled_tools`)}
       )
       AND ${currentAgentChannelEventAuthoritySql(sql`event.id`)}
-      AND ${currentPendingTaskAssignmentEventSql('event')}
+      AND ${currentTaskAssignmentEventSql('event')}
     RETURNING event.id, event.claim_token, event.lease_expires_at
   `);
 
@@ -306,8 +313,9 @@ export async function claimUnifiedWorkLease(
       claim_owner: agentChannelEvents.claim_owner,
       claim_token: agentChannelEvents.claim_token,
       lease_expires_at: agentChannelEvents.lease_expires_at,
+      autonomous_accepted: acceptedAutonomousEventSql(),
       authorized: currentAgentChannelEventAuthoritySql(sql`agent_channel_events.id`),
-      assignment_current: currentPendingTaskAssignmentEventSql('agent_channel_events'),
+      assignment_current: currentTaskAssignmentEventSql('agent_channel_events'),
     })
     .from(agentChannelEvents)
     .where(
@@ -323,6 +331,7 @@ export async function claimUnifiedWorkLease(
     return { ok: false, reason: 'not_found_or_unauthorized' };
   }
 
+  if (existing.autonomous_accepted) return { ok: false, reason: 'already_claimed' };
   if (isChannelLeaseActive(existing, nowMs)) {
     // A manual repeat observes the same fence without extending or rotating it.
     if (workerId === `mcp-manual:${params.employeeId}` && existing.claim_owner === workerId
@@ -376,7 +385,7 @@ export async function renewUnifiedWorkLease(
           AND NOT ${postingOnlyColumnSql(sql`emp.disabled_tools`)}
       )
       AND ${currentAgentChannelEventAuthoritySql(sql`event.id`)}
-      AND ${currentPendingTaskAssignmentEventSql('event')}
+      AND ${currentTaskAssignmentEventSql('event')}
     RETURNING event.id, event.claim_token, event.lease_expires_at
   `);
 
@@ -402,7 +411,7 @@ export async function renewUnifiedWorkLease(
       claim_token: agentChannelEvents.claim_token,
       lease_expires_at: agentChannelEvents.lease_expires_at,
       authorized: currentAgentChannelEventAuthoritySql(sql`agent_channel_events.id`),
-      assignment_current: currentPendingTaskAssignmentEventSql('agent_channel_events'),
+      assignment_current: currentTaskAssignmentEventSql('agent_channel_events'),
     })
     .from(agentChannelEvents)
     .where(
@@ -475,7 +484,7 @@ export async function cancelUnifiedWorkLease(
             AND NOT ${postingOnlyColumnSql(sql`emp.disabled_tools`)}
         )
         AND ${currentAgentChannelEventAuthoritySql(agentChannelEvents.id)}
-        AND ${currentPendingTaskAssignmentEventSql()}
+        AND ${currentTaskAssignmentEventSql()}
       RETURNING id
     `);
     const event = resultRows(result)[0];
@@ -513,6 +522,7 @@ export async function cancelUnifiedWorkLease(
       status: agentChannelEvents.status,
       claim_token: agentChannelEvents.claim_token,
       lease_expires_at: agentChannelEvents.lease_expires_at,
+      assignment_current: currentTaskAssignmentEventSql(),
     })
     .from(agentChannelEvents)
     .where(
@@ -524,7 +534,7 @@ export async function cancelUnifiedWorkLease(
     )
     .limit(1);
 
-  if (!existing) {
+  if (!existing || existing.assignment_current === false) {
     return { ok: false, reason: 'not_found' };
   }
   if (['completed', 'failed', 'cancelled'].includes(existing.status)) {
@@ -547,10 +557,8 @@ function addNonEmptyString(target: Set<string>, value: unknown): void {
 }
 
 /**
- * Queries active leased `agent_channel_events` rows (`lease_expires_at > now`,
- * `claim_token IS NOT NULL`, `status IN ACTIVE_LEASE_EVENT_STATUSES`) and
- * returns the leased event, action, and message IDs so manual MCP pull tools
- * skip work currently owned by a live Channel v2 worker.
+ * Hide both live leases and accepted autonomous deliveries from manual readers
+ * by event, fallback action and source message before pagination.
  */
 export async function loadActiveLeasedWorkRefs(
   orgId: string,
@@ -581,14 +589,16 @@ export async function loadActiveLeasedWorkRefs(
         eq(agentChannelEvents.org_id, orgId),
         eq(agentChannelEvents.agent_employee_id, employeeId),
         inArray(agentChannelEvents.status, [...ACTIVE_LEASE_EVENT_STATUSES]),
-        isNotNull(agentChannelEvents.claim_token),
-        gt(agentChannelEvents.lease_expires_at, now),
+        or(
+          acceptedAutonomousEventSql(),
+          and(isNotNull(agentChannelEvents.claim_token), gt(agentChannelEvents.lease_expires_at, now)),
+        ),
       ),
     );
 
   const nowMs = now.getTime();
   for (const row of rows) {
-    if (!isChannelLeaseActive(row, nowMs)) continue;
+    if (row.claim_token !== null && !isChannelLeaseActive(row, nowMs)) continue;
     if (includeOwnManualWork && row.claim_owner === `mcp-manual:${employeeId}`) continue;
 
     addNonEmptyString(eventIds, row.id);

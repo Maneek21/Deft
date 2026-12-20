@@ -4,7 +4,7 @@
  * Run:
  *   cd apps/api && pnpm exec tsx --env-file=../../.env --test test/agent-channel.test.ts
  */
-import { test, before, after, mock } from 'node:test';
+import { test, before, after, mock, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { Hono } from 'hono';
@@ -35,6 +35,7 @@ import {
   tasks,
   users,
 } from '@deft/db';
+import { documentCommentReplies } from '@deft/db/documents';
 import { agentChannelRoutes } from '../src/routes/agent-channel.js';
 import { currentAgentChannelEventAuthoritySql } from '../src/lib/agent-channel-authority.js';
 import { db as apiDb } from '../src/lib/db.js';
@@ -57,7 +58,7 @@ import {
 } from '../src/lib/mcp-tools/human.js';
 import { memoryRecall, memoryWrite } from '../src/lib/mcp-tools/memory.js';
 import { recordProgress } from '../src/lib/mcp-tools/cooperative.js';
-import { claimUnifiedWorkLease, cancelUnifiedWorkLease } from '../src/lib/agent-work-lease.js';
+import { claimUnifiedWorkLease, cancelUnifiedWorkLease, renewUnifiedWorkLease } from '../src/lib/agent-work-lease.js';
 import { pollPendingWork } from '../src/lib/mcp-tools/cooperative.js';
 import { fetchUnread } from '../src/lib/mcp-tools/messages.js';
 import { handleAgentEmployeeMessage } from '../src/workers/handlers/agent-employee-message.js';
@@ -1228,6 +1229,18 @@ test('autonomous platform reply terminalizes transport without completing busine
   assert.equal(acceptReplayed.transport_state, 'accepted');
   assert.equal(acceptReplayed.event.id, event.id);
   assert.equal(acceptReplayed.event.payload.content, 'hello channel agent');
+
+  for (const reader of ['poll', 'unread'] as const) {
+    const work = await manualWork(reader);
+    assert.equal(work.pending_actions.some((row: { id: string }) => row.id === fallbackAction!.id), false);
+    if (reader === 'unread') {
+      assert.equal(work.unread_messages.some((row: { id: string }) => row.id === sourceMessageId), false);
+    }
+  }
+  const manualClaim = await claimUnifiedWorkLease({
+    orgId, employeeId, eventId: event.id, workerId: `mcp-manual:${employeeId}`,
+  });
+  assert.equal(manualClaim.ok, false);
 
   const replyKey = `autonomous-reply-${crypto.randomUUID()}`;
   const reply = await app.request('/api/agent-channel/v1/reply', {
@@ -3540,6 +3553,32 @@ test('a pre-upgrade assignment retry reuses its event and loses pickup authority
   for (const reader of ['unread', 'poll'] as const) assert.equal((await manualWork(reader)).pending_actions.some(match), false);
 });
 
+test('a running assignment loses its lease rights after reassignment or revision replacement', async () => {
+  for (const change of ['assignee', 'revision'] as const) {
+    const { taskId, event } = await publishRecoveryTaskEvent('Check assignment ownership');
+    const lease = { orgId, employeeId, eventId: event.id };
+    const claim = await claimUnifiedWorkLease({ ...lease, workerId: 'task-worker' });
+    assert.ok(claim.ok);
+    const owner = { ...lease, claimToken: claim.claimToken };
+    const progress = await authorityPost('status', { event_id: event.id, state: 'working', claim_token: claim.claimToken });
+    assert.equal(progress.status, 200, await progress.text());
+    assert.ok((await renewUnifiedWorkLease(owner)).ok);
+
+    await db.update(tasks).set(change === 'assignee'
+      ? { assignee_id: humanUserId }
+      : { metadata: { _agent_assignment_revision_id: crypto.randomUUID() } }
+    ).where(eq(tasks.id, taskId));
+    assert.deepEqual(await renewUnifiedWorkLease(owner), { ok: false, reason: 'not_found_or_unauthorized' });
+    assert.deepEqual(await cancelUnifiedWorkLease(owner), { ok: false, reason: 'not_found' });
+    const [running] = await db.select().from(agentChannelEvents).where(eq(agentChannelEvents.id, event.id));
+    assert.equal(running?.status, 'running');
+    assert.equal(running.claim_token, claim.claimToken);
+    await db.update(agentChannelEvents).set({ lease_expires_at: new Date(Date.now() - 1000) })
+      .where(eq(agentChannelEvents.id, event.id));
+    assert.equal((await claimUnifiedWorkLease({ ...lease, workerId: 'another-worker' })).ok, false);
+  }
+});
+
 test('worker mentions share one manual or channel claim and cancellation requires live source authority', async () => {
   for (const first of ['poll', 'unread', 'channel'] as const) {
     const messageId = crypto.randomUUID();
@@ -3595,24 +3634,71 @@ test('worker mentions share one manual or channel claim and cancellation require
   }
 });
 
-test('task and document channel replies refuse disabled, unhealthy and over-budget attempts without writing', async () => {
+async function documentReplyFixture(t: TestContext) {
   const driveId = crypto.randomUUID(), docId = crypto.randomUUID(), commentId = crypto.randomUUID();
-  const { event: taskEvent, taskId } = await publishRecoveryTaskEvent('Policy controlled task');
-  const [prior] = await db.select().from(agentEmployees).where(eq(agentEmployees.id, employeeId));
   await db.execute(sql`INSERT INTO drives (id, org_id, name, kind, created_by)
     VALUES (${driveId}, ${orgId}, 'Replies', 'private', ${humanUserId})`);
+  t.after(async () => {
+    await db.execute(sql`DELETE FROM document_comment_replies WHERE comment_id = ${commentId}`);
+    await db.execute(sql`DELETE FROM document_comments WHERE id = ${commentId}`);
+    await db.execute(sql`DELETE FROM documents WHERE id = ${docId}`);
+    await db.execute(sql`DELETE FROM drive_members WHERE drive_id = ${driveId}`);
+    await db.execute(sql`DELETE FROM drives WHERE id = ${driveId}`);
+  });
+  await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
+    VALUES (${crypto.randomUUID()}, ${orgId}, ${driveId}, 'user', ${agentUserId}, 'full')`);
+  await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, content_json, created_by)
+    VALUES (${docId}, ${orgId}, ${driveId}, 'Policy', '{"type":"doc","content":[{"type":"paragraph"}]}', ${humanUserId})`);
+  await db.execute(sql`INSERT INTO document_comments (id, org_id, document_id, body_json, body_text, author_user_id)
+    VALUES (${commentId}, ${orgId}, ${docId}, '{}', 'Please reply', ${humanUserId})`);
+  const { event: docEvent } = await publishAgentChannelEvent({
+    orgId, employeeId, kind: 'document.commented', sourceKind: 'document_comment', sourceId: commentId,
+    idempotencyKey: commentId, payload: { document_id: docId, comment_id: commentId },
+  });
+  assert.ok(docEvent);
+  return { docId, commentId, docEvent };
+}
+
+test('an interrupted autonomous document reply reconciles the original reply exactly once', async (t) => {
+  const { docId, commentId, docEvent } = await documentReplyFixture(t);
+  await acceptAutonomousEvent(docEvent.id);
+  const key = `autonomous-reply:${docEvent.id}:final`;
+  const effectId = autonomousReplyEffectId(docEvent.id, key);
+  const send = (content: string) => authorityPost('reply', {
+    event_id: docEvent.id, content, idempotency_key: key, adapter_mode: 'autonomous_platform',
+  });
+  const first = await send('Please **keep** this reply.');
+  assert.equal(first.status, 200, await first.text());
+
+  // Simulate interruption after the document write but before the attempt and event settled.
+  await db.update(agentChannelDeliveryAttempts).set({
+    status: 'started', response_json: null, updated_at: new Date(Date.now() - 600_000),
+  }).where(eq(agentChannelDeliveryAttempts.idempotency_key, key));
+  await db.update(agentChannelEvents).set({ status: 'acknowledged', completed_at: null })
+    .where(eq(agentChannelEvents.id, docEvent.id));
+  const retry = await send('Regenerated reply');
+  const result = await retry.json() as any;
+  assert.equal(retry.status, 200, JSON.stringify(result));
+  assert.equal(result.reconciled, true);
+  assert.equal(result.idempotent, true);
+  const replies = await db.select().from(documentCommentReplies).where(eq(documentCommentReplies.comment_id, commentId));
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0]!.id, effectId);
+  assert.equal(replies[0]!.body_text, 'Please keep this reply.');
+  assert.deepEqual(result.result, {
+    document_id: docId, comment_id: commentId, reply_id: effectId, user_id: agentUserId,
+    created_at: replies[0]!.created_at.toISOString(),
+  });
+  const [attempt] = await db.select().from(agentChannelDeliveryAttempts).where(eq(agentChannelDeliveryAttempts.idempotency_key, key));
+  assert.equal(attempt?.status, 'completed');
+  assert.deepEqual(attempt.response_json, result.result);
+});
+
+test('task and document channel replies refuse disabled, unhealthy and over-budget attempts without writing', async (t) => {
+  const { commentId, docEvent } = await documentReplyFixture(t);
+  const { event: taskEvent, taskId } = await publishRecoveryTaskEvent('Policy controlled task');
+  const [prior] = await db.select().from(agentEmployees).where(eq(agentEmployees.id, employeeId));
   try {
-    await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
-      VALUES (${crypto.randomUUID()}, ${orgId}, ${driveId}, 'user', ${agentUserId}, 'full')`);
-    await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, content_json, created_by)
-      VALUES (${docId}, ${orgId}, ${driveId}, 'Policy', '{"type":"doc","content":[{"type":"paragraph"}]}', ${humanUserId})`);
-    await db.execute(sql`INSERT INTO document_comments (id, org_id, document_id, body_json, body_text, author_user_id)
-      VALUES (${commentId}, ${orgId}, ${docId}, '{}', 'Please reply', ${humanUserId})`);
-    const { event: docEvent } = await publishAgentChannelEvent({
-      orgId, employeeId, kind: 'document.commented', sourceKind: 'document_comment', sourceId: commentId,
-      idempotencyKey: commentId, payload: { document_id: docId, comment_id: commentId },
-    });
-    assert.ok(docEvent);
     for (const [event, tool] of [[taskEvent, 'task_update'], [docEvent, 'document_comment']] as const) {
       const claim = await claimUnifiedWorkLease({ orgId, employeeId, eventId: event.id, workerId: 'guard-test' });
       assert.ok(claim.ok);
@@ -3636,10 +3722,5 @@ test('task and document channel replies refuse disabled, unhealthy and over-budg
   } finally {
     await db.update(agentEmployees).set({ disabled_tools: prior!.disabled_tools, unhealthy: prior!.unhealthy,
       daily_action_count: prior!.daily_action_count, max_daily_actions: prior!.max_daily_actions }).where(eq(agentEmployees.id, employeeId));
-    await db.execute(sql`DELETE FROM document_comment_replies WHERE comment_id = ${commentId}`);
-    await db.execute(sql`DELETE FROM document_comments WHERE id = ${commentId}`);
-    await db.execute(sql`DELETE FROM documents WHERE id = ${docId}`);
-    await db.execute(sql`DELETE FROM drive_members WHERE drive_id = ${driveId}`);
-    await db.execute(sql`DELETE FROM drives WHERE id = ${driveId}`);
   }
 });

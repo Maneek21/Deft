@@ -215,10 +215,17 @@ export async function persistTaskDispatchNoticeIfCurrent(params: {
  * `message.created`, already-acknowledged/running work, etc.) pass through.
  */
 export function currentPendingTaskAssignmentEventSql(eventAlias = 'agent_channel_events'): SQL {
+  return sql`(
+    ${sql.identifier(eventAlias)}.status NOT IN ('pending', 'delivered')
+    OR ${currentTaskAssignmentEventSql(eventAlias)}
+  )`;
+}
+
+/** A lease must still belong to the current assignment even after work starts. */
+export function currentTaskAssignmentEventSql(eventAlias = 'agent_channel_events'): SQL {
   const ev = (col: string) => sql`${sql.identifier(eventAlias)}.${sql.identifier(col)}`;
   return sql`(
     ${ev('kind')} <> 'task.assigned'
-    OR ${ev('status')} NOT IN ('pending', 'delivered')
     OR EXISTS (
       SELECT 1
       FROM tasks AS current_assigned_task
