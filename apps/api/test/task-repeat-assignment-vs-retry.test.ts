@@ -508,7 +508,8 @@ describe('repeat task assignment vs job retry', () => {
     const unreadSource = readFileSync(resolve(apiRoot, 'src/lib/mcp-tools/messages.ts'), 'utf8');
     const pollSource = readFileSync(resolve(apiRoot, 'src/lib/mcp-tools/cooperative.ts'), 'utf8');
     const revSource = readFileSync(resolve(apiRoot, 'src/lib/task-assignment-revision.ts'), 'utf8');
-    assert.match(channelSource, /currentPendingTaskAssignmentEventSql/);
+    assert.match(channelSource, /currentTaskAssignmentEventSql/);
+    assert.match(channelSource, /acceptedAutonomousEventSql/);
     assert.match(leaseSource, /currentTaskAssignmentEventSql/);
     assert.match(unreadSource, /currentPendingTaskAssignmentActionSql/);
     assert.match(pollSource, /currentPendingTaskAssignmentActionSql/);

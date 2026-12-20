@@ -956,12 +956,12 @@ async function claimChannelEvent(eventId: string, workerId = `worker-${crypto.ra
   return claimed;
 }
 
-function channelCompatibilityQuery() {
+function channelCompatibilityQuery(workerId = 'channel-test-worker') {
   return new URLSearchParams({
     protocol_version: 'deft.agent_channel.v2',
     adapter_version: '0.2.0-test',
     capabilities: 'single_flight_claims,renewable_leases,fencing_tokens,terminal_outcomes,identity_bound_mcp,wiki_memory_sync_v1,runtime_reconciliation_v1,runtime_attestation_v1',
-    worker_id: 'channel-test-worker',
+    worker_id: workerId,
   }).toString();
 }
 
@@ -1242,7 +1242,7 @@ test('autonomous platform reply terminalizes transport without completing busine
   });
   assert.equal(manualClaim.ok, false);
   const supervisedPoll = await app.request(
-    `/api/agent-channel/v1/events?limit=100&worker_id=supervised-steal&lease_ms=30000&${channelCompatibilityQuery()}`,
+    `/api/agent-channel/v1/events?limit=100&lease_ms=30000&${channelCompatibilityQuery('supervised-steal')}`,
     { headers: { authorization: `Bearer ${bearer}` } },
   );
   assert.equal(supervisedPoll.status, 200);
@@ -3586,7 +3586,7 @@ test('a running assignment loses its lease rights after reassignment or revision
       .where(eq(agentChannelEvents.id, event.id));
     assert.equal((await claimUnifiedWorkLease({ ...lease, workerId: 'another-worker' })).ok, false);
     const supervisedStale = await app.request(
-      `/api/agent-channel/v1/events?limit=100&worker_id=supervised-stale&lease_ms=30000&${channelCompatibilityQuery()}`,
+      `/api/agent-channel/v1/events?limit=100&lease_ms=30000&${channelCompatibilityQuery('supervised-stale')}`,
       { headers: { authorization: `Bearer ${bearer}` } },
     );
     assert.equal(supervisedStale.status, 200);
