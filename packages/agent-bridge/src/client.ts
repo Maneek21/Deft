@@ -338,7 +338,9 @@ export class DeftAgentBridgeClient {
       throw new Error('DeftAgentBridgeClient requires a non-empty channelToken');
     }
 
-    this.channelUrl = trimmedUrl.replace(/\/+$/, '');
+    let end = trimmedUrl.length;
+    while (end > 0 && trimmedUrl[end - 1] === '/') end--;
+    this.channelUrl = trimmedUrl.slice(0, end);
     this.#channelToken = trimmedToken;
     this.workerId = options.workerId?.trim() || `deft-bridge-${randomUUID()}`;
     this.adapterVersion = options.adapterVersion?.trim() || DEFAULT_ADAPTER_VERSION;

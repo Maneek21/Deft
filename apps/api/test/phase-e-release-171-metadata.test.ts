@@ -59,18 +59,14 @@ describe('Release v0.3.0-preview.171 metadata, changelog, and compatibility matr
     assert.match(activeVersion, /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/);
 
     const agentChannelSource = readRepoFile('apps', 'api', 'src', 'lib', 'agent-channel.ts');
-    assert.match(
-      agentChannelSource,
-      new RegExp(
-        `export const DEFT_RELEASE_VERSION\\s*=\\s*process\\.env\\.DEFT_RELEASE_VERSION\\s*\\|\\|\\s*'${activeVersion.replace(/\./g, '\\.')}';`,
-      ),
+    assert.equal(
+      agentChannelSource.match(/export const DEFT_RELEASE_VERSION\s*=\s*process\.env\.DEFT_RELEASE_VERSION\s*\|\|\s*'([^']+)';/)?.[1],
+      activeVersion,
       'DEFT_RELEASE_VERSION fallback must match package.json',
     );
-    assert.match(
-      agentChannelSource,
-      new RegExp(
-        `export const DEFT_SCHEMA_HEAD\\s*=\\s*'${EXPECTED_SCHEMA_HEAD.replace(/\./g, '\\.')}';`,
-      ),
+    assert.equal(
+      agentChannelSource.match(/export const DEFT_SCHEMA_HEAD\s*=\s*'([^']+)';/)?.[1],
+      EXPECTED_SCHEMA_HEAD,
       'DEFT_SCHEMA_HEAD must remain 0.3.0-preview.170.1 (no new migrations)',
     );
 
@@ -86,10 +82,9 @@ describe('Release v0.3.0-preview.171 metadata, changelog, and compatibility matr
 
   test('CHANGELOG.md places 0.3.0-preview.171 directly under Unreleased with upgrade guidance, rollback switches, and matrix link', { skip: activeVersion !== EXPECTED_RELEASE }, () => {
     const changelog = readRepoFile('CHANGELOG.md');
-    assert.match(
-      changelog,
-      new RegExp(
-        `## \\[Unreleased\\]\\r?\\n\\r?\\n## \\[${EXPECTED_RELEASE.replace(/\./g, '\\.')}\\] — ${EXPECTED_DATE} \\(prerelease\\)`,
+    assert.ok(
+      changelog.replaceAll('\r\n', '\n').includes(
+        `## [Unreleased]\n\n## [${EXPECTED_RELEASE}] — ${EXPECTED_DATE} (prerelease)`,
       ),
       '0.3.0-preview.171 heading must appear directly beneath ## [Unreleased]',
     );

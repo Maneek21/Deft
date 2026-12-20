@@ -392,7 +392,7 @@ test('full poll -> ack -> handler -> reply happy path speaks exact deft.agent_ch
 
   // Pass a trailing slash to verify normalization and verify token never leaks.
   const client = new DeftAgentBridgeClient({
-    channelUrl: `${BASE_URL}///`,
+    channelUrl: `${BASE_URL}${'/'.repeat(32_768)}`,
     channelToken: EXPECTED_TOKEN,
     workerId: 'portable-worker-1',
     fetchImpl: server.fetchImpl,
