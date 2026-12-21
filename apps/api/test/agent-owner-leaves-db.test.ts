@@ -267,6 +267,9 @@ test('taking over: admins only, only once its owner has left, by one person, and
   assert.equal((await as(lena, 'POST', path)).status, 403, 'nor the person who left');
   assert.equal((await as(maya, 'POST', `/api/agent-employees/${randomUUID()}/take-over`)).status, 404);
 
+  // A task neither admin can see requires a change of account even for
+  // agents that have never shared their account with a clone.
+  await ws.task(robin.userId, { visibleTo: [] });
   // Both see the same old account before either can retire it.
   let attempts!: ReturnType<typeof as>[];
   await db.transaction(async tx => {
