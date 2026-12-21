@@ -134,7 +134,7 @@ export async function consumeAgentDailyActionBudget(
   orgId: string,
   agentEmployeeId: string,
   options: { requireHealthy?: boolean } = {},
-): Promise<{ allowed: true; count: number; limit: number } | { allowed: false; code: 'inactive' | 'stopped' | 'limit'; error: string }> {
+): Promise<{ allowed: true; count: number; limit: number; chargedAt: string } | { allowed: false; code: 'inactive' | 'stopped' | 'limit'; error: string }> {
   const [updated] = await db
     .update(agentEmployees)
     .set({
@@ -156,8 +156,9 @@ export async function consumeAgentDailyActionBudget(
     .returning({
       count: agentEmployees.daily_action_count,
       limit: agentEmployees.max_daily_actions,
+      chargedAt: sql<string>`clock_timestamp()::timestamp::text`,
     });
-  if (updated) return { allowed: true, count: updated.count, limit: updated.limit };
+  if (updated) return { allowed: true, ...updated };
 
   const policy = await getActiveAgentToolPolicy(orgId, agentEmployeeId);
   if (!policy) return { allowed: false, code: 'inactive', error: 'Agent employee is inactive, deleted, or outside this organization' };
