@@ -77,10 +77,10 @@ export async function readReviewGateScope(
  * them). For the actions it owns, the approval resolver adds its own
  * reviewer rule on top (see `viewerReviewAuthority`).
  */
-export function reviewableActionSql(user: { id: UserRef; org_id: UserRef; role?: string }, scope = EVERY_REVIEW_GATE_ACTION) {
+export function reviewableActionSql(user: { id: UserRef; org_id: UserRef; role?: string }, scope = EVERY_REVIEW_GATE_ACTION, knownRequester?: SQL) {
   return and(
     sql`${agentActions.org_id} = ${user.org_id}`,
-    reviewGateSql(user.id, (requester) => moduleRoleAudienceSql(user.role, { userId: user.id, orgId: user.org_id, requester }), scope),
+    reviewGateSql(user.id, (requester) => moduleRoleAudienceSql(user.role, { userId: user.id, orgId: user.org_id, requester }), scope, knownRequester),
   )!;
 }
 
@@ -169,7 +169,7 @@ function reviewGateSql(userId: UserRef, audience: (requester: SQL) => SQL, scope
  * `reviewableActionSql` for the user's current active role in the action's
  * workspace, read inside the statement that uses it (Attention items).
  */
-export function currentRoleReviewableActionSql(userId: UserRef, scope = EVERY_REVIEW_GATE_ACTION): SQL {
+export function currentRoleReviewableActionSql(userId: UserRef, scope = EVERY_REVIEW_GATE_ACTION, knownRequester?: SQL): SQL {
   // Only owners, admins and the requester can pass actionReviewerSql. The
   // first two always pass the module audience, and a member can only pass
   // as the requester, which also satisfies both parts of that audience.
@@ -177,7 +177,7 @@ export function currentRoleReviewableActionSql(userId: UserRef, scope = EVERY_RE
     SELECT 1 FROM org_members review_role
     WHERE review_role.org_id = ${agentActions.org_id} AND review_role.user_id = ${userId}
       AND review_role.is_active = true AND review_role.role IN ('owner', 'admin', 'member')
-  )`, scope);
+  )`, scope, knownRequester);
 }
 
 /**

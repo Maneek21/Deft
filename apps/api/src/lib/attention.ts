@@ -29,7 +29,7 @@ import { sheetsEnabled } from './sheets-enabled.js';
 import { DOCUMENT_DRAFT_ACTION, DOCUMENT_DRAFT_ITEM_BODY, documentTextHiddenFrom, draftItemBodySql, EDIT_SUMMARY_HIDDEN, isDraftTextAction } from './document-draft-params.js';
 import { isDestructiveAction } from './agent-approval.js';
 import { EXPIRED_SUGGESTION_SUBTYPE, type AnyNotificationType } from './notification-types.js';
-import { actionReviewerCandidateSql, loadActionReviewers } from './agent-action-requester.js';
+import { actionReviewerCandidateSql, loadActionReviewers, withActionRequesterSql } from './agent-action-requester.js';
 import {
   currentRoleReviewableActionSql, EVERY_REVIEW_GATE_ACTION, readReviewGateScope, type ReviewGateScope,
 } from './agent-action-review-gate.js';
@@ -1424,20 +1424,21 @@ export async function ensureAttentionBackfillForUser(params: { orgId: string; us
     eq(agentActions.approval_status, 'pending'),
     inArray(agentActions.approval_tier, ['quick', 'full']),
   );
-  const candidate = sql`(${actionReviewerCandidateSql(params.userId, params.orgId)}
+  const candidate = (requester?: SQL) => sql`(${actionReviewerCandidateSql(params.userId, params.orgId, requester)}
     AND NOT EXISTS (SELECT 1 FROM ${attentionEvents} raised
       WHERE raised.org_id = ${agentActions.org_id} AND raised.user_id = ${params.userId}
         AND raised.event_type = 'source_event'
         AND raised.source_event_id = 'approval-requested:' || ${agentActions.id}))`;
   const [firstCandidate] = await db.select({ id: agentActions.id }).from(agentActions)
-    .where(and(awaitingApproval, candidate)).limit(1);
+    .where(and(awaitingApproval, candidate())).limit(1);
   const pendingActions = !firstCandidate ? [] : await db
     .select()
     .from(agentActions)
     .where(and(
       awaitingApproval,
       // CASE fixes the order: the review check runs after the candidate test.
-      sql`(CASE WHEN ${candidate} THEN ${currentApprovalRecipientSql(params.userId)} ELSE false END)`,
+      withActionRequesterSql((requester) => sql`(CASE WHEN ${candidate(requester)}
+        THEN ${currentRoleReviewableActionSql(params.userId, undefined, requester)} ELSE false END)`),
     ))
     .orderBy(desc(agentActions.created_at))
     .limit(100);

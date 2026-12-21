@@ -354,7 +354,7 @@ export function actionReviewerSql(userId: SQL, alias?: string, requester: SQL = 
  * full review check runs on (`CASE WHEN candidate THEN check ELSE false END`).
  * For actions of `orgId` only.
  */
-export function actionReviewerCandidateSql(userId: string, orgId: string): SQL<boolean> {
+export function actionReviewerCandidateSql(userId: string, orgId: string, requester: SQL = actionRequesterIdSql()): SQL<boolean> {
   return sql<boolean>`(SELECT candidate_requester.id = ${userId}
     OR (EXISTS (SELECT 1 FROM ${orgMembers} candidate_admin
           WHERE candidate_admin.org_id = ${orgId} AND candidate_admin.user_id = ${userId}
@@ -364,7 +364,13 @@ export function actionReviewerCandidateSql(userId: string, orgId: string): SQL<b
           WHERE candidate_member.org_id = ${orgId} AND candidate_member.is_active = true
             AND candidate_member.role IN ('owner', 'admin', 'member')
             AND candidate_human.is_agent = false AND candidate_human.kind = 'human'), true))
-    FROM (SELECT ${actionRequesterIdSql()} AS id OFFSET 0) candidate_requester)`;
+    FROM (SELECT ${requester} AS id OFFSET 0) candidate_requester)`;
+}
+
+/** Bind once per action for the candidate, review gate and optional team filter. */
+export function withActionRequesterSql(condition: (requester: SQL) => SQL): SQL {
+  return sql`(SELECT ${condition(sql`bound_requester.id`)}
+    FROM (SELECT ${actionRequesterIdSql()} AS id OFFSET 0) bound_requester)`;
 }
 
 /**

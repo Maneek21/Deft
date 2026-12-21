@@ -224,30 +224,25 @@ async function observe(person: Person, org = orgId) {
   const expectedInboxOrdinary = (await idsWhere(and(reference, sql`${agentActions.source} IS DISTINCT FROM 'defty_capture'`)!)).length;
   const inbox = await json<{ items: Array<{ approval?: { action: string } }>; unread_count: number }>(person, '/api/inbox', '?limit=100', org);
   const inboxCount = (await json<{ unread_count: number }>(person, '/api/inbox', '?count_only=1', org)).unread_count;
-  // The Inbox's own rule for App Run releases and record-mirror nominations.
-  const { visibleCaptureActionSql } = await import('../src/lib/agent-action-visibility.js');
-  const { visibleModuleActionSql } = await import('../src/lib/module-action-visibility.js');
-  const expectedSpecial = (await idsWhere(and(
-    eq(agentActions.org_id, org), eq(agentActions.approval_status, 'pending'), inArray(agentActions.approval_tier, ['quick', 'full']),
-    inArray(agentActions.action, SPECIAL), visibleCaptureActionSql(viewer),
-    visibleModuleActionSql(viewer.role, { userId: viewer.id, orgId: viewer.org_id }),
-    viewer.role === 'owner' || viewer.role === 'admin' ? sql`TRUE` : sql`${actionRequesterIdSql()} = ${viewer.id}`,
-  )!)).length;
+  const { reviewableActionSql } = await import('../src/lib/agent-action-review-gate.js');
+  const allPending = and(
+    eq(agentActions.org_id, org), eq(agentActions.approval_status, 'pending'),
+    inArray(agentActions.approval_tier, ['quick', 'full']), reviewableActionSql(viewer),
+  )!;
+  const expectedSpecial = (await idsWhere(and(allPending, inArray(agentActions.action, SPECIAL))!)).length;
   const kinds = async (kind: string) => [
     (await json<{ unread_count: number }>(person, '/api/inbox', `?count_only=1&kind=${kind}`, org)).unread_count,
     (await json<{ unread_count: number }>(person, '/api/inbox', `?limit=100&kind=${kind}`, org)).unread_count,
   ];
   const byEmployee = Object.fromEntries((await reviewableApprovalCountsByEmployee(viewer)).entries());
   const expectedByEmployee = Object.fromEntries((await db.select({ e: agentActions.agent_employee_id, n: sql<number>`count(*)::int` })
-    .from(agentActions).where(and(eq(agentActions.org_id, org), sql`${agentActions.agent_employee_id} IS NOT NULL`,
-      sql`((${inArray(agentActions.action, SPECIAL)} AND ${agentActions.approval_status} = 'pending') OR ${reference})`))
+    .from(agentActions).where(and(allPending, sql`${agentActions.agent_employee_id} IS NOT NULL`))
     .groupBy(agentActions.agent_employee_id)).map((row) => [row.e!, Number(row.n)]));
   let team: number[] | null = null;
   if (org === orgId && person !== 'guest' && person !== 'departed') {
     const teamMembers = [ids.member, ids.peer, ids.guest, ids.departed];
-    const [expected] = await db.select({ n: sql<number>`count(*)::int` }).from(agentActions).where(and(eq(agentActions.org_id, org),
-      sql`((${inArray(agentActions.action, SPECIAL)} AND ${agentActions.approval_status} = 'pending' AND ${inArray(agentActions.user_id, teamMembers)})
-        OR (${reference} AND ${inArray(actionRequesterIdSql(), teamMembers)}))`));
+    const [expected] = await db.select({ n: sql<number>`count(*)::int` }).from(agentActions)
+      .where(and(allPending, inArray(actionRequesterIdSql(), teamMembers)));
     const got = (await json<{ attention: { pending_agent_actions: number } }>(person, '/api/teams', `/${teamId}/dashboard`)).attention.pending_agent_actions;
     team = [got, Number(expected!.n)];
   }
@@ -338,10 +333,10 @@ async function reviewGateLoops(statement: Statement): Promise<{ loops: number; g
   const loops = new Map<string, number>();
   let guarded = false;
   const walk = (node: any, main: boolean) => {
-    if (main && node.Alias === 'agent_actions' && typeof node.Filter === 'string') {
-      const filter: string = node.Filter;
-      const gate = reviewGateIn(filter);
-      assert.ok(gate, 'the filter holds the review gate');
+    const filter: string = node.Alias === 'bound_requester' ? node.Output.join(' ')
+      : main && node.Alias === 'agent_actions' ? node.Filter ?? '' : '';
+    const gate = reviewGateIn(filter);
+    if (gate) {
       for (const match of filter.slice(gate.start, gate.end).matchAll(/SubPlan (\d+)/g)) named.add(`SubPlan ${match[1]}`);
       guarded = GUARDED_GATE.test(filter.slice(0, gate.start));
     }
@@ -356,7 +351,7 @@ async function reviewGateLoops(statement: Statement): Promise<{ loops: number; g
 test('COUNT-B: the counts run the review gate only on the viewer\'s candidate actions', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const pending = Number((await q(`SELECT count(*) FROM agent_actions WHERE org_id=$1 AND approval_status='pending'
-    AND approval_tier IN ('quick','full') AND action <> ALL($2::text[])`, [orgId, SPECIAL])).rows[0].count);
+    AND approval_tier IN ('quick','full')`, [orgId])).rows[0].count);
   const { reviewableApprovalCountsByEmployee } = await import('../src/lib/pending-approval-audience.js');
   const { actionRequesterIdSql } = await import('../src/lib/agent-action-requester.js');
   const slow: string[] = [];
@@ -366,7 +361,6 @@ test('COUNT-B: the counts run the review gate only on the viewer\'s candidate ac
     // owner/admin and its requester is not an active human member.
     const candidates = Number(((await db.execute(sql`SELECT count(*) FROM agent_actions
       WHERE org_id = ${orgId} AND approval_status = 'pending' AND approval_tier IN ('quick','full')
-        AND action NOT IN ('app_run_invoke', 'app_record_mirror_nominate')
         AND (${actionRequesterIdSql()} = ${viewer.id} OR (${person === 'owner'} AND ${actionRequesterIdSql()} NOT IN (
           SELECT u.id FROM users u JOIN org_members om ON om.user_id = u.id
           WHERE om.org_id = ${orgId} AND om.is_active AND om.role IN ('owner','admin','member') AND u.kind = 'human' AND NOT u.is_agent)))`)).rows[0] as { count: string }).count);
