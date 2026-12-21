@@ -19,9 +19,9 @@
 // required role (edit). The operations run on the content the writer hands
 // `mutate`, the document as it is now (pending live edits included), never
 // on content_json, which lags the live state. Only the changed top-level
-// blocks are touched: each is swapped for a copy built with jsonToYDoc, or
-// inserted or deleted, so typing elsewhere in the document survives, and the
-// change reaches everyone connected as one Yjs transaction (one undo step).
+// blocks are touched. A block of the same type keeps its live text so
+// typing in flight can still reach it. The change reaches everyone
+// connected as one Yjs transaction (one undo step).
 // When an id the operations name isn't there, the whole edit is refused
 // (DocumentEditRefused, BLOCK_NOT_FOUND, with the ids) and nothing is written.
 //
@@ -88,6 +88,8 @@ import { documentRoleFor, roleAtLeast } from './document-access.js';
 import { createVersionInTx, isGuest, withAutomaticVersionsPaused } from './document-versions.js';
 import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused, writeDocument } from './document-writer.js';
+import { WORD_DIFF_TOTAL_CELLS } from './document-diff.js';
+import { updateBlock } from './document-edit-text.js';
 import { imageFileIds, replaceImagesExcept } from './document-images.js';
 import { linkToolImagesInTx, toolImages, withInferredImageFileIds } from './note-tool-images.js';
 import { isSheetEditDetails, undoSheetDocumentEdit } from './sheet-edit.js';
@@ -373,17 +375,24 @@ function elementFor(node: JSONContent): Y.XmlElement {
   }
 }
 
-/**
- * Makes the fragment's top-level blocks follow `next` (applyOpsToJson's
- * result on the fragment's content), touching only the changed blocks: a
- * deleted one is removed; a replaced one is swapped in place; an added one
- * goes after the block before it in `next` (first when there is none).
- */
-function applyToFragment(doc: Y.Doc, next: JSONContent, changedBlockIds: string[]): void {
+/** A Y.XmlElement's name is fixed when it is created. Only a change of type needs a new element. */
+function replaceBlock(doc: Y.Doc, fragment: Y.XmlFragment, at: number, node: JSONContent, budget: { cells: number }) {
+  const current = fragment.get(at);
+  if (current instanceof Y.XmlElement && current.nodeName === node.type) {
+    updateBlock(doc, current, node, budget);
+  } else {
+    fragment.delete(at, 1);
+    fragment.insert(at, [elementFor(node)]);
+  }
+}
+
+/** Apply only the changed blocks, placing additions after their predecessor in `next`. */
+export function applyToFragment(doc: Y.Doc, next: JSONContent, changedBlockIds: string[]): void {
   const fragment = doc.getXmlFragment(DOCUMENT_FRAGMENT);
   const blocks = next.content ?? [];
   const kept = new Set(blocks.map(idOf));
   const changed = new Set(changedBlockIds);
+  const budget = { cells: WORD_DIFF_TOTAL_CELLS };
   doc.transact(() => {
     for (const id of changedBlockIds) {
       if (kept.has(id)) continue;
@@ -396,8 +405,7 @@ function applyToFragment(doc: Y.Doc, next: JSONContent, changedBlockIds: string[
       if (changed.has(id)) {
         const at = indexById(fragment, id);
         if (at >= 0) {
-          fragment.delete(at, 1);
-          fragment.insert(at, [elementFor(node)]);
+          replaceBlock(doc, fragment, at, node, budget);
         } else {
           fragment.insert(previous === null ? 0 : indexById(fragment, previous) + 1, [elementFor(node)]);
         }
@@ -662,6 +670,7 @@ function undoInDoc(doc: Y.Doc, details: EditDetails): { restored: string[]; conf
   const restored: string[] = [];
   const conflicted: string[] = [];
   const missing: string[] = [];
+  const budget = { cells: WORD_DIFF_TOTAL_CELLS };
   doc.transact(() => {
     for (const id of details.changed_block_ids) {
       const afterHash = own(details.after_hashes, id) ?? null;
@@ -681,8 +690,8 @@ function undoInDoc(doc: Y.Doc, details: EditDetails): { restored: string[]; conf
         continue;
       }
       const at = indexById(fragment, id);
-      fragment.delete(at, 1);
-      if (was !== null) fragment.insert(at, [elementFor(withId(was, id))]);
+      if (was === null) fragment.delete(at, 1);
+      else replaceBlock(doc, fragment, at, withId(was, id), budget);
       restored.push(id);
     }
     // Deleted blocks go back after their previous sibling, which may be one of them.

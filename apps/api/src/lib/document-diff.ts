@@ -99,8 +99,11 @@ export function diffWords(before: string, after: string, maxCells: number = WORD
 
 /** diffWords, with the token pairs it used. */
 function countedWordDiff(before: string, after: string, maxCells: number): { ops: InlineChange[]; cells: number } | null {
-  const a = tokenize(before);
-  const b = tokenize(after);
+  return diffTokens(tokenize(before), tokenize(after), maxCells);
+}
+
+/** The same bounded comparison for the edit writer's words and Unicode code points. */
+export function diffTokens(a: string[], b: string[], maxCells: number): { ops: InlineChange[]; cells: number } | null {
   let start = 0;
   while (start < a.length && start < b.length && a[start] === b[start]) start += 1;
   let endA = a.length;

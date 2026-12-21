@@ -1,0 +1,174 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as Y from 'yjs';
+import {
+  absolutePositionToRelativePosition, initProseMirrorDoc, relativePositionToAbsolutePosition,
+} from '@tiptap/y-tiptap';
+import {
+  DOCUMENT_FRAGMENT, getDocumentSchema, jsonToText, jsonToYDoc, markdownToJson, yDocToJson,
+} from '@deft/doc-schema';
+import { applyOpsToJson, applyProposalToJson, applyToFragment } from '../src/lib/document-edit.js';
+
+function documentWith(markdown: string) {
+  const json = markdownToJson(markdown);
+  const block = json.content![0]!;
+  block.attrs = { ...block.attrs, id: 'intro' };
+  return jsonToYDoc(json);
+}
+
+function replace(doc: Y.Doc, markdown: string, suggestion = false) {
+  const current = yDocToJson(doc);
+  const preview = applyOpsToJson(current, [{ op: 'replace', block_id: 'intro', markdown }]);
+  const next = suggestion ? applyProposalToJson(current, preview.json, ['intro']) : preview;
+  applyToFragment(doc, next.json, next.changedBlockIds);
+}
+
+const fragment = (doc: Y.Doc) => doc.getXmlFragment(DOCUMENT_FRAGMENT);
+const text = (doc: Y.Doc) => jsonToText(yDocToJson(doc));
+
+/** Both changes start at the same version. Each side receives only the other's update. */
+function cross(before: string, after: string, at: number, letters: string, expected: string) {
+  const agent = documentWith(before);
+  const person = new Y.Doc();
+  try {
+    Y.applyUpdate(person, Y.encodeStateAsUpdate(agent));
+    const base = Y.encodeStateVector(agent);
+    const paragraph = fragment(person).get(0) as Y.XmlElement;
+    const run = paragraph.get(0) as Y.XmlText;
+    run.insert(at, letters);
+    replace(agent, after);
+    const typing = Y.encodeStateAsUpdate(person, base);
+    const edit = Y.encodeStateAsUpdate(agent, base);
+    Y.applyUpdate(agent, typing);
+    Y.applyUpdate(person, edit);
+    assert.equal(text(person), text(agent), 'the two sides converge');
+    assert.equal(text(agent), expected);
+    assert.ok(fragment(person).get(0) === paragraph && paragraph.toArray().includes(run), 'the live text stays attached');
+  } finally {
+    person.destroy();
+    agent.destroy();
+  }
+}
+
+test('typing reaches the edited paragraph even when the agent changes both ends', () => {
+  cross('The call is on Thursday.', 'Our call is on Friday.', 8, ' with Ada', 'Our call with Ada is on Friday.');
+  cross('Old', 'New Old', 3, ' Yes.', 'New Old Yes.');
+});
+
+test('two changes inside one word keep the letters in between, including emoji', () => {
+  cross('a😀middle😃z', 'b🦊middle🐈y', 6, 'XYZ', 'b🦊midXYZdle🐈y');
+});
+
+test('typing follows the text after an agent inserts a mention or a hard break', () => {
+  cross('Read the note.', '[[deft:person:user_42]] Read the note.', 9, 'XYZ', '[[deft:person:user_42]] Read the XYZnote.');
+  cross('Read the note.', 'Read  \nthe note.', 9, 'XYZ', 'Read\nthe XYZnote.');
+});
+
+test('a nested paragraph keeps its id, and a change of block type keeps the outer id', () => {
+  const doc = documentWith('> First words here');
+  try {
+    const quote = fragment(doc).get(0) as Y.XmlElement;
+    const inner = quote.get(0) as Y.XmlElement;
+    inner.setAttribute('id', 'inside');
+    replace(doc, '> Other words now');
+    assert.equal(text(doc), 'Other words now');
+    assert.ok(quote.get(0) === inner);
+    assert.equal(inner.getAttribute('id'), 'inside');
+    replace(doc, '## Title');
+    const heading = fragment(doc).get(0) as Y.XmlElement;
+    assert.equal(heading.nodeName, 'heading');
+    assert.equal(heading.getAttribute('id'), 'intro');
+    replace(doc, '### Title');
+    assert.ok(fragment(doc).get(0) === heading);
+    assert.equal(heading.getAttribute('level'), 3);
+  } finally {
+    doc.destroy();
+  }
+});
+
+test('a long paragraph with two small changes still keeps typing in the middle', () => {
+  const side = 'word '.repeat(600);
+  cross('old ' + side + 'here ' + side + 'end', 'new ' + side + 'here ' + side + 'tail',
+    4 + side.length + 2, 'XYZ', 'new ' + side + 'heXYZre ' + side + 'tail');
+});
+
+test('a new list item leaves the following paragraph and its id in place', () => {
+  const doc = documentWith('- First\n- Last');
+  try {
+    const list = fragment(doc).get(0) as Y.XmlElement;
+    const item = list.get(1) as Y.XmlElement;
+    const paragraph = item.get(0) as Y.XmlElement;
+    paragraph.setAttribute('id', 'last');
+    replace(doc, '- First\n- New\n- Last');
+    assert.ok(list.get(2) === item && item.get(0) === paragraph);
+    assert.equal(paragraph.getAttribute('id'), 'last');
+  } finally {
+    doc.destroy();
+  }
+});
+
+test('an accepted suggestion leaves a comment on its words while changing marks, a link and surrounding text', () => {
+  const doc = documentWith('First **keep this** [link](https://example.org) last');
+  try {
+    const root = fragment(doc);
+    const { mapping } = initProseMirrorDoc(root, getDocumentSchema());
+    const anchor = [7, 16].map((pos) => absolutePositionToRelativePosition(pos, root, mapping));
+    const next = 'Updated *keep this* [link](https://example.com) today';
+    let updates = 0;
+    doc.on('update', () => updates++);
+    replace(doc, next, true);
+    assert.equal(updates, 1, 'one edit arrives as one update');
+    replace(doc, next, true);
+    assert.equal(updates, 1, 'reapplying identical text and marks writes nothing');
+    const now = initProseMirrorDoc(root, getDocumentSchema());
+    const [from, to] = anchor.map((pos) => relativePositionToAbsolutePosition(doc, root, pos, now.mapping));
+    assert.ok(from != null && to != null, 'the comment still resolves');
+    assert.equal(now.doc.textBetween(from, to), 'keep this');
+    const expected = documentWith(next);
+    assert.deepEqual(yDocToJson(doc), yDocToJson(expected));
+    expected.destroy();
+  } finally {
+    doc.destroy();
+  }
+});
+
+test('mentions and hard breaks keep their place, and adding one before a run keeps that run live', () => {
+  const before = 'Check **these** words  \nAsk [[deft:person:user_42]] first';
+  const doc = documentWith(before);
+  try {
+    const block = fragment(doc).get(0) as Y.XmlElement;
+    const first = block.get(0);
+    assert.equal((block.get(1) as Y.XmlElement).nodeName, 'hardBreak');
+    assert.equal((block.get(3) as Y.XmlElement).nodeName, 'nativeMention');
+    const next = '[[deft:person:user_9]] Check *these* words  \nAsk [[deft:person:user_42]] later';
+    replace(doc, next);
+    const expected = documentWith(next);
+    assert.deepEqual(yDocToJson(doc), yDocToJson(expected));
+    expected.destroy();
+    assert.ok(block.get(1) === first);
+    replace(doc, before);
+    assert.ok(block.get(0) === first);
+    assert.equal(block.getAttribute('id'), 'intro');
+  } finally {
+    doc.destroy();
+  }
+});
+
+test('seeded edits and typing keep every letter where it was typed on both sides', () => {
+  let seed = 8913;
+  const pick = (n: number) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed % n;
+  };
+  for (let i = 0; i < 64; i++) {
+    const word = () => Array.from({ length: 3 + pick(8) }, () => 'abcdef'[pick(6)]).join('');
+    const middle = Array.from({ length: 1 + pick(8) }, word).join(' ');
+    const oldLeft = word() + ' ';
+    const newLeft = word() + ' ';
+    const at = 1 + pick(middle.length - 1);
+    const letters = 'XYZ' + i;
+    const right = ' ' + word();
+    cross(oldLeft + middle + ' ' + word(), newLeft + middle + right, oldLeft.length + at, letters,
+      newLeft + middle.slice(0, at) + letters + middle.slice(at) + right);
+  }
+});

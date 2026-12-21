@@ -275,7 +275,7 @@ test('applyOpsToJson replaces, inserts after, appends and deletes by block id an
   assert.deepEqual((selected.json.content ?? []).map((node) => jsonToText({ type: 'doc', content: [node] })), ['Alpha two', 'Bravo']);
 });
 
-test('a direct edit changes only the named blocks while a person types in another block of the same live document', { skip: !url && SKIP }, async (t) => {
+test('a direct edit keeps typing in both the edited block and another block of the same live document', { skip: !url && SKIP }, async (t) => {
   const { people } = fx!;
   const doc = await fx!.insertDocument({
     driveId: fx!.workspaceDriveId, title: 'Live',
@@ -283,25 +283,31 @@ test('a direct edit changes only the named blocks while a person types in anothe
   });
   const typist = await open(t, doc, people.member);
   const watcher = await open(t, doc, people.member2);
+  const edited = elementById(watcher.ydoc, 'blk-a');
   const untouched = elementById(watcher.ydoc, 'blk-c');
   assert.ok(untouched);
 
   // The person's typing is in flight (their editor is offline) while the edit lands.
   typist.offline();
+  typeInto(typist.ydoc, 'blk-a', '!');
   typeInto(typist.ydoc, 'blk-b', ' and more');
-  const result = await deftyEdit(doc, [{ op: 'replace', block_id: 'blk-a', markdown: 'Alpha rewritten' }], { askerId: people.member2 });
+  const actionId = randomUUID();
+  const ops: DocumentEditOp[] = [{ op: 'replace', block_id: 'blk-a', markdown: 'New Alpha' }];
+  const result = await deftyEdit(doc, ops, { askerId: people.member2, actionId });
   assert.deepEqual(result.changedBlockIds, ['blk-a']);
 
-  await pollUntil(() => watcher.text().includes('Alpha rewritten'), 'the edit reaches an open editor live');
+  await pollUntil(() => watcher.text().includes('New Alpha'), 'the edit reaches an open editor live');
+  assert.ok(elementById(watcher.ydoc, 'blk-a') === edited, 'the edited paragraph is still in the editor');
   assert.equal(elementById(watcher.ydoc, 'blk-c'), untouched, 'a block the edit did not name is not rewritten');
 
   typist.online();
   await pollUntil(async () => (await liveBlocks(doc)).some((block) => block.text === 'Bravo and more'), 'the typing reaches the server');
-  await pollUntil(() => typist.text().includes('Alpha rewritten'), 'the typist gets the edit');
+  await pollUntil(() => typist.text().includes('New Alpha!'), 'the typist gets the edit and keeps their typing');
   await pollUntil(() => watcher.text().includes('Bravo and more'), 'the watcher gets the typing');
 
+  assert.deepEqual(await deftyEdit(doc, ops, { askerId: people.member2, actionId }), result);
   const blocks = await liveBlocks(doc);
-  assert.deepEqual(blocks.map((block) => [block.id, block.text]), [['blk-a', 'Alpha rewritten'], ['blk-b', 'Bravo and more'], ['blk-c', 'Charlie']]);
+  assert.deepEqual(blocks.map((block) => [block.id, block.text]), [['blk-a', 'New Alpha!'], ['blk-b', 'Bravo and more'], ['blk-c', 'Charlie']]);
   assert.equal(typist.text(), watcher.text(), 'both editors converge');
 });
 
