@@ -1485,6 +1485,7 @@ test('description refused on a deleted project stays available without reopening
   assert.equal(await page.getByText(/Open the task again to finish/).count(), 0);
   await page.getByRole('button', { name: 'Open FEST-4: Saddle stitch and trim' }).click();
   await descriptionOf(page).getByText('Unsent.').waitFor();
+  assert.equal(await descriptionOf(page).getAttribute('contenteditable'), 'false');
   assert.equal(await descriptionOf(page).isEditable(), false);
   await page.waitForTimeout(950);
   assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 1);
