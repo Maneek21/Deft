@@ -154,13 +154,25 @@ const SOURCE_TYPE_ACCESS: Partial<Record<AttentionSourceType,
   // The gate as the value of a lookup by primary key, not inside EXISTS:
   // PostgreSQL plans an EXISTS here twice (per row, and hashed over every
   // action), which doubled the review gate's planning memory.
-  agent_action: (userId, sourceTypes) => sql`COALESCE((
-        SELECT ${currentRoleReviewableActionSql(userId, approvalGateScope(sourceTypes))}
-        FROM ${agentActions}
-        WHERE ${agentActions.id} = ${attentionItems.source_id}
-          AND ${agentActions.org_id} = ${attentionItems.org_id}
-      ), false)`,
+  agent_action: (userId, sourceTypes) => {
+    const allowed = isReadScope(sourceTypes) && sourceTypes[reviewedItems];
+    if (allowed) return sql`(${attentionItems.user_id} = ${userId}
+      AND ${attentionItems.id} = ANY(${sql.param(allowed)}::text[]))`;
+    return approvalItemSql(sql`${userId}`, approvalGateScope(sourceTypes));
+  },
 };
+
+function approvalItemSql(userId: SQL, scope: ReviewGateScope): SQL {
+  return sql`COALESCE((
+    SELECT ${currentRoleReviewableActionSql(userId, scope)}
+    FROM ${agentActions}
+    WHERE ${agentActions.id} = ${attentionItems.source_id}
+      AND ${agentActions.org_id} = ${attentionItems.org_id}
+  ), false)`;
+}
+
+/** Only a read on the same snapshot can supply the items their owners may review. */
+const reviewedItems = Symbol('reviewedItems');
 
 /** The source types with an access rule of their own. */
 export const ATTENTION_SOURCE_TYPES_WITH_ACCESS_RULE: readonly string[] = Object.keys(SOURCE_TYPE_ACCESS);
@@ -170,7 +182,11 @@ export const ATTENTION_SOURCE_TYPES_WITH_ACCESS_RULE: readonly string[] = Object
  * of the rows, and the review gate's scope for the actions of the approval
  * items among them (`ReviewGateScope`), kept apart from the types.
  */
-export type AttentionReadScope = Readonly<{ types: readonly string[]; approvals: ReviewGateScope }>;
+export type AttentionReadScope = Readonly<{
+  types: readonly string[];
+  approvals: ReviewGateScope;
+  [reviewedItems]?: readonly string[];
+}>;
 
 /**
  * Which rows a visibility condition must cover: `'all'`, the types of the
@@ -341,7 +357,17 @@ export async function readAttentionWithSourceTypes<T>(
           ON approval_action.id = ${attentionItems.source_id} AND approval_action.org_id = ${attentionItems.org_id}
         WHERE ${where} AND ${attentionItems.source_type} = 'agent_action'`, 'approval_action')
       : EVERY_REVIEW_GATE_ACTION;
-    return read(tx, Object.freeze({ types, approvals }));
+    if (!types.includes('agent_action') || !approvals.employeeActions) {
+      return read(tx, Object.freeze({ types, approvals }));
+    }
+    // The outside agent's source check and the other Inbox rules together
+    // need a large plan. Ask the gate separately, still on this snapshot.
+    // The page checks item ownership, legacy notices and all other sources
+    // before sorting/counting/limiting. One array parameter even for a count.
+    const items = await tx.select({ id: attentionItems.id }).from(attentionItems).where(and(
+      where, eq(attentionItems.source_type, 'agent_action'), approvalItemSql(sql`${attentionItems.user_id}`, approvals),
+    ));
+    return read(tx, Object.freeze({ types, approvals, [reviewedItems]: Object.freeze(items.map(item => item.id)) }));
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 }
 

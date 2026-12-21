@@ -140,7 +140,7 @@ function reviewGateSql(userId: UserRef, audience: (requester: SQL) => SQL, scope
     actionReviewerSql(reader, undefined, requester),
     scope.captures ? visibleCaptureActionSql({ id: reader, org_id: sql`${agentActions.org_id}` }) : undefined,
     scope.employeeActions ? visibleAgentActionSourceSql({ userId: reader, requester }) : undefined,
-    sourceMessageRoomSql(reader),
+    sourceMessageRoomSql(reader, 'reviewer'),
   )!;
   const excluded = [
     ...(scope.captures ? [] : [captureActionSql()]),
@@ -170,17 +170,14 @@ function reviewGateSql(userId: UserRef, audience: (requester: SQL) => SQL, scope
  * workspace, read inside the statement that uses it (Attention items).
  */
 export function currentRoleReviewableActionSql(userId: UserRef, scope = EVERY_REVIEW_GATE_ACTION): SQL {
-  const orgId = sql`${agentActions.org_id}`;
-  const hasRole = (roles: string[]) => sql`EXISTS (
-      SELECT 1 FROM org_members review_role
-      WHERE review_role.org_id = ${agentActions.org_id} AND review_role.user_id = ${userId}
-        AND review_role.is_active = true
-        AND review_role.role IN (${sql.join(roles.map((value) => sql`${value}`), sql`, `)})
-    )`;
-  // reviewableActionSql with the role read here; only the module audience depends on it.
-  return reviewGateSql(userId, (requester) => sql`(${hasRole(['owner', 'admin'])}
-      OR (${hasRole(['member'])} AND ${moduleRoleAudienceSql('member', { userId, orgId, requester })})
-      OR (${hasRole(['guest'])} AND ${moduleRoleAudienceSql('guest', { userId, orgId, requester })}))`, scope);
+  // Only owners, admins and the requester can pass actionReviewerSql. The
+  // first two always pass the module audience, and a member can only pass
+  // as the requester, which also satisfies both parts of that audience.
+  return reviewGateSql(userId, () => sql`EXISTS (
+    SELECT 1 FROM org_members review_role
+    WHERE review_role.org_id = ${agentActions.org_id} AND review_role.user_id = ${userId}
+      AND review_role.is_active = true AND review_role.role IN ('owner', 'admin', 'member')
+  )`, scope);
 }
 
 /**
