@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
-import { and, eq, inArray, sql } from 'drizzle-orm';
-import { agentActions } from '@deft/db/schema';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { readAttentionWithSourceTypes, visibleAttentionCondition } from '../src/lib/attention.js';
+import { agentActions, attentionItems } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { loadActionReviewers } from '../src/lib/agent-action-requester.js';
 import { currentRoleReviewableActionSql } from '../src/lib/agent-action-review-gate.js';
@@ -231,4 +232,43 @@ test('a delivery for a different agent cannot supply the task behind a status ch
   const other = await ws.agent('Wren', owner);
   const event = await delivery('task.status_changed', 'task', task, null, other);
   await check([await propose(event)], [owner, admin], 'unrelated delivery', []);
+});
+
+test('Inbox approval pages keep their order and limit with 5,000 proposals', options, async (t) => {
+  const N = 5000;
+  await ws.run(sql`
+    WITH gen AS (
+      SELECT gen_random_uuid()::text AS action_id, gen_random_uuid()::text AS item_id, i
+      FROM generate_series(1, ${N}) AS i
+    ),
+    ins_actions AS (
+      INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, source, action, params, approval_tier, approval_status, created_at)
+      SELECT action_id, ${ws.orgId}, ${robin.userId}, ${robin.id}, 'mcp', 'task_create', '{"title":"perf"}'::jsonb, 'quick', 'pending',
+        now() - (i * interval '1 second')
+      FROM gen
+      RETURNING id
+    )
+    INSERT INTO attention_items (id, org_id, user_id, kind, lane, priority, state, dedupe_key, source_type, source_id, title, last_event_at)
+    SELECT item_id, ${ws.orgId}, ${owner}, 'approval', 'needs_you', 'normal', 'open_unseen',
+      'perf-approval:' || action_id, 'agent_action', action_id, 'Perf approval', now() - (i * interval '1 second')
+    FROM gen`);
+
+  const where = and(
+    eq(attentionItems.org_id, ws.orgId),
+    eq(attentionItems.user_id, owner),
+    eq(attentionItems.lane, 'needs_you'),
+    inArray(attentionItems.state, ['open_unseen', 'open_seen', 'acknowledged']),
+  );
+  const page = (size: number) => readAttentionWithSourceTypes(where, (tx, scope) => tx.select({ id: attentionItems.id })
+    .from(attentionItems).where(and(where, visibleAttentionCondition(owner, scope)))
+    .orderBy(desc(attentionItems.last_event_at), desc(attentionItems.id)).limit(size), size);
+  for (const size of [51, 2]) {
+    const expected = await db.select({ id: attentionItems.id }).from(attentionItems).where(where)
+      .orderBy(desc(attentionItems.last_event_at), desc(attentionItems.id)).limit(size);
+    const start = performance.now();
+    const actual = await page(size);
+    t.diagnostic(`5,000 proposals, ${size} rows including lookahead took ${Math.round(performance.now() - start)} ms`);
+    assert.deepEqual(actual, expected);
+    assert.equal(actual.length, size);
+  }
 });

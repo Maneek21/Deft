@@ -45,7 +45,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test, { after, before } from 'node:test';
 import pg from 'pg';
-import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { agentActions, attentionItems, notifications } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
@@ -1038,21 +1038,26 @@ function planningGrowth(scope: AttentionSourceScope, statement?: { sql: string; 
 test('planning an Inbox read separates approval checks from the other item rules', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const person = people.member;
-  const where = and(eq(attentionItems.org_id, orgId), eq(attentionItems.user_id, person));
-  const expected = await visibleIds(person, 'all');
+  const where = and(eq(attentionItems.org_id, orgId), eq(attentionItems.user_id, person),
+    sql`${attentionItems.metadata}->>'legacy_notification_id' IS NULL`);
+  const order = [desc(attentionItems.last_event_at), desc(attentionItems.id)];
+  const expected = await db.select({ id: attentionItems.id }).from(attentionItems)
+    .where(and(where, visibleAttentionCondition(person, 'all'))).orderBy(...order).limit(11);
   const sent = t.mock.method(pg.Client.prototype, 'query');
   const read = await readAttentionWithSourceTypes(where, (tx, scope) => tx.select({ id: attentionItems.id }).from(attentionItems)
-    .where(and(where, visibleAttentionCondition(person, scope))));
+    .where(and(where, visibleAttentionCondition(person, scope))).orderBy(...order).limit(11), 11);
   sent.mock.restore();
-  assert.deepEqual(sorted(new Set(read.map(item => item.id))), sorted(expected));
+  assert.deepEqual(read, expected);
   const statements = sent.mock.calls.map(({ arguments: args }) => {
     const [config, values] = args as unknown as [string | { text: string; values?: unknown[] }, unknown[]?];
     return typeof config === 'string' ? { sql: config, params: values ?? [] }
       : { sql: config.text, params: config.values ?? values ?? [] };
   });
   const approvals = statements.find(statement => statement.sql.includes('review_role'));
-  const page = statements.find(statement => statement.sql.includes('legacy_notification_id'));
+  const page = statements.find(statement => statement.sql.includes('::text[]') && !statement.sql.includes('review_role') && /order by/i.test(statement.sql));
   assert.ok(approvals && page && approvals !== page, 'read the approval ids separately on the page snapshot');
+  assert.match(approvals.sql, /order by [^;]+last_event_at[^;]+desc[^;]+id[^;]+desc[^;]+limit/i);
+  assert.ok(approvals.params.includes(11));
   for (const [name, query] of [['approval ids', approvals], ['Inbox page', page]] as const) {
     const growth = await statementPlanningGrowth(query);
     if (!growth) return t.skip('this test database does not let a session read /proc/self/status');

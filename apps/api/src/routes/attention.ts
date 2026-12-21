@@ -218,7 +218,7 @@ attentionRoutes.get('/', async (c) => {
       .where(visibleAttentionCondition(user.id, sourceTypes))
       .orderBy(desc(sorted.last_event_at), desc(sorted.id))
       .limit(limit + 1);
-  });
+  }, limit + 1);
 
   // The page statement applied the rule on its snapshot; the re-read below,
   // after hydration, applies it again to the page rows and is the last word

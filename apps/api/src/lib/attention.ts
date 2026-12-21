@@ -186,6 +186,7 @@ export type AttentionReadScope = Readonly<{
   types: readonly string[];
   approvals: ReviewGateScope;
   [reviewedItems]?: readonly string[];
+  noLegacyNotices?: true;
 }>;
 
 /**
@@ -267,7 +268,7 @@ export function visibleAttentionCondition(userId: string, sourceTypes: Attention
   }
   return sql<boolean>`(
     (${attentionItems.metadata}->>'legacy_notification_id' IS NULL OR
-      ${notice.condition})
+      ${isReadScope(sourceTypes) && sourceTypes.noLegacyNotices ? sql`false` : notice.condition})
     AND (
     ${attentionItems.source_type} NOT IN (${typeList(ruled)})
     ${sql.join(branches, sql` `)}
@@ -346,11 +347,16 @@ export type AttentionTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export async function readAttentionWithSourceTypes<T>(
   where: SQL | undefined,
   read: (tx: AttentionTx, sourceTypes: AttentionReadScope) => Promise<T>,
+  // Only for a page ordered by last_event_at DESC, id DESC. Include its lookahead.
+  pageSize?: number,
 ): Promise<T> {
   if (!where) throw new Error('readAttentionWithSourceTypes needs a filter');
   return db.transaction(async (tx) => {
-    const rows = await tx.selectDistinct({ source_type: attentionItems.source_type }).from(attentionItems).where(where);
-    const types = rows.map((row) => row.source_type);
+    const rows = await tx.selectDistinct({
+      source_type: attentionItems.source_type,
+      legacy: sql<boolean>`${attentionItems.metadata}->>'legacy_notification_id' IS NOT NULL`,
+    }).from(attentionItems).where(where);
+    const types = attentionSourceTypesOf(rows);
     const approvals = types.includes('agent_action')
       ? await readReviewGateScope(tx, sql`FROM ${attentionItems}
         JOIN ${agentActions} approval_action
@@ -360,14 +366,24 @@ export async function readAttentionWithSourceTypes<T>(
     if (!types.includes('agent_action') || !approvals.employeeActions) {
       return read(tx, Object.freeze({ types, approvals }));
     }
-    // The outside agent's source check and the other Inbox rules together
-    // need a large plan. Ask the gate separately, still on this snapshot.
-    // The page checks item ownership, legacy notices and all other sources
-    // before sorting/counting/limiting. One array parameter even for a count.
-    const items = await tx.select({ id: attentionItems.id }).from(attentionItems).where(and(
-      where, eq(attentionItems.source_type, 'agent_action'), approvalItemSql(sql`${attentionItems.user_id}`, approvals),
-    ));
-    return read(tx, Object.freeze({ types, approvals, [reviewedItems]: Object.freeze(items.map(item => item.id)) }));
+    // Counts and other unbounded reads keep the gate inside SQL. Never send
+    // the viewer's entire set of approval ids to the app and back. A legacy
+    // notice can independently hide an approval, so keep those checks in the
+    // same filter when any approval here comes from a notice.
+    const scope = rows.some(row => row.legacy) ? { types, approvals } : { types, approvals, noLegacyNotices: true as const };
+    if (!pageSize || rows.some(row => row.source_type === 'agent_action' && row.legacy)) {
+      return read(tx, Object.freeze(scope));
+    }
+    // The first N visible items cannot contain an approval after the first
+    // N visible approvals. Sort before the gate so even a page spanning both
+    // lanes can stop checking access once it has that many.
+    const ordered = tx.select().from(attentionItems).where(and(where, eq(attentionItems.source_type, 'agent_action')))
+      .orderBy(desc(attentionItems.last_event_at), desc(attentionItems.id))
+      .offset(sql`0` as unknown as number).as('attention_items');
+    const items = await tx.select({ id: ordered.id }).from(ordered)
+      .where(approvalItemSql(sql`${ordered.user_id}`, approvals))
+      .orderBy(desc(ordered.last_event_at), desc(ordered.id)).limit(pageSize);
+    return read(tx, Object.freeze({ ...scope, [reviewedItems]: Object.freeze(items.map(item => item.id)) }));
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 }
 
