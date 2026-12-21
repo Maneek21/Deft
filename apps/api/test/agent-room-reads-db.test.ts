@@ -205,7 +205,7 @@ after(async () => {
   if (!url) return;
   await settle();
   for (const table of [
-    'notifications', 'attention_items', 'job_queue', 'agent_cooperative_log', 'agent_mcp_call_audit', 'mcp_tokens', 'space_memory', 'wiki_citations', 'wiki_memory_syncs', 'wiki_pages', 'documents', 'drive_members', 'drives',
+    'attachment_derivatives', 'message_attachments', 'files', 'notifications', 'attention_items', 'job_queue', 'agent_cooperative_log', 'agent_mcp_call_audit', 'mcp_tokens', 'space_memory', 'wiki_citations', 'wiki_memory_syncs', 'wiki_pages', 'documents', 'drive_members', 'drives',
     'team_members', 'teams', 'task_activity', 'tasks', 'messages',
   ]) await db.execute(sql`DELETE FROM ${sql.raw(table)} WHERE org_id = ${orgId}`);
   await db.execute(sql`DELETE FROM project_spaces WHERE project_id IN (SELECT id FROM projects WHERE org_id = ${orgId})`);
@@ -597,4 +597,55 @@ test('a message can go to another room every reader knows or be sent from the ow
   await fresh();
   await request({ room: ownerDm });
   assert.equal((await call('send_message', { target: { space_id: membersRoom }, content: 'Team reply' })).isError, false);
+});
+
+test('an agent helping a guest needs a shared project, even when the guest has a task there', options, async () => {
+  await fresh();
+  const event = await request({ room: guestRoom });
+  await db.execute(sql`UPDATE agent_channel_events SET actor_user_id = ${gail} WHERE id = ${event}`);
+  await db.execute(sql`UPDATE tasks SET assignee_id = ${gail} WHERE id = ${record.hidden.task}`);
+  try {
+    const add = (project_id: string) => call('task_create', { title: 'Another task', project_id });
+    assert.equal((await add(record.hidden.project)).isError, true);
+    assert.equal((await add(record.visible.project)).isError, false);
+  } finally {
+    await db.execute(sql`UPDATE tasks SET assignee_id = NULL WHERE id = ${record.hidden.task}`);
+  }
+});
+
+test('uploading a plan checks project sharing at preview and again at approval', options, async () => {
+  await fresh();
+  const { compileMessageWorkspacePlanImport, executeWorkspacePlanImport } = await import('../src/lib/workspace-plan-import.js');
+  const messageId = await say(guestRoom, gail, 'Import this project plan');
+  const fileId = randomUUID();
+  const csv = `Project,Task\n${word} ${marker('project', 'visible')},Plan task\n`;
+  await db.execute(sql`INSERT INTO files (id,org_id,uploaded_by,filename,mime_type,detected_mime_type,size_bytes,
+    storage_key,attachment_kind,processing_status,content_sha256,processed_at)
+    VALUES (${fileId},${orgId},${gail},'tasks.csv','text/csv','text/csv',${csv.length},${randomUUID()},'spreadsheet','ready',${`sha256:${'d'.repeat(64)}`},now())`);
+  await db.execute(sql`INSERT INTO message_attachments (org_id,message_id,file_id,position) VALUES (${orgId},${messageId},${fileId},0)`);
+  await db.execute(sql`INSERT INTO attachment_derivatives (org_id,file_id,kind,mime_type,content,size_bytes)
+    VALUES (${orgId},${fileId},'text','text/plain',${csv},${csv.length})`);
+  const preview = () => compileMessageWorkspacePlanImport({ orgId, actorUserId: gail, messageId, promptContent: 'Import this project plan', force: true });
+  const draft = await preview();
+  assert.ok(draft?.actions[0], draft?.clarification);
+  const actionParams = draft.actions[0].params, actionId = randomUUID();
+  await db.execute(sql`INSERT INTO agent_actions (id,org_id,user_id,message_id,action,params,approval_tier,approval_status)
+    VALUES (${actionId},${orgId},${gail},${messageId},'workspace_plan_import',${JSON.stringify(actionParams)}::jsonb,'full','approved')`);
+  await db.execute(sql`UPDATE tasks SET assignee_id = ${gail} WHERE id = ${record.visible.task}`);
+  await db.execute(sql`DELETE FROM project_spaces WHERE project_id = ${record.visible.project}`);
+  try {
+    const after = await preview();
+    const viaAgent = await compileMessageWorkspacePlanImport({
+      orgId, actorUserId: agent, employeeId, messageId, promptContent: 'Import this project plan', force: true,
+    });
+    assert.equal(viaAgent?.actions.length, 0);
+    await assert.rejects(executeWorkspacePlanImport({
+      orgId, userId: agent, agentEmployeeId: employeeId, actionParams, actionId,
+    }), /no longer matches/);
+    await assert.rejects(executeWorkspacePlanImport({ orgId, userId: gail, actionParams, actionId }), /no longer matches/);
+    assert.equal(after?.actions.length, 0);
+  } finally {
+    await db.execute(sql`UPDATE tasks SET assignee_id = NULL WHERE id = ${record.visible.task}`);
+    await db.execute(sql`INSERT INTO project_spaces (id, project_id, space_id) VALUES (${randomUUID()}, ${record.visible.project}, ${guestRoom})`);
+  }
 });

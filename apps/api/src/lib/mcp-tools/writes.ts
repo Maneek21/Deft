@@ -60,6 +60,7 @@ import { getProjectResolvedConfig } from '../project-resolved-config.js';
 import { allowedNextStatuses, isValidTransition } from '../task-status-machine.js';
 import { spawnNextRecurringTaskIfNeeded } from '../task-recurrence-service.js';
 import { enqueue, QUEUE_NAMES } from '../queues.js';
+import { canAddTasksToProjectSql } from '../project-visibility.js';
 import { projectVisibleToAudienceSql, taskVisibleToAudienceSql } from '../defty-audience.js';
 import { resolveAssigneeWithMatches } from '../resolve-assignee.js';
 import { createTaskBundle, validateTaskBundleSubtasks, type TaskBundleSubtaskInput } from '../task-bundle.js';
@@ -266,7 +267,8 @@ async function getShadowUserId(employeeId: string): Promise<string | null> {
 // ─── cross-tenant scope guards (Phase 12 code-review fix) ─────────────────
 
 function taskProjectCondition(room?: ToolContext['room']) {
-  return projectVisibleToAudienceSql(room?.audience);
+  return and(projectVisibleToAudienceSql(room?.audience),
+    ...(room?.requesterIds ?? []).map(userId => canAddTasksToProjectSql(userId)));
 }
 
 /** Resolves a project_id only if it belongs to the caller's org. */
