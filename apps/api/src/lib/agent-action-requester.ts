@@ -333,7 +333,8 @@ export function actionReviewerSql(userId: SQL, alias?: string, requester: SQL = 
         AND requester_u.is_agent = false
         AND requester_u.kind = 'human'
     ) THEN ${userId} = action_requester.id
-    ELSE EXISTS (
+    -- A document suggestion requires its own asker, including on reject.
+    ELSE ${c.action} <> 'edit_document' AND EXISTS (
       SELECT 1 FROM org_members reviewer_m
       WHERE reviewer_m.org_id = ${c.org_id}
         AND reviewer_m.user_id = ${userId}
@@ -436,7 +437,7 @@ export async function loadActionReviewers(actions: readonly RequesterActionRow[]
     const requester = requesterId(action);
     reviewers.set(action.id, activeHumans.has(`${action.org_id}\u0000${requester}`)
       ? [requester]
-      : [...(adminsByOrg.get(action.org_id) ?? [])]);
+      : action.action === 'edit_document' ? [] : [...(adminsByOrg.get(action.org_id) ?? [])]);
   }
   return reviewers;
 }

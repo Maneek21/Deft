@@ -89,8 +89,8 @@ export function reviewableActionSql(user: { id: UserRef; org_id: UserRef; role?:
  * capture, source and room checks and reviews it (`actionReviewAssignmentSql`).
  * For a caller that applies its own audience (a room's pending approvals).
  */
-export function reviewsActionSql(userId: UserRef, scope = EVERY_REVIEW_GATE_ACTION): SQL {
-  return reviewGateSql(userId, () => sql`true`, scope);
+export function reviewsActionSql(userId: UserRef, scope = EVERY_REVIEW_GATE_ACTION, requester?: SQL): SQL {
+  return reviewGateSql(userId, () => sql`true`, scope, requester);
 }
 
 /**
@@ -133,7 +133,7 @@ export function assigneeRoomSql(userId: SQL): SQL {
  * A positive filter, like the rule it replaces: it may be false where that
  * rule was NULL, so never negate it.
  */
-function reviewGateSql(userId: UserRef, audience: (requester: SQL) => SQL, scope: ReviewGateScope): SQL {
+function reviewGateSql(userId: UserRef, audience: (requester: SQL) => SQL, scope: ReviewGateScope, knownRequester?: SQL): SQL {
   const reader = sql.raw('gate_reader.user_id');
   const requester = sql.raw('gate_requester.id');
   const reviews = and(
@@ -162,7 +162,7 @@ function reviewGateSql(userId: UserRef, audience: (requester: SQL) => SQL, scope
       ) gate_reader
       OFFSET 0
     ) gate_check
-  ) FROM (SELECT ${actionRequesterIdSql(undefined, scope.employeeActions ? 'any' : 'defty')} AS id OFFSET 0) gate_requester), false))`;
+  ) FROM (SELECT ${knownRequester ?? actionRequesterIdSql(undefined, scope.employeeActions ? 'any' : 'defty')} AS id OFFSET 0) gate_requester), false))`;
 }
 
 /**

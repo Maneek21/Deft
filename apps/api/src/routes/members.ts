@@ -1879,7 +1879,9 @@ memberRoutes.patch('/:id', async (c) => {
         const change = { orgId: currentUser.org_id, userIds: [memberId] };
         documentLoss = { change, result: await applyAccessLossInTx(tx, change) };
         // What they asked an agent in a room, task or document they can no longer open.
-        stoppedWork = await closeStoppedAgentWorkInTx(tx, { orgId: currentUser.org_id, askerId: memberId });
+        stoppedWork = await closeStoppedAgentWorkInTx(tx, {
+          orgId: currentUser.org_id, askerId: memberId, checkReviewers: parsed.data.role === 'guest',
+        });
       }
       return { previousRole: targetMembership.role, role: parsed.data.role };
     }), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));

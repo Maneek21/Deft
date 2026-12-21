@@ -22,6 +22,8 @@ import { and, eq, inArray, isNotNull, notInArray, or, sql, type SQL } from 'driz
 import { agentActions, agentChannelEvents, type notifications } from '@deft/db/schema';
 import { db } from './db.js';
 import { actionAskerAuthoritySql, actionDeliveryIdSql, ASKER_LOST_ACCESS_REASON, askerAuthoritySql, askingRequestSql, ASKING_EVENT_KINDS } from './agent-channel-authority.js';
+import { actionRequesterIdSql } from './agent-action-requester.js';
+import { reviewsActionSql } from './agent-action-review-gate.js';
 import { syncNotificationToAttention } from './attention.js';
 import { closePendingActionsInTx, DELETED_MESSAGE_REASON, finishLostRoomCancellations, OWN_LIFECYCLE_ACTIONS } from './lost-room-action-cancellation.js';
 import { canonicalDeftyActionSql } from './module-action-visibility.js';
@@ -39,7 +41,7 @@ const OPEN_EVENT_STATUSES = ['pending', 'delivered', 'acknowledged', 'running', 
 /** Rows closed per statement; the sweep leaves the rest for its next pass. */
 const BATCH = 500;
 
-type Scope = { orgId?: string; employeeId?: string; askerId?: string; commentId?: string };
+type Scope = { orgId?: string; employeeId?: string; askerId?: string; commentId?: string; checkReviewers?: boolean };
 
 /** Open requests whose asker may no longer ask. With `overrides`, as they would be under that `heartbeat_overrides`. */
 const stoppedEventSql = (scope: Scope, overrides?: SQL) => and(
@@ -76,6 +78,29 @@ const stoppedActionSql = (scope: Scope, overrides?: SQL) => and(
   sql`not ${actionAskerAuthoritySql('agent_actions', overrides && { overrides })}`,
 )!;
 
+/**
+ * A pending proposal with no eligible reader. The only possible reviewers
+ * are its requester and the workspace's owners and admins. Check their
+ * actual access, including assignments, once we know who asked. Queue
+ * entries, app-owned approvals and paused employees keep their lifecycle.
+ */
+const withoutReviewerSql = (orgId?: string) => and(
+  orgId ? eq(agentActions.org_id, orgId) : undefined,
+  eq(agentActions.approval_status, 'pending'),
+  inArray(agentActions.approval_tier, ['quick', 'full']),
+  notInArray(agentActions.action, OWN_LIFECYCLE_ACTIONS),
+  sql`NOT EXISTS (SELECT 1 FROM agent_employees paused
+    WHERE paused.id = ${agentActions.agent_employee_id} AND paused.org_id = ${agentActions.org_id}
+      AND paused.is_active = false AND paused.is_deleted = false)`,
+  sql`(SELECT NOT EXISTS (
+      SELECT 1 FROM org_members candidate
+      WHERE candidate.org_id = ${agentActions.org_id} AND candidate.is_active = true
+        AND (candidate.role IN ('owner', 'admin') OR (candidate.role = 'member' AND candidate.user_id = original.id))
+        AND ${reviewsActionSql(sql`candidate.user_id`, undefined, sql`original.id`)}
+      OFFSET 0
+    ) FROM (SELECT ${actionRequesterIdSql()} AS id OFFSET 0) original)`,
+)!;
+
 /** Proposals that cite, or answer, a chat message that was deleted. */
 const deletedMessageActionSql = (scope: Scope, messageId?: string) => and(
   pendingEmployeeActionSql(scope),
@@ -87,14 +112,14 @@ const deletedMessageActionSql = (scope: Scope, messageId?: string) => and(
         where answered.id = ${agentActions.channel_event_id} and answered.source_kind = 'message')))`,
 )!;
 
-type StoppedRequest = { id: string; asker_id: string | null; employee_id: string; employee_name: string; told: boolean; link: string | null };
+type StoppedRequest = { id: string; asker_id: string | null; employee_id: string | null; employee_name: string; told: boolean; link: string | null };
 
 /** The requests behind closed events and actions, each once, whatever number of rows it left. */
 async function requestsBehind(reader: Reader, orgId: string, eventIds: string[], mentionIds: string[]): Promise<StoppedRequest[]> {
   if (eventIds.length === 0 && mentionIds.length === 0) return [];
   const ids = (list: string[]) => sql`(select jsonb_array_elements_text(${JSON.stringify(list)}::jsonb))`;
   const { rows } = await reader.execute(sql`
-    select distinct on (request.id) request.id, request.actor_user_id as asker_id, agent.id as employee_id, agent.name as employee_name,
+    select distinct on (request.id) request.id, request.actor_user_id as asker_id, agent.id as employee_id, coalesce(agent.name, 'Defty') as employee_name,
       -- One line for a person who is still here; an agent or a system user is told nothing.
       exists (select 1 from org_members asker_membership join users asker on asker.id = asker_membership.user_id
         where asker_membership.org_id = ${orgId} and asker_membership.user_id = request.actor_user_id
@@ -110,10 +135,10 @@ async function requestsBehind(reader: Reader, orgId: string, eventIds: string[],
       cross join lateral ${askingRequestSql(sql`stopped.id`)} asking
       where stopped.org_id = ${orgId} and stopped.id in ${ids(eventIds)}
       union all
-      select mention.id, 'message.created', mention.message_id, null, mention.user_id, false, mention.agent_employee_id
+      select mention.id, 'message.created', mention.message_id, null, ${actionRequesterIdSql('mention', 'defty')}, false, mention.agent_employee_id
       from agent_actions mention where mention.org_id = ${orgId} and mention.id in ${ids(mentionIds)}
     ) request
-    join agent_employees agent on agent.id = request.agent_employee_id and agent.org_id = ${orgId}
+    left join agent_employees agent on agent.id = request.agent_employee_id and agent.org_id = ${orgId}
     order by request.id`);
   return rows as StoppedRequest[];
 }
@@ -195,6 +220,17 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: Scope & { orgId: 
     actions.push(...waiting.flatMap((row) => (closed.has(row.action.id) ? [{ id: row.action.id, delivery_id: row.delivery_id }] : [])));
     if (scope.oneBatch || waiting.length < BATCH) break;
   }
+  // A guest can still open the original room or document while losing
+  // the right to decide. Keep the proposal if a manager can take it.
+  if (scope.checkReviewers) {
+    for (;;) {
+      const pending = await tx.select({ action: agentActions, delivery_id: deliveryId }).from(agentActions)
+        .where(withoutReviewerSql(scope.orgId)).orderBy(agentActions.id).limit(BATCH).for('update');
+      const closed = new Set(await closePendingActionsInTx(tx, scope.orgId, pending.map(row => row.action), ASKER_LOST_ACCESS_REASON));
+      actions.push(...pending.flatMap(row => closed.has(row.action.id) ? [{ id: row.action.id, delivery_id: row.delivery_id }] : []));
+      if (scope.oneBatch || pending.length < BATCH || !closed.size) break;
+    }
+  }
   const { eventIds, mentionIds } = requestRows(events, actions);
   const requests = await requestsBehind(tx, scope.orgId, eventIds, mentionIds);
   return {
@@ -259,10 +295,11 @@ export async function sweepStoppedAgentWork(): Promise<number> {
   for (const rows of [
     await db.selectDistinct({ org_id: agentChannelEvents.org_id }).from(agentChannelEvents).where(stoppedEventSql({})).limit(100),
     await db.selectDistinct({ org_id: agentActions.org_id }).from(agentActions).where(or(stoppedActionSql({}), deletedMessageActionSql({}))).limit(100),
+    await db.selectDistinct({ org_id: agentActions.org_id }).from(agentActions).where(withoutReviewerSql()).limit(100),
   ]) for (const row of rows) orgIds.add(row.org_id);
   let count = 0;
   for (const orgId of orgIds) {
-    const work = await db.transaction((tx) => closeStoppedAgentWorkInTx(tx, { orgId, oneBatch: true }));
+    const work = await db.transaction((tx) => closeStoppedAgentWorkInTx(tx, { orgId, oneBatch: true, checkReviewers: true }));
     await finishStoppedAgentWork(work);
     const proposals = await db.transaction((tx) => closeDeletedMessageProposalsInTx(tx, orgId));
     await finishLostRoomCancellations(orgId, proposals);

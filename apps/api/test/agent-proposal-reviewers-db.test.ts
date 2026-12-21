@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { agentActions } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
-import { actionReviewerSql, loadActionReviewers } from '../src/lib/agent-action-requester.js';
+import { loadActionReviewers } from '../src/lib/agent-action-requester.js';
 import { currentRoleReviewableActionSql } from '../src/lib/agent-action-review-gate.js';
 import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -49,19 +49,18 @@ async function propose(event: string | null, task?: string, legacy = false) {
   return id;
 }
 
-// Even when the source is gone and the action is awaiting cancellation, it must
-// have reviewers. For live sources also check the Inbox gate, including access.
-async function check(ids: string[], expected: string[], label: string, sourceGone = false) {
+// Always check the actual Inbox gate. A gone source blocks even fallback reviewers.
+async function check(ids: string[], expected: string[], label: string, visible = expected) {
   const where = and(eq(agentActions.org_id, ws.orgId), inArray(agentActions.id, ids));
   const reviewers = await loadActionReviewers(await db.select().from(agentActions).where(where));
   for (const id of ids) assert.deepEqual(reviewers.get(id)?.sort(), [...expected].sort(), label);
   const viewer = sql`person.user_id`;
-  const rule = sourceGone ? actionReviewerSql(viewer) : currentRoleReviewableActionSql(viewer);
+  const rule = currentRoleReviewableActionSql(viewer);
   const rows = await ws.run(sql`SELECT agent_actions.id, person.user_id FROM agent_actions
     JOIN org_members person ON person.org_id = agent_actions.org_id
     WHERE ${where} AND ${rule}`);
   for (const id of ids) {
-    assert.deepEqual(rows.rows.filter(row => row.id === id).map(row => row.user_id).sort(), [...expected].sort(), label);
+    assert.deepEqual(rows.rows.filter(row => row.id === id).map(row => row.user_id).sort(), [...visible].sort(), label);
   }
 }
 
@@ -97,7 +96,8 @@ test('every request keeps a reviewer when the asker leaves, becomes a guest or l
   await ws.run(sql`UPDATE messages SET is_deleted = true WHERE org_id = ${ws.orgId} AND id = ${message}`);
   await ws.run(sql`UPDATE tasks SET is_deleted = true WHERE org_id = ${ws.orgId} AND id = ${task}`);
   await ws.run(sql`UPDATE documents SET is_deleted = true WHERE org_id = ${ws.orgId} AND id = ${doc.documentId}`);
-  await check(all, [owner, admin], 'deleted sources', true);
+  await check(all.slice(0, -1), [owner, admin], 'deleted sources', []);
+  await check([all.at(-1)!], [owner, admin], 'no source binding');
 });
 
 test('the requester must still be allowed to ask the agent', options, async () => {
@@ -159,6 +159,49 @@ test('a task in a deleted project cannot supply an asker', options, async () => 
   }
 });
 
+test('making the asker a guest closes private work and keeps work a manager can review', options, async () => {
+  const { closeStoppedAgentWorkInTx, finishStoppedAgentWork, sweepStoppedAgentWork } = await import('../src/lib/agent-stopped-work.js');
+  const room = await ws.room('dm', [member, robin.userId]);
+  const shared = await ws.room('public', [member]);
+  const message = await ws.say(room, member);
+  const chat = await propose(await delivery('message.created', 'message', message, room));
+  const defty = await propose(null);
+  const capture = await propose(null);
+  await ws.run(sql`UPDATE agent_actions SET agent_employee_id = null, source = 'mention', user_id = ${member}, message_id = ${message}
+    WHERE org_id = ${ws.orgId} AND id = ${defty}`);
+  await ws.run(sql`UPDATE agent_actions SET agent_employee_id = null, source = 'defty_capture',
+    params = ${JSON.stringify({ source_space_id: room, source_user_id: member })}::jsonb
+    WHERE org_id = ${ws.orgId} AND id = ${capture}`);
+  const publicEvent = await delivery('message.created', 'message', await ws.say(shared, member), shared);
+  const open = await propose(publicEvent);
+  const edit = await propose(publicEvent);
+  await ws.run(sql`UPDATE agent_actions SET action = 'edit_document', user_id = ${member}
+    WHERE org_id = ${ws.orgId} AND id = ${edit}`);
+  const doc = await ws.commentedDocument(member, [member, robin.userId]);
+  const privateDoc = await propose(await delivery('document.commented', 'document_comment', doc.commentId));
+  const privateTask = await ws.task(member, { assigneeId: robin.userId, visibleTo: [member] });
+  const task = await propose(await delivery('task.commented', 'task', privateTask));
+  const membership = sql`org_id = ${ws.orgId} AND user_id = ${member}`;
+  try {
+    const stopped = await db.transaction(async tx => {
+      await tx.execute(sql`UPDATE org_members SET role = 'guest' WHERE ${membership}`);
+      const work = await closeStoppedAgentWorkInTx(tx, { orgId: ws.orgId, askerId: member, checkReviewers: true });
+      for (const id of [chat, defty, capture, edit, privateDoc, task]) assert.ok(work.actionIds.includes(id), id);
+      assert.ok(work.notices.some(n => n.user_id === member));
+      return work;
+    });
+    await finishStoppedAgentWork(stopped);
+    for (const id of [chat, defty, capture, edit, privateDoc, task]) await assertClosed(id);
+    await check([open], [owner, admin], 'managers can open the public room');
+    const legacy = await propose(await delivery('message.created', 'message', await ws.say(room, member), room));
+    await sweepStoppedAgentWork();
+    await assertClosed(legacy);
+    await check([open], [owner, admin], 'still reviewable after sweep');
+  } finally {
+    await ws.run(sql`UPDATE org_members SET role = 'member' WHERE ${membership}`);
+  }
+});
+
 test('the maker can decide their own document suggestion even after the chat binding expires', options, async () => {
   const room = await ws.room('public', [maker]);
   const message = await ws.say(room, maker);
@@ -187,5 +230,5 @@ test('a delivery for a different agent cannot supply the task behind a status ch
   await delivery('task.assigned', 'task', task);
   const other = await ws.agent('Wren', owner);
   const event = await delivery('task.status_changed', 'task', task, null, other);
-  await check([await propose(event)], [owner, admin], 'unrelated delivery', true);
+  await check([await propose(event)], [owner, admin], 'unrelated delivery', []);
 });
