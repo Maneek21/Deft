@@ -185,9 +185,9 @@ test('a plain typed handle gets one sender notice, with no false notice for alia
   const notices: string[] = [];
   const send = (text: string) => sayAgentsNotInRoom({}, 'room', toast => notices.push(toast.message), { text, members });
   for (const text of ['@claude', '@CODEX', 'a@chatgpt.com', '@chatgpt-bot', '@chat', '<@user|ChatGPT>', '[[deft:person:chatgpt]]']) send(text);
-  assert.deepEqual(notices, []);
+  assert.deepEqual([...notices], []);
   sayAgentsNotInRoom({ agent_access_notice: 'Ask Dana' }, 'room', toast => notices.push(toast.message), { text: '@chatgpt', members });
-  assert.deepEqual(notices, [], 'leave a server notice alone');
+  assert.deepEqual([...notices], [], 'leave a server notice alone');
   send('Hello @ChatGPT, are you there? @chatgpt');
   assert.deepEqual(notices, ["@chatgpt isn't connected, so it won't reply."]);
 });
