@@ -155,6 +155,22 @@ test('a task comment and a document comment say the same line', options, async (
   assert.doesNotMatch(JSON.stringify((await call(dana, 'GET', `/api/documents/${document}/comments`)).json), /won’t respond/);
 });
 
+test('task delivery notices name only agents the person can see', options, async () => {
+  const { taskDispatchNotice } = await import('../src/lib/agent-access-hint.js');
+  await q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [fx.spaces.team, robin]);
+  try {
+    for (const reason of ['posting_only', 'project_not_allowed', 'enqueue_failed'] as const) {
+      const notice = (assignedBy: string) => taskDispatchNotice({ queued: false, reason }, {
+        orgId: fx.orgId, assignedBy, assigneeUserId: robin,
+      });
+      assert.match((await notice(gus))!.message, /^This agent /);
+      assert.match((await notice(omar))!.message, /^Robin /);
+    }
+  } finally {
+    await q('INSERT INTO space_members (id,space_id,user_id) VALUES ($1,$2,$3)', [randomUUID(), fx.spaces.team, robin]);
+  }
+});
+
 test('an assignment says the same line however it is made', options, async () => {
   const made = await call(omar, 'POST', '/api/tasks', { title: 'Make it', project_id: project, assignee_id: robin });
   assert.equal(made.status, 201, JSON.stringify(made.json));

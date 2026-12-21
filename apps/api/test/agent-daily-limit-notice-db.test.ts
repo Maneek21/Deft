@@ -146,6 +146,28 @@ test('calls refused at the same moment tell each admin once, whatever tool asked
   assert.deepEqual((await limitNotices()).map((row) => row.user_id).sort(), [owner, admin].sort());
 });
 
+test('when a guest cannot see the agent only the asker gets the delivery notice', async () => {
+  await db.execute(sql`UPDATE spaces SET type='public' WHERE id=${room}`);
+  await db.execute(sql`UPDATE org_members SET role='guest' WHERE org_id=${org} AND user_id=${admin}`);
+  await db.execute(sql`UPDATE space_members SET user_id=${admin} WHERE space_id=${room} AND user_id=${agent}`);
+  try {
+    await setAgent({ daily_action_count: 5 });
+    await mention(await say('@robin the first name'));
+    await setAgent({ unhealthy: true });
+    await mention(await say('@robin the second name'));
+    assert.deepEqual(await notes(), []);
+    const personal = await db.select().from(notifications).where(and(eq(notifications.org_id, org), eq(notifications.user_id, member)));
+    assert.equal(personal.length, 2);
+    assert.ok(personal.some((row) => row.body === LIMIT));
+    assert.ok(personal.some((row) => row.body?.includes('Robin was stopped')));
+    assert.equal((await db.select().from(notifications).where(and(eq(notifications.org_id, org), eq(notifications.user_id, admin)))).length, 0);
+  } finally {
+    await db.execute(sql`UPDATE space_members SET user_id=${agent} WHERE space_id=${room} AND user_id=${admin}`);
+    await db.execute(sql`UPDATE org_members SET role='admin' WHERE org_id=${org} AND user_id=${admin}`);
+    await db.execute(sql`UPDATE spaces SET type='private' WHERE id=${room}`);
+  }
+});
+
 test('an agent under its limit, and one that was stopped, are not said to be at it', async () => {
   await mention(await say('@robin hello'));
   const [first, ...more] = await notes();
