@@ -17,6 +17,7 @@ import { manageAgent } from '../src/lib/agent-management.js';
 import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
 import { documentRoleFor, driveRoleFor } from '../src/lib/document-access.js';
 import { ensurePersonalDrive } from '../src/lib/drives.js';
+import { readNoteDocument } from '../src/lib/legacy-notes.js';
 import { visibleTaskSql } from '../src/lib/task-visibility.js';
 import { resolveAssignee } from '../src/lib/resolve-assignee.js';
 import { handleEmployeeTrigger } from '../src/workers/handlers/employee-trigger.js';
@@ -27,6 +28,7 @@ import { agentChannelRoutes } from '../src/routes/agent-channel.js';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
 import { agentWebhookRoutes, publicAgentWebhookRoutes } from '../src/routes/agent-webhooks.js';
 import { apiKeyRoutes } from '../src/routes/api-keys.js';
+import { dailyNoteRoutes } from '../src/routes/daily-notes.js';
 import { mcpServerRoutes } from '../src/routes/mcp-server.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
 import { memberRoutes } from '../src/routes/members.js';
@@ -52,7 +54,7 @@ async function as(userId: string, method: string, path: string, body?: unknown) 
     c.set('user', { id: userId, org_id: ws.orgId, email: `${userId}@test.invalid`, name: 'Person', role, sid: `leaves-${userId}` } as never);
     await next();
   });
-  for (const [at, routes] of [['agent-employees', agentEmployeeRoutes], ['agent-webhooks', agentWebhookRoutes], ['api-keys', apiKeyRoutes], ['members', memberRoutes], ['messages', messageRoutes], ['spaces', spaceRoutes]] as const) app.route(`/api/${at}`, routes);
+  for (const [at, routes] of [['agent-employees', agentEmployeeRoutes], ['agent-webhooks', agentWebhookRoutes], ['api-keys', apiKeyRoutes], ['daily-notes', dailyNoteRoutes], ['members', memberRoutes], ['messages', messageRoutes], ['spaces', spaceRoutes]] as const) app.route(`/api/${at}`, routes);
   const response = await app.request(path, { method, headers: { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const text = await response.text();
   return { status: response.status, body: (text ? JSON.parse(text) : null) as Record<string, any> };
@@ -120,6 +122,7 @@ after(async () => {
   await db.execute(sql`DELETE FROM agent_employee_templates WHERE org_id = ${ws.orgId}`);
   await db.execute(sql`DELETE FROM oauth_audit_events WHERE org_id = ${ws.orgId}`);
   await db.execute(sql`DELETE FROM document_shares WHERE org_id = ${ws.orgId}`);
+  await db.execute(sql`DELETE FROM note_document_map WHERE org_id = ${ws.orgId}`);
   await db.execute(sql`DELETE FROM notes WHERE org_id = ${ws.orgId}`);
   await db.execute(sql`DELETE FROM agent_memory WHERE org_id = ${ws.orgId}`);
   const created = await rowsOf<{ id: string }>(sql`SELECT id FROM users WHERE email IS NULL AND kind = 'agent' AND agent_employee_id IN
@@ -423,7 +426,7 @@ test('management checks the live role, with the creator exception limited to set
   await ok(as(creator, 'POST', `${path}/save-as-template`, { slug: randomUUID(), name: 'Bluebird', description: 'Test' }));
 });
 
-test('takeover removes direct grants, every task seat and private notes on an individual account', async () => {
+test('takeover drops unshared grants and task seats and protects moved private notes without changing their old rows', async () => {
   const departing = await ws.person('Leaver');
   const agent = await ws.agent('Blue', departing);
   const hidden = await ws.commentedDocument(owner, [agent.userId]);
@@ -442,7 +445,16 @@ test('takeover removes direct grants, every task seat and private notes on an in
   await db.execute(sql`INSERT INTO task_assignees (id, task_id, user_id) VALUES (${randomUUID()}, ${assigned}, ${agent.userId})`);
   await db.execute(sql`INSERT INTO task_watchers (id, task_id, user_id) VALUES (${randomUUID()}, ${assigned}, ${agent.userId})`);
   const sharedTask = await ws.task(owner, { assigneeId: agent.userId, visibleTo: [maya] });
-  await db.execute(sql`INSERT INTO notes (id, org_id, user_id, title) VALUES (${randomUUID()}, ${ws.orgId}, ${agent.userId}, 'Private')`);
+  const noteId = randomUUID(), documentId = randomUUID();
+  await db.execute(sql`INSERT INTO notes (id, org_id, user_id, title, content, visibility)
+    VALUES (${noteId}, ${ws.orgId}, ${agent.userId}, 'Old title', 'Old text', 'private')`);
+  await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, content_json, created_by)
+    VALUES (${documentId}, ${ws.orgId}, ${personal.id}, 'Private document', '{"type":"doc","content":[{"type":"paragraph"}]}', ${agent.userId})`);
+  await db.execute(sql`INSERT INTO note_document_map (id, org_id, source_type, source_id, target_type, target_id)
+    VALUES (${randomUUID()}, ${ws.orgId}, 'note', ${noteId}, 'document', ${documentId})`);
+  const notePath = `/api/daily-notes/${noteId}`;
+  assert.equal((await ok(as(agent.userId, 'GET', notePath))).title, 'Private document');
+  assert.equal((await readNoteDocument(ws.orgId, agent.userId, noteId))?.id, documentId);
   await db.execute(sql`INSERT INTO agent_memory (id, org_id, user_id, scope, key, value) VALUES
     (${randomUUID()}, ${ws.orgId}, ${agent.userId}, 'user', 'test', 'Private')`);
   await ok(as(maya, 'DELETE', `/api/members/${departing}`, {}));
@@ -458,7 +470,12 @@ test('takeover removes direct grants, every task seat and private notes on an in
   assert.ok(await documentRoleFor(liveId, ws.orgId, shared.documentId));
   assert.deepEqual(await rowsOf(sql`SELECT id FROM tasks WHERE org_id = ${ws.orgId} AND id IN (${hiddenTask}, ${assigned}, ${sharedTask})
     AND ${visibleTaskSql(liveId)}`), [{ id: sharedTask }]);
-  assert.deepEqual(await one(sql`SELECT is_deleted, title FROM notes WHERE user_id = ${agent.userId}`), { is_deleted: true, title: 'Private' });
+  assert.deepEqual(await one(sql`SELECT is_deleted, title, content FROM notes WHERE org_id = ${ws.orgId} AND id = ${noteId}`),
+    { is_deleted: false, title: 'Old title', content: 'Old text' });
+  for (const reader of [agent.userId, liveId, maya]) {
+    assert.equal((await as(reader, 'GET', notePath)).status, 404);
+    assert.equal(await readNoteDocument(ws.orgId, reader, noteId), null);
+  }
   assert.deepEqual(await one(sql`SELECT scope, value FROM agent_memory WHERE user_id = ${agent.userId}`), { scope: 'archived', value: 'Private' });
 });
 
