@@ -730,11 +730,13 @@ function DescriptionEditor({ value, readOnly, onChange, onBlur }: { value: strin
     onUpdate: ({ editor }) => onChange(editor.getHTML()),
     onBlur,
     editorProps: {
-      attributes: { class: 'deft-editor', 'aria-label': 'Task description', 'aria-multiline': 'true' },
+      attributes: { class: 'deft-editor', 'aria-label': 'Task description', 'aria-multiline': 'true', 'aria-readonly': String(readOnly) },
     },
   });
 
-  useEffect(() => { editor?.setEditable(!readOnly, false); }, [editor, readOnly]);
+  useEffect(() => {
+    if (editor && editor.isEditable === readOnly) editor.setEditable(!readOnly, false);
+  }, [editor, readOnly]);
 
   useEffect(() => {
     if (!editor || value === editor.getHTML()) return;

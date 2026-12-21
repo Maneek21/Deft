@@ -125,6 +125,18 @@ export function useTaskDescription(options: Options) {
     return operation;
   };
 
+  const scheduleSave = (html: string) => {
+    setSaveNotice('Description not yet saved');
+    cancelDescriptionSave(writing);
+    const save = () => saveDescription(html);
+    writing.pending = save;
+    writing.debounce = setTimeout(() => {
+      if (writing.pending !== save) return;
+      writing.pending = null;
+      void save().catch(() => {});
+    }, 800);
+  };
+
   const receiveDescription = useRef<(saved: SavedDescription, revision: number) => void>(() => {});
   receiveDescription.current = (saved, revision) => {
     const known = writing.base;
@@ -153,7 +165,9 @@ export function useTaskDescription(options: Options) {
       }
       if (sameDescription(draft.base.description, saved.description)) {
         writing.base = saved;
-        return void saveDescription(draft.html).catch(() => {});
+        // A restored draft follows the same delay as typing. The panel can finish opening
+        // and a new edit, a live change or a refusal can still cancel the pending write.
+        return scheduleSave(draft.html);
       }
       return offerOtherDescription(saved);
     }
@@ -221,15 +235,7 @@ export function useTaskDescription(options: Options) {
     setDescValue(html);
     keepDescriptionDraft(descriptionDraftKey, html, writing.base, writing.refusal || undefined);
     if (writing.other || writing.refusal) return;
-    setSaveNotice('Description not yet saved');
-    cancelDescriptionSave(writing);
-    const save = () => saveDescription(html);
-    writing.pending = save;
-    writing.debounce = setTimeout(() => {
-      if (writing.pending !== save) return;
-      writing.pending = null;
-      void save().catch(() => {});
-    }, 800);
+    scheduleSave(html);
   };
 
   const keepForCopy = () => {

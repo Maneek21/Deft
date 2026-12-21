@@ -1485,6 +1485,7 @@ test('description refused on a deleted project stays available without reopening
   assert.equal(await page.getByText(/Open the task again to finish/).count(), 0);
   await page.getByRole('button', { name: 'Open FEST-4: Saddle stitch and trim' }).click();
   await descriptionOf(page).getByText('Unsent.').waitFor();
+  assert.equal(await descriptionOf(page).getAttribute('contenteditable'), 'false');
   assert.equal(await descriptionOf(page).isEditable(), false);
   await page.waitForTimeout(950);
   assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 1);
@@ -1555,7 +1556,8 @@ test('a board drop outside the board or behind an open task makes no change', as
 });
 
 test('a board drop in the left gap ignores a column scrolled completely out of view', async (t) => {
-  const { page } = await open(t, { width: 820, tasks: [task(4, 'Trim', 'in_progress')] });
+  // At this width the six minimum-width columns can scroll far enough to hide two.
+  const { page } = await open(t, { width: 768, tasks: [task(4, 'Trim', 'in_progress')] });
   const target = column(page, 'in_progress');
   const x = await target.evaluate((node: HTMLElement) => {
     const board = node.parentElement!;
