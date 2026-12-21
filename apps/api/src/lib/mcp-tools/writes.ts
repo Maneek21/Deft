@@ -71,6 +71,7 @@ import { verifiedCitedMessage } from './cited-message.js';
 import { currentAgentChannelEventAuthoritySql, currentEmployeeSpaceAuthoritySql } from '../agent-channel-authority.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG } from '../ensure-defty-membership.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
+import { editedSince, taskBasisValues, taskEditedRefusal, type TaskBasis } from '../task-proposal-basis.js';
 import {
   employeeProjectAccessAllows,
   loadEmployeeProjectAccess,
@@ -240,6 +241,7 @@ async function queueAction(
       source: 'mcp',
       action: toolName,
       params: args,
+      ...await taskBasisValues(db, toolName, args, ctx.org_id),
       approval_tier: getApprovalTier(toolName),
       approval_status: 'pending',
     })
@@ -678,7 +680,11 @@ function parseDueDate(value: string | null | undefined): Date | null | undefined
 export async function executeTaskUpdate(
   args: TaskUpdateArgs,
   ctx: ToolContext,
-  opts?: { skipReceipt?: boolean; actionId?: string | null; commentId?: string; sourceReaderUserId?: string | null; citedMessageId?: string | null },
+  opts?: {
+    skipReceipt?: boolean; actionId?: string | null; commentId?: string; sourceReaderUserId?: string | null; citedMessageId?: string | null;
+    /** The values an approved proposal was based on: a field edited since is not overwritten. */
+    basis?: TaskBasis | null;
+  },
 ): Promise<ToolResult> {
   if (!args.task_id) return errorResult('task_update requires task_id');
   if (!args.patch || Object.keys(args.patch).length === 0) {
@@ -715,6 +721,15 @@ export async function executeTaskUpdate(
       return errorResult(`task_update: source_message_id ${sourceMessageId} is not readable in caller's org`);
     }
     const { task: existingTask, userId: shadowUserId } = accessible;
+    /** Refuses when `current` was edited since the proposal; the text a person reads, and what the resolver keeps. */
+    const refuseIfEdited = async (current: typeof existingTask): Promise<ToolResult | null> => {
+      const fields = editedSince(opts?.basis, current, patch);
+      if (fields.length === 0) return null;
+      const refusal = await taskEditedRefusal(ctx.org_id, fields, current, patch);
+      return { ...errorResult(refusal.message), structuredContent: refusal };
+    };
+    const editedAlready = await refuseIfEdited(existingTask);
+    if (editedAlready) return editedAlready;
 
     if (typeof patch.title === 'string') update.title = patch.title;
     if (typeof patch.description === 'string') update.description = patch.description;
@@ -845,8 +860,9 @@ export async function executeTaskUpdate(
     const invalidStatusTransition: { value: { current_status: string; requested_status: string; allowed_next_statuses: string[] } | null } = { value: null };
     let updatedRow: typeof tasks.$inferSelect | null = null;
     let row: (typeof tasks.$inferSelect | typeof existingTask) | null = null;
+    const editedMeanwhile: { task: typeof tasks.$inferSelect | null } = { task: null };
 
-    if (typeof update.description === 'string' || typeof update.status === 'string') {
+    if (typeof update.description === 'string' || typeof update.status === 'string' || (opts?.basis && Object.keys(update).length > 0)) {
       const txResult = await db.transaction(async (tx) => {
         const lockQuery = tx.select().from(tasks)
           .where(and(eq(tasks.id, args.task_id), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)));
@@ -854,6 +870,11 @@ export async function executeTaskUpdate(
           ? await (lockQuery as { for: (mode: 'update') => Promise<Array<typeof tasks.$inferSelect>> }).for('update')
           : await lockQuery;
         if (!before || before.is_deleted) return { row: null, updated: null };
+        // An edit that was being saved while this waited for the row.
+        if (editedSince(opts?.basis, before, patch).length > 0) {
+          editedMeanwhile.task = before;
+          return { row: null, updated: null };
+        }
 
         if (typeof update.status === 'string') {
           const requestedStatus = update.status;
@@ -899,6 +920,8 @@ export async function executeTaskUpdate(
         }
         return { row: saved[0], updated: saved[0] };
       });
+      const refused = editedMeanwhile.task && await refuseIfEdited(editedMeanwhile.task);
+      if (refused) return refused;
       if (invalidStatusTransition.value) {
         return errorResult(JSON.stringify({
           error: 'task_update: invalid status transition',
