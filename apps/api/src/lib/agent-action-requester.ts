@@ -158,9 +158,12 @@ function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL
     THEN ${row.params}->>'task_id' END)`;
   // A row read in TypeScript carries milliseconds, so times compare at that precision.
   const madeAt = (at: SQL) => sql`date_trunc('milliseconds', ${at})`;
+  // The next copy of a repeating task is made with no assignment of its own, so the whole series counts.
   const lastAssignment = (taskId: SQL, at: SQL) => sql`(SELECT assigned.id FROM agent_channel_events assigned
     WHERE assigned.org_id = ${c.org_id} AND assigned.kind = 'task.assigned' AND assigned.source_kind = 'task'
-      AND assigned.agent_employee_id = ${c.agent_employee_id} AND assigned.source_id = ${taskId}
+      AND assigned.agent_employee_id = ${c.agent_employee_id}
+      AND coalesce(assigned.payload->>'recurrence_source_id', assigned.source_id)
+        = (SELECT coalesce(named.recurrence_source_id, named.id) FROM tasks named WHERE named.id = ${taskId})
       AND assigned.created_at < ${madeAt(at)} + interval '1 millisecond'
     ORDER BY assigned.created_at DESC LIMIT 1)`;
   // Each check is its own scalar subquery so the planner treats it as a small

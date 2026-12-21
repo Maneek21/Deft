@@ -177,6 +177,26 @@ test('the latest assigner counts, and an open proposal keeps the asker it was ma
   await assertAsker(second, petra, 'made for Petra');
 });
 
+test('the next copy of a repeating task belongs to the person who last assigned it, not to whoever closed the one before', { skip: !canRun, timeout: 300_000 }, async () => {
+  const { spawnNextRecurringTaskIfNeeded } = await import('../src/lib/task-recurrence-service.js');
+  const close = async (taskId: string, by: string) => {
+    const { rows: [task] } = await f.client.query(`UPDATE tasks SET status = 'done' WHERE id = $1 RETURNING *`, [taskId]);
+    const { nextTaskId } = await spawnNextRecurringTaskIfNeeded({ task, nextStatus: 'done', actorUserId: by });
+    assert.ok(nextTaskId);
+    return nextTaskId;
+  };
+  const first = await f.insertTask({ title: 'Weekly report' });
+  await f.client.query(`UPDATE tasks SET recurrence = 'weekly', assignee_id = $2 WHERE id = $1`, [first, robin]);
+  await assign(first, omar);
+  const second = await close(first, petra);
+  await assertAsker(await propose({ params: change(second) }), omar, 'Omar assigned it, Petra closed the one before');
+
+  await assign(second, petra);
+  const third = await close(second, dana);
+  await assertAsker(await propose({ params: change(third) }), petra, 'Petra assigned it again since');
+  await assertAdmins(await propose({ params: change(await f.insertTask({ title: 'Another task' })) }), 'a task outside the series');
+});
+
 test('a comment asks for itself; a status change asks for nothing', { skip: !canRun, timeout: 300_000 }, async () => {
   const taskId = await f.insertTask({ title: 'Commented' });
   await assign(taskId, omar);
