@@ -1759,3 +1759,106 @@ test('Retry after a description refusal offers a choice if someone else changed 
   await panelOf(page).getByText('Description saved').waitFor();
   assert.match(await onServer(page), /My words.*Someone else/);
 });
+
+test('a slow task read cannot replace a newer description in the conflict box', async (t) => {
+  const { page } = await open(t, { at: AT_T4, keeps: true });
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await hold(page, 'GET /api/tasks/t4');
+  const reads = await sent(page, 'GET', '/api/tasks/t4');
+  await page.evaluate(() => (window as any).__deftDeliver('task:updated', { id: 't4', project_id: 'p1' }));
+  await page.waitForFunction((before: number) => (window as any).__deftApiCalls.filter((c: any) => c.method === 'GET' && c.path === '/api/tasks/t4').length > before, reads);
+  await typeAtEnd(page, ' Mine.');
+  await elsewhere(page, { description: '<p>New version from a teammate.</p>' }, '');
+  const conflict = otherVersion(page);
+  await conflict.getByText('New version from a teammate.').waitFor();
+  await page.evaluate(() => {
+    const data = (window as any).__deftTestData;
+    data.answers['GET /api/tasks/t4'] = { ...data.tasks[0], description: '<p>Old text.</p>', title: 'Delayed read arrived', updated_at: '2026-12-01T09:00:00.500Z' };
+  });
+  await letGo(page);
+  await heading(page, 'Delayed read arrived').waitFor();
+  assert.match(await conflict.innerText(), /New version from a teammate/);
+  await page.evaluate(() => {
+    const data = (window as any).__deftTestData;
+    Object.assign(data.answers['GET /api/tasks/t4'], { title: 'Same version arrived', updated_at: data.tasks[0].updated_at });
+    (window as any).__deftDeliver('task:description_changed', { id: 't4', project_id: 'p1' });
+  });
+  await heading(page, 'Same version arrived').waitFor();
+  assert.match(await conflict.innerText(), /New version from a teammate/);
+  await conflict.getByRole('button', { name: 'Keep both' }).click();
+  await panelOf(page).getByText('Description saved').waitFor();
+  assert.match(await onServer(page), /Mine.*New version from a teammate/);
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 2);
+});
+
+test('a description refused after closing can be copied without clipboard access', async (t) => {
+  const { page } = await open(t, { at: AT_T4, refused: { 'PATCH /api/tasks/t4': { status: 403, body: {} } } });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined });
+    Object.defineProperty(document, 'execCommand', { value(command: string) {
+      const field = document.activeElement;
+      if (command !== 'copy' || !(field instanceof HTMLTextAreaElement)) return false;
+      (window as any).__copiedText = field.value.slice(field.selectionStart, field.selectionEnd);
+      return true;
+    } });
+  });
+  await hold(page, 'PATCH /api/tasks/t4');
+  await typeAtEnd(page, ' Keep this.');
+  await page.waitForFunction(() => (window as any).__deftLastPatch?.description);
+  await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+  await letGo(page);
+  await page.getByRole('button', { name: 'Copy description' }).click();
+  await page.waitForFunction(() => (window as any).__copiedText?.endsWith('Keep this.'));
+  assert.equal(await page.locator('textarea').filter({ hasText: 'Keep this.' }).count(), 0);
+});
+
+test('a cleared description refused after closing offers no empty copy', async (t) => {
+  const { page } = await open(t, { at: AT_T4, refused: { 'PATCH /api/tasks/t4': { status: 404, body: {} } } });
+  await hold(page, 'PATCH /api/tasks/t4');
+  await descriptionOf(page).focus();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Backspace');
+  await page.waitForFunction(() => (window as any).__deftLastPatch?.description === '<p></p>');
+  await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+  await letGo(page);
+  const notices = page.getByRole('region', { name: 'Messages' });
+  await notices.getByText(/FEST-4.*was not saved/).waitFor();
+  assert.equal(await notices.getByRole('button', { name: 'Copy description' }).count(), 0);
+});
+
+test('an older read in the same millisecond cannot replace a newer description', async (t) => {
+  const current = { ...TASKS[0]!, updated_at: '2026-12-01T09:00:00.123900Z' };
+  const { page } = await open(t, { at: AT_T4, tasks: [current] });
+  await descriptionOf(page).getByText('Two colours').waitFor();
+  await page.evaluate(() => {
+    const data = (window as any).__deftTestData;
+    data.answers['GET /api/tasks/t4'] = {
+      ...data.tasks[0], title: 'Earlier read arrived', description: '<p>Old words.</p>', updated_at: '2026-12-01T09:00:00.123100Z',
+    };
+    (window as any).__deftDeliver('task:description_changed', { id: 't4', project_id: 'p1' });
+  });
+  await heading(page, 'Earlier read arrived').waitFor();
+  assert.match(await descriptionOf(page).textContent(), /Two colours/);
+});
+
+test('Discard then Retry keeps the description read-only until the deleted project returns', async (t) => {
+  const error = 'This project has been deleted.';
+  const { page } = await open(t, { at: AT_T4, refused: { 'PATCH /api/tasks/t4': { status: 409, body: { code: 'PROJECT_DELETED', error } } } });
+  await typeAtEnd(page, ' Unsent.');
+  const panel = panelOf(page);
+  await panel.getByText(error).waitFor();
+  await panel.getByRole('button', { name: 'Discard', exact: true }).click();
+  await page.evaluate(() => Object.assign((window as any).__deftTestData.tasks[0], { project_deleted: true, title: 'Still deleted' }));
+  await panel.getByRole('button', { name: 'Retry', exact: true }).click();
+  await heading(page, 'Still deleted').waitFor();
+  await descriptionOf(page).waitFor();
+  assert.equal(await descriptionOf(page).isEditable(), false);
+  assert.equal(await panel.getByText(error).count(), 1);
+  assert.doesNotMatch(await descriptionOf(page).textContent(), /Unsent/);
+  await page.evaluate(() => Object.assign((window as any).__deftTestData.tasks[0], { project_deleted: false, title: 'Restored' }));
+  await panel.getByRole('button', { name: 'Retry', exact: true }).click();
+  await heading(page, 'Restored').waitFor();
+  assert.equal(await descriptionOf(page).isEditable(), true);
+  assert.equal(await panel.getByText(error).count(), 0);
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 1);
+});
