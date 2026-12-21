@@ -19,6 +19,7 @@ import pg from 'pg';
 import { db, closeDb } from '../src/lib/db.js';
 import { teamRoutes } from '../src/routes/teams.js';
 import { groupRoutes } from '../src/routes/groups.js';
+import { agentRoutes } from '../src/routes/agent.js';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
 import { memberRoutes } from '../src/routes/members.js';
 import { getTeamProfile, getTeamContext, listTeamSummaries } from '../src/lib/mcp-tools/team-context.js';
@@ -106,6 +107,7 @@ function makeApp(userId: string) {
   app.route('/api/teams', teamRoutes);
   app.route('/api/groups', groupRoutes);
   app.route('/api/agent-employees', agentEmployeeRoutes);
+  app.route('/api/agent', agentRoutes);
   return app;
 }
 
@@ -432,6 +434,27 @@ test('member picker gives only viewer-specific invocation permission for visible
     }
   } finally {
     await client.query('UPDATE agent_employees SET heartbeat_overrides=null WHERE id=$1', [VISIBLE_EMPLOYEE_ID]);
+  }
+});
+
+test('managers keep the receipt of a stopped agent without becoming its reviewer', async () => {
+  // Another member requested this action. The receipt records a decision,
+  // while the action itself remains outside the manager's review queue.
+  const action = `/api/agent/actions/${HIDDEN_ACTION_ID}`;
+  const turn = `/api/agent-employees/${HIDDEN_EMPLOYEE_ID}/turns/${HIDDEN_TURN_ID}`;
+  for (const uid of [ADMIN_ID, OWNER_ID, MEMBER_HIDDEN_ID, MEMBER_VISIBLE_ID, GUEST_SHARED_ID]) {
+    const app = makeApp(uid);
+    const manager = uid === ADMIN_ID || uid === OWNER_ID;
+    if (manager) assert.equal((await app.request(action)).status, 404, 'receipt access does not grant proposal access');
+    const allowed = manager || uid === MEMBER_HIDDEN_ID;
+    for (const path of [`${turn}/receipt`, `${action}/receipt`]) {
+      const res = await app.request(path);
+      assert.equal(res.status, allowed ? 200 : 404, `${ROLES[uid]} reading ${path}`);
+      if (allowed) {
+        const body = await res.json() as { receipt: { id: string } };
+        assert.equal(body.receipt.id, HIDDEN_RECEIPT_ID);
+      }
+    }
   }
 });
 

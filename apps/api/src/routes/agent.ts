@@ -87,6 +87,7 @@ import {
   redactActionContent,
   redactReceiptContent,
   visibleModuleActionSql,
+  visibleReceiptActionSql,
 } from '../lib/module-action-visibility.js';
 import { canReadSpace } from '../lib/space-membership.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
@@ -2311,7 +2312,7 @@ agentRoutes.get('/actions/:id/receipt', async (c) => {
   const [visibleAction] = await db
     .select({ id: agentActions.id, content_visible: actionContentSql(user) })
     .from(agentActions)
-    .where(and(eq(agentActions.id, actionId), visibleActionSql(user)))
+    .where(and(eq(agentActions.id, actionId), visibleReceiptActionSql(user)))
     .limit(1);
   if (!visibleAction) {
     return c.json({ error: 'action not found', code: 'NOT_FOUND' }, 404);

@@ -21,6 +21,17 @@ let selectResponder: () => unknown[] = () => [];
 let publishShouldThrow: Error | null = null;
 let persistedTaskMetadata: Record<string, unknown> | null = null;
 
+function humanTaskToolSource(
+  sourceFor: (relPath: string, prefix: string) => string,
+  tool: 'humanTaskUpdate' | 'humanTaskTransition',
+) {
+  const path = 'lib/mcp-tools/human/domains/tasks.ts';
+  return [
+    sourceFor(path, 'function taskVersions'),
+    sourceFor(path, `export async function ${tool}`),
+  ].join('\n');
+}
+
 function extractPersistedRevisionFromPatch(metadataPatch: unknown): string | null {
   if (!metadataPatch || typeof metadataPatch !== 'object') return null;
   if ('_agent_assignment_revision_id' in metadataPatch) {
@@ -1147,7 +1158,7 @@ describe('repeat task assignment vs job retry', () => {
     //    When a concurrent human assigns AGENT_USER_ID between read and lock,
     //    the writer locks the live row with FOR UPDATE, sees the same owner,
     //    skips revision update and skips dispatch — preserving the original job!
-    const humanUpdateCode = sourceFor('lib/mcp-tools/human/domains/tasks.ts', 'export async function humanTaskUpdate');
+    const humanUpdateCode = humanTaskToolSource(sourceFor, 'humanTaskUpdate');
     const bulkCode = `${sourceFor('lib/task-bulk-update.ts', 'function parseDate')}\n${sourceFor('lib/task-bulk-update.ts', 'export async function bulkUpdateTasks')}`;
     const actionsRaw = readFileSync(resolve(apiRoot, 'src/lib/agent-actions.ts'), 'utf8');
     const assignStart = actionsRaw.indexOf("case 'assign_task': {", actionsRaw.indexOf('export async function executeAction('));
@@ -1969,8 +1980,8 @@ describe('repeat task assignment vs job retry', () => {
     };
 
     const resolvedConfig = await getProjectResolvedConfig(PROJECT_ID);
-    const humanUpdateSrc = sourceFor('lib/mcp-tools/human/domains/tasks.ts', 'export async function humanTaskUpdate');
-    const humanTransSrc = sourceFor('lib/mcp-tools/human/domains/tasks.ts', 'export async function humanTaskTransition');
+    const humanUpdateSrc = humanTaskToolSource(sourceFor, 'humanTaskUpdate');
+    const humanTransSrc = humanTaskToolSource(sourceFor, 'humanTaskTransition');
     const empUpdateSrc = [
       'async function loadAccessibleTaskForEmployee',
       'export async function executeTaskUpdate',
