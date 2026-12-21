@@ -399,7 +399,7 @@ export async function publishNativeMentions(
     }
     // A guest's mention tells a person only when both checks below hold: the guest can see them (canSeePerson, the
     // people rule) and they can open the source (loadNativeSource as them). A guest never writes team-wide pages.
-    if (actor.role === 'guest' && source.kind === 'wiki_page' && rows(await tx.execute(sql`SELECT 1 FROM wiki_pages w
+    if (isGuestRole(actor.role) && source.kind === 'wiki_page' && rows(await tx.execute(sql`SELECT 1 FROM wiki_pages w
       WHERE w.id = ${source.id} AND w.org_id = ${ctx.orgId} AND w.scope = 'org'`)).length > 0) {
       throw new NativeMentionError('FORBIDDEN', 'Mention publication is not available for this source', 403);
     }
@@ -681,10 +681,12 @@ export async function searchNativeMentions(ctx: NativeMentionContext, query: str
       AND ${nativeTaskAccessSql(ctx.userId)}
       AND (t.title ILIKE ${pattern} OR (p.prefix || '-' || t.number) ILIKE ${pattern})
     ORDER BY t.updated_at DESC LIMIT 8`));
-  const wiki = rows<{ id: string }>(await db.execute(sql`SELECT w.id FROM wiki_pages w
-    WHERE w.org_id = ${ctx.orgId} AND w.is_deleted = false AND w.title ILIKE ${pattern}
-      AND ${nativeSourceAccessSql(ctx.userId, sql`'wiki_page'`, sql`w.id`, sql`w.org_id`)}
-    ORDER BY w.updated_at DESC LIMIT 8`));
+  // The page is `mention_wiki`, not `w`: nativeSourceAccessSql's own lookup is aliased `w`, and an outer `w` would
+  // compare that lookup's page to itself, so pages the caller cannot open would fill the 8 places (as in resolve above).
+  const wiki = rows<{ id: string }>(await db.execute(sql`SELECT mention_wiki.id FROM wiki_pages mention_wiki
+    WHERE mention_wiki.org_id = ${ctx.orgId} AND mention_wiki.is_deleted = false AND mention_wiki.title ILIKE ${pattern}
+      AND ${nativeSourceAccessSql(ctx.userId, sql`'wiki_page'`, sql`mention_wiki.id`, sql`mention_wiki.org_id`)}
+    ORDER BY mention_wiki.updated_at DESC LIMIT 8`));
   const docs = nativeMentionsEnabled() ? await documentMentionSearchQuery(ctx.userId, ctx.orgId, pattern) : [];
   return (await resolveNativeMentions(ctx, [
     ...people.map(row => nativeMentionRef('person', row.id)),

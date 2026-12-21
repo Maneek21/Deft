@@ -131,10 +131,11 @@ const routed = ['email_knowledge_auto', 'app_integration_capture', 'app_integrat
 for (const role of ['member', 'guest'] as const) {
   check(`dashboard ${role}: hidden newest decisions do not leak or crowd out org decisions`, async (f) => {
     await f.c.query('UPDATE org_members SET role=$1 WHERE org_id=$2 AND user_id=$3', [role, f.org, f.viewer]);
-    const allowed = await page(f);
+    const allowed = await page(f, role === 'guest' ? { origin: f.open } : {});
     await f.c.query("UPDATE wiki_pages SET updated_at=NOW()-INTERVAL '1 day' WHERE id=$1", [allowed.id]);
     const hidden = [await page(f, { scope: 'user' }),
       await page(f, { scope: 'space', space: f.private }), await page(f, { scope: 'space', space: f.public })];
+    if (role === 'guest') hidden.push(await page(f));
     for (const via of routed) {
       for (const opts of [
         { scope: 'org' as const },

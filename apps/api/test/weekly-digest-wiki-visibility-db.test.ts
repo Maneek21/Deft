@@ -222,13 +222,15 @@ for (const path of ['ai', 'throw', 'empty'] as const) {
     await digest(f, f.admin, []);
   });
 
-  check('direct guest recipient follows the existing wiki org, personal and membership branches', async (f) => {
+  check('direct guest recipient gets company decisions only from their rooms, plus personal and room ones', async (f) => {
     await join(f, f.guest);
-    const org = await page(f, 'GUEST-ORG');
+    // A company decision from outside the guest's rooms is not theirs to read.
+    await page(f, 'GUEST-ORG-ELSEWHERE');
+    const orgFromRoom = await page(f, 'GUEST-ORG-ROOM', { space: f.room });
     const own = await page(f, 'GUEST-OWN', { scope: 'user', user: f.guest });
     const room = await page(f, 'GUEST-ROOM', { scope: 'space', space: f.room });
     await page(f, 'GUEST-PRIVATE-OTHER', { scope: 'user', user: f.owner });
-    await digest(f, f.guest, [org.title, own.title, room.title]);
+    await digest(f, f.guest, [orgFromRoom.title, own.title, room.title]);
   });
 
   check('invisible newest decisions cannot consume the ten-row SQL limit', async (f) => {

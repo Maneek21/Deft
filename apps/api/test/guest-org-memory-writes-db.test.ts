@@ -100,11 +100,13 @@ async function orgPageCount(): Promise<number> {
   return Number(rows<{ n: number }>(result)[0]?.n ?? 0);
 }
 
-async function seedOrgPage(type = 'fact', extra: { space_id?: string } = {}) {
+// A guest reads a company page only when it came out of one of their rooms,
+// so `origin_space_id` lets a guest see (and be refused writing) the page.
+async function seedOrgPage(type = 'fact', extra: { space_id?: string; origin_space_id?: string } = {}) {
   const id = randomUUID();
   const slug = `org-page-${randomUUID().slice(0, 8)}`;
-  await db.execute(sql`INSERT INTO wiki_pages (id, org_id, scope, type, title, slug, content, space_id)
-    VALUES (${id}, ${ORG_ID}, 'org', ${type}, ${'Org page ' + slug}, ${slug}, 'before', ${extra.space_id ?? null})`);
+  await db.execute(sql`INSERT INTO wiki_pages (id, org_id, scope, type, title, slug, content, space_id, origin_space_id)
+    VALUES (${id}, ${ORG_ID}, 'org', ${type}, ${'Org page ' + slug}, ${slug}, 'before', ${extra.space_id ?? null}, ${extra.origin_space_id ?? null})`);
   return { id, slug };
 }
 
@@ -136,7 +138,13 @@ test('REST: a guest cannot create an org wiki page; own and space pages still wo
 });
 
 test('REST: a guest cannot edit or delete an org wiki page; a member still can', async () => {
-  const page = await seedOrgPage();
+  // A company page from outside the guest's rooms is hidden: not found.
+  const elsewhere = await seedOrgPage();
+  assert.equal((await call(GUEST_ID, 'PATCH', `/api/wiki/${elsewhere.slug}`, { content: 'changed by a guest' })).status, 404);
+  assert.equal((await call(GUEST_ID, 'DELETE', `/api/wiki/${elsewhere.slug}`)).status, 404);
+  assert.equal((await pageState(elsewhere.id))!.content, 'before');
+
+  const page = await seedOrgPage('fact', { origin_space_id: SPACE_ID });
   const edit = await call(GUEST_ID, 'PATCH', `/api/wiki/${page.slug}`, { content: 'changed by a guest' });
   assert.equal(edit.status, 403, await edit.clone().text());
   const remove = await call(GUEST_ID, 'DELETE', `/api/wiki/${page.slug}`);
@@ -149,7 +157,7 @@ test('REST: a guest cannot edit or delete an org wiki page; a member still can',
 });
 
 test('REST: a guest cannot change an org decision or org knowledge filed under a space', async () => {
-  const decision = await seedOrgPage('decision');
+  const decision = await seedOrgPage('decision', { origin_space_id: SPACE_ID });
   const reverse = await call(GUEST_ID, 'PATCH', `/api/decisions/${decision.id}`, { is_reversed: true });
   assert.equal(reverse.status, 403, await reverse.clone().text());
   assert.deepEqual((await pageState(decision.id))!.tags ?? [], []);

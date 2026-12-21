@@ -1,6 +1,7 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelEvents, agentEmployees, messages, spaceMembers } from '@deft/db/schema';
 import { db } from '../db.js';
+import { deftyConversationAudience, type DeftyAudience } from '../defty-audience.js';
 import type { ToolContext } from './types.js';
 
 export const CITED_MESSAGE_MISMATCH_ERROR = 'cited message is not the delivery being handled';
@@ -88,4 +89,70 @@ export async function verifiedCitedMessage(
     return { refusal: CITED_MESSAGE_UNAVAILABLE_ERROR };
   }
   return { messageId, deliveredId: delivered ? messageId : null };
+}
+
+/**
+ * The room of the delivery this call handles, or null: it handles none, or
+ * one that names no room. Read only for this employee's own delivery in this
+ * workspace, so a call cannot borrow another employee's or workspace's event.
+ * The server binds the answer to this room whatever room the call names.
+ */
+export async function resolveChannelEventSpaceId(
+  ctx: Pick<ToolContext, 'org_id' | 'employee_id' | 'channel_event_id'>,
+): Promise<string | null> {
+  if (!ctx.channel_event_id) return null;
+  const [delivery] = await db
+    .select({
+      // A blank column never hides the room the payload names.
+      space_id: sql<string | null>`coalesce(nullif(btrim(${agentChannelEvents.space_id}), ''), nullif(btrim(${agentChannelEvents.payload}->>'space_id'), ''))`,
+    })
+    .from(agentChannelEvents)
+    .where(and(
+      eq(agentChannelEvents.id, ctx.channel_event_id),
+      eq(agentChannelEvents.org_id, ctx.org_id),
+      eq(agentChannelEvents.agent_employee_id, ctx.employee_id),
+    ))
+    .limit(1);
+  return delivery?.space_id ?? null;
+}
+
+/**
+ * Everyone who can read any of the rooms `spaceIds` (of `orgId`), as one
+ * audience: a page passes it only when every reader of every room can see it.
+ * Undefined when no room is given. A room that is not found reads as shared
+ * with nobody known, which holds back everything (deftyConversationAudience).
+ */
+export async function roomAudienceForSpaces(
+  orgId: string,
+  spaceIds: ReadonlyArray<string | null | undefined>,
+  askerId: string,
+): Promise<DeftyAudience | undefined> {
+  const rooms = [...new Set(spaceIds.filter((id): id is string => typeof id === 'string' && id.length > 0))];
+  if (rooms.length === 0) return undefined;
+  const audiences = await Promise.all(rooms.map((id) => deftyConversationAudience(orgId, id, askerId)));
+  if (audiences.length === 1) return audiences[0];
+  // conversationId names the first room only: it is informational once
+  // rooms are combined, and the readers below are what hold the reads.
+  if (audiences.some((audience) => audience.readerIds.length === 0)) {
+    return { orgId, conversationId: rooms[0]!, askerId, shared: true, readerIds: [], narrowReaderIds: [], agentProjectScopes: [] };
+  }
+  const readerIds = [...new Set(audiences.flatMap((audience) => audience.readerIds))].sort();
+  const narrowReaderIds = [...new Set(audiences.flatMap((audience) => audience.narrowReaderIds))].sort();
+  const seenScopes = new Set<string>();
+  const agentProjectScopes: string[][] = [];
+  for (const scope of audiences.flatMap((audience) => audience.agentProjectScopes)) {
+    const key = scope.join('\u0000');
+    if (seenScopes.has(key)) continue;
+    seenScopes.add(key);
+    agentProjectScopes.push([...scope]);
+  }
+  return {
+    orgId,
+    conversationId: rooms[0]!,
+    askerId,
+    shared: readerIds.some((id) => id !== askerId),
+    readerIds,
+    narrowReaderIds,
+    agentProjectScopes,
+  };
 }

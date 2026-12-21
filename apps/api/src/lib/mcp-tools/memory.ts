@@ -22,8 +22,15 @@ import {
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { invalidatePlatformContextCacheFor } from './context.js';
-import { deftyConversationAudience, type DeftyAudience } from '../defty-audience.js';
-import { retrieveContext, retrievedWikiAudienceCondition, roomPageEveryReaderOpensCondition } from '../retrieve-context.js';
+import type { DeftyAudience } from '../defty-audience.js';
+import { resolveChannelEventSpaceId, roomAudienceForSpaces } from './cited-message.js';
+import {
+  orgPageEveryReaderSeesCondition,
+  retrieveContext,
+  retrievedWikiAudienceCondition,
+  roomPageEveryReaderOpensCondition,
+  roomPageEveryReaderSeesCondition,
+} from '../retrieve-context.js';
 import { wikiPageRelevantToSpaceCondition } from '../wiki-visibility.js';
 import {
   employeeMcpWikiVisibilityCondition,
@@ -123,6 +130,35 @@ async function canEmployeeSeeSpace(
   return !!member;
 }
 
+/**
+ * The room a memory read answers for: the delivery's (verified on the server),
+ * else the one the call names. Refuses a blank room id, a named room other
+ * than the delivery's, and a room the employee cannot see. Undefined room for
+ * a standalone call that names none.
+ */
+async function resolveMemoryReadRoom(
+  tool: 'memory_recall' | 'memory_list',
+  rawSpaceId: unknown,
+  ctx: ToolContext,
+): Promise<{ spaceId: string | undefined } | { error: ToolResult }> {
+  if (rawSpaceId != null && (typeof rawSpaceId !== 'string' || !rawSpaceId.trim())) {
+    return { error: errorResult(`${tool}: space_id must be a non-empty space id`) };
+  }
+  const requestedSpaceId = typeof rawSpaceId === 'string' ? rawSpaceId.trim() || undefined : undefined;
+  if (requestedSpaceId && !(await canEmployeeSeeSpace(requestedSpaceId, ctx.org_id, ctx.employee_id))) {
+    return { error: errorResult(`${tool}: employee cannot access space ${requestedSpaceId}`) };
+  }
+  const channelEventSpaceId = await resolveChannelEventSpaceId(ctx);
+  if (channelEventSpaceId && requestedSpaceId && requestedSpaceId !== channelEventSpaceId) {
+    return { error: errorResult(`${tool}: the requested space is not the room of the delivery being handled`) };
+  }
+  const spaceId = channelEventSpaceId ?? requestedSpaceId ?? undefined;
+  if (spaceId && !requestedSpaceId && !(await canEmployeeSeeSpace(spaceId, ctx.org_id, ctx.employee_id))) {
+    return { error: errorResult(`${tool}: employee cannot access space ${spaceId}`) };
+  }
+  return { spaceId };
+}
+
 // ─── memory_recall ────────────────────────────────────────────────────────
 
 export type MemoryRecallArgs = {
@@ -144,7 +180,6 @@ export async function memoryRecall(
   }
   const limit = Math.min(Math.max(1, args.limit ?? 5), 25);
   const scope = args.scope ?? 'all';
-  const spaceId = args.space_id?.trim() || undefined;
   const includeOrg = args.include_org !== false;
 
   try {
@@ -156,15 +191,22 @@ export async function memoryRecall(
     if (!employee?.user_id) {
       return errorResult('memory_recall: employee shadow user not found');
     }
-    if (spaceId && !(await canEmployeeSeeSpace(spaceId, ctx.org_id, ctx.employee_id))) {
-      return errorResult(`memory_recall: employee cannot access space ${spaceId}`);
-    }
-    const retrievalScope = wikiRetrievalScopeCondition(ctx.org_id, spaceId, includeOrg);
-    const readers = spaceId && scope === 'all'
-      ? await deftyConversationAudience(ctx.org_id, spaceId, employee.user_id)
-      : undefined;
-    const roomPages = spaceId && readers
-      ? recalledRoomPagesCondition({ orgId: ctx.org_id, employeeId: ctx.employee_id, employeeUserId: employee.user_id, spaceId, includeOrg, readers })
+    // The room the answer goes to: the delivery's being handled, else the
+    // one named (naming another room than the delivery's is refused).
+    const room = await resolveMemoryReadRoom('memory_recall', args.space_id, ctx);
+    if ('error' in room) return room.error;
+    const effectiveSpaceId = room.spaceId;
+    // Everyone who can read that room. A company page comes back only when
+    // every one of them can see it (with a guest in the room, only company
+    // pages from the guest's own rooms), and a room page, the employee's own
+    // included, only when every one of them can open it, whatever the scope.
+    const audience = await roomAudienceForSpaces(ctx.org_id, [effectiveSpaceId], employee.user_id);
+    const companyPageHold = orgPageEveryReaderSeesCondition(audience);
+    const roomPageHold = roomPageEveryReaderSeesCondition(audience);
+    const retrievalScope = and(wikiRetrievalScopeCondition(ctx.org_id, effectiveSpaceId, includeOrg), companyPageHold);
+    const readers = scope === 'all' ? audience : undefined;
+    const roomPages = effectiveSpaceId && readers
+      ? recalledRoomPagesCondition({ orgId: ctx.org_id, employeeId: ctx.employee_id, employeeUserId: employee.user_id, spaceId: effectiveSpaceId, includeOrg, readers })
       : undefined;
     const terms = query
       .toLowerCase()
@@ -192,7 +234,7 @@ export async function memoryRecall(
             ),
             created_via: wikiPages.created_via,
             version: wikiPages.version,
-            matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, spaceId),
+            matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, effectiveSpaceId),
             updated_at: wikiPages.updated_at,
           })
           .from(wikiPages)
@@ -200,6 +242,8 @@ export async function memoryRecall(
             eq(wikiPages.org_id, ctx.org_id),
             eq(wikiPages.is_deleted, false),
             employeeMcpWikiVisibilityCondition(ctx.employee_id, employee.user_id, ctx.org_id),
+            companyPageHold,
+            roomPageHold,
             or(and(wikiScopeCondition(scope, ctx.employee_id), retrievalScope), roomPages),
             ...terms.map((term) => {
               const pattern = `%${term}%`;
@@ -220,9 +264,10 @@ export async function memoryRecall(
       org_id: ctx.org_id,
       user_id: employee.user_id,
       agent_employee_id: ctx.employee_id,
-      space_id: spaceId,
+      space_id: effectiveSpaceId,
       include_org: includeOrg,
       readers,
+      org_readers: audience,
       types: ['wiki'],
       limit,
       hybrid: false, // FTS-only; pgvector is a separate phase
@@ -251,7 +296,7 @@ export async function memoryRecall(
         ),
         created_via: wikiPages.created_via,
         version: wikiPages.version,
-        matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, spaceId),
+        matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, effectiveSpaceId),
         updated_at: wikiPages.updated_at,
       };
       ownMemoryFtsMatches = await db
@@ -263,6 +308,7 @@ export async function memoryRecall(
           sql`${wikiPages.type} != 'decision'`,
           employeeOwnMemoryCondition(ctx.employee_id),
           ...(retrievalScope ? [retrievalScope] : []),
+          roomPageHold,
           sql`search_vector @@ plainto_tsquery('english', ${query})`,
         ))
         .orderBy(desc(wikiPages.confidence), desc(wikiPages.updated_at))
@@ -279,6 +325,7 @@ export async function memoryRecall(
               sql`${wikiPages.type} != 'decision'`,
               employeeOwnMemoryCondition(ctx.employee_id),
               ...(retrievalScope ? [retrievalScope] : []),
+              roomPageHold,
               ilikeCond,
             ))
             .orderBy(desc(wikiPages.confidence), desc(wikiPages.updated_at))
@@ -300,10 +347,21 @@ export async function memoryRecall(
       ))).map((row) => row.id)
       : []);
 
+    // Every gateway result is checked again in SQL against the room's
+    // readers, whatever scope or owner it reports, so no room page of
+    // another room that someone here cannot open comes back.
+    const contextPageIds = contextResults.filter((r) => r.source_type === 'wiki_page').map((r) => r.source_id);
+    const heldContextIds = roomPageHold && contextPageIds.length > 0
+      ? new Set((await db.select({ id: wikiPages.id }).from(wikiPages).where(and(
+        eq(wikiPages.org_id, ctx.org_id), inArray(wikiPages.id, contextPageIds), roomPageHold,
+      ))).map((row) => row.id))
+      : null;
+
     // Post-filter by explicit wiki scope. Org pages can retain an
     // agent_employee_id for audit, so employee ownership is not the tier.
     const filtered = contextResults.filter((r) => {
       if (r.source_type !== 'wiki_page') return false;
+      if (roomPageHold && !heldContextIds?.has(r.source_id)) return false;
       const empId = r.metadata?.agent_employee_id as string | null | undefined;
       return roomPageIds.has(r.source_id) || contextResultMatchesMemoryScope(scope, ctx.employee_id, r.scope, empId);
     });
@@ -761,6 +819,8 @@ export type MemoryListArgs = {
   caller_employee_slug: string;
   type?: string;
   limit?: number;
+  /** Not in the tool's schema; honoured when a runtime sends it. */
+  space_id?: string;
 };
 
 export async function memoryList(
@@ -778,11 +838,19 @@ export async function memoryList(
     if (!employee?.user_id) {
       return errorResult('memory_list: employee shadow user not found');
     }
+    // Inside a room (the delivery's, else one named; naming another room
+    // than the delivery's is refused), the list holds company and room pages
+    // to what everyone who can read that room can see.
+    const room = await resolveMemoryReadRoom('memory_list', args.space_id, ctx);
+    if ('error' in room) return room.error;
+    const audience = await roomAudienceForSpaces(ctx.org_id, [room.spaceId], employee.user_id);
     const conditions = [
       eq(wikiPages.org_id, ctx.org_id),
       eq(wikiPages.is_deleted, false),
       employeeMcpWikiVisibilityCondition(ctx.employee_id, employee.user_id, ctx.org_id),
       wikiScopeCondition('all', ctx.employee_id),
+      orgPageEveryReaderSeesCondition(audience),
+      roomPageEveryReaderSeesCondition(audience),
     ];
     if (args.type && VALID_TYPES.has(args.type)) {
       conditions.push(eq(wikiPages.type, args.type as 'fact'));
