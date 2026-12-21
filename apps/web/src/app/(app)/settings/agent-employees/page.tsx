@@ -411,7 +411,7 @@ export default function AgentEmployeesPage() {
                       </span>
                     </div>
                     {emp.unhealthy && (
-                      <span className="sr-only">Unhealthy: {emp.unhealthy_reason || 'needs attention'}</span>
+                      <span className="sr-only">Stopped: {emp.unhealthy_reason || 'needs attention'}</span>
                     )}
                   </div>
                 </div>

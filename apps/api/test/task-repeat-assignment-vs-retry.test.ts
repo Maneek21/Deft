@@ -199,6 +199,7 @@ mock.module('../src/lib/agent-channel.js', {
 
 const { dispatchAgentEmployeeTask } = await import('../src/lib/dispatch-agent-task.js');
 const { handleAgentEmployeeTask } = await import('../src/workers/handlers/agent-employee-task.js');
+const proposalBasis = await import('../src/lib/task-proposal-basis.js');
 
 function configureDispatchSelects() {
   const queue = [
@@ -952,6 +953,7 @@ describe('repeat task assignment vs job retry', () => {
         isTaskCommentTooLong: () => false,
         TASK_COMMENT_TOO_LONG_ERROR: 'too long',
         parseDueDate: () => null,
+        ...proposalBasis,
       };
 
       if (savedPath === 'workflow') {
@@ -1463,6 +1465,7 @@ describe('repeat task assignment vs job retry', () => {
           runConcurrentMutation();
           return { id };
         },
+        taskDispatchNotice: async () => null,
         dispatchAgentEmployeeTask: async (p: { taskId: string }) => {
           dispatchedTaskIds.push(p.taskId);
           return { queued: true };
@@ -1666,6 +1669,7 @@ describe('repeat task assignment vs job retry', () => {
         isValidTransition,
         resolveAssignableAssigneeId: async (id: string) => ({ id }),
         dispatchAgentEmployeeTask: async () => ({ queued: true }),
+        taskDispatchNotice: async () => null,
         isRecurrenceTerminalStatus: (s: unknown) => s === 'done' || s === 'cancelled',
         spawnNextRecurringTaskIfNeeded: async () => {
           recurrenceSpawns += 1;
@@ -1848,7 +1852,7 @@ describe('repeat task assignment vs job retry', () => {
         emitCurrentMessageToSpaceViewers: async () => {},
         createNotificationIfAllowed: async () => null,
         noticeSenderName: async () => 'Ana',
-        formatAgentDispatchNotice: () => null,
+        taskDispatchNotice: async () => null,
         withoutHiddenParent: async (r: unknown) => r,
         taskAudienceChanged: () => false,
         publishTaskChannelEventForAssignee: async () => { counts.agentEvents += 1; },
@@ -2084,6 +2088,7 @@ describe('repeat task assignment vs job retry', () => {
         QUEUE_NAMES: { AGENT_JOBS: 'agent-jobs' },
         enqueue: async (_q: string, name: string) => { if (name === 'workflow-execute') counts.workflows += 1; },
         parseDueDate: () => null,
+        ...proposalBasis,
       };
 
       const humanUpdate = bind(humanUpdateSrc, scope, 'humanTaskUpdate');

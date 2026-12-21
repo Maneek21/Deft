@@ -107,7 +107,7 @@ import { assertBaseReadAccess, assertBaseWriteAccess, assertInstallationAccess, 
 import { planModuleRecordMerge } from './module-merge-plan.js';
 import { isGuestRole } from './people-visibility-sql.js';
 import { visibleTaskCondition } from './task-visibility.js';
-import { isAgentToolDisabled } from './agent-tool-policy.js';
+import { isAgentToolDisabled, stoppedAgentMessage } from './agent-tool-policy.js';
 import { logId } from './log-metadata.js';
 import {
   markWorkIntentConvertedForAction,
@@ -293,7 +293,7 @@ export async function assertAgentModuleMutationPolicyWithExecutor(
   }
   if (employee.unhealthy) {
     throw new ModuleError(
-      `Agent employee is unhealthy and cannot change app records${employee.unhealthy_reason ? `: ${employee.unhealthy_reason}` : ''}`,
+      stoppedAgentMessage(employee.unhealthy_reason),
       'MODULE_ACCESS_DENIED',
       403,
     );

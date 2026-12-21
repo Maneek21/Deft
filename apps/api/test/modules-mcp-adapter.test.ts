@@ -122,6 +122,7 @@ async function waitForActionStatus(
 
 async function cleanup(): Promise<void> {
   await withClient(async (client) => {
+    await client.query('DELETE FROM notifications WHERE org_id = $1', [ORG_ID]);
     await client.query('DELETE FROM attention_items WHERE org_id = $1', [ORG_ID]);
     await client.query('DELETE FROM action_receipts WHERE org_id = $1', [ORG_ID]);
     await client.query('DELETE FROM module_mutation_receipts WHERE org_id = $1', [ORG_ID]);
@@ -307,7 +308,7 @@ test('standard employee writes directly and returns only the minimal mutation re
     const deniedBody = await deniedResponse.json() as { result: ToolResult };
     const denied = deniedBody.result;
     assert.equal(denied.isError, true);
-    assert.match(denied.content[0]!.text, /unhealthy|disabled/i);
+    assert.match(denied.content[0]!.text, /stopped|disabled/i);
     await withClient(async (client) => {
       const records = await client.query(
         `SELECT count(*)::int AS count FROM module_records
@@ -407,7 +408,7 @@ test('ModuleService waits for an in-flight employee policy update and denies the
     const outcome = await mutation;
     assert.equal(outcome.ok, false);
     if (outcome.ok) assert.fail('ModuleService mutation unexpectedly passed employee policy');
-    assert.match(String(outcome.error), /unhealthy/i);
+    assert.match(String(outcome.error), /stopped/i);
     await withClient(async (client) => {
       const records = await client.query(
         `SELECT count(*)::int AS count FROM module_records
@@ -463,7 +464,7 @@ test('MCP queue and direct claims cannot persist after an in-flight employee pol
     await waitForSessionBlockedBy(pid.rows[0].pid as number);
     await queueBlocker.query('COMMIT');
     queueTransactionOpen = false;
-    assert.match((await queued).content[0]!.text, /unhealthy/i);
+    assert.match((await queued).content[0]!.text, /stopped/i);
   } finally {
     if (queueTransactionOpen) await queueBlocker.query('ROLLBACK').catch(() => undefined);
     await queueBlocker.end();
@@ -1428,14 +1429,14 @@ test('unhealthy employee tokens retain reads but cannot create actions, spend bu
     assert.equal(endpointWrite.status, 200);
     const endpointDenied = await endpointWrite.json() as ToolResult;
     assert.equal(endpointDenied.isError, true);
-    assert.match(endpointDenied.content[0]!.text, /unhealthy/i);
+    assert.match(endpointDenied.content[0]!.text, /stopped/i);
 
     const directWrite = await MODULE_MCP_WRITE_TOOLS.module_record_create!(
       writeArgs,
       employeeContext('standard'),
     );
     assert.equal(directWrite.isError, true);
-    assert.match(directWrite.content[0]!.text, /unhealthy/i);
+    assert.match(directWrite.content[0]!.text, /stopped/i);
 
     await withClient(async (client) => {
       const state = await client.query(
@@ -1499,14 +1500,14 @@ test('a healthy pending module action expires safely if the employee becomes unh
   try {
     const approved = await approveAction(actionId, ADMIN_ID);
     assert.equal(approved.status, 'error');
-    assert.match((approved as { message: string }).message, /unhealthy/i);
+    assert.match((approved as { message: string }).message, /stopped/i);
     await withClient(async (client) => {
       const action = await client.query(
         `SELECT approval_status, params, error FROM agent_actions WHERE id = $1`,
         [actionId],
       );
       assert.equal(action.rows[0].approval_status, 'expired');
-      assert.match(action.rows[0].error, /unhealthy/i);
+      assert.match(action.rows[0].error, /stopped/i);
       assert.equal('data' in action.rows[0].params, false);
       assert.equal('idempotency_key' in action.rows[0].params, false);
       assert.match(action.rows[0].params.idempotency_digest, /^sha256:[a-f0-9]{64}$/);
@@ -1520,7 +1521,7 @@ test('a healthy pending module action expires safely if the employee becomes unh
       );
       assert.equal(receipt.rows.length, 1);
       assert.equal(receipt.rows[0].decision, 'expired');
-      assert.match(receipt.rows[0].decision_reason, /unhealthy/i);
+      assert.match(receipt.rows[0].decision_reason, /stopped/i);
       assert.doesNotMatch(JSON.stringify(receipt.rows[0]), new RegExp(`${privateValue}|${rawKey}`));
 
       const attention = await client.query(
@@ -1590,7 +1591,7 @@ test('an approved-but-unexecuted module action with no durable mutation expires 
   try {
     const result = await approveAction(actionId, ADMIN_ID);
     assert.equal(result.status, 'error');
-    assert.match((result as { message: string }).message, /unhealthy/i);
+    assert.match((result as { message: string }).message, /stopped/i);
     await withClient(async (client) => {
       const action = await client.query(
         `SELECT approval_status, approved_by_user_id, executed_at, error, params
@@ -1600,7 +1601,7 @@ test('an approved-but-unexecuted module action with no durable mutation expires 
       assert.equal(action.rows[0].approval_status, 'expired');
       assert.equal(action.rows[0].approved_by_user_id, ADMIN_ID);
       assert.ok(action.rows[0].executed_at);
-      assert.match(action.rows[0].error, /unhealthy/i);
+      assert.match(action.rows[0].error, /stopped/i);
       assert.equal('data' in action.rows[0].params, false);
       assert.equal('idempotency_key' in action.rows[0].params, false);
       assert.doesNotMatch(JSON.stringify(action.rows[0]), new RegExp(`${privateValue}|${rawKey}`));

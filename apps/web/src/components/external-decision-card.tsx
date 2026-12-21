@@ -21,6 +21,7 @@ import {
   type ExternalDecisionViewModel,
 } from '@/lib/external-decision-ui';
 
+/** A handler left out is something this person may not do: its button is not shown. */
 export interface ExternalDecisionCardProps {
   decision: ExternalDecisionViewModel;
   onAuthorize?: (decisionId: string) => void;
@@ -162,6 +163,9 @@ export function ExternalDecisionCard({
             <code className="font-mono text-xs">{decision.externalOperation}</code>
           </div>
           <h3 className="mt-1 text-sm font-semibold leading-5 break-words">{decision.summary}</h3>
+          <p className="mt-0.5 text-xs leading-4 break-words [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
+            {decision.source}
+          </p>
         </div>
         <span
           className="inline-flex shrink-0 items-center rounded-full border px-2.5 py-0.5 text-xs font-medium"
@@ -288,37 +292,40 @@ export function ExternalDecisionCard({
         </section>
       )}
 
-      {(decision.state === 'accepted' || decision.state === 'reported') && (
+      {(decision.state === 'accepted' || (decision.state === 'reported' && onVerify)) && (
         <footer className="mt-4 flex flex-wrap items-center justify-end gap-2">
-          {decision.state === 'accepted' && (
-            <>
-              <button
-                type="button"
-                className="deft-btn deft-btn-secondary deft-btn-sm"
-                disabled={busy || !onReject}
-                aria-busy={busy || undefined}
-                onClick={() => onReject?.(decision.id)}
-              >
-                Reject
-              </button>
-              <button
-                type="button"
-                className="deft-btn deft-btn-primary deft-btn-sm"
-                disabled={busy || !onAuthorize}
-                aria-busy={busy || undefined}
-                onClick={() => onAuthorize?.(decision.id)}
-              >
-                Authorize
-              </button>
-            </>
+          {decision.state === 'accepted' && !onReject && !onAuthorize && (
+            <p role="status" className="text-xs" style={{ color: 'var(--on-surface-variant)' }}>Waiting for review</p>
           )}
-          {decision.state === 'reported' && (
+          {decision.state === 'accepted' && onReject && (
+            <button
+              type="button"
+              className="deft-btn deft-btn-secondary deft-btn-sm"
+              disabled={busy}
+              aria-busy={busy || undefined}
+              onClick={() => onReject(decision.id)}
+            >
+              Reject
+            </button>
+          )}
+          {decision.state === 'accepted' && onAuthorize && (
             <button
               type="button"
               className="deft-btn deft-btn-primary deft-btn-sm"
-              disabled={busy || !onVerify}
+              disabled={busy}
               aria-busy={busy || undefined}
-              onClick={() => onVerify?.(decision.id)}
+              onClick={() => onAuthorize(decision.id)}
+            >
+              Authorize
+            </button>
+          )}
+          {decision.state === 'reported' && onVerify && (
+            <button
+              type="button"
+              className="deft-btn deft-btn-primary deft-btn-sm"
+              disabled={busy}
+              aria-busy={busy || undefined}
+              onClick={() => onVerify(decision.id)}
             >
               Mark Verified
             </button>

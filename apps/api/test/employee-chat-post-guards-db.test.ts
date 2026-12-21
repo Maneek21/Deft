@@ -38,10 +38,13 @@ import {
 } from '@deft/db/schema';
 import { db } from '../src/lib/db.js';
 import { issueEmployeeToken } from '../src/lib/mcp-token.js';
-import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
+import { mcpServerV1Routes, WRITE_TOOLS } from '../src/routes/mcp-server-v1.js';
 import { agentChannelRoutes } from '../src/routes/agent-channel.js';
 import { mcpServerRoutes } from '../src/routes/mcp-server.js';
 import { publishAgentChannelEvent } from '../src/lib/agent-channel.js';
+import { approveAction } from '../src/lib/agent-approval-resolver.js';
+import { agentToolPolicyError, consumeAgentDailyActionBudget } from '../src/lib/agent-tool-policy.js';
+import { ensureDeftyEmployee } from '../src/lib/ensure-defty-membership.js';
 
 type Trust = 'conservative' | 'standard' | 'autonomous';
 const TRUSTS: Trust[] = ['conservative', 'standard', 'autonomous'];
@@ -198,6 +201,20 @@ async function mcpCall(trust: Trust, tool: string, args: Record<string, unknown>
   return { status: res.status, body, parsed, text };
 }
 
+/** The same call through the JSON-RPC transport. */
+async function rpcCall(trust: Trust, tool: string, args: Record<string, unknown>) {
+  const res = await app.request('/api/mcp/v1', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+      Authorization: `Bearer ${employees[trust].mcpToken}`,
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: args } }),
+  });
+  const body = (await res.json()) as any;
+  return { status: res.status, body: body.result ?? body, text: String(body?.result?.content?.[0]?.text ?? body?.error?.message ?? '') };
+}
+
 async function legacyCall(trust: Trust, params: Record<string, unknown>) {
   const res = await app.request('/mcp/call', {
     method: 'POST',
@@ -301,6 +318,8 @@ async function seedStorm(trust: Trust, spaceId: string, rootId: string) {
 
 const UNHEALTHY = { unhealthy: true, unhealthy_reason: 's1 test breaker' };
 const HEALTHY = { unhealthy: false, unhealthy_reason: null };
+/** What a stopped agent is told: that it was stopped, why, and who can restart it. */
+const STOPPED = /was stopped: s1 test breaker\. It can read but not change anything until an owner or admin restarts it\./;
 
 // ─── baseline: healthy employees post on every path ───────────────────────
 
@@ -357,7 +376,7 @@ for (const trust of TRUSTS) {
     const res = await withEmployee(trust, UNHEALTHY, HEALTHY, () => channelReply(trust, event, content));
     assert.equal(res.status, 409, JSON.stringify(res.body));
     assert.equal(res.body.code, 'EMPLOYEE_UNHEALTHY');
-    assert.equal(typeof res.body.error, 'string');
+    assert.match(res.body.error, STOPPED);
     assert.equal((await messagesWithContent(content)).length, 0, 'nothing was posted');
     assert.equal(await dailyCount(trust), before, 'a refused reply does not consume a slot');
     const attempts = await db.select().from(agentChannelDeliveryAttempts)
@@ -437,12 +456,13 @@ test('S1-a: a deactivated or deleted employee cannot reply through the Agent Cha
   assert.equal((await messagesWithContent(content)).length, 0);
 });
 
-// ─── S1-b: unhealthy Autonomous employee over MCP ─────────────────────────
+// ─── S1-b: a stopped employee over MCP ────────────────────────────────────
 
-test('S1-b: an unhealthy Autonomous employee falls back to the approval queue on every MCP message path', async () => {
+test('S1-b: a stopped Autonomous employee is refused on every MCP message path: nothing is posted, held for approval or counted', async () => {
   const [root] = await db.insert(messages).values({
     org_id: orgId, space_id: publicSpaceId, user_id: ownerId, content: `s1 b root ${randomUUID()}`,
   }).returning();
+  const before = await dailyCount('autonomous');
   await withEmployee('autonomous', UNHEALTHY, HEALTHY, async () => {
     const cases: Array<[string, Record<string, unknown>]> = [
       ['send_message', { target: { space_id: publicSpaceId } }],
@@ -454,11 +474,80 @@ test('S1-b: an unhealthy Autonomous employee falls back to the approval queue on
     for (const [tool, args] of cases) {
       const content = `s1 b ${tool} ${JSON.stringify(args)} ${randomUUID()}`;
       const res = await mcpCall('autonomous', tool, { ...args, content });
-      assert.equal(res.parsed?.status, 'queued_for_approval', `${tool} ${JSON.stringify(args)}: ${res.text}`);
+      assert.equal(res.body.isError, true, `${tool} ${JSON.stringify(args)}: ${res.text}`);
+      assert.match(res.text, STOPPED);
       assert.equal((await messagesWithContent(content)).length, 0, `${tool} must not post`);
-      assert.equal((await pendingWithContent(employees.autonomous.id, content)).length, 1, `${tool} queued once`);
+      assert.equal((await pendingWithContent(employees.autonomous.id, content)).length, 0, `${tool} is not held for approval`);
     }
   });
+  assert.equal(await dailyCount('autonomous'), before, 'a refused post uses no daily action');
+});
+
+for (const [transport, call] of [['tools/call', mcpCall], ['JSON-RPC', rpcCall]] as const) {
+  test(`a stopped employee is refused on every writing tool over ${transport}, before the daily limit is charged, and still reads`, async () => {
+    const actionsOf = async () => (await db.select({ id: agentActions.id }).from(agentActions)
+      .where(eq(agentActions.agent_employee_id, employees.autonomous.id))).length;
+    const [count, actions] = [await dailyCount('autonomous'), await actionsOf()];
+    const writes = Object.keys(WRITE_TOOLS);
+    assert.ok(writes.includes('task_create') && writes.includes('memory_write') && writes.includes('request_human_approval'));
+    await withEmployee('autonomous', UNHEALTHY, HEALTHY, async () => {
+      for (const tool of writes) {
+        const res = await call('autonomous', tool, { title: 'Again', content: 'Again' });
+        assert.equal(res.body.isError, true, `${tool}: ${JSON.stringify(res.body)}`);
+        assert.match(res.text, STOPPED, tool);
+      }
+      for (const tool of ['member_list', 'task_query', 'platform_context', 'fetch_unread']) {
+        const res = await call('autonomous', tool, {});
+        assert.notEqual(res.body.isError, true, `${tool} still reads: ${res.text}`);
+      }
+    });
+    assert.equal(await dailyCount('autonomous'), count, 'no daily action is used');
+    assert.equal(await actionsOf(), actions, 'nothing is recorded as done or waiting');
+  });
+}
+
+test('a stop that lands after the first check still refuses: the daily action is not given out', async () => {
+  const before = await dailyCount('standard');
+  await withEmployee('standard', UNHEALTHY, HEALTHY, async () => {
+    const budget = await consumeAgentDailyActionBudget(orgId, employees.standard.id);
+    assert.equal(budget.allowed, false);
+    assert.match((budget as { error: string }).error, STOPPED);
+  });
+  assert.equal(await dailyCount('standard'), before);
+});
+
+test('an old proposal of a stopped employee cannot be approved until it is restarted, and is kept', async () => {
+  const content = `s1 old proposal ${randomUUID()}`;
+  const [proposal] = await db.insert(agentActions).values({
+    org_id: orgId, user_id: employees.standard.userId, agent_employee_id: employees.standard.id, source: 'mcp',
+    action: 'send_message', params: { target: { space_id: publicSpaceId }, content, resolved_space_id: publicSpaceId, parent_id: null },
+    approval_tier: 'full', approval_status: 'pending',
+  }).returning();
+  const before = await dailyCount('standard');
+  await withEmployee('standard', UNHEALTHY, HEALTHY, async () => {
+    const refused = await approveAction(proposal!.id, ownerId);
+    assert.equal(refused.status, 'error', JSON.stringify(refused));
+    assert.match((refused as { message: string }).message, /^S1 standard was stopped: s1 test breaker\./);
+    const [kept] = await db.select().from(agentActions).where(eq(agentActions.id, proposal!.id));
+    assert.equal(kept!.approval_status, 'pending', 'the proposal waits');
+    assert.equal(kept!.executed_at, null);
+    assert.equal((await messagesWithContent(content)).length, 0);
+  });
+  assert.equal(await dailyCount('standard'), before);
+  const approved = await approveAction(proposal!.id, ownerId);
+  assert.equal(approved.status, 'approved', JSON.stringify(approved));
+  assert.equal((await messagesWithContent(content)).length, 1, 'once restarted it can be approved');
+});
+
+test('the stop does not reach Defty', async () => {
+  const defty = await ensureDeftyEmployee(orgId);
+  await db.update(agentEmployees).set(UNHEALTHY).where(eq(agentEmployees.id, defty.employeeId));
+  try {
+    assert.equal(await agentToolPolicyError(orgId, defty.employeeId, 'create_task', { write: true }), null);
+    assert.equal((await consumeAgentDailyActionBudget(orgId, defty.employeeId)).allowed, true);
+  } finally {
+    await db.delete(agentEmployees).where(eq(agentEmployees.id, defty.employeeId));
+  }
 });
 
 test('S1-b: a healthy Autonomous employee still posts on every MCP message path', async () => {
@@ -525,12 +614,13 @@ test('S1-c: legacy deft_post_message cannot post into a private space the employ
   }
 });
 
-test('S1-c: an unhealthy Autonomous employee\'s legacy deft_post_message queues for approval', async () => {
+test('S1-c: a stopped Autonomous employee\'s legacy deft_post_message is refused', async () => {
   const content = `s1 c unhealthy ${randomUUID()}`;
   const res = await withEmployee('autonomous', UNHEALTHY, HEALTHY, () => legacyCall('autonomous', { space_id: publicSpaceId, content }));
-  assert.equal(res.body.status, 'pending_approval', JSON.stringify(res.body));
-  assert.ok(res.body.action_id);
+  assert.equal(res.body.result?.success, false, JSON.stringify(res.body));
+  assert.match(res.body.result?.error ?? '', STOPPED);
   assert.equal((await messagesWithContent(content)).length, 0);
+  assert.equal((await pendingWithContent(employees.autonomous.id, content)).length, 0);
 });
 
 test('S1-c: at the daily action cap legacy deft_post_message is refused', async () => {

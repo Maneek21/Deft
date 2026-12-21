@@ -49,6 +49,7 @@ import { normalizeMcpApprovalAction } from '../mcp-approval-actions.js';
 import { citedWikiSourceRefusal, wikiCreateProposalTarget, wikiTargetUnavailableResult, wikiUpdateProposalTarget } from './wiki-create.js';
 import { projectForNewTask } from './writes.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
+import { taskBasisValues } from '../task-proposal-basis.js';
 import { emitTaskAgentProgress } from '../../socket.js';
 import {
   upsertAttentionItem,
@@ -524,6 +525,7 @@ export async function requestHumanApproval(
     .insert(agentActions)
     .values({
       ...(frozenWikiTarget ? frozenWikiTarget.values : {}),
+      ...await taskBasisValues(db, normalized.action, normalized.params, ctx.org_id),
       org_id: ctx.org_id,
       user_id: emp.created_by,
       agent_employee_id: ctx.employee_id,

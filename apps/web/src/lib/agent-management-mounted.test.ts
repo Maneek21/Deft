@@ -155,7 +155,7 @@ test('agent settings pages: an agent that is or was an admin is the owner’s to
           assert.equal(await recovery.count(), 0, 'a degraded connection alone has no recovery page');
         }
       }
-      assert.equal(await fleetTab.getByRole('button', { name: 'Mark healthy' }).count(), 0);
+      assert.equal(await fleetTab.getByRole('button', { name: 'Restart' }).count(), 0);
       const fleetControls = async (name: string) => ({
         pause: await fleetTab.getByRole('button', { name: `Pause ${name}` }).count() > 0,
         delete: await fleetTab.getByRole('button', { name: `Delete ${name}` }).count() > 0,
@@ -294,8 +294,8 @@ test('API access page: a key bound to a deleted agent that was an admin is the o
 
 // 169 L-115: the safety stop. An agent that repeats itself is stopped by the heartbeat worker
 // (apps/api/test/heartbeat-loop-detector-db.test.ts); this is what its managers see, and how they clear it.
-test('a stopped agent: the list says Needs attention and why, and Mark healthy on its heartbeats page clears it', async () => {
-  const REASON = 'loop detected: 5 consecutive identical create_task actions';
+test('a stopped agent: the list says Needs attention and why, and Restart on its usage page clears it', async () => {
+  const REASON = 'it created the same task 5 times in a row';
   const fleet = await bundle('src/app/(app)/settings/agent-employees/page.tsx');
   const heartbeats = await bundle('src/app/(app)/settings/agent-employees/[id]/heartbeats/page.tsx');
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
@@ -325,21 +325,21 @@ test('a stopped agent: the list says Needs attention and why, and Mark healthy o
       current = { ...current, unhealthy: false, unhealthy_reason: null };
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify(current) });
     });
-    const notice = tab.getByText(`Circuit breaker tripped: ${REASON}`, { exact: true });
+    const notice = tab.getByText(`Stopped: ${REASON}. It can read but not change anything until an owner or admin restarts it.`, { exact: true });
     await notice.waitFor();
-    await tab.getByRole('button', { name: /Skipped [(]unhealthy[)]/ }).waitFor();
-    await tab.getByRole('button', { name: 'Mark healthy' }).click();
+    await tab.getByRole('button', { name: /Skipped [(]stopped[)]/ }).waitFor();
+    await tab.getByRole('button', { name: 'Restart' }).click();
     await notice.waitFor({ state: 'detached' });
     assert.deepEqual(sent, [{ mark_healthy: true }]);
-    assert.equal(await tab.getByRole('button', { name: 'Mark healthy' }).count(), 0, 'a healthy agent has nothing to clear');
+    assert.equal(await tab.getByRole('button', { name: 'Restart' }).count(), 0, 'a healthy agent has nothing to clear');
     await tab.close();
 
     // An agent that is or was an admin: the reason is shown, and clearing it is the owner's.
     current = stopped(true);
     const locked = await mount(browser, heartbeats, 'admin', { id: 'repeater' }, api);
-    await locked.getByText(`Circuit breaker tripped: ${REASON}`, { exact: true }).waitFor();
+    await locked.getByText(`Stopped: ${REASON}. It can read but not change anything until an owner or admin restarts it.`, { exact: true }).waitFor();
     await locked.getByText('Owner only').waitFor();
-    assert.equal(await locked.getByRole('button', { name: 'Mark healthy' }).count(), 0, 'an admin who is not the owner cannot clear it');
+    assert.equal(await locked.getByRole('button', { name: 'Restart' }).count(), 0, 'an admin who is not the owner cannot clear it');
     await locked.close();
   } finally {
     await browser.close();

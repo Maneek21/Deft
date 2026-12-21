@@ -88,6 +88,8 @@ export type AgentAction = {
   /** Sent by the Inbox: whether this viewer may approve or reject. */
   viewer_can_approve?: boolean;
   viewer_can_reject?: boolean;
+  /** Whether this viewer may confirm what an agent reported outside Deft. */
+  viewer_can_verify?: boolean;
   /** Who approved it, when it ran and whether it can be undone, once it is finished. */
   receipt?: AgentActionReceipt | null;
   /** Said beside how it ended when the press here did not decide it: somebody else was first. */
@@ -789,7 +791,7 @@ export function AgentActionCard({
           busy={externalBusy}
           onAuthorize={reviewControls.approve ? () => { void handleApprove(); } : undefined}
           onReject={reviewControls.reject ? () => { void handleReject(); } : undefined}
-          onVerify={() => { void handleVerifyExternalDecision(); }}
+          onVerify={action.viewer_can_verify ? () => { void handleVerifyExternalDecision(); } : undefined}
         />
         {externalErrorText && (
           <Callout tone="error" urgent>

@@ -107,17 +107,23 @@ test('the system prompt goes only to owners, admins and the employee\'s creator'
   }
 });
 
-test('an edit answered to an ordinary member carries neither the hash nor the prompt', async () => {
-  const res = await appFor(MEMBER_ID).request(`/api/agent-employees/${EMPLOYEE_ID}`, {
+test('an edit never answers with the hash, and an ordinary member may not edit at all', async () => {
+  const edit = (userId: string) => appFor(userId).request(`/api/agent-employees/${EMPLOYEE_ID}`, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ expertise_description: 'Finds things.' }),
   });
+  for (const userId of [MEMBER_ID, GUEST_ID]) {
+    const refused = await edit(userId);
+    assert.equal(refused.status, 403, ROLES[userId]);
+    assert.deepEqual(Object.keys(await refused.json() as Record<string, unknown>).sort(), ['code', 'error']);
+  }
+  const res = await edit(CREATOR_ID);
   assert.equal(res.status, 200, await res.clone().text());
   const row = await res.json() as Record<string, unknown>;
   assert.equal(row.expertise_description, 'Finds things.');
   assert.equal('mcp_token_hash' in row, false);
-  assert.equal('system_prompt' in row, false);
+  assert.equal(row.system_prompt, PROMPT, 'the person who created it may read the prompt');
 
   const ownerRes = await appFor(OWNER_ID).request(`/api/agent-employees/${EMPLOYEE_ID}`, {
     method: 'PATCH',

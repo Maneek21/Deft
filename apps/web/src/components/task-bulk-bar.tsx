@@ -7,6 +7,7 @@ import { AnchoredOverlay, AppMenu } from '@/components/overlay-primitives';
 import { PersonAvatar } from '@/components/person-avatar';
 import { StatusMark } from '@/components/status-mark';
 import { statusLabel } from '@/lib/task-status-labels';
+import { askForAccess } from '@/lib/agent-access';
 
 const STATUSES = ['backlog', 'todo', 'in_progress', 'in_review', 'done'];
 const PRIORITIES = [
@@ -18,7 +19,7 @@ const PRIORITIES = [
 
 const BAR = 'fixed bottom-20 left-1/2 z-50 -translate-x-1/2 border border-[var(--outline-variant)] bg-[var(--surface-container)] shadow-[var(--shadow-pop)] md:bottom-5';
 
-type Member = { id: string; name: string; avatar_url: string | null; kind?: string | null };
+type Member = { id: string; name: string; avatar_url: string | null; kind?: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null };
 type MenuState = { open: boolean; close: () => void; anchorRef: RefObject<HTMLButtonElement | null> };
 
 function BulkMenu({ label, icon, popup = 'menu', children }: { label: string; icon: ReactNode; popup?: 'menu' | 'dialog'; children: (menu: MenuState) => ReactNode }) {
@@ -98,6 +99,8 @@ export function TaskBulkBar({ count, members, deftyUserId, labels, onStatus, onA
                   ...members.map((member) => ({
                     label: member.name,
                     icon: <PersonAvatar name={member.name} avatarUrl={member.avatar_url} kind={member.kind} isDefty={Boolean(deftyUserId) && member.id === deftyUserId} size={20} />,
+                    disabled: Boolean(askForAccess(member)),
+                    description: askForAccess(member),
                     onSelect: () => onAssignee(member.id),
                   })),
                 ]} />

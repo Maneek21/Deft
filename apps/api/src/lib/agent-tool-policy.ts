@@ -1,7 +1,8 @@
 import { and, eq, or, sql } from 'drizzle-orm';
 import { agentEmployees } from '@deft/db/schema';
 import { db } from './db.js';
-import { canonicalDeftyEmployeeCondition } from './defty-identity.js';
+import { canonicalDeftyEmployeeCondition, isCanonicalDeftyEmployee } from './defty-identity.js';
+import { tellAdminsOfDailyLimit } from './agent-daily-limit.js';
 import { canonicalMcpToolName } from './mcp-tool-identity.js';
 import { isPostMessagesOnly, postingOnlyCallableTool } from './agent-posting-only.js';
 
@@ -11,8 +12,16 @@ export interface ActiveAgentToolPolicy {
   trustLevel: 'conservative' | 'standard' | 'autonomous';
   unhealthy: boolean;
   unhealthyReason: string | null;
+  isDefty: boolean;
 }
 
+/** What a stopped agent, or a person approving its work, is told. */
+export function stoppedAgentMessage(reason: string | null | undefined, name = 'This agent'): string {
+  const why = reason?.trim().replace(/\.+$/, '');
+  return `${name} was stopped${why ? `: ${why}` : ''}. It can read but not change anything until an owner or admin restarts it.`;
+}
+
+/** Writes a stopped employee is refused whoever asks, Defty included. Every other write is refused to all but Defty. */
 const HEALTH_GATED_TOOLS = new Set([
   'module_record_create',
   'module_record_update',
@@ -85,6 +94,9 @@ export async function getActiveAgentToolPolicy(
       trust_level: agentEmployees.trust_level,
       unhealthy: agentEmployees.unhealthy,
       unhealthy_reason: agentEmployees.unhealthy_reason,
+      slug: agentEmployees.slug,
+      runtime_kind: agentEmployees.runtime_kind,
+      is_byoa: agentEmployees.is_byoa,
     })
     .from(agentEmployees)
     .where(and(
@@ -104,17 +116,25 @@ export async function getActiveAgentToolPolicy(
     trustLevel: employee.trust_level,
     unhealthy: employee.unhealthy,
     unhealthyReason: employee.unhealthy_reason,
+    isDefty: isCanonicalDeftyEmployee(employee),
   };
+}
+
+/** Why this employee may not write now because it was stopped, or null. Defty is never stopped this way. */
+export async function stoppedAgentRefusal(orgId: string, agentEmployeeId: string): Promise<string | null> {
+  const policy = await getActiveAgentToolPolicy(orgId, agentEmployeeId);
+  return policy?.unhealthy && !policy.isDefty ? stoppedAgentMessage(policy.unhealthyReason) : null;
 }
 
 /** Atomically reserve one write-action slot. Concurrent agent turns cannot
  * race past max_daily_actions because the limit predicate and increment live
- * in the same UPDATE. */
+ * in the same UPDATE. A stopped employee gets no slot; `requireHealthy` holds
+ * Defty to that too. */
 export async function consumeAgentDailyActionBudget(
   orgId: string,
   agentEmployeeId: string,
   options: { requireHealthy?: boolean } = {},
-): Promise<{ allowed: true; count: number; limit: number } | { allowed: false; error: string }> {
+): Promise<{ allowed: true; count: number; limit: number } | { allowed: false; code: 'inactive' | 'stopped' | 'limit'; error: string }> {
   const [updated] = await db
     .update(agentEmployees)
     .set({
@@ -128,7 +148,9 @@ export async function consumeAgentDailyActionBudget(
         eq(agentEmployees.is_deleted, false),
         canonicalDeftyEmployeeCondition(),
       ),
-      options.requireHealthy ? eq(agentEmployees.unhealthy, false) : undefined,
+      options.requireHealthy
+        ? eq(agentEmployees.unhealthy, false)
+        : or(eq(agentEmployees.unhealthy, false), canonicalDeftyEmployeeCondition()),
       sql`${agentEmployees.daily_action_count} < ${agentEmployees.max_daily_actions}`,
     ))
     .returning({
@@ -138,26 +160,26 @@ export async function consumeAgentDailyActionBudget(
   if (updated) return { allowed: true, count: updated.count, limit: updated.limit };
 
   const policy = await getActiveAgentToolPolicy(orgId, agentEmployeeId);
-  return {
-    allowed: false,
-    error: !policy
-      ? 'Agent employee is inactive, deleted, or outside this organization'
-      : options.requireHealthy && policy.unhealthy
-        ? `Agent employee is unhealthy and cannot execute module writes${policy.unhealthyReason ? `: ${policy.unhealthyReason}` : ''}`
-        : 'Daily action limit reached. Ask an admin to increase the limit or wait for the daily reset.',
-  };
+  if (!policy) return { allowed: false, code: 'inactive', error: 'Agent employee is inactive, deleted, or outside this organization' };
+  if (policy.unhealthy && (options.requireHealthy || !policy.isDefty)) {
+    return { allowed: false, code: 'stopped', error: stoppedAgentMessage(policy.unhealthyReason) };
+  }
+  await tellAdminsOfDailyLimit(orgId, agentEmployeeId).catch(() => console.warn('[agent-daily-limit] could not tell the admins'));
+  return { allowed: false, code: 'limit', error: 'Daily action limit reached. Ask an admin to increase the limit or wait for the daily reset.' };
 }
 
 export async function agentToolPolicyError(
   orgId: string,
   agentEmployeeId: string | null | undefined,
   toolName: string,
+  /** `write`: the call changes something, so a stopped employee is refused it. */
+  options: { write?: boolean } = {},
 ): Promise<string | null> {
   if (!agentEmployeeId) return null;
   const policy = await getActiveAgentToolPolicy(orgId, agentEmployeeId);
   if (!policy) return 'Agent employee is inactive, deleted, or outside this organization';
-  if (policy.unhealthy && HEALTH_GATED_TOOLS.has(canonicalMcpToolName(toolName))) {
-    return `Agent employee is unhealthy and cannot execute module writes${policy.unhealthyReason ? `: ${policy.unhealthyReason}` : ''}`;
+  if (policy.unhealthy && (HEALTH_GATED_TOOLS.has(canonicalMcpToolName(toolName)) || (options.write && !policy.isDefty))) {
+    return stoppedAgentMessage(policy.unhealthyReason);
   }
   if (isAgentToolDisabled(policy.disabledTools, toolName)) {
     return `Tool '${toolName}' is disabled for this agent employee`;

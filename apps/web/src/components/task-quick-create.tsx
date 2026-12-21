@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { plainTextToHtml } from '@deft/shared/rich-text';
 import { api } from '@/lib/api';
+import { askForAccess } from '@/lib/agent-access';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
 import { X } from 'lucide-react';
@@ -70,7 +71,7 @@ export function TaskQuickCreate({ projectId: firstProjectId, projects, defaultSt
   const [error, setError] = useState<string | null>(null);
   const [dispatchNotice, setDispatchNotice] = useState<string | null>(null);
   const [savedTaskId, setSavedTaskId] = useState<string | null>(null);
-  const [members, setMembers] = useState<{ id: string; name: string; avatar_url: string | null; kind?: string | null }[]>([]);
+  const [members, setMembers] = useState<{ id: string; name: string; avatar_url: string | null; kind?: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null }[]>([]);
   const deftyId = useDeftyUserId();
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
   // Task 4.11 — resolved skill config drives custom fields + status vocab.
@@ -266,7 +267,7 @@ export function TaskQuickCreate({ projectId: firstProjectId, projects, defaultSt
                 value={{ text: assignee?.name || 'Assignee', show: assignee ? <><PersonAvatar name={assignee.name} avatarUrl={assignee.avatar_url} kind={assignee.kind} isDefty={assignee.id === deftyId} size={18} /><span className="min-w-0 truncate">{assignee.name}</span></> : undefined }}
                 items={[
                   { label: 'Unassigned', checked: !assigneeId, onSelect: () => setAssigneeId(null) },
-                  ...members.map((m) => ({ label: m.name, icon: <PersonAvatar name={m.name} avatarUrl={m.avatar_url} kind={m.kind} isDefty={m.id === deftyId} size={18} />, checked: assigneeId === m.id, onSelect: () => setAssigneeId(m.id) })),
+                  ...members.map((m) => ({ label: m.name, icon: <PersonAvatar name={m.name} avatarUrl={m.avatar_url} kind={m.kind} isDefty={m.id === deftyId} size={18} />, checked: assigneeId === m.id, unavailable: askForAccess(m), onSelect: () => setAssigneeId(m.id) })),
                 ]}
               />
 

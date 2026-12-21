@@ -3,6 +3,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { agentActions, messages, projects, projectSpaces, spaces, tasks, wikiPages, workIntents } from '@deft/db/schema';
 import { db } from './db.js';
+import { taskBasisValues } from './task-proposal-basis.js';
 import { approveAction } from './agent-approval-resolver.js';
 import { ensureDeftyEmployee } from './ensure-defty-membership.js';
 import { toPlainText, truncatePlainText } from './plain-text.js';
@@ -1359,6 +1360,7 @@ async function queueDeftyTaskUpdateCapture(params: {
           target_task_ref: taskRef,
           approval_mode: approvalMode,
         } as any,
+        ...await taskBasisValues(tx, 'task_update', { task_id: targetTask.id, patch }, orgId),
         approval_tier: 'quick',
         approval_status: 'pending',
         source: 'defty_capture',

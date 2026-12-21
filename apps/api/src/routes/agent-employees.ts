@@ -3,7 +3,7 @@ import { publicApiBase } from '../lib/public-api-base.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { eq, and, desc, sql, or, isNull, isNotNull, asc, gte, lt, inArray, notInArray } from 'drizzle-orm';
-import { peopleViewer, personVisibleSql, type PeopleViewer } from '../lib/people-visibility.js';
+import { isGuestRole, peopleViewer, personVisibleSql, type PeopleViewer } from '../lib/people-visibility.js';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
 import { heldDocumentScopesInTx, isDocumentScope, readDocumentAccess, setDocumentAccessInTx } from '../lib/agent-document-access.js';
@@ -2251,6 +2251,35 @@ async function getOrgRole(userId: string, orgId: string): Promise<string | null>
   return m?.role ?? null;
 }
 
+/**
+ * May this person change an agent's settings? An owner or admin: yes. The
+ * person who created it, while an active member and not a guest: what it is
+ * called and says about itself, not the rest (`adminOnly`). Anyone else: no,
+ * and someone who may not see the agent gets the answer for one that does not
+ * exist. Returns the refusal, or null. With `lock` the person's own
+ * membership stays as it is until the caller's transaction ends.
+ */
+async function agentSettingsRefusal(
+  reader: Pick<typeof db, 'select'>, person: { id: string; org_id: string }, employeeId: string,
+  { adminOnly, lock = false }: { adminOnly: boolean; lock?: boolean },
+): Promise<AgentManagementRefusal | null> {
+  const membership = reader.select({ role: orgMembers.role }).from(orgMembers).where(and(
+    eq(orgMembers.user_id, person.id), eq(orgMembers.org_id, person.org_id), eq(orgMembers.is_active, true),
+  )).limit(1);
+  const [member] = await (lock ? membership.for('share') : membership);
+  if (member?.role === 'owner' || member?.role === 'admin') return null;
+  const viewer = { orgId: person.org_id, userId: person.id, guest: isGuestRole(member?.role) };
+  const [agent] = await reader.select({ created_by: agentEmployees.created_by }).from(agentEmployees).where(and(
+    eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, person.org_id), personVisibleSql(viewer, agentEmployees.user_id),
+  )).limit(1);
+  if (!agent) return { status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' };
+  if (!adminOnly && !viewer.guest && agent.created_by === person.id) return null;
+  return {
+    status: 403, code: 'FORBIDDEN',
+    error: adminOnly ? 'Only owners or admins can change this field' : 'Only owners, admins or the person who created this agent can change it',
+  };
+}
+
 async function requireOwnerOrAdmin(c: Context): Promise<Response | null> {
   const user = c.get('user') as { id: string; org_id: string };
   const role = await getOrgRole(user.id, user.org_id);
@@ -2396,23 +2425,17 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
       return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
     }
 
-    // Any destructive field flips (trust_level in Phase 10, cadence +
-    // mark_healthy in Phase 8) require `owner` or `admin` on the caller's
-    // org_members row.
-    const needsAdmin =
+    // What the agent may do, how often it wakes and whether it runs belong to
+    // owners and admins; its creator may change the rest. Decided again under
+    // the lock below.
+    const adminOnly =
       parsed.data.trust_level !== undefined ||
       parsed.data.max_daily_actions !== undefined ||
       parsed.data.heartbeat_cadence_minutes !== undefined ||
+      parsed.data.heartbeat_enabled !== undefined ||
       parsed.data.mark_healthy === true;
-    if (needsAdmin) {
-      const role = await getOrgRole(user.id, user.org_id);
-      if (role !== 'owner' && role !== 'admin') {
-        return c.json(
-          { error: 'Only owners or admins can change this field', code: 'FORBIDDEN' },
-          403,
-        );
-      }
-    }
+    const refusal = await agentSettingsRefusal(db, user, id, { adminOnly });
+    if (refusal) return managementRefused(c, refusal);
 
     const updates: Record<string, any> = {};
     if (parsed.data.trust_level !== undefined) updates.trust_level = parsed.data.trust_level;
@@ -2434,9 +2457,7 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
       // also lands pre-migration without a typecheck miss.
     }
 
-    // Block 0.3 — identity + behavior fields. No role gating because
-    // these are per-employee cosmetic / configuration rather than
-    // destructive admin flips.
+    // Block 0.3 — identity + behavior fields.
     if (parsed.data.name !== undefined) updates.name = parsed.data.name;
     if (parsed.data.avatar_url !== undefined) updates.avatar_url = parsed.data.avatar_url;
     if (parsed.data.starter_prompts !== undefined) updates.starter_prompts = parsed.data.starter_prompts;
@@ -2449,6 +2470,8 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
     }
 
     const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+      const refused = await agentSettingsRefusal(tx, user, id, { adminOnly, lock: true });
+      if (refused) refuseAgentManagement(refused);
       let row = existing;
       const txUpdates: Record<string, any> = { ...updates };
       if (parsed.data.heartbeat_cadence_minutes !== undefined) {
@@ -4679,9 +4702,8 @@ agentEmployeeRoutes.post('/:id/save-as-template', async (c) => {
       .limit(1);
     if (!source) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
     // The template copies the system prompt, so only someone who may see it can save one.
-    if (!canSeeEmployeePrompt(source, user)) {
-      return c.json({ error: 'Only owners, admins or the person who created this employee can save it as a template', code: 'FORBIDDEN' }, 403);
-    }
+    const refusal = await agentSettingsRefusal(db, user, id, { adminOnly: false });
+    if (refusal) return managementRefused(c, refusal);
 
     // Pull linked skills for defaults
     const joined = await db

@@ -194,6 +194,14 @@ test('an approval names who asked for it, to a reader who may see that person', 
   await q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [room.launch, helperUser]);
 });
 
+test('a decision outside Deft says who may confirm it: an owner, an admin, or the person who authorized it', skip, async () => {
+  const id = await action('external_decision', { operation: 'invoice.send', summary: 'Send the invoice' }, { employee: helper, source: 'external_decision' });
+  assert.deepEqual([(await facts(id)).viewer_can_verify, (await facts(id, admin)).viewer_can_verify], [false, true]);
+  await q('UPDATE agent_actions SET approved_by_user_id=$2 WHERE id=$1', [id, asker]);
+  assert.equal((await facts(id)).viewer_can_verify, true, 'the person who authorized it');
+  assert.equal('viewer_can_verify' in await facts(await action('post_message', { space_id: room.launch, content: 'Hi' })), false, 'only a decision outside Deft is confirmed');
+});
+
 test('one action is read as it is now, by the people the list shows it to', skip, async () => {
   const id = await action('post_message', { space_id: room.launch, content: 'Read me again.' });
   const read = async (viewer = asker) => (await request(`/api/agent/actions/${id}`, {}, viewer)).json as Record<string, unknown>;
