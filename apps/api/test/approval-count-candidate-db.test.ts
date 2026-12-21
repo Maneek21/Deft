@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
-import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, sql, type SQL } from 'drizzle-orm';
 import { agentActions } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -150,7 +150,6 @@ before(async () => {
   await action('mirror-member', { user: ids.member, employee: employeeId, source: 'app_record_mirror', action: 'app_record_mirror_nominate', tier: 'full', params: {} });
   await action('mirror-peer', { user: ids.peer, employee: employeeId, source: 'app_record_mirror', action: 'app_record_mirror_nominate', tier: 'full', params: {} });
   await action('mirror-guest', { user: ids.guest, employee: employeeId, source: 'app_record_mirror', action: 'app_record_mirror_nominate', tier: 'full', params: {} });
-  await action('run-guest', { user: ids.guest, employee: employeeId, source: 'app_run', action: 'app_run_invoke', tier: 'full', params: {} });
   await action('guest-edit', { user: ids.guest, employee: employeeId, source: 'mcp', action: 'edit_document', tier: 'full', params: {} });
   await action('assign-admin-on-departed', { user: ids.departed, source: 'native', approvers: [[ids.admin]] });
   await action('assign-owner-outside-room', { user: ids.departed, message: m.departedRoom, approvers: [[ids.owner]] });
@@ -277,6 +276,14 @@ test('COUNT-A: every approval count equals the full review gate for every viewer
   // Sanity: the matrix is not empty for the viewers that review something.
   const { pendingApprovalSql } = await import('../src/lib/pending-approval-audience.js');
   assert.deepEqual(await idsWhere(pendingApprovalSql(viewerOf('guest'))), []);
+  // Check the App Run audience on the same guest's proposal without creating or releasing a run.
+  const guestReleases = db.select({
+    ...getTableColumns(agentActions), action: sql<string>`'app_run_invoke'`.as('action'),
+  }).from(agentActions).where(and(eq(agentActions.org_id, orgId), eq(agentActions.user_id, ids.guest),
+    eq(agentActions.action, 'app_record_mirror_nominate'))).as('agent_actions');
+  assert.equal((await db.select({ id: guestReleases.id }).from(guestReleases)).length, 1);
+  assert.deepEqual(await db.select({ id: guestReleases.id }).from(guestReleases)
+    .where(pendingApprovalSql(viewerOf('guest'))), []);
   for (const person of ['owner', 'admin', 'member', 'peer'] as const) {
     assert.ok((await idsWhere(pendingApprovalSql(viewerOf(person)))).length > 0, `${person} reviews something`);
   }
