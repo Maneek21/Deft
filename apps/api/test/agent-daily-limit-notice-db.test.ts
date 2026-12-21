@@ -188,11 +188,18 @@ test('scheduler catches up once, preserves same-day usage across boots and sched
 });
 
 test('a charge before the midnight worker reaches the row belongs to the new day', async () => {
-  await setAgent({ daily_action_count: 5, daily_action_reset_at: new Date(Date.now() - 86_400_000) });
+  await setAgent({ daily_action_count: 5 });
+  await mention(await say('@robin first'));
+  await mention(await say('@robin second'));
+  assert.deepEqual(await notes(), [LIMIT, LIMIT]);
+  await setAgent({ daily_action_reset_at: new Date(Date.now() - 86_400_000) });
   const charged = await consumeAgentDailyActionBudget(org, employeeId);
   assert.ok(charged.allowed);
   await handleAgentDailyReset({} as never);
   assert.equal(await used(), 1);
+  const waiting = await notes();
+  assert.equal(waiting.length, 2);
+  assert.ok(!waiting.includes(LIMIT), 'the worker updates every held line even after an early charge');
 });
 
 test('questions held overnight go out after the daily reset, and their lines say so', async () => {
