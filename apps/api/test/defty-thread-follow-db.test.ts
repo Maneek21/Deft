@@ -113,7 +113,7 @@ test('name-addressed reply to another participant does not dispatch', async (t) 
   if (unavailable) return t.skip(unavailable);
   assert.equal((await sendReply(await thread({ humanBefore: true }), 'Rahul, can you pair with me on that tomorrow?')).jobs.length, 0);
   assert.equal((await sendReply(await thread({ humanBefore: true, pending: true }), '<p>rahul: can you pair with me?</p>')).jobs.length, 0);
-  assert.equal((await sendReply(await thread({ agentBefore: true }), 'Build, can you inspect the deploy tomorrow?')).jobs.length, 0);
+  assert.equal((await sendReply(await thread({ agentBefore: true }), 'Build, can you inspect the deploy tomorrow?')).jobs.length, 1);
 });
 
 test('an answer to Defty still dispatches when another participant is present', async (t) => {
@@ -133,9 +133,9 @@ test('reply addressed to another agent does not dispatch Defty', async (t) => {
   if (unavailable) return t.skip(unavailable);
   assert.equal((await sendReply(await thread(), `<@${otherAgentId}|Build Agent> please inspect this`)).jobs.length, 0);
 });
-test('reply after the 30-minute window does not dispatch', async (t) => {
+test('a solo follow-up after half an hour still dispatches', async (t) => {
   if (unavailable) return t.skip(unavailable);
-  assert.equal((await sendReply(await thread({ age: 31 * 60_000 }))).jobs.length, 0);
+  assert.equal((await sendReply(await thread({ age: 31 * 60_000 }))).jobs.length, 1);
 });
 test('answer without a mention dispatches for an unresolved Defty clarification only', async (t) => {
   if (unavailable) return t.skip(unavailable);

@@ -174,7 +174,7 @@ test('someone who may not use the agent does not reach it by replying, and Defty
   assert.deepEqual(await heard(await say(kai, 'What about the budget?', root)), []);
   await answers(robin, root);
   assert.deepEqual(await heard(await say(kai, 'And the budget?', root)), []);
-  assert.deepEqual(await heard(await say(dana, 'And the budget?', root)), ['Robin']);
+  assert.deepEqual(await heard(await say(dana, 'Robin, and the budget?', root)), ['Robin']);
 
   const refused = await say(kai, `${at(robin)} hello?`);
   assert.deepEqual(await heard(refused), []);
@@ -189,13 +189,41 @@ test('only visible participants other than the writer can be addressed by name',
   await say(kai, 'Here I am', root);
   await answers(ember, root);
   assert.deepEqual(await heard(await say(dana, 'Kai, can you check?', root)), []);
-  assert.deepEqual(await heard(await say(dana, 'And tomorrow?', root)), ['Ember']);
+  assert.deepEqual(await heard(await say(dana, 'And tomorrow?', root)), []);
+  assert.deepEqual(await heard(await say(dana, 'Ember, and tomorrow?', root)), ['Ember']);
+  assert.deepEqual(await heard(await say(dana, 'Why?', root)), ['Ember']);
   await q("UPDATE users SET name = 'Ember James' WHERE id = $1", [kai]);
   try {
     assert.deepEqual(await heard(await say(dana, 'Ember, how about Friday?', root)), ['Ember']);
   } finally {
     await q("UPDATE users SET name = 'Kai Lund' WHERE id = $1", [kai]);
   }
+});
+
+test('the old user name of a renamed agent cannot redirect a reply', options, async () => {
+  const root = await say(dana, 'Schedule');
+  await answers(ember, root);
+  await q("UPDATE users SET name = 'Ash' WHERE id = $1", [ember]);
+  try {
+    assert.deepEqual(await heard(await say(dana, 'Ash, check Q2', root)), ['Ember']);
+  } finally {
+    await q("UPDATE users SET name = 'Ember' WHERE id = $1", [ember]);
+  }
+});
+
+test('a guest’s typed handle reveals neither an unseen agent nor a competing human', options, async () => {
+  const hidden = await fx.addPerson({ kind: 'agent', agentEmployeeId: randomUUID() });
+  await q("UPDATE agent_employees SET name = 'Hidden Assistant', slug = 'unseen' WHERE user_id = $1", [hidden]);
+  const content = 'Hey @unseen what is this?';
+  const posted = await call(fx.people.guest, 'POST', `/api/messages/${fx.spaces.team}`, { content });
+  assert.equal(posted.content, content);
+  assert.equal(JSON.stringify(posted).includes(hidden), false);
+  assert.equal(JSON.stringify(posted).includes('Hidden Assistant'), false);
+  assert.deepEqual(await heard(posted.id), []);
+  const { normalizeChatMentions } = await import('../src/lib/defty-wake.js');
+  await q("UPDATE users SET name = 'Ember' WHERE id = $1", [fx.people.owner]);
+  assert.equal(await normalizeChatMentions(fx.orgId, '@ember help', fx.people.guest), `<@${ember}|Ember> help`);
+  assert.equal(await normalizeChatMentions(fx.orgId, '@ember help', dana), '@ember help');
 });
 
 test('a guest’s follow-up ignores even a mentioned participant whose name they cannot see', options, async () => {
@@ -206,11 +234,40 @@ test('a guest’s follow-up ignores even a mentioned participant whose name they
   assert.deepEqual(await heard(await say(dana, 'Luna, can you check?', root)), []);
 });
 
-test('Defty ignores previous name-only openings and respects the current participants', options, async () => {
+test('Defty stays out of a conversation between people until named again', options, async () => {
   const root = await say(kai, 'Agenda');
   await answers(defty, root);
   assert.deepEqual(await heard(await say(dana, 'Kai, which day?', root)), []);
-  assert.deepEqual(await heard(await say(dana, 'And tomorrow?', root)), ['Defty']);
+  assert.deepEqual(await heard(await say(dana, 'And tomorrow?', root)), []);
+  assert.deepEqual(await heard(await say(dana, 'Defty, and tomorrow?', root)), ['Defty']);
+  assert.deepEqual(await heard(await say(dana, 'Why?', root)), ['Defty']);
+});
+
+test('an old answer stays open for one person, but a group needs to name the agent', options, async () => {
+  for (const [agent, name] of [[ember, 'Ember'], [defty, 'Defty']] as const) {
+    for (const group of [false, true]) {
+      const root = await say(dana, 'Schedule');
+      if (group) await say(kai, 'For Monday', root);
+      await answers(agent, root);
+      await q("UPDATE messages SET created_at = created_at - interval '1 week' WHERE id = $1 OR parent_id = $1", [root]);
+      assert.deepEqual(await heard(await say(dana, 'When?', root)), group ? [] : [name]);
+      assert.deepEqual(await heard(await say(dana, `Hallo ${name}, any news?`, root)), [name]);
+    }
+  }
+});
+
+test('replying directly to an agent resumes its turn without changing the thread root', options, async () => {
+  for (const [agent, name] of [[ember, 'Ember'], [defty, 'Defty']] as const) {
+    const root = await say(kai, 'Schedule');
+    await answers(agent, root);
+    const answer = (await q('SELECT id FROM messages WHERE parent_id = $1 AND user_id = $2', [root, agent])).rows[0].id;
+    assert.deepEqual(await heard(await say(dana, 'Kai, can you take this?', root)), []);
+    assert.deepEqual(await heard(await say(kai, 'Yes', root)), []);
+    const direct = await say(dana, 'When?', answer);
+    assert.deepEqual(await heard(direct), [name]);
+    assert.equal((await q('SELECT parent_id FROM messages WHERE id = $1', [direct])).rows[0].parent_id, root);
+    assert.deepEqual(await heard(await say(dana, 'And tomorrow?', root)), [name]);
+  }
 });
 
 test('an answer that failed is a notice and cannot take the next turn', options, async () => {
@@ -280,6 +337,12 @@ test('under a document comment, a reply reaches the agent that answered there', 
   assert.deepEqual(await handed(await reply(kai, mine, 'Why?')), [], 'Kai may not use Robin');
 });
 
+test('an agent’s document reply cannot start another agent’s turn', options, async () => {
+  const { thread, reply } = await documentThread();
+  assert.deepEqual(await handed(await reply(robin, thread, ' please check', ember)), []);
+  assert.deepEqual(await handed(await reply(dana, thread, ' please check', ember)), ['Ember']);
+});
+
 test('a picked person redirects a document conversation with native mentions disabled', options, async () => {
   const { thread, reply } = await documentThread();
   await reply(ember, thread, 'Yes.');
@@ -320,7 +383,9 @@ test('under a task comment, a reply reaches the agent that answered it, once', o
   assert.deepEqual(await handed(await comment(kai, task, 'Monday is a holiday.')), [], 'Kai answers Dana, who wrote last');
   assert.deepEqual(await handed(await comment(dana, task, 'Right, thanks.')), [], 'and Dana answers Kai');
 
+  assert.deepEqual(await handed(await comment(robin, task, `${at(ember)} please check`)), [], 'an agent cannot wake a mentioned agent');
   const assigned = await newTask(ember);
+  assert.deepEqual(await handed(await comment(robin, assigned, 'Please check')), [], 'an agent cannot wake the assignee');
   await agentComment(robin, assigned);
   assert.deepEqual((await handed(await comment(dana, assigned, 'And Monday?'))).sort(), ['Ember', 'Robin (follow-up)']);
   await agentComment(ember, assigned);
@@ -331,6 +396,8 @@ test('a typed task mention keeps its original recipient before the answer', opti
   const task = (await call(dana, 'POST', '/api/tasks', { title: 'Can you help?', project_id: project })).id;
   const comment = async (content: string) => handed((await call(dana, 'POST', `/api/tasks/${task}/comments`, { content })).id);
   assert.deepEqual(await comment('@robin any news?'), ['Robin']);
+  assert.deepEqual(await comment('Please upgrade @types/node'), ['Robin (follow-up)']);
+  assert.deepEqual(await comment('Did the build pass?'), ['Robin (follow-up)']);
   await q("UPDATE agent_employees SET name = 'Finch', slug = 'finch' WHERE user_id = $1", [robin]);
   try {
     assert.deepEqual(await comment('For Friday.'), ['Finch (follow-up)']);

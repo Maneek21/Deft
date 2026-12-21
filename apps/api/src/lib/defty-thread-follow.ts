@@ -1,13 +1,13 @@
-import { and, desc, eq, gte, lte, ne, not, or } from 'drizzle-orm';
+import { and, desc, eq, lte, ne, not, or } from 'drizzle-orm';
 import { messages, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from './db.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { DEFTY_EMAIL, DEFTY_NAME } from './defty-identity.js';
 import { isAgentSilentNotice } from './message-notice.js';
-import { removeLegacyMentionTokens } from './legacy-mention-tokens.js';
-import { isDeftNoticeSql, openingName, participantNames, threadMentions, THREAD_TURN_LIMIT } from './thread-turns.js';
+import { conversationText, plainHandles } from './conversation-text.js';
+import { GROUP_FOLLOW_MS, isDeftNoticeSql, openingName, participantNames, threadMentions, threadRecipients, THREAD_TURN_LIMIT } from './thread-turns.js';
 
-const THREAD_FOLLOW_WINDOW_MS = 30 * 60 * 1000;
+const PENDING_WINDOW_MS = 30 * 60 * 1000;
 const THREAD_SPACE_TYPES = new Set(['public', 'private', 'group_dm']);
 const DEFTY_HANDLE_TOKENS = new Set(['defty', 'deft', 'agent']);
 
@@ -19,19 +19,11 @@ const DEFTY_HANDLE_TOKENS = new Set(['defty', 'deft', 'agent']);
  * like `@claude` or `@chatgpt`.
  */
 export function hasExplicitNonDeftyHandleMention(content: string): boolean {
-  const withoutCode = content
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/`[^`]*`/g, ' ');
-  const plain = removeLegacyMentionTokens(withoutCode);
-  // Exclude email addresses (prefix char or `.domain` label after handle),
-  // while matching sentence-ending punctuation like "Please check this @claude.".
-  const re = /(^|[^\p{L}\p{M}\p{N}_.-])@([a-z0-9][a-z0-9_-]*)(?![\p{L}\p{M}\p{N}_-])(?!\.[a-z0-9])/giu;
-  for (const match of plain.matchAll(re)) {
-    const token = (match[2] ?? '').toLowerCase();
-    if (!token || DEFTY_HANDLE_TOKENS.has(token)) continue;
-    return true;
-  }
-  return false;
+  return plainHandles(content).some(token => !isDeftyAlias(token));
+}
+
+export function isDeftyAlias(token: string): boolean {
+  return DEFTY_HANDLE_TOKENS.has(token);
 }
 
 export interface ThreadFollowInput {
@@ -56,6 +48,7 @@ export interface ThreadFollowContext {
   latest: { userId: string; createdAt: Date; metadata?: unknown } | null;
   pending: { requesterId: string; createdAt: Date; resolvedAt: unknown } | null;
   participantFirstNames?: string[];
+  group?: boolean;
 }
 
 interface ThreadFollowDependencies {
@@ -65,7 +58,7 @@ interface ThreadFollowDependencies {
 
 function isRecent(createdAt: Date, now: Date): boolean {
   const age = now.getTime() - createdAt.getTime();
-  return Number.isFinite(age) && age >= 0 && age < THREAD_FOLLOW_WINDOW_MS;
+  return Number.isFinite(age) && age >= 0 && age < PENDING_WINDOW_MS;
 }
 
 /** Continue a human's turn only while Defty is directly engaged or awaiting their answer. */
@@ -85,7 +78,10 @@ export async function shouldFollowThread(
   const addressedName = openingName(input.content);
   if (addressedName && addressedName !== DEFTY_NAME.toLowerCase() && context.participantFirstNames?.some(name => name.toLowerCase() === addressedName)) return false;
   const now = (dependencies.now ?? (() => new Date()))();
-  if (context.latest?.userId === context.deftyUserId && isRecent(context.latest.createdAt, now)) return true;
+  if (context.latest?.userId === context.deftyUserId) {
+    return addressedName === DEFTY_NAME.toLowerCase() || !context.group
+      || now.getTime() - context.latest.createdAt.getTime() <= GROUP_FOLLOW_MS;
+  }
   return Boolean(context.pending && !context.pending.resolvedAt
     && context.pending.requesterId === input.authorId && isRecent(context.pending.createdAt, now));
 }
@@ -121,13 +117,21 @@ export async function loadThreadFollowContext(
     ne(messages.id, input.triggerMessageId),
     or(eq(messages.id, input.parentId), eq(messages.parent_id, input.parentId)));
   const recent = await executor.select({
-    userId: messages.user_id, createdAt: messages.created_at, metadata: messages.metadata,
+    id: messages.id, userId: messages.user_id, createdAt: messages.created_at, metadata: messages.metadata,
     content: messages.content, kind: users.kind, isAgent: users.is_agent,
   }).from(messages)
     .innerJoin(users, eq(users.id, messages.user_id))
-    .where(and(threadScope, not(isDeftNoticeSql(messages.metadata)),
-      gte(messages.created_at, new Date(trigger.createdAt.getTime() - THREAD_FOLLOW_WINDOW_MS))))
+    .where(and(threadScope, not(isDeftNoticeSql(messages.metadata))))
     .orderBy(desc(messages.created_at), desc(messages.id)).limit(THREAD_TURN_LIMIT);
+  const recipients = threadRecipients(recent);
+  const asked = (turn: typeof recent[number]) => recipients.get(turn.id)!.userIds.includes(defty.id)
+    || /<@agent\|Defty?>/i.test(conversationText(turn.content));
+  if (!recent.some(turn => turn.userId === defty.id || asked(turn))) return null;
+  const participantFirstNames = await participantNames(input.orgId, input.authorId,
+    [input.content, ...recent.map(turn => turn.content)],
+    recent.flatMap(turn => [turn.userId, ...recipients.get(turn.id)!.userIds]), executor);
+  const group = recent.some(turn => turn.kind === 'human' && !turn.isAgent && turn.userId !== input.authorId);
+  const deftyName = DEFTY_NAME.toLowerCase();
   const pendingMessage = recent.find((turn) => turn.userId === defty.id
     && (turn.metadata as { defty_pending?: { kind?: string } } | null)?.defty_pending?.kind === 'action_draft');
 
@@ -141,15 +145,17 @@ export async function loadThreadFollowContext(
       if (!otherPersonSpoke) latest = { userId: turn.userId, createdAt: turn.createdAt, metadata: turn.metadata };
       break;
     }
-    const mentions = threadMentions(turn.content);
-    const askedDefty = mentions.userIds.includes(defty.id) || /<@agent\|Defty?>/i.test(turn.content);
+    const mentions = recipients.get(turn.id)!;
+    const askedDefty = asked(turn);
+    const name = openingName(turn.content);
     if (turn.isAgent || turn.kind === 'agent' || mentions.here || mentions.all
       || mentions.userIds.some((id) => id !== defty.id && !(askedDefty && id === 'agent'))
-      || hasExplicitNonDeftyHandleMention(turn.content)) {
+      || hasExplicitNonDeftyHandleMention(turn.content)
+      || (name && name !== deftyName && participantFirstNames.some(person => person.toLowerCase() === name))) {
       changedRecipient = true;
       break;
     }
-    if (askedDefty) {
+    if (askedDefty || name === deftyName) {
       if (!otherPersonSpoke) latest = { userId: defty.id, createdAt: turn.createdAt };
       break;
     }
@@ -167,9 +173,6 @@ export async function loadThreadFollowContext(
       resolvedAt: metadata?.defty_pending_resolved_at };
   }
   return { deftyUserId: defty.id, authorIsHuman: trigger.kind === 'human' && !trigger.isAgent,
-    latest, pending,
-    participantFirstNames: (latest || pending) && openingName(input.content)
-      ? await participantNames(input.orgId, input.authorId, input.content,
-        recent.flatMap((turn) => [turn.userId, ...threadMentions(turn.content).userIds]), executor)
-      : [] };
+    latest: openingName(input.content) === deftyName ? { userId: defty.id, createdAt: trigger.createdAt } : latest,
+    pending, group, participantFirstNames };
 }

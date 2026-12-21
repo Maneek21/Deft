@@ -911,14 +911,14 @@ async function agentToFollow(
   try {
     const replies = await db.select({
       agent_user_id: documentCommentReplies.agent_user_id, author_user_id: documentCommentReplies.author_user_id,
-      body_text: documentCommentReplies.body_text,
+      body_text: documentCommentReplies.body_text, created_at: documentCommentReplies.created_at,
     }).from(documentCommentReplies).where(and(
       eq(documentCommentReplies.org_id, orgId), eq(documentCommentReplies.comment_id, thread.id),
       eq(documentCommentReplies.is_deleted, false), ne(documentCommentReplies.id, replyId),
     )).orderBy(desc(documentCommentReplies.created_at), desc(documentCommentReplies.id)).limit(THREAD_TURN_LIMIT);
     if (replies.length < THREAD_TURN_LIMIT) replies.push(thread);
     return await commentFollowUserId({ orgId, actorUserId: actorId, text,
-      earlier: replies.reverse().map((comment) => ({ userId: comment.agent_user_id ?? comment.author_user_id, text: comment.body_text })) });
+      earlier: replies.reverse().map((comment) => ({ userId: comment.agent_user_id ?? comment.author_user_id, text: comment.body_text, createdAt: comment.created_at })) });
   } catch {
     console.error('[document-comments] could not tell whether a reply continues with an agent');
     return null;

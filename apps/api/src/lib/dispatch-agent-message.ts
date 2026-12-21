@@ -4,6 +4,7 @@ import { canActorInvokeEmployee } from './agent-access-policy.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { db } from './db.js';
 import { hasExplicitChatMention, resolveEmployeeThreadFollowTarget } from './employee-thread-follow.js';
+import { conversationText } from './conversation-text.js';
 import { parseMentions } from './mentions.js';
 import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
 import { isAgentSilentNotice } from './message-notice.js';
@@ -64,7 +65,7 @@ export async function resolveAgentEmployeeMessageTargets(params: TargetParams): 
 
   const targetUserIds = new Set<string>([
     ...(params.mentionedUserIds ?? []),
-    ...parseMentions(params.content).userIds,
+    ...parseMentions(conversationText(params.content)).userIds,
   ]);
   const hasExplicitMention = hasExplicitChatMention({
     content: params.content,
@@ -73,7 +74,7 @@ export async function resolveAgentEmployeeMessageTargets(params: TargetParams): 
   const isDirect = space.type === 'dm' || space.type === 'agent_conversation';
 
   let accessibleUserIds: Set<string> | null = null;
-  if (space.type !== 'public' && (hasExplicitMention || isDirect || Boolean(params.parentId))) {
+  if (space.type !== 'public' && (hasExplicitMention || isDirect)) {
     const members = await db
       .select({ user_id: spaceMembers.user_id })
       .from(spaceMembers)
