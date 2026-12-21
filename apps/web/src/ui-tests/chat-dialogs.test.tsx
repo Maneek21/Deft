@@ -173,7 +173,7 @@ test('people and agents are picked for a message, and taken out again by name', 
   await f.until(() => rahul().getAttribute('aria-pressed') === 'false', 'and not any more');
 });
 
-test('the members panel: someone else can be removed, and an agent joins only after its access is shown', async (t) => {
+test('the members panel: someone else can be removed, and an agent joins after one plain question', async (t) => {
   const f = await open(t, 'Members', {
     'GET /api/spaces/s1/members': { body: [{ id: 'u-priya', name: 'Priya Shah', email: 'priya@deft.test', kind: 'human' }, { id: 'u-rahul', name: 'Rahul Mehta', email: 'rahul@deft.test', kind: 'human' }] },
     'GET /api/members': PEOPLE,
@@ -186,7 +186,11 @@ test('the members panel: someone else can be removed, and an agent joins only af
   f.button('Add Forge agent').click();
   const second = () => f.window.document.querySelector('[data-testid="agent-space-add-disclosure"]');
   await f.until(second, 'what it may do');
-  assert.match(second().textContent, /Can auto-run low-risk actions.*Unhealthy/s);
+  const question = second().closest('[role="dialog"]');
+  assert.equal(f.window.document.getElementById(question.getAttribute('aria-labelledby')).textContent, 'Add Forge to #launch?');
+  assert.match(second().textContent, /Forge will be able to read the messages in #launch and to write there\. It answers when someone who may use it mentions it\./);
+  assert.match(second().textContent, /It is stopped now, so it will not answer yet\./);
+  assert.doesNotMatch(question.textContent, /granted|fetch_unread|Certification|Trust|heartbeat|MCP|Unhealthy|Unknown|Never/i, 'nothing is said to be done before it is, and nothing from the inside');
   f.window.document.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await f.until(() => !second(), 'Escape closes that one alone');
   assert.equal(f.named(), 'Members');

@@ -7,11 +7,12 @@ import { useChatContext } from '@/lib/chat-context';
 import { getSocket } from '@/lib/socket';
 import { leaveSpacePath, onMemberJoined } from '@/lib/public-spaces';
 import { useAuth } from '@/lib/auth-context';
-import { X, Plus, UserMinus, Search, Users, ShieldCheck, Activity, LogOut } from 'lucide-react';
+import { X, Plus, UserMinus, Search, Users, LogOut } from 'lucide-react';
 import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { PersonAvatar } from './person-avatar';
 import { useAgentStates } from '@/hooks/use-agent-states';
+import { agentStateLabel, type AgentStateFacts } from '@/lib/agent-state';
 import { CreateDmModal } from './create-dm-modal';
 import { ChatLoadError } from './chat-load-error';
 import ConfirmDialog from './confirm-dialog';
@@ -25,24 +26,6 @@ type Member = {
   kind?: 'human' | 'agent' | 'system';
   status_emoji?: string | null;
   status_text?: string | null;
-};
-
-type AgentEmployeeMeta = {
-  id: string;
-  user_id: string;
-  name: string;
-  slug: string;
-  runtime_kind?: string | null;
-  trust_level?: 'conservative' | 'standard' | 'autonomous';
-  wake_mode?: string | null;
-  certification_status?: string | null;
-  is_active?: boolean;
-  unhealthy?: boolean;
-  last_heartbeat_at?: string | null;
-  last_mcp_call_at?: string | null;
-  max_daily_actions?: number | null;
-  daily_action_count?: number | null;
-  job_title?: string | null;
 };
 
 type Props = {
@@ -60,32 +43,6 @@ type Props = {
   /** Called after this panel adds or removes someone, so the header can read the count again. */
   onMembersChanged?: () => void;
 };
-
-function titleCase(value: string | null | undefined) {
-  if (!value) return 'Unknown';
-  return value
-    .replace(/[_-]+/g, ' ')
-    .replace(/\b\w/g, (char) => char.toUpperCase());
-}
-
-function relativeTime(value: string | null | undefined) {
-  if (!value) return 'Never';
-  const time = new Date(value).getTime();
-  if (!Number.isFinite(time)) return 'Unknown';
-  const diffMs = Date.now() - time;
-  const mins = Math.max(0, Math.round(diffMs / 60_000));
-  if (mins < 1) return 'Just now';
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.round(mins / 60);
-  if (hours < 48) return `${hours}h ago`;
-  return `${Math.round(hours / 24)}d ago`;
-}
-
-function trustDescription(trustLevel: AgentEmployeeMeta['trust_level']) {
-  if (trustLevel === 'autonomous') return 'Can auto-run approved workspace actions; destructive/admin actions still require review.';
-  if (trustLevel === 'standard') return 'Can auto-run low-risk actions; higher-impact writes require approval.';
-  return 'Most writes queue for human approval before execution.';
-}
 
 function renderPickerRow(
   member: Member,
@@ -123,7 +80,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
   const [members, setMembers] = useState<Member[]>([]);
   const agentStates = useAgentStates(members.some((member) => member.kind === 'agent' && member.id !== deftyUserId));
   const [allMembers, setAllMembers] = useState<Member[]>([]);
-  const [agentEmployees, setAgentEmployees] = useState<AgentEmployeeMeta[]>([]);
+  const [agentEmployees, setAgentEmployees] = useState<Array<AgentStateFacts & { user_id: string }>>([]);
   const [agentDisclosure, setAgentDisclosure] = useState<{ member: Member; error?: string } | null>(null);
   const pendingAgent = agentDisclosure?.member;
   const [search, setSearch] = useState('');
@@ -164,7 +121,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
       const [membersRes, allRes, agentRes] = await Promise.all([
         api.get(`/api/spaces/${spaceId}/members`).catch(() => null),
         api.get('/api/members').catch(() => null),
-        api.get('/api/agent-employees?expand=stats').catch(() => null),
+        api.get('/api/agent-employees').catch(() => null),
       ]);
       const [nextMembers, nextAll, nextAgents] = await Promise.all([
         membersRes?.ok ? membersRes.json() : null,
@@ -244,15 +201,8 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
     .sort((a, b) => searchScore(a) - searchScore(b) || (a.name ?? '').localeCompare(b.name ?? ''));
   const filteredHumans = filtered.filter(m => m.kind !== 'agent' && m.kind !== 'system');
   const filteredAgents = filtered.filter(m => m.kind === 'agent' || m.kind === 'system');
-  const agentByUserId = new Map(agentEmployees.map((agent) => [agent.user_id, agent]));
-  const pendingAgentMeta = pendingAgent ? agentByUserId.get(pendingAgent.id) : undefined;
-  const pendingAgentStatus = !pendingAgentMeta
-    ? 'Unknown'
-    : pendingAgentMeta.unhealthy
-      ? 'Unhealthy'
-      : pendingAgentMeta.is_active === false
-        ? 'Paused'
-        : 'Active';
+  const pendingAgentRow = pendingAgent && agentEmployees.find((agent) => agent.user_id === pendingAgent.id);
+  const pendingAgentState = pendingAgentRow ? agentStateLabel(pendingAgentRow) : null;
 
   const addMember = async (userId: string) => {
     const showError = (message: string) => {
@@ -465,8 +415,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
     {pendingAgent && (
       <AppDialog
         onClose={closeDisclosure}
-        title={`Add ${pendingAgent.name} to #${spaceName}`}
-        description="This gives the agent workspace access inside this space."
+        title={`Add ${pendingAgent.name} to #${spaceName}?`}
         width={440}
         footer={(
           <div className="space-y-3">
@@ -497,38 +446,14 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
             <span className="min-w-0 truncate text-[14px] font-semibold" style={{ color: 'var(--on-surface)' }}>{pendingAgent.name}</span>
             {pendingAgent.kind !== 'system' && <AIBadge />}
           </div>
-          <div className="rounded-[var(--radius-lg)] border p-3" style={{ background: 'var(--surface-container-low)', borderColor: 'var(--ghost-border)' }}>
-            <div className="mb-2 flex items-center gap-2">
-              <ShieldCheck size={16} strokeWidth={1.5} aria-hidden="true" style={{ color: 'var(--on-surface-variant)' }} />
-              <p className="font-semibold" style={{ color: 'var(--on-surface)' }}>Access granted</p>
-            </div>
-            <ul className="space-y-1.5" style={{ color: 'var(--on-surface-variant)' }}>
-              <li>Can read unread and ambient messages in #{spaceName} through fetch_unread.</li>
-              <li>Can use Deft wiki and platform context available to this org.</li>
-              <li>{trustDescription(pendingAgentMeta?.trust_level)}</li>
-            </ul>
-          </div>
-
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-2">
-            {([
-              ['Runtime', titleCase(pendingAgentMeta?.runtime_kind)],
-              ['Trust', titleCase(pendingAgentMeta?.trust_level)],
-              ['Status', pendingAgentStatus],
-              ['Certification', titleCase(pendingAgentMeta?.certification_status)],
-            ] as const).map(([label, value]) => (
-              <div key={label} className="min-w-0">
-                <dt className="deft-label">{label}</dt>
-                <dd className="truncate font-medium" style={{ color: label === 'Status' && pendingAgentMeta?.unhealthy ? 'var(--status-blocked-fg)' : 'var(--on-surface)' }}>{value}</dd>
-              </div>
-            ))}
-          </dl>
-
-          <p className="flex items-center gap-2" style={{ color: 'var(--outline)' }}>
-            <Activity size={14} strokeWidth={1.5} aria-hidden="true" className="flex-shrink-0" />
-            <span className="min-w-0 truncate">
-              Last MCP call {relativeTime(pendingAgentMeta?.last_mcp_call_at)} / heartbeat {relativeTime(pendingAgentMeta?.last_heartbeat_at)}
-            </span>
+          <p style={{ color: 'var(--on-surface-variant)' }}>
+            {pendingAgent.name} will be able to read the messages in #{spaceName} and to write there. It answers when someone who may use it mentions it.
           </p>
+          {pendingAgentState && (
+            <p style={{ color: 'var(--on-surface)' }}>
+              {pendingAgentState === 'Over budget' ? 'It is over its budget for today' : `It is ${pendingAgentState.toLowerCase()} now`}, so it will not answer yet.
+            </p>
+          )}
         </div>
       </AppDialog>
     )}
