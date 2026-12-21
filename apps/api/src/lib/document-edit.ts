@@ -88,7 +88,7 @@ import { documentRoleFor, roleAtLeast } from './document-access.js';
 import { createVersionInTx, isGuest, withAutomaticVersionsPaused } from './document-versions.js';
 import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused, writeDocument } from './document-writer.js';
-import { EDIT_TOTAL_CELLS, updateBlock } from './document-edit-text.js';
+import { EDIT_TOTAL_CELLS, planBlock, updateBlock } from './document-edit-text.js';
 import { imageFileIds, replaceImagesExcept } from './document-images.js';
 import { linkToolImagesInTx, toolImages, withInferredImageFileIds } from './note-tool-images.js';
 import { isSheetEditDetails, undoSheetDocumentEdit } from './sheet-edit.js';
@@ -380,37 +380,51 @@ function replaceBlock(doc: Y.Doc, fragment: Y.XmlFragment, at: number, node: JSO
   if (current instanceof Y.XmlElement && current.nodeName === node.type) {
     updateBlock(doc, current, node, budget);
   } else {
+    const added = elementFor(node);
     fragment.delete(at, 1);
-    fragment.insert(at, [elementFor(node)]);
+    fragment.insert(at, [added]);
   }
 }
 
-/** Apply only the changed blocks, placing additions after their predecessor in `next`. */
+/**
+ * Both edit paths supply the complete next document, with surviving blocks in
+ * their original order. Delete from the end, then additions have their final
+ * indexes. Build every changed node before the transaction can publish a write.
+ */
 export function applyToFragment(doc: Y.Doc, next: JSONContent, changedBlockIds: string[]): void {
   const fragment = doc.getXmlFragment(DOCUMENT_FRAGMENT);
   const blocks = next.content ?? [];
-  const kept = new Set(blocks.map(idOf));
   const changed = new Set(changedBlockIds);
+  const kept = new Set(blocks.map(idOf));
+  const current = new Map<string, Y.XmlElement>();
+  const removed: number[] = [];
+  fragment.toArray().forEach((child, at) => {
+    if (!(child instanceof Y.XmlElement)) return;
+    const id = child.getAttribute('id');
+    if (!id || !changed.has(id)) return;
+    if (kept.has(id)) current.set(id, child);
+    else removed.push(at);
+  });
+
   const budget = { cells: EDIT_TOTAL_CELLS };
+  const writes: Array<() => void> = [];
+  blocks.forEach((node, at) => {
+    const id = idOf(node);
+    if (!id || !changed.has(id)) return;
+    const live = current.get(id);
+    if (live && live.nodeName === node.type) {
+      writes.push(planBlock(doc, live, node, budget));
+    } else {
+      const added = elementFor(node);
+      writes.push(() => {
+        if (live) fragment.delete(at, 1);
+        fragment.insert(at, [added]);
+      });
+    }
+  });
   doc.transact(() => {
-    for (const id of changedBlockIds) {
-      if (kept.has(id)) continue;
-      const at = indexById(fragment, id);
-      if (at >= 0) fragment.delete(at, 1);
-    }
-    let previous: string | null = null;
-    for (const node of blocks) {
-      const id = idOf(node)!;
-      if (changed.has(id)) {
-        const at = indexById(fragment, id);
-        if (at >= 0) {
-          replaceBlock(doc, fragment, at, node, budget);
-        } else {
-          fragment.insert(previous === null ? 0 : indexById(fragment, previous) + 1, [elementFor(node)]);
-        }
-      }
-      previous = id;
-    }
+    for (let i = removed.length - 1; i >= 0; i--) fragment.delete(removed[i]!, 1);
+    for (const write of writes) write();
   });
 }
 

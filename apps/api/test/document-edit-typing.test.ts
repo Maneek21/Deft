@@ -268,6 +268,32 @@ for (const [oldWords, newWords] of [
   });
 }
 
+test('invalid content neither changes the live document nor sends updates, even in the last block', () => {
+  for (const bad of [
+    { type: 'text', text: 'Edited', marks: [{ type: 'unknownMark' }] },
+    { type: 'unknownInline' },
+    { type: 'text', text: '' },
+  ]) {
+    const doc = documentWith('Original');
+    try {
+      const original = Y.encodeStateAsUpdate(doc);
+      let updates = 0;
+      doc.on('update', () => updates++);
+      const block = { type: 'paragraph', attrs: { id: 'intro' }, content: [{ type: 'text', text: 'Changed' }, bad] };
+      const first = { type: 'paragraph', attrs: { id: 'first' }, content: [{ type: 'text', text: 'Inserted' }] };
+      const live = fragment(doc).get(0) as Y.XmlElement;
+      assert.throws(() => updateBlock(doc, live, block, { cells: 1_000_000 }), RangeError);
+      assert.equal(updates, 0);
+      assert.throws(() => applyToFragment(doc, { type: 'doc', content: [first, block] }, ['first', 'intro']), RangeError);
+      assert.equal(updates, 0);
+      assert.deepEqual(Y.encodeStateAsUpdate(doc), original);
+      assert.equal(text(doc), 'Original');
+    } finally {
+      doc.destroy();
+    }
+  }
+});
+
 test('an edited paragraph follows a new sibling when the next paragraph is unchanged', () => {
   const doc = jsonToYDoc(nestedDocument('blockquote', ['Keep this line', 'Second line'], true));
   try {
@@ -279,6 +305,32 @@ test('an edited paragraph follows a new sibling when the next paragraph is uncha
     const position = Y.createAbsolutePositionFromRelativePosition(cursor, doc);
     assert.ok(position && position.type === first!.get(0));
     assert.equal(position.index, 5);
+  } finally {
+    doc.destroy();
+  }
+});
+
+test('a batch can remove, insert, change type and edit while keeping the other blocks', () => {
+  const initial = markdownToJson('Delete\n\nKeep\n\nHeading\n\nEdit\n\nRemove');
+  initial.content!.forEach((node, index) => { node.attrs = { id: 'p' + index }; });
+  const doc = jsonToYDoc(initial);
+  try {
+    const before = fragment(doc).toArray();
+    const next = applyOpsToJson(initial, [
+      { op: 'delete', block_id: 'p4' },
+      { op: 'replace', block_id: 'p2', markdown: '## Title' },
+      { op: 'insert_after', block_id: 'p1', markdown: 'First\n\nSecond' },
+      { op: 'replace', block_id: 'p3', markdown: 'Edited' },
+      { op: 'delete', block_id: 'p0' },
+    ]);
+    applyToFragment(doc, next.json, next.changedBlockIds);
+    const expected = jsonToYDoc(next.json);
+    try {
+      assert.deepEqual(yDocToJson(doc), yDocToJson(expected));
+      assert.ok(fragment(doc).get(0) === before[1] && fragment(doc).get(4) === before[3]);
+    } finally {
+      expected.destroy();
+    }
   } finally {
     doc.destroy();
   }
