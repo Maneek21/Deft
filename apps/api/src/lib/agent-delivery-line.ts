@@ -9,6 +9,7 @@
 import { isConversationMessageSql } from './thread-turns.js';
 import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelEvents, messages, notifications, users } from '@deft/db/schema';
+import { STILL_RUNNING_MS } from './agent-personal-program.js';
 import { acceptedAutonomousEventSql } from './agent-work-lease.js';
 import { dailyLimitLine, tellAgentAdmins } from './agent-daily-limit.js';
 import { db } from './db.js';
@@ -34,7 +35,7 @@ export function deliveryLine(agent: string, state: DeliveryState, place: AnswerP
 }
 
 /** A program that is running asks for work every second, and at most every 30 while it cannot reach Deft. */
-export const RUNNING_MS = 45_000;
+export const RUNNING_MS = STILL_RUNNING_MS;
 /** A client without such a program only calls when someone uses it, or on a schedule of its own. */
 const CHECKS_IN_MS = 60 * 60_000;
 const ADMIN_OFFLINE_MS = 180_000;
