@@ -11,7 +11,8 @@ import { projectAliasColumns, visibleProjectSql } from '../../../project-visibil
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../../../saved-view-visibility.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../../../task-parent-projection.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
-import { createTaskBundle, type TaskBundleSubtaskInput } from '../../../task-bundle.js';
+import { createTaskBundle, type CreatedTaskSummary, type TaskBundleSubtaskInput } from '../../../task-bundle.js';
+import { taskDispatchNotice } from '../../../agent-access-hint.js';
 import { inDeletedProject, PROJECT_DELETED } from '../../../deleted-project.js';
 import { bulkUpdateTasks, BulkTaskUpdateError, bulkTaskUpdateSchema } from '../../../task-bulk-update.js';
 import { isTaskStatus, taskPriorityError, type TaskStatus } from '../../../task-priority.js';
@@ -316,6 +317,13 @@ type HumanTaskCreateArgs = {
   idempotency_key?: string;
 };
 
+/** An assignment stands even if the agent cannot start. Tell only the person assigning it. */
+async function dispatchAssignment(params: Parameters<typeof dispatchAgentEmployeeTask>[0]) {
+  const result = await dispatchAgentEmployeeTask(params);
+  const notice = await taskDispatchNotice(result, params);
+  return notice ? { agent_dispatch_notice: notice } : {};
+}
+
 export async function humanTaskCreate(args: HumanTaskCreateArgs, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:tasks');
   if (scopeError) return scopeError;
@@ -372,24 +380,23 @@ export async function humanTaskCreate(args: HumanTaskCreateArgs, ctx: HumanToolC
       const msg = err instanceof Error ? err.message : String(err);
       return errorResult(msg);
     }
-    const task = bundle.parent;
-    for (const assignedTask of bundle.allTasks) {
-      if (!assignedTask.assignee_id) continue;
-      await dispatchAgentEmployeeTask({
-        taskId: assignedTask.id,
+    const forSender = async ({ assignment_revision_id, ...task }: CreatedTaskSummary) => {
+      if (!task.assignee_id) return task;
+      const notice = await dispatchAssignment({
+        taskId: task.id,
         orgId: ctx.org_id,
-        assigneeUserId: assignedTask.assignee_id,
+        assigneeUserId: task.assignee_id,
         assignedBy: ctx.user_id,
         persistedRevision: true,
-        ...(assignedTask.assignment_revision_id
-          ? { assignmentRevisionId: assignedTask.assignment_revision_id }
-          : {}),
+        ...(assignment_revision_id ? { assignmentRevisionId: assignment_revision_id } : {}),
       });
-    }
-    const { assignment_revision_id: _parentRev, ...publicTask } = task;
-    const publicSubtasks = bundle.subtasks.map(({ assignment_revision_id: _subRev, ...rest }) => rest);
+      return { ...task, ...notice };
+    };
+    const task = await forSender(bundle.parent);
+    const publicSubtasks = [];
+    for (const subtask of bundle.subtasks) publicSubtasks.push(await forSender(subtask));
     return textResult({
-      ...publicTask,
+      ...task,
       task_key: taskReference(project.prefix, task.number ?? null),
       project_name: project.name,
       assignee_name: assigneeResult.user?.name ?? null,
@@ -589,8 +596,8 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
         actorUserId: ctx.user_id,
       });
     }
-    if (assigneeChanged && task.assignee_id) {
-      await dispatchAgentEmployeeTask({
+    const notice = assigneeChanged && task.assignee_id
+      ? await dispatchAssignment({
         taskId: task.id,
         orgId: ctx.org_id,
         assigneeUserId: task.assignee_id,
@@ -598,8 +605,8 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
         ...(nextAssignmentRevisionId
           ? { assignmentRevisionId: nextAssignmentRevisionId, persistedRevision: true }
           : {}),
-      });
-    }
+      })
+      : {};
     if (!assigneeChanged && statusChanged && committedNextStatus) {
       await publishTaskChannelEventForAssignee({
         orgId: ctx.org_id,
@@ -614,7 +621,7 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
       const { emitOrgTaskEvent } = await import('../../../../socket.js');
       emitOrgTaskEvent(ctx.org_id, 'task:description_changed', { id: task.id, project_id: task.project_id });
     }
-    return textResult(await withoutHiddenParent(task, ctx.org_id, ctx.user_id));
+    return textResult({ ...(await withoutHiddenParent(task, ctx.org_id, ctx.user_id)), ...notice });
   });
 }
 

@@ -399,6 +399,28 @@ test('a private task assignment notice goes only to the sender, including on a c
   }
 });
 
+test('a personal app reports the page’s private task notice for each assignment and reassignment', options, async () => {
+  const { humanTaskCreate, humanTaskUpdate } = await import('../src/lib/mcp-tools/human/domains/tasks.js');
+  const ctx = appUser(omar);
+  const before = await events();
+  const made = appResult(await humanTaskCreate({
+    title: 'Check the plan', project_id: project, assignee_id: robin,
+    subtasks: [{ title: 'Check the date', assignee_id: scout }], idempotency_key: randomUUID(),
+  }, ctx));
+  assert.equal(made.assignee_id, robin);
+  assert.deepEqual(made.agent_dispatch_notice, { queued: false, reason: 'invoke_not_allowed', message: ROBIN });
+  assert.equal(made.subtasks[0].agent_dispatch_notice.message, 'Scout won’t respond. Ask Alex for access.');
+  const assign = async (assignee_id: string) => appResult(await humanTaskUpdate({
+    task_id: made.id, patch: { assignee_id }, idempotency_key: randomUUID(),
+  }, ctx));
+  const moved = await assign(scout);
+  assert.equal(moved.assignee_id, scout);
+  assert.deepEqual(moved.agent_dispatch_notice, made.subtasks[0].agent_dispatch_notice);
+  assert.equal((await assign(scout)).agent_dispatch_notice, undefined);
+  assert.equal((await assign(dana)).agent_dispatch_notice, undefined);
+  assert.equal(await events(), before);
+});
+
 test('secondary assignees follow the same access rule and say whom to ask', options, async () => {
   const task = (await call(omar, 'POST', '/api/tasks', { title: 'Share the work', project_id: project })).json;
   const add = (user_id: string) => call(omar, 'POST', `/api/tasks/${task.id}/assignees`, { user_id });
