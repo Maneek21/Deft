@@ -997,8 +997,9 @@ test('resolved message destinations must be readable even beside a visible targe
   const answer = await call('request_human_approval', { action: 'send_message', summary: 'Post here', params });
   assert.equal(answer.isError, false, answer.text);
   const [queued] = (await db.execute(sql`SELECT params FROM agent_actions WHERE org_id = ${orgId} AND id = ${JSON.parse(answer.text).action_id}`)).rows;
-  assert.deepEqual(queued?.params && (queued.params as typeof params).target, target);
-  assert.ok(!JSON.stringify(queued?.params).includes(membersRoom));
+  assert.ok(queued);
+  assert.deepEqual((queued.params as typeof params).target, target);
+  assert.ok(!JSON.stringify(queued.params).includes(membersRoom));
 });
 
 test('document creation retries stay in the conversation and recheck the created document', options, async () => {
@@ -1011,7 +1012,8 @@ test('document creation retries stay in the conversation and recheck the created
     return JSON.parse(answer.text);
   };
   const original = await create(record.hidden.drive);
-  const oldKey = createHash('sha256').update([orgId, employeeId, key].join('\\0')).digest('hex');
+  assert.ok(original.approval_id, 'the conservative employee queues document creation');
+  const oldKey = createHash('sha256').update([orgId, employeeId, key].join('\u0000')).digest('hex');
   const [stored] = (await db.execute(sql`SELECT runtime_request_key FROM agent_actions WHERE org_id = ${orgId} AND id = ${original.approval_id}`)).rows;
   assert.equal(stored?.runtime_request_key, `document-create:${oldKey}`);
   const owner = await request({ room: ownerDm });

@@ -59,6 +59,8 @@ test('approval parameters leave server-resolved fields to the server', async () 
   assert.deepEqual(message, { ok: true, action: 'send_message', params: { target, content: 'Hello', caller_employee_slug: 'agent' } });
   const stored = normalizeMcpApprovalAction('send_message', { resolved_space_id: 'dm', target: { user_id: 'sam' } }, 'agent', 'stored');
   assert.ok(stored.ok && stored.params.resolved_space_id === 'dm');
+  const legacy = normalizeMcpApprovalAction('send_message', { ...supplied, target, requested_by_agent: 'agent' }, 'agent', 'stored');
+  assert.ok(legacy.ok && !('resolved_space_id' in legacy.params));
   const comment = normalizeMcpApprovalAction('add_task_comment', { ...supplied, task_id: 'visible', comment: 'Update' }, 'agent');
   assert.deepEqual(comment, { ok: true, action: 'task_update', params: {
     task_id: 'visible', patch: { comment: 'Update' }, caller_employee_slug: 'agent',
