@@ -72,7 +72,7 @@ export async function roomWriteRefusal(tool: string, args: Record<string, unknow
       if (room.lookups !== 'all' && !drive && !id(args.parent_document_id)) {
         const choices = (await openDrivesForAgent(audience.askerId, ctx.org_id, audience))
           .filter(row => row.kind !== 'personal' && (row.role === 'edit' || row.role === 'full'));
-        if (choices.length === 0) return 'No shared drive is available for this document.';
+        if (choices.length === 0) return 'Give me edit access to a shared drive everyone in this conversation can open.';
         if (choices.length !== 1) return `Choose a shared drive from ${choices.map(row => row.name).join(', ')}.`;
         args.drive_id = choices[0]!.id;
       }
@@ -93,7 +93,7 @@ export async function roomWriteRefusal(tool: string, args: Record<string, unknow
   const recipient = id(target.user_id ?? args.user_id);
   if (recipient && (tool === 'send_message' || tool === 'document_send')
     && (!audience.readerIds.length || audience.readerIds.some(reader => reader !== recipient && reader !== audience.askerId))) {
-    return 'Room not found';
+    return 'I can reply here or write to them from a direct message with my owner.';
   }
   return null;
 }

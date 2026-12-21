@@ -1145,3 +1145,20 @@ test('ambiguous assignees name only the matches every reader can see', options, 
     await db.execute(sql`UPDATE users SET name = 'Gail' WHERE id = ${gail}`);
   }
 });
+
+test('team room sends suggest a permitted way to reply privately', options, async () => {
+  await fresh();
+  await request({ room: membersRoom });
+  const target = { user_id: sam };
+  for (const tool of ['send_message', 'document_send']) {
+    const answer = await call(tool, { target, content: 'Hello', source_message_id: record.visible.message });
+    assert.ok(answer.isError && answer.text.includes('reply here') && answer.text.includes('direct message with my owner'), answer.text);
+  }
+});
+
+test('missing shared drive access explains how to allow document creation', options, async () => {
+  await fresh();
+  await request({ room: membersRoom });
+  const answer = await call('document_create', { title: 'Notes' });
+  assert.ok(answer.isError && answer.text.includes('edit access') && answer.text.includes('shared drive'), answer.text);
+});
