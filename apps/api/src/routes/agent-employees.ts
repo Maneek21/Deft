@@ -2962,6 +2962,12 @@ agentEmployeeRoutes.post('/:id/pause', async (c) => {
     // needs an active employee): the access-loss path, rule C3.
     const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
       await tx.update(agentEmployees).set({ is_active: false }).where(eq(agentEmployees.id, id));
+      // A paused employee is refused before /reply can release its delivery.
+      await tx.update(agentChannelEvents).set({
+        status: 'pending', acked_at: null, claim_owner: null, claim_token: null, claimed_at: null, lease_expires_at: null,
+      }).where(and(eq(agentChannelEvents.org_id, user.org_id), eq(agentChannelEvents.agent_employee_id, id),
+        inArray(agentChannelEvents.status, ['delivered', 'running', 'approval_pending', 'acknowledged']),
+        sql`kind <> 'certification.challenge' AND NOT (payload ? 'manual_answer_id')`));
       return accessLossInTx(tx, { orgId: user.org_id, userIds: [existing.user_id] });
     });
     if (!managed.ok) return managementRefused(c, managed);

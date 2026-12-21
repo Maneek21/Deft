@@ -1641,6 +1641,13 @@ agentChannelRoutes.post('/reply', async (c) => {
   const effectiveThreadId = existingAttempt && autonomousReply && attemptCanReconcile(existingAttempt)
     ? executionThreadOf(attemptRequestOf(existingAttempt))
     : parentId;
+  // A refused reply returns this delivery only. A newer worker keeps its claim.
+  const releaseLease = (tx: DbTransaction) => tx.update(agentChannelEvents).set({
+    status: 'pending', acked_at: null, claim_owner: null, claim_token: null, claimed_at: null, lease_expires_at: null,
+  }).where(and(eq(agentChannelEvents.id, event.id), eq(agentChannelEvents.org_id, principal.org_id),
+    eq(agentChannelEvents.agent_employee_id, principal.employee_id),
+    autonomousReply ? sql`status = 'acknowledged' AND claim_token IS NULL AND delivery_count = ${event.delivery_count}`
+      : eq(agentChannelEvents.claim_token, parsed.data.claim_token!)));
   if (chatReply && replyWillExecute) {
     if (!(await employeeCanAccessSpace(principal.employee_id, principal.org_id, event.space_id!))) {
       return errorResponse(c, 403, 'FORBIDDEN', 'This agent employee cannot post in the channel event space');
@@ -1653,7 +1660,13 @@ agentChannelRoutes.post('/reply', async (c) => {
       employeeId: principal.employee_id,
       parentId: effectiveThreadId,
     });
-    if (!guard.ok) return errorResponse(c, guard.status, guard.code, guard.message);
+    if (!guard.ok) {
+      if (guard.code === 'EMPLOYEE_INACTIVE' || guard.code === 'EMPLOYEE_UNHEALTHY') {
+        await db.transaction(releaseLease);
+        await sayWhereItStands(event.id);
+      }
+      return errorResponse(c, guard.status, guard.code, guard.message);
+    }
   }
   if (supervisedTaskReply && replyWillExecute) {
     if (!employeeUserId) {
@@ -1951,22 +1964,17 @@ agentChannelRoutes.post('/reply', async (c) => {
           status: priorAttempt.status, request_json: priorAttempt.request_json,
           response_json: priorAttempt.response_json, error: priorAttempt.error, updated_at: priorAttempt.updated_at,
         }).where(ownClaim);
-      // A refused answer ends this lease. Leave a newer worker's claim alone.
-      if (held && released.rowCount) await tx.update(agentChannelEvents).set({
-        status: 'pending', acked_at: null, claim_owner: null, claim_token: null, claimed_at: null, lease_expires_at: null,
-      }).where(and(eq(agentChannelEvents.id, event.id), eq(agentChannelEvents.org_id, principal.org_id),
-        eq(agentChannelEvents.agent_employee_id, principal.employee_id),
-        autonomousReply ? sql`status = 'acknowledged' AND claim_token IS NULL` : eq(agentChannelEvents.claim_token, parsed.data.claim_token!)));
+      if (held && released.rowCount) await releaseLease(tx);
     });
     if (taskReply || documentCommentReply) {
       const tool = taskReply ? 'task_update' : 'document_comment';
       const policy = await getActiveAgentToolPolicy(principal.org_id, principal.employee_id);
       if (!policy) {
-        await releaseClaim();
+        await releaseClaim(true);
         return errorResponse(c, 403, 'EMPLOYEE_INACTIVE', 'Agent employee is inactive or unavailable');
       }
       if (policy.unhealthy) {
-        await releaseClaim();
+        await releaseClaim(true);
         return errorResponse(c, 409, 'EMPLOYEE_UNHEALTHY', stoppedAgentMessage(policy.unhealthyReason));
       }
       if (isAgentToolDisabled(policy.disabledTools, tool)) {
@@ -1992,7 +2000,7 @@ agentChannelRoutes.post('/reply', async (c) => {
       return errorResponse(c, 409, 'REPLY_ATTEMPT_RECLAIMED', 'The reply attempt was reclaimed before this handler could charge it');
     }
     if (!charge.ok) {
-      await releaseClaim(charge.code === 'DAILY_ACTION_LIMIT');
+      await releaseClaim(charge.code === 'DAILY_ACTION_LIMIT' || charge.code === 'EMPLOYEE_UNHEALTHY' || charge.code === 'EMPLOYEE_INACTIVE');
       if (chatReply) await sayWhereItStands(event.id);
       return errorResponse(c, charge.status, charge.code, charge.message);
     }

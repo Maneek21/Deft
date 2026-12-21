@@ -3719,9 +3719,14 @@ test('task and document channel replies refuse disabled, unhealthy and over-budg
       // Work is only handed out while the agent has actions left for the day.
       await db.update(agentEmployees).set({ disabled_tools: [], unhealthy: false, daily_action_count: 0, max_daily_actions: 1 })
         .where(eq(agentEmployees.id, employeeId));
-      const claim = await claimUnifiedWorkLease({ orgId, employeeId, eventId: event.id, workerId: 'guard-test' });
+      let claim = await claimUnifiedWorkLease({ orgId, employeeId, eventId: event.id, workerId: 'guard-test' });
       assert.ok(claim.ok);
       for (const code of ['TOOL_DISABLED', 'EMPLOYEE_UNHEALTHY', 'DAILY_ACTION_LIMIT']) {
+        if (code === 'DAILY_ACTION_LIMIT') {
+          await db.update(agentEmployees).set({ unhealthy: false }).where(eq(agentEmployees.id, employeeId));
+          claim = await claimUnifiedWorkLease({ orgId, employeeId, eventId: event.id, workerId: 'after-restart' });
+          assert.ok(claim.ok, 'a stopped reply releases the claim');
+        }
         const count = code === 'DAILY_ACTION_LIMIT' ? 1 : 0;
         await db.update(agentEmployees).set({ disabled_tools: code === 'TOOL_DISABLED' ? [tool] : [],
           unhealthy: code === 'EMPLOYEE_UNHEALTHY', daily_action_count: count, max_daily_actions: 1 })

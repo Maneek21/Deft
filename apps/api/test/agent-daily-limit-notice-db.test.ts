@@ -310,6 +310,31 @@ test('an agent under its limit, and one that was stopped, are not said to be at 
   assert.equal((await limitNotices()).length, 0);
 });
 
+for (const state of ['paused', 'stopped']) {
+  test(`a refused reply from a ${state} agent returns the question before its lease expires`, async () => {
+    const asked = await say('@robin ready?');
+    await mention(asked);
+    const first = await claim(asked);
+    const change = async (hold: boolean) => {
+      if (state === 'stopped') {
+        await setAgent({ unhealthy: hold });
+      } else {
+        const res = await app.request(`/employees/${employeeId}/${hold ? 'pause' : 'resume'}`, { method: 'POST' });
+        assert.equal(res.status, 200, await res.text());
+      }
+    };
+    await change(true);
+    const refused = await answer(first, 'Not sent');
+    await change(false);
+    assert.equal(refused.status, state === 'stopped' ? 409 : 403);
+    const fresh = await claim(asked);
+    assert.notEqual(fresh.claim_token, first.claim_token);
+    assert.equal((await answer(first, 'Old reply')).status, 409);
+    assert.equal((await answer(fresh, 'Yes.')).status, 200);
+    assert.equal(await used(), 1);
+  });
+}
+
 test('a stopped agent receives a waiting question once after restart', async () => {
   await setAgent({ unhealthy: true, unhealthy_reason: 'repeated answers' });
   const asked = await say('@robin are you there?');
