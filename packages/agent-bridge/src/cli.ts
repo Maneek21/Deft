@@ -149,14 +149,15 @@ export async function runCli(
   if (cliKind) {
     try {
       const connected = await client.connect({ signal: io.signal });
+      const serverOwnerUserId = connected.employee?.owner_user_id?.trim() || null;
       const envOwnerOverride = env.DEFT_OWNER_USER_ID?.trim() || null;
-      if (connected.employee?.owner_user_id) {
-        if (envOwnerOverride && envOwnerOverride !== connected.employee.owner_user_id) {
+      if (serverOwnerUserId) {
+        if (envOwnerOverride && envOwnerOverride !== serverOwnerUserId) {
           safeStderr(
             'Warning: server /connect owner_user_id differs from DEFT_OWNER_USER_ID; using server owner_user_id.',
           );
         }
-        connectedOwnerUserId = connected.employee.owner_user_id;
+        connectedOwnerUserId = serverOwnerUserId;
       }
       connectedIdentity = {
         slug: connected.employee?.slug ?? null,
@@ -208,6 +209,7 @@ export async function runCli(
         claudeAllowedTools: env.DEFT_CLAUDE_ALLOWED_TOOLS,
         env,
         spawnImpl: io.spawnImpl,
+        onNotice: (line) => safeStderr(`[deft-agent-bridge] ${line}`),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

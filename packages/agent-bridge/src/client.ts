@@ -231,6 +231,7 @@ export function redactSecrets(text: string, extraSecret?: string): string {
     'Bearer [REDACTED]',
   );
   output = output.replace(/\bdeft_(?:ch|mcp|emp|ag|pat)_[A-Za-z0-9_-]+/g, '[REDACTED]');
+  output = output.replace(/\bdeft_[0-9a-f]{32,}\b/gi, '[REDACTED]');
   return output;
 }
 

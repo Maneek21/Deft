@@ -18,12 +18,20 @@ export type CodexSandboxMode = 'read-only' | 'workspace-write';
 export type ClaudePermissionMode = 'default' | 'plan' | 'acceptEdits';
 
 export const DEFAULT_CLI_TIMEOUT_MS = 180_000;
+export const DEFAULT_CLOSE_GRACE_MS = 2_500;
 export const DEFAULT_CLAUDE_ALLOWED_TOOLS = 'mcp__deft__*';
 export const MAX_CLI_REPLY_CHARS = 15_500;
 export const MAX_CLI_PROMPT_CHARS = 15_500;
-const SAFE_MODEL_RE = /^[a-zA-Z0-9._:/-]{1,128}$/;
-const SAFE_ALLOWED_TOOLS_RE = /^[a-zA-Z0-9_*.,:\s/-]{1,512}$/;
-const CMD_UNSAFE_RE = /["%!^&|<>()\r\n]/;
+const SAFE_MODEL_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/;
+const SAFE_ALLOWED_TOOLS_RE = /^[a-zA-Z0-9_*][a-zA-Z0-9_*.,: /-]{0,511}$/;
+const CMD_UNSAFE_RE = /["%!^&|<>()\r\n]|\\$/;
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+const TERMINAL_TASK_STATUSES = new Set(['cancelled', 'done', 'completed']);
+const SECRET_ENV_KEYS = new Set([
+  'DEFT_CHANNEL_TOKEN',
+  'DEFT_MCP_TOKEN',
+  'DEFT_MCP_BEARER_TOKEN',
+]);
 
 export type SpawnLike = (
   command: string,
@@ -41,6 +49,7 @@ export interface PersonalCliRunnerOptions {
   model?: string;
   cwd?: string;
   timeoutMs?: number;
+  closeGraceMs?: number;
   mcpUrl?: string;
   mcpToken?: string;
   channelToken?: string;
@@ -49,6 +58,8 @@ export interface PersonalCliRunnerOptions {
   claudeAllowedTools?: string;
   env?: Readonly<Record<string, string | undefined>>;
   spawnImpl?: SpawnLike;
+  killProcessTreeImpl?: (pid: number, platform: NodeJS.Platform) => void;
+  onNotice?: (line: string) => void;
   platform?: NodeJS.Platform;
   /** Optional dynamic getter so connect() metadata updates the guard after worker startup. */
   getOwnerUserId?: () => string | null | undefined;
@@ -94,12 +105,29 @@ function validateMcpUrl(value: string): string {
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error('Invalid DEFT_MCP_URL: must be a valid http or https URL.');
+    throw new Error('Invalid DEFT_MCP_URL: must be a valid https or loopback http URL.');
   }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new Error('Invalid DEFT_MCP_URL: must use https or http.');
+  if (parsed.username || parsed.password) {
+    throw new Error('Invalid DEFT_MCP_URL: credential-bearing URLs are not allowed.');
   }
-  return parsed.toString();
+  if (parsed.protocol === 'https:') {
+    return parsed.toString();
+  }
+  if (parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+    return parsed.toString();
+  }
+  throw new Error('Invalid DEFT_MCP_URL: must use https (or http only for loopback hosts).');
+}
+
+function resolveAbsoluteCwd(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  const resolved = path.resolve(trimmed);
+  const root = path.parse(resolved).root;
+  if (resolved !== root) {
+    return resolved.replace(/[\\/]+$/, '');
+  }
+  return resolved;
 }
 
 export function resolveCliExecutable(
@@ -149,28 +177,21 @@ function stripHtmlTags(raw: string): string {
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
-    .replace(/&#39;/g, "'")
+    .replace(/&#39;/gi, "'")
     .replace(/&amp;/gi, '&')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-export function buildCliEventPrompt(
-  event: AgentChannelEvent,
-  identity: { employeeName?: string | null; employeeSlug?: string | null } = {},
-): string {
-  const label = identity.employeeName?.trim() || identity.employeeSlug?.trim() || 'Deft agent';
-  const rawBody = readStringField(event.payload, ['content', 'text', 'message', 'prompt', 'title', 'description']);
-  const body = stripHtmlTags(rawBody) || `(No text body in ${event.kind} event ${event.id})`;
-  const spaceHint = readStringField(event.payload, ['space_name', 'channel_name']);
-  const authorHint = readStringField(event.payload, ['author_name', 'sender_name', 'user_name']);
-  const metaParts = [
-    `Event: ${event.kind}`,
-    event.source_kind ? `Source: ${event.source_kind}` : null,
-    spaceHint ? `Space: ${spaceHint}` : null,
-    authorHint ? `From: ${authorHint}` : null,
-  ].filter(Boolean);
+type EventPromptDecision =
+  | { kind: 'prompt'; prompt: string }
+  | { kind: 'skip'; outcome: 'completed'; detail: string };
 
+function formatPromptWithHeader(
+  label: string,
+  metaParts: readonly string[],
+  body: string,
+): string {
   const header = [
     `You are replying in Deft as ${label} on behalf of your owner's personal CLI session.`,
     'Respond concisely with plain text or clean Markdown suitable for a chat thread reply. Do not wrap your reply in quotes or JSON.',
@@ -185,6 +206,182 @@ export function buildCliEventPrompt(
   return `${header}${clampText(body, budget)}`;
 }
 
+function resolveEventPrompt(
+  event: AgentChannelEvent,
+  identity: { employeeName?: string | null; employeeSlug?: string | null } = {},
+): EventPromptDecision {
+  const label = identity.employeeName?.trim() || identity.employeeSlug?.trim() || 'Deft agent';
+  const payload = event.payload;
+
+  if (event.kind === 'approval.resolved') {
+    return {
+      kind: 'skip',
+      outcome: 'completed',
+      detail: 'Acknowledged approval.resolved event without invoking local CLI.',
+    };
+  }
+
+  if (event.kind === 'task.status_changed') {
+    const newStatus = readStringField(payload, ['new_status', 'status']);
+    const normalizedNew = newStatus.toLowerCase();
+    if (TERMINAL_TASK_STATUSES.has(normalizedNew)) {
+      return {
+        kind: 'skip',
+        outcome: 'completed',
+        detail: `Acknowledged terminal task status (${normalizedNew}) without invoking local CLI.`,
+      };
+    }
+    const taskId = readStringField(payload, ['task_id']) || event.source_id?.trim() || event.id;
+    const taskKey = readStringField(payload, ['task_key']) || taskId;
+    const oldStatus = readStringField(payload, ['old_status']) || 'unknown';
+    const title = stripHtmlTags(readStringField(payload, ['title']));
+    const priority = readStringField(payload, ['priority']);
+    const description = stripHtmlTags(readStringField(payload, ['description']));
+    const lines = [
+      'A Deft task status changed.',
+      `Task: ${taskKey}`,
+      `Task ID: ${taskId}`,
+      title ? `Title: ${title}` : null,
+      `Status: ${oldStatus} -> ${newStatus || 'unknown'}`,
+      priority ? `Priority: ${priority}` : null,
+      description ? `Description:\n${description}` : null,
+    ].filter(Boolean);
+    return {
+      kind: 'prompt',
+      prompt: formatPromptWithHeader(label, [`Event: ${event.kind}`, 'Source: task'], lines.join('\n')),
+    };
+  }
+
+  if (event.kind === 'task.assigned') {
+    const taskId = readStringField(payload, ['task_id']) || event.source_id?.trim() || event.id;
+    const taskKey = readStringField(payload, ['task_key']) || taskId;
+    const title = stripHtmlTags(readStringField(payload, ['title']));
+    const description = stripHtmlTags(readStringField(payload, ['description']));
+    if (!title && !description) {
+      return {
+        kind: 'skip',
+        outcome: 'completed',
+        detail: `Skipped empty task.assigned event ${event.id} without invoking local CLI.`,
+      };
+    }
+    const status = readStringField(payload, ['status']) || 'todo';
+    const priority = readStringField(payload, ['priority']);
+    const lines = [
+      'A Deft task was assigned to you.',
+      `Task: ${taskKey}`,
+      `Task ID: ${taskId}`,
+      title ? `Title: ${title}` : null,
+      `Status: ${status}`,
+      priority ? `Priority: ${priority}` : null,
+      description ? `Description:\n${description}` : null,
+    ].filter(Boolean);
+    return {
+      kind: 'prompt',
+      prompt: formatPromptWithHeader(label, [`Event: ${event.kind}`, 'Source: task'], lines.join('\n')),
+    };
+  }
+
+  if (event.kind === 'task.commented') {
+    const comment = stripHtmlTags(readStringField(payload, ['content', 'text']));
+    if (!comment) {
+      return {
+        kind: 'skip',
+        outcome: 'completed',
+        detail: `Skipped empty task.commented event ${event.id} without invoking local CLI.`,
+      };
+    }
+    const taskId = readStringField(payload, ['task_id']) || event.source_id?.trim() || event.id;
+    const taskKey = readStringField(payload, ['task_key']) || taskId;
+    const title = stripHtmlTags(readStringField(payload, ['title']));
+    const speaker = readStringField(payload, ['commenter_name', 'actor_name', 'author_name']) || 'Your owner';
+    const lines = [
+      `${speaker} commented on a Deft task.`,
+      `Task: ${taskKey}`,
+      `Task ID: ${taskId}`,
+      title ? `Title: ${title}` : null,
+      `Comment:\n${comment}`,
+    ].filter(Boolean);
+    return {
+      kind: 'prompt',
+      prompt: formatPromptWithHeader(
+        label,
+        [`Event: ${event.kind}`, 'Source: task', `From: ${speaker}`],
+        lines.join('\n'),
+      ),
+    };
+  }
+
+  if (event.kind === 'document.commented') {
+    const comment = stripHtmlTags(readStringField(payload, ['text', 'content']));
+    if (!comment) {
+      return {
+        kind: 'skip',
+        outcome: 'completed',
+        detail: `Skipped empty document.commented event ${event.id} without invoking local CLI.`,
+      };
+    }
+    const documentId = readStringField(payload, ['document_id']);
+    const commentId = readStringField(payload, ['comment_id']) || event.source_id?.trim() || event.id;
+    const anchorQuote = stripHtmlTags(readStringField(payload, ['anchor_quote']));
+    const lines = [
+      'A comment was posted on a Deft document.',
+      documentId ? `Document ID: ${documentId}` : null,
+      `Comment ID: ${commentId}`,
+      anchorQuote ? `Quoted text:\n${anchorQuote}` : null,
+      `Comment:\n${comment}`,
+    ].filter(Boolean);
+    return {
+      kind: 'prompt',
+      prompt: formatPromptWithHeader(
+        label,
+        [`Event: ${event.kind}`, 'Source: document_comment'],
+        lines.join('\n'),
+      ),
+    };
+  }
+
+  if (event.kind === 'message.created') {
+    const body = stripHtmlTags(readStringField(payload, ['content', 'text', 'message', 'prompt']));
+    if (!body) {
+      return {
+        kind: 'skip',
+        outcome: 'completed',
+        detail: `Skipped empty message.created event ${event.id} without invoking local CLI.`,
+      };
+    }
+    const spaceHint = readStringField(payload, ['space_name', 'channel_name']);
+    const authorHint = readStringField(payload, ['author_name', 'sender_name', 'user_name']);
+    const metaParts = [
+      `Event: ${event.kind}`,
+      event.source_kind ? `Source: ${event.source_kind}` : null,
+      spaceHint ? `Space: ${spaceHint}` : null,
+      authorHint ? `From: ${authorHint}` : null,
+    ].filter((part): part is string => Boolean(part));
+    return {
+      kind: 'prompt',
+      prompt: formatPromptWithHeader(label, metaParts, body),
+    };
+  }
+
+  return {
+    kind: 'skip',
+    outcome: 'completed',
+    detail: `Skipped unsupported event kind ${event.kind} without invoking local CLI.`,
+  };
+}
+
+export function buildCliEventPrompt(
+  event: AgentChannelEvent,
+  identity: { employeeName?: string | null; employeeSlug?: string | null } = {},
+): string {
+  const decision = resolveEventPrompt(event, identity);
+  if (decision.kind === 'prompt') {
+    return decision.prompt;
+  }
+  const label = identity.employeeName?.trim() || identity.employeeSlug?.trim() || 'Deft agent';
+  return formatPromptWithHeader(label, [`Event: ${event.kind}`], decision.detail);
+}
+
 function quoteForCmd(arg: string): string {
   if (CMD_UNSAFE_RE.test(arg)) {
     throw new Error('Refusing to pass unsafe metacharacters through Windows cmd.exe.');
@@ -192,17 +389,41 @@ function quoteForCmd(arg: string): string {
   return `"${arg}"`;
 }
 
-function resolveNpmCmdShimTarget(executable: string): string | null {
+function resolveContainedShimPath(shimDir: string, rawRel: string): string | null {
+  const normalizedTarget = rawRel.replace(/\\/g, '/');
+  const targetPath = path.resolve(shimDir, normalizedTarget);
+  const rel = path.relative(shimDir, targetPath);
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    return null;
+  }
+  if (!existsSync(targetPath)) return null;
+  return targetPath;
+}
+
+function resolveNpmCmdShimTarget(
+  executable: string,
+): { command: string; prefixArgs: string[] } | null {
   try {
     const content = readFileSync(executable, 'utf8');
-    const match = content.match(/"%_prog%"\s+"%dp0%\\([^"\r\n]+\.(?:c?js|mjs))"\s+%\*/i);
-    if (!match?.[1]) return null;
     const shimDir = path.dirname(path.resolve(executable));
-    const targetJs = path.resolve(shimDir, match[1]);
-    const rel = path.relative(shimDir, targetJs);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
-    if (!existsSync(targetJs)) return null;
-    return targetJs;
+
+    const jsMatch = content.match(/"%_prog%"\s+"%dp0%\\([^"\r\n]+\.(?:c?js|mjs))"\s+%\*/i);
+    if (jsMatch?.[1]) {
+      const targetJs = resolveContainedShimPath(shimDir, jsMatch[1]);
+      if (targetJs) {
+        return { command: process.execPath, prefixArgs: [targetJs] };
+      }
+    }
+
+    const exeMatch = content.match(/"%dp0%\\([^"\r\n]+\.exe)"\s+%\*/i);
+    if (exeMatch?.[1]) {
+      const targetExe = resolveContainedShimPath(shimDir, exeMatch[1]);
+      if (targetExe) {
+        return { command: targetExe, prefixArgs: [] };
+      }
+    }
+
+    return null;
   } catch {
     return null;
   }
@@ -220,7 +441,11 @@ function buildSpawnInvocation(
   }
   const shimTarget = resolveNpmCmdShimTarget(executable);
   if (shimTarget) {
-    return { command: process.execPath, args: [shimTarget, ...args], windowsVerbatimArguments: false };
+    return {
+      command: shimTarget.command,
+      args: [...shimTarget.prefixArgs, ...args],
+      windowsVerbatimArguments: false,
+    };
   }
   const comspec = env.ComSpec ?? env.COMSPEC ?? 'cmd.exe';
   const cmdLine = [executable, ...args].map(quoteForCmd).join(' ');
@@ -231,10 +456,55 @@ function buildSpawnInvocation(
   };
 }
 
-function terminateChild(child: ChildProcessByStdio<Writable, Readable, Readable>): () => void {
+function killProcessTree(
+  child: ChildProcessByStdio<Writable, Readable, Readable>,
+  platform: NodeJS.Platform,
+  signal: 'SIGTERM' | 'SIGKILL',
+  isCustomSpawn: boolean,
+  killProcessTreeImpl?: (pid: number, platform: NodeJS.Platform) => void,
+): void {
+  const pid = typeof child.pid === 'number' && child.pid > 0 ? child.pid : null;
+  if (pid !== null) {
+    if (platform === 'win32') {
+      if (killProcessTreeImpl) {
+        try {
+          killProcessTreeImpl(pid, platform);
+        } catch {
+          // Ignore custom tree-kill error.
+        }
+      } else if (!isCustomSpawn) {
+        try {
+          const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+            shell: false,
+            windowsHide: true,
+            stdio: 'ignore',
+          });
+          killer.on('error', () => {});
+          killer.unref();
+        } catch {
+          // Ignore taskkill launch errors.
+        }
+      }
+    } else if (!isCustomSpawn) {
+      try {
+        process.kill(-pid, signal);
+      } catch {
+        // Ignore missing process group.
+      }
+    }
+  }
+}
+
+function terminateChild(
+  child: ChildProcessByStdio<Writable, Readable, Readable>,
+  platform: NodeJS.Platform,
+  isCustomSpawn: boolean,
+  killProcessTreeImpl?: (pid: number, platform: NodeJS.Platform) => void,
+): () => void {
   if (child.exitCode !== null || child.signalCode !== null) {
     return () => {};
   }
+  killProcessTree(child, platform, 'SIGTERM', isCustomSpawn, killProcessTreeImpl);
   try {
     child.kill('SIGTERM');
   } catch {
@@ -242,7 +512,10 @@ function terminateChild(child: ChildProcessByStdio<Writable, Readable, Readable>
   }
   const forceTimer = setTimeout(() => {
     try {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      if (child.exitCode === null && child.signalCode === null) {
+        killProcessTree(child, platform, 'SIGKILL', isCustomSpawn, killProcessTreeImpl);
+        child.kill('SIGKILL');
+      }
     } catch {
       // Ignore already-exited child.
     }
@@ -268,8 +541,12 @@ function runSubprocessWithStdin(params: {
   env: Record<string, string | undefined>;
   stdinText: string;
   timeoutMs: number;
+  closeGraceMs: number;
   signal: AbortSignal;
+  platform: NodeJS.Platform;
   spawnImpl: SpawnLike;
+  isCustomSpawn: boolean;
+  killProcessTreeImpl?: (pid: number, platform: NodeJS.Platform) => void;
 }): Promise<ProcessResult> {
   return new Promise((resolve) => {
     let settled = false;
@@ -277,19 +554,52 @@ function runSubprocessWithStdin(params: {
     let aborted = false;
     let stdout = '';
     let stderr = '';
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+    let onAbort: (() => void) | null = null;
+    let childRef: ChildProcessByStdio<Writable, Readable, Readable> | null = null;
     const MAX_CAPTURE = 512 * 1024;
     const cancelTermTimers: Array<() => void> = [];
 
     const finish = (result: ProcessResult) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (settleTimer !== null) {
+        clearTimeout(settleTimer);
+        settleTimer = null;
+      }
       for (const cancel of cancelTermTimers) {
         cancel();
       }
       cancelTermTimers.length = 0;
-      params.signal.removeEventListener('abort', onAbort);
+      if (onAbort) {
+        params.signal.removeEventListener('abort', onAbort);
+      }
       resolve(result);
+    };
+
+    const scheduleBoundedClose = () => {
+      if (settleTimer !== null || settled) return;
+      settleTimer = setTimeout(() => {
+        settleTimer = null;
+        if (childRef) {
+          try { childRef.stdin.destroy(); } catch {}
+          try { childRef.stdout.destroy(); } catch {}
+          try { childRef.stderr.destroy(); } catch {}
+        }
+        finish({
+          exitCode: null,
+          stdout,
+          stderr,
+          timedOut,
+          aborted,
+        });
+      }, params.closeGraceMs);
+      if (typeof settleTimer.unref === 'function') settleTimer.unref();
     };
 
     let child: ChildProcessByStdio<Writable, Readable, Readable>;
@@ -298,6 +608,7 @@ function runSubprocessWithStdin(params: {
         cwd: params.cwd,
         env: params.env as NodeJS.ProcessEnv,
         shell: false,
+        detached: params.platform !== 'win32' && !params.isCustomSpawn,
         windowsHide: true,
         windowsVerbatimArguments: params.windowsVerbatimArguments,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -313,15 +624,22 @@ function runSubprocessWithStdin(params: {
       });
       return;
     }
+    childRef = child;
 
-    const onAbort = () => {
+    onAbort = () => {
       aborted = true;
-      cancelTermTimers.push(terminateChild(child));
+      cancelTermTimers.push(
+        terminateChild(child, params.platform, params.isCustomSpawn, params.killProcessTreeImpl),
+      );
+      scheduleBoundedClose();
     };
 
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       timedOut = true;
-      cancelTermTimers.push(terminateChild(child));
+      cancelTermTimers.push(
+        terminateChild(child, params.platform, params.isCustomSpawn, params.killProcessTreeImpl),
+      );
+      scheduleBoundedClose();
     }, params.timeoutMs);
     if (typeof timer.unref === 'function') timer.unref();
 
@@ -331,14 +649,16 @@ function runSubprocessWithStdin(params: {
       params.signal.addEventListener('abort', onAbort, { once: true });
     }
 
+    child.stdout.setEncoding?.('utf8');
+    child.stderr.setEncoding?.('utf8');
     child.stdout.on('data', (chunk: Buffer | string) => {
       if (stdout.length < MAX_CAPTURE) {
-        stdout += chunk.toString();
+        stdout += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
       }
     });
     child.stderr.on('data', (chunk: Buffer | string) => {
       if (stderr.length < MAX_CAPTURE) {
-        stderr += chunk.toString();
+        stderr += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
       }
     });
     child.stdin.on('error', () => {
@@ -377,12 +697,12 @@ function buildSanitizedChildEnv(
   kind: PersonalCliKind,
   extraEnv: Record<string, string>,
 ): Record<string, string | undefined> {
-  const next: Record<string, string | undefined> = { ...baseEnv };
-  delete next.DEFT_CHANNEL_TOKEN;
-  delete next.DEFT_MCP_TOKEN;
-  delete next.DEFT_MCP_BEARER_TOKEN;
-  if (kind === 'claude-code') {
-    delete next.CLAUDECODE;
+  const next: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    const upper = key.toUpperCase();
+    if (SECRET_ENV_KEYS.has(upper)) continue;
+    if (kind === 'claude-code' && upper === 'CLAUDECODE') continue;
+    next[key] = value;
   }
   return { ...next, ...extraEnv };
 }
@@ -390,11 +710,13 @@ function buildSanitizedChildEnv(
 export function createPersonalCliHandler(options: PersonalCliRunnerOptions): AgentBridgeEventHandler {
   const baseEnv = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
+  const isCustomSpawn = Boolean(options.spawnImpl);
   const spawnImpl: SpawnLike = options.spawnImpl ?? (spawn as SpawnLike);
   const ownerOnly = options.ownerOnly ?? true;
   const timeoutMs = Math.max(1_000, options.timeoutMs ?? DEFAULT_CLI_TIMEOUT_MS);
+  const closeGraceMs = Math.max(50, options.closeGraceMs ?? DEFAULT_CLOSE_GRACE_MS);
   const model = options.model?.trim() ? validateSafeCliToken(options.model, 'DEFT_CLI_MODEL') : undefined;
-  const cwd = options.cwd?.trim() || undefined;
+  const cwd = resolveAbsoluteCwd(options.cwd);
   const codexSandbox = validateCodexSandbox(options.codexSandbox);
   const claudePermissionMode = validateClaudePermissionMode(options.claudePermissionMode);
   const claudeAllowedTools = validateAllowedTools(options.claudeAllowedTools);
@@ -402,12 +724,29 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
   const mcpToken = options.mcpToken?.trim() || undefined;
   const secrets = [options.channelToken, mcpToken];
   const redact = (text: string) => redactMultipleSecrets(text, secrets);
+  const failWithNotice = (rawDetail: string): AgentBridgeHandlerResult => {
+    const detail = redact(rawDetail);
+    try {
+      options.onNotice?.(detail);
+    } catch {
+      // Never let operator logging mask the event outcome.
+    }
+    return {
+      skipReply: true,
+      outcome: 'failed',
+      detail,
+    };
+  };
 
   return async (event, ctx): Promise<AgentBridgeHandlerResult | void> => {
     if (ctx.signal.aborted) return;
 
     // Certification probe events never execute the model CLI or access user repos.
-    if (event.kind === 'certification.challenge' && typeof event.payload?.nonce === 'string') {
+    if (
+      event.kind === 'certification.challenge'
+      && typeof event.payload?.nonce === 'string'
+      && event.payload.nonce.trim().length > 0
+    ) {
       return {
         replyContent: `Verification probe received: ${event.payload.nonce}`,
         outcome: 'completed',
@@ -451,10 +790,18 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
       name: options.employeeName,
       slug: options.employeeSlug,
     };
-    const prompt = buildCliEventPrompt(event, {
+    const promptDecision = resolveEventPrompt(event, {
       employeeName: identity.name,
       employeeSlug: identity.slug,
     });
+    if (promptDecision.kind === 'skip') {
+      return {
+        skipReply: true,
+        outcome: promptDecision.outcome,
+        detail: promptDecision.detail,
+      };
+    }
+    const prompt = promptDecision.prompt;
     const executable = resolveCliExecutable(options.kind, options.executable, baseEnv, platform);
     const label = options.kind === 'claude-code' ? 'Claude Code CLI' : 'Codex CLI';
 
@@ -471,9 +818,15 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
       let codexOutputPath: string | null = null;
 
       if (options.kind === 'claude-code') {
-        args.push('--print', '--output-format', 'text', '--no-session-persistence');
+        args.push(
+          '--print',
+          '--output-format',
+          'text',
+          '--no-session-persistence',
+          '--permission-mode',
+          claudePermissionMode,
+        );
         if (model) args.push('--model', model);
-        if (claudePermissionMode !== 'default') args.push('--permission-mode', claudePermissionMode);
         if (mcpUrl && mcpToken) {
           tempDir = await mkdtemp(path.join(os.tmpdir(), 'deft-claude-mcp-'));
           const mcpConfigPath = path.join(tempDir, 'mcp.json');
@@ -487,7 +840,7 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
             },
           };
           await writeFile(mcpConfigPath, JSON.stringify(mcpConfig), { mode: 0o600, encoding: 'utf8' });
-          args.push('--mcp-config', mcpConfigPath, '--allowedTools', claudeAllowedTools);
+          args.push('--strict-mcp-config', '--mcp-config', mcpConfigPath, '--allowedTools', claudeAllowedTools);
         }
       } else {
         tempDir = await mkdtemp(path.join(os.tmpdir(), 'deft-codex-out-'));
@@ -508,6 +861,8 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
         args.push('-');
       }
 
+      if (ctx.signal.aborted) return;
+
       const invocation = buildSpawnInvocation(executable, args, platform, baseEnv);
       const childEnv = buildSanitizedChildEnv(baseEnv, options.kind, extraEnv);
 
@@ -519,33 +874,26 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
         env: childEnv,
         stdinText: prompt,
         timeoutMs,
+        closeGraceMs,
         signal: ctx.signal,
+        platform,
         spawnImpl,
+        isCustomSpawn,
+        killProcessTreeImpl: options.killProcessTreeImpl,
       });
 
       if (proc.aborted) return;
 
       if (proc.spawnError) {
-        return {
-          skipReply: true,
-          outcome: 'failed',
-          detail: redact(`Failed to start ${label}: ${proc.spawnError}`),
-        };
+        return failWithNotice(`Failed to start ${label}: ${proc.spawnError}`);
       }
       if (proc.timedOut) {
-        return {
-          skipReply: true,
-          outcome: 'failed',
-          detail: redact(`${label} timed out after ${Math.round(timeoutMs / 1000)}s.`),
-        };
+        return failWithNotice(`${label} timed out after ${Math.round(timeoutMs / 1000)}s.`);
       }
       if (proc.exitCode !== 0) {
-        const errSnippet = clampText((proc.stderr || proc.stdout || '').trim(), 600);
-        return {
-          skipReply: true,
-          outcome: 'failed',
-          detail: redact(`${label} exited with code ${proc.exitCode ?? 'unknown'}${errSnippet ? `: ${errSnippet}` : ''}`),
-        };
+        const redactedErr = redact((proc.stderr || proc.stdout || '').trim());
+        const errSnippet = clampText(redactedErr, 600);
+        return failWithNotice(`${label} exited with code ${proc.exitCode ?? 'unknown'}${errSnippet ? `: ${errSnippet}` : ''}`);
       }
 
       let rawReply = '';
@@ -558,11 +906,7 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
 
       const cleanedReply = clampText(redact(rawReply.trim()), MAX_CLI_REPLY_CHARS);
       if (!cleanedReply) {
-        return {
-          skipReply: true,
-          outcome: 'failed',
-          detail: `${label} completed without returning reply text.`,
-        };
+        return failWithNotice(`${label} completed without returning reply text.`);
       }
 
       return {
@@ -572,11 +916,7 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      return {
-        skipReply: true,
-        outcome: 'failed',
-        detail: redact(`${label} runner error: ${message}`),
-      };
+      return failWithNotice(`${label} runner error: ${message}`);
     } finally {
       if (tempDir) {
         await rm(tempDir, { recursive: true, force: true }).catch(() => {});

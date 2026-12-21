@@ -1879,7 +1879,6 @@ test('createPersonalCliHandler (claude-code): passes prompt via stdin, keeps sec
     employeeSlug: 'claude',
     executable: '/usr/local/bin/claude',
     model: 'sonnet',
-    claudePermissionMode: 'plan',
     mcpUrl: 'https://deft.local/api/mcp/v1',
     mcpToken: mcpSecret,
     channelToken: EXPECTED_TOKEN,
@@ -1913,7 +1912,8 @@ test('createPersonalCliHandler (claude-code): passes prompt via stdin, keeps sec
   assert.ok(rec.args.includes('--print'));
   assert.ok(rec.args.includes('--no-session-persistence'));
   assert.ok(rec.args.includes('--model') && rec.args.includes('sonnet'));
-  assert.ok(rec.args.includes('--permission-mode') && rec.args.includes('plan'));
+  assert.equal(rec.args[rec.args.indexOf('--permission-mode') + 1], 'default');
+  assert.ok(rec.args.includes('--strict-mcp-config'));
   assert.equal(rec.args.join(' ').includes(mcpSecret), false, 'MCP token must never appear in argv');
   assert.equal(rec.args.join(' ').includes('injection'), false, 'Untrusted message must never appear in argv');
   assert.match(rec.stdin, /compute 17 \+ 25/);
@@ -2279,4 +2279,311 @@ test('createPersonalCliHandler skips targetless events, resolves Windows npm .cm
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
+});
+
+test('createPersonalCliHandler redacts real deft_<64 hex> tokens before truncating stderr and surfaces notices', async () => {
+  const realStyleEmpKey = `deft_${'a1b2c3d4'.repeat(8)}`;
+  assert.equal(realStyleEmpKey.length, 69);
+  const stderr = `${'x'.repeat(585)} ${realStyleEmpKey} trailing`;
+  const notices: string[] = [];
+  const failing = createFakeSpawn({ exitCode: 1, stderr });
+  const handler = createPersonalCliHandler({
+    kind: 'claude-code',
+    ownerUserId: 'owner-1',
+    platform: 'linux',
+    spawnImpl: failing.spawnImpl,
+    onNotice: (line) => notices.push(line),
+  });
+
+  const res = await handler(
+    { id: 'ev-hex-tok', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'hi' }, status: 'delivered' },
+    { signal: new AbortController().signal, runtimeRequestKey: 'rt-hex', reportProgress: async () => {} },
+  );
+  assert.equal(res?.skipReply, true);
+  assert.equal(res?.outcome, 'failed');
+  assert.equal(res?.detail?.includes('deft_a1b2'), false, 'No prefix of hex employee token may leak across truncation boundary');
+  assert.match(res?.detail ?? '', /\[REDACTED\]/);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0], res?.detail);
+});
+
+test('createPersonalCliHandler surfaces sync spawn errors without TDZ ReferenceError and resolves .exe npm shims', async () => {
+  const throwingSpawn: SpawnLike = () => {
+    throw new Error('spawn UNKNOWN');
+  };
+  const errHandler = createPersonalCliHandler({
+    kind: 'claude-code',
+    ownerUserId: 'owner-1',
+    platform: 'win32',
+    spawnImpl: throwingSpawn,
+  });
+  const errRes = await errHandler(
+    { id: 'ev-sync-throw', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'hi' }, status: 'delivered' },
+    { signal: new AbortController().signal, runtimeRequestKey: 'rt-sync', reportProgress: async () => {} },
+  );
+  assert.equal(errRes?.skipReply, true);
+  assert.equal(errRes?.outcome, 'failed');
+  assert.match(errRes?.detail ?? '', /Failed to start Claude Code CLI: spawn UNKNOWN/);
+  assert.doesNotMatch(errRes?.detail ?? '', /Cannot access 'timer'/);
+
+  const tempRoot = mkdtempSync(path.join(tmpdir(), 'deft-exe-shim-'));
+  try {
+    const binDir = path.join(tempRoot, 'node_modules', '@anthropic-ai', 'claude-code', 'bin');
+    mkdirSync(binDir, { recursive: true });
+    const targetExe = path.join(binDir, 'claude.exe');
+    writeFileSync(targetExe, 'MZ', 'utf8');
+    const exeShim = path.join(tempRoot, 'claude.cmd');
+    writeFileSync(
+      exeShim,
+      `@ECHO off\r\n"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe" %*\r\n`,
+      'utf8',
+    );
+    const exeFake = createFakeSpawn({ stdout: 'exe-ok' });
+    const exeHandler = createPersonalCliHandler({
+      kind: 'claude-code',
+      ownerUserId: 'owner-1',
+      executable: exeShim,
+      platform: 'win32',
+      spawnImpl: exeFake.spawnImpl,
+    });
+    const exeRes = await exeHandler(
+      { id: 'ev-exe-shim', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'hi' }, status: 'delivered' },
+      { signal: new AbortController().signal, runtimeRequestKey: 'rt-exe', reportProgress: async () => {} },
+    );
+    assert.equal(exeRes?.outcome, 'completed');
+    assert.equal(exeRes?.replyContent, 'exe-ok');
+    assert.equal(exeFake.records[0]?.windowsVerbatimArguments, false);
+    assert.equal(path.resolve(exeFake.records[0]?.command ?? ''), path.resolve(targetExe));
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('createPersonalCliHandler triggers process-tree kill and settles within closeGraceMs when child never closes', async () => {
+  const killedPids: Array<{ pid: number; platform: NodeJS.Platform }> = [];
+  const stubbornSpawn: SpawnLike = () => {
+    const child = new EventEmitter() as ReturnType<SpawnLike>;
+    const stdinStream = new PassThrough();
+    const stdoutStream = new PassThrough();
+    const stderrStream = new PassThrough();
+    (child as unknown as { stdin: PassThrough }).stdin = stdinStream;
+    (child as unknown as { stdout: PassThrough }).stdout = stdoutStream;
+    (child as unknown as { stderr: PassThrough }).stderr = stderrStream;
+    (child as unknown as { pid: number }).pid = 424242;
+    (child as unknown as { killed: boolean }).killed = false;
+    (child as unknown as { exitCode: number | null }).exitCode = null;
+    (child as unknown as { signalCode: NodeJS.Signals | null }).signalCode = null;
+    (child as unknown as { kill: () => boolean }).kill = () => true; // Ignores kill and never emits 'close'
+    return child;
+  };
+
+  // Timeout path
+  const timeoutHandler = createPersonalCliHandler({
+    kind: 'codex',
+    ownerUserId: 'owner-1',
+    timeoutMs: 1_000,
+    closeGraceMs: 100,
+    platform: 'win32',
+    spawnImpl: stubbornSpawn,
+    killProcessTreeImpl: (pid, plat) => { killedPids.push({ pid, platform: plat }); },
+  });
+  const startTimeout = Date.now();
+  const timeoutRes = await timeoutHandler(
+    { id: 'ev-stubborn-to', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'hang' }, status: 'delivered' },
+    { signal: new AbortController().signal, runtimeRequestKey: 'rt-stub-to', reportProgress: async () => {} },
+  );
+  assert.equal(timeoutRes?.outcome, 'failed');
+  assert.match(timeoutRes?.detail ?? '', /timed out/);
+  assert.ok(Date.now() - startTimeout < 2_500, 'Must settle within closeGraceMs instead of hanging');
+  assert.ok(killedPids.some((k) => k.pid === 424242 && k.platform === 'win32'));
+
+  // Abort path
+  killedPids.length = 0;
+  const abortController = new AbortController();
+  const abortTimer = setTimeout(() => abortController.abort(new Error('lease lost')), 80);
+  const startAbort = Date.now();
+  const abortRes = await timeoutHandler(
+    { id: 'ev-stubborn-ab', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'hang' }, status: 'delivered' },
+    { signal: abortController.signal, runtimeRequestKey: 'rt-stub-ab', reportProgress: async () => {} },
+  );
+  clearTimeout(abortTimer);
+  assert.equal(abortRes, undefined);
+  assert.ok(Date.now() - startAbort < 1_500, 'Abort must settle within closeGraceMs instead of hanging');
+  assert.ok(killedPids.some((k) => k.pid === 424242 && k.platform === 'win32'));
+});
+
+test('createPersonalCliHandler routes event kinds explicitly and skips approvals, terminal statuses, empty, and unknown events', async () => {
+  const fake = createFakeSpawn({ stdout: 'ack-ok' });
+  const handler = createPersonalCliHandler({
+    kind: 'claude-code',
+    ownerUserId: 'owner-1',
+    platform: 'linux',
+    spawnImpl: fake.spawnImpl,
+  });
+  const ctx = { signal: new AbortController().signal, runtimeRequestKey: 'rt-kind', reportProgress: async () => {} };
+
+  // Skipped without spawning
+  for (const skippedEvent of [
+    { id: 'ev-app', kind: 'approval.resolved', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { decision: 'approved' }, status: 'delivered' },
+    { id: 'ev-done', kind: 'task.status_changed', source_kind: 'task', source_id: 'task-1', actor_user_id: 'owner-1', payload: { title: 'Ship', old_status: 'in_progress', new_status: 'done' }, status: 'delivered' },
+    { id: 'ev-cancel', kind: 'task.status_changed', source_kind: 'task', source_id: 'task-2', actor_user_id: 'owner-1', payload: { title: 'Drop', old_status: 'todo', new_status: 'cancelled' }, status: 'delivered' },
+    { id: 'ev-unk', kind: 'heartbeat.tick', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'tick' }, status: 'delivered' },
+    { id: 'ev-empty-msg', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: '<p>   </p>' }, status: 'delivered' },
+    { id: 'ev-empty-task', kind: 'task.assigned', source_kind: 'task', source_id: 'task-3', actor_user_id: 'owner-1', payload: {}, status: 'delivered' },
+  ] satisfies AgentChannelEvent[]) {
+    const res = await handler(skippedEvent, ctx);
+    assert.equal(res?.skipReply, true, `Expected skipReply for ${skippedEvent.kind}/${skippedEvent.id}`);
+    assert.equal(res?.outcome, 'completed');
+  }
+  assert.equal(fake.records.length, 0, 'Skipped event kinds must never spawn the local CLI');
+
+  // task.assigned includes full metadata
+  await handler(
+    {
+      id: 'ev-ta',
+      kind: 'task.assigned',
+      source_kind: 'task',
+      source_id: 'task-99',
+      actor_user_id: 'owner-1',
+      payload: { task_key: 'ENG-99', task_id: 'task-99', title: 'Audit logs', description: 'Check rotation', status: 'todo', priority: 'p1' },
+      status: 'delivered',
+    },
+    ctx,
+  );
+  assert.match(fake.records.at(-1)?.stdin ?? '', /ENG-99/);
+  assert.match(fake.records.at(-1)?.stdin ?? '', /Check rotation/);
+  assert.match(fake.records.at(-1)?.stdin ?? '', /Priority: p1/);
+
+  // task.status_changed (non-terminal) includes old -> new
+  await handler(
+    {
+      id: 'ev-tsc',
+      kind: 'task.status_changed',
+      source_kind: 'task',
+      source_id: 'task-99',
+      actor_user_id: 'owner-1',
+      payload: { task_key: 'ENG-99', title: 'Audit logs', old_status: 'todo', new_status: 'in_progress' },
+      status: 'delivered',
+    },
+    ctx,
+  );
+  assert.match(fake.records.at(-1)?.stdin ?? '', /todo -> in_progress/);
+
+  // task.commented includes comment
+  await handler(
+    {
+      id: 'ev-tc',
+      kind: 'task.commented',
+      source_kind: 'task',
+      source_id: 'task-99',
+      actor_user_id: 'owner-1',
+      payload: { task_key: 'ENG-99', title: 'Audit logs', commenter_name: 'Alice', content: 'Please double-check EU region' },
+      status: 'delivered',
+    },
+    ctx,
+  );
+  assert.match(fake.records.at(-1)?.stdin ?? '', /Please double-check EU region/);
+
+  // document.commented includes document_id, anchor_quote, and text
+  await handler(
+    {
+      id: 'ev-dc',
+      kind: 'document.commented',
+      source_kind: 'document_comment',
+      source_id: 'cmt-7',
+      actor_user_id: 'owner-1',
+      payload: { document_id: 'doc-42', comment_id: 'cmt-7', anchor_quote: 'Launch window is Monday', text: 'Verify freeze time' },
+      status: 'delivered',
+    },
+    ctx,
+  );
+  assert.match(fake.records.at(-1)?.stdin ?? '', /doc-42/);
+  assert.match(fake.records.at(-1)?.stdin ?? '', /Launch window is Monday/);
+  assert.match(fake.records.at(-1)?.stdin ?? '', /Verify freeze time/);
+  assert.equal(fake.records.length, 4);
+});
+
+test('createPersonalCliHandler enforces model/URL allowlists, case-insensitive env stripping, and server owner precedence', async () => {
+  assert.throws(() => createPersonalCliHandler({ kind: 'claude-code', model: '--dangerously-skip-permissions' }), /Invalid DEFT_CLI_MODEL/);
+  assert.throws(() => createPersonalCliHandler({ kind: 'claude-code', mcpUrl: 'https://user:pass@deft.local/api/mcp/v1' }), /credential-bearing/);
+  assert.throws(() => createPersonalCliHandler({ kind: 'claude-code', mcpUrl: 'http://deft.example.com/api/mcp/v1' }), /loopback/);
+  assert.doesNotThrow(() => createPersonalCliHandler({ kind: 'claude-code', mcpUrl: 'http://127.0.0.1:3001/api/mcp/v1' }));
+
+  const envFake = createFakeSpawn({ stdout: 'ok' });
+  const envHandler = createPersonalCliHandler({
+    kind: 'claude-code',
+    ownerUserId: 'owner-1',
+    env: {
+      PATH: '/usr/local/bin',
+      deft_channel_token: 'lower-ch',
+      Deft_Mcp_Token: 'mixed-mcp',
+      deft_mcp_bearer_token: 'lower-bearer',
+      claudecode: '1',
+    },
+    platform: 'win32',
+    spawnImpl: envFake.spawnImpl,
+  });
+  await envHandler(
+    { id: 'ev-env', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'hi' }, status: 'delivered' },
+    { signal: new AbortController().signal, runtimeRequestKey: 'rt-env', reportProgress: async () => {} },
+  );
+  assert.equal(envFake.records[0]?.env.deft_channel_token, undefined);
+  assert.equal(envFake.records[0]?.env.Deft_Mcp_Token, undefined);
+  assert.equal(envFake.records[0]?.env.deft_mcp_bearer_token, undefined);
+  assert.equal(envFake.records[0]?.env.claudecode, undefined);
+
+  // Conflicting DEFT_OWNER_USER_ID vs server owner_user_id -> warns and enforces server owner
+  const server = createFakeAgentChannelServer({
+    initialEvents: [
+      { id: 'ev-spoof-env', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'env-impostor', payload: { content: 'try' } },
+    ],
+    onConnect: () => jsonResponse({
+      ok: true,
+      protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
+      capabilities: [...AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES],
+      employee: {
+        id: 'emp-1',
+        slug: 'claude',
+        runtime_kind: 'claude_code',
+        trust_level: 'conservative',
+        owner_user_id: '  real-server-owner  ',
+        access_preset: 'private',
+        allowed_user_count: 0,
+      },
+    }),
+  });
+  const cliFake = createFakeSpawn({ stdout: 'should not run' });
+  const controller = new AbortController();
+  const safetyTimer = setTimeout(() => controller.abort(new Error('done')), 2500);
+  if (typeof safetyTimer.unref === 'function') safetyTimer.unref();
+  const stderrLines: string[] = [];
+  const originalFetch = server.fetchImpl;
+  const wrappingFetch: FetchLike = async (input, init) => {
+    const res = await originalFetch(input, init);
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlStr.endsWith('/ack') && typeof init?.body === 'string' && init.body.includes('"cancelled"')) {
+      clearTimeout(safetyTimer);
+      setImmediate(() => controller.abort(new Error('done')));
+    }
+    return res;
+  };
+  await runCli(
+    ['--claude-code'],
+    {
+      DEFT_CHANNEL_URL: BASE_URL,
+      DEFT_CHANNEL_TOKEN: EXPECTED_TOKEN,
+      DEFT_OWNER_USER_ID: 'env-impostor',
+      DEFT_POLL_INTERVAL_MS: '10',
+    },
+    {
+      stdout: () => {},
+      stderr: (line) => stderrLines.push(line),
+      fetchImpl: wrappingFetch,
+      spawnImpl: cliFake.spawnImpl,
+      signal: controller.signal,
+    },
+  );
+  clearTimeout(safetyTimer);
+  assert.ok(stderrLines.some((l) => l.includes('differs from DEFT_OWNER_USER_ID')));
+  assert.equal(cliFake.records.length, 0, 'Conflicting DEFT_OWNER_USER_ID must not override server owner_user_id');
 });

@@ -1503,7 +1503,8 @@ export function buildRuntimeSetup(
       tool_name_style: 'bare',
       tool_call_names: [...CERTIFICATION_REQUIRED_TOOLS],
       setup_steps: [
-        `Export DEFT_CHANNEL_URL="${channelEndpoint}", DEFT_CHANNEL_TOKEN, DEFT_MCP_URL="${endpoint}", and DEFT_MCP_TOKEN for this agent.`,
+        'Build the bridge from the Deft repo with `pnpm --filter @deft/agent-bridge build` (or run `packages/agent-bridge/dist/cli.js` directly with Node 20+).',
+        `Export DEFT_CHANNEL_URL="${channelEndpoint}", DEFT_CHANNEL_TOKEN, DEFT_MCP_URL="${endpoint}", and DEFT_MCP_TOKEN for this agent (on Windows PowerShell, set $env:DEFT_CHANNEL_URL="..." etc. before running deft-agent-bridge).`,
         'Verify channel auth and challenge delivery first with `deft-agent-bridge --probe`.',
         `Start the personal owner-only listener with \`deft-agent-bridge ${cliFlag}\` while your local ${cliName} is signed in.`,
         subscriptionNote,
@@ -1526,6 +1527,7 @@ export function buildRuntimeSetup(
       troubleshooting: [
         `The personal ${cliName} runner executes prompts over stdin and never passes tokens in command-line arguments.`,
         `Personal CLI mode fails closed on non-owner triggers. ${subscriptionNote}`,
+        '--probe and personal CLI mode answer certification challenge nonces directly without calling MCP tools. Full MCP tool certification requires setting DEFT_MCP_URL and DEFT_MCP_TOKEN and running the certification prompt from the Developer tab.',
         `If your local ${cliName} is not signed in or exits non-zero, check auth directly in your terminal before restarting the listener.`,
         'Use memory_recall for Deft wiki context; wiki_search exists only for compatibility with older/native wording.',
       ],
