@@ -27,6 +27,7 @@ import { readNoteDocument } from '../src/lib/legacy-notes.js';
 import { visibleTaskSql } from '../src/lib/task-visibility.js';
 import { resolveAssignee } from '../src/lib/resolve-assignee.js';
 import { handleEmployeeTrigger } from '../src/workers/handlers/employee-trigger.js';
+import { loadRoomReads, roomLookupRefusal, ROOM_LOOKUP_REFUSAL } from '../src/lib/mcp-tools/room-reads.js';
 import { fetchUnread } from '../src/lib/mcp-tools/messages.js';
 import { db } from '../src/lib/db.js';
 import { sweepStoppedAgentWork } from '../src/lib/agent-stopped-work.js';
@@ -704,6 +705,24 @@ test('program status and usage on the list and Developer require current ownersh
       assert.equal(result.channel.metrics, undefined);
     }
   }
+});
+
+test('a direct message grants unrestricted lookups only to a current owner', async () => {
+  const person = await ws.person('Robin'), agent = await ws.agent('Wren', person, { preset: 'workspace' });
+  const room = await ws.room('dm', [person, agent.userId]), message = await ws.say(room, person), event = randomUUID();
+  await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id,
+    actor_user_id, idempotency_key, status, claim_token, lease_expires_at)
+    VALUES (${event}, ${ws.orgId}, ${agent.id}, 'message.created', 'message', ${message}, ${room},
+      ${person}, ${event}, 'running', ${randomUUID()}, now() + interval '10 minutes')`);
+  const reads = () => loadRoomReads({ org_id: ws.orgId, employee_id: agent.id, named_event_id: event });
+  assert.equal((await reads())?.lookups, 'all');
+  await db.execute(sql`UPDATE agent_employees SET heartbeat_overrides = heartbeat_overrides || '{"owner_left":true}'::jsonb WHERE id = ${agent.id}`);
+  const returned = await reads();
+  assert.equal(returned?.lookups, 'members');
+  assert.equal(roomLookupRefusal('request_external_decision', returned), ROOM_LOOKUP_REFUSAL);
+  await db.execute(sql`UPDATE agent_employees SET heartbeat_overrides = heartbeat_overrides - 'owner_left' WHERE id = ${agent.id}`);
+  await db.execute(sql`UPDATE org_members SET role = 'guest' WHERE org_id = ${ws.orgId} AND user_id = ${person}`);
+  assert.equal((await reads())?.lookups, 'none');
 });
 
 test('a paused agent answers the sender and assigner with a notice and queues no work', async () => {
