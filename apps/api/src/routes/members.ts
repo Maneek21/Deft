@@ -1487,8 +1487,8 @@ memberRoutes.post('/invite', async (c) => {
 
       let userId = locked?.account?.id ?? null;
       let generation = locked?.account?.password_version ?? 0;
+      if (locked?.account) await rememberDepartedOwnerInTx(tx, currentUser.org_id, locked.account.id);
       if (locked?.account && locked.membership) {
-        await rememberDepartedOwnerInTx(tx, currentUser.org_id, locked.account.id);
         generation = await recordMembershipChange(tx, { orgId: currentUser.org_id, targetUserId: locked.account.id, locked, change: { isActive: true, role } });
         await tx.update(orgMembers)
           .set({ is_active: true, role })

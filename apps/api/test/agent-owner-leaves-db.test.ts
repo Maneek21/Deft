@@ -599,7 +599,7 @@ for (const preset of ['private', 'team'] as const) {
   });
 }
 
-for (const role of ['member', 'admin', 'former guest', 'legacy member']) {
+for (const role of ['member', 'admin', 'former guest', 'legacy member', 'missing membership']) {
   test(`return as ${role} still requires takeover, even after settings edits`, async () => {
     const person = await ws.person('Returning');
     const agent = await ws.agent('Robin', person);
@@ -608,7 +608,9 @@ for (const role of ['member', 'admin', 'former guest', 'legacy member']) {
       await ok(as(owner, 'PATCH', `/api/members/${person}`, { role: 'guest' }));
       await ok(as(owner, 'PATCH', `/api/members/${person}`, { role: 'member' }));
     } else {
-      if (role === 'legacy member') {
+      if (role === 'missing membership') {
+        await db.execute(sql`DELETE FROM org_members WHERE org_id = ${ws.orgId} AND user_id = ${person}`);
+      } else if (role === 'legacy member') {
         await db.execute(sql`UPDATE org_members SET is_active = false WHERE org_id = ${ws.orgId} AND user_id = ${person}`);
       } else await ok(as(owner, 'DELETE', `/api/members/${person}`, {}));
       await ok(as(owner, 'POST', '/api/members/invite', { email: `${person}@test.invalid`, role: role === 'admin' ? role : 'member' }));
