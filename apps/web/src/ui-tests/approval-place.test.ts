@@ -349,6 +349,22 @@ const decisions = (mounted: Mounted): string[] => apiCalls(mounted)
 const DONE_CARD = { ...CARD, approval_status: 'approved', executed_at: at(31), result: { task_id: 't-1' }, receipt: receiptOf(at(31)) };
 const APPROVED = { body: { success: true, status: 'approved', result: { task_id: 't-1' } } };
 
+test('a task approval shows the current edit and waits for another click', async () => {
+  const warning = 'This task was edited after this was proposed: the priority is now Low. Nothing was changed. Approve again to go ahead anyway.';
+  const task = { ...CARD, action: 'task_update', params: { task_id: 't-1', patch: { priority: 'p0' } } };
+  const mounted = openPlace('chat', {
+    pending: [task], receipts: [],
+    answer: (method, path) => method === 'POST' && path.endsWith('/approve')
+      ? { status: 409, body: { error: warning, code: 'TASK_CHANGED', task_change_mark: 'current-edit' } }
+      : undefined,
+  });
+  await until(mounted, () => enabledApprove(mounted, task.id), 'the task proposal');
+  primary(mounted, task.id)!.click();
+  await until(mounted, () => Boolean(cardOf(mounted, task.id)?.textContent?.includes(warning)), 'the server warning');
+  assert.equal(enabledApprove(mounted, task.id), true);
+  assert.equal(decisions(mounted).length, 1);
+});
+
 for (const where of ['chat', 'thread'] as const) {
   test(`D. ${where}: Approve has focus when Scout's reply arrives: the card waits, focus stays on Approve; it moves once focus leaves`, async () => {
     const mounted = openPlace(where, { pending: [CARD], receipts: [] });

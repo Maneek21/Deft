@@ -71,7 +71,7 @@ import { verifiedCitedMessage } from './cited-message.js';
 import { agentMayActOnEventSql, currentEmployeeSpaceAuthoritySql } from '../agent-channel-authority.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG } from '../ensure-defty-membership.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
-import { editedSince, taskBasisValues, taskEditedRefusal, type TaskBasis } from '../task-proposal-basis.js';
+import { editedSince, taskBasisValues, taskEditedRefusal, type TaskBasis, type TaskReview } from '../task-proposal-basis.js';
 import {
   employeeProjectAccessAllows,
   loadEmployeeProjectAccess,
@@ -684,6 +684,7 @@ export async function executeTaskUpdate(
     skipReceipt?: boolean; actionId?: string | null; commentId?: string; sourceReaderUserId?: string | null; citedMessageId?: string | null;
     /** The values an approved proposal was based on: a field edited since is not overwritten. */
     basis?: TaskBasis | null;
+    review?: TaskReview;
   },
 ): Promise<ToolResult> {
   if (!args.task_id) return errorResult('task_update requires task_id');
@@ -699,7 +700,7 @@ export async function executeTaskUpdate(
   if (referenceError) return errorResult(referenceError);
 
   try {
-    const patch = args.patch;
+    const patch = { ...args.patch };
     const update: Record<string, unknown> = {};
     let createdCommentId: string | null = null;
     const activityEntries: {
@@ -721,11 +722,17 @@ export async function executeTaskUpdate(
       return errorResult(`task_update: source_message_id ${sourceMessageId} is not readable in caller's org`);
     }
     const { task: existingTask, userId: shadowUserId } = accessible;
-    /** Refuses when `current` was edited since the proposal; the text a person reads, and what the resolver keeps. */
+    // Compare and write the same user id, including when the proposal used a name or email.
+    if (patch.assignee_id) {
+      const resolved = await resolveAssigneeWithMatches(patch.assignee_id, ctx.org_id, { visibleTo: shadowUserId, matchEmail: true });
+      if (!resolved.ok) return errorResult(`task_update: assignee_id ${patch.assignee_id} not found in caller's org`);
+      patch.assignee_id = resolved.value.id;
+    }
     const refuseIfEdited = async (current: typeof existingTask): Promise<ToolResult | null> => {
-      const fields = editedSince(opts?.basis, current, patch);
+      const fields = editedSince(opts?.basis, current, patch, opts?.review);
       if (fields.length === 0) return null;
-      const refusal = await taskEditedRefusal(ctx.org_id, fields, current, patch);
+      if (!opts?.review) return errorResult('This task was edited. Review it before approving.');
+      const refusal = await taskEditedRefusal(ctx.org_id, fields, current, patch, opts.review);
       return { ...errorResult(refusal.message), structuredContent: refusal };
     };
     const editedAlready = await refuseIfEdited(existingTask);
@@ -778,14 +785,6 @@ export async function executeTaskUpdate(
     }
     if (patch.assignee_id !== undefined) {
       const assigneeId = patch.assignee_id || null;
-      if (assigneeId) {
-        const resolved = await resolveAssigneeWithMatches(assigneeId, ctx.org_id, { visibleTo: await employeeUserId(ctx) });
-        if (!resolved.ok) {
-          return errorResult(
-            `task_update: assignee_id ${assigneeId} not found in caller's org`,
-          );
-        }
-      }
       if (assigneeId !== existingTask.assignee_id) {
         update.assignee_id = assigneeId;
         // Advance the assignment revision atomically ONLY if the live DB row's
@@ -844,7 +843,7 @@ export async function executeTaskUpdate(
 
     if (Object.keys(update).length === 0) {
       const comment = typeof patch.comment === 'string' ? patch.comment.trim() : '';
-      if (!comment) {
+      if (!comment && patch.assignee_id === undefined) {
         return errorResult('task_update: no valid fields in patch');
       }
     }
@@ -871,7 +870,7 @@ export async function executeTaskUpdate(
           : await lockQuery;
         if (!before || before.is_deleted) return { row: null, updated: null };
         // An edit that was being saved while this waited for the row.
-        if (editedSince(opts?.basis, before, patch).length > 0) {
+        if (editedSince(opts?.basis, before, patch, opts?.review).length > 0) {
           editedMeanwhile.task = before;
           return { row: null, updated: null };
         }

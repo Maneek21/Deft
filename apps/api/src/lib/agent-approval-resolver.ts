@@ -140,7 +140,7 @@ import {
   type SuggestionClaim,
 } from './document-suggestions.js';
 import { COMMENT_ON_DOCUMENT_ACTION, commentWaitsForSpreadsheets } from './document-comments.js';
-import { taskBasisIn, taskEditedIn, type TaskBasis } from './task-proposal-basis.js';
+import { taskBasisIn, taskEditedIn, type TaskBasis, type TaskReview } from './task-proposal-basis.js';
 import {
   APP_RUN_APPROVAL_ACTION,
 } from './app-run-approval-adapter.js';
@@ -704,7 +704,7 @@ export type ApprovalResolverError =
    *  is busy. */
   | { status: 'error'; code: SuggestionApprovalCode; message: string }
   /** The task was edited after the agent proposed its change: nothing was written and the action is pending again. */
-  | { status: 'error'; code: 'TASK_CHANGED'; message: string }
+  | { status: 'error'; code: 'TASK_CHANGED'; message: string; task_change_mark: string }
   /** Someone other than the asker, who can open the document, on a document
    *  edit suggestion: only the asker reviews it (403 on every path). */
   | { status: 'error'; code: 'NOT_REQUESTER'; message: string }
@@ -1039,7 +1039,7 @@ async function dispatchAction(
   params: Record<string, unknown>,
   ctx: ToolContext,
   actionId?: string,
-  dispatchOpts?: { sourceReaderUserId?: string | null; requesterUserId?: string; taskBasis?: TaskBasis | null },
+  dispatchOpts?: { sourceReaderUserId?: string | null; requesterUserId?: string; taskBasis?: TaskBasis | null; taskReview?: TaskReview },
 ): Promise<ToolResult> {
   // Phase 7 — skipReceipt=true: the approval resolver owns receipt
   // generation for approved actions (it knows the approver_id). The inner
@@ -1138,7 +1138,7 @@ async function dispatchAction(
       return executeTaskUpdate(
         normalized.params as unknown as TaskUpdateArgs,
         ctx,
-        { ...opts, basis: dispatchOpts?.taskBasis },
+        { ...opts, basis: dispatchOpts?.taskBasis, review: dispatchOpts?.taskReview },
       );
     case 'message_post':
       return executeMessagePost(
@@ -1209,6 +1209,7 @@ export async function approveAction(
     internal?: boolean;
     appRunFinalGuard?: (tx: AppRunTransaction) => Promise<void>;
     humanWebSessionId?: string;
+    taskChangeMark?: string;
     /** Set only by applySuggestion (lib/document-suggestions.ts): the asker's choice, which the claim under the lease takes. */
     suggestionClaim?: SuggestionClaim;
   } = {},
@@ -1258,6 +1259,7 @@ async function approveActionLocked(
     internal?: boolean;
     appRunFinalGuard?: (tx: AppRunTransaction) => Promise<void>;
     humanWebSessionId?: string;
+    taskChangeMark?: string;
     /** Maintenance resume of a decision already recorded under `approverUserId`. */
     resume?: boolean;
     suggestionClaim?: SuggestionClaim;
@@ -1795,7 +1797,10 @@ async function approveActionLocked(
         actionParams,
         ctx!,
         row.id,
-        { sourceReaderUserId, requesterUserId: row.user_id, taskBasis: taskBasisIn(row.before_state) },
+        {
+          sourceReaderUserId, requesterUserId: row.user_id, taskBasis: taskBasisIn(row.before_state),
+          taskReview: { actionId, reviewerId: approverUserId, mark: options.taskChangeMark },
+        },
       );
     }
   } catch (err) {
@@ -1850,16 +1855,16 @@ async function approveActionLocked(
     }
   }
 
-  // The task was edited after this was proposed: nothing was written. It waits
-  // again, now based on the task as it is, and the person is told what is
-  // different (lib/task-proposal-basis.ts).
-  const taskEdited = isError && !caughtError ? taskEditedIn(toolResult.structuredContent) : null;
+  // Return only our own claim. The proposal keeps its original basis for every reviewer.
+  const taskEdited = row.action === 'task_update' && isError && !caughtError ? taskEditedIn(toolResult.structuredContent) : null;
   if (taskEdited) {
+    if (lease.lost) return leaseLost(actionId);
     const [back] = await db.update(agentActions)
-      .set({ approval_status: 'pending', approved_at: null, approved_by_user_id: null, executed_at: null, result: null, error: null, before_state: taskEdited.before_state })
+      .set({ approval_status: 'pending', approved_at: row.approved_at, approved_by_user_id: row.approved_by_user_id, result: row.result })
       .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, row.org_id), eq(agentActions.approval_status, 'approved'), ownsClaim(claimToken!)))
       .returning({ id: agentActions.id });
-    if (back) return { status: 'error', code: taskEdited.code, message: taskEdited.message };
+    if (!back) return leaseLost(actionId);
+    return { status: 'error', ...taskEdited };
   }
 
   const partialBulkResult = row.action === MODULE_RECORD_BULK_CREATE_ACTION

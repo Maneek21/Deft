@@ -33,7 +33,7 @@ import { useAuth } from '@/lib/auth-context';
 import type { AgentActionReceipt } from '@/lib/agent-action-undo';
 import type { ApprovalFacts } from '@/lib/approval-action';
 import { approvalContent, compactBlocks, namedIn } from '@/lib/approval-content';
-import { checkApproval, decidedMeanwhile, isCheckingApproval, keepAcceptedInPart, readRestOf, watchApprovals, type ActionNow } from '@/lib/approval-decision';
+import { TaskChangedError, checkApproval, decidedMeanwhile, isCheckingApproval, keepAcceptedInPart, readRestOf, watchApprovals, type ActionNow } from '@/lib/approval-decision';
 import { approvalPress, type ApprovalContentState } from '@/lib/approval-press';
 import { useChatContext } from '@/lib/chat-context';
 import { loadTaskReviewLabels, namesDeftTasks, taskIdFields, taskReviewDisplayParams, taskReviewTargets, type TaskReviewLabels } from '@/lib/agent-task-review-labels';
@@ -327,7 +327,7 @@ export function AgentActionCard({
   onInUse,
 }: {
   action: AgentAction;
-  onApprove: () => AgentActionMutationResult | Promise<AgentActionMutationResult>;
+  onApprove: (taskChangeMark?: string) => AgentActionMutationResult | Promise<AgentActionMutationResult>;
   onReject: () => AgentActionMutationResult | Promise<AgentActionMutationResult>;
   variant?: AgentActionCardVariant;
   /** Where this card is shown (an Inbox lane, a message id), when what is decided on it stays there after its list is read again. */
@@ -344,7 +344,9 @@ export function AgentActionCard({
     : givenAction;
   const serverStatus = getAgentActionDisplayStatus(action);
   const [localStatus, setLocalStatus] = useAgentActionLocalStatus(serverStatus);
-  const [localError, setLocalError] = useState<string | null>(null);
+  const [error, setLocalError] = useState<string | TaskChangedError | null>(null);
+  const warning = error instanceof TaskChangedError && error.actionId === action.id ? error : null;
+  const localError = typeof error === 'string' ? error : warning?.message ?? null;
   const [verifyingExternal, setVerifyingExternal] = useState(false);
   // DOCS-UI U7: "Accept {n} of {m}" from the suggestion card settles the card as accepted in part.
   const [partialAccept, setPartialAccept] = useState<{ actionId: string; applied: number; total: number } | null>(null);
@@ -688,7 +690,7 @@ export function AgentActionCard({
     setLocalStatus('approving');
     pressedAction(action.id);
     try {
-      const result = await onApprove();
+      const result = await onApprove(action.action === 'task_update' ? warning?.mark : undefined);
       // A retryable failure leaves the action pending: keep the controls and say so.
       const retryMessage = retryableApprovalMessage(result);
       if (retryMessage) {
@@ -699,7 +701,8 @@ export function AgentActionCard({
       settle(result, 'approved');
     } catch (err) {
       setLocalStatus(null);
-      setLocalError(err instanceof Error ? err.message : 'Approval failed.');
+      setLocalError(action.action === 'task_update' && err instanceof TaskChangedError
+        ? err : err instanceof Error ? err.message : 'Approval failed.');
     } finally {
       deciding.current = false;
     }
@@ -1046,7 +1049,7 @@ export function AgentActionCard({
         </div>
       )}
 
-      {localError && <Callout tone="error" urgent><span className="break-words [overflow-wrap:anywhere]">{approvalErrorText(localError)}</span></Callout>}
+      {localError && <Callout tone="error" urgent><span className="break-words [overflow-wrap:anywhere]">{warning?.message ?? approvalErrorText(localError)}</span></Callout>}
 
       <div className="flex flex-wrap items-center gap-2">
         {reviewControls.approve && restUnread && (

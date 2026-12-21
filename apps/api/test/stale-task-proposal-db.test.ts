@@ -25,7 +25,7 @@ let robin: string; // the agent's own user
 let ctx: ToolContext;
 
 type Patch = Record<string, string | null>;
-type Answer = { status: number; body: { error?: string; code?: string; status?: string; result?: Record<string, unknown> } };
+type Answer = { status: number; body: { error?: string; code?: string; task_change_mark?: string; status?: string; result?: Record<string, unknown> } };
 
 before(async () => {
   if (options.skip) return;
@@ -69,8 +69,10 @@ async function edit(taskId: string, values: Patch) {
   await f.client.query(`UPDATE tasks SET ${entries.map(([field], i) => `${field} = $${i + 2}`).join(', ')} WHERE id = $1`, [taskId, ...entries.map(([, value]) => value)]);
 }
 
-async function approve(actionId: string): Promise<Answer> {
-  const response = await f.as(f.adminId, `/api/agent/actions/${actionId}/approve`, { method: 'POST' });
+async function approve(actionId: string, mark?: string, user = f.adminId): Promise<Answer> {
+  const response = await f.as(user, `/api/agent/actions/${actionId}/approve`, {
+    method: 'POST', ...(mark ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify({ task_change_mark: mark }) } : {}),
+  });
   return { status: response.status, body: await response.json() as Answer['body'] };
 }
 
@@ -91,15 +93,79 @@ test('a newer edit stays, the person is told what is different, and may still de
   assert.equal(refused.status, 409, JSON.stringify(refused.body));
   assert.equal(refused.body.code, 'TASK_CHANGED');
   assert.equal(refused.body.error,
-    'This task was edited after this was proposed: the title is now “My own title” and the priority is now P3. Nothing was changed. Approve again to go ahead anyway.');
+    'This task was edited after this was proposed: the title is now “My own title” and the priority is now Low. Nothing was changed. Approve again to go ahead anyway.');
   assert.deepEqual(await task(id), edited, 'the newer edit stays');
   assert.equal(await comments(id), 0, 'its comment is not posted either');
   assert.deepEqual(await action(proposal), WAITING, 'it still waits for a decision');
 
-  const again = await approve(proposal);
+  assert.ok(refused.body.task_change_mark);
+  const again = await approve(proposal, refused.body.task_change_mark);
   assert.equal(again.status, 200, JSON.stringify(again.body));
   assert.deepEqual(await task(id), { ...edited, title: 'Agent title', priority: 'p0' }, 'decided again, now knowing');
   assert.equal(await comments(id), 1);
+});
+
+test('a warning belongs to one reviewer, proposal and current edit, even when a response was lost', options, async () => {
+  await f.client.query("UPDATE org_members SET role = 'admin' WHERE org_id = $1 AND user_id = $2", [f.orgId, f.otherId]);
+  try {
+    const id = await newTask();
+    const proposal = await propose(id, { title: 'Replacement' });
+    const basis = async () => (await f.client.query('SELECT before_state FROM agent_actions WHERE id=$1', [proposal])).rows[0].before_state;
+    const original = await basis();
+    await edit(id, { title: 'Revised' });
+    const first = await approve(proposal);
+    assert.equal(first.status, 409);
+    assert.equal((await approve(proposal, undefined, f.otherId)).status, 409, 'another reviewer has not seen a warning');
+    assert.deepEqual(await basis(), original);
+    const mark = first.body.task_change_mark;
+    assert.ok(mark);
+    assert.equal((await approve(proposal)).status, 409, 'an old page or lost answer has no mark');
+    assert.equal((await approve(proposal, mark, f.otherId)).status, 409);
+    const secondId = await newTask();
+    const second = await propose(secondId, { title: 'Replacement' });
+    await edit(secondId, { title: 'Revised' });
+    assert.equal((await approve(second, mark)).status, 409);
+    await edit(id, { title: 'Plan the launch' });
+    assert.equal((await approve(proposal, mark)).status, 409, 'the task changed again, even if the original value came back');
+    await edit(id, { title: 'A later edit' });
+    const later = await approve(proposal, mark);
+    assert.equal(later.status, 409);
+    assert.match(later.body.error!, /A later edit/);
+    assert.notEqual(later.body.task_change_mark, mark);
+    assert.equal((await approve(proposal, later.body.task_change_mark)).status, 200);
+    assert.equal((await task(id)).title, 'Replacement');
+  } finally {
+    await f.client.query("UPDATE org_members SET role = 'member' WHERE org_id = $1 AND user_id = $2", [f.orgId, f.otherId]);
+  }
+});
+
+test('an assignee named by name or email already assigned is not another edit', options, async () => {
+  const person = (await f.client.query('SELECT name, email FROM users WHERE id = $1', [f.otherId])).rows[0];
+  for (const value of [person.name, person.email]) {
+    const id = await newTask();
+    const proposal = await propose(id, { assignee_id: value });
+    await edit(id, { assignee_id: f.otherId });
+    const result = await approve(proposal);
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal(result.body.status, 'approved', JSON.stringify(result.body));
+    assert.equal((await task(id)).assignee_id, f.otherId);
+    assert.equal((await f.client.query('SELECT count(*)::int AS n FROM task_activity WHERE task_id=$1 AND field=$2', [id, 'assignee_id'])).rows[0].n, 0);
+  }
+});
+
+test('a guest warning omits an assignee outside their rooms', options, async () => {
+  const { taskEditedRefusal } = await import('../src/lib/task-proposal-basis.js');
+  const person = (await f.client.query('SELECT name FROM users WHERE id=$1', [f.otherId])).rows[0];
+  await f.client.query("UPDATE org_members SET role='guest' WHERE org_id=$1 AND user_id=$2", [f.orgId, f.requesterId]);
+  try {
+    const warning = await taskEditedRefusal(f.orgId, ['assignee_id'], {
+      title: '', description: null, status: 'todo', priority: 'p2', due_date: null, assignee_id: f.otherId,
+    }, { assignee_id: f.adminId }, { actionId: randomUUID(), reviewerId: f.requesterId });
+    assert.ok(!warning.message.includes(person.name));
+    assert.match(warning.message, /someone else/);
+  } finally {
+    await f.client.query("UPDATE org_members SET role='member' WHERE org_id=$1 AND user_id=$2", [f.orgId, f.requesterId]);
+  }
 });
 
 test('every field a proposal may change is guarded, whichever way it was proposed', options, async () => {
@@ -108,7 +174,7 @@ test('every field a proposal may change is guarded, whichever way it was propose
     ['title', 'Agent title', 'Mine', 'the title is now “Mine”'],
     ['description', 'Agent text', 'Second draft', 'the description is different'],
     ['status', 'done', 'in_progress', 'the status is now in progress'],
-    ['priority', 'p0', 'p1', 'the priority is now P1'],
+    ['priority', 'p0', 'p1', 'the priority is now High'],
     ['assignee_id', f.requesterId, f.otherId, `it is now assigned to ${person}`],
     ['due_date', '2027-01-08', '2027-01-15T00:00:00Z', 'the due date is now 15 Jan 2027'],
     ['due_date', '2027-01-08', null, 'there is no due date now'],

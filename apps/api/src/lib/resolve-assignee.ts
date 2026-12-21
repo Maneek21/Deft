@@ -17,7 +17,7 @@ import { logId } from './log-metadata.js';
  * Returns null if no match found or match is ambiguous.
  */
 import { db } from './db.js';
-import { canSeePerson, peopleViewer, personVisibleSql, visiblePersonIds } from './people-visibility.js';
+import { canSeePerson, peopleViewer, personVisibleSql, visibleEmailSql, visiblePersonIds } from './people-visibility.js';
 import { users, orgMembers, agentEmployees } from '@deft/db/schema';
 import { and, or, sql } from 'drizzle-orm';
 
@@ -99,7 +99,7 @@ export async function resolveAssigneeWithMatches(
    * share a space with them are candidates, before any matching, so a hidden
    * person is never matched, ranked or named (lib/people-visibility.ts).
    */
-  options: { visibleTo?: string } = {},
+  options: { visibleTo?: string; matchEmail?: boolean } = {},
 ): Promise<
   | { ok: true; value: ResolvedAssignee }
   | { ok: false; ambiguous: boolean; matches: ResolvedAssignee[] }
@@ -113,6 +113,8 @@ export async function resolveAssigneeWithMatches(
   const viewer = options.visibleTo ? await peopleViewer(orgId, options.visibleTo) : null;
   const candidates = await db
     .select({
+      ...(viewer && options.matchEmail && input.includes('@')
+        ? { email: visibleEmailSql(viewer, users.id, users.email) } : {}),
       id: users.id,
       name: users.name,
       is_agent: users.is_agent,
@@ -133,6 +135,10 @@ export async function resolveAssigneeWithMatches(
   const idMatch = candidates.find((c) => c.id === input);
   if (idMatch) return { ok: true, value: toResolved(idMatch) };
 
+  if (options.matchEmail && input.includes('@')) {
+    const byEmail = candidates.find((c) => typeof c.email === 'string' && c.email.toLowerCase() === input.toLowerCase());
+    if (byEmail) return { ok: true, value: toResolved(byEmail) };
+  }
   const normalizedInput = normalizeAssigneeLookup(input);
   const exact = candidates.filter((c) => normalizeAssigneeLookup(c.name) === normalizedInput);
   if (exact.length === 1) return { ok: true, value: toResolved(exact[0]!) };
