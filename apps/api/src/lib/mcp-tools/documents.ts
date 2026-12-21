@@ -80,7 +80,7 @@ import { noteContentJson } from '../legacy-notes.js';
 import { executeAction, executeActionDirect } from '../agent-actions.js';
 import { loadActionRequesterId, MESSAGE_BINDING_WINDOW, requesterActionColumns } from '../agent-action-requester.js';
 import { currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
-import { holdDocumentToolResponse, storableRef } from '../document-audience.js';
+import { drivesVisibleToAll, holdDocumentToolResponse, storableRef } from '../document-audience.js';
 import { documentsVisibleToAudience, type DeftyAudience } from '../defty-audience.js';
 import { sheetEditOpsJsonSchema } from '../sheet-edit.js';
 import {
@@ -147,6 +147,10 @@ async function readFor(
     const id = params.document_id.trim();
     if (id && !(await documentsVisibleToAudience(audience, [id])).has(id)) return missing();
   }
+  if (audience?.shared && tool === 'drive_list' && typeof params.drive_id === 'string' && params.drive_id.trim()) {
+    const id = params.drive_id.trim();
+    if (!(await drivesVisibleToAll(orgId, [id], [...audience.readerIds])).has(id)) return missing();
+  }
   const name = tool === 'sheet_read_range' ? 'read_sheet_range' : READ_TOOL[tool];
   const response = tool === 'sheet_read_range'
     ? await readSheetRangeForAgent(orgId, readerId, params)
@@ -155,7 +159,7 @@ async function readFor(
     orgId, askerId: audience.askerId, conversationId: audience.conversationId, toolName: name, response, audience,
   })).result : response.result;
   if (audience && isRecord(result)) {
-    if (result.withheld || ['WRONG_DOCUMENT_KIND', 'DOCUMENT_NOT_FOUND', 'DRIVE_NOT_FOUND', 'FOLDER_NOT_FOUND'].includes(String(result.code))) {
+    if (result.withheld || ['DOCUMENT_NOT_FOUND', 'DRIVE_NOT_FOUND'].includes(String(result.code))) {
       return missing();
     }
     // Defty's conversation notices use withheld references. An MCP client

@@ -21,6 +21,7 @@ import { sheetsEnabled, visibleDocumentKindCondition } from './sheets-flag.js';
 import {
   canHoldDocumentAccess, documentRoleFor, driveRoleFor, visibleDocumentCondition, visibleDriveIdSql, type DocRole,
 } from './document-access.js';
+import { drivesVisibleToAll } from './document-audience.js';
 import { driveListQuery } from './drives.js';
 import { documentIdForNoteRef, documentJsonNow, type JSONContent } from './legacy-notes.js';
 
@@ -241,6 +242,14 @@ export function driveFolderDocumentsQuery(askerId: string, orgId: string, driveI
 }
 
 type ListedDrive = { id: string; name: string; kind: string; role: DocRole };
+
+export async function openDrivesForAgent(askerId: string, orgId: string, audience?: DeftyAudience): Promise<ListedDrive[]> {
+  const rows = (await db.execute(driveListQuery(askerId, orgId))).rows as Array<Omit<ListedDrive, 'role'> & { role: DocRole | null }>;
+  const candidates = rows.filter((row): row is ListedDrive => row.role !== null);
+  if (!audience?.shared) return candidates;
+  const open = await drivesVisibleToAll(orgId, candidates.map(row => row.id), [...audience.readerIds]);
+  return candidates.filter(row => open.has(row.id));
+}
 
 /**
  * list_drive. With no drive: the drives `askerId` can open, with their role

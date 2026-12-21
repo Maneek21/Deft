@@ -3,6 +3,7 @@ import { wikiPages } from '@deft/db/schema';
 import { db } from '../db.js';
 import { resolveTaskIdentifier } from '../agent-actions.js';
 import { documentsVisibleToAudience, roomReadableByAudience, wikiPageVisibleToAudienceSql } from '../defty-audience.js';
+import { openDrivesForAgent } from '../agent-document-tools.js';
 import { drivesVisibleToAll } from '../document-audience.js';
 import { resolveAssigneeWithMatches } from '../resolve-assignee.js';
 import { agentNoteVisibleSql } from '../retrieve-context.js';
@@ -26,9 +27,10 @@ export async function roomToolRefusal(tool: string, args: Record<string, unknown
 /** Check references before a write can disclose its target, create a DM or
  * queue a proposal. Resolved targets (e.g. default projects and work records)
  * are checked where the handler resolves them. */
-async function roomWriteRefusal(tool: string, args: Record<string, unknown>, ctx: ToolContext): Promise<string | null> {
+export async function roomWriteRefusal(tool: string, args: Record<string, unknown>, ctx: ToolContext): Promise<string | null> {
   const room = ctx.room;
   if (!room) return null;
+  if (room.lookups === 'all' && ['document_create', 'document_send', 'message_post', 'send_message'].includes(tool)) return null;
   const { audience } = room;
   const target = fields(args.target);
   const patch = fields(args.patch);
@@ -66,12 +68,18 @@ async function roomWriteRefusal(tool: string, args: Record<string, unknown>, ctx
     if (docs.some(doc => !visible.has(doc))) return 'Document not found';
     if (tool === 'document_create') {
       const drive = id(args.drive_id);
-      if (!drive && !id(args.parent_document_id)) return 'Choose a drive everyone in this conversation can open.';
+      if (!drive && !id(args.parent_document_id)) {
+        const choices = (await openDrivesForAgent(audience.askerId, ctx.org_id, audience))
+          .filter(row => row.kind !== 'personal' && (row.role === 'edit' || row.role === 'full'));
+        if (choices.length === 0) return 'No shared drive is available for this document.';
+        if (choices.length !== 1) return `Choose a shared drive from ${choices.map(row => row.name).join(', ')}.`;
+        args.drive_id = choices[0]!.id;
+      }
       if (drive && !(await drivesVisibleToAll(ctx.org_id, [drive], [...audience.readerIds])).has(drive)) return 'Drive not found';
     }
   }
 
-  if (tool === 'send_message' && room.lookups === 'all') return null;
+  // A message can go to a wider room when everyone here can read it. Approval still applies.
   for (const space of [target.space_id, args.space_id, args.source_space_id, patch.space_id].map(id).filter(Boolean)) {
     if (!(await roomReadableByAudience(audience, space))) return 'Room not found';
   }

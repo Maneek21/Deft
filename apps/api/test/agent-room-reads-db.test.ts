@@ -670,7 +670,7 @@ for (const [tool, field, hidden] of [
     const ask = (value: string) => call(tool, { [field]: value, ...(tool === 'messages_search' ? { query: word } : {}) });
     const missing = await ask(randomUUID());
     assert.deepEqual(await ask(hidden), missing);
-    if (tool === 'sheet_read_range') assert.deepEqual(await ask(record.visible.document), missing);
+    if (tool === 'sheet_read_range') assert.match((await ask(record.visible.document)).text, /WRONG_DOCUMENT_KIND/);
   });
 }
 
@@ -813,5 +813,57 @@ test('thread and unread answers hide former authors and ignore replies from othe
     const { text } = await call(tool, tool === 'thread_fetch' ? { parent_message_id: parent } : {});
     assert.ok(text.includes(parent) && text.includes('Someone'), tool);
     assert.ok(!text.includes(omar) && !text.includes(marker('person', 'hidden')) && !text.includes(other), tool);
+  }
+});
+
+test('visible documents and folders give useful guidance about kind and location', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  const id = randomUUID();
+  await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, kind, content_json, created_by)
+    VALUES (${id}, ${orgId}, ${record.visible.drive}, 'Prices', 'spreadsheet', '{"type":"doc","content":[]}', ${maya})`);
+  assert.match((await call('document_get', { document_id: id })).text, /sheet_read_range/);
+  const folder_id = randomUUID();
+  const list = async (drive_id: string) => (await call('drive_list', { drive_id, folder_id })).text;
+  assert.match(await list(record.visible.drive), /FOLDER_NOT_FOUND/);
+  assert.equal(await list(record.hidden.drive), await list(randomUUID()));
+});
+
+test('owner messages retain normal document and posting targets', options, async () => {
+  await fresh();
+  await request({ room: ownerDm });
+  const { roomWriteRefusal } = await import('../src/lib/mcp-tools/room-writes.js');
+  const { loadRoomReads } = await import('../src/lib/mcp-tools/room-reads.js');
+  const ctx = { org_id: orgId, employee_id: employeeId, employee_slug: `claude-${run}`, trust_level: 'standard' as const };
+  const room = await loadRoomReads(ctx);
+  assert.equal(room?.lookups, 'all');
+  for (const [name, args] of [
+    ['document_create', { title: 'Notes' }], ['document_send', { target: { user_id: sam } }],
+    ['message_post', { space_id: samDm, content: 'Hello' }],
+  ] as const) assert.equal(await roomWriteRefusal(name, args, { ...ctx, room }), null, name);
+});
+
+test('a shared document chooses the sole suitable drive or names only available choices', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  const { roomWriteRefusal } = await import('../src/lib/mcp-tools/room-writes.js');
+  const { loadRoomReads } = await import('../src/lib/mcp-tools/room-reads.js');
+  const ctx = { org_id: orgId, employee_id: employeeId, employee_slug: `claude-${run}`, trust_level: 'standard' as const };
+  const room = await loadRoomReads(ctx);
+  const args: Record<string, unknown> = { title: 'Draft' };
+  const second = randomUUID();
+  try {
+    await db.execute(sql`UPDATE drive_members SET role = 'edit' WHERE org_id = ${orgId} AND principal_id = ${agent}`);
+    assert.equal(await roomWriteRefusal('document_create', args, { ...ctx, room }), null);
+    assert.equal(args.drive_id, record.visible.drive);
+    await db.execute(sql`INSERT INTO drives (id, org_id, name, kind, created_by) VALUES (${second}, ${orgId}, 'Reports', 'private', ${maya})`);
+    await db.execute(sql`INSERT INTO drive_members (id,org_id,drive_id,principal_type,principal_id,role)
+      SELECT gen_random_uuid()::text, org_id, ${second}, principal_type, principal_id, role FROM drive_members WHERE drive_id = ${record.visible.drive}`);
+    const choice = await roomWriteRefusal('document_create', {}, { ...ctx, room });
+    assert.ok(choice?.includes('Reports') && choice.includes('visible drive') && !choice.includes('hidden drive'));
+  } finally {
+    await db.execute(sql`DELETE FROM drive_members WHERE drive_id = ${second}`);
+    await db.execute(sql`DELETE FROM drives WHERE id = ${second}`);
+    await db.execute(sql`UPDATE drive_members SET role = 'view' WHERE org_id = ${orgId} AND principal_id = ${agent}`);
   }
 });
