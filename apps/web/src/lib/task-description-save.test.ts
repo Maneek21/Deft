@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { DescriptionRefused, sameDescription, saveTaskDescription, settleDescriptionDraft } from './task-description-save';
+import { taskDescriptionHtml } from '@deft/shared/rich-text';
+import { combineDescriptions, DescriptionRefused, sameDescription, saveTaskDescription, settleDescriptionDraft } from './task-description-save';
 
 const source = readFileSync(new URL('../components/task-detail.tsx', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('task-detail.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -156,4 +157,28 @@ test('a task that keeps changing, or a server that refuses, ends in an error and
   let asked = 0;
   await assert.rejects(saveTaskDescription(async () => { asked += 1; return { ok: false, status: 500, json: async () => ({}) } as Response; }, base, '<p>Mine</p>'), /could not be saved/);
   assert.equal(asked, 1);
+});
+
+test('Keep both preserves both texts in order, including repeated words and whole blocks', () => {
+  const samples = [
+    'One line', 'two\nlines', 'First line<br>second line', 'See <a href="/page">the page</a> now',
+    '<b>Note:</b> check stock', '<p>A</p><p>A</p>', '<ul><li>one</li><li>two</li></ul>',
+    '<table><tbody><tr><td><p>one</p></td></tr></tbody></table>', '<p><img src="/files/1" alt="diagram"></p>',
+  ];
+  for (const text of samples) {
+    const both = combineDescriptions(text, text, '<p>theirs</p>');
+    assert.equal(both, taskDescriptionHtml(text) + '<p>theirs</p>');
+    assert.equal(combineDescriptions('', '<p>mine</p>', text), '<p>mine</p>' + taskDescriptionHtml(text));
+  }
+  assert.equal(combineDescriptions('', '<p>Intro</p><p>one</p>', '<p>Intro</p><p>two</p>'), '<p>Intro</p><p>one</p><p>two</p>');
+  assert.equal(combineDescriptions('one', 'one', 'two'), '<p>one</p><p>two</p>');
+  let seed = 41;
+  const random = () => (seed = (seed * 16807) % 2147483647);
+  const words = () => Array.from({ length: 1 + random() % 15 }, () => String.fromCharCode(97 + random() % 5));
+  const wrap = (letters: string[]) => letters.map(letter => '<p>' + letter + '</p>').join('');
+  for (let i = 0; i < 500; i++) {
+    const pair = [words(), words()];
+    const both = combineDescriptions(wrap(words()), wrap(pair[0]!), wrap(pair[1]!)).replace(/<\/?p>/g, '');
+    for (const side of pair) assert.match(both, new RegExp(side.join('.*')));
+  }
 });

@@ -1,6 +1,7 @@
 // Saving a task's description without losing anybody's words. A save names the version the text was based on. When only
 // other parts of the task changed since, it is sent again with the new version. When the description itself changed, the
 // save stops: the caller shows both texts and the person chooses.
+import { taskDescriptionBlocks } from '@deft/shared/rich-text';
 import { readChatDraft, writeChatDraft } from './chat-drafts';
 import { projectDeletedText } from './deleted-project';
 
@@ -41,20 +42,18 @@ export async function saveTaskDescription(
 }
 
 /**
- * Both texts in one: the other version, with every part of mine that it does not hold put after the part it followed in
- * my text. A part I did not write, one that was there before we both began, is not brought back when they removed it.
+ * Share only identical leading and trailing blocks. Keep each middle intact, in order,
+ * including repeated blocks and anything the other person removed from the base.
  */
-export function combineDescriptions(base: string, mine: string, other: string): string {
-  const parts = (html: string) => Array.from(new DOMParser().parseFromString(html, 'text/html').body.children, (part) => part.outerHTML);
-  const before = new Set(parts(base));
-  const combined = parts(other);
-  let at = 0;
-  for (const part of parts(mine)) {
-    const held = combined.indexOf(part);
-    if (held >= 0) at = held + 1;
-    else if (!before.has(part) && part !== '<p></p>') combined.splice(at++, 0, part);
-  }
-  return combined.join('');
+export function combineDescriptions(_base: string, mine: string, other: string): string {
+  const left = taskDescriptionBlocks(mine);
+  const right = taskDescriptionBlocks(other);
+  let start = 0;
+  while (start < left.length && left[start] === right[start]) start++;
+  let end = 0;
+  const common = Math.min(left.length, right.length);
+  while (end < common - start && left[left.length - 1 - end] === right[right.length - 1 - end]) end++;
+  return left.slice(0, left.length - end).join('') + right.slice(start).join('');
 }
 
 // What was typed and is not on the server yet stays in this browser tab, beside the chat drafts and under their rules
