@@ -13,6 +13,9 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { Hono } from 'hono';
 import { sql, type SQL } from 'drizzle-orm';
+import { canActorInvokeEmployee, canUserInvokeAgent, readAgentAccessPolicy } from '../src/lib/agent-access-policy.js';
+import { agentAccessAllowsSql } from '../src/lib/agent-channel-authority.js';
+import { agentAccessNotice } from '../src/lib/agent-access-hint.js';
 import { manageAgent } from '../src/lib/agent-management.js';
 import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
 import { documentRoleFor, driveRoleFor } from '../src/lib/document-access.js';
@@ -558,6 +561,38 @@ test('taking over one older clone leaves the other its rooms, tasks, files and p
   assert.equal(await canOpen(live.user_id), false);
   assert.equal(await canOpen(agent.userId), true);
 });
+
+for (const preset of ['private', 'team'] as const) {
+  test(`a former owner needs ordinary ${preset} access, including in the channel and People`, async () => {
+    const person = await ws.person('Former');
+    const agent = await ws.agent('Piper', person, { preset });
+    const path = `/api/agent-employees/${agent.id}`;
+    await ws.room('private', [person, agent.userId, maya]);
+    assert.equal((await ok(as(person, 'GET', path))).system_prompt, 'test');
+    const check = async (marked: boolean, listed: boolean) => {
+      const overrides = { owner_left: marked, access_policy: { preset, allowed_user_ids: listed ? [person] : [] } };
+      await db.execute(sql`UPDATE agent_employees SET heartbeat_overrides = ${JSON.stringify(overrides)}::jsonb WHERE id = ${agent.id}`);
+      const employee = { created_by: person, heartbeat_overrides: overrides };
+      if (marked) assert.equal(canUserInvokeAgent({
+        policy: readAgentAccessPolicy(employee), ownerUserId: person, actorUserId: person,
+      }), listed);
+      assert.equal(await canActorInvokeEmployee(ws.orgId, employee, person), listed);
+      assert.deepEqual(await one(sql`SELECT ${agentAccessAllowsSql({
+        orgId: sql`e.org_id`, ownerId: sql`e.created_by`, overrides: sql`e.heartbeat_overrides`,
+      }, sql`${person}::text`)} AS allowed FROM agent_employees e WHERE e.id = ${agent.id}`), { allowed: listed });
+      assert.equal((await ok(as(person, 'GET', path))).system_prompt, undefined);
+      const list = await ok(as(person, 'GET', '/api/agent-employees'));
+      assert.equal(list.find((row: Agent) => row.id === agent.id).system_prompt, undefined);
+      const people = await ok(as(maya, 'GET', '/api/members'));
+      assert.equal(people.find((row: { id: string }) => row.id === agent.userId).agent_ask_for_access, 'Ask an admin for access');
+      assert.match(await agentAccessNotice(ws.orgId, maya, [agent.userId]) ?? '', /Ask an admin for access/);
+    };
+    await check(true, false);
+    await check(true, true);
+    await db.execute(sql`UPDATE org_members SET role = 'guest' WHERE org_id = ${ws.orgId} AND user_id = ${person}`);
+    await check(false, false);
+  });
+}
 
 for (const role of ['member', 'admin', 'former guest', 'legacy member']) {
   test(`return as ${role} still requires takeover, even after settings edits`, async () => {

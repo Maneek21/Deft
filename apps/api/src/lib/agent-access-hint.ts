@@ -10,6 +10,7 @@
 import { and, eq, inArray, ne } from 'drizzle-orm';
 import { agentEmployees, orgMembers, users } from '@deft/db/schema';
 import { canActorInvokeEmployee, type AgentAccessEmployeeShape } from './agent-access-policy.js';
+import { eligibleAgentOwner, ownerLeftMarker } from './agent-owner-rule.js';
 import { db } from './db.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import type { AgentTaskDispatchResult } from './dispatch-agent-task.js';
@@ -28,10 +29,10 @@ export async function accessHints(viewer: PeopleViewer, agents: readonly Agent[]
   }
   const ownerIds = [...new Set(refused.flatMap((agent) => agent.created_by ? [agent.created_by] : []))];
   const owners = ownerIds.length === 0 ? [] : await db.select({ id: users.id, name: users.name }).from(users)
-    .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, viewer.orgId), eq(orgMembers.is_active, true)))
+    .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eligibleAgentOwner(viewer.orgId)))
     .where(and(inArray(users.id, ownerIds), eq(users.kind, 'human'), personVisibleSql(viewer, users.id)));
   const names = new Map(owners.map((owner) => [owner.id, owner.name]));
-  return new Map(refused.map((agent) => [agent.user_id, askForAccess(names.get(agent.created_by ?? ''))]));
+  return new Map(refused.map((agent) => [agent.user_id, askForAccess(ownerLeftMarker(agent.heartbeat_overrides) ? null : names.get(agent.created_by ?? ''))]));
 }
 
 /**

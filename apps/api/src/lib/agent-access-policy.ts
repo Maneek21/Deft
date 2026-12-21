@@ -1,13 +1,9 @@
-import { and, eq, inArray, ne } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { orgMembers, teamMembers, teams } from '@deft/db/schema';
 import { db } from './db.js';
+import { eligibleAgentOwner, ownerLeftMarker } from './agent-owner-rule.js';
 
 export const OWNER_LEFT_MESSAGE = 'Its owner has left. Take it over first.';
-
-/** Guests may use an agent shared with them, but cannot own one. */
-export function eligibleAgentOwner(orgId: string) {
-  return and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), ne(orgMembers.role, 'guest'));
-}
 
 export const AGENT_ACCESS_PRESETS = ['private', 'team', 'workspace'] as const;
 export type AgentAccessPreset = (typeof AGENT_ACCESS_PRESETS)[number];
@@ -25,6 +21,7 @@ export type NormalizedAgentAccessPolicy = {
 };
 
 export type ResolvedAgentAccessPolicy = NormalizedAgentAccessPolicy & {
+  owner_left?: true;
   /** True when heartbeat_overrides.access_policy was absent and fell back to legacy 'workspace'. */
   is_default_legacy: boolean;
   /** True when the employee has no project_ids restriction (broad workspace project access). */
@@ -132,6 +129,11 @@ export function normalizeAgentAccessPolicy(policy: AgentAccessPolicy): Normalize
 export function readAgentAccessPolicy(
   employee: Pick<AgentAccessEmployeeShape, 'heartbeat_overrides' | 'project_ids'>,
 ): ResolvedAgentAccessPolicy {
+  const policy = resolveAgentAccessPolicy(employee);
+  return ownerLeftMarker(employee.heartbeat_overrides) ? { ...policy, owner_left: true } : policy;
+}
+
+function resolveAgentAccessPolicy(employee: AgentAccessEmployeeShape): ResolvedAgentAccessPolicy {
   const legacyBroad = hasBroadProjectAccess(employee.project_ids);
   const rawOverrides = employee.heartbeat_overrides;
 
@@ -283,7 +285,7 @@ export function describeAgentOperatorProfile(employee: AgentAccessEmployeeShape)
  * - `workspace`: any active org member (subject to normal space/project visibility).
  */
 export function canUserInvokeAgent(params: {
-  policy: AgentAccessPolicy;
+  policy: AgentAccessPolicy & { owner_left?: boolean };
   ownerUserId: string;
   actorUserId: string;
   actorTeamIds?: readonly string[];
@@ -292,7 +294,7 @@ export function canUserInvokeAgent(params: {
   const actorUserId = params.actorUserId?.trim();
   if (!actorUserId) return false;
 
-  const ownerUserId = params.ownerUserId?.trim() ?? '';
+  const ownerUserId = params.policy?.owner_left ? '' : params.ownerUserId?.trim() ?? '';
   const preset = params.policy?.preset;
 
   if (preset === 'private') {
@@ -413,13 +415,18 @@ export async function canActorInvokeEmployee(
   if (!orgId || !actorUserId) return false;
 
   const policy = readAgentAccessPolicy(employee);
-  const ownerUserId = employee.created_by ?? '';
+  let ownerUserId = employee.created_by ?? '';
+  if (policy.preset !== 'workspace' && !policy.owner_left && ownerUserId === actorUserId) {
+    const [owner] = await db.select({ id: orgMembers.user_id }).from(orgMembers)
+      .where(and(eligibleAgentOwner(orgId), eq(orgMembers.user_id, actorUserId))).limit(1);
+    if (!owner) ownerUserId = '';
+  }
 
   if (policy.preset === 'workspace' || policy.preset === 'private') {
     return canUserInvokeAgent({ policy, ownerUserId, actorUserId });
   }
 
-  // Team preset: owner and explicitly allowed users pass without a team query.
+  // The owner and explicitly allowed users need no team query.
   if (canUserInvokeAgent({ policy, ownerUserId, actorUserId })) {
     return true;
   }
