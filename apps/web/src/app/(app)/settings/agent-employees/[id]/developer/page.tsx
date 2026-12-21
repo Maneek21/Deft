@@ -254,9 +254,12 @@ export default function DeveloperPage() {
   const [refocus, setRefocus] = useState<{ key: AgentKey; invoker: HTMLElement | null; made: boolean } | null>(null);
 
   /** Why Deft refused, in its own words. An agent that somebody removed meanwhile has no page any more. */
-  const refusal = useCallback(async (res: Response): Promise<string> => {
+  const refusal = useCallback(async (res: Response, forbidden?: string): Promise<string> => {
     const body = (await res.json().catch(() => null)) as { error?: string; code?: string } | null;
     if (body?.code === 'AGENT_REMOVED') setRemoved(true);
+    if (res.status === 403 && forbidden) {
+      return body?.error?.startsWith('Only the owner can manage') ? OWNER_ONLY_AGENT_NOTE : forbidden;
+    }
     return body?.error || 'That did not work. Try again.';
   }, []);
 
@@ -330,11 +333,12 @@ export default function DeveloperPage() {
     setError(null);
     try {
       const res = await api.patch(`/api/agent-employees/${employeeId}/document-access`, documentDraft);
-      const body = await res.json().catch(() => ({} as { error?: string; document_access?: DocumentAccess & { token: boolean } }));
       if (!res.ok) {
-        setError(res.status === 403 ? 'Only org owners or admins can change document access.' : (body.error ?? 'That did not work. Try again.'));
+        if (res.status === 404) setRemoved(true);
+        else setError(await refusal(res, 'Only workspace owners and admins can change document access.'));
         return;
       }
+      const body = (await res.json()) as Pick<DeveloperPayload, 'document_access'>;
       setData((current) => (current && body.document_access ? { ...current, document_access: body.document_access } : current));
       setDocumentDraft(null);
       setCopyHint('Document access saved.');

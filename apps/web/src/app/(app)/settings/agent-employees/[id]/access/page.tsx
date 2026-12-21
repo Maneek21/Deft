@@ -101,6 +101,7 @@ export default function EmployeeAccessPage() {
       }
       const row = (await res.json()) as Employee;
       setEmployee(row);
+      if (row.is_deleted) return;
       setMode(accessModeOf(row.disabled_tools));
       setSelected(new Set(row.space_ids ?? []));
       setPreset(row.access_profile?.preset ?? 'workspace');

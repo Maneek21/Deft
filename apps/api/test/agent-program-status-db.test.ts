@@ -112,3 +112,12 @@ test('both pages read the program, access, limits and waiting questions for this
   await db.update(agentEmployees).set({ disabled_tools: [POST_MESSAGES_ONLY_MARKER] }).where(employee);
   await check('posting_only');
 });
+
+test('document access reports removal to the open Developer page', async () => {
+  await db.update(agentEmployees).set({ is_deleted: true }).where(employee);
+  const res = await appFor(owner).request(`${root}/${employeeId}/document-access`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ read: true, write: false }),
+  });
+  assert.equal(res.status, 404);
+  assert.equal((await res.json()).code, 'AGENT_REMOVED');
+});

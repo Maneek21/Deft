@@ -292,9 +292,15 @@ test('an own Codex that was shared before keeps its setting, and the page says w
 });
 
 test('the Access page of a removed agent says it was removed', async () => {
-  const { tab, errors } = await mount(await page('[id]/access'), { id: 'e1' }, accessApi('claude_code', 'private', { is_deleted: true }));
+  const reads: string[] = [];
+  const read = accessApi('claude_code', 'private', { is_deleted: true });
+  const { tab, errors } = await mount(await page('[id]/access'), { id: 'e1' }, (method, path) => {
+    reads.push(path);
+    return read(method, path);
+  });
   await tab.getByText('This agent was removed from Deft.', { exact: true }).waitFor();
   assert.equal(await tab.getByRole('button', { name: /Save/ }).count(), 0);
+  assert.deepEqual(reads.filter((path) => /^\/api\/(members|teams|spaces)$/.test(path)), []);
   assert.deepEqual(errors, []);
   await tab.close();
 });
@@ -327,6 +333,19 @@ test('the list shows just the answer for this viewer, even beside a recent heart
     assert.ok((await row.innerText()).includes(detail), state);
     assert.doesNotMatch(await row.innerText(), /Connected|Never connected|Online|say hello|polling/);
   }
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+test('Save access retires the Developer page if somebody removed the agent', async () => {
+  const { tab, errors } = await mount(await page('[id]/developer'), { id: 'e1' }, (method) => method === 'PATCH'
+    ? { status: 404, body: { code: 'NOT_FOUND', error: 'Agent employee not found' } }
+    : { body: developer(WORKS, { document_access: { token: true, read: false, write: false } }) });
+  await tab.getByRole('checkbox', { name: 'Can read workspace documents' }).check();
+  await tab.getByRole('button', { name: 'Save access' }).click();
+  await tab.getByText(/This agent was removed from Deft|Agent employee not found/).waitFor();
+  assert.match(await tab.locator('#root').innerText(), /This agent was removed from Deft/);
+  assert.equal(await tab.getByRole('button', { name: 'Say hello' }).count(), 0);
   assert.deepEqual(errors, []);
   await tab.close();
 });

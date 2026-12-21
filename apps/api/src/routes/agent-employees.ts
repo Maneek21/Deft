@@ -4329,16 +4329,14 @@ agentEmployeeRoutes.patch('/:id/document-access', async (c) => {
       return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
     }
 
-    const [employee] = await db
-      .select({ id: agentEmployees.id })
-      .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.is_deleted, false)))
-      .limit(1);
-    if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
-
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id,
-      (tx) => setDocumentAccessInTx(tx, user.org_id, employee.id, parsed.data));
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+      const [employee] = await tx.select({ removed: agentEmployees.is_deleted }).from(agentEmployees)
+        .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id))).for('update');
+      if (!employee || employee.removed) return null;
+      return setDocumentAccessInTx(tx, user.org_id, id, parsed.data);
+    });
     if (!managed.ok) return managementRefused(c, managed);
+    if (!managed.value) return c.json(REMOVED_AGENT, 404);
     // With no live token there is nothing to change: `token: false` says so (the Developer page asks for a token first).
     return c.json({ document_access: managed.value });
   } catch (err) {
