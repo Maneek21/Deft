@@ -22,6 +22,30 @@ test('plain text counts only as a word of its own', () => {
   }
 });
 
+test('literal Markdown type arguments separate broadcast words on either side', () => {
+  const here = { here: true, all: false };
+  const all = { here: false, all: true };
+  for (const text of ['@here<Value>next', '@Here<t>0', '@here<v>l']) {
+    assert.deepEqual(parseBroadcast(text), here, text);
+  }
+  for (const text of ['Array<string>@all', 'Map<number>@channel', 'o<r>@all', 'l<h>@all']) {
+    assert.deepEqual(parseBroadcast(text), all, text);
+  }
+  assert.deepEqual(parseMentions('Check @here<T>now and Array<string>@channel'), { userIds: [], here: true, all: true });
+  for (const text of ['user<em>@all</em>', '<p>Array<string>@all</p>', '`Array<string>@all`', '@he<T>re']) {
+    assert.deepEqual(parseBroadcast(text), none, text);
+  }
+});
+
+test('only a completed inline link hides the raw tag in its label', () => {
+  const all = { here: false, all: true };
+  assert.deepEqual(parseBroadcast('[Array<string>@all](/tasks)'), none);
+  assert.deepEqual(parseBroadcast('[Array<string>@all]'), all);
+  assert.deepEqual(parseBroadcast('[Array<string>@all][tasks]\n\n[tasks]: /tasks'), all);
+  assert.deepEqual(parseBroadcast('![Array<string>@all](/photo) [Map<number>@here](/tasks)'), none);
+  assert.deepEqual(parseBroadcast('Array<string>@all and [Map<number>@here](/tasks)'), all);
+});
+
 test('code never broadcasts', () => {
   for (const text of ['type `@all` to ping', '```\n@all\n```', '<code>@here</code>', '<pre><code>@all</code></pre>', '<pre>@all</pre>']) {
     assert.deepEqual(parseBroadcast(text), none, text);

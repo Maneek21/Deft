@@ -196,9 +196,22 @@ function findClosingTag(
  * lower-case. Do not turn an inline format such as word<strong> into text. */
 export function isTypeArgument(previous: string | undefined, fragment: string): boolean {
   if (!previous || !/\w/.test(previous)) return false;
-  // The scanner stops at the first '>' even in a nested type like Map<K, Set<V>>.
-  const name = /^<([A-Za-z][\w:]*)(?:[ ,<][\w,: <]*)?>$/.exec(fragment)?.[1];
+  const name = /^<([A-Za-z][\w:]*)(?:[ ,][\w,: ]*)?>$/.exec(fragment)?.[1];
   return !!name && !DESCRIPTION_TAGS.has(name) && !OMIT_CONTENT_TAGS.has(name.toLowerCase());
+}
+
+function isPreviewTypeArgument(value: string, start: number, end: number): boolean {
+  // parseTag stops at the first '>'. Each nested list must follow a type
+  // name and either close (Map<K, Set<V>>) or continue (Pair<Set<K>, V>).
+  let next = end;
+  for (let i = start + 1; i < end - 1; i += 1) {
+    if (value[i] !== '<') continue;
+    if (!isTypeArgument(value[start - 1], value.slice(start, i) + '>')) return false;
+    if (value[next] === '>') next += 1;
+    else if (value[next] !== ',') return false;
+    start = i;
+  }
+  return isTypeArgument(value[start - 1], value.slice(start, end));
 }
 
 /**
@@ -261,7 +274,7 @@ export function htmlToText(value: string, options: HtmlToTextOptions = {}): stri
       continue;
     }
 
-    if (options.keepTypeArguments && isTypeArgument(value[index - 1], value.slice(index, tag.end))) {
+    if (options.keepTypeArguments && isPreviewTypeArgument(value, index, tag.end)) {
       output.push(value.slice(index, tag.end));
       index = tag.end;
       continue;

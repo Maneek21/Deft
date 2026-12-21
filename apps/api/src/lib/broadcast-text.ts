@@ -7,6 +7,7 @@
 // Markdown is read with CommonMark's own block and inline rules, by hand, in
 // time proportional to the message. Corners of markdown may remain: the
 // reader here is linear by design, not a full parser.
+import { isTypeArgument } from '@deft/shared/rich-text';
 import { characterEntities } from 'character-entities';
 import { characterEntitiesLegacy } from 'character-entities-legacy';
 import { characterReferenceInvalid } from 'character-reference-invalid';
@@ -1491,6 +1492,8 @@ class Inline {
   private bracketCount = 0;
   private nextBracket = 0;
   private linkBarrier = 0;
+  // Literal type arguments inside brackets may turn out to be in an inline link.
+  private readonly labelTypes: Array<{ start: number; end: number }> = [];
   private ticks: BacktickRuns | null = null;
   private legacy: LegacyTokens | null = null;
   private tags: TagMemory | null = null;
@@ -1529,6 +1532,7 @@ class Inline {
     this.lastRun = 0;
     this.addRun(0, 0, 0, 0); // the head
     this.bracketCount = this.nextBracket = this.linkBarrier = 0;
+    this.labelTypes.length = 0;
     this.ticks = this.legacy = this.tags = null;
     this.codeStack = [];
     this.openCount.clear();
@@ -1653,6 +1657,14 @@ class Inline {
       return end < 0 ? s.length : end;
     }
     if (tag.name === 'br' && /^<br(?: ?\/)?>$/i.test(s.slice(i, tag.end))) { this.writeCode(10); return tag.end; }
+    // NativeMentionMarkdown shows a type next to its name as literal text.
+    // Its angle brackets can separate a broadcast from a neighboring word.
+    if (isTypeArgument(s[i - 1], s.slice(i, tag.end))) {
+      const start = this.length;
+      this.copy(i, tag.end);
+      if (this.bracketCount) this.labelTypes.push({ start, end: this.length });
+      return tag.end;
+    }
     if (tag.name === 'pre' || tag.name === 'code') return this.codeTag(tag);
     if (tag.name === 'span' && !tag.closing) {
       const chip = chipId(tag.attributes);
@@ -1807,6 +1819,7 @@ class Inline {
       return i + 1;
     }
     let end = s.charCodeAt(i + 1) === 40 ? inlineLinkEnd(s, i + 1) : -1;
+    const inlineLink = end >= 0;
     if (end < 0 && this.definitions.size) {
       const text = brackets[at + 3]!;
       const full = s.charCodeAt(i + 1) === 91 ? labelEndAt(s, i + 1) : -1;
@@ -1828,6 +1841,14 @@ class Inline {
     }
     const slot = brackets[at]!;
     const bottom = brackets[at + 1]!;
+    // The web skips formatting inside inline links, but walks reference links
+    // and ordinary bracketed text. Only now do we know which this is.
+    if (inlineLink || image) {
+      while (this.labelTypes.length && this.labelTypes.at(-1)!.start > slot) {
+        const { start, end } = this.labelTypes.pop()!;
+        if (!image) this.gone.fill(1, start, end);
+      }
+    }
     if (image) {
       // An image shows no text at all.
       this.gone.fill(0, slot, this.length);
