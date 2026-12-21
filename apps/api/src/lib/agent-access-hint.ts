@@ -8,8 +8,9 @@
  * who may use an agent is lib/agent-access-policy.ts.
  */
 import { and, eq, inArray, ne } from 'drizzle-orm';
-import { agentEmployees, orgMembers, users } from '@deft/db/schema';
-import { canActorInvokeEmployee, type AgentAccessEmployeeShape } from './agent-access-policy.js';
+import { agentChannelConnections, agentEmployees, orgMembers, users } from '@deft/db/schema';
+import { canActorInvokeEmployee, isOnlyForItsOwner, type AgentAccessEmployeeShape } from './agent-access-policy.js';
+import { isPersonalProgram } from './agent-personal-program.js';
 import { db } from './db.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import type { AgentTaskDispatchResult } from './dispatch-agent-task.js';
@@ -17,7 +18,22 @@ import { peopleViewer, personVisibleSql, type PeopleViewer } from './people-visi
 
 export const askForAccess = (ownerName: string | null | undefined): string => `Ask ${ownerName?.trim() || 'an admin'} for access`;
 
+/** Said of an agent nobody but its owner can ever use: there is no access to ask for. */
+export const answersOnly = (ownerName: string | null | undefined): string => `Answers only ${ownerName?.trim() || 'its owner'}`;
+
 type Agent = Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'> & { user_id: string };
+
+/** Which of these agents are only for their owner (lib/agent-access-policy.ts), by user id. */
+async function onlyForTheirOwners(orgId: string, agentUserIds: string[]): Promise<Set<string>> {
+  if (agentUserIds.length === 0) return new Set();
+  const rows = await db.select({
+    user_id: agentEmployees.user_id, runtime_kind: agentEmployees.runtime_kind, heartbeat_overrides: agentEmployees.heartbeat_overrides,
+    project_ids: agentEmployees.project_ids, connected_as: agentChannelConnections.metadata,
+  }).from(agentEmployees)
+    .leftJoin(agentChannelConnections, and(eq(agentChannelConnections.agent_employee_id, agentEmployees.id), eq(agentChannelConnections.org_id, orgId)))
+    .where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployees.user_id, agentUserIds)));
+  return new Set(rows.flatMap((row) => isOnlyForItsOwner(row, isPersonalProgram(row.connected_as)) ? [row.user_id] : []));
+}
 
 /** Whom to ask, by the agent's user id, for each of `agents` the reader may not use. The caller passes only agents the reader may see. */
 export async function accessHints(viewer: PeopleViewer, agents: readonly Agent[]): Promise<Map<string, string>> {
@@ -31,13 +47,14 @@ export async function accessHints(viewer: PeopleViewer, agents: readonly Agent[]
     .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, viewer.orgId), eq(orgMembers.is_active, true)))
     .where(and(inArray(users.id, ownerIds), eq(users.kind, 'human'), personVisibleSql(viewer, users.id)));
   const names = new Map(owners.map((owner) => [owner.id, owner.name]));
-  return new Map(refused.map((agent) => [agent.user_id, askForAccess(names.get(agent.created_by ?? ''))]));
+  const ownersAlone = await onlyForTheirOwners(viewer.orgId, refused.map((agent) => agent.user_id));
+  return new Map(refused.map((agent) => [agent.user_id, (ownersAlone.has(agent.user_id) ? answersOnly : askForAccess)(names.get(agent.created_by ?? ''))]));
 }
 
 /**
  * The line for someone who has just mentioned, messaged or assigned these
- * agents: "Robin won’t respond. Ask Dana for access." for each they may not
- * use. Null when there is nothing to say. Never throws: what they sent stands.
+ * agents: "Robin won’t respond. Ask Dana for access.", or "Robin answers only
+ * Dana.", for each they may not use. Null when there is nothing to say. Never throws: what they sent stands.
  */
 export async function agentAccessNotice(orgId: string, senderId: string, agentUserIds: readonly string[]): Promise<string | null> {
   const ids = [...new Set(agentUserIds)];
@@ -53,7 +70,11 @@ export async function agentAccessNotice(orgId: string, senderId: string, agentUs
       personVisibleSql(viewer, agentEmployees.user_id),
     ));
     const hints = await accessHints(viewer, agents);
-    const lines = agents.flatMap((agent) => hints.has(agent.user_id) ? [`${agent.name} won’t respond. ${hints.get(agent.user_id)}.`] : []);
+    const lines = agents.flatMap((agent) => {
+      const hint = hints.get(agent.user_id);
+      if (hint === undefined) return [];
+      return [hint.startsWith('Answers only ') ? `${agent.name} a${hint.slice(1)}.` : `${agent.name} won’t respond. ${hint}.`];
+    });
     return lines.length > 0 ? lines.join(' ') : null;
   } catch {
     console.error('[agent-access-hint] could not say which agents will not respond');

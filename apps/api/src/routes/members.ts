@@ -30,8 +30,9 @@ import {
   webSessions,
 } from '@deft/db/schema';
 import { env } from '../lib/env.js';
-import { canUserInvokeAgent, readAgentAccessPolicy } from '../lib/agent-access-policy.js';
-import { askForAccess } from '../lib/agent-access-hint.js';
+import { canUserInvokeAgent, isOnlyForItsOwner, readAgentAccessPolicy } from '../lib/agent-access-policy.js';
+import { answersOnly, askForAccess } from '../lib/agent-access-hint.js';
+import { isPersonalProgram } from '../lib/agent-personal-program.js';
 import { readAgentHandleAliases } from '../lib/mention-handle-routing.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { buildTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
@@ -881,6 +882,7 @@ memberRoutes.get('/', async (c) => {
       agent_heartbeat_overrides: agentEmployees.heartbeat_overrides,
       agent_channel_status: agentChannelConnections.status,
       agent_channel_last_seen_at: agentChannelConnections.last_seen_at,
+      agent_connected_as: agentChannelConnections.metadata,
     })
       .from(orgMembers)
       .innerJoin(users, eq(orgMembers.user_id, users.id))
@@ -921,7 +923,7 @@ memberRoutes.get('/', async (c) => {
       : [];
     // Whom to ask about an agent this person may not use: its owner, when they are in this very list.
     const peopleNames = new Map(members.filter((member) => member.kind === 'human').map((member) => [member.id, member.name]));
-    const result = members.map(({ agent_creator, agent_heartbeat_overrides, agent_channel_status, agent_channel_last_seen_at, ...member }, index) => {
+    const result = members.map(({ agent_creator, agent_heartbeat_overrides, agent_channel_status, agent_channel_last_seen_at, agent_connected_as, ...member }, index) => {
       // is_defty is read before a guest's view hides the email address.
       const agentHandleAliases = readAgentHandleAliases(agent_heartbeat_overrides);
       const isEmployeeAgent = Boolean(member.agent_slug);
@@ -934,7 +936,10 @@ memberRoutes.get('/', async (c) => {
             && (now.getTime() - lastSeenMs) <= channelConnectedWindowMs,
           )
         : undefined;
-      const canInvoke = isEmployeeAgent && canUserInvokeAgent({
+      const ownerAlone = isEmployeeAgent && isOnlyForItsOwner(
+        { runtime_kind: member.agent_runtime_kind, heartbeat_overrides: agent_heartbeat_overrides }, isPersonalProgram(agent_connected_as),
+      );
+      const canInvoke = isEmployeeAgent && (!ownerAlone || agent_creator === user.id) && canUserInvokeAgent({
         policy: policies[index]!, ownerUserId: agent_creator ?? '', actorUserId: user.id, actorTeamIds,
       });
       const m = {
@@ -943,7 +948,7 @@ memberRoutes.get('/', async (c) => {
         is_defty: member.email === DEFTY_EMAIL,
         ...(agentHandleAliases.length > 0 ? { agent_handle_aliases: agentHandleAliases } : {}),
         ...(isEmployeeAgent ? { agent_can_invoke: canInvoke } : {}),
-        ...(isEmployeeAgent && !canInvoke ? { agent_ask_for_access: askForAccess(peopleNames.get(agent_creator ?? '')) } : {}),
+        ...(isEmployeeAgent && !canInvoke ? { agent_ask_for_access: (ownerAlone ? answersOnly : askForAccess)(peopleNames.get(agent_creator ?? '')) } : {}),
         ...(agentChannelConnected !== undefined ? { agent_channel_connected: agentChannelConnected } : {}),
       };
       if (m.status_expires_at && new Date(m.status_expires_at) < now) {

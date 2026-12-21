@@ -113,6 +113,37 @@ test('a mention already written says it for its reader, so nobody is offered to 
   assert.equal('ask_for_access' in await resolve(dana), false);
 });
 
+test("someone's own Claude, and an agent their own program runs: it answers only them, and nobody is sent to ask", options, async () => {
+  const said = async (as: string, agent: string) => (await call(as, 'POST', `/api/messages/${fx.spaces.team}`, { content: `${at(agent)} can you check this?` })).json.agent_access_notice;
+  const listed = async (as: string, agent: string) => {
+    const member = ((await call(as, 'GET', '/api/members')).json as any[]).find((row) => row.id === agent);
+    const found = ((await call(as, 'GET', '/api/native-mentions/search?q=')).json.items as any[]).find((item) => item.ref.resource_id === agent);
+    assert.equal(found?.ask_for_access, member.agent_ask_for_access, 'both lists say the same');
+    return [member.agent_can_invoke, member.agent_ask_for_access];
+  };
+  const before = await q('SELECT runtime_kind, heartbeat_overrides FROM agent_employees WHERE id = $1', [robinEmployee]);
+  await q(`UPDATE agent_employees SET runtime_kind = 'claude_code', heartbeat_overrides = '{"access_policy":{"preset":"private"}}' WHERE id = $1`, [robinEmployee]);
+  assert.deepEqual(await listed(omar, robin), [false, 'Answers only Dana']);
+  assert.equal(await said(omar, robin), 'Robin answers only Dana.');
+  assert.deepEqual(await listed(dana, robin), [true, undefined]);
+
+  // Shared with everyone, but the program on Dana's computer refuses all but Dana.
+  await q(`UPDATE agent_employees SET heartbeat_overrides = '{"access_policy":{"preset":"workspace"}}' WHERE id = $1`, [robinEmployee]);
+  assert.deepEqual(await listed(omar, robin), [true, undefined]);
+  await q(`INSERT INTO agent_channel_connections (id, org_id, agent_employee_id, runtime_kind, protocol_version, status, last_seen_at, metadata)
+    VALUES ($1, $2, $3, 'claude_code', '2', 'connected', now(), $4)`,
+  [randomUUID(), fx.orgId, robinEmployee, JSON.stringify({ worker_id: 'w', runtime_capabilities: ['personal_program_v1'] })]);
+  assert.deepEqual(await listed(omar, robin), [false, 'Answers only Dana']);
+  const heard = await events();
+  assert.equal(await said(omar, robin), 'Robin answers only Dana.');
+  assert.equal(await events(), heard, 'and it is not sent the message');
+  assert.deepEqual(await listed(dana, robin), [true, undefined]);
+
+  await q('DELETE FROM agent_channel_connections WHERE agent_employee_id = $1', [robinEmployee]);
+  await q('UPDATE agent_employees SET runtime_kind = $2, heartbeat_overrides = $3 WHERE id = $1',
+    [robinEmployee, before.rows[0].runtime_kind, JSON.stringify(before.rows[0].heartbeat_overrides)]);
+});
+
 test('a message in a room or a direct message: the sender is told, nobody else, and the agent hears nothing', options, async () => {
   const before = await events();
   const inRoom = await call(omar, 'POST', `/api/messages/${fx.spaces.team}`, { content: `${at(robin)} can you check this?` });
