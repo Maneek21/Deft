@@ -25,6 +25,13 @@ before(async () => {
     stdin: { contents: `import './test/mounted/defty-chat-harness';
 import { createRoot } from 'react-dom/client';
 import { Toasts } from './src/components/toast';
+import { api } from '@/lib/api';
+// The legacy picker checks that its member lookup finishes in the session that started it.
+window.signInForPicker = () => {
+  const token = 'test.' + btoa(JSON.stringify({ id: 'u-priya', org_id: 'org', sid: 'chat' })) + '.test';
+  localStorage.setItem('deft-access-token', token);
+  api.getAccessToken = () => token;
+};
 // The layout draws the notice column; the chat page alone does not.
 if (typeof window !== 'undefined') { const column = document.createElement('div'); document.body.appendChild(column); createRoot(column).render(<Toasts />); }`, resolveDir: web, loader: 'tsx' }, bundle: true, write: false, platform: 'browser',
     format: 'iife', jsx: 'automatic', logLevel: 'silent', loader: { '.css': 'empty' }, define: { 'process.env.NODE_ENV': '"test"' },
@@ -182,6 +189,27 @@ test('the earlier versions of a message stay on the screen, and close with Escap
       assert.deepEqual(errors, []);
     } finally { await close(); }
   }
+});
+
+test('Escape dismisses legacy mention help before closing a thread', async () => {
+  const { page, errors, close } = await open({ thread: true });
+  try {
+    const thread = page.getByRole('heading', { name: 'Thread' });
+    await thread.waitFor();
+    await page.evaluate(() => (window as any).signInForPicker());
+    const box = page.locator('.deft-editor[aria-label="Reply..."]');
+    await box.click();
+    await page.keyboard.insertText('@chatgpt');
+    const help = page.locator('[data-dock-popup] [data-unbound-ai-guidance="chatgpt"]');
+    await help.waitFor();
+    await page.keyboard.press('Escape');
+    await help.waitFor({ state: 'detached' });
+    assert.equal(await thread.count(), 1, 'the first Escape only closes help');
+    assert.equal(await box.textContent(), '@chatgpt');
+    await page.keyboard.press('Escape');
+    await thread.waitFor({ state: 'detached' });
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
 });
 
 test('the schedule popup takes the focus; Escape closes it and "+" and gives the focus back, and a thread stays open', async () => {

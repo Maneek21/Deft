@@ -337,7 +337,8 @@ export function RichComposer({
           event.stopPropagation();
           return false;
         }
-        if (event.key === 'Escape' && autocompleteTakesKeysRef.current()) {
+        // A mention popup can contain only setup help, with no selectable rows.
+        if (event.key === 'Escape' && (showMentionsRef.current || autocompleteTakesKeysRef.current())) {
           event.stopPropagation();
           setMentionsOpen(false);
           setTaskAutocompleteOpen(false);

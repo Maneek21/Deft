@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 import { takes44, tapFaults } from '../../test/mounted/tap-area';
+import { chatDraftKey } from '../lib/chat-drafts';
 
 // The Tasks screens (170) in a browser: the real page, with the network, socket and sign-in replaced (test/mounted).
 // Measured here: how wide the columns are, a drop on a folded column, where the open task sits, what a failed read
@@ -1280,6 +1281,98 @@ const typeAtEnd = async (page: any, words: string) => {
   await page.keyboard.type(words);
 };
 const otherVersion = (page: any) => panelOf(page).getByRole('region', { name: 'Another version of this description' });
+
+const picture = '<p>Venue handout <img src="/brand/deft-192.png" alt="Logo"></p>';
+const table = '<table><tbody><tr><td><p>Desk</p></td><td><p>Reception</p></td></tr></tbody></table>';
+const checklist = '<ul data-type="taskList"><li data-type="taskItem" data-checked="true"><p>Books packed</p></li></ul>';
+const handout = picture + table + checklist + '<p>End</p>';
+const savedView = (page: any) => panelOf(page).getByRole('group', { name: 'Task description', exact: true });
+
+for (const width of [1190, 390]) {
+  test(`protected description keeps the handout intact at ${width}px`, async t => {
+    const { page, errors } = await open(t, { width, touch: width === 390, keeps: true, tasks: [{ ...TASKS[0], description: handout }] });
+    await page.route('**/brand/deft-192.png', (route: any) => route.fulfill({ path: path.join(web, 'public/brand/deft-192.png') }));
+    await page.getByRole('button', { name: 'Open FEST-4: Saddle stitch and trim' }).click();
+    const shown = panelOf(page).locator('[aria-label="Task description"]');
+    await shown.getByText('End', { exact: true }).click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type(' Ready.');
+    await page.waitForTimeout(1000);
+    assert.equal(await onServer(page), handout);
+    assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
+    assert.equal(await descriptionOf(page).count(), 0);
+    assert.equal(await savedView(page).getByAltText('Logo').getAttribute('src'), '/brand/deft-192.png');
+    assert.deepEqual(await savedView(page).locator('table td').allTextContents(), ['Desk', 'Reception']);
+    assert.match(await savedView(page).textContent(), /☑\s*Books packed/);
+    await panelOf(page).getByText(/Copy the text or ask an agent/).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await savedView(page).scrollIntoViewIfNeeded();
+    if (process.env.DEFT_TEST_SHOTS) await page.screenshot({ path: `${process.env.DEFT_TEST_SHOTS}/handout-${width}.png` });
+    await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+    assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0, 'closing cannot flush a flattened copy');
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('protected description replaces the editor on a live change and ordinary text brings it back', async t => {
+  const { page, errors } = await open(t, { at: AT_T4, keeps: true });
+  await descriptionOf(page).waitFor();
+  for (const [html, selector] of [[picture, 'img'], [table, 'table'], [checklist, 'li'], ['<p><mark>Highlighted</mark></p>', 'mark']] as const) {
+    await elsewhere(page, { description: html });
+    await savedView(page).locator(selector).waitFor({ state: 'attached' });
+    assert.equal(await descriptionOf(page).count(), 0);
+  }
+  await elsewhere(page, { description: '<p>New version</p>' });
+  await descriptionOf(page).getByText('New version').waitFor();
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('protected description never auto-saves a flattened draft from an older editor', async t => {
+  const task = { ...TASKS[0]!, description: handout };
+  const { page } = await open(t, { keeps: true, tasks: [task] });
+  const key = chatDraftKey({ orgId: 'org-1', userId: 'u-priya' }, 'task-description:t4')!;
+  const draft = { html: '<p>Venue handout</p><p>Desk</p><p>Reception</p><ul><li><p>Books packed</p></li></ul><p>End Ready.</p>',
+    base: { description: handout, updated_at: task.updated_at } };
+  await page.evaluate(({ key, draft }: any) => {
+    sessionStorage.setItem(key, JSON.stringify({ v: 1, savedAt: Date.now(), doc: { type: 'doc', attrs: draft } }));
+  }, { key, draft });
+  await page.getByRole('button', { name: 'Open FEST-4: Saddle stitch and trim' }).click();
+  await panelOf(page).getByText('End Ready.', { exact: true }).waitFor();
+  await page.waitForTimeout(1000);
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
+  assert.equal(await onServer(page), handout);
+  assert.ok(await page.evaluate((key: string) => sessionStorage.getItem(key), key));
+  await panelOf(page).getByAltText('Logo').waitFor({ state: 'attached' });
+  assert.equal(await descriptionOf(page).count(), 0);
+  assert.equal(await panelOf(page).getByRole('button', { name: 'Save description' }).count(), 0);
+  await panelOf(page).getByRole('button', { name: 'Discard', exact: true }).click();
+  await panelOf(page).getByText('End Ready.', { exact: true }).waitFor({ state: 'detached' });
+  assert.equal(await savedView(page).locator('table td').count(), 2);
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
+});
+
+test('ordinary rich description still edits and saves headings, lists, links, code, callouts, toggles and mentions', async t => {
+  const description = '<h2>Plan</h2><ul><li><p>First</p></li></ul><ol start="1" type="1"><li><p>Next</p></li></ol>'
+    + '<p><a href="https://example.com">Source</a> <code>example</code></p><pre><code>const n = 1;</code></pre>'
+    + '<div data-callout="" data-emoji="💡"><p>Note</p></div>'
+    + '<details open=""><summary>More</summary><div data-type="detailsContent"><p>Details</p></div></details>'
+    + '<p><span data-deft-ref-kind="person" data-deft-ref-id="u-priya">@Priya</span></p><p>End</p>';
+  const { page, errors } = await open(t, { at: AT_T4, keeps: true, tasks: [{ ...TASKS[0], description }] });
+  await panelOf(page).getByText('End', { exact: true }).waitFor();
+  assert.equal(await descriptionOf(page).count(), 1);
+  await typeAtEnd(page, ' Ready.');
+  await panelOf(page).getByText('Description saved').waitFor();
+  const saved = await onServer(page);
+  for (const part of ['<h2>Plan</h2>', '<ul>', '<ol>', 'href="https://example.com"', 'example</code>', 'const n = 1;</code>',
+    'data-callout=', 'Note</p>', '<details', 'More</summary>', 'Details</p>', 'data-deft-ref-kind="person"', 'data-deft-ref-id="u-priya"', 'End Ready.']) {
+    assert.ok(saved.includes(part), `saved ${part} in ${saved}`);
+  }
+  await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+  await page.getByRole('button', { name: 'Open FEST-4: Saddle stitch and trim' }).click();
+  await descriptionOf(page).getByText('End Ready.', { exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+});
 
 test('a description saves quietly when only something else of the task changed', async (t) => {
   const { page, errors } = await open(t, { at: AT_T4, keeps: true });

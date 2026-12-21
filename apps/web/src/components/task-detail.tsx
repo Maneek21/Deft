@@ -29,8 +29,7 @@ import { registerAICommands } from '@/lib/editor/ai-commands';
 import { AILoadingListener } from '@/components/editor/ai-loading-listener';
 import { PersonAvatar } from './person-avatar';
 import { AIBadge } from './ai-badge';
-import { Callout } from '@/lib/editor/blocks/callout';
-import { Toggle, ToggleSummary, ToggleContent } from '@/lib/editor/blocks/toggle';
+import { taskDescriptionExtensions } from '@/lib/editor/task-description';
 import { CodeBlock } from '@/lib/editor/blocks/code-block';
 import { TagPicker } from './tag-picker';
 import { LabelPicker } from './label-picker';
@@ -714,18 +713,7 @@ function showNewerText(editor: Editor, html: string) {
 function DescriptionEditor({ value, readOnly, onChange, onBlur }: { value: string; readOnly: boolean; onChange: (html: string) => void; onBlur: () => void }) {
   const editor = useEditor({
     immediatelyRender: false,
-    extensions: [
-      ...createBaseExtensions({
-        surface: 'task',
-        placeholder: 'Add a description... Type / for commands.',
-        disable: ['codeBlock'],
-      }),
-      Callout,
-      Toggle,
-      ToggleSummary,
-      ToggleContent,
-      CodeBlock,
-    ],
+    extensions: taskDescriptionExtensions(),
     content: value || '',
     editable: !readOnly,
     onUpdate: ({ editor }) => onChange(editor.getHTML()),
@@ -2211,19 +2199,35 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                 </div>
               </section>
             )}
-            <DescriptionEditor
+            {writing.preview !== null ? (
+              <>
+                <p role="status" className="mb-2 text-[13px] leading-5 text-[var(--on-surface-variant)]">
+                  Some parts of this description can’t be edited here yet. Copy the text or ask an agent to change it.
+                </p>
+                <div role="group" aria-label="Task description" tabIndex={0}
+                  className={`${EDITOR_BOX} message-content deft-editor select-text px-3 py-2 text-[14px] [&_li[data-type=taskItem]]:list-none`}>
+                  <NativeMentionContent html={writing.preview} />
+                </div>
+                {writing.recovery && (
+                  <div className="mt-3">
+                    <p className="deft-label mb-1.5">Your description, not saved</p>
+                    <div className="deft-editor select-text text-[14px]"><NativeMentionContent html={descValue} /></div>
+                  </div>
+                )}
+              </>
+            ) : <DescriptionEditor
               key={taskId}
               value={descValue}
               readOnly={Boolean(writing.refusal)}
               onBlur={() => void flushDescription()}
               onChange={editDescription}
-            />
-            {mentionsEnabled && (
+            />}
+            {writing.preview === null && mentionsEnabled && (
               <p className="mt-2 text-[12px] leading-4 text-[var(--on-surface-variant)]">
                 To notify someone, type @ and choose them from the list. A typed name alone won’t notify them.
               </p>
             )}
-            {!otherDescription && !writing.refusal && (writing.recovery || ['Description not yet saved', 'Description not saved. Try again before leaving.'].includes(saveNotice)) && (
+            {writing.preview === null && !otherDescription && !writing.refusal && (writing.recovery || ['Description not yet saved', 'Description not saved. Try again before leaving.'].includes(saveNotice)) && (
               <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm mt-2" onClick={() => void flushDescription(true)}>Save description</button>
             )}
             {writing.refusal && (
