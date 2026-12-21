@@ -74,33 +74,37 @@ test('partial sidebar records are not mistaken for paused employees', () => {
   assert.equal(status.label, 'Ready to connect');
 });
 
-test('Claude Code and Codex: connected is online, with nothing left to set up', () => {
+test('Claude Code and Codex use the status Deft read for this viewer, even with recent MCP or heartbeat contact', () => {
   for (const runtime_kind of ['claude_code', 'codex']) {
-    // What such an agent looks like for good: it never passes a check, and may lack the workspace skill.
-    const own = { ...base, runtime_kind, certification_status: 'mcp_reachable', required_workspace_skill_installed: false };
-    const running = { ...own, channel_status: 'connected', channel_last_seen_at: '2026-07-12T11:59:50Z' };
-    assert.deepEqual(agentEmployeeLifecycle(running, NOW), { label: 'Online', detail: 'ready: mention it in a room, or say hello', tone: 'green' });
-    const mine = { ...running, access_profile: { preset: 'private', owner_user_id: 'dana', allowed_user_ids: ['kofi'] } };
-    assert.deepEqual(['dana', 'kofi', 'omar'].map((viewer) => agentEmployeeLifecycle(mine, NOW, viewer).detail),
-      ['ready: mention it in a room, or say hello', 'ready: mention it in a room, or say hello', 'ready: answers only its owner']);
-    assert.equal(agentEmployeeLifecycle({ ...running, pending_action_count: 1 }, NOW).label, 'Approval waiting');
-    assert.equal(agentEmployeeLifecycle({ ...running, last_work_outcome_at: '2026-07-12T11:58:00Z' }, NOW).label, 'Working');
-    // Its window was closed or its computer went to sleep, a moment after its last answer.
-    assert.deepEqual(
-      agentEmployeeLifecycle({ ...running, channel_status: 'disconnected', last_work_outcome_at: '2026-07-12T11:58:00Z' }, NOW),
-      { label: 'Offline', detail: 'last seen just now', tone: 'gray' },
-    );
-    assert.deepEqual(
-      agentEmployeeLifecycle({ ...running, channel_last_seen_at: '2026-07-12T11:50:00Z', last_work_outcome_at: '2026-07-12T11:50:00Z' }, NOW),
-      { label: 'Offline', detail: 'last seen 10m ago', tone: 'gray' },
-    );
-    // Deft's own heartbeat clock says nothing about a program nobody started.
-    assert.deepEqual(
-      agentEmployeeLifecycle({ ...own, certification_status: 'token_issued', last_heartbeat_at: '2026-07-12T11:59:00Z' }, NOW),
-      { label: 'Not started', detail: 'open it to see how to start it', tone: 'amber' },
-    );
-    assert.equal(agentEmployeeLifecycle({ ...running, is_active: false }, NOW).label, 'Paused');
-    assert.equal(agentEmployeeLifecycle({ ...running, unhealthy: true, is_active: false }, NOW).label, 'Needs attention');
+    const own = { ...base, runtime_kind, last_mcp_call_at: new Date(NOW).toISOString(), last_heartbeat_at: new Date(NOW).toISOString() };
+    for (const [state, label] of [
+      ['setup_required', 'Not started'], ['offline', 'Offline'], ['paused', 'Paused'], ['stopped', 'Stopped'],
+      ['posting_only', 'Post messages only'], ['daily_limit', 'Daily limit reached'], ['over_budget', 'Over budget'],
+      ['signed_out', 'Signed out'], ['not_installed', 'Not installed'], ['backlogged', 'Waiting'],
+      ['restricted', 'Private'], ['working', 'Working'], ['ready', 'Online'],
+    ] as const) {
+      const emp = { ...own, program_status: { state, title: 'Casey', detail: 'From the server' } };
+      const status = agentEmployeeLifecycle(emp, NOW);
+      assert.equal(status.label, label);
+      assert.equal(agentConnectionStatus(emp, NOW).label, label);
+      assert.equal(status.tone === 'green', state === 'ready');
+      assert.match(status.detail, /From the server/);
+    }
+    assert.notEqual(agentEmployeeLifecycle(own, NOW).tone, 'green', 'a partial record cannot prove the program is running');
+  }
+});
+
+test('chat and the sidebar use the same label as the list when several reasons apply', async () => {
+  const { agentStatesByUser } = await import('./agent-state');
+  for (const [state, expected] of [['stopped', 'Stopped'], ['posting_only', 'Post messages only'], ['daily_limit', 'Daily limit reached'], ['restricted', 'Team']] as const) {
+    const employee = {
+      user_id: 'agent', runtime_kind: 'codex', is_active: state !== 'stopped', unhealthy: state === 'stopped',
+      daily_budget_cents: 1, daily_cost_cents: 1, program_access: 'team' as const,
+      program_status: { state, title: 'Casey', detail: 'From the server' },
+    };
+    assert.equal(agentStatesByUser([employee]).get('agent'), expected);
+    assert.equal(agentConnectionStatus(employee).label, expected);
+    assert.equal(agentEmployeeLifecycle(employee).label, expected);
   }
 });
 

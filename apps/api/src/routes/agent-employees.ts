@@ -13,7 +13,6 @@ import {
   AGENT_ACCESS_PRESETS,
   canActorInvokeEmployee,
   describeAgentOperatorProfile,
-  isOnlyForItsOwner,
   mergeAccessPolicyIntoHeartbeatOverrides,
   normalizeAgentAccessPolicy,
   previewAccessPresetTransition,
@@ -81,7 +80,8 @@ import { terminalizePendingModuleActions } from '../lib/module-action-terminaliz
 import { MODULE_WRITE_ACTION_NAMES } from '../lib/module-action-visibility.js';
 import { summarizeAgentChannelLifecycle, summarizeAgentChannelMetrics } from '../lib/agent-channel-lifecycle.js';
 import { loadAgentActivity, readableEventTextIds, readableRecordIds, sessionTurnContentVisibleSql } from '../lib/agent-activity.js';
-import { describeAgentRuntimeRecovery } from '../lib/agent-runtime-recovery.js';
+import { describeAgentRuntimeRecovery, isOwnAgent } from '../lib/agent-runtime-recovery.js';
+import { agentProgramStatuses } from '../lib/agent-program-status.js';
 import { personalProgramOf, resetPersonalProgram } from '../lib/agent-personal-program.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
@@ -183,8 +183,7 @@ async function agentOwnerNames(viewer: PeopleViewer, orgId: string, employees: A
 // GET / — list org's agent employees
 // Phase 6.5 — supports `?expand=stats` to enrich each row with pending
 // action counts, 24h session turn counts, last turn timestamp, and 24h
-// avg latency. Existing callers (UI + tests) that don't pass the query
-// continue to get the bare row shape.
+// avg latency. Chat reads the same program status without the extra stats.
 agentEmployeeRoutes.get('/', async (c) => {
   try {
     const user = c.get('user');
@@ -194,7 +193,7 @@ agentEmployeeRoutes.get('/', async (c) => {
     // a space with (lib/people-visibility.ts).
     const viewer = await peopleViewer(user.org_id, user.id);
 
-    const employees = await db
+    const rows = await db
       .select()
       .from(agentEmployees)
       .where(
@@ -218,9 +217,37 @@ agentEmployeeRoutes.get('/', async (c) => {
         }));
       });
 
-    if (!wantsStats || employees.length === 0) {
-      return c.json(employees);
-    }
+    if (!rows.length || (!wantsStats && !rows.some(row => isOwnAgent(row.runtime_kind)))) return c.json(rows);
+
+    const channelRows = await db
+      .select({
+        employee_id: agentChannelConnections.agent_employee_id,
+        status: agentChannelConnections.status,
+        last_seen_at: agentChannelConnections.last_seen_at,
+        last_error: agentChannelConnections.last_error,
+        metadata: agentChannelConnections.metadata,
+      })
+      .from(agentChannelConnections)
+      .where(eq(agentChannelConnections.org_id, user.org_id));
+    const channelMap = new Map(channelRows.map((row) => [row.employee_id, row]));
+    const programs = await agentProgramStatuses(user.org_id, user.id, rows.map((employee) => ({
+      employee, connection: channelMap.get(employee.id), ownerName: employee.access_profile.owner_name,
+    })));
+    const employees = rows.map(row => {
+      const program = programs.get(row.id);
+      if (!program) return row;
+      return {
+        ...row,
+        program_status: program.recovery,
+        program_access: program.access,
+        viewer_can_use: program.viewerCanUse,
+        ...(!program.viewerCanUse && {
+          daily_action_count: undefined, max_daily_actions: undefined,
+          daily_cost_cents: undefined, daily_budget_cents: undefined,
+        }),
+      };
+    });
+    if (!wantsStats) return c.json(employees);
 
     // Pending approvals of each employee that this viewer can review.
     const pendingMap = await reviewableApprovalCountsByEmployee(user);
@@ -263,17 +290,6 @@ agentEmployeeRoutes.get('/', async (c) => {
     for (const r of ((lastTurnOverall as any).rows ?? lastTurnOverall) as any[]) {
       if (r.employee_id) lastTurnMap.set(r.employee_id, r.last_turn_at ?? null);
     }
-
-    const channelRows = await db
-      .select({
-        employee_id: agentChannelConnections.agent_employee_id,
-        status: agentChannelConnections.status,
-        last_seen_at: agentChannelConnections.last_seen_at,
-        last_error: agentChannelConnections.last_error,
-      })
-      .from(agentChannelConnections)
-      .where(eq(agentChannelConnections.org_id, user.org_id));
-    const channelMap = new Map(channelRows.map((row) => [row.employee_id, row]));
 
     const skillStats = await db.execute(sql`
       SELECT
@@ -3480,13 +3496,12 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
         })
       : null;
 
-    // What the page tells this viewer to do once it works: a person's own agent answers only its owner.
-    const program = await personalProgramOf({ org_id: user.org_id, employee_id: id });
-    const viewerCanUse = await canActorInvokeEmployee(user.org_id, employee, user.id);
-    const [agentOwner] = viewerCanUse || !employee.created_by ? []
-      : await db.select({ name: users.name }).from(users).where(eq(users.id, employee.created_by)).limit(1);
-    const ownerName = agentOwner?.name ?? 'its owner';
-    const viewerNote = viewerCanUse ? null : isOnlyForItsOwner(employee, program !== null) ? `It answers only ${ownerName}.` : `Ask ${ownerName} for access to use it.`;
+    const ownerNames = isOwnAgent(employee.runtime_kind) && employee.created_by && employee.created_by !== user.id
+      ? await agentOwnerNames(await peopleViewer(user.org_id, user.id), user.org_id, [employee]) : null;
+    const program = (await agentProgramStatuses(user.org_id, user.id, [{
+      employee, connection: channelConnection, ownerName: ownerNames?.get(employee.created_by ?? ''),
+    }])).get(id);
+    const viewerCanUse = program?.viewerCanUse ?? await canActorInvokeEmployee(user.org_id, employee, user.id);
 
     return c.json({
       // Whether this tab shows key, certification and delivery controls to this viewer.
@@ -3567,8 +3582,8 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
         protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
         connection: channelConnection ? { ...channelConnection, last_error: null, has_error: Boolean(channelConnection.last_error) } : null,
         token: activeChannelToken ?? null,
-        queue: {
-          pending: channelQueue.pending ?? 0,
+        queue: program && !viewerCanUse ? undefined : {
+          pending: program?.pending ?? channelQueue.pending ?? 0,
           delivered: channelQueue.delivered ?? 0,
           acknowledged: channelQueue.acknowledged ?? 0,
           running: channelQueue.running ?? 0,
@@ -3577,13 +3592,12 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
           failed: channelQueue.failed ?? 0,
           cancelled: channelQueue.cancelled ?? 0,
         },
-        metrics: summarizeAgentChannelMetrics(recentChannelEvents),
-        recovery: describeAgentRuntimeRecovery({
+        metrics: program && !viewerCanUse ? undefined : summarizeAgentChannelMetrics(recentChannelEvents),
+        recovery: program?.recovery ?? describeAgentRuntimeRecovery({
           runtimeKind: employee.runtime_kind,
           name: employee.name,
           isActive: employee.is_active,
           unhealthy: employee.unhealthy,
-          viewerNote,
           hasChannelToken: Boolean(activeChannelToken),
           connectionStatus: channelConnection?.status,
           lastSeenAt: channelConnection?.last_seen_at,
@@ -4388,16 +4402,14 @@ agentEmployeeRoutes.patch('/:id/document-access', async (c) => {
       return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
     }
 
-    const [employee] = await db
-      .select({ id: agentEmployees.id })
-      .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.is_deleted, false)))
-      .limit(1);
-    if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
-
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, employee.id,
-      (tx, agent) => setDocumentAccessInTx(tx, user.org_id, employee.id, parsed.data, agent));
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx, agent) => {
+      const [employee] = await tx.select({ removed: agentEmployees.is_deleted }).from(agentEmployees)
+        .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id))).for('update');
+      if (!employee || employee.removed) return null;
+      return setDocumentAccessInTx(tx, user.org_id, id, parsed.data, agent);
+    });
     if (!managed.ok) return managementRefused(c, managed);
+    if (!managed.value) return c.json(REMOVED_AGENT, 404);
     // With no live token there is nothing to change: `token: false` says so (the Developer page asks for a token first).
     return c.json({ document_access: managed.value });
   } catch (err) {

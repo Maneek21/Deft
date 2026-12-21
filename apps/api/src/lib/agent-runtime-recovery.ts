@@ -1,51 +1,27 @@
+import { STILL_RUNNING_MS } from './agent-personal-program.js';
+
 export type AgentRuntimeRecovery = {
-  state: 'ready' | 'setup_required' | 'offline' | 'incompatible' | 'degraded' | 'delivery_failed' | 'backlogged' | 'certifying' | 'paused' | 'stopped';
+  state: 'ready' | 'setup_required' | 'offline' | 'incompatible' | 'degraded' | 'delivery_failed' | 'backlogged'
+    | 'certifying' | 'paused' | 'stopped' | 'removed' | 'posting_only' | 'daily_limit' | 'over_budget'
+    | 'signed_out' | 'not_installed' | 'restricted' | 'working';
   title: string;
   detail: string;
   action: 'none' | 'regenerate_channel_token' | 'send_channel_test' | 'inspect_queue';
 };
 
-/** Claude Code and Codex: started by one person on their own computer. Connected is all it takes; there is no check to pass. */
-function describeOwnAgent(input: {
-  name: string;
-  hasChannelToken: boolean;
-  connectionStatus?: string | null;
-  lastSeenAt?: Date | null;
-  pendingDeliveries: number;
-  viewerNote?: string | null;
-}, stale: boolean): AgentRuntimeRecovery {
-  const { name } = input;
-  if (!input.hasChannelToken || !input.lastSeenAt) return {
-    state: 'setup_required',
-    title: `${name} is not connected`,
-    detail: 'Follow the steps below on your computer. This page tells you when it works.',
-    action: 'none',
-  };
-  if (input.connectionStatus !== 'connected' || stale) return {
-    state: 'offline',
-    title: `${name} is not running`,
-    detail: 'Start it again with the command below. It answers while that window is open.',
-    action: 'none',
-  };
-  if (input.pendingDeliveries > 5) return {
-    state: 'backlogged',
-    title: `${input.pendingDeliveries} questions are waiting for ${name}`,
-    detail: 'It answers them one at a time.',
-    action: 'none',
-  };
-  return {
-    state: 'ready',
-    title: `${name} is connected`,
-    detail: input.viewerNote ?? `Mention @${name} in a room it is in, or say hello in a direct message.`,
-    action: 'none',
-  };
-}
-
-export function describeAgentRuntimeRecovery(input: {
+type RecoveryInput = {
   runtimeKind?: string | null;
   name?: string;
+  slug?: string;
+  isDeleted?: boolean;
   isActive?: boolean;
   unhealthy?: boolean;
+  postingOnly?: boolean;
+  dailyLimitReached?: boolean;
+  overBudget?: boolean;
+  nextReset?: Date | null;
+  programState?: unknown;
+  busy?: boolean;
   /** Said in place of what to do next, to a viewer the agent does not answer. */
   viewerNote?: string | null;
   hasChannelToken: boolean;
@@ -55,15 +31,63 @@ export function describeAgentRuntimeRecovery(input: {
   pendingDeliveries: number;
   certificationStatus?: string | null;
   now?: Date;
-}): AgentRuntimeRecovery {
+};
+
+export function isOwnAgent(kind?: string | null): boolean {
+  return kind === 'claude_code' || kind === 'codex';
+}
+
+function describeOwnAgent(input: RecoveryInput, name: string, now: Date): AgentRuntimeRecovery {
+  const program = input.runtimeKind === 'claude_code' ? 'Claude Code' : 'Codex';
+  const note = (state: AgentRuntimeRecovery['state'], title: string, detail: string): AgentRuntimeRecovery =>
+    ({ state, title, detail, action: 'none' });
+  if (input.viewerNote) return note('restricted', `${name} has limited access`, input.viewerNote);
+  if (input.postingOnly) return note('posting_only', `${name} only posts messages.`, 'It does not answer questions.');
+  if (input.dailyLimitReached || input.overBudget) {
+    const reset = input.nextReset && input.nextReset > now
+      ? `The daily reset is scheduled for ${input.nextReset.toISOString().slice(0, 16).replace('T', ' ')} UTC.`
+      : 'It can answer again after the daily reset.';
+    return input.dailyLimitReached
+      ? note('daily_limit', `${name} has reached its daily limit`, reset)
+      : note('over_budget', `${name} has used its daily budget`, reset);
+  }
+  const setup = () => note('setup_required', `${name} is not connected`,
+    'Follow the setup steps on your computer. Deft will tell you when it works.');
+  if (!input.hasChannelToken) return setup();
+  const recent = input.lastSeenAt && now.getTime() - input.lastSeenAt.getTime() < STILL_RUNNING_MS;
+  const running = input.busy || (input.connectionStatus === 'connected' && recent);
+  if (input.programState === 'signed_out') return note('signed_out', `${program} is signed out`,
+    `Sign in to ${program} on the computer that runs ${name}${running ? '.' : `, then start ${name} again.`}`);
+  if (input.programState === 'not_installed') return note('not_installed', `${program} is not installed`,
+    `Install ${program} on that computer, then start ${name} again.`);
+  if (!input.lastSeenAt && !input.busy) return setup();
+  if (!running) return note('offline', `${name} is not running`,
+    'Start it again with the command below. Keep that window open.');
+  const count = input.pendingDeliveries;
+  if (count > 0) return note('backlogged', `${count} ${count === 1 ? 'question is' : 'questions are'} waiting for ${name}`,
+    'It answers one question at a time.');
+  if (input.busy) return note('working', `${name} is working`, 'It will take the next question when it finishes.');
+  return note('ready', `${name} is connected`, input.slug
+    ? `Mention @${input.slug} in a room it is in, or say hello in a direct message.`
+    : 'Say hello in a direct message.');
+}
+
+export function describeAgentRuntimeRecovery(input: RecoveryInput): AgentRuntimeRecovery {
   const now = input.now ?? new Date();
-  const stale = !input.lastSeenAt || now.getTime() - input.lastSeenAt.getTime() > 2 * 60_000;
   const name = input.name ?? 'This agent';
-  // Stopped comes first, as on the agents page: resuming a stopped agent does not start it.
+  const own = isOwnAgent(input.runtimeKind);
+  if (input.isDeleted) return {
+    state: 'removed',
+    title: 'This agent was removed from Deft.',
+    detail: '',
+    action: 'none',
+  };
   if (input.unhealthy) return {
     state: 'stopped',
     title: `${name} is stopped`,
-    detail: 'Deft stopped it after repeated errors. An owner or admin can start it again under Recovery options on the agents page.',
+    detail: input.isActive === false
+      ? 'It is also paused. An owner or admin must restart it under Recovery options, then resume it on the agents page.'
+      : 'Deft stopped it after repeated errors. An owner or admin can start it again under Recovery options on the agents page.',
     action: 'none',
   };
   if (input.isActive === false) return {
@@ -72,7 +96,8 @@ export function describeAgentRuntimeRecovery(input: {
     detail: 'It takes no new work until someone resumes it on the agents page. Its program can keep running.',
     action: 'none',
   };
-  if (input.runtimeKind === 'claude_code' || input.runtimeKind === 'codex') return describeOwnAgent({ ...input, name }, stale);
+  if (own) return describeOwnAgent(input, name, now);
+  const stale = !input.lastSeenAt || now.getTime() - input.lastSeenAt.getTime() > 2 * 60_000;
   if (!input.hasChannelToken) return {
     state: 'setup_required',
     title: 'Connect this employee runtime',

@@ -42,9 +42,14 @@ test('groups operational states into mutually exclusive fleet buckets', () => {
 
 test('a Claude Code or Codex agent is active while it runs, offline when it does not, and setup before its first start', () => {
   const own = { runtime_kind: 'claude_code', certification_status: 'mcp_reachable', required_workspace_skill_installed: false };
-  assert.equal(agentEmployeeFleetBucket(employee('Running', { ...own, channel_status: 'connected', channel_last_seen_at: '2026-07-12T11:59:50Z' }), NOW), 'active');
-  assert.equal(agentEmployeeFleetBucket(employee('Closed', { ...own, channel_status: 'disconnected', channel_last_seen_at: '2026-07-12T11:59:50Z' }), NOW), 'offline');
-  assert.equal(agentEmployeeFleetBucket(employee('New', { ...own, certification_status: 'token_issued' }), NOW), 'setup');
+  const bucket = (state: string) => agentEmployeeFleetBucket(employee('Casey', { ...own, program_status: { state, title: 'Casey', detail: '' } }), NOW);
+  assert.equal(bucket('ready'), 'active');
+  assert.equal(bucket('working'), 'active');
+  assert.equal(bucket('offline'), 'offline');
+  assert.equal(bucket('setup_required'), 'setup');
+  assert.equal(bucket('signed_out'), 'attention');
+  assert.equal(bucket('daily_limit'), 'attention');
+  assert.equal(bucket('paused'), 'paused');
 });
 
 test('counts every employee exactly once', () => {

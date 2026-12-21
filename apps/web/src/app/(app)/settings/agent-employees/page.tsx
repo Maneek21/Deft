@@ -1,9 +1,10 @@
 'use client';
 
-import { useCallback, useState, useEffect, useMemo } from 'react';
+import { useCallback, useState, useMemo, type ReactNode } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { useAgentListPoll } from '@/hooks/use-agent-status-poll';
 import { runtimeLabel } from '@/lib/agent-runtime-catalog';
 import type { LucideIcon } from 'lucide-react';
 import {
@@ -31,8 +32,7 @@ import { EmptyState } from '@/components/empty-state';
 import { LoadFailed } from '@/components/load-failed';
 import { PersonAvatar } from '@/components/person-avatar';
 import { agentStateLabel } from '@/lib/agent-state';
-import { agentConnectionStatus, agentEmployeeLifecycle } from '@/lib/agent-employee-status';
-import { getSocket } from '@/lib/socket';
+import { agentEmployeeLifecycle, type AgentEmployeeHealth } from '@/lib/agent-employee-status';
 import { OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { atDailyLimit, dailyActionsText, DAILY_LIMIT_REACHED } from '@/lib/agent-daily-limit';
 
@@ -66,6 +66,9 @@ type AgentEmployee = {
   last_turn_at?: string | null;
   channel_last_seen_at?: string | null;
   channel_status?: string | null;
+  program_status?: AgentEmployeeHealth['program_status'];
+  program_access?: AgentEmployeeHealth['program_access'];
+  viewer_can_use?: boolean;
   installed_skill_count?: number;
   required_workspace_skill_installed?: boolean;
   management?: AgentManagement;
@@ -127,8 +130,29 @@ function FleetMetric({ icon: Icon, label, value, tone = 'default' }: {
   );
 }
 
+function AgentDetails({ href, children }: { href: string | null; children: ReactNode }) {
+  const className = 'flex min-w-0 flex-1 items-start gap-2.5';
+  return href ? <Link href={href} className={className}>{children}</Link> : <div className={className}>{children}</div>;
+}
+
+function listAdvice(emp: AgentEmployee, canOpen: boolean, detail: string) {
+  const state = emp.program_status?.state;
+  if (!state) return detail;
+  if (!canOpen) {
+    const person = emp.access_profile?.owner_name || 'a workspace owner or admin';
+    if (state === 'stopped' && !emp.is_active) return `It is also paused. Ask ${person} to have it restarted, then resumed.`;
+    if (['paused', 'stopped', 'signed_out', 'not_installed', 'setup_required', 'offline'].includes(state)) {
+      return `Ask ${person} for help starting ${emp.name}.`;
+    }
+  }
+  if (state === 'setup_required') return 'Open the Developer page for setup instructions.';
+  if (state === 'offline') return 'Open the Developer page for the command to start it again.';
+  return detail;
+}
+
 export default function AgentEmployeesPage() {
   const { user } = useAuth();
+  const canOpenDeveloper = user?.role === 'owner' || user?.role === 'admin';
   const [employees, setEmployees] = useState<AgentEmployee[]>([]);
   const [loading, setLoading] = useState(true);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
@@ -138,43 +162,29 @@ export default function AgentEmployeesPage() {
   const [search, setSearch] = useState('');
   const [fleetFilter, setFleetFilter] = useState<AgentEmployeeFleetFilter>('all');
 
-  const fetchEmployees = useCallback(async () => {
+  const fetchEmployees = useCallback(async (signal?: AbortSignal) => {
     setError(null);
     try {
-      const res = await api.get('/api/agent-employees?expand=stats');
+      const res = await api.fetch('/api/agent-employees?expand=stats', { signal });
+      if (signal?.aborted) return;
       if (!res.ok) {
         // Someone who may no longer see the agents keeps none of them on screen.
         if (res.status === 403) setEmployees([]);
         setLoadFailed({ refused: res.status === 403 });
         return;
       }
-      setEmployees(await res.json());
+      const rows = await res.json();
+      if (signal?.aborted) return;
+      setEmployees(rows);
       setLoadFailed(null);
     } catch {
-      setLoadFailed({ refused: false });
+      if (!signal?.aborted) setLoadFailed({ refused: false });
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, []);
 
-  useEffect(() => {
-    void fetchEmployees();
-    const timer = window.setInterval(() => { void fetchEmployees(); }, 15_000);
-    return () => window.clearInterval(timer);
-  }, [fetchEmployees]);
-
-  useEffect(() => {
-    const token = window.localStorage.getItem('deft-access-token');
-    if (!token) return;
-    const socket = getSocket(token);
-    const onPresence = (event: { employee_id: string; status: string; last_seen_at: string }) => {
-      setEmployees((current) => current.map((employee) => employee.id === event.employee_id
-        ? { ...employee, channel_status: event.status, channel_last_seen_at: event.last_seen_at }
-        : employee));
-    };
-    socket.on('agent:presence', onPresence);
-    return () => { socket.off('agent:presence', onPresence); };
-  }, []);
+  useAgentListPoll(fetchEmployees, setEmployees, 15_000);
 
   const fleetCounts = useMemo(() => countAgentEmployeeFleet(employees), [employees]);
   const visibleEmployees = useMemo(
@@ -191,9 +201,8 @@ export default function AgentEmployeesPage() {
         : `/api/agent-employees/${emp.id}/resume`;
       const res = await api.post(endpoint);
       if (!res.ok) throw new Error(`Could not ${emp.is_active ? 'pause' : 'resume'} ${emp.name} (${res.status})`);
-      setEmployees((prev) =>
-        prev.map((e) => (e.id === emp.id ? { ...e, is_active: !e.is_active } : e))
-      );
+      if (emp.program_status) await fetchEmployees();
+      else setEmployees((prev) => prev.map((e) => (e.id === emp.id ? { ...e, is_active: !e.is_active } : e)));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update the agent.');
     } finally {
@@ -326,22 +335,17 @@ export default function AgentEmployeesPage() {
             </div>
           )}
           {visibleEmployees.map((emp) => {
-            const connection = agentConnectionStatus(emp);
-            const lifecycle = agentEmployeeLifecycle(emp, undefined, user?.id);
+            const lifecycle = agentEmployeeLifecycle(emp);
             const lifecycleTone = STATUS_TONES[lifecycle.tone];
-            const connectionTone = STATUS_TONES[connection.tone];
-            const state = agentStateLabel(emp);
-            const limitReached = atDailyLimit(emp.daily_action_count, emp.max_daily_actions);
+            const state = emp.program_status ? null : agentStateLabel(emp);
+            const limitReached = !emp.program_status && atDailyLimit(emp.daily_action_count, emp.max_daily_actions);
             return (
             <div
               key={emp.id}
               className="deft-soft-card flex flex-col gap-2 px-3 py-2.5 md:flex-row md:flex-wrap md:items-center md:gap-3"
             >
               {/* Clickable area: avatar + name/role + secondary metadata */}
-              <Link
-                href={`/settings/agent-employees/${emp.id}/developer`}
-                className="flex min-w-0 flex-1 items-start gap-2.5"
-              >
+              <AgentDetails href={canOpenDeveloper || !emp.program_status ? `/settings/agent-employees/${emp.id}/developer` : null}>
                 <PersonAvatar name={emp.name} avatarUrl={emp.avatar_url} kind="agent" size={36} />
 
                 {/* Name, role, and secondary metadata stacked */}
@@ -360,7 +364,7 @@ export default function AgentEmployeesPage() {
                       {lifecycle.label}
                     </span>
                     <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
-                      {lifecycle.detail}
+                      {listAdvice(emp, canOpenDeveloper, lifecycle.detail)}
                     </span>
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -369,13 +373,13 @@ export default function AgentEmployeesPage() {
                         Owner: {emp.access_profile.owner_name}
                       </span>
                     )}
-                    {emp.access_profile && (
+                    {emp.access_profile && emp.program_status?.state !== 'restricted' && (
                       <span
                         className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium"
                         style={STATUS_TONES.gray}
                         title="Who can use this agent"
                       >
-                        {presetShortLabel(emp.access_profile.preset)}
+                        {presetShortLabel(emp.program_access ?? emp.access_profile.preset)}
                       </span>
                     )}
                     <span className="text-[11px] font-medium" style={{ color: 'var(--on-surface-variant)' }}>
@@ -385,7 +389,7 @@ export default function AgentEmployeesPage() {
                       {TRUST_LABELS[emp.trust_level] || emp.trust_level}
                     </span>
                     <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
-                      {runtimeLabel(emp.runtime_kind)} / {emp.wake_mode}
+                      {runtimeLabel(emp.runtime_kind)}{!emp.program_status && ` / ${emp.wake_mode}`}
                     </span>
                     <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {emp.installed_skill_count ?? 0} skill{emp.installed_skill_count === 1 ? '' : 's'}
@@ -397,29 +401,20 @@ export default function AgentEmployeesPage() {
                         </span>
                       )}
                     </div>
-                    <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
+                    {emp.viewer_can_use !== false && <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {dailyActionsText(emp.daily_action_count, emp.max_daily_actions)}
-                    </span>
+                    </span>}
                     {limitReached && (
                       <span data-daily-limit="" className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium" style={STATUS_TONES.amber}>
                         {DAILY_LIMIT_REACHED}
                       </span>
                     )}
-                    <div className="flex items-center gap-1">
-                      <div
-                        className="w-2 h-2 rounded-full"
-                        style={{ background: connectionTone.color }}
-                      />
-                      <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
-                        {connection.label}
-                      </span>
-                    </div>
                     {emp.unhealthy && (
                       <span className="sr-only">Stopped: {emp.unhealthy_reason || 'needs attention'}</span>
                     )}
                   </div>
                 </div>
-              </Link>
+              </AgentDetails>
 
               {/* Controls stay aligned on desktop and wrap below the identity on mobile. Only someone who may manage
                   this agent has them. An agent that is or was an owner or admin is the owner's to pause or delete. */}

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test, { after, before } from 'node:test';
+import test, { after, afterEach, before } from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -20,25 +20,40 @@ const NEXT_STUBS: Record<string, string> = {
   'next/image': "import { createElement } from 'react'; export default function Image({ priority, ...rest }) { return createElement('img', rest); }",
 };
 
-async function bundle(entry: string): Promise<string> {
+const pages = ['[id]/developer', '[id]/access', 'create', 'list'] as const;
+type PageName = (typeof pages)[number];
+
+async function bundle(): Promise<string> {
+  const imports = pages.map((name, i) => {
+    const entry = path.join(web, 'src/app/(app)/settings/agent-employees', name === 'list' ? '' : name, 'page.tsx');
+    return `import Page${i} from ${JSON.stringify(entry)};`;
+  });
   const out = await build({
     stdin: {
       contents: `import { createElement, useContext } from 'react';
 import { createRoot } from 'react-dom/client';
-import * as Page from ${JSON.stringify(path.join(web, entry))};
+${imports.join('\n')}
 import { AuthProvider } from ${JSON.stringify(path.join(web, 'src/lib/auth-context.tsx'))};
 import { ChatContext } from ${JSON.stringify(path.join(web, 'src/lib/chat-context.tsx'))};
+import { getSocket } from ${JSON.stringify(path.join(web, 'src/lib/socket.ts'))};
+window.disconnect = () => {
+  for (const receive of getSocket(localStorage.getItem('deft-access-token')).listeners('agent:presence')) {
+    receive({ employee_id: 'e1', status: 'disconnected', last_seen_at: new Date().toISOString() });
+  }
+};
 function Chat({ children }) {
   const chat = useContext(ChatContext);
   return createElement(ChatContext.Provider, { value: { ...chat, openDmWith: async (id, name) => { window.__dm = [id, name]; return true; } } }, children);
 }
-createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Chat, null, createElement(Page.default))));`,
+const Page = [${pages.map((_, i) => 'Page' + i).join(', ')}][window.__page];
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Chat, null, createElement(Page))));`,
       resolveDir: web,
       loader: 'tsx',
     },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent',
     banner: { js: 'var process = { env: {} };' },
-    alias: { '@': path.join(web, 'src') },
+    // Use the packaged icons in one file. Resolving every icon separately dominates these small page bundles on Windows.
+    alias: { '@': path.join(web, 'src'), 'lucide-react': require.resolve('lucide-react') },
     define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': '"http://127.0.0.1"', 'process.env.NEXT_PUBLIC_AGENT_BRIDGE_FILE': '"deft-agent-bridge-1.2.3.tgz"' },
     plugins: [{
       name: 'next-stubs',
@@ -57,11 +72,14 @@ let browser: any;
 before(async () => {
   browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
 });
+afterEach(async () => {
+  for (const context of browser?.contexts() ?? []) await context.close();
+});
 after(async () => { await browser?.close(); });
 
 const token = `header.${Buffer.from(JSON.stringify({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' })).toString('base64url')}.signature`;
 
-async function mount(script: string, params: Record<string, string>, api: (method: string, pathname: string) => Answer, role = 'admin') {
+async function mount(script: string, params: Record<string, string>, api: (method: string, pathname: string) => Answer, role = 'admin', manualChecks = false) {
   const tab = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   tab.setDefaultTimeout(9000);
   const errors: string[] = [];
@@ -82,12 +100,13 @@ async function mount(script: string, params: Record<string, string>, api: (metho
     localStorage.setItem('deft-refresh-token', access);
     (window as any).__params = p;
   }, { access: token, p: params });
+  if (manualChecks) await controlChecks(tab);
   await tab.addScriptTag({ content: script });
   return { tab, errors };
 }
 
 const WAITING = { state: 'setup_required', title: 'Casey is not connected', detail: 'Follow the steps below on your computer. This page tells you when it works.', action: 'none' };
-const WORKS = { state: 'ready', title: 'Casey is connected', detail: 'Mention @Casey in a room it is in, or say hello in a direct message.', action: 'none' };
+const WORKS = { state: 'ready', title: 'Casey is connected', detail: 'Mention @casey in a room it is in, or say hello in a direct message.', action: 'none' };
 
 /** What GET /api/agent-employees/e1/developer says of a Claude Code agent; `over` replaces parts of it. */
 function developer(recovery: { state: string; title: string; detail: string; action: string }, over: Record<string, unknown> = {}) {
@@ -122,12 +141,10 @@ function developer(recovery: { state: string; title: string; detail: string; act
   };
 }
 
-const scripts = new Map<string, Promise<string>>();
-const page = (name: '[id]/developer' | '[id]/access' | 'create') => {
-  const entry = `src/app/(app)/settings/agent-employees/${name}/page.tsx`;
-  if (!scripts.has(entry)) scripts.set(entry, bundle(entry));
-  return scripts.get(entry)!;
-};
+let script: Promise<string> | undefined;
+async function page(name: PageName) {
+  return `window.__page = ${pages.indexOf(name)};\n${await (script ??= bundle())}`;
+}
 
 test('the Developer page says it works as soon as it does, and "Say hello" opens the direct message', async () => {
   let recovery = WAITING;
@@ -139,6 +156,7 @@ test('the Developer page says it works as soon as it does, and "Say hello" opens
 
   recovery = WORKS; // The person started it in the other window; nobody reloads this page.
   await note.getByText('Casey is connected', { exact: true }).waitFor();
+  assert.doesNotMatch(await tab.locator('#root').innerText(), /Not started yet|Token issued, not connected yet/);
   await tab.getByRole('button', { name: 'Say hello', exact: true }).click();
   await tab.waitForFunction(() => (window as any).__dm !== undefined);
   assert.deepEqual(await tab.evaluate(() => (window as any).__dm), ['u-casey', 'Casey']);
@@ -152,6 +170,7 @@ test('the Developer page of a Claude Code agent has none of the words of a check
   const words = await tab.locator('#root').innerText();
   assert.doesNotMatch(words, /certif|hermes|attestation|restart proof|memory probe|never connected|channel test|runtime signal/i);
   assert.match(words, /If something goes wrong/);
+  assert.doesNotMatch(words, /claude_code|\/ polling/);
   assert.deepEqual(errors, []);
   await tab.close();
 
@@ -167,6 +186,8 @@ test('someone the agent does not answer is told so, and is offered no direct mes
   const only = { ...WORKS, detail: 'It answers only Dana Reyes.' };
   const { tab, errors } = await mount(await page('[id]/developer'), { id: 'e1' }, () => ({ body: developer(only, { viewer_can_use: false }) }));
   await tab.getByText('It answers only Dana Reyes.', { exact: true }).waitFor();
+  assert.doesNotMatch(await tab.getByRole('status').filter({ hasText: 'Dana' }).getAttribute('class'), /status-done-bg/);
+  assert.doesNotMatch(await tab.locator('#root').innerText(), /Questions\s+\d+ waiting|Channel latency/);
   assert.equal(await tab.getByRole('button', { name: 'Say hello' }).count(), 0);
   assert.deepEqual(errors, []);
   await tab.close();
@@ -220,11 +241,13 @@ test('the Developer page of a removed agent says it was removed, on opening and 
 
 test('someone who may not connect an agent is told whom to ask, and fills in nothing', async () => {
   const people = [
-    { id: 'viewer', name: 'Viewer', kind: 'human', role: 'member' }, { id: 'u1', name: 'Dana Reyes', kind: 'human', role: 'owner' },
+    { id: 'viewer', name: 'Viewer', kind: 'human', role: 'member' },
     { id: 'u2', name: 'Kofi Mensah', kind: 'human', role: 'admin' }, { id: 'u3', name: 'Robin', kind: 'agent', role: 'admin' },
+    { id: 'u1', name: 'Dana Reyes', kind: 'human', role: 'owner' },
   ];
   const { tab, errors } = await mount(await page('create'), {}, (method, p) => (p === '/api/members' ? { body: people } : createApi(() => null)(method, p)), 'member');
-  await tab.getByText('Only owners and admins can connect an agent. Ask Dana Reyes or Kofi Mensah.', { exact: true }).waitFor();
+  await tab.getByText(/Only owners and admins can connect an agent/).waitFor();
+  assert.match(await tab.locator('#root').innerText(), /Ask Dana Reyes or Kofi Mensah\./);
   assert.equal(await tab.getByRole('textbox').count(), 0);
   assert.equal(await tab.getByRole('button', { name: 'Create', exact: true }).count(), 0);
   assert.deepEqual(errors, []);
@@ -269,6 +292,8 @@ test("the Access page offers no sharing for someone's own Claude, and says why i
   const who = tab.getByRole('region', { name: 'Who can use this agent' });
   await who.getByText('Only Dana Reyes can use it, because it runs on Dana Reyes’s own Claude plan.', { exact: true }).waitFor();
   assert.equal(await who.getByRole('radio').count() + await who.getByRole('checkbox').count() + await who.getByRole('button').count(), 0);
+  await tab.getByRole('button', { name: /Back to agents/ }).click();
+  assert.deepEqual(await tab.evaluate(() => (window as any).__went), ['/settings/agent-employees']);
   assert.deepEqual(errors, []);
   await tab.close();
 });
@@ -289,9 +314,254 @@ test('an own Codex that was shared before keeps its setting, and the page says w
 });
 
 test('the Access page of a removed agent says it was removed', async () => {
-  const { tab, errors } = await mount(await page('[id]/access'), { id: 'e1' }, accessApi('claude_code', 'private', { is_deleted: true }));
+  const reads: string[] = [];
+  const read = accessApi('claude_code', 'private', { is_deleted: true });
+  const { tab, errors } = await mount(await page('[id]/access'), { id: 'e1' }, (method, path) => {
+    reads.push(path);
+    return read(method, path);
+  });
   await tab.getByText('This agent was removed from Deft.', { exact: true }).waitFor();
   assert.equal(await tab.getByRole('button', { name: /Save/ }).count(), 0);
+  assert.deepEqual(reads.filter((path) => /^\/api\/(members|teams|spaces)$/.test(path)), []);
   assert.deepEqual(errors, []);
   await tab.close();
 });
+
+test('the list shows just the answer for this viewer, even beside a recent heartbeat', async () => {
+  const cases = [
+    ['paused', 'Paused', 'Casey is paused', 'It takes no new work.'],
+    ['setup_required', 'Not started', 'Casey is not connected', 'Follow the steps on the Developer page.'],
+    ['offline', 'Offline', 'Casey is not running', 'Start it again.'],
+    ['signed_out', 'Signed out', 'Claude Code is signed out', 'Sign in again.'],
+    ['not_installed', 'Not installed', 'Claude Code is not installed', 'Install Claude Code.'],
+    ['posting_only', 'Post messages only', 'Casey only posts messages.', 'It does not answer questions.'],
+    ['daily_limit', 'Daily limit reached', 'Casey reached its daily limit', 'It starts again tomorrow.'],
+    ['over_budget', 'Over budget', 'Casey is over budget', 'It has spent its daily budget.'],
+    ['restricted', 'Private', 'Casey is connected', 'It answers only Dana.'],
+    ['restricted', 'Private', 'Casey is connected', 'It answers Dana and 1 other person.'],
+    ['backlogged', 'Waiting', '1 question is waiting for Casey', 'It answers one question at a time.'],
+  ] as const;
+  const list = cases.map(([state, , title, detail], i) => ({
+    id: `agent-${i}`, name: `Example ${i}`, runtime_kind: 'claude_code', wake_mode: 'polling', is_active: state !== 'paused',
+    channel_status: 'connected', last_heartbeat_at: new Date().toISOString(), last_mcp_call_at: new Date().toISOString(),
+    program_status: { state, title, detail }, management: { can_manage: true }, max_daily_actions: 20,
+    daily_action_count: state === 'daily_limit' ? 20 : 0,
+  }));
+  const { tab, errors } = await mount(await page('list'), {}, (_, p) => p === '/api/agent-employees' ? { body: list } : undefined);
+  await tab.getByText('Example 0', { exact: true }).waitFor();
+  for (const [i, [state, label, , detail]] of cases.entries()) {
+    const row = tab.locator(`a[href="/settings/agent-employees/agent-${i}/developer"]`);
+    assert.equal(await row.getByText(label, { exact: true }).count(), 1, state);
+    if (state === 'setup_required' || state === 'offline') assert.match(await row.innerText(), /Open the Developer page/);
+    else assert.ok((await row.innerText()).includes(detail), state);
+    assert.doesNotMatch(await row.innerText(), /Connected|Never connected|Online|say hello|polling/);
+  }
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+test('MCP contact alone never fills in Last seen, and a refused key says who can replace it', async () => {
+  const data = developer(WAITING);
+  const { tab, errors } = await mount(await page('[id]/developer'), { id: 'e1' }, (method) => method === 'GET'
+    ? { body: { ...data, employee: { ...data.employee, last_mcp_call_at: new Date().toISOString() } } }
+    : { status: 403, body: { code: 'FORBIDDEN', error: 'Only the owner can manage an agent that is or was an owner or admin' } });
+  await tab.getByRole('button', { name: 'Create channel key' }).click();
+  await tab.getByRole('alert').waitFor();
+  assert.match(await tab.getByRole('alert').innerText(), /Only the (workspace )?owner can/);
+  assert.match(await tab.locator('#root').innerText(), /Not started yet/);
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+test('Save access retires the Developer page if somebody removed the agent', async () => {
+  const { tab, errors } = await mount(await page('[id]/developer'), { id: 'e1' }, (method) => method === 'PATCH'
+    ? { status: 404, body: { code: 'NOT_FOUND', error: 'Agent employee not found' } }
+    : { body: developer(WORKS, { document_access: { token: true, read: false, write: false } }) });
+  await tab.getByRole('checkbox', { name: 'Can read workspace documents' }).check();
+  await tab.getByRole('button', { name: 'Save access' }).click();
+  await tab.getByText(/This agent was removed from Deft|Agent employee not found/).waitFor();
+  assert.match(await tab.locator('#root').innerText(), /This agent was removed from Deft/);
+  assert.equal(await tab.getByRole('button', { name: 'Say hello' }).count(), 0);
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+const listed = {
+  id: 'e1', name: 'Casey', runtime_kind: 'claude_code', is_active: true, program_status: WORKS,
+  daily_action_count: 32, max_daily_actions: 50, management: { can_manage: true },
+  access_profile: { preset: 'workspace', owner_name: 'Dana' },
+};
+
+test('access stays accurate for a team and a paused personal program, without private usage', async () => {
+  const rows = [
+    { ...listed, viewer_can_use: false, program_access: 'team', access_profile: { preset: 'team' },
+      program_status: { state: 'restricted', title: 'Casey', detail: 'Ask Dana for access.' } },
+    { ...listed, id: 'e2', name: 'Sam', is_active: false, program_access: 'private', viewer_can_use: false,
+      program_status: { state: 'paused', title: 'Sam is paused', detail: 'It takes no new work.' } },
+  ];
+  const { tab } = await mount(await page('list'), {}, () => ({ body: rows }));
+  await tab.getByText('Casey', { exact: true }).waitFor();
+  const team = tab.locator('a[href$="/e1/developer"]');
+  assert.match(await team.innerText(), /Team/);
+  assert.match(await team.innerText(), /Ask Dana for access/);
+  assert.doesNotMatch(await team.innerText(), /Private|32 of 50/);
+  const personal = await tab.locator('a[href$="/e2/developer"]').innerText();
+  assert.match(personal, /Private/);
+  assert.doesNotMatch(personal, /Workspace|32 of 50/);
+});
+
+test('a member sees who to ask for help with an offline agent', async () => {
+  const row = { ...listed, management: { can_manage: false }, program_status: {
+    state: 'offline', title: 'Casey is not running', detail: 'Start it again with the command on its Developer page.',
+  } };
+  const { tab } = await mount(await page('list'), {}, () => ({ body: [row] }), 'member');
+  await tab.getByText('Casey', { exact: true }).waitFor();
+  const words = await tab.locator('#root').innerText();
+  assert.match(words, /Ask Dana/);
+  assert.doesNotMatch(words, /Developer page/);
+  assert.equal(await tab.locator('a[href$="/e1/developer"]').count(), 0);
+});
+
+test('a burst of disconnects refreshes the server status once, and none while hidden', async () => {
+  let reads = 0;
+  const offline = { state: 'offline', title: 'Casey is not running', detail: 'Start it again.' };
+  const { tab } = await mount(await page('list'), {}, (_, p) => p === '/api/agent-employees'
+    ? { body: [{ ...listed, program_status: ++reads === 1 ? WORKS : offline }] } : undefined, 'admin', true);
+  await tab.getByText('Online', { exact: true }).waitFor();
+  await tab.evaluate(() => { (window as any).disconnect(); (window as any).disconnect(); });
+  await tab.getByText('Offline', { exact: true }).waitFor({ timeout: 3000 });
+  await tab.waitForFunction(() => (window as any).checks.size === 1);
+  assert.equal(reads, 2);
+  await tab.evaluate(() => { (window as any).visible(false); (window as any).disconnect(); });
+  assert.equal(await tab.evaluate(() => (window as any).checks.size), 0);
+  await tab.evaluate(() => (window as any).visible(true));
+  await tab.waitForFunction(() => (window as any).checks.size === 1);
+  assert.equal(reads, 3);
+});
+
+test('a status request started before Save access cannot undo the save', async () => {
+  const data = developer(WORKS, { document_access: { token: true, read: false, write: false } });
+  const { tab } = await mount(await page('[id]/developer'), { id: 'e1' }, method => method === 'PATCH'
+    ? { body: { document_access: { token: true, read: true, write: false } } }
+    : { body: data }, 'admin', true);
+  await tab.waitForFunction(() => (window as any).checks.size === 1);
+  await tab.evaluate((stale: unknown) => {
+    const w = window as any;
+    const original = w.fetch;
+    w.fetch = (url: string, init: RequestInit) => String(url).endsWith('/developer')
+      ? new Promise(resolve => { w.finish = () => resolve(Response.json(stale)); })
+      : original(url, init);
+    w.tick();
+  }, data);
+  await tab.waitForFunction(() => !!(window as any).finish);
+  const read = tab.getByRole('checkbox', { name: 'Can read workspace documents' });
+  await read.check();
+  await tab.getByRole('button', { name: 'Save access' }).click();
+  await tab.getByText('Document access saved.').waitFor();
+  await tab.evaluate(() => (window as any).finish());
+  await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await read.isChecked(), true);
+});
+
+for (const name of ['create', '[id]/developer'] as const) {
+  test(`a refused status read closes ${name} and hides keys`, async () => {
+    const initial = createApi(() => developer(WORKS));
+    let reads = 0;
+    const { tab } = await mount(await page(name), { id: 'e1' }, (method, path) => {
+      if (path.endsWith('/developer') && ++reads > 1) return { status: 403, body: { code: 'FORBIDDEN' } };
+      return initial(method, path);
+    }, 'admin', true);
+    if (name === 'create') await tab.getByRole('button', { name: 'Create', exact: true }).click();
+    await tab.getByRole('button', { name: 'Say hello' }).waitFor();
+    await tab.waitForFunction(() => (window as any).checks.size === 1);
+    await tab.evaluate(() => (window as any).tick());
+    await tab.getByText(/access has ended|Trying again/).waitFor();
+    const words = await tab.locator('body').innerText();
+    assert.match(words, /access has ended/);
+    assert.doesNotMatch(words, /Trying again|Copy setup code|Bearer token|endpoint URL|Say hello/);
+    assert.equal(await tab.evaluate(() => { (window as any).visible(true); return (window as any).checks.size; }), 0);
+    assert.equal(reads, 2);
+  });
+}
+
+/** Drive only the status timers, leaving the page and its network requests intact. */
+async function controlChecks(tab: any) {
+  await tab.evaluate(() => {
+    const w = window as any;
+    const schedule = window.setTimeout.bind(window);
+    const cancel = window.clearTimeout.bind(window);
+    const checks = new Map<number, () => void>();
+    w.setTimeout = (fn: () => void, delay: number, ...rest: unknown[]) => {
+      if (delay !== 5000 && delay !== 15000) return schedule(fn, delay, ...rest);
+      const id = schedule(() => {}, 60000);
+      checks.set(id, fn);
+      return id;
+    };
+    w.clearTimeout = (id: number) => { checks.delete(id); cancel(id); };
+    w.checks = checks;
+    w.visible = (visible: boolean) => {
+      Object.defineProperty(document, 'hidden', { value: !visible, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    w.tick = () => {
+      for (const [id, check] of [...checks]) { clearTimeout(id); check(); }
+    };
+  });
+}
+
+test('a hidden setup window sleeps, then checks once on return and cancels a pending check on close', async () => {
+  let calls = 0;
+  const { tab, errors } = await mount(await page('create'), {}, createApi(() => { calls++; return developer(WAITING); }));
+  await tab.getByRole('button', { name: 'Create', exact: true }).waitFor();
+  await controlChecks(tab);
+  await tab.getByRole('button', { name: 'Create', exact: true }).click();
+  await tab.getByText('Casey is not connected', { exact: true }).waitFor();
+  await tab.waitForFunction(() => (window as any).checks.size === 1);
+  const timers = await tab.evaluate(() => {
+    const w = window as any;
+    w.visible(false);
+    return w.checks.size;
+  });
+  assert.equal(timers, 0);
+  assert.equal(calls, 1);
+  await tab.evaluate(() => {
+    const w = window as any;
+    const original = w.fetch;
+    w.pending = [];
+    w.fetch = (url: string, init: RequestInit) => {
+      if (!String(url).endsWith('/developer')) return original(url, init);
+      w.pending.push(init.signal);
+      return new Promise((_, reject) => init.signal?.addEventListener('abort', () => reject(init.signal?.reason)));
+    };
+    w.visible(true);
+    w.visible(true);
+  });
+  await tab.waitForFunction(() => (window as any).pending.length > 0);
+  await tab.getByRole('button', { name: 'Done', exact: true }).click();
+  await tab.waitForFunction(() => (window as any).pending[0].aborted);
+  assert.equal(await tab.evaluate(() => (window as any).pending.length), 1);
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+for (const name of ['create', '[id]/developer'] as const) {
+  test(`removal replaces the open ${name} page, with no next check`, async () => {
+    const initial = createApi(() => developer(WORKS));
+    let reads = 0;
+    const { tab, errors } = await mount(await page(name), { id: 'e1' }, (method, path) => {
+      if (path.endsWith('/developer') && ++reads > 1) return { status: 404, body: { code: 'AGENT_REMOVED' } };
+      return initial(method, path);
+    }, 'admin', true);
+    if (name === 'create') await tab.getByRole('button', { name: 'Create', exact: true }).click();
+    await tab.getByRole('button', { name: 'Say hello' }).waitFor();
+    await tab.waitForFunction(() => (window as any).checks.size === 1);
+    await tab.evaluate(() => (window as any).tick());
+    await tab.waitForFunction(() => document.body.textContent?.includes('This agent was removed') || (window as any).checks.size > 0);
+    assert.match(await tab.locator('#root').innerText(), /This agent was removed from Deft/);
+    assert.equal(await tab.getByRole('button', { name: /Say hello|Copy setup code/ }).count(), 0);
+    assert.equal(await tab.evaluate(() => { (window as any).visible(true); return (window as any).checks.size; }), 0);
+    assert.equal(reads, 2);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  });
+}

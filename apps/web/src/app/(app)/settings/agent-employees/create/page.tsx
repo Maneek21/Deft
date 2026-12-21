@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useId } from 'react';
+import { useState, useEffect, useId, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
@@ -11,7 +11,8 @@ import {
 } from '@/lib/agent-document-access';
 import { accessCreateFields, fetchChannelChoices, type ChannelChoice } from '@/lib/agent-posting-only';
 import { AgentBridgeSetup } from '@/components/agent-bridge-setup';
-import { AgentConnectionNote } from '@/components/agent-connection-note';
+import { AgentAccessEnded, AgentConnectionNote } from '@/components/agent-connection-note';
+import { AgentRemoved } from '@/components/agent-removed';
 import { PostingChannelList } from '@/components/agent-employee-access-form';
 import { AppDialog } from '@/components/overlay-primitives';
 import { PersonAvatar } from '@/components/person-avatar';
@@ -66,7 +67,9 @@ function WhomToAsk() {
   useEffect(() => {
     api.get('/api/members').then(async (res) => {
       const people = (res.ok ? await res.json() : []) as Array<{ name: string; kind: string; role: string }>;
-      setNames(people.filter((person) => person.kind === 'human' && (person.role === 'owner' || person.role === 'admin')).map((person) => person.name).slice(0, 3));
+      setNames(people.filter((person) => person.kind === 'human' && (person.role === 'owner' || person.role === 'admin'))
+        .sort((a, b) => Number(b.role === 'owner') - Number(a.role === 'owner'))
+        .slice(0, 3).map((person) => person.name));
     }).catch(() => setNames([]));
   }, []);
   if (names === null) return null;
@@ -119,6 +122,16 @@ function CreateAgentForm() {
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [copiedChannelUrl, setCopiedChannelUrl] = useState(false);
   const [copiedConfig, setCopiedConfig] = useState(false);
+  const [removed, setRemoved] = useState(false);
+  const [accessEnded, setAccessEnded] = useState(false);
+  const endAccess = useCallback(() => {
+    setMcpModal(null);
+    setAccessEnded(true);
+  }, []);
+  const showRemoved = useCallback(() => {
+    setMcpModal(null);
+    setRemoved(true);
+  }, []);
 
   useEffect(() => {
     const runtime = getRuntimeById(selectedRuntimeId);
@@ -225,6 +238,9 @@ function CreateAgentForm() {
       setSubmitting(false);
     }
   };
+
+  if (accessEnded) return <AgentAccessEnded />;
+  if (removed) return <AgentRemoved />;
 
   const closeConnected = () => {
     if (!mcpModal) return;
@@ -720,7 +736,7 @@ function CreateAgentForm() {
         >
             {ownAgent && (
               <>
-                <AgentConnectionNote employeeId={mcpModal.employeeId} className="mb-4" />
+                <AgentConnectionNote employeeId={mcpModal.employeeId} onRemoved={showRemoved} onForbidden={endAccess} className="mb-4" />
                 <AgentBridgeSetup
                   agent={{ kind: ownAgent, name: mcpModal.name, slug: mcpModal.slug, mcpUrl: mcpModal.mcpUrl, channelUrl: mcpModal.channelUrl }}
                   keys={mcpModal.channelKey ? { mcp: mcpModal.apiKey, channel: mcpModal.channelKey } : null}

@@ -15,8 +15,9 @@ import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/l
 import { DOCUMENT_ACCESS_LABELS, documentAccessFromScopes, toggleDocumentAccess, type DocumentAccess } from '@/lib/agent-document-access';
 import { agentKeyUsed, newKeyConfirmation, newKeyLabel, type AgentKey } from '@/lib/agent-key-wording';
 import { ownAgentKind } from '@/lib/agent-bridge-setup';
+import { runtimeLabel } from '@/lib/agent-runtime-catalog';
 import { AgentBridgeSetup } from '@/components/agent-bridge-setup';
-import { AgentConnectionNote } from '@/components/agent-connection-note';
+import { AgentAccessEnded, AgentConnectionNote } from '@/components/agent-connection-note';
 import { AgentRemoved } from '@/components/agent-removed';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { Check, Copy, Loader2, Play, RefreshCw, RotateCcw, Terminal, X } from 'lucide-react';
@@ -181,14 +182,14 @@ type DeveloperPayload = {
       last_used_at?: string | null;
       created_at: string;
     } | null;
-    queue: {
+    queue?: {
       pending: number;
       delivered: number;
       completed: number;
       failed: number;
       cancelled: number;
     };
-    metrics: {
+    metrics?: {
       sample_count: number;
       delivery: { p50_ms: number | null; p95_ms: number | null };
       acknowledgement: { p50_ms: number | null; p95_ms: number | null };
@@ -196,7 +197,7 @@ type DeveloperPayload = {
       oldest_open_age_ms: number | null;
     };
     recovery: {
-      state: 'ready' | 'setup_required' | 'offline' | 'incompatible' | 'degraded' | 'delivery_failed' | 'backlogged' | 'certifying' | 'paused' | 'stopped';
+      state: string;
       title: string;
       detail: string;
       action: 'none' | 'regenerate_channel_token' | 'send_channel_test' | 'inspect_queue';
@@ -227,9 +228,22 @@ export default function DeveloperPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [removed, setRemoved] = useState(false);
+  const showRemoved = useCallback(() => setRemoved(true), []);
   const [newToken, setNewToken] = useState<string | null>(null);
   const [newTokenId, setNewTokenId] = useState<string | null>(null);
   const [newChannelToken, setNewChannelToken] = useState<string | null>(null);
+  const [accessEnded, setAccessEnded] = useState(false);
+  const endAccess = useCallback(() => {
+    setAccessEnded(true);
+    setData(null);
+    setNewToken(null);
+    setNewTokenId(null);
+    setNewChannelToken(null);
+  }, []);
+  // A save or a new key replaces the snapshot the read started with. Keep that newer result.
+  const acceptStatus = useCallback((next: DeveloperPayload) => {
+    setData(current => current === data ? next : current);
+  }, [data]);
   const [regenerating, setRegenerating] = useState(false);
   const [regeneratingChannel, setRegeneratingChannel] = useState(false);
   const [copyHint, setCopyHint] = useState<string | null>(null);
@@ -256,22 +270,27 @@ export default function DeveloperPage() {
   const [refocus, setRefocus] = useState<{ key: AgentKey; invoker: HTMLElement | null; made: boolean } | null>(null);
 
   /** Why Deft refused, in its own words. An agent that somebody removed meanwhile has no page any more. */
-  const refusal = useCallback(async (res: Response): Promise<string> => {
+  const refusal = useCallback(async (res: Response, forbidden?: string): Promise<string> => {
     const body = (await res.json().catch(() => null)) as { error?: string; code?: string } | null;
     if (body?.code === 'AGENT_REMOVED') setRemoved(true);
+    if (res.status === 403 && forbidden) {
+      return body?.error?.startsWith('Only the owner can manage') ? OWNER_ONLY_AGENT_NOTE : forbidden;
+    }
     return body?.error || 'That did not work. Try again.';
   }, []);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setError(null);
     try {
-      const res = await api.fetch(`/api/agent-employees/${employeeId}/developer`);
+      const res = await api.fetch(`/api/agent-employees/${employeeId}/developer`, { signal });
+      if (signal?.aborted) return;
       if (!res.ok) {
-        setError(res.status === 403 ? 'Only org admins can view developer credentials.' : await refusal(res));
+        setError(await refusal(res, 'Only workspace owners and admins can open this page.'));
         return;
       }
       const next = await res.json();
+      if (signal?.aborted) return;
       if (next.employee.owner_left) {
         setNewToken(null);
         setNewTokenId(null);
@@ -282,13 +301,17 @@ export default function DeveloperPage() {
       }
       setData(next);
     } catch {
-      setError('Could not load this agent. Try again.');
+      if (!signal?.aborted) setError('Could not load this agent. Try again.');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [employeeId, refusal]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const request = new AbortController();
+    void load(request.signal);
+    return () => request.abort();
+  }, [load]);
 
   const regenerateToken = async () => {
     setRegenerating(true);
@@ -297,13 +320,7 @@ export default function DeveloperPage() {
       // A new token keeps the agent's document access as the server holds it now (VID-Q5), never what this page
       // loaded: the server reads it under the issuance lock, so a change made elsewhere since is not undone.
       const res = await api.post(`/api/agent-employees/${employeeId}/regenerate-token`, { keep_document_access: true });
-      if (!res.ok) {
-        if (res.status === 403) {
-          setError('Only org owners or admins can regenerate this token.');
-          return false;
-        }
-        throw new Error(await refusal(res));
-      }
+      if (!res.ok) throw new Error(await refusal(res, 'Only workspace owners and admins can replace this key.'));
       const payload = (await res.json()) as RegeneratePayload;
       setIssued((now) => new Set(now).add('mcp'));
       setNewToken(payload.api_key);
@@ -335,11 +352,12 @@ export default function DeveloperPage() {
     setError(null);
     try {
       const res = await api.patch(`/api/agent-employees/${employeeId}/document-access`, documentDraft);
-      const body = await res.json().catch(() => ({} as { error?: string; document_access?: DocumentAccess & { token: boolean } }));
       if (!res.ok) {
-        setError(res.status === 403 ? 'Only org owners or admins can change document access.' : (body.error ?? 'That did not work. Try again.'));
+        if (res.status === 404) setRemoved(true);
+        else setError(await refusal(res, 'Only workspace owners and admins can change document access.'));
         return;
       }
+      const body = (await res.json()) as Pick<DeveloperPayload, 'document_access'>;
       setData((current) => (current && body.document_access ? { ...current, document_access: body.document_access } : current));
       setDocumentDraft(null);
       setCopyHint('Document access saved.');
@@ -356,13 +374,7 @@ export default function DeveloperPage() {
     setError(null);
     try {
       const res = await api.post(`/api/agent-employees/${employeeId}/regenerate-channel-token`);
-      if (!res.ok) {
-        if (res.status === 403) {
-          setError('Only org owners, admins, or the employee creator can regenerate this channel token.');
-          return false;
-        }
-        throw new Error(await refusal(res));
-      }
+      if (!res.ok) throw new Error(await refusal(res, 'Only workspace owners and admins can replace this channel key.'));
       const payload = (await res.json()) as RegenerateChannelPayload;
       setIssued((now) => new Set(now).add('channel'));
       setNewChannelToken(payload.channel_key);
@@ -494,6 +506,7 @@ export default function DeveloperPage() {
     }
   };
 
+  if (accessEnded) return <AgentAccessEnded />;
   if (removed) return <AgentRemoved />;
   if (loading && !data) {
     return (
@@ -556,10 +569,9 @@ export default function DeveloperPage() {
   ].join('\n');
 
   const ownAgent = ownAgentKind(data.employee.runtime_kind);
-  // Claude Code and Codex work once they are connected. Only one that somebody put through the check shows it.
+  // Show the optional check for Claude Code and Codex only if somebody started one.
   const showsCertification = !ownAgent || data.certification !== null || data.employee.certification_status === 'verified';
-  const lastSeen = [data.employee.last_mcp_call_at, data.channel.connection?.last_seen_at]
-    .flatMap((time) => time ? [new Date(time).getTime()] : []);
+  const lastSeen = data.channel.connection?.last_seen_at;
   const agentName = data.employee.name || data.employee.slug;
   const confirmation = confirmKey ? newKeyConfirmation(confirmKey, agentName) : null;
 
@@ -612,7 +624,8 @@ export default function DeveloperPage() {
       )}
       {error && <div role="alert" className="mb-3 rounded-xl bg-[var(--danger-subtle)] px-3 py-2 text-xs text-[var(--on-surface)]">{error}</div>}
 
-      {ownAgent && <AgentConnectionNote employeeId={employeeId} known={data} className="mb-4" />}
+      {ownAgent && <AgentConnectionNote<DeveloperPayload> employeeId={employeeId} known={data} onRead={acceptStatus}
+        onRemoved={showRemoved} onForbidden={endAccess} className="mb-4" />}
       {!ownAgent && <div className={`mb-4 rounded-xl px-3 py-2 text-xs text-[var(--on-surface)] ${data.channel.recovery.state === 'ready' ? 'bg-[var(--status-done-bg)]' : 'bg-[var(--status-review-bg)]'}`}>
         <div className="font-medium">{data.channel.recovery.title}</div>
         <div className="mt-0.5 text-[var(--on-surface-variant)]">{data.channel.recovery.detail}</div>
@@ -657,7 +670,7 @@ export default function DeveloperPage() {
           onCopy={() => copy('slug', data.employee.slug)}
         />
         {ownAgent ? (
-          <Field label="Last seen" value={lastSeen.length > 0 ? new Date(Math.max(...lastSeen)).toLocaleString() : 'Not started yet'} />
+          <Field label="Last seen" value={lastSeen ? new Date(lastSeen).toLocaleString() : 'Not started yet'} />
         ) : (
           <Field
             label="Last runtime signal"
@@ -665,8 +678,8 @@ export default function DeveloperPage() {
           />
         )}
         <Field
-          label="Runtime"
-          value={`${data.employee.runtime_kind ?? 'custom_mcp'} / ${data.employee.wake_mode ?? 'manual'}`}
+          label={ownAgent ? 'Program' : 'Runtime'}
+          value={ownAgent ? runtimeLabel(ownAgent) : `${runtimeLabel(data.employee.runtime_kind)} / ${data.employee.wake_mode ?? 'manual'}`}
         />
         {!ownAgent && (
           <>
@@ -799,14 +812,15 @@ export default function DeveloperPage() {
             </div>
           )}
         />
-        <Field
-          label="Channel transport"
-          value={`${channelConnectionLabel} - pending ${data.channel.queue.pending} - failed ${data.channel.queue.failed}`}
-        />
-        <Field
+        {data.channel.queue && (!ownAgent || data.viewer_can_use !== false) && <Field
+          label={ownAgent ? 'Questions' : 'Channel transport'}
+          value={ownAgent ? `${data.channel.queue.pending} waiting, ${data.channel.queue.failed} failed`
+            : `${channelConnectionLabel} - pending ${data.channel.queue.pending} - failed ${data.channel.queue.failed}`}
+        />}
+        {data.channel.metrics && (!ownAgent || data.viewer_can_use !== false) && <Field
           label="Channel latency"
           value={`${data.channel.metrics.sample_count} samples - deliver ${formatMs(data.channel.metrics.delivery.p50_ms)}/${formatMs(data.channel.metrics.delivery.p95_ms)} p50/p95 - complete ${formatMs(data.channel.metrics.completion.p50_ms)}/${formatMs(data.channel.metrics.completion.p95_ms)}`}
-        />
+        />}
         {!needsOwner && !ownAgent && (
           <div className="grid grid-cols-12 gap-2 items-center">
             <div className="col-span-3 text-xs text-[var(--on-surface-variant)]">Channel test</div>
