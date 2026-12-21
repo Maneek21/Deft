@@ -594,7 +594,6 @@ test('a pick-up and acknowledgement can finish while removal waits on the accoun
   await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, idempotency_key, status)
     VALUES (${id}, ${ws.orgId}, ${agent.id}, 'message.created', 'message', ${message}, ${room}, ${owner}, ${id}, 'pending')`);
   let removal!: ReturnType<typeof as>;
-  let ack!: Promise<Response>;
   await db.transaction(async tx => {
     await tx.execute(sql`SELECT id FROM users WHERE id = ${agent.userId} FOR NO KEY UPDATE`);
     removal = as(maya, 'DELETE', `/api/members/${person}`, {});
@@ -602,12 +601,12 @@ test('a pick-up and acknowledgement can finish while removal waits on the accoun
     const response = await outside.request(`/channel/events?${compatibility}&lease_ms=30000&limit=10`, { headers });
     const [taken] = ((await response.json()) as { events: Array<{ claim_token: string }> }).events;
     assert.ok(taken);
-    ack = Promise.resolve(outside.request('/channel/ack', { method: 'POST', headers, body: JSON.stringify({
+    const ack = await outside.request('/channel/ack', { method: 'POST', headers, body: JSON.stringify({
       event_id: id, claim_token: taken.claim_token, runtime_request_key: randomUUID(), state: 'completed',
-    }) }));
+    }) });
+    assert.equal(ack.status, 200);
   });
   await ok(removal);
-  assert.ok([200, 401, 403, 409].includes((await ack).status));
   assert.equal(await isActive(agent), false);
 });
 
@@ -694,13 +693,15 @@ test('drive, document, sheet and room roles never exceed either grant', async ()
       (${randomUUID()}, ${ws.orgId}, ${drive.driveId}, 'user', ${maya}, ${allowed}),
       (${randomUUID()}, ${ws.orgId}, ${byRoom.driveId}, 'space', ${room}, ${held}),
       (${randomUUID()}, ${ws.orgId}, ${byRoom.driveId}, 'user', ${maya}, ${allowed})`);
-    const doc = await ws.commentedDocument(owner, []), sheet = await ws.commentedDocument(owner, []);
-    await db.execute(sql`UPDATE documents SET kind = 'spreadsheet' WHERE id = ${sheet.documentId}`);
+    const doc = await ws.commentedDocument(owner, []);
+    const sheet = { driveId: doc.driveId, documentId: randomUUID() };
+    await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, kind, created_by)
+      VALUES (${sheet.documentId}, ${ws.orgId}, ${sheet.driveId}, 'Costs', 'spreadsheet', ${owner})`);
     // A document has full access only through its drive.
     for (const { driveId, documentId } of [doc, sheet]) {
       for (const [user, role] of [[maya, allowed], [agent.userId, held]] as const) {
         if (role === 'full') await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
-          VALUES (${randomUUID()}, ${ws.orgId}, ${driveId}, 'user', ${user}, ${role})`);
+          VALUES (${randomUUID()}, ${ws.orgId}, ${driveId}, 'user', ${user}, ${role}) ON CONFLICT DO NOTHING`);
         else await db.execute(sql`INSERT INTO document_shares (id, org_id, document_id, principal_type, principal_id, role)
           VALUES (${randomUUID()}, ${ws.orgId}, ${documentId}, 'user', ${user}, ${role})`);
       }
@@ -833,7 +834,7 @@ test('a waiting connected app approval expires together with its run on takeover
       'standard', 'v1', ${'hmac-sha256:' + '1'.repeat(64)}, 'v1', ${'hmac-sha256:' + '2'.repeat(64)}, '{}', '{}', ${run},
       now() + interval '5 minutes', now() + interval '10 minutes', now() + interval '1 day', 1)`);
   await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, source, app_run_id, action, params, approval_tier, approval_status)
-    VALUES (${action}, ${ws.orgId}, ${owner}, ${agent.id}, 'app_run', ${run}, 'app_run_invoke', '{}', 'full', 'pending')`);
+    VALUES (${action}, ${ws.orgId}, ${owner}, ${agent.id}, 'app_run', ${run}, 'app_run_invoke', ${JSON.stringify({ run_id: run })}::jsonb, 'full', 'pending')`);
   try {
     await takeOverAndResume(person, agent);
     assert.deepEqual(await one(sql`SELECT approval_status FROM agent_actions WHERE id = ${action}`), { approval_status: 'expired' });
