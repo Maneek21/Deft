@@ -225,7 +225,7 @@ test('a member can address a paused workspace agent by handle, but not a private
   const { normalizeChatMentions } = await import('../src/lib/defty-wake.js');
   await q('UPDATE agent_employees SET is_active = false WHERE user_id IN ($1, $2)', [ember, robin]);
   try {
-    assert.equal(await normalizeChatMentions(fx.orgId, '@ember review this', kai), `<@${ember}|Ember> review this`);
+    assert.deepEqual(await heard(await say(kai, '@ember review this')), ['Ember'], 'the delivery worker receives the question');
     assert.equal(await normalizeChatMentions(fx.orgId, '@robin review this', kai), '@robin review this');
     assert.equal(await normalizeChatMentions(fx.orgId, '@robin review this', dana), `<@${robin}|Robin> review this`);
   } finally {
@@ -457,7 +457,7 @@ test('a shared handle goes to my agent, or the only one I can ask, in chat, my o
       assert.deepEqual(await heard(JSON.parse((result.content[0] as { text: string }).text).id), ['Robin']);
     }
     await q('UPDATE agent_employees SET is_active = false WHERE user_id = $1', [robin]);
-    assert.deepEqual(await heard(await say(dana, '@claude help')), [], 'no substitute while mine is paused');
+    assert.deepEqual(await heard(await say(dana, '@claude help')), ['Robin'], 'no substitute while mine is paused');
     assert.deepEqual(await comment(dana), []);
     await q('UPDATE agent_employees SET is_active = true WHERE user_id = $1', [robin]);
     await q("UPDATE users SET name = 'Claude' WHERE id = $1", [kai]);
