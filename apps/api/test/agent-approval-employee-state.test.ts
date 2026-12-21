@@ -204,11 +204,22 @@ test('the active system agent can still submit a native task while hidden from t
   assert.deepEqual(decisions, ['native claim']);
 });
 
-test('a proposal from an agent paused after its owner left explains how to take it over', async () => {
-  employee = { ...healthy, is_active: false, ownerLeft: true };
-  const result = await approve();
-  assert.equal(result.status, 'error');
-  assert.equal(result.code, 'EMPLOYEE_MISSING');
-  assert.match(result.message, /owner has left.*take it over/i);
-  assert.deepEqual(decisions, []);
+for (const [state, change] of [
+  ['paused', { is_active: false }],
+  ['active but stopped', { is_active: true, unhealthy: true }],
+] as const) {
+  test('approval explains takeover when the owner left and the agent is ' + state, async () => {
+    employee = { ...healthy, ...change, ownerLeft: true };
+    const result = await approve();
+    assert.equal(result.status, 'error');
+    assert.equal(result.message, 'Its owner has left. Take it over first.');
+    assert.equal(result.code, 'EMPLOYEE_MISSING');
+    assert.deepEqual(decisions, []);
+  });
+}
+
+test('a running legacy agent can still receive approval after its owner left', async () => {
+  employee = { ...healthy, ownerLeft: true };
+  assert.equal((await approve()).status, 'approved');
+  assert.deepEqual(decisions, ['external authorization']);
 });

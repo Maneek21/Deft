@@ -1069,9 +1069,10 @@ export async function approvalEmployeeContext(
   if (!emp || (emp.is_deleted && emp.runtime_kind !== 'defty_system')) {
     return refuse('EMPLOYEE_MISSING', 'This agent was removed. Ask another agent to do this.');
   }
-  if (!emp.is_active && emp.ownerLeft) return refuse('EMPLOYEE_MISSING', OWNER_LEFT_MESSAGE);
   const stopped = emp.unhealthy && (isModule || emp.runtime_kind !== 'defty_system');
   if (stopped || !emp.is_active) {
+    // Both restart and resume require a current owner, even on older active agents.
+    if (emp.ownerLeft) return refuse('EMPLOYEE_MISSING', OWNER_LEFT_MESSAGE);
     const { owner_only } = await agentManagementView({ orgId: row.org_id, userId: row.user_id, role: null }, emp.user_id);
     if (stopped) return refuse('INVALID_STATE', stoppedAgentMessage(emp.unhealthy_reason, emp.name, owner_only));
     return refuse('EMPLOYEE_MISSING', deliveryLine(emp.name, 'paused', 'here', owner_only));
