@@ -43,6 +43,9 @@ export const ROOM_READ_NOTICE = 'This answer uses only what everyone in this con
  * fails for one that has none), and one without a place is refused like `direct`.
  */
 export const READ_TOOL_PLACES: Readonly<Record<string, 'held' | 'members' | 'direct' | 'work'>> = {
+  app_private_resource_read: 'direct',
+  app_private_resource_search: 'direct',
+  app_private_resource_cite: 'direct',
   platform_context: 'held',
   memory_recall: 'held',
   memory_list: 'held',

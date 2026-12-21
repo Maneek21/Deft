@@ -959,3 +959,23 @@ test('housekeeping skips reader lookups while targeted calls still check the roo
     pg.Client.prototype.query = original;
   }
 });
+
+test('migrated notes use current document access and errors omit the reader notice', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  const missing = await call('document_get', { document_id: randomUUID() });
+  assert.ok(missing.isError);
+  assert.deepEqual(missing.extra, []);
+  for (const side of ['visible', 'hidden'] as const) {
+    const oldId = randomUUID();
+    try {
+      await db.execute(sql`INSERT INTO note_document_map (id, org_id, source_type, source_id, target_type, target_id)
+        VALUES (${randomUUID()}, ${orgId}, 'note', ${oldId}, 'document', ${record[side].document})`);
+      const migrated = await call('document_get', { document_id: oldId });
+      assert.deepEqual(migrated, await call('document_get', { document_id: record[side].document }));
+      assert.equal(migrated.isError, side === 'hidden');
+    } finally {
+      await db.execute(sql`DELETE FROM note_document_map WHERE org_id = ${orgId} AND source_id = ${oldId}`);
+    }
+  }
+});

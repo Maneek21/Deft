@@ -143,7 +143,7 @@ async function readFor(
   const missing = () => tool === 'drive_list'
     ? failure({ code: 'DRIVE_NOT_FOUND', error: 'Drive not found' })
     : failure({ code: 'DOCUMENT_NOT_FOUND', error: 'Document not found' });
-  if (audience && (tool === 'document_get' || tool === 'sheet_read_range') && typeof params.document_id === 'string') {
+  if (audience && tool === 'sheet_read_range' && typeof params.document_id === 'string') {
     const id = params.document_id.trim();
     if (id && !(await documentsVisibleToAudience(audience, [id])).has(id)) return missing();
   }

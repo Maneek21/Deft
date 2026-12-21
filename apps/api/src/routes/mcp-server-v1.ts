@@ -728,7 +728,7 @@ async function dispatchTool(
     });
     // Keep the primary block machine-readable. Use identical wording for
     // empty, complete and filtered lookups, including a missing target.
-    if (READ_TOOL_PLACES[canonicalToolName] && room && room.lookups !== 'all' && (place === 'held' || place === 'members')) {
+    if (success && READ_TOOL_PLACES[canonicalToolName] && room && room.lookups !== 'all' && (place === 'held' || place === 'members')) {
       return { ...result, content: [...result.content, { type: 'text', text: ROOM_READ_NOTICE }] };
     }
     return result;

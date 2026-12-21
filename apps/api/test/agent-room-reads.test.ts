@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { PRIVATE_MCP_TOOL_NAMES } from '../src/lib/app-private-mcp-contract.js';
 import { READ_ONLY_TOOLS, WRITE_TOOLS } from '../src/lib/mcp-tools/index.js';
 import { READ_TOOL_PLACES, REQUEST_HEADER, ROOM_LOOKUP_REFUSAL, roomLookupRefusal } from '../src/lib/mcp-tools/room-reads.js';
 import type { RoomReads } from '../src/lib/mcp-tools/types.js';
@@ -11,7 +12,8 @@ const room = (lookups: RoomReads['lookups']): RoomReads => ({
 });
 
 test('a read tool nobody placed fails here: decide what it shows in a room, then add it to READ_TOOL_PLACES', () => {
-  assert.deepEqual(Object.keys(READ_TOOL_PLACES).sort(), Object.keys(READ_ONLY_TOOLS).sort());
+  assert.deepEqual(Object.keys(READ_TOOL_PLACES).sort(), [...Object.keys(READ_ONLY_TOOLS), ...PRIVATE_MCP_TOOL_NAMES].sort());
+  for (const tool of PRIVATE_MCP_TOOL_NAMES) assert.equal(READ_TOOL_PLACES[tool], 'direct');
 });
 
 test('every write tool has a place before it may return details to a room', async () => {

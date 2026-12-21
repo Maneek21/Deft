@@ -100,13 +100,14 @@ export class WrongDocumentKindError extends Error {
   }
 }
 
-export async function readDocumentForAgent(orgId: string, askerId: string, documentId: string): Promise<AgentDocumentRead | null> {
+export async function readDocumentForAgent(orgId: string, askerId: string, documentId: string, audience?: DeftyAudience): Promise<AgentDocumentRead | null> {
   const id = await documentIdForNoteRef(orgId, documentId);
   if (!(await documentRoleFor(askerId, orgId, id))) return null;
   // M8 consult S-F1: the row only while the asker can open it (the access check's visible-documents condition).
   const [row] = await db.select({ id: documents.id, kind: documents.kind, title: documents.title, content_json: documents.content_json, drive_id: documents.drive_id })
     .from(documents)
-    .where(and(eq(documents.id, id), eq(documents.org_id, orgId), eq(documents.is_deleted, false), visibleDocumentCondition(askerId, orgId)))
+    .where(and(eq(documents.id, id), eq(documents.org_id, orgId), eq(documents.is_deleted, false), visibleDocumentCondition(askerId, orgId),
+      documentVisibleToAudienceSql(audience, documents.id)))
     .limit(1);
   if (!row) return null;
   if (row.kind === 'spreadsheet') {
@@ -327,7 +328,7 @@ export async function runDocumentReadTool(toolName: 'search_documents' | 'read_d
     const documentId = typeof params.document_id === 'string' ? params.document_id.trim() : '';
     if (!documentId) return { result: toolError('DOCUMENT_REQUIRED', 'document_id is required'), citations: [] };
     try {
-      const read = await readDocumentForAgent(orgId, askerId, documentId);
+      const read = await readDocumentForAgent(orgId, askerId, documentId, audience);
       if (!read) return { result: toolError('DOCUMENT_NOT_FOUND', 'Document not found, or you can\'t open it'), citations: [] };
       return { result: read, citations: [citationOf(read)] };
     } catch (error) {
