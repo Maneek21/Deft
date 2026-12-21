@@ -587,6 +587,27 @@ for (const { name, ops, expected } of [
   });
 }
 
+test('undo restores a reversed chain beside a type change and removes additions in one batch', { skip: !url && SKIP }, async () => {
+  const doc = await fx!.insertDocument({
+    driveId: fx!.workspaceDriveId, title: 'Mixed undo',
+    json: canonical(docOf(paragraph('a', 'One'), paragraph('b', 'Two'), paragraph('c', 'Three'), paragraph('d', 'Four'))),
+  });
+  const actionId = randomUUID();
+  await deftyEdit(doc, [
+    { op: 'delete', block_id: 'c' }, { op: 'delete', block_id: 'b' },
+    { op: 'replace', block_id: 'a', markdown: '# New heading\n\nExtra paragraph' },
+    { op: 'append', markdown: 'Extra ending' },
+  ], { actionId });
+  await personInsertsAfter(doc, 'a', 'x', 'Keep this', fx!.people.member2);
+  const undone = await undoAgentEdit({ orgId: fx!.orgId, actionId, userId: fx!.people.member });
+  assert.equal(undone.restoredBlockIds.length, 5);
+  assert.deepEqual(undone.conflictedBlockIds, []);
+  const blocks = await liveBlocks(doc);
+  assert.ok(blocks.every((block) => block.type === 'paragraph'));
+  assert.deepEqual(blocks.map((block) => [block.id, block.text]),
+    [['a', 'One'], ['b', 'Two'], ['c', 'Three'], ['x', 'Keep this'], ['d', 'Four']]);
+});
+
 test('undo puts a deleted block back between the same neighbours', { skip: !url && SKIP }, async () => {
   const { people } = fx!;
   const doc = await fx!.insertDocument({
