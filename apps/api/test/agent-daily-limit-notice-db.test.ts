@@ -104,6 +104,17 @@ after(async () => {
   await closeDb();
 });
 
+test('a stopped or over-limit agent never sends an offline alert to admins', async () => {
+  await setAgent({ unhealthy: true });
+  await mention(await say('@robin check this'));
+  await setAgent({ unhealthy: false, daily_action_count: 5 });
+  await mention(await say('@robin check this too'));
+  const offline = await db.select().from(notifications).where(and(
+    eq(notifications.org_id, org), sql`${notifications.metadata}->>'subtype' = 'agent_runtime_offline'`,
+  ));
+  assert.equal(offline.length, 0);
+});
+
 test('asked when its actions for today are used up: the asker is told that, not that it is offline', async () => {
   await setAgent({ daily_action_count: 5 });
   await mention(await say('@robin three names please'));

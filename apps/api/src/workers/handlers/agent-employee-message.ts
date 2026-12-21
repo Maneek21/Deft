@@ -278,6 +278,16 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
   // this is a platform notice rendered as a centered pill via
   // `metadata.kind === 'system_note'` (no avatar, no author block).
   try {
+    if (employee.unhealthy) {
+      await tellAsker({ orgId, employeeId, spaceId, messageId }, 'stopped');
+      return;
+    }
+    if (employee.daily_action_count >= employee.max_daily_actions) {
+      await tellAdminsOfDailyLimit(orgId, employeeId);
+      await tellAskerOfDailyLimit({ orgId, employeeId, spaceId, messageId });
+      return;
+    }
+
     const io = getIO();
     const deftyUserId = await ensureDeftyMembership(orgId);
     const [connection] = await db
@@ -310,16 +320,6 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
         console.warn('[agent-employee-message] offline runtime alert failed:'
         );
       }
-    }
-
-    if (employee.unhealthy) {
-      await tellAsker({ orgId, employeeId, spaceId, messageId }, 'stopped');
-      return;
-    }
-    if (employee.daily_action_count >= employee.max_daily_actions) {
-      await tellAdminsOfDailyLimit(orgId, employeeId);
-      await tellAskerOfDailyLimit({ orgId, employeeId, spaceId, messageId });
-      return;
     }
 
     const [sysMsg] = await db
