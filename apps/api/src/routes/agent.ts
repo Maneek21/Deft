@@ -1,3 +1,4 @@
+import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { actionReviewerSql } from '../lib/agent-action-requester.js';
 import {canUndoAgentAction, visibleCaptureActionSql} from '../lib/agent-action-visibility.js';
@@ -1140,6 +1141,7 @@ agentRoutes.get('/conversations/:id/trace.json', async (c) => {
     .where(and(
       eq(messages.space_id, convoId),
       eq(messages.org_id, user.org_id),
+      isConversationMessageSql(messages.metadata),
     ))
     .orderBy(asc(messages.created_at));
 

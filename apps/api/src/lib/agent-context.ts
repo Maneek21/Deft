@@ -1,3 +1,4 @@
+import { isConversationMessageSql } from './thread-turns.js';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { executeNativeMentionRuntimeTool } from './native-mention-runtime-tools.js';
 import { NATIVE_MENTION_AGENT_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
@@ -515,6 +516,7 @@ async function executeToolCallFor(
       const conditions: any[] = [
         eq(messages.org_id, orgId),
         eq(messages.is_deleted, false),
+        isConversationMessageSql(messages.metadata),
         query ? messageSearchMatch(query) : undefined,
         eq(spaces.is_archived, false),
         or(

@@ -109,8 +109,9 @@ export function applyMessageEvent<T extends EventMessage>(list: readonly T[], ev
     }
     case 'thread_updated':
       return updateOne(list, event.parent_id, (message) => {
-        // A count older than what is shown is stale.
-        if (event.latest_reply_at && message.latest_reply_at && timeOf(event.latest_reply_at) < timeOf(message.latest_reply_at)) return message;
+        // Removing the newest reply moves the timestamp back, possibly to null.
+        if (event.reply_count >= (message.reply_count ?? 0)
+          && timeOf(event.latest_reply_at) < timeOf(message.latest_reply_at)) return message;
         return { ...message, reply_count: event.reply_count, latest_reply_at: event.latest_reply_at };
       });
     default:

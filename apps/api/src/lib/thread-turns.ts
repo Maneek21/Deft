@@ -29,6 +29,10 @@ export function isDeftNotice(metadata: unknown): boolean {
 export const isDeftNoticeSql = (metadata: SQLWrapper): SQL => sql`(coalesce(${metadata}->>'kind', '') IN (${sql.join(NOTICE_KINDS.map((kind) => sql`${kind}`), sql`, `)})
   OR ${metadata}->>'defty_notice' IS NOT NULL)`;
 
+/** Delivery states, including old sent/queued lines, belong in chat only.
+ * Other notices (for example a private explanation about a document) remain readable. */
+export const isConversationMessageSql = (metadata: SQLWrapper): SQL => sql`${metadata}->>'kind' IS DISTINCT FROM 'system_note'`;
+
 export const THREAD_TURN_LIMIT = 50;
 
 /** Stored mentions still identify the addressee when the native picker is off. */

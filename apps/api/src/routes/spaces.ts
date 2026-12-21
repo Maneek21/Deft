@@ -1,3 +1,4 @@
+import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { postgresTextSchema } from '../lib/input-text.js';
@@ -335,6 +336,7 @@ spaceRoutes.get('/unread', async (c) => {
           eq(messages.space_id, s.space_id),
           sql`${messages.created_at} > ${roomReadMarker(user.id)}`,
           eq(messages.is_deleted, false),
+          isConversationMessageSql(messages.metadata),
           sql`${messages.user_id} != ${user.id}`,
           sql`${messages.parent_id} IS NULL`,
         ));

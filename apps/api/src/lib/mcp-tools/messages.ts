@@ -6,6 +6,7 @@
  *
  * message_post (write) is Phase 4 and gated by trust level.
  */
+import { isConversationMessageSql } from '../thread-turns.js';
 import { and, eq, asc, or, desc, inArray, isNull, ne, notInArray, sql } from 'drizzle-orm';
 import { actionPlanRoomsReadableSql } from '../plan-room-access.js';
 import { db } from '../db.js';
@@ -86,7 +87,7 @@ export async function threadFetch(
       .select({ space_id: messages.space_id })
       .from(messages)
       .where(
-        and(eq(messages.id, args.parent_message_id), eq(messages.org_id, ctx.org_id)),
+        and(eq(messages.id, args.parent_message_id), eq(messages.org_id, ctx.org_id), isConversationMessageSql(messages.metadata)),
       )
       .limit(1);
     if (!parent) {
@@ -117,6 +118,7 @@ export async function threadFetch(
       .where(
         and(
           eq(messages.org_id, ctx.org_id),
+          isConversationMessageSql(messages.metadata),
           or(
             eq(messages.id, args.parent_message_id),
             eq(messages.parent_id, args.parent_message_id),
@@ -198,6 +200,7 @@ export async function fetchUnread(
     const unreadBaseWhere = and(
       eq(messages.org_id, ctx.org_id),
       eq(messages.is_deleted, false),
+      isConversationMessageSql(messages.metadata),
       ne(messages.user_id, shadowUserId),
       // A cancelled mention must not come back through the unread message list.
       sql`NOT EXISTS (
