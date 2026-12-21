@@ -2887,6 +2887,7 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
       return endDriveAccessOnDepartureInTx(tx, user.org_id, existing.user_id);
     });
     if (!managed.ok) return managementRefused(c, managed);
+    await refreshDeliveryLines(user.org_id, id);
     await finishDriveLosses(managed.value);
 
     // Module proposals temporarily contain record values for review. Close
@@ -2964,6 +2965,7 @@ agentEmployeeRoutes.post('/:id/pause', async (c) => {
       return accessLossInTx(tx, { orgId: user.org_id, userIds: [existing.user_id] });
     });
     if (!managed.ok) return managementRefused(c, managed);
+    await refreshDeliveryLines(user.org_id, id);
     await finishAccessLoss(managed.value.change, managed.value.result);
 
     return c.json({ success: true, is_active: false });
@@ -2998,6 +3000,7 @@ agentEmployeeRoutes.post('/:id/resume', async (c) => {
     const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, (tx) =>
       tx.update(agentEmployees).set({ is_active: true }).where(eq(agentEmployees.id, id)));
     if (!managed.ok) return managementRefused(c, managed);
+    await refreshDeliveryLines(user.org_id, id);
     // Resuming takes nothing away: live document connections re-check (rule C3).
     emitDocumentAccessChanged({ orgId: user.org_id, userIds: [existing.user_id] });
 

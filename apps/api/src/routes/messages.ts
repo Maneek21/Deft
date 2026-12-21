@@ -1,3 +1,4 @@
+import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
 import { logId } from '../lib/log-metadata.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { Hono } from 'hono';
@@ -935,6 +936,7 @@ messageRoutes.delete('/:id', async (c) => {
     .set({ is_deleted: true })
     .where(eq(messages.id, messageId))
     .returning();
+  await refreshDeliveryLines(user.org_id, { questionId: messageId });
 
   const io = getIO();
   if (io) {
