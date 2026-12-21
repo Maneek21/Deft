@@ -12,7 +12,7 @@
  *
  * Test names carry the brief's item ids (S1-a … S1-c).
  */
-import { test, before, after, mock } from 'node:test';
+import { test, before, after, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
@@ -239,6 +239,17 @@ function compatibilityQuery(workerId: string) {
   }).toString();
 }
 
+// A refused reply can leave a request in hand. Its room must not become the
+// audience of an unrelated MCP call in a later test.
+const claimedIds: string[] = [];
+afterEach(async () => {
+  if (!claimedIds.length) return;
+  await db.update(agentChannelEvents)
+    .set({ status: 'cancelled', completed_at: new Date(), claim_token: null, claim_owner: null, claimed_at: null, lease_expires_at: null })
+    .where(and(eq(agentChannelEvents.org_id, orgId), inArray(agentChannelEvents.id, claimedIds.splice(0)),
+      inArray(agentChannelEvents.status, ['pending', 'delivered', 'running', 'acknowledged'])));
+});
+
 /** Publish a fresh message event for the employee and claim it. */
 async function claimedMessageEvent(trust: Trust, opts: { spaceId?: string; threadId?: string | null } = {}) {
   const spaceId = opts.spaceId ?? publicSpaceId;
@@ -259,6 +270,7 @@ async function claimedMessageEvent(trust: Trust, opts: { spaceId?: string; threa
     payload: { message_id: source!.id, content: source!.content, reply_thread_id: threadId },
   });
   assert.ok(event, 'event published');
+  claimedIds.push(event.id);
   const workerId = `s1-worker-${randomUUID()}`;
   const res = await app.request(`/api/agent-channel/v1/events?limit=100&lease_ms=120000&${compatibilityQuery(workerId)}`, {
     headers: { authorization: `Bearer ${employees[trust].channelBearer}` },
