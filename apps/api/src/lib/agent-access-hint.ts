@@ -69,15 +69,18 @@ export async function agentAccessNotice(orgId: string, senderId: string, agentUs
   try {
     const viewer = await peopleViewer(orgId, senderId);
     const agents = await db.select({
-      id: agentEmployees.id, user_id: agentEmployees.user_id, name: agentEmployees.name, created_by: agentEmployees.created_by,
+      id: agentEmployees.id, is_active: agentEmployees.is_active, user_id: agentEmployees.user_id, name: agentEmployees.name, created_by: agentEmployees.created_by,
       heartbeat_overrides: agentEmployees.heartbeat_overrides, project_ids: agentEmployees.project_ids,
     }).from(agentEmployees).where(and(
       eq(agentEmployees.org_id, orgId), inArray(agentEmployees.user_id, ids),
-      eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false), ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND),
+      eq(agentEmployees.is_deleted, false), ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND),
       personVisibleSql(viewer, agentEmployees.user_id),
     ));
-    const hints = await accessHints(viewer, agents);
+    const active = agents.filter(agent => agent.is_active);
+    const activeUsers = new Set(active.map(agent => agent.user_id));
+    const hints = await accessHints(viewer, active);
     const lines = agents.flatMap((agent) => {
+      if (!agent.is_active) return activeUsers.has(agent.user_id) ? [] : [`${agent.name} is paused.`];
       const hint = hints.get(agent.id);
       if (hint === undefined) return [];
       return [agentAccessLine(agent.name, hint)];
@@ -141,6 +144,7 @@ export async function taskDispatchNotice(
       .where(and(eq(users.id, assigneeUserId), personVisibleSql(viewer, users.id))).limit(1);
     if (agent?.name) name = agent.name;
   } catch { /* The assignment stands. Keep the general wording if visibility could not be checked. */ }
+  if (result.reason === 'paused') return notice(`${name} is paused.`);
   if (result.reason === 'project_not_allowed') return notice(`${name} won’t work on this task. It has no access to this project.`);
   if (result.reason === 'posting_only') return notice(`${name} won’t work on this task. It only posts messages.`);
   return notice(`${name} could not be told about this task. Try again.`);
