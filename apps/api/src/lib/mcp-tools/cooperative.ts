@@ -31,7 +31,6 @@ import { createHash } from 'node:crypto';
 import { and, desc, eq, inArray, isNull, notInArray, or, sql } from 'drizzle-orm';
 import { actionPlanRoomsReadableSql } from '../plan-room-access.js';
 import { db } from '../db.js';
-import { taskBasisValues } from '../task-proposal-basis.js';
 import { currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
 import { currentPendingTaskAssignmentActionSql } from '../task-assignment-revision.js';
 import { documentTextParamsForViewer } from '../document-draft-params.js';
@@ -49,6 +48,7 @@ import { normalizeMcpApprovalAction } from '../mcp-approval-actions.js';
 import { citedWikiSourceRefusal, wikiCreateProposalTarget, wikiTargetUnavailableResult, wikiUpdateProposalTarget } from './wiki-create.js';
 import { projectForNewTask } from './writes.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
+import { taskBasisValues } from '../task-proposal-basis.js';
 import { emitTaskAgentProgress } from '../../socket.js';
 import {
   upsertAttentionItem,
