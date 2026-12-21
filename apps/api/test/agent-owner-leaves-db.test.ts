@@ -695,8 +695,8 @@ test('drive, document, sheet and room roles never exceed either grant', async ()
       (${randomUUID()}, ${ws.orgId}, ${byRoom.driveId}, 'user', ${maya}, ${allowed})`);
     const doc = await ws.commentedDocument(owner, []);
     const sheet = { driveId: doc.driveId, documentId: randomUUID() };
-    await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, kind, created_by)
-      VALUES (${sheet.documentId}, ${ws.orgId}, ${sheet.driveId}, 'Costs', 'spreadsheet', ${owner})`);
+    await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, kind, content_json, created_by)
+      VALUES (${sheet.documentId}, ${ws.orgId}, ${sheet.driveId}, 'Costs', 'spreadsheet', '{}', ${owner})`);
     // A document has full access only through its drive.
     for (const { driveId, documentId } of [doc, sheet]) {
       for (const [user, role] of [[maya, allowed], [agent.userId, held]] as const) {
