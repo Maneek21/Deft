@@ -7,6 +7,15 @@ import { postingOnlyColumnSql, postingOnlySpaceRuleSql } from './agent-posting-o
 import { visibleDocumentIdSql } from './document-access-sql.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
 
+/** Leaving a public room keeps read access. Other rooms require a seat even for an agent. */
+function employeeHasRoomSeatSql(spaceAlias: string, userId: SQLWrapper): SQL {
+  const space = sql.identifier(spaceAlias);
+  return sql`(${space}.type = 'public' or exists (
+    select 1 from space_members authority_member
+    where authority_member.space_id = ${space}.id and authority_member.user_id = ${userId}
+  ))`;
+}
+
 /** Current room authority, resolved from canonical rows rather than event payloads. */
 export function currentEmployeeSpaceAuthoritySql(orgId: SQLWrapper, employeeId: SQLWrapper, spaceId: SQLWrapper): SQL {
   return sql`exists (
@@ -18,11 +27,7 @@ export function currentEmployeeSpaceAuthoritySql(orgId: SQLWrapper, employeeId: 
     where authority_space.id = ${spaceId} and authority_space.org_id = ${orgId}
       and authority_space.is_archived = false
       and ${postingOnlySpaceRuleSql('authority_employee', 'authority_space')}
-      and (authority_space.type = 'public' or exists (
-        select 1 from space_members authority_member
-        where authority_member.space_id = authority_space.id
-          and authority_member.user_id = authority_employee.user_id
-      ))
+      and ${employeeHasRoomSeatSql('authority_space', sql`authority_employee.user_id`)}
   )`;
 }
 
@@ -293,12 +298,14 @@ type ProposedAccess = { overrides: SQLWrapper };
  * The person can still read the room, task or document their request came
  * from. Only a loss of access makes it false: a source that was deleted, or a
  * room that was archived, is refused by `currentAgentChannelEventAuthoritySql`
- * and may come back.
+ * and may come back. An open request needs both people in the room. A link
+ * back to the original message only needs the human reader.
  */
-export function askerKeepsSourceSql(event: AskedEvent): SQL {
+export function askerKeepsSourceSql(event: AskedEvent, employeeUserId?: SQLWrapper): SQL {
   return sql`(case
       when ${event.kind} = 'message.created' then exists (select 1 from spaces asked_room
         where asked_room.id = ${event.spaceId} and asked_room.org_id = ${event.orgId}
+          ${employeeUserId ? sql`and ${employeeHasRoomSeatSql('asked_room', employeeUserId)}` : sql``}
           and (${publicSpaceVisibleSql(sql`asked_room.type`, sql`asked_room.org_id`, event.actorId)}
             or exists (select 1 from space_members asked_seat
               where asked_seat.space_id = asked_room.id and asked_seat.user_id = ${event.actorId})))
@@ -337,12 +344,19 @@ function askedAgentAllowsSql(event: AskedEvent, proposed?: ProposedAccess): SQL 
  * member of the workspace, allowed by the agent's access policy, who can still
  * read what they asked about.
  */
-function askerKeepsAccessSql(event: AskedEvent, proposed?: ProposedAccess): SQL {
+function askerKeepsAccessSql(event: AskedEvent, proposed?: ProposedAccess, precomputedCteAlias?: string): SQL {
+  const policyCheck = precomputedCteAlias
+    ? agentPolicyCteAllowsSql(precomputedCteAlias, event.actorId)
+    : askedAgentAllowsSql(event, proposed);
+  const employeeUserId = precomputedCteAlias
+    ? sql`${sql.identifier(precomputedCteAlias)}.user_id`
+    : sql`(select participant.user_id from agent_employees participant
+        where participant.org_id = ${event.orgId} and participant.id = ${event.employeeId})`;
   return sql`(${event.actorId} is not null
     and exists (select 1 from org_members asker_membership
       where asker_membership.org_id = ${event.orgId} and asker_membership.user_id = ${event.actorId} and asker_membership.is_active = true)
-    and ${askedAgentAllowsSql(event, proposed)}
-    and ${askerKeepsSourceSql(event)})`;
+    and ${policyCheck}
+    and ${askerKeepsSourceSql(event, employeeUserId)})`;
 }
 
 const askingKindSql = (kind: SQLWrapper) => sql`${kind} in (${sql.join(ASKING_EVENT_KINDS.map((asking) => sql.raw(`'${asking}'`)), sql`, `)})`;
@@ -439,19 +453,10 @@ export function askerAuthorityRowSql(eventAlias = 'agent_channel_events', propos
     spaceId: sql`${ev}.space_id`,
     actorId: sql`${ev}.actor_user_id`,
   };
-  const policyCheck = precomputedCteAlias
-    ? agentPolicyCteAllowsSql(precomputedCteAlias, event.actorId)
-    : askedAgentAllowsSql(event, proposed);
   return sql`(case
     when ${ev}.kind = 'approval.resolved' then ${askerAuthoritySql(sql`${ev}.id`, proposed)}
     when coalesce(${ev}.status = 'cancelled' and ${ev}.error = ${ASKER_LOST_ACCESS_REASON}, false) then false
-    when ${askingKindSql(sql`${ev}.kind`)} then (
-      ${event.actorId} is not null
-      and ${policyCheck}
-      and exists (select 1 from org_members asker_membership
-        where asker_membership.org_id = ${event.orgId} and asker_membership.user_id = ${event.actorId} and asker_membership.is_active = true)
-      and ${askerKeepsSourceSql(event)}
-    )
+    when ${askingKindSql(sql`${ev}.kind`)} then ${askerKeepsAccessSql(event, proposed, precomputedCteAlias)}
     else true end)`;
 }
 
@@ -476,11 +481,7 @@ export function agentMayActOnEventRowWithCteSql(eventAlias: string, cteAlias: st
       where authority_space.id = ${ev}.space_id and authority_space.org_id = ${ev}.org_id
         and authority_space.is_archived = false
         and ${postingOnlySpaceRuleSql(cteAlias, 'authority_space')}
-        and (authority_space.type = 'public' or exists (
-          select 1 from space_members authority_member
-          where authority_member.space_id = authority_space.id
-            and authority_member.user_id = ${cte}.user_id
-        ))
+        and ${employeeHasRoomSeatSql('authority_space', sql`${cte}.user_id`)}
     ))
     and (case when ${ev}.kind = 'message.created' or ${ev}.source_kind = 'message' then
       ${ev}.source_kind = 'message' and ${ev}.source_id is not null and ${ev}.space_id is not null

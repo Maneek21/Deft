@@ -61,7 +61,7 @@ async function removeSpaceMember(orgId: string, spaceId: string, userId: string)
     await cancelPendingScheduledMessagesForSpace(tx, { orgId, spaceId, userId });
     // Removing the seat changes visibility immediately. Lock agents and their
     // requests before the room and document hooks take proposal locks.
-    const stoppedWork = removed.length ? await closeStoppedAgentWorkInTx(tx, { orgId, askerId: userId }) : null;
+    const stoppedWork = removed.length ? await closeStoppedAgentWorkInTx(tx, { orgId, askerId: userId, removedFromSpaceId: spaceId }) : null;
     // DFX2: their pending assistant actions from this room close with a
     // reason, committed with the removal.
     const closedActions = removed.length ? await closeLostRoomActionsInTx(tx, { orgId, requesterId: userId }) : [];

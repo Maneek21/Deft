@@ -211,6 +211,38 @@ test('a paused agent keeps its queue, except what a change of access ends', asyn
   assert.equal((await eventState(fromPat.id)).status, 'pending', 'held until the agent is resumed');
 });
 
+test('removing the agent from a private room stops human requests and proposals immediately', async () => {
+  const sam = await ws.person('Sam');
+  const agent = await ws.agent('Rowan', maya, { preset: 'workspace' });
+  const other = await ws.agent('Aster', maya, { preset: 'workspace' });
+  const room = await ws.room('private', [owner, sam, agent.userId, other.userId]);
+  const retained = await ws.room('private', [owner, sam, agent.userId]);
+  const open = await ws.room('public', [owner, sam, agent.userId]);
+  const waiting = await request(agent, sam, { kind: 'message', room });
+  const working = await request(agent, sam, { kind: 'message', room }, true);
+  const proposal = await action(agent, sam, working.id);
+  const different = await request(other, sam, { kind: 'message', room });
+  const kept = await request(agent, sam, { kind: 'message', room: retained });
+  const publicRequest = await request(agent, sam, { kind: 'message', room: open });
+  await ok(as(owner, 'DELETE', `/api/spaces/${room}/members/${agent.userId}`));
+  for (const id of [waiting.id, working.id]) {
+    assert.deepEqual(await eventState(id), { status: 'cancelled', outcome_detail: 'Stopped because access changed' });
+  }
+  assert.equal(await actionState(proposal), 'expired');
+  assert.deepEqual(await linesFor(sam), [{ title: 'Your 2 requests to Rowan stopped because access changed.', link: null }]);
+  await ok(as(owner, 'DELETE', `/api/spaces/${open}/members/${agent.userId}`));
+  await ws.join(room, agent.userId);
+  await sweepStoppedAgentWork({ orgId: ws.orgId });
+  for (const event of [different, kept, publicRequest]) assert.equal((await eventState(event.id)).status, 'pending');
+  assert.equal((await eventState(working.id)).status, 'cancelled');
+  assert.equal((await linesFor(sam)).length, 1);
+  // Older removals and the rest of a large batch use the same test, even if the human kept the room.
+  await db.execute(sql`DELETE FROM space_members WHERE space_id = ${retained} AND user_id = ${agent.userId}`);
+  await sweepStoppedAgentWork({ orgId: ws.orgId });
+  assert.equal((await eventState(kept.id)).status, 'cancelled');
+  assert.equal((await linesFor(sam))[1]?.link, `/chat?space=${retained}&message=${kept.sourceId}`);
+});
+
 test('the sweep stops what no route closed, once', async () => {
   const sam = await ws.person('Sam');
   const agent = await ws.agent('Robin', maya, { preset: 'workspace' });
