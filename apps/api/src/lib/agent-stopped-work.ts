@@ -21,6 +21,9 @@
 import { and, eq, inArray, isNotNull, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import { agentActions, agentChannelEvents, type notifications } from '@deft/db/schema';
 import { db } from './db.js';
+import { APP_RUN_APPROVAL_ACTION, postgresAppRunApprovalResolver } from './app-run-approval-adapter.js';
+import { getAppRunRuntime } from './app-run-runtime.js';
+import { APP_RUNS_ENABLED } from './env.js';
 import { actionAskerAuthoritySql, actionDeliveryIdSql, ASKER_LOST_ACCESS_REASON, askerAuthoritySql, askingRequestSql, ASKING_EVENT_KINDS } from './agent-channel-authority.js';
 import { syncNotificationToAttention } from './attention.js';
 import { closePendingActionsInTx, DELETED_MESSAGE_REASON, finishLostRoomCancellations, OWN_LIFECYCLE_ACTIONS } from './lost-room-action-cancellation.js';
@@ -155,14 +158,14 @@ export type StoppedAgentWork = {
   notices: Array<typeof notifications.$inferSelect>;
 };
 
+type StopScope = (Scope & { orgId: string; oneBatch?: boolean; takeover?: false })
+  | { orgId: string; employeeId: string; takeover: true; newOwnerId: string; oneBatch?: never };
+
 /**
  * Stop, in the caller's transaction, the work of `scope` whose asker may no
  * longer ask. Run it after the access change, so the rule sees it. Each asker
  * who is still in the workspace gets one private line per agent.
  */
-type StopScope = (Scope & { orgId: string; oneBatch?: boolean; takeover?: false })
-  | { orgId: string; employeeId: string; takeover: true; oneBatch?: never };
-
 export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promise<StoppedAgentWork> {
   // A takeover ends the old account's entire queue, even for sources the
   // new account can also see. This includes deliveries without an asker.
@@ -172,7 +175,7 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promi
   ) : stoppedEventSql(scope);
   const actionFilter = scope.takeover ? and(
     eq(agentActions.org_id, scope.orgId), eq(agentActions.agent_employee_id, scope.employeeId),
-    eq(agentActions.approval_status, 'pending'), notInArray(agentActions.action, OWN_LIFECYCLE_ACTIONS),
+    eq(agentActions.approval_status, 'pending'),
   ) : stoppedActionSql(scope);
   const events: Array<{ id: string; agent_employee_id: string; source_kind: string | null; source_id: string | null }> = [];
   for (;;) {
@@ -200,7 +203,18 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promi
   for (;;) {
     const waiting = await tx.select({ action: agentActions, delivery_id: deliveryId }).from(agentActions)
       .where(actionFilter).orderBy(agentActions.id).limit(BATCH).for('update');
-    const closed = new Set(await closePendingActionsInTx(tx, scope.orgId, waiting.map((row) => row.action), ASKER_LOST_ACCESS_REASON));
+    const ordinary = waiting.map(row => row.action).filter(action => action.action !== APP_RUN_APPROVAL_ACTION);
+    const closed = new Set(await closePendingActionsInTx(tx, scope.orgId, ordinary, ASKER_LOST_ACCESS_REASON));
+    if (scope.takeover) {
+      for (const { action } of waiting) {
+        if (action.action !== APP_RUN_APPROVAL_ACTION) continue;
+        // Even with App Runs switched off, a pending run must expire with
+        // its approval. A live service records the receipt in this transaction.
+        const resolver = APP_RUNS_ENABLED ? (await getAppRunRuntime()).approvalResolver : postgresAppRunApprovalResolver;
+        await resolver.expireOnTakeoverInTx(tx, action, scope.newOwnerId);
+        closed.add(action.id);
+      }
+    }
     actions.push(...waiting.flatMap((row) => (closed.has(row.action.id) ? [{ id: row.action.id, delivery_id: row.delivery_id, requested: Boolean(row.delivery_id || row.action.message_id) }] : [])));
     if (scope.oneBatch || waiting.length < BATCH) break;
   }

@@ -360,7 +360,7 @@ export async function takeOverAgent(actor: ManagementActor, employeeId: string):
 
     const at = new Date();
     await stopAgentsInTx(tx, actor.orgId, [employeeId], at);
-    const stopped = await closeStoppedAgentWorkInTx(tx, { orgId: actor.orgId, employeeId, takeover: true });
+    const stopped = await closeStoppedAgentWorkInTx(tx, { orgId: actor.orgId, employeeId, takeover: true, newOwnerId: actor.userId });
     await tx.update(agentCertificationChallenges).set({
       status: 'cancelled', failure_reason: STOPPED_WORK_DETAIL, completed_at: at, updated_at: at,
     }).where(and(eq(agentCertificationChallenges.org_id, actor.orgId), eq(agentCertificationChallenges.employee_id, employeeId),

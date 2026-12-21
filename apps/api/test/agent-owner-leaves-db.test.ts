@@ -813,3 +813,31 @@ test('project leadership, future restricted tasks, personal events and accounts 
   assert.deepEqual(await one(sql`SELECT is_deleted FROM wiki_pages WHERE id = ${page}`), { is_deleted: true });
   await db.execute(sql`UPDATE projects SET lead_id = NULL WHERE lead_id = ${old}`);
 });
+
+test('a waiting connected app approval expires together with its run on takeover', async () => {
+  const person = await ws.person('Former'), agent = await ws.agent('Rook', person);
+  const run = randomUUID(), snapshot = randomUUID(), action = randomUUID();
+  await db.execute(sql`INSERT INTO capability_provider_snapshots (id, org_id, provider_kind, provider_instance_id,
+    adapter_contract_version, snapshot_digest, safe_snapshot, captured_at)
+    VALUES (${snapshot}, ${ws.orgId}, 'mcp', 'connection', 'deft.capability.v1', ${'sha256:' + '1'.repeat(64)}, '{}', now())`);
+  await db.execute(sql`INSERT INTO app_runs (id, org_id, contract_version, origin_kind, initiating_actor_type, initiating_actor_id,
+    execution_actor_type, execution_actor_id, provider_kind, provider_instance_id, operation_name, provider_snapshot_id,
+    state, risk_class, review_requirement, review_scope, retry_class, retention_class, idempotency_key_version,
+    idempotency_fingerprint, input_fingerprint_key_version, input_fingerprint, authorization_snapshot, safe_preview,
+    root_run_id, input_expires_at, result_expires_at, idempotency_expires_at, attempt_limit)
+    VALUES (${run}, ${ws.orgId}, 'deft.app_run.v1', 'core', 'human', ${owner}, 'agent_employee', ${agent.id}, 'mcp', 'connection',
+      'review', ${snapshot}, 'pending_approval', 'external_write', 'always', 'per_invocation', 'idempotent_with_key',
+      'standard', 'v1', ${'hmac-sha256:' + '1'.repeat(64)}, 'v1', ${'hmac-sha256:' + '2'.repeat(64)}, '{}', '{}', ${run},
+      now() + interval '5 minutes', now() + interval '10 minutes', now() + interval '1 day', 1)`);
+  await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, source, app_run_id, action, params, approval_tier, approval_status)
+    VALUES (${action}, ${ws.orgId}, ${owner}, ${agent.id}, 'app_run', ${run}, 'app_run_invoke', '{}', 'full', 'pending')`);
+  try {
+    await takeOverAndResume(person, agent);
+    assert.deepEqual(await one(sql`SELECT approval_status FROM agent_actions WHERE id = ${action}`), { approval_status: 'expired' });
+    assert.deepEqual(await one(sql`SELECT state FROM app_runs WHERE id = ${run}`), { state: 'expired' });
+  } finally {
+    await db.execute(sql`DELETE FROM agent_actions WHERE id = ${action}`);
+    await db.execute(sql`DELETE FROM app_runs WHERE id = ${run}`);
+    await db.execute(sql`DELETE FROM capability_provider_snapshots WHERE id = ${snapshot}`);
+  }
+});

@@ -197,32 +197,7 @@ export class PostgresAppRunApprovalResolver {
         step === 'stale'
         || !await this.liveAuthorization.authorizeApprovalInTransaction(tx, run, approvalNow)
       ) {
-        const now = approvalNow;
-        await this.#markExpired(tx, action.id);
-        if (run.state === 'pending_approval') {
-          run = await this.repository.transition(tx, {
-            run,
-            state: 'expired',
-            actor: { actor_type: 'human', user_id: approverUserId },
-            now,
-            event_type: 'approval_resolved',
-            error_code: 'APP_RUN_AUTHORIZATION_STALE',
-            safe_outcome: AppRunSafeOutcomeSchema.parse({
-              success: false,
-              provider_call_attempted: false,
-              result_status: 'unavailable',
-              error_code: 'APP_RUN_AUTHORIZATION_STALE',
-            }),
-          });
-          await this.#writeApprovalReceipt(
-            tx,
-            action.id,
-            run,
-            { actor_type: 'human', user_id: approverUserId },
-            'expired',
-            run.terminal_at ?? now,
-          );
-        }
+        await this.#expireForAccessChange(tx, action.id, run, approverUserId, approvalNow);
         return { status: 'error', code: 'INVALID_STATE', message: 'App Run authorization changed before approval' };
       }
 
@@ -348,6 +323,37 @@ export class PostgresAppRunApprovalResolver {
       error: 'App Run approval rejected',
       updated_at: this.now(),
     }).where(eq(agentActions.id, actionId));
+  }
+
+  /** The caller holds the pending approval row, in the same order as approve. */
+  async expireOnTakeoverInTx(
+    tx: AppRunTransaction,
+    action: Pick<typeof agentActions.$inferSelect, 'id' | 'org_id' | 'app_run_id'>,
+    userId: string,
+  ) {
+    const run = action.app_run_id ? await this.repository.lockRun(tx, action.org_id, action.app_run_id) : null;
+    await this.#expireForAccessChange(tx, action.id, run, userId, this.now());
+  }
+
+  async #expireForAccessChange(tx: AppRunTransaction, actionId: string, run: AppRunSafeView | null, userId: string, now: Date) {
+    await this.#markExpired(tx, actionId);
+    if (run?.state !== 'pending_approval') return;
+    const actor = { actor_type: 'human', user_id: userId } as const;
+    const expired = await this.repository.transition(tx, {
+      run,
+      state: 'expired',
+      actor,
+      now,
+      event_type: 'approval_resolved',
+      error_code: 'APP_RUN_AUTHORIZATION_STALE',
+      safe_outcome: AppRunSafeOutcomeSchema.parse({
+        success: false,
+        provider_call_attempted: false,
+        result_status: 'unavailable',
+        error_code: 'APP_RUN_AUTHORIZATION_STALE',
+      }),
+    });
+    await this.#writeApprovalReceipt(tx, actionId, expired, actor, 'expired', expired.terminal_at ?? now);
   }
 
   async #markExpired(tx: AppRunTransaction, actionId: string): Promise<void> {
