@@ -5,13 +5,12 @@
 // reads it. So in a conversation others can read, Defty uses only records
 // every reader can see.
 //
-// - The readers of a conversation are everyone who can read it now: its
-//   members, and for a public room that is not archived also every active
-//   member of the workspace who is not a human guest (space-visibility.ts).
-//   In open public rooms and on unrestricted tasks, a full human member
-//   already counts for their connected agents. Elsewhere, active agents
-//   count with their own project limits. Defty's own user never counts.
-//   Each tool still checks the caller's own access.
+// - In an open public room the audience is the people in the workspace,
+//   including guests only when they belong to the room. Other agents do
+//   not limit the answer, even if they have joined or have no owner.
+//   Private and archived rooms count their active agent members and their
+//   project limits. Defty's own user never counts. Each tool still checks
+//   the caller's own access.
 // - A conversation is shared when it has a reader other than the asker. A
 //   1:1 DM with Defty is not shared, and nothing changes there. A
 //   conversation id that is no conversation of the workspace is shared with
@@ -151,10 +150,9 @@ const READER_JOINS = sql.raw(`LEFT JOIN users reader_user ON reader_user.id = re
     LEFT JOIN org_members reader_member ON reader_member.org_id = conv.org_id
       AND reader_member.user_id = reader.user_id AND reader_member.is_active = true`);
 
-// Apply this after collecting all the readers. Several active employees
-// can share one user. Keep it unless every one of their owners is a person
-// already counted here. A missing employee or membership proves nothing.
-const COUNTS_IN_OPEN_PLACE = sql`(reader_user.kind IS DISTINCT FROM 'agent' OR (
+// On an unrestricted task, several active employees can share one user.
+// Count that user unless every owner is a person already counted here.
+const COUNTS_ON_OPEN_TASK = sql`(reader_user.kind IS DISTINCT FROM 'agent' OR (
   SELECT bool_and(owner_user.id IS NOT NULL)
   FROM agent_employees connected
   LEFT JOIN users owner_user ON owner_user.id = ${currentAgentOwnerSql({
@@ -173,21 +171,14 @@ export function conversationReadersQuery(orgId: string, conversationId: string):
       SELECT conv_member.user_id FROM space_members conv_member WHERE conv_member.space_id = conv.id
       UNION
       SELECT workspace_member.user_id FROM org_members workspace_member
-        JOIN users workspace_user ON workspace_user.id = workspace_member.user_id
         WHERE conv.type = 'public' AND conv.is_archived = false
           AND workspace_member.org_id = conv.org_id AND workspace_member.is_active = true
-          AND NOT (workspace_member.role = 'guest' AND workspace_user.kind = 'human')
-      UNION
-      -- An active employee reads every active public room over MCP
-      -- (mcp-tools/messages.ts), whatever its agent's membership row says.
-      SELECT workspace_employee.user_id FROM agent_employees workspace_employee
-        WHERE conv.type = 'public' AND conv.is_archived = false
-          AND workspace_employee.org_id = conv.org_id
-          AND workspace_employee.is_active = true AND workspace_employee.is_deleted = false
+          AND workspace_member.role <> 'guest'
     ) reader ON true
     ${READER_JOINS}
     WHERE conv.id = ${conversationId} AND conv.org_id = ${orgId}
-      AND (conv.type IS DISTINCT FROM 'public' OR conv.is_archived IS NOT FALSE OR ${COUNTS_IN_OPEN_PLACE})`;
+      -- An agent can be both a room member and a workspace member.
+      AND (conv.type IS DISTINCT FROM 'public' OR conv.is_archived IS NOT FALSE OR reader_user.kind IS DISTINCT FROM 'agent')`;
 }
 
 /** Who reads Defty's answer in `conversationId` (a conversation of `orgId`) asked by `askerId`. */
@@ -227,7 +218,7 @@ export async function taskAudience(orgId: string, taskId: string, askerId: strin
     ) reader ON true
     ${READER_JOINS}
     WHERE conv.id = ${taskId} AND conv.org_id = ${orgId} AND conv.is_deleted = false
-      AND (conv.metadata->>'visibility' = 'restricted' OR ${COUNTS_IN_OPEN_PLACE})
+      AND (conv.metadata->>'visibility' = 'restricted' OR ${COUNTS_ON_OPEN_TASK})
       AND ${visibleTaskSql(sql.raw('reader.user_id'), taskAliasColumns('conv'))}
       -- An employee limited to other projects does not see the task.
       AND NOT EXISTS (SELECT 1 FROM agent_employees other_projects WHERE other_projects.user_id = reader.user_id AND other_projects.org_id = conv.org_id

@@ -4,7 +4,7 @@
  *
  * - The readers of a conversation are #629's (lib/defty-audience.ts
  *   deftyConversationAudience): members; for an unarchived public room also
- *   workspace members and agents whose owners do not already count as full members;
+ *   workspace members, with no agent limits in these open rooms;
  *   never Defty. The document hold (lib/document-audience.ts) uses them.
  * - Document reads are held reads: a document not every reader can open is
  *   held back, the reply ends with LEFT_OUT_LINE, and the asker still gets
@@ -235,6 +235,41 @@ async function workspaceDocument(prefix: string, title: string, phrase: string) 
   await fx.share(doc.id, { user: fx.people.agentUser }, 'view');
   return doc;
 }
+
+test('an active agent whose owner left cannot hide workspace documents from another agent in a public room', { skip }, async (t) => {
+  const { employeeDocumentGet } = await import('../src/lib/mcp-tools/documents.js');
+  const { member, member2, owner, admin, guest, agentUser } = fx.people;
+  const formerOwner = await fx.addPerson({ active: false });
+  const otherId = randomUUID();
+  const other = await fx.addPerson({ kind: 'agent', agentEmployeeId: otherId });
+  await fx.client.query(`UPDATE agent_employees SET created_by = $3, heartbeat_overrides = '{"owner_left":true}'
+    WHERE org_id = $1 AND id = $2`, [fx.orgId, otherId, formerOwner]);
+  t.after(async () => {
+    await fx.client.query('UPDATE agent_employees SET is_active = false WHERE org_id = $1 AND id = $2', [fx.orgId, otherId]);
+  });
+
+  const { rows: [caller] } = await fx.client.query('SELECT id, slug FROM agent_employees WHERE org_id = $1 AND user_id = $2',
+    [fx.orgId, agentUser]);
+  const phrase = token('workspace');
+  const doc = await workspaceDocument(token('legacy'), 'Workspace guide', phrase);
+  const members = [member, member2, owner, admin, agentUser];
+  const room = await insertChat(members, 'public');
+  const read = async (space: string, documentId = doc.id) => employeeDocumentGet({ document_id: documentId }, {
+    org_id: fx.orgId, employee_id: caller.id, employee_slug: caller.slug, trust_level: 'conservative',
+    token_id: randomUUID(), scopes: ['read:workspace'],
+    room: { audience: await deftyConversationAudience(fx.orgId, space, agentUser), lookups: 'members' },
+  });
+
+  for (const space of [await insertChat(members, 'private'), room, await insertChat([...members, other], 'public')]) {
+    const answer = await read(space);
+    assert.ok(text(answer.content).includes(phrase), text(answer.content));
+  }
+  for (const space of [await insertChat([...members, other], 'private'), await insertChat([...members, guest], 'public')]) {
+    assert.match(text((await read(space)).content), /DOCUMENT_NOT_FOUND/);
+  }
+  const unshared = await twoBlocks(fx.workspaceDriveId, token('unshared'), 'No agent share', phrase);
+  assert.match(text((await read(room, unshared.id)).content), /DOCUMENT_NOT_FOUND/, 'the caller still needs its own share');
+});
 
 test('an unshared agent does not hide a workspace document in an open public room', { skip }, async () => {
   const { member, guest } = fx.people;
