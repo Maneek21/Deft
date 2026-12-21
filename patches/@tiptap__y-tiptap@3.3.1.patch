@@ -1,28 +1,24 @@
-Keep text cursors and selections with the edited paragraph.
+Keep the typing cursor with its text during shared edits.
 
-In @tiptap/y-tiptap 3.3.1 a change in text triggers the moved-block lookup.
+In @tiptap/y-tiptap 3.3.1 a text edit can trigger the moved-block lookup.
 Restoring the previous character count after each remote key can interleave
-two people's words. Use the surviving Yjs characters in a uniquely identified
-block, even across a change of block type. Track a selection separately
-from its visible word boundaries so typing replaces the edited text.
+two people's words. Follow surviving Yjs characters in a uniquely identified
+block. A selection moves only while its text survives in one stretch. Once
+that text changes, use the library's original position recovery until the
+person selects again.
 
-Undo, whole-block rewrites and inline nodes can recreate text. Matching it
-is approximate. Compare common ends first, then match whole tokens by
-length within a shared budget of 16,384 cells per block. Protect word and
-grapheme boundaries when possible. Use the existing lookup for ambiguous
-blocks or if recovery fails.
-
-Use the local transaction's edit offset within its text run to distinguish
-repeated characters. The original diff remains the fallback for writes
-without an editor step. Both distribution files use the same logic.
+Undo, whole-block rewrites and inline nodes can recreate text. Compare
+common ends first, then match whole tokens by length within a shared
+budget of 16,384 cells per block. Use the original lookup for ambiguous
+blocks or failed comparisons. Both distribution files use the same logic.
 Recheck apps/web/src/ui-tests/shared-paragraph-typing-mounted.test.ts
 without this patch when upgrading the library.
 
 diff --git a/dist/index.cjs b/dist/index.cjs
-index c0c4c65..10f68aa 100644
+index c0c4c65..d34f510 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
-@@ -594,13 +594,251 @@ const isMisresolvedAfterStructuralChange = (oldDoc, newDoc, oldAbs, resolvedAbs)
+@@ -594,13 +594,236 @@ const isMisresolvedAfterStructuralChange = (oldDoc, newDoc, oldAbs, resolvedAbs)
  };
  //#endregion
  //#region src/lib/utils/positions/restoreRelativeSelection.ts
@@ -115,7 +111,22 @@ index c0c4c65..10f68aa 100644
 +	read(blockType, true, true);
 +	return oldText === before ? stretches : null;
 +};
-+const getStretches = (binding, transaction, block, before, after, cursor) => {
++/** Only repeated separators can be realigned. A retained letter always belongs to the original. */
++const alignSeparators = (kept, before, after, edge) => {
++	for (let k = kept.length - 2; k >= 0; k--) {
++		const [a, b, size] = kept[k];
++		const [i, j] = kept[k + 1];
++		if (!/[\s\p{P}]/u.test(before[i - 1])) continue;
++		const added = b > (k ? kept[k - 1][1] + kept[k - 1][2] : 0);
++		const removed = a > (k ? kept[k - 1][0] + kept[k - 1][2] : 0);
++		if (size === 1 && added && !removed && i > a + 1 && before[i - 1] === before[a]) kept[k][0] = i - 1;
++		if ((size === 1 && removed || i - 1 === edge && j === b + size + 1) && i === a + size && j > b + size && before[i - 1] === after[j - 1]) {
++			kept[k][2]--;
++			kept[k + 1] = [i - 1, j - 1, kept[k + 1][2] + 1];
++		}
++	}
++};
++const getStretches = (binding, transaction, block, before, after, cursor, edge) => {
 +	let kept = null;
 +	binding.mapping.forEach((node, type) => {
 +		if (node === block) kept = getKeptStretches(type, transaction, before);
@@ -123,6 +134,7 @@ index c0c4c65..10f68aa 100644
 +	const budget = { left: 16384 };
 +	const runs = kept === null ? compareText(before, after, budget) : [];
 +	if (kept) {
++		alignSeparators(kept, before, after, edge);
 +		let a = 0, b = 0;
 +		kept.push([before.length, after.length, 0]);
 +		for (const [i, j, length] of kept) {
@@ -158,111 +170,80 @@ index c0c4c65..10f68aa 100644
 +	return mapped;
 +};
 +/** Nearest remaining characters on either side as [old offset, new offset]. */
-+const neighbours = (block, offset) => {
++const neighbours = (runs, before, after, offset) => {
 +	let left = [0, 0];
-+	for (const [a, b, length] of block.runs) {
++	for (const [a, b, length] of runs) {
 +		if (a < offset) left = [Math.min(a + length, offset), b + Math.min(length, offset - a)];
 +		if (a + length > offset) return [left, [Math.max(a, offset), b + Math.max(0, offset - a)]];
 +	}
-+	return [left, [block.before.length, block.after.length]];
++	return [left, [before.length, after.length]];
 +};
-+/** Use the largest unit whose boundaries match both ends of the original selection. */
-+const wordSizes = [
-+	/[\p{L}\p{M}\p{N}\p{Sc}_]+(?:[-:,.]\p{N}+)*/gu,
-+	/[\p{L}\p{M}\p{N}_]+(?:[-:,.]\p{N}+)*/gu,
-+	/[\p{L}\p{M}\p{N}]+/gu
-+];
-+let graphemes;
-+const cutAt = (text, at, word) => {
-+	if (at <= 0 || at >= text.length) return null;
-+	const cut = (pattern) => {
-+		pattern.lastIndex = 0;
-+		for (let part; (part = pattern.exec(text)) && part.index < at;) {
-+			if (pattern.lastIndex > at) return [part.index, pattern.lastIndex];
-+		}
++/** Look for a cursor's neighbours or a selection that survived in one uninterrupted stretch. */
++const followText = (newDoc, oldDoc, relSel, anchor, head, binding, transaction, last) => {
++	const { absAnchor, absHead } = relSel;
++	const cursor = absAnchor === absHead;
++	const $from = oldDoc.resolve(Math.min(absAnchor, absHead));
++	const $to = oldDoc.resolve(Math.max(absAnchor, absHead));
++	if (!$from.sameParent($to)) {
++		// Across blocks only trust Yjs if it still points to the exact same fragment.
++		if (anchor !== null && head !== null && head - anchor === absHead - absAnchor &&
++			oldDoc.slice($from.pos, $to.pos).eq(newDoc.slice(Math.min(anchor, head), Math.max(anchor, head)))) return { anchor, head };
 +		return null;
-+	};
-+	// A single component cannot span punctuation, even in a very long dotted number.
-+	const span = word && (word !== wordSizes[2] || !/[-:,.]/.test(text.slice(at - 1, at + 1))) && cut(word);
-+	if (span) return span;
-+	if (typeof Intl === "undefined" || !Intl.Segmenter) return cut(/\p{Regional_Indicator}{2}|.(?:\p{Emoji_Modifier}|\p{M}|\u200d\p{Extended_Pictographic}?)*/gu);
-+	graphemes ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
-+	const part = graphemes.segment(text).containing(at);
-+	return part.index < at ? [part.index, part.index + part.segment.length] : null;
++	}
++	const $new = cursor && head !== null ? newDoc.resolve(head) : null;
++	if ($new && $from.parentOffset === $new.parentOffset && $from.parent.eq($new.parent)) return { anchor: head, head };
++	const start = findSameBlock(oldDoc, newDoc, $from.parent);
++	if (start === null) return null;
++	const block = newDoc.resolve(start).parent;
++	const before = getBlockText($from.parent), after = getBlockText(block);
++	if (before.length !== $from.parent.content.size || after.length !== block.content.size) return null;
++	const offset = $from.parentOffset;
++	const wasLeaning = cursor && last?.pos === absAnchor;
++	const runs = before === after ? [[0, 0, before.length]] : getStretches(binding, transaction, block, before, after, cursor, !cursor || wasLeaning ? offset : -1);
++	if (!runs) return null;
++	if (!cursor) {
++		const run = runs.find(([a, , length]) => a <= offset && a + length >= $to.parentOffset);
++		if (!run) return null;
++		const shift = start - $from.start() + run[1] - run[0];
++		return { anchor: absAnchor + shift, head: absHead + shift };
++	}
++	const [left, right] = neighbours(runs, before, after, offset);
++	const leans = right[0] === offset && (left[0] !== offset || wasLeaning && runs.length <= 2);
++	let place = (leans ? right : left)[1];
++	if (left[0] < offset && offset < right[0]) {
++		const gap = after.slice(left[1], right[1]);
++		if (/[\s\ufffc]/.test(gap) && !/[\ud800-\udfff]/.test(gap) && !/\p{M}/u.test(gap)) place = Math.min(right[1], Math.max(left[1], offset));
++	}
++	const pos = start + place;
++	if (leans) binding.tracked = { doc: newDoc, pos };
++	return { anchor: pos, head: pos };
 +};
-+/** Follow the inside neighbour unless the gap replaces selected text only.
-+ * A word can grow until the first space. A phrase can span several words. */
-+const recoverEdge = (block, offset, min, max, end, open) => {
-+	const [left, right] = neighbours(block, offset);
-+	const removed = block.before.slice(left[0], right[0]);
-+	if (left[0] < min || right[0] > max || !removed && !open) return { pos: block.start + (end ? left : right)[1] };
-+	const phrase = open === "phrase" || /\s/.test(removed);
-+	const added = block.after.slice(left[1], right[1]);
-+	const space = end && !phrase ? added.search(/\s/) : -1;
-+	if (space >= 0) return { pos: block.start + left[1] + space };
-+	const pos = block.start + (end ? right : left)[1];
-+	return { pos, open: !end && added ? null : phrase ? "phrase" : "word" };
-+};
-+
++/** Keep the original positions separately when following text moves a selection.
++ * If that text is later edited, recover from those positions until the next local selection. */
 +const recoverTextSelection = (newDoc, oldDoc, relSel, anchor, head, binding, transaction) => {
 +	const { absAnchor, absHead } = relSel;
 +	if (absAnchor == null || absHead == null) return { anchor, head };
-+	const last = binding.tracked;
++	const last = binding.tracked?.doc === oldDoc ? binding.tracked : null;
 +	binding.tracked = null;
-+	const held = last?.doc === oldDoc && last.anchor === absAnchor && last.head === absHead ? last : null;
-+	const back = held ? held.back : absAnchor > absHead;
-+	const from = held?.left.pos ?? Math.min(absAnchor, absHead), to = held?.right.pos ?? Math.max(absAnchor, absHead);
-+	const cursor = !held && from === to;
-+	const wasLeaning = cursor && last?.doc === oldDoc && last.pos === from;
-+	const getBlock = ($old, resolved) => {
-+		const $new = resolved === null ? null : newDoc.resolve(resolved);
-+		const same = $new && $old.parentOffset === $new.parentOffset && $old.parent.eq($new.parent);
-+		if (same && cursor) return { start: $new.start(), runs: [[0, 0, $old.parent.content.size]] };
-+		const start = same ? $new.start() : findSameBlock(oldDoc, newDoc, $old.parent);
-+		if (start === null) return null;
-+		const block = newDoc.resolve(start).parent;
-+		const before = getBlockText($old.parent), after = getBlockText(block);
-+		if (before.length !== $old.parent.content.size || after.length !== block.content.size) return null;
-+		const runs = before === after ? [[0, 0, before.length]] : getStretches(binding, transaction, block, before, after, cursor);
-+		return runs && { start, before, after, runs };
-+	};
-+	const $from = oldDoc.resolve(from), $to = oldDoc.resolve(to);
-+	const first = getBlock($from, back ? head : anchor);
-+	const lastBlock = $from.sameParent($to) ? first : getBlock($to, back ? anchor : head);
-+	if (!first || !lastBlock) return {
-+		anchor: recoverSelectionEndpoint(newDoc, oldDoc, absAnchor, anchor),
-+		head: recoverSelectionEndpoint(newDoc, oldDoc, absHead, head)
-+	};
-+	const lo = $from.parentOffset, hi = $to.parentOffset;
-+	if (cursor) {
-+		const [left, right] = neighbours(first, lo);
-+		const leans = right[0] === lo && (left[0] !== lo || wasLeaning && first.runs.length <= 2 && first.before !== first.after);
-+		let place = (leans ? right : left)[1];
-+		if (left[0] < lo && lo < right[0]) {
-+			const gap = first.after.slice(left[1], right[1]);
-+			if (/[\s\ufffc]/.test(gap) && !/[\ud800-\udfff]/.test(gap) && !/\p{M}/u.test(gap)) place = Math.min(right[1], Math.max(left[1], lo));
-+		}
-+		const pos = first.start + place;
-+		if (leans) binding.tracked = { doc: newDoc, pos };
-+		return { anchor: pos, head: pos };
++	const held = last?.anchor === absAnchor && last.head === absHead ? last : null;
++	const followed = held?.changed ? null : followText(newDoc, oldDoc, relSel, anchor, head, binding, transaction, last);
++	if (followed && absAnchor === absHead) return followed;
++	if (held?.original) {
++		relSel = held.original;
++		anchor = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.anchor, binding.mapping);
++		head = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.head, binding.mapping);
 +	}
-+	const left = recoverEdge(first, lo, lo, to - $from.start(), false, held?.left.open);
-+	const right = recoverEdge(lastBlock, hi, from - $to.start(), hi, true, held?.right.open);
-+	if (left.pos > right.pos || left.pos === right.pos && !(left.open && right.open)) {
-+		binding.tracked = { doc: newDoc, pos: left.pos };
-+		return { anchor: left.pos, head: left.pos };
++	anchor = recoverSelectionEndpoint(newDoc, oldDoc, relSel.absAnchor, anchor);
++	head = recoverSelectionEndpoint(newDoc, oldDoc, relSel.absHead, head);
++	if (!followed) {
++		if (absAnchor !== absHead || held?.changed) binding.tracked = { doc: newDoc, anchor, head, changed: true };
++		return { anchor, head };
 +	}
-+	// Expanding the highlight must not permanently take in a prefix still being typed.
-+	const word = held ? held.word : wordSizes.find((size) => !cutAt(first.before, lo, size) && !cutAt(lastBlock.before, hi, size));
-+	let a = left.pos, b = right.pos;
-+	if (a < b) {
-+		const start = cutAt(first.after, a - first.start, word), end = cutAt(lastBlock.after, b - lastBlock.start, word);
-+		if (start) a = first.start + start[0];
-+		if (end) b = lastBlock.start + end[1];
++	if (anchor !== null && head !== null && (anchor !== followed.anchor || head !== followed.head)) {
++		const selection = prosemirror_state.TextSelection.between(newDoc.resolve(anchor), newDoc.resolve(head));
++		binding.tracked = { doc: newDoc, ...followed, original: getRelativeSelection(binding, { selection }) };
 +	}
-+	const selection = back ? { anchor: b, head: a } : { anchor: a, head: b };
-+	binding.tracked = { ...selection, doc: newDoc, left, right, word, back };
-+	return selection;
++	return followed;
 +};
  const recoverSelectionEndpoint = (newDoc, oldDoc, oldAbs, resolved) => {
  	if (oldAbs == null || oldAbs < 0 || oldAbs > oldDoc.content.size) return resolved;
@@ -275,13 +256,13 @@ index c0c4c65..10f68aa 100644
  	if (relSel !== null && relSel.anchor !== null && relSel.head !== null) {
  		if (relSel.type === "all") tr.setSelection(new prosemirror_state.AllSelection(tr.doc));
  		else if (relSel.type === "node") {
-@@ -614,10 +852,14 @@ const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
+@@ -614,10 +837,14 @@ const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
  		} else {
  			let anchor = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.anchor, binding.mapping);
  			let head = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.head, binding.mapping);
 -			if (oldDoc != null) {
 +			if (oldDoc != null) try {
-+				({anchor, head} = recoverTextSelection(tr.doc, oldDoc, relSel, anchor, head, binding, transaction));
++				({ anchor, head } = recoverTextSelection(tr.doc, oldDoc, relSel, anchor, head, binding, transaction));
 +			} catch {
 +				// A failed lookup must not prevent dispatch of the incoming document.
 +				binding.tracked = null;
@@ -294,68 +275,7 @@ index c0c4c65..10f68aa 100644
  			if (anchor === null) anchor = head;
  			if (head === null) head = anchor;
  			if (anchor !== null && head !== null) tr.setSelection(prosemirror_state.TextSelection.between(tr.doc.resolve(anchor), tr.doc.resolve(head)));
-@@ -1005,23 +1247,43 @@ const ytextTrans = (ytext) => {
- };
- //#endregion
- //#region src/lib/utils/reconciliation/updateYText.ts
--const updateYText = (ytext, ptexts, meta) => {
--	meta.mapping.set(ytext, ptexts);
--	const { nAttrs, str } = ytextTrans(ytext);
--	const content = ptexts.map((p) => {
--		var _p$text;
--		return {
--			insert: (_p$text = p.text) !== null && _p$text !== void 0 ? _p$text : "",
--			attributes: Object.assign({}, nAttrs, marksToAttributes(p.marks, meta))
--		};
--	});
--	const { insert, remove, index } = (0, lib0_diff.simpleDiff)(str, content.map((c) => c.insert).join(""));
--	ytext.delete(index, remove);
--	ytext.insert(index, insert);
--	ytext.applyDelta(content.map((c) => ({
--		retain: c.insert.length,
--		attributes: c.attributes
--	})));
-+/** Start of the last replacement in the new document, relative to its run of marked text.
-+ * The selection may already have moved, or a command may have edited away from it. */
-+const textEdit = (tr) => {
-+	const step = tr.steps[tr.steps.length - 1];
-+	if (!step?.slice || step.from == null || step.from > tr.doc.content.size) return null;
-+	const $at = tr.doc.resolve(step.from);
-+	const { parent } = $at;
-+	let i = $at.index(), offset = $at.textOffset;
-+	while (i > 0 && parent.child(i - 1).isText) offset += parent.child(--i).nodeSize;
-+	return { first: parent.maybeChild(i), offset, inserted: step.slice.size, removed: step.to - step.from };
-+};
-+
-+const updateYText = (ytext, ptexts, meta) => {
-+	meta.mapping.set(ytext, ptexts);
-+	const { nAttrs, str } = ytextTrans(ytext);
-+	const content = ptexts.map((p) => {
-+		var _p$text;
-+		return {
-+			insert: (_p$text = p.text) !== null && _p$text !== void 0 ? _p$text : "",
-+			attributes: Object.assign({}, nAttrs, marksToAttributes(p.marks, meta))
-+		};
-+	});
-+	const next = content.map((c) => c.insert).join("");
-+	const edit = meta.textEdit?.first === ptexts[0] ? meta.textEdit : null;
-+	let { insert, remove, index } = edit ? (0, lib0_diff.simpleDiffStringWithCursor)(str, next, edit.offset) : (0, lib0_diff.simpleDiff)(str, next);
-+	// A replacement equal to a suffix (e.g. "to Ana" to "a") can look like a pure deletion.
-+	// Keep the typed text in the change so that subsequent keys extend the replacement.
-+	if (edit && remove && !insert && index === edit.offset && remove + edit.inserted === edit.removed && index + edit.inserted <= next.length) {
-+		remove = edit.removed;
-+		insert = next.slice(index, index + edit.inserted);
-+	}
-+	ytext.delete(index, remove);
-+	ytext.insert(index, insert);
-+	ytext.applyDelta(content.map((c) => ({
-+		retain: c.insert.length,
-+		attributes: c.attributes
-+	})));
- };
- //#endregion
- //#region src/lib/utils/reconciliation/updateMatchingYChild.ts
-@@ -1246,6 +1508,7 @@ var ProsemirrorBinding = class {
+@@ -1246,6 +1473,7 @@ var ProsemirrorBinding = class {
  		this.mux = (0, lib0_mutex.createMutex)();
  		this.isOMark = /* @__PURE__ */ new Map();
  		this.beforeTransactionSelection = null;
@@ -363,7 +283,7 @@ index c0c4c65..10f68aa 100644
  		this._domSelectionInView = null;
  		this._invalidContentError = null;
  		this.projectionError = null;
-@@ -1462,7 +1725,7 @@ var ProsemirrorBinding = class {
+@@ -1462,7 +1690,7 @@ var ProsemirrorBinding = class {
  			transaction.changedParentTypes.forEach(delType);
  			let tr = replaceChangedChildren(this._tr, this.createDocumentContent());
  			newError = this.updateInvalidContentError();
@@ -372,28 +292,19 @@ index c0c4c65..10f68aa 100644
  			tr = tr.setMeta(ySyncPluginKey, {
  				isChangeOrigin: true,
  				isUndoRedoOperation
-@@ -1549,6 +1812,8 @@ const ySyncPlugin = (yXmlFragment, { colors = defaultColors, colorMapping = /* @
+@@ -1549,6 +1777,7 @@ const ySyncPlugin = (yXmlFragment, { colors = defaultColors, colorMapping = /* @
  			apply: (tr, pluginState) => {
  				const change = tr.getMeta(ySyncPluginKey);
  				if (change !== void 0) pluginState = Object.assign({}, pluginState, change);
 +				if ((tr.selectionSet || tr.docChanged) && !change?.isChangeOrigin) binding.tracked = null;
-+				if (tr.docChanged) binding.textEdit = change?.isChangeOrigin ? null : textEdit(tr);
  				if (tr.docChanged) pluginState.addToHistory = tr.getMeta("addToHistory") !== false;
  				pluginState.isChangeOrigin = change !== void 0 && !!change.isChangeOrigin;
  				pluginState.isUndoRedoOperation = change !== void 0 && !!change.isChangeOrigin && !!change.isUndoRedoOperation;
 diff --git a/dist/index.js b/dist/index.js
-index 186b363..5fee2aa 100644
+index 186b363..1241ca0 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -18,6 +18,6 @@ import * as map from "lib0/map";
- import * as sha256 from "lib0/hash/sha256";
- import * as buf from "lib0/buffer";
- import * as object from "lib0/object";
--import { simpleDiff } from "lib0/diff";
-+import { simpleDiff, simpleDiffStringWithCursor } from "lib0/diff";
- //#region src/lib/utils/positions/getYType.ts
- function getYType(item) {
-@@ -561,13 +561,251 @@ const isMisresolvedAfterStructuralChange = (oldDoc, newDoc, oldAbs, resolvedAbs)
+@@ -561,13 +561,236 @@ const isMisresolvedAfterStructuralChange = (oldDoc, newDoc, oldAbs, resolvedAbs)
  };
  //#endregion
  //#region src/lib/utils/positions/restoreRelativeSelection.ts
@@ -486,7 +397,22 @@ index 186b363..5fee2aa 100644
 +	read(blockType, true, true);
 +	return oldText === before ? stretches : null;
 +};
-+const getStretches = (binding, transaction, block, before, after, cursor) => {
++/** Only repeated separators can be realigned. A retained letter always belongs to the original. */
++const alignSeparators = (kept, before, after, edge) => {
++	for (let k = kept.length - 2; k >= 0; k--) {
++		const [a, b, size] = kept[k];
++		const [i, j] = kept[k + 1];
++		if (!/[\s\p{P}]/u.test(before[i - 1])) continue;
++		const added = b > (k ? kept[k - 1][1] + kept[k - 1][2] : 0);
++		const removed = a > (k ? kept[k - 1][0] + kept[k - 1][2] : 0);
++		if (size === 1 && added && !removed && i > a + 1 && before[i - 1] === before[a]) kept[k][0] = i - 1;
++		if ((size === 1 && removed || i - 1 === edge && j === b + size + 1) && i === a + size && j > b + size && before[i - 1] === after[j - 1]) {
++			kept[k][2]--;
++			kept[k + 1] = [i - 1, j - 1, kept[k + 1][2] + 1];
++		}
++	}
++};
++const getStretches = (binding, transaction, block, before, after, cursor, edge) => {
 +	let kept = null;
 +	binding.mapping.forEach((node, type) => {
 +		if (node === block) kept = getKeptStretches(type, transaction, before);
@@ -494,6 +420,7 @@ index 186b363..5fee2aa 100644
 +	const budget = { left: 16384 };
 +	const runs = kept === null ? compareText(before, after, budget) : [];
 +	if (kept) {
++		alignSeparators(kept, before, after, edge);
 +		let a = 0, b = 0;
 +		kept.push([before.length, after.length, 0]);
 +		for (const [i, j, length] of kept) {
@@ -529,111 +456,80 @@ index 186b363..5fee2aa 100644
 +	return mapped;
 +};
 +/** Nearest remaining characters on either side as [old offset, new offset]. */
-+const neighbours = (block, offset) => {
++const neighbours = (runs, before, after, offset) => {
 +	let left = [0, 0];
-+	for (const [a, b, length] of block.runs) {
++	for (const [a, b, length] of runs) {
 +		if (a < offset) left = [Math.min(a + length, offset), b + Math.min(length, offset - a)];
 +		if (a + length > offset) return [left, [Math.max(a, offset), b + Math.max(0, offset - a)]];
 +	}
-+	return [left, [block.before.length, block.after.length]];
++	return [left, [before.length, after.length]];
 +};
-+/** Use the largest unit whose boundaries match both ends of the original selection. */
-+const wordSizes = [
-+	/[\p{L}\p{M}\p{N}\p{Sc}_]+(?:[-:,.]\p{N}+)*/gu,
-+	/[\p{L}\p{M}\p{N}_]+(?:[-:,.]\p{N}+)*/gu,
-+	/[\p{L}\p{M}\p{N}]+/gu
-+];
-+let graphemes;
-+const cutAt = (text, at, word) => {
-+	if (at <= 0 || at >= text.length) return null;
-+	const cut = (pattern) => {
-+		pattern.lastIndex = 0;
-+		for (let part; (part = pattern.exec(text)) && part.index < at;) {
-+			if (pattern.lastIndex > at) return [part.index, pattern.lastIndex];
-+		}
++/** Look for a cursor's neighbours or a selection that survived in one uninterrupted stretch. */
++const followText = (newDoc, oldDoc, relSel, anchor, head, binding, transaction, last) => {
++	const { absAnchor, absHead } = relSel;
++	const cursor = absAnchor === absHead;
++	const $from = oldDoc.resolve(Math.min(absAnchor, absHead));
++	const $to = oldDoc.resolve(Math.max(absAnchor, absHead));
++	if (!$from.sameParent($to)) {
++		// Across blocks only trust Yjs if it still points to the exact same fragment.
++		if (anchor !== null && head !== null && head - anchor === absHead - absAnchor &&
++			oldDoc.slice($from.pos, $to.pos).eq(newDoc.slice(Math.min(anchor, head), Math.max(anchor, head)))) return { anchor, head };
 +		return null;
-+	};
-+	// A single component cannot span punctuation, even in a very long dotted number.
-+	const span = word && (word !== wordSizes[2] || !/[-:,.]/.test(text.slice(at - 1, at + 1))) && cut(word);
-+	if (span) return span;
-+	if (typeof Intl === "undefined" || !Intl.Segmenter) return cut(/\p{Regional_Indicator}{2}|.(?:\p{Emoji_Modifier}|\p{M}|\u200d\p{Extended_Pictographic}?)*/gu);
-+	graphemes ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
-+	const part = graphemes.segment(text).containing(at);
-+	return part.index < at ? [part.index, part.index + part.segment.length] : null;
++	}
++	const $new = cursor && head !== null ? newDoc.resolve(head) : null;
++	if ($new && $from.parentOffset === $new.parentOffset && $from.parent.eq($new.parent)) return { anchor: head, head };
++	const start = findSameBlock(oldDoc, newDoc, $from.parent);
++	if (start === null) return null;
++	const block = newDoc.resolve(start).parent;
++	const before = getBlockText($from.parent), after = getBlockText(block);
++	if (before.length !== $from.parent.content.size || after.length !== block.content.size) return null;
++	const offset = $from.parentOffset;
++	const wasLeaning = cursor && last?.pos === absAnchor;
++	const runs = before === after ? [[0, 0, before.length]] : getStretches(binding, transaction, block, before, after, cursor, !cursor || wasLeaning ? offset : -1);
++	if (!runs) return null;
++	if (!cursor) {
++		const run = runs.find(([a, , length]) => a <= offset && a + length >= $to.parentOffset);
++		if (!run) return null;
++		const shift = start - $from.start() + run[1] - run[0];
++		return { anchor: absAnchor + shift, head: absHead + shift };
++	}
++	const [left, right] = neighbours(runs, before, after, offset);
++	const leans = right[0] === offset && (left[0] !== offset || wasLeaning && runs.length <= 2);
++	let place = (leans ? right : left)[1];
++	if (left[0] < offset && offset < right[0]) {
++		const gap = after.slice(left[1], right[1]);
++		if (/[\s\ufffc]/.test(gap) && !/[\ud800-\udfff]/.test(gap) && !/\p{M}/u.test(gap)) place = Math.min(right[1], Math.max(left[1], offset));
++	}
++	const pos = start + place;
++	if (leans) binding.tracked = { doc: newDoc, pos };
++	return { anchor: pos, head: pos };
 +};
-+/** Follow the inside neighbour unless the gap replaces selected text only.
-+ * A word can grow until the first space. A phrase can span several words. */
-+const recoverEdge = (block, offset, min, max, end, open) => {
-+	const [left, right] = neighbours(block, offset);
-+	const removed = block.before.slice(left[0], right[0]);
-+	if (left[0] < min || right[0] > max || !removed && !open) return { pos: block.start + (end ? left : right)[1] };
-+	const phrase = open === "phrase" || /\s/.test(removed);
-+	const added = block.after.slice(left[1], right[1]);
-+	const space = end && !phrase ? added.search(/\s/) : -1;
-+	if (space >= 0) return { pos: block.start + left[1] + space };
-+	const pos = block.start + (end ? right : left)[1];
-+	return { pos, open: !end && added ? null : phrase ? "phrase" : "word" };
-+};
-+
++/** Keep the original positions separately when following text moves a selection.
++ * If that text is later edited, recover from those positions until the next local selection. */
 +const recoverTextSelection = (newDoc, oldDoc, relSel, anchor, head, binding, transaction) => {
 +	const { absAnchor, absHead } = relSel;
 +	if (absAnchor == null || absHead == null) return { anchor, head };
-+	const last = binding.tracked;
++	const last = binding.tracked?.doc === oldDoc ? binding.tracked : null;
 +	binding.tracked = null;
-+	const held = last?.doc === oldDoc && last.anchor === absAnchor && last.head === absHead ? last : null;
-+	const back = held ? held.back : absAnchor > absHead;
-+	const from = held?.left.pos ?? Math.min(absAnchor, absHead), to = held?.right.pos ?? Math.max(absAnchor, absHead);
-+	const cursor = !held && from === to;
-+	const wasLeaning = cursor && last?.doc === oldDoc && last.pos === from;
-+	const getBlock = ($old, resolved) => {
-+		const $new = resolved === null ? null : newDoc.resolve(resolved);
-+		const same = $new && $old.parentOffset === $new.parentOffset && $old.parent.eq($new.parent);
-+		if (same && cursor) return { start: $new.start(), runs: [[0, 0, $old.parent.content.size]] };
-+		const start = same ? $new.start() : findSameBlock(oldDoc, newDoc, $old.parent);
-+		if (start === null) return null;
-+		const block = newDoc.resolve(start).parent;
-+		const before = getBlockText($old.parent), after = getBlockText(block);
-+		if (before.length !== $old.parent.content.size || after.length !== block.content.size) return null;
-+		const runs = before === after ? [[0, 0, before.length]] : getStretches(binding, transaction, block, before, after, cursor);
-+		return runs && { start, before, after, runs };
-+	};
-+	const $from = oldDoc.resolve(from), $to = oldDoc.resolve(to);
-+	const first = getBlock($from, back ? head : anchor);
-+	const lastBlock = $from.sameParent($to) ? first : getBlock($to, back ? anchor : head);
-+	if (!first || !lastBlock) return {
-+		anchor: recoverSelectionEndpoint(newDoc, oldDoc, absAnchor, anchor),
-+		head: recoverSelectionEndpoint(newDoc, oldDoc, absHead, head)
-+	};
-+	const lo = $from.parentOffset, hi = $to.parentOffset;
-+	if (cursor) {
-+		const [left, right] = neighbours(first, lo);
-+		const leans = right[0] === lo && (left[0] !== lo || wasLeaning && first.runs.length <= 2 && first.before !== first.after);
-+		let place = (leans ? right : left)[1];
-+		if (left[0] < lo && lo < right[0]) {
-+			const gap = first.after.slice(left[1], right[1]);
-+			if (/[\s\ufffc]/.test(gap) && !/[\ud800-\udfff]/.test(gap) && !/\p{M}/u.test(gap)) place = Math.min(right[1], Math.max(left[1], lo));
-+		}
-+		const pos = first.start + place;
-+		if (leans) binding.tracked = { doc: newDoc, pos };
-+		return { anchor: pos, head: pos };
++	const held = last?.anchor === absAnchor && last.head === absHead ? last : null;
++	const followed = held?.changed ? null : followText(newDoc, oldDoc, relSel, anchor, head, binding, transaction, last);
++	if (followed && absAnchor === absHead) return followed;
++	if (held?.original) {
++		relSel = held.original;
++		anchor = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.anchor, binding.mapping);
++		head = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.head, binding.mapping);
 +	}
-+	const left = recoverEdge(first, lo, lo, to - $from.start(), false, held?.left.open);
-+	const right = recoverEdge(lastBlock, hi, from - $to.start(), hi, true, held?.right.open);
-+	if (left.pos > right.pos || left.pos === right.pos && !(left.open && right.open)) {
-+		binding.tracked = { doc: newDoc, pos: left.pos };
-+		return { anchor: left.pos, head: left.pos };
++	anchor = recoverSelectionEndpoint(newDoc, oldDoc, relSel.absAnchor, anchor);
++	head = recoverSelectionEndpoint(newDoc, oldDoc, relSel.absHead, head);
++	if (!followed) {
++		if (absAnchor !== absHead || held?.changed) binding.tracked = { doc: newDoc, anchor, head, changed: true };
++		return { anchor, head };
 +	}
-+	// Expanding the highlight must not permanently take in a prefix still being typed.
-+	const word = held ? held.word : wordSizes.find((size) => !cutAt(first.before, lo, size) && !cutAt(lastBlock.before, hi, size));
-+	let a = left.pos, b = right.pos;
-+	if (a < b) {
-+		const start = cutAt(first.after, a - first.start, word), end = cutAt(lastBlock.after, b - lastBlock.start, word);
-+		if (start) a = first.start + start[0];
-+		if (end) b = lastBlock.start + end[1];
++	if (anchor !== null && head !== null && (anchor !== followed.anchor || head !== followed.head)) {
++		const selection = TextSelection.between(newDoc.resolve(anchor), newDoc.resolve(head));
++		binding.tracked = { doc: newDoc, ...followed, original: getRelativeSelection(binding, { selection }) };
 +	}
-+	const selection = back ? { anchor: b, head: a } : { anchor: a, head: b };
-+	binding.tracked = { ...selection, doc: newDoc, left, right, word, back };
-+	return selection;
++	return followed;
 +};
  const recoverSelectionEndpoint = (newDoc, oldDoc, oldAbs, resolved) => {
  	if (oldAbs == null || oldAbs < 0 || oldAbs > oldDoc.content.size) return resolved;
@@ -646,13 +542,13 @@ index 186b363..5fee2aa 100644
  	if (relSel !== null && relSel.anchor !== null && relSel.head !== null) {
  		if (relSel.type === "all") tr.setSelection(new AllSelection(tr.doc));
  		else if (relSel.type === "node") {
-@@ -581,10 +819,14 @@ const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
+@@ -581,10 +804,14 @@ const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
  		} else {
  			let anchor = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.anchor, binding.mapping);
  			let head = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.head, binding.mapping);
 -			if (oldDoc != null) {
 +			if (oldDoc != null) try {
-+				({anchor, head} = recoverTextSelection(tr.doc, oldDoc, relSel, anchor, head, binding, transaction));
++				({ anchor, head } = recoverTextSelection(tr.doc, oldDoc, relSel, anchor, head, binding, transaction));
 +			} catch {
 +				// A failed lookup must not prevent dispatch of the incoming document.
 +				binding.tracked = null;
@@ -665,68 +561,7 @@ index 186b363..5fee2aa 100644
  			if (anchor === null) anchor = head;
  			if (head === null) head = anchor;
  			if (anchor !== null && head !== null) tr.setSelection(TextSelection.between(tr.doc.resolve(anchor), tr.doc.resolve(head)));
-@@ -972,23 +1214,43 @@ const ytextTrans = (ytext) => {
- };
- //#endregion
- //#region src/lib/utils/reconciliation/updateYText.ts
--const updateYText = (ytext, ptexts, meta) => {
--	meta.mapping.set(ytext, ptexts);
--	const { nAttrs, str } = ytextTrans(ytext);
--	const content = ptexts.map((p) => {
--		var _p$text;
--		return {
--			insert: (_p$text = p.text) !== null && _p$text !== void 0 ? _p$text : "",
--			attributes: Object.assign({}, nAttrs, marksToAttributes(p.marks, meta))
--		};
--	});
--	const { insert, remove, index } = simpleDiff(str, content.map((c) => c.insert).join(""));
--	ytext.delete(index, remove);
--	ytext.insert(index, insert);
--	ytext.applyDelta(content.map((c) => ({
--		retain: c.insert.length,
--		attributes: c.attributes
--	})));
-+/** Start of the last replacement in the new document, relative to its run of marked text.
-+ * The selection may already have moved, or a command may have edited away from it. */
-+const textEdit = (tr) => {
-+	const step = tr.steps[tr.steps.length - 1];
-+	if (!step?.slice || step.from == null || step.from > tr.doc.content.size) return null;
-+	const $at = tr.doc.resolve(step.from);
-+	const { parent } = $at;
-+	let i = $at.index(), offset = $at.textOffset;
-+	while (i > 0 && parent.child(i - 1).isText) offset += parent.child(--i).nodeSize;
-+	return { first: parent.maybeChild(i), offset, inserted: step.slice.size, removed: step.to - step.from };
-+};
-+
-+const updateYText = (ytext, ptexts, meta) => {
-+	meta.mapping.set(ytext, ptexts);
-+	const { nAttrs, str } = ytextTrans(ytext);
-+	const content = ptexts.map((p) => {
-+		var _p$text;
-+		return {
-+			insert: (_p$text = p.text) !== null && _p$text !== void 0 ? _p$text : "",
-+			attributes: Object.assign({}, nAttrs, marksToAttributes(p.marks, meta))
-+		};
-+	});
-+	const next = content.map((c) => c.insert).join("");
-+	const edit = meta.textEdit?.first === ptexts[0] ? meta.textEdit : null;
-+	let { insert, remove, index } = edit ? simpleDiffStringWithCursor(str, next, edit.offset) : simpleDiff(str, next);
-+	// A replacement equal to a suffix (e.g. "to Ana" to "a") can look like a pure deletion.
-+	// Keep the typed text in the change so that subsequent keys extend the replacement.
-+	if (edit && remove && !insert && index === edit.offset && remove + edit.inserted === edit.removed && index + edit.inserted <= next.length) {
-+		remove = edit.removed;
-+		insert = next.slice(index, index + edit.inserted);
-+	}
-+	ytext.delete(index, remove);
-+	ytext.insert(index, insert);
-+	ytext.applyDelta(content.map((c) => ({
-+		retain: c.insert.length,
-+		attributes: c.attributes
-+	})));
- };
- //#endregion
- //#region src/lib/utils/reconciliation/updateMatchingYChild.ts
-@@ -1213,6 +1475,7 @@ var ProsemirrorBinding = class {
+@@ -1213,6 +1440,7 @@ var ProsemirrorBinding = class {
  		this.mux = createMutex();
  		this.isOMark = /* @__PURE__ */ new Map();
  		this.beforeTransactionSelection = null;
@@ -734,7 +569,7 @@ index 186b363..5fee2aa 100644
  		this._domSelectionInView = null;
  		this._invalidContentError = null;
  		this.projectionError = null;
-@@ -1429,7 +1692,7 @@ var ProsemirrorBinding = class {
+@@ -1429,7 +1657,7 @@ var ProsemirrorBinding = class {
  			transaction.changedParentTypes.forEach(delType);
  			let tr = replaceChangedChildren(this._tr, this.createDocumentContent());
  			newError = this.updateInvalidContentError();
@@ -743,12 +578,11 @@ index 186b363..5fee2aa 100644
  			tr = tr.setMeta(ySyncPluginKey, {
  				isChangeOrigin: true,
  				isUndoRedoOperation
-@@ -1516,6 +1779,8 @@ const ySyncPlugin = (yXmlFragment, { colors = defaultColors, colorMapping = /* @
+@@ -1516,6 +1744,7 @@ const ySyncPlugin = (yXmlFragment, { colors = defaultColors, colorMapping = /* @
  			apply: (tr, pluginState) => {
  				const change = tr.getMeta(ySyncPluginKey);
  				if (change !== void 0) pluginState = Object.assign({}, pluginState, change);
 +				if ((tr.selectionSet || tr.docChanged) && !change?.isChangeOrigin) binding.tracked = null;
-+				if (tr.docChanged) binding.textEdit = change?.isChangeOrigin ? null : textEdit(tr);
  				if (tr.docChanged) pluginState.addToHistory = tr.getMeta("addToHistory") !== false;
  				pluginState.isChangeOrigin = change !== void 0 && !!change.isChangeOrigin;
  				pluginState.isUndoRedoOperation = change !== void 0 && !!change.isChangeOrigin && !!change.isUndoRedoOperation;
