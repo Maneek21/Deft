@@ -480,7 +480,7 @@ export async function guardStoppedRequestMcpCall(params: {
   namedEventId?: string;
   correlatedEventId?: string;
   correlatedRuntimeRequestKey?: string;
-}): Promise<{ channelEventId?: string; runtimeRequestKey?: string; explicitlyNamed?: boolean }> {
+}): Promise<{ channelEventId?: string; runtimeRequestKey?: string; explicitlyNamed?: boolean; inferred?: boolean }> {
   const namedId = nonEmptyString(params.namedEventId);
   if (namedId) {
     const [named] = await db
@@ -564,5 +564,5 @@ export async function guardStoppedRequestMcpCall(params: {
   }
 
   const implicitEventId = resolveImplicitChannelEventId(open, citedMessageId, targets);
-  return implicitEventId ? { channelEventId: implicitEventId } : {};
+  return implicitEventId ? { channelEventId: implicitEventId, inferred: true } : {};
 }

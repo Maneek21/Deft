@@ -26,6 +26,8 @@ export type ToolContext = {
   /** Exact scopes captured from the first-class credential. */
   scopes?: string[];
   channel_event_id?: string;
+  /** True when channel_event_id was inferred from the write target rather than named or bound to an active run. */
+  channel_event_inferred?: boolean;
   runtime_request_key?: string;
   /** The request the connection says the call is for (room-reads.ts REQUEST_HEADER). */
   named_event_id?: string;
