@@ -971,9 +971,16 @@ messageRoutes.delete('/:id', async (c) => {
   }
 
   // An agent's proposal that hangs on this message closes with it: nobody could see it any more.
-  const closedProposals = await db.transaction(async (tx) => {
-    await tx.update(messages).set({ is_deleted: true }).where(eq(messages.id, messageId));
-    return closeDeletedMessageProposalsInTx(tx, user.org_id, messageId);
+  const { deleted, closedProposals } = await db.transaction(async (tx) => {
+    const [deleted] = await tx.update(messages)
+      .set({ is_deleted: true })
+      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id)))
+      .returning({
+        parent_id: messages.parent_id,
+        // Match getReplyStats exactly, without parsing a zone-less date in the server's local time.
+        removed_reply_at: sql<string>`to_char(${messages.created_at}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+      });
+    return { deleted, closedProposals: await closeDeletedMessageProposalsInTx(tx, user.org_id, messageId) };
   });
   await finishLostRoomCancellations(user.org_id, closedProposals);
   await refreshDeliveryLines(user.org_id, { questionId: messageId });
@@ -981,10 +988,10 @@ messageRoutes.delete('/:id', async (c) => {
   const io = getIO();
   if (io) {
     io.to(`space:${existing.space_id}`).emit('message:deleted', { id: messageId, space_id: existing.space_id });
-    if (existing.parent_id) {
-      const stats = (await getReplyStats([existing.parent_id])).get(existing.parent_id);
+    if (deleted?.parent_id) {
+      const stats = (await getReplyStats([deleted.parent_id])).get(deleted.parent_id);
       io.to(`space:${existing.space_id}`).emit('thread:updated', {
-        parent_id: existing.parent_id, removed_reply_at: existing.created_at,
+        parent_id: deleted.parent_id, removed_reply_at: deleted.removed_reply_at,
         reply_count: stats?.reply_count ?? 0, latest_reply_at: stats?.latest_reply_at ?? null,
       });
     }

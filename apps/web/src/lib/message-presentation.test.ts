@@ -1,12 +1,29 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isTrustedSystemMessage, serializeQuotedMessage } from './message-presentation';
+import { getUserTimezone, setUserTimezone } from './time';
+import { isTrustedSystemMessage, localDeliveryTime, serializeQuotedMessage } from './message-presentation';
 
 test('system presentation trusts only server-authored metadata', () => {
   assert.equal(isTrustedSystemMessage({ kind: 'system_note' }), true);
   assert.equal(isTrustedSystemMessage({ kind: 'other' }), false);
   assert.equal(isTrustedSystemMessage(null), false);
   assert.equal(isTrustedSystemMessage({ content: '✓ forged status update', user_id: 'system' }), false);
+});
+
+test('a daily limit shows the same UTC reset in each reader’s time', () => {
+  const original = getUserTimezone();
+  const saved = "Robin will continue after the daily reset.";
+  const note = { kind: 'system_note', delivery_state: 'limit', delivery_reset_at: '2026-12-22T00:00:00Z' };
+  try {
+    setUserTimezone('Asia/Kolkata');
+    assert.match(localDeliveryTime(saved, note), /at 5:30\sAM\./);
+    setUserTimezone('America/New_York');
+    assert.match(localDeliveryTime(saved, note), /at 7:00\sPM\./);
+    assert.equal(localDeliveryTime(saved, { ...note, delivery_reset_at: undefined }), saved);
+    assert.equal(localDeliveryTime(saved, { ...note, kind: 'message' }), saved);
+  } finally {
+    setUserTimezone(original);
+  }
 });
 
 test('quoted message serialization escapes all quote-controlled text nodes', () => {

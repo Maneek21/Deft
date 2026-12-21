@@ -13,6 +13,7 @@ import { Hono } from 'hono';
 import { and, eq, sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { messages } from '@deft/db/schema';
+import { applyMessageEvent, type EventMessage } from '../../web/src/lib/chat-message-events.js';
 import { closeDb, db } from '../src/lib/db.js';
 import { AGENT_CHANNEL_PROTOCOL_VERSION, AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, issueAgentChannelToken, publishAgentChannelEvent } from '../src/lib/agent-channel.js';
 import { ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
@@ -86,6 +87,7 @@ before(async () => {
     c.set('user', { id, org_id: org, email: `${id}@test.invalid` });
     await next();
   });
+  app.route('/members', (await import('../src/routes/members.js')).memberRoutes);
   app.route('/spaces', (await import('../src/routes/spaces.js')).spaceRoutes);
   app.route('/messages', (await import('../src/routes/messages.js')).messageRoutes);
   app.route('/employees', (await import('../src/routes/agent-employees.js')).agentEmployeeRoutes);
@@ -262,13 +264,25 @@ test('an answer to the first question cannot hide the second failure in a thread
 test('deleting the last reply sends a dated removal and an empty thread', async () => {
   const root = await say('Are we ready?');
   const messageId = await say('Almost.', root);
+  const history = await app.request(`/messages/${room}?around=${root}`);
+  assert.equal(history.status, 200);
+  const { messages: shown } = await history.json() as { messages: EventMessage[] };
+  const parent = shown.find((row) => row.id === root)!;
+  assert.equal(parent.reply_count, 1);
+  assert.ok(parent.latest_reply_at);
   const response = await app.request(`/messages/${messageId}`, { method: 'DELETE' });
   assert.equal(response.status, 200, await response.text());
-  const thread = live.find(({ event }) => event === 'thread:updated')?.row;
-  assert.equal(thread?.parent_id, root);
+  const emitted = live.find(({ event }) => event === 'thread:updated')?.row;
+  assert.ok(emitted);
+  // Compare the wire value. Socket.IO serializes Date objects before delivery.
+  const thread = JSON.parse(JSON.stringify(emitted));
+  assert.equal(thread.parent_id, root);
   assert.equal(thread?.reply_count, 0);
   assert.equal(thread?.latest_reply_at, null);
-  assert.ok(thread?.removed_reply_at);
+  assert.equal(thread.removed_reply_at, parent.latest_reply_at);
+  const [after] = applyMessageEvent([parent], { type: 'thread_updated', ...thread });
+  assert.equal(after?.reply_count, 0);
+  assert.equal(after?.latest_reply_at, null);
 });
 
 test('deleting an offline question removes its line at once', async () => {
@@ -436,6 +450,19 @@ test('renaming the agent changes a line already on screen', async () => {
     assert.deepEqual(await lines(), [OFF.replace('Robin', 'Finch')]);
   } finally {
     await db.execute(sql`UPDATE agent_employees SET name = 'Robin' WHERE id = ${employeeId}`);
+  }
+});
+
+test('removing an agent from the workspace clears its open lines', async () => {
+  await ask();
+  assert.deepEqual(await lines(), [OFF]);
+  try {
+    const response = await app.request(`/members/${agent}`, { method: 'DELETE' });
+    assert.equal(response.status, 200, await response.text());
+    assert.deepEqual(await lines(), []);
+  } finally {
+    await db.execute(sql`UPDATE org_members SET is_active = true WHERE org_id = ${org} AND user_id = ${agent}`);
+    await db.execute(sql`INSERT INTO space_members (id, space_id, user_id) VALUES (${randomUUID()}, ${room}, ${agent}) ON CONFLICT DO NOTHING`);
   }
 });
 

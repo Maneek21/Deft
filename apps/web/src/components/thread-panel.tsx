@@ -26,6 +26,7 @@ import { spaceJoined, watchCatchUp, type CatchUpResult } from '@/lib/space-socke
 import { useAuth } from '@/lib/auth-context';
 import { chatDraftKey } from '@/lib/chat-drafts';
 import { X, Smile, ArrowLeft, FileText, MoreHorizontal, BookOpen } from 'lucide-react';
+import { localDeliveryTime } from '@/lib/message-presentation';
 import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
 import { RichComposer } from './rich-composer';
@@ -805,7 +806,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     const sender = messageSender(msg, deftyUserId);
     const settledNote = isParent ? undefined : settledNotes.get(msg.id);
     const legacyContent = parseLegacyFileMarkers(msg.content);
-    const displayContent = inlineApprovalDisplayContent(msg, legacyContent.text, pendingByMessage);
+    const displayContent = localDeliveryTime(inlineApprovalDisplayContent(msg, legacyContent.text, pendingByMessage), msg.metadata);
     const messageFiles = [...(msg.files ?? []), ...legacyContent.files];
     const hasFiles = Boolean(msg.file_ids?.length || messageFiles.length);
     const knowledgeMark = msg.is_deleted ? null : knowledgeMarks[msg.id];

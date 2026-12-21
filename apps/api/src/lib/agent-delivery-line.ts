@@ -11,7 +11,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelEvents, messages, notifications, users } from '@deft/db/schema';
 import { STILL_RUNNING_MS } from './agent-personal-program.js';
 import { acceptedAutonomousEventSql } from './agent-work-lease.js';
-import { atDailyLimit, dailyLimitLine, tellAgentAdmins } from './agent-daily-limit.js';
+import { atDailyLimit, dailyLimitLine, nextDailyResetIso, tellAgentAdmins } from './agent-daily-limit.js';
 import { db } from './db.js';
 import { ensureDeftyMembership } from './ensure-defty-membership.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
@@ -62,7 +62,7 @@ export function programState(heard: {
 
 type Facts = {
   org_id: string; space_id: string; status: string; answer_thread: string | null;
-  question_id: string; asker: string; agent_user: string; asked_in_thread: string | null; asked: boolean; employee_id: string; agent: string; paused: boolean; unhealthy: boolean; at_limit: boolean;
+  question_id: string; asker: string; agent_user: string; asked_in_thread: string | null; asked: boolean; employee_id: string; agent: string; paused: boolean; unhealthy: boolean; at_limit: boolean; next_reset: string;
   lease_ms: number | null; accepted: boolean; closed: boolean; silence_ms: number; answered: boolean; failed: boolean;
   busy: boolean; channel: string | null; channel_ms: number | null; call_ms: number | null;
 };
@@ -106,7 +106,7 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
           AND ${readableSpaceSql(sql`question.user_id`, sql`event.space_id`, sql`event.org_id`)} AS asked,
         question.id AS question_id, question.user_id AS asker, agent.user_id AS agent_user,
         agent.id AS employee_id, agent.name AS agent, NOT agent.is_active AS paused, agent.unhealthy,
-        ${atDailyLimit(sql`agent`)} AS at_limit,
+        ${atDailyLimit(sql`agent`)} AS at_limit, ${nextDailyResetIso} AS next_reset,
         CASE WHEN event.claim_token IS NOT NULL AND event.lease_expires_at > now() THEN ${ms(sql`now()`, sql`event.lease_expires_at`)} END AS lease_ms,
         ${acceptedAutonomousEventSql('event')} AS accepted,
         EXISTS (SELECT 1 FROM agent_actions work WHERE work.id = event.payload->>'pending_action_id'
@@ -175,16 +175,17 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
     const place = facts.answer_thread === null ? 'here' : facts.asked_in_thread ? 'thread' : 'room';
     const content = deliveryLine(facts.agent, state, place, ownerOnly);
     // Serialized by the line lock. A status change is not a user edit.
-    const previous = line?.metadata as { delivery_revision?: number } | null;
+    const previous = line?.metadata as { delivery_revision?: number; delivery_reset_at?: string } | null;
+    const resetAt = state === 'limit' ? facts.next_reset : undefined;
     const metadata = { kind: 'system_note', subtype: 'byoa_mention_received', agent_employee_id: facts.employee_id,
-      delivery_state: state, delivery_revision: (previous?.delivery_revision ?? 0) + 1 };
+      delivery_state: state, delivery_reset_at: resetAt, delivery_revision: (previous?.delivery_revision ?? 0) + 1 };
     if (!line) {
       const [added] = await tx.insert(messages).values({
         id, org_id: facts.org_id, space_id: facts.space_id, user_id: deftyId, content, parent_id: facts.asked_in_thread, metadata: metadata as never,
       }).returning();
       return { state, change: { event: 'message:new' as const, line: added! } };
     }
-    if (line.is_deleted || line.content === content) return { state, change: null };
+    if (line.is_deleted || (line.content === content && previous?.delivery_reset_at === resetAt)) return { state, change: null };
     const [changed] = await tx.update(messages).set({ content, metadata: metadata as never }).where(eq(messages.id, id)).returning();
     return { state, change: { event: 'message:edited' as const, line: changed! } };
   });
@@ -234,7 +235,7 @@ export async function recordManualAnswer(orgId: string, employeeId: string, mess
   } catch { console.warn('[agent-delivery-line] could not match the answer'); }
 }
 
-type RefreshTarget = string | { questionId: string } | { spaceId: string; userId: string } | { employeeId: string };
+type RefreshTarget = string | { questionId: string } | { spaceId?: string; userId: string } | { employeeId: string };
 
 /** Routine connection changes only visit active work. A deletion can also remove a failure notice. */
 export async function refreshDeliveryLines(orgId: string, target: RefreshTarget): Promise<void> {
@@ -249,7 +250,8 @@ export async function refreshDeliveryLines(orgId: string, target: RefreshTarget)
     const filter = typeof target === 'string'
       ? sql`e.agent_employee_id = ${target} AND e.status IN ('pending', 'delivered', 'running', 'acknowledged', 'approval_pending')`
       : 'questionId' in target ? sql`a.org_id = ${orgId} AND e.source_id = ${target.questionId}`
-      : 'spaceId' in target ? sql`e.space_id = ${target.spaceId} AND (e.actor_user_id = ${target.userId}
+      : 'userId' in target ? sql`${target.spaceId ? sql`e.space_id = ${target.spaceId} AND` : sql``}
+          (e.actor_user_id = ${target.userId}
           OR e.agent_employee_id IN (SELECT id FROM agent_employees WHERE org_id = ${orgId} AND user_id = ${target.userId}))`
       : sql`e.agent_employee_id = ${target.employeeId}`;
     const { rows: open } = await db.execute<{ id: string }>(sql`
