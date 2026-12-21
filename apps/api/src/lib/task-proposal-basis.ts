@@ -64,9 +64,11 @@ function reviewMark(review: TaskReview, task: TaskValues, patch: Record<string, 
 /** The fields that were edited since and that this change would overwrite with something else. */
 export function editedSince(basis: TaskBasis | null | undefined, task: TaskValues, patch: Record<string, unknown>, review?: TaskReview): Field[] {
   if (!basis || (review?.mark && review.mark === reviewMark(review, task, patch))) return [];
+  // A missing or stale confirmation goes through the same comparison as a first click.
+  // A field back at its original value, or already at the proposal, is safe.
   return FIELDS.filter((field) => {
     const now = kept(field, task[field]);
-    return field in basis && patch[field] !== undefined && (review?.mark !== undefined || now !== basis[field]) && now !== kept(field, patch[field]);
+    return field in basis && patch[field] !== undefined && now !== basis[field] && now !== kept(field, patch[field]);
   });
 }
 

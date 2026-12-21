@@ -125,8 +125,6 @@ test('a warning belongs to one reviewer, proposal and current edit, even when a 
     const second = await propose(secondId, { title: 'Replacement' });
     await edit(secondId, { title: 'Revised' });
     assert.equal((await approve(second, mark)).status, 409);
-    await edit(id, { title: 'Plan the launch' });
-    assert.equal((await approve(proposal, mark)).status, 409, 'the task changed again, even if the original value came back');
     await edit(id, { title: 'A later edit' });
     const later = await approve(proposal, mark);
     assert.equal(later.status, 409);
@@ -136,6 +134,40 @@ test('a warning belongs to one reviewer, proposal and current edit, even when a 
     assert.equal((await task(id)).title, 'Replacement');
   } finally {
     await f.client.query("UPDATE org_members SET role = 'member' WHERE org_id = $1 AND user_id = $2", [f.orgId, f.otherId]);
+  }
+});
+
+test('a second review names only conflicts that remain, even with a different reviewer’s mark', options, async () => {
+  await f.client.query("UPDATE org_members SET role='admin' WHERE org_id=$1 AND user_id=$2", [f.orgId, f.otherId]);
+  try {
+    const id = await newTask();
+    await edit(id, { priority: 'p2' });
+    const proposal = await propose(id, { title: 'Agent', priority: 'p0' });
+    await edit(id, { title: 'Human 1' });
+    const first = await approve(proposal);
+    const mark = first.body.task_change_mark;
+    assert.ok(mark);
+    const other = await approve(proposal, mark, f.otherId);
+    assert.equal(other.status, 409);
+    assert.match(other.body.error!, /Human 1/);
+    assert.doesNotMatch(other.body.error!, /priority/);
+    await edit(id, { title: 'Human 2' });
+    const next = await approve(proposal, mark);
+    assert.equal(next.status, 409);
+    assert.match(next.body.error!, /Human 2/);
+    assert.doesNotMatch(next.body.error!, /priority/);
+    await edit(id, { title: 'Agent' });
+    assert.equal((await approve(proposal, mark)).body.status, 'approved');
+    assert.equal((await task(id)).priority, 'p0', 'the only remaining change was never in conflict');
+
+    const original = await newTask();
+    const change = await propose(original, { title: 'Agent' });
+    await edit(original, { title: 'Human' });
+    const warning = await approve(change);
+    await edit(original, { title: 'Plan the launch' });
+    assert.equal((await approve(change, warning.body.task_change_mark)).body.status, 'approved', 'the original value is back');
+  } finally {
+    await f.client.query("UPDATE org_members SET role='member' WHERE org_id=$1 AND user_id=$2", [f.orgId, f.otherId]);
   }
 });
 
