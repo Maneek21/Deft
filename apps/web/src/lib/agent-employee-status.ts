@@ -53,7 +53,7 @@ export function latestAgentContact(emp: AgentEmployeeHealth) {
 }
 
 /** The server decides whether this viewer would get an answer. This page only formats that decision. */
-const PROGRAM_LABELS: Record<string, [string, AgentEmployeeLifecycle['tone']]> = {
+const PROGRAM_LABELS = {
   removed: ['Removed', 'gray'],
   paused: ['Paused', 'gray'],
   stopped: ['Stopped', 'red'],
@@ -68,11 +68,16 @@ const PROGRAM_LABELS: Record<string, [string, AgentEmployeeLifecycle['tone']]> =
   restricted: ['Private', 'gray'],
   working: ['Working', 'blue'],
   ready: ['Online', 'green'],
-};
+} as const satisfies Record<string, [string, AgentEmployeeLifecycle['tone']]>;
+
+export function programDisplay(agent: Pick<AgentEmployeeHealth, 'program_status'>) {
+  const state = agent.program_status?.state;
+  return state && Object.hasOwn(PROGRAM_LABELS, state) ? PROGRAM_LABELS[state as keyof typeof PROGRAM_LABELS] : null;
+}
 
 function ownAgentLifecycle(emp: AgentEmployeeHealth): AgentEmployeeLifecycle {
   const status = emp.program_status;
-  const display = status && PROGRAM_LABELS[status.state];
+  const display = programDisplay(emp);
   if (!status || !display) return { label: 'Status unavailable', detail: 'Open the Developer page for details.', tone: 'gray' };
   const [label, tone] = display;
   const detail = status.state === 'backlogged' ? `${status.title}. ${status.detail}` : status.detail;

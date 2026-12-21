@@ -35,8 +35,10 @@ test('a paused or stopped agent is shown as such, whatever its runtime does', ()
     );
     assert.deepEqual(
       [describeAgentRuntimeRecovery({ ...agent, isActive: false, unhealthy: true }).state, describeAgentRuntimeRecovery({ ...agent, unhealthy: true }).title],
-      [runtimeKind === 'hermes' ? 'stopped' : 'paused', 'Casey is stopped'],
+      ['stopped', 'Casey is stopped'],
     );
+    const both = describeAgentRuntimeRecovery({ ...agent, isActive: false, unhealthy: true });
+    assert.match(both.title + ' ' + both.detail, /stopped.*paused.*restart.*resume/i);
   }
 });
 
@@ -82,8 +84,8 @@ test('a program must check in within 45 seconds unless it still holds work', () 
 test('the first reason a question would go unanswered wins', () => {
   const reasons = [
     ['removed', { isDeleted: true }],
-    ['paused', { isActive: false }],
     ['stopped', { unhealthy: true }],
+    ['paused', { isActive: false }],
     ['posting_only', { postingOnly: true }],
     ['daily_limit', { dailyLimitReached: true }],
     ['over_budget', { overBudget: true }],
@@ -113,6 +115,15 @@ test('sign-in and installation come before offline, and missing program state st
   assert.equal(describeAgentRuntimeRecovery({ ...own, viewerNote: 'It answers only Dana.' }).state, 'restricted');
 });
 
+test('a private answer hides activity and spending from someone who cannot ask', () => {
+  for (const facts of [{ pendingDeliveries: 2 }, { busy: true }, { dailyLimitReached: true }, { overBudget: true }, { connectionStatus: 'disconnected' }]) {
+    const status = describeAgentRuntimeRecovery({ ...own, ...facts, viewerNote: 'It answers only Dana.' });
+    assert.equal(status.state, 'restricted');
+    assert.equal(status.detail, 'It answers only Dana.');
+    assert.doesNotMatch(status.title, /connected|waiting|working|limit|budget/i);
+  }
+});
+
 test('runtime recovery does not report an uncertified transport as healthy', () => {
   assert.equal(describeAgentRuntimeRecovery({ ...base, certificationStatus: 'challenge_issued' }).state, 'certifying');
 });
@@ -121,13 +132,4 @@ test('runtime recovery distinguishes incompatible and degraded from offline and 
   assert.equal(describeAgentRuntimeRecovery({ ...base, connectionStatus: 'incompatible' }).state, 'incompatible');
   assert.equal(describeAgentRuntimeRecovery({ ...base, connectionStatus: 'degraded' }).state, 'degraded');
   assert.equal(describeAgentRuntimeRecovery(base).state, 'ready');
-});
-
-test('a private answer hides activity and spending from someone who cannot ask', () => {
-  for (const facts of [{ pendingDeliveries: 2 }, { busy: true }, { dailyLimitReached: true }, { overBudget: true }, { connectionStatus: 'disconnected' }]) {
-    const status = describeAgentRuntimeRecovery({ ...own, ...facts, viewerNote: 'It answers only Dana.' });
-    assert.equal(status.state, 'restricted');
-    assert.equal(status.detail, 'It answers only Dana.');
-    assert.doesNotMatch(status.title, /connected|waiting|working|limit|budget/i);
-  }
 });

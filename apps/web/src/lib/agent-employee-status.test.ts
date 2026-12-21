@@ -94,6 +94,20 @@ test('Claude Code and Codex use the status Deft read for this viewer, even with 
   }
 });
 
+test('chat and the sidebar use the same label as the list when several reasons apply', async () => {
+  const { agentStatesByUser } = await import('./agent-state');
+  for (const [state, expected] of [['stopped', 'Stopped'], ['posting_only', 'Post messages only'], ['daily_limit', 'Daily limit reached']] as const) {
+    const employee = {
+      user_id: 'agent', runtime_kind: 'codex', is_active: state !== 'stopped', unhealthy: state === 'stopped',
+      daily_budget_cents: 1, daily_cost_cents: 1, program_access: 'team' as const,
+      program_status: { state, title: 'Casey', detail: 'From the server' },
+    };
+    assert.equal(agentStatesByUser([employee]).get('agent'), expected);
+    assert.equal(agentConnectionStatus(employee).label, expected);
+    assert.equal(agentEmployeeLifecycle(employee).label, expected);
+  }
+});
+
 test('explicit disconnect overrides a recent contact timestamp', () => {
   const employee = {
     ...base,

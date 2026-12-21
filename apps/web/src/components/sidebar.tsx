@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { APPS_ENABLED, HUDDLES_ENABLED } from '@/lib/feature-flags';
-import { agentConnectionStatus } from '@/lib/agent-employee-status';
+import { agentConnectionStatus, type AgentEmployeeHealth } from '@/lib/agent-employee-status';
 import { isListedUnderAgentEmployees, type EmployeeListState } from '@/lib/sidebar-agents';
 import { registerOpenCreateSpace } from '@/lib/quick-actions';
 import { TOGGLE_SIDEBAR_EVENT } from '@/lib/global-shortcuts';
@@ -87,22 +87,15 @@ import { SearchButton } from './search-button';
 import { NotificationBell } from './notification-bell';
 import { DoNotDisturbSign } from './app-header';
 
-type AgentEmployee = {
+type AgentEmployee = AgentEmployeeHealth & {
   id: string;
   user_id: string;
   name: string;
   role: string;
   avatar_url: string | null;
   is_active: boolean;
-  unhealthy?: boolean;
   daily_cost_cents?: number;
   daily_budget_cents?: number;
-  last_heartbeat_at?: string | null;
-  last_mcp_call_at?: string | null;
-  channel_last_seen_at?: string | null;
-  channel_status?: string | null;
-  required_workspace_skill_installed?: boolean;
-  pending_action_count?: number;
 };
 
 type Space = {
@@ -459,7 +452,7 @@ function ChatSidebarContent({
                 key={employee.id}
                 href={`/chat?space=${conversation.id}`}
                 onClick={(event) => handleSpaceLinkClick(event, conversation.id)}
-                title={agentConnectionStatus(employee).label}
+                title={agentState ?? agentConnectionStatus(employee).label}
                 aria-current={active ? 'page' : undefined}
                 className={`deft-nav-row ${rowWeight(hasUnread)}`}
               >
@@ -475,7 +468,7 @@ function ChatSidebarContent({
                   onChatOpened?.();
                   if (!opened) toast({ tone: 'error', message: `Could not open a chat with ${employee.name}. Try again.` });
                 }}
-                title={agentConnectionStatus(employee).label}
+                title={agentState ?? agentConnectionStatus(employee).label}
                 className="deft-nav-row"
               >
                 {content}

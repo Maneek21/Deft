@@ -1,6 +1,6 @@
 import type { AgentStateLabel } from '@/lib/agent-state';
 
-/** "Paused", "Stopped" or "Over budget" beside an agent's name; nothing for an agent that can work. */
+/** Status beside an agent's name. A ready agent needs no note. */
 export function AgentStateNote({ state, className }: { state?: AgentStateLabel | null; className?: string }) {
   if (!state) return null;
   return (

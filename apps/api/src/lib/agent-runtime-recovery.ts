@@ -79,10 +79,12 @@ export function describeAgentRuntimeRecovery(input: RecoveryInput): AgentRuntime
     detail: '',
     action: 'none',
   };
-  if (input.unhealthy && (!own || input.isActive !== false)) return {
+  if (input.unhealthy) return {
     state: 'stopped',
     title: `${name} is stopped`,
-    detail: 'Deft stopped it after repeated errors. An owner or admin can start it again under Recovery options on the agents page.',
+    detail: input.isActive === false
+      ? 'It is also paused. An owner or admin must restart it under Recovery options, then resume it on the agents page.'
+      : 'Deft stopped it after repeated errors. An owner or admin can start it again under Recovery options on the agents page.',
     action: 'none',
   };
   if (input.isActive === false) return {
