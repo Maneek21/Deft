@@ -268,6 +268,21 @@ test('an approved tool in the middle of the run is not an answer', async () => {
   assert.deepEqual(await lines(), [WORKING]);
 });
 
+test('a direct mention of an already paused agent gets a paused line and waits for resume', async () => {
+  const { resolveAgentEmployeeMessageTargets } = await import('../src/lib/dispatch-agent-message.js');
+  const paused = await app.request(`/employees/${employeeId}/pause`, { method: 'POST' });
+  assert.equal(paused.status, 200, await paused.text());
+  const content = `<@${agent}|Robin> are you there?`;
+  const targets = await resolveAgentEmployeeMessageTargets({ orgId: org, spaceId: room, actorUserId: owner, content, mentionedUserIds: [agent] });
+  assert.deepEqual(targets.employeeIds, [employeeId]);
+  const messageId = await say(content, null, owner);
+  await deliver({ data: { messageId, spaceId: room, orgId: org, employeeId, isDM: false } } as never);
+  assert.deepEqual(await lines(), ['Robin is paused. An owner or admin can resume it.']);
+  const resumed = await app.request(`/employees/${employeeId}/resume`, { method: 'POST' });
+  assert.equal(resumed.status, 200, await resumed.text());
+  assert.equal((await poll()).length, 1);
+});
+
 test('pausing and resuming an agent change an offline line without a poll', async () => {
   await ask();
   for (const [path, expected] of [['pause', 'Robin is paused. An owner or admin can resume it.'], ['resume', OFF]]) {

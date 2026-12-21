@@ -58,18 +58,18 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
     .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, triggerMsg.user_id), eq(orgMembers.is_active, true)))
     .limit(1);
 
-  // 1. Load employee and verify it's active
+  // A direct question can wait through a pause. Only an active agent can take it.
   const [employee] = await db.select()
     .from(agentEmployees)
-    .where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_active, true),
+    .where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_deleted, false),
       employeeNotPostingOnlyCondition()))
     .limit(1);
 
   if (!employee) {
-    console.warn(`[agent-employee-message] Employee ${logId(employeeId)} not found or inactive, skipping`);
+    console.warn(`[agent-employee-message] Employee ${logId(employeeId)} not found, skipping`);
     return;
   }
-  if (!(await employeeCanAccessSpace(employeeId, orgId, spaceId))) {
+  if (!(await employeeCanAccessSpace(employeeId, orgId, spaceId, { forDeliveryNotice: true }))) {
     console.warn(`[agent-employee-message] Employee ${logId(employeeId)} cannot access space ${logId(spaceId)}, skipping`);
     return;
   }

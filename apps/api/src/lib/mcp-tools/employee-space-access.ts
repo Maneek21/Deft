@@ -22,7 +22,7 @@ export async function employeeCanAccessSpace(
   employeeId: string,
   orgId: string,
   spaceId: string,
-  options: { executor?: Executor; lock?: boolean } = {},
+  options: { executor?: Executor; lock?: boolean; forDeliveryNotice?: boolean } = {},
 ): Promise<boolean> {
   const executor = options.executor ?? db;
   const spaceQuery = executor
@@ -62,7 +62,7 @@ export async function employeeCanAccessSpace(
       and(
         eq(agentEmployees.id, employeeId),
         eq(agentEmployees.org_id, orgId),
-        eq(agentEmployees.is_active, true),
+        options.forDeliveryNotice ? undefined : eq(agentEmployees.is_active, true),
         // The canonical Defty system employee is soft-hidden (is_deleted=true)
         // by design; it is admitted on the same membership rule below. Any
         // other deleted employee stays denied.
