@@ -1140,7 +1140,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   };
   /** Whether the task is still open as it is drawn now: not refused since, not opened again, no other one in its place. */
   const stillOpen = startRead();
-  const { writing, descValue, editDescription, flushDescription, otherDescription, chooseDescription,
+  const { writing, descValue, editDescription, flushDescription, discardDescription, otherDescription, chooseDescription,
     receiveDescription, unsavedDescription, keepForCopy } = useTaskDescription({
     taskId, descriptionDraftKey, sessionCacheScope, setSaveNotice,
     onGone: (response) => leaveIfGone.current(response),
@@ -2210,7 +2210,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
               key={taskId}
               value={descValue}
               readOnly={Boolean(writing.refusal)}
-              onBlur={flushDescription}
+              onBlur={() => void flushDescription()}
               onChange={editDescription}
             />
             {mentionsEnabled && (
@@ -2218,7 +2218,12 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                 To notify someone, type @ and choose them from the list. A typed name alone won’t notify them.
               </p>
             )}
-            {['Description not yet saved', 'Description not saved. Try again before leaving.'].includes(saveNotice) && <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm mt-2" onClick={() => void flushDescription()}>Save description</button>}
+            {!otherDescription && !writing.refusal && (writing.recovery || ['Description not yet saved', 'Description not saved. Try again before leaving.'].includes(saveNotice)) && (
+              <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm mt-2" onClick={() => void flushDescription(true)}>Save description</button>
+            )}
+            {!otherDescription && writing.dirty && (writing.refusal || writing.recovery) && (
+              <button type="button" className="deft-btn deft-btn-ghost deft-btn-sm mt-2" onClick={discardDescription}>Discard</button>
+            )}
             <button type="button" onClick={startComment} className="deft-input mt-4 text-left text-[var(--outline)]">
               Add a comment...{comments.length > 0 ? ` (${comments.length})` : ''}
             </button>

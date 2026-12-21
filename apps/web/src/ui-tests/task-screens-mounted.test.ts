@@ -1481,6 +1481,7 @@ test('description refused on a deleted project stays available without reopening
   const { page } = await open(t, { at: AT_T4, refused: { 'PATCH /api/tasks/t4': { status: 409, body: { code: 'PROJECT_DELETED', error } } } });
   await typeAtEnd(page, ' Unsent.');
   await panelOf(page).getByText(error).waitFor();
+  await page.evaluate(() => { (window as any).__deftTestData.tasks[0].project_deleted = true; });
   await panelOf(page).getByRole('button', { name: 'Close task' }).click();
   assert.equal(await page.getByText(/Open the task again to finish/).count(), 0);
   await page.getByRole('button', { name: 'Open FEST-4: Saddle stitch and trim' }).click();
@@ -1699,4 +1700,41 @@ test('reopening a description queues the next edit behind its original save with
   assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 2);
   assert.match(await onServer(page), /First\. Second\./);
   assert.equal(await page.getByText(/Open the task again to finish/).count(), 0);
+});
+
+test('a restored description stays unsaved until the person saves or discards the draft', async (t) => {
+  for (const discard of [true, false]) {
+    const error = 'This project has been deleted.';
+    const { page } = await open(t, { at: AT_T4, keeps: true,
+      refused: { 'PATCH /api/tasks/t4': { status: 409, body: { code: 'PROJECT_DELETED', error } } } });
+    await typeAtEnd(page, ' Unsent.');
+    await panelOf(page).getByText(error).waitFor();
+    await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+    await works(page);
+    await page.getByRole('button', { name: 'Open FEST-4: Saddle stitch and trim' }).click();
+    await descriptionOf(page).getByText('Unsent.').waitFor();
+    assert.equal(await descriptionOf(page).isEditable(), true);
+    await page.waitForTimeout(950);
+    assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 1);
+    await panelOf(page).getByRole('button', { name: discard ? 'Discard' : 'Save description', exact: true }).click();
+    if (!discard) await panelOf(page).getByText('Description saved').waitFor();
+    await page.waitForFunction((keep: boolean) => document.querySelector('[aria-label="Task description"]')?.textContent?.includes('Unsent.') === keep, !discard);
+    assert.equal((await onServer(page)).includes('Unsent.'), !discard);
+    assert.equal(await page.evaluate(() => Object.keys(sessionStorage).some(key => key.includes('task-description'))), false);
+  }
+});
+
+test('Retry after a description refusal offers a choice if someone else changed the task', async (t) => {
+  const { page } = await open(t, { at: AT_T4, keeps: true, refused: { 'PATCH /api/tasks/t4': { status: 403, body: {} } } });
+  await typeAtEnd(page, ' My words.');
+  await panelOf(page).getByRole('group', { name: 'Your description, not saved' }).waitFor();
+  await works(page);
+  await elsewhere(page, { description: '<p>Someone else wrote this.</p>' }, '');
+  await panelOf(page).getByRole('button', { name: 'Retry' }).click();
+  await otherVersion(page).getByText('Someone else wrote this.').waitFor();
+  assert.match(await descriptionOf(page).textContent(), /My words/);
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 1);
+  await otherVersion(page).getByRole('button', { name: 'Keep both' }).click();
+  await panelOf(page).getByText('Description saved').waitFor();
+  assert.match(await onServer(page), /My words.*Someone else/);
 });

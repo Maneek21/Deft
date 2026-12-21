@@ -6,7 +6,7 @@ import { readChatDraft, writeChatDraft } from './chat-drafts';
 import { projectDeletedText } from './deleted-project';
 
 /** A description as the server held it, and when. */
-export type SavedDescription = { description: string | null; updated_at: string };
+export type SavedDescription = { description: string | null; updated_at: string; project_deleted?: boolean };
 export type DescriptionSaveResult =
   | { kind: 'saved'; task: Record<string, unknown> & SavedDescription }
   | { kind: 'changed'; other: SavedDescription };

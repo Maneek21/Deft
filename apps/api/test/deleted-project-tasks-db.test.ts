@@ -348,3 +348,8 @@ test('my assigned tasks exclude deleted projects before limiting and show plain 
   const rows = JSON.parse(result.content[0]!.text!);
   assert.deepEqual(rows.map((row: { id: string; description: string }) => [row.id, row.description]), [[ids[0], 'Use Array<string>\ntoday']]);
 });
+
+test('task detail tells an editor when the project is still deleted', async () => {
+  assert.equal((await call('GET', `/tasks/${goneTask}`)).body.project_deleted, true);
+  assert.equal((await call('GET', `/tasks/${liveTask}`)).body.project_deleted, false);
+});

@@ -25,6 +25,7 @@ function descriptionState(session: string | null) {
     session, key: '', title: '', revision: 0, dirty: false, view: null as OpenDescription | null, refusal: '', html: '',
     base: undefined as SavedDescription | undefined,
     other: null as SavedDescription | null,
+    recovery: null as SavedDescription | null,
     debounce: undefined as ReturnType<typeof setTimeout> | undefined,
     pending: null as (() => Promise<void>) | null,
     queue: Promise.resolve(), saving: 0, readAgain: false,
@@ -79,7 +80,7 @@ export function useTaskDescription(options: Options) {
       writing.view = null;
       const save = writing.pending;
       cancelDescriptionSave(writing);
-      if (writing.refusal || !sameWriter(writing)) return;
+      if (writing.refusal || writing.recovery || !sameWriter(writing)) return;
       if (save) void save().catch(() => {});
       else if (writing.dirty && !writing.saving) toast({ message: descriptionWaits(writing.key) });
     };
@@ -167,6 +168,23 @@ export function useTaskDescription(options: Options) {
     }, 800);
   };
 
+  const recoverDescription = (saved: SavedDescription) => {
+    writing.recovery = saved;
+    if (saved.project_deleted) {
+      writing.refusal ||= 'This project has been deleted.';
+      setSaveNotice(writing.refusal);
+      return;
+    }
+    writing.refusal = '';
+    if (!sameDescription(writing.base?.description, saved.description)) {
+      setSaveNotice('');
+      offerOtherDescription(saved);
+      return;
+    }
+    writing.base = saved;
+    setSaveNotice('Your draft has not been saved.');
+  };
+
   const receiveDescription = useRef<(saved: SavedDescription, revision: number) => void>(() => {});
   receiveDescription.current = (saved, revision) => {
     const known = writing.base;
@@ -193,8 +211,7 @@ export function useTaskDescription(options: Options) {
       writing.base = draft.base;
       if (draft.refusal) {
         writing.refusal = draft.refusal;
-        setSaveNotice(draft.refusal);
-        return;
+        return recoverDescription(saved);
       }
       if (sameDescription(draft.base.description, saved.description)) {
         writing.base = saved;
@@ -209,14 +226,12 @@ export function useTaskDescription(options: Options) {
       writing.base = saved;
       writing.dirty = false;
       writing.refusal = '';
+      writing.recovery = null;
       dropDescriptionDraft(descriptionDraftKey);
       offerOtherDescription(null);
       return setSaveNotice('Description saved');
     }
-    if (writing.refusal) {
-      setSaveNotice(writing.refusal);
-      return;
-    }
+    if (writing.refusal || writing.recovery) return recoverDescription(saved);
     if (!writing.other && sameDescription(known?.description, saved.description)) {
       writing.base = saved;
       return;
@@ -230,6 +245,7 @@ export function useTaskDescription(options: Options) {
     if (!other || writing.refusal) return;
     const base = writing.base?.description ?? '';
     writing.base = other;
+    writing.recovery = null;
     offerOtherDescription(null);
     ++writing.revision;
     if (choice === 'other') {
@@ -245,8 +261,26 @@ export function useTaskDescription(options: Options) {
     setDescValue(text);
     void saveDescription(text).catch(() => {});
   };
-  const flushDescription = async () => {
+  const discardDescription = () => {
+    const latest = writing.recovery ?? writing.base;
+    if (!latest) return;
+    cancelDescriptionSave(writing);
+    ++writing.revision;
+    writing.base = latest;
+    writing.dirty = false;
+    writing.recovery = null;
+    dropDescriptionDraft(descriptionDraftKey);
+    setDescValue(taskDescriptionHtml(latest.description));
+    setSaveNotice(writing.refusal);
+  };
+
+  const flushDescription = async (explicit = false) => {
     if (!writing.dirty || writing.other || writing.refusal || (writing.saving && !writing.pending)) return;
+    if (writing.recovery) {
+      if (!explicit) return;
+      writing.recovery = null;
+      keepDescriptionDraft(descriptionDraftKey, writing.html, writing.base);
+    }
     const save = writing.pending;
     cancelDescriptionSave(writing);
     try { await (save ? save() : saveDescription(writing.html)); } catch { /* The save notice offers a retry. */ }
@@ -262,6 +296,8 @@ export function useTaskDescription(options: Options) {
   }, [writing]);
 
   const editDescription = (html: string) => {
+    if (writing.refusal) return;
+    writing.recovery = null;
     writing.dirty = true;
     ++writing.revision;
     writing.html = html;
@@ -287,6 +323,6 @@ export function useTaskDescription(options: Options) {
     }
   };
   const unsavedDescription = () => writing.dirty && hasTaskDescription(writing.html) ? writing.html : '';
-  return { writing, descValue, editDescription, flushDescription, otherDescription, chooseDescription,
+  return { writing, descValue, editDescription, flushDescription, discardDescription, otherDescription, chooseDescription,
     receiveDescription, unsavedDescription, keepForCopy };
 }

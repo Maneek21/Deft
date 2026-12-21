@@ -1172,6 +1172,7 @@ taskRoutes.get('/:id', async (c) => {
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
       project_name: projects.name,
+      project_deleted: projects.is_deleted,
       project_prefix: projects.prefix,
     })
       .from(tasks)
