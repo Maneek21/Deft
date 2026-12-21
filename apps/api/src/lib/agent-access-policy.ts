@@ -58,6 +58,7 @@ export type AccessPresetTransitionPreview = {
 
 export type AgentAccessEmployeeShape = {
   created_by?: string | null;
+  runtime_kind?: string | null;
   heartbeat_overrides?: unknown;
   project_ids?: readonly string[] | null;
   space_ids?: readonly string[] | null;
@@ -319,7 +320,7 @@ export function canUserInvokeAgent(params: {
  * NEVER silently widens `project_ids` or `space_ids`.
  */
 export function previewAccessPresetTransition(
-  employee: Pick<AgentAccessEmployeeShape, 'heartbeat_overrides' | 'project_ids' | 'space_ids'>,
+  employee: Pick<AgentAccessEmployeeShape, 'heartbeat_overrides' | 'project_ids' | 'space_ids' | 'runtime_kind'>,
   nextPolicy: AgentAccessPolicy,
   nextProjectIds?: string[] | null,
 ): AccessPresetTransitionPreview {
@@ -360,6 +361,15 @@ export function previewAccessPresetTransition(
 
   if (currentPolicy.preset === 'team' && normalizedNext.preset === 'private' && currentPolicy.allowed_team_ids.length > 0) {
     warnings.push('Switching from team to private removes team-based invocation access.');
+  }
+
+  if (
+    (employee.runtime_kind === 'claude_code' || employee.runtime_kind === 'codex')
+    && (normalizedNext.preset !== 'private' || normalizedNext.allowed_user_ids.length > 0)
+  ) {
+    warnings.push(
+      'Personal Claude Code and Codex CLI subscriptions are for individual use only. Only widen access beyond the owner if this agent runs on commercial API keys or an authorized workspace plan.',
+    );
   }
 
   return {

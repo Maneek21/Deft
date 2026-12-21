@@ -4,6 +4,7 @@ import bcrypt from 'bcryptjs';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db } from './db.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
+import { readAgentAccessPolicy, type AgentAccessPreset } from './agent-access-policy.js';
 import {
   currentTaskAssignmentEventSql,
   readTaskAssignmentRevisionId,
@@ -236,6 +237,9 @@ export type AgentChannelPrincipal = {
   employee_slug: string;
   trust_level: 'conservative' | 'standard' | 'autonomous';
   runtime_kind: string;
+  owner_user_id?: string | null;
+  access_preset?: AgentAccessPreset;
+  allowed_user_count?: number;
 };
 
 export async function issueAgentChannelToken(params: {
@@ -738,6 +742,9 @@ export async function getAgentChannelPrincipal(employeeId: string, orgId: string
       slug: agentEmployees.slug,
       trust_level: agentEmployees.trust_level,
       runtime_kind: agentEmployees.runtime_kind,
+      created_by: agentEmployees.created_by,
+      heartbeat_overrides: agentEmployees.heartbeat_overrides,
+      project_ids: agentEmployees.project_ids,
       is_active: agentEmployees.is_active,
       is_deleted: agentEmployees.is_deleted,
     })
@@ -746,6 +753,10 @@ export async function getAgentChannelPrincipal(employeeId: string, orgId: string
     .limit(1);
 
   if (!employee || !employee.is_active || employee.is_deleted) return null;
+  const accessPolicy = readAgentAccessPolicy({
+    heartbeat_overrides: employee.heartbeat_overrides,
+    project_ids: employee.project_ids,
+  });
   return {
     org_id: employee.org_id,
     employee_id: employee.id,
@@ -753,5 +764,8 @@ export async function getAgentChannelPrincipal(employeeId: string, orgId: string
     employee_slug: employee.slug,
     trust_level: employee.trust_level as AgentChannelPrincipal['trust_level'],
     runtime_kind: employee.runtime_kind,
+    owner_user_id: employee.created_by ?? null,
+    access_preset: accessPolicy.preset,
+    allowed_user_count: accessPolicy.allowed_user_ids.length,
   };
 }

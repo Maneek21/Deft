@@ -1482,6 +1482,56 @@ export function buildRuntimeSetup(
     };
   }
 
+  if (runtimeKind === 'claude_code' || runtimeKind === 'codex') {
+    const isClaude = runtimeKind === 'claude_code';
+    const cliFlag = isClaude ? '--claude-code' : '--codex';
+    const cliName = isClaude ? 'Claude Code CLI' : 'Codex CLI';
+    const subscriptionNote = isClaude
+      ? 'Keep Access set to Private (owner only) when running on a personal Claude Pro/Max subscription. Team-shared or SDK-hosted agents require commercial API keys.'
+      : 'Keep Access set to Private (owner only) when running on a personal ChatGPT Plus/Pro subscription (OpenAI Sign in with ChatGPT owner-only terms).';
+    return {
+      runtime_kind: runtimeKind,
+      tool_server_name: 'deft',
+      channel_protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
+      channel_capabilities: [...AGENT_CHANNEL_CAPABILITIES],
+      integration_version: null,
+      integration_bundle_url: null,
+      integration_bundle_status: null,
+      integration_bundle_detail: null,
+      mcp_endpoint_url: endpoint,
+      channel_endpoint_url: channelEndpoint,
+      tool_name_style: 'bare',
+      tool_call_names: [...CERTIFICATION_REQUIRED_TOOLS],
+      setup_steps: [
+        `Export DEFT_CHANNEL_URL="${channelEndpoint}", DEFT_CHANNEL_TOKEN, DEFT_MCP_URL="${endpoint}", and DEFT_MCP_TOKEN for this agent.`,
+        'Verify channel auth and challenge delivery first with `deft-agent-bridge --probe`.',
+        `Start the personal owner-only listener with \`deft-agent-bridge ${cliFlag}\` while your local ${cliName} is signed in.`,
+        subscriptionNote,
+      ],
+      commands: [
+        {
+          label: 'Verify channel delivery (--probe)',
+          command: `DEFT_CHANNEL_URL="${channelEndpoint}" DEFT_CHANNEL_TOKEN="<channel-token>" deft-agent-bridge --probe`,
+          description: 'Confirms Agent Channel v2 credentials and nonce delivery without invoking the CLI.',
+        },
+        {
+          label: `Start personal ${cliName} listener (${cliFlag})`,
+          command: `DEFT_CHANNEL_URL="${channelEndpoint}" DEFT_CHANNEL_TOKEN="<channel-token>" DEFT_MCP_URL="${endpoint}" DEFT_MCP_TOKEN="<mcp-token>" deft-agent-bridge ${cliFlag}`,
+          description: `Polls Deft for your own @${employee.slug} mentions and replies via your local ${cliName} (owner-only guard enabled by default).`,
+        },
+      ],
+      config_snippet: null,
+      bridge_script: null,
+      certification_prompt: certificationPrompt,
+      troubleshooting: [
+        `The personal ${cliName} runner executes prompts over stdin and never passes tokens in command-line arguments.`,
+        `Personal CLI mode fails closed on non-owner triggers. ${subscriptionNote}`,
+        `If your local ${cliName} is not signed in or exits non-zero, check auth directly in your terminal before restarting the listener.`,
+        'Use memory_recall for Deft wiki context; wiki_search exists only for compatibility with older/native wording.',
+      ],
+    };
+  }
+
   return {
     runtime_kind: runtimeKind,
     tool_server_name: null,

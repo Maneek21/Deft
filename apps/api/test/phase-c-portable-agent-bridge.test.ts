@@ -10,13 +10,20 @@ import {
   DeftAgentBridgeClient,
   DeftAgentBridgeError,
   DeftAgentBridgeWorker,
+  createPersonalCliHandler,
+  redactMultipleSecrets,
   redactSecrets,
   runCli,
   type AgentChannelEvent,
   type DeftAgentBridgeWorkerState,
   type FetchLike,
+  type SpawnLike,
   type UnresolvedHandoffRecord,
 } from '../../../packages/agent-bridge/src/index.js';
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { PassThrough } from 'node:stream';
 
 const EXPECTED_TOKEN = 'deft_ch_test_secret_token_do_not_log_987654321';
 const BASE_URL = 'https://deft.local/api/agent-channel/v1';
@@ -67,6 +74,7 @@ function createFakeAgentChannelServer(options: FakeServerOptions = {}) {
     source_id: item.source_id !== undefined ? item.source_id : `src-${item.id}`,
     space_id: item.space_id !== undefined ? item.space_id : 'space-1',
     thread_id: item.thread_id ?? null,
+    actor_user_id: item.actor_user_id ?? null,
     payload: item.payload ?? {},
     status: item.status ?? 'pending',
     claim_token: item.claim_token ?? null,
@@ -1748,5 +1756,527 @@ test('terminal 401 and 403 during /events polling stop the loop and transition t
     assert.equal(worker.reconnectRequiredError?.status, status);
     assert.equal(stateTransitions.length, 3);
     assert.equal(errors.length, 1);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Personal CLI runners (--claude-code and --codex)
+// ---------------------------------------------------------------------------
+
+interface FakeSpawnRecord {
+  command: string;
+  args: string[];
+  env: Record<string, string | undefined>;
+  stdin: string;
+  mcpConfigSnapshot: string | null;
+  tempPaths: string[];
+  killed: boolean;
+  windowsVerbatimArguments?: boolean;
+}
+
+function createFakeSpawn(options: {
+  stdout?: string;
+  stderr?: string;
+  exitCode?: number;
+  writeCodexOutput?: string;
+  hangMs?: number;
+  captureTempPaths?: boolean;
+}) {
+  const records: FakeSpawnRecord[] = [];
+  const spawnImpl: SpawnLike = (command, args, spawnOpts) => {
+    const child = new EventEmitter() as ReturnType<SpawnLike>;
+    const stdinStream = new PassThrough();
+    const stdoutStream = new PassThrough();
+    const stderrStream = new PassThrough();
+    let stdinBuf = '';
+    stdinStream.on('data', (chunk) => { stdinBuf += chunk.toString(); });
+
+    const argList = [...args];
+    let mcpConfigSnapshot: string | null = null;
+    const tempPaths: string[] = [];
+    const mcpIdx = argList.indexOf('--mcp-config');
+    if (mcpIdx >= 0 && argList[mcpIdx + 1]) {
+      const cfgPath = argList[mcpIdx + 1]!;
+      tempPaths.push(cfgPath);
+      if (existsSync(cfgPath)) mcpConfigSnapshot = readFileSync(cfgPath, 'utf8');
+    }
+    const outIdx = argList.indexOf('-o');
+    const outPath = outIdx >= 0 ? argList[outIdx + 1] : null;
+    if (outPath) tempPaths.push(outPath);
+
+    const record: FakeSpawnRecord = {
+      command,
+      args: argList,
+      env: { ...(spawnOpts.env as Record<string, string | undefined>) },
+      stdin: '',
+      mcpConfigSnapshot,
+      tempPaths,
+      killed: false,
+      windowsVerbatimArguments: spawnOpts.windowsVerbatimArguments,
+    };
+    records.push(record);
+
+    (child as unknown as { stdin: PassThrough }).stdin = stdinStream;
+    (child as unknown as { stdout: PassThrough }).stdout = stdoutStream;
+    (child as unknown as { stderr: PassThrough }).stderr = stderrStream;
+    (child as unknown as { killed: boolean }).killed = false;
+    (child as unknown as { exitCode: number | null }).exitCode = null;
+    (child as unknown as { signalCode: NodeJS.Signals | null }).signalCode = null;
+    (child as unknown as { kill: () => boolean }).kill = () => {
+      record.killed = true;
+      (child as unknown as { killed: boolean }).killed = true;
+      setImmediate(() => {
+        (child as unknown as { signalCode: NodeJS.Signals | null }).signalCode = 'SIGTERM';
+        stdoutStream.end();
+        stderrStream.end();
+        child.emit('close', null);
+      });
+      return true;
+    };
+
+    const finish = () => {
+      if (record.killed) return;
+      record.stdin = stdinBuf;
+      if (outPath && options.writeCodexOutput !== undefined) {
+        import('node:fs').then(({ writeFileSync }) => {
+          try { writeFileSync(outPath, options.writeCodexOutput!, 'utf8'); } catch {}
+          if (options.stdout) stdoutStream.write(options.stdout);
+          if (options.stderr) stderrStream.write(options.stderr);
+          stdoutStream.end();
+          stderrStream.end();
+          child.emit('close', options.exitCode ?? 0);
+        });
+        return;
+      }
+      if (options.stdout) stdoutStream.write(options.stdout);
+      if (options.stderr) stderrStream.write(options.stderr);
+      stdoutStream.end();
+      stderrStream.end();
+      child.emit('close', options.exitCode ?? 0);
+    };
+
+    stdinStream.on('finish', () => {
+      if (options.hangMs && options.hangMs > 0) {
+        const t = setTimeout(finish, options.hangMs);
+        if (typeof t.unref === 'function') t.unref();
+      } else {
+        setImmediate(finish);
+      }
+    });
+
+    return child;
+  };
+  return { spawnImpl, records };
+}
+
+test('createPersonalCliHandler (claude-code): passes prompt via stdin, keeps secrets out of argv, cleans temp MCP config, and strips CLAUDECODE', async () => {
+  const mcpSecret = 'deft_mcp_super_secret_token_abc123';
+  const fake = createFakeSpawn({ stdout: `42 is the answer (leak check: ${mcpSecret} ${EXPECTED_TOKEN})` });
+  const handler = createPersonalCliHandler({
+    kind: 'claude-code',
+    ownerUserId: 'user-owner',
+    employeeName: 'Claude',
+    employeeSlug: 'claude',
+    executable: '/usr/local/bin/claude',
+    model: 'sonnet',
+    claudePermissionMode: 'plan',
+    mcpUrl: 'https://deft.local/api/mcp/v1',
+    mcpToken: mcpSecret,
+    channelToken: EXPECTED_TOKEN,
+    env: { PATH: '/usr/local/bin', CLAUDECODE: '1', DEFT_CHANNEL_TOKEN: EXPECTED_TOKEN, DEFT_MCP_TOKEN: mcpSecret, DEFT_MCP_BEARER_TOKEN: 'stale-bearer-secret' },
+    platform: 'linux',
+    spawnImpl: fake.spawnImpl,
+  });
+
+  const progress: string[] = [];
+  const res = await handler(
+    {
+      id: 'ev-claude-1',
+      kind: 'message.created',
+      source_kind: 'message',
+      space_id: 'space-eng',
+      actor_user_id: 'user-owner',
+      payload: { content: '<p>@Claude compute 17 + 25; &amp; $(echo injection)</p>', space_name: 'eng' },
+      status: 'delivered',
+    },
+    {
+      signal: new AbortController().signal,
+      runtimeRequestKey: 'req-1',
+      reportProgress: async (detail) => { progress.push(detail); },
+    },
+  );
+
+  assert.equal(progress.length, 1);
+  assert.equal(fake.records.length, 1);
+  const rec = fake.records[0]!;
+  assert.equal(rec.command, '/usr/local/bin/claude');
+  assert.ok(rec.args.includes('--print'));
+  assert.ok(rec.args.includes('--no-session-persistence'));
+  assert.ok(rec.args.includes('--model') && rec.args.includes('sonnet'));
+  assert.ok(rec.args.includes('--permission-mode') && rec.args.includes('plan'));
+  assert.equal(rec.args.join(' ').includes(mcpSecret), false, 'MCP token must never appear in argv');
+  assert.equal(rec.args.join(' ').includes('injection'), false, 'Untrusted message must never appear in argv');
+  assert.match(rec.stdin, /compute 17 \+ 25/);
+  assert.equal(rec.env.CLAUDECODE, undefined);
+  assert.equal(rec.env.DEFT_CHANNEL_TOKEN, undefined);
+  assert.equal(rec.env.DEFT_MCP_TOKEN, undefined);
+  assert.equal(rec.env.DEFT_MCP_BEARER_TOKEN, undefined);
+  assert.ok(rec.mcpConfigSnapshot && rec.mcpConfigSnapshot.includes(mcpSecret));
+  assert.equal(existsSync(rec.tempPaths[0]!), false, 'Temp MCP config file must be deleted after exit');
+
+  assert.equal(res?.outcome, 'completed');
+  assert.ok(res?.replyContent?.includes('42 is the answer'));
+  assert.equal(res?.replyContent?.includes(mcpSecret), false);
+  assert.equal(res?.replyContent?.includes(EXPECTED_TOKEN), false);
+});
+
+test('createPersonalCliHandler (codex): passes prompt on stdin, passes MCP token via env var, reads -o file, and cleans temp file', async () => {
+  const mcpSecret = 'deft_mcp_codex_secret_xyz789';
+  const fake = createFakeSpawn({ writeCodexOutput: 'Checked tests: all green.' });
+  const handler = createPersonalCliHandler({
+    kind: 'codex',
+    ownerUserId: 'user-owner',
+    employeeName: 'Codex',
+    employeeSlug: 'codex',
+    executable: '/usr/local/bin/codex',
+    codexSandbox: 'read-only',
+    mcpUrl: 'https://deft.local/api/mcp/v1',
+    mcpToken: mcpSecret,
+    channelToken: EXPECTED_TOKEN,
+    env: { PATH: '/usr/local/bin', DEFT_CHANNEL_TOKEN: EXPECTED_TOKEN, DEFT_MCP_TOKEN: mcpSecret },
+    platform: 'linux',
+    spawnImpl: fake.spawnImpl,
+  });
+
+  const res = await handler(
+    {
+      id: 'ev-codex-1',
+      kind: 'message.created',
+      source_kind: 'message',
+      space_id: 'space-eng',
+      actor_user_id: 'user-owner',
+      payload: { content: 'Check test status' },
+      status: 'delivered',
+    },
+    {
+      signal: new AbortController().signal,
+      runtimeRequestKey: 'req-2',
+      reportProgress: async () => {},
+    },
+  );
+
+  assert.equal(fake.records.length, 1);
+  const rec = fake.records[0]!;
+  assert.equal(rec.args[0], 'exec');
+  assert.ok(rec.args.includes('--ephemeral'));
+  assert.ok(rec.args.includes('--sandbox') && rec.args.includes('read-only'));
+  assert.equal(rec.args.at(-1), '-');
+  assert.equal(rec.args.join(' ').includes(mcpSecret), false, 'MCP token must never appear in argv');
+  assert.equal(rec.env.DEFT_MCP_BEARER_TOKEN, mcpSecret);
+  assert.equal(rec.env.DEFT_CHANNEL_TOKEN, undefined);
+  assert.equal(rec.env.DEFT_MCP_TOKEN, undefined);
+  assert.match(rec.stdin, /Check test status/);
+  assert.equal(existsSync(rec.tempPaths[0]!), false, 'Temp Codex -o file must be deleted after exit');
+  assert.equal(res?.replyContent, 'Checked tests: all green.');
+  assert.equal(res?.outcome, 'completed');
+});
+
+test('createPersonalCliHandler enforces fail-closed owner-only guard and handles certification probes safely', async () => {
+  const fake = createFakeSpawn({ stdout: 'should not spawn' });
+  const handler = createPersonalCliHandler({
+    kind: 'claude-code',
+    ownerUserId: 'user-owner',
+    ownerOnly: true,
+    platform: 'linux',
+    spawnImpl: fake.spawnImpl,
+  });
+
+  // Non-owner trigger refused without spawning CLI
+  const nonOwnerRes = await handler(
+    { id: 'ev-1', kind: 'message.created', actor_user_id: 'user-bob', payload: { content: 'hi' }, status: 'delivered' },
+    { signal: new AbortController().signal, runtimeRequestKey: 'r1', reportProgress: async () => {} },
+  );
+  assert.equal(nonOwnerRes?.skipReply, true);
+  assert.equal(nonOwnerRes?.outcome, 'cancelled');
+  assert.equal(fake.records.length, 0);
+
+  // Missing actor_user_id refused without spawning CLI
+  const missingActorRes = await handler(
+    { id: 'ev-2', kind: 'message.created', actor_user_id: null, payload: { content: 'hi' }, status: 'delivered' },
+    { signal: new AbortController().signal, runtimeRequestKey: 'r2', reportProgress: async () => {} },
+  );
+  assert.equal(missingActorRes?.skipReply, true);
+  assert.equal(missingActorRes?.outcome, 'cancelled');
+  assert.equal(fake.records.length, 0);
+
+  // Certification challenge replies with nonce without spawning CLI
+  const certRes = await handler(
+    { id: 'ev-3', kind: 'certification.challenge', actor_user_id: 'user-system', payload: { nonce: 'nonce-123' }, status: 'delivered' },
+    { signal: new AbortController().signal, runtimeRequestKey: 'r3', reportProgress: async () => {} },
+  );
+  assert.equal(certRes?.outcome, 'completed');
+  assert.match(certRes?.replyContent ?? '', /nonce-123/);
+  assert.equal(fake.records.length, 0);
+
+  // Missing ownerUserId fails closed
+  const noOwnerHandler = createPersonalCliHandler({
+    kind: 'codex',
+    ownerUserId: null,
+    ownerOnly: true,
+    platform: 'linux',
+    spawnImpl: fake.spawnImpl,
+  });
+  const noOwnerRes = await noOwnerHandler(
+    { id: 'ev-4', kind: 'message.created', actor_user_id: 'user-owner', payload: { content: 'hi' }, status: 'delivered' },
+    { signal: new AbortController().signal, runtimeRequestKey: 'r4', reportProgress: async () => {} },
+  );
+  assert.equal(noOwnerRes?.skipReply, true);
+  assert.equal(noOwnerRes?.outcome, 'cancelled');
+  assert.equal(fake.records.length, 0);
+});
+
+test('createPersonalCliHandler handles non-zero exit, timeout, and rejects unsafe flags', async () => {
+  assert.throws(
+    () => createPersonalCliHandler({ kind: 'claude-code', model: 'sonnet;rm -rf /' }),
+    /Invalid DEFT_CLI_MODEL/,
+  );
+  assert.throws(
+    () => createPersonalCliHandler({ kind: 'codex', codexSandbox: 'danger-full-access' as never }),
+    /Invalid DEFT_CODEX_SANDBOX/,
+  );
+
+  const failing = createFakeSpawn({ exitCode: 1, stderr: `auth failed ${EXPECTED_TOKEN}` });
+  const failHandler = createPersonalCliHandler({
+    kind: 'claude-code',
+    ownerUserId: 'owner-1',
+    channelToken: EXPECTED_TOKEN,
+    platform: 'linux',
+    spawnImpl: failing.spawnImpl,
+  });
+  const failRes = await failHandler(
+    { id: 'ev-fail', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'hi' }, status: 'delivered' },
+    { signal: new AbortController().signal, runtimeRequestKey: 'rf', reportProgress: async () => {} },
+  );
+  assert.equal(failRes?.skipReply, true);
+  assert.equal(failRes?.outcome, 'failed');
+  assert.equal(failRes?.detail?.includes(EXPECTED_TOKEN), false);
+
+  const hanging = createFakeSpawn({ hangMs: 10_000 });
+  const timeoutHandler = createPersonalCliHandler({
+    kind: 'claude-code',
+    ownerUserId: 'owner-1',
+    timeoutMs: 1_000,
+    platform: 'linux',
+    spawnImpl: hanging.spawnImpl,
+  });
+  const timeoutRes = await timeoutHandler(
+    { id: 'ev-to', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'hi' }, status: 'delivered' },
+    { signal: new AbortController().signal, runtimeRequestKey: 'rt', reportProgress: async () => {} },
+  );
+  assert.equal(timeoutRes?.skipReply, true);
+  assert.equal(timeoutRes?.outcome, 'failed');
+  assert.match(timeoutRes?.detail ?? '', /timed out/);
+});
+
+test('runCli --claude-code connects, warns when agent is not Private, posts reply, and redacts secrets', async () => {
+  const mcpSecret = 'deft_mcp_cli_secret_456';
+  const server = createFakeAgentChannelServer({
+    initialEvents: [
+      {
+        id: 'ev-cli-owner',
+        kind: 'message.created',
+        space_id: 'space-eng',
+        actor_user_id: 'owner-alice',
+        payload: { content: '@Claude summarize status' },
+      },
+    ],
+    onConnect: () => jsonResponse({
+      ok: true,
+      protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
+      capabilities: [...AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES],
+      employee: {
+        id: 'emp-1',
+        slug: 'claude',
+        runtime_kind: 'claude_code',
+        trust_level: 'conservative',
+        owner_user_id: 'owner-alice',
+        access_preset: 'workspace',
+        allowed_user_count: 0,
+      },
+    }),
+  });
+  const fake = createFakeSpawn({ stdout: 'Status looks healthy.' });
+  const controller = new AbortController();
+  const safetyTimer = setTimeout(() => controller.abort(new Error('test timeout')), 3000);
+  if (typeof safetyTimer.unref === 'function') safetyTimer.unref();
+  const stdoutLines: string[] = [];
+  const stderrLines: string[] = [];
+
+  const originalFetch = server.fetchImpl;
+  const wrappingFetch: FetchLike = async (input, init) => {
+    const res = await originalFetch(input, init);
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlStr.endsWith('/reply')) {
+      clearTimeout(safetyTimer);
+      setImmediate(() => controller.abort(new Error('done')));
+    }
+    return res;
+  };
+
+  const exitCode = await runCli(
+    ['--claude-code'],
+    {
+      DEFT_CHANNEL_URL: BASE_URL,
+      DEFT_CHANNEL_TOKEN: EXPECTED_TOKEN,
+      DEFT_MCP_URL: 'https://deft.local/api/mcp/v1',
+      DEFT_MCP_TOKEN: mcpSecret,
+      DEFT_POLL_INTERVAL_MS: '10',
+    },
+    {
+      stdout: (line) => stdoutLines.push(line),
+      stderr: (line) => stderrLines.push(line),
+      fetchImpl: wrappingFetch,
+      spawnImpl: fake.spawnImpl,
+      signal: controller.signal,
+    },
+  );
+
+  assert.equal(exitCode, 0);
+  clearTimeout(safetyTimer);
+  assert.ok(stderrLines.some((line) => line.includes('set Access to Private')));
+  assert.equal(server.postedReplies.length, 1);
+  assert.equal(server.postedReplies[0]?.content, 'Status looks healthy.');
+  assert.equal([...stdoutLines, ...stderrLines].join('\n').includes(EXPECTED_TOKEN), false);
+  assert.equal([...stdoutLines, ...stderrLines].join('\n').includes(mcpSecret), false);
+  assert.equal(redactMultipleSecrets(`a=${EXPECTED_TOKEN} b=${mcpSecret}`, [EXPECTED_TOKEN, mcpSecret]).includes(mcpSecret), false);
+});
+
+test('createPersonalCliHandler skips targetless events, resolves Windows npm .cmd shims directly, and falls back safely for non-npm .cmd shims', async () => {
+  // 1. Targetless events must never spawn the local CLI
+  const noopFake = createFakeSpawn({ stdout: 'must not run' });
+  const targetlessHandler = createPersonalCliHandler({
+    kind: 'claude-code',
+    ownerUserId: 'owner-1',
+    platform: 'linux',
+    spawnImpl: noopFake.spawnImpl,
+  });
+  const targetlessRes = await targetlessHandler(
+    {
+      id: 'ev-targetless',
+      kind: 'system.notice',
+      source_kind: 'system',
+      source_id: null,
+      space_id: null,
+      actor_user_id: 'owner-1',
+      payload: { title: 'No chat or task anchor' },
+      status: 'delivered',
+    },
+    { signal: new AbortController().signal, runtimeRequestKey: 'rt-none', reportProgress: async () => {} },
+  );
+  assert.equal(targetlessRes?.skipReply, true);
+  assert.equal(targetlessRes?.outcome, 'completed');
+  assert.equal(noopFake.records.length, 0);
+
+  // 2. DEFT_MCP_BEARER_TOKEN in parent env is stripped for claude-code even without MCP config
+  const stripFake = createFakeSpawn({ stdout: 'clean' });
+  const stripHandler = createPersonalCliHandler({
+    kind: 'claude-code',
+    ownerUserId: 'owner-1',
+    env: { PATH: '/usr/local/bin', DEFT_MCP_BEARER_TOKEN: 'parent-bearer-leak' },
+    platform: 'linux',
+    spawnImpl: stripFake.spawnImpl,
+  });
+  await stripHandler(
+    { id: 'ev-strip', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'hi' }, status: 'delivered' },
+    { signal: new AbortController().signal, runtimeRequestKey: 'rt-strip', reportProgress: async () => {} },
+  );
+  assert.equal(stripFake.records[0]?.env.DEFT_MCP_BEARER_TOKEN, undefined);
+
+  // 3. Real temp npm .cmd shim spawns process.execPath directly without cmd.exe (even with MCP -c flags)
+  const tempRoot = mkdtempSync(path.join(tmpdir(), 'deft-shim-test-'));
+  try {
+    const jsDir = path.join(tempRoot, 'node_modules', '@openai', 'codex', 'bin');
+    mkdirSync(jsDir, { recursive: true });
+    const targetJs = path.join(jsDir, 'codex.js');
+    writeFileSync(targetJs, '// fake codex entry\n', 'utf8');
+    const npmShim = path.join(tempRoot, 'codex.cmd');
+    writeFileSync(
+      npmShim,
+      `@ECHO off\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n`,
+      'utf8',
+    );
+    const mcpSecret = 'deft_mcp_shim_secret_001';
+    const shimFake = createFakeSpawn({ writeCodexOutput: 'shim-ok' });
+    const shimHandler = createPersonalCliHandler({
+      kind: 'codex',
+      ownerUserId: 'owner-1',
+      executable: npmShim,
+      mcpUrl: 'https://deft.local/api/mcp/v1',
+      mcpToken: mcpSecret,
+      platform: 'win32',
+      spawnImpl: shimFake.spawnImpl,
+    });
+    const shimRes = await shimHandler(
+      { id: 'ev-shim', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'ping' }, status: 'delivered' },
+      { signal: new AbortController().signal, runtimeRequestKey: 'rt-shim', reportProgress: async () => {} },
+    );
+    assert.equal(shimRes?.outcome, 'completed');
+    assert.equal(shimRes?.replyContent, 'shim-ok');
+    assert.equal(shimFake.records[0]?.command, process.execPath);
+    assert.equal(shimFake.records[0]?.windowsVerbatimArguments, false);
+    assert.equal(path.resolve(shimFake.records[0]?.args[0] ?? ''), path.resolve(targetJs));
+    assert.ok(shimFake.records[0]?.args.includes("mcp_servers.deft.url='https://deft.local/api/mcp/v1'"));
+    assert.ok(shimFake.records[0]?.args.includes("mcp_servers.deft.bearer_token_env_var='DEFT_MCP_BEARER_TOKEN'"));
+    assert.equal(shimFake.records[0]?.env.DEFT_MCP_BEARER_TOKEN, mcpSecret);
+
+    // 4. Generic non-npm .cmd shim falls back to cmd.exe /d /s /c cleanly with single-quoted Codex -c flags
+    const genericShim = path.join(tempRoot, 'custom-codex.cmd');
+    writeFileSync(genericShim, '@ECHO off\r\necho generic\r\n', 'utf8');
+    const fallbackFake = createFakeSpawn({ stdout: 'fallback-ok' });
+    const fallbackHandler = createPersonalCliHandler({
+      kind: 'codex',
+      ownerUserId: 'owner-1',
+      executable: genericShim,
+      mcpUrl: 'https://deft.local/api/mcp/v1',
+      mcpToken: mcpSecret,
+      env: { ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
+      platform: 'win32',
+      spawnImpl: fallbackFake.spawnImpl,
+    });
+    const fallbackRes = await fallbackHandler(
+      { id: 'ev-fb', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'ping' }, status: 'delivered' },
+      { signal: new AbortController().signal, runtimeRequestKey: 'rt-fb', reportProgress: async () => {} },
+    );
+    assert.equal(fallbackRes?.outcome, 'completed');
+    assert.equal(fallbackRes?.replyContent, 'fallback-ok');
+    assert.equal(fallbackFake.records[0]?.command, 'C:\\Windows\\System32\\cmd.exe');
+    assert.equal(fallbackFake.records[0]?.windowsVerbatimArguments, true);
+    assert.deepEqual(fallbackFake.records[0]?.args.slice(0, 3), ['/d', '/s', '/c']);
+    assert.match(fallbackFake.records[0]?.args[3] ?? '', /mcp_servers\.deft\.url='https:\/\/deft\.local\/api\/mcp\/v1'/);
+    assert.match(fallbackFake.records[0]?.args[3] ?? '', /mcp_servers\.deft\.bearer_token_env_var='DEFT_MCP_BEARER_TOKEN'/);
+
+    // 5. Fallback non-npm .cmd shim still rejects unsafe cmd metacharacters
+    const unsafeFake = createFakeSpawn({ stdout: 'must not run' });
+    const unsafeHandler = createPersonalCliHandler({
+      kind: 'codex',
+      ownerUserId: 'owner-1',
+      executable: genericShim,
+      cwd: 'C:\\safe\\dir&calc',
+      platform: 'win32',
+      spawnImpl: unsafeFake.spawnImpl,
+    });
+    const unsafeRes = await unsafeHandler(
+      { id: 'ev-unsafe', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'ping' }, status: 'delivered' },
+      { signal: new AbortController().signal, runtimeRequestKey: 'rt-unsafe', reportProgress: async () => {} },
+    );
+    assert.equal(unsafeRes?.skipReply, true);
+    assert.equal(unsafeRes?.outcome, 'failed');
+    assert.match(unsafeRes?.detail ?? '', /unsafe metacharacters/);
+    assert.equal(unsafeFake.records.length, 0);
+
+    // 6. Redact additional Deft token prefixes
+    assert.equal(redactSecrets('tok=deft_mcp_abc123 deft_emp_xyz789 deft_ag_111 deft_pat_222'), 'tok=[REDACTED] [REDACTED] [REDACTED] [REDACTED]');
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
   }
 });

@@ -619,6 +619,9 @@ agentChannelRoutes.get('/connect', async (c) => {
       slug: principal.employee_slug,
       runtime_kind: principal.runtime_kind,
       trust_level: principal.trust_level,
+      owner_user_id: principal.owner_user_id ?? null,
+      access_preset: principal.access_preset ?? null,
+      allowed_user_count: principal.allowed_user_count ?? 0,
     },
     connection,
   });

@@ -27,6 +27,9 @@ test('Connected Agents runtime catalog orders Claude, Codex, and Custom first, d
   assert.equal(claude.defaultWakeMode, 'polling');
   assert.deepEqual(claude.transports, ['@deft/agent-bridge (Agent Channel v2)', 'MCP streamable HTTP']);
   assert.ok(claude.setupNotes.some((note) => note.includes('@deft/agent-bridge')));
+  assert.ok(claude.setupNotes.some((note) => note.includes('deft-agent-bridge --claude-code')));
+  assert.equal(claude.caveats.some((note) => /Agent SDK plan/i.test(note)), false);
+  assert.ok(claude.caveats.some((note) => /owner-only/i.test(note)));
   assert.equal(claude.advanced, undefined);
 
   const codex = getRuntimeById('codex');
@@ -35,6 +38,8 @@ test('Connected Agents runtime catalog orders Claude, Codex, and Custom first, d
   assert.equal(codex.defaultJobTitle, 'Codex Runtime Agent');
   assert.equal(codex.defaultWakeMode, 'polling');
   assert.deepEqual(codex.transports, ['@deft/agent-bridge (Agent Channel v2)', 'MCP streamable HTTP']);
+  assert.ok(codex.setupNotes.some((note) => note.includes('deft-agent-bridge --codex')));
+  assert.ok(codex.caveats.some((note) => /owner-only/i.test(note)));
   assert.equal(codex.advanced, undefined);
 
   assert.equal(getRuntimeById('custom_mcp').advanced, undefined);

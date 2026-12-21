@@ -819,10 +819,23 @@ export default function CreateAgentEmployeePage() {
             </div>
 
             <p className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
-              Run <code style={{ fontFamily: 'monospace' }}>@deft/agent-bridge</code> with the Agent Channel
-              environment above, or set <code style={{ fontFamily: 'monospace' }}>url</code> and{' '}
-              <code style={{ fontFamily: 'monospace' }}>Authorization: Bearer &lt;token&gt;</code> in your MCP
-              runtime. Open the Developer tab for certification and runtime examples.
+              {selectedRuntimeId === 'claude_code' || selectedRuntimeId === 'codex' ? (
+                <>
+                  Start your personal owner-only listener with{' '}
+                  <code style={{ fontFamily: 'monospace' }}>
+                    deft-agent-bridge {selectedRuntimeId === 'claude_code' ? '--claude-code' : '--codex'}
+                  </code>{' '}
+                  using the environment above. New agents start Private (owner only) to protect personal CLI subscriptions.
+                  Open the Developer tab for probe checks, certification, and runtime options.
+                </>
+              ) : (
+                <>
+                  Run <code style={{ fontFamily: 'monospace' }}>@deft/agent-bridge</code> with the Agent Channel
+                  environment above, or set <code style={{ fontFamily: 'monospace' }}>url</code> and{' '}
+                  <code style={{ fontFamily: 'monospace' }}>Authorization: Bearer &lt;token&gt;</code> in your MCP
+                  runtime. Open the Developer tab for certification and runtime examples.
+                </>
+              )}
             </p>
         </AppDialog>
       )}

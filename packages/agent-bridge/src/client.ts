@@ -76,6 +76,9 @@ export interface ConnectResponse {
     slug: string;
     runtime_kind: string;
     trust_level: string;
+    owner_user_id?: string | null;
+    access_preset?: string | null;
+    allowed_user_count?: number;
   };
   connection?: Record<string, unknown> | null;
 }
@@ -227,7 +230,20 @@ export function redactSecrets(text: string, extraSecret?: string): string {
     /\bBearer\s+(?!token\b|tokens\b|header\b|headers\b|auth\b|authentication\b)[^\s"'`<>]+/gi,
     'Bearer [REDACTED]',
   );
-  output = output.replace(/deft_ch_[A-Za-z0-9_-]+/g, '[REDACTED]');
+  output = output.replace(/\bdeft_(?:ch|mcp|emp|ag|pat)_[A-Za-z0-9_-]+/g, '[REDACTED]');
+  return output;
+}
+
+export function redactMultipleSecrets(
+  input: string,
+  extraSecrets: readonly (string | undefined | null)[],
+): string {
+  let output = redactSecrets(input);
+  for (const secret of extraSecrets) {
+    if (secret && secret.length > 0) {
+      output = redactSecrets(output, secret);
+    }
+  }
   return output;
 }
 

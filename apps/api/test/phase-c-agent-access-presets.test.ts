@@ -817,6 +817,25 @@ describe('Shared Agent Access Presets, Invoke-ACL & Unified Operator Profile', (
       assert.equal(widenPreview.proposed.legacy_broad_project_access, true);
       assert.equal(widenPreview.changes_broad_project_access, true);
       assert.ok(widenPreview.warnings.some((w) => w.includes('widen project access')));
+
+      // Widening a personal Claude Code or Codex CLI agent beyond owner warns clearly
+      const cliEmployee = {
+        runtime_kind: 'claude_code',
+        heartbeat_overrides: { access_policy: { preset: 'private' } },
+        project_ids: [PROJ_CORE_ID],
+        space_ids: [SPACE_PRIVATE_ID],
+      };
+      const cliWiden = previewAccessPresetTransition(cliEmployee, { preset: 'team', allowed_team_ids: [TEAM_ENG_ID] });
+      assert.ok(cliWiden.warnings.some((w) => w.includes('individual use only')));
+
+      const cliAllowedUser = previewAccessPresetTransition(
+        { ...cliEmployee, runtime_kind: 'codex' },
+        { preset: 'private', allowed_user_ids: [MEMBER_BOB_ID] },
+      );
+      assert.ok(cliAllowedUser.warnings.some((w) => w.includes('individual use only')));
+
+      const cliStayPrivate = previewAccessPresetTransition(cliEmployee, { preset: 'private' });
+      assert.equal(cliStayPrivate.warnings.some((w) => w.includes('individual use only')), false);
     });
 
     test('mergeAccessPolicyIntoHeartbeatOverrides preserves checklist and cadence_minutes', () => {

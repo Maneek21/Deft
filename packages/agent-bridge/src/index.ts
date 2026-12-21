@@ -7,6 +7,7 @@ export {
   DeftAgentBridgeError,
   isClaimOrAuthCutoffError,
   isTransientBridgeError,
+  redactMultipleSecrets,
   redactSecrets,
   redactValue,
   type AckEventOptions,
@@ -45,5 +46,23 @@ export {
   type UnresolvedHandoffRecord,
   type WorkerResult,
 } from './worker.js';
+
+export {
+  DEFAULT_CLAUDE_ALLOWED_TOOLS,
+  DEFAULT_CLI_TIMEOUT_MS,
+  MAX_CLI_PROMPT_CHARS,
+  MAX_CLI_REPLY_CHARS,
+  buildCliEventPrompt,
+  createPersonalCliHandler,
+  resolveCliExecutable,
+  validateClaudePermissionMode,
+  validateCodexSandbox,
+  validateSafeCliToken,
+  type ClaudePermissionMode,
+  type CodexSandboxMode,
+  type PersonalCliKind,
+  type PersonalCliRunnerOptions,
+  type SpawnLike,
+} from './runners.js';
 
 export { runCli, type CliIo } from './cli.js';
