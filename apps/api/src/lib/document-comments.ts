@@ -59,6 +59,7 @@ import {
   type SheetCommentAnchor,
   type SheetCommentCorners,
 } from '@deft/sheet-schema';
+import { agentAccessNotice } from './agent-access-hint.js';
 import { db } from './db.js';
 import { readCurrentSheet } from './sheets.js';
 import { resolveSheetCommentA1Target } from './sheet-agent-tools.js';
@@ -348,7 +349,7 @@ export async function listComments(userId: string, orgId: string, documentId: st
  */
 export async function createComment(userId: string, orgId: string, documentId: string,
   input: Omit<z.infer<typeof createCommentSchema>, 'block_id'> & { block_id: string | null },
-  options: { requestKey?: string | null } = {}): Promise<{ id: string }> {
+  options: { requestKey?: string | null } = {}): Promise<{ id: string; agent_access_notice?: string }> {
   await requireRole(db, userId, orgId, documentId, 'comment');
   const resolvedTarget = await resolveBlockOrCellForWrite(orgId, documentId, input.block_id, input.anchor ?? null);
   const id = randomUUID();
@@ -377,13 +378,13 @@ export async function createComment(userId: string, orgId: string, documentId: s
       mentionedUserIds: notices.mentioned,
     });
   }
-  return { id };
+  return { id, ...(await accessNoticeFor(orgId, userId, notices)) };
 }
 
 /** A reply by `userId` (comment or above) in a live thread of the document. */
 export async function replyToComment(
   userId: string, orgId: string, documentId: string, commentId: string, body: Body, options?: { replyId?: string },
-): Promise<{ id: string }> {
+): Promise<{ id: string; agent_access_notice?: string }> {
   const id = options?.replyId ?? randomUUID();
   const text = bodyText(body);
   const { notices, thread } = await db.transaction(async (tx) => {
@@ -411,7 +412,7 @@ export async function replyToComment(
       mentionedUserIds: notices.mentioned,
     });
   }
-  return { id };
+  return { id, ...(await accessNoticeFor(orgId, userId, notices)) };
 }
 
 /** Resolves or reopens a thread (comment or above), and edits its body (its author only). */
@@ -859,6 +860,12 @@ async function tryCommentNotices(job: CommentNoticeJob | null): Promise<void> {
   } catch {
     console.error('[document-comments] a comment\'s notices are left to their queued job');
   }
+}
+
+/** For the writer alone: the agents their comment mentions that they may not use. */
+async function accessNoticeFor(orgId: string, writerId: string, notices: CommentNoticeJob | null): Promise<{ agent_access_notice?: string }> {
+  const notice = await agentAccessNotice(orgId, writerId, notices?.mentioned ?? []);
+  return notice ? { agent_access_notice: notice } : {};
 }
 
 /** After the commit: dispatch Agent Channel events for any active agents mentioned in a human comment/reply. Never throws. */

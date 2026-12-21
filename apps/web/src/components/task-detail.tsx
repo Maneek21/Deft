@@ -2,6 +2,7 @@
 import { NativeMentionContent } from '@/components/native-mention-content';
 import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
+import { agentAccessNotice, askForAccess } from '@/lib/agent-access';
 
 import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import { appIntegrationTaskSourceHref } from '@/lib/app-integration-task-source';
@@ -975,7 +976,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
     ],
     editorProps: { attributes: { class: 'deft-editor', 'aria-label': 'Add a comment', 'aria-multiline': 'true' } },
   });
-  const [members, setMembers] = useState<{ id: string; name: string; avatar_url: string | null; kind?: string | null }[]>([]);
+  const [members, setMembers] = useState<{ id: string; name: string; avatar_url: string | null; kind?: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null }[]>([]);
   /** Also the paused ones: their work keeps their face. Only the active ones are offered (`agentsToChoose`). */
   const [agentEmployees, setAgentEmployees] = useState<AgentEmployee[]>([]);
   /** An agent is drawn as a square, also a paused or removed one: the row's own kind says it, else the lists do. */
@@ -1597,9 +1598,12 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
     let problem: typeof commentProblem = { text: 'Your comment was not saved. What you wrote is still here.', retry: true };
     try {
       const res = await api.post(`/api/tasks/${taskId}/comments`, { content: html });
-      if (res.ok) problem = null;
-      else {
-        const body = await res.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
+      const body = await res.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
+      if (res.ok) {
+        problem = null;
+        const line = agentAccessNotice(body);
+        if (line && isSameWebSession(session, api.getAccessToken())) toastRef.current({ message: line, tone: 'error' });
+      } else {
         // The server says what is wrong with it; sending the same words again would not help.
         if ((res.status === 400 || res.status === 413) && typeof body?.error === 'string' && body.error !== 'Invalid input') {
           problem = { text: body.error, retry: false };
@@ -1864,6 +1868,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                     after: <AIBadge />,
                     heading: index === 0 ? 'Agents' : undefined,
                     checked: task.assignee_id === agent.id,
+                    unavailable: askForAccess(members.find((member) => member.id === agent.id)),
                     onSelect: () => void handleFieldUpdate('assignee_id', agent.id),
                   })),
                 ]}

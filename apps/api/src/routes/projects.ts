@@ -21,6 +21,7 @@ import {
 import { reserveNextTaskNumber } from '../lib/task-numbering.js';
 import { resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
+import { taskDispatchNotice, type TaskDispatchNotice } from '../lib/agent-access-hint.js';
 import { dispatchAgentEmployeeTask } from '../lib/dispatch-agent-task.js';
 import {
   persistTaskDispatchNoticeIfCurrent,
@@ -822,7 +823,7 @@ projectRoutes.post('/:id/tasks', async (c) => {
     // Keep agent-employee handoff behavior and non-breaking dispatch notices
     // aligned with POST /api/tasks so callers learn when an agent assignment
     // was saved without queuing work.
-    let agentDispatchNotice: { queued: false; reason: string; message: string } | null = null;
+    let agentDispatchNotice: TaskDispatchNotice | null = null;
     if (task!.assignee_id) {
       const agentDispatch = await dispatchAgentEmployeeTask({
         taskId: task!.id,
@@ -833,20 +834,7 @@ projectRoutes.post('/:id/tasks', async (c) => {
           ? { assignmentRevisionId: initialAssignmentRevisionId, persistedRevision: true }
           : {}),
       });
-      if (agentDispatch && !agentDispatch.queued && agentDispatch.reason !== 'not_agent' && agentDispatch.reason !== 'stale_assignee') {
-        const message = agentDispatch.reason === 'invoke_not_allowed'
-          ? 'Assignment saved, but you do not have permission to invoke this agent.'
-          : agentDispatch.reason === 'project_not_allowed'
-            ? 'Assignment saved, but this agent does not have access to this project.'
-            : agentDispatch.reason === 'posting_only'
-              ? 'Assignment saved, but this agent is configured for posting messages only and cannot accept task work.'
-              : 'Assignment saved, but queuing work for this agent failed. Use Check now or re-assign to retry.';
-        agentDispatchNotice = {
-          queued: false,
-          reason: agentDispatch.reason,
-          message,
-        };
-      }
+      agentDispatchNotice = await taskDispatchNotice(agentDispatch, { orgId: user.org_id, assignedBy: user.id, assigneeUserId: task!.assignee_id });
     }
 
     // Enqueue duplicate detection job

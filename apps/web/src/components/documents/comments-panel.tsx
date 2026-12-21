@@ -29,6 +29,7 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import useSWR from 'swr';
 import { api } from '@/lib/api';
+import { agentAccessNotice } from '@/lib/agent-access';
 import { formatDateTime, formatRelative } from '@/lib/time';
 import {
   commentBodyFromText, commentByline, commentsEmptyText, editCommentDraft, isSheetCommentDraft, isSheetRangeAnchor, MAX_COMMENT_CHARS, pickCommentMention,
@@ -329,6 +330,7 @@ export function CommentsPanel({ documentId, scope, role, selfId, draft, onDraftD
       setNote(commentRefusalText(outcome.refusal));
       return false;
     }
+    setNote(agentAccessNotice(outcome.body));
     void comments.mutate();
     return true;
   };

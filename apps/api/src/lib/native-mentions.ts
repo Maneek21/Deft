@@ -1,3 +1,5 @@
+import { accessHints } from './agent-access-hint.js';
+import type { AgentAccessEmployeeShape } from './agent-access-policy.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -39,6 +41,8 @@ export type NativeMentionProjection = {
   ref: NativeMentionRef; state: 'available' | 'unavailable'; label?: string;
   href?: string; group?: 'People' | 'Agents' | 'Tasks' | 'Wikis' | 'Documents';
   avatar_url?: string | null; description?: string | null;
+  /** On an agent the reader may not use: "Ask Dana for access". */
+  ask_for_access?: string;
 };
 export class NativeMentionError extends Error {
   constructor(public code: string, message: string, public status: 400 | 403 | 404 | 409 = 400) { super(message); }
@@ -611,14 +615,22 @@ export async function resolveNativeMentions(ctx: NativeMentionContext, refs: Nat
   const keep = (kind: NativeMentionRef['resource_type'], list: Array<Record<string, unknown> & { id: string }>) => {
     for (const { id, ...row } of list) if (!found.has(`${kind}:${id}`)) found.set(`${kind}:${id}`, row);
   };
+  let hints = new Map<string, string>();
   if (personIds.length) {
-    keep('person', rows<{ id: string }>(await db.execute(sql`SELECT u.id, u.name AS label, u.avatar_url, u.kind, u.title AS description
+    type Person = { id: string; agent: Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'> | null };
+    const people = rows<Person>(await db.execute(sql`SELECT u.id, u.name AS label, u.avatar_url, u.kind, u.title AS description,
+        (SELECT jsonb_build_object('created_by', asked_agent.created_by, 'heartbeat_overrides', asked_agent.heartbeat_overrides, 'project_ids', asked_agent.project_ids)
+          FROM agent_employees asked_agent WHERE u.kind = 'agent' AND asked_agent.user_id = u.id AND asked_agent.org_id = om.org_id
+            AND asked_agent.is_deleted = false LIMIT 1) AS agent
       FROM users u JOIN org_members om ON om.user_id = u.id
       WHERE om.org_id = ${ctx.orgId} AND om.is_active = true AND u.id = ANY(${sql.param(personIds)}::text[])
         AND ${personVisibleSql(viewer, sql`u.id`)}
         AND (u.kind <> 'agent' OR EXISTS (SELECT 1 FROM agent_employees ae
           WHERE ae.user_id = u.id AND ae.org_id = om.org_id
-            AND ae.is_active = true AND (ae.is_deleted = false OR ${canonicalDeftySql})))`)));
+            AND ae.is_active = true AND (ae.is_deleted = false OR ${canonicalDeftySql})))`));
+    keep('person', people);
+    // What a person may ask an agent to do; an agent reading a mention asks nobody.
+    if (!ctx.employeeId) hints = await accessHints(viewer, people.flatMap(({ id, agent }) => agent ? [{ user_id: id, ...agent }] : []));
   }
   if (taskIds.length) {
     keep('task', rows<{ id: string; project_id: string }>(await db.execute(sql`SELECT t.id, p.prefix || '-' || t.number || ' · ' || t.title AS label,
@@ -656,6 +668,7 @@ export async function resolveNativeMentions(ctx: NativeMentionContext, refs: Nat
         row.kind === 'agent' ? 'Agents' as const : 'People' as const,
       avatar_url: typeof row.avatar_url === 'string' ? row.avatar_url : null,
       description: typeof row.description === 'string' ? row.description : null,
+      ...(ref.resource_type === 'person' && hints.has(ref.resource_id) ? { ask_for_access: hints.get(ref.resource_id) } : {}),
     };
   });
 }
