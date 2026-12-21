@@ -130,6 +130,7 @@ type Task = {
   project_id: string;
   project_prefix: string;
   project_name: string;
+  project_deleted?: boolean;
   project_color: string | null;
   labels: { id: string; name: string; color: string }[];
   parent_task_id: string | null;
@@ -1632,6 +1633,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                 <div role="group" aria-label="Your description, not saved" tabIndex={0} className={`${EDITOR_BOX} deft-editor select-text px-3 py-2 text-[14px]`}>
                   <NativeMentionContent html={unsavedDescription()} />
                 </div>
+                <button type="button" className="deft-btn deft-btn-ghost deft-btn-sm mt-2" onClick={discardDescription}>Discard</button>
               </div>
             )}
             {newComment.trim() && (
@@ -2222,6 +2224,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
             )}
             {!otherDescription && !writing.refusal && (writing.recovery || ['Description not yet saved', 'Description not saved. Try again before leaving.'].includes(saveNotice)) && (
               <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm mt-2" onClick={() => void flushDescription(true)}>Save description</button>
+            )}
+            {writing.refusal && (
+              <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm mt-2" onClick={() => void openTask()}>Retry</button>
             )}
             {!otherDescription && writing.dirty && (writing.refusal || writing.recovery) && (
               <button type="button" className="deft-btn deft-btn-ghost deft-btn-sm mt-2" onClick={discardDescription}>Discard</button>

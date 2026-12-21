@@ -1476,7 +1476,7 @@ test('description already saved by another tab needs no conflict or retry', asyn
   assert.equal(await page.evaluate(() => Object.keys(sessionStorage).some(key => key.includes('task-description'))), false);
 });
 
-test('description refused on a deleted project stays available without reopening advice or a retry', async (t) => {
+test('description refused on a deleted project stays available without an automatic retry', async (t) => {
   const error = 'This project has been deleted.';
   const { page } = await open(t, { at: AT_T4, refused: { 'PATCH /api/tasks/t4': { status: 409, body: { code: 'PROJECT_DELETED', error } } } });
   await typeAtEnd(page, ' Unsent.');
@@ -1490,6 +1490,14 @@ test('description refused on a deleted project stays available without reopening
   assert.equal(await descriptionOf(page).getAttribute('contenteditable'), 'false');
   assert.equal(await descriptionOf(page).isEditable(), false);
   await page.waitForTimeout(950);
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 1);
+  await works(page);
+  await page.evaluate(() => { (window as any).__deftTestData.tasks[0].project_deleted = false; });
+  await panelOf(page).getByRole('button', { name: 'Retry', exact: true }).click();
+  await panelOf(page).getByRole('button', { name: 'Save description' }).waitFor();
+  assert.equal(await descriptionOf(page).getAttribute('aria-readonly'), 'false');
+  assert.equal(await descriptionOf(page).isEditable(), true);
+  assert.match(await descriptionOf(page).textContent(), /Unsent/);
   assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 1);
 });
 
