@@ -199,6 +199,7 @@ mock.module('../src/lib/agent-channel.js', {
 
 const { dispatchAgentEmployeeTask } = await import('../src/lib/dispatch-agent-task.js');
 const { handleAgentEmployeeTask } = await import('../src/workers/handlers/agent-employee-task.js');
+const proposalBasis = await import('../src/lib/task-proposal-basis.js');
 
 function configureDispatchSelects() {
   const queue = [
@@ -952,7 +953,7 @@ describe('repeat task assignment vs job retry', () => {
         isTaskCommentTooLong: () => false,
         TASK_COMMENT_TOO_LONG_ERROR: 'too long',
         parseDueDate: () => null,
-        ...await import('../src/lib/task-proposal-basis.js'),
+        ...proposalBasis,
       };
 
       if (savedPath === 'workflow') {
@@ -2082,7 +2083,7 @@ describe('repeat task assignment vs job retry', () => {
         QUEUE_NAMES: { AGENT_JOBS: 'agent-jobs' },
         enqueue: async (_q: string, name: string) => { if (name === 'workflow-execute') counts.workflows += 1; },
         parseDueDate: () => null,
-        ...await import('../src/lib/task-proposal-basis.js'),
+        ...proposalBasis,
       };
 
       const humanUpdate = bind(humanUpdateSrc, scope, 'humanTaskUpdate');
