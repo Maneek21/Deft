@@ -133,6 +133,7 @@ export function presentMcpToolResult(
 ): ToolResult {
   if (profile !== 'hermes' || result.isError !== true) return result;
 
+  const waitingForDelivery = result.structuredContent?.code === 'MESSAGE_DELIVERY_PENDING';
   const message = result.content
     .map((item) => item.text)
     .filter(Boolean)
@@ -145,7 +146,9 @@ export function presentMcpToolResult(
       type: 'text',
       text: [
         `DEFT_TOOL_FAILED: ${message}`,
-        'This operation has no Deft-confirmed successful outcome. Do not claim success or retry the same tool with unchanged arguments.',
+        waitingForDelivery
+          ? 'No action was taken.'
+          : 'This operation has no Deft-confirmed successful outcome. Do not claim success or retry the same tool with unchanged arguments.',
       ].join('\n\n'),
     }],
     structuredContent: {
@@ -153,7 +156,7 @@ export function presentMcpToolResult(
       deft_status: 'failed',
       code: 'DEFT_TOOL_FAILED',
       message,
-      retryable: false,
+      retryable: waitingForDelivery,
       outcome_confirmed: false,
     },
   };

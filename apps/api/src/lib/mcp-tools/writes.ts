@@ -72,7 +72,7 @@ import { visibleTaskCondition } from '../task-visibility.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
 import { threadRootId } from '../thread-root.js';
 import { isPostMessagesOnly, postingOnlyWriteAllowedSql } from '../agent-posting-only.js';
-import { verifiedCitedMessage } from './cited-message.js';
+import { citedMessageError, verifiedCitedMessage } from './cited-message.js';
 import { agentMayActOnEventSql, currentEmployeeSpaceAuthoritySql } from '../agent-channel-authority.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG } from '../ensure-defty-membership.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
@@ -652,7 +652,7 @@ export async function taskCreate(
   const argsError = taskCreateArgsError(args);
   if (argsError) return errorResult(argsError);
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
-  if ('refusal' in cited) return errorResult(`task_create: ${cited.refusal}`);
+  if ('refusal' in cited) return citedMessageError(cited.refusal, 'task_create');
 
   const project = await projectForNewTask(ctx, args.project_id);
   if ('refusal' in project) return errorResult(project.refusal);
@@ -1135,7 +1135,7 @@ export async function taskUpdate(
   const updatePriorityError = taskPriorityError(args.patch.priority);
   if (updatePriorityError) return errorResult(`task_update: ${updatePriorityError}`);
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
-  if ('refusal' in cited) return errorResult(`task_update: ${cited.refusal}`);
+  if ('refusal' in cited) return citedMessageError(cited.refusal, 'task_update');
 
   if (!(await loadAccessibleTaskForEmployee(args.task_id, ctx))) {
     return errorResult(ctx.room ? 'Task not found' : `task_update: task ${args.task_id} not found`);
@@ -1280,7 +1280,7 @@ export async function messagePost(
   const postingOnlyRefusal = await postingOnlyTargetRefusal('message_post', args as Record<string, unknown>, ctx);
   if (postingOnlyRefusal) return errorResult(postingOnlyRefusal);
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
-  if ('refusal' in cited) return errorResult(`message_post: ${cited.refusal}`);
+  if ('refusal' in cited) return citedMessageError(cited.refusal, 'message_post');
 
   // Shared guard rails (storm detector for thread replies, active/deleted,
   // circuit breaker). The daily action cap was charged by dispatchTool.
@@ -1448,7 +1448,7 @@ export async function sendMessage(
   const postingOnlyRefusal = await postingOnlyTargetRefusal('send_message', args as Record<string, unknown>, ctx);
   if (postingOnlyRefusal) return errorResult(postingOnlyRefusal);
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
-  if ('refusal' in cited) return errorResult(`send_message: ${cited.refusal}`);
+  if ('refusal' in cited) return citedMessageError(cited.refusal, 'send_message');
 
   // Shared guard rails before any side effect (a DM space is created below):
   // storm detector for thread replies, active/deleted, circuit breaker. The

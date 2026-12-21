@@ -1,11 +1,20 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelEvents, agentEmployees, messages, spaceMembers } from '@deft/db/schema';
 import { db } from '../db.js';
+import { MESSAGE_DELIVERY_PENDING, pendingMessageDeliveryRefusal } from '../dispatch-agent-message.js';
 import { deftyConversationAudience, NOT_ONE_ROOM, type DeftyAudience } from '../defty-audience.js';
-import type { ToolContext } from './types.js';
+import { errorResult, type ToolContext, type ToolResult } from './types.js';
 
 export const CITED_MESSAGE_MISMATCH_ERROR = 'cited message is not the delivery being handled';
 export const CITED_MESSAGE_UNAVAILABLE_ERROR = 'source message is unavailable';
+
+export function citedMessageError(refusal: string, tool?: string): ToolResult {
+  const result = errorResult(tool ? `${tool}: ${refusal}` : refusal);
+  if (refusal === MESSAGE_DELIVERY_PENDING) {
+    result.structuredContent = { code: 'MESSAGE_DELIVERY_PENDING', retryable: true };
+  }
+  return result;
+}
 
 /**
  * The message whose delivery the call explicitly handles (a named request or
@@ -30,16 +39,16 @@ async function deliveredMessageId(
 }
 
 /**
- * The refusal for a call that cites a chat message while handling the
- * delivery of a different message, or null. A call that handles no delivery,
- * or a delivery that is not a message, may cite any message it can read.
+ * Refuse a citation of a different delivery, or one still on its way to
+ * this employee. Other readable messages remain valid citations.
  */
 export async function citedMessageRefusal(
   ctx: Pick<ToolContext, 'org_id' | 'employee_id' | 'channel_event_id' | 'channel_event_inferred'>,
   messageId: string,
 ): Promise<string | null> {
   const delivered = await deliveredMessageId(ctx);
-  return !delivered || delivered.id === messageId ? null : CITED_MESSAGE_MISMATCH_ERROR;
+  if (delivered) return delivered.id === messageId ? null : CITED_MESSAGE_MISMATCH_ERROR;
+  return pendingMessageDeliveryRefusal(ctx.org_id, ctx.employee_id, messageId);
 }
 
 /** Whether a live message of this org sits in a room the employee's user is a member of. */
@@ -91,6 +100,10 @@ export async function verifiedCitedMessage(
     .limit(1);
   if (!employee?.user_id || !(await employeeCanReadCitedMessage(ctx.org_id, employee.user_id, messageId))) {
     return { refusal: CITED_MESSAGE_UNAVAILABLE_ERROR };
+  }
+  if (!delivered) {
+    const refusal = await pendingMessageDeliveryRefusal(ctx.org_id, ctx.employee_id, messageId);
+    if (refusal) return { refusal };
   }
   return { messageId, deliveredId: delivered ? messageId : null };
 }
