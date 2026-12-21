@@ -30,6 +30,7 @@ export const PROTECTED_AGENT_ROUTES: Operation[] = [
   { route: `POST ${A}/:id/action-budget/reset`, run: (t, call) => call('POST', `${A}/${t.employeeId}/action-budget/reset`, {}) },
   { route: `POST ${A}/:id/reassign-trigger`, run: (t, call) => call('POST', `${A}/${t.employeeId}/reassign-trigger`, { trigger_kind: 'member.joined', skill_id: t.skillId }) },
   { route: `POST ${A}/:id/pause`, run: (t, call) => call('POST', `${A}/${t.employeeId}/pause`, {}) },
+  { route: `POST ${A}/:id/take-over`, run: (t, call) => call('POST', `${A}/${t.employeeId}/take-over`, {}) },
   { route: `POST ${A}/:id/resume`, run: (t, call) => call('POST', `${A}/${t.employeeId}/resume`, {}) },
   { route: `POST ${A}/:id/channel-events/:eventId/retry`, run: (t, call) => call('POST', `${A}/${t.employeeId}/channel-events/${t.failedEventId}/retry`, {}) },
   { route: `POST ${A}/:id/channel-events/:eventId/cancel`, run: (t, call) => call('POST', `${A}/${t.employeeId}/channel-events/${t.pendingEventId}/cancel`, {}) },

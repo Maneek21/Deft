@@ -81,6 +81,7 @@ import { loadAgentActivity, readableEventTextIds, readableRecordIds, sessionTurn
 import { describeAgentRuntimeRecovery } from '../lib/agent-runtime-recovery.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
+import { agentsWhoseOwnerLeft, takeOverAgent } from '../lib/agent-ownership.js';
 import { closeStoppedAgentWorkInTx, countRequestsStoppedBy, finishStoppedAgentWork, lockClaimedAgentWorkInTx, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { generateReceipt } from '../lib/receipts.js';
 import { invalidatePlatformContextCacheFor } from '../lib/mcp-tools/context.js';
@@ -181,9 +182,11 @@ agentEmployeeRoutes.get('/', async (c) => {
       // Whether the fleet page shows Pause, Resume and Delete to this viewer.
       .then(async (rows) => {
         const ownerOnly = rows.length > 0 ? await ownerOnlyAgentUsers(user.org_id) : new Set<string>();
+        const ownerLeft = await agentsWhoseOwnerLeft(user.org_id, rows);
         return rows.map((row) => ({
           ...employeeForViewer(row, user),
           management: managementFor(user.role, ownerOnly.has(row.user_id)),
+          owner_left: ownerLeft.has(row.id),
           access_profile: describeAgentOperatorProfile(row),
         }));
       });
@@ -607,6 +610,7 @@ agentEmployeeRoutes.get('/:id', async (c) => {
     return c.json({
       ...employeeForViewer(employee, user),
       management,
+      owner_left: (await agentsWhoseOwnerLeft(user.org_id, [employee])).has(employee.id),
       access_profile: describeAgentOperatorProfile(employee),
     });
   } catch (err) {
@@ -2977,6 +2981,28 @@ agentEmployeeRoutes.post('/:id/resume', async (c) => {
   } catch (err) {
     console.error('Failed to resume agent employee:');
     return c.json({ error: 'Failed to resume agent employee', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
+// ═══ TAKE OVER ═══
+
+// An owner or admin becomes the owner of an agent whose owner has left. It
+// stays paused, with no key, until they resume it and make a new one.
+agentEmployeeRoutes.post('/:id/take-over', async (c) => {
+  try {
+    const authorizationError = await requireOwnerOrAdmin(c);
+    if (authorizationError) return authorizationError;
+    const user = c.get('user');
+    const managed = await takeOverAgent({ userId: user.id, orgId: user.org_id }, c.req.param('id'));
+    if (!managed.ok) return managementRefused(c, managed);
+    if (!managed.value.taken) {
+      return c.json({ error: 'Its owner is still in this workspace', code: 'OWNER_ACTIVE' }, 409);
+    }
+    await finishDriveLosses(managed.value.documentLosses);
+    return c.json({ success: true, is_active: false, rooms_left: managed.value.roomsLeft });
+  } catch (err) {
+    console.error('Failed to take over agent employee:');
+    return c.json({ error: 'Failed to take over agent employee', code: 'INTERNAL_ERROR' }, 500);
   }
 });
 

@@ -143,8 +143,11 @@ type OffboardingPreview = {
     teams: Array<{ id: string; name: string; handle: string; role: string }>;
     groups: Array<{ id: string; name: string; handle: string }>;
     secondary_task_assignments: number;
+    /** The agents they own, which pause. */
+    agents?: Array<{ id: string; name: string }>;
     active_mcp_tokens: number;
     active_api_keys: number;
+    active_channel_keys?: number;
     active_oauth_grants: number;
   };
   needs_reassignment: {
@@ -175,6 +178,18 @@ const HIDDEN_ROOM_LABELS: Record<string, [string, string]> = {
   agent_conversation: ['agent conversation', 'agent conversations'],
   public: ['archived room', 'archived rooms'],
 };
+
+/** Every key that stops working: theirs, their agents', and those they made for other agents. The API counts each once. */
+function endingKeyCount({ revoke_now: keys }: OffboardingPreview): number {
+  return keys.active_mcp_tokens + keys.active_api_keys + (keys.active_channel_keys ?? 0);
+}
+
+function stoppingAgentsText(agents: Array<{ name: string }>): string {
+  const names = new Intl.ListFormat('en', { type: 'conjunction' }).format(agents.map((agent) => agent.name));
+  return agents.length === 1
+    ? `Their agent stops: ${names}. You can take it over from the agents list.`
+    : `Their agents stop: ${names}. You can take them over from the agents list.`;
+}
 
 /** Counts of what the viewer cannot open: the preview never names those rooms or tasks. */
 function hiddenOffboardingSummary(preview: OffboardingPreview): string | null {
@@ -1218,8 +1233,13 @@ export default function MembersPage() {
                                   </p>
                                 )}
                                 <div className="rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--card-bg)', color: 'var(--on-surface-variant)' }}>
-                                  Also revokes {offboardingPreview.counts.active_mcp_tokens} MCP token(s), {offboardingPreview.counts.active_api_keys} API key(s), {offboardingPreview.counts.active_oauth_grants} app grant(s), and {offboardingPreview.counts.secondary_task_assignments} secondary task assignment(s).
+                                  Also revokes {endingKeyCount(offboardingPreview)} key(s), {offboardingPreview.counts.active_oauth_grants} app grant(s), and {offboardingPreview.counts.secondary_task_assignments} secondary task assignment(s).
                                 </div>
+                                {(offboardingPreview.revoke_now.agents ?? []).length > 0 && (
+                                  <p data-testid="offboarding-agents" className="rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--status-review-bg)', color: 'var(--status-review-fg)' }}>
+                                    {stoppingAgentsText(offboardingPreview.revoke_now.agents!)}
+                                  </p>
+                                )}
                                 {(offboardingHandoffCount > 0 || offboardingHasDrive || offboardingChannelOnly) && (
                                   <div className="grid grid-cols-[minmax(0,1fr)] gap-2 rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--status-review-bg)', color: 'var(--status-review-fg)' }}>
                                     {offboardingHandoffCount > 0 && (

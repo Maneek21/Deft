@@ -18,13 +18,15 @@ import { isProtectedMembership } from './membership-guard.js';
  *
  * THE CHOKE POINT. Every such write runs inside `manageAgent(...)`'s `work`
  * callback, on the transaction it is handed:
- *   1. the agent's account row, then its membership row, are locked FOR NO
- *      KEY UPDATE on that transaction's own connection (the order a role
- *      change takes, so a promotion waits for the write or the write waits
- *      for the promotion; never both, never a second pooled connection);
+ *   1. the caller's account row is locked FOR KEY SHARE, so they cannot be
+ *      removed meanwhile; then the agent's account row and its membership row
+ *      FOR NO KEY UPDATE, all on that transaction's own connection (the order
+ *      a role change takes, so a promotion waits for the write or the write
+ *      waits for the promotion; never both, never a second pooled connection);
  *   2. whether the agent is protected is read under those locks (current
  *      role, or org_member_privilege_history);
- *   3. a protected agent is refused unless the caller is the active owner;
+ *   3. a caller who is no longer an active member is refused, and a protected
+ *      agent is refused unless the caller is the active owner;
  *   4. `work(tx, agent)` runs; it must use `tx` only. Using the global `db`
  *      inside it would take a second pooled connection while this one is
  *      held (round 8's deadlock), and test/protected-agent-writers.test.ts
@@ -65,18 +67,24 @@ export async function authorizeAgentManagement(tx: AgentManagementTx, actor: Man
   const [employee] = await tx.select({ id: agentEmployees.id, user_id: agentEmployees.user_id }).from(agentEmployees)
     .where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, actor.orgId))).limit(1);
   if (!employee) throw new Refused({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
-  if (!employee.user_id) return { employeeId: employee.id, userId: null, protected: false };
 
-  // Same order as a role change (membership-guard lockMembership): account, then membership.
-  await tx.select({ id: users.id }).from(users).where(eq(users.id, employee.user_id)).for('no key update');
-  const [membership] = await tx.select({ role: orgMembers.role }).from(orgMembers)
-    .where(and(eq(orgMembers.org_id, actor.orgId), eq(orgMembers.user_id, employee.user_id))).for('no key update');
-  const isProtected = membership ? await isProtectedMembership(tx, actor.orgId, employee.user_id, membership.role) : false;
-  if (isProtected) {
-    const [acting] = await tx.select({ role: orgMembers.role }).from(orgMembers)
-      .where(and(eq(orgMembers.org_id, actor.orgId), eq(orgMembers.user_id, actor.userId), eq(orgMembers.is_active, true))).limit(1);
-    if (acting?.role !== 'owner') throw new Refused({ status: 403, error: PROTECTED_AGENT_REFUSAL, code: 'FORBIDDEN' });
+  // The caller's account first: removing them holds it, and then takes the
+  // agents they own (lib/agent-ownership.ts), so a key they ask for at that
+  // moment is made before the removal and ends with it, or is refused below.
+  await tx.select({ id: users.id }).from(users).where(eq(users.id, actor.userId)).for('key share');
+  let isProtected = false;
+  if (employee.user_id) {
+    // Same order as a role change (membership-guard lockMembership): account, then membership.
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, employee.user_id)).for('no key update');
+    const [membership] = await tx.select({ role: orgMembers.role }).from(orgMembers)
+      .where(and(eq(orgMembers.org_id, actor.orgId), eq(orgMembers.user_id, employee.user_id))).for('no key update');
+    isProtected = membership ? await isProtectedMembership(tx, actor.orgId, employee.user_id, membership.role) : false;
   }
+  // Read last, so a demotion or a removal that landed while this waited counts.
+  const [acting] = await tx.select({ role: orgMembers.role }).from(orgMembers)
+    .where(and(eq(orgMembers.org_id, actor.orgId), eq(orgMembers.user_id, actor.userId), eq(orgMembers.is_active, true))).limit(1);
+  if (!acting) throw new Refused({ status: 403, error: 'Only owners or admins can manage agent employees', code: 'FORBIDDEN' });
+  if (isProtected && acting.role !== 'owner') throw new Refused({ status: 403, error: PROTECTED_AGENT_REFUSAL, code: 'FORBIDDEN' });
   return { employeeId: employee.id, userId: employee.user_id, protected: isProtected };
 }
 

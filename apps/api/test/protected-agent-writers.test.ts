@@ -57,10 +57,16 @@ const NOT_MANAGEMENT: Record<string, { n: number; why: string }> = {
   // Creating a new agent: a new agent is never owner or admin.
   'routes/agent-employees.ts|POST /|insert agent_employees': { n: 1, why: 'creates a new member-level agent' },
   // Removing a member through Members: the membership locked path decides first.
-  'routes/members.ts|function endWorkspaceAccess|update mcp_tokens': { n: 2, why: 'removal, after authorizeMembershipOperation under lockMembership (lib/membership-guard.ts)' },
-  'routes/members.ts|function endWorkspaceAccess|update api_keys': { n: 2, why: 'removal, after authorizeMembershipOperation under lockMembership (lib/membership-guard.ts)' },
-  'routes/members.ts|function endWorkspaceAccess|update agent_channel_tokens': { n: 1, why: 'removal, after authorizeMembershipOperation under lockMembership (lib/membership-guard.ts)' },
-  'routes/members.ts|function endWorkspaceAccess|update agent_employees': { n: 1, why: 'removal, after authorizeMembershipOperation under lockMembership (lib/membership-guard.ts)' },
+  'routes/members.ts|function endWorkspaceAccess|update mcp_tokens': { n: 1, why: 'removal, after authorizeMembershipOperation under lockMembership (lib/membership-guard.ts)' },
+  'routes/members.ts|function endWorkspaceAccess|update api_keys': { n: 1, why: 'removal, after authorizeMembershipOperation under lockMembership (lib/membership-guard.ts)' },
+  // The same removal, for the agents the person owns and the keys they made. It takes the locks of the choke point itself.
+  'lib/agent-ownership.ts|function endAgentsOfDepartedInTx|update mcp_tokens': { n: 1, why: 'only called by endWorkspaceAccess (routes/members.ts) on its transaction' },
+  'lib/agent-ownership.ts|function endAgentsOfDepartedInTx|update agent_channel_tokens': { n: 1, why: 'only called by endWorkspaceAccess (routes/members.ts) on its transaction' },
+  'lib/agent-ownership.ts|function stopAgentsInTx|update mcp_tokens': { n: 1, why: 'helper; both callers (a removal, and taking over inside the choke point) run it under the locks of the agent on their transaction' },
+  'lib/agent-ownership.ts|function stopAgentsInTx|update api_keys': { n: 1, why: 'helper; both callers (a removal, and taking over inside the choke point) run it under the locks of the agent on their transaction' },
+  'lib/agent-ownership.ts|function stopAgentsInTx|update agent_channel_tokens': { n: 1, why: 'helper; both callers (a removal, and taking over inside the choke point) run it under the locks of the agent on their transaction' },
+  'lib/agent-ownership.ts|function stopAgentsInTx|update agent_webhooks': { n: 1, why: 'helper; both callers (a removal, and taking over inside the choke point) run it under the locks of the agent on their transaction' },
+  'lib/agent-ownership.ts|function stopAgentsInTx|update agent_employees': { n: 1, why: 'helper; both callers (a removal, and taking over inside the choke point) run it under the locks of the agent on their transaction' },
   // Waking and authority tables (agent_channel_events, agent_certification_challenges, agent_employee_skills).
   'lib/agent-channel.ts|function publishAgentChannelEvent|insert agent_channel_events': { n: 1, why: 'the event publisher; its operator-facing callers (channel-test, certification) are inside the choke point, the rest are workspace activity (mentions, assignments, triggers)' },
   'lib/agent-channel.ts|function listPendingChannelEvents|update agent_channel_events': { n: 1, why: 'the agent claiming its own events over its channel key' },

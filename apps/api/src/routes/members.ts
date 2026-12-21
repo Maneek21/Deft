@@ -13,7 +13,6 @@ import {
   spaceMembers,
   agentEmployees,
   agentChannelConnections,
-  agentChannelTokens,
   mcpTokens,
   invites,
   apiKeys,
@@ -46,6 +45,7 @@ import { userTwoStep } from '@deft/db/two-step';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
 import { lockRoomAccessChange } from '../lib/room-access-lock.js';
 import { closeStoppedAgentWorkInTx, finishStoppedAgentWork, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
+import { endAgentsOfDepartedInTx, previewDepartureOfAgents } from '../lib/agent-ownership.js';
 import { applyAccessLossInTx, finishAccessLoss, type PendingAccessLoss } from '../lib/document-access-change.js';
 import { emitDocumentAccessChanged } from '../lib/document-access-events.js';
 import {
@@ -233,21 +233,9 @@ async function endWorkspaceAccess(
   // What they asked an agent, before the agents' own rows below: an
   // acknowledgement takes its event and then the agent's row.
   stoppedWork.push(await closeStoppedAgentWorkInTx(tx, { orgId, askerId: memberId }));
-  // An agent's own credentials are keyed by the employee, not the user: a
-  // removed agent stops working too, and is paused.
-  const employees = await tx.select({ id: agentEmployees.id }).from(agentEmployees)
-    .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.user_id, memberId)));
-  if (employees.length) {
-    const employeeIds = employees.map((employee) => employee.id);
-    await tx.update(mcpTokens).set({ revoked_at: revokedAt, updated_at: revokedAt })
-      .where(and(eq(mcpTokens.org_id, orgId), inArray(mcpTokens.agent_employee_id, employeeIds), sql`${mcpTokens.revoked_at} IS NULL`));
-    await tx.update(apiKeys).set({ is_active: false, updated_at: revokedAt })
-      .where(and(eq(apiKeys.org_id, orgId), inArray(apiKeys.agent_employee_id, employeeIds), eq(apiKeys.is_active, true)));
-    await tx.update(agentChannelTokens).set({ is_active: false, revoked_at: revokedAt })
-      .where(and(eq(agentChannelTokens.org_id, orgId), inArray(agentChannelTokens.agent_employee_id, employeeIds), eq(agentChannelTokens.is_active, true)));
-    await tx.update(agentEmployees).set({ is_active: false })
-      .where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployees.id, employeeIds)));
-  }
+  // The agents they own stop, and so does a removed agent itself
+  // (lib/agent-ownership.ts).
+  documentLosses.push(...await endAgentsOfDepartedInTx(tx, orgId, memberId, revokedAt));
   // DFX2: every room went with the workspace; their pending assistant
   // actions from rooms close with a reason, committed with the removal.
   for (const id of await closeLostRoomActionsInTx(tx, { orgId, requesterId: memberId })) closedActions.push(id);
@@ -536,8 +524,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
     secondaryTaskRows,
     ledProjects,
     ledTeams,
-    mcpRows,
-    apiRows,
+    departing,
     oauthRows,
     spaceCountRows,
     teamCountRows,
@@ -621,12 +608,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
       .where(and(eq(teams.org_id, orgId), eq(teams.lead_user_id, memberId), eq(teams.is_archived, false)))
       .orderBy(teams.name)
       .limit(12),
-    db.select({ count: sql<number>`count(*)::int` })
-      .from(mcpTokens)
-      .where(and(eq(mcpTokens.org_id, orgId), eq(mcpTokens.user_id, memberId), sql`${mcpTokens.revoked_at} IS NULL`)),
-    db.select({ count: sql<number>`count(*)::int` })
-      .from(apiKeys)
-      .where(and(eq(apiKeys.org_id, orgId), eq(apiKeys.created_by, memberId), eq(apiKeys.is_active, true))),
+    previewDepartureOfAgents(orgId, memberId),
     db.select({ count: sql<number>`count(*)::int` })
       .from(oauthGrants)
       .where(and(eq(oauthGrants.org_id, orgId), eq(oauthGrants.user_id, memberId), sql`${oauthGrants.revoked_at} IS NULL`)),
@@ -697,8 +679,11 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
       teams: teamRows,
       groups: groupRows,
       secondary_task_assignments: Number(secondaryTaskRows[0]?.count ?? 0),
-      active_mcp_tokens: Number(mcpRows[0]?.count ?? 0),
-      active_api_keys: Number(apiRows[0]?.count ?? 0),
+      // The agents they own, which pause, and every key that ends: theirs, those agents', and those they made for other agents.
+      agents: departing.agents,
+      active_mcp_tokens: departing.mcpTokens,
+      active_api_keys: departing.apiKeys,
+      active_channel_keys: departing.channelKeys,
       active_oauth_grants: Number(oauthRows[0]?.count ?? 0),
     },
     needs_reassignment: {
@@ -716,8 +701,9 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
       secondary_task_assignments: Number(secondaryTaskRows[0]?.count ?? 0),
       led_projects: Number(ledProjectCountRows[0]?.count ?? 0),
       led_teams: Number(ledTeamCountRows[0]?.count ?? 0),
-      active_mcp_tokens: Number(mcpRows[0]?.count ?? 0),
-      active_api_keys: Number(apiRows[0]?.count ?? 0),
+      active_mcp_tokens: departing.mcpTokens,
+      active_api_keys: departing.apiKeys,
+      active_channel_keys: departing.channelKeys,
       active_oauth_grants: Number(oauthRows[0]?.count ?? 0),
     },
   };

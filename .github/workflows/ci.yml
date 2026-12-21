@@ -537,6 +537,7 @@ jobs:
           src/lib/calendar-event-readonly-mounted.test.ts
           src/lib/two-step-recovery-mounted.test.ts
           src/lib/agent-management-mounted.test.ts
+          src/lib/agent-owner-left-mounted.test.ts
           src/lib/task-references.test.ts
           src/components/task-reference-item.test.tsx
           src/lib/p6-guest-limits-mounted.test.ts
