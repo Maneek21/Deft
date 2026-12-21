@@ -52,6 +52,7 @@ import {
 } from '../lib/mcp-tools/index.js';
 import { errorResult, type ToolContext, type ToolResult } from '../lib/mcp-tools/types.js';
 import { loadRoomReads, REQUEST_HEADER, roomLookupRefusal } from '../lib/mcp-tools/room-reads.js';
+import { guardStoppedRequestMcpCall } from '../lib/mcp-tools/stopped-request-guard.js';
 import { discoverPersonalInstalledTools, executePersonalInstalledTool } from '../lib/mcp-tools/installed-apps.js';
 import {
   HUMAN_TOOLS,
@@ -1081,6 +1082,17 @@ mcpServerV1Routes.post('/', async (c) => {
           ? args.task_id
           : undefined,
       );
+      const namedEventId = c.req.header(REQUEST_HEADER);
+      const isWriteTool = Boolean(WRITE_TOOLS[canonicalToolName]) || APP_WRITING_TOOLS.has(canonicalToolName);
+      const requestGuard = await guardStoppedRequestMcpCall({
+        orgId: resolved.org_id,
+        employeeId: employee.employee_id,
+        canonicalToolName,
+        isWriteTool,
+        args,
+        namedEventId,
+        correlatedEventId: runtimeCorrelation?.channel_event_id,
+      });
       const boundArgs = { ...args, caller_employee_slug: employee.slug };
       const ctx: ToolContext = {
         org_id: resolved.org_id,
@@ -1089,8 +1101,9 @@ mcpServerV1Routes.post('/', async (c) => {
         trust_level: employee.trust_level,
         token_id: resolved.token_id,
         scopes: resolved.scopes ?? [],
-        named_event_id: c.req.header(REQUEST_HEADER),
+        named_event_id: namedEventId,
         ...(runtimeCorrelation ?? {}),
+        ...(requestGuard.channelEventId ? { channel_event_id: requestGuard.channelEventId } : {}),
       };
       const knownTool = Boolean(ALL_TOOLS[canonicalToolName]);
       const result = await dispatchTool(toolName, boundArgs, ctx, {
@@ -1330,7 +1343,10 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
   }
 
   // 4. Tool dispatch — unknown tool => MCP-level error content (isError)
+  const namedEventId = c.req.header(REQUEST_HEADER);
+  const isWriteTool = Boolean(WRITE_TOOLS[canonicalToolName]) || APP_WRITING_TOOLS.has(canonicalToolName);
   let runtimeCorrelation: Awaited<ReturnType<typeof getActiveAgentChannelRuntimeCorrelation>>;
+  let requestGuard: Awaited<ReturnType<typeof guardStoppedRequestMcpCall>>;
   try {
     runtimeCorrelation = await getActiveAgentChannelRuntimeCorrelation(
       resolved.org_id,
@@ -1339,6 +1355,15 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
         ? args.task_id
         : undefined,
     );
+    requestGuard = await guardStoppedRequestMcpCall({
+      orgId: resolved.org_id,
+      employeeId: employee.employee_id,
+      canonicalToolName,
+      isWriteTool,
+      args,
+      namedEventId,
+      correlatedEventId: runtimeCorrelation?.channel_event_id,
+    });
   } catch (error) {
     if (error instanceof McpAuthError) return errorResponse(c, error.status, error.code, error.message);
     throw error;
@@ -1350,8 +1375,9 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
     trust_level: employee.trust_level,
     token_id: resolved.token_id,
     scopes: resolved.scopes ?? [],
-    named_event_id: c.req.header(REQUEST_HEADER),
+    named_event_id: namedEventId,
     ...(runtimeCorrelation ?? {}),
+    ...(requestGuard.channelEventId ? { channel_event_id: requestGuard.channelEventId } : {}),
   };
 
   const result = await dispatchTool(toolName, { ...args, caller_employee_slug: employee.slug }, ctx, {

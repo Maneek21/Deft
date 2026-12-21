@@ -1153,7 +1153,9 @@ export async function executeMessagePost(
     const messageId = crypto.randomUUID();
     const inserted = await db.execute(sql`insert into messages (id, org_id, space_id, user_id, content, parent_id)
       select ${messageId}, ${ctx.org_id}, ${args.space_id}, ${shadowUserId}, ${args.content}, ${parentId}
-      where ${postingOnlyWriteAllowedSql(sql`${ctx.org_id}`, sql`${ctx.employee_id}`, sql`${args.space_id}`)}
+      where ${currentEmployeeSpaceAuthoritySql(sql`${ctx.org_id}`, sql`${ctx.employee_id}`, sql`${args.space_id}`)}
+        and ${ctx.channel_event_id ? agentMayActOnEventSql(sql`${ctx.channel_event_id}`) : sql`true`}
+        and ${postingOnlyWriteAllowedSql(sql`${ctx.org_id}`, sql`${ctx.employee_id}`, sql`${args.space_id}`)}
       returning id`);
     const insertedRows = Array.isArray(inserted) ? inserted : (inserted as { rows?: unknown[] }).rows ?? [];
     if (insertedRows.length === 0) {

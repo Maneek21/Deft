@@ -85,7 +85,8 @@ import { personalProgramOf } from '../lib/agent-personal-program.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
 import { agentsWhoseOwnerLeft, takeOverAgent } from '../lib/agent-ownership.js';
-import { closeStoppedAgentWorkInTx, countRequestsStoppedBy, finishStoppedAgentWork, lockClaimedAgentWorkInTx, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
+import { closeStoppedAgentWorkInTx, countRequestsStoppedBy, finishStoppedAgentWork, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
+import { ASKER_LOST_ACCESS_REASON, askerAuthoritySql } from '../lib/agent-channel-authority.js';
 import { generateReceipt } from '../lib/receipts.js';
 import { invalidatePlatformContextCacheFor } from '../lib/mcp-tools/context.js';
 import { isDraftTextAction, receiptForViewer, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from '../lib/document-draft-params.js';
@@ -3095,6 +3096,9 @@ agentEmployeeRoutes.post('/:id/channel-events/:eventId/retry', async (c) => {
   if (event.status !== 'failed' && event.status !== 'cancelled') {
     return c.json({ error: 'Only failed or cancelled deliveries can be retried', code: 'INVALID_STATE' }, 409);
   }
+  if (event.status === 'cancelled' && event.error === ASKER_LOST_ACCESS_REASON) {
+    return c.json({ error: 'Stopped requests cannot be sent again', code: 'STOPPED_REQUEST' }, 409);
+  }
 
   // Re-delivering an event wakes the agent: the choke point decides.
   const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, (tx) => tx.update(agentChannelEvents).set({
@@ -3118,11 +3122,13 @@ agentEmployeeRoutes.post('/:id/channel-events/:eventId/retry', async (c) => {
     eq(agentChannelEvents.agent_employee_id, id),
     eq(agentChannelEvents.org_id, user.org_id),
     or(eq(agentChannelEvents.status, 'failed'), eq(agentChannelEvents.status, 'cancelled')),
+    sql`NOT (${agentChannelEvents.status} = 'cancelled' AND ${agentChannelEvents.error} IS NOT DISTINCT FROM ${ASKER_LOST_ACCESS_REASON})`,
+    askerAuthoritySql(agentChannelEvents.id),
   )).returning());
   if (!managed.ok) return managementRefused(c, managed);
   const [updated] = managed.value;
   if (!updated) {
-    return c.json({ error: 'Delivery state changed before it could be retried', code: 'INVALID_STATE' }, 409);
+    return c.json({ error: 'This request cannot be sent again', code: 'INVALID_STATE' }, 409);
   }
   return c.json({ event: updated });
 });
@@ -4465,12 +4471,12 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
     }>>>;
     try {
       managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx) => {
-        await lockClaimedAgentWorkInTx(tx, user.org_id, id);
         const [current] = await tx
           .select()
           .from(agentEmployees)
           .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.is_deleted, false)))
-          .limit(1);
+          .limit(1)
+          .for('no key update');
         if (!current) {
           refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
         }

@@ -34,9 +34,9 @@ import { db } from './db.js';
 import { actionRequesterIdSql } from './agent-action-requester.js';
 import { ASKER_LOST_ACCESS_REASON } from './agent-channel-authority.js';
 import { closedPendingActionParams, finishClosedModuleAction } from './agent-approval-resolver.js';
-import { resolveAttentionBySource } from './attention.js';
-import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION } from './document-comments.js';
-import { DOCUMENT_EDIT_ACTION, syncSuggestionWithAction } from './document-suggestions.js';
+import { resolveAttentionBySources } from './attention.js';
+import { clearPendingCommentsInTx, COMMENT_ON_DOCUMENT_ACTION } from './document-comments.js';
+import { DOCUMENT_EDIT_ACTION, syncSuggestionsWithActions } from './document-suggestions.js';
 import { DOCUMENT_DRAFT_ACTION, isDraftTextAction, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from './document-draft-params.js';
 import { EXTERNAL_DECISION_ACTION } from './external-decisions.js';
 import { canonicalDeftyActionSql, MODULE_GOVERNED_WRITE_ACTION_NAMES, requesterKeepsSourceRoomsSql } from './module-action-visibility.js';
@@ -48,7 +48,9 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export const LOST_ROOM_CANCEL_REASON = 'Cancelled: the person who asked no longer has access to the conversation this came from';
 /** An outside agent's proposal whose chat message was deleted: nobody can see or decide it any more. */
 export const DELETED_MESSAGE_REASON = 'Stopped: the message this came from was deleted';
-type ClosedActionReason = typeof LOST_ROOM_CANCEL_REASON | typeof ASKER_LOST_ACCESS_REASON | typeof DELETED_MESSAGE_REASON;
+/** A proposal linked to a pre-version request with no recorded requester, closed quietly. */
+export const UNKNOWN_ASKER_REASON = 'Closed: the original requester is unknown';
+type ClosedActionReason = typeof LOST_ROOM_CANCEL_REASON | typeof ASKER_LOST_ACCESS_REASON | typeof DELETED_MESSAGE_REASON | typeof UNKNOWN_ASKER_REASON;
 /** Attention items of a closed action resolve with this. */
 export const LOST_ROOM_ATTENTION_RESOLUTION = 'source_room_access_lost';
 
@@ -116,31 +118,67 @@ export async function closePendingActionsInTx(tx: Tx, orgId: string, rows: Reado
     actions: rows.map((row) => ({ id: row.id, params: row.params })),
     reason,
   }, tx);
-  const closed: string[] = [];
+
+  const now = new Date();
+  const plainIds: string[] = [];
+  const draftIds: string[] = [];
+  const customRows: Array<{ row: typeof agentActions.$inferSelect; scrubbed: ReturnType<typeof closedPendingActionParams> }> = [];
   for (const row of rows) {
     const scrubbed = closedPendingActionParams(row, LOST_ROOM_ATTENTION_RESOLUTION);
+    if (scrubbed || row.action === EXTERNAL_DECISION_ACTION) {
+      customRows.push({ row, scrubbed });
+    } else if (row.action === DOCUMENT_DRAFT_ACTION) {
+      draftIds.push(row.id);
+    } else {
+      plainIds.push(row.id);
+    }
+  }
+
+  const closedSet = new Set<string>();
+  if (plainIds.length > 0) {
+    const updated = await tx.update(agentActions)
+      .set({ approval_status: 'expired', error: reason, updated_at: now })
+      .where(and(inArray(agentActions.id, plainIds), eq(agentActions.org_id, orgId), eq(agentActions.approval_status, 'pending')))
+      .returning({ id: agentActions.id });
+    for (const done of updated) closedSet.add(done.id);
+  }
+  if (draftIds.length > 0) {
+    // A cancelled document draft keeps no title or Markdown.
+    const updated = await tx.update(agentActions)
+      .set({ approval_status: 'expired', error: reason, updated_at: now, params: settledDocumentDraftParamsSql() })
+      .where(and(inArray(agentActions.id, draftIds), eq(agentActions.org_id, orgId), eq(agentActions.approval_status, 'pending')))
+      .returning({ id: agentActions.id });
+    for (const done of updated) closedSet.add(done.id);
+  }
+  for (const { row, scrubbed } of customRows) {
     const [done] = await tx.update(agentActions)
       .set({
         approval_status: 'expired',
         error: reason,
-        updated_at: new Date(),
+        updated_at: now,
         ...(row.action === EXTERNAL_DECISION_ACTION ? { result: expiredDecisionResult(row.result, reason) } : {}),
-        ...(scrubbed ? { params: scrubbed, result: null, before_state: null, after_state: null, executed_at: new Date() } : {}),
-        // A cancelled document draft keeps no title or Markdown (M7 fix round 1, I3).
+        ...(scrubbed ? { params: scrubbed, result: null, before_state: null, after_state: null, executed_at: now } : {}),
         ...(row.action === DOCUMENT_DRAFT_ACTION ? { params: settledDocumentDraftParamsSql() } : {}),
       })
       .where(and(eq(agentActions.id, row.id), eq(agentActions.org_id, row.org_id), eq(agentActions.approval_status, 'pending')))
       .returning({ id: agentActions.id });
-    if (!done) continue;
-    // A document edit suggestion closes with its action (lib/document-suggestions.ts).
-    if (row.action === DOCUMENT_EDIT_ACTION) await syncSuggestionWithAction(tx, row.id, 'cancelled');
-    // A proposed comment that was never shown keeps no text.
-    if (row.action === COMMENT_ON_DOCUMENT_ACTION) await clearPendingCommentInTx(tx, row.org_id, row.id);
-    // A cancelled document draft's approval items name nothing, in this commit (M7 fix round 3, I3).
-    if (isDraftTextAction(row.action)) await scrubDocumentDraftItems(tx, [row.id]);
-    closed.push(done.id);
+    if (done) closedSet.add(done.id);
   }
-  return closed;
+
+  if (closedSet.size === 0) return [];
+  const closedEditIds: string[] = [];
+  const closedCommentIds: string[] = [];
+  const closedDraftTextIds: string[] = [];
+  for (const row of rows) {
+    if (!closedSet.has(row.id)) continue;
+    if (row.action === DOCUMENT_EDIT_ACTION) closedEditIds.push(row.id);
+    if (row.action === COMMENT_ON_DOCUMENT_ACTION) closedCommentIds.push(row.id);
+    if (isDraftTextAction(row.action)) closedDraftTextIds.push(row.id);
+  }
+  if (closedEditIds.length > 0) await syncSuggestionsWithActions(tx, closedEditIds, 'cancelled');
+  if (closedCommentIds.length > 0) await clearPendingCommentsInTx(tx, orgId, closedCommentIds);
+  if (closedDraftTextIds.length > 0) await scrubDocumentDraftItems(tx, closedDraftTextIds);
+  return [...closedSet];
 }
 
 /** A decision an outside system asked for, closed before anyone made it. */
@@ -165,10 +203,17 @@ export async function finishLostRoomCancellations(orgId: string, ids: readonly s
   try {
     const rows = await db.select().from(agentActions)
       .where(and(eq(agentActions.org_id, orgId), inArray(agentActions.id, [...ids])));
+    const nonModuleIds: string[] = [];
     for (const row of rows) {
       if (await finishClosedModuleAction(row)) continue;
-      await resolveAttentionBySource({
-        orgId: row.org_id, sourceType: 'agent_action', sourceId: row.id, resolution: LOST_ROOM_ATTENTION_RESOLUTION,
+      nonModuleIds.push(row.id);
+    }
+    if (nonModuleIds.length > 0) {
+      await resolveAttentionBySources({
+        orgId,
+        sourceType: 'agent_action',
+        sourceIds: nonModuleIds,
+        resolution: LOST_ROOM_ATTENTION_RESOLUTION,
       });
     }
   } catch {
@@ -210,7 +255,7 @@ export async function repairLostRoomCancellations(orgId?: string): Promise<void>
 async function repairOnce(orgId?: string): Promise<void> {
   const closedRow = and(
     eq(agentActions.approval_status, 'expired'),
-    inArray(agentActions.error, [LOST_ROOM_CANCEL_REASON, ASKER_LOST_ACCESS_REASON, DELETED_MESSAGE_REASON]),
+    inArray(agentActions.error, [LOST_ROOM_CANCEL_REASON, ASKER_LOST_ACCESS_REASON, DELETED_MESSAGE_REASON, UNKNOWN_ASKER_REASON]),
     orgId ? eq(agentActions.org_id, orgId) : undefined,
   );
   const missingReceipt = await db.select({ id: agentActions.id, org_id: agentActions.org_id }).from(agentActions)

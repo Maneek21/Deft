@@ -155,11 +155,16 @@ const JS_WHITESPACE = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u20
 export function agentAccessAllowsSql(agent: { orgId: SQLWrapper; ownerId: SQLWrapper; overrides: SQLWrapper }, actorId: SQLWrapper): SQL {
   const trimmed = (value: SQLWrapper) => sql`btrim(${value}, ${JS_WHITESPACE})`;
   const policy = sql`(${agent.overrides} -> 'access_policy')`;
-  const lists = (key: 'allowed_user_ids' | 'allowed_team_ids', id: SQLWrapper) => {
+  const trimmedListArray = (key: 'allowed_user_ids' | 'allowed_team_ids') => {
     const list = sql`${policy} -> ${sql.raw(`'${key}'`)}`;
-    return sql`exists (
-      select 1 from jsonb_array_elements(case when jsonb_typeof(${list}) = 'array' then ${list} else '[]'::jsonb end) listed(entry)
-      where jsonb_typeof(listed.entry) = 'string' and ${trimmed(sql`(listed.entry #>> '{}')`)} = ${id})`;
+    return sql`array(
+      select ${trimmed(sql`(listed.entry #>> '{}')`)}
+      from jsonb_array_elements(case when jsonb_typeof(${list}) = 'array' then ${list} else '[]'::jsonb end) listed(entry)
+      where jsonb_typeof(listed.entry) = 'string')`;
+  };
+  const hasListEntries = (key: 'allowed_user_ids' | 'allowed_team_ids') => {
+    const list = sql`${policy} -> ${sql.raw(`'${key}'`)}`;
+    return sql`(jsonb_typeof(${list}) = 'array' and jsonb_array_length(${list}) > 0)`;
   };
   return sql`(case
     when coalesce(${trimmed(actorId)}, '') = '' then false
@@ -170,13 +175,92 @@ export function agentAccessAllowsSql(agent: { orgId: SQLWrapper; ownerId: SQLWra
       or jsonb_typeof(${policy} -> 'preset') is distinct from 'string' then false
     when ${policy} ->> 'preset' = 'workspace' then true
     when ${policy} ->> 'preset' not in ('private', 'team') then false
-    when ${lists('allowed_user_ids', trimmed(actorId))} then true
-    when ${policy} ->> 'preset' = 'team' then exists (
+    when ${hasListEntries('allowed_user_ids')} and ${trimmed(actorId)} = any(${trimmedListArray('allowed_user_ids')}) then true
+    when ${policy} ->> 'preset' = 'team' and ${hasListEntries('allowed_team_ids')} then exists (
       select 1 from team_members asker_team
       join teams allowed_team on allowed_team.id = asker_team.team_id
         and allowed_team.org_id = ${agent.orgId} and allowed_team.is_archived = false
       where asker_team.org_id = ${agent.orgId} and asker_team.user_id = ${actorId}
-        and ${lists('allowed_team_ids', sql`asker_team.team_id`)})
+        and asker_team.team_id = any(${trimmedListArray('allowed_team_ids')}))
+    else false end)`;
+}
+
+/**
+ * Single-row CTE that precomputes one agent's parsed access policy (including
+ * allowed user ids and active team members) once per statement, so scanning
+ * thousands of events never reparses JSONB or joins teams per row.
+ */
+export function agentPolicyCteSql(
+  orgId: SQLWrapper,
+  employeeId: SQLWrapper,
+  options?: { overrides?: SQL; requireActiveNotPostingOnly?: boolean },
+): SQL {
+  const ov = options?.overrides ?? sql`ae.heartbeat_overrides`;
+  const policy = sql`(${ov} -> 'access_policy')`;
+  const trimmed = (value: SQL) => sql`btrim(${value}, ${JS_WHITESPACE})`;
+  const activeFilter = options?.requireActiveNotPostingOnly
+    ? sql`and ae.is_active = true and ae.is_deleted = false and not ${postingOnlyColumnSql(sql`ae.disabled_tools`)}`
+    : sql``;
+  return sql`select
+    ae.id,
+    ae.org_id,
+    ae.user_id,
+    ae.created_by,
+    ae.project_ids,
+    ae.disabled_tools,
+    ae.space_ids,
+    ${trimmed(sql`ae.created_by`)} as owner_trimmed,
+    case
+      when coalesce(jsonb_typeof(${ov}), 'null') = 'null' then 'all'
+      when jsonb_typeof(${ov}) = 'object' and ${policy} is null then 'all'
+      when jsonb_typeof(${ov}) <> 'object' or jsonb_typeof(${policy}) <> 'object'
+        or jsonb_typeof(${policy} -> 'preset') is distinct from 'string' then 'owner_only'
+      when ${policy} ->> 'preset' = 'workspace' then 'all'
+      when ${policy} ->> 'preset' in ('private', 'team') then 'restricted'
+      else 'owner_only'
+    end as policy_mode,
+    case
+      when jsonb_typeof(${ov}) = 'object' and jsonb_typeof(${policy}) = 'object'
+        and ${policy} ->> 'preset' in ('private', 'team')
+        and jsonb_typeof(${policy} -> 'allowed_user_ids') = 'array'
+        and jsonb_array_length(${policy} -> 'allowed_user_ids') > 0
+      then array(
+        select ${trimmed(sql`(listed.entry #>> '{}')`)}
+        from jsonb_array_elements(${policy} -> 'allowed_user_ids') listed(entry)
+        where jsonb_typeof(listed.entry) = 'string')
+      else array[]::text[]
+    end as allowed_users,
+    case
+      when jsonb_typeof(${ov}) = 'object' and jsonb_typeof(${policy}) = 'object'
+        and ${policy} ->> 'preset' = 'team'
+        and jsonb_typeof(${policy} -> 'allowed_team_ids') = 'array'
+        and jsonb_array_length(${policy} -> 'allowed_team_ids') > 0
+      then array(
+        select distinct tm.user_id
+        from team_members tm
+        join teams t on t.id = tm.team_id and t.org_id = tm.org_id and t.is_archived = false
+        where tm.org_id = ae.org_id
+          and tm.team_id = any(array(
+            select ${trimmed(sql`(listed.entry #>> '{}')`)}
+            from jsonb_array_elements(${policy} -> 'allowed_team_ids') listed(entry)
+            where jsonb_typeof(listed.entry) = 'string')))
+      else array[]::text[]
+    end as allowed_team_users
+  from agent_employees ae
+  where ae.id = ${employeeId} and ae.org_id = ${orgId} ${activeFilter}`;
+}
+
+/** Evaluates `agentAccessAllowsSql` against a row produced by `agentPolicyCteSql`. */
+export function agentPolicyCteAllowsSql(cteAlias: string, actorId: SQLWrapper): SQL {
+  const cte = sql.identifier(cteAlias);
+  const trimmed = sql`btrim(${actorId}, ${JS_WHITESPACE})`;
+  return sql`(case
+    when coalesce(${trimmed}, '') = '' then false
+    when ${cte}.policy_mode = 'all' then true
+    when ${cte}.owner_trimmed = ${trimmed} then true
+    when ${cte}.policy_mode <> 'restricted' then false
+    when ${trimmed} = any(${cte}.allowed_users) then true
+    when ${actorId} = any(${cte}.allowed_team_users) then true
     else false end)`;
 }
 
@@ -200,11 +284,11 @@ type ProposedAccess = { overrides: SQLWrapper };
  * room that was archived, is refused by `currentAgentChannelEventAuthoritySql`
  * and may come back.
  */
-function askerKeepsSourceSql(event: AskedEvent): SQL {
+export function askerKeepsSourceSql(event: AskedEvent): SQL {
   return sql`(case
       when ${event.kind} = 'message.created' then exists (select 1 from spaces asked_room
         where asked_room.id = ${event.spaceId} and asked_room.org_id = ${event.orgId}
-          and ((asked_room.is_archived = false and ${publicSpaceVisibleSql(sql`asked_room.type`, sql`asked_room.org_id`, event.actorId)})
+          and (${publicSpaceVisibleSql(sql`asked_room.type`, sql`asked_room.org_id`, event.actorId)}
             or exists (select 1 from space_members asked_seat
               where asked_seat.space_id = asked_room.id and asked_seat.user_id = ${event.actorId})))
       when ${event.kind} = 'document.commented' then not exists (select 1 from document_comments asked_comment
@@ -319,6 +403,90 @@ export function askerAuthoritySql(eventId: SQLWrapper, proposed?: ProposedAccess
 /** The agent may take, continue or answer this event now: its source is open to it, and the person who asked may still ask. */
 export function agentMayActOnEventSql(eventId: SQLWrapper): SQL {
   return sql`(${currentAgentChannelEventAuthoritySql(eventId)} and ${askerAuthoritySql(eventId)})`;
+}
+
+/**
+ * Row-level `askerAuthoritySql` that avoids the recursive CTE and primary-key
+ * re-lookup whenever the event is not an `approval.resolved` continuation.
+ */
+export function askerAuthorityRowSql(eventAlias = 'agent_channel_events', proposed?: ProposedAccess, precomputedCteAlias?: string): SQL {
+  const ev = sql.identifier(eventAlias);
+  const event: AskedEvent = {
+    orgId: sql`${ev}.org_id`,
+    employeeId: sql`${ev}.agent_employee_id`,
+    kind: sql`${ev}.kind`,
+    sourceId: sql`${ev}.source_id`,
+    spaceId: sql`${ev}.space_id`,
+    actorId: sql`${ev}.actor_user_id`,
+  };
+  const policyCheck = precomputedCteAlias
+    ? agentPolicyCteAllowsSql(precomputedCteAlias, event.actorId)
+    : sql`exists (select 1 from agent_employees asked_agent
+        where asked_agent.id = ${event.employeeId} and asked_agent.org_id = ${event.orgId}
+          and ${agentAccessAllowsSql({
+            orgId: sql`asked_agent.org_id`,
+            ownerId: sql`asked_agent.created_by`,
+            overrides: proposed?.overrides ?? sql`asked_agent.heartbeat_overrides`,
+          }, event.actorId)})`;
+  return sql`(case
+    when ${ev}.kind = 'approval.resolved' then ${askerAuthoritySql(sql`${ev}.id`, proposed)}
+    when coalesce(${ev}.status = 'cancelled' and ${ev}.error = ${ASKER_LOST_ACCESS_REASON}, false) then false
+    when ${askingKindSql(sql`${ev}.kind`)} then (
+      ${event.actorId} is not null
+      and ${policyCheck}
+      and exists (select 1 from org_members asker_membership
+        where asker_membership.org_id = ${event.orgId} and asker_membership.user_id = ${event.actorId} and asker_membership.is_active = true)
+      and ${askerKeepsSourceSql(event)}
+    )
+    else true end)`;
+}
+
+/**
+ * Row-level `agentMayActOnEventSql` joined against a precomputed `agentPolicyCteSql`
+ * CTE (`cteAlias`, filtered to active non-posting-only employees): avoids recursive
+ * CTEs and repeated `agent_employees`/`teams`/`team_members` lookups on hot claim queries.
+ */
+export function agentMayActOnEventRowWithCteSql(eventAlias: string, cteAlias: string): SQL {
+  const ev = sql.identifier(eventAlias);
+  const cte = sql.identifier(cteAlias);
+  const nonApprovalSource = sql`(
+    (${ev}.kind <> 'document.commented' and ${ev}.source_kind is distinct from 'document_comment'
+      or (${ev}.source_kind = 'document_comment' and exists (
+        select 1 from document_comments comment_source
+        where comment_source.id = ${ev}.source_id and comment_source.org_id = ${ev}.org_id
+          and comment_source.is_deleted = false
+          and ${visibleDocumentIdSql(sql`${cte}.user_id`, sql`${ev}.org_id`, sql`comment_source.document_id`, 'view')} is true
+      )))
+    and (${ev}.space_id is null or exists (
+      select 1 from spaces authority_space
+      where authority_space.id = ${ev}.space_id and authority_space.org_id = ${ev}.org_id
+        and authority_space.is_archived = false
+        and ${postingOnlySpaceRuleSql(cteAlias, 'authority_space')}
+        and (authority_space.type = 'public' or exists (
+          select 1 from space_members authority_member
+          where authority_member.space_id = authority_space.id
+            and authority_member.user_id = ${cte}.user_id
+        ))
+    ))
+    and (case when ${ev}.kind = 'message.created' or ${ev}.source_kind = 'message' then
+      ${ev}.source_kind = 'message' and ${ev}.source_id is not null and ${ev}.space_id is not null
+      and exists (select 1 from messages source_message
+        where source_message.id = ${ev}.source_id and source_message.org_id = ${ev}.org_id
+          and source_message.space_id = ${ev}.space_id and source_message.is_deleted = false)
+      else true end)
+    and (${ev}.kind not in ('task.assigned', 'task.commented', 'task.status_changed')
+      or (${ev}.source_kind = 'task' and ${ev}.source_id is not null))
+    and (case when ${ev}.source_kind = 'task' then exists (
+      select 1 from tasks task join projects project on project.id = task.project_id and project.org_id = task.org_id
+      where task.id = ${ev}.source_id and task.org_id = ${ev}.org_id and task.is_deleted = false and project.is_deleted = false
+        and (cardinality(coalesce(${cte}.project_ids, ARRAY[]::text[])) = 0 or task.project_id = any(${cte}.project_ids))
+        and ${taskVisibleToSql(sql`${cte}.user_id`)} is true
+    ) else true end)
+  )`;
+  return sql`(case
+    when ${ev}.kind = 'approval.resolved' then ${agentMayActOnEventSql(sql`${ev}.id`)}
+    else (${askerAuthorityRowSql(eventAlias, undefined, cteAlias)} and ${nonApprovalSource})
+  end)`;
 }
 
 /**

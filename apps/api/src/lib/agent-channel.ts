@@ -21,7 +21,7 @@ import {
   tasks,
 } from '@deft/db/schema';
 import { McpAuthError } from './mcp-token.js';
-import { agentMayActOnEventSql, ASKER_LOST_ACCESS_REASON, askerMayStartEventSql, currentAgentChannelEventAuthoritySql } from './agent-channel-authority.js';
+import { agentMayActOnEventRowWithCteSql, agentMayActOnEventSql, agentPolicyCteSql, ASKER_LOST_ACCESS_REASON, askerAuthoritySql, askerMayStartEventSql, currentAgentChannelEventAuthoritySql } from './agent-channel-authority.js';
 import { emitToVisiblePeople } from '../socket.js';
 import {
   employeeCanAccessProject,
@@ -101,7 +101,8 @@ export async function getActiveAgentChannelRuntimeCorrelation(
     runtime_request_key: agentChannelDeliveryAttempts.idempotency_key,
     source_kind: agentChannelEvents.source_kind,
     source_id: agentChannelEvents.source_id,
-    source_authorized: agentMayActOnEventSql(agentChannelEvents.id),
+    current_authority: currentAgentChannelEventAuthoritySql(agentChannelEvents.id),
+    asker_authority: askerAuthoritySql(agentChannelEvents.id),
   })
     .from(agentChannelDeliveryAttempts)
     .innerJoin(agentChannelEvents, and(
@@ -114,43 +115,39 @@ export async function getActiveAgentChannelRuntimeCorrelation(
       eq(agentChannelDeliveryAttempts.agent_employee_id, employeeId),
       eq(agentChannelDeliveryAttempts.direction, 'outbound_runtime'),
       eq(agentChannelDeliveryAttempts.status, 'started'),
-      // A run whose request was closed stays known after its lease: the runtime
-      // may still be finishing, and its calls are not ordinary ones. Its next
-      // run ends this (startRuntimeAttempt); so does an hour.
-      or(
-        sql`${agentChannelEvents.lease_expires_at} > now()`,
-        and(
-          eq(agentChannelEvents.status, 'cancelled'), eq(agentChannelEvents.error, ASKER_LOST_ACCESS_REASON),
-          sql`${agentChannelEvents.outcome_at} > now() - interval '1 hour'`,
-        ),
-      ),
+      sql`${agentChannelEvents.lease_expires_at} > now()`,
+      sql`NOT (${agentChannelEvents.status} = 'cancelled' AND ${agentChannelEvents.error} IS NOT DISTINCT FROM ${ASKER_LOST_ACCESS_REASON})`,
     ))
     .orderBy(desc(agentChannelDeliveryAttempts.created_at))
     .limit(2);
   // A revoked active context must not fall back to a legacy unbound MCP call.
-  if (rows.some((row) => !row.source_authorized)) {
+  // When only the asker lost access, unrelated tool calls continue and the
+  // stopped-request guard (lib/mcp-tools/stopped-request-guard.ts) blocks
+  // writes into that request's place for one hour.
+  if (rows.some((row) => !row.current_authority)) {
     throw new McpAuthError(403, 'forbidden', 'The active Agent Channel source is no longer accessible');
   }
-  if (rows.length === 1 && rows[0]?.runtime_request_key) {
-    if (rows[0].source_kind === 'task') {
-      const task = rows[0].source_id
-        ? await loadActiveAgentChannelTask(orgId, rows[0].source_id)
+  const authorizedRows = rows.filter((row) => row.asker_authority);
+  if (rows.length === 1 && authorizedRows.length === 1 && authorizedRows[0]?.runtime_request_key) {
+    if (authorizedRows[0].source_kind === 'task') {
+      const task = authorizedRows[0].source_id
+        ? await loadActiveAgentChannelTask(orgId, authorizedRows[0].source_id)
         : null;
       if (!task || !employeeProjectAccessAllows(projectAccess, task.project_id)) {
         throw new McpAuthError(403, 'forbidden', 'The active Agent Channel task is no longer accessible');
       }
     }
     return {
-      channel_event_id: rows[0].channel_event_id,
-      runtime_request_key: rows[0].runtime_request_key,
+      channel_event_id: authorizedRows[0].channel_event_id,
+      runtime_request_key: authorizedRows[0].runtime_request_key,
     };
   }
   if (rows.length > 1 || !autonomousTaskId) return null;
 
   // Drizzle unqualifies columns in single-table projections. Keep this
   // correlation explicit so the inner root cannot shadow the outer event.
-  // An accepted assignment that was closed stays refused until the task is
-  // assigned to this employee again.
+  // An accepted assignment that was closed stays refused for one hour unless
+  // another open request exists on that task.
   const boundTasks = await db.select({ authorized: agentMayActOnEventSql(sql`agent_channel_events.id`) })
     .from(agentChannelEvents).where(and(
       eq(agentChannelEvents.org_id, orgId), eq(agentChannelEvents.agent_employee_id, employeeId),
@@ -159,6 +156,7 @@ export async function getActiveAgentChannelRuntimeCorrelation(
         and(eq(agentChannelEvents.status, 'acknowledged'), isNull(agentChannelEvents.completed_at), isNull(agentChannelEvents.work_outcome)),
         and(
           eq(agentChannelEvents.status, 'cancelled'), eq(agentChannelEvents.error, ASKER_LOST_ACCESS_REASON), isNotNull(agentChannelEvents.acked_at),
+          sql`${agentChannelEvents.outcome_at} > now() - interval '1 hour'`,
           sql`not exists (select 1 from agent_channel_events later_assignment
             where later_assignment.org_id = ${orgId} and later_assignment.agent_employee_id = ${employeeId}
               and later_assignment.kind = 'task.assigned' and later_assignment.source_id = ${autonomousTaskId}
@@ -647,59 +645,36 @@ export async function listPendingChannelEvents(params: {
 
   const claimToken = crypto.randomUUID();
   const cursorFilter = afterCreatedAt
-    ? sql`AND ${gt(agentChannelEvents.created_at, afterCreatedAt)}`
+    ? sql`AND agent_channel_events.created_at > ${afterCreatedAt}`
     : sql``;
   const kindFilter = params.onlyKind === 'certification.challenge'
-    ? sql`AND kind = ${params.onlyKind}`
+    ? sql`AND agent_channel_events.kind = ${params.onlyKind}`
     : sql``;
   const stateFilter = params.adapterMode === 'autonomous_platform'
-    ? sql`AND status IN ('pending', 'delivered')`
-    : sql`AND status IN ('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')`;
+    ? sql`AND agent_channel_events.status IN ('pending', 'delivered')`
+    : sql`AND agent_channel_events.status IN ('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')`;
   const result = await db.execute(sql`
-    WITH claimable AS (
-      SELECT id
+    WITH agent_ctx AS MATERIALIZED (
+      ${agentPolicyCteSql(sql`${params.principal.org_id}`, sql`${params.principal.employee_id}`, { requireActiveNotPostingOnly: true })}
+    ),
+    claimable AS (
+      SELECT agent_channel_events.id
       FROM agent_channel_events
-      WHERE org_id = ${params.principal.org_id}
-        AND agent_employee_id = ${params.principal.employee_id}
-        AND ${agentMayActOnEventSql(sql`agent_channel_events.id`)}
-        AND EXISTS (
-          SELECT 1
-          FROM agent_employees AS scoped_employee
-          WHERE scoped_employee.id = agent_channel_events.agent_employee_id
-            AND scoped_employee.org_id = agent_channel_events.org_id
-            AND scoped_employee.is_active = true
-            AND scoped_employee.is_deleted = false
-            AND (
-              agent_channel_events.source_kind IS DISTINCT FROM 'task'
-              OR EXISTS (
-                SELECT 1
-                FROM tasks AS scoped_task
-                WHERE scoped_task.id = agent_channel_events.source_id
-                  AND scoped_task.org_id = agent_channel_events.org_id
-                  AND scoped_task.is_deleted = false
-                  AND EXISTS (
-                    SELECT 1
-                    FROM projects AS scoped_project
-                    WHERE scoped_project.id = scoped_task.project_id
-                      AND scoped_project.org_id = scoped_task.org_id
-                      AND scoped_project.is_deleted = false
-                  )
-                  AND (
-                    cardinality(COALESCE(scoped_employee.project_ids, ARRAY[]::text[])) = 0
-                    OR scoped_task.project_id = ANY(scoped_employee.project_ids)
-                  )
-              )
-            )
-        )
-        AND ${currentTaskAssignmentEventSql('agent_channel_events')}
-        AND NOT ${acceptedAutonomousEventSql('agent_channel_events')}
+      JOIN agent_ctx
+        ON agent_ctx.id = agent_channel_events.agent_employee_id
+       AND agent_ctx.org_id = agent_channel_events.org_id
+      WHERE agent_channel_events.org_id = ${params.principal.org_id}
+        AND agent_channel_events.agent_employee_id = ${params.principal.employee_id}
         ${stateFilter}
         ${kindFilter}
-        AND (claim_token IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= now())
+        AND (agent_channel_events.claim_token IS NULL OR agent_channel_events.lease_expires_at IS NULL OR agent_channel_events.lease_expires_at <= now())
         ${cursorFilter}
-      ORDER BY created_at ASC, id ASC
+        AND ${currentTaskAssignmentEventSql('agent_channel_events')}
+        AND NOT ${acceptedAutonomousEventSql('agent_channel_events')}
+        AND ${agentMayActOnEventRowWithCteSql('agent_channel_events', 'agent_ctx')}
+      ORDER BY agent_channel_events.created_at ASC, agent_channel_events.id ASC
       LIMIT ${limit}
-      FOR UPDATE SKIP LOCKED
+      FOR UPDATE OF agent_channel_events SKIP LOCKED
     )
     UPDATE agent_channel_events AS event
     SET status = CASE WHEN event.status = 'pending' THEN 'delivered' ELSE event.status END,

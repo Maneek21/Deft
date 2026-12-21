@@ -143,7 +143,7 @@ import { createVersionInTx, HIDDEN_PERSON_NAME, isGuest } from './document-versi
 import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused } from './document-writer.js';
 import { requesterKeepsSourceRoomsSql } from './module-action-visibility.js';
-import { currentAgentActionSourceAuthoritySql } from './agent-channel-authority.js';
+import { actionAskerAuthoritySql, ASKER_LOST_ACCESS_REASON, currentAgentActionSourceAuthoritySql } from './agent-channel-authority.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
 import { markWorkIntentsExpiredForActions } from './work-intents.js';
 
@@ -460,6 +460,23 @@ export async function syncSuggestionWithAction(tx: Tx, actionId: string, status:
   }).where(and(eq(documentSuggestions.action_id, actionId), inArray(documentSuggestions.status, OPEN_STATUSES), owned));
 }
 
+/** Bulk sibling of `syncSuggestionWithAction` for terminal closes of many actions in one statement. */
+export async function syncSuggestionsWithActions(
+  tx: Tx,
+  actionIds: readonly string[],
+  status: 'rejected' | 'expired' | 'cancelled',
+): Promise<void> {
+  if (actionIds.length === 0) return;
+  const now = new Date();
+  await tx.update(documentSuggestions).set({
+    status,
+    claim_token: null,
+    resolved_at: now,
+    resolved_by: status === 'rejected' ? sql<string>`${documentSuggestions.asker_user_id}` : null,
+    updated_at: now,
+  }).where(and(inArray(documentSuggestions.action_id, [...actionIds]), inArray(documentSuggestions.status, OPEN_STATUSES)));
+}
+
 /**
  * The claim `claimToken` back to pending, its choice and token dropped, while
  * its action is still pending (its approval never started): only the
@@ -771,8 +788,22 @@ async function employeeSuggestionRefusal(orgId: string, actionId: string, employ
     currentAgentActionSourceAuthoritySql('agent_actions', sql`${s.asker_user_id}`),
   )).limit(1);
   if (!current) return SUGGESTION_SOURCE_LOST_REASON;
+  if (holdWorkItem) {
+    // Follow the shared lock order (agent -> events -> actions): holding the
+    // agent row FOR SHARE serializes with an access change before checking the
+    // asker's current access inside the write transaction.
+    await executor.execute(sql`SELECT id FROM agent_employees WHERE id = ${employeeId} AND org_id = ${orgId} FOR SHARE`);
+  }
   const workItemId = isRecord(params) && typeof params.work_item_id === 'string' ? params.work_item_id : null;
   if (!workItemId || await workItemCancelled(orgId, employeeId, workItemId, executor, holdWorkItem)) return SUGGESTION_WORK_ITEM_CANCELLED_REASON;
+  const [askerAllowed] = await executor.select({ id: agentActions.id }).from(agentActions).where(and(
+    eq(agentActions.id, actionId), eq(agentActions.org_id, orgId),
+    actionAskerAuthoritySql('agent_actions'),
+    sql`EXISTS (SELECT 1 FROM agent_actions work_item
+      WHERE work_item.id = ${workItemId} AND work_item.org_id = ${orgId} AND work_item.agent_employee_id = ${employeeId}
+        AND ${actionAskerAuthoritySql('work_item')})`,
+  )).limit(1);
+  if (!askerAllowed) return ASKER_LOST_ACCESS_REASON;
   if (!roleAtLeast(await documentRoleFor(s.agent_user_id, orgId, s.document_id, executor), 'edit')) return SUGGESTION_AGENT_ACCESS_LOST_REASON;
   return null;
 }
