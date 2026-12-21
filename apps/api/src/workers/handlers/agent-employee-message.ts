@@ -21,6 +21,7 @@ import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js
 import { getIO } from '../../socket.js';
 import { ensureDeftyMembership } from '../../lib/ensure-defty-membership.js';
 import { publishAgentChannelEvent } from '../../lib/agent-channel.js';
+import { dailyLimitLine, tellAdminsOfDailyLimit } from '../../lib/agent-daily-limit.js';
 import { employeeCanAccessSpace } from '../../lib/mcp-tools/employee-space-access.js';
 import {
   loadMessageAttachmentRecords,
@@ -68,6 +69,37 @@ export function describeAgentDelivery(
     state: 'queued' as const,
     content: `Queued for ${employeeName}. Connect their runtime to deliver it.`,
   };
+}
+
+/** Says, where `messageId` was written and once, that the agent answers it after its daily limit. */
+export async function tellAskerOfDailyLimit(asked: { orgId: string; employeeId: string; spaceId: string; messageId: string }): Promise<void> {
+  const [message] = await db.select({ parent_id: messages.parent_id, agent: agentEmployees.name })
+    .from(messages)
+    .innerJoin(agentEmployees, and(eq(agentEmployees.id, asked.employeeId), eq(agentEmployees.org_id, messages.org_id)))
+    .where(and(
+      eq(messages.id, asked.messageId),
+      eq(messages.org_id, asked.orgId),
+      eq(messages.space_id, asked.spaceId),
+      eq(messages.is_deleted, false),
+    ))
+    .limit(1);
+  if (!message) return;
+  const [note] = await db.insert(messages).values({
+    // One note per message, whichever refusal comes first.
+    id: `agent-daily-limit:${asked.messageId}:${asked.employeeId}`,
+    org_id: asked.orgId,
+    space_id: asked.spaceId,
+    user_id: await ensureDeftyMembership(asked.orgId),
+    content: dailyLimitLine(message.agent),
+    parent_id: message.parent_id,
+    metadata: {
+      kind: 'system_note',
+      subtype: 'byoa_mention_received',
+      agent_employee_id: asked.employeeId,
+      delivery_state: 'queued',
+    } as never,
+  }).onConflictDoNothing().returning();
+  if (note) await emitCurrentMessageToSpaceViewers(getIO(), asked.spaceId, 'message:new', note);
 }
 
 async function notifyAdminsOfQueuedRuntime(orgId: string, employeeId: string, employeeName: string) {
@@ -257,20 +289,27 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
       }
     }
 
+    // Connected or not, it answers nothing more today.
+    if (!employee.unhealthy && employee.daily_action_count >= employee.max_daily_actions) {
+      await tellAdminsOfDailyLimit(orgId, employeeId);
+      await tellAskerOfDailyLimit({ orgId, employeeId, spaceId, messageId });
+      return;
+    }
+
     const [sysMsg] = await db
       .insert(messages)
       .values({
         org_id: orgId,
         space_id: spaceId,
         user_id: deftyUserId,
-        content: delivery.content,
+        content: employee.unhealthy ? `${employee.name} was stopped and will not answer until an admin restarts it.` : delivery.content,
         parent_id: triggerMsg.parent_id ?? null,
         metadata: {
           kind: 'system_note',
           subtype: 'byoa_mention_received',
           agent_employee_id: employeeId,
           wake_mode: employee.wake_mode,
-          delivery_state: delivery.state,
+          delivery_state: employee.unhealthy ? 'queued' : delivery.state,
           channel_status: connection?.status ?? 'never_connected',
           channel_last_seen_at: connection?.last_seen_at ?? null,
           last_mcp_call_at: employee.last_mcp_call_at,

@@ -2,6 +2,7 @@ import { and, eq, or, sql } from 'drizzle-orm';
 import { agentEmployees } from '@deft/db/schema';
 import { db } from './db.js';
 import { canonicalDeftyEmployeeCondition, isCanonicalDeftyEmployee } from './defty-identity.js';
+import { tellAdminsOfDailyLimit } from './agent-daily-limit.js';
 import { canonicalMcpToolName } from './mcp-tool-identity.js';
 import { isPostMessagesOnly, postingOnlyCallableTool } from './agent-posting-only.js';
 
@@ -163,6 +164,7 @@ export async function consumeAgentDailyActionBudget(
   if (policy.unhealthy && (options.requireHealthy || !policy.isDefty)) {
     return { allowed: false, code: 'stopped', error: stoppedAgentMessage(policy.unhealthyReason) };
   }
+  await tellAdminsOfDailyLimit(orgId, agentEmployeeId).catch(() => console.warn('[agent-daily-limit] could not tell the admins'));
   return { allowed: false, code: 'limit', error: 'Daily action limit reached. Ask an admin to increase the limit or wait for the daily reset.' };
 }
 

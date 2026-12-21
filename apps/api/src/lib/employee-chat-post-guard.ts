@@ -29,6 +29,7 @@ import {
 } from './defty-identity.js';
 import { threadRootId } from './thread-root.js';
 import { checkReplyStorm, STORM_THRESHOLD } from './storm-detector.js';
+import { tellAdminsOfDailyLimit } from './agent-daily-limit.js';
 import { consumeAgentDailyActionBudget, stoppedAgentMessage } from './agent-tool-policy.js';
 
 export type EmployeeChatPoster = {
@@ -208,8 +209,10 @@ export async function chargeEmployeeChatPostOncePerAttempt(opts: {
     if (!poster || (!poster.isDefty && !poster.active)) {
       return { ok: false, code: 'EMPLOYEE_INACTIVE', message: EMPLOYEE_INACTIVE_MESSAGE, status: 403 };
     }
-    return stoppedPosterRefusal(poster)
-      ?? { ok: false, code: 'DAILY_ACTION_LIMIT', message: DAILY_ACTION_LIMIT_MESSAGE, status: 409 };
+    const stopped = stoppedPosterRefusal(poster);
+    if (stopped) return stopped;
+    await tellAdminsOfDailyLimit(opts.orgId, opts.employeeId).catch(() => console.warn('[agent-daily-limit] could not tell the admins'));
+    return { ok: false, code: 'DAILY_ACTION_LIMIT', message: DAILY_ACTION_LIMIT_MESSAGE, status: 409 };
   }
   // Not marked now: either an earlier generation already charged this
   // attempt (no second charge) or this generation lost the claim.
