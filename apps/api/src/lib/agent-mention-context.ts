@@ -11,6 +11,7 @@ export async function loadOrgMentionCollisionContext(orgId: string, actorUserId:
   const [agentIdentities, humanNames] = await Promise.all([
     db
       .select({
+        id: agentEmployees.id,
         userId: agentEmployees.user_id,
         createdBy: agentEmployees.created_by,
         name: agentEmployees.name,
@@ -54,7 +55,7 @@ export async function loadOrgMentionCollisionContext(orgId: string, actorUserId:
     };
     if (!aliasesForAgent(identity).some((alias) => tokens.has(alias))) continue;
     const mayUse = await canActorInvokeEmployee(orgId, {
-      created_by: agent.createdBy, heartbeat_overrides: agent.heartbeatOverrides,
+      id: agent.id, created_by: agent.createdBy, heartbeat_overrides: agent.heartbeatOverrides,
     }, actorUserId);
     activeEmployees.push({ ...identity, mayUse });
   }

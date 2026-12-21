@@ -394,7 +394,7 @@ async function isPerson(userId: string): Promise<boolean> {
   return user?.kind === 'human' && user.is_agent !== true;
 }
 
-type ThreadAgent = { record: ThreadEmployeeRecord; access: Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'> };
+type ThreadAgent = { record: ThreadEmployeeRecord; access: Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'> & { id: string } };
 
 /** The agents among `userIds`: Defty's users apart, the rest by user id. Whether each sees the conversation is the caller's to say. */
 async function loadThreadAgents(orgId: string, userIds: readonly string[]): Promise<{ deftyUserIds: Set<string>; employees: Map<string, ThreadAgent> }> {

@@ -42,7 +42,7 @@ interface FakeEvent { id: string; content: string; claimedBy?: string; done?: bo
 /** The part of Deft one agent talks to: the last program that connected is the one that gets work. */
 function workspace() {
   const deft = {
-    state: 'active' as 'active' | 'paused' | 'removed' | 'new code',
+    state: 'active' as 'active' | 'unhealthy' | 'paused' | 'removed' | 'new code',
     worker: null as string | null,
     since: '2026-12-01T09:15:00.000Z',
     online: false,
@@ -51,6 +51,7 @@ function workspace() {
     seen: [] as Array<{ path: string; worker: string | null; body: Record<string, unknown> | null }>,
   };
   const refused: Record<string, [number, string, string]> = {
+    unhealthy: [403, 'AGENT_UNHEALTHY', 'Deft stopped Claude after repeated errors. An owner or admin can restart it on its Developer page.'],
     paused: [403, 'AGENT_PAUSED', 'This agent is paused in Deft.'],
     removed: [401, 'AGENT_REMOVED', 'This agent was removed from Deft.'],
     'new code': [401, 'UNAUTHORIZED', 'Invalid channel bearer token'],
@@ -303,7 +304,9 @@ test('a new setup code made while it runs: one line that says what to do', async
 test('it says at the start when Claude Code is signed out or missing', async (t) => {
   const { fetchImpl } = workspace();
   const signedOut = open(t, home(t), fetchImpl, { checkProgram: async () => 'signed-out' });
-  await until('it runs', () => signedOut.text.includes('Claude is running.'));
+  await until('signed out', () => signedOut.text.includes('Claude Code is signed out'));
+  signedOut.stop();
+  await signedOut.done;
   assert.match(signedOut.text, /Claude Code is signed out on this computer, so it cannot answer yet\. In another window, run: claude auth login\n/);
 
   const missing = open(t, home(t), fetchImpl, { checkProgram: async () => 'missing' });
@@ -314,6 +317,65 @@ test('it says at the start when Claude Code is signed out or missing', async (t)
   const fine = open(t, home(t), fetchImpl, { checkProgram: async () => 'ready' });
   await until('it runs', () => fine.text.includes('Claude is running.'));
   assert.equal(fine.text.includes('signed out'), false);
+});
+
+test('the window tells Deft when the program is missing, signed out and ready again', async (t) => {
+  const { deft, fetchImpl } = workspace();
+  const homeDir = home(t);
+  const missing = open(t, homeDir, fetchImpl, { checkProgram: async () => 'missing' });
+  assert.equal(await missing.done, 1);
+  assert.ok(deft.seen.some(call => call.body?.program_state === 'not_installed'));
+  let state: ProgramState = 'signed-out';
+  const window = open(t, homeDir, fetchImpl, { checkProgram: async () => state });
+  await until('sign-out reported', () => deft.seen.some(call => call.body?.program_state === 'signed_out'));
+  assert.equal(deft.seen.some(call => call.path === '/events'), false);
+  state = 'ready';
+  await until('ready again', () => deft.seen.some(call => call.body?.program_state === 'ready'));
+  await until('looking for work', () => deft.seen.some(call => call.path === '/events'));
+  window.stop();
+  assert.equal(await window.done, 0);
+});
+
+test('when Deft stops the agent the window explains, waits and resumes', async (t) => {
+  const { deft, fetchImpl } = workspace();
+  deft.state = 'unhealthy';
+  const window = open(t, home(t), fetchImpl);
+  await until('stopped by Deft', () => window.lines.length > 0);
+  const explanation = 'Deft stopped Claude after repeated errors. An owner or admin can restart it on its Developer page.';
+  assert.deepEqual(window.lines, [explanation]);
+  assert.equal(window.exitCode, null);
+  deft.state = 'active';
+  await until('running', () => window.text.includes('Claude is running.'));
+  deft.state = 'unhealthy';
+  await until('stopped again', () => window.lines.filter(line => line === explanation).length === 2);
+  deft.state = 'active';
+  await until('running again', () => window.text.includes('running again'));
+  window.stop();
+  assert.equal(await window.done, 0);
+});
+
+test('the window asks the user to close an older copy', async (t) => {
+  const { fetchImpl } = workspace();
+  const window = open(t, home(t), async (url, init) => {
+    const response = await fetchImpl(url, init);
+    if (!String(url).includes('/connect?')) return response;
+    return Response.json({ ...await response.json() as object, older_program_running: true });
+  });
+  await until('it runs', () => window.text.includes('is running.'));
+  assert.match(window.text, /older.*still running.*close/i);
+});
+
+test('Ctrl+C during the sign-in check never prompts for a setup code', async (t) => {
+  const homeDir = mkdtempSync(path.join(tmpdir(), 'deft-home-'));
+  t.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const stop = new AbortController();
+  let asked = false;
+  const result = await runCli(['--claude-code'], {}, {
+    homeDir, signal: stop.signal, stdout: () => {}, stderr: () => {},
+    checkProgram: async () => { stop.abort(); return 'unknown'; },
+    askSecret: async () => { asked = true; return null; },
+  });
+  assert.deepEqual([asked, result], [false, 0]);
 });
 
 test('whether the program is signed in is asked from the program itself', async () => {

@@ -100,6 +100,7 @@ export interface ConnectResponse {
   connection?: Record<string, unknown> | null;
   /** The program this one took over from, when that one was still running. */
   replaced?: { worker_id: string; since: string | null } | null;
+  older_program_running?: boolean;
 }
 
 export interface PollEventsOptions {
@@ -111,6 +112,7 @@ export interface PollEventsOptions {
 }
 
 export interface PollEventsResponse {
+  older_program_running?: boolean;
   ok: boolean;
   protocol_version: string;
   capabilities: string[];
@@ -169,7 +171,10 @@ export interface ReplyEventResponse {
   result: unknown;
 }
 
+export type PersonalProgramState = 'ready' | 'signed_out' | 'not_installed';
+
 export interface ReportStatusOptions {
+  programState?: PersonalProgramState;
   state: AgentChannelStatusState;
   eventId?: string;
   claimToken?: string;
@@ -304,6 +309,7 @@ export class DeftAgentBridgeError extends Error {
 
 /** Deft paused this agent: the keys stay good, and work comes again after Resume. */
 export const AGENT_PAUSED = 'AGENT_PAUSED';
+export const AGENT_UNHEALTHY = 'AGENT_UNHEALTHY';
 /** Someone removed this agent from Deft for good. */
 export const AGENT_REMOVED = 'AGENT_REMOVED';
 /** A program that started later has taken over. */
@@ -406,13 +412,14 @@ export class DeftAgentBridgeClient {
     return redactSecrets(text, this.#channelToken);
   }
 
-  async connect(options?: { signal?: AbortSignal }): Promise<ConnectResponse> {
+  async connect(options?: { signal?: AbortSignal; programState?: PersonalProgramState }): Promise<ConnectResponse> {
     const query = new URLSearchParams({
       worker_id: this.workerId,
       protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
       adapter_version: this.adapterVersion,
       capabilities: this.capabilities.join(','),
     });
+    if (options?.programState) query.set('program_state', options.programState);
     if (this.callerEmployeeSlug) {
       query.set('caller_employee_slug', this.callerEmployeeSlug);
     }
@@ -556,6 +563,7 @@ export class DeftAgentBridgeClient {
       lease_ms: options.leaseMs,
       detail: options.detail,
       worker_id: options.workerId ?? this.workerId,
+      program_state: options.programState,
       caller_employee_slug: this.callerEmployeeSlug,
     });
     return this.#requestJson<ReportStatusResponse>(

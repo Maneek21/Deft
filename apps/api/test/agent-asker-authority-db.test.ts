@@ -43,6 +43,7 @@ before(async () => {
 after(() => ws.drop());
 
 test('the access policy gives one answer in SQL and in TypeScript', async () => {
+  const { id } = await ws.agent('Robin', maya);
   const design = await ws.team([sam]);
   const archived = await ws.team([sam]);
   await db.execute(sql`UPDATE teams SET is_archived = true WHERE id = ${archived}`);
@@ -86,7 +87,7 @@ test('the access policy gives one answer in SQL and in TypeScript', async () => 
   const answers = new Set<boolean>();
   for (const [name, overrides] of policies) {
     for (const [who, actorId] of actors) {
-      const expected = await canActorInvokeEmployee(ws.orgId, { created_by: maya, heartbeat_overrides: overrides, project_ids: null }, actorId);
+      const expected = await canActorInvokeEmployee(ws.orgId, { id, created_by: maya, heartbeat_overrides: overrides, project_ids: null }, actorId);
       const { rows } = await db.execute(sql`SELECT ${agentAccessAllowsSql({
         orgId: sql`${ws.orgId}::text`, ownerId: sql`${maya}::text`, overrides: sql`${overrides === null ? null : JSON.stringify(overrides)}::jsonb`,
       }, sql`${actorId}::text`)} AS allowed`);

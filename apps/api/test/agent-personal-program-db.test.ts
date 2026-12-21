@@ -48,7 +48,7 @@ before(async () => {
 });
 
 beforeEach(async () => {
-  await db.execute(sql`UPDATE agent_employees SET is_active = true, is_deleted = false WHERE id = ${employeeId}`);
+  await db.execute(sql`UPDATE agent_employees SET is_active = true, is_deleted = false, unhealthy = false WHERE id = ${employeeId}`);
   await db.execute(sql`UPDATE agent_channel_tokens SET is_active = true, revoked_at = null WHERE agent_employee_id = ${employeeId}`);
   await db.execute(sql`DELETE FROM agent_channel_delivery_attempts WHERE org_id = ${orgId}`);
   await db.execute(sql`DELETE FROM agent_channel_cursors WHERE org_id = ${orgId}`);
@@ -98,7 +98,7 @@ function program(workerId: string, options: { personal?: boolean } = {}) {
     return { status: response.status, body: await response.json() as Record<string, any> };
   };
   return {
-    connect: () => call(`/connect?${query()}`),
+    connect: (version = 'one-window-test') => call(`/connect?${query({ adapter_version: version })}`),
     look: (extra?: Record<string, string>) => call(`/events?${query({ limit: '1', ...extra })}`),
     start: (event: Record<string, any>) => call('/ack', {
       event_id: event.id, claim_token: event.claim_token, state: 'received', runtime_request_key: `req:${event.id}:${workerId}`,
@@ -108,6 +108,7 @@ function program(workerId: string, options: { personal?: boolean } = {}) {
       event_id: event.id, claim_token: event.claim_token, content, idempotency_key: `reply:${event.id}`,
       runtime_request_key: `req:${event.id}:${workerId}`, outcome: 'completed',
     }),
+    state: (program_state: string, state = 'idle') => call('/status', { state, worker_id: workerId, program_state }),
     offline: () => call('/status', { state: 'offline', worker_id: workerId }),
   };
 }
@@ -144,7 +145,8 @@ test('a second start takes over at once, and the first finishes its answer witho
   const waiting = await second.look();
   assert.deepEqual([waiting.status, waiting.body.events], [200, []]);
   assert.equal((await first.renew(claimed)).status, 200);
-  assert.ok(await leaseLeft(one) > 60, 'it keeps its answer for as long as it says it works on it');
+  const left = await leaseLeft(one);
+  assert.ok(left > 0 && left <= 45, `a replaced window renewed for ${left} seconds`);
   assert.equal((await connection()).metadata!.worker_id, 'second', 'and does not take the connection back');
   const refused = await first.look();
   assert.deepEqual([refused.status, refused.body.code, refused.body.worker_id], [409, 'AGENT_STARTED_ELSEWHERE', 'second']);
@@ -175,6 +177,144 @@ test('after a crash the next start waits less than a minute, and not at all once
   const again = (await later.look()).body.events[0];
   assert.equal(again?.id, question);
   assert.equal((await later.start(again)).status, 200);
+});
+
+test('late acknowledgements and answers neither revive a stopped window nor hold work for minutes', async () => {
+  const first = program('one'), next = program('two');
+  await first.connect();
+  const id = await ask('a question');
+  const claimed = (await first.look()).body.events[0];
+  await next.connect();
+  await next.offline();
+  assert.equal((await first.start(claimed)).status, 200);
+  assert.equal((await connection()).status, 'disconnected');
+  assert.ok(await leaseLeft(id) <= 45);
+  assert.equal((await first.renew(claimed)).status, 200);
+  assert.equal((await connection()).status, 'disconnected');
+  assert.equal((await first.reply(claimed, 'Done.')).status, 200);
+  assert.equal((await connection()).status, 'disconnected');
+});
+
+test('a third window also bounds a lease held by the first', async () => {
+  const first = program('one');
+  await first.connect();
+  const id = await ask('a question');
+  await first.start((await first.look()).body.events[0]);
+  await program('two').connect();
+  // A long renewal left by an earlier release.
+  await db.update(agentChannelEvents).set({ lease_expires_at: sql`now() + interval '5 minutes'` }).where(eq(agentChannelEvents.id, id));
+  await program('three').connect();
+  assert.ok(await leaseLeft(id) <= 45);
+});
+
+test('the database clock decides how long a crashed window still holds a question', async (t) => {
+  const first = program('one');
+  await first.connect();
+  const id = await ask('a question');
+  await first.start((await first.look()).body.events[0]);
+  await heardSecondsAgo(30);
+  const ahead = Date.now() + 120_000;
+  t.mock.method(Date, 'now', () => ahead);
+  const next = await program('two').connect();
+  assert.equal(next.body.replaced?.worker_id, 'one');
+  const left = await leaseLeft(id);
+  assert.ok(left > 0 && left <= 15, `seconds left: ${left}`);
+});
+
+test('simultaneous starts agree which window gets the work', async () => {
+  const a = program('a'), b = program('b');
+  // Both starts arrive while an existing connection is locked. Once it is
+  // released, only one may have seen it as the idle window.
+  const prior = program('previous');
+  await prior.connect();
+  await prior.offline();
+  let starts!: ReturnType<typeof a.connect>[];
+  await db.transaction(async tx => {
+    await tx.execute(sql`SELECT id FROM agent_channel_connections WHERE org_id = ${orgId} AND agent_employee_id = ${employeeId} FOR UPDATE`);
+    starts = [a.connect(), b.connect()];
+    for (let i = 0; i < 200; i++) {
+      await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
+      const blocked = await tx.execute(sql`WITH waiting AS (
+        SELECT pid FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))
+      ) SELECT pid FROM waiting UNION SELECT a.pid FROM pg_stat_activity a JOIN waiting w ON w.pid = ANY(pg_blocking_pids(a.pid))`);
+      if (blocked.rows.length === 2) return;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.fail('Both starts did not reach the locked handoff');
+  });
+  const replies = await Promise.all(starts);
+  const winner = (await connection()).metadata!.worker_id;
+  assert.deepEqual(replies.map(s => s.body.replaced?.worker_id ?? null), winner === 'a' ? ['b', null] : [null, 'a']);
+  const refused = await (winner === 'a' ? b : a).look();
+  assert.deepEqual([refused.status, refused.body.worker_id], [409, winner]);
+});
+
+test('the first window can finish after the second exits without announcing a new connection', async () => {
+  const first = program('one'), second = program('two');
+  await first.connect();
+  await ask('a question');
+  const event = (await first.look()).body.events[0];
+  await first.start(event);
+  await second.connect();
+  await second.offline();
+  assert.equal((await first.reply(event, 'Done.')).status, 200);
+  assert.equal((await connection()).status, 'disconnected');
+});
+
+test('a channel worker keeps a distinct name and never takes over a manual lease', async () => {
+  const manual = `mcp-manual:${employeeId}`;
+  const window = program(manual);
+  const started = await window.connect();
+  assert.equal(started.body.connection.metadata.worker_id, `channel:${manual}`);
+  const id = await ask('manual work');
+  assert.equal((await window.look()).body.events[0].claim_owner, `channel:${manual}`);
+  await db.update(agentChannelEvents).set({ claim_owner: manual, lease_expires_at: sql`now() + interval '2 minutes'` }).where(eq(agentChannelEvents.id, id));
+  await window.offline();
+  assert.equal((await connection()).status, 'disconnected');
+  await program('next').connect();
+  assert.ok(await leaseLeft(id) > 60);
+});
+
+test('the current program reports sign-in and installation changes with its heartbeat', async () => {
+  const missing = program('missing');
+  await missing.connect();
+  await missing.offline();
+  assert.equal((await program('retry').state('not_installed', 'offline')).status, 200);
+  assert.equal((await connection()).metadata!.program_state, 'not_installed');
+  const window = program('one');
+  await window.connect();
+  for (const state of ['signed_out', 'not_installed', 'ready']) {
+    assert.equal((await window.state(state)).status, 200);
+    assert.equal((await connection()).metadata!.program_state, state);
+  }
+  assert.equal((await window.state('unexpected')).status, 400);
+  await program('two').connect();
+  await window.state('signed_out');
+  assert.notEqual((await connection()).metadata!.program_state, 'signed_out');
+});
+
+test('a stop after repeated errors takes precedence over a pause', async () => {
+  const window = program('one');
+  await db.execute(sql`UPDATE agent_employees SET unhealthy = true WHERE id = ${employeeId}`);
+  for (const active of [true, false]) {
+    await db.execute(sql`UPDATE agent_employees SET is_active = ${active} WHERE id = ${employeeId}`);
+    for (const answer of [await window.connect(), await window.look()]) {
+      assert.deepEqual([answer.status, answer.body.code], [403, 'AGENT_UNHEALTHY']);
+      assert.equal(answer.body.error, 'Deft stopped Claude after repeated errors. An owner or admin can restart it on its Developer page.');
+    }
+  }
+});
+
+test('a recent connection from an older bridge is reported to the new one', async () => {
+  const old = program('old', { personal: false });
+  await old.connect('@deft/agent-bridge/0.1.0');
+  assert.equal((await program('new').connect()).body.older_program_running, true);
+  assert.equal((await old.connect('@deft/agent-bridge/0.1.0')).status, 409);
+  assert.equal((await program('new').look()).body.older_program_running, true);
+  await program('new').offline();
+  await old.connect('@deft/agent-bridge/0.1.0');
+  await heardSecondsAgo(60);
+  assert.notEqual((await program('again').connect()).body.older_program_running, true);
 });
 
 test('a clean stop shows at once, and the next start is not told that it still runs', async () => {
@@ -247,7 +387,7 @@ test('paused, removed and a key that never was one are three different answers',
   assert.deepEqual([guess.status, guess.body.code], [401, 'UNAUTHORIZED'], 'a guess learns nothing');
 
   // A key that a new setup code replaced belongs to an agent that is still there.
-  await db.execute(sql`UPDATE agent_employees SET is_active = true, is_deleted = false WHERE id = ${employeeId}`);
+  await db.execute(sql`UPDATE agent_employees SET is_active = true, is_deleted = false, unhealthy = false WHERE id = ${employeeId}`);
   assert.deepEqual([(await window.look()).status, (await window.look()).body.code], [401, 'UNAUTHORIZED']);
 });
 

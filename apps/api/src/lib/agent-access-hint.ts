@@ -22,21 +22,21 @@ export const askForAccess = (ownerName: string | null | undefined): string => `A
 /** Said of an agent nobody but its owner can ever use: there is no access to ask for. */
 export const answersOnly = (ownerName: string | null | undefined): string => `Answers only ${ownerName?.trim() || 'its owner'}`;
 
-type Agent = Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'> & { user_id: string };
+type Agent = Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'> & { id: string };
 
-/** Which of these agents are only for their owner (lib/agent-access-policy.ts), by user id. */
-async function onlyForTheirOwners(orgId: string, agentUserIds: string[]): Promise<Set<string>> {
-  if (agentUserIds.length === 0) return new Set();
+/** Which of these agents are only for their owner (lib/agent-access-policy.ts), by employee id. */
+async function onlyForTheirOwners(orgId: string, employeeIds: string[]): Promise<Set<string>> {
+  if (employeeIds.length === 0) return new Set();
   const rows = await db.select({
-    user_id: agentEmployees.user_id, runtime_kind: agentEmployees.runtime_kind, heartbeat_overrides: agentEmployees.heartbeat_overrides,
+    id: agentEmployees.id, runtime_kind: agentEmployees.runtime_kind, heartbeat_overrides: agentEmployees.heartbeat_overrides,
     project_ids: agentEmployees.project_ids, connected_as: agentChannelConnections.metadata,
   }).from(agentEmployees)
     .leftJoin(agentChannelConnections, and(eq(agentChannelConnections.agent_employee_id, agentEmployees.id), eq(agentChannelConnections.org_id, orgId)))
-    .where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployees.user_id, agentUserIds)));
-  return new Set(rows.flatMap((row) => isOnlyForItsOwner(row, isPersonalProgram(row.connected_as)) ? [row.user_id] : []));
+    .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_deleted, false), inArray(agentEmployees.id, employeeIds)));
+  return new Set(rows.flatMap((row) => isOnlyForItsOwner(row, isPersonalProgram(row.connected_as)) ? [row.id] : []));
 }
 
-/** Whom to ask, by the agent's user id, for each of `agents` the reader may not use. The caller passes only agents the reader may see. */
+/** Whom to ask, by employee id, for each of `agents` the reader may not use. The caller passes only agents the reader may see. */
 export async function accessHints(viewer: PeopleViewer, agents: readonly Agent[]): Promise<Map<string, string>> {
   const refused: Agent[] = [];
   for (const agent of agents) {
@@ -49,8 +49,8 @@ export async function accessHints(viewer: PeopleViewer, agents: readonly Agent[]
     .where(and(inArray(users.id, ownerIds), eq(users.kind, 'human'), inArray(orgMembers.role, ['owner', 'admin', 'member']),
       personVisibleSql(viewer, users.id)));
   const names = new Map(owners.map((owner) => [owner.id, owner.name]));
-  const ownersAlone = await onlyForTheirOwners(viewer.orgId, refused.map((agent) => agent.user_id));
-  return new Map(refused.map((agent) => [agent.user_id, (ownersAlone.has(agent.user_id) ? answersOnly : askForAccess)(names.get(agent.created_by ?? ''))]));
+  const ownersAlone = await onlyForTheirOwners(viewer.orgId, refused.map((agent) => agent.id));
+  return new Map(refused.map((agent) => [agent.id, (ownersAlone.has(agent.id) ? answersOnly : askForAccess)(names.get(agent.created_by ?? ''))]));
 }
 
 /**
@@ -64,7 +64,7 @@ export async function agentAccessNotice(orgId: string, senderId: string, agentUs
   try {
     const viewer = await peopleViewer(orgId, senderId);
     const agents = await db.select({
-      user_id: agentEmployees.user_id, name: agentEmployees.name, created_by: agentEmployees.created_by,
+      id: agentEmployees.id, user_id: agentEmployees.user_id, name: agentEmployees.name, created_by: agentEmployees.created_by,
       heartbeat_overrides: agentEmployees.heartbeat_overrides, project_ids: agentEmployees.project_ids,
     }).from(agentEmployees).where(and(
       eq(agentEmployees.org_id, orgId), inArray(agentEmployees.user_id, ids),
@@ -73,7 +73,7 @@ export async function agentAccessNotice(orgId: string, senderId: string, agentUs
     ));
     const hints = await accessHints(viewer, agents);
     const lines = agents.flatMap((agent) => {
-      const hint = hints.get(agent.user_id);
+      const hint = hints.get(agent.id);
       if (hint === undefined) return [];
       return [hint.startsWith('Answers only ') ? `${agent.name} a${hint.slice(1)}.` : `${agent.name} won’t respond. ${hint}.`];
     });

@@ -5,16 +5,33 @@
  */
 import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelConnections, agentEmployees } from '@deft/db/schema';
-import { db } from './db.js';
+import { db, type DbTransaction } from './db.js';
 import type { AgentChannelPrincipal } from './agent-channel.js';
+
+/** Channel clients and manual MCP claims have distinct worker names. */
+export function channelWorkerId(requested: string) {
+  const worker = requested.trim();
+  return (worker.startsWith('mcp-manual:') ? `channel:${worker}` : worker).slice(0, 200);
+}
 
 /** Declared by that program at /connect, and by no other runtime. */
 export const PERSONAL_PROGRAM_CAPABILITY = 'personal_program_v1';
 
 /** A running program is heard at least every 20 seconds; after this it has gone. */
-const STILL_RUNNING_MS = 45_000;
+export const STILL_RUNNING_MS = 45_000;
 
 type AgentKey = Pick<AgentChannelPrincipal, 'org_id' | 'employee_id'>;
+
+/**
+ * Serialize starts, claims and renewals with one another and with manageAgent.
+ * The account exists even before the first connection. Take it before event
+ * locks, in the same order as the settings routes.
+ */
+export async function lockProgram(tx: DbTransaction, agent: AgentKey) {
+  await tx.execute(sql`SELECT u.id FROM users u JOIN agent_employees e ON e.user_id = u.id
+    WHERE e.org_id = ${agent.org_id} AND e.id = ${agent.employee_id}
+    FOR NO KEY UPDATE OF u`);
+}
 
 interface PersonalProgram {
   worker_id: string;
@@ -28,12 +45,36 @@ export function isPersonalProgram(metadata: unknown): boolean {
   return Array.isArray(capabilities) && capabilities.includes(PERSONAL_PROGRAM_CAPABILITY);
 }
 
+/** Older bridges identify their adapter, but do not understand handoff. */
+export function olderBridge(adapterVersion: string, capabilities: readonly string[]) {
+  return adapterVersion.startsWith('@deft/agent-bridge/') && !capabilities.includes(PERSONAL_PROGRAM_CAPABILITY);
+}
+
+export async function olderBridgeRunning(tx: DbTransaction, agent: AgentKey) {
+  const [row] = await tx.select({ metadata: agentChannelConnections.metadata }).from(agentChannelConnections)
+    .where(and(eq(agentChannelConnections.org_id, agent.org_id), eq(agentChannelConnections.agent_employee_id, agent.employee_id),
+      sql`${agentChannelConnections.status} <> 'disconnected'
+        AND ${agentChannelConnections.last_seen_at} > clock_timestamp() - (${STILL_RUNNING_MS} * interval '1 millisecond')`));
+  const version = row?.metadata.adapter_version;
+  return typeof version === 'string' && version.startsWith('@deft/agent-bridge/') && !isPersonalProgram(row?.metadata);
+}
+
+/** A legacy poll must not take work or change presence behind the new window. */
+export async function warnAboutOlderBridge(tx: DbTransaction, agent: AgentKey) {
+  const current = await personalProgramOf(agent, tx);
+  if (!current?.running) return false;
+  await tx.update(agentChannelConnections)
+    .set({ metadata: sql`${agentChannelConnections.metadata} || '{"older_program_running":true}'::jsonb` })
+    .where(and(eq(agentChannelConnections.org_id, agent.org_id), eq(agentChannelConnections.agent_employee_id, agent.employee_id)));
+  return true;
+}
+
 /** The program that connected last, when it is a person's own. */
-export async function personalProgramOf(agent: AgentKey): Promise<PersonalProgram | null> {
-  const [connection] = await db
+export async function personalProgramOf(agent: AgentKey, reader: Pick<typeof db, 'select'> = db): Promise<PersonalProgram | null> {
+  const [connection] = await reader
     .select({
-      status: agentChannelConnections.status,
-      last_seen_at: agentChannelConnections.last_seen_at,
+      running: sql<boolean>`${agentChannelConnections.status} <> 'disconnected'
+        AND ${agentChannelConnections.last_seen_at} > clock_timestamp() - (${STILL_RUNNING_MS} * interval '1 millisecond')`,
       metadata: agentChannelConnections.metadata,
     })
     .from(agentChannelConnections)
@@ -47,19 +88,38 @@ export async function personalProgramOf(agent: AgentKey): Promise<PersonalProgra
   return {
     worker_id: metadata.worker_id,
     since: typeof metadata.connected_at === 'string' ? metadata.connected_at : null,
-    running: connection!.status !== 'disconnected'
-      && Date.now() - (connection!.last_seen_at?.getTime() ?? 0) < STILL_RUNNING_MS,
+    running: connection?.running === true,
   };
+}
+
+/** Management holds the same account lock as a new connection. Keep unrelated diagnostics. */
+export async function resetPersonalProgram(tx: DbTransaction, agent: AgentKey) {
+  await tx.update(agentChannelConnections).set({
+    status: 'disconnected',
+    metadata: sql`${agentChannelConnections.metadata} - 'runtime_capabilities' - 'worker_id' - 'connected_at' - 'program_state'`,
+    updated_at: sql`now()`,
+  }).where(and(
+    eq(agentChannelConnections.org_id, agent.org_id),
+    eq(agentChannelConnections.agent_employee_id, agent.employee_id),
+    sql`(${agentChannelConnections.metadata}->'runtime_capabilities' ? ${PERSONAL_PROGRAM_CAPABILITY}
+      OR ${agentChannelConnections.metadata}->>'program_state' IS NOT NULL)`,
+  ));
 }
 
 /**
  * Whether what is connected as this agent is a person's own program, which
  * refuses everybody but the agent's owner: nobody else's question is sent to it.
  */
-export async function answersOnlyItsOwner(orgId: string, agentUserId: string): Promise<boolean> {
-  const [agent] = await db.select({ id: agentEmployees.id }).from(agentEmployees)
-    .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.user_id, agentUserId))).limit(1);
-  return agent !== undefined && await personalProgramOf({ org_id: orgId, employee_id: agent.id }) !== null;
+export async function answersOnlyItsOwner(orgId: string, employeeId: string): Promise<boolean> {
+  const [connection] = await db.select({ metadata: agentChannelConnections.metadata })
+    .from(agentChannelConnections)
+    .innerJoin(agentEmployees, and(
+      eq(agentEmployees.id, agentChannelConnections.agent_employee_id),
+      eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_deleted, false),
+    ))
+    .where(and(eq(agentChannelConnections.org_id, orgId), eq(agentChannelConnections.agent_employee_id, employeeId)))
+    .limit(1);
+  return isPersonalProgram(connection?.metadata);
 }
 
 /**
@@ -68,18 +128,27 @@ export async function answersOnlyItsOwner(orgId: string, agentUserId: string): P
  * crashed one was working on comes free within a minute.
  */
 export async function takeOverFromEarlierProgram(
+  tx: DbTransaction,
   agent: AgentKey,
   workerId: string,
 ): Promise<{ worker_id: string; since: string | null } | null> {
-  const earlier = await personalProgramOf(agent);
+  const earlier = await personalProgramOf(agent, tx);
   if (!earlier || earlier.worker_id === workerId) return null;
-  await db.execute(sql`
-    UPDATE agent_channel_events
-    SET lease_expires_at = LEAST(lease_expires_at, now() + (${earlier.running ? STILL_RUNNING_MS : 0} * interval '1 millisecond'))
-    WHERE org_id = ${agent.org_id}
-      AND agent_employee_id = ${agent.employee_id}
-      AND claim_owner = ${earlier.worker_id}
-      AND lease_expires_at > now()
+  // A third start must also find the first window's work. Its own event,
+  // not the second window's connection, records its last progress.
+  await tx.execute(sql`
+    UPDATE agent_channel_events AS e
+    SET lease_expires_at = LEAST(e.lease_expires_at,
+      CASE WHEN e.claim_owner = ${earlier.worker_id} AND NOT ${earlier.running} THEN clock_timestamp()
+           ELSE (CASE WHEN e.claim_owner = ${earlier.worker_id} THEN c.last_seen_at ELSE e.updated_at END)
+                + (${STILL_RUNNING_MS} * interval '1 millisecond') END)
+    FROM agent_channel_connections AS c
+    WHERE e.org_id = ${agent.org_id} AND e.agent_employee_id = ${agent.employee_id}
+      AND c.org_id = e.org_id AND c.agent_employee_id = e.agent_employee_id
+      AND e.claim_owner <> ${workerId}
+      AND e.claim_owner NOT LIKE 'mcp-manual:%'
+      AND e.status IN ('delivered', 'acknowledged', 'running', 'approval_pending')
+      AND e.lease_expires_at > clock_timestamp()
   `);
   return earlier.running ? { worker_id: earlier.worker_id, since: earlier.since } : null;
 }
@@ -88,15 +157,16 @@ export async function takeOverFromEarlierProgram(
  * True while an earlier program finishes its answer. One agent works on one
  * thing at a time, so new work handed out now would only sit in its queue.
  */
-export async function earlierProgramIsAnswering(agent: AgentKey, workerId: string): Promise<boolean> {
-  const result = await db.execute(sql`
+export async function earlierProgramIsAnswering(tx: DbTransaction, agent: AgentKey, workerId: string): Promise<boolean> {
+  const result = await tx.execute(sql`
     SELECT 1 FROM agent_channel_events
     WHERE org_id = ${agent.org_id}
       AND agent_employee_id = ${agent.employee_id}
       AND claim_token IS NOT NULL
       AND claim_owner <> ${workerId}
-      AND lease_expires_at > now()
-      AND status IN ('delivered', 'acknowledged', 'running')
+      AND claim_owner NOT LIKE 'mcp-manual:%'
+      AND lease_expires_at > clock_timestamp()
+      AND status IN ('delivered', 'acknowledged', 'running', 'approval_pending')
     LIMIT 1
   `);
   return (Array.isArray(result) ? result : result.rows).length > 0;

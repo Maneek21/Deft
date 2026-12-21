@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import {
   AGENT_CHANNEL_DEFAULT_LEASE_MS,
   AGENT_PAUSED,
+  AGENT_UNHEALTHY,
   AGENT_REMOVED,
   AGENT_STARTED_ELSEWHERE,
   DeftAgentBridgeClient,
@@ -58,6 +59,7 @@ export type DeftAgentBridgeWorkerState =
   | 'running'
   /** Paused in Deft: it keeps asking, and runs again by itself after Resume. */
   | 'paused'
+  | 'unhealthy'
   /** Ended: Deft does not accept the key. */
   | 'reconnect_required'
   /** Ended: the agent was started somewhere else. */
@@ -83,6 +85,9 @@ export interface DeftAgentBridgeWorkerOptions {
   replyRetryBaseDelayMs?: number;
   maxUnresolvedHandoffs?: number;
   connectOnStart?: boolean;
+  onOlderProgram?: () => void;
+  /** Wait for local sign-in without claiming a question. */
+  readyToPoll?: (signal: AbortSignal) => Promise<boolean>;
   onError?: (error: unknown, context: { phase: string; eventId?: string }) => void;
   onStateChange?: (state: DeftAgentBridgeWorkerState, error?: unknown) => void;
   onLeaseRenewed?: (eventId: string) => void;
@@ -136,7 +141,7 @@ export function isAuthRefusalError(error: unknown): error is DeftAgentBridgeErro
 
 /** The refusals that end the loop; a pause does not. */
 function endStateFor(error: unknown): EndState | null {
-  if (hasErrorCode(error, AGENT_PAUSED)) return null;
+  if (hasErrorCode(error, AGENT_PAUSED) || hasErrorCode(error, AGENT_UNHEALTHY)) return null;
   if (hasErrorCode(error, AGENT_STARTED_ELSEWHERE)) return 'replaced';
   if (hasErrorCode(error, AGENT_REMOVED)) return 'removed';
   return isAuthRefusalError(error) ? 'reconnect_required' : null;
@@ -175,6 +180,8 @@ export class DeftAgentBridgeWorker {
   readonly #replyRetryBaseDelayMs: number;
   readonly #maxUnresolvedHandoffs: number;
   readonly #connectOnStart: boolean;
+  readonly #onOlderProgram?: () => void;
+  readonly #readyToPoll?: DeftAgentBridgeWorkerOptions['readyToPoll'];
   readonly #onError?: (error: unknown, context: { phase: string; eventId?: string }) => void;
   readonly #onStateChange?: (state: DeftAgentBridgeWorkerState, error?: unknown) => void;
   readonly #onLeaseRenewed?: (eventId: string) => void;
@@ -205,6 +212,8 @@ export class DeftAgentBridgeWorker {
     this.#replyRetryBaseDelayMs = Math.max(0, options.replyRetryBaseDelayMs ?? 100);
     this.#maxUnresolvedHandoffs = Math.max(1, options.maxUnresolvedHandoffs ?? 500);
     this.#connectOnStart = options.connectOnStart ?? false;
+    this.#onOlderProgram = options.onOlderProgram;
+    this.#readyToPoll = options.readyToPoll;
     this.#onError = options.onError;
     this.#onStateChange = options.onStateChange;
     this.#onLeaseRenewed = options.onLeaseRenewed;
@@ -298,7 +307,8 @@ export class DeftAgentBridgeWorker {
       leaseMs: this.#leaseMs,
       signal,
     });
-    if (this.#state === 'paused') this.#setState('running');
+    if (polled.older_program_running) this.#onOlderProgram?.();
+    if (this.#state === 'paused' || this.#state === 'unhealthy') this.#setState('running');
     if (polled.events.length <= 1) {
       for (const event of polled.events) {
         if (signal?.aborted) break;
@@ -902,8 +912,8 @@ export class DeftAgentBridgeWorker {
               return;
             }
             if (this.#endOn(error, 'connect')) return;
-            if (hasErrorCode(error, AGENT_PAUSED)) {
-              this.#setState('paused', error);
+            if (hasErrorCode(error, AGENT_PAUSED) || hasErrorCode(error, AGENT_UNHEALTHY)) {
+              this.#setState(error.code === AGENT_UNHEALTHY ? 'unhealthy' : 'paused', error);
               await delayWithSignal(this.#pausedPollIntervalMs, signal);
               continue;
             }
@@ -928,6 +938,10 @@ export class DeftAgentBridgeWorker {
 
       while (this.#running && !signal.aborted) {
         try {
+          if (this.#readyToPoll && !(await this.#readyToPoll(signal))) {
+            await delayWithSignal(Math.min(this.#pausedPollIntervalMs, 15_000), signal);
+            continue;
+          }
           const count = await this.runOnce(signal);
           consecutiveErrors = 0;
           if (count === 0 && this.#running && !signal.aborted) {
@@ -938,9 +952,9 @@ export class DeftAgentBridgeWorker {
             break;
           }
           if (this.#endOn(error, 'poll')) return;
-          if (hasErrorCode(error, AGENT_PAUSED)) {
+          if (hasErrorCode(error, AGENT_PAUSED) || hasErrorCode(error, AGENT_UNHEALTHY)) {
             consecutiveErrors = 0;
-            this.#setState('paused', error);
+            this.#setState(error.code === AGENT_UNHEALTHY ? 'unhealthy' : 'paused', error);
             await delayWithSignal(this.#pausedPollIntervalMs, signal);
             continue;
           }
