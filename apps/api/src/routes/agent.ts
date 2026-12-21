@@ -1500,7 +1500,7 @@ export async function approveActionAsReviewer(c: Context, user: ActionReviewer, 
         result.code === 'NOT_FOUND' ? 404
         : result.code === 'FORBIDDEN' || result.code === 'NOT_REQUESTER' ? 403
         : result.code === 'BUSY' ? 503
-        : isSuggestionApprovalCode(result.code) ? 409
+        : isSuggestionApprovalCode(result.code) || result.code === 'TASK_CHANGED' ? 409
         : 400;
       return c.json(
         { error: result.message, code: result.code },

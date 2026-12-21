@@ -89,7 +89,7 @@ describe('heartbeat loop detector', { skip: !url }, () => {
     await handleAgentEmployeeHeartbeat({} as any);
     const after = await state(emp.id);
     assert.equal(after.unhealthy, true, 'the breaker trips');
-    assert.match(after.reason ?? '', /loop detected/);
+    assert.equal(after.reason, 'it sent the same message 5 times in a row');
     assert.equal(after.ticks, 1, 'no new tick is queued for a looping employee');
   });
 

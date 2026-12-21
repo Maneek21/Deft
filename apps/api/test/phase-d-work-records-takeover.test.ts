@@ -724,6 +724,66 @@ describe('Portable takeover & live source permission re-verification', () => {
     assert.equal(allowed.record.status, 'handed_off');
   });
 
+  test('only an owner, an admin or someone who may use the agent that holds the work may take it over', async () => {
+    const hold = (id: string, owner_kind: 'employee' | 'human', owner_id: string) => upsertWorkRecord({
+      org_id: ORG_A, work_record_id: id, anchor_kind: 'task', anchor_id: 'task-1', goal: 'Prepare the launch notes', owner_kind, owner_id,
+    }, h.deps);
+    const take = (id: string, by: string, to: { kind: 'employee' | 'human'; id: string } = { kind: 'human', id: by }, deps = h.deps) => takeoverWorkRecord({
+      org_id: ORG_A, work_record_id: id, next_owner_kind: to.kind, next_owner_id: to.id, initiated_by_user_id: by,
+    }, deps);
+    const refused = (err: unknown) => err instanceof WorkRecordError && err.status === 403 && err.code === 'takeover_not_allowed';
+
+    // Bob sees the task but may not use Alice's private assistant.
+    await hold('rec-held-private', 'employee', EMP_PRIVATE);
+    await assert.rejects(() => take('rec-held-private', USER_BOB), refused);
+    await assert.rejects(() => take('rec-held-private', USER_BOB, { kind: 'employee', id: EMP_A }), refused);
+    // Not when the check itself fails, and not once he has left the workspace.
+    await hold('rec-held-shared', 'employee', EMP_A);
+    await assert.rejects(() => take('rec-held-shared', USER_BOB, undefined, { ...h.deps, canActorInvokeEmployee: async () => { throw new Error('down'); } }), refused);
+    h.humans.get(keyOf(ORG_A, USER_BOB))!.isActive = false;
+    await assert.rejects(() => take('rec-held-shared', USER_BOB, { kind: 'employee', id: EMP_B }), refused);
+    h.humans.get(keyOf(ORG_A, USER_BOB))!.isActive = true;
+    for (const id of ['rec-held-private', 'rec-held-shared']) {
+      assert.equal((await getWorkRecord(ORG_A, id, h.deps))?.version, 1, `${id}: nothing changed`);
+    }
+
+    // He may use the shared agent; an admin may take over from any.
+    assert.equal((await take('rec-held-shared', USER_BOB)).record.owner_id, USER_BOB);
+    assert.equal((await take('rec-held-private', USER_CAROL)).record.owner_id, USER_CAROL);
+
+    // Work a person holds is handed on by them or an admin, nobody else.
+    await assert.rejects(() => take('rec-held-private', USER_BOB), refused);
+    assert.equal((await take('rec-held-shared', USER_BOB, { kind: 'employee', id: EMP_A })).record.owner_id, EMP_A);
+    assert.equal((await take('rec-held-private', USER_ALICE)).record.owner_id, USER_ALICE);
+  });
+
+  test('two people taking over the same work at once: one gets it, the other is told it changed', async () => {
+    await upsertWorkRecord({
+      org_id: ORG_A, work_record_id: 'rec-two-at-once', anchor_kind: 'task', anchor_id: 'task-1', goal: 'Answer the vendor', owner_kind: 'employee', owner_id: EMP_A,
+    }, h.deps);
+    const results = await Promise.allSettled([USER_BOB, USER_CAROL].map((id) => takeoverWorkRecord({
+      org_id: ORG_A, work_record_id: 'rec-two-at-once', next_owner_kind: 'human', next_owner_id: id, initiated_by_user_id: id,
+    }, h.deps)));
+    assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1);
+    const lost = results.find((result) => result.status === 'rejected');
+    assert.equal((lost?.reason as WorkRecordError).code, 'version_conflict');
+    assert.equal((await getWorkRecord(ORG_A, 'rec-two-at-once', h.deps))?.version, 2);
+  });
+
+  test('POST /:id/takeover refuses someone who may not use the agent that holds the work', async () => {
+    await upsertWorkRecord({
+      org_id: ORG_A, work_record_id: 'rec-route', anchor_kind: 'task', anchor_id: 'task-1', goal: 'Answer the vendor', owner_kind: 'employee', owner_id: EMP_PRIVATE,
+    }, h.deps);
+    const takeOver = (id: string, role: 'member' | 'admin') => buildAuthedApp(h.deps, () => ({ id, org_id: ORG_A, role }))
+      .request('/api/work-records/rec-route/takeover', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ next_owner_kind: 'human', next_owner_id: id }),
+      });
+    const refused = await takeOver(USER_BOB, 'member');
+    assert.equal(refused.status, 403);
+    assert.deepEqual(await refused.json(), { error: 'You can take over work only from an agent you may use', code: 'takeover_not_allowed' });
+    assert.equal((await takeOver(USER_CAROL, 'admin')).status, 200);
+  });
+
   test('rejects posting-only employee as takeover target', async () => {
     await upsertWorkRecord(
       {

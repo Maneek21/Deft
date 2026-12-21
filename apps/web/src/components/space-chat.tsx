@@ -12,6 +12,7 @@ import { supportsChatBroadcasts } from '@/lib/mention-suggestions';
 import React, { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { agentAccessNotice } from '@/lib/agent-access';
 import { tryChatWrite } from '@/lib/chat-write';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { createNoteInChat, deftyOpenProblem, openDeftyDmOutcome } from '@/lib/quick-actions';
@@ -1469,6 +1470,8 @@ export function SpaceChat({
     }
     const createdMessage = await response.json() as Message;
     intent.acknowledgeSuccess(intentKey);
+    const accessLine = agentAccessNotice(createdMessage);
+    if (accessLine) sayFailed(accessLine);
     if (activeSpaceIdRef.current !== requestSpaceId) return;
     const sentFileIds = new Set(pendingFilesToSend.map((file) => file.id));
     setPendingFiles((current) => current.filter((file) => !sentFileIds.has(file.id)));

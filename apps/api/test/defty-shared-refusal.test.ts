@@ -4,7 +4,7 @@ import { mock, test } from 'node:test';
 // Exercise runner reply handling with deterministic tool and provider boundaries.
 // defty-shared-audience-db.test.ts covers the real gate and posted room replies.
 const query: any = new Proxy(() => query, { get: (_target, key) => key === 'then'
-  ? (resolve: any) => resolve([]) : () => query });
+  ? (resolve: any) => resolve([]) : key === 'execute' ? async () => ({ rows: [] }) : () => query });
 const actualDb = await import('../src/lib/db.js');
 mock.module(new URL('../src/lib/db.ts', import.meta.url).href, { namedExports: { ...actualDb, db: query } });
 mock.module(new URL('../src/lib/agent-context.ts', import.meta.url).href, { namedExports: { buildModuleReadActor: async () => ({}),

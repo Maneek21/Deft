@@ -73,7 +73,7 @@ async function withEnv<T>(
 function makeExternalDecisionHarness() {
   let current = new Date('2026-06-01T12:00:00.000Z');
   const store = createInMemoryExternalDecisionStore({
-    employeeOwners: { emp_marketing: 'user_owner' },
+    employeeUsers: { emp_marketing: 'user_owner' },
   });
   let seq = 0;
   const deps: ExternalDecisionDeps = {

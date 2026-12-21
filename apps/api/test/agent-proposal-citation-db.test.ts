@@ -145,23 +145,17 @@ function chatCalls(messageId?: string): Array<[string, string, Record<string, un
   ];
 }
 
-async function setUnhealthy(value: boolean) {
-  await f.client.query('UPDATE agent_employees SET unhealthy = $2 WHERE id = $1', [employeeE, value]);
-}
+/** The employee's own chat posts queue only with an argument the tool does not know. */
+const heldChatCalls = (messageId?: string) => chatCalls(messageId).map(([label, name, args]) => [label, name, { ...args, note: 'held' }] as const);
 
-/** Runs each call; the employee's own chat posts queue only while it is unhealthy. */
+/** Runs each call that waits for approval. */
 async function eachQueued(
   messageId: string | undefined,
   ctx: ToolContext,
   check: (label: string, actionId: string) => Promise<void>,
 ) {
   for (const [label, name, args] of calls(messageId)) await check(label, queuedId(await tools[name]!(args, ctx), label));
-  await setUnhealthy(true);
-  try {
-    for (const [label, name, args] of chatCalls(messageId)) await check(label, queuedId(await tools[name]!(args, ctx), label));
-  } finally {
-    await setUnhealthy(false);
-  }
+  for (const [label, name, args] of heldChatCalls(messageId)) await check(label, queuedId(await tools[name]!(args, ctx), label));
 }
 
 async function counts(): Promise<Record<string, number>> {
@@ -336,14 +330,9 @@ test('the citation never changes whether a call needs approval', { skip: !canRun
   assert.equal(createdBody.source_message_id, fromBob.messageId);
   // A call that queues without a citation still queues with one (covered per tool
   // in the first test); here the same post with and without a citation agree.
-  await setUnhealthy(true);
-  try {
-    for (const cite of [undefined, fromBob.messageId]) {
-      const [label, name, args] = chatCalls(cite)[0]!;
-      queuedId(await tools[name]!(args, delivery), `${label} unhealthy cited=${Boolean(cite)}`);
-    }
-  } finally {
-    await setUnhealthy(false);
+  for (const cite of [undefined, fromBob.messageId]) {
+    const [label, name, args] = heldChatCalls(cite)[0]!;
+    queuedId(await tools[name]!(args, delivery), `${label} held cited=${Boolean(cite)}`);
   }
 });
 

@@ -169,7 +169,9 @@ async function detectActionLoop(
       // it names the action kind, never the repeated title or message text.
       return {
         loop: true,
-        reason: `loop detected: 5 consecutive identical ${rows[0]!.action} actions`,
+        reason: (LOOP_TASK_WRITES as readonly string[]).includes(rows[0]!.action)
+          ? 'it created the same task 5 times in a row'
+          : 'it sent the same message 5 times in a row',
       };
     }
     return { loop: false };

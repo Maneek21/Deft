@@ -31,6 +31,7 @@ import {
 } from '@deft/db/schema';
 import { env } from '../lib/env.js';
 import { canUserInvokeAgent, readAgentAccessPolicy } from '../lib/agent-access-policy.js';
+import { askForAccess } from '../lib/agent-access-hint.js';
 import { readAgentHandleAliases } from '../lib/mention-handle-routing.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { buildTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
@@ -918,6 +919,8 @@ memberRoutes.get('/', async (c) => {
           .where(and(eq(teamMembers.org_id, user.org_id), eq(teamMembers.user_id, user.id),
             eq(teams.org_id, user.org_id), eq(teams.is_archived, false)))).map(team => team.id)
       : [];
+    // Whom to ask about an agent this person may not use: its owner, when they are in this very list.
+    const peopleNames = new Map(members.filter((member) => member.kind === 'human').map((member) => [member.id, member.name]));
     const result = members.map(({ agent_creator, agent_heartbeat_overrides, agent_channel_status, agent_channel_last_seen_at, ...member }, index) => {
       // is_defty is read before a guest's view hides the email address.
       const agentHandleAliases = readAgentHandleAliases(agent_heartbeat_overrides);
@@ -931,14 +934,16 @@ memberRoutes.get('/', async (c) => {
             && (now.getTime() - lastSeenMs) <= channelConnectedWindowMs,
           )
         : undefined;
+      const canInvoke = isEmployeeAgent && canUserInvokeAgent({
+        policy: policies[index]!, ownerUserId: agent_creator ?? '', actorUserId: user.id, actorTeamIds,
+      });
       const m = {
         ...member,
         email: emailFor(viewer, member.id, member.email),
         is_defty: member.email === DEFTY_EMAIL,
         ...(agentHandleAliases.length > 0 ? { agent_handle_aliases: agentHandleAliases } : {}),
-        ...(isEmployeeAgent ? { agent_can_invoke: canUserInvokeAgent({
-          policy: policies[index]!, ownerUserId: agent_creator ?? '', actorUserId: user.id, actorTeamIds,
-        }) } : {}),
+        ...(isEmployeeAgent ? { agent_can_invoke: canInvoke } : {}),
+        ...(isEmployeeAgent && !canInvoke ? { agent_ask_for_access: askForAccess(peopleNames.get(agent_creator ?? '')) } : {}),
         ...(agentChannelConnected !== undefined ? { agent_channel_connected: agentChannelConnected } : {}),
       };
       if (m.status_expires_at && new Date(m.status_expires_at) < now) {
