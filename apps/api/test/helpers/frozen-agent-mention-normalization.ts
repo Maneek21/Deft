@@ -25,7 +25,11 @@ function plainHandleAt(text: string, offset: number, length: number): boolean {
   const after = text.slice(offset + length);
   if (/^[/@]|^\.[\p{L}\p{M}\p{N}]/u.test(after)) return false;
   if (before.endsWith('<')) return after.startsWith('>');
-  if (before.endsWith('-')) return /@[\p{L}\p{M}\p{N}_-]+-$/u.test(before);
+  if (before.endsWith('-')) {
+    const previous = before.lastIndexOf('@');
+    return previous >= 0 && !/[\p{L}\p{M}\p{N}_@.+<-]$/u.test(before.slice(0, previous))
+      && /^[\p{L}_][\p{L}\p{M}\p{N}_-]*-$/u.test(before.slice(previous + 1));
+  }
   return !/[\p{L}\p{M}\p{N}_@.+]$/u.test(before);
 }
 

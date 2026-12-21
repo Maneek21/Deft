@@ -58,6 +58,24 @@ test('an existing mention keeps its recipient and label even when both match age
   });
 });
 
+test('a dash never turns an address, a malformed handle or an existing chip into a new recipient', () => {
+  const people = ['one', 'two', 'rory', 'one-two'].map(name => ({ userId: 'u-' + name, name, slug: name }));
+  const unchanged = [
+    'user@domain-@two check this', 'owner@example-@rory', 'a-b@domain-@two', 'foo-@one-@two', '@@one-@two',
+    '[[deft:person:u-one]]-@two check this', '<@u-one|one>-@two check this',
+    '<span data-deft-ref-kind="person" data-deft-ref-id="u-one">@one</span>-@two check this',
+    '@one-<@u-two|two>', '@one-[[deft:person:u-two]]', '@one-[[deft:document:d1]]',
+  ];
+  for (const normalize of [normalizePlainAgentMentions, frozenNormalizePlainAgentMentions]) {
+    for (const content of unchanged) {
+      assert.deepEqual(normalize(content, people), { content, resolvedUserIds: [], ambiguousAliases: [] }, content);
+    }
+    assert.equal(normalize('@one-@two', people).content, '@one-<@u-two|two>');
+    assert.equal(normalize('@one--@two', people).content, '@one--<@u-two|two>');
+    assert.equal(normalize('@one-two', people).content, '<@u-one-two|one-two>');
+  }
+});
+
 test('only the request outside quotes, examples and forwarded mail addresses the agent', () => {
   const ask = '@Rory';
   const marker = '<@rory-agent|Rory>';

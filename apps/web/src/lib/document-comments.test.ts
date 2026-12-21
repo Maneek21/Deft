@@ -44,15 +44,11 @@ test('6b final review I2: a person picked in the composer is stored as their nat
   assert.deepEqual(commentBodyFromText('Ping @Mia Rao'), { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Ping @Mia Rao' }] }] });
 });
 
-test('a dash between two picked handles keeps both chips, but a longer single name does not', () => {
-  const one = { id: 'u-one', name: 'one', from: 0, to: 4 };
-  const two = { id: 'u-two', name: 'two', from: 5, to: 9 };
-  assert.deepEqual(commentBodyFromText('@one-@two', [one, two]).content[0]?.content, [
-    { type: 'nativeMention', attrs: { kind: 'person', id: one.id } },
-    { type: 'text', text: '-' },
-    { type: 'nativeMention', attrs: { kind: 'person', id: two.id } },
-  ]);
-  assert.deepEqual(commentBodyFromText('@one-two', [one]), commentBodyFromText('@one-two'));
+test('a dash before a name does not make it a mention in a comment', () => {
+  for (const text of ['@one-@two', 'user@domain-@two', 'foo-@one-@two', '@@one-@two']) {
+    const two = { id: 'u-two', name: 'two', from: text.lastIndexOf('@'), to: text.length };
+    assert.deepEqual(commentBodyFromText(text, [two]), commentBodyFromText(text), text);
+  }
 });
 
 // N1: two visible people share a display name. Each pick stays tied to its own text, not to the name.
