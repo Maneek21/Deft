@@ -34,7 +34,7 @@ test('approval expiry clears only hidden comments for newly expired comment acti
     isNull: ({ name }: { name: string }) => (row: Row) => row[name] === null,
     lt: ({ name }: { name: string }, value: Date) => (row: Row) => (row[name] as Date) < value,
     notInArray: ({ name }: { name: string }, values: unknown[]) => (row: Row) => !values.includes(row[name]),
-    asc: mock.fn(), inArray: mock.fn(), sql: mock.fn(),
+    asc: mock.fn(), desc: mock.fn(), ne: mock.fn(), inArray: mock.fn(), sql: mock.fn(),
   } });
   const tx = {
     update(table: unknown) {
@@ -71,6 +71,10 @@ test('approval expiry clears only hidden comments for newly expired comment acti
   stub('attention', { resolveApprovalItemsWithoutReviewer: mock.fn(), resolveAttentionBySource: mock.fn(), transitionAttentionItem: mock.fn() });
   stub('module-action-visibility', { MODULE_WRITE_ACTION_NAMES: [] });
   stub('module-action-terminalization', { terminalizePendingModuleActions: mock.fn() });
+  stub('thread-turns', { THREAD_TURN_LIMIT: 50 });
+  stub('employee-thread-follow', { commentFollowUserId: mock.fn() });
+  stub('agent-access-hint', { agentAccessNotice: mock.fn() });
+  stub('agent-channel-authority', { actionAskerAuthoritySql: mock.fn(), agentMayActOnEventSql: mock.fn(), ASKER_LOST_ACCESS_REASON: 'Access changed' });
   stub('agent-stopped-work', { sweepStoppedAgentWork: mock.fn(async () => 0) });
   stub('lost-room-action-cancellation', { cancelLostRoomActions: mock.fn() });
   stub('agent-document-comment-dispatch', { dispatchMentionedAgentsOnDocumentComment: mock.fn(), extractDocumentCommentAnchorMetadata: mock.fn() });
