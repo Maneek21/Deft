@@ -163,7 +163,7 @@ export function requesterKeepsSourceRoomsSql(): SQL {
 }
 
 /** Source snapshots remain governed by their canonical source's current audience. */
-export function visibleAgentActionSourceSql(options?: { userId?: string | SQL; orgId?: string | SQL; agentEmployeeId?: string; requester?: SQL }): SQL {
+export function visibleAgentActionSourceSql(options?: { userId?: string | SQL; orgId?: string | SQL; agentEmployeeId?: string; requester?: SQL; noChannelEvents?: boolean }): SQL {
   const reader = options?.userId ? sql`${options.userId}` : options?.agentEmployeeId ? sql`(
     select reader_employee.user_id from agent_employees reader_employee
     where reader_employee.id = ${options.agentEmployeeId}
@@ -172,7 +172,7 @@ export function visibleAgentActionSourceSql(options?: { userId?: string | SQL; o
   )` : undefined;
   return sql`case when ${agentActions.agent_employee_id} is null or ${canonicalDeftyActionSql()}
     then true
-    else ${currentAgentActionSourceAuthoritySql('agent_actions', reader, options?.requester)} end`;
+    else ${currentAgentActionSourceAuthoritySql('agent_actions', reader, options?.requester, options?.noChannelEvents)} end`;
 }
 
 /**

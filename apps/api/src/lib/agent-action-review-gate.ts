@@ -19,7 +19,12 @@ type UserRef = string | SQL;
  * on every other: read the kinds of the rows first, in the snapshot the gate
  * runs on (`reviewGateScopeOf`).
  */
-export type ReviewGateScope = Readonly<{ employeeActions: boolean; captures: boolean }>;
+export type ReviewGateScope = Readonly<{
+  employeeActions: boolean;
+  captures: boolean;
+  /** No employee action on this snapshot has a channel event to follow. */
+  noChannelEvents?: true;
+}>;
 
 /** Every action: the whole gate. */
 export const EVERY_REVIEW_GATE_ACTION: ReviewGateScope = Object.freeze({ employeeActions: true, captures: true });
@@ -48,9 +53,13 @@ export function captureActionSql(alias?: string): SQL<boolean> {
 }
 
 /** The scope covering rows whose kinds were read with `employeeActionSql` and `captureActionSql`. */
-export function reviewGateScopeOf(rows: ReadonlyArray<{ employee: unknown; capture: unknown }>): ReviewGateScope {
+type ReviewKind = { employee: unknown; capture: unknown; has_event?: unknown };
+
+export function reviewGateScopeOf(rows: ReadonlyArray<ReviewKind>): ReviewGateScope {
+  const employeeActions = rows.some((row) => row.employee !== false);
   return Object.freeze({
-    employeeActions: rows.some((row) => row.employee !== false),
+    employeeActions,
+    ...(employeeActions && rows.every(row => row.has_event === false) ? { noChannelEvents: true as const } : {}),
     captures: rows.some((row) => row.capture !== false),
   });
 }
@@ -65,8 +74,9 @@ export async function readReviewGateScope(
   fromWhere: SQL,
   alias = 'agent_actions',
 ): Promise<ReviewGateScope> {
-  const kinds = await tx.execute(sql`SELECT DISTINCT ${employeeActionSql(alias)} AS employee, ${captureActionSql(alias)} AS capture ${fromWhere}`);
-  return reviewGateScopeOf(kinds.rows as Array<{ employee: unknown; capture: unknown }>);
+  const kinds = await tx.execute(sql`SELECT DISTINCT ${employeeActionSql(alias)} AS employee, ${captureActionSql(alias)} AS capture,
+    ${actionColumn(alias, 'channel_event_id')} IS NOT NULL AS has_event ${fromWhere}`);
+  return reviewGateScopeOf(kinds.rows as ReviewKind[]);
 }
 
 /**
@@ -139,7 +149,7 @@ function reviewGateSql(userId: UserRef, audience: (requester: SQL) => SQL, scope
   const reviews = and(
     actionReviewerSql(reader, undefined, requester),
     scope.captures ? visibleCaptureActionSql({ id: reader, org_id: sql`${agentActions.org_id}` }) : undefined,
-    scope.employeeActions ? visibleAgentActionSourceSql({ userId: reader, requester }) : undefined,
+    scope.employeeActions ? visibleAgentActionSourceSql({ userId: reader, requester, noChannelEvents: scope.noChannelEvents }) : undefined,
     sourceMessageRoomSql(reader, 'reviewer'),
   )!;
   const excluded = [

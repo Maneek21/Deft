@@ -1041,6 +1041,31 @@ function planningGrowth(scope: AttentionSourceScope, statement?: { sql: string; 
   )).toSQL());
 }
 
+test('planning approval reads without channel events skips their ancestry and excludes event-bound rows', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const person = people.member;
+  const event = actionByTitle.get('employee, channel event')!;
+  const plain = [actionByTitle.get('employee, no source')!, actionByTitle.get('employee, cited message')!];
+  const where = and(eq(attentionItems.org_id, orgId), eq(attentionItems.user_id, person),
+    eq(attentionItems.source_type, 'agent_action'), inArray(attentionItems.source_id, plain));
+  const scope = await readAttentionWithSourceTypes(where, async (_tx, read) => read.approvals);
+  assert.equal(scope.noChannelEvents, true);
+  const gate = currentRoleReviewableActionSql(person, scope);
+  const whole = await gateAnswers(currentRoleReviewableActionSql(person, { employeeActions: true, captures: false }));
+  assert.ok(whole.filtered.includes(event));
+  const shown = await gateAnswers(gate);
+  assert.deepEqual(shown.filtered, whole.filtered.filter(id => id !== event));
+  assert.deepEqual(shown.selected, whole.selected.filter(id => id !== event));
+  const query = db.select({ id: agentActions.id }).from(agentActions).where(and(
+    eq(agentActions.org_id, orgId), inArray(agentActions.id, plain), gate,
+  )).toSQL();
+  assert.doesNotMatch(query.sql, /authority_chain/);
+  const growth = await statementPlanningGrowth(query);
+  if (!growth) return t.skip('this test database does not let a session read /proc/self/status');
+  t.diagnostic(`backend growth planning approval actions without events ${Math.round(growth.anon / 1024)} MB private, ${Math.round(growth.peak / 1024)} MB peak`);
+  assert.ok(growth.peak < 45 * 1024, `approvals without channel events, peak: ${growth.peak} kB`);
+});
+
 test('planning an Inbox read separates approval checks from the other item rules', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const person = people.member;

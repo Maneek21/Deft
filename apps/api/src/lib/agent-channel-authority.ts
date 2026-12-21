@@ -364,7 +364,7 @@ function sourcelessActionAudienceSql(actionAlias: string, readerUserId?: SQLWrap
  * Source-less work is private to its human requester and current org owners/admins; employee reads retain their source authority.
  * `requester` is the row's requester when the statement already has it.
  */
-export function currentAgentActionSourceAuthoritySql(actionAlias = 'agent_actions', readerUserId?: SQLWrapper, requester?: SQLWrapper): SQL {
+export function currentAgentActionSourceAuthoritySql(actionAlias = 'agent_actions', readerUserId?: SQLWrapper, requester?: SQLWrapper, noChannelEvents = false): SQL {
   const field = (name: string) => sql`${sql.identifier(actionAlias)}.${sql.identifier(name)}`;
   // Older task-extraction dispatches stored source identity only in their
   // server-created payload. Apply source authority to those queued rows too.
@@ -378,10 +378,10 @@ export function currentAgentActionSourceAuthoritySql(actionAlias = 'agent_action
     and (${field('action')} not in ('document_send', 'workspace_plan_import') or ${field('message_id')} is not null)
     and (${field('action')} <> 'task_assigned' or ${field('channel_event_id')} is not null)
     and (${field('message_id')} is not null or ${field('channel_event_id')} is not null or ${sourcelessActionAudienceSql(actionAlias, readerUserId, requester)})
-    and (${field('channel_event_id')} is null or exists (
+    and (${field('channel_event_id')} is null${noChannelEvents ? sql`` : sql` or exists (
       select 1 from agent_channel_events source_event where source_event.id = ${field('channel_event_id')}
         and source_event.org_id = ${field('org_id')} and source_event.agent_employee_id = ${field('agent_employee_id')}
         and (${field('action')} <> 'task_assigned' or (source_event.kind = 'task.assigned' and source_event.source_kind = 'task'))
         and ${currentAgentChannelEventAuthoritySql(sql`source_event.id`, readerUserId)}
-    ))`;
+    )`})`;
 }
