@@ -1,3 +1,4 @@
+import { taskDescriptionText } from '@deft/shared/rich-text';
 import { logId, logNumber } from '../../lib/log-metadata.js';
 import { emitCurrentMessageToSpaceViewers } from '../../lib/agent-message-run-details.js';
 // Worker handler: transcribe clip audio, then summarize with AI agent
@@ -50,7 +51,7 @@ export async function loadShareableClipContext(params: {
       .limit(1);
     if (task) {
       title = truncatePlainText(toPlainText(task.title), 120);
-      description = truncatePlainText(toPlainText(task.description), 500);
+      description = truncatePlainText(taskDescriptionText(task.description).replace(/\s+/g, ' ').trim(), 500);
     }
   } else if (params.contextType === 'space') {
     const [space] = await db.select({ name: spaces.name, description: spaces.description })

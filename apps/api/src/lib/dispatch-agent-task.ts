@@ -1,3 +1,4 @@
+import { taskDescriptionText } from '@deft/shared/rich-text';
 import { logId } from './log-metadata.js';
 /**
  * dispatchAgentEmployeeTask — wake an agent employee on task assignment.
@@ -502,7 +503,7 @@ export async function publishTaskCommentMentionsForEmployees(
             task_key: prefix ? `${prefix}-${params.task.number}` : null,
             project_id: params.task.project_id,
             title: params.task.title,
-            description: params.task.description ?? null,
+            description: params.task.description == null ? null : taskDescriptionText(params.task.description),
             status: params.task.status,
             priority: params.task.priority,
             assignee_user_id: params.task.assignee_id,
@@ -628,7 +629,7 @@ export async function publishTaskChannelEventForAssignee(params: {
         task_key: prefix ? `${prefix}-${params.task.number}` : null,
         project_id: params.task.project_id,
         title: params.task.title,
-        description: params.task.description ?? null,
+        description: params.task.description == null ? null : taskDescriptionText(params.task.description),
         status: params.task.status,
         priority: params.task.priority,
         assignee_user_id: params.task.assignee_id,

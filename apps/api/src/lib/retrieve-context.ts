@@ -1,3 +1,4 @@
+import { taskDescriptionText } from '@deft/shared/rich-text';
 /**
  * Task 1.1 — unified retrieval gateway.
  * Task 1.2 — hybrid FTS + pgvector ranking.
@@ -1083,7 +1084,7 @@ async function fetchTasks(
       source_type: 'task' as ContextSource,
       source_id: row.id,
       title: row.title,
-      content: row.description ?? '',
+      content: taskDescriptionText(row.description),
       score: clampScore(row.rawScore ?? 0),
       metadata: {
         status: row.status,

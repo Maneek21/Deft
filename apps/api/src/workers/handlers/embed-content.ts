@@ -1,3 +1,4 @@
+import { taskDescriptionText } from '@deft/shared/rich-text';
 import { logId } from '../../lib/log-metadata.js';
 // Handler: embed-content — generates vector embeddings for wiki pages and tasks
 // and writes to the pgvector column. Routes through lib/embed.ts so the
@@ -108,7 +109,7 @@ async function embedTask(job: JobData, source_id: string): Promise<void> {
     return;
   }
 
-  const inputText = `${task.title}\n${task.description ?? ''}`.trim();
+  const inputText = `${task.title}\n${taskDescriptionText(task.description)}`.trim();
   const embedding = await embed(inputText, task.org_id);
   if (!embedding) {
     console.warn(`[embed-content] embedding provider unavailable for org ${logId(task.org_id)} — skipping task ${logId(task.id)}`);
