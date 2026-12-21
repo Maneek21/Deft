@@ -109,6 +109,7 @@ import { documents, documentSuggestions, documentVersions, type DocumentSuggesti
 import { blockHash, topLevelBlocks } from '@deft/doc-schema';
 import { deriveContent, type JSONContent } from '../collab/persistence.js';
 import { readCurrentDocument } from '../collab/server.js';
+import type { ApprovalResolverResult } from './agent-approval-resolver.js';
 import { loadActionRequesterIds, requesterActionColumns, type RequesterActionRow } from './agent-action-requester.js';
 import { resolveAttentionBySource, syncNotificationToAttention } from './attention.js';
 import { db, writeUnderDbAdvisoryLease, type DbAdvisoryLease } from './db.js';
@@ -1413,8 +1414,13 @@ export async function reviewSuggestion(i: { orgId: string; suggestionId: string;
 }
 
 /** The approval resolver's answer as a refusal of the route: the action stayed pending, or was settled by someone else. */
-function refusalOf(result: { status: string; code?: string; message?: string }): Error {
+function refusalOf(result: ApprovalResolverResult): Error {
   if (result.status !== 'error') return resolving();
+  // These codes also cover reviewer checks and internal diagnostics. Only
+  // the employee policy check supplies a message intended for this review.
+  if ('employeeRefusal' in result && result.employeeRefusal) {
+    return new DocumentRefusal(result.code === 'FORBIDDEN' ? 403 : 409, result.code, result.message);
+  }
   switch (result.code) {
     case 'REVIEW_IN_DOCUMENT': return new DocumentRefusal(409, 'REVIEW_IN_DOCUMENT', REVIEW_IN_DOCUMENT_MESSAGE);
     case 'REVISION_CHANGED': return new DocumentRefusal(409, 'REVISION_CHANGED', REVISION_CHANGED_MESSAGE);
@@ -1422,8 +1428,10 @@ function refusalOf(result: { status: string; code?: string; message?: string }):
     case 'BUSY': return new DocumentWriteRefused('BUSY');
     case 'NOT_REQUESTER': return notRequester();
     case 'EMPLOYEE_MISSING':
-    case 'INVALID_STATE': return new DocumentRefusal(409, result.code, result.message ?? 'This edit cannot be applied right now');
-    case 'FORBIDDEN': return new DocumentRefusal(403, result.code, result.message ?? 'You can no longer act on this suggestion');
+    case 'INVALID_STATE': return new DocumentRefusal(409, result.code, 'This edit cannot be applied right now');
+    case 'NOT_AUTHORIZED':
+    case 'FORBIDDEN': return new DocumentRefusal(403, 'FORBIDDEN', 'You can no longer act on this suggestion');
+    case 'NOT_FOUND':
     case 'FEATURE_DISABLED': return notFound();
     case 'EXECUTE_FAILED': return new DocumentRefusal(409, 'SUGGESTION_NOT_APPLIED', 'This suggestion could not be applied, so it was closed. Ask again for a new one.');
     default: return resolving();

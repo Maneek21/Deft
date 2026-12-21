@@ -92,6 +92,7 @@ for (const kind of ['external_decision', 'app_record_mirror_nominate', 'app_run_
       assert.deepEqual(decisions, []);
       assert.equal(result.status, 'error');
       assert.equal(result.code, code);
+      assert.ok('employeeRefusal' in result && result.employeeRefusal);
       assert.match(result.message, message);
     });
   }
@@ -127,7 +128,8 @@ for (const [stored, tool, kind] of [
     }
     employee = { ...healthy, disabled_tools: [tool] };
     assert.deepEqual(await approvalEmployeeContext(row), {
-      status: 'error', code: 'FORBIDDEN', message: 'This tool is disabled for Robin. Ask an owner or admin to turn it on.',
+      status: 'error', code: 'FORBIDDEN', employeeRefusal: true,
+      message: 'This tool is disabled for Robin. Ask an owner or admin to turn it on.',
     });
   });
 }
@@ -212,6 +214,7 @@ for (const [state, change] of [
     employee = { ...healthy, ...change, ownerLeft: true };
     const result = await approve();
     assert.equal(result.status, 'error');
+    assert.ok('employeeRefusal' in result && result.employeeRefusal);
     assert.equal(result.message, 'Its owner has left. Take it over first.');
     assert.equal(result.code, 'EMPLOYEE_MISSING');
     assert.deepEqual(decisions, []);
