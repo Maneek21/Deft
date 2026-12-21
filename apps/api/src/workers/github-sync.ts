@@ -115,6 +115,7 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
           eq(projects.prefix, prefix),
           inArray(tasks.number, numbers),
           eq(tasks.is_deleted, false),
+          eq(projects.is_deleted, false),
         ),
       );
 

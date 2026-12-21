@@ -15,7 +15,7 @@ import { htmlToText, stripHtml } from '@/lib/strip-html';
 import { api, isSameWebSession } from '@/lib/api';
 import { hasUnsavedDescription, saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
 import {
-  combineDescriptions, dropDescriptionDraft, keepDescriptionDraft, keptDescriptionDraft, sameDescription, saveTaskDescription, settleDescriptionDraft,
+  combineDescriptions, DescriptionRefused, dropDescriptionDraft, keepDescriptionDraft, keptDescriptionDraft, sameDescription, saveTaskDescription, settleDescriptionDraft,
   type DescriptionSaveResult, type SavedDescription,
 } from '@/lib/task-description-save';
 import { chatDraftKey } from '@/lib/chat-drafts';
@@ -82,6 +82,8 @@ import { statusLabel } from '@/lib/task-status-labels';
 import { createCoalescedRefresh, createSnapshotGuard, progressAfterRead, progressFromEvent, TERMINAL_AGENT_PROGRESS_STATUSES, type TaskAgentProgressEvent } from '@/lib/task-agent-progress';
 import { useProjectResolvedConfig, priorityFullLabel, type CanonicalPriority } from '@/hooks/use-project-resolved-config';
 import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
+import { deletedProjectText } from '@/lib/deleted-project';
+import { runtimeLabel } from '@/lib/agent-runtime-catalog';
 import { dueDateKey, formatDueDate } from '@/lib/due-date';
 import { StatusMark } from '@/components/status-mark';
 import { taskDue } from '@/lib/task-due';
@@ -264,8 +266,6 @@ type AgentEmployee = {
   avatar_url?: string | null;
   role?: string;
   runtime_kind?: string | null;
-  wake_mode?: string | null;
-  certification_status?: string | null;
   is_active: boolean;
   unhealthy?: boolean;
   unhealthy_reason?: string | null;
@@ -432,11 +432,6 @@ function DependencyList({ title, blocking = false, rows, onOpen, onRemove }: {
       </ul>
     </div>
   );
-}
-
-function formatAgentRuntimeKind(kind?: string | null): string {
-  if (!kind) return 'custom MCP';
-  return kind.replace(/_/g, ' ');
 }
 
 function formatRuntimeContact(value?: string | null): string {
@@ -1119,6 +1114,11 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   // Task 6.5 — files on their way. Each belongs to the task it was chosen on, whatever task is open when it arrives.
   const toastRef = useRef(toast);
   toastRef.current = toast;
+  /** Say why nothing changed when the project was deleted while this task was open. */
+  const tellIfProjectDeleted = async (response: Response) => {
+    const message = await deletedProjectText(response);
+    if (message) toastRef.current({ message, tone: 'error' });
+  };
   const [uploads] = useState(() => createTaskUploads({
     send: sendTaskUpload,
     largeFileBytes: LARGE_FILE_BYTES,
@@ -1180,7 +1180,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
     descriptionQueue.current = operation.catch(() => {});
     return operation.catch(error => {
       if (activeTaskId.current === targetId && descriptionRevision.current === revision) {
-        setSaveNotice('Description not saved. Try again before leaving.');
+        setSaveNotice(error instanceof DescriptionRefused ? error.message : 'Description not saved. Try again before leaving.');
       }
       if (!shown()) toastRef.current({ message: descriptionWaits(key), tone: 'error' });
       throw error;
@@ -1532,7 +1532,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
         setNewSubtaskTitle('');
         setAddingSubtask(false);
         loadTask(); // Reload to get updated subtasks
-      }
+      } else await tellIfProjectDeleted(res);
     } finally {
       setCreatingSubtask(false);
     }
@@ -1541,13 +1541,18 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   const handleToggleSubtaskStatus = async (subtask: Subtask, newStatus = subtask.status === 'done' ? 'in_progress' : 'done') => {
     if (subtaskSaving) return;
     setSubtaskSaving(subtask.id);
+    let projectDeleted: string | null = null;
     try {
-      const status = await saveSubtaskStatus(() => api.patch(`/api/tasks/${subtask.id}`, { status: newStatus }));
+      const status = await saveSubtaskStatus(async () => {
+        const res = await api.patch(`/api/tasks/${subtask.id}`, { status: newStatus });
+        projectDeleted = await deletedProjectText(res);
+        return res;
+      });
       if (descriptionTaskId.current !== taskId) return;
       setSubtasks((prev) => prev.map((s) => s.id === subtask.id ? { ...s, status } : s));
       setSaveNotice('Subtask status saved');
     } catch (error) {
-      setSaveNotice(error instanceof Error && error.message.startsWith('Subtask status') ? error.message : 'Subtask status was not saved. Check your connection and try again.');
+      setSaveNotice(projectDeleted ? projectDeleted : error instanceof Error && error.message.startsWith('Subtask status') ? error.message : 'Subtask status was not saved. Check your connection and try again.');
     } finally {
       setSubtaskSaving(null);
     }
@@ -1589,14 +1594,14 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
       setDepSearchQuery('');
       setDepSearchResults([]);
       loadDependencies();
-    }
+    } else await tellIfProjectDeleted(res);
   };
 
   const handleRemoveDependency = async (relationshipId: string) => {
     const res = await api.delete(`/api/tasks/${taskId}/dependencies/${relationshipId}`);
     if (res.ok) {
       loadDependencies();
-    }
+    } else await tellIfProjectDeleted(res);
   };
 
   // Load members
@@ -1633,7 +1638,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
           const apiResult = await res.json();
           const merged = { ...task, ...apiResult };
           applyChange(merged);
-        }
+        } else await tellIfProjectDeleted(res);
       }
     }, 500);
   };
@@ -1658,7 +1663,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
         setAgentHandoffMessage(noticeMsg);
       }
       applyChange(merged);
-    }
+    } else await tellIfProjectDeleted(res);
   };
 
   const handleAgentHandoff = async () => {
@@ -1710,7 +1715,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
       else {
         const body = await res.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
         // The server says what is wrong with it; sending the same words again would not help.
-        if ((res.status === 400 || res.status === 413) && typeof body?.error === 'string' && body.error !== 'Invalid input') {
+        if ((res.status === 400 || res.status === 413 || body?.code === 'PROJECT_DELETED') && typeof body?.error === 'string' && body.error !== 'Invalid input') {
           problem = { text: body.error, retry: false };
         }
       }
@@ -2111,7 +2116,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                     if (res.ok) {
                       const apiResult = await res.json();
                       applyChange({ ...task, ...apiResult });
-                    }
+                    } else await tellIfProjectDeleted(res);
                   };
                   return (
                     <CustomFieldRow
@@ -2142,11 +2147,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                 <p className="text-[13px] font-semibold leading-5 text-[var(--on-surface)]">Agent handoff</p>
                 <p className="mt-0.5 text-[12px] leading-4 text-[var(--on-surface-variant)]">
                   {[
-                    formatAgentRuntimeKind(assignedAgent.runtime_kind),
-                    assignedAgent.wake_mode || 'manual',
-                    assignedAgent.certification_status || 'uncertified',
-                    `${assignedAgent.pending_action_count ?? 0} pending`,
-                  ].join(' · ')}
+                    runtimeLabel(assignedAgent.runtime_kind),
+                    assignedAgent.pending_action_count ? `${assignedAgent.pending_action_count} waiting for approval` : '',
+                  ].filter(Boolean).join(' · ')}
                 </p>
                 <p className="mt-0.5 text-[12px] leading-4" style={{ color: assignedAgent.unhealthy ? 'var(--danger)' : 'var(--on-surface-variant)' }}>
                   {assignedAgent.unhealthy

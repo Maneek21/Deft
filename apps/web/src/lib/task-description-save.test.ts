@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { sameDescription, saveTaskDescription, settleDescriptionDraft } from './task-description-save';
+import { DescriptionRefused, sameDescription, saveTaskDescription, settleDescriptionDraft } from './task-description-save';
 
 const source = readFileSync(new URL('../components/task-detail.tsx', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('task-detail.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -26,7 +26,7 @@ function fixture(api: any) {
   const state = { task: { id: 'A', description: 'Initial' } as any, description: 'Edited', notice: '', updates: [] as any[], toasts: [] as string[] };
   const context: any = { api, taskId: 'A', task: state.task, descValue: 'Edited',
     leaveIfGone: { current() {} }, access: { current: { refused: false } }, startRead: () => () => context.activeTaskId.current === 'A', panelOpen: { current: true }, titleRef: { current: null }, taskKey: { current: 'KEY-1' }, descriptionDraftKey: null,
-    sameDescription, saveTaskDescription, settleDescriptionDraft, descriptionSaves: { current: { count: 0, readAgain: false } }, otherDescriptionRef: { current: null }, loadTaskRef: { current: async () => {} },
+    DescriptionRefused, sameDescription, saveTaskDescription, settleDescriptionDraft, descriptionSaves: { current: { count: 0, readAgain: false } }, otherDescriptionRef: { current: null }, loadTaskRef: { current: async () => {} },
     // What a read does with the text is receiveDescription's own business (ui-tests/task-screens-mounted.test.ts): here, that a stale read never gets there.
     receiveDescription: { current: () => assert.fail('A stale load cannot adopt description bytes') }, offerOtherDescription(value: any) { context.otherDescriptionRef.current = value; }, toastRef: { current: (toast: any) => { state.toasts.push(toast.message); } }, stillOpen: () => context.activeTaskId.current === 'A', activeTaskId: { current: 'A' }, descriptionRevision: { current: 1 }, descriptionDirty: { current: true },
     descriptionQueue: { current: Promise.resolve() }, savedDescriptions: { current: new Map() },

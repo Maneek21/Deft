@@ -2,6 +2,7 @@
 // other parts of the task changed since, it is sent again with the new version. When the description itself changed, the
 // save stops: the caller shows both texts and the person chooses.
 import { readChatDraft, writeChatDraft } from './chat-drafts';
+import { projectDeletedText } from './deleted-project';
 
 /** A description as the server held it, and when. */
 export type SavedDescription = { description: string | null; updated_at: string };
@@ -11,6 +12,9 @@ export type DescriptionSaveResult =
 
 /** Changes to the rest of the task that may slip in between, one after another, before the save gives up. */
 const SAVE_TRIES = 5;
+
+/** Refused for good, with the server's own sentence: sending the same words again would not help. */
+export class DescriptionRefused extends Error {}
 
 export const sameDescription = (a: string | null | undefined, b: string | null | undefined) => (a ?? '') === (b ?? '');
 
@@ -24,6 +28,8 @@ export async function saveTaskDescription(
     const response = await patch({ description: html, ...(version ? { expected_updated_at: version } : {}) });
     if (response.ok) return { kind: 'saved', task: await response.json() };
     const refusal = response.status === 409 ? await response.json().catch(() => null) : null;
+    const projectDeleted = projectDeletedText(refusal);
+    if (projectDeleted) throw new DescriptionRefused(projectDeleted);
     const current = refusal?.code === 'TASK_STALE' ? refusal.current_task : null;
     if (!current) break;
     // An earlier try arrived and only its answer was lost.

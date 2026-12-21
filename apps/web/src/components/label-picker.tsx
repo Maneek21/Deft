@@ -2,9 +2,11 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { api } from '@/lib/api';
+import { deletedProjectText } from '@/lib/deleted-project';
 import { Plus, X } from 'lucide-react';
 import { AnchoredOverlay } from './overlay-primitives';
 import { TaskLabelChip } from './task-label-chip';
+import { useToast } from './toast';
 
 type Label = {
   id: string;
@@ -35,6 +37,7 @@ export function LabelPicker({ taskId, appliedLabels, onLabelsChange }: Props) {
   const [loadCount, setLoadCount] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const anchorRef = useRef<HTMLButtonElement>(null);
+  const toast = useToast();
 
   useEffect(() => {
     if (!open) return;
@@ -59,18 +62,23 @@ export function LabelPicker({ taskId, appliedLabels, onLabelsChange }: Props) {
   const exactExists = allLabels.some(l => l.name.toLowerCase() === trimmed.toLowerCase());
   const canCreate = !loadFailed && trimmed.length > 0 && !exactExists;
 
+  const tellIfProjectDeleted = async (response: Response) => {
+    const message = await deletedProjectText(response);
+    if (message) toast({ message, tone: 'error' });
+  };
+
   const applyLabel = async (label: Label) => {
     const res = await api.post(`/api/tasks/${taskId}/labels`, { label_id: label.id });
     if (res.ok) {
       onLabelsChange([...appliedLabels, label]);
-    }
+    } else await tellIfProjectDeleted(res);
   };
 
   const removeLabel = async (label: Label) => {
     const res = await api.delete(`/api/tasks/${taskId}/labels/${label.id}`);
     if (res.ok) {
       onLabelsChange(appliedLabels.filter(l => l.id !== label.id));
-    }
+    } else await tellIfProjectDeleted(res);
   };
 
   const createAndApply = async () => {
@@ -84,7 +92,7 @@ export function LabelPicker({ taskId, appliedLabels, onLabelsChange }: Props) {
         onLabelsChange([...appliedLabels, label]);
         setAllLabels(prev => [...prev, label]);
         setQuery('');
-      }
+      } else await tellIfProjectDeleted(attached);
     }
   };
 

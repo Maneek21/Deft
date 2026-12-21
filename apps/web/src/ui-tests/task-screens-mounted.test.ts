@@ -383,6 +383,20 @@ test('a paused agent is an agent everywhere, and never among the ones to choose'
   assert.deepEqual(errors, []);
 });
 
+test('a task given to an agent says which program it is and what waits for approval, in plain words', async (t) => {
+  const agent = (number: number, more: object) => ({ id: `e${number}`, user_id: `u-bot${number}`, name: `Helper ${number}`, avatar_url: null, is_active: true, wake_mode: 'polling', certification_status: 'token_issued', ...more });
+  const given = (number: number, title: string, to: number) => ({ ...task(number, title, 'todo'), assignee_id: `u-bot${to}`, assignee_name: `Helper ${to}`, assignee_kind: 'agent' });
+  const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', tasks: [given(4, 'Saddle stitch and trim', 1), given(5, 'Order the paper', 2)], answers: {
+    'GET /api/agent-employees': [agent(1, { runtime_kind: 'claude_code', pending_action_count: 2 }), agent(2, { runtime_kind: 'custom_mcp', pending_action_count: 0 })],
+  } });
+  const panel = panelOf(page);
+  await panel.getByText('Claude Code · 2 waiting for approval', { exact: true }).waitFor();
+  await page.locator('[data-task-card="t5"]').click();
+  await heading(page, 'Order the paper').waitFor();
+  await panel.getByText('Custom MCP', { exact: true }).waitFor();
+  assert.doesNotMatch(await panel.innerText(), /token_issued|polling|pending/);
+});
+
 test('References says neither "none" nor a total before everything is read', async (t) => {
   const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4#references', failing: ['GET /api/tasks/t4/module-records'] });
   const panel = panelOf(page);
@@ -595,6 +609,20 @@ test('two rows of the table, one by a press and one by Space, get one change aft
   assert.equal(await sent(page, 'PATCH', '/api/tasks/bulk'), 1);
 });
 
+test('several tasks given to an agent that hears of none of them: the notice says so in plain words', async (t) => {
+  const { page } = await open(t, { at: '/tasks?project=p1&view=table', answers: {
+    'GET /api/members': [{ id: 'u-scout', name: 'Scout', avatar_url: null, kind: 'agent' }],
+    'PATCH /api/tasks/bulk': { success: true, agent_dispatch_notices: [{ task_id: 't4', message: 'Scout was not told about this task.' }, { task_id: 't3', message: 'Scout was not told about this task.' }] },
+  } });
+  await page.getByRole('row', { name: /Saddle stitch and trim/ }).waitFor();
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  for (const title of ['Saddle stitch and trim', 'Print run on Press 2']) await page.getByRole('checkbox', { name: `Select ${title}` }).locator('xpath=..').click();
+  await page.getByRole('region', { name: 'Selected tasks' }).getByRole('button', { name: 'Assignee' }).click();
+  await page.getByRole('menuitem', { name: /Scout/ }).click();
+  await page.getByRole('button', { name: 'Apply change' }).click();
+  await page.getByText('2 tasks were assigned. Scout was not told about this task.', { exact: true }).waitFor();
+});
+
 /** Writes a comment on FEST-4 that the server does not take, and checks that its words stay and the button is free. */
 async function refusedComment(t: any, options: Options, says: string) {
   const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', ...options });
@@ -634,6 +662,36 @@ test('a comment the server explains is shown its sentence without Retry; a bare 
   assert.equal(await explained.panel.getByRole('button', { name: 'Retry' }).count(), 0);
   const bare = await refusedComment(t, { refused: { 'POST /api/tasks/t4/comments': { status: 400, body: { error: 'Invalid input', code: 'VALIDATION_ERROR' } } } }, NOT_SAVED);
   assert.equal(await bare.panel.getByRole('button', { name: 'Retry' }).count(), 1);
+});
+
+test('a task open on a project that somebody has just deleted says so, whatever is changed in it', async (t) => {
+  const sentence = "This project has been deleted. Its tasks can't be changed, and no new ones can be added.";
+  const gone = { status: 409, body: { error: sentence, code: 'PROJECT_DELETED' } };
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', refused: {
+    'PATCH /api/tasks/t4': gone, 'POST /api/tasks/t4/comments': gone, 'POST /api/projects/p1/tasks': gone,
+  } });
+  const panel = panelOf(page);
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  const said = page.getByRole('region', { name: 'Messages' }).getByText(sentence);
+
+  // A field, which used to answer nothing at all.
+  await panel.getByRole('group', { name: 'Status', exact: true }).getByRole('button').click();
+  await page.getByRole('dialog', { name: 'Status' }).getByRole('button', { name: 'In Progress' }).click();
+  await said.first().waitFor();
+
+  // A description, with its words kept.
+  await typeAtEnd(page, ' Twice.');
+  await panel.getByText(sentence).waitFor();
+  assert.equal(await panel.getByRole('button', { name: 'Save description' }).count(), 0, 'the same words would be refused again');
+
+  // A comment.
+  await panel.getByRole('tab', { name: /^Comments/ }).click();
+  await panel.getByRole('textbox', { name: 'Add a comment' }).click();
+  await page.keyboard.type('Use the coated stock');
+  await panel.getByRole('button', { name: 'Comment', exact: true }).click();
+  await panel.getByRole('alert').getByText(sentence).waitFor();
+  assert.equal(await panel.getByRole('button', { name: 'Retry' }).count(), 0);
+  assert.deepEqual(errors, []);
 });
 
 // "No" is sent. While it is on its way the box is changed; `left` is what it holds once the comment is saved.

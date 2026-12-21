@@ -137,6 +137,24 @@ export const AGENT_RUNTIMES: AgentRuntime[] = [
   },
 ];
 
+// Product names, spelled as their makers spell them.
+const RUNTIME_NAMES: Record<string, string> = {
+  claude_code: 'Claude Code',
+  codex: 'Codex',
+  chatgpt: 'ChatGPT',
+  cursor: 'Cursor',
+  openclaw: 'OpenClaw',
+  hermes: 'Hermes',
+  custom_mcp: 'Custom MCP',
+};
+
+/** The short name of the program an agent runs in. */
+export function runtimeLabel(value: string | null | undefined): string {
+  if (!value) return 'Custom MCP';
+  if (RUNTIME_NAMES[value]) return RUNTIME_NAMES[value];
+  return value.replace(/_/g, ' ').replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
 export function getRuntimeById(id: AgentRuntimeId | string): AgentRuntime {
   const runtime = AGENT_RUNTIMES.find((candidate) => candidate.id === id);
   return runtime ?? AGENT_RUNTIMES[0]!;

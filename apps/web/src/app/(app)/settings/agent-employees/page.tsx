@@ -4,6 +4,7 @@ import { useCallback, useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { runtimeLabel } from '@/lib/agent-runtime-catalog';
 import type { LucideIcon } from 'lucide-react';
 import {
   AlertTriangle,
@@ -90,23 +91,6 @@ const TRUST_LABELS: Record<string, string> = {
 };
 
 const isSelfHosted = process.env.NEXT_PUBLIC_DEFT_SELF_HOSTED === 'true';
-
-// Product names, spelled as their makers spell them.
-const RUNTIME_NAMES: Record<string, string> = {
-  claude_code: 'Claude Code',
-  codex: 'Codex',
-  chatgpt: 'ChatGPT',
-  cursor: 'Cursor',
-  openclaw: 'OpenClaw',
-  hermes: 'Hermes',
-  custom_mcp: 'Custom MCP',
-};
-
-function runtimeLabel(value: string | null | undefined): string {
-  if (!value) return 'Custom MCP';
-  if (RUNTIME_NAMES[value]) return RUNTIME_NAMES[value];
-  return value.replace(/_/g, ' ').replace(/\b\w/g, (char) => char.toUpperCase());
-}
 
 /** Each state's colours: the same pairs the task statuses use. */
 const tone = (name: 'done' | 'progress' | 'review' | 'blocked' | 'neutral') =>

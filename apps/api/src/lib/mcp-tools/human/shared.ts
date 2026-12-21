@@ -3,6 +3,7 @@ import { db } from '../../db.js';
 import { events, messages, projects, spaceMembers, spaces, tasks } from '@deft/db/schema';
 import { visibleTaskCondition } from '../../task-visibility.js';
 import { visibleProjectSql } from '../../project-visibility.js';
+import { isDeletedProject, PROJECT_DELETED } from '../../deleted-project.js';
 import { errorResult, type ToolResult } from '../types.js';
 import { liveHumanCalendarEventCondition } from '../../calendar-event-visibility.js';
 import { canReadSpace, readableSpaceSql } from '../../space-membership.js';
@@ -307,7 +308,10 @@ export async function resolveProjectForHumanTask(
   const projectName = typeof args.project_name === 'string' ? args.project_name.trim() : '';
   const projectIdentifier = typeof args.project_identifier === 'string' ? args.project_identifier.trim() : '';
   if (projectId) {
-    if (!(await userCanSeeProject(ctx, projectId))) return { project: null, error: errorResult('task_create: project not found') };
+    if (!(await userCanSeeProject(ctx, projectId))) {
+      const gone = await isDeletedProject(projectId, ctx.org_id, ctx.user_id);
+      return { project: null, error: errorResult(`task_create: ${gone ? PROJECT_DELETED.error : 'project not found'}`) };
+    }
     const [project] = await db
       .select({ id: projects.id, name: projects.name, prefix: projects.prefix })
       .from(projects)
