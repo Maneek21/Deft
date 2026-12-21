@@ -2,6 +2,8 @@ import { writableTaskCondition } from './deleted-project.js';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { tasks } from '@deft/db/schema';
 import { db } from './db.js';
+import type { TaskDispatchNotice } from './agent-access-hint.js';
+import type { AgentTaskDispatchResult } from './dispatch-agent-task.js';
 
 /**
  * Reserved internal key persisted inside `tasks.metadata` (JSONB) recording
@@ -16,17 +18,10 @@ import { db } from './db.js';
 export const TASK_ASSIGNMENT_REVISION_METADATA_KEY = '_agent_assignment_revision_id';
 
 /**
- * Reserved internal key persisted inside `tasks.metadata` (JSONB) recording an
- * unqueued agent handoff warning from task creation so idempotent creation
- * replays return the original warning without duplicating the task or dispatch.
+ * Remember why a handoff failed for an idempotent create retry. The message
+ * can name a private owner, so only render it for the caller at response time.
  */
 export const TASK_DISPATCH_NOTICE_METADATA_KEY = '_agent_dispatch_notice';
-
-export type PersistedAgentDispatchNotice = {
-  queued: false;
-  reason: string;
-  message: string;
-};
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -40,17 +35,22 @@ export function readTaskAssignmentRevisionId(metadata: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-export function readTaskDispatchNotice(metadata: unknown): PersistedAgentDispatchNotice | null {
+export function readTaskDispatchNotice(metadata: unknown): Extract<AgentTaskDispatchResult, { queued: false }> | null {
   if (!isPlainRecord(metadata)) return null;
   const raw = metadata[TASK_DISPATCH_NOTICE_METADATA_KEY];
-  if (!isPlainRecord(raw)) return null;
-  if (raw.queued !== false || typeof raw.reason !== 'string' || typeof raw.message !== 'string') {
-    return null;
+  if (!isPlainRecord(raw) || raw.queued !== false) return null;
+  // Older rows contain the original sender's message. Never replay that text.
+  const { reason } = raw;
+  switch (reason) {
+    case 'invoke_not_allowed':
+    case 'project_not_allowed':
+    case 'posting_only':
+    case 'paused':
+    case 'enqueue_failed':
+      return { queued: false, reason };
+    default:
+      return null;
   }
-  const reason = raw.reason.trim();
-  const message = raw.message.trim();
-  if (!reason || !message) return null;
-  return { queued: false, reason, message };
 }
 
 export function stripReservedAssignmentRevisionKey(
@@ -69,6 +69,13 @@ export function stripReservedAssignmentRevisionKey(
   return copy;
 }
 
+/** Keep custom fields on public task rows and leave the stored row intact for writes. */
+export function withoutTaskAssignmentMetadata<T extends object>(task: T): T {
+  if (!('metadata' in task) || !isPlainRecord(task.metadata)) return task;
+  const metadata = stripReservedAssignmentRevisionKey(task.metadata);
+  return metadata === task.metadata ? task : { ...task, metadata };
+}
+
 export function withTaskAssignmentRevision(
   metadata: unknown,
   revisionId: string,
@@ -77,19 +84,6 @@ export function withTaskAssignmentRevision(
   base[TASK_ASSIGNMENT_REVISION_METADATA_KEY] = revisionId;
   // A fresh assignee change supersedes any stale creation-time handoff notice.
   delete base[TASK_DISPATCH_NOTICE_METADATA_KEY];
-  return base;
-}
-
-export function withTaskDispatchNotice(
-  metadata: unknown,
-  notice: PersistedAgentDispatchNotice | null,
-): Record<string, unknown> {
-  const base = isPlainRecord(metadata) ? { ...metadata } : {};
-  if (notice) {
-    base[TASK_DISPATCH_NOTICE_METADATA_KEY] = notice;
-  } else {
-    delete base[TASK_DISPATCH_NOTICE_METADATA_KEY];
-  }
   return base;
 }
 
@@ -147,8 +141,9 @@ export function buildConditionalTaskAssignmentRevisionMetadataSql(
   return sql`CASE WHEN ${tasks.assignee_id} IS DISTINCT FROM ${nextAssigneeId}::text THEN jsonb_set(COALESCE(${tasks.metadata}, '{}'::jsonb) - '_agent_dispatch_notice', '{_agent_assignment_revision_id}', to_jsonb(${revisionId}::text), true) ELSE ${tasks.metadata} END`;
 }
 
-export function buildTaskDispatchNoticeMetadataSql(notice: PersistedAgentDispatchNotice) {
-  return sql`jsonb_set(COALESCE(${tasks.metadata}, '{}'::jsonb), '{_agent_dispatch_notice}', ${JSON.stringify(notice)}::jsonb, true)`;
+export function buildTaskDispatchNoticeMetadataSql(notice: TaskDispatchNotice) {
+  const failure = { queued: false, reason: notice.reason };
+  return sql`jsonb_set(COALESCE(${tasks.metadata}, '{}'::jsonb), '{_agent_dispatch_notice}', ${JSON.stringify(failure)}::jsonb, true)`;
 }
 
 /**
@@ -190,7 +185,7 @@ export async function persistTaskDispatchNoticeIfCurrent(params: {
   orgId: string;
   expectedAssigneeUserId: string;
   expectedAssignmentRevisionId: string;
-  notice: PersistedAgentDispatchNotice;
+  notice: TaskDispatchNotice;
   executor?: Pick<typeof db, 'update'>;
 }): Promise<boolean> {
   const exec = params.executor ?? db;

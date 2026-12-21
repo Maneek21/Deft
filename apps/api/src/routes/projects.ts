@@ -29,7 +29,9 @@ import { dispatchAgentEmployeeTask } from '../lib/dispatch-agent-task.js';
 import {
   persistTaskDispatchNoticeIfCurrent,
   readTaskDispatchNotice,
-  withTaskDispatchNotice,
+  stripReservedAssignmentRevisionKey,
+  withTaskAssignmentRevision,
+  withoutTaskAssignmentMetadata,
 } from '../lib/task-assignment-revision.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
 
@@ -739,22 +741,15 @@ projectRoutes.post('/:id/tasks', async (c) => {
     }
 
     const initialAssignmentRevisionId = assigneeId ? globalThis.crypto.randomUUID() : null;
-    const rawMetadata = parsed.data.metadata && typeof parsed.data.metadata === 'object' && !Array.isArray(parsed.data.metadata)
-      ? { ...(parsed.data.metadata as Record<string, unknown>) }
-      : undefined;
-    if (rawMetadata && '_agent_assignment_revision_id' in rawMetadata) {
-      delete rawMetadata._agent_assignment_revision_id;
-    }
-    if (rawMetadata && '_agent_dispatch_notice' in rawMetadata) {
-      delete rawMetadata._agent_dispatch_notice;
-    }
+    const rawMetadata = stripReservedAssignmentRevisionKey(parsed.data.metadata ?? undefined);
     const createMetadata = initialAssignmentRevisionId
-      ? { ...(rawMetadata ?? {}), _agent_assignment_revision_id: initialAssignmentRevisionId }
+      ? withTaskAssignmentRevision(rawMetadata, initialAssignmentRevisionId)
       : rawMetadata;
 
+    const requestKey = nativeCreateKey(c.req.header('Idempotency-Key'));
     const { value: task, replayed } = await nativeCreate({
       orgId: user.org_id, userId: user.id, operation: `task:${projectId}`,
-      key: nativeCreateKey(c.req.header('Idempotency-Key')), payload: parsed.data,
+      key: requestKey, payload: parsed.data,
       replay: async (tx, id) => (await tx.select().from(tasks).where(and(eq(tasks.id, id), eq(tasks.org_id, user.org_id), eq(tasks.project_id, projectId), eq(tasks.created_by, user.id), eq(tasks.is_deleted, false))).limit(1))[0],
       create: async (tx) => {
       const taskNumber = await reserveNextTaskNumber({
@@ -798,7 +793,9 @@ projectRoutes.post('/:id/tasks', async (c) => {
     } });
     if (replayed) {
       const replayedTask = await withoutHiddenParent(task, user.org_id, user.id);
-      const replayedNotice = readTaskDispatchNotice(task?.metadata);
+      const replayedNotice = await taskDispatchNotice(readTaskDispatchNotice(task.metadata), {
+        orgId: user.org_id, assignedBy: user.id, assigneeUserId: task.assignee_id, replay: true,
+      });
       return c.json({
         ...replayedTask,
         project_prefix: project.prefix,
@@ -861,29 +858,22 @@ projectRoutes.post('/:id/tasks', async (c) => {
       console.error('Failed to enqueue duplicate-detect:');
     }
 
-    let finalTask: Record<string, any> = task!;
-    if (agentDispatchNotice && task!.assignee_id && initialAssignmentRevisionId) {
+    if (requestKey && agentDispatchNotice && task.assignee_id && initialAssignmentRevisionId) {
       try {
-        const persisted = await persistTaskDispatchNoticeIfCurrent({
-          taskId: task!.id,
+        await persistTaskDispatchNoticeIfCurrent({
+          taskId: task.id,
           orgId: user.org_id,
-          expectedAssigneeUserId: task!.assignee_id,
+          expectedAssigneeUserId: task.assignee_id,
           expectedAssignmentRevisionId: initialAssignmentRevisionId,
           notice: agentDispatchNotice,
         });
-        if (persisted) {
-          finalTask = {
-            ...task!,
-            metadata: withTaskDispatchNotice(task!.metadata, agentDispatchNotice),
-          };
-        }
       } catch {
         console.error('Failed to persist agent dispatch notice on project task creation.');
       }
     }
 
     return c.json({
-      ...finalTask,
+      ...withoutTaskAssignmentMetadata(task),
       project_prefix: project.prefix,
       project_name: project.name,
       ...(agentDispatchNotice ? { agent_dispatch_notice: agentDispatchNotice } : {}),

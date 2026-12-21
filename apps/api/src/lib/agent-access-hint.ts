@@ -129,12 +129,14 @@ export type TaskDispatchNotice = { queued: false; reason: string; message: strin
  */
 export async function taskDispatchNotice(
   result: AgentTaskDispatchResult | null | undefined,
-  { orgId, assignedBy, assigneeUserId }: { orgId: string; assignedBy: string; assigneeUserId: string | null },
+  { orgId, assignedBy, assigneeUserId, replay }: { orgId: string; assignedBy: string; assigneeUserId: string | null; replay?: boolean },
 ): Promise<TaskDispatchNotice | null> {
   if (!assigneeUserId || !result || result.queued || result.reason === 'not_agent' || result.reason === 'stale_assignee') return null;
   const notice = (message: string): TaskDispatchNotice => ({ queued: false, reason: result.reason, message });
   if (result.reason === 'invoke_not_allowed') {
-    return notice(await agentAccessNotice(orgId, assignedBy, [assigneeUserId]) ?? `This agent won’t respond. ${askForAccess(null)}.`);
+    const line = await agentAccessNotice(orgId, assignedBy, [assigneeUserId]);
+    if (replay && !line) return null;
+    return notice(line ?? `This agent won’t respond. ${askForAccess(null)}.`);
   }
   let name = 'This agent';
   try {

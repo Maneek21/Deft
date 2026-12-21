@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { nativeMentionRef, nativeMentionToken } from '@deft/shared';
+import type { ToolResult } from '../src/lib/mcp-tools/types.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -83,7 +84,7 @@ after(async () => {
   else process.env.DEFT_NATIVE_MENTIONS_ENABLED = flagBefore;
   if (!fx) return;
   for (const table of ['agent_channel_events', 'agent_actions', 'document_comment_replies', 'document_comments', 'attention_events', 'attention_items',
-    'notifications', 'job_queue', 'native_reference_states', 'task_activity', 'task_comments', 'tasks', 'projects', 'messages']) {
+    'notifications', 'job_queue', 'native_reference_states', 'native_create_requests', 'task_activity', 'task_comments', 'tasks', 'projects', 'messages']) {
     await q(`DELETE FROM ${table} WHERE org_id = $1`, [fx.orgId]).catch(() => undefined);
   }
   await fx.teardown();
@@ -333,6 +334,69 @@ test('an assignment says the same line however it is made', options, async () =>
   const free = (await call(omar, 'POST', '/api/tasks', { title: 'Free', project_id: project })).json;
   const bulk = await call(omar, 'PATCH', '/api/tasks/bulk', { task_ids: [free.id], updates: { assignee_id: robin } });
   assert.deepEqual(bulk.json.agent_dispatch_notices?.map((notice: any) => notice.message), [ROBIN], JSON.stringify(bulk.json));
+});
+
+const appUser = (id: string) => ({
+  org_id: fx.orgId, user_id: id, role: id === gus ? 'guest' as const : 'member' as const,
+  scopes: ['read:tasks', 'write:tasks'], token_id: id, principal_kind: 'human' as const,
+});
+
+function appResult(result: ToolResult) {
+  assert.ok(!result.isError, result.content[0]?.text);
+  return JSON.parse(result.content[0]!.text);
+}
+
+test('a private task assignment notice goes only to the sender, including on a create retry', options, async () => {
+  const { humanTaskGet } = await import('../src/lib/mcp-tools/human/domains/tasks.js');
+  const { humanFetch } = await import('../src/lib/mcp-tools/human/domains/search.js');
+  const link = randomUUID();
+  await q('INSERT INTO project_spaces (id, project_id, space_id) VALUES ($1, $2, $3)', [link, project, fx.spaces.team]);
+  try {
+    for (const path of ['/api/tasks', `/api/projects/${project}/tasks`]) {
+      const key = randomUUID();
+      const metadata = { size: 'M' };
+      const create = async () => {
+        const result = await fx.request(omar, 'POST', path, {
+          title: 'Check supplies', project_id: project, assignee_id: scout, metadata,
+        }, { 'Idempotency-Key': key });
+        assert.equal(result.status, 201);
+        return await result.json() as any;
+      };
+      const made = await create();
+      assert.equal(made.agent_dispatch_notice.message, 'Scout won’t respond. Ask Alex for access.');
+      const [stored] = (await q('SELECT metadata FROM tasks WHERE org_id=$1 AND id=$2', [fx.orgId, made.id])).rows;
+      assert.deepEqual(stored.metadata._agent_dispatch_notice, { queued: false, reason: 'invoke_not_allowed' });
+      assert.ok(stored.metadata._agent_assignment_revision_id);
+      // A task saved by an earlier version can still carry a name its next reader cannot see.
+      await q(`UPDATE tasks SET metadata=jsonb_set(metadata, '{_agent_dispatch_notice,message}', to_jsonb($3::text))
+        WHERE org_id=$1 AND id=$2`, [fx.orgId, made.id, 'Ask Previous Owner for access.']);
+      const guest = await call(gus, 'GET', `/api/tasks/${made.id}`);
+      assert.equal(guest.status, 200);
+      assert.deepEqual(guest.json.metadata, metadata);
+      assert.doesNotMatch(JSON.stringify(guest.json), /Alex|Previous Owner|agent_dispatch_notice/);
+      await q('INSERT INTO task_assignees (id, task_id, user_id) VALUES ($1,$2,$3)', [randomUUID(), made.id, gus]);
+      const mine = await call(gus, 'GET', '/api/tasks/my');
+      assert.deepEqual(mine.json.find((task: { id: string }) => task.id === made.id)?.metadata, metadata);
+      assert.deepEqual(made.metadata, metadata);
+      const replay = await create();
+      assert.equal(replay.id, made.id);
+      assert.deepEqual(replay.agent_dispatch_notice, made.agent_dispatch_notice);
+      assert.deepEqual(replay.metadata, metadata);
+      const read = appResult(await humanTaskGet({ task_id: made.id }, appUser(gus)));
+      assert.deepEqual(read.task.metadata, metadata);
+      const fetched = appResult(await humanFetch({ id: `task:${made.id}` }, appUser(gus)));
+      assert.deepEqual(fetched.metadata, metadata);
+      const stale = await call(dana, 'PATCH', `/api/tasks/${made.id}`, { priority: 'p1', expected_updated_at: new Date(0).toISOString() });
+      assert.equal(stale.status, 409);
+      assert.deepEqual(stale.json.current_task.metadata, metadata);
+      const edited = await call(dana, 'PATCH', `/api/tasks/${made.id}`, { priority: 'p1' });
+      assert.equal(edited.status, 200);
+      assert.deepEqual(edited.json.metadata, metadata);
+      assert.equal(edited.json.agent_dispatch_notice, undefined);
+    }
+  } finally {
+    await q('DELETE FROM project_spaces WHERE id=$1', [link]);
+  }
 });
 
 test('secondary assignees follow the same access rule and say whom to ask', options, async () => {

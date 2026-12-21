@@ -24,7 +24,7 @@ import {
   publishTaskChannelEventForAssignee,
   publishTaskCommentMentionsForEmployees,
 } from '../../../dispatch-agent-task.js';
-import { buildTaskAssignmentRevisionMetadataSql } from '../../../task-assignment-revision.js';
+import { buildTaskAssignmentRevisionMetadataSql, withoutTaskAssignmentMetadata } from '../../../task-assignment-revision.js';
 import { getProjectResolvedConfig } from '../../../project-resolved-config.js';
 import { spawnNextRecurringTaskIfNeeded } from '../../../task-recurrence-service.js';
 import { allowedNextStatuses, isValidTransition } from '../../../task-status-machine.js';
@@ -134,7 +134,7 @@ export async function humanTaskGet(args: { task_id?: string }, ctx: HumanToolCon
     && !(await userCanSeeTask(ctx, task.parent_task_id));
   return textResult({
     task: {
-      ...task,
+      ...withoutTaskAssignmentMetadata(task),
       description: task.description == null ? null : taskDescriptionText(task.description),
       ...(parentHidden ? { parent_task_id: null } : {}),
       assignee_email: emailFor(viewer, task.assignee_id, task.assignee_email ?? null),
