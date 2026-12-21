@@ -13,6 +13,7 @@ import { calendarDayInZone, resolveViewerTimezone } from '../../../task-dates.js
 import { liveHumanCalendarEventCondition } from '../../../calendar-event-visibility.js';
 import { readableSpaceSql } from '../../../space-membership.js';
 import { Context } from 'hono';
+import { approvalEmployeeStateSql } from '../../../approval-review-facts.js';
 import { currentActionReviewerSql } from '../../../agent-action-review-gate.js';
 import {
   ensureAttentionBackfillForUser,
@@ -91,6 +92,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
       params: agentActions.params,
       approval_tier: agentActions.approval_tier,
       approval_status: agentActions.approval_status,
+      employee_state: proposingEmployeeState(ctx),
       created_at: agentActions.created_at,
       content_visible: actionContentVisibleSql(ctx.role, { userId: ctx.user_id, orgId: ctx.org_id }),
     }).from(agentActions).where(and(
@@ -487,13 +489,22 @@ async function approvalReviewerSql(ctx: HumanToolContext, access: 'read' | 'writ
   )!;
 }
 
+function proposingEmployeeState(ctx: HumanToolContext) {
+  return sql`(SELECT ${approvalEmployeeStateSql(ctx.org_id)} FROM agent_employees
+    WHERE agent_employees.org_id = agent_actions.org_id AND agent_employees.id = agent_actions.agent_employee_id)`;
+}
+
 /**
  * An approval row with `content_visible` (D-003, lib/module-action-visibility.ts).
  * These reads are reviewer-gated, the gate's room check included, so the rule
  * redacts nothing for a reviewer; it keeps every action read on the one rule.
  */
 function approvalColumns(ctx: HumanToolContext) {
-  return { ...getTableColumns(agentActions), content_visible: actionContentVisibleSql(ctx.role, { userId: ctx.user_id, orgId: ctx.org_id }) };
+  return {
+    ...getTableColumns(agentActions),
+    employee_state: proposingEmployeeState(ctx),
+    content_visible: actionContentVisibleSql(ctx.role, { userId: ctx.user_id, orgId: ctx.org_id }),
+  };
 }
 
 async function ownApproval(

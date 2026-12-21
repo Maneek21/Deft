@@ -195,7 +195,7 @@ import {
 } from './module-service.js';
 import { resolveAttentionBySource } from './attention.js';
 import { publishAgentChannelEvent } from './agent-channel.js';
-import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql } from './agent-channel-authority.js';
+import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql, type SourcePurpose } from './agent-channel-authority.js';
 import { canonicalDeftyActionSql, isModuleWriteActionName, requesterKeepsSourceRoomsSql } from './module-action-visibility.js';
 import { terminalModuleActionParams as sharedTerminalModuleActionParams } from './module-action-terminalization.js';
 import { lockRoomAccessForClaim } from './room-access-lock.js';
@@ -728,14 +728,16 @@ export type ApprovalResolverResult =
   | ApprovalResolverSuccess
   | ApprovalResolverError;
 
-function actionSourceAuthoritySql(readerUserId?: string, scope: ReviewGateScope = EVERY_REVIEW_GATE_ACTION) {
+function actionSourceAuthoritySql(
+  readerUserId: string | undefined, purpose: SourcePurpose, scope: ReviewGateScope = EVERY_REVIEW_GATE_ACTION,
+) {
   // Internal Defty keeps its established human-source boundary. External
   // employee proposals use only durable source columns, never model arguments.
   // A part a scope leaves out is true on every action in that scope (its
   // first test), so it is not planned (ReviewGateScope).
   const employeeSource = scope.employeeActions
     ? sql`(${agentActions.agent_employee_id} is null or ${canonicalDeftyActionSql()}
-    or (${currentAgentActionSourceAuthoritySql('agent_actions', readerUserId ? sql`${readerUserId}` : undefined)}))`
+    or (${currentAgentActionSourceAuthoritySql('agent_actions', readerUserId ? sql`${readerUserId}` : undefined, undefined, false, purpose)}))`
     : sql`true`;
   const captureEvidence = scope.captures
     ? sql`(${agentActions.source} is distinct from 'defty_capture' or
@@ -745,9 +747,11 @@ function actionSourceAuthoritySql(readerUserId?: string, scope: ReviewGateScope 
   return sql`${employeeSource} and ${captureEvidence}`;
 }
 
-async function actionSourceIsCurrent(actionId: string, readerUserId?: string, alsoAsker = false) {
+async function actionSourceIsCurrent(
+  actionId: string, readerUserId: string | undefined, purpose: SourcePurpose, alsoAsker = false,
+) {
   const [row] = await db.select({ id: agentActions.id }).from(agentActions)
-    .where(and(eq(agentActions.id, actionId), actionSourceAuthoritySql(readerUserId), alsoAsker ? actionAskerAuthoritySql() : undefined)).limit(1);
+    .where(and(eq(agentActions.id, actionId), actionSourceAuthoritySql(readerUserId, purpose), alsoAsker ? actionAskerAuthoritySql() : undefined)).limit(1);
   return Boolean(row);
 }
 
@@ -766,13 +770,14 @@ function decisionSourceSql(
   readerUserId: string | undefined,
   internal: boolean | undefined,
   pendingDecision: boolean,
+  purpose: SourcePurpose,
 ) {
   const requesterRooms = pendingDecision ? requesterKeepsSourceRoomsSql() : undefined;
   if (!internal || row.source !== CAPTURE_ACTION_SOURCE) {
-    return and(actionSourceAuthoritySql(readerUserId), requesterRooms)!;
+    return and(actionSourceAuthoritySql(readerUserId, purpose), requesterRooms)!;
   }
   return and(
-    actionSourceAuthoritySql(readerUserId),
+    actionSourceAuthoritySql(readerUserId, purpose),
     requesterRooms,
     visibleCaptureActionSql({ id: requesterId, org_id: row.org_id }),
   )!;
@@ -807,7 +812,7 @@ async function callerMayReceiveResult(
   internal: boolean | undefined,
 ): Promise<boolean> {
   await reviewerRecheckPoint('before_return', actionId);
-  if (internal) return actionSourceIsCurrent(actionId);
+  if (internal) return actionSourceIsCurrent(actionId, undefined, 'work');
   const [row] = await db.select().from(agentActions).where(eq(agentActions.id, actionId)).limit(1);
   if (!row) return false;
   if (hasOwnReviewerRule(row.action)) {
@@ -816,7 +821,7 @@ async function callerMayReceiveResult(
   } else if (!await reviewsActionNow(actionId, row.org_id, userId)) {
     return false;
   }
-  return actionSourceIsCurrent(actionId, userId);
+  return actionSourceIsCurrent(actionId, userId, 'review');
 }
 
 /** Results that say nothing about the action beyond its absence or a refusal. */
@@ -955,7 +960,7 @@ export async function viewerReviewAuthority(
         ...requesterActionColumns,
         action: agentActions.action,
         reviewable: sql<boolean>`coalesce((${reviewableActionSql(viewer, scope)}), false)`,
-        source_current: sql<boolean>`coalesce((${actionSourceAuthoritySql(viewer.id, scope)}), false)`,
+        source_current: sql<boolean>`coalesce((${actionSourceAuthoritySql(viewer.id, 'review', scope)}), false)`,
       })
       .from(agentActions)
       .where(these);
@@ -1362,16 +1367,20 @@ async function approveActionLocked(
   }
 
   const sourceReaderId = options.internal ? undefined : approverUserId;
-  const decisionSource = and(
-    decisionSourceSql(row, requesterId, sourceReaderId, options.internal, 
+  const decisionSourceFor = (purpose: SourcePurpose) => and(
+    decisionSourceSql(row, requesterId, sourceReaderId, options.internal,
       // Every decision that still executes: a pending one, and the resume or
       // retry of an approval that recorded no outcome (DFX3: nothing runs for
       // a requester who lost the room). Terminal rows keep their answers.
-      row.approval_status === 'pending' || (row.approval_status === 'approved' && row.executed_at === null)),
+      row.approval_status === 'pending' || (row.approval_status === 'approved' && row.executed_at === null), purpose),
     reviewerGuard,
   )!;
+  // A human can read a decision or learn why it cannot run. Any actual
+  // claim or dispatch below still requires the live employee's authority.
+  const decisionSource = decisionSourceFor('work');
+  const reviewSource = sourceReaderId ? decisionSourceFor('review') : decisionSource;
   const [sourceCurrent] = await db.select({ id: agentActions.id }).from(agentActions)
-    .where(and(eq(agentActions.id, actionId), decisionSource)).limit(1);
+    .where(and(eq(agentActions.id, actionId), reviewSource)).limit(1);
   if (!sourceCurrent) return sourceUnavailable();
 
   const pendingCtx = row.approval_status === 'pending' ? await approvalEmployeeContext(row) : null;
@@ -1694,7 +1703,7 @@ async function approveActionLocked(
       const [winner] = await db
         .select()
         .from(agentActions)
-        .where(and(eq(agentActions.id, actionId), actionSourceAuthoritySql(sourceReaderId)))
+        .where(and(eq(agentActions.id, actionId), actionSourceAuthoritySql(sourceReaderId, sourceReaderId ? 'review' : 'work')))
         .limit(1);
       if (winner?.approval_status === 'approved') {
         if (isModuleMutation && winner.executed_at === null) {
@@ -1754,7 +1763,7 @@ async function approveActionLocked(
   try {
     const actionParams = (row.params ?? {}) as Record<string, unknown>;
     const sourceReaderUserId = captureSourceUserId(row);
-    if (!await actionSourceIsCurrent(actionId, sourceReaderId, true)) {
+    if (!await actionSourceIsCurrent(actionId, sourceReaderId, 'work', true)) {
       toolResult = { content: [{ type: 'text', text: sourceUnavailable().message }], isError: true };
     } else if (
       isNativeAction
@@ -2213,7 +2222,7 @@ async function rejectActionOnce(
     if (!reviewable) return notReviewer();
   }
 
-  if (!await actionSourceIsCurrent(actionId, rejecterUserId)) return sourceUnavailable();
+  if (!await actionSourceIsCurrent(actionId, rejecterUserId, 'review')) return sourceUnavailable();
 
   if (row.action === APP_RUN_APPROVAL_ACTION) {
     return (await appRunApprovalResolver()).reject(actionId, rejecterUserId);

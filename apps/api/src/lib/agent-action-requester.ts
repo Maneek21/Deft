@@ -21,7 +21,6 @@ import { agentActionApprovers, agentActions, orgMembers, users } from '@deft/db/
 import { db } from './db.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { assigneeRoomSql } from './agent-action-review-gate.js';
-import { postingOnlySpaceRuleSql } from './agent-posting-only.js';
 import { agentAccessAllowsSql } from './agent-channel-authority.js';
 import { visibleDocumentIdSql } from './document-access-sql.js';
 import { restrictedTaskRuleSql, taskAliasColumns } from './task-visibility.js';
@@ -199,6 +198,8 @@ function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL
           FROM tasks asked_task WHERE asked_task.id = ${taskId} AND asked_task.org_id = asked.org_id AND asked_task.is_deleted = false
             AND (SELECT NOT project.is_deleted FROM projects project
               WHERE project.id = asked_task.project_id AND project.org_id = asked_task.org_id))`;
+  // The employee's ability to work now does not change who asked for the
+  // proposal. The person still needs the policy and room access below.
   const askedEmployee = (seat: SQL) => sql`(SELECT true FROM agent_employees asked_employee
         WHERE asked_employee.id = ${c.agent_employee_id}
           AND asked_employee.org_id = asked.org_id
@@ -247,8 +248,6 @@ function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL
           AND (asked.kind <> 'message.created' OR (SELECT true FROM spaces asked_space
             WHERE asked_space.id = asked.space_id AND asked_space.org_id = asked.org_id
               AND asked_space.is_archived = false
-              AND asked_employee.is_active = true AND asked_employee.is_deleted = false
-              AND ${postingOnlySpaceRuleSql('asked_employee', 'asked_space')}
               AND (asked_space.type = 'public' OR (
                 (SELECT true FROM space_members seat WHERE seat.space_id = asked.space_id AND seat.user_id = asked_employee.user_id)
                 AND (SELECT true FROM space_members reader WHERE reader.space_id = asked.space_id AND reader.user_id = asked.actor_user_id)

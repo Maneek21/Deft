@@ -6,7 +6,7 @@ import { legacyNoteVisibleSql } from './legacy-note-rule.js';
 import { SPECIAL_APPROVAL_ACTIONS } from './pending-approval-audience.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
-import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql, currentUserSpaceAuthoritySql } from './agent-channel-authority.js';
+import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql, currentUserSpaceAuthoritySql, type SourcePurpose } from './agent-channel-authority.js';
 import { actionRequesterIdSql, actionReviewerSql } from './agent-action-requester.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { readableSpaceSql } from './space-visibility.js';
@@ -163,7 +163,10 @@ export function requesterKeepsSourceRoomsSql(): SQL {
 }
 
 /** Source snapshots remain governed by their canonical source's current audience. */
-export function visibleAgentActionSourceSql(options?: { userId?: string | SQL; orgId?: string | SQL; agentEmployeeId?: string; requester?: SQL; noChannelEvents?: boolean }): SQL {
+export function visibleAgentActionSourceSql(options?: {
+  userId?: string | SQL; orgId?: string | SQL; agentEmployeeId?: string;
+  requester?: SQL; noChannelEvents?: boolean; purpose?: SourcePurpose;
+}): SQL {
   const reader = options?.userId ? sql`${options.userId}` : options?.agentEmployeeId ? sql`(
     select reader_employee.user_id from agent_employees reader_employee
     where reader_employee.id = ${options.agentEmployeeId}
@@ -172,7 +175,7 @@ export function visibleAgentActionSourceSql(options?: { userId?: string | SQL; o
   )` : undefined;
   return sql`case when ${agentActions.agent_employee_id} is null or ${canonicalDeftyActionSql()}
     then true
-    else ${currentAgentActionSourceAuthoritySql('agent_actions', reader, options?.requester, options?.noChannelEvents)} end`;
+    else ${currentAgentActionSourceAuthoritySql('agent_actions', reader, options?.requester, options?.noChannelEvents, options?.purpose)} end`;
 }
 
 /**
@@ -392,7 +395,8 @@ export function visibleModuleActionSql(
   const room = role === 'owner' || role === 'admin' || !options?.userId
     ? sql`true`
     : sourceMessageRoomSql(options.userId, 'history');
-  return sql`${visibleAgentActionSourceSql(options)} and ${moduleRoleAudienceSql(role, options)} and ${room}`;
+  const purpose = options?.userId && !options.agentEmployeeId ? 'review' : 'work';
+  return sql`${visibleAgentActionSourceSql({ ...options, purpose })} and ${moduleRoleAudienceSql(role, options)} and ${room}`;
 }
 
 /** `requester`: the row's requester, when the statement already has it. */
