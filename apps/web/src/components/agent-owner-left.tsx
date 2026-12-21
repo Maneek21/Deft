@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
 import type { AgentManagement } from '@/lib/agent-management';
 
@@ -21,7 +22,8 @@ export function AgentOwnerLeft({ agent, onChanged, className = '' }: {
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  if (!agent.owner_left) return null;
+  const { user } = useAuth();
+  if (!agent.owner_left || (user?.role !== 'owner' && user?.role !== 'admin')) return null;
 
   const send = async (action: 'take-over' | 'pause', failed: string) => {
     setBusy(true);
@@ -65,8 +67,8 @@ export function AgentOwnerLeft({ agent, onChanged, className = '' }: {
       {asking && (
         <div role="group" aria-label={`Take over ${agent.name}?`} className="mt-1.5">
           <p>
-            You become {agent.name}’s owner. It is paused, its keys stop working, and it leaves private rooms and direct messages you’re not in.
-            To use it again, resume it and make a new key.
+            You become {agent.name}’s owner. It is paused, its keys stop working, and you’ll need a new key to use it again.
+            It keeps its settings, puts its private notes away and keeps access only to files, drives, tasks and conversations you can open.
           </p>
           <div className="mt-2 flex flex-wrap gap-2">
             <button type="button" disabled={busy} onClick={() => void send('take-over', `Could not take over ${agent.name}.`)} className="deft-btn deft-btn-primary deft-btn-sm">

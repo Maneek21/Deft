@@ -109,9 +109,12 @@ test('the agents list says that an agent’s owner has left, with Take over and 
     assert.equal(await tab.getByRole('button', { name: 'Pause Robin now' }).count(), 1);
     assert.equal(await tab.getByRole('button', { name: 'Pause Elder now' }).count(), 0, 'already paused');
 
+    assert.equal(await tab.getByRole('button', { name: 'Resume Elder' }).count(), 0);
+    assert.equal(await tab.getByRole('button', { name: 'Pause Robin', exact: true }).count(), 0);
     // One press only asks; the second does it, and an error stays readable.
     await tab.getByRole('button', { name: 'Take over Robin' }).click();
     assert.match(await notice('robin').textContent(), /You become Robin’s owner\. It is paused, its keys stop working/);
+    assert.match(await notice('robin').textContent(), /private notes/);
     assert.equal(calls.length, 0);
     await notice('robin').getByRole('button', { name: 'Take over Robin' }).click();
     await notice('robin').getByRole('alert').waitFor();
@@ -121,9 +124,10 @@ test('the agents list says that an agent’s owner has left, with Take over and 
     assert.equal(await tab.getByRole('button', { name: 'Resume Robin' }).count(), 1, 'the list shows it paused');
     await tab.close();
 
-    // Someone who may not manage it reads the line and nothing else.
+    // A member does not see the notice, even with an old server.
     const member = await mount(browser, page, 'member', {}, ({ path: at }) => (at === '/api/agent-employees' ? [agent('robin', 'Robin', { owner_left: true, management: { owner_only: false, can_manage: false } })] : undefined));
-    await member.tab.getByText('Its owner has left').waitFor();
+    await member.tab.getByText('Robin', { exact: true }).first().waitFor();
+    assert.equal(await member.tab.locator('[data-owner-left]').count(), 0);
     assert.equal(await member.tab.locator('[data-owner-left] button').count(), 0);
   } finally {
     await browser.close();
@@ -166,6 +170,26 @@ test('the access page says it too, pauses the agent, and says how many waiting r
     await preview('1 waiting request will stop.');
     stopped = 0;
     await preview(null);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a developer or webhook page offers takeover in place of new keys and webhooks', async () => {
+  const browser = await launch();
+  try {
+    for (const section of ['developer', 'webhooks']) {
+      const page = await bundle(`src/app/(app)/settings/agent-employees/[id]/${section}/page.tsx`);
+      const employee = agent('robin', 'Robin', { owner_left: true, is_active: false });
+      const { tab } = await mount(browser, page, 'admin', { id: 'robin' }, ({ path: at }) => {
+        if (at.endsWith('/developer')) return { employee, management: employee.management, channel: { recovery: {} } };
+        if (at.endsWith('/robin')) return employee;
+        return { webhooks: [] };
+      });
+      await tab.getByRole('button', { name: 'Take over Robin' }).waitFor();
+      assert.equal(await tab.getByRole('button', { name: /key|generate|create webhook/i }).count(), 0);
+      await tab.close();
+    }
   } finally {
     await browser.close();
   }

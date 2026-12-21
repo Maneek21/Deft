@@ -10,6 +10,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { DOCUMENT_ACCESS_LABELS, documentAccessFromScopes, toggleDocumentAccess, type DocumentAccess } from '@/lib/agent-document-access';
 import { agentKeyUsed, newKeyConfirmation, newKeyLabel, type AgentKey } from '@/lib/agent-key-wording';
@@ -26,6 +27,8 @@ type DeveloperPayload = {
     id: string;
     slug: string;
     name?: string;
+    owner_left?: boolean;
+    is_active: boolean;
     runtime_kind?: string | null;
     job_title?: string | null;
     wake_mode?: string | null;
@@ -485,6 +488,16 @@ export default function DeveloperPage() {
     return <div className="mx-auto max-w-4xl p-6 text-sm text-[var(--danger)]">{error}</div>;
   }
   if (!data) return null;
+  if (data.employee.owner_left) {
+    return (
+      <div className="mx-auto max-w-4xl p-6">
+        <button type="button" onClick={() => router.push('/settings/agent-employees')} className="deft-btn deft-btn-ghost deft-btn-sm">← Back to agents</button>
+        <h1 className="deft-page-title mb-4 mt-2">{data.employee.name || data.employee.slug}</h1>
+        <AgentOwnerLeft agent={{ ...data.employee, name: data.employee.name || data.employee.slug, management: data.management }} onChanged={load} />
+        {error && <p role="alert">{error}</p>}
+      </div>
+    );
+  }
   // An agent that is or was an owner or admin: the owner alone may use these controls.
   const locked = !canManageAgent(data.management);
 
