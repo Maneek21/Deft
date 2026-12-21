@@ -2,7 +2,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { agentEmployees, orgMembers, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { orgMemberPrivilegeHistory } from '@deft/db/two-step';
-import { currentAgentOwnerSql } from './agent-owner-rule.js';
+import { currentAgentOwnerId, currentEmployeeOwnerSql } from './agent-owner-rule.js';
 import { OWNER_LEFT_MESSAGE } from './agent-access-policy.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { isProtectedMembership } from './membership-guard.js';
@@ -72,9 +72,7 @@ class Refused extends Error {
 }
 
 export function agentOwnerLeftSql(orgId: string) {
-  return sql<boolean>`${agentEmployees.runtime_kind} <> ${DEFTY_SYSTEM_RUNTIME_KIND} and ${currentAgentOwnerSql({
-    orgId, ownerId: agentEmployees.created_by, overrides: agentEmployees.heartbeat_overrides,
-  })} is null`;
+  return sql<boolean>`${agentEmployees.runtime_kind} <> ${DEFTY_SYSTEM_RUNTIME_KIND} and ${currentEmployeeOwnerSql(orgId)} is null`;
 }
 
 /**
@@ -103,7 +101,7 @@ export async function authorizeAgentManagement(tx: AgentManagementTx, actor: Man
   // Read the current owner after locking the agent. An older clone may have
   // moved to its own account while we waited. Never manage it under stale locks.
   const [current] = await tx.select({
-    userId: agentEmployees.user_id, creator: agentEmployees.created_by,
+    userId: agentEmployees.user_id, created_by: agentEmployees.created_by,
     ownerLeft: agentOwnerLeftSql(actor.orgId),
   }).from(agentEmployees).where(and(eq(agentEmployees.org_id, actor.orgId), eq(agentEmployees.id, employeeId))).limit(1);
   if (current && current.userId !== employee.user_id && retryMovedAccount) {
@@ -112,7 +110,7 @@ export async function authorizeAgentManagement(tx: AgentManagementTx, actor: Man
   if (!current || current.userId !== employee.user_id) throw new Refused({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
   const role = await lockedManagerRole(tx, actor);
   if (isProtected && role !== 'owner') throw new Refused({ status: 403, error: PROTECTED_AGENT_REFUSAL, code: 'FORBIDDEN' });
-  if (role === 'member' && actor.memberAccess === 'creator' && (current.ownerLeft || current.creator !== actor.userId)) {
+  if (role === 'member' && actor.memberAccess === 'creator' && currentAgentOwnerId(current, current.ownerLeft) !== actor.userId) {
     throw new Refused({ status: 403, error: 'Only owners, admins or the person who created this agent can change it', code: 'FORBIDDEN' });
   }
   return { employeeId: employee.id, userId: employee.user_id, protected: isProtected, ownerLeft: current.ownerLeft };

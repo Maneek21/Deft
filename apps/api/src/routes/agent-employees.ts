@@ -16,6 +16,7 @@ import {
   mergeAccessPolicyIntoHeartbeatOverrides,
   normalizeAgentAccessPolicy,
   previewAccessPresetTransition,
+  type AgentAccessEmployeeShape,
   type AgentAccessPolicy,
 } from '../lib/agent-access-policy.js';
 import { sanitizeHandleAliases } from '../lib/mention-handle-routing.js';
@@ -86,6 +87,7 @@ import { currentDailyUsage } from '../lib/agent-daily-limit.js';
 import { personalProgramOf, resetPersonalProgram, takeOverFromEarlierProgram } from '../lib/agent-personal-program.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
+import { currentAgentOwnerId, currentEmployeeOwnerSql } from '../lib/agent-owner-rule.js';
 import { agentsWhoseOwnerLeft, takeOverAgent } from '../lib/agent-ownership.js';
 import { closeStoppedAgentWorkInTx, countRequestsStoppedBy, finishStoppedAgentWork, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { ASKER_LOST_ACCESS_REASON, askerAuthoritySql } from '../lib/agent-channel-authority.js';
@@ -126,8 +128,7 @@ function employeeForViewer<T extends object>(row: T, viewer: { id: string; role?
 
 /** Owners, admins and the person who created the employee may see (or copy) its system prompt. */
 function canSeeEmployeePrompt(row: object, viewer: { id: string; role?: string | null }, ownerLeft: boolean): boolean {
-  const createdBy = (row as { created_by?: unknown }).created_by;
-  return viewer.role === 'owner' || viewer.role === 'admin' || (!ownerLeft && !isGuestRole(viewer.role) && typeof createdBy === 'string' && createdBy === viewer.id);
+  return viewer.role === 'owner' || viewer.role === 'admin' || (!isGuestRole(viewer.role) && currentAgentOwnerId(row, ownerLeft) === viewer.id);
 }
 
 // ═══ TEMPLATES ═══
@@ -181,6 +182,11 @@ async function agentOwnerNames(viewer: PeopleViewer, orgId: string, employees: A
   return new Map(owners.map((owner) => [owner.id, owner.name]));
 }
 
+function namedAgentProfile(employee: AgentAccessEmployeeShape, ownerLeft: boolean, names: Map<string, string>) {
+  const profile = describeAgentOperatorProfile(employee, ownerLeft);
+  return { ...profile, owner_name: names.get(profile.owner_user_id ?? '') ?? null };
+}
+
 // GET / — list org's agent employees
 // Phase 6.5 — supports `?expand=stats` to enrich each row with pending
 // action counts, 24h session turn counts, last turn timestamp, and 24h
@@ -214,7 +220,7 @@ agentEmployeeRoutes.get('/', async (c) => {
           ...employeeForViewer(row, user, ownerLeft),
           management: managementFor(user.role, ownerOnly.has(row.user_id)),
           ...(manager && { owner_left: ownerLeft }),
-          access_profile: { ...describeAgentOperatorProfile(ownerLeft ? { ...row, created_by: null } : row), owner_name: ownerLeft ? null : ownerNames.get(row.created_by ?? '') ?? null },
+          access_profile: namedAgentProfile(row, ownerLeft, ownerNames),
         }));
       });
 
@@ -232,7 +238,8 @@ agentEmployeeRoutes.get('/', async (c) => {
       .where(eq(agentChannelConnections.org_id, user.org_id));
     const channelMap = new Map(channelRows.map((row) => [row.employee_id, row]));
     const programs = await agentProgramStatuses(user.org_id, user.id, rows.map((employee) => ({
-      employee, connection: channelMap.get(employee.id), ownerName: employee.access_profile.owner_name,
+      employee, connection: channelMap.get(employee.id),
+      ownerId: employee.access_profile.owner_user_id, ownerName: employee.access_profile.owner_name,
     })));
     const employees = rows.map(row => {
       const program = programs.get(row.id);
@@ -653,7 +660,7 @@ agentEmployeeRoutes.get('/:id', async (c) => {
       ...employeeForViewer(employee, user, ownerLeft),
       management,
       ...((user.role === 'owner' || user.role === 'admin') && { owner_left: ownerLeft }),
-      access_profile: { ...describeAgentOperatorProfile(ownerLeft ? { ...employee, created_by: null } : employee), owner_name: ownerLeft ? null : ownerNames.get(employee.created_by ?? '') ?? null },
+      access_profile: namedAgentProfile(employee, ownerLeft, ownerNames),
     });
   } catch (err) {
     console.error('Failed to get agent employee:');
@@ -2316,11 +2323,11 @@ async function agentSettingsRefusal(
   const [member] = await (lock ? membership.for('share') : membership);
   if (member?.role === 'owner' || member?.role === 'admin') return null;
   const viewer = { orgId: person.org_id, userId: person.id, guest: isGuestRole(member?.role) };
-  const [agent] = await reader.select({ created_by: agentEmployees.created_by }).from(agentEmployees).where(and(
+  const [agent] = await reader.select({ ownerId: currentEmployeeOwnerSql(person.org_id) }).from(agentEmployees).where(and(
     eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, person.org_id), personVisibleSql(viewer, agentEmployees.user_id),
   )).limit(1);
   if (!agent) return { status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' };
-  if (!adminOnly && !viewer.guest && agent.created_by === person.id) return null;
+  if (!adminOnly && !viewer.guest && agent.ownerId === person.id) return null;
   return {
     status: 403, code: 'FORBIDDEN',
     error: adminOnly ? 'Only owners and admins can change this setting' : 'Only owners, admins or the person who created this agent can change it',
@@ -3442,10 +3449,11 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
       : null;
 
     const ownerLeft = (await agentsWhoseOwnerLeft(user.org_id, [employee])).has(employee.id);
-    const ownerNames = !ownerLeft && isOwnAgent(employee.runtime_kind) && employee.created_by && employee.created_by !== user.id
+    const ownerId = currentAgentOwnerId(employee, ownerLeft);
+    const ownerNames = ownerId && isOwnAgent(employee.runtime_kind) && ownerId !== user.id
       ? await agentOwnerNames(await peopleViewer(user.org_id, user.id), user.org_id, [employee]) : null;
     const program = (await agentProgramStatuses(user.org_id, user.id, [{
-      employee, connection: channelConnection, ownerName: ownerNames?.get(employee.created_by ?? ''),
+      employee, connection: channelConnection, ownerId, ownerName: ownerNames?.get(ownerId ?? ''),
     }])).get(id);
     const viewerCanUse = program?.viewerCanUse ?? await canActorInvokeEmployee(user.org_id, employee, user.id);
 
@@ -4558,8 +4566,7 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
 
     return c.json({
       ok: true,
-      access_profile: describeAgentOperatorProfile(managed.agent.ownerLeft
-        ? { ...managed.value.updated, created_by: null } : managed.value.updated),
+      access_profile: describeAgentOperatorProfile(managed.value.updated, managed.agent.ownerLeft),
       preview: { ...managed.value.preview, requests_stopped: managed.value.stopped.requests },
     });
   } catch (err) {

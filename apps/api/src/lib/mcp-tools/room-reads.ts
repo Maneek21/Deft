@@ -20,6 +20,7 @@ import { createHash } from 'node:crypto';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { agentActions, agentChannelEvents, agentEmployees } from '@deft/db/schema';
 import { db } from '../db.js';
+import { currentEmployeeOwnerSql } from '../agent-owner-rule.js';
 import { ACTIVE_LEASE_EVENT_STATUSES, acceptedAutonomousEventSql, closeExpiredRequests, expiredAcceptedEventSql } from '../agent-work-lease.js';
 import { documentCommentAudience, fullWorkspaceViewForAudienceSql, roomReadableByAudienceSql, sharedAudience, taskAudience, taskVisibleToAudienceSql } from '../defty-audience.js';
 import { taskAliasColumns } from '../task-visibility.js';
@@ -174,7 +175,7 @@ export async function loadRoomReads(ctx: Caller): Promise<RoomReads | undefined>
     message_id: sql<string | null>`CASE WHEN ${agentChannelEvents.source_kind} = 'message' THEN ${agentChannelEvents.source_id} END`,
     document_id: sql<string | null>`CASE WHEN ${agentChannelEvents.source_kind} = 'document_comment' THEN coalesce(${agentChannelEvents.payload}->>'document_id', '') END`,
     agent_user_id: agentEmployees.user_id,
-    owner_id: agentEmployees.created_by,
+    owner_id: currentEmployeeOwnerSql(ctx.org_id),
     // A blank column never hides the room the payload names.
     space_id: sql<string | null>`coalesce(nullif(btrim(${agentChannelEvents.space_id}), ''), nullif(btrim(${agentChannelEvents.payload}->>'space_id'), ''))`,
     task_id: sql<string | null>`coalesce(CASE WHEN ${agentChannelEvents.source_kind} = 'task' THEN ${agentChannelEvents.source_id} END, nullif(btrim(${agentChannelEvents.payload}->>'task_id'), ''))`,

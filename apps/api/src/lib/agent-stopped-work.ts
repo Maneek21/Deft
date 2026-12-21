@@ -54,7 +54,7 @@ const OPEN_EVENT_STATUSES = ['pending', 'delivered', 'acknowledged', 'running', 
 /** Rows closed per statement; anything past one batch hands off immediately to the sweep job. */
 const BATCH = 500;
 
-type Scope = { orgId?: string; employeeId?: string; askerId?: string; commentId?: string };
+type Scope = { orgId?: string; employeeId?: string; askerId?: string; removedFromSpaceId?: string; commentId?: string };
 
 /** Open requests whose asker may no longer ask. With `overrides`, as they would be under that `heartbeat_overrides`. */
 const stoppedEventSql = (scope: Scope, overrides?: SQL, precomputedCteAlias?: string) => and(
@@ -63,7 +63,16 @@ const stoppedEventSql = (scope: Scope, overrides?: SQL, precomputedCteAlias?: st
   inArray(agentChannelEvents.status, OPEN_EVENT_STATUSES),
   scope.commentId ? or(eq(agentChannelEvents.source_id, scope.commentId), eq(agentChannelEvents.kind, 'approval.resolved')) : undefined,
   or(
-    and(inArray(agentChannelEvents.kind, [...ASKING_EVENT_KINDS]), scope.askerId ? eq(agentChannelEvents.actor_user_id, scope.askerId) : undefined),
+    // A removed seat can belong to the agent answering someone else's request.
+    and(inArray(agentChannelEvents.kind, [...ASKING_EVENT_KINDS]), scope.askerId ? or(
+      eq(agentChannelEvents.actor_user_id, scope.askerId),
+      scope.removedFromSpaceId ? and(
+        eq(agentChannelEvents.space_id, scope.removedFromSpaceId),
+        sql`exists (select 1 from agent_employees removed
+          where removed.org_id = ${agentChannelEvents.org_id} and removed.id = ${agentChannelEvents.agent_employee_id}
+            and removed.user_id = ${scope.askerId})`,
+      ) : undefined,
+    ) : undefined),
     // An approval's result, which may belong to anyone's request.
     eq(agentChannelEvents.kind, 'approval.resolved'),
   ),
