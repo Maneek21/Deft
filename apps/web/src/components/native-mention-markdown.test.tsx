@@ -62,3 +62,11 @@ test('Knowledge and chat show type arguments alongside Markdown formatting', () 
     assert.match(html, /<strong>Verify<\/strong> Array&lt;string&gt; when 3 &lt; 5\. 键盘优先 🌿 Read Map&lt;number&gt; and <code>Array&lt;T&gt;<\/code>/);
   }
 });
+
+test('Knowledge and chat hide HTML elements but display literal generic types', () => {
+  for (const chat of [false, true]) {
+    const content = 'Read<STRONG>this</STRONG> and<section>that</section> then<iframe sandbox>more</iframe> and<button disabled>done</button>. Array<string> Map<K, V> Promise<void>';
+    const html = renderToStaticMarkup(<NativeMentionMarkdown chat={chat} content={content} />);
+    assert.equal(html, '<p>Readthis andthat thenmore anddone. Array&lt;string&gt; Map&lt;K, V&gt; Promise&lt;void&gt;</p>');
+  }
+});
