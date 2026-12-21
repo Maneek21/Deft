@@ -925,10 +925,10 @@ memberRoutes.get('/', async (c) => {
     // Whom to ask about an agent this person may not use: its owner, when they are in this very list.
     const peopleNames = new Map(members.filter((member) => member.kind === 'human').map((member) => [member.id, member.name]));
     // An owner the viewer cannot see may still be an active workspace member.
-    const ownerLeft = await agentsWhoseOwnerLeft(user.org_id, members.flatMap((m) =>
+    const ownerLeft = user.role === 'owner' || user.role === 'admin' ? await agentsWhoseOwnerLeft(user.org_id, members.flatMap((m) =>
       m.agent_employee_id && m.agent_creator && m.agent_runtime_kind
         ? [{ id: m.agent_employee_id, created_by: m.agent_creator, runtime_kind: m.agent_runtime_kind }]
-        : []));
+        : [])) : null;
     const result = members.map(({ agent_employee_id, agent_creator, agent_heartbeat_overrides, agent_channel_status, agent_channel_last_seen_at, agent_connected_as, ...member }, index) => {
       // is_defty is read before a guest's view hides the email address.
       const agentHandleAliases = readAgentHandleAliases(agent_heartbeat_overrides);
@@ -955,7 +955,7 @@ memberRoutes.get('/', async (c) => {
         ...(agentHandleAliases.length > 0 ? { agent_handle_aliases: agentHandleAliases } : {}),
         ...(isEmployeeAgent ? {
           agent_can_invoke: canInvoke,
-          owner_left: ownerLeft.has(agent_employee_id ?? ''),
+          ...(ownerLeft && { owner_left: ownerLeft.has(agent_employee_id ?? '') }),
           owner_name: peopleNames.get(agent_creator ?? '') ?? null,
         } : {}),
         ...(isEmployeeAgent && !canInvoke ? { agent_ask_for_access: (ownerAlone ? answersOnly : askForAccess)(peopleNames.get(agent_creator ?? '')) } : {}),

@@ -94,7 +94,7 @@ test('the list of people and the mention search say whom to ask, only for an age
   const hints = async (as: string) => {
     const members = (await call(as, 'GET', '/api/members')).json as Array<Record<string, any>>;
     const agent = members.find((member) => member.id === scout)!;
-    assert.equal(agent.owner_left, false);
+    assert.equal(agent.owner_left, as === fx.people.owner ? false : undefined);
     assert.equal(agent.owner_name, as === gus ? null : 'Alex', 'an owner hidden from a guest is still here');
     const found = (await call(as, 'GET', '/api/native-mentions/search?q=')).json.items as Array<Record<string, any>>;
     const listed = Object.fromEntries([robin, scout, open].map((id) => [id, members.find((member) => member.id === id)?.agent_ask_for_access]));
