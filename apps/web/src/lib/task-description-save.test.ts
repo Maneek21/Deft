@@ -41,6 +41,7 @@ function fixture(api: any) {
     onUpdated: (value: any) => { state.updates.push(value); },
     setLoading() {}, setTitleValue() {}, setSubtasks() {}, setParentTask() {}, setAgentProgress() {}, setAgentOutcome() {},
   };
+  context.writing.view = { ...context.callbacks.current, setSaveNotice: context.setSaveNotice, offerOtherDescription: context.offerOtherDescription };
   vm.createContext(context);
   function actual(name: string) { vm.runInContext(initializer(name), context); return context.actual; }
   return { state, context, actual };
@@ -105,7 +106,7 @@ test('failed saves remain dirty and explicit flush retries the retained current 
 test('a save completed after switching tasks cannot publish an update or notice into the new task', async () => {
   const held = deferred<any>(), fx = fixture({ patch: () => held.promise });
   const pending = fx.actual('saveDescription')('A text'); await Promise.resolve();
-  fx.context.activeTaskId.current = 'B'; fx.context.writing.closed = true; fx.context.writing.revision++;
+  fx.context.activeTaskId.current = 'B'; fx.context.writing.view = null; fx.context.writing.revision++;
   fx.state.task = { id: 'B' }; fx.state.notice = 'B notice';
   held.resolve(response('A text')); await pending;
   assert.equal(fx.state.task.id, 'B'); assert.equal(fx.state.notice, 'B notice');

@@ -1653,3 +1653,50 @@ test('a refusal after closing a description gives one named notice and a way to 
     assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 1);
   }
 });
+
+test('a late read on returning to a description cannot undo the save that just finished', async (t) => {
+  const { page } = await open(t, { at: AT_T4, keeps: true, width: 1440 });
+  await hold(page, 'PATCH /api/tasks/t4');
+  await typeAtEnd(page, ' First.');
+  await page.waitForFunction(() => (window as any).__deftLastPatch?.description);
+  await page.locator('[data-task-card="t3"]').first().click();
+  await heading(page, 'Print run on Press 2').waitFor();
+  await page.evaluate(() => {
+    const w = window as any;
+    const before = w.__deftApiOverride;
+    w.__deftApiOverride = (method: string, path: string, full: string) => {
+      const answer = before(method, path, full);
+      if (method !== 'GET' || path !== '/api/tasks/t4') return answer;
+      w.__deftApiOverride = before;
+      const earlier = structuredClone(answer);
+      return new Promise(resolve => { w.__releaseRead = () => resolve(earlier); });
+    };
+  });
+  await page.locator('[data-task-card="t4"]').first().click();
+  await page.waitForFunction(() => !!(window as any).__releaseRead);
+  await letGo(page);
+  await page.waitForFunction(() => (window as any).__deftTestData.tasks[0].description.includes('First.'));
+  await page.evaluate(() => (window as any).__releaseRead());
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await descriptionOf(page).waitFor();
+  assert.match(await descriptionOf(page).textContent(), /First\./);
+});
+
+test('reopening a description queues the next edit behind its original save without a stale toast', async (t) => {
+  const { page } = await open(t, { at: AT_T4, keeps: true, width: 1440 });
+  await hold(page, 'PATCH /api/tasks/t4');
+  await typeAtEnd(page, ' First.');
+  await page.waitForFunction(() => (window as any).__deftLastPatch?.description);
+  await page.locator('[data-task-card="t3"]').first().click();
+  await heading(page, 'Print run on Press 2').waitFor();
+  await page.locator('[data-task-card="t4"]').first().click();
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await typeAtEnd(page, ' Second.');
+  await page.waitForTimeout(950);
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 1);
+  await letGo(page);
+  await panelOf(page).getByText('Description saved').waitFor();
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 2);
+  assert.match(await onServer(page), /First\. Second\./);
+  assert.equal(await page.getByText(/Open the task again to finish/).count(), 0);
+});

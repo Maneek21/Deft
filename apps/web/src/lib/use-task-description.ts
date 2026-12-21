@@ -12,10 +12,17 @@ import {
 
 const descriptionWaits = (key: string) => `Your description for ${key} is not saved yet. Open the task again to finish it.`;
 
-/** A save and any answer to it always belong to the same editor, even after another task opens. */
+type OpenDescription = Pick<Options, 'setSaveNotice' | 'onSaved' | 'onGone' | 'reload'> & {
+  offerOtherDescription: (other: SavedDescription) => void;
+};
+
+// Only unfinished saves live beyond an opening. The key already includes the person,
+// workspace and task. Reuse the queue only for the same signed-in session.
+const pendingWrites = new Map<string, ReturnType<typeof descriptionState>>();
+
 function descriptionState(session: string | null) {
   return {
-    session, key: '', title: '', revision: 0, dirty: false, closed: false, refusal: '', html: '',
+    session, key: '', title: '', revision: 0, dirty: false, view: null as OpenDescription | null, refusal: '', html: '',
     base: undefined as SavedDescription | undefined,
     other: null as SavedDescription | null,
     debounce: undefined as ReturnType<typeof setTimeout> | undefined,
@@ -49,17 +56,27 @@ export function useTaskDescription(options: Options) {
   callbacks.current = options;
   const toast = useToast();
   const [descValue, setDescValue] = useState('');
-  const writing = useMemo(() => descriptionState(api.getAccessToken()), [taskId, descriptionDraftKey, sessionCacheScope]);
+  const writing = useMemo(() => {
+    const pending = descriptionDraftKey && pendingWrites.get(descriptionDraftKey);
+    return pending && sameWriter(pending) ? pending : descriptionState(api.getAccessToken());
+  }, [taskId, descriptionDraftKey, sessionCacheScope]);
   const [otherDescription, setOtherDescription] = useState<SavedDescription | null>(null);
   const offerOtherDescription = (other: SavedDescription | null) => { writing.other = other; setOtherDescription(other); };
 
   useEffect(() => {
-    writing.closed = false;
-    setSaveNotice('');
-    setOtherDescription(null);
-    setDescValue('');
+    const view: OpenDescription = {
+      setSaveNotice, offerOtherDescription,
+      onSaved: task => callbacks.current.onSaved(task),
+      onGone: response => callbacks.current.onGone(response),
+      reload: () => callbacks.current.reload(),
+    };
+    writing.view = view;
+    setSaveNotice(writing.saving ? 'Saving description…' : '');
+    setOtherDescription(writing.other);
+    setDescValue(writing.html);
     return () => {
-      writing.closed = true;
+      if (writing.view !== view) return;
+      writing.view = null;
       const save = writing.pending;
       cancelDescriptionSave(writing);
       if (writing.refusal || !sameWriter(writing)) return;
@@ -70,12 +87,12 @@ export function useTaskDescription(options: Options) {
 
   const saveDescription = (html: string) => {
     const revision = writing.revision;
-    const shown = () => !writing.closed;
     const canSend = () => !writing.refusal && !writing.other && sameWriter(writing);
+    if (descriptionDraftKey) pendingWrites.set(descriptionDraftKey, writing);
     writing.saving++;
     const operation = writing.queue.then(async () => {
       if (!canSend()) return;
-      if (shown()) setSaveNotice('Saving description…');
+      writing.view?.setSaveNotice('Saving description…');
       const base = writing.base;
       let saved: DescriptionSaveResult | null = null;
       if (!base || !sameDescription(base.description, html)) {
@@ -87,18 +104,18 @@ export function useTaskDescription(options: Options) {
       if (!canSend()) return;
       if (saved?.kind === 'changed') {
         cancelDescriptionSave(writing);
-        if (!shown()) {
+        if (!writing.view) {
           writing.other = saved.other;
           return toast({ message: descriptionWaits(writing.key) });
         }
-        setSaveNotice('');
-        return offerOtherDescription(saved.other);
+        writing.view.setSaveNotice('');
+        return writing.view.offerOtherDescription(saved.other);
       }
       settleDescriptionDraft(descriptionDraftKey, html, saved?.task ?? base);
       if (saved) writing.base = saved.task;
-      if (!shown()) return;
-      if (writing.revision === revision) { writing.dirty = false; setSaveNotice('Description saved'); }
-      if (saved) callbacks.current.onSaved(saved.task);
+      if (!writing.view) return;
+      if (writing.revision === revision) { writing.dirty = false; writing.view.setSaveNotice('Description saved'); }
+      if (saved) writing.view.onSaved(saved.task);
     }).catch(error => {
       if (!sameWriter(writing) || writing.refusal) return;
       if (error instanceof DescriptionRefused) {
@@ -106,9 +123,9 @@ export function useTaskDescription(options: Options) {
         cancelDescriptionSave(writing);
         const kept = keptDescriptionDraft(descriptionDraftKey);
         if (kept) keepDescriptionDraft(descriptionDraftKey, kept.html, kept.base, error.message);
-        if (shown()) {
-          setSaveNotice(error.message);
-          callbacks.current.onGone(error);
+        if (writing.view) {
+          writing.view.setSaveNotice(error.message);
+          writing.view.onGone(error);
         } else {
           const copy = writing.html;
           toast({
@@ -122,14 +139,17 @@ export function useTaskDescription(options: Options) {
         }
         return;
       }
-      if (!shown()) toast({ message: descriptionWaits(writing.key), tone: 'error' });
-      else if (writing.revision === revision) setSaveNotice('Description not saved. Try again before leaving.');
+      if (!writing.view) toast({ message: descriptionWaits(writing.key), tone: 'error' });
+      else if (writing.revision === revision) writing.view.setSaveNotice('Description not saved. Try again before leaving.');
       throw error;
     }).finally(() => {
       writing.saving--;
+      if (!writing.saving && descriptionDraftKey && pendingWrites.get(descriptionDraftKey) === writing) {
+        pendingWrites.delete(descriptionDraftKey);
+      }
       if (writing.saving || !writing.readAgain || writing.refusal) return;
       writing.readAgain = false;
-      if (shown() && sameWriter(writing)) callbacks.current.reload();
+      if (sameWriter(writing)) writing.view?.reload();
     });
     writing.queue = operation.catch(() => {});
     return operation;
@@ -150,7 +170,10 @@ export function useTaskDescription(options: Options) {
   const receiveDescription = useRef<(saved: SavedDescription, revision: number) => void>(() => {});
   receiveDescription.current = (saved, revision) => {
     const known = writing.base;
-    if (known && Date.parse(saved.updated_at) < Date.parse(known.updated_at)) return;
+    if (known && Date.parse(saved.updated_at) < Date.parse(known.updated_at)) {
+      if (!writing.dirty) setDescValue(taskDescriptionHtml(known.description));
+      return;
+    }
     if (writing.saving) { writing.readAgain = true; return; }
     if (!writing.dirty) {
       if (writing.revision !== revision) return;
