@@ -182,7 +182,7 @@ before(async () => {
 after(async () => {
   try {
     if (seeded && client) {
-      for (const table of ['attention_items', 'agent_action_approvers', 'action_receipts', 'work_intents', 'agent_actions', 'agent_plans', 'tasks', 'projects', 'messages']) {
+      for (const table of ['notifications', 'attention_items', 'agent_action_approvers', 'action_receipts', 'work_intents', 'agent_actions', 'agent_plans', 'tasks', 'projects', 'messages']) {
         await client.query(`DELETE FROM ${table} WHERE org_id=$1`, [orgId]);
       }
       await client.query('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id=$1)', [orgId]);
