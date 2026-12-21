@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { htmlToText, taskDescriptionHtml } from '@deft/shared/rich-text';
+import { hasTaskDescription, taskDescriptionHtml } from '@deft/shared/rich-text';
 import { useToast } from '@/components/toast';
 import { api, isSameWebSession, requestAccessToken } from '@/lib/api';
 import { hasUnsavedDescription } from './task-detail-updates';
@@ -253,7 +253,7 @@ export function useTaskDescription(options: Options) {
       setDescValue(draft.html);
     }
   };
-  const unsavedDescription = () => writing.dirty && htmlToText(writing.html).trim() ? writing.html : '';
+  const unsavedDescription = () => writing.dirty && hasTaskDescription(writing.html) ? writing.html : '';
   return { writing, descValue, editDescription, flushDescription, otherDescription, chooseDescription,
     receiveDescription, unsavedDescription, keepForCopy };
 }

@@ -390,3 +390,9 @@ export function taskDescriptionText(value: string | null | undefined): string {
   const blocks = richDescriptionBlocks(value.trim());
   return blocks ? htmlToText(blocks.join(''), { blockSeparator: '\n' }).trim() : value;
 }
+
+/** A picture can be the entire description, even though it has no plain text. */
+export function hasTaskDescription(value: string | null | undefined): boolean {
+  if (!value) return false;
+  return Boolean(taskDescriptionText(value).trim() || descriptionTags(value.trim())?.some(tag => tag.name === 'img'));
+}

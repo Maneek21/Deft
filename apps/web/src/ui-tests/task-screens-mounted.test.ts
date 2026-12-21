@@ -1610,3 +1610,23 @@ test('a description cannot be sent after another tab changes the signed-in perso
   await page.waitForTimeout(1050);
   assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
 });
+
+test('a picture alone is a description in a conflict and in the copy after access ends', async (t) => {
+  const { page } = await open(t, { at: AT_T4, keeps: true });
+  const photo = '<p><img src="/api/files/1" alt="Proof"></p>';
+  await typeAtEnd(page, ' Mine.');
+  await elsewhere(page, { description: photo });
+  await otherVersion(page).getByAltText('Proof').waitFor({ state: 'attached' });
+  await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+  await page.evaluate((html: string) => {
+    // A previous editor saved a picture-only draft, then access to this task ended.
+    const key = Object.keys(sessionStorage).find(k => k.includes('task-description'))!;
+    const stored = JSON.parse(sessionStorage.getItem(key)!);
+    stored.doc.attrs.html = html;
+    sessionStorage.setItem(key, JSON.stringify(stored));
+    (window as any).__deftTestData.refused['GET /api/tasks/t4'] = { status: 403, body: {} };
+  }, photo);
+  await page.getByRole('button', { name: 'Open FEST-4: Saddle stitch and trim' }).click();
+  await panelOf(page).getByRole('group', { name: 'Your description, not saved' }).getByAltText('Proof').waitFor({ state: 'attached' });
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
+});

@@ -10,7 +10,7 @@ import { useRouter } from 'next/navigation';
 import type { TaskReference } from '@/lib/task-references';
 import { TaskReferenceItem } from './task-reference-item';
 import { useAuth } from '@/lib/auth-context';
-import { taskDescriptionHtml, taskDescriptionText } from '@deft/shared/rich-text';
+import { hasTaskDescription, taskDescriptionHtml, taskDescriptionText } from '@deft/shared/rich-text';
 import { stripHtml } from '@/lib/strip-html';
 import { taskEventIds, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { api, isSameWebSession } from '@/lib/api';
@@ -2196,7 +2196,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                 <p role="alert"><strong className="font-semibold">This description changed while you were writing.</strong> Your text is below and is not saved yet.</p>
                 <p className="deft-label mb-1 mt-2">The other version</p>
                 <div role="group" aria-label="The other version" tabIndex={0} className="deft-editor max-h-40 select-text overflow-y-auto rounded-[var(--radius-sm)] border border-[var(--ghost-border)] bg-[var(--surface-container)] px-3 py-2 text-[14px]">
-                  {taskDescriptionText(otherDescription.description).trim() ? <NativeMentionContent html={taskDescriptionHtml(otherDescription.description)} /> : <p className="text-[var(--outline)]">Empty</p>}
+                  {hasTaskDescription(otherDescription.description) ? <NativeMentionContent html={taskDescriptionHtml(otherDescription.description)} /> : <p className="text-[var(--outline)]">Empty</p>}
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <button type="button" onClick={() => chooseDescription('both')} className="deft-btn deft-btn-primary deft-btn-sm">Keep both</button>
