@@ -342,6 +342,7 @@ for (const [state, fields] of [
     const result = await approveAction(id, sam);
     assert.equal(result.status, 'error');
     assert.equal(result.message, 'Its owner has left. Take it over first.');
+    assert.equal((await list('pending')).find(card => card.id === id)?.employee_state, 'owner_left');
     assert.ok('employeeRefusal' in result && result.employeeRefusal);
     assert.equal(result.code, 'EMPLOYEE_MISSING');
     await pending(id);
@@ -397,4 +398,17 @@ test('the active system agent still executes a native task while hidden from the
   const created = await decide(id, 'approve', 200);
   assert.equal(created.success, true, JSON.stringify(created));
   assert.equal((await ws.run(sql`SELECT id FROM tasks WHERE org_id = ${ws.orgId} AND title = ${id}`)).rows.length, 1);
+});
+
+test('a disabled tool on a protected agent points only to the workspace owner', options, async () => {
+  const agent = await robin();
+  const id = await propose(agent, await inRoom(agent), 'task_create');
+  await ws.run(sql`UPDATE org_members SET role = 'admin' WHERE org_id = ${ws.orgId} AND user_id = ${agent.userId}`);
+  await change(agent, sql`disabled_tools = ARRAY['task_create']::text[]`);
+  const result = await approveAction(id, sam);
+  assert.equal(result.status, 'error');
+  assert.equal(result.code, 'FORBIDDEN');
+  assert.match(result.message, /disabled.*workspace owner/i);
+  assert.doesNotMatch(result.message, /admin/i);
+  await pending(id);
 });

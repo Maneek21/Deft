@@ -156,7 +156,7 @@ export function approvalEmployeeStateSql(orgId: string) {
     WHEN ${agentActions.approval_status} <> 'pending' OR ${agentActions.agent_employee_id} IS NULL THEN NULL
     WHEN ${canonicalDeftyEmployeeCondition()} THEN NULL
     WHEN ${agentEmployees.is_deleted} THEN 'removed'
-    WHEN NOT ${agentEmployees.is_active} AND ${agentOwnerLeftSql(orgId)} THEN 'owner_left'
+    WHEN (NOT ${agentEmployees.is_active} OR ${agentEmployees.unhealthy}) AND ${agentOwnerLeftSql(orgId)} THEN 'owner_left'
     WHEN ${agentEmployees.unhealthy} THEN 'stopped'
     WHEN NOT ${agentEmployees.is_active} THEN 'paused'
     WHEN ${postingOnlyColumnSql(sql`${agentEmployees.disabled_tools}`)} THEN 'posting_only'
