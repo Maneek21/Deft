@@ -699,7 +699,7 @@ async function waitForBlocked(tx: Pick<typeof db, 'execute'>, count = 1) {
   assert.fail('the competing transaction did not reach the lock');
 }
 
-test('removal locks a request before the employee even when nobody has picked it up', async () => {
+test('removal holds the employee while waiting for an unclaimed request, in the same order as pickup and acknowledgement', async () => {
   const person = await ws.person('Leaving');
   const agent = await ws.agent('Jay', person);
   const id = randomUUID(), room = await ws.room('private', [person, agent.userId]);
@@ -711,10 +711,18 @@ test('removal locks a request before the employee even when nobody has picked it
     await tx.execute(sql`SELECT id FROM agent_channel_events WHERE id = ${id} FOR UPDATE`);
     removal = as(maya, 'DELETE', `/api/members/${person}`, {});
     await waitForBlocked(tx);
-    return (await tx.execute(sql`SELECT id FROM agent_employees WHERE id = ${agent.id} FOR UPDATE SKIP LOCKED`)).rows.length;
+    // A key-share lock alone would let this probe through. Removal must
+    // already hold the employee for update before it waits for the event.
+    return (await tx.execute(sql`SELECT id FROM agent_employees WHERE org_id = ${ws.orgId}
+      AND id = ${agent.id} FOR NO KEY UPDATE SKIP LOCKED`)).rows;
   });
   await ok(removal);
-  assert.equal(unlocked, 1);
+  assert.deepEqual(unlocked, []);
+  assert.equal(await isActive(agent), false);
+  assert.deepEqual(await one(sql`SELECT status, work_outcome, outcome_detail, error FROM agent_channel_events
+    WHERE org_id = ${ws.orgId} AND agent_employee_id = ${agent.id} AND id = ${id}`), {
+    status: 'cancelled', work_outcome: 'cancelled', outcome_detail: 'Stopped because access changed', error: ASKER_LOST_ACCESS_REASON,
+  });
 });
 
 test('a pick-up and acknowledgement can finish while removal waits on the account', async () => {
