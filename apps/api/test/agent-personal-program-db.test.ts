@@ -98,7 +98,7 @@ function program(workerId: string, options: { personal?: boolean } = {}) {
     return { status: response.status, body: await response.json() as Record<string, any> };
   };
   return {
-    connect: () => call(`/connect?${query()}`),
+    connect: (version = 'one-window-test') => call(`/connect?${query({ adapter_version: version })}`),
     look: (extra?: Record<string, string>) => call(`/events?${query({ limit: '1', ...extra })}`),
     start: (event: Record<string, any>) => call('/ack', {
       event_id: event.id, claim_token: event.claim_token, state: 'received', runtime_request_key: `req:${event.id}:${workerId}`,
@@ -303,6 +303,18 @@ test('a stop after repeated errors takes precedence over a pause', async () => {
       assert.equal(answer.body.error, 'Deft stopped Claude after repeated errors. An owner or admin can restart it on its Developer page.');
     }
   }
+});
+
+test('a recent connection from an older bridge is reported to the new one', async () => {
+  const old = program('old', { personal: false });
+  await old.connect('@deft/agent-bridge/0.1.0');
+  assert.equal((await program('new').connect()).body.older_program_running, true);
+  assert.equal((await old.connect('@deft/agent-bridge/0.1.0')).status, 409);
+  assert.equal((await program('new').look()).body.older_program_running, true);
+  await program('new').offline();
+  await old.connect('@deft/agent-bridge/0.1.0');
+  await heardSecondsAgo(60);
+  assert.notEqual((await program('again').connect()).body.older_program_running, true);
 });
 
 test('a clean stop shows at once, and the next start is not told that it still runs', async () => {

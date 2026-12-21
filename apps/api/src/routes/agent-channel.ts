@@ -71,6 +71,9 @@ import {
   channelWorkerId,
   earlierProgramIsAnswering,
   lockProgram,
+  olderBridge,
+  olderBridgeRunning,
+  warnAboutOlderBridge,
   STILL_RUNNING_MS,
   personalProgramOf,
   takeOverFromEarlierProgram,
@@ -624,6 +627,10 @@ agentChannelRoutes.get('/connect', async (c) => {
       ));
       if (!current) return null;
     }
+    if (olderBridge(compatibility.adapterVersion, compatibility.capabilities) && await warnAboutOlderBridge(tx, principal)) {
+      return errorResponse(c, 409, 'AGENT_STARTED_ELSEWHERE', 'Close this older program. A new one is running.');
+    }
+    const older = personal && await olderBridgeRunning(tx, principal);
     const replaced = personal ? await takeOverFromEarlierProgram(tx, principal, workerId) : null;
     const connection = await touchAgentChannelConnection(principal, {
       executor: tx,
@@ -633,16 +640,18 @@ agentChannelRoutes.get('/connect', async (c) => {
         adapter_version: compatibility.adapterVersion,
         runtime_capabilities: compatibility.capabilities,
         program_state: personal ? state.data ?? 'ready' : null,
+        older_program_running: older,
         adapter_mode: compatibility.adapterMode,
         server_release: DEFT_RELEASE_VERSION,
         server_commit: DEFT_BUILD_COMMIT,
         schema_head: DEFT_SCHEMA_HEAD,
       },
     });
-    return { connection, replaced };
+    return { connection, replaced, older };
   });
   if (!start) return errorResponse(c, 401, 'UNAUTHORIZED', 'This key is no longer active.');
-  const { connection, replaced } = start;
+  if (isResponse(start)) return start;
+  const { connection, replaced, older } = start;
   await updateAgentChannelCursor({ principal, connectionId: connection?.id ?? null });
 
   return c.json({
@@ -664,6 +673,7 @@ agentChannelRoutes.get('/connect', async (c) => {
     },
     connection,
     ...(personal ? { replaced } : {}),
+    ...(older ? { older_program_running: true } : {}),
   });
 });
 
@@ -686,10 +696,14 @@ agentChannelRoutes.get('/events', async (c) => {
   }
   const onlyKind = rawKind === 'certification.challenge' ? 'certification.challenge' as const : undefined;
   const personal = !onlyKind && compatibility.capabilities.includes(PERSONAL_PROGRAM_CAPABILITY);
+  const legacy = !onlyKind && olderBridge(compatibility.adapterVersion, compatibility.capabilities);
   const claim = async (tx?: DbTransaction) => {
     let waiting = false;
-    if (tx) {
-      await lockProgram(tx, principal);
+    if (tx) await lockProgram(tx, principal);
+    if (tx && legacy && await warnAboutOlderBridge(tx, principal)) {
+      return errorResponse(c, 409, 'AGENT_STARTED_ELSEWHERE', 'Close this older program. A new one is running.');
+    }
+    if (tx && personal) {
       const latest = await personalProgramOf(principal, tx);
       if (latest?.worker_id !== workerId) {
         return c.json({ error: 'This agent was started somewhere else.', code: 'AGENT_STARTED_ELSEWHERE', worker_id: latest?.worker_id }, 409);
@@ -710,7 +724,7 @@ agentChannelRoutes.get('/events', async (c) => {
     const connection = await touchAgentChannelConnection(principal, { lastEventId, fromWorker: workerId, executor: tx });
     return { events, lastEventId, connection };
   };
-  const batch = personal ? await db.transaction(claim) : await claim();
+  const batch = personal || legacy ? await db.transaction(claim) : await claim();
   if (isResponse(batch)) return batch;
   const { events, lastEventId, connection } = batch;
   responseAuthority.set(c, { principal, eventIds: events.map((event) => event.id), list: true });
@@ -739,6 +753,7 @@ agentChannelRoutes.get('/events', async (c) => {
     adapter_mode: compatibility.adapterMode,
     cursor: lastEventId,
     events: delivered,
+    ...(personal && connection?.metadata.older_program_running === true ? { older_program_running: true } : {}),
   });
 });
 

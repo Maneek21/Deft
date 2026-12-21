@@ -100,6 +100,7 @@ export interface ConnectResponse {
   connection?: Record<string, unknown> | null;
   /** The program this one took over from, when that one was still running. */
   replaced?: { worker_id: string; since: string | null } | null;
+  older_program_running?: boolean;
 }
 
 export interface PollEventsOptions {
@@ -111,6 +112,7 @@ export interface PollEventsOptions {
 }
 
 export interface PollEventsResponse {
+  older_program_running?: boolean;
   ok: boolean;
   protocol_version: string;
   capabilities: string[];

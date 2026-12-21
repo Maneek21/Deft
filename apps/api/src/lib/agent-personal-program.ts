@@ -45,6 +45,30 @@ export function isPersonalProgram(metadata: unknown): boolean {
   return Array.isArray(capabilities) && capabilities.includes(PERSONAL_PROGRAM_CAPABILITY);
 }
 
+/** Older bridges identify their adapter, but do not understand handoff. */
+export function olderBridge(adapterVersion: string, capabilities: readonly string[]) {
+  return adapterVersion.startsWith('@deft/agent-bridge/') && !capabilities.includes(PERSONAL_PROGRAM_CAPABILITY);
+}
+
+export async function olderBridgeRunning(tx: DbTransaction, agent: AgentKey) {
+  const [row] = await tx.select({ metadata: agentChannelConnections.metadata }).from(agentChannelConnections)
+    .where(and(eq(agentChannelConnections.org_id, agent.org_id), eq(agentChannelConnections.agent_employee_id, agent.employee_id),
+      sql`${agentChannelConnections.status} <> 'disconnected'
+        AND ${agentChannelConnections.last_seen_at} > clock_timestamp() - (${STILL_RUNNING_MS} * interval '1 millisecond')`));
+  const version = row?.metadata.adapter_version;
+  return typeof version === 'string' && version.startsWith('@deft/agent-bridge/') && !isPersonalProgram(row?.metadata);
+}
+
+/** A legacy poll must not take work or change presence behind the new window. */
+export async function warnAboutOlderBridge(tx: DbTransaction, agent: AgentKey) {
+  const current = await personalProgramOf(agent, tx);
+  if (!current?.running) return false;
+  await tx.update(agentChannelConnections)
+    .set({ metadata: sql`${agentChannelConnections.metadata} || '{"older_program_running":true}'::jsonb` })
+    .where(and(eq(agentChannelConnections.org_id, agent.org_id), eq(agentChannelConnections.agent_employee_id, agent.employee_id)));
+  return true;
+}
+
 /** The program that connected last, when it is a person's own. */
 export async function personalProgramOf(agent: AgentKey, reader: Pick<typeof db, 'select'> = db): Promise<PersonalProgram | null> {
   const [connection] = await reader

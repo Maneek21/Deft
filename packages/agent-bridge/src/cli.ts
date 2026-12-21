@@ -333,6 +333,7 @@ async function runCommand(
     }
     if (cliKind && args.agent) safeStderr('Using the DEFT_ settings from your environment, not a saved agent.');
     localState = await checkProgram();
+    if (stopped.aborted) return 0;
     connection = {
       channelUrl: envUrl,
       channelToken: envToken,
@@ -348,6 +349,7 @@ async function runCommand(
     }
     // Before it asks for a code: the code is shown once, and nobody should have to paste it for nothing.
     if (found[0] || io.askSecret) localState = await checkProgram();
+    if (stopped.aborted) return 0;
     if (!found[0] && localState === 'missing') return 1;
     const chosen = found[0] ?? await askForAgent(cliKind, args.agent, io.askSecret, safeStderr);
     if (!chosen) return 2;
@@ -398,6 +400,12 @@ async function runCommand(
   let connectedIdentity: { name?: string | null; slug?: string | null } = {};
   const agentName = () => connection.saved?.name ?? 'Your agent';
   const pausedPollIntervalMs = pollIntervalMs * 10;
+  let warnedAboutOlderProgram = false;
+  const warnAboutOlderProgram = () => {
+    if (warnedAboutOlderProgram) return;
+    warnedAboutOlderProgram = true;
+    safeStderr('An older copy of this program is still running. Please close the older window.');
+  };
   const endRemoved = () => {
     let gone = '';
     if (connection.saved) {
@@ -445,6 +453,7 @@ async function runCommand(
           safeStderr('This could not be saved in your home folder, so next time it asks for the code again.');
         }
       }
+      if (connected.older_program_running) warnAboutOlderProgram();
       if (connected.replaced) {
         const { worker_id: other, since } = connected.replaced;
         const place = placeOf(other, computerMark(connection.channelToken, homeDir));
@@ -542,6 +551,7 @@ async function runCommand(
     pollIntervalMs,
     pausedPollIntervalMs,
     handler,
+    onOlderProgram: warnAboutOlderProgram,
     readyToPoll: localState !== 'signed-out' ? undefined : async (signal) => {
       if (localState === 'ready') return true;
       // A failed or inconclusive check never clears a known sign-out.

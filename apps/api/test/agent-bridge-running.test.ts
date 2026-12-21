@@ -354,6 +354,30 @@ test('when Deft stops the agent the window explains, waits and resumes', async (
   assert.equal(await window.done, 0);
 });
 
+test('the window asks the user to close an older copy', async (t) => {
+  const { fetchImpl } = workspace();
+  const window = open(t, home(t), async (url, init) => {
+    const response = await fetchImpl(url, init);
+    if (!String(url).includes('/connect?')) return response;
+    return Response.json({ ...await response.json() as object, older_program_running: true });
+  });
+  await until('it runs', () => window.text.includes('is running.'));
+  assert.match(window.text, /older.*still running.*close/i);
+});
+
+test('Ctrl+C during the sign-in check never prompts for a setup code', async (t) => {
+  const homeDir = mkdtempSync(path.join(tmpdir(), 'deft-home-'));
+  t.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const stop = new AbortController();
+  let asked = false;
+  const result = await runCli(['--claude-code'], {}, {
+    homeDir, signal: stop.signal, stdout: () => {}, stderr: () => {},
+    checkProgram: async () => { stop.abort(); return 'unknown'; },
+    askSecret: async () => { asked = true; return null; },
+  });
+  assert.deepEqual([asked, result], [false, 0]);
+});
+
 test('whether the program is signed in is asked from the program itself', async () => {
   const asked: string[][] = [];
   const answering = (exitCode: number, stdout: string): SpawnLike => (_command, args) => {

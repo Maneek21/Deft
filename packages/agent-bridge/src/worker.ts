@@ -85,6 +85,7 @@ export interface DeftAgentBridgeWorkerOptions {
   replyRetryBaseDelayMs?: number;
   maxUnresolvedHandoffs?: number;
   connectOnStart?: boolean;
+  onOlderProgram?: () => void;
   /** Wait for local sign-in without claiming a question. */
   readyToPoll?: (signal: AbortSignal) => Promise<boolean>;
   onError?: (error: unknown, context: { phase: string; eventId?: string }) => void;
@@ -179,6 +180,7 @@ export class DeftAgentBridgeWorker {
   readonly #replyRetryBaseDelayMs: number;
   readonly #maxUnresolvedHandoffs: number;
   readonly #connectOnStart: boolean;
+  readonly #onOlderProgram?: () => void;
   readonly #readyToPoll?: DeftAgentBridgeWorkerOptions['readyToPoll'];
   readonly #onError?: (error: unknown, context: { phase: string; eventId?: string }) => void;
   readonly #onStateChange?: (state: DeftAgentBridgeWorkerState, error?: unknown) => void;
@@ -210,6 +212,7 @@ export class DeftAgentBridgeWorker {
     this.#replyRetryBaseDelayMs = Math.max(0, options.replyRetryBaseDelayMs ?? 100);
     this.#maxUnresolvedHandoffs = Math.max(1, options.maxUnresolvedHandoffs ?? 500);
     this.#connectOnStart = options.connectOnStart ?? false;
+    this.#onOlderProgram = options.onOlderProgram;
     this.#readyToPoll = options.readyToPoll;
     this.#onError = options.onError;
     this.#onStateChange = options.onStateChange;
@@ -304,6 +307,7 @@ export class DeftAgentBridgeWorker {
       leaseMs: this.#leaseMs,
       signal,
     });
+    if (polled.older_program_running) this.#onOlderProgram?.();
     if (this.#state === 'paused' || this.#state === 'unhealthy') this.#setState('running');
     if (polled.events.length <= 1) {
       for (const event of polled.events) {
