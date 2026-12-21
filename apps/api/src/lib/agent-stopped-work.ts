@@ -292,7 +292,7 @@ export async function lockAffectedAgentsInTx(tx: Tx, scope: Scope & { orgId: str
               WHERE open_act.org_id = ${agentEmployees.org_id}
                 AND open_act.agent_employee_id = ${agentEmployees.id}
                 AND open_act.approval_status = 'pending'
-                AND (open_act.channel_event_id IS NOT NULL OR open_act.message_id IS NOT NULL))`,
+                AND (open_act.channel_event_id IS NOT NULL OR open_act.message_id IS NOT NULL OR open_act.action = 'document_edit'))`,
           ),
         ));
   if (agents.length === 0) return;
