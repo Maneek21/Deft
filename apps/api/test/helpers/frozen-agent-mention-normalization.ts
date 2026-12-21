@@ -1,5 +1,7 @@
 // Frozen reference from origin/master (6690aa1c384affc16d79bd8d2bb15c92ee82d46c).
 // Refreshed from master: includes #913's splitNativeMentionSegments and leading-">" label guard.
+// Updated for whole Unicode handles in conversational text. Keep the reference
+// independent of the production handle scanner and legacy marker iterator.
 export type AgentMentionIdentity = {
   userId: string;
   name: string;
@@ -15,7 +17,27 @@ export type PlainAgentMentionResolution = {
 };
 
 /** A plain mention token: `@` plus a maximal run of these characters. */
-const TOKEN = /^[a-z0-9_-]+$/;
+const TOKEN = /^[\p{L}\p{M}\p{N}_-]+$/u;
+
+/** Check each complete word in context without relying on the live handle pattern. */
+function plainHandleAt(text: string, offset: number, length: number): boolean {
+  const before = text.slice(0, offset);
+  const after = text.slice(offset + length);
+  if (/^[/@]|^\.[\p{L}\p{M}\p{N}]/u.test(after)) return false;
+  if (before.endsWith('<')) return after.startsWith('>');
+  if (before.endsWith('-')) return /@[\p{L}\p{M}\p{N}_-]+-$/u.test(before);
+  return !/[\p{L}\p{M}\p{N}_@.+]$/u.test(before);
+}
+
+function unquotedText(text: string): string {
+  const blank = (s: string) => ' '.repeat(s.length);
+  return text
+    .replace(/<(blockquote|pre|code|q)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/giu, blank)
+    .replace(/(~~~|```)[\s\S]*?(?:\1|$)|`[^`\n]*`/gu, blank)
+    .replace(/^[ \t]*(?:-+[ \t]*)?(?:begin forwarded message:|forwarded message[ \t]*[-:]|original message[ \t]*-)[\s\S]*/gimu, blank)
+    .replace(/^[ \t]*(?:>|&gt;)[^\n]*/gmu, blank)
+    .replace(/“[^”\n]*”|"[^"\n]*"/gu, (part, at: number, line: string) => line[at - 1] === '=' ? part : blank(part));
+}
 
 /** The exact handles an agent answers to: its slug, and its display name
  * when the whole name is one token. */
@@ -107,7 +129,10 @@ export function frozenNormalizePlainAgentMentions(
   const ambiguousAliases = new Set<string>();
   const normalized = segments.map((segment, index) => {
     if (index % 2 === 1 || stripNativeMentionAtoms(segment) === '') return segment;
-    return segment.replace(/(?<![a-z0-9_])@([a-z0-9_-]+)/gi, (match, token: string, offset: number) => {
+    const spoken = unquotedText(segment);
+    const outsideMarkers = segment.replace(/<@[^|>]+\|[^>]+>/g, marker => ' '.repeat(marker.length));
+    return segment.replace(/@([\p{L}_][\p{L}\p{M}\p{N}_-]*)/gu, (match, token: string, offset: number) => {
+      if (spoken[offset] !== '@' || outsideMarkers[offset] !== '@' || !plainHandleAt(segment, offset, match.length)) return match;
       const owners = ownersByAlias.get(token.toLowerCase());
       if (!owners) return match;
       if (owners.size !== 1) {

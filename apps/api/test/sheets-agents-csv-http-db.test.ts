@@ -633,9 +633,23 @@ test('sheet_write_cells Suggest mode: live conflicts, partial apply with depende
     assert.equal(guestReviewText.includes('HISTORICAL_SECRET_G2'), false, 'G2: guest review must never leak historical base_json values');
     assert.equal(guestReviewText.includes('LIVE_CURRENT_VALUE'), true, 'guest review shows live current value');
 
-    // Reject guest suggestion and verify settled review also withholds proposed `after` text for guest
-    const rejectGuest = await fx!.request(fx!.people.guest, 'POST', `/api/documents/${sheetId}/suggestions/${guestSid}/reject`);
-    assert.equal(rejectGuest.status, 200);
+    // The asker can inspect live cells as a guest, but edit access alone cannot settle the suggestion.
+    const rejectPath = `/api/documents/${sheetId}/suggestions/${guestSid}/reject`;
+    const denied = await fx!.request(fx!.people.guest, 'POST', rejectPath);
+    assert.equal(denied.status, 403);
+    assert.equal(((await denied.json()) as { code: string }).code, 'FORBIDDEN');
+
+    // The same asker can decide as a member. Restore the guest role before reading the settled edit.
+    const setAskerRole = (role: 'guest' | 'member') => fx!.client.query(
+      'UPDATE org_members SET role = $3 WHERE org_id = $1 AND user_id = $2', [fx!.orgId, fx!.people.guest, role]);
+    await setAskerRole('member');
+    try {
+      const rejected = await fx!.request(fx!.people.guest, 'POST', rejectPath);
+      assert.equal(rejected.status, 200);
+      assert.deepEqual(await rejected.json(), { status: 'rejected' });
+    } finally {
+      await setAskerRole('guest');
+    }
     const settledGuestRes = await fx!.request(fx!.people.guest, 'GET', `/api/documents/${sheetId}/suggestions/${guestSid}`);
     assert.equal(settledGuestRes.status, 200);
     const settledGuestText = await settledGuestRes.text();
