@@ -11,9 +11,10 @@ import { randomUUID } from 'node:crypto';
 import { after, before, beforeEach, mock, test } from 'node:test';
 import { Hono } from 'hono';
 import { and, eq, sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { messages } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
-import { AGENT_CHANNEL_PROTOCOL_VERSION, AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, issueAgentChannelToken } from '../src/lib/agent-channel.js';
+import { AGENT_CHANNEL_PROTOCOL_VERSION, AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, issueAgentChannelToken, publishAgentChannelEvent } from '../src/lib/agent-channel.js';
 import { ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
 
 const org = randomUUID(), owner = randomUUID(), member = randomUUID();
@@ -80,6 +81,13 @@ before(async () => {
   ]);
   app = new Hono();
   app.route('/channel', agentChannelRoutes);
+  app.use('*', async (c, next) => {
+    const id = c.req.path.startsWith('/messages') ? member : owner;
+    c.set('user', { id, org_id: org, email: `${id}@test.invalid` });
+    await next();
+  });
+  app.route('/messages', (await import('../src/routes/messages.js')).messageRoutes);
+  app.route('/employees', (await import('../src/routes/agent-employees.js')).agentEmployeeRoutes);
   deliver = handleAgentEmployeeMessage as never;
   ({ refreshDeliveryLine: refresh, refreshDeliveryLines: refreshAll } = line);
 
@@ -104,7 +112,8 @@ beforeEach(async () => {
   await db.execute(sql`DELETE FROM messages WHERE org_id = ${org} AND user_id = ${defty}`);
   await db.execute(sql`DELETE FROM agent_channel_cursors WHERE org_id = ${org}`);
   await db.execute(sql`DELETE FROM agent_channel_connections WHERE org_id = ${org}`);
-  await db.execute(sql`UPDATE agent_employees SET last_mcp_call_at = NULL WHERE id = ${employeeId}`);
+  await db.execute(sql`UPDATE agent_employees SET last_mcp_call_at = NULL, is_active = true WHERE id = ${employeeId}`);
+  await db.execute(sql`DELETE FROM notifications WHERE org_id = ${org}`);
   live.length = 0;
 });
 
@@ -153,7 +162,7 @@ test('asked in the room, the line says that the answer comes in a thread', async
 test('a program that is off is said to be off, until it is back', async () => {
   const { eventId } = await ask();
   assert.deepEqual(await lines(), [OFF]);
-  assert.deepEqual(await nextLooks(eventId), [], 'nothing to look at until it calls');
+  assert.ok((await nextLooks(eventId))[0]! > 160, 'do not warn an admin at once');
   await heard(0);
   await refreshAll(org, employeeId);
   assert.deepEqual(await lines(), ['Sent to Robin. The answer comes in a thread under the question.']);
@@ -164,7 +173,7 @@ test('nobody takes it within a minute: the line says that the program is not run
   const { eventId } = await ask();
   const looks = await nextLooks(eventId);
   assert.equal(looks.length, 1);
-  assert.ok(looks[0]! > 50 && looks[0]! <= 70, `looks again in ${looks[0]} s`);
+  assert.ok(looks[0]! > 35 && looks[0]! <= 50, `looks again in ${looks[0]} s`);
   await heard(61);
   await refresh(eventId);
   assert.deepEqual(await lines(), [OFF]);
@@ -200,30 +209,166 @@ test('a program busy with one question is not called off for the next', async ()
 });
 
 test('a client without a program of its own checks in now and then: not called off', async () => {
-  await db.execute(sql`UPDATE agent_employees SET last_mcp_call_at = now() - interval '20 minutes' WHERE id = ${employeeId}`);
+  await db.execute(sql`UPDATE agent_employees SET last_mcp_call_at = now() - interval '59 minutes' WHERE id = ${employeeId}`);
   const { eventId } = await ask();
   assert.deepEqual(await lines(), ['Sent to Robin. It answers the next time it checks for messages.']);
+  assert.ok((await nextLooks(eventId))[0]! <= 65);
   await db.execute(sql`UPDATE agent_employees SET last_mcp_call_at = now() - interval '2 hours' WHERE id = ${employeeId}`);
   await refresh(eventId);
   assert.deepEqual(await lines(), [OFF]);
 });
 
-test('a failed run says so, and a deleted question takes its line with it', async () => {
-  await heard(1);
-  const failed = await ask();
-  await answer((await poll()).find((event) => event.id === failed.eventId)!, 'It broke.', 'failed');
-  assert.ok(!(await lines()).includes(WORKING), 'nothing says that it is still working');
+const FAILED = "Robin couldn't finish this answer. Ask again.";
+async function report(path: string, data: Record<string, unknown>) {
+  const result = await app.request('/channel/' + path, {
+    method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+  assert.equal(result.status, 200, await result.text());
+}
 
-  const withdrawn = await ask();
-  await db.update(messages).set({ is_deleted: true }).where(eq(messages.id, withdrawn.messageId));
-  await refresh(withdrawn.eventId);
-  assert.ok(!(await lines()).some((line) => line.startsWith('Sent to')));
+test('an answer to the first question cannot hide the second failure in a thread', async () => {
+  const parent = await say('Ideas?');
+  const first = await ask(parent);
+  const second = await ask(parent);
+  const claims = await poll();
+  await answer(claims.find((item) => item.id === first.eventId)!, 'Mango');
+  const { id, claim_token } = claims.find((item) => item.id === second.eventId)!;
+  await report('ack', { event_id: id, claim_token, state: 'failed' });
+  assert.deepEqual(await lines(), [FAILED]);
+  const deleted = await app.request('/messages/' + second.messageId, { method: 'DELETE' });
+  assert.equal(deleted.status, 200, await deleted.text());
+  assert.deepEqual(await lines(), []);
 });
 
-test('looking at the same moment writes one line', async () => {
-  await heard(1);
+test('deleting an offline question removes its line at once', async () => {
+  const question = await ask();
+  const deleted = await app.request('/messages/' + question.messageId, { method: 'DELETE' });
+  assert.equal(deleted.status, 200, await deleted.text());
+  assert.deepEqual(await lines(), []);
+});
+
+test('an approved tool in the middle of the run is not an answer', async () => {
   const { eventId } = await ask();
-  await Promise.all(Array.from({ length: 6 }, () => refresh(eventId)));
+  await poll();
+  await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, channel_event_id, source, action, params, approval_status, approval_tier)
+    VALUES (${randomUUID()}, ${org}, ${member}, ${employeeId}, ${eventId}, 'mention', 'task_update', '{}', 'approved', 'auto')`);
+  await refresh(eventId);
+  assert.deepEqual(await lines(), [WORKING]);
+});
+
+test('pausing and resuming an agent change an offline line without a poll', async () => {
+  await ask();
+  for (const [path, expected] of [['pause', 'Robin is paused. An owner or admin can resume it.'], ['resume', OFF]]) {
+    const res = await app.request(`/employees/${employeeId}/${path}`, { method: 'POST' });
+    assert.equal(res.status, 200, await res.text());
+    assert.deepEqual(await lines(), [expected]);
+  }
+});
+
+async function acceptQuestion() {
+  const query = new URLSearchParams({
+    protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION, adapter_version: 'line-test', worker_id: 'adapter',
+    capabilities: 'autonomous_platform_adapter_v1,accepted_event_rehydration_v1',
+  });
+  const headers = { authorization: `Bearer ${bearer}` };
+  const connected = await app.request(`/channel/connect?${query}`, { headers });
+  assert.equal(connected.status, 200, await connected.text());
+  const { eventId } = await ask();
+  const response = await app.request(`/channel/events?${query}`, { headers });
+  const { events } = await response.json() as { events: Array<{ id: string; claim_token: string }> };
+  const { claim_token } = events.find((event) => event.id === eventId)!;
+  await report('accept', { event_id: eventId, claim_token });
+  return eventId;
+}
+
+test('an accepted run stays busy until the original delivery lease expires', async () => {
+  const eventId = await acceptQuestion();
+  await heard(60);
+  await refresh(eventId);
+  assert.deepEqual(await lines(), [WORKING]);
+  await db.execute(sql`UPDATE agent_channel_events SET payload = payload || jsonb_build_object('accepted_until', now() - interval '1 second')
+    WHERE id = ${eventId}`);
+  await refresh(eventId);
+  assert.deepEqual(await lines(), [OFF]);
+  assert.deepEqual(await poll(), []);
+  assert.deepEqual(await lines(), [WORKING]);
+});
+
+test('an autonomous write that fails before posting refunds and shows the failure', async () => {
+  const eventId = await acceptQuestion();
+  const used = async () => (await db.execute(sql`SELECT daily_action_count FROM agent_employees WHERE id = ${employeeId}`)).rows[0]!.daily_action_count;
+  const before = await used();
+  const execute = db.execute.bind(db);
+  const stub = mock.method(db, 'execute', ((query: any) => {
+    if (/insert into messages/i.test(new PgDialect().sqlToQuery(query).sql)) throw new Error('test write refused');
+    return execute(query);
+  }) as typeof db.execute);
+  try {
+    const response = await app.request('/channel/reply', {
+      method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ event_id: eventId, content: 'Mango', idempotency_key: randomUUID(), adapter_mode: 'autonomous_platform' }),
+    });
+    assert.equal(response.status, 500, await response.text());
+  } finally { stub.mock.restore(); }
+  assert.equal(await used(), before);
+  assert.deepEqual(await lines(), [FAILED]);
+});
+
+test('offline status and an empty poll both change a waiting line', async () => {
+  await heard(1);
+  await ask();
+  await report('status', { state: 'offline' });
+  assert.deepEqual(await lines(), [OFF]);
+  await db.execute(sql`UPDATE agent_channel_events SET status = 'acknowledged', acked_at = now() - interval '10 minutes'
+    WHERE org_id = ${org} AND status = 'pending'`);
+  assert.deepEqual(await poll(), []);
+  assert.deepEqual(await lines(), [WORKING]);
+});
+
+test('three minutes of silence are required for a single offline notice', async () => {
+  const notices = async () => (await db.execute(sql`SELECT body FROM notifications WHERE org_id = ${org}
+    AND metadata->>'subtype' = 'agent_runtime_offline'`)).rows;
+  await heard(55);
+  const first = await ask();
+  const second = await ask();
+  assert.deepEqual(await notices(), []);
+  assert.ok((await nextLooks(first.eventId))[0]! <= 130);
+  await heard(181);
+  await Promise.all([refresh(first.eventId), refresh(second.eventId)]);
+  const rows = await notices();
+  assert.equal(rows.length, 1);
+  assert.doesNotMatch(String(rows[0]!.body), /runtime/i);
+});
+
+async function publishWithoutLine() {
+  const messageId = await say('@robin how are you?');
+  const { event } = await publishAgentChannelEvent({
+    orgId: org, employeeId, kind: 'message.created', sourceKind: 'message', sourceId: messageId, spaceId: room,
+    threadId: messageId, actorUserId: member, idempotencyKey: `message:${messageId}:employee:${employeeId}`,
+    payload: { message_id: messageId },
+  });
+  return { eventId: event!.id, messageId };
+}
+
+test('a retry after publishing recovers the missing line', async () => {
+  const { messageId } = await publishWithoutLine();
+  await deliver({ data: { messageId, spaceId: room, orgId: org, employeeId, isDM: false } } as never);
+  assert.deepEqual(await lines(), [OFF]);
+});
+
+test('two workers starting before a line exists create it only once', async () => {
+  await heard(1);
+  const { eventId } = await publishWithoutLine();
+  assert.deepEqual(await lines(), []);
+  await Promise.all([refresh(eventId), refresh(eventId)]);
   assert.equal((await lines()).length, 1);
   assert.equal(lineEvents().length, 1);
+});
+
+test('deleting an employee removes outstanding lines', async () => {
+  await ask();
+  const result = await app.request(`/employees/${employeeId}`, { method: 'DELETE' });
+  assert.equal(result.status, 200, await result.text());
+  assert.deepEqual(await lines(), []);
 });

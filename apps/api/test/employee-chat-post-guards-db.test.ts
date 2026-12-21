@@ -593,6 +593,42 @@ test('the stop does not reach Defty', async () => {
   }
 });
 
+test('each manual post clears just one delivery line, including legacy posts', async () => {
+  const { claimUnifiedWorkLease } = await import('../src/lib/agent-work-lease.js');
+  const { refreshDeliveryLine } = await import('../src/lib/agent-delivery-line.js');
+  const employeeId = employees.autonomous.id;
+  const lineIds: string[] = [];
+  for (let i = 0; i < 2; ++i) {
+    const [source] = await db.insert(messages).values({
+      org_id: orgId, space_id: publicSpaceId, user_id: ownerId, content: `Question ${i}`,
+    }).returning();
+    const { event } = await publishAgentChannelEvent({
+      orgId, employeeId, kind: 'message.created', sourceKind: 'message', sourceId: source!.id, spaceId: publicSpaceId,
+      actorUserId: ownerId, idempotencyKey: randomUUID(),
+    });
+    const eventId = event!.id;
+    assert.ok((await claimUnifiedWorkLease({ orgId, employeeId, eventId, workerId: `mcp-manual:${employeeId}` })).ok);
+    await refreshDeliveryLine(eventId);
+    lineIds.push(`agent-line:${eventId}`);
+  }
+  const open = async () => (await db.select().from(messages).where(inArray(messages.id, lineIds)))
+    .filter((row) => !row.is_deleted).map((row) => row.id);
+  assert.equal((await open()).length, 2);
+  const first = await mcpCall('autonomous', 'message_post', { space_id: publicSpaceId, content: 'First reply' });
+  assert.notEqual(first.body.isError, true, first.text);
+  assert.deepEqual(await open(), [lineIds[1]]);
+  const last = await legacyCall('autonomous', { space_id: publicSpaceId, content: 'Next reply' });
+  assert.equal(last.body.status, 'ok');
+  assert.deepEqual(await open(), []);
+});
+
+test('refused task writes return their daily action', async () => {
+  const before = await dailyCount('autonomous');
+  const refused = await mcpCall('autonomous', 'task_update', { task_id: randomUUID(), patch: { comment: 'hello' } });
+  assert.ok(refused.body.isError, refused.text);
+  assert.equal(await dailyCount('autonomous'), before);
+});
+
 test('S1-b: a healthy Autonomous employee still posts on every MCP message path', async () => {
   const [root] = await db.insert(messages).values({
     org_id: orgId, space_id: publicSpaceId, user_id: ownerId, content: `s1 b healthy root ${randomUUID()}`,
@@ -901,6 +937,22 @@ test('S1-R2-b: a replay of a completed reply consumes no slot', async () => {
   assert.equal((await messagesWithContent(content)).length, 1);
 });
 
+async function reclaimAfterRaise(trust: Trust, eventId: string, autonomous = false) {
+  const headers = { authorization: `Bearer ${employees[trust].channelBearer}`, 'content-type': 'application/json' };
+  const query = autonomous ? autonomousCompatibilityQuery('reclaim') : compatibilityQuery('reclaim');
+  const response = await app.request(`/api/agent-channel/v1/events?limit=100&${query}`, { headers });
+  const { events } = await response.json() as { events: Array<{ id: string; claim_token: string }> };
+  const fresh = events.find((event) => event.id === eventId);
+  assert.ok(fresh?.claim_token, 'immediately available with a new claim after raising the limit');
+  if (autonomous) {
+    const accepted = await app.request('/api/agent-channel/v1/accept', {
+      method: 'POST', headers, body: JSON.stringify({ event_id: eventId, claim_token: fresh.claim_token }),
+    });
+    assert.equal(accepted.status, 200, await accepted.text());
+  }
+  return fresh;
+}
+
 test('S1-R2-b: a reply refused at the cap leaves no claim; the same key posts once the cap is raised', async () => {
   const { event } = await claimedMessageEvent('conservative');
   const key = `s1-r2b-cap-${randomUUID()}`;
@@ -911,7 +963,9 @@ test('S1-R2-b: a reply refused at the cap leaves no claim; the same key posts on
   assert.equal(refused.status, 409, JSON.stringify(refused.body));
   assert.equal(refused.body.code, 'DAILY_ACTION_LIMIT');
   assert.equal((await attemptsFor(event.id)).length, 0, 'no dangling claim');
-  const retried = await channelReply('conservative', event, content, { idempotency_key: key });
+  const fresh = await reclaimAfterRaise('conservative', event.id);
+  assert.notEqual(fresh.claim_token, event.claim_token);
+  const retried = await channelReply('conservative', fresh, content, { idempotency_key: key });
   assert.equal(retried.status, 200, JSON.stringify(retried.body));
   assert.equal((await messagesWithContent(content)).length, 1);
 });
@@ -929,6 +983,7 @@ test('S1-R2-b: an autonomous reclaim refused at the cap restores the failed atte
   const [attempt] = await attemptsFor(event.id);
   assert.equal(attempt!.status, 'failed');
   assert.deepEqual(attempt!.request_json, stored.request_json, 'the stored request is unchanged');
+  await reclaimAfterRaise('standard', event.id, true);
   const retried = await autonomousReply('standard', event.id, key, content);
   assert.equal(retried.status, 200, JSON.stringify(retried.body));
   const rows = await messagesWithContent(content);

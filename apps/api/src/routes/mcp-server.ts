@@ -1,3 +1,5 @@
+import { recordManualAnswer } from '../lib/agent-delivery-line.js';
+import { runChargedTool } from '../lib/agent-daily-limit.js';
 import { Hono } from 'hono';
 import { eq, and, inArray, or, sql } from 'drizzle-orm';
 import bcrypt from 'bcryptjs';
@@ -222,10 +224,10 @@ async function legacyEmployeePostMessage(
     employee_slug: guard.poster.slug,
     trust_level: trustLevel,
   };
-  const toolResult = await messagePost(
+  const toolResult = await runChargedTool(orgId, employeeId, charge, () => messagePost(
     { caller_employee_slug: guard.poster.slug, space_id: resolved.space.id, content },
     ctx,
-  );
+  ));
   const text = toolResult.content[0]?.text ?? '';
   if (toolResult.isError) return fail(text || 'post_message failed');
   let parsed: Record<string, unknown> = {};
@@ -237,6 +239,7 @@ async function legacyEmployeePostMessage(
   if (parsed.status === 'queued_for_approval' && typeof parsed.approval_id === 'string') {
     return { pending: parsed.approval_id };
   }
+  await recordManualAnswer(orgId, employeeId, parsed.id);
   return {
     result: {
       success: true,

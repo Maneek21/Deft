@@ -9,7 +9,7 @@ import {
   currentTaskAssignmentEventSql,
   readTaskAssignmentRevisionId,
 } from './task-assignment-revision.js';
-import { canTakeWorkSql } from './agent-daily-limit.js';
+import { canTakeWorkSql, remainingWorkSlots } from './agent-daily-limit.js';
 import { acceptedAutonomousEventSql } from './agent-work-lease.js';
 import {
   agentChannelConnections,
@@ -654,7 +654,9 @@ export async function listPendingChannelEvents(params: {
   const stateFilter = params.adapterMode === 'autonomous_platform'
     ? sql`AND agent_channel_events.status IN ('pending', 'delivered')`
     : sql`AND agent_channel_events.status IN ('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')`;
-  const result = await db.execute(sql`
+  const result = await db.transaction(async (tx) => {
+    const slots = params.onlyKind ? limit : await remainingWorkSlots(tx, params.principal.org_id, params.principal.employee_id);
+    return tx.execute(sql`
     WITH agent_ctx AS MATERIALIZED (
       ${agentPolicyCteSql(sql`${params.principal.org_id}`, sql`${params.principal.employee_id}`, { requireActiveNotPostingOnly: true })}
     ),
@@ -668,14 +670,14 @@ export async function listPendingChannelEvents(params: {
         AND agent_channel_events.agent_employee_id = ${params.principal.employee_id}
         AND ${canTakeWorkSql(sql`agent_channel_events`, sql`agent_ctx`)}
         ${stateFilter}
-        ${kindFilter}
+        ${slots ? kindFilter : sql`AND agent_channel_events.kind = 'certification.challenge'`}
         AND (agent_channel_events.claim_token IS NULL OR agent_channel_events.lease_expires_at IS NULL OR agent_channel_events.lease_expires_at <= now())
         ${cursorFilter}
         AND ${currentTaskAssignmentEventSql('agent_channel_events')}
         AND NOT ${acceptedAutonomousEventSql('agent_channel_events')}
         AND ${agentMayActOnEventRowWithCteSql('agent_channel_events', 'agent_ctx')}
       ORDER BY agent_channel_events.created_at ASC, agent_channel_events.id ASC
-      LIMIT ${limit}
+      LIMIT ${Math.min(limit, slots || limit)}
       FOR UPDATE OF agent_channel_events SKIP LOCKED
     )
     UPDATE agent_channel_events AS event
@@ -690,7 +692,8 @@ export async function listPendingChannelEvents(params: {
     FROM claimable
     WHERE event.id = claimable.id
     RETURNING event.*
-  `);
+    `);
+  });
 
   return resultRows(result).map(decodeChannelEvent).sort((left, right) =>
     left.created_at.getTime() - right.created_at.getTime() || left.id.localeCompare(right.id));

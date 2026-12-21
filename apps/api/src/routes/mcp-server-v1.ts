@@ -1,4 +1,5 @@
-import { returnDailyAction } from '../lib/agent-daily-limit.js';
+import { recordManualAnswer } from '../lib/agent-delivery-line.js';
+import { runChargedTool } from '../lib/agent-daily-limit.js';
 import { nativeMentionAgentToolScopes } from '../lib/native-mention-agent-contract.js';
 import { isPostMessagesOnly, postingOnlyListedTool } from '../lib/agent-posting-only.js';
 import { filterHumanCatalogByProfile, parseMcpToolProfile } from '../lib/mcp-tool-profiles.js';
@@ -717,6 +718,7 @@ async function dispatchTool(
         return { isError: true, content: [{ type: 'text', text: refusal }] } satisfies ToolResult;
       }
     }
+    let charge;
     // Module proposals do not consume an execution slot. The module handler
     // charges direct writes; queued writes are charged once by the canonical
     // approval executor after a human approves them.
@@ -740,12 +742,14 @@ async function dispatchTool(
         });
         return result;
       }
+      charge = budget;
     }
-    const result = clientSafeToolResult(await handler(args, { ...ctx, room }), toolName);
+    const output = await runChargedTool(ctx.org_id, ctx.employee_id, charge, () => handler(args, { ...ctx, room }));
+    const result = clientSafeToolResult(output, toolName);
     const success = !result.isError;
-    // A refused message was not posted.
-    if (!success && (canonicalToolName === 'send_message' || canonicalToolName === 'message_post')) {
-      await returnDailyAction(ctx.org_id, ctx.employee_id);
+    if (success && !ctx.channel_event_id && (canonicalToolName === 'message_post' || canonicalToolName === 'send_message')) {
+      const post = JSON.parse(output.content[0]?.text ?? '{}');
+      await recordManualAnswer(ctx.org_id, ctx.employee_id, post.message_id ?? post.id, args.source_message_id);
     }
     let resultAuditMetadata: Record<string, unknown> = {};
     if (success && canonicalToolName === 'memory_write') {

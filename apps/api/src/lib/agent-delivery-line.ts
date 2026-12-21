@@ -6,16 +6,16 @@
  * gone once the agent has answered. It is Deft's own notice, under Defty's name
  * (thread-turns.ts), changed in place with the events every message has.
  */
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelEvents, messages, users } from '@deft/db/schema';
 import { acceptedAutonomousEventSql } from './agent-work-lease.js';
-import { dailyLimitLine, tellAdminsOfDailyLimit } from './agent-daily-limit.js';
+import { dailyLimitLine, tellAgentAdmins } from './agent-daily-limit.js';
 import { db } from './db.js';
 import { ensureDeftyMembership } from './ensure-defty-membership.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
 import { getIO } from '../socket.js';
 
-export type DeliveryState = 'waiting' | 'checks_in' | 'working' | 'off' | 'limit' | 'stopped' | 'failed';
+export type DeliveryState = 'waiting' | 'checks_in' | 'working' | 'off' | 'limit' | 'paused' | 'stopped' | 'failed';
 /** Where the answer comes: right here (a direct message), in this thread, or in the thread under a question asked in the room. */
 export type AnswerPlace = 'here' | 'thread' | 'room';
 
@@ -27,7 +27,8 @@ export function deliveryLine(agent: string, state: DeliveryState, place: AnswerP
     case 'off': return `${agent} isn't running right now. It will answer when it's back.`;
     case 'limit': return dailyLimitLine(agent);
     case 'stopped': return `${agent} is stopped. An owner or admin can restart it.`;
-    case 'failed': return `${agent} stopped before it answered. Ask again.`;
+    case 'paused': return `${agent} is paused. An owner or admin can resume it.`;
+    case 'failed': return `${agent} couldn't finish this answer. Ask again.`;
   }
 }
 
@@ -35,7 +36,7 @@ export function deliveryLine(agent: string, state: DeliveryState, place: AnswerP
 export const RUNNING_MS = 45_000;
 /** A client without such a program only calls when someone uses it, or on a schedule of its own. */
 const CHECKS_IN_MS = 60 * 60_000;
-const LOOK_AGAIN_MS = 60_000;
+const ADMIN_OFFLINE_MS = 180_000;
 
 /**
  * Whether the agent's program is running, from when it was last heard. While
@@ -59,25 +60,25 @@ export function programState(heard: {
 type Facts = {
   org_id: string; space_id: string; status: string; answer_thread: string | null;
   asked_in_thread: string | null; asked: boolean; employee_id: string; agent: string; paused: boolean; unhealthy: boolean; at_limit: boolean;
-  lease_ms: number | null; accepted: boolean; closed: boolean; manual: boolean; answered: boolean;
+  lease_ms: number | null; accepted: boolean; closed: boolean; silence_ms: number; answered: boolean; failed: boolean;
   busy: boolean; channel: string | null; channel_ms: number | null; call_ms: number | null;
 };
 
 /** What the line says now, or null when there is nothing left to say; and when to look again. */
 function readState(facts: Facts): { state: DeliveryState | null; again: number | null } {
   const gone = { state: null, again: null };
-  if (!facts.asked) return gone;
-  if (facts.status === 'failed') return facts.answered ? gone : { state: 'failed', again: null };
-  if (facts.status === 'completed' || facts.status === 'cancelled' || facts.closed || (facts.manual && facts.answered)) return gone;
+  if (!facts.asked || facts.answered) return gone;
+  if (facts.status === 'failed' || (facts.accepted && facts.failed)) return { state: 'failed', again: null };
+  if (facts.status === 'completed' || facts.status === 'cancelled' || facts.closed) return gone;
+  if (facts.paused) return { state: 'paused', again: null };
   if (facts.unhealthy) return { state: 'stopped', again: null };
   if (facts.at_limit) return { state: 'limit', again: null };
-  if (facts.paused) return { state: 'off', again: null };
   const program = programState({ busy: facts.busy, channel: facts.channel, channelMsAgo: facts.channel_ms, callMsAgo: facts.call_ms });
   if (facts.lease_ms !== null) return { state: 'working', again: facts.lease_ms + 2_000 };
-  // An agent that took the question over keeps no claim: it works for as long as its program runs.
-  if (facts.accepted && program === 'running') return { state: 'working', again: LOOK_AGAIN_MS };
-  if (program === 'running') return { state: 'waiting', again: LOOK_AGAIN_MS };
-  return { state: program, again: program === 'checks_in' ? CHECKS_IN_MS : null };
+  if (program === 'running') return { state: facts.accepted ? 'working' : 'waiting',
+    again: facts.busy ? RUNNING_MS : Math.max(1_000, RUNNING_MS - (facts.channel_ms ?? 0) + 1_000) };
+  if (program === 'checks_in') return { state: program, again: Math.max(1_000, CHECKS_IN_MS - (facts.call_ms ?? 0) + 1_000) };
+  return { state: 'off', again: facts.silence_ms < ADMIN_OFFLINE_MS ? ADMIN_OFFLINE_MS - facts.silence_ms + 1_000 : null };
 }
 
 /**
@@ -91,6 +92,7 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
     .where(and(eq(agentChannelEvents.id, eventId), eq(agentChannelEvents.kind, 'message.created'))).limit(1);
   if (!event) return null;
   const deftyId = await ensureDeftyMembership(event.org_id);
+  let warnOffline = false;
   const { state, change } = await db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 0))`);
     const ms = (from: ReturnType<typeof sql>, to: ReturnType<typeof sql>) => sql`(EXTRACT(EPOCH FROM (${to} - ${from})) * 1000)::float8`;
@@ -101,22 +103,30 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
         agent.daily_action_count >= agent.max_daily_actions AS at_limit,
         CASE WHEN event.claim_token IS NOT NULL AND event.lease_expires_at > now() THEN ${ms(sql`now()`, sql`event.lease_expires_at`)} END AS lease_ms,
         ${acceptedAutonomousEventSql('event')} AS accepted,
-        EXISTS (SELECT 1 FROM agent_actions work WHERE work.channel_event_id = event.id AND work.approval_status <> 'pending') AS closed,
-        coalesce(event.claim_owner LIKE 'mcp-manual:%', false) AS manual,
-        EXISTS (SELECT 1 FROM messages answer WHERE answer.space_id = event.space_id AND answer.user_id = agent.user_id
-          AND answer.parent_id IS NOT DISTINCT FROM event.thread_id AND answer.is_deleted = false AND answer.created_at >= event.created_at) AS answered,
-        EXISTS (SELECT 1 FROM agent_channel_events other WHERE other.agent_employee_id = agent.id AND other.claim_token IS NOT NULL
+        EXISTS (SELECT 1 FROM agent_actions work WHERE work.id = event.payload->>'pending_action_id'
+          AND work.org_id = event.org_id AND work.approval_status <> 'pending') AS closed,
+        (event.payload ? 'manual_answer_id' OR reply.status = 'completed' OR reply.written) AS answered,
+        reply.status = 'failed' AS failed,
+        ${ms(sql`coalesce(greatest(channel.last_seen_at, agent.last_mcp_call_at), event.created_at)`, sql`now()`)} AS silence_ms,
+        EXISTS (SELECT 1 FROM agent_channel_events other WHERE other.agent_employee_id = agent.id AND other.org_id = event.org_id
           AND other.status NOT IN ('completed', 'failed', 'cancelled')
-          AND other.claim_owner NOT LIKE 'mcp-manual:%' AND other.lease_expires_at > now()) AS busy,
+          AND ((other.claim_owner NOT LIKE 'mcp-manual:%' AND other.lease_expires_at > now())
+            OR (${acceptedAutonomousEventSql('other')} AND (other.payload->>'accepted_until')::timestamp > now()))) AS busy,
         channel.status AS channel, ${ms(sql`channel.last_seen_at`, sql`now()`)} AS channel_ms, ${ms(sql`agent.last_mcp_call_at`, sql`now()`)} AS call_ms
       FROM agent_channel_events event
       JOIN agent_employees agent ON agent.id = event.agent_employee_id AND agent.org_id = event.org_id
+      LEFT JOIN LATERAL (
+        SELECT status, status = 'failed' AND request_json->>'daily_action_charged' = 'true' AS written
+        FROM agent_channel_delivery_attempts WHERE event_id = event.id AND org_id = event.org_id AND direction = 'inbound_reply'
+        ORDER BY (status = 'completed') DESC, updated_at DESC LIMIT 1
+      ) reply ON true
       LEFT JOIN messages question ON question.id = event.source_id AND question.org_id = event.org_id
       LEFT JOIN agent_channel_connections channel ON channel.agent_employee_id = agent.id AND channel.org_id = agent.org_id
       WHERE event.id = ${eventId}`);
     const facts = result.rows[0] as Facts | undefined;
     if (!facts) return { state: null, change: null };
     const { state, again } = readState(facts);
+    warnOffline = state === 'off' && again === null;
     if (again !== null) {
       // Two looks at about the same time are one.
       const at = Math.ceil((Date.now() + again) / 5_000);
@@ -161,19 +171,36 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
     const { emitCurrentMessageToSpaceViewers } = await import('./agent-message-run-details.js');
     await emitCurrentMessageToSpaceViewers(getIO(), change.line.space_id, change.event, { ...change.line, ...defty });
   }
-  if (state === 'limit' && change) await tellAdminsOfDailyLimit(event.org_id, event.employee_id);
+  if (warnOffline || (state === 'limit' && change)) await tellAgentAdmins(event.org_id, event.employee_id, warnOffline ? 'offline' : 'limit');
   return state;
 }
 
+/** Older posting tools have no event ID. Match a cited question, otherwise the oldest manual claim in that conversation. */
+export async function recordManualAnswer(orgId: string, employeeId: string, messageId: unknown, source?: unknown) {
+  if (typeof messageId !== 'string') return;
+  try {
+    const { rows } = await db.execute<{ id: string }>(sql`UPDATE agent_channel_events SET
+      payload = payload || jsonb_build_object('manual_answer_id', ${messageId}::text)
+      WHERE id = (SELECT e.id FROM agent_channel_events e
+        JOIN messages answer ON answer.id = ${messageId} AND answer.org_id = e.org_id AND answer.space_id = e.space_id
+          AND answer.parent_id IS NOT DISTINCT FROM e.thread_id AND answer.created_at >= e.claimed_at
+        JOIN messages line ON line.id = 'agent-line:' || e.id AND NOT line.is_deleted
+        WHERE e.org_id = ${orgId} AND e.agent_employee_id = ${employeeId} AND e.kind = 'message.created'
+          AND e.claim_owner LIKE 'mcp-manual:%' AND NOT (e.payload ? 'manual_answer_id')
+          ${typeof source === 'string' ? sql`AND e.source_id = ${source}` : sql``}
+        ORDER BY e.created_at, e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED) RETURNING id`);
+    if (rows[0]) await refreshDeliveryLine(rows[0].id);
+  } catch { console.warn('[agent-delivery-line] could not match the answer'); }
+}
+
 /** Looks again at every open question of an agent: its program started or took one of them, or its limit changed. Never throws. */
-export async function refreshDeliveryLines(orgId: string, employeeId: string): Promise<void> {
+export async function refreshDeliveryLines(orgId: string, target: string | { questionId: string }): Promise<void> {
   try {
     const open = await db.select({ id: agentChannelEvents.id }).from(agentChannelEvents).where(and(
-      eq(agentChannelEvents.org_id, orgId), eq(agentChannelEvents.agent_employee_id, employeeId), eq(agentChannelEvents.kind, 'message.created'),
-      inArray(agentChannelEvents.status, ['pending', 'delivered', 'acknowledged', 'running', 'approval_pending']),
-      // Accepted work that is done stays acknowledged; its line has gone.
+      eq(agentChannelEvents.org_id, orgId), eq(agentChannelEvents.kind, 'message.created'),
+      typeof target === 'string' ? eq(agentChannelEvents.agent_employee_id, target) : eq(agentChannelEvents.source_id, target.questionId),
       sql`EXISTS (SELECT 1 FROM messages line WHERE line.id = 'agent-line:' || ${agentChannelEvents.id} AND line.is_deleted = false)`,
-    )).orderBy(agentChannelEvents.created_at).limit(50);
+    )).orderBy(agentChannelEvents.created_at);
     // eslint-disable-next-line no-await-in-loop
     for (const event of open) await refreshDeliveryLine(event.id);
   } catch {

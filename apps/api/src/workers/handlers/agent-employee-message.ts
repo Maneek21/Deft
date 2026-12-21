@@ -8,17 +8,15 @@ import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
 import {
   agentActions,
-  agentChannelConnections,
   agentEmployees,
   messages,
-  notifications,
   orgMembers,
   users,
 } from '@deft/db/schema';
-import { eq, and, sql } from 'drizzle-orm';
+import { eq, and } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import { publishAgentChannelEvent } from '../../lib/agent-channel.js';
-import { refreshDeliveryLine, RUNNING_MS } from '../../lib/agent-delivery-line.js';
+import { refreshDeliveryLine } from '../../lib/agent-delivery-line.js';
 import { employeeCanAccessSpace } from '../../lib/mcp-tools/employee-space-access.js';
 import {
   loadMessageAttachmentRecords,
@@ -33,46 +31,6 @@ interface AgentEmployeeMessageData {
   isDM: boolean;
   /** Woken by a reply in a thread it answered in before, not by a mention. */
   followed?: boolean;
-}
-
-async function notifyAdminsOfQueuedRuntime(orgId: string, employeeId: string, employeeName: string) {
-  const admins = await db
-    .select({ userId: orgMembers.user_id })
-    .from(orgMembers)
-    .where(and(
-      eq(orgMembers.org_id, orgId),
-      eq(orgMembers.is_active, true),
-      sql`${orgMembers.role} IN ('owner', 'admin')`,
-    ));
-
-  for (const admin of admins) {
-    const [recent] = await db
-      .select({ id: notifications.id })
-      .from(notifications)
-      .where(and(
-        eq(notifications.org_id, orgId),
-        eq(notifications.user_id, admin.userId),
-        eq(notifications.type, 'system'),
-        sql`${notifications.metadata}->>'subtype' = 'agent_runtime_offline'`,
-        sql`${notifications.metadata}->>'agent_employee_id' = ${employeeId}`,
-        sql`${notifications.created_at} > now() - interval '24 hours'`,
-      ))
-      .limit(1);
-    if (recent) continue;
-
-    await db.insert(notifications).values({
-      org_id: orgId,
-      user_id: admin.userId,
-      type: 'system',
-      title: `${employeeName} is offline`,
-      body: 'New work is queued and will be delivered when the runtime reconnects.',
-      link: `/settings/agent-employees/${employeeId}/developer`,
-      metadata: {
-        subtype: 'agent_runtime_offline',
-        agent_employee_id: employeeId,
-      },
-    });
-  }
 }
 
 export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
@@ -155,7 +113,7 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
           pending_action_id: candidateActionId,
         },
       });
-      if (!published.created || !published.event) return null;
+      if (!published.created || !published.event) return published.event?.id ?? null;
       await tx.insert(agentActions).values({
         id: candidateActionId,
         channel_event_id: published.event.id,
@@ -185,21 +143,6 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
     throw err;
   }
 
-  // The line under the question, and whom to tell when nobody takes it now.
-  try {
-    const state = await refreshDeliveryLine(eventId);
-    if (state !== 'off') return;
-    await db.update(agentChannelConnections)
-      .set({ status: 'disconnected', last_error: 'Runtime contact timed out', updated_at: new Date() })
-      .where(and(
-        eq(agentChannelConnections.org_id, orgId),
-        eq(agentChannelConnections.agent_employee_id, employeeId),
-        eq(agentChannelConnections.status, 'connected'),
-        // Not when it has just come back.
-        sql`${agentChannelConnections.last_seen_at} < now() - ${RUNNING_MS} * interval '1 millisecond'`,
-      ));
-    await notifyAdminsOfQueuedRuntime(orgId, employeeId, employee.name);
-  } catch {
-    console.warn('[agent-employee-message] could not say where the question went');
-  }
+  // Retry after a crash between committing the event and writing its line.
+  await refreshDeliveryLine(eventId);
 }

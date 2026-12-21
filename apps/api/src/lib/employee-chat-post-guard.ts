@@ -141,9 +141,9 @@ function stoppedPosterRefusal(poster: EmployeeChatPoster): EmployeeChatPostRefus
 export async function chargeEmployeeChatPost(
   orgId: string,
   employeeId: string,
-): Promise<{ ok: true } | EmployeeChatPostRefusal> {
+): Promise<{ ok: true; chargedAt: string; count: number; limit: number } | EmployeeChatPostRefusal> {
   const budget = await consumeAgentDailyActionBudget(orgId, employeeId);
-  if (budget.allowed) return { ok: true };
+  if (budget.allowed) return { ok: true, ...budget };
   if (budget.code === 'inactive') return { ok: false, code: 'EMPLOYEE_INACTIVE', message: budget.error, status: 403 };
   return { ok: false, code: budget.code === 'stopped' ? 'EMPLOYEE_UNHEALTHY' : 'DAILY_ACTION_LIMIT', message: budget.error, status: 409 };
 }
@@ -198,6 +198,10 @@ export async function chargeEmployeeChatPostOncePerAttempt(opts: {
       const rows = (Array.isArray(result) ? result : (result as { rows?: unknown[] }).rows ?? []) as Array<{ marked: number; charged: number }>;
       counts = { marked: Number(rows[0]?.marked ?? 0), charged: Number(rows[0]?.charged ?? 0) };
       if (counts.marked > 0 && counts.charged === 0) throw new UnpaidMarkerRollback();
+      // The increment holds the employee lock. Keep database precision across reclaims and resets.
+      if (counts.charged) await tx.execute(sql`update agent_channel_delivery_attempts
+        set request_json = request_json || jsonb_build_object('daily_action_charged_at', clock_timestamp()::timestamp)
+        where ${ownsClaim}`);
     });
   } catch (err) {
     if (!(err instanceof UnpaidMarkerRollback)) throw err;

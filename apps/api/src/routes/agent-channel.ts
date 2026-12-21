@@ -46,7 +46,7 @@ import {
   listPendingChannelEvents,
   renewAgentChannelEventLease,
   resolveAgentChannelBearer,
-  touchAgentChannelConnection,
+  touchAgentChannelConnection as touchConnection,
   updateAgentChannelCursor,
   type AgentChannelPrincipal,
   type AgentChannelAdapterMode,
@@ -75,7 +75,7 @@ import {
 import { buildAgentChannelLifecyclePatch } from '../lib/agent-channel-lifecycle.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 import { returnDailyAction } from '../lib/agent-daily-limit.js';
-import { refreshDeliveryLine, refreshDeliveryLines } from '../lib/agent-delivery-line.js';
+import { refreshDeliveryLine, refreshDeliveryLines, RUNNING_MS } from '../lib/agent-delivery-line.js';
 
 export const agentChannelRoutes = new Hono();
 
@@ -585,6 +585,18 @@ async function completeAutonomousReplyTransport(params: {
 }
 
 /** The line under the question says what is true after this call. What the program did stands either way. */
+async function touchAgentChannelConnection(...args: Parameters<typeof touchConnection>) {
+  const [principal, opts] = args;
+  const [prior] = await db.select({ live: sql<boolean>`status IN ('connected','degraded')
+    AND last_seen_at > now() - ${RUNNING_MS} * interval '1 millisecond'` }).from(agentChannelConnections)
+    .where(and(eq(agentChannelConnections.org_id, principal.org_id), eq(agentChannelConnections.agent_employee_id, principal.employee_id)));
+  const connection = await touchConnection(...args);
+  if (Boolean(prior?.live) !== (opts?.status !== 'disconnected' && opts?.status !== 'incompatible')) {
+    await refreshDeliveryLines(principal.org_id, principal.employee_id);
+  }
+  return connection;
+}
+
 async function sayWhereItStands(eventId: string): Promise<void> {
   await refreshDeliveryLine(eventId).catch(() => console.warn('[agent-channel] could not bring the line under a question up to date'));
 }
@@ -628,8 +640,6 @@ agentChannelRoutes.get('/connect', async (c) => {
     },
   });
   await updateAgentChannelCursor({ principal, connectionId: connection?.id ?? null });
-  await refreshDeliveryLines(principal.org_id, principal.employee_id);
-
   return c.json({
     ok: true,
     protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
@@ -696,8 +706,9 @@ agentChannelRoutes.get('/events', async (c) => {
       connectionId: connection?.id ?? null,
       lastDeliveredEventId: lastEventId,
     });
-    // What it has taken is being worked on; the rest waits for a program that runs.
-    await refreshDeliveryLines(principal.org_id, principal.employee_id);
+    for (const event of events) {
+      if (event.kind === 'message.created' && event.payload?.pending_action_id) await sayWhereItStands(event.id);
+    }
   }
 
   const delivered = [];
@@ -785,6 +796,8 @@ agentChannelRoutes.post('/accept', async (c) => {
       ...lifecyclePatch,
       delivered_at: event.delivered_at ?? sql`now()`,
       acked_at: event.acked_at ?? sql`now()`,
+      // Acceptance releases the delivery token, but its original lease still signals work in progress.
+      payload: sql`${agentChannelEvents.payload} || jsonb_build_object('accepted_until', ${agentChannelEvents.lease_expires_at})`,
       updated_at: sql`now()`,
       claim_owner: null,
       claim_token: null,
@@ -1962,7 +1975,7 @@ agentChannelRoutes.post('/reply', async (c) => {
     // changed the attempt), releases the claim exactly and posts nothing.
     const wonClaim = claim;
     const priorAttempt = claimedFrom;
-    const releaseClaim = async () => {
+    const releaseClaim = (held = false) => db.transaction(async (tx) => {
       const ownClaim = and(
         eq(agentChannelDeliveryAttempts.id, wonClaim.id),
         eq(agentChannelDeliveryAttempts.org_id, principal.org_id),
@@ -1971,20 +1984,19 @@ agentChannelRoutes.post('/reply', async (c) => {
         eq(agentChannelDeliveryAttempts.status, 'started'),
         attemptGenerationMatches(wonClaim),
       );
-      if (!priorAttempt) {
-        await db.delete(agentChannelDeliveryAttempts).where(ownClaim);
-        return;
-      }
-      await db.update(agentChannelDeliveryAttempts)
-        .set({
-          status: priorAttempt.status,
-          request_json: priorAttempt.request_json,
-          response_json: priorAttempt.response_json,
-          error: priorAttempt.error,
-          updated_at: priorAttempt.updated_at,
-        })
-        .where(ownClaim);
-    };
+      const released = !priorAttempt
+        ? await tx.delete(agentChannelDeliveryAttempts).where(ownClaim)
+        : await tx.update(agentChannelDeliveryAttempts).set({
+          status: priorAttempt.status, request_json: priorAttempt.request_json,
+          response_json: priorAttempt.response_json, error: priorAttempt.error, updated_at: priorAttempt.updated_at,
+        }).where(ownClaim);
+      // A refused answer ends this lease. Leave a newer worker's claim alone.
+      if (held && released.rowCount) await tx.update(agentChannelEvents).set({
+        status: 'pending', acked_at: null, claim_owner: null, claim_token: null, claimed_at: null, lease_expires_at: null,
+      }).where(and(eq(agentChannelEvents.id, event.id), eq(agentChannelEvents.org_id, principal.org_id),
+        eq(agentChannelEvents.agent_employee_id, principal.employee_id),
+        autonomousReply ? sql`status = 'acknowledged' AND claim_token IS NULL` : eq(agentChannelEvents.claim_token, parsed.data.claim_token!)));
+    });
     if (taskReply || documentCommentReply) {
       const tool = taskReply ? 'task_update' : 'document_comment';
       const policy = await getActiveAgentToolPolicy(principal.org_id, principal.employee_id);
@@ -2009,7 +2021,7 @@ agentChannelRoutes.post('/reply', async (c) => {
     }
     // At most one slot per attempt: a generation that reclaims an attempt an
     // earlier generation already charged is not charged again.
-    const charge = await chargeEmployeeChatPostOncePerAttempt({
+    const charge = event.kind === 'certification.challenge' ? { ok: true as const } : await chargeEmployeeChatPostOncePerAttempt({
       orgId: principal.org_id,
       employeeId: principal.employee_id,
       attemptId: claim.id,
@@ -2019,7 +2031,7 @@ agentChannelRoutes.post('/reply', async (c) => {
       return errorResponse(c, 409, 'REPLY_ATTEMPT_RECLAIMED', 'The reply attempt was reclaimed before this handler could charge it');
     }
     if (!charge.ok) {
-      await releaseClaim();
+      await releaseClaim(charge.code === 'DAILY_ACTION_LIMIT');
       if (chatReply) await sayWhereItStands(event.id);
       return errorResponse(c, charge.status, charge.code, charge.message);
     }
@@ -2050,10 +2062,13 @@ agentChannelRoutes.post('/reply', async (c) => {
     trust_level: principal.trust_level,
     channel_event_id: event.id,
   };
-  if (!(await getEventForPrincipal(event.id, principal, c))) return errorResponse(c, 404, 'NOT_FOUND', 'Channel event not found');
+  const lostAccess = !(await getEventForPrincipal(event.id, principal, c));
+  const effectId = certificationMessageId ?? autonomousReplyEffectId ?? randomUUID();
   let documentCommentRefusal: { status: 400 | 403 | 404; code: string; message: string } | null = null;
   let result: { content?: Array<{ type: string; text: string }>; isError?: boolean };
-  if (autonomousNotificationReply) {
+  if (lostAccess) {
+    result = { isError: true, content: [{ type: 'text', text: 'Channel event not found' }] };
+  } else if (autonomousNotificationReply) {
     result = {
       content: [{ type: 'text', text: JSON.stringify({ acknowledged: true, event_id: event.id }) }],
       isError: false,
@@ -2063,7 +2078,7 @@ agentChannelRoutes.post('/reply', async (c) => {
       caller_employee_slug: principal.employee_slug,
       task_id: event.source_id!,
       patch: { comment: executionContent },
-    }, toolContext, { commentId: autonomousReplyEffectId ?? undefined });
+    }, toolContext, { commentId: effectId }).catch(() => ({ isError: true }));
   } else if (documentCommentReply) {
     try {
       const bodyJson = markdownToJson(executionContent) as Parameters<typeof replyToComment>[4];
@@ -2073,7 +2088,7 @@ agentChannelRoutes.post('/reply', async (c) => {
         documentCommentTarget!.documentId!,
         documentCommentTarget!.commentId!,
         bodyJson,
-        { replyId: autonomousReplyEffectId ?? undefined, channelEventId: event.id },
+        { replyId: effectId, channelEventId: event.id },
       );
       result = {
         isError: false,
@@ -2120,8 +2135,8 @@ agentChannelRoutes.post('/reply', async (c) => {
       content: executionContent,
       parentId: executionThreadId,
       ctx: toolContext,
-      messageId: certificationMessageId ?? autonomousReplyEffectId ?? undefined,
-    });
+      messageId: effectId,
+    }).catch(() => ({ isError: true }));
   }
 
   const text = result.content?.[0]?.text ?? '{}';
@@ -2149,16 +2164,19 @@ agentChannelRoutes.post('/reply', async (c) => {
     && !(durableAutonomousReply && 'reply' in durableAutonomousReply),
   );
   if (durableCertificationReply) responseJson = durableCertificationReply;
-  // Nothing was written, or only that the run failed: the action it cost goes back.
-  const returnsAction = (chatReply || taskReply || documentCommentReply) && (replyFailed || (!autonomousReply && parsed.data.outcome === 'failed'));
+  // An executor can report an error after inserting the answer (e.g. while writing a receipt).
+  const target = taskReply ? taskComments : documentCommentReply ? documentCommentReplies : messages;
+  const refund = replyFailed && !autonomousNotificationReply && !certificationMessageId &&
+    !(await db.select({ id: target.id }).from(target)
+      .where(and(eq(target.id, effectId), eq(target.org_id, principal.org_id))).limit(1)).length;
 
-  const [finalizedAttempt] = await db
+  const finalize = (tx: DbTransaction) => tx
     .update(agentChannelDeliveryAttempts)
     .set({
       status: replyFailed ? 'failed' : 'completed',
       response_json: responseJson,
       error: replyFailed ? text : null,
-      ...(returnsAction ? { request_json: sql`${agentChannelDeliveryAttempts.request_json} - 'daily_action_charged'` } : {}),
+      ...(refund ? { request_json: sql`${agentChannelDeliveryAttempts.request_json} - 'daily_action_charged'` } : {}),
       updated_at: new Date(),
     })
     .where(and(
@@ -2166,20 +2184,33 @@ agentChannelRoutes.post('/reply', async (c) => {
       eq(agentChannelDeliveryAttempts.org_id, principal.org_id),
       eq(agentChannelDeliveryAttempts.agent_employee_id, principal.employee_id),
       eq(agentChannelDeliveryAttempts.event_id, event.id),
-      agentMayActOnEventSql(sql`${event.id}`),
+      refund ? undefined : agentMayActOnEventSql(sql`${event.id}`),
       eq(agentChannelDeliveryAttempts.status, 'started'),
       attemptGenerationMatches(claim),
     ))
-    .returning({ id: agentChannelDeliveryAttempts.id });
+    .returning({
+      chargedAt: sql<string | null>`request_json->>'daily_action_charged_at'`,
+      atLimit: sql<boolean>`EXISTS (SELECT 1 FROM agent_employees WHERE id = ${principal.employee_id}
+        AND org_id = ${principal.org_id} AND daily_action_count >= max_daily_actions)`,
+    });
+  const finalizedAttempt = await db.transaction(async (tx) => {
+    const [attempt] = await finalize(tx);
+    if (!attempt) return null;
+    const refresh = refund ? attempt.chargedAt && await returnDailyAction(principal.org_id, principal.employee_id, attempt.chargedAt, tx)
+      : attempt.atLimit && attempt.chargedAt;
+    return { refresh };
+  });
   if (!finalizedAttempt) {
     return errorResponse(c, 409, 'REPLY_ATTEMPT_RECLAIMED', 'The reply attempt was reclaimed before this handler could finalize it');
   }
-  if (returnsAction) await returnDailyAction(principal.org_id, principal.employee_id);
+  if (finalizedAttempt.refresh) await refreshDeliveryLines(principal.org_id, principal.employee_id);
+  if (lostAccess) return errorResponse(c, 404, 'NOT_FOUND', 'Channel event not found');
   if (durableAutonomousReplyError) {
     return errorResponse(c, 409, 'AUTONOMOUS_REPLY_RECONCILIATION_CONFLICT', durableAutonomousReplyError);
   }
 
   if (autonomousReply) {
+    if (replyFailed && chatReply) await sayWhereItStands(event.id);
     await touchAgentChannelConnection(principal, {
       status: replyFailed ? 'degraded' : 'connected',
       lastEventId: event.id,
