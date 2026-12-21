@@ -361,6 +361,7 @@ export type StoppedWorkNoticeDraft = typeof notifications.$inferInsert;
 export type StoppedAgentWork = {
   orgId: string;
   requests: number;
+  messageEventIds: string[];
   tasks: Array<{ taskId: string; employeeId: string }>;
   actionIds: string[];
   notices: StoppedWorkNoticeDraft[];
@@ -552,6 +553,7 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promi
   return {
     orgId: scope.orgId,
     requests: requests.length,
+    messageEventIds: eventBatch.filter(event => event.kind === 'message.created').map(event => event.id),
     tasks: knownEvents.flatMap((event) => (event.source_kind === 'task' && event.source_id ? [{ taskId: event.source_id, employeeId: event.agent_employee_id }] : [])),
     actionIds: actions.map((action) => action.id),
     notices,
@@ -592,6 +594,10 @@ async function buildNoticeDrafts(reader: Reader, orgId: string, requests: readon
 /** After the commit: approval items, the askers' lines, and open task pages. A failure is logged; the sweep repairs approval items. */
 export async function finishStoppedAgentWork(work: StoppedAgentWork): Promise<void> {
   try {
+    if (work.messageEventIds.length) {
+      const { refreshDeliveryLines } = await import('./agent-delivery-line.js');
+      await refreshDeliveryLines(work.orgId, { eventIds: work.messageEventIds });
+    }
     await finishLostRoomCancellations(work.orgId, work.actionIds);
     if (work.notices.length > 0) {
       const created = await createNotificationsIfAllowed(work.notices);

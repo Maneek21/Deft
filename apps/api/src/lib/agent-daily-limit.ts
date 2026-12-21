@@ -3,7 +3,7 @@ import { agentChannelConnections, agentEmployees, notifications, orgMembers } fr
 import { db, type DbTransaction } from './db.js';
 
 const utcDay = sql`date_trunc('day', now() AT TIME ZONE 'UTC')`;
-export const nextDailyResetIso = sql`to_char(${utcDay} + interval '1 day', 'YYYY-MM-DD"T00:00:00Z"')`;
+export const nextDailyResetIso = sql<string>`to_char(${utcDay} + interval '1 day', 'YYYY-MM-DD"T00:00:00Z"')`;
 // Explicit reset stamps use UTC. created_at uses the session's wall clock
 // because PostgreSQL casts its default now() into timestamp without time zone.
 const sessionMidnight = sql`(${utcDay} AT TIME ZONE 'UTC')::timestamp`;
@@ -14,27 +14,35 @@ export const atDailyLimit = (agent: ReturnType<typeof sql>) => sql`(${agent}.dai
   AND NOT ${resetDue(sql`${agent}.daily_action_reset_at`, sql`${agent}.created_at`)})`;
 // A charge may reach the row before the midnight worker. Keep it in the new day.
 export const nextDailyCount = sql`CASE WHEN ${dailyResetDue} THEN 1 ELSE daily_action_count + 1 END`;
-export const nextDailyCost = sql`CASE WHEN ${dailyResetDue} THEN 0 ELSE daily_cost_cents END`;
+export const nextDailyCost = sql<number>`CASE WHEN ${dailyResetDue} THEN 0 ELSE daily_cost_cents END`;
 export const nextResetAt = sql`CASE WHEN ${dailyResetDue} THEN ${utcDay} ELSE daily_action_reset_at END`;
+
+// A read can also beat the midnight job. Use the same day boundary as a charge.
+export const currentDailyUsage = {
+  daily_action_count: sql<number>`CASE WHEN ${dailyResetDue} THEN 0 ELSE daily_action_count END`,
+  daily_cost_cents: nextDailyCost,
+};
 
 /** What the person who asked is told. The agent is not offline: the work waits for the daily reset, or for an admin. */
 export const dailyLimitLine = (agentName: string) =>
   `${agentName} has reached today's limit and will continue after the daily reset, or when an owner or admin raises it.`;
+
+export const unansweredWorkSql = (event: ReturnType<typeof sql>) => sql`NOT (${event}.payload ? 'manual_answer_id')`;
 
 /**
  * Hold work while an agent is stopped or at its daily limit. Otherwise its
  * program would keep taking work it cannot answer. Connection checks pass.
  */
 export const canTakeWorkSql = (event: ReturnType<typeof sql>, employee: ReturnType<typeof sql>) =>
-  sql`(${event}.kind = 'certification.challenge' OR (NOT (${event}.payload ? 'manual_answer_id') AND NOT ${employee}.unhealthy AND NOT ${atDailyLimit(employee)}))`;
+  sql`(${event}.kind = 'certification.challenge' OR (${unansweredWorkSql(event)} AND NOT ${employee}.unhealthy AND NOT ${atDailyLimit(employee)}))`;
 
 /** Serialise pollers on the employee, then count claims in the fresh statement snapshot. */
 export async function remainingWorkSlots(tx: DbTransaction, orgId: string, employeeId: string) {
-  const [agent] = await tx.select({ used: sql<number>`CASE WHEN ${dailyResetDue} THEN 0 ELSE daily_action_count END`, limit: agentEmployees.max_daily_actions })
+  const [agent] = await tx.select({ used: currentDailyUsage.daily_action_count, limit: agentEmployees.max_daily_actions })
     .from(agentEmployees).where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgId))).for('no key update');
   if (!agent || agent.limit <= agent.used) return 0;
   const { rows } = await tx.execute<{ busy: number }>(sql`SELECT count(*)::int AS busy FROM agent_channel_events
-    WHERE org_id = ${orgId} AND agent_employee_id = ${employeeId} AND kind <> 'certification.challenge' AND NOT (payload ? 'manual_answer_id')
+    WHERE org_id = ${orgId} AND agent_employee_id = ${employeeId} AND kind <> 'certification.challenge' AND ${unansweredWorkSql(sql`agent_channel_events`)}
       AND status IN ('delivered','running','approval_pending','acknowledged')
       AND (lease_expires_at > now() OR (status = 'acknowledged' AND claim_token IS NULL
         AND (payload->>'accepted_until')::timestamp > now()))`);
@@ -95,7 +103,7 @@ export async function tellAgentAdmins(orgId: string, employeeId: string, reason:
             JOIN messages line ON line.id = 'agent-line:' || waiting.id AND line.org_id = waiting.org_id AND NOT line.is_deleted
             WHERE waiting.org_id = ${orgId} AND waiting.agent_employee_id = ${employeeId}
               AND waiting.status IN ('pending','delivered','running','approval_pending','acknowledged')
-              AND NOT (waiting.payload ? 'manual_answer_id'))`,
+              AND ${unansweredWorkSql(sql`waiting`)})`,
         ),
         sql`NOT EXISTS (SELECT 1 FROM notifications told
           WHERE told.org_id = ${orgId} AND told.user_id = ${orgMembers.user_id} AND told.type = 'system'

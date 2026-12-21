@@ -11,7 +11,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelEvents, messages, notifications, users } from '@deft/db/schema';
 import { STILL_RUNNING_MS } from './agent-personal-program.js';
 import { acceptedAutonomousEventSql } from './agent-work-lease.js';
-import { atDailyLimit, dailyLimitLine, nextDailyResetIso, tellAgentAdmins } from './agent-daily-limit.js';
+import { atDailyLimit, dailyLimitLine, nextDailyResetIso, tellAgentAdmins, unansweredWorkSql } from './agent-daily-limit.js';
 import { db } from './db.js';
 import type { ToolContext } from './mcp-tools/types.js';
 import { ensureDeftyMembership } from './ensure-defty-membership.js';
@@ -74,8 +74,8 @@ function readState(facts: Facts): { state: DeliveryState | null; again: number |
   if (!facts.asked || facts.answered) return gone;
   if (facts.status === 'failed' || (facts.accepted && facts.failed)) return { state: 'failed', again: null };
   if (facts.status === 'completed' || facts.status === 'cancelled' || facts.closed) return gone;
-  if (facts.paused) return { state: 'paused', again: null };
   if (facts.unhealthy) return { state: 'stopped', again: null };
+  if (facts.paused) return { state: 'paused', again: null };
   if (facts.at_limit) return { state: 'limit', again: null };
   const program = programState({ busy: facts.busy, channel: facts.channel, channelMsAgo: facts.channel_ms, callMsAgo: facts.call_ms });
   if (facts.lease_ms !== null) return { state: 'working', again: facts.lease_ms + 2_000 };
@@ -90,7 +90,7 @@ function readState(facts: Facts): { state: DeliveryState | null; again: number |
  * looks again later by itself while that can change unheard. Safe to call at
  * any time and more than once.
  */
-export async function refreshDeliveryLine(eventId: string): Promise<DeliveryState | null> {
+export async function refreshDeliveryLine(eventId: string, options?: { retry?: boolean }): Promise<DeliveryState | null> {
   const id = `agent-line:${eventId}`;
   const [event] = await db.select({ org_id: agentChannelEvents.org_id, employee_id: agentChannelEvents.agent_employee_id }).from(agentChannelEvents)
     .where(and(eq(agentChannelEvents.id, eventId), eq(agentChannelEvents.kind, 'message.created'))).limit(1);
@@ -155,12 +155,13 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
         const { agentManagementView } = await import('./agent-management.js');
         ownerOnly = (await agentManagementView({ orgId: facts.org_id, userId: facts.asker, role: null }, facts.agent_user, tx)).owner_only;
       }
-      if (!inRoom && audience.readerIds.includes(facts.asker)) {
+      const needsAttention = state === 'failed' || state === 'stopped' || state === 'paused' || state === 'limit';
+      if (!inRoom && needsAttention && audience.readerIds.includes(facts.asker)) {
         const { peopleViewer, canSeePerson, visiblePersonIds } = await import('./people-visibility.js');
         const people = await visiblePersonIds(await peopleViewer(facts.org_id, facts.asker, tx), tx);
         const agent = canSeePerson(people, facts.agent_user) ? facts.agent : 'This agent';
         [notice] = await tx.insert(notifications).values({
-          id, org_id: facts.org_id, user_id: facts.asker, type: 'system', title: 'Your message',
+          id: `${id}:${state}`, org_id: facts.org_id, user_id: facts.asker, type: 'system', title: 'Your message',
           link: `/chat?space=${encodeURIComponent(facts.space_id)}&message=${encodeURIComponent(facts.question_id)}`,
           body: deliveryLine(agent, state, 'here', ownerOnly), metadata: { subtype: 'agent_message_waiting' },
         }).onConflictDoNothing().returning();
@@ -186,9 +187,11 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
       }).returning();
       return { state, change: { event: 'message:new' as const, line: added! } };
     }
-    if (line.is_deleted || (line.content === content && previous?.delivery_reset_at === resetAt)) return { state, change: null };
-    const [changed] = await tx.update(messages).set({ content, metadata: metadata as never }).where(eq(messages.id, id)).returning();
-    return { state, change: { event: 'message:edited' as const, line: changed! } };
+    // Only an explicit retry may restore the note removed by cancellation.
+    if (line.is_deleted ? !options?.retry : line.content === content && previous?.delivery_reset_at === resetAt) return { state, change: null };
+    const [changed] = await tx.update(messages).set({ content, metadata: metadata as never, is_deleted: false }).where(eq(messages.id, id)).returning();
+    const changeEvent = line.is_deleted ? 'message:new' as const : 'message:edited' as const;
+    return { state, change: { event: changeEvent, line: changed! } };
   });
   if (notice) emitToUser(notice.org_id, notice.user_id, 'notification:new', notice);
   if (change?.event === 'message:deleted') {
@@ -213,6 +216,11 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
   return state;
 }
 
+// Private questions have the same pending action as questions with a room
+// line. They must still be found when the agent changes state or answers.
+const openQuestion = sql`e.status IN ('pending', 'delivered', 'running', 'acknowledged', 'approval_pending')
+  AND ${unansweredWorkSql(sql`e`)} AND (NOT line.is_deleted OR e.payload->>'pending_action_id' IS NOT NULL)`;
+
 /** A manual post can be linked to a question by the request guard. Only
  * unbound posts fall back to a manual claim, then the oldest waiting question. */
 export async function recordManualAnswer(
@@ -228,10 +236,9 @@ export async function recordManualAnswer(
         JOIN agent_employees author ON author.id = e.agent_employee_id AND author.org_id = e.org_id AND author.user_id = answer.user_id
         JOIN messages question ON question.id = e.source_id AND question.org_id = e.org_id AND question.space_id = e.space_id
           AND NOT question.is_deleted AND answer.created_at > question.created_at
-        JOIN messages line ON line.id = 'agent-line:' || e.id AND NOT line.is_deleted
+        LEFT JOIN messages line ON line.id = 'agent-line:' || e.id AND line.org_id = e.org_id
         WHERE e.org_id = ${orgId} AND e.agent_employee_id = ${employeeId} AND e.kind = 'message.created'
-          AND e.status IN ('pending', 'delivered', 'running', 'acknowledged', 'approval_pending')
-          AND NOT (e.payload ? 'manual_answer_id') AND NOT ${acceptedAutonomousEventSql('e')}
+          AND ${openQuestion} AND NOT ${acceptedAutonomousEventSql('e')}
           AND (e.claim_owner LIKE 'mcp-manual:%' OR e.claim_token IS NULL OR e.lease_expires_at <= now())
           ${eventId ? sql`AND e.id = ${eventId}` : sql``}
           ${typeof source === 'string' ? sql`AND e.source_id = ${source}` : sql``}
@@ -240,7 +247,7 @@ export async function recordManualAnswer(
   } catch { console.warn('[agent-delivery-line] could not match the answer'); }
 }
 
-type RefreshTarget = string | { questionId: string } | { spaceId?: string; userId: string } | { employeeId: string };
+type RefreshTarget = string | { eventIds: string[]; retry?: boolean } | { questionId: string } | { spaceId?: string; userId: string } | { employeeId: string };
 
 /** Routine connection changes only visit active work. A deletion can also remove a failure notice. */
 export async function refreshDeliveryLines(orgId: string, target: RefreshTarget): Promise<void> {
@@ -249,22 +256,26 @@ export async function refreshDeliveryLines(orgId: string, target: RefreshTarget)
     // once per employee in this workspace. source_id alone has no index.
     const source = typeof target !== 'string' && 'questionId' in target
       ? sql`agent_employees a CROSS JOIN LATERAL (
-          SELECT ev.id, ev.org_id, ev.kind, ev.source_id, ev.created_at FROM agent_channel_events ev WHERE ev.org_id = a.org_id AND ev.agent_employee_id = a.id
+          SELECT ev.id, ev.org_id, ev.kind, ev.source_id, ev.created_at, ev.status, ev.payload FROM agent_channel_events ev WHERE ev.org_id = a.org_id AND ev.agent_employee_id = a.id
             AND ev.idempotency_key = 'message:' || ${target.questionId}::text || ':employee:' || a.id LIMIT 1) e`
       : sql`agent_channel_events e`;
+    const retry = typeof target !== 'string' && 'eventIds' in target && target.retry;
+    const visibleLine = retry ? sql`line.id IS NOT NULL` : sql`NOT line.is_deleted`;
+    const candidates = typeof target === 'string' ? openQuestion : sql`(${visibleLine} OR (${openQuestion}))`;
     const filter = typeof target === 'string'
-      ? sql`e.agent_employee_id = ${target} AND e.status IN ('pending', 'delivered', 'running', 'acknowledged', 'approval_pending')`
+      ? sql`e.agent_employee_id = ${target}`
+      : 'eventIds' in target ? sql`e.id = ANY(${sql.param(target.eventIds)}::text[])`
       : 'questionId' in target ? sql`a.org_id = ${orgId} AND e.source_id = ${target.questionId}`
       : 'userId' in target ? sql`${target.spaceId ? sql`e.space_id = ${target.spaceId} AND` : sql``}
           (e.actor_user_id = ${target.userId}
           OR e.agent_employee_id IN (SELECT id FROM agent_employees WHERE org_id = ${orgId} AND user_id = ${target.userId}))`
       : sql`e.agent_employee_id = ${target.employeeId}`;
     const { rows: open } = await db.execute<{ id: string }>(sql`
-      SELECT e.id FROM ${source} JOIN messages line ON line.id = 'agent-line:' || e.id AND line.org_id = e.org_id
-      WHERE e.org_id = ${orgId} AND e.kind = 'message.created' AND NOT line.is_deleted AND ${filter}
+      SELECT e.id FROM ${source} LEFT JOIN messages line ON line.id = 'agent-line:' || e.id AND line.org_id = e.org_id
+      WHERE e.org_id = ${orgId} AND e.kind = 'message.created' AND ${filter} AND ${candidates}
       ORDER BY e.created_at`);
     // eslint-disable-next-line no-await-in-loop
-    for (const event of open) await refreshDeliveryLine(event.id);
+    for (const event of open) await refreshDeliveryLine(event.id, { retry });
   } catch {
     console.warn('[agent-delivery-line] could not bring the lines up to date');
   }

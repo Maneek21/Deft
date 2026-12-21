@@ -575,7 +575,9 @@ test('live authority revocation is sticky and the execution budget is reserved e
     budget_reserved_count: null,
     attempts: '0',
   });
-  await client.query(`UPDATE agent_employees SET daily_action_count = 0 WHERE id = $1`, [employeeId]);
+  // The first reservation can beat the reset job to yesterday's exhausted row.
+  await client.query(`UPDATE agent_employees SET daily_action_reset_at = (now() AT TIME ZONE 'UTC') - interval '1 day',
+    daily_cost_cents = 123 WHERE id = $1`, [employeeId]);
 
   const fresh = await setup.service.submit(
     liveTrusted,
@@ -588,10 +590,14 @@ test('live authority revocation is sticky and the execution budget is reserved e
   assert.ok(attempts[0]);
   const reservation = await client.query<{
     daily_action_count: number;
+    daily_cost_cents: number;
+    reset_today: boolean;
     budget_reserved_count: number;
     budget_limit_at_reservation: number;
   }>(
-    `SELECT e.daily_action_count, r.budget_reserved_count, r.budget_limit_at_reservation
+    `SELECT e.daily_action_count, e.daily_cost_cents,
+              e.daily_action_reset_at = date_trunc('day', now() AT TIME ZONE 'UTC') AS reset_today,
+              r.budget_reserved_count, r.budget_limit_at_reservation
        FROM agent_employees e JOIN app_runs r
          ON r.org_id = e.org_id AND r.execution_actor_id = e.id
       WHERE r.org_id = $1 AND r.id = $2`,
@@ -599,6 +605,8 @@ test('live authority revocation is sticky and the execution budget is reserved e
   );
   assert.deepEqual(reservation.rows[0], {
     daily_action_count: 1,
+    daily_cost_cents: 0,
+    reset_today: true,
     budget_reserved_count: 1,
     budget_limit_at_reservation: 5,
   });

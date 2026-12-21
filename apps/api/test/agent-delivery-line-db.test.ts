@@ -464,6 +464,86 @@ test('renaming the agent changes a line already on screen', async () => {
   }
 });
 
+test('a stopped and paused agent needs a restart before it can resume', async () => {
+  const { eventId } = await ask();
+  await db.execute(sql`UPDATE agent_employees SET is_active = false, unhealthy = true WHERE id = ${employeeId}`);
+  try {
+    await refresh(eventId);
+    assert.deepEqual(await lines(), ['Robin is stopped. An owner or admin can restart it.']);
+  } finally {
+    await db.execute(sql`UPDATE agent_employees SET is_active = true, unhealthy = false WHERE id = ${employeeId}`);
+  }
+});
+
+test('personal app pause releases the claim and restart and resume refresh the same line', async () => {
+  const { humanAgentEmployeeUpdateState } = await import('../src/lib/mcp-tools/human/domains/agents.js');
+  const change = async (state: string) => {
+    const result = await humanAgentEmployeeUpdateState({ employee_id: employeeId, state, idempotency_key: randomUUID() },
+      { org_id: org, user_id: owner, role: 'owner', scopes: ['write:workspace'] });
+    assert.notEqual(result.isError, true, result.content[0]?.text);
+  };
+  const { eventId } = await ask();
+  const [first] = await poll();
+  assert.equal(first?.id, eventId);
+  try {
+    await change('paused');
+    const { rows } = await db.execute(sql`SELECT status, claim_token, lease_expires_at FROM agent_channel_events WHERE id = ${eventId}`);
+    assert.deepEqual(rows, [{ status: 'pending', claim_token: null, lease_expires_at: null }]);
+    assert.deepEqual(await lines(), ['Robin is paused. An owner or admin can resume it.']);
+    await change('active');
+    assert.deepEqual(await lines(), ['Sent to Robin. The answer comes in a thread under the question.']);
+    const [resumed] = await poll();
+    assert.equal(resumed?.id, eventId);
+    assert.notEqual(resumed?.claim_token, first?.claim_token);
+    await db.execute(sql`UPDATE agent_employees SET unhealthy = true WHERE id = ${employeeId}`);
+    await refresh(eventId);
+    assert.deepEqual(await lines(), ['Robin is stopped. An owner or admin can restart it.']);
+    await change('healthy');
+    assert.deepEqual(await lines(), ['Sent to Robin. The answer comes in a thread under the question.']);
+    const [second] = await poll();
+    assert.equal(second?.id, eventId);
+    assert.notEqual(second?.claim_token, resumed?.claim_token);
+    await change('healthy');
+    assert.deepEqual(await poll(), [], 'clearing an already healthy state preserves live work');
+  } finally {
+    await db.execute(sql`UPDATE agent_employees SET is_active = true, unhealthy = false WHERE id = ${employeeId}`);
+  }
+});
+
+test('operator cancellation removes a delivery line and retry restores it', async () => {
+  const { eventId } = await ask();
+  const change = async (action: string) => {
+    const res = await app.request(`/employees/${employeeId}/channel-events/${eventId}/${action}`, { method: 'POST' });
+    assert.equal(res.status, 200, await res.text());
+  };
+  assert.deepEqual(await lines(), [OFF]);
+  await change('cancel');
+  assert.deepEqual(await lines(), []);
+  await change('retry');
+  assert.deepEqual(await lines(), [OFF]);
+  assert.deepEqual(lineEvents(), ['message:new', 'message:deleted', 'message:new']);
+});
+
+test('closing a request after access changes removes its delivery line after commit', async () => {
+  const { closeStoppedAgentWorkInTx, finishStoppedAgentWork } = await import('../src/lib/agent-stopped-work.js');
+  const { eventId } = await ask();
+  assert.deepEqual(await lines(), [OFF]);
+  const stopped = await db.transaction(async tx => {
+    await tx.execute(sql`UPDATE agent_employees SET heartbeat_overrides = '{"access_policy":{"preset":"private"}}'::jsonb
+      WHERE org_id = ${org} AND id = ${employeeId}`);
+    return closeStoppedAgentWorkInTx(tx, { orgId: org, employeeId });
+  });
+  try {
+    assert.deepEqual(await lines(), [OFF]);
+    const { rows } = await db.execute(sql`SELECT status FROM agent_channel_events WHERE org_id = ${org} AND id = ${eventId}`);
+    assert.deepEqual(rows, [{ status: 'cancelled' }]);
+    await finishStoppedAgentWork(stopped);
+    assert.deepEqual(await lines(), []);
+  } finally {
+    await db.execute(sql`UPDATE agent_employees SET heartbeat_overrides = '{}'::jsonb WHERE id = ${employeeId}`);
+  }
+});
+
 test('removing an agent from the workspace clears its open lines', async () => {
   await ask();
   assert.deepEqual(await lines(), [OFF]);

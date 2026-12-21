@@ -61,6 +61,7 @@ import {
 } from '@deft/db/schema';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from './db.js';
+import { currentDailyUsage, nextDailyCount, nextDailyCost, nextResetAt } from './agent-daily-limit.js';
 import { readModuleDirectResourceRelations } from './module-direct-resource-relations.js';
 import type {
   AppRunExecutionAuthorizer,
@@ -310,7 +311,7 @@ export class PostgresAppRunLiveAuthorization implements AppRunExecutionAuthorize
           eq(agentEmployees.is_active, true),
           eq(agentEmployees.is_deleted, false),
           eq(agentEmployees.unhealthy, false),
-          sql`${agentEmployees.daily_action_count} < ${agentEmployees.max_daily_actions}`,
+          sql`${currentDailyUsage.daily_action_count} < ${agentEmployees.max_daily_actions}`,
         )).limit(1);
         if (!available) throw new Error('APP_RUN_AUTHORIZATION_STALE');
       }
@@ -857,7 +858,7 @@ export class PostgresAppRunLiveAuthorization implements AppRunExecutionAuthorize
         eq(agentEmployees.is_active, true),
         eq(agentEmployees.is_deleted, false),
         eq(agentEmployees.unhealthy, false),
-        sql`${agentEmployees.daily_action_count} < ${agentEmployees.max_daily_actions}`,
+        sql`${currentDailyUsage.daily_action_count} < ${agentEmployees.max_daily_actions}`,
       );
       if (mode === 'read') {
         const [available] = await tx.select({ id: agentEmployees.id }).from(agentEmployees)
@@ -866,7 +867,7 @@ export class PostgresAppRunLiveAuthorization implements AppRunExecutionAuthorize
       }
       const [reservation] = await tx
         .update(agentEmployees)
-        .set({ daily_action_count: sql`${agentEmployees.daily_action_count} + 1` })
+        .set({ daily_action_count: nextDailyCount, daily_cost_cents: nextDailyCost, daily_action_reset_at: nextResetAt })
         .where(budgetAvailable)
         .returning({
           count: agentEmployees.daily_action_count,
