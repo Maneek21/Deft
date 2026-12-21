@@ -18,6 +18,8 @@ import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
 import { documentRoleFor, driveRoleFor } from '../src/lib/document-access.js';
 import { ensurePersonalDrive } from '../src/lib/drives.js';
 import { visibleTaskSql } from '../src/lib/task-visibility.js';
+import { resolveAssignee } from '../src/lib/resolve-assignee.js';
+import { fetchUnread } from '../src/lib/mcp-tools/messages.js';
 import { db } from '../src/lib/db.js';
 import { sweepStoppedAgentWork } from '../src/lib/agent-stopped-work.js';
 import { agentChannelRoutes } from '../src/routes/agent-channel.js';
@@ -108,6 +110,10 @@ after(async () => {
   await db.execute(sql`DELETE FROM agent_certification_challenges WHERE org_id = ${ws.orgId}`);
   await db.execute(sql`DELETE FROM agent_employee_skills WHERE agent_employee_id IN (SELECT id FROM agent_employees WHERE org_id = ${ws.orgId})`);
   await db.execute(sql`DELETE FROM skills WHERE org_id = ${ws.orgId}`);
+  await db.execute(sql`DELETE FROM events WHERE org_id = ${ws.orgId}`);
+  await db.execute(sql`DELETE FROM connected_accounts WHERE org_id = ${ws.orgId}`);
+  await db.execute(sql`DELETE FROM doc_folder_links WHERE org_id = ${ws.orgId}`);
+  await db.execute(sql`DELETE FROM doc_folders WHERE org_id = ${ws.orgId}`);
   await db.execute(sql`DELETE FROM invites WHERE org_id = ${ws.orgId}`);
   await db.execute(sql`DELETE FROM wiki_pages WHERE org_id = ${ws.orgId}`);
   await db.execute(sql`DELETE FROM agent_employee_templates WHERE org_id = ${ws.orgId}`);
@@ -495,6 +501,8 @@ test('taking over one older clone leaves the other its rooms, tasks, files and p
   const shared = await ws.room('private', [maya, agent.userId]);
   const doc = await ws.commentedDocument(owner, [agent.userId]);
   const personal = await ensurePersonalDrive(ws.orgId, agent.userId);
+  await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${personal.id}, 'user', ${maya}, 'full')`);
   const task = await ws.task(owner, { visibleTo: [agent.userId] });
   await ok(as(maya, 'DELETE', `/api/members/${departing}`, {}));
   assert.ok(await documentRoleFor(agent.userId, ws.orgId, doc.documentId), 'the sibling also keeps access while waiting');
@@ -509,6 +517,7 @@ test('taking over one older clone leaves the other its rooms, tasks, files and p
   assert.equal(await documentRoleFor(live.user_id, ws.orgId, doc.documentId), null);
   assert.ok(await documentRoleFor(agent.userId, ws.orgId, doc.documentId));
   assert.ok(await driveRoleFor(agent.userId, ws.orgId, personal.id));
+  assert.equal(await driveRoleFor(live.user_id, ws.orgId, personal.id), null);
   assert.deepEqual(await one(sql`SELECT name, title, avatar_url, agent_employee_id FROM users WHERE id = ${agent.userId}`),
     { name: 'Cloud', title: 'Helper', avatar_url: 'cloud.png', agent_employee_id: sibling.id });
   const canOpen = async (id: string) => (await one<{ sees: boolean }>(sql`SELECT ${visibleTaskSql(id)} AS sees FROM tasks WHERE id = ${task}`)).sees;
@@ -656,4 +665,151 @@ test('takeover closes the whole queue, including webhooks and work in retained r
     AND metadata->>'subtype' = 'agent_request_stopped'`)).length, 1);
   assert.equal((await as(maya, 'POST', `${path}/channel-events/${hook}/retry`)).status, 409);
   assert.deepEqual(await one(sql`SELECT assignee_id FROM tasks WHERE id = ${task}`), { assignee_id: (await ok(as(maya, 'GET', path))).user_id });
+});
+
+async function takeOverAndResume(person: string, agent: Agent) {
+  const path = `/api/agent-employees/${agent.id}`;
+  await ok(as(maya, 'DELETE', `/api/members/${person}`, {}));
+  await ok(as(maya, 'POST', `${path}/take-over`));
+  await ok(as(maya, 'POST', `${path}/resume`));
+  return (await ok(as(maya, 'GET', path))).user_id as string;
+}
+
+test('drive, document, sheet and room roles never exceed either grant', async () => {
+  const person = await ws.person('Former');
+  const agent = await ws.agent('Cloudy', person);
+  const cases = [];
+  for (const [held, allowed, lower] of [
+    ['full', 'view', 'view'], ['view', 'full', 'view'], ['edit', 'view', 'view'], ['view', 'edit', 'view'],
+    ['edit', 'full', 'edit'], ['full', 'edit', 'edit'], ['full', 'full', 'full'], ['edit', 'comment', 'comment'],
+  ] as const) {
+    const drive = await ws.commentedDocument(owner, []);
+    const byRoom = await ws.commentedDocument(owner, []);
+    const room = await ws.room('public', [agent.userId]);
+    await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role) VALUES
+      (${randomUUID()}, ${ws.orgId}, ${drive.driveId}, 'user', ${agent.userId}, ${held}),
+      (${randomUUID()}, ${ws.orgId}, ${drive.driveId}, 'user', ${maya}, ${allowed}),
+      (${randomUUID()}, ${ws.orgId}, ${byRoom.driveId}, 'space', ${room}, ${held}),
+      (${randomUUID()}, ${ws.orgId}, ${byRoom.driveId}, 'user', ${maya}, ${allowed})`);
+    const doc = await ws.commentedDocument(owner, []), sheet = await ws.commentedDocument(owner, []);
+    await db.execute(sql`UPDATE documents SET kind = 'spreadsheet' WHERE id = ${sheet.documentId}`);
+    // A document has full access only through its drive.
+    for (const { driveId, documentId } of [doc, sheet]) {
+      for (const [user, role] of [[maya, allowed], [agent.userId, held]] as const) {
+        if (role === 'full') await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
+          VALUES (${randomUUID()}, ${ws.orgId}, ${driveId}, 'user', ${user}, ${role})`);
+        else await db.execute(sql`INSERT INTO document_shares (id, org_id, document_id, principal_type, principal_id, role)
+          VALUES (${randomUUID()}, ${ws.orgId}, ${documentId}, 'user', ${user}, ${role})`);
+      }
+    }
+    cases.push({ drive, doc, sheet, byRoom, lower, held, allowed });
+  }
+  const live = await takeOverAndResume(person, agent);
+  for (const { drive, doc, sheet, byRoom, lower, held, allowed } of cases) {
+    const label = `agent ${held}, owner ${allowed}`;
+    assert.equal(await driveRoleFor(live, ws.orgId, drive.driveId), lower, label);
+    assert.equal(await documentRoleFor(live, ws.orgId, drive.documentId), lower, label);
+    // An agent with only a drive grant cannot keep the drive through a share of one document.
+    const expected = held === 'full' && allowed !== 'full' ? null : lower;
+    for (const item of [doc, sheet]) assert.equal(await documentRoleFor(live, ws.orgId, item.documentId), expected, label);
+    assert.equal(await driveRoleFor(live, ws.orgId, byRoom.driveId), held === lower ? held : null, label);
+  }
+});
+
+test('an unjoined public room cannot carry a stronger document or folder grant', async () => {
+  const person = await ws.person('Former'), agent = await ws.agent('Cloudy', person);
+  const doc = await ws.commentedDocument(owner, []), folder = randomUUID();
+  const first = await ws.room('public', [agent.userId]), second = await ws.room('public', [agent.userId]);
+  await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${doc.driveId}, 'user', ${maya}, 'view')`);
+  await db.execute(sql`INSERT INTO document_shares (id, org_id, document_id, principal_type, principal_id, role)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${doc.documentId}, 'space', ${first}, 'edit')`);
+  await db.execute(sql`INSERT INTO doc_folders (id, org_id, drive_id, name) VALUES (${folder}, ${ws.orgId}, ${doc.driveId}, 'Folder')`);
+  await db.execute(sql`INSERT INTO doc_folder_links (id, org_id, drive_id, folder_id, principal_type, principal_id, role)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${doc.driveId}, ${folder}, 'space', ${second}, 'edit')`);
+  const live = await takeOverAndResume(person, agent);
+  assert.deepEqual(await rowsOf(sql`SELECT space_id FROM space_members WHERE user_id = ${live}`), []);
+});
+
+for (const role of ['view', 'edit', 'full']) test(`a personal drive with ${role} access freezes unless the new owner has full access`, async () => {
+  const person = await ws.person('Former'), agent = await ws.agent('Personal', person);
+  const drive = await ensurePersonalDrive(ws.orgId, agent.userId);
+  await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${drive.id}, 'user', ${maya}, ${role})`);
+  const live = await takeOverAndResume(person, agent);
+  assert.deepEqual(await one(sql`SELECT frozen_at IS NOT NULL AS frozen, owner_user_id FROM drives WHERE id = ${drive.id}`),
+    { frozen: role !== 'full', owner_user_id: role === 'full' ? live : agent.userId });
+  assert.equal(await driveRoleFor(live, ws.orgId, drive.id), role === 'full' ? 'full' : null);
+});
+
+test('the same two-person direct message keeps its cursor and ignores the agent?s own old replies', async () => {
+  const person = await ws.person('Former'), agent = await ws.agent('Lark', person);
+  const room = await ws.room('dm', [maya, agent.userId]);
+  const read = await ws.say(room, maya, 'Seen');
+  await db.execute(sql`UPDATE space_members SET last_read_at = (SELECT created_at FROM messages WHERE id = ${read}), last_read_message_id = ${read}
+    WHERE user_id = ${agent.userId} AND space_id = ${room}`);
+  const reply = await ws.say(room, agent.userId, 'My reply');
+  const live = await takeOverAndResume(person, agent);
+  assert.notEqual(live, agent.userId);
+  assert.equal((await ok(as(maya, 'POST', '/api/spaces', { name: 'Lark', type: 'dm', user_ids: [live] }))).id, room);
+  assert.equal((await rowsOf(sql`SELECT id FROM space_members WHERE space_id = ${room}`)).length, 2);
+  assert.deepEqual(await one(sql`SELECT last_read_message_id, last_read_at = (SELECT created_at FROM messages WHERE id = ${read}) AS exact
+    FROM space_members WHERE user_id = ${live} AND space_id = ${room}`), { last_read_message_id: read, exact: true });
+  const unread = async () => {
+    const result = await fetchUnread({ space_id: room }, { org_id: ws.orgId, employee_id: agent.id, employee_slug: 'lark', trust_level: 'standard' });
+    assert.ok(!result.isError);
+    return JSON.parse(result.content[0]!.text).unread_messages.map((message: { id: string }) => message.id);
+  };
+  assert.deepEqual(await unread(), []);
+  const latest = await ws.say(room, maya, 'New');
+  assert.deepEqual(await unread(), [latest]);
+  assert.deepEqual(await one(sql`SELECT u.name, u.agent_employee_id, m.is_active FROM messages msg JOIN users u ON u.id = msg.user_id
+    JOIN org_members m ON m.user_id = u.id AND m.org_id = msg.org_id WHERE msg.id = ${reply}`),
+    { name: 'Lark', agent_employee_id: null, is_active: false });
+  assert.equal(await resolveAssignee(agent.userId, ws.orgId), null);
+  assert.equal((await as(maya, 'POST', '/api/spaces', { name: 'Lark', type: 'dm', user_ids: [agent.userId] })).status, 400);
+  assert.equal((await ok(as(maya, 'GET', '/api/members/directory'))).members.some((m: { id: string }) => m.id === agent.userId), false);
+});
+
+test('only open assignments and watches move, with the same revision, teams and normalized named viewers', async () => {
+  const person = await ws.person('Former'), agent = await ws.agent('Lark', person);
+  const team = await ws.team([agent.userId, maya]);
+  const viewer = await ws.person('Also named');
+  const named = await ws.task(owner, { visibleTo: [] });
+  const assigned = await ws.task(maya, { assigneeId: agent.userId, visibleTo: [] });
+  const done = await ws.task(maya, { assigneeId: agent.userId });
+  await db.execute(sql`UPDATE tasks SET status = 'done' WHERE id = ${done}`);
+  await db.execute(sql`UPDATE tasks SET metadata = ${JSON.stringify({ visibility: 'restricted', visible_user_ids: { [maya]: true, [viewer]: true, [agent.userId]: true } })}::jsonb WHERE id = ${named}`);
+  await db.execute(sql`UPDATE tasks SET metadata = '{"visibility":"restricted","visible_user_ids":null,"_agent_assignment_revision_id":"existing"}' WHERE id = ${assigned}`);
+  for (const id of [named, done]) await db.execute(sql`INSERT INTO task_watchers (id, task_id, user_id) VALUES (${randomUUID()}, ${id}, ${agent.userId})`);
+  await db.execute(sql`INSERT INTO task_assignees (id, task_id, user_id) VALUES (${randomUUID()}, ${named}, ${agent.userId})`);
+  const live = await takeOverAndResume(person, agent);
+  const ids = await one<{ people: string[] }>(sql`SELECT metadata->'visible_user_ids' AS people FROM tasks WHERE id = ${named}`);
+  assert.deepEqual(ids.people.sort(), [maya, viewer, agent.userId, live].sort());
+  assert.deepEqual(await one(sql`SELECT assignee_id, metadata->'visible_user_ids' AS people, metadata->>'_agent_assignment_revision_id' AS revision FROM tasks WHERE id = ${assigned}`),
+    { assignee_id: live, people: [live], revision: 'existing' });
+  assert.deepEqual(await one(sql`SELECT assignee_id FROM tasks WHERE id = ${done}`), { assignee_id: agent.userId });
+  assert.deepEqual(await rowsOf(sql`SELECT task_id FROM task_watchers WHERE user_id = ${live}`), [{ task_id: named }]);
+  assert.deepEqual(await rowsOf(sql`SELECT task_id FROM task_assignees WHERE user_id = ${live}`), [{ task_id: named }]);
+  assert.deepEqual(await rowsOf(sql`SELECT team_id FROM team_members WHERE user_id = ${live}`), [{ team_id: team }]);
+});
+
+test('project leadership, future restricted tasks, personal events and accounts stay behind', async () => {
+  const person = await ws.person('Former'), agent = await ws.agent('Rook', person);
+  const task = await ws.task(owner);
+  const old = agent.userId, page = randomUUID();
+  await db.execute(sql`UPDATE projects SET lead_id = ${old} WHERE id = (SELECT project_id FROM tasks WHERE id = ${task})`);
+  await db.execute(sql`INSERT INTO events (id, org_id, user_id, source, event_type, timestamp, metadata)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${old}, 'native', 'calendar_event', now(), '{}')`);
+  await db.execute(sql`INSERT INTO connected_accounts (id, org_id, user_id, provider, access_token_encrypted)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${old}, 'calendar', '')`);
+  await db.execute(sql`INSERT INTO wiki_pages (id, org_id, user_id, scope, type, title, slug, content)
+    VALUES (${page}, ${ws.orgId}, ${old}, 'space', 'fact', 'Private', ${page}, 'Private')`);
+  const live = await takeOverAndResume(person, agent);
+  const later = await ws.task(owner, { visibleTo: [] });
+  assert.deepEqual(await rowsOf(sql`SELECT id FROM tasks WHERE id = ${later} AND ${visibleTaskSql(live)}`), []);
+  assert.deepEqual(await rowsOf(sql`SELECT id FROM connected_accounts WHERE user_id = ${live}`), []);
+  assert.deepEqual(await rowsOf(sql`SELECT id FROM events WHERE user_id = ${live}`), []);
+  assert.deepEqual(await one(sql`SELECT is_deleted FROM wiki_pages WHERE id = ${page}`), { is_deleted: true });
+  await db.execute(sql`UPDATE projects SET lead_id = NULL WHERE lead_id = ${old}`);
 });
