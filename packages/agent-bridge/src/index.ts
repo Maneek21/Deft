@@ -61,6 +61,7 @@ export {
   MAX_CLI_REPLY_CHARS,
   OWNER_ONLY_REPLY,
   buildCliEventPrompt,
+  checkPersonalProgram,
   createPersonalCliHandler,
   resolveCliExecutable,
   validateClaudePermissionMode,
@@ -68,6 +69,7 @@ export {
   type ClaudePermissionMode,
   type PersonalCliKind,
   type PersonalCliRunnerOptions,
+  type ProgramState,
   type SpawnLike,
 } from './runners.js';
 

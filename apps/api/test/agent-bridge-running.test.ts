@@ -9,14 +9,16 @@ import {
   AGENT_CHANNEL_PROTOCOL_VERSION,
   AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES,
   PERSONAL_PROGRAM_CAPABILITY,
+  checkPersonalProgram,
   listSavedAgents,
   runCli,
   saveAgent,
   type FetchLike,
+  type ProgramState,
   type SpawnLike,
 } from '../../../packages/agent-bridge/src/index.js';
 
-/** What the window of @claude or @codex says while it runs: started twice, paused, removed, stopped. */
+/** What the window of @claude or @codex says while it runs: started twice, paused, removed, stopped, signed out. */
 const KEY = `deft_ch_${'c'.repeat(43)}`;
 
 function home(t: TestContext): string {
@@ -119,7 +121,7 @@ function program() {
 
 /** One open window. */
 function open(t: TestContext, homeDir: string, fetchImpl: FetchLike, options: {
-  spawnImpl?: SpawnLike; answers?: Array<string | null>;
+  spawnImpl?: SpawnLike; checkProgram?: () => Promise<ProgramState>; answers?: Array<string | null>;
 } = {}) {
   const lines: string[] = [];
   const closed = new AbortController();
@@ -131,6 +133,7 @@ function open(t: TestContext, homeDir: string, fetchImpl: FetchLike, options: {
     stderr: (line) => lines.push(line),
     fetchImpl,
     spawnImpl: options.spawnImpl,
+    checkProgram: options.checkProgram,
     askSecret: async () => answers.shift() ?? null,
     signal: closed.signal,
     homeDir,
@@ -295,4 +298,41 @@ test('a new setup code made while it runs: one line that says what to do', async
   assert.equal(await window.done, 1);
   assert.equal(window.lines.length, before + 1);
   assert.match(window.lines.at(-1)!, /^Deft does not accept these keys any more\. Start it again and paste a new setup code from the agent's Developer page in Deft\.$/);
+});
+
+test('it says at the start when Claude Code is signed out or missing', async (t) => {
+  const { fetchImpl } = workspace();
+  const signedOut = open(t, home(t), fetchImpl, { checkProgram: async () => 'signed-out' });
+  await until('it runs', () => signedOut.text.includes('Claude is running.'));
+  assert.match(signedOut.text, /Claude Code is signed out on this computer, so it cannot answer yet\. In another window, run: claude auth login\n/);
+
+  const missing = open(t, home(t), fetchImpl, { checkProgram: async () => 'missing' });
+  assert.equal(await missing.done, 1);
+  assert.equal(missing.lines.at(-1), 'Claude Code was not found on this computer. Install it and sign in, then start this again.');
+  assert.equal(missing.text.includes('is running'), false);
+
+  const fine = open(t, home(t), fetchImpl, { checkProgram: async () => 'ready' });
+  await until('it runs', () => fine.text.includes('Claude is running.'));
+  assert.equal(fine.text.includes('signed out'), false);
+});
+
+test('whether the program is signed in is asked from the program itself', async () => {
+  const asked: string[][] = [];
+  const answering = (exitCode: number, stdout: string): SpawnLike => (_command, args) => {
+    asked.push([...args]);
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, signalCode: null, kill: () => true,
+    });
+    setImmediate(() => { child.stdout.end(stdout); setImmediate(() => child.emit('close', exitCode)); });
+    return child as unknown as ReturnType<SpawnLike>;
+  };
+  const check = (kind: 'claude-code' | 'codex', spawnImpl: SpawnLike) => checkPersonalProgram({ kind, spawnImpl, executable: '/bin/program', env: {}, platform: 'linux' });
+  assert.equal(await check('claude-code', answering(0, '{"loggedIn": true}')), 'ready');
+  assert.equal(await check('claude-code', answering(1, '{\n  "loggedIn": false\n}')), 'signed-out');
+  assert.equal(await check('codex', answering(0, 'Logged in using ChatGPT')), 'ready');
+  assert.equal(await check('codex', answering(1, 'Not logged in')), 'signed-out');
+  assert.equal(await check('claude-code', answering(1, 'error: unknown command')), 'unknown', 'an older program that cannot say is not called signed out');
+  assert.equal(await check('codex', () => { throw Object.assign(new Error('spawn codex ENOENT'), { code: 'ENOENT' }); }), 'missing');
+  assert.deepEqual(asked[0], ['auth', 'status']);
+  assert.deepEqual(asked[2], ['login', 'status']);
 });

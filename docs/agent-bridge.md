@@ -65,6 +65,10 @@ page makes two new keys, and the old ones stop working at once.
   computer and ends.
 - **A new setup code was made.** The window says that its keys are no longer
   accepted and ends. The next start asks for the new code.
+- **Signed out.** It asks Claude Code or Codex at the start whether it is signed
+  in. If not, it says so with the command to sign in, and keeps running: once you
+  have signed in, the next question is answered. If the program is not installed,
+  it says so and ends.
 - **Stopped.** Ctrl+C or closing the window stops it. Deft shows the agent as not
   running at once, except after a forced stop, where it takes up to two minutes.
 

@@ -22,6 +22,7 @@ import {
 } from './client.js';
 import {
   CODEX_NO_FOLDER,
+  checkPersonalProgram,
   createPersonalCliHandler,
   DEFAULT_CLI_TIMEOUT_MS,
   type ClaudePermissionMode,
@@ -50,6 +51,8 @@ export interface CliIo {
   signal?: AbortSignal;
   /** Asks for one line without showing it; null when the person stops. Absent when there is no terminal to ask in. */
   askSecret?: (question: string) => Promise<string | null>;
+  /** Asks Claude Code or Codex whether it is signed in. Absent: it is not asked. */
+  checkProgram?: typeof checkPersonalProgram;
   /** Where saved agents are kept (default: this user's home folder). */
   homeDir?: string;
 }
@@ -160,6 +163,10 @@ function describeReach(folder: string | undefined, mayChange: boolean): string {
   return `It can read ${mayChange ? 'and change ' : ''}the files in ${path.resolve(folder)}, and no other files.`;
 }
 
+const PROGRAM = {
+  'claude-code': { name: 'Claude Code', signIn: 'claude auth login' },
+  codex: { name: 'Codex', signIn: 'codex login' },
+} as const;
 const PAUSED_LINE = 'This agent is paused in Deft. Leave this window open: it carries on by itself after Resume.';
 const OFFLINE_REPORT_TIMEOUT_MS = 2_000;
 
@@ -230,6 +237,7 @@ export async function runCli(
     stdout: (line) => process.stdout.write(`${line}\n`),
     stderr: (line) => process.stderr.write(`${line}\n`),
     askSecret: process.stdin.isTTY ? (question) => askHidden(question) : undefined,
+    checkProgram: checkPersonalProgram,
   },
 ): Promise<number> {
   const stop = new AbortController();
@@ -291,6 +299,27 @@ async function runCommand(
     return 2;
   }
 
+  /** Says when the program cannot answer here. False when it is not installed at all. */
+  const programIsHere = async (): Promise<boolean> => {
+    if (!cliKind || !io.checkProgram) return true;
+    const { name, signIn } = PROGRAM[cliKind];
+    const state = await io.checkProgram({
+      kind: cliKind,
+      executable: cliKind === 'claude-code' ? env.DEFT_CLAUDE_BIN : env.DEFT_CODEX_BIN,
+      env,
+      spawnImpl: io.spawnImpl,
+      signal: stopped,
+    });
+    if (state === 'missing') {
+      safeStderr(`${name} was not found on this computer. Install it and sign in, then start this again.`);
+      return false;
+    }
+    if (state === 'signed-out') {
+      safeStderr(`${name} is signed out on this computer, so it cannot answer yet. In another window, run: ${signIn}`);
+    }
+    return true;
+  };
+
   let connection: Connection;
   let isNewAgent = false;
   const envUrl = env.DEFT_CHANNEL_URL?.trim();
@@ -302,6 +331,7 @@ async function runCommand(
       return 2;
     }
     if (cliKind && args.agent) safeStderr('Using the DEFT_ settings from your environment, not a saved agent.');
+    if (!(await programIsHere())) return 1;
     connection = {
       channelUrl: envUrl,
       channelToken: envToken,
@@ -315,6 +345,8 @@ async function runCommand(
       safeStderr(`More than one agent is saved here. Choose one with --agent:\n${listAgents(found)}`);
       return 2;
     }
+    // Before it asks for a code: the code is shown once, and nobody should have to paste it for nothing.
+    if ((found[0] || io.askSecret) && !(await programIsHere())) return 1;
     const chosen = found[0] ?? await askForAgent(cliKind, args.agent, io.askSecret, safeStderr);
     if (!chosen) return 2;
     isNewAgent = found.length === 0;
