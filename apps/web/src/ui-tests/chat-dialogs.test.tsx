@@ -91,6 +91,20 @@ const SPACES = { body: { spaces: [
   { id: 'a', name: 'orchard', member_count: 3, topic: 'Fruit', is_member: false }, { id: 'b', name: 'garden', member_count: 1, is_member: true },
 ] } };
 
+test('New message shows an unavailable agent with whom to ask and cannot select it', async (t) => {
+  const f = await open(t, 'CreateDmModal', { 'GET /api/members': { body: [
+    ...PEOPLE.body, { id: 'robin', name: 'Robin', kind: 'agent', agent_can_invoke: false, agent_ask_for_access: 'Ask Dana for access' },
+  ] } });
+  await f.until(() => f.text().includes('Robin'), 'people loaded');
+  const robin = f.buttons().find((b) => b.textContent.includes('Robin'));
+  assert.equal(robin.disabled, true);
+  assert.match(robin.textContent, /Ask Dana for access/);
+  robin.click();
+  await f.wait();
+  assert.equal(f.buttons().find((b) => b.classList.contains('deft-btn-primary')).disabled, true);
+  assert.equal(f.buttons().find((b) => b.textContent.includes('Forge')).disabled, false);
+});
+
 test('every dialog has a name, named buttons and at most one solid button, and closes with Escape', async (t) => {
   const answers = { 'GET /api/members': PEOPLE, 'GET /api/spaces/browse': SPACES };
   for (const [name, title] of [['CreateSpaceModal', 'Create a space'], ['BrowseSpacesModal', 'Browse spaces'], ['CreateDmModal', 'New message'],

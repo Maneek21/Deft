@@ -2,7 +2,7 @@
 import { NativeMentionContent } from '@/components/native-mention-content';
 import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
-import { agentAccessNotice, askForAccess } from '@/lib/agent-access';
+import { agentAccessNotice, askForAccess, personFieldOption } from '@/lib/agent-access';
 
 import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import { appIntegrationTaskSourceHref } from '@/lib/app-integration-task-source';
@@ -492,7 +492,7 @@ function CustomFieldRow({
   field: { id: string; label: string; type: string; options?: string[] };
   value: any;
   onChange: (v: any) => void | Promise<void>;
-  members: { id: string; name: string; avatar_url: string | null }[];
+  members: { id: string; name: string; avatar_url: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null }[];
 }) {
   const labelCell = <FieldLabel>{field.label}</FieldLabel>;
   const input = { className: 'deft-input min-h-8 px-2 text-[13px]', 'aria-label': field.label };
@@ -576,11 +576,10 @@ function CustomFieldRow({
           {...input}
         >
           <option value="">Unassigned</option>
-          {members.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.name}
-            </option>
-          ))}
+          {members.map((m) => {
+            const option = personFieldOption(m);
+            return <option key={m.id} value={m.id} disabled={option.disabled}>{option.label}</option>;
+          })}
         </select>
       );
       break;

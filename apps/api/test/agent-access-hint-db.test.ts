@@ -185,6 +185,18 @@ test('an assignment says the same line however it is made', options, async () =>
   assert.deepEqual(bulk.json.agent_dispatch_notices?.map((notice: any) => notice.message), [ROBIN], JSON.stringify(bulk.json));
 });
 
+test('secondary assignees follow the same access rule and say whom to ask', options, async () => {
+  const task = (await call(omar, 'POST', '/api/tasks', { title: 'Share the work', project_id: project })).json;
+  const add = (user_id: string) => call(omar, 'POST', `/api/tasks/${task.id}/assignees`, { user_id });
+  const denied = await add(robin);
+  assert.equal(denied.status, 403, JSON.stringify(denied.json));
+  assert.equal(denied.json.error, ROBIN);
+  assert.equal((await q('SELECT 1 FROM task_assignees WHERE task_id=$1 AND user_id=$2', [task.id, robin])).rowCount, 0);
+  assert.equal((await add(dana)).status, 200);
+  assert.equal((await add(open)).status, 200);
+  await q('DELETE FROM task_assignees WHERE task_id=$1', [task.id]);
+});
+
 test('handing a task to an agent that will not take it is refused in plain words, not as a server error', options, async () => {
   const task = (await call(dana, 'POST', '/api/tasks', { title: 'Hand it over', project_id: project, assignee_id: robin })).json;
   const refused = await call(omar, 'POST', `/api/tasks/${task.id}/agent-handoff`);

@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { api } from '@/lib/api';
-import { askForAccess } from '@/lib/agent-access';
+import { askForAccess, personFieldOption } from '@/lib/agent-access';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
 import { X } from 'lucide-react';
@@ -297,9 +297,10 @@ export function TaskQuickCreate({ projectId, defaultStatus, initialTitle, initia
                     input = (
                       <select value={val} onChange={(e) => setVal(e.target.value)} {...shared}>
                         <option value="">Unassigned</option>
-                        {members.map((m) => (
-                          <option key={m.id} value={m.id}>{m.name}</option>
-                        ))}
+                        {members.map((m) => {
+                          const option = personFieldOption(m);
+                          return <option key={m.id} value={m.id} disabled={option.disabled}>{option.label}</option>;
+                        })}
                       </select>
                     );
                   } else {
