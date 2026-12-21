@@ -76,7 +76,26 @@ for (const file of files) {
     await t.test('150 random trials', async () => {
       assert.deepEqual(await tab.evaluate(() => (window as any).trials(150)), []);
     });
-    await t.test('large changes skip pairwise comparisons, independent of clock speed', async () => {
+    await t.test('whole characters stay intact without Intl.Segmenter', async () => {
+      const results = await tab.evaluate(async () => {
+        const { run, cases } = window as any;
+        const descriptor = Object.getOwnPropertyDescriptor(Intl, 'Segmenter')!;
+        const results: boolean[] = [];
+        try {
+          Reflect.deleteProperty(Intl, 'Segmenter');
+          for (const { name, expect } of cases) {
+            if (!/🇮🇳|👋🏽|👨‍👩‍👧‍👦/.test(name)) continue;
+            const { text, typed, typedExpect } = await run(name);
+            results.push(text === expect && typed === typedExpect);
+          }
+          return results;
+        } finally {
+          Object.defineProperty(Intl, 'Segmenter', descriptor);
+        }
+      });
+      assert.ok(results.length > 0 && results.every(Boolean));
+    });
+    await t.test('comparison tables stay bounded on large edits, independent of clock speed', async () => {
       // Count the cells allocated for word comparisons. A wall-clock cutoff would also measure CI load.
       const largest = await tab.evaluate(() => {
         const { openShared, paragraph, replaceBlock } = window as any;

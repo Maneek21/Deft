@@ -19,7 +19,16 @@ const letters = (text: string) => [...text].filter((letter) => letter !== ' ');
 function wrong(was: string[], now: string[]): string | null {
   const [before, inside, behind] = was.map((text) => letters(text).filter((letter) => now.join('').includes(letter)));
   if (before!.some((letter) => !now[0]!.includes(letter)) || behind!.some((letter) => !now[2]!.includes(letter))) return 'it moved over text that is still there';
-  if (inside!.some((letter) => !now[1]!.includes(letter))) return 'it lost text that is still there';
+  const whole = (!was[0] || was[0].endsWith(' ')) && (!was[2] || was[2].startsWith(' '));
+  const lost = inside!.filter((letter) => !now[1]!.includes(letter));
+  if (lost.length) {
+    // A word at either edge can join new letters. Only that word may leave a whole-word selection.
+    const words = now.join('').split(' ');
+    const joined = words.filter((word) => letters(word).some((letter) => !was[1]!.includes(letter)));
+    if (!whole || lost.some((letter) => !joined.some((word) => word.includes(letter)))) return 'it lost text that is still there';
+  }
+  if (whole && now[1] && [now[0]!.at(-1), now[2]![0]].some((letter, i) =>
+    letter && letter !== ' ' && now[1]!.at(i === 0 ? 0 : -1) !== ' ')) return 'it selected part of a word';
   const ends = letters(now[1]!.slice(0, 1) + now[1]!.slice(-1));
   return ends.every((letter) => was[1]!.includes(letter)) ? null : 'it took in what somebody else wrote';
 }
