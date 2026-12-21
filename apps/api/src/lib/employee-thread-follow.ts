@@ -6,6 +6,8 @@ import { isPostMessagesOnly } from './agent-posting-only.js';
 import { canActorInvokeEmployee, type AgentAccessEmployeeShape } from './agent-access-policy.js';
 import { isAgentThreadFollowEnabled } from './agent-rollout-flags.js';
 import { conversationText, plainHandles } from './conversation-text.js';
+import { peopleViewer } from './people-visibility.js';
+import { personVisibleSql } from './people-visibility-sql.js';
 import { isAgentSilentNotice } from './message-notice.js';
 import { GROUP_FOLLOW_MS, isDeftNoticeSql, openingName, participantNames, threadMentions, threadRecipients, THREAD_TURN_LIMIT } from './thread-turns.js';
 
@@ -308,7 +310,7 @@ export async function resolveEmployeeThreadFollowTarget(
     return { followEmployeeId: null, reason: 'no_employee_in_thread' };
   }
   const participants = [...threadRows.map((row) => row.userId), ...Array.from(mentionsOf.values()).flatMap(value => value.userIds)];
-  const { deftyUserIds: deftyEmployeeUserIds, employees } = await loadThreadAgents(params.orgId, participants);
+  const { deftyUserIds: deftyEmployeeUserIds, employees } = await loadThreadAgents(params.orgId, params.actorUserId, participants);
 
   if (!employees.size) return { followEmployeeId: null, reason: 'no_employee_in_thread' };
 
@@ -378,7 +380,7 @@ export async function commentFollowUserId(params: {
   if (!isAgentThreadFollowEnabled() || hasExplicitChatMention({ content: text })) return null;
   const mentionsOf = earlier.map((comment) => [...threadMentions(comment.text).userIds, ...(comment.askedUserIds ?? [])]);
   if (!(await isPerson(actorUserId))) return null;
-  const { deftyUserIds, employees } = await loadThreadAgents(orgId, [...earlier.map((comment) => comment.userId), ...mentionsOf.flat()]);
+  const { deftyUserIds, employees } = await loadThreadAgents(orgId, actorUserId, [...earlier.map((comment) => comment.userId), ...mentionsOf.flat()]);
   if (employees.size === 0) return null;
   const records = new Map(Array.from(employees, ([userId, agent]) => [userId, agent.record]));
   const turns = earlier.map((comment, index): ThreadPriorMessage => ({
@@ -411,10 +413,12 @@ async function isPerson(userId: string): Promise<boolean> {
 type ThreadAgent = { record: ThreadEmployeeRecord; access: Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'> };
 
 /** The agents among `userIds`: Defty's users apart, the rest by user id. Whether each sees the conversation is the caller's to say. */
-async function loadThreadAgents(orgId: string, userIds: readonly string[]): Promise<{ deftyUserIds: Set<string>; employees: Map<string, ThreadAgent> }> {
+async function loadThreadAgents(orgId: string, actorUserId: string, userIds: readonly string[]): Promise<{ deftyUserIds: Set<string>; employees: Map<string, ThreadAgent> }> {
   const deftyUserIds = new Set<string>();
   const employees = new Map<string, ThreadAgent>();
-  const rows = userIds.length === 0 ? [] : await db
+  if (!userIds.length) return { deftyUserIds, employees };
+  const viewer = await peopleViewer(orgId, actorUserId);
+  const rows = await db
     .select({
       id: agentEmployees.id,
       name: agentEmployees.name,
@@ -428,7 +432,8 @@ async function loadThreadAgents(orgId: string, userIds: readonly string[]): Prom
       project_ids: agentEmployees.project_ids,
     })
     .from(agentEmployees)
-    .where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployees.user_id, [...new Set(userIds)])));
+    .where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployees.user_id, [...new Set(userIds)]),
+      personVisibleSql(viewer, agentEmployees.user_id)));
   for (const row of rows) {
     if (!row.user_id) continue;
     if (row.runtime_kind === DEFTY_SYSTEM_RUNTIME_KIND) {

@@ -242,6 +242,9 @@ test('a guest’s typed handle reveals neither an unseen agent nor a competing h
   assert.equal(JSON.stringify(posted).includes(hidden), false);
   assert.equal(JSON.stringify(posted).includes('Hidden Assistant'), false);
   assert.deepEqual(await heard(posted.id), []);
+  const root = await say(dana, `${at(hidden)} schedule`);
+  await answers(ember, root);
+  assert.deepEqual(await heard(await say(fx.people.guest, 'Hidden, can you check?', root)), ['Ember']);
   const { normalizeChatMentions } = await import('../src/lib/defty-wake.js');
   await q("UPDATE users SET name = 'Ember' WHERE id = $1", [fx.people.owner]);
   assert.equal(await normalizeChatMentions(fx.orgId, '@ember help', fx.people.guest), `<@${ember}|Ember> help`);
