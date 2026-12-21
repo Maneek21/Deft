@@ -223,6 +223,7 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
     //    stale completions when a competing edit moved a task to backlog/cancelled),
     // 3) overlapping same-owner edits never advance the revision or queue duplicate work,
     // 4) activity old_value history reflects the live locked row rather than stale reads.
+    // In id order: two edits that share tasks wait for each other instead of deadlocking.
     const lockQuery = tx
       .select({
         id: tasks.id,
@@ -238,7 +239,8 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
         inArray(tasks.id, targetTasks.map((task) => task.id)),
         eq(tasks.org_id, actor.orgId),
         eq(tasks.is_deleted, false),
-      ));
+      ))
+      .orderBy(tasks.id);
     const lockedRows = typeof (lockQuery as { for?: unknown }).for === 'function'
       ? await (lockQuery as { for: (mode: 'update') => Promise<LockedBulkTaskRow[]> }).for('update')
       : await lockQuery;

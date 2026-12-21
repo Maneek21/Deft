@@ -1200,6 +1200,7 @@ describe('repeat task assignment vs job retry', () => {
             where: () => q,
             innerJoin: () => q,
             limit: async () => rows(),
+            orderBy: () => q,
             for: async (mode: string) => {
               if (mode === 'update') forUpdateLockCalls += 1;
               return rows();
@@ -1405,6 +1406,7 @@ describe('repeat task assignment vs job retry', () => {
             from: (t: unknown) => { table = t; return q; },
             innerJoin: () => q,
             where: () => q,
+            orderBy: () => q,
             for: async () => (table === schema.tasks ? liveTasks() : []),
             then: (yes: any, no: any) => Promise.resolve(table === schema.tasks ? liveTasks() : []).then(yes, no),
           };
@@ -1620,6 +1622,7 @@ describe('repeat task assignment vs job retry', () => {
             from: () => q,
             innerJoin: () => q,
             where: () => q,
+            orderBy: () => q,
             for: async () => rows(),
             then: (yes: any, no: any) => Promise.resolve(rows()).then(yes, no),
           };
