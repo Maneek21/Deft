@@ -16,11 +16,13 @@ import {
 } from '@deft/db/schema';
 import { docFolderLinks, documents, documentShares, driveMembers, drives } from '@deft/db/documents';
 import { folderIdLinkVisibleSql, highestRoleSql, roleAtLeast, visibleDriveCondition, visibleDriveIdSql, visibleDocumentIdSql, type DocRole } from './document-access.js';
-import { archivePrivateNotesInTx } from './drives-move/archive-private-notes.js';
 import { endDriveAccessOnDepartureInTx } from './drives.js';
 import { lockMembership, recordMembershipChange, recordPrivilege } from './membership-guard.js';
 import { visibleTaskSql } from './task-visibility.js';
 import { closeStoppedAgentWorkInTx, lockAffectedAgentsInTx, STOPPED_WORK_DETAIL, type StoppedAgentWork } from './agent-stopped-work.js';
+import { postgresAppRunApprovalResolver } from './app-run-approval-adapter.js';
+import { getAppRunRuntime } from './app-run-runtime.js';
+import { APP_RUNS_ENABLED } from './env.js';
 import { db } from './db.js';
 import { agentOwnerLeftSql, ownerOnlyAgentUsers, manageAgent, refuseAgentManagement, type AgentManagementResult, type AgentManagementTx, type ManagementActor } from './agent-management.js';
 import { logAuditEvent } from './audit.js';
@@ -164,8 +166,10 @@ export async function rememberDepartedOwnerInTx(tx: AgentManagementTx, orgId: st
 // public room if any of its grants would give more than the owner has.
 async function transferShares(
   tx: AgentManagementTx, { orgId, userId: ownerId }: ManagementActor, oldId: string, userId: string,
-  publicIds: string[], leave: Set<string>, sibling: boolean,
+  publicIds: string[], leave: Set<string>,
 ) {
+  const staysBehind = (drive: { kind: string; holder: string | null }) =>
+    drive.kind === 'personal' && drive.holder === oldId;
   const grants = await tx.select({
     driveId: driveMembers.drive_id, type: driveMembers.principal_type, principal: driveMembers.principal_id,
     role: driveMembers.role, kind: drives.kind, holder: drives.owner_user_id,
@@ -177,10 +181,9 @@ async function transferShares(
     )));
   const memberships: (typeof driveMembers.$inferInsert)[] = [];
   for (const grant of grants) {
-    const personal = grant.kind === 'personal' && grant.holder === oldId;
     if (grant.type === 'space') {
-      if (!roleAtLeast(grant.ownerRole, grant.role) || (personal && sibling)) leave.add(grant.principal);
-    } else if (grant.ownerRole && (!personal || (!sibling && grant.ownerRole === 'full'))) {
+      if (staysBehind(grant) || !roleAtLeast(grant.ownerRole, grant.role)) leave.add(grant.principal);
+    } else if (grant.ownerRole && !staysBehind(grant)) {
       memberships.push({
         org_id: orgId, drive_id: grant.driveId, principal_type: 'user', principal_id: userId,
         role: roleAtLeast(grant.ownerRole, grant.role) ? grant.role : grant.ownerRole,
@@ -201,10 +204,9 @@ async function transferShares(
     )));
   const direct: (typeof documentShares.$inferInsert)[] = [];
   for (const share of shares) {
-    const personal = sibling && share.kind === 'personal' && share.holder === oldId;
     if (share.type === 'space') {
-      if (personal || !roleAtLeast(share.ownerRole, share.role)) leave.add(share.principal);
-    } else if (share.ownerRole && !personal) {
+      if (staysBehind(share) || !roleAtLeast(share.ownerRole, share.role)) leave.add(share.principal);
+    } else if (share.ownerRole && !staysBehind(share)) {
       direct.push({
         org_id: orgId, document_id: share.documentId, principal_type: 'user', principal_id: userId,
         role: share.ownerRole === 'full' || roleAtLeast(share.ownerRole, share.role) ? share.role : share.ownerRole,
@@ -214,12 +216,14 @@ async function transferShares(
   if (direct.length) await tx.insert(documentShares).values(direct);
   if (publicIds.length) {
     const folders = await tx.select({
-      room: docFolderLinks.principal_id, role: docFolderLinks.role,
+      room: docFolderLinks.principal_id, role: docFolderLinks.role, kind: drives.kind, holder: drives.owner_user_id,
       ownerRole: sql<DocRole | null>`(${highestRoleSql(min => sql`(
         ${visibleDriveIdSql(ownerId, orgId, sql`${docFolderLinks.drive_id}`, min)}
         or ${folderIdLinkVisibleSql(ownerId, orgId, sql`${docFolderLinks.folder_id}`, min)})`)})`,
-    }).from(docFolderLinks).where(and(eq(docFolderLinks.org_id, orgId), inArray(docFolderLinks.principal_id, publicIds)));
-    for (const folder of folders) if (!roleAtLeast(folder.ownerRole, folder.role)) leave.add(folder.room);
+    }).from(docFolderLinks).innerJoin(drives, and(eq(drives.id, docFolderLinks.drive_id), eq(drives.org_id, orgId)))
+      .where(and(eq(docFolderLinks.org_id, orgId), eq(docFolderLinks.principal_type, 'space'),
+        inArray(docFolderLinks.principal_id, publicIds)));
+    for (const folder of folders) if (staysBehind(folder) || !roleAtLeast(folder.ownerRole, folder.role)) leave.add(folder.room);
   }
 }
 
@@ -285,7 +289,15 @@ async function takeOverAccount(
     else if (!shared && type === 'public') publicIds.push(seat.space_id);
     else if (!shared) leave.add(seat.space_id);
   }
-  await transferShares(tx, actor, oldId, userId, publicIds, leave, Boolean(sibling));
+  // Decide which drives follow the account before evaluating their shares.
+  // Any personal drive still held by oldId belongs to a sibling or will freeze.
+  if (!sibling) {
+    await tx.update(drives).set({ owner_user_id: userId, updated_at: new Date() }).where(and(
+      eq(drives.org_id, orgId), eq(drives.owner_user_id, oldId), eq(drives.kind, 'personal'), isNull(drives.frozen_at),
+      visibleDriveCondition(ownerId, orgId, 'full'),
+    ));
+  }
+  await transferShares(tx, actor, oldId, userId, publicIds, leave);
   const keep = rooms.filter(({ seat }) => !leave.has(seat.space_id));
   const left = [...leave];
   // Only workspace owners and admins reach here. Both can see every live team.
@@ -312,15 +324,8 @@ async function takeOverAccount(
     await recordMembershipChange(tx, { orgId, targetUserId: oldId, locked, change: { isActive: false } });
     await tx.update(orgMembers).set({ is_active: false }).where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, oldId)));
     await tx.update(users).set({ agent_employee_id: null }).where(eq(users.id, oldId));
-    await archivePrivateNotesInTx(tx, orgId, oldId);
     await tx.update(agentMemory).set({ scope: 'archived' }).where(and(
       eq(agentMemory.org_id, orgId), eq(agentMemory.user_id, oldId), inArray(agentMemory.scope, ['user', 'conversation']),
-    ));
-    // A personal drive follows its owner only when the person taking over
-    // already has full access. The departure helper freezes any left behind.
-    await tx.update(drives).set({ owner_user_id: userId, updated_at: new Date() }).where(and(
-      eq(drives.org_id, orgId), eq(drives.owner_user_id, oldId), eq(drives.kind, 'personal'), isNull(drives.frozen_at),
-      visibleDriveCondition(ownerId, orgId, 'full'),
     ));
     documentLosses.push(...await endDriveAccessOnDepartureInTx(tx, orgId, oldId));
     await tx.delete(documentShares).where(and(eq(documentShares.org_id, orgId), eq(documentShares.principal_type, 'user'), eq(documentShares.principal_id, oldId)));
@@ -329,7 +334,7 @@ async function takeOverAccount(
   // Employee memory can be keyed by employee even on a shared account.
   await tx.update(wikiPages).set({ is_deleted: true, updated_at: new Date() }).where(and(
     eq(wikiPages.org_id, orgId), or(eq(wikiPages.scope, 'user'), and(eq(wikiPages.scope, 'space'), isNull(wikiPages.space_id))),
-    or(and(eq(wikiPages.agent_employee_id, agent.id), isNull(wikiPages.user_id)),
+    or(eq(wikiPages.agent_employee_id, agent.id),
       !sibling ? eq(wikiPages.user_id, oldId) : undefined),
   ));
   return { userId, left, documentLosses, kept: new Set(keep.map(({ seat }) => seat.space_id)) };
@@ -346,6 +351,8 @@ export type TakeOverResult = { taken: false } | { taken: true; name: string; roo
  * which also answers the second of two admins doing this at once.
  */
 export async function takeOverAgent(actor: ManagementActor, employeeId: string): Promise<AgentManagementResult<TakeOverResult>> {
+  // Cold runtime setup uses the pool. Finish it before taking a transaction connection.
+  const approvalResolver = APP_RUNS_ENABLED ? (await getAppRunRuntime()).approvalResolver : postgresAppRunApprovalResolver;
   return manageAgent({ ...actor, retireAccount: true }, employeeId, async (tx, managed): Promise<TakeOverResult> => {
     const [agent] = await tx.select()
       .from(agentEmployees)
@@ -358,7 +365,9 @@ export async function takeOverAgent(actor: ManagementActor, employeeId: string):
 
     const at = new Date();
     await stopAgentsInTx(tx, actor.orgId, [employeeId], at);
-    const stopped = await closeStoppedAgentWorkInTx(tx, { orgId: actor.orgId, employeeId, takeover: true, newOwnerId: actor.userId });
+    const stopped = await closeStoppedAgentWorkInTx(tx, {
+      orgId: actor.orgId, employeeId, takeover: true, newOwnerId: actor.userId, approvalResolver,
+    });
     await tx.update(agentCertificationChallenges).set({
       status: 'cancelled', failure_reason: STOPPED_WORK_DETAIL, completed_at: at, updated_at: at,
     }).where(and(eq(agentCertificationChallenges.org_id, actor.orgId), eq(agentCertificationChallenges.employee_id, employeeId),

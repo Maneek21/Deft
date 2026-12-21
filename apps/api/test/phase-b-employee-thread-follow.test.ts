@@ -602,8 +602,8 @@ describe('BYOA Single-Employee Thread Follow-Up', () => {
 
     test('addressing another person by name lasts until the agent is asked again', () => {
       const names = { participantFirstNames: ['Bob'] };
-      const toBob = { userId: HUMAN_ALICE_ID, content: 'Hey Bob, can you book the room?' };
-      assert.deepEqual(decide([ask, answer], { ...names, content: 'Hey Bob, can you book the room?' }), { followEmployeeId: null, reason: 'directed_to_participant' });
+      const toBob = { userId: HUMAN_ALICE_ID, content: 'Bob, can you book the room?' };
+      assert.deepEqual(decide([ask, answer], { ...names, content: 'Bob, can you book the room?' }), { followEmployeeId: null, reason: 'directed_to_participant' });
       assert.equal(decide([ask, answer, toBob], names).followEmployeeId, null);
       assert.deepEqual(decide([ask, answer, toBob, ask, sentLine], names), { followEmployeeId: STUDIO_EMP_ID, reason: 'single_employee_thread' }, 'the agent was asked again');
     });

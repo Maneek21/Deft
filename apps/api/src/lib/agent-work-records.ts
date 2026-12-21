@@ -1790,12 +1790,6 @@ export async function upsertWorkRecordTool(
       if (existing && ctx.room && !(await sharedWorkSource(ctx, existing.record.anchor_kind, existing.record.anchor_id))) {
         return errorResult('Work record not found');
       }
-      if (
-        existing
-        && (existing.record.owner_kind !== 'employee' || existing.record.owner_id !== ctx.employee_id)
-      ) {
-        return errorResult('Work record is currently owned by another principal; use takeover to transfer ownership.');
-      }
     }
 
     // Re-verify ALL permitted_sources (both previously stored and incoming) against live employee permissions.
@@ -1808,6 +1802,9 @@ export async function upsertWorkRecordTool(
       for (const source of candidateSources) {
         if (!(await sharedWorkSource(ctx, source.kind, source.id))) return errorResult('Work record not found');
       }
+    }
+    if (existing && (existing.record.owner_kind !== 'employee' || existing.record.owner_id !== ctx.employee_id)) {
+      return errorResult('Work record is currently owned by another principal; use takeover to transfer ownership.');
     }
     const { permittedSources: verifiedSources } = await verifyWorkRecordSourceAccess(
       ctx.org_id,

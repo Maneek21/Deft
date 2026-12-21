@@ -241,7 +241,7 @@ export default function HeartbeatsPage() {
               {employee.management?.owner_only && !employee.management.can_manage && (
                 <span className="text-xs text-[var(--outline)]" title={OWNER_ONLY_AGENT_NOTE}>Owner only</span>
               )}
-              {employee.management?.can_manage && employee.daily_action_count > 0 && (
+              {!employee.owner_left && canManageAgent(employee.management) && employee.daily_action_count > 0 && (
                 <button
                   type="button"
                   ref={resetButton}

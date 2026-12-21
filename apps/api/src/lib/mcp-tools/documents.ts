@@ -62,7 +62,7 @@
 //   asker's words count only from a message within those 24 hours, and the
 //   employee closes a finished one with work_item_close. An optional
 //   idempotency_key names the request too (consult O-F2).
-import { workSourceVisibleSql } from './room-reads.js';
+import { conversationRetry, workSourceVisibleSql } from './room-reads.js';
 import { createHash } from 'node:crypto';
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { agentActions, agentEmployees, messages } from '@deft/db/schema';
@@ -81,7 +81,7 @@ import { noteContentJson } from '../legacy-notes.js';
 import { executeAction, executeActionDirect } from '../agent-actions.js';
 import { loadActionRequesterId, MESSAGE_BINDING_WINDOW, requesterActionColumns } from '../agent-action-requester.js';
 import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
-import { holdDocumentToolResponse, storableRef } from '../document-audience.js';
+import { drivesVisibleToAll, holdDocumentToolResponse, storableRef } from '../document-audience.js';
 import { documentsVisibleToAudience, type DeftyAudience } from '../defty-audience.js';
 import { sheetEditOpsJsonSchema } from '../sheet-edit.js';
 import {
@@ -149,9 +149,13 @@ async function readFor(
   const missing = () => tool === 'drive_list'
     ? failure({ code: 'DRIVE_NOT_FOUND', error: 'Drive not found' })
     : failure({ code: 'DOCUMENT_NOT_FOUND', error: 'Document not found' });
-  if (audience && (tool === 'document_get' || tool === 'sheet_read_range') && typeof params.document_id === 'string') {
+  if (audience && tool === 'sheet_read_range' && typeof params.document_id === 'string') {
     const id = params.document_id.trim();
     if (id && !(await documentsVisibleToAudience(audience, [id])).has(id)) return missing();
+  }
+  if (audience?.shared && tool === 'drive_list' && typeof params.drive_id === 'string' && params.drive_id.trim()) {
+    const id = params.drive_id.trim();
+    if (!(await drivesVisibleToAll(orgId, [id], [...audience.readerIds])).has(id)) return missing();
   }
   const name = tool === 'sheet_read_range' ? 'read_sheet_range' : READ_TOOL[tool];
   const response = tool === 'sheet_read_range'
@@ -161,7 +165,7 @@ async function readFor(
     orgId, askerId: audience.askerId, conversationId: audience.conversationId, toolName: name, response, audience,
   })).result : response.result;
   if (audience && isRecord(result)) {
-    if (result.withheld || ['WRONG_DOCUMENT_KIND', 'DOCUMENT_NOT_FOUND', 'DRIVE_NOT_FOUND', 'FOLDER_NOT_FOUND'].includes(String(result.code))) {
+    if (result.withheld || ['DOCUMENT_NOT_FOUND', 'DRIVE_NOT_FOUND'].includes(String(result.code))) {
       return missing();
     }
     // Defty's conversation notices use withheld references. An MCP client
@@ -504,19 +508,20 @@ export async function employeeDocumentCreate(args: unknown, ctx: ToolContext): P
   const params = createParams(args);
   if (typeof params.title !== 'string' || !params.title.trim()) return failure({ error: 'title is required', code: 'VALIDATION_ERROR' });
   const record = isRecord(args) ? args : {};
-  const idempotencyKey = typeof record.idempotency_key === 'string' && record.idempotency_key.trim() ? record.idempotency_key.trim().slice(0, 300) : null;
+  const { idempotencyKey } = conversationRetry(ctx.room,
+    typeof record.idempotency_key === 'string' ? record.idempotency_key.trim().slice(0, 300) : '');
   const requestKey = idempotencyKey
     ? `document-create:${createHash('sha256').update(`${ctx.org_id}\u0000${ctx.employee_id}\u0000${idempotencyKey}`).digest('hex')}`
     : null;
   if (requestKey) {
     const [prior] = await db.select({
       id: agentActions.id, approval_status: agentActions.approval_status, result: agentActions.result, error: agentActions.error,
-      executed_at: agentActions.executed_at,
+      executed_at: agentActions.executed_at, params: agentActions.params,
     }).from(agentActions).where(and(
       eq(agentActions.org_id, ctx.org_id), eq(agentActions.agent_employee_id, ctx.employee_id), eq(agentActions.runtime_request_key, requestKey),
       eq(agentActions.action, CREATE_DOCUMENT_ACTION),
     )).limit(1);
-    if (prior) return createReplay(prior);
+    if (prior) return createReplay(prior, ctx.room?.audience);
   }
   if (actor.stopped) return errorResult(actor.stopped);
   let outcome: Awaited<ReturnType<typeof executeActionDirect>>;
@@ -603,11 +608,27 @@ async function employeeCommentReplay(orgId: string, requestKey: string): Promise
 }
 
 /** A retried employee document_create: the first call's action, by references only. */
-function createReplay(prior: { id: string; approval_status: string; result: unknown; error: string | null; executed_at: Date | null }): ToolResult {
+async function createReplay(
+  prior: { id: string; approval_status: string; result: unknown; error: string | null; executed_at: Date | null; params: unknown },
+  audience?: DeftyAudience,
+): Promise<ToolResult> {
+  const documentId = isRecord(prior.result) ? storableRef(prior.result.document_id) : null;
+  if (audience) {
+    // The room may have gained a reader, or the document may have moved.
+    // Before creation, check the original destination of the pending action.
+    const params = isRecord(prior.params) ? prior.params : {};
+    const parent = storableRef(params.parent_document_id);
+    const drive = storableRef(params.drive_id);
+    const visible = documentId
+      ? (await documentsVisibleToAudience(audience, [documentId])).has(documentId)
+      : prior.approval_status === 'pending'
+        && (!parent || (await documentsVisibleToAudience(audience, [parent])).has(parent))
+        && (!drive || (await drivesVisibleToAll(audience.orgId, [drive], [...audience.readerIds])).has(drive));
+    if (!visible) return errorResult('Document not found');
+  }
   if (prior.approval_status === 'pending') {
     return textResult({ status: 'queued_for_approval', approval_id: prior.id, message: 'The document will be created once a person approves it.' });
   }
-  const documentId = isRecord(prior.result) ? storableRef(prior.result.document_id) : null;
   if (prior.approval_status === 'approved' && prior.executed_at && !prior.error && documentId) {
     return textResult({ created: true, document_id: documentId, url: `/d/${documentId}`, action_id: prior.id, replayed: true });
   }

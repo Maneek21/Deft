@@ -1,3 +1,5 @@
+import { formatMessageTime } from './time';
+
 export type QuotedMessage = {
   userName: string;
   content: string;
@@ -27,6 +29,21 @@ export function isTrustedSystemMessage(metadata: unknown): boolean {
     && !Array.isArray(metadata)
     && (metadata as Record<string, unknown>).kind === 'system_note',
   );
+}
+
+/** The same saved notice is read in different time zones. Older notes keep their fallback wording. */
+export function localDeliveryTime(content: string, metadata: unknown): string {
+  if (!isTrustedSystemMessage(metadata)) return content;
+  const note = metadata as Record<string, unknown>;
+  if (note.delivery_state !== 'limit' || typeof note.delivery_reset_at !== 'string') return content;
+  const phrase = 'after the daily reset';
+  const at = content.lastIndexOf(phrase);
+  if (at < 0) return content;
+  try {
+    return content.slice(0, at) + 'at ' + formatMessageTime(note.delivery_reset_at) + content.slice(at + phrase.length);
+  } catch {
+    return content;
+  }
 }
 
 /**

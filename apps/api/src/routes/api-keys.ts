@@ -7,7 +7,7 @@ import { db } from '../lib/db.js';
 import { agentEmployees, apiKeys } from '@deft/db/schema';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import { requireOrgAdmin } from '../lib/org-admin-guard.js';
-import { manageAgentIfBound, managementFor, ownerOnlyAgentUsers } from '../lib/agent-management.js';
+import { manageAgentIfBound, managementFor, ownerOnlyAgentUsers, requireCurrentOwner } from '../lib/agent-management.js';
 
 export const apiKeyRoutes = new Hono();
 
@@ -170,34 +170,52 @@ apiKeyRoutes.put('/:id', async (c) => {
   const body = parsed.data;
   const boundTo = await keyAgent(user.org_id, keyId);
 
-  const changed = await manageAgentIfBound({ userId: user.id, orgId: user.org_id, requiresOwner: body.is_active === true }, boundTo, (tx) => tx
-    .update(apiKeys)
-    .set({
-      ...(body.name !== undefined ? { name: body.name } : {}),
-      ...(body.permissions !== undefined ? { permissions: body.permissions } : {}),
-      ...(body.rate_limit_per_minute !== undefined ? { rate_limit_per_minute: body.rate_limit_per_minute } : {}),
-      ...(body.rate_limit_per_day !== undefined ? { rate_limit_per_day: body.rate_limit_per_day } : {}),
-      ...(body.is_active !== undefined ? { is_active: body.is_active } : {}),
-      ...(body.expires_at !== undefined ? { expires_at: body.expires_at ? new Date(body.expires_at) : null } : {}),
-    })
-    .where(and(eq(apiKeys.id, keyId), eq(apiKeys.org_id, user.org_id), boundTo ? eq(apiKeys.agent_employee_id, boundTo) : isNull(apiKeys.agent_employee_id)))
-    .returning({
-      id: apiKeys.id,
-      org_id: apiKeys.org_id,
-      agent_employee_id: apiKeys.agent_employee_id,
-      name: apiKeys.name,
-      key_prefix: apiKeys.key_prefix,
-      permissions: apiKeys.permissions,
-      rate_limit_per_minute: apiKeys.rate_limit_per_minute,
-      rate_limit_per_day: apiKeys.rate_limit_per_day,
-      last_used_at: apiKeys.last_used_at,
-      request_count: apiKeys.request_count,
-      is_active: apiKeys.is_active,
-      expires_at: apiKeys.expires_at,
-      created_by: apiKeys.created_by,
-      created_at: apiKeys.created_at,
-      updated_at: apiKeys.updated_at,
-    }));
+  const target = and(eq(apiKeys.id, keyId), eq(apiKeys.org_id, user.org_id),
+    boundTo ? eq(apiKeys.agent_employee_id, boundTo) : isNull(apiKeys.agent_employee_id));
+  const changed = await manageAgentIfBound({
+    userId: user.id, orgId: user.org_id, requiresOwner: body.is_active === true,
+  }, boundTo, async (tx, agent) => {
+    if (agent?.ownerLeft) {
+      const [current] = await tx.select({
+        permissions: apiKeys.permissions, minute: apiKeys.rate_limit_per_minute,
+        day: apiKeys.rate_limit_per_day, expiry: apiKeys.expires_at,
+      }).from(apiKeys).where(target).for('update');
+      if (!current) return [];
+      if (body.permissions?.some(permission => !current.permissions.includes(permission)) ||
+        (body.rate_limit_per_minute !== undefined && body.rate_limit_per_minute > current.minute) ||
+        (body.rate_limit_per_day !== undefined && body.rate_limit_per_day > current.day) ||
+        (current.expiry && body.expires_at !== undefined &&
+          (body.expires_at === null || new Date(body.expires_at) > current.expiry))) requireCurrentOwner(agent);
+    }
+    return tx
+      .update(apiKeys)
+      .set({
+        ...(body.name !== undefined ? { name: body.name } : {}),
+        ...(body.permissions !== undefined ? { permissions: body.permissions } : {}),
+        ...(body.rate_limit_per_minute !== undefined ? { rate_limit_per_minute: body.rate_limit_per_minute } : {}),
+        ...(body.rate_limit_per_day !== undefined ? { rate_limit_per_day: body.rate_limit_per_day } : {}),
+        ...(body.is_active !== undefined ? { is_active: body.is_active } : {}),
+        ...(body.expires_at !== undefined ? { expires_at: body.expires_at ? new Date(body.expires_at) : null } : {}),
+      })
+      .where(target)
+      .returning({
+        id: apiKeys.id,
+        org_id: apiKeys.org_id,
+        agent_employee_id: apiKeys.agent_employee_id,
+        name: apiKeys.name,
+        key_prefix: apiKeys.key_prefix,
+        permissions: apiKeys.permissions,
+        rate_limit_per_minute: apiKeys.rate_limit_per_minute,
+        rate_limit_per_day: apiKeys.rate_limit_per_day,
+        last_used_at: apiKeys.last_used_at,
+        request_count: apiKeys.request_count,
+        is_active: apiKeys.is_active,
+        expires_at: apiKeys.expires_at,
+        created_by: apiKeys.created_by,
+        created_at: apiKeys.created_at,
+        updated_at: apiKeys.updated_at,
+      });
+  });
   if (!changed.ok) return c.json({ error: changed.error, code: changed.code }, changed.status);
   const [updated] = changed.value;
 

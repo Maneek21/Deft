@@ -18,7 +18,7 @@ import { agentEmployees, messages, notifications } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { AGENT_CHANNEL_PROTOCOL_VERSION, AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, issueAgentChannelToken, publishAgentChannelEvent } from '../src/lib/agent-channel.js';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
-import { returnDailyAction } from '../src/lib/agent-daily-limit.js';
+import { returnDailyAction, tellAdminsOfDailyLimit } from '../src/lib/agent-daily-limit.js';
 import { consumeAgentDailyActionBudget } from '../src/lib/agent-tool-policy.js';
 import { refreshDeliveryLines } from '../src/lib/agent-delivery-line.js';
 import { claimUnifiedWorkLease } from '../src/lib/agent-work-lease.js';
@@ -150,6 +150,10 @@ test('asked when its actions for today are used up: the asker is told that, not 
   await setAgent({ daily_action_count: 5 });
   await mention(await say('@robin three names please'));
   assert.deepEqual(await notes(), [LIMIT]);
+  const { rows } = await db.execute(sql`SELECT (metadata->>'delivery_reset_at')::timestamptz =
+    (date_trunc('day', now() AT TIME ZONE 'UTC') + interval '1 day') AT TIME ZONE 'UTC' AS correct
+    FROM messages WHERE org_id = ${org} AND user_id = ${defty} AND NOT is_deleted`);
+  assert.equal(rows[0]?.correct, true);
   const told = await limitNotices();
   assert.deepEqual(told.map((row) => row.user_id).sort(), [owner, admin].sort(), 'the owner and the admin, not the member');
   assert.equal(told[0]!.title, "Robin has reached today's limit");
@@ -161,6 +165,29 @@ test('asked when its actions for today are used up: the asker is told that, not 
   await db.execute(sql`UPDATE notifications SET created_at = created_at - interval '1 day' WHERE org_id = ${org}`);
   await mention(await say('@robin good morning'));
   assert.equal((await limitNotices()).length, 4, 'and again the next day');
+});
+
+test('UTC midnight divides admin notices and first-day counters in the database session time zone', async () => {
+  // Defaults for created_at are session-local, unlike the explicit UTC reset stamp.
+  const midnight = sql`(date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`;
+  await db.execute(sql`UPDATE agent_employees SET daily_action_count = 5, daily_action_reset_at = NULL,
+    created_at = ${midnight} WHERE org_id = ${org} AND id = ${employeeId}`);
+  await mention(await say('@robin first day'));
+  assert.deepEqual(await notes(), [LIMIT]);
+  assert.equal((await limitNotices()).length, 2);
+  await db.execute(sql`UPDATE notifications SET created_at = ${midnight} WHERE org_id = ${org}`);
+  await tellAdminsOfDailyLimit(org, employeeId);
+  assert.equal((await limitNotices()).length, 2, 'midnight belongs to the new day');
+  await db.execute(sql`UPDATE notifications SET created_at = ${midnight} - interval '1 second' WHERE org_id = ${org}`);
+  await tellAdminsOfDailyLimit(org, employeeId);
+  assert.equal((await limitNotices()).length, 4, 'one second before midnight belongs to yesterday');
+  await handleAgentDailyReset();
+  assert.equal(await used(), 5);
+  await db.execute(sql`UPDATE agent_employees SET created_at = ${midnight} - interval '1 second'
+    WHERE org_id = ${org} AND id = ${employeeId}`);
+  await handleAgentDailyReset();
+  assert.equal(await used(), 0);
+  assert.ok(!(await notes()).includes(LIMIT));
 });
 
 test('the limit is reached while it works: the answer it may not send is replaced by one line, and the work waits', async () => {
@@ -196,16 +223,23 @@ test('scheduler catches up once, preserves same-day usage across boots and sched
   await handleAgentDailyReset({} as never); // A delayed or duplicate worker tick.
   assert.equal(await used(), 1);
   const next = await db.execute(sql`SELECT id FROM job_queue WHERE name = 'agent-daily-reset' AND status = 'pending'
-    AND run_at = date_trunc('day', now() AT TIME ZONE 'UTC') + interval '1 day'`);
+    AND run_at = (date_trunc('day', now() AT TIME ZONE 'UTC') + interval '1 day') AT TIME ZONE 'UTC'`);
   assert.equal(next.rows.length, 1);
 });
 
 test('a charge before the midnight worker reaches the row belongs to the new day', async () => {
-  await setAgent({ daily_action_count: 5, daily_action_reset_at: new Date(Date.now() - 86_400_000) });
+  await setAgent({ daily_action_count: 5 });
+  await mention(await say('@robin first'));
+  await mention(await say('@robin second'));
+  assert.deepEqual(await notes(), [LIMIT, LIMIT]);
+  await setAgent({ daily_action_reset_at: new Date(Date.now() - 86_400_000) });
   const charged = await consumeAgentDailyActionBudget(org, employeeId);
   assert.ok(charged.allowed);
   await handleAgentDailyReset({} as never);
   assert.equal(await used(), 1);
+  const waiting = await notes();
+  assert.equal(waiting.length, 2);
+  assert.ok(!waiting.includes(LIMIT), 'the worker updates every held line even after an early charge');
 });
 
 test('questions held overnight go out after the daily reset, and their lines say so', async () => {

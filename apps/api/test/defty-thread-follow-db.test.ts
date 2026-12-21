@@ -4,7 +4,7 @@ import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { and, eq, sql } from 'drizzle-orm';
-import { messages, notifications, orgMembers, orgs, spaces, spaceMembers, users, jobQueue } from '@deft/db/schema';
+import { agentEmployees, messages, notifications, orgMembers, orgs, spaces, spaceMembers, users, jobQueue } from '@deft/db/schema';
 import { db, closeDb } from '../src/lib/db.js';
 import { env } from '../src/lib/env.js';
 import { ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
@@ -38,13 +38,17 @@ before(async () => {
   await db.insert(users).values([
     { id: humanId, email: `${humanId}@example.test`, name: 'Requester', kind: 'human', is_agent: false },
     { id: otherHumanId, email: `${otherHumanId}@example.test`, name: 'Rahul Rao', kind: 'human', is_agent: false },
-    { id: otherAgentId, email: `${otherAgentId}@example.test`, name: 'Build Agent', kind: 'agent', is_agent: true },
+    { id: otherAgentId, email: `${otherAgentId}@example.test`, name: 'Previous Name', kind: 'agent', is_agent: true },
   ]);
   await db.insert(orgMembers).values([
     { org_id: orgId, user_id: humanId, role: 'owner' },
     { org_id: orgId, user_id: otherHumanId, role: 'member' },
     { org_id: orgId, user_id: otherAgentId, role: 'member' },
   ]);
+  await db.insert(agentEmployees).values({
+    org_id: orgId, user_id: otherAgentId, created_by: humanId, name: 'Build Agent', slug: 'build',
+    role: 'custom', system_prompt: 'Test.', is_byoa: true, runtime_kind: 'custom_mcp',
+  });
   deftyId = await ensureDeftyMembership(orgId);
   await setOrgAPIKey(orgId, 'anthropic', 'sk-ant-thread-follow-not-real');
   await db.insert(spaces).values({ id: spaceId, org_id: orgId, name: 'Thread follow', type: 'public', created_by: humanId });
@@ -66,6 +70,7 @@ after(async () => {
     await db.delete(messages).where(eq(messages.org_id, orgId));
     await db.delete(spaceMembers).where(eq(spaceMembers.space_id, spaceId));
     await db.delete(spaces).where(eq(spaces.org_id, orgId));
+    await db.delete(agentEmployees).where(eq(agentEmployees.org_id, orgId));
     await db.delete(orgMembers).where(eq(orgMembers.org_id, orgId));
     await db.delete(orgs).where(eq(orgs.id, orgId));
     await db.delete(users).where(sql`${users.id} IN (${humanId}, ${otherHumanId}, ${otherAgentId})`);
@@ -113,7 +118,8 @@ test('name-addressed reply to another participant does not dispatch', async (t) 
   if (unavailable) return t.skip(unavailable);
   assert.equal((await sendReply(await thread({ humanBefore: true }), 'Rahul, can you pair with me on that tomorrow?')).jobs.length, 0);
   assert.equal((await sendReply(await thread({ humanBefore: true, pending: true }), '<p>rahul: can you pair with me?</p>')).jobs.length, 0);
-  assert.equal((await sendReply(await thread({ agentBefore: true }), 'Build, can you inspect the deploy tomorrow?')).jobs.length, 1);
+  assert.equal((await sendReply(await thread({ agentBefore: true }), 'Build, can you inspect the deploy tomorrow?')).jobs.length, 0);
+  assert.equal((await sendReply(await thread({ agentBefore: true }), 'Previous, can you inspect the deploy tomorrow?')).jobs.length, 1);
 });
 
 test('an answer to Defty still dispatches when another participant is present', async (t) => {

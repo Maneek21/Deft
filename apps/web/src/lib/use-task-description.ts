@@ -10,6 +10,29 @@ import {
   type DescriptionSaveResult, type SavedDescription,
 } from './task-description-save';
 
+async function copyDescription(html: string) {
+  const text = taskDescriptionText(html) || html;
+  if (navigator.clipboard?.writeText) {
+    try { return await navigator.clipboard.writeText(text); } catch { /* Try a selected text field below. */ }
+  }
+  // Clipboard access can be missing on a self-hosted site over HTTP.
+  const previous = document.activeElement;
+  const field = document.createElement('textarea');
+  field.value = text;
+  field.readOnly = true;
+  field.className = 'pointer-events-none fixed left-0 top-0 opacity-0';
+  document.body.appendChild(field);
+  try {
+    field.select();
+    if (document.execCommand('copy')) return;
+  } catch { /* The browser may block both ways of copying. */ }
+  finally {
+    field.remove();
+    if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
+  }
+  throw new Error('Your browser blocked copying. Allow copying and try again.');
+}
+
 const descriptionWaits = (key: string) => `Your description for ${key} is not saved yet. Open the task again to finish it.`;
 
 type OpenDescription = Pick<Options, 'setSaveNotice' | 'onSaved' | 'onGone' | 'reload'> & {
@@ -35,6 +58,14 @@ function descriptionState(session: string | null) {
 function cancelDescriptionSave(writing: ReturnType<typeof descriptionState>) {
   clearTimeout(writing.debounce);
   writing.pending = null;
+}
+
+// Date.parse handles offsets, but discards the precision after milliseconds.
+function compareVersions(a: string, b: string) {
+  const milliseconds = Date.parse(a) - Date.parse(b);
+  if (milliseconds !== 0) return milliseconds;
+  const remainder = (value: string) => (/\.(\d+)/.exec(value)?.[1] ?? '').slice(3).padEnd(6, '0');
+  return Number(remainder(a)) - Number(remainder(b));
 }
 
 function sameWriter(writing: ReturnType<typeof descriptionState>) {
@@ -114,9 +145,11 @@ export function useTaskDescription(options: Options) {
       }
       settleDescriptionDraft(descriptionDraftKey, html, saved?.task ?? base);
       if (saved) writing.base = saved.task;
-      if (!writing.view) return;
-      if (writing.revision === revision) { writing.dirty = false; writing.view.setSaveNotice('Description saved'); }
-      if (saved) writing.view.onSaved(saved.task);
+      if (writing.revision === revision) {
+        writing.dirty = false;
+        writing.view?.setSaveNotice('Description saved');
+      }
+      if (saved) writing.view?.onSaved(saved.task);
     }).catch(error => {
       if (!sameWriter(writing) || writing.refusal) return;
       if (error instanceof DescriptionRefused) {
@@ -132,10 +165,10 @@ export function useTaskDescription(options: Options) {
           toast({
             message: `The description for ${writing.key} (${writing.title}) was not saved. ${error.message}`,
             tone: 'error',
-            action: { label: 'Copy description', run: async () => {
+            action: hasTaskDescription(copy) ? { label: 'Copy description', run: async () => {
               if (!sameWriter(writing)) throw new Error('Sign in again to copy your description.');
-              await navigator.clipboard.writeText(taskDescriptionText(copy) || copy);
-            } },
+              await copyDescription(copy);
+            } } : undefined,
           });
         }
         return;
@@ -188,7 +221,10 @@ export function useTaskDescription(options: Options) {
   const receiveDescription = useRef<(saved: SavedDescription, revision: number) => void>(() => {});
   receiveDescription.current = (saved, revision) => {
     const known = writing.base;
-    if (known && Date.parse(saved.updated_at) < Date.parse(known.updated_at)) {
+    // A conflict response can be newer than the draft's base. Only a newer
+    // read may replace the version the person is deciding whether to keep.
+    if (writing.other && compareVersions(saved.updated_at, writing.other.updated_at) <= 0) return;
+    if (known && compareVersions(saved.updated_at, known.updated_at) < 0) {
       if (!writing.dirty) setDescValue(taskDescriptionHtml(known.description));
       return;
     }
@@ -199,8 +235,10 @@ export function useTaskDescription(options: Options) {
       const draft = keptDescriptionDraft(descriptionDraftKey);
       if (!draft || sameDescription(draft.html, saved.description)) {
         if (draft) dropDescriptionDraft(descriptionDraftKey);
-        if (writing.refusal) setSaveNotice('');
-        writing.refusal = '';
+        if (saved.project_deleted || writing.refusal) {
+          writing.refusal = saved.project_deleted ? 'This project has been deleted.' : '';
+          setSaveNotice(writing.refusal);
+        }
         setDescValue(taskDescriptionHtml(saved.description));
         return;
       }
@@ -209,8 +247,8 @@ export function useTaskDescription(options: Options) {
       writing.html = draft.html;
       setDescValue(draft.html);
       writing.base = draft.base;
-      if (draft.refusal) {
-        writing.refusal = draft.refusal;
+      if (draft.refusal || saved.project_deleted) {
+        writing.refusal = draft.refusal ?? '';
         return recoverDescription(saved);
       }
       if (sameDescription(draft.base.description, saved.description)) {

@@ -31,6 +31,7 @@ import {
   webSessions,
 } from '@deft/db/schema';
 import { env } from '../lib/env.js';
+import { currentAgentOwnerSql } from '../lib/agent-owner-rule.js';
 import { canUserInvokeAgent, isOnlyForItsOwner, readAgentAccessPolicy } from '../lib/agent-access-policy.js';
 import { answersOnly, askForAccess } from '../lib/agent-access-hint.js';
 import { isPersonalProgram } from '../lib/agent-personal-program.js';
@@ -293,6 +294,7 @@ async function afterWorkspaceAccessEnded(
     for (const id of pausedEmployeeIds) await refreshDeliveryLines(orgId, id);
     await finishStoppedAgentWork(stopped);
   }
+  await refreshDeliveryLines(orgId, { userId: memberId });
   const huddlesEnded = await afterCommitStep(async () => {
     const [still] = await db.select({ is_active: orgMembers.is_active }).from(orgMembers)
       .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, memberId))).limit(1);
@@ -885,7 +887,7 @@ memberRoutes.get('/', async (c) => {
       agent_wake_mode: agentEmployees.wake_mode,
       agent_is_active: agentEmployees.is_active,
       agent_runtime_kind: agentEmployees.runtime_kind,
-      agent_creator: agentEmployees.created_by,
+      agent_creator: currentAgentOwnerSql({ orgId: user.org_id, ownerId: agentEmployees.created_by, overrides: agentEmployees.heartbeat_overrides }),
       agent_heartbeat_overrides: agentEmployees.heartbeat_overrides,
       agent_channel_status: agentChannelConnections.status,
       agent_channel_last_seen_at: agentChannelConnections.last_seen_at,
@@ -934,9 +936,7 @@ memberRoutes.get('/', async (c) => {
       .map((member) => [member.id, member.name]));
     // An owner the viewer cannot see may still be an active workspace member.
     const ownerLeft = user.role === 'owner' || user.role === 'admin' ? await agentsWhoseOwnerLeft(user.org_id, members.flatMap((m) =>
-      m.agent_employee_id && m.agent_creator && m.agent_runtime_kind
-        ? [{ id: m.agent_employee_id, created_by: m.agent_creator, runtime_kind: m.agent_runtime_kind }]
-        : [])) : null;
+      m.agent_employee_id ? [{ id: m.agent_employee_id }] : [])) : null;
     const result = members.map(({ agent_employee_id, agent_creator, agent_heartbeat_overrides, agent_channel_status, agent_channel_last_seen_at, agent_connected_as, ...member }, index) => {
       // is_defty is read before a guest's view hides the email address.
       const agentHandleAliases = readAgentHandleAliases(agent_heartbeat_overrides);
@@ -966,7 +966,7 @@ memberRoutes.get('/', async (c) => {
           ...(ownerLeft && { owner_left: ownerLeft.has(agent_employee_id ?? '') }),
           owner_name: peopleNames.get(agent_creator ?? '') ?? null,
         } : {}),
-        ...(isEmployeeAgent && !canInvoke ? { agent_ask_for_access: (ownerAlone ? answersOnly : askForAccess)(peopleNames.get(agent_creator ?? '')) } : {}),
+        ...(isEmployeeAgent && !canInvoke ? { agent_ask_for_access: (ownerAlone && agent_creator ? answersOnly : askForAccess)(peopleNames.get(agent_creator ?? '')) } : {}),
         ...(agentChannelConnected !== undefined ? { agent_channel_connected: agentChannelConnected } : {}),
       };
       if (m.status_expires_at && new Date(m.status_expires_at) < now) {
@@ -1510,8 +1510,8 @@ memberRoutes.post('/invite', async (c) => {
 
       let userId = locked?.account?.id ?? null;
       let generation = locked?.account?.password_version ?? 0;
+      if (locked?.account) await rememberDepartedOwnerInTx(tx, currentUser.org_id, locked.account.id);
       if (locked?.account && locked.membership) {
-        await rememberDepartedOwnerInTx(tx, currentUser.org_id, locked.account.id);
         generation = await recordMembershipChange(tx, { orgId: currentUser.org_id, targetUserId: locked.account.id, locked, change: { isActive: true, role } });
         await tx.update(orgMembers)
           .set({ is_active: true, role })

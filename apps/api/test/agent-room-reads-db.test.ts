@@ -12,7 +12,7 @@
  */
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { sql } from 'drizzle-orm';
 import { nativeMentionRef } from '@deft/shared';
@@ -106,11 +106,12 @@ async function assertReads(label: string, hidden: boolean, over: EntryPoint = 'r
 
 async function assertGuestSafe(label: string, over: EntryPoint = 'rpc', headers: Record<string, string> = {}) {
   await assertReads(label, false, over, headers);
-  const { ROOM_LOOKUP_REFUSAL } = await import('../src/lib/mcp-tools/room-reads.js');
+  const { ROOM_LOOKUP_REFUSAL, ROOM_GUEST_REFUSAL } = await import('../src/lib/mcp-tools/room-reads.js');
   for (const name of REFUSED) {
     const answer = await call(name, {}, over, headers);
     assert.ok(answer.isError, `${label}: ${name} is refused`);
-    assert.equal(answer.text, ROOM_LOOKUP_REFUSAL, `${label}: ${name} says why`);
+    const forMembers = ['team_list', 'module_list', 'capability_list'].includes(name);
+    assert.equal(answer.text, forMembers ? ROOM_GUEST_REFUSAL : ROOM_LOOKUP_REFUSAL, `${label}: ${name} says why`);
   }
   const members = await call('member_list', {}, over, headers);
   assert.ok(!members.text.includes('@room-reads.test'), `${label}: no email address`);
@@ -207,7 +208,7 @@ after(async () => {
   if (!url) return;
   await settle();
   for (const table of [
-    'attachment_derivatives', 'message_attachments', 'files', 'notifications', 'attention_items', 'job_queue', 'agent_cooperative_log', 'agent_mcp_call_audit', 'mcp_tokens', 'space_memory', 'wiki_citations', 'wiki_memory_syncs', 'wiki_pages', 'documents', 'drive_members', 'drives',
+    'attachment_derivatives', 'message_attachments', 'files', 'notifications', 'attention_items', 'job_queue', 'agent_cooperative_log', 'agent_mcp_call_audit', 'mcp_tokens', 'space_memory', 'wiki_citations', 'wiki_memory_syncs', 'wiki_ops_log', 'wiki_pages', 'documents', 'drive_members', 'drives',
     'team_members', 'teams', 'task_activity', 'tasks', 'messages',
   ]) await db.execute(sql`DELETE FROM ${sql.raw(table)} WHERE org_id = ${orgId}`);
   await db.execute(sql`DELETE FROM project_spaces WHERE project_id IN (SELECT id FROM projects WHERE org_id = ${orgId})`);
@@ -410,7 +411,7 @@ test('checking for work: check-ins and work everyone in the room can see come at
   }
 });
 
-test('an agent that fetches its own work keeps what it has claimed, from every room', options, async () => {
+test('unnamed concurrent claims include only work shared by both conversations', options, async () => {
   await fresh();
   const ids: string[] = [];
   for (const room of [guestRoom, ownerDm]) {
@@ -424,8 +425,13 @@ test('an agent that fetches its own work keeps what it has claimed, from every r
   }
   for (const time of ['first', 'second']) {
     const answer = JSON.parse((await call('fetch_unread')).text);
-    assert.deepEqual(answer.pending_actions.map((row: { id: string }) => row.id).sort(), [...ids].sort(), `the ${time} time`);
+    const expected = time === 'first' ? [...ids].sort() : [ids[0]];
+    assert.deepEqual(answer.pending_actions.map((row: { id: string }) => row.id).sort(), expected, `the ${time} time`);
     assert.ok(answer.pending_actions.every((row: { claim_token?: string }) => row.claim_token), 'each one claimed');
+  }
+  for (const tool of ['fetch_unread', 'poll_pending_work']) {
+    const result = await call(tool, {}, 'rpc', { 'X-Deft-Channel-Event': randomUUID() });
+    assert.ok(result.text.includes(ids[0]!) && !result.text.includes(ids[1]!), tool);
   }
   await assertGuestSafe('both in hand');
   const [row] = JSON.parse((await call('fetch_unread')).text).pending_actions;
@@ -666,7 +672,7 @@ for (const [tool, field, hidden] of [
     const ask = (value: string) => call(tool, { [field]: value, ...(tool === 'messages_search' ? { query: word } : {}) });
     const missing = await ask(randomUUID());
     assert.deepEqual(await ask(hidden), missing);
-    if (tool === 'sheet_read_range') assert.deepEqual(await ask(record.visible.document), missing);
+    if (tool === 'sheet_read_range') assert.match((await ask(record.visible.document)).text, /WRONG_DOCUMENT_KIND/);
   });
 }
 
@@ -719,4 +725,443 @@ test('the same plain notice accompanies every held lookup, even with no results'
   await fresh();
   await request({ room: ownerDm });
   assert.deepEqual((await call('member_list')).extra, []);
+});
+
+test('room approvals check the normalized action and references before queueing', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  const propose = (action: string, params: object) => call('request_human_approval', { action, params, summary: 'Please review' });
+  for (const [action, params] of [
+    ['task_update', { task_id: record.hidden.task, patch: { status: 'done' } }],
+    ['add_task_comment', { task_id: record.hidden.task, comment: 'Update' }],
+    ['task_create', { title: 'Follow up', project_id: record.visible.project, subtasks: [{ title: 'A', assignee_id: omar }] }],
+    ['task_create', { title: 'Follow up', source_message_id: record.hidden.message }],
+    ['wiki_update', { page_id: record.hidden.page, patch: { content: 'Updated' } }],
+    ['wiki_create', { title: 'Note', content: 'Body', scope: 'space', space_id: membersRoom }],
+    ['memory_update', { slug: `hidden-page-${run}`, patch: { confidence: 0.7 } }],
+    ['send_message', { target: { space_id: membersRoom }, content: 'Update' }],
+    ['message_post', { space_id: membersRoom, content: 'Update' }],
+  ] as const) {
+    assert.ok((await propose(action, params)).isError, action);
+  }
+  const update = (task_id: string) => propose('task_update', { task_id, patch: { status: 'done' } });
+  assert.deepEqual(await update(record.hidden.task), await update(randomUUID()));
+  assert.equal((await db.execute(sql`SELECT id FROM agent_actions WHERE org_id = ${orgId}`)).rows.length, 0);
+  const shared = await update(record.visible.task);
+  assert.equal(shared.isError, false, shared.text);
+});
+
+test('a public page keeps its private origin out of shared memory results', options, async () => {
+  await fresh();
+  const message = await say(ownerDm, maya, word);
+  await db.execute(sql`UPDATE wiki_pages SET origin_space_id = ${ownerDm}, origin_message_id = ${message}
+    WHERE org_id = ${orgId} AND id = ${record.hidden.page}`);
+  try {
+    await request({ room: samDm });
+    for (const tool of ['platform_context', 'memory_recall']) {
+      const result = await call(tool, tool === 'memory_recall' ? { query: word, limit: 25 } : {});
+      assert.ok(result.text.includes(marker('page', 'hidden')), tool);
+      assert.ok(!result.text.includes(ownerDm) && !result.text.includes(message), tool);
+    }
+  } finally {
+    await db.execute(sql`UPDATE wiki_pages SET origin_space_id = NULL, origin_message_id = NULL WHERE id = ${record.hidden.page}`);
+  }
+});
+
+test('wiki metadata cannot supply or replace an employee note origin', options, async () => {
+  await fresh();
+  const { executeWikiCreate, executeWikiUpdate } = await import('../src/lib/mcp-tools/wiki-create.js');
+  const ctx = { org_id: orgId, employee_id: employeeId, employee_slug: `claude-${run}`, trust_level: 'standard' as const };
+  const title = `Note ${run}`, metadata = { memory_origin: { task_id: record.visible.task }, other: 'kept' };
+  const created = await executeWikiCreate({ caller_employee_slug: ctx.employee_slug, title, scope: 'user', content: 'Details', metadata }, ctx, { skipReceipt: true });
+  assert.ok(!created.isError, created.content[0]?.text);
+  const [page] = (await db.execute(sql`SELECT id, metadata FROM wiki_pages WHERE org_id = ${orgId} AND title = ${title}`)).rows as any[];
+  assert.equal(page.metadata.memory_origin, undefined);
+  assert.equal(page.metadata.other, 'kept');
+  const origin = { task_id: record.hidden.task };
+  await db.execute(sql`UPDATE wiki_pages SET metadata = ${JSON.stringify({ memory_origin: origin })}::jsonb WHERE id = ${page.id}`);
+  const edited = await executeWikiUpdate({ caller_employee_slug: ctx.employee_slug, page_id: page.id, patch: { metadata } }, ctx, { skipReceipt: true });
+  assert.ok(!edited.isError, edited.content[0]?.text);
+  const [stored] = (await db.execute(sql`SELECT metadata FROM wiki_pages WHERE id = ${page.id}`)).rows as any[];
+  assert.deepEqual(stored.metadata.memory_origin, origin);
+  assert.equal(stored.metadata.other, 'kept');
+});
+
+test('deleted tasks do not authorize waiting work', options, async () => {
+  await fresh();
+  const { loadRoomReads, workSourceVisibleSql } = await import('../src/lib/mcp-tools/room-reads.js');
+  await request({ room: guestRoom });
+  const room = await loadRoomReads({ org_id: orgId, employee_id: employeeId });
+  const id = randomUUID();
+  await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, action, params, approval_tier, approval_status)
+    VALUES (${id}, ${orgId}, ${agent}, ${employeeId}, 'task_assigned', ${JSON.stringify({ task_id: record.visible.task })}::jsonb, 'auto', 'pending')`);
+  const visible = async () => (await db.execute(sql`SELECT id FROM agent_actions WHERE id = ${id} AND ${workSourceVisibleSql({ room })}`)).rows.length;
+  assert.equal(await visible(), 1);
+  try {
+    await db.execute(sql`UPDATE tasks SET is_deleted = true WHERE id = ${record.visible.task}`);
+    assert.equal(await visible(), 0);
+  } finally {
+    await db.execute(sql`UPDATE tasks SET is_deleted = false WHERE id = ${record.visible.task}`);
+  }
+});
+
+test('thread and unread answers hide former authors and ignore replies from other rooms', options, async () => {
+  await fresh();
+  const parent = await say(openRoom, omar, `former-author-${run}`);
+  const other = await say(membersRoom, omar, `different-room-${run}`);
+  await db.execute(sql`UPDATE messages SET parent_id = ${parent} WHERE id = ${other}`);
+  await request({ room: guestRoom });
+  for (const tool of ['thread_fetch', 'fetch_unread']) {
+    const { text } = await call(tool, tool === 'thread_fetch' ? { parent_message_id: parent } : {});
+    assert.ok(text.includes(parent) && text.includes('Someone'), tool);
+    assert.ok(!text.includes(omar) && !text.includes(marker('person', 'hidden')) && !text.includes(other), tool);
+  }
+});
+
+test('visible documents and folders give useful guidance about kind and location', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  const id = randomUUID();
+  await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, kind, content_json, created_by)
+    VALUES (${id}, ${orgId}, ${record.visible.drive}, 'Prices', 'spreadsheet', '{"type":"doc","content":[]}', ${maya})`);
+  assert.match((await call('document_get', { document_id: id })).text, /sheet_read_range/);
+  const folder_id = randomUUID();
+  const list = async (drive_id: string) => (await call('drive_list', { drive_id, folder_id })).text;
+  assert.match(await list(record.visible.drive), /FOLDER_NOT_FOUND/);
+  assert.equal(await list(record.hidden.drive), await list(randomUUID()));
+});
+
+test('owner messages retain normal document and posting targets', options, async () => {
+  await fresh();
+  await request({ room: ownerDm });
+  const { roomWriteRefusal } = await import('../src/lib/mcp-tools/room-writes.js');
+  const { loadRoomReads } = await import('../src/lib/mcp-tools/room-reads.js');
+  const ctx = { org_id: orgId, employee_id: employeeId, employee_slug: `claude-${run}`, trust_level: 'standard' as const };
+  const room = await loadRoomReads(ctx);
+  assert.equal(room?.lookups, 'all');
+  for (const [name, args] of [
+    ['document_create', { title: 'Notes' }], ['document_send', { target: { user_id: sam } }],
+    ['message_post', { space_id: samDm, content: 'Hello' }],
+  ] as const) assert.equal(await roomWriteRefusal(name, args, { ...ctx, room }), null, name);
+});
+
+test('a shared document chooses the sole suitable drive or names only available choices', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  const { roomWriteRefusal } = await import('../src/lib/mcp-tools/room-writes.js');
+  const { loadRoomReads } = await import('../src/lib/mcp-tools/room-reads.js');
+  const ctx = { org_id: orgId, employee_id: employeeId, employee_slug: `claude-${run}`, trust_level: 'standard' as const };
+  const room = await loadRoomReads(ctx);
+  const args: Record<string, unknown> = { title: 'Draft' };
+  const second = randomUUID();
+  try {
+    await db.execute(sql`UPDATE drive_members SET role = 'edit' WHERE org_id = ${orgId} AND principal_id = ${agent}`);
+    assert.equal(await roomWriteRefusal('document_create', args, { ...ctx, room }), null);
+    assert.equal(args.drive_id, record.visible.drive);
+    await db.execute(sql`INSERT INTO drives (id, org_id, name, kind, created_by) VALUES (${second}, ${orgId}, 'Reports', 'private', ${maya})`);
+    await db.execute(sql`INSERT INTO drive_members (id,org_id,drive_id,principal_type,principal_id,role)
+      SELECT gen_random_uuid()::text, org_id, ${second}, principal_type, principal_id, role FROM drive_members WHERE drive_id = ${record.visible.drive}`);
+    const choice = await roomWriteRefusal('document_create', {}, { ...ctx, room });
+    assert.ok(choice?.includes('Reports') && choice.includes('visible drive') && !choice.includes('hidden drive'));
+  } finally {
+    await db.execute(sql`DELETE FROM drive_members WHERE drive_id = ${second}`);
+    await db.execute(sql`DELETE FROM drives WHERE id = ${second}`);
+    await db.execute(sql`UPDATE drive_members SET role = 'view' WHERE org_id = ${orgId} AND principal_id = ${agent}`);
+  }
+});
+
+test('drive and mention limits count only visible candidates', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  await db.execute(sql`INSERT INTO drives (id, org_id, name, kind, created_by)
+    SELECT gen_random_uuid()::text, ${orgId}, 'A private drive ' || n, 'private', ${maya} FROM generate_series(1, 101) n`);
+  await db.execute(sql`INSERT INTO drive_members (id,org_id,drive_id,principal_type,principal_id,role)
+    SELECT gen_random_uuid()::text, org_id, id, 'user', ${agent}, 'view' FROM drives WHERE org_id = ${orgId} AND name LIKE 'A private drive %'`);
+  const list = JSON.parse((await call('drive_list')).text);
+  assert.equal(list.truncated, false);
+  assert.deepEqual(list.drives.map((drive: { id: string }) => drive.id), [record.visible.drive]);
+  await db.execute(sql`INSERT INTO tasks (id, org_id, project_id, number, title, created_by)
+    SELECT gen_random_uuid()::text, ${orgId}, ${record.hidden.project}, n, ${word}, ${maya} FROM generate_series(100, 108) n`);
+  await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, content_json, created_by)
+    SELECT gen_random_uuid()::text, ${orgId}, ${record.hidden.drive}, ${word}, '{"type":"doc","content":[]}', ${maya} FROM generate_series(1, 9)`);
+  const result = await call('native_mentions_search', { query: word });
+  assert.ok(result.text.includes(record.visible.task) && result.text.includes(record.visible.document), result.text);
+});
+
+test('unreadable work sources are checked before ownership', options, async () => {
+  await fresh();
+  const { upsertWorkRecord } = await import('../src/lib/agent-work-records.js');
+  const input = { work_record_id: randomUUID(), anchor_kind: 'space' as const, anchor_id: openRoom, goal: 'Report' };
+  await upsertWorkRecord({ ...input, org_id: orgId, owner_kind: 'human', owner_id: maya,
+    log_employee_id: employeeId, permitted_sources: [{ kind: 'space', id: membersRoom }] });
+  await request({ room: guestRoom });
+  const answer = await call('work_record_upsert', input);
+  assert.equal(answer.text, 'Work record not found');
+});
+
+test('memory retries are local to the origin, including concurrent saves and length checks', options, async () => {
+  await fresh();
+  const idempotency_key = randomUUID();
+  const save = (body: string) => call('memory_write', { title: 'Saved idea', type: 'fact', body, idempotency_key });
+  await request({ room: ownerDm });
+  const first = JSON.parse((await save('Personal note')).text);
+  await db.execute(sql`UPDATE wiki_pages SET content = repeat('a', 500010) WHERE id = ${first.page_id}`);
+  await fresh();
+  await request({ room: guestRoom });
+  const long = await save('a'.repeat(500001));
+  assert.match(long.text, /Page is too long/);
+  const results = await Promise.all([save('Shared note'), save('Shared note')]);
+  for (const result of results) assert.equal(result.isError, false, result.text);
+  const [a, b] = results.map(result => JSON.parse(result.text));
+  assert.notEqual(a.page_id, first.page_id);
+  assert.equal(a.page_id, b.page_id);
+  assert.notEqual(a.replayed, b.replayed);
+});
+
+test('progress and attention respect the readers of the request', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  await request({ task: record.hidden.task, state: 'accepted' });
+  const { ROOM_LOOKUP_REFUSAL } = await import('../src/lib/mcp-tools/room-reads.js');
+  const attention = await call('mention_attention_acknowledge', { attention_id: randomUUID() });
+  assert.equal(attention.text, ROOM_LOOKUP_REFUSAL);
+  for (const task_id of [record.hidden.task, randomUUID()]) {
+    const progress = await call('record_progress', { task_id, summary: 'In progress', idempotency_key: randomUUID() });
+    assert.equal(progress.text, 'Task not found');
+  }
+});
+
+test('housekeeping skips reader lookups while targeted calls still check the room', options, async t => {
+  await fresh();
+  await request({ room: guestRoom });
+  const { default: pg } = await import('pg');
+  const original = pg.Client.prototype.query;
+  let count = 0, audienceChecks = 0;
+  pg.Client.prototype.query = function (this: InstanceType<typeof pg.Client>, ...args: any[]) {
+    const statement = String(args[0]?.text ?? args[0]);
+    if (statement !== 'SET jit = off') count++;
+    if (statement.includes(' AS project_scopes')) audienceChecks++;
+    return Reflect.apply(original, this, args);
+  } as typeof original;
+  try {
+    const checks: Record<string, number> = {};
+    for (const [tool, args] of [
+      ['ping_alive', {}], ['record_conversation_turn', { summary: 'Reading a question' }],
+      ['member_list', {}], ['task_create', { title: 'Follow up', project_id: record.visible.project }],
+    ] as const) {
+      count = audienceChecks = 0;
+      const result = await call(tool, args);
+      assert.equal(result.isError, false, result.text);
+      checks[tool] = audienceChecks;
+      t.diagnostic(`${tool} issued ${count} statements, ${audienceChecks} reader queries`);
+    }
+    assert.deepEqual(checks, { ping_alive: 0, record_conversation_turn: 0, member_list: 1, task_create: 1 });
+  } finally {
+    pg.Client.prototype.query = original;
+  }
+});
+
+test('migrated notes use current document access and errors omit the reader notice', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  const missing = await call('document_get', { document_id: randomUUID() });
+  assert.ok(missing.isError);
+  assert.deepEqual(missing.extra, []);
+  for (const side of ['visible', 'hidden'] as const) {
+    const oldId = randomUUID();
+    try {
+      await db.execute(sql`INSERT INTO note_document_map (id, org_id, source_type, source_id, target_type, target_id)
+        VALUES (${randomUUID()}, ${orgId}, 'note', ${oldId}, 'document', ${record[side].document})`);
+      const migrated = await call('document_get', { document_id: oldId });
+      assert.equal(migrated.isError, side === 'hidden');
+      if (side === 'hidden') assert.deepEqual(migrated, missing);
+      else {
+        const doc = JSON.parse(migrated.text);
+        assert.equal(doc.id, record.visible.document);
+        assert.ok(doc.title.includes(marker('document', 'visible')));
+      }
+    } finally {
+      await db.execute(sql`DELETE FROM note_document_map WHERE org_id = ${orgId} AND source_id = ${oldId}`);
+    }
+  }
+});
+
+test('resolved message destinations must be readable even beside a visible target', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  const target = { space_id: guestRoom };
+  const params = { target, content: 'Hello', resolved_space_id: membersRoom };
+  const { roomWriteRefusal } = await import('../src/lib/mcp-tools/room-writes.js');
+  const { loadRoomReads } = await import('../src/lib/mcp-tools/room-reads.js');
+  const ctx = { org_id: orgId, employee_id: employeeId, employee_slug: `claude-${run}`, trust_level: 'standard' as const };
+  assert.equal(await roomWriteRefusal('send_message', params, { ...ctx, room: await loadRoomReads(ctx) }), 'Room not found');
+  const answer = await call('request_human_approval', { action: 'send_message', summary: 'Post here', params });
+  assert.equal(answer.isError, false, answer.text);
+  const [queued] = (await db.execute(sql`SELECT params FROM agent_actions WHERE org_id = ${orgId} AND id = ${JSON.parse(answer.text).action_id}`)).rows;
+  assert.ok(queued);
+  assert.deepEqual((queued.params as typeof params).target, target);
+  assert.ok(!JSON.stringify(queued.params).includes(membersRoom));
+});
+
+test('document creation retries stay in the conversation and recheck the created document', options, async () => {
+  await fresh();
+  const { REQUEST_HEADER } = await import('../src/lib/mcp-tools/room-reads.js');
+  const key = randomUUID();
+  const create = async (drive_id: string, event?: string) => {
+    const answer = await call('document_create', { title: 'Draft', drive_id, idempotency_key: key }, 'rpc', event ? { [REQUEST_HEADER]: event } : {});
+    assert.equal(answer.isError, false, answer.text);
+    return JSON.parse(answer.text);
+  };
+  const original = await create(record.hidden.drive);
+  assert.ok(original.approval_id, 'the conservative employee queues document creation');
+  const oldKey = createHash('sha256').update([orgId, employeeId, key].join('\u0000')).digest('hex');
+  const [stored] = (await db.execute(sql`SELECT runtime_request_key FROM agent_actions WHERE org_id = ${orgId} AND id = ${original.approval_id}`)).rows;
+  assert.equal(stored?.runtime_request_key, `document-create:${oldKey}`);
+  const owner = await request({ room: ownerDm });
+  const guest = await request({ room: guestRoom });
+  const privateDraft = await create(record.hidden.drive, owner);
+  const shared = await create(record.visible.drive, guest);
+  assert.ok(shared.approval_id && privateDraft.approval_id);
+  assert.notEqual(privateDraft.approval_id, shared.approval_id);
+  assert.notEqual(original.approval_id, privateDraft.approval_id);
+  assert.deepEqual(await create(record.visible.drive, guest), shared);
+  // The document was approved, then moved away from the shared drive.
+  await db.execute(sql`UPDATE agent_actions SET approval_status = 'approved', approved_at = now(), executed_at = now(), error = NULL,
+    result = ${JSON.stringify({ document_id: record.visible.document })}::jsonb WHERE org_id = ${orgId} AND id = ${shared.approval_id}`);
+  const replay = await create(record.visible.drive, guest);
+  assert.equal(replay.document_id, record.visible.document);
+  assert.equal(replay.replayed, true);
+  try {
+    await db.execute(sql`UPDATE documents SET drive_id = ${record.hidden.drive} WHERE id = ${record.visible.document}`);
+    const hidden = await call('document_create', { title: 'Draft', drive_id: record.visible.drive, idempotency_key: key },
+      'rpc', { [REQUEST_HEADER]: guest });
+    assert.ok(hidden.isError && !hidden.text.includes(record.visible.document) && !hidden.text.includes(shared.approval_id));
+  } finally {
+    await db.execute(sql`UPDATE documents SET drive_id = ${record.visible.drive} WHERE id = ${record.visible.document}`);
+  }
+});
+
+test('document send retries follow the current conversation and its readable source', options, async () => {
+  await fresh();
+  const { REQUEST_HEADER } = await import('../src/lib/mcp-tools/room-reads.js');
+  const key = randomUUID();
+  const source = await say(ownerDm, maya, 'Write the report');
+  const send = (source_message_id: string, event?: string) => call('document_send', {
+    source_message_id, filename: 'report.txt', mime_type: 'text/plain', content: 'Report', idempotency_key: key,
+  }, 'rpc', event ? { [REQUEST_HEADER]: event } : {});
+  const first = await send(source);
+  assert.equal(first.isError, false, first.text);
+  const original = JSON.parse(first.text);
+  assert.equal(original.preview.idempotency_key, key);
+  assert.equal(JSON.parse((await send(source)).text).action_id, original.action_id);
+  const owner = await request({ room: ownerDm });
+  const guest = await request({ room: guestRoom });
+  const privateSend = await send(source, owner);
+  assert.equal(privateSend.isError, false, privateSend.text);
+  const shared = await send(record.visible.message, guest);
+  assert.equal(shared.isError, false, shared.text);
+  assert.notEqual(JSON.parse(privateSend.text).action_id, original.action_id);
+  assert.notEqual(JSON.parse(privateSend.text).action_id, JSON.parse(shared.text).action_id);
+  const replay = JSON.parse((await send(record.visible.message, guest)).text);
+  assert.equal(replay.action_id, JSON.parse(shared.text).action_id);
+  assert.equal(replay.idempotent, true);
+  assert.equal(replay.preview.idempotency_key, key);
+  assert.ok((await send(source, guest)).isError);
+});
+
+test('guest app discovery explains the guest restriction', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  const reply = await call('platform_context');
+  assert.equal(JSON.parse(reply.text).module_discovery.message, 'Not available in a conversation with a guest.');
+});
+
+test('unnamed note retries match the same readers only, in either request order', options, async () => {
+  const key = randomUUID();
+  const save = async () => {
+    const result = await call('memory_write', { title: 'Shared summary', type: 'fact', body: 'Record the meeting', idempotency_key: key });
+    assert.equal(result.isError, false, result.text);
+    return JSON.parse(result.text);
+  };
+  await fresh();
+  await request({ room: ownerDm });
+  await request({ room: guestRoom });
+  const first = await save();
+  assert.equal(first.replayed, false);
+  await fresh();
+  await request({ room: guestRoom });
+  await request({ room: ownerDm });
+  const retry = await save();
+  assert.equal(retry.replayed, true);
+  assert.equal(retry.page_id, first.page_id);
+  // An exact retry is allowed even though an unknown origin still excludes
+  // the note from ordinary shared lookups.
+  assert.ok(!(await call('memory_list')).text.includes(first.page_id));
+  await fresh();
+  await request({ room: samDm });
+  await request({ room: membersRoom });
+  const [other, repeated] = await Promise.all([save(), save()]);
+  assert.notEqual(other.page_id, first.page_id);
+  assert.equal(repeated.page_id, other.page_id);
+  assert.notEqual(repeated.replayed, other.replayed);
+});
+
+test('owner sends still check their source and explicit document locations', options, async () => {
+  await fresh();
+  await request({ room: ownerDm });
+  const { roomWriteRefusal } = await import('../src/lib/mcp-tools/room-writes.js');
+  const { loadRoomReads } = await import('../src/lib/mcp-tools/room-reads.js');
+  const who = { org_id: orgId, employee_id: employeeId, employee_slug: `claude-${run}`, trust_level: 'standard' as const };
+  const ctx = { ...who, room: await loadRoomReads(who) };
+  const source_message_id = await say(samDm, sam, 'Private question');
+  for (const tool of ['message_post', 'send_message', 'document_send']) {
+    assert.equal(await roomWriteRefusal(tool, { source_message_id, space_id: samDm }, ctx), 'Source message not found', tool);
+    assert.equal(await roomWriteRefusal(tool, { source_message_id: record.visible.message, space_id: samDm }, ctx), null);
+  }
+  const drive_id = randomUUID(), parent_document_id = randomUUID();
+  await db.execute(sql`INSERT INTO drives (id, org_id, name, kind, created_by) VALUES (${drive_id}, ${orgId}, 'Sam only', 'private', ${sam})`);
+  for (const user of [sam, agent]) {
+    await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
+      VALUES (${randomUUID()}, ${orgId}, ${drive_id}, 'user', ${user}, 'edit')`);
+  }
+  await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, content_json, created_by)
+    VALUES (${parent_document_id}, ${orgId}, ${drive_id}, 'Private', '{"type":"doc","content":[]}', ${sam})`);
+  assert.equal(await roomWriteRefusal('document_create', { drive_id }, ctx), 'Drive not found');
+  assert.equal(await roomWriteRefusal('document_create', { parent_document_id }, ctx), 'Document not found');
+  assert.equal(await roomWriteRefusal('document_create', { title: 'Draft' }, ctx), null);
+});
+
+test('ambiguous assignees name only the matches every reader can see', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  try {
+    await db.execute(sql`UPDATE users SET name = ${`Gail ${word}`} WHERE id = ${gail}`);
+    for (const [tool, args] of [
+      ['task_create', { title: 'Follow up', project_id: record.visible.project, assignee_name: word }],
+      ['task_update', { task_id: record.visible.task, patch: { assignee_name: word } }],
+    ] as const) {
+      const answer = await call(tool, args);
+      assert.ok(answer.isError && answer.text.includes('Gail') && answer.text.includes('Maya'), answer.text);
+      assert.ok(!answer.text.includes('Omar'));
+    }
+  } finally {
+    await db.execute(sql`UPDATE users SET name = 'Gail' WHERE id = ${gail}`);
+  }
+});
+
+test('team room sends suggest a permitted way to reply privately', options, async () => {
+  await fresh();
+  await request({ room: membersRoom });
+  const target = { user_id: sam };
+  for (const tool of ['send_message', 'document_send']) {
+    const answer = await call(tool, { target, content: 'Hello', source_message_id: record.visible.message });
+    assert.ok(answer.isError && answer.text.includes('reply here') && answer.text.includes('direct message with my owner'), answer.text);
+  }
+});
+
+test('missing shared drive access explains how to allow document creation', options, async () => {
+  await fresh();
+  await request({ room: membersRoom });
+  const answer = await call('document_create', { title: 'Notes' });
+  assert.ok(answer.isError && answer.text.includes('edit access') && answer.text.includes('shared drive'), answer.text);
 });

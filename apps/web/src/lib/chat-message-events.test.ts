@@ -88,6 +88,15 @@ test('only a matching reply removal moves the latest time backwards or clears th
   assert.equal(cleared[0]?.latest_reply_at, null);
 });
 
+test('replaying a removal cannot add back replies deleted before a newer history read', () => {
+  const latest = '2026-11-10T10:05:00.000Z';
+  const fetched = [row('a', 1, { reply_count: 1, latest_reply_at: latest })];
+  const removal: MessageEvent = { type: 'thread_updated', parent_id: 'a', reply_count: 2,
+    latest_reply_at: latest, removed_reply_at: '2026-11-10T10:02:00.000Z' };
+  assert.equal(replayMessageEvents(fetched, [removal]), fetched);
+  assert.equal(applyMessageEvent([row('a', 1, { reply_count: 3, latest_reply_at: latest })], removal)[0]?.reply_count, 2);
+});
+
 test('R4 finding 2: Alice reacted during the outage (fetched), Bob reacts live during the read: both stay', () => {
   const reads = new ConversationReads<MessageEvent>();
   const ticket = reads.begin();

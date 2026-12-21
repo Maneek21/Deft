@@ -52,6 +52,13 @@ const VALID_WIKI_TYPES = new Set([
 ]);
 const VALID_SCOPES = new Set(['org', 'space', 'user']);
 
+// Only memory_write assigns an employee note's origin. An update merges
+// other keys into the stored object without changing this field.
+function callerMetadata(metadata: Record<string, unknown> | null | undefined) {
+  const { memory_origin: _origin, ...rest } = metadata ?? {};
+  return rest;
+}
+
 export type WikiCreateArgs = {
   caller_employee_slug: string;
   title: string;
@@ -342,7 +349,7 @@ export async function executeWikiCreate(
       if (createAccessCheckedHook) await createAccessCheckedHook(tx);
 
       const metadata = {
-        ...(args.metadata && typeof args.metadata === 'object' ? args.metadata : {}),
+        ...callerMetadata(args.metadata),
         created_via: 'wiki_create',
         source_message_id: args.source_message_id ?? null,
         source_space_id: sourceSpaceId,
@@ -916,7 +923,7 @@ export async function executeWikiUpdate(
       if (patch.metadata && typeof patch.metadata === 'object') {
         update.metadata = {
           ...((existingPage.metadata as Record<string, unknown> | null) ?? {}),
-          ...patch.metadata,
+          ...callerMetadata(patch.metadata),
           updated_via: 'wiki_update',
         };
         changedFields.push('metadata');

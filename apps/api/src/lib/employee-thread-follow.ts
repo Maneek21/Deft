@@ -1,13 +1,15 @@
 import { and, desc, eq, inArray, ne, not, or } from 'drizzle-orm';
 import { agentEmployees, messages, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from './db.js';
-import { DEFTY_EMAIL, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
+import { DEFTY_EMAIL, DEFTY_NAME, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { isPostMessagesOnly } from './agent-posting-only.js';
 import { canActorInvokeEmployee, type AgentAccessEmployeeShape } from './agent-access-policy.js';
 import { isAgentThreadFollowEnabled } from './agent-rollout-flags.js';
 import { conversationText, plainHandles } from './conversation-text.js';
+import { peopleViewer } from './people-visibility.js';
+import { personVisibleSql } from './people-visibility-sql.js';
 import { isAgentSilentNotice } from './message-notice.js';
-import { GROUP_FOLLOW_MS, isDeftNoticeSql, openingName, participantNames, threadMentions, threadRecipients, THREAD_TURN_LIMIT } from './thread-turns.js';
+import { GROUP_FOLLOW_MS, isDeftNoticeSql, isSimpleThanks, openingName, participantNames, threadMentions, threadRecipients, THREAD_TURN_LIMIT } from './thread-turns.js';
 
 const THREAD_FOLLOW_SPACE_TYPES = new Set(['public', 'private', 'group_dm']);
 const STRUCTURED_MENTION_RE = /<@[^<>]+>/u;
@@ -23,6 +25,7 @@ export type EmployeeThreadFollowReason =
   | 'directed_to_participant'
   | 'directed_away'
   | 'expired'
+  | 'acknowledgement'
   | 'no_employee_in_thread'
   | 'mixed_agents'
   | 'employee_unavailable'
@@ -67,6 +70,8 @@ type FollowUp = {
   /** Chronological (oldest -> newest) prior messages in the thread (root + prior replies). */
   priorMessages: ThreadPriorMessage[];
   now?: Date;
+  participantAgents?: ThreadEmployeeRecord[];
+  deftyParticipated?: boolean;
   /** Visible participants other than the writer. */
   participantFirstNames?: string[];
 };
@@ -162,15 +167,41 @@ export function decideEmployeeThreadFollow(
  * - The agent must be active, may answer, and still see the conversation.
  */
 function decideFollowUp(input: FollowUp): EmployeeThreadFollowDecision {
+  if (isSimpleThanks(input.content)) return { followEmployeeId: null, reason: 'acknowledgement' };
   const newestFirst = input.priorMessages.filter((message) => !message.isNotice).reverse();
   const speakers = new Set(newestFirst.filter((turn) => turn.isDefty || turn.isAgentUser || turn.employee).map((turn) => turn.userId));
-  const involved = newestFirst.findIndex((turn) => turn.asked?.length || speakers.has(turn.userId));
-  const latest = newestFirst[involved];
+  // Recognize every participating agent by its current name, including a
+  // different one from the last speaker. A plain name can also start the
+  // next turn while that agent is still preparing its answer.
+  const agents = input.participantAgents ?? newestFirst.flatMap(turn => turn.employee ? [turn.employee] : turn.asked ?? []);
+  const defty = input.deftyParticipated || newestFirst.some(turn => turn.isDefty);
+  const target = (name: string | null) => {
+    if (!name) return undefined;
+    if (defty && name === DEFTY_NAME.toLowerCase()) return { isDefty: true };
+    const matches = agents.filter(agent => !agent.isDeleted && agent.name?.trim().split(/\s+/)[0]?.toLowerCase() === name);
+    return matches.length ? { asked: [...new Map(matches.map(agent => [agent.id, agent])).values()] } : undefined;
+  };
+  const name = openingName(input.content);
+  const direct = target(name);
+  let latest: ThreadPriorMessage | undefined;
+  let involved = 0;
+  for (const turn of newestFirst) {
+    if (turn.asked?.length || speakers.has(turn.userId)) {
+      latest = turn;
+      break;
+    }
+    const named = target(openingName(turn.content ?? ''));
+    if (named && !turn.directed && !hasExplicitChatMention({ content: turn.content ?? '' })) {
+      latest = { ...turn, ...named };
+      break;
+    }
+    involved++;
+  }
+  if (direct) latest = { userId: input.actorUserId, ...direct };
   if (!latest || latest.isDefty) return { followEmployeeId: null, reason: 'no_employee_in_thread' };
   if ((latest.asked?.length ?? 0) > 1) return { followEmployeeId: null, reason: 'mixed_agents' };
   const agent = latest.asked?.[0] ?? latest.employee;
   if (!agent) return { followEmployeeId: null, reason: 'employee_unavailable' };
-  const name = openingName(input.content);
   const agentName = agent.name?.trim().split(/\s+/)[0]?.toLowerCase();
   const names = new Set(input.participantFirstNames?.map(person => person.toLowerCase()));
   if (name && name !== agentName && names.has(name)) {
@@ -184,21 +215,18 @@ function decideFollowUp(input: FollowUp): EmployeeThreadFollowDecision {
   // Work backwards to the last change of addressee. A second person
   // answering a human is not a continuation of that human’s question.
   if (!name || name !== agentName) {
-    let last = latest;
+    // The original asker may still add detail while an answer is pending.
+    const awaitingReply = latest.asked?.length && latest.userId === input.actorUserId;
     for (const turn of newestFirst.slice(0, involved)) {
       const content = turn.content ?? '';
       const addressed = openingName(content);
-      if (turn.directed || hasExplicitChatMention({ content }) || turn.userId !== input.actorUserId) {
+      if (turn.directed || hasExplicitChatMention({ content }) || (turn.userId !== input.actorUserId && !awaitingReply)) {
         return { followEmployeeId: null, reason: 'directed_away' };
-      }
-      if (addressed && addressed === agentName) {
-        last = turn;
-        break;
       }
       if (addressed && names.has(addressed)) return { followEmployeeId: null, reason: 'directed_away' };
     }
     const group = newestFirst.some(turn => turn.userId !== input.actorUserId && !speakers.has(turn.userId));
-    if (group && last.createdAt && (input.now?.getTime() ?? Date.now()) - last.createdAt.getTime() > GROUP_FOLLOW_MS) {
+    if (group && latest.createdAt && (input.now?.getTime() ?? Date.now()) - latest.createdAt.getTime() > GROUP_FOLLOW_MS) {
       return { followEmployeeId: null, reason: 'expired' };
     }
   }
@@ -286,7 +314,7 @@ export async function resolveEmployeeThreadFollowTarget(
     return { followEmployeeId: null, reason: 'no_employee_in_thread' };
   }
   const participants = [...threadRows.map((row) => row.userId), ...Array.from(mentionsOf.values()).flatMap(value => value.userIds)];
-  const { deftyUserIds: deftyEmployeeUserIds, employees } = await loadThreadAgents(params.orgId, participants);
+  const { deftyUserIds: deftyEmployeeUserIds, employees } = await loadThreadAgents(params.orgId, params.actorUserId, participants);
 
   if (!employees.size) return { followEmployeeId: null, reason: 'no_employee_in_thread' };
 
@@ -334,6 +362,8 @@ export async function resolveEmployeeThreadFollowTarget(
     mentionedUserIds: params.mentionedUserIds,
     notice: params.notice,
     priorMessages,
+    participantAgents: [...employeeByUserId.values()],
+    deftyParticipated: deftyEmployeeUserIds.size > 0,
     participantFirstNames: await participantNames(params.orgId, params.actorUserId,
       [params.content, ...threadRows.map(row => row.content)], participants, db),
   });
@@ -354,7 +384,7 @@ export async function commentFollowUserId(params: {
   if (!isAgentThreadFollowEnabled() || hasExplicitChatMention({ content: text })) return null;
   const mentionsOf = earlier.map((comment) => [...threadMentions(comment.text).userIds, ...(comment.askedUserIds ?? [])]);
   if (!(await isPerson(actorUserId))) return null;
-  const { deftyUserIds, employees } = await loadThreadAgents(orgId, [...earlier.map((comment) => comment.userId), ...mentionsOf.flat()]);
+  const { deftyUserIds, employees } = await loadThreadAgents(orgId, actorUserId, [...earlier.map((comment) => comment.userId), ...mentionsOf.flat()]);
   if (employees.size === 0) return null;
   const records = new Map(Array.from(employees, ([userId, agent]) => [userId, agent.record]));
   const turns = earlier.map((comment, index): ThreadPriorMessage => ({
@@ -369,7 +399,7 @@ export async function commentFollowUserId(params: {
   await markLastAsk(orgId, turns, (turn) => mentionsOf[Number(turn.id)]!, employees, records);
   const participants = [...earlier.map(comment => comment.userId), ...mentionsOf.flat()];
   const { followEmployeeId } = decideFollowUp({
-    actorUserId, content: text, priorMessages: turns,
+    actorUserId, content: text, priorMessages: turns, participantAgents: [...records.values()],
     participantFirstNames: await participantNames(orgId, actorUserId, [text, ...earlier.map(comment => comment.text)], participants, db),
   });
   return Array.from(records.values()).find((record) => record.id === followEmployeeId)?.userId ?? null;
@@ -387,10 +417,12 @@ async function isPerson(userId: string): Promise<boolean> {
 type ThreadAgent = { record: ThreadEmployeeRecord; access: Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'> & { id: string } };
 
 /** The agents among `userIds`: Defty's users apart, the rest by user id. Whether each sees the conversation is the caller's to say. */
-async function loadThreadAgents(orgId: string, userIds: readonly string[]): Promise<{ deftyUserIds: Set<string>; employees: Map<string, ThreadAgent> }> {
+async function loadThreadAgents(orgId: string, actorUserId: string, userIds: readonly string[]): Promise<{ deftyUserIds: Set<string>; employees: Map<string, ThreadAgent> }> {
   const deftyUserIds = new Set<string>();
   const employees = new Map<string, ThreadAgent>();
-  const rows = userIds.length === 0 ? [] : await db
+  if (!userIds.length) return { deftyUserIds, employees };
+  const viewer = await peopleViewer(orgId, actorUserId);
+  const rows = await db
     .select({
       id: agentEmployees.id,
       name: agentEmployees.name,
@@ -404,7 +436,8 @@ async function loadThreadAgents(orgId: string, userIds: readonly string[]): Prom
       project_ids: agentEmployees.project_ids,
     })
     .from(agentEmployees)
-    .where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployees.user_id, [...new Set(userIds)])));
+    .where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployees.user_id, [...new Set(userIds)]),
+      personVisibleSql(viewer, agentEmployees.user_id)));
   for (const row of rows) {
     if (!row.user_id) continue;
     if (row.runtime_kind === DEFTY_SYSTEM_RUNTIME_KIND) {

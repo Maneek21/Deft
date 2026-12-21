@@ -12,6 +12,7 @@ import { agentChannelConnections, agentEmployees, orgMembers, users } from '@def
 import { canActorInvokeEmployee, isOnlyForItsOwner, type AgentAccessEmployeeShape } from './agent-access-policy.js';
 import { isPersonalProgram } from './agent-personal-program.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
+import { currentAgentOwnerSql, eligibleAgentOwner, ownerLeftMarker } from './agent-owner-rule.js';
 import { db } from './db.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import type { AgentTaskDispatchResult } from './dispatch-agent-task.js';
@@ -32,7 +33,8 @@ async function onlyForTheirOwners(orgId: string, employeeIds: string[]): Promise
     project_ids: agentEmployees.project_ids, connected_as: agentChannelConnections.metadata,
   }).from(agentEmployees)
     .leftJoin(agentChannelConnections, and(eq(agentChannelConnections.agent_employee_id, agentEmployees.id), eq(agentChannelConnections.org_id, orgId)))
-    .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_deleted, false), inArray(agentEmployees.id, employeeIds)));
+    .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_deleted, false), inArray(agentEmployees.id, employeeIds),
+      sql`${currentAgentOwnerSql({ orgId, ownerId: agentEmployees.created_by, overrides: agentEmployees.heartbeat_overrides })} is not null`));
   return new Set(rows.flatMap((row) => isOnlyForItsOwner(row, isPersonalProgram(row.connected_as)) ? [row.id] : []));
 }
 
@@ -45,12 +47,11 @@ export async function accessHints(viewer: PeopleViewer, agents: readonly Agent[]
   }
   const ownerIds = [...new Set(refused.flatMap((agent) => agent.created_by ? [agent.created_by] : []))];
   const owners = ownerIds.length === 0 ? [] : await db.select({ id: users.id, name: users.name }).from(users)
-    .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, viewer.orgId), eq(orgMembers.is_active, true)))
-    .where(and(inArray(users.id, ownerIds), eq(users.kind, 'human'), inArray(orgMembers.role, ['owner', 'admin', 'member']),
-      personVisibleSql(viewer, users.id)));
+    .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eligibleAgentOwner(viewer.orgId)))
+    .where(and(inArray(users.id, ownerIds), eq(users.kind, 'human'), personVisibleSql(viewer, users.id)));
   const names = new Map(owners.map((owner) => [owner.id, owner.name]));
   const ownersAlone = await onlyForTheirOwners(viewer.orgId, refused.map((agent) => agent.id));
-  return new Map(refused.map((agent) => [agent.id, (ownersAlone.has(agent.id) ? answersOnly : askForAccess)(names.get(agent.created_by ?? ''))]));
+  return new Map(refused.map((agent) => [agent.id, (ownersAlone.has(agent.id) ? answersOnly : askForAccess)(ownerLeftMarker(agent.heartbeat_overrides) ? null : names.get(agent.created_by ?? ''))]));
 }
 
 export function agentAccessLine(name: string, hint: string): string {
@@ -68,15 +69,18 @@ export async function agentAccessNotice(orgId: string, senderId: string, agentUs
   try {
     const viewer = await peopleViewer(orgId, senderId);
     const agents = await db.select({
-      id: agentEmployees.id, user_id: agentEmployees.user_id, name: agentEmployees.name, created_by: agentEmployees.created_by,
+      id: agentEmployees.id, is_active: agentEmployees.is_active, user_id: agentEmployees.user_id, name: agentEmployees.name, created_by: agentEmployees.created_by,
       heartbeat_overrides: agentEmployees.heartbeat_overrides, project_ids: agentEmployees.project_ids,
     }).from(agentEmployees).where(and(
       eq(agentEmployees.org_id, orgId), inArray(agentEmployees.user_id, ids),
-      eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false), ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND),
+      eq(agentEmployees.is_deleted, false), ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND),
       personVisibleSql(viewer, agentEmployees.user_id),
     ));
-    const hints = await accessHints(viewer, agents);
+    const active = agents.filter(agent => agent.is_active);
+    const activeUsers = new Set(active.map(agent => agent.user_id));
+    const hints = await accessHints(viewer, active);
     const lines = agents.flatMap((agent) => {
+      if (!agent.is_active) return activeUsers.has(agent.user_id) ? [] : [`${agent.name} is paused.`];
       const hint = hints.get(agent.id);
       if (hint === undefined) return [];
       return [agentAccessLine(agent.name, hint)];
@@ -140,6 +144,7 @@ export async function taskDispatchNotice(
       .where(and(eq(users.id, assigneeUserId), personVisibleSql(viewer, users.id))).limit(1);
     if (agent?.name) name = agent.name;
   } catch { /* The assignment stands. Keep the general wording if visibility could not be checked. */ }
+  if (result.reason === 'paused') return notice(`${name} is paused.`);
   if (result.reason === 'project_not_allowed') return notice(`${name} won’t work on this task. It has no access to this project.`);
   if (result.reason === 'posting_only') return notice(`${name} won’t work on this task. It only posts messages.`);
   return notice(`${name} could not be told about this task. Try again.`);

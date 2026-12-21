@@ -834,7 +834,7 @@ export default function AgentSettingsPage() {
                   trustLevel={drawerEmp.trust_level}
                   canEdit={canEditTrust && canManageAgent(drawerEmp.management)}
                   busy={employeeTrustBusy}
-                  onUpgrade={() => setConfirmAutonomous(true)}
+                  onUpgrade={drawerEmp.owner_left ? undefined : () => setConfirmAutonomous(true)}
                   onLower={lowerEmployeeTrust}
                 />
                 <button

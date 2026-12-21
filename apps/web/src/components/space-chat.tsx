@@ -126,7 +126,7 @@ import {
 import { stripHtml } from '@/lib/strip-html';
 import { messageTaskText } from '@/lib/message-task-text';
 import { resolveNativeReference } from '@/lib/native-mentions';
-import { isTrustedSystemMessage, serializeQuotedMessage } from '@/lib/message-presentation';
+import { isTrustedSystemMessage, localDeliveryTime, serializeQuotedMessage } from '@/lib/message-presentation';
 import { noteEmployeeIds, oneToOneDmAgent, settledAgentNotes, type NoteRoom, type NoteRoomMember } from '@/lib/settled-agent-note';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { NativeMention } from '@/lib/editor/native-mention-extension';
@@ -1883,7 +1883,7 @@ export function SpaceChat({
                     >
                       {settledNote
                         ? <span className="message-content">{settledNote}</span>
-                        : renderContent(displayContentForMessage(msg), broadcasts, false)}
+                        : renderContent(localDeliveryTime(displayContentForMessage(msg), msgMeta), broadcasts, false)}
                     </span>
                   </div>
                 )}

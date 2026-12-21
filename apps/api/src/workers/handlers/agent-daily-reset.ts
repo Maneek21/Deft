@@ -24,7 +24,18 @@ export async function handleAgentDailyReset(_job?: JobData): Promise<void> {
       SET daily_action_count = 0, daily_cost_cents = 0, daily_action_reset_at = clock_timestamp() AT TIME ZONE 'UTC'
       FROM previous WHERE agent.id = previous.id AND agent.org_id = previous.org_id
       RETURNING agent.id, agent.org_id, previous.held
-    ) SELECT id, org_id AS "orgId" FROM reset WHERE held`);
+    ) SELECT id, org_id AS "orgId" FROM reset WHERE held
+    UNION
+    -- A charge can advance the counter before this job locks it. Find its
+    -- remaining notices independently, without resetting the new day's usage.
+    SELECT agent.id, agent.org_id FROM agent_employees agent WHERE EXISTS (
+      SELECT 1 FROM agent_channel_events event
+      JOIN messages line ON line.id = 'agent-line:' || event.id AND line.org_id = event.org_id
+      WHERE event.org_id = agent.org_id AND event.agent_employee_id = agent.id
+        AND event.kind = 'message.created'
+        AND event.status IN ('pending', 'delivered', 'running', 'acknowledged', 'approval_pending')
+        AND NOT line.is_deleted AND line.metadata->>'delivery_state' = 'limit'
+    )`);
 
   // What waited for the reset goes out again; the lines under those questions say so.
   for (const agent of held) await refreshDeliveryLines(agent.orgId, agent.id);

@@ -333,6 +333,7 @@ export function startContextEmbedding(params: Pick<RetrieveContextParams, 'query
  * removed it before. Nothing of it leaves retrieveContext.
  */
 type AudienceCheck = {
+  readonly readers?: DeftyAudience;
   readonly condition: SQL;
   readonly permitted: Set<string>;
   /** orgPageEveryReaderSeesCondition: a filter on every wiki and decision read. */
@@ -382,8 +383,8 @@ async function runWikiQuery(
 ) {
   const permitted = audienceColumn(audience);
   const retrievalScope = wikiRetrievalScopeCondition(org_id, space_id, include_org, readers);
-  const guardedSpaceId = user_id ? guardedSpaceIdSql(user_id, wikiPages.space_id, org_id) : wikiPages.space_id;
-  const guardedOriginSpaceId = user_id ? guardedSpaceIdSql(user_id, wikiPages.origin_space_id, org_id) : wikiPages.origin_space_id;
+  const guardedSpaceId = user_id ? guardedSpaceIdSql(user_id, wikiPages.space_id, org_id, audience.readers) : wikiPages.space_id;
+  const guardedOriginSpaceId = user_id ? guardedSpaceIdSql(user_id, wikiPages.origin_space_id, org_id, audience.readers) : wikiPages.origin_space_id;
   const guardedOriginMessageId = user_id
     ? guardedOriginMessageIdSql(
       user_id,
@@ -391,6 +392,7 @@ async function runWikiQuery(
       wikiPages.origin_space_id,
       wikiPages.space_id,
       org_id,
+      audience.readers,
     )
     : wikiPages.origin_message_id;
 
@@ -751,8 +753,8 @@ async function fetchWikiIlike(
     scope: wikiPages.scope,
     confidence: wikiPages.confidence,
     type: wikiPages.type,
-    space_id: user_id ? guardedSpaceIdSql(user_id, wikiPages.space_id, org_id) : wikiPages.space_id,
-    origin_space_id: user_id ? guardedSpaceIdSql(user_id, wikiPages.origin_space_id, org_id) : wikiPages.origin_space_id,
+    space_id: user_id ? guardedSpaceIdSql(user_id, wikiPages.space_id, org_id, audience.readers) : wikiPages.space_id,
+    origin_space_id: user_id ? guardedSpaceIdSql(user_id, wikiPages.origin_space_id, org_id, audience.readers) : wikiPages.origin_space_id,
     origin_message_id: user_id
       ? guardedOriginMessageIdSql(
         user_id,
@@ -760,6 +762,7 @@ async function fetchWikiIlike(
         wikiPages.origin_space_id,
         wikiPages.space_id,
         org_id,
+        audience.readers,
       )
       : wikiPages.origin_message_id,
     created_via: wikiPages.created_via,
@@ -1383,6 +1386,7 @@ export async function retrieveContextWithDiagnostics(
   // paths together, including callers that only provide a conversation id.
   // Read with each wiki and decision row (AudienceCheck), applied at the merge.
   const audience: AudienceCheck = {
+    readers: org_readers,
     condition: retrievedWikiAudienceCondition(org_id, user_id, space_id ?? conversation_id, agent_employee_id) ?? sql`true`,
     permitted: new Set<string>(),
     // A company page or decision comes back only when everyone who reads the

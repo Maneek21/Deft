@@ -16,6 +16,7 @@
  * agent says. An agent can repeat something it learned earlier in another
  * room (docs/agent-bridge.md tells the owner so).
  */
+import { createHash } from 'node:crypto';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { agentActions, agentChannelEvents, agentEmployees } from '@deft/db/schema';
 import { db } from '../db.js';
@@ -26,7 +27,8 @@ import { combineAudiences, roomAudienceForSpaces } from './cited-message.js';
 import type { RoomReads, ToolContext } from './types.js';
 
 /** What a refused lookup answers while others read the request being worked on. */
-export const ROOM_LOOKUP_REFUSAL = "This lookup works only when you're answering your owner's direct message and nothing else.";
+export const ROOM_LOOKUP_REFUSAL = 'Only available in a direct message with your owner.';
+export const ROOM_GUEST_REFUSAL = 'Not available in a conversation with a guest.';
 export const ROOM_READ_NOTICE = 'This answer uses only what everyone in this conversation can see.';
 
 /**
@@ -42,6 +44,9 @@ export const ROOM_READ_NOTICE = 'This answer uses only what everyone in this con
  * fails for one that has none), and one without a place is refused like `direct`.
  */
 export const READ_TOOL_PLACES: Readonly<Record<string, 'held' | 'members' | 'direct' | 'work'>> = {
+  app_private_resource_read: 'direct',
+  app_private_resource_search: 'direct',
+  app_private_resource_cite: 'direct',
   platform_context: 'held',
   memory_recall: 'held',
   memory_list: 'held',
@@ -93,7 +98,7 @@ export const READ_TOOL_PLACES: Readonly<Record<string, 'held' | 'members' | 'dir
   renew_work_lease: 'work',
   cancel_work_lease: 'work',
   ping_alive: 'work',
-  mention_attention_acknowledge: 'work',
+  mention_attention_acknowledge: 'direct',
 };
 
 /** Writes can return the old value or a proposed change. Check the target
@@ -109,8 +114,8 @@ export const WRITE_TOOL_PLACES: typeof READ_TOOL_PLACES = {
   module_record_update: 'members', module_record_archive: 'members',
   module_record_task_link: 'members', module_record_task_unlink: 'members',
   delegation_self_report: 'work', record_conversation_turn: 'work',
-  record_decision: 'work', record_outcome: 'work', record_progress: 'work',
-  record_reasoning_step: 'work', record_action_attempt: 'work', request_human_approval: 'work',
+  record_decision: 'work', record_outcome: 'work', record_progress: 'held',
+  record_reasoning_step: 'work', record_action_attempt: 'work', request_human_approval: 'held',
   request_external_decision: 'direct', report_external_outcome: 'direct',
 };
 
@@ -118,7 +123,22 @@ export const WRITE_TOOL_PLACES: typeof READ_TOOL_PLACES = {
 export function roomLookupRefusal(toolName: string, room: RoomReads | undefined): string | null {
   if (!room || room.lookups === 'all') return null;
   const place = READ_TOOL_PLACES[toolName] ?? WRITE_TOOL_PLACES[toolName] ?? 'direct';
-  return place === 'held' || place === 'work' || (place === 'members' && room.lookups === 'members') ? null : ROOM_LOOKUP_REFUSAL;
+  if (place === 'members') return room.lookups === 'members' ? null : ROOM_GUEST_REFUSAL;
+  return place === 'direct' ? ROOM_LOOKUP_REFUSAL : null;
+}
+
+// A retry belongs to the conversation, across deliveries. With no single
+// request, identify the combined readers without storing their names or ids.
+export function conversationRetry(room: RoomReads | undefined, key: string) {
+  const request = room?.request;
+  const originSpaceId = request?.space_id ?? null;
+  const origin = room && !request
+    ? { reader_set: createHash('sha256').update(JSON.stringify([...room.audience.readerIds].sort())).digest('hex') }
+    : request && !originSpaceId ? { task_id: request.task_id, document_id: request.document_id } : {};
+  const idempotencyKey = room && key
+    ? createHash('sha256').update(JSON.stringify([originSpaceId, origin, key])).digest('hex')
+    : key;
+  return { originSpaceId, origin, idempotencyKey };
 }
 
 /** The header a connection sends to say which request its calls are for. The model does not set it. */
@@ -191,7 +211,7 @@ export async function loadRoomReads(ctx: Caller): Promise<RoomReads | undefined>
 
 /**
  * Which of the agent's waiting work it is offered while it works on a
- * request: what it has in hand already, work from a room, or on a task, every
+ * request: its single identified claim, work from a room or on a task every
  * reader can see, and its check-ins. The rest is not claimed and comes back
  * once the request is done.
  */
@@ -199,11 +219,11 @@ export function workForRoomSql(ctx: Pick<ToolContext, 'room'>): SQL {
   const audience = sharedAudience(ctx.room?.audience);
   if (!audience) return sql`true`;
   return sql`(${agentActions.action} = 'heartbeat_tick'
-    OR EXISTS (SELECT 1 FROM agent_channel_events own_work
+    OR ${ctx.room?.request ? sql`EXISTS (SELECT 1 FROM agent_channel_events own_work
       WHERE own_work.org_id = ${agentActions.org_id} AND own_work.agent_employee_id = ${agentActions.agent_employee_id} AND ${requestInHandSql('own_work')}
-        AND ${ctx.room?.request ? sql`own_work.id = ${ctx.room.request.id}` : sql`true`}
+        AND own_work.id = ${ctx.room.request.id}
         AND (own_work.id = ${agentActions.channel_event_id} OR own_work.payload->>'pending_action_id' = ${agentActions.id}
-          OR (own_work.source_kind = 'message' AND own_work.source_id = ${agentActions.message_id})))
+          OR (own_work.source_kind = 'message' AND own_work.source_id = ${agentActions.message_id})))` : sql`false`}
     OR ${workSourceVisibleSql(ctx)})`;
 }
 
@@ -212,7 +232,7 @@ export function workSourceVisibleSql(ctx: Pick<ToolContext, 'room'>): SQL {
   const audience = sharedAudience(ctx.room?.audience);
   if (!audience) return sql`true`;
   return sql`(EXISTS (SELECT 1 FROM messages work_message WHERE work_message.id = ${agentActions.message_id} AND work_message.org_id = ${agentActions.org_id}
-      AND ${roomReadableByAudienceSql(audience, sql.raw('work_message.space_id'), sql.raw('work_message.org_id'))})
+      AND NOT work_message.is_deleted AND ${roomReadableByAudienceSql(audience, sql.raw('work_message.space_id'), sql.raw('work_message.org_id'))})
     OR (${agentActions.message_id} IS NULL AND EXISTS (SELECT 1 FROM tasks work_task WHERE work_task.id = ${agentActions.params}->>'task_id' AND work_task.org_id = ${agentActions.org_id}
-      AND ${taskVisibleToAudienceSql(audience, taskAliasColumns('work_task'))})))`;
+      AND NOT work_task.is_deleted AND ${taskVisibleToAudienceSql(audience, taskAliasColumns('work_task'))})))`;
 }

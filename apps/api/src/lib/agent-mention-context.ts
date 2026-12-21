@@ -1,4 +1,4 @@
-import { and, eq, ne, or } from 'drizzle-orm';
+import { and, eq, ne } from 'drizzle-orm';
 import { agentEmployees, orgMembers, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { canActorInvokeEmployee } from './agent-access-policy.js';
@@ -18,6 +18,7 @@ export async function loadOrgMentionCollisionContext(orgId: string, actorUserId:
       .select({
         id: agentEmployees.id,
         userId: agentEmployees.user_id,
+        isActive: agentEmployees.is_active,
         createdBy: agentEmployees.created_by,
         name: agentEmployees.name,
         slug: agentEmployees.slug,
@@ -27,8 +28,6 @@ export async function loadOrgMentionCollisionContext(orgId: string, actorUserId:
       .innerJoin(users, eq(agentEmployees.user_id, users.id))
       .where(and(
         eq(agentEmployees.org_id, orgId),
-        // A paused agent still reserves its owner's handle. Dispatch checks activity.
-        or(eq(agentEmployees.is_active, true), eq(agentEmployees.created_by, actorUserId)),
         eq(agentEmployees.is_deleted, false),
         ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND),
         employeeNotPostingOnlyCondition(),
@@ -64,6 +63,9 @@ export async function loadOrgMentionCollisionContext(orgId: string, actorUserId:
     const mayUse = await canActorInvokeEmployee(orgId, {
       id: agent.id, created_by: agent.createdBy, heartbeat_overrides: agent.heartbeatOverrides,
     }, actorUserId);
+    // A paused agent still answers to its handle for everyone allowed to
+    // use it. Delivery can then explain why it cannot answer right now.
+    if (agent.isActive === false && !mayUse) continue;
     activeEmployees.push({ ...identity, mayUse });
   }
   const competingHumanNames = humanNames.map((human) => human.name);

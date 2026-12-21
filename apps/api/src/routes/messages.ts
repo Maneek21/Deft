@@ -507,7 +507,7 @@ messageRoutes.post('/:spaceId', async (c) => {
         return c.json({ error: 'Parent message not found', code: 'NOT_FOUND' }, 404);
       }
       parsed.data.parent_id = await threadRootId(parentMsg.id, user.org_id);
-      reply = directReply(parentMsg, parsed.data.parent_id, parsed.data.content);
+      reply = directReply(parentMsg, parsed.data.parent_id, parsed.data.content, user.id);
     }
 
     // Normalize plain @defty / @deft / @agent and plain agent-employee aliases
@@ -971,9 +971,16 @@ messageRoutes.delete('/:id', async (c) => {
   }
 
   // An agent's proposal that hangs on this message closes with it: nobody could see it any more.
-  const closedProposals = await db.transaction(async (tx) => {
-    await tx.update(messages).set({ is_deleted: true }).where(eq(messages.id, messageId));
-    return closeDeletedMessageProposalsInTx(tx, user.org_id, messageId);
+  const { deleted, closedProposals } = await db.transaction(async (tx) => {
+    const [deleted] = await tx.update(messages)
+      .set({ is_deleted: true })
+      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id)))
+      .returning({
+        parent_id: messages.parent_id,
+        // Match getReplyStats exactly, without parsing a zone-less date in the server's local time.
+        removed_reply_at: sql<string>`to_char(${messages.created_at}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+      });
+    return { deleted, closedProposals: await closeDeletedMessageProposalsInTx(tx, user.org_id, messageId) };
   });
   await finishLostRoomCancellations(user.org_id, closedProposals);
   await refreshDeliveryLines(user.org_id, { questionId: messageId });
@@ -984,7 +991,7 @@ messageRoutes.delete('/:id', async (c) => {
     if (deleted?.parent_id) {
       const stats = (await getReplyStats([deleted.parent_id])).get(deleted.parent_id);
       io.to(`space:${existing.space_id}`).emit('thread:updated', {
-        parent_id: deleted.parent_id, removed_reply_at: deleted.created_at,
+        parent_id: deleted.parent_id, removed_reply_at: deleted.removed_reply_at,
         reply_count: stats?.reply_count ?? 0, latest_reply_at: stats?.latest_reply_at ?? null,
       });
     }

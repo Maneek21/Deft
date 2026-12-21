@@ -5,7 +5,7 @@ import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { DEFTY_EMAIL, DEFTY_NAME } from './defty-identity.js';
 import { isAgentSilentNotice } from './message-notice.js';
 import { conversationText, plainHandles } from './conversation-text.js';
-import { GROUP_FOLLOW_MS, isDeftNoticeSql, openingName, participantNames, threadMentions, threadRecipients, THREAD_TURN_LIMIT } from './thread-turns.js';
+import { GROUP_FOLLOW_MS, isDeftNoticeSql, isSimpleThanks, openingName, participantNames, threadMentions, threadRecipients, THREAD_TURN_LIMIT } from './thread-turns.js';
 
 const PENDING_WINDOW_MS = 30 * 60 * 1000;
 const THREAD_SPACE_TYPES = new Set(['public', 'private', 'group_dm']);
@@ -67,7 +67,7 @@ export async function shouldFollowThread(
   dependencies: Partial<ThreadFollowDependencies> = {},
 ): Promise<boolean> {
   if (!input.parentId || !THREAD_SPACE_TYPES.has(input.spaceType) || input.mentionsHuman) return false;
-  if (isAgentSilentNotice(input.notice) || input.followedByAgent) return false;
+  if (isAgentSilentNotice(input.notice) || input.followedByAgent || isSimpleThanks(input.content)) return false;
   const context = await (dependencies.loadContext ?? loadThreadFollowContext)(input);
   if (!context || !context.authorIsHuman || context.deftyUserId === input.authorId) return false;
   // A reply addressed to a different employee, an unconnected `@handle`,
@@ -129,7 +129,7 @@ export async function loadThreadFollowContext(
   if (!recent.some(turn => turn.userId === defty.id || asked(turn))) return null;
   const participantFirstNames = await participantNames(input.orgId, input.authorId,
     [input.content, ...recent.map(turn => turn.content)],
-    recent.flatMap(turn => [turn.userId, ...recipients.get(turn.id)!.userIds]), executor);
+    recent.flatMap(turn => [turn.userId, ...recipients.get(turn.id)!.userIds]), executor, true);
   const group = recent.some(turn => turn.kind === 'human' && !turn.isAgent && turn.userId !== input.authorId);
   const deftyName = DEFTY_NAME.toLowerCase();
   const pendingMessage = recent.find((turn) => turn.userId === defty.id
@@ -156,7 +156,7 @@ export async function loadThreadFollowContext(
       break;
     }
     if (askedDefty || name === deftyName) {
-      if (!otherPersonSpoke) latest = { userId: defty.id, createdAt: turn.createdAt };
+      if (!otherPersonSpoke || turn.userId === input.authorId) latest = { userId: defty.id, createdAt: turn.createdAt };
       break;
     }
     if (turn.userId !== input.authorId) otherPersonSpoke = true;

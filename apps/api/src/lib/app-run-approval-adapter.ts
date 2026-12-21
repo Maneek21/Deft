@@ -330,13 +330,14 @@ export class PostgresAppRunApprovalResolver {
     tx: AppRunTransaction,
     action: Pick<typeof agentActions.$inferSelect, 'id' | 'org_id' | 'app_run_id'>,
     userId: string,
+    reason: string,
   ) {
     const run = action.app_run_id ? await this.repository.lockRun(tx, action.org_id, action.app_run_id) : null;
-    await this.#expireForAccessChange(tx, action.id, run, userId, this.now());
+    await this.#expireForAccessChange(tx, action.id, run, userId, this.now(), reason);
   }
 
-  async #expireForAccessChange(tx: AppRunTransaction, actionId: string, run: AppRunSafeView | null, userId: string, now: Date) {
-    await this.#markExpired(tx, actionId);
+  async #expireForAccessChange(tx: AppRunTransaction, actionId: string, run: AppRunSafeView | null, userId: string, now: Date, reason?: string) {
+    await this.#markExpired(tx, actionId, reason);
     if (run?.state !== 'pending_approval') return;
     const actor = { actor_type: 'human', user_id: userId } as const;
     const expired = await this.repository.transition(tx, {
@@ -356,11 +357,11 @@ export class PostgresAppRunApprovalResolver {
     await this.#writeApprovalReceipt(tx, actionId, expired, actor, 'expired', expired.terminal_at ?? now);
   }
 
-  async #markExpired(tx: AppRunTransaction, actionId: string): Promise<void> {
+  async #markExpired(tx: AppRunTransaction, actionId: string, reason = 'App Run authorization changed before approval'): Promise<void> {
     await tx.update(agentActions).set({
       approval_status: 'expired',
       result: null,
-      error: 'App Run authorization changed before approval',
+      error: reason,
       updated_at: this.now(),
     }).where(eq(agentActions.id, actionId));
   }

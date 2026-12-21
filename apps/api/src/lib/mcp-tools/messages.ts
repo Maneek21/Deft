@@ -12,7 +12,7 @@ import { actionPlanRoomsReadableSql } from '../plan-room-access.js';
 import { db } from '../db.js';
 import { messages, users, spaces, spaceMembers, agentEmployees, agentActions } from '@deft/db/schema';
 import { messageAuthorForAgents } from '../message-author-for-agents.js';
-import { roomReadableByAudience, roomReadableByAudienceSql } from '../defty-audience.js';
+import { personVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql } from '../defty-audience.js';
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { manifestsByMessageId } from '../attachment-manifests.js';
@@ -103,6 +103,7 @@ export async function threadFetch(
         parent_id: messages.parent_id,
         user_id: messages.user_id,
         user_name: messageAuthorForAgents,
+        author_visible: personVisibleToAudienceSql(ctx.room?.audience, messages.user_id),
         content: messages.content,
         created_at: messages.created_at,
         edited_at: messages.edited_at,
@@ -114,6 +115,7 @@ export async function threadFetch(
       .where(
         and(
           eq(messages.org_id, ctx.org_id),
+          eq(messages.space_id, parent.space_id),
           isConversationMessageSql(messages.metadata),
           or(
             eq(messages.id, args.parent_message_id),
@@ -133,8 +135,8 @@ export async function threadFetch(
       rows.map((r) => ({
         id: r.id,
         parent_id: r.parent_id,
-        user_id: r.user_id,
-        user_name: r.user_name,
+        user_id: r.author_visible ? r.user_id : null,
+        user_name: r.author_visible ? r.user_name : 'Someone',
         content: r.is_deleted ? '[deleted]' : r.content,
         created_at: r.created_at,
         edited_at: r.edited_at,
@@ -246,6 +248,7 @@ export async function fetchUnread(
         space_id: messages.space_id,
         user_id: messages.user_id,
         user_name: messageAuthorForAgents,
+        author_visible: personVisibleToAudienceSql(ctx.room?.audience, messages.user_id),
         content: messages.content,
         parent_id: messages.parent_id,
         space_type: spaces.type,
@@ -285,8 +288,8 @@ export async function fetchUnread(
     const unreadMessages = unclaimedUnreadRows.map((r) => ({
         id: r.id,
         space_id: r.space_id,
-        user_id: r.user_id,
-        user_name: r.user_name,
+        user_id: r.author_visible ? r.user_id : null,
+        user_name: r.author_visible ? r.user_name : 'Someone',
         content: r.content,
         parent_id: r.parent_id,
         space_type: r.space_type,

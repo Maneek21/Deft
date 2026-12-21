@@ -1,8 +1,9 @@
-import { and, eq, ne } from 'drizzle-orm';
+import { and, eq, inArray, ne } from 'drizzle-orm';
 import { agentEmployees, spaceMembers, spaces } from '@deft/db/schema';
 import { canActorInvokeEmployee } from './agent-access-policy.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { db } from './db.js';
+import { agentOwnerLeftSql } from './agent-management.js';
 import { hasExplicitChatMention, resolveEmployeeThreadFollowTarget } from './employee-thread-follow.js';
 import { conversationText } from './conversation-text.js';
 import { parseMentions } from './mentions.js';
@@ -95,6 +96,8 @@ export async function resolveAgentEmployeeMessageTargets(params: TargetParams): 
     const employees = await db
       .select({
         id: agentEmployees.id,
+        active: agentEmployees.is_active,
+        ownerLeft: agentOwnerLeftSql(params.orgId),
         user_id: agentEmployees.user_id,
         created_by: agentEmployees.created_by,
         heartbeat_overrides: agentEmployees.heartbeat_overrides,
@@ -102,6 +105,7 @@ export async function resolveAgentEmployeeMessageTargets(params: TargetParams): 
       .from(agentEmployees)
       .where(and(
         eq(agentEmployees.org_id, params.orgId),
+        inArray(agentEmployees.user_id, [...targetUserIds]),
         eq(agentEmployees.is_deleted, false),
         ne(agentEmployees.runtime_kind, 'defty_system'),
         employeeNotPostingOnlyCondition(),
@@ -111,7 +115,8 @@ export async function resolveAgentEmployeeMessageTargets(params: TargetParams): 
     const absentUserIds: string[] = [];
     for (const employee of employees) {
       if (!targetUserIds.has(employee.user_id)) continue;
-      if (!(await canActorInvokeEmployee(params.orgId, employee, params.actorUserId))) {
+      // An ordinary pause can hold a question. A takeover must not inherit it.
+      if ((!employee.active && employee.ownerLeft) || !(await canActorInvokeEmployee(params.orgId, employee, params.actorUserId))) {
         refusedUserIds.push(employee.user_id);
       } else if (!accessibleUserIds || accessibleUserIds.has(employee.user_id)) {
         allowedIds.push(employee.id);
