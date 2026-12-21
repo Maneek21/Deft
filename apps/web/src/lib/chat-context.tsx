@@ -71,6 +71,8 @@ type ChatContextType = {
   markSpaceRead: (spaceId: string, through?: string) => void;
   refreshSpaces: () => void;
   orgMembers: OrgMember[];
+  /** A missing handle is meaningful only after a successful member lookup. */
+  orgMembersLoaded?: boolean;
   refreshOrgMembers?: () => void;
   /** Opens (or reuses) a DM and selects it. Resolves true only when it opened. */
   openDmWith: (memberId: string, memberName?: string) => Promise<boolean>;

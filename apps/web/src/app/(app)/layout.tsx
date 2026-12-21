@@ -115,7 +115,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // Whether unreadCounts holds the server's answer yet: an empty map before that is not "nothing unread" (Home, Q18).
   const [unreadCountsLoaded, setUnreadCountsLoaded] = useState(false);
   const [mentionCounts, setMentionCounts] = useState<Map<string, number>>(new Map());
-  const { data: orgMembers = [], mutate: refreshOrgMembers } = useSWR<OrgMember[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson);
+  const { data: members, mutate: refreshOrgMembers, isValidating: loadingMembers, error: membersError } =
+    useSWR<OrgMember[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson);
+  const orgMembers = members ?? [];
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const pendingChord = useRef<string | null>(null);
@@ -776,6 +778,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         markSpaceRead,
         refreshSpaces,
         orgMembers,
+        orgMembersLoaded: Array.isArray(members) && !loadingMembers && !membersError,
         refreshOrgMembers,
         openDmWith,
         startHuddle: huddleState.startHuddle,

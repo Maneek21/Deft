@@ -129,7 +129,8 @@ test('chat learns about a newly connected agent, a changed alias and removal wit
       (window as any).__deftHome['/api/members'] = rows;
       (window as any).chat.refreshOrgMembers();
     }, members);
-    await page.waitForFunction((rows: unknown[]) => JSON.stringify((window as any).chat.orgMembers) === JSON.stringify(rows), members);
+    await page.waitForFunction((rows: unknown[]) => (window as any).chat.orgMembersLoaded
+      && JSON.stringify((window as any).chat.orgMembers) === JSON.stringify(rows), members);
   }
   assert.deepEqual(errors, []);
 });
