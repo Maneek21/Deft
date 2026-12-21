@@ -6,6 +6,7 @@ import { aliasesForAgent, type AgentMentionIdentity } from './agent-mention-norm
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { readAgentHandleAliases } from './mention-handle-routing.js';
+import { plainHandles } from './conversation-text.js';
 import { peopleViewer } from './people-visibility.js';
 import { personVisibleSql } from './people-visibility-sql.js';
 
@@ -47,7 +48,7 @@ export async function loadOrgMentionCollisionContext(orgId: string, actorUserId:
       )),
   ]);
 
-  const tokens = new Set(Array.from(content.matchAll(/(?<![a-z0-9_])@([a-z0-9_-]+)/gi), (match) => match[1]!.toLowerCase()));
+  const tokens = new Set(plainHandles(content));
   const activeEmployees: AgentMentionIdentity[] = [];
   for (const agent of agentIdentities) {
     if (!agent.userId) continue;

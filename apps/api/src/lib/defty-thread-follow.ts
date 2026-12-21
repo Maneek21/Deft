@@ -4,7 +4,7 @@ import { db } from './db.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { DEFTY_EMAIL, DEFTY_NAME } from './defty-identity.js';
 import { isAgentSilentNotice } from './message-notice.js';
-import { removeLegacyMentionTokens } from './legacy-mention-tokens.js';
+import { conversationText, plainHandles } from './conversation-text.js';
 import { isDeftNoticeSql, openingName, participantNames, threadMentions, THREAD_TURN_LIMIT } from './thread-turns.js';
 
 const THREAD_FOLLOW_WINDOW_MS = 30 * 60 * 1000;
@@ -19,19 +19,11 @@ const DEFTY_HANDLE_TOKENS = new Set(['defty', 'deft', 'agent']);
  * like `@claude` or `@chatgpt`.
  */
 export function hasExplicitNonDeftyHandleMention(content: string): boolean {
-  const withoutCode = content
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/`[^`]*`/g, ' ');
-  const plain = removeLegacyMentionTokens(withoutCode);
-  // Exclude email addresses (prefix char or `.domain` label after handle),
-  // while matching sentence-ending punctuation like "Please check this @claude.".
-  const re = /(^|[^\p{L}\p{M}\p{N}_.-])@([a-z0-9][a-z0-9_-]*)(?![\p{L}\p{M}\p{N}_-])(?!\.[a-z0-9])/giu;
-  for (const match of plain.matchAll(re)) {
-    const token = (match[2] ?? '').toLowerCase();
-    if (!token || DEFTY_HANDLE_TOKENS.has(token)) continue;
-    return true;
-  }
-  return false;
+  return plainHandles(content).some(token => !isDeftyAlias(token));
+}
+
+export function isDeftyAlias(token: string): boolean {
+  return DEFTY_HANDLE_TOKENS.has(token);
 }
 
 export interface ThreadFollowInput {
@@ -142,7 +134,7 @@ export async function loadThreadFollowContext(
       break;
     }
     const mentions = threadMentions(turn.content);
-    const askedDefty = mentions.userIds.includes(defty.id) || /<@agent\|Defty?>/i.test(turn.content);
+    const askedDefty = mentions.userIds.includes(defty.id) || /<@agent\|Defty?>/i.test(conversationText(turn.content));
     if (turn.isAgent || turn.kind === 'agent' || mentions.here || mentions.all
       || mentions.userIds.some((id) => id !== defty.id && !(askedDefty && id === 'agent'))
       || hasExplicitNonDeftyHandleMention(turn.content)) {

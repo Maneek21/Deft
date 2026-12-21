@@ -9,6 +9,7 @@ import { orgMembers, users } from '@deft/db/schema';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { peopleViewer } from './people-visibility.js';
 import { personVisibleSql } from './people-visibility-sql.js';
+import { conversationText } from './conversation-text.js';
 import { parseMentions } from './mentions.js';
 import { toPlainText } from './plain-text.js';
 
@@ -37,6 +38,7 @@ export const THREAD_TURN_LIMIT = 50;
 
 /** Stored mentions still identify the addressee when the native picker is off. */
 export function threadMentions(content: string) {
+  content = conversationText(content);
   const parsed = parseMentions(content);
   if (process.env.DEFT_NATIVE_MENTIONS_ENABLED === 'true') return parsed;
   const ids = new Set(parsed.userIds);

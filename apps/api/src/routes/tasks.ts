@@ -21,6 +21,7 @@ import { assignedToUserSql, liveProjectSql } from '../lib/my-tasks.js';
 import { calendarDayInZone, dueDaySql, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
 import { taskKeyMatch } from '../lib/task-key.js';
 import { noticeSenderName, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
+import { conversationText } from '../lib/conversation-text.js';
 import { plainMentionIds } from '../lib/plain-mentions.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
@@ -242,7 +243,7 @@ async function parentTaskUsable(parentId: string, orgId: string, userId: string)
 async function resolveMentions(content: string | null | undefined, orgId: string, authorId: string): Promise<string[]> {
   if (!content) return [];
   // Tags out first, then the markup TipTap wraps the text in.
-  const plain = toPlainText(stripNativeMentionAtoms(content));
+  const plain = toPlainText(stripNativeMentionAtoms(conversationText(content)));
   if (!plain.includes('@')) return [];
   const viewer = await peopleViewer(orgId, authorId);
   const members = await db.select({

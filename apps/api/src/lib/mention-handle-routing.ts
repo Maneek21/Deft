@@ -1,7 +1,7 @@
 import { aliasesForAgent, preferredAgentMatches, type AgentMentionIdentity } from './agent-mention-normalization.js';
 import { BROADCAST_HANDLES } from './mentions.js';
+import { HANDLE_TOKEN } from './conversation-text.js';
 
-const HANDLE_TOKEN = /^[a-z0-9_-]+$/;
 const DEFTY_ALIASES = new Set(['defty', 'deft', 'agent']);
 
 export type HandleDestination =

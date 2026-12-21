@@ -354,6 +354,8 @@ test('a typed task mention keeps its original recipient before the answer', opti
   const task = (await call(dana, 'POST', '/api/tasks', { title: 'Can you help?', project_id: project })).id;
   const comment = async (content: string) => handed((await call(dana, 'POST', `/api/tasks/${task}/comments`, { content })).id);
   assert.deepEqual(await comment('@robin any news?'), ['Robin']);
+  assert.deepEqual(await comment('Please upgrade @types/node'), ['Robin (follow-up)']);
+  assert.deepEqual(await comment('Did the build pass?'), ['Robin (follow-up)']);
   await q("UPDATE agent_employees SET name = 'Finch', slug = 'finch' WHERE user_id = $1", [robin]);
   try {
     assert.deepEqual(await comment('For Friday.'), ['Finch (follow-up)']);

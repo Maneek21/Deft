@@ -1,20 +1,16 @@
 import { and, desc, eq, inArray, ne, not, or } from 'drizzle-orm';
-import { agentEmployees, messages, spaceMembers, spaces, userGroups, users } from '@deft/db/schema';
+import { agentEmployees, messages, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { DEFTY_EMAIL, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { isPostMessagesOnly } from './agent-posting-only.js';
 import { canActorInvokeEmployee, type AgentAccessEmployeeShape } from './agent-access-policy.js';
 import { isAgentThreadFollowEnabled } from './agent-rollout-flags.js';
-import { BROADCAST_HANDLES } from './mentions.js';
-import { hasExplicitNonDeftyHandleMention } from './defty-thread-follow.js';
+import { conversationText, plainHandles } from './conversation-text.js';
 import { isAgentSilentNotice } from './message-notice.js';
 import { isDeftNoticeSql, openingName, participantNames, threadMentions, THREAD_TURN_LIMIT } from './thread-turns.js';
 
 const THREAD_FOLLOW_SPACE_TYPES = new Set(['public', 'private', 'group_dm']);
-const LEGACY_DEFTY_MENTION_RE =
-  /(^|[^\p{L}\p{M}\p{N}_-])@(agent|defty|deft)(?![\p{L}\p{M}\p{N}_-])|<@agent\|Defty?>/iu;
 const STRUCTURED_MENTION_RE = /<@[^<>]+>/u;
-const GROUP_HANDLE_RE = /(^|[\s(>])@([a-z0-9][a-z0-9-]*[a-z0-9]|[a-z0-9])\b/gi;
 
 export type EmployeeThreadFollowReason =
   | 'single_employee_thread'
@@ -111,20 +107,7 @@ export function hasExplicitChatMention(params: {
   if (params.hasExplicitGroupMention) return true;
   const parsed = threadMentions(params.content);
   if (parsed.userIds.length > 0 || parsed.here || parsed.all) return true;
-  if (STRUCTURED_MENTION_RE.test(params.content)) return true;
-  if (LEGACY_DEFTY_MENTION_RE.test(params.content)) return true;
-  if (hasExplicitNonDeftyHandleMention(params.content)) return true;
-  return false;
-}
-
-function extractCandidateGroupHandles(content: string): string[] {
-  return Array.from(
-    new Set(
-      Array.from(content.matchAll(GROUP_HANDLE_RE))
-        .map((match) => match[2]?.toLowerCase())
-        .filter((handle): handle is string => typeof handle === 'string' && handle.length > 0 && !BROADCAST_HANDLES.includes(handle)),
-    ),
-  );
+  return STRUCTURED_MENTION_RE.test(conversationText(params.content)) || plainHandles(params.content).length > 0;
 }
 
 /**
@@ -251,22 +234,6 @@ export async function resolveEmployeeThreadFollowTarget(
 
   if (params.actorIsAgent === undefined && !(await isPerson(params.actorUserId))) {
     return { followEmployeeId: null, reason: 'bot_origin_suppressed' };
-  }
-
-  // Catch @group mentions even when callers did not pre-expand mentionedUserIds.
-  const candidateGroupHandles = extractCandidateGroupHandles(params.content);
-  if (candidateGroupHandles.length > 0) {
-    const matchedGroups = await db
-      .select({ id: userGroups.id })
-      .from(userGroups)
-      .where(and(
-        eq(userGroups.org_id, params.orgId),
-        inArray(userGroups.handle, candidateGroupHandles),
-      ))
-      .limit(1);
-    if (matchedGroups.length > 0) {
-      return { followEmployeeId: null, reason: 'explicit_mention' };
-    }
   }
 
   const threadRows = await db

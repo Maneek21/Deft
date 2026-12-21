@@ -16,7 +16,8 @@ import { messages, orgMembers, orgs, spaceMembers, spaces, userGroupMembers, use
 import { db } from './db.js';
 import { DEFTY_EMAIL, ensureDeftyMembership } from './ensure-defty-membership.js';
 import { BROADCAST_HANDLES, parseMentions } from './mentions.js';
-import { hasCanonicalDeftyMention, removeLegacyMentionTokens } from './legacy-mention-tokens.js';
+import { conversationText, plainHandles, replaceHandles } from './conversation-text.js';
+import { hasCanonicalDeftyMention } from './legacy-mention-tokens.js';
 import {
   resolveReasonProvider,
   type ResolvedReasonProvider,
@@ -28,6 +29,7 @@ import {
 import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
 import {
   hasExplicitNonDeftyHandleMention,
+  isDeftyAlias,
   loadThreadFollowContext,
   shouldFollowThread,
 } from './defty-thread-follow.js';
@@ -63,13 +65,7 @@ export function enqueueAgentReply(data: AgentReplyJobData, executor?: QueueExecu
 }
 
 async function resolveGroupMentionUserIds(content: string, orgId: string): Promise<string[]> {
-  const handles = Array.from(
-    new Set(
-      Array.from(content.matchAll(/(^|[\s(>])@([a-z0-9][a-z0-9-]*[a-z0-9]|[a-z0-9])\b/g))
-        .map((match) => match[2]?.toLowerCase())
-        .filter((handle): handle is string => !!handle && !BROADCAST_HANDLES.includes(handle)),
-    ),
-  );
+  const handles = [...new Set(plainHandles(content).filter(handle => !BROADCAST_HANDLES.includes(handle)))];
   if (handles.length === 0) return [];
 
   const rows = await db
@@ -98,24 +94,13 @@ async function resolveGroupMentionUserIds(content: string, orgId: string): Promi
  */
 export async function normalizeChatMentions(orgId: string, content: string, actorUserId: string): Promise<string> {
   let normalizedContent = content;
-  const plainMentionScan = removeLegacyMentionTokens(normalizedContent);
-  const hasPlainToken = /(^|[^a-z0-9_])@[a-z0-9_-]/i.test(plainMentionScan);
-  const hasLegacyDefty = !hasCanonicalDeftyMention(normalizedContent)
-    && /(^|[^\p{L}\p{M}\p{N}_-])@(defty|deft|agent)(?![\p{L}\p{M}\p{N}_-])/iu.test(normalizedContent);
+  const handles = plainHandles(content);
+  if (!handles.length) return content;
+  const { activeEmployees, competingHumanNames } = await loadOrgMentionCollisionContext(orgId, actorUserId, content);
 
-  if (!hasPlainToken && !hasLegacyDefty) {
-    return normalizedContent;
-  }
-
-  const { activeEmployees, competingHumanNames } = await loadOrgMentionCollisionContext(orgId, actorUserId, plainMentionScan);
-
-  if (hasLegacyDefty) {
-    const matches = Array.from(
-      normalizedContent.matchAll(/(^|[^\p{L}\p{M}\p{N}_-])@(defty|deft|agent)(?![\p{L}\p{M}\p{N}_-])/giu),
-    );
+  if (!hasCanonicalDeftyMention(conversationText(content))) {
     const resolvableDeftyAliases = new Set<string>();
-    for (const match of matches) {
-      const alias = match[2]!.toLowerCase();
+    for (const alias of handles.filter(isDeftyAlias)) {
       const dest = resolveMentionHandleDestination({
         handle: alias,
         activeEmployees,
@@ -129,32 +114,16 @@ export async function normalizeChatMentions(orgId: string, content: string, acto
     }
     if (resolvableDeftyAliases.size > 0) {
       const deftyUserId = await ensureDeftyMembership(orgId);
-      normalizedContent = normalizedContent.replace(
-        /(^|[^\p{L}\p{M}\p{N}_-])@(defty|deft|agent)(?![\p{L}\p{M}\p{N}_-])/giu,
-        (fullMatch, prefix: string, alias: string) => (
-          resolvableDeftyAliases.has(alias.toLowerCase())
-            ? `${prefix}<@${deftyUserId}|Defty>`
-            : fullMatch
-        ),
-      );
+      normalizedContent = replaceHandles(content, (match, alias) =>
+        resolvableDeftyAliases.has(alias.toLowerCase()) ? `<@${deftyUserId}|Defty>` : match);
     }
   }
-
-  const remainingPlainScan = removeLegacyMentionTokens(normalizedContent);
-  if (/(^|[^a-z0-9_])@[a-z0-9_-]/i.test(remainingPlainScan)) {
-    const plainAgentMentions = normalizePlainAgentMentions(
-      normalizedContent,
-      activeEmployees,
-      competingHumanNames,
-    );
-    normalizedContent = plainAgentMentions.content;
-  }
-  return normalizedContent;
+  return normalizePlainAgentMentions(normalizedContent, activeEmployees, competingHumanNames).content;
 }
 
 /** Direct `<@id|Name>` mentions plus active members of mentioned `@group` handles. */
 export async function resolveMentionedUserIds(content: string, orgId: string): Promise<string[]> {
-  const { userIds } = parseMentions(content);
+  const { userIds } = parseMentions(conversationText(content));
   const groupUserIds = await resolveGroupMentionUserIds(content, orgId);
   return Array.from(new Set([...userIds, ...groupUserIds]));
 }
@@ -187,15 +156,13 @@ async function resolveExplicitDeftyWakeSource(params: {
   // Backwards-compat fallback: legacy `<@agent|Deft>` triggers Defty unconditionally,
   // while freeform `@defty`/`@deft`/`@agent` triggers Defty ONLY when collision-free
   // against active humans and active connected employees (same resolver as normalizeChatMentions).
-  if (/<@agent\|Defty?>/i.test(params.content)) return 'mention';
-  const plainDeftyMatches = Array.from(
-    params.content.matchAll(/(^|[^\p{L}\p{M}\p{N}_-])@(agent|defty|deft)(?![\p{L}\p{M}\p{N}_-])/giu),
-  );
+  if (/<@agent\|Defty?>/i.test(conversationText(params.content))) return 'mention';
+  const plainDeftyMatches = plainHandles(params.content).filter(isDeftyAlias);
   if (plainDeftyMatches.length > 0) {
     const { activeEmployees, competingHumanNames } = await loadOrgMentionCollisionContext(params.orgId, params.userId, params.content);
     for (const match of plainDeftyMatches) {
       const dest = resolveMentionHandleDestination({
-        handle: match[2]!.toLowerCase(),
+        handle: match,
         activeEmployees,
         humanNames: competingHumanNames,
         deftyUserId: 'defty-placeholder',
@@ -214,7 +181,7 @@ async function resolveExplicitDeftyWakeSource(params: {
     if (
       params.mentionedUserIds.length > 0
       || hasExplicitNonDeftyHandleMention(params.content)
-      || /<@[^<>]+>/u.test(params.content)
+      || /<@[^<>]+>/u.test(conversationText(params.content))
     ) {
       return null;
     }

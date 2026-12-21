@@ -29,6 +29,7 @@ import { publishAgentChannelEvent, type AgentChannelEventKind } from './agent-ch
 import { employeeCanAccessProject } from './mcp-tools/employee-project-access.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
 import { visibleTaskSql } from './task-visibility.js';
+import { conversationText, plainHandles } from './conversation-text.js';
 import { parseMentions } from './mentions.js';
 import { removeLegacyMentionTokens } from './legacy-mention-tokens.js';
 import { normalizePlainAgentMentions } from './agent-mention-normalization.js';
@@ -264,7 +265,7 @@ export async function extractMentionedAgentUserIds(params: {
 }): Promise<string[]> {
   const extraIds = new Set(params.extraUserIds);
   const userIds = new Set<string>();
-  const content = params.content ?? '';
+  const content = conversationText(params.content ?? '');
   if (!content) {
     extraIds.delete(params.actorUserId);
     return Array.from(extraIds);
@@ -282,7 +283,7 @@ export async function extractMentionedAgentUserIds(params: {
   }
 
   const plainMentionScan = removeLegacyMentionTokens(content);
-  if (/(^|[^a-z0-9_])@[a-z0-9_-]/i.test(plainMentionScan)) {
+  if (plainHandles(plainMentionScan).length) {
     try {
       const { activeEmployees, competingHumanNames } = await loadOrgMentionCollisionContext(
         params.orgId, params.actorUserId, plainMentionScan,

@@ -7,6 +7,7 @@ export type AgentMentionIdentity = {
   mayUse?: boolean;
 };
 import { stripNativeMentionAtoms } from '@deft/shared';
+import { HANDLE_TOKEN, replaceHandles } from './conversation-text.js';
 import { BROADCAST_HANDLES, isLeadingSignLabel } from './mentions.js';
 
 export type PlainAgentMentionResolution = {
@@ -15,16 +16,13 @@ export type PlainAgentMentionResolution = {
   ambiguousAliases: string[];
 };
 
-/** A plain mention token: `@` plus a maximal run of these characters. */
-const TOKEN = /^[a-z0-9_-]+$/;
-
 /** The exact handles an agent answers to: its slug, and its display name
  * when the whole name is one token. */
 export function aliasesForAgent(agent: AgentMentionIdentity) {
   return Array.from(new Set(
     [agent.slug, agent.name, ...(agent.handleAliases ?? [])]
       .map((value) => value.trim().toLowerCase())
-      .filter((value) => TOKEN.test(value) && !BROADCAST_HANDLES.includes(value)),
+      .filter((value) => HANDLE_TOKEN.test(value) && !BROADCAST_HANDLES.includes(value)),
   ));
 }
 
@@ -118,7 +116,7 @@ export function normalizePlainAgentMentions(
   const ambiguousAliases = new Set<string>();
   const normalized = segments.map((segment, index) => {
     if (index % 2 === 1 || stripNativeMentionAtoms(segment) === '') return segment;
-    return segment.replace(/(?<![a-z0-9_])@([a-z0-9_-]+)/gi, (match, token: string, offset: number) => {
+    return replaceHandles(segment, (match, token: string, offset: number) => {
       const agent = selected.get(token.toLowerCase());
       if (agent === undefined) return match;
       if (!agent) {
