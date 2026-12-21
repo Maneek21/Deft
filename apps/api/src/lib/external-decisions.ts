@@ -579,7 +579,8 @@ export type InsertExternalDecisionResult = {
 };
 
 export interface ExternalDecisionStore {
-  resolveEmployeeOwnerUserId(orgId: string, employeeId: string): Promise<string | null>;
+  /** The agent employee's own user: who a card with no known asker is stored under. */
+  resolveEmployeeUserId(orgId: string, employeeId: string): Promise<string | null>;
   findByRuntimeRequestKey(
     orgId: string,
     employeeId: string,
@@ -649,18 +650,18 @@ let cachedDefaultStore: ExternalDecisionStore | null = null;
 
 function createPostgresExternalDecisionStore(): ExternalDecisionStore {
   return {
-    async resolveEmployeeOwnerUserId(orgId, employeeId) {
+    async resolveEmployeeUserId(orgId, employeeId) {
       const [{ db }, { agentEmployees }, { and, eq }] = await Promise.all([
         import('./db.js'),
         import('@deft/db/schema'),
         import('drizzle-orm'),
       ]);
       const [row] = await db
-        .select({ created_by: agentEmployees.created_by })
+        .select({ user_id: agentEmployees.user_id })
         .from(agentEmployees)
         .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employeeId)))
         .limit(1);
-      return row?.created_by ?? null;
+      return row?.user_id ?? null;
     },
 
     async findByRuntimeRequestKey(orgId, employeeId, runtimeRequestKey) {
@@ -882,11 +883,11 @@ async function raiseExternalDecisionAttention(
  * In-memory store implementing `ExternalDecisionStore` for zero-DB unit tests.
  */
 export function createInMemoryExternalDecisionStore(options?: {
-  employeeOwners?: Record<string, string>;
+  employeeUsers?: Record<string, string>;
   evaluateExtraWhere?: (row: ExternalDecisionRow, extraWhere: SQL[]) => boolean;
 }): ExternalDecisionStore & { rows: Map<string, ExternalDecisionRow> } {
   const rows = new Map<string, ExternalDecisionRow>();
-  const owners = new Map<string, string>(Object.entries(options?.employeeOwners ?? {}));
+  const employeeUsers = new Map<string, string>(Object.entries(options?.employeeUsers ?? {}));
 
   const cloneRow = (row: ExternalDecisionRow): ExternalDecisionRow => ({
     ...row,
@@ -900,8 +901,8 @@ export function createInMemoryExternalDecisionStore(options?: {
 
   return {
     rows,
-    async resolveEmployeeOwnerUserId(_orgId, employeeId) {
-      return owners.get(employeeId) ?? `owner_of_${employeeId}`;
+    async resolveEmployeeUserId(_orgId, employeeId) {
+      return employeeUsers.get(employeeId) ?? `user_of_${employeeId}`;
     },
     async findByRuntimeRequestKey(orgId, employeeId, runtimeRequestKey) {
       for (const row of rows.values()) {
@@ -1134,7 +1135,6 @@ export async function createExternalDecisionProposal(
     orgId: string;
     employeeId: string;
     employeeSlug: string;
-    requestedByUserId?: string;
     channelEventId?: string | null;
     runtimeRequestKey?: string | null;
     proposal: RequestExternalDecisionInput | Record<string, unknown>;
@@ -1210,14 +1210,15 @@ export async function createExternalDecisionProposal(
     }
   }
 
-  const userId =
-    input.requestedByUserId
-    ?? (await store.resolveEmployeeOwnerUserId(input.orgId, input.employeeId));
+  // The person who asked is found from the server's own record of the request
+  // (lib/agent-action-requester.ts). With none, the card is the agent's own,
+  // so every admin can decide it.
+  const userId = await store.resolveEmployeeUserId(input.orgId, input.employeeId);
   if (!userId) {
     return {
       ok: false,
       code: 'EMPLOYEE_NOT_FOUND',
-      error: 'Could not resolve an active owner for the requesting agent employee.',
+      error: 'The requesting agent employee no longer exists.',
     };
   }
 

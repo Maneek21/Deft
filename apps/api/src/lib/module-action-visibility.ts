@@ -11,6 +11,7 @@ import { actionRequesterIdSql, actionReviewerSql } from './agent-action-requeste
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { readableSpaceSql } from './space-visibility.js';
 import { actionPlanRoomsReadableSql } from './plan-room-access.js';
+import type { RequesterRows } from './agent-action-requester.js';
 
 /** The internal Defty action envelope has a different, established source contract. */
 export function canonicalDeftyActionSql(
@@ -100,7 +101,8 @@ function referencedRoomsReadableSql(userId: string | SQL, rule: 'review' | 'hist
  * transaction (lib/lost-room-action-cancellation.ts), with a sweep behind.
  */
 export function requesterKeepsSourceRoomsSql(): SQL {
-  const requester = actionRequesterIdSql();
+  // Read only for Defty's actions and captures (the CASE below).
+  const requester = actionRequesterIdSql(undefined, 'defty');
   const isCapture = sql`COALESCE(${agentActions.source} = 'defty_capture', false)`;
   const captureRoom = sql`COALESCE(
     ${agentActions.params}->>'source_space_id',
@@ -142,7 +144,7 @@ export function requesterKeepsSourceRoomsSql(): SQL {
 }
 
 /** Source snapshots remain governed by their canonical source's current audience. */
-export function visibleAgentActionSourceSql(options?: { userId?: string | SQL; orgId?: string | SQL; agentEmployeeId?: string }): SQL {
+export function visibleAgentActionSourceSql(options?: { userId?: string | SQL; orgId?: string | SQL; agentEmployeeId?: string; requester?: SQL }): SQL {
   const reader = options?.userId ? sql`${options.userId}` : options?.agentEmployeeId ? sql`(
     select reader_employee.user_id from agent_employees reader_employee
     where reader_employee.id = ${options.agentEmployeeId}
@@ -151,7 +153,7 @@ export function visibleAgentActionSourceSql(options?: { userId?: string | SQL; o
   )` : undefined;
   return sql`case when ${agentActions.agent_employee_id} is null or ${canonicalDeftyActionSql()}
     then true
-    else ${currentAgentActionSourceAuthoritySql('agent_actions', reader)} end`;
+    else ${currentAgentActionSourceAuthoritySql('agent_actions', reader, options?.requester)} end`;
 }
 
 /**
@@ -374,10 +376,13 @@ export function visibleModuleActionSql(
   return sql`${visibleAgentActionSourceSql(options)} and ${moduleRoleAudienceSql(role, options)} and ${room}`;
 }
 
+/** `requester`: the row's requester, when the statement already has it. */
+type ModuleAudienceOptions = { userId?: string | SQL; orgId?: string | SQL; agentEmployeeId?: string; requester?: SQL };
+
 /** The role-dependent part of `visibleModuleActionSql` (module writes and private Defty actions). */
 export function moduleRoleAudienceSql(
   role?: string,
-  options?: { userId?: string | SQL; orgId?: string | SQL; agentEmployeeId?: string },
+  options?: ModuleAudienceOptions,
 ): SQL {
   return sql`(${moduleRoleVisibilitySql(role, options)}) and (${privateDeftyActionAudienceSql(role, options)})`;
 }
@@ -397,33 +402,38 @@ export function moduleRoleAudienceSql(
  */
 function privateDeftyActionAudienceSql(
   role?: string,
-  options?: { userId?: string | SQL; orgId?: string | SQL; agentEmployeeId?: string },
+  options?: ModuleAudienceOptions,
 ): SQL {
   if (role === 'owner' || role === 'admin') return sql`true`;
   // A guest sees only actions it requested; an approver assignment (for
   // example one made before the user became a guest) opens nothing.
+  // Read only for Defty's own actions: every other row passes the test below.
   const audience = role === 'guest'
     ? requesterSql(options)
-    : requesterOrReviewerSql(options);
+    : requesterOrReviewerSql(options, 'defty');
   return sql`(
     NOT (${agentActions.agent_employee_id} IS NULL OR ${canonicalDeftyActionSql()})
     OR ${audience}
   )`;
 }
 
-function requesterSql(options?: { userId?: string | SQL }): SQL {
+/** The requester of one of Defty's own actions. */
+function requesterSql(options?: ModuleAudienceOptions): SQL {
   return options?.userId
-    ? sql`(${actionRequesterIdSql()} = ${options.userId})`
+    ? sql`(${options.requester ?? actionRequesterIdSql(undefined, 'defty')} = ${options.userId})`
     : sql`false`;
 }
 
 /** The requester, or a user whose approver assignment names a reviewer of the action. */
 function requesterOrReviewerSql(
-  options?: { userId?: string | SQL; orgId?: string | SQL; agentEmployeeId?: string },
+  options?: ModuleAudienceOptions,
+  rows: RequesterRows = 'any',
 ): SQL {
+  // The requester is read once, in the row the two tests share.
+  const asker = options?.requester ?? sql`action_asker.id`;
   return options?.userId
     ? sql`(
-        ${actionRequesterIdSql()} = ${options.userId}
+        SELECT ${asker} = ${options.userId}
         OR (
           EXISTS (
             SELECT 1
@@ -435,8 +445,9 @@ function requesterOrReviewerSql(
                 : sql``}
               AND ${agentActionApprovers.user_id} = ${options.userId}
           )
-          AND ${actionReviewerSql(sql`${options.userId}`)}
+          AND ${actionReviewerSql(sql`${options.userId}`, undefined, asker)}
         )
+        ${options.requester ? sql`` : sql`FROM (SELECT ${actionRequesterIdSql(undefined, rows)} AS id OFFSET 0) action_asker`}
       )`
     : options?.agentEmployeeId
       ? sql`${agentActions.agent_employee_id} = ${options.agentEmployeeId}`
@@ -445,7 +456,7 @@ function requesterOrReviewerSql(
 
 function moduleRoleVisibilitySql(
   role?: string,
-  options?: { userId?: string | SQL; orgId?: string | SQL; agentEmployeeId?: string },
+  options?: ModuleAudienceOptions,
 ): SQL {
   if (role === 'guest') {
     return notInArray(agentActions.action, [...MODULE_GOVERNED_WRITE_ACTION_NAMES]);

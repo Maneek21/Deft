@@ -57,6 +57,8 @@ before(async () => {
   if (unavailable) return;
   client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 3000 });
   try { await client.connect(); } catch (error) { unavailable = String(error); return; }
+  // As the app's own connections (src/lib/db.ts): compiling these statements takes minutes and says nothing about them.
+  await q('SET jit = off');
   await q('INSERT INTO orgs(id,name,slug) VALUES($1,$2,$3)', [orgId, 'Count audience', `count-audience-${orgId}`]);
   for (const person of people) {
     await q("INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$2,$3,'human',false)", [ids[person], `${ids[person]}@example.test`, person]);
