@@ -17,7 +17,7 @@ Recheck apps/web/src/ui-tests/shared-paragraph-typing-mounted.test.ts
 without this patch when upgrading the library.
 
 diff --git a/dist/index.cjs b/dist/index.cjs
-index c0c4c65..bba42bc 100644
+index c0c4c65..8499775 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -594,13 +594,256 @@ const isMisresolvedAfterStructuralChange = (oldDoc, newDoc, oldAbs, resolvedAbs)
@@ -193,7 +193,7 @@ index c0c4c65..bba42bc 100644
 +	};
 +	const word = cut(/[\p{L}\p{M}\p{N}\p{Sc}_]+(?:[-:,]\p{N}+)*/gu);
 +	if (word) return word;
-+	if (typeof Intl === "undefined" || !Intl.Segmenter) return cut(/\p{Regional_Indicator}{2}|.(?:\p{Emoji_Modifier}|\p{M}|\u200d.)*/gu);
++	if (typeof Intl === "undefined" || !Intl.Segmenter) return cut(/\p{Regional_Indicator}{2}|.(?:\p{Emoji_Modifier}|\p{M}|\u200d\p{Extended_Pictographic}?)*/gu);
 +	graphemes ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
 +	const part = graphemes.segment(text).containing(at);
 +	return part.index < at ? [part.index, part.index + part.segment.length] : null;
@@ -323,7 +323,7 @@ index c0c4c65..bba42bc 100644
  				pluginState.isChangeOrigin = change !== void 0 && !!change.isChangeOrigin;
  				pluginState.isUndoRedoOperation = change !== void 0 && !!change.isChangeOrigin && !!change.isUndoRedoOperation;
 diff --git a/dist/index.js b/dist/index.js
-index 186b363..23250b4 100644
+index 186b363..1e508e7 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -561,13 +561,256 @@ const isMisresolvedAfterStructuralChange = (oldDoc, newDoc, oldAbs, resolvedAbs)
@@ -499,7 +499,7 @@ index 186b363..23250b4 100644
 +	};
 +	const word = cut(/[\p{L}\p{M}\p{N}\p{Sc}_]+(?:[-:,]\p{N}+)*/gu);
 +	if (word) return word;
-+	if (typeof Intl === "undefined" || !Intl.Segmenter) return cut(/\p{Regional_Indicator}{2}|.(?:\p{Emoji_Modifier}|\p{M}|\u200d.)*/gu);
++	if (typeof Intl === "undefined" || !Intl.Segmenter) return cut(/\p{Regional_Indicator}{2}|.(?:\p{Emoji_Modifier}|\p{M}|\u200d\p{Extended_Pictographic}?)*/gu);
 +	graphemes ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
 +	const part = graphemes.segment(text).containing(at);
 +	return part.index < at ? [part.index, part.index + part.segment.length] : null;

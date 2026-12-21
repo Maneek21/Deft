@@ -80,20 +80,24 @@ for (const file of files) {
       const results = await tab.evaluate(async () => {
         const { run, cases } = window as any;
         const descriptor = Object.getOwnPropertyDescriptor(Intl, 'Segmenter')!;
-        const results: boolean[] = [];
+        const results: { name: string; text: string; expect: string; typed: string; typedExpect: string }[] = [];
         try {
           Reflect.deleteProperty(Intl, 'Segmenter');
           for (const { name, expect } of cases) {
             if (!/🇮🇳|👋🏽|👨‍👩‍👧‍👦/.test(name)) continue;
             const { text, typed, typedExpect } = await run(name);
-            results.push(text === expect && typed === typedExpect);
+            results.push({ name, text, expect, typed, typedExpect });
           }
           return results;
         } finally {
           Object.defineProperty(Intl, 'Segmenter', descriptor);
         }
       });
-      assert.ok(results.length > 0 && results.every(Boolean));
+      assert.ok(results.length > 0);
+      for (const { name, text, expect, typed, typedExpect } of results) {
+        assert.equal(text, expect, name);
+        assert.equal(typed, typedExpect, name);
+      }
     });
     await t.test('comparison tables stay bounded on large edits, independent of clock speed', async () => {
       // Count the cells allocated for word comparisons. A wall-clock cutoff would also measure CI load.
