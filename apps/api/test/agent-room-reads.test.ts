@@ -33,7 +33,7 @@ test('a lookup that can\'t be held is refused while others read', () => {
   assert.deepEqual(answers('team_workload'), [true, false, false]);
   assert.deepEqual(answers('a_tool_added_later'), [true, false, false], 'one without a place is refused');
   assert.equal(roomLookupRefusal('team_workload', undefined), null, 'outside any request nothing is refused');
-  assert.match(ROOM_LOOKUP_REFUSAL, /^[^.]*direct message instead\.$/, 'one plain sentence');
+  assert.match(ROOM_LOOKUP_REFUSAL, /only when you're answering your owner's direct message and nothing else\.$/);
 });
 
 test('the header the bridge sends is the one the server reads', () => {
