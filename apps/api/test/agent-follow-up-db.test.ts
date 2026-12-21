@@ -211,6 +211,18 @@ test('the old user name of a renamed agent cannot redirect a reply', options, as
   }
 });
 
+test('a member can address a paused workspace agent by handle, but not a private one', options, async () => {
+  const { normalizeChatMentions } = await import('../src/lib/defty-wake.js');
+  await q('UPDATE agent_employees SET is_active = false WHERE user_id IN ($1, $2)', [ember, robin]);
+  try {
+    assert.equal(await normalizeChatMentions(fx.orgId, '@ember review this', kai), `<@${ember}|Ember> review this`);
+    assert.equal(await normalizeChatMentions(fx.orgId, '@robin review this', kai), '@robin review this');
+    assert.equal(await normalizeChatMentions(fx.orgId, '@robin review this', dana), `<@${robin}|Robin> review this`);
+  } finally {
+    await q('UPDATE agent_employees SET is_active = true WHERE user_id IN ($1, $2)', [ember, robin]);
+  }
+});
+
 test('a guest’s typed handle reveals neither an unseen agent nor a competing human', options, async () => {
   const hidden = await fx.addPerson({ kind: 'agent', agentEmployeeId: randomUUID() });
   await q("UPDATE agent_employees SET name = 'Hidden Assistant', slug = 'unseen' WHERE user_id = $1", [hidden]);
