@@ -375,14 +375,14 @@ for (const [path, post] of [
 // ─── S1-a: Agent Channel reply guard rails ────────────────────────────────
 
 for (const trust of TRUSTS) {
-  test(`S1-a: an unhealthy ${trust} employee's Agent Channel reply is refused with EMPLOYEE_UNHEALTHY`, async () => {
+  test(`S1-a: an unhealthy ${trust} employee's Agent Channel reply is refused with AGENT_UNHEALTHY`, async () => {
     const { event } = await claimedMessageEvent(trust);
     const content = `s1 channel unhealthy ${trust} ${randomUUID()}`;
     const before = await dailyCount(trust);
     const res = await withEmployee(trust, UNHEALTHY, HEALTHY, () => channelReply(trust, event, content));
-    assert.equal(res.status, 409, JSON.stringify(res.body));
-    assert.equal(res.body.code, 'EMPLOYEE_UNHEALTHY');
-    assert.match(res.body.error, STOPPED);
+    assert.equal(res.status, 403, JSON.stringify(res.body));
+    assert.equal(res.body.code, 'AGENT_UNHEALTHY');
+    assert.equal(res.body.error, `Deft stopped S1 ${trust} after repeated errors. An owner or admin can restart it on its Usage page.`);
     assert.equal((await messagesWithContent(content)).length, 0, 'nothing was posted');
     assert.equal(await dailyCount(trust), before, 'a refused reply does not consume a slot');
     const attempts = await db.select().from(agentChannelDeliveryAttempts)

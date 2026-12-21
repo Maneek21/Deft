@@ -339,7 +339,10 @@ async function matchesChannelKey(bearer: string, row: { token_id: string; token_
   return true;
 }
 
-export async function resolveAgentChannelBearer(bearer: string): Promise<AgentChannelPrincipal> {
+export async function resolveAgentChannelBearer(
+  bearer: string,
+  onUnhealthy?: (agent: Pick<AgentChannelPrincipal, 'org_id' | 'employee_id' | 'employee_slug'>) => Promise<void>,
+): Promise<AgentChannelPrincipal> {
   if (!bearer?.startsWith('deft_ch_') || bearer.length < 18) {
     throw new McpAuthError(401, 'unauthorized', 'Missing or malformed channel bearer token');
   }
@@ -377,6 +380,8 @@ export async function resolveAgentChannelBearer(bearer: string): Promise<AgentCh
     if (!ok) continue;
     if (row.is_deleted) throw agentRemovedError();
     if (row.unhealthy) {
+      // A verified caller may return its own delivery lease even when it can no longer reply.
+      await onUnhealthy?.({ org_id: row.org_id, employee_id: row.employee_id, employee_slug: row.employee_slug });
       throw new McpAuthError(403, 'agent_unhealthy',
         `Deft stopped ${row.name} after repeated errors. An owner or admin can restart it on its Usage page.`);
     }
