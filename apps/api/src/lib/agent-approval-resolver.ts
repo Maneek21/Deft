@@ -178,7 +178,7 @@ async function reviewerRecheckPoint(point: ReviewerRecheckPoint, actionId: strin
 async function appRunApprovalResolver(): Promise<PostgresAppRunApprovalResolver> {
   return appRunApprovalResolverForTest ?? (await getAppRunRuntime()).approvalResolver;
 }
-import { isAgentToolDisabled, stoppedAgentMessage } from './agent-tool-policy.js';
+import { isAgentActionDisabled, stoppedAgentMessage } from './agent-tool-policy.js';
 import { deliveryLine } from './agent-delivery-line.js';
 import { agentOwnerLeftSql } from './agent-management.js';
 import { OWNER_LEFT_MESSAGE } from './agent-access-policy.js';
@@ -1073,10 +1073,7 @@ export async function approvalEmployeeContext(
     return refuse('INVALID_STATE', stoppedAgentMessage(emp.unhealthy_reason, emp.name));
   }
   if (!emp.is_active) return refuse('EMPLOYEE_MISSING', deliveryLine(emp.name, 'paused', 'here'));
-  // An external decision is stored under a different name from the tool
-  // the employee used to propose it.
-  if (isAgentToolDisabled(emp.disabled_tools, row.action)
-    || (row.action === EXTERNAL_DECISION_ACTION && isAgentToolDisabled(emp.disabled_tools, 'request_external_decision'))) {
+  if (await isAgentActionDisabled(emp.disabled_tools, row.org_id, row.action, row.params)) {
     return refuse('FORBIDDEN', `This tool is disabled for ${emp.name}. Ask an owner or admin to turn it on.`);
   }
   return ctx;
