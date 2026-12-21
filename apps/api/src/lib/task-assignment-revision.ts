@@ -1,3 +1,4 @@
+import { writableTaskCondition } from './deleted-project.js';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { tasks } from '@deft/db/schema';
 import { db } from './db.js';
@@ -171,6 +172,7 @@ export async function persistTaskAssignmentRevision(params: {
     .where(and(
       eq(tasks.id, params.taskId),
       eq(tasks.org_id, params.orgId),
+      writableTaskCondition(),
       ...(params.expectedAssigneeUserId !== undefined
         ? [eq(tasks.assignee_id, params.expectedAssigneeUserId)]
         : []),
@@ -201,6 +203,7 @@ export async function persistTaskDispatchNoticeIfCurrent(params: {
     .where(and(
       eq(tasks.id, params.taskId),
       eq(tasks.org_id, params.orgId),
+      writableTaskCondition(),
       eq(tasks.assignee_id, params.expectedAssigneeUserId),
       sql`COALESCE(${tasks.metadata}->>'_agent_assignment_revision_id', '') = ${params.expectedAssignmentRevisionId}`,
     ))

@@ -40,7 +40,7 @@ import {
   withTaskAssignmentRevision,
   withTaskDispatchNotice,
 } from '../lib/task-assignment-revision.js';
-import { inDeletedProject, PROJECT_DELETED } from '../lib/deleted-project.js';
+import { inDeletedProject, PROJECT_DELETED, ProjectDeletedError, taskLinkRefusal } from '../lib/deleted-project.js';
 import { reserveNextTaskNumber } from '../lib/task-numbering.js';
 import { resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
@@ -228,20 +228,6 @@ async function getVisibleTaskForOrg(taskId: string, orgId: string, userId: strin
  */
 // restrictionForCopy is shared via lib/task-recurrence-service.ts so REST,
 // MCP, reviewed agent writes, and bulk updates clone recurring tasks identically.
-
-/**
- * True when `parentId` may be a subtask's parent for `userId`: a live task of
- * `orgId` that they may see (lib/task-visibility.ts). A missing
- * task, another workspace's task and a hidden one all answer false, so the
- * caller refuses them alike, as an unknown task.
- */
-async function parentTaskUsable(parentId: string, orgId: string, userId: string): Promise<boolean> {
-  const [row] = await db.select({ id: tasks.id })
-    .from(tasks)
-    .where(and(eq(tasks.id, parentId), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false), visibleTaskSql(userId)))
-    .limit(1);
-  return Boolean(row);
-}
 
 /**
  * Task 6.4 — the people the plain `@name` mentions in a free-form HTML/text
@@ -1965,8 +1951,10 @@ async function createTaskForProject(
     throw Object.assign(new Error('Invalid source message'), { code: 'INVALID_SOURCE_MESSAGE' });
   }
 
-  if (data.parent_task_id && !await parentTaskUsable(data.parent_task_id, orgId, userId)) {
-    throw Object.assign(new Error('Parent task not found'), { code: 'PARENT_NOT_FOUND' });
+  if (data.parent_task_id) {
+    const refusal = await taskLinkRefusal(data.parent_task_id, orgId, userId);
+    if (refusal?.status === 409) throw new ProjectDeletedError();
+    if (refusal) throw Object.assign(new Error('Parent task not found'), { code: 'PARENT_NOT_FOUND' });
   }
 
   const initialAssignmentRevisionId = assigneeId ? crypto.randomUUID() : null;
@@ -2323,8 +2311,10 @@ taskRoutes.patch('/:id', async (c) => {
     if (parsed.data.parent_task_id !== undefined) {
       const newParent = parsed.data.parent_task_id || null;
       if (newParent !== existingTask.parent_task_id) {
-        if (newParent && !await parentTaskUsable(newParent, user.org_id, user.id)) {
-          return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
+        for (const parent of [newParent, existingTask.parent_task_id]) {
+          if (!parent) continue;
+          const refusal = await taskLinkRefusal(parent, user.org_id, user.id);
+          if (refusal) return c.json(refusal.body, refusal.status);
         }
         updateData.parent_task_id = newParent;
         activityEntries.push({ action: 'parent_changed', field: 'parent_task_id', old_value: existingTask.parent_task_id ?? null, new_value: newParent });
@@ -3002,10 +2992,8 @@ taskRoutes.post('/:id/dependencies', async (c) => {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
 
-    const targetTask = await getVisibleTaskForOrg(parsed.data.target_task_id, user.org_id, user.id);
-    if (!targetTask) {
-      return c.json({ error: 'Target task not found', code: 'NOT_FOUND' }, 404);
-    }
+    const refusal = await taskLinkRefusal(parsed.data.target_task_id, user.org_id, user.id);
+    if (refusal) return c.json(refusal.body, refusal.status);
 
     // Prevent self-referencing
     if (taskId === parsed.data.target_task_id) {
@@ -3063,18 +3051,16 @@ taskRoutes.delete('/:id/dependencies/:relationId', async (c) => {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
 
-    const deleted = await db.delete(taskRelationships)
-      .where(
-        and(
-          eq(taskRelationships.id, relationId),
-          or(
-            eq(taskRelationships.source_task_id, taskId),
-            eq(taskRelationships.target_task_id, taskId),
-          ),
-        )
-      )
-      .returning();
+    const match = and(eq(taskRelationships.id, relationId), or(
+      eq(taskRelationships.source_task_id, taskId), eq(taskRelationships.target_task_id, taskId),
+    ));
+    const [link] = await db.select().from(taskRelationships).where(match).limit(1);
+    if (!link) return c.json({ error: 'Dependency not found', code: 'NOT_FOUND' }, 404);
+    const otherId = link.source_task_id === taskId ? link.target_task_id : link.source_task_id;
+    const refusal = await taskLinkRefusal(otherId, user.org_id, user.id);
+    if (refusal) return c.json(refusal.body, refusal.status);
 
+    const deleted = await db.delete(taskRelationships).where(match).returning();
     if (deleted.length === 0) {
       return c.json({ error: 'Dependency not found', code: 'NOT_FOUND' }, 404);
     }

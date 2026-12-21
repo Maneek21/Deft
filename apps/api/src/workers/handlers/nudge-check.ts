@@ -1,3 +1,4 @@
+import { writableTaskCondition } from '../../lib/deleted-project.js';
 import { logId, logNumber } from '../../lib/log-metadata.js';
 // Handler: find overdue/stalled tasks and send nudges
 import type { JobData } from '../types.js';
@@ -90,6 +91,9 @@ export async function postProactiveAgentComment(params: {
 }): Promise<void> {
   const { orgId, taskId, agentUserId, body } = params;
   try {
+    const [task] = await db.select({ id: tasks.id }).from(tasks)
+      .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition())).limit(1);
+    if (!task) return;
     const since = new Date(Date.now() - PROACTIVE_COMMENT_WINDOW_MS);
     const existing = await db
       .select({ id: taskComments.id })
@@ -158,7 +162,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
       .innerJoin(projects, eq(tasks.project_id, projects.id))
       .where(
         and(
-          eq(tasks.is_deleted, false),
+          writableTaskCondition(),
           eq(tasks.status, 'in_progress'),
           lt(tasks.updated_at, fortyEightHoursAgo),
         ),
@@ -183,7 +187,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
       .innerJoin(projects, eq(tasks.project_id, projects.id))
       .where(
         and(
-          eq(tasks.is_deleted, false),
+          writableTaskCondition(),
           lt(tasks.due_date, twentyFourHoursFromNow),
           sql`${tasks.status} NOT IN ('done', 'cancelled')`,
         ),
@@ -321,7 +325,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
           gte(tasks.due_date, twentyFourHoursAgo),
           lt(tasks.due_date, twoDaysFromNow),
           sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-          eq(tasks.is_deleted, false),
+          writableTaskCondition(),
           isNotNull(tasks.assignee_id),
         ),
       );
@@ -482,7 +486,7 @@ export async function checkWorkloadImbalance(): Promise<void> {
       .innerJoin(users, eq(tasks.assignee_id, users.id))
       .where(
         and(
-          eq(tasks.is_deleted, false),
+          writableTaskCondition(),
           sql`${tasks.assignee_id} IS NOT NULL`,
           sql`${tasks.status} IN ('todo', 'in_progress', 'in_review')`,
           // The counts go to every owner and admin, so a task restricted to
@@ -609,7 +613,7 @@ export async function checkWorkloadImbalance(): Promise<void> {
               and(
                 eq(tasks.org_id, orgId),
                 eq(tasks.assignee_id, person.assignee_id),
-                eq(tasks.is_deleted, false),
+                writableTaskCondition(),
                 sql`${tasks.status} IN ('todo', 'in_progress', 'in_review')`,
               ),
             )

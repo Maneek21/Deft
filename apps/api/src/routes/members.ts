@@ -1,3 +1,4 @@
+import { writableTaskCondition } from '../lib/deleted-project.js';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
@@ -434,7 +435,7 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
     .where(and(
       eq(tasks.org_id, orgId),
       eq(tasks.assignee_id, memberId),
-      eq(tasks.is_deleted, false),
+      writableTaskCondition(),
       sql`${tasks.status} NOT IN ('done', 'cancelled')`,
     ))
     .returning({ id: tasks.id });
@@ -517,7 +518,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
   const openPrimaryTask = and(
     eq(tasks.org_id, orgId),
     eq(tasks.assignee_id, memberId),
-    eq(tasks.is_deleted, false),
+    writableTaskCondition(),
     sql`${tasks.status} NOT IN ('done', 'cancelled')`,
   );
   const [
@@ -592,7 +593,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
       .where(and(
         eq(tasks.org_id, orgId),
         eq(taskAssignees.user_id, memberId),
-        eq(tasks.is_deleted, false),
+        writableTaskCondition(),
         sql`${tasks.status} NOT IN ('done', 'cancelled')`,
       )),
     db.select({
@@ -639,7 +640,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
       .where(and(
         eq(tasks.org_id, orgId),
         eq(tasks.assignee_id, memberId),
-        eq(tasks.is_deleted, false),
+        writableTaskCondition(),
         sql`${tasks.status} NOT IN ('done', 'cancelled')`,
       )),
     db.select({ count: sql<number>`count(*)::int` })
@@ -1232,7 +1233,7 @@ memberRoutes.get('/:id/detail', async (c) => {
         .where(and(
           eq(tasks.org_id, user.org_id),
           eq(tasks.assignee_id, memberId),
-          eq(tasks.is_deleted, false),
+          writableTaskCondition(),
           sql`${tasks.status} NOT IN ('done', 'cancelled')`,
           visibleTaskSql(user.id),
         ))

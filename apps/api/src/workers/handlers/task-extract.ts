@@ -1,3 +1,4 @@
+import { writableTaskCondition } from '../../lib/deleted-project.js';
 import { logId } from '../../lib/log-metadata.js';
 // Handler: task-extract — uses Claude Haiku to extract task fields from a message
 // and sends a suggestion notification to the message author.
@@ -406,7 +407,7 @@ export async function postAutoAcceptedExtractComment(params: {
     const [taskRow] = await db
       .select({ id: tasks.id })
       .from(tasks)
-      .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId)))
+      .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()))
       .limit(1);
     if (!taskRow) return;
 

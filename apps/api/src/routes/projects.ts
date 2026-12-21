@@ -1,3 +1,4 @@
+import { taskLinkRefusal } from '../lib/deleted-project.js';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { boundedTextIdSchema, projectNameSchema } from '../lib/input-text.js';
@@ -726,12 +727,8 @@ projectRoutes.post('/:id/tasks', async (c) => {
     // (lib/task-visibility.ts). A missing task, another
     // workspace's task and a hidden one all answer like an unknown task.
     if (parsed.data.parent_task_id) {
-      const [parent] = await db.select({ id: tasks.id })
-        .from(tasks)
-        .where(and(eq(tasks.id, parsed.data.parent_task_id), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false),
-          visibleTaskSql(user.id)))
-        .limit(1);
-      if (!parent) return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
+      const refusal = await taskLinkRefusal(parsed.data.parent_task_id, user.org_id, user.id);
+      if (refusal) return c.json(refusal.body, refusal.status);
     }
 
     const initialAssignmentRevisionId = assigneeId ? globalThis.crypto.randomUUID() : null;
