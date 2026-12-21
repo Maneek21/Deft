@@ -35,6 +35,12 @@ import { createRoot } from 'react-dom/client';
 ${imports.join('\n')}
 import { AuthProvider } from ${JSON.stringify(path.join(web, 'src/lib/auth-context.tsx'))};
 import { ChatContext } from ${JSON.stringify(path.join(web, 'src/lib/chat-context.tsx'))};
+import { getSocket } from ${JSON.stringify(path.join(web, 'src/lib/socket.ts'))};
+window.disconnect = () => {
+  for (const receive of getSocket(localStorage.getItem('deft-access-token')).listeners('agent:presence')) {
+    receive({ employee_id: 'e1', status: 'disconnected', last_seen_at: new Date().toISOString() });
+  }
+};
 function Chat({ children }) {
   const chat = useContext(ChatContext);
   return createElement(ChatContext.Provider, { value: { ...chat, openDmWith: async (id, name) => { window.__dm = [id, name]; return true; } } }, children);
@@ -377,6 +383,29 @@ test('Save access retires the Developer page if somebody removed the agent', asy
   assert.equal(await tab.getByRole('button', { name: 'Say hello' }).count(), 0);
   assert.deepEqual(errors, []);
   await tab.close();
+});
+
+const listed = {
+  id: 'e1', name: 'Casey', runtime_kind: 'claude_code', is_active: true, program_status: WORKS,
+  daily_action_count: 32, max_daily_actions: 50, management: { can_manage: true },
+  access_profile: { preset: 'workspace', owner_name: 'Dana' },
+};
+
+test('a burst of disconnects refreshes the server status once, and none while hidden', async () => {
+  let reads = 0;
+  const offline = { state: 'offline', title: 'Casey is not running', detail: 'Start it again.' };
+  const { tab } = await mount(await page('list'), {}, (_, p) => p === '/api/agent-employees'
+    ? { body: [{ ...listed, program_status: ++reads === 1 ? WORKS : offline }] } : undefined, 'admin', true);
+  await tab.getByText('Online', { exact: true }).waitFor();
+  await tab.evaluate(() => { (window as any).disconnect(); (window as any).disconnect(); });
+  await tab.getByText('Offline', { exact: true }).waitFor({ timeout: 3000 });
+  await tab.waitForFunction(() => (window as any).checks.size === 1);
+  assert.equal(reads, 2);
+  await tab.evaluate(() => { (window as any).visible(false); (window as any).disconnect(); });
+  assert.equal(await tab.evaluate(() => (window as any).checks.size), 0);
+  await tab.evaluate(() => (window as any).visible(true));
+  await tab.waitForFunction(() => (window as any).checks.size === 1);
+  assert.equal(reads, 3);
 });
 
 /** Drive only the status timers, leaving the page and its network requests intact. */

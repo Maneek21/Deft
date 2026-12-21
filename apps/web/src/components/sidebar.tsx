@@ -77,7 +77,7 @@ import { accepted, DO_NOT_DISTURB, NO_STATUS, useOwnStatus, type OwnStatus } fro
 import { isDoNotDisturbStatus } from '@/lib/notification-toast';
 import { AppDialog, AppMenu, type AppMenuItem } from './overlay-primitives';
 import { useToast } from './toast';
-import { getSocket } from '@/lib/socket';
+import { useAgentListPoll } from '@/hooks/use-agent-status-poll';
 import { agentStatesByUser } from '@/lib/agent-state';
 import { useFadeChildrenOnChange } from '@/lib/motion';
 import { AIBadge } from './ai-badge';
@@ -197,40 +197,22 @@ function ChatSidebarContent({
   const [agentEmployees, setAgentEmployees] = useState<AgentEmployee[]>([]);
   const [employeeListState, setEmployeeListState] = useState<EmployeeListState>('loading');
 
-  useEffect(() => {
-    let active = true;
-    const loadAgentEmployees = async () => {
-      const res = await api.get('/api/agent-employees?expand=stats').catch(() => null);
-      if (!active) return;
-      if (res?.ok) {
-        setAgentEmployees(await res.json());
-        setEmployeeListState('ready');
-      } else {
-        // Keep what was there; with nothing yet, agents stay in Direct messages.
-        setEmployeeListState((state) => (state === 'loading' ? 'failed' : state));
-      }
-    };
-
-    void loadAgentEmployees();
-    const interval = window.setInterval(loadAgentEmployees, 30_000);
-    return () => {
-      active = false;
-      window.clearInterval(interval);
-    };
+  const loadAgentEmployees = useCallback(async (signal: AbortSignal) => {
+    const res = await api.fetch('/api/agent-employees?expand=stats', { signal }).catch(() => null);
+    const rows = res?.ok ? await res.json().catch(() => null) : null;
+    if (signal.aborted) return;
+    if (Array.isArray(rows)) {
+      setAgentEmployees(rows);
+      setEmployeeListState('ready');
+    } else if (res?.status === 403) {
+      setAgentEmployees([]);
+      setEmployeeListState('failed');
+    } else {
+      // Keep what was there. With nothing yet, agents stay in Direct messages.
+      setEmployeeListState(state => state === 'loading' ? 'failed' : state);
+    }
   }, []);
-
-  useEffect(() => {
-    const token = window.localStorage.getItem('deft-access-token');
-    if (!token) return;
-    const socket = getSocket(token);
-    const onPresence = (event: { employee_id: string; status: string; last_seen_at: string }) => {
-      setAgentEmployees((current) => current.map((employee) => employee.id === event.employee_id
-        ? { ...employee, channel_status: event.status, channel_last_seen_at: event.last_seen_at }
-        : employee));
-    };
-    socket.on('agent:presence', onPresence);
-    return () => { socket.off('agent:presence', onPresence); };
-  }, []);
+  useAgentListPoll(loadAgentEmployees, setAgentEmployees, 30_000);
 
   const agentStates = agentStatesByUser(agentEmployees);
   const employeeUserIds = new Set(agentEmployees.map((employee) => employee.user_id));

@@ -1,9 +1,9 @@
 'use client';
 
-import { useCallback, useState, useEffect, useMemo } from 'react';
+import { useCallback, useState, useMemo } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
-import { useAgentStatusPoll } from '@/hooks/use-agent-status-poll';
+import { useAgentListPoll } from '@/hooks/use-agent-status-poll';
 import { runtimeLabel } from '@/lib/agent-runtime-catalog';
 import type { LucideIcon } from 'lucide-react';
 import {
@@ -32,7 +32,6 @@ import { LoadFailed } from '@/components/load-failed';
 import { PersonAvatar } from '@/components/person-avatar';
 import { agentStateLabel } from '@/lib/agent-state';
 import { agentEmployeeLifecycle, type AgentEmployeeHealth } from '@/lib/agent-employee-status';
-import { getSocket } from '@/lib/socket';
 import { OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { atDailyLimit, dailyActionsText, DAILY_LIMIT_REACHED } from '@/lib/agent-daily-limit';
 
@@ -161,20 +160,7 @@ export default function AgentEmployeesPage() {
     }
   }, []);
 
-  useAgentStatusPoll(fetchEmployees, 15_000, true);
-
-  useEffect(() => {
-    const token = window.localStorage.getItem('deft-access-token');
-    if (!token) return;
-    const socket = getSocket(token);
-    const onPresence = (event: { employee_id: string; status: string; last_seen_at: string }) => {
-      setEmployees((current) => current.map((employee) => employee.id === event.employee_id
-        ? { ...employee, channel_status: event.status, channel_last_seen_at: event.last_seen_at }
-        : employee));
-    };
-    socket.on('agent:presence', onPresence);
-    return () => { socket.off('agent:presence', onPresence); };
-  }, []);
+  useAgentListPoll(fetchEmployees, setEmployees, 15_000);
 
   const fleetCounts = useMemo(() => countAgentEmployeeFleet(employees), [employees]);
   const visibleEmployees = useMemo(
