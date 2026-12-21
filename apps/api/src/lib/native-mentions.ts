@@ -19,8 +19,10 @@ import { asStoredNotificationType } from './notification-types.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
 import { documentRoleFor, roleAtLeast, visibleDocumentCondition } from './document-access.js';
 import { documentLinkedIn } from './document-links.js';
+import { taskAliasColumns } from './task-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import {
+  documentVisibleToAudienceSql, personVisibleToAudienceSql, taskVisibleToAudienceSql, wikiPageVisibleToAudienceSql,
   documentsVisibleToAudience, peopleVisibleToAudience, tasksVisibleToAudience, wikiPagesVisibleToAudience, type DeftyAudience,
 } from './defty-audience.js';
 import { upsertAttentionItem } from './attention.js';
@@ -684,6 +686,7 @@ export async function searchNativeMentions(ctx: NativeMentionContext, query: str
     FROM users u JOIN org_members om ON om.user_id = u.id
     WHERE om.org_id = ${ctx.orgId} AND om.is_active = true AND u.name ILIKE ${pattern}
       AND ${personVisibleSql(viewer, sql`u.id`)}
+      AND ${personVisibleToAudienceSql(ctx.audience, sql`u.id`)}
       AND u.kind IN ('human', 'agent')
       AND (u.kind = 'human' OR EXISTS (SELECT 1 FROM agent_employees ae
         WHERE ae.org_id = om.org_id AND ae.user_id = u.id AND ae.is_active = true
@@ -693,15 +696,16 @@ export async function searchNativeMentions(ctx: NativeMentionContext, query: str
     JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
     WHERE t.org_id = ${ctx.orgId} AND t.is_deleted = false AND p.is_deleted = false
       AND ${nativeTaskAccessSql(ctx.userId)}
+      AND ${taskVisibleToAudienceSql(ctx.audience, taskAliasColumns('t'))}
       AND (t.title ILIKE ${pattern} OR (p.prefix || '-' || t.number) ILIKE ${pattern})
     ORDER BY t.updated_at DESC LIMIT 8`));
-  // The page is `mention_wiki`, not `w`: nativeSourceAccessSql's own lookup is aliased `w`, and an outer `w` would
-  // compare that lookup's page to itself, so pages the caller cannot open would fill the 8 places (as in resolve above).
-  const wiki = rows<{ id: string }>(await db.execute(sql`SELECT mention_wiki.id FROM wiki_pages mention_wiki
-    WHERE mention_wiki.org_id = ${ctx.orgId} AND mention_wiki.is_deleted = false AND mention_wiki.title ILIKE ${pattern}
-      AND ${nativeSourceAccessSql(ctx.userId, sql`'wiki_page'`, sql`mention_wiki.id`, sql`mention_wiki.org_id`)}
-    ORDER BY mention_wiki.updated_at DESC LIMIT 8`));
-  const docs = nativeMentionsEnabled() ? await documentMentionSearchQuery(ctx.userId, ctx.orgId, pattern) : [];
+  // Keep wiki_pages unaliased for the audience condition. The inner source check uses w.
+  const wiki = rows<{ id: string }>(await db.execute(sql`SELECT wiki_pages.id FROM wiki_pages
+    WHERE wiki_pages.org_id = ${ctx.orgId} AND wiki_pages.is_deleted = false AND wiki_pages.title ILIKE ${pattern}
+      AND ${nativeSourceAccessSql(ctx.userId, sql`'wiki_page'`, sql`wiki_pages.id`, sql`wiki_pages.org_id`)}
+      AND ${wikiPageVisibleToAudienceSql(ctx.audience)}
+    ORDER BY wiki_pages.updated_at DESC LIMIT 8`));
+  const docs = nativeMentionsEnabled() ? await documentMentionSearchQuery(ctx.userId, ctx.orgId, pattern, ctx.audience) : [];
   return (await resolveNativeMentions(ctx, [
     ...people.map(row => nativeMentionRef('person', row.id)),
     ...tasks.map(row => nativeMentionRef('task', row.id)),
@@ -711,9 +715,9 @@ export async function searchNativeMentions(ctx: NativeMentionContext, query: str
 }
 
 /** The documents `userId` can open whose title matches `pattern` (an ILIKE pattern), newest first (drives S3). */
-export function documentMentionSearchQuery(userId: string, orgId: string, pattern: string) {
+export function documentMentionSearchQuery(userId: string, orgId: string, pattern: string, audience?: DeftyAudience) {
   return db.select({ id: documents.id }).from(documents)
-    .where(and(visibleDocumentCondition(userId, orgId), ilike(documents.title, pattern)))
+    .where(and(visibleDocumentCondition(userId, orgId), documentVisibleToAudienceSql(audience, documents.id), ilike(documents.title, pattern)))
     .orderBy(desc(documents.updated_at)).limit(8);
 }
 

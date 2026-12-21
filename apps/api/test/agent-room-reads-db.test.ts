@@ -867,3 +867,21 @@ test('a shared document chooses the sole suitable drive or names only available 
     await db.execute(sql`UPDATE drive_members SET role = 'view' WHERE org_id = ${orgId} AND principal_id = ${agent}`);
   }
 });
+
+test('drive and mention limits count only visible candidates', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  await db.execute(sql`INSERT INTO drives (id, org_id, name, kind, created_by)
+    SELECT gen_random_uuid()::text, ${orgId}, 'A private drive ' || n, 'private', ${maya} FROM generate_series(1, 101) n`);
+  await db.execute(sql`INSERT INTO drive_members (id,org_id,drive_id,principal_type,principal_id,role)
+    SELECT gen_random_uuid()::text, org_id, id, 'user', ${agent}, 'view' FROM drives WHERE org_id = ${orgId} AND name LIKE 'A private drive %'`);
+  const list = JSON.parse((await call('drive_list')).text);
+  assert.equal(list.truncated, false);
+  assert.deepEqual(list.drives.map((drive: { id: string }) => drive.id), [record.visible.drive]);
+  await db.execute(sql`INSERT INTO tasks (id, org_id, project_id, number, title, created_by)
+    SELECT gen_random_uuid()::text, ${orgId}, ${record.hidden.project}, n, ${word}, ${maya} FROM generate_series(100, 108) n`);
+  await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, content_json, created_by)
+    SELECT gen_random_uuid()::text, ${orgId}, ${record.hidden.drive}, ${word}, '{"type":"doc","content":[]}', ${maya} FROM generate_series(1, 9)`);
+  const result = await call('native_mentions_search', { query: word });
+  assert.ok(result.text.includes(record.visible.task) && result.text.includes(record.visible.document), result.text);
+});

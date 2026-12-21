@@ -229,12 +229,13 @@ export async function searchDocumentsForAgent(input: DocumentSearch): Promise<Do
  * are listed too, with their parent. The caller has checked the asker can
  * see the drive. Exported for its planning test (`.toSQL()`).
  */
-export function driveFolderDocumentsQuery(askerId: string, orgId: string, driveId: string, folderId: string | null) {
+export function driveFolderDocumentsQuery(askerId: string, orgId: string, driveId: string, folderId: string | null, audience?: DeftyAudience) {
   return db.select({ id: documents.id, kind: documents.kind, title: documents.title, parent_document_id: documents.parent_document_id }).from(documents)
     .where(and(
       eq(documents.drive_id, driveId),
       folderId === null ? isNull(documents.folder_id) : eq(documents.folder_id, folderId),
       visibleDocumentCondition(askerId, orgId),
+      documentVisibleToAudienceSql(audience, documents.id),
       visibleDocumentKindCondition(),
     ))
     .orderBy(asc(documents.position), asc(documents.title), asc(documents.id))
@@ -257,7 +258,7 @@ export async function openDrivesForAgent(askerId: string, orgId: string, audienc
  * left out). With a drive they can see: its folders and the documents they
  * can open in it, at the top level or in `folderId`.
  */
-export async function listDriveForAgent(input: { orgId: string; askerId: string; driveId?: string | null; folderId?: string | null }): Promise<
+export async function listDriveForAgent(input: { audience?: DeftyAudience; orgId: string; askerId: string; driveId?: string | null; folderId?: string | null }): Promise<
   | { drives: ListedDrive[]; truncated: boolean }
   | { drive: ListedDrive; folder: { id: string; name: string } | null; folders: Array<{ id: string; name: string }>;
     documents: Array<{ id: string; title: string; parent_document_id: string | null; url: string }>; truncated: boolean }
@@ -266,8 +267,7 @@ export async function listDriveForAgent(input: { orgId: string; askerId: string;
   const { orgId, askerId } = input;
   if (!input.driveId) {
     if (input.folderId) return toolError('DRIVE_REQUIRED', 'folder_id needs its drive_id');
-    const rows = (await db.execute(driveListQuery(askerId, orgId))).rows as Array<{ id: string; name: string; kind: string; role: DocRole | null }>;
-    const openable = rows.filter((row): row is typeof row & { role: DocRole } => row.role !== null);
+    const openable = await openDrivesForAgent(askerId, orgId, input.audience);
     return {
       drives: openable.slice(0, LIST_MAX_ITEMS).map((row) => ({ id: row.id, name: row.name, kind: row.kind, role: row.role })),
       truncated: openable.length > LIST_MAX_ITEMS,
@@ -292,7 +292,7 @@ export async function listDriveForAgent(input: { orgId: string; askerId: string;
       eq(docFolders.org_id, orgId), eq(docFolders.drive_id, driveId), eq(docFolders.is_deleted, false),
       folder ? eq(docFolders.parent_folder_id, folder.id) : isNull(docFolders.parent_folder_id),
     )).orderBy(asc(docFolders.position), asc(docFolders.name), asc(docFolders.id)).limit(LIST_MAX_ITEMS + 1),
-    driveFolderDocumentsQuery(askerId, orgId, driveId, folder?.id ?? null),
+    driveFolderDocumentsQuery(askerId, orgId, driveId, folder?.id ?? null, input.audience),
   ]);
   return {
     drive: { ...drive, role },
@@ -348,5 +348,5 @@ export async function runDocumentReadTool(toolName: 'search_documents' | 'read_d
   }
   const driveId = typeof params.drive_id === 'string' && params.drive_id.trim() ? params.drive_id.trim() : null;
   const folderId = typeof params.folder_id === 'string' && params.folder_id.trim() ? params.folder_id.trim() : null;
-  return { result: await listDriveForAgent({ orgId, askerId, driveId, folderId }), citations: [] };
+  return { result: await listDriveForAgent({ orgId, askerId, driveId, folderId, audience }), citations: [] };
 }
