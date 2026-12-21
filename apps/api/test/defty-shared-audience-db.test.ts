@@ -350,7 +350,7 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     try {
       const scoped = await tool('search_tasks', { query: `zq${run}` }, agentRoom);
       assert.ok(!text(scoped).includes(openTitle), 'a task outside the agent\'s project scope is held back');
-      // Its owner already reads the public room, even when the agent has joined it.
+      // Joining an open public room does not impose the agent's project limit on people there.
       await q('INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)', [publicRoom, agentUser]);
       const publicScoped = await tool('search_tasks', { query: `zq${run}` }, publicRoom);
       assert.ok(text(publicScoped).includes(openTitle), 'the project limit belongs to the agent');
@@ -466,7 +466,7 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     assert.ok(!dm.replies[0]?.content.includes(LEFT_OUT), 'nothing is left out in a private DM');
   });
 
-  test('a second agent without a membership row is covered only while its owner reads the public room', async (t) => {
+  test('an unrelated agent without a membership cannot restrict a public room, even with a guest owner', async (t) => {
     if (!ready) { t.skip(unavailable); return; }
     const bo = randomUUID(), boEmployee = randomUUID();
     await q(`INSERT INTO users (id, email, name, kind, is_agent) VALUES ($1, $2, 'Bo Agent', 'agent', true)`, [bo, `bo-${run}@audience.test`]);
@@ -478,24 +478,24 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
       const search = await tool('search_tasks', { query: `zq${run}` }, publicRoom);
       assert.ok(text(search).includes(openTitle));
       await q('UPDATE agent_employees SET created_by = $2 WHERE id = $1', [boEmployee, gus]);
-      assert.ok(!text(await tool('search_tasks', { query: `zq${run}` }, publicRoom)).includes(openTitle),
-        'an agent owned by a guest still counts, even when the guest is in this room');
+      const result = await tool('search_tasks', { query: `zq${run}` }, publicRoom);
+      assert.ok(text(result).includes(openTitle), 'the guest can see the open task');
+      assert.ok(!leaksRestricted(text(result)), 'the guest still limits the answer');
     } finally {
       await q('DELETE FROM agent_employees WHERE id = $1', [boEmployee]);
       await q('DELETE FROM users WHERE id = $1', [bo]);
     }
   });
 
-  test('open places count an agent when any active employee lacks a full human owner', async (t) => {
+  test('only the task audience checks who owns the agents on a shared account', async (t) => {
     if (!ready) { t.skip(unavailable); return; }
     const clone = randomUUID();
     const check = async (counts: boolean) => {
       const room = await deftyConversationAudience(org, publicRoom, owner);
       const task = await taskAudience(org, openTask, owner);
-      for (const audience of [room, task]) {
-        assert.equal(audience.readerIds.includes(agentUser), counts);
-        assert.ok(audience.readerIds.includes(gus), 'the guest with access still counts');
-      }
+      assert.equal(room.readerIds.includes(agentUser), false);
+      assert.equal(task.readerIds.includes(agentUser), counts);
+      assert.ok(room.readerIds.includes(gus) && task.readerIds.includes(gus), 'the guest with access still counts');
     };
     try {
       await check(false);
@@ -505,6 +505,9 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
       await q('UPDATE agent_employees SET created_by = $2 WHERE id = $1', [clone, mia]);
       await check(false);
       await q('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [org, mia]);
+      await check(true);
+      await q('UPDATE org_members SET is_active = true WHERE org_id = $1 AND user_id = $2', [org, mia]);
+      await q(`UPDATE agent_employees SET heartbeat_overrides = '{"owner_left":true}' WHERE id = $1`, [clone]);
       await check(true);
     } finally {
       await q('UPDATE org_members SET is_active = true WHERE org_id = $1 AND user_id = $2', [org, mia]);

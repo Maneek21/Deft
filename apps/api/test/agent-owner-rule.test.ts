@@ -34,7 +34,7 @@ const inventory: Record<string, Read[]> = {
     ['ownerId: sql`asked_employee.created_by`,', 'Input to agentAccessAllowsSql for proposals.'],
   ],
   'lib/retrieve-context.ts': [['ownerId: sql`note_owner.created_by`,', 'Input to currentAgentOwnerSql for unbound notes.']],
-  'lib/defty-audience.ts': [['ownerId: sql`connected.created_by`,', 'Input to currentAgentOwnerSql for open rooms.']],
+  'lib/defty-audience.ts': [['ownerId: sql`connected.created_by`,', 'Input to currentAgentOwnerSql for unrestricted tasks.']],
   'lib/agent-management.ts': [[projection, 'Loaded alongside ownerLeft for currentAgentOwnerId under lock.']],
   'lib/agent-access-hint.ts': [[projection, dispatch]],
   'routes/agent-employees.ts': [
@@ -97,7 +97,7 @@ test('agent access, status and lookups use the current owner', () => {
   assert.deepEqual([...remaining, ...violations], []);
 });
 
-test('unbound memory and open rooms require an active, eligible owner who has not left', async () => {
+test('unbound memory requires a current owner, while public room readers are independent of ownership', async () => {
   const { PgDialect } = await import('drizzle-orm/pg-core');
   const { agentNoteVisibleSql } = await import('../src/lib/retrieve-context.js');
   const { conversationReadersQuery } = await import('../src/lib/defty-audience.js');
@@ -107,12 +107,11 @@ test('unbound memory and open rooms require an active, eligible owner who has no
   });
   assert.ok(notes);
   const dialect = new PgDialect();
-  for (const [alias, query] of [['note_owner', notes], ['connected', conversationReadersQuery('org', 'room')]] as const) {
-    const { sql, params } = dialect.sqlToQuery(query);
-    assert.ok(sql.includes(alias + ".heartbeat_overrides ->> 'owner_left'"));
-    assert.match(sql, /"org_members"\."is_active"/);
-    assert.ok(params.includes('guest'));
-  }
+  const { sql, params } = dialect.sqlToQuery(notes);
+  assert.ok(sql.includes("note_owner.heartbeat_overrides ->> 'owner_left'"));
+  assert.match(sql, /"org_members"\."is_active"/);
+  assert.ok(params.includes('guest'));
+  assert.doesNotMatch(dialect.sqlToQuery(conversationReadersQuery('org', 'room')).sql, /owner_left|created_by/);
 });
 
 test('the inventory catches direct, reversed, projected and SQL owner checks', () => {
