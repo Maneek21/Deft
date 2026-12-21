@@ -105,6 +105,9 @@ before(async () => {
   maya = await ws.person('Maya', 'admin');
 });
 after(async () => {
+  await db.execute(sql`DELETE FROM agent_certification_challenges WHERE org_id = ${ws.orgId}`);
+  await db.execute(sql`DELETE FROM agent_employee_skills WHERE agent_employee_id IN (SELECT id FROM agent_employees WHERE org_id = ${ws.orgId})`);
+  await db.execute(sql`DELETE FROM skills WHERE org_id = ${ws.orgId}`);
   await db.execute(sql`DELETE FROM invites WHERE org_id = ${ws.orgId}`);
   await db.execute(sql`DELETE FROM wiki_pages WHERE org_id = ${ws.orgId}`);
   await db.execute(sql`DELETE FROM agent_employee_templates WHERE org_id = ${ws.orgId}`);
@@ -346,8 +349,8 @@ test('a connected app cannot start an agent before takeover', async () => {
   const agent = await ws.agent('Nell', departing);
   await ok(as(maya, 'DELETE', `/api/members/${departing}`, {}));
   const { raw } = await issuePersonalMcpToken({ orgId: ws.orgId, userId: maya, createdBy: maya, scopes: ['write:workspace'], name: 'Settings' });
-  for (const url of ['/mcp/tools/call', '/mcp']) {
-    const call = { name: 'agent_employee_update_state', arguments: { employee_id: agent.id, state: 'active', idempotency_key: randomUUID() } };
+  for (const state of ['active', 'healthy']) for (const url of ['/mcp/tools/call', '/mcp']) {
+    const call = { name: 'agent_employee_update_state', arguments: { employee_id: agent.id, state, idempotency_key: randomUUID() } };
     const res = await outside.request(url, {
       method: 'POST', headers: { authorization: `Bearer ${raw}`, 'content-type': 'application/json' },
       body: JSON.stringify(url === '/mcp' ? { jsonrpc: '2.0', id: 1, method: 'tools/call', params: call } : call),
@@ -591,5 +594,36 @@ test('a pick-up and acknowledgement can finish while removal waits on the accoun
   });
   await ok(removal);
   assert.ok([200, 401, 403, 409].includes((await ack).status));
+  assert.equal(await isActive(agent), false);
+});
+
+test('a running agent without an owner can lose access and pause, but cannot gain access or wake', async () => {
+  const person = await ws.person('Leaving');
+  const agent = await ws.agent('Jay', person, { preset: 'private' });
+  const path = `/api/agent-employees/${agent.id}`;
+  await mcpKey(maya, agent);
+  await ok(as(maya, 'PATCH', `${path}/document-access`, { read: true, write: true }));
+  const event = randomUUID(), skill = randomUUID();
+  await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, idempotency_key, status)
+    VALUES (${event}, ${ws.orgId}, ${agent.id}, 'webhook', ${event}, 'failed')`);
+  await db.execute(sql`INSERT INTO skills (id, org_id, name, slug, source, agent_config)
+    VALUES (${skill}, ${ws.orgId}, 'Welcome', ${skill}, 'org', '{"triggers":["member.joined"]}')`);
+  await db.execute(sql`UPDATE org_members SET is_active = false WHERE org_id = ${ws.orgId} AND user_id = ${person}`);
+  await ok(as(maya, 'PATCH', `${path}/document-access`, { read: true, write: false }));
+  await ok(as(maya, 'PATCH', path, { name: 'Jay edited' }));
+  const responses = [];
+  for (const [method, suffix, body] of [
+    ['PATCH', '/document-access', { read: true, write: true }],
+    ['POST', '/channel-test/start', {}], ['POST', '/certification/start', {}],
+    ['POST', `/channel-events/${event}/retry`, {}],
+    ['POST', '/reassign-trigger', { trigger_kind: 'member.joined', skill_id: skill }],
+    ['PATCH', '', { mark_healthy: true }], ['PATCH', '', { heartbeat_enabled: true }],
+    ['PUT', '/access-preset', { preset: 'workspace' }],
+  ] as const) {
+    const response = await as(maya, method, path + suffix, body);
+    responses.push([suffix, response.status, response.body.code, response.body.error]);
+  }
+  assert.deepEqual(responses, responses.map(([suffix]) => [suffix, 409, 'OWNER_LEFT', 'Its owner has left. Take it over first.']));
+  await ok(as(maya, 'POST', `${path}/pause`));
   assert.equal(await isActive(agent), false);
 });

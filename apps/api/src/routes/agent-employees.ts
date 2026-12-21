@@ -7,7 +7,7 @@ import { isGuestRole, peopleViewer, personVisibleSql } from '../lib/people-visib
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
 import { heldDocumentScopesInTx, isDocumentScope, readDocumentAccess, setDocumentAccessInTx } from '../lib/agent-document-access.js';
-import { AgentSetGrew, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, refuseAgentManagement, type AgentManagementRefusal } from '../lib/agent-management.js';
+import { AgentSetGrew, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, refuseAgentManagement, requireCurrentOwner, type AgentManagementRefusal } from '../lib/agent-management.js';
 import {
   AGENT_ACCESS_PRESETS,
   describeAgentOperatorProfile,
@@ -2147,7 +2147,21 @@ agentEmployeeRoutes.put('/:id', async (c) => {
 
     let managed: Awaited<ReturnType<typeof manageAgent<typeof agentEmployees.$inferSelect | undefined>>>;
     try {
-      managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx) => {
+      managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx, agent) => {
+        if (agent.ownerLeft) {
+          const [current] = await tx.select().from(agentEmployees)
+            .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)));
+          if (!current) return undefined;
+          const adds = (next: string[] | null | undefined, previous: string[] | null) =>
+            next?.some(value => !previous?.includes(value));
+          if (data.heartbeat_enabled || adds(data.space_ids, current.space_ids) ||
+            adds(data.mcp_connection_ids, current.mcp_connection_ids) ||
+            (current.project_ids?.length && data.project_ids !== undefined &&
+              (!data.project_ids?.length || adds(data.project_ids, current.project_ids))) ||
+            (data.disabled_tools !== undefined && adds(current.disabled_tools, data.disabled_tools ?? null))) {
+            requireCurrentOwner(agent);
+          }
+        }
         // The references are checked on the same transaction as the write.
         const invalidReference = await validateAgentTenantReferences({
           orgId: user.org_id,
@@ -2455,7 +2469,7 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
     if (parsed.data.max_daily_actions !== undefined) updates.max_daily_actions = parsed.data.max_daily_actions;
     if (parsed.data.heartbeat_enabled !== undefined) updates.heartbeat_enabled = parsed.data.heartbeat_enabled;
 
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, memberAccess: adminOnly ? undefined : 'creator', requiresOwner: false }, id, async (tx) => {
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, memberAccess: adminOnly ? undefined : 'creator', requiresOwner: parsed.data.mark_healthy === true || parsed.data.heartbeat_enabled === true }, id, async (tx) => {
       const refused = await agentSettingsRefusal(tx, user, id, { adminOnly, lock: true });
       if (refused) refuseAgentManagement(refused);
       let row = existing;
@@ -2723,7 +2737,8 @@ agentEmployeeRoutes.post('/:id/reassign-trigger', async (c) => {
     let expectedLosers = (await holders(db)).map((peer) => peer.id);
     for (let attempt = 1; ; attempt += 1) {
       try {
-        const managedTarget = await manageAgents(actor, [targetEmployeeId, ...expectedLosers], async (tx) => {
+        const managedTarget = await manageAgents(actor, [targetEmployeeId, ...expectedLosers], async (tx, agents) => {
+          requireCurrentOwner(agents.find(agent => agent.employeeId === targetEmployeeId)!);
           // Strip the trigger from peers (inline column only — skill-owned
           // triggers would require uninstalling the skill, which is a separate
           // user flow), as they stand under the locks.
@@ -3082,7 +3097,7 @@ agentEmployeeRoutes.post('/:id/channel-events/:eventId/retry', async (c) => {
   }
 
   // Re-delivering an event wakes the agent: the choke point decides.
-  const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, (tx) => tx.update(agentChannelEvents).set({
+  const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: true }, id, (tx) => tx.update(agentChannelEvents).set({
     status: 'pending',
     delivered_at: null,
     acked_at: null,
@@ -3708,7 +3723,7 @@ agentEmployeeRoutes.post('/:id/channel-test/start', async (c) => {
     // A test event wakes the agent: the choke point decides, and the reply
     // lands in a reusable private conversation scoped to the initiating
     // operator and this employee so /api/agent-channel/v1/reply has a real destination.
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, employee.id, async (tx, agent) => {
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: true }, employee.id, async (tx, agent) => {
       if (!agent.userId) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
       const nowMs = Date.now();
       if (!force) {
@@ -3847,7 +3862,7 @@ agentEmployeeRoutes.post('/:id/certification/start', async (c) => {
       : 0;
 
     const nonce = `deft-cert-${employee.slug}-${crypto.randomBytes(6).toString('hex')}`;
-    const started = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, employee.id, async (tx, agent) => {
+    const started = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: true }, employee.id, async (tx, agent) => {
       if (!agent.userId) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
       await cancelPendingCertification(user.org_id, employee.id, 'Superseded by a new certification challenge', tx);
       const [challenge] = await tx
@@ -4104,7 +4119,7 @@ agentEmployeeRoutes.post('/:id/certification/check', async (c) => {
     });
 
     // Recording the result changes the agent's certification: the choke point decides.
-    const recorded = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx) => {
+    const recorded = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: true }, id, async (tx) => {
       if (completed && challenge.status !== 'completed') {
         const now = new Date();
         const [completedChallenge] = await tx
@@ -4303,7 +4318,7 @@ agentEmployeeRoutes.patch('/:id/document-access', async (c) => {
     if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
 
     const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, employee.id,
-      (tx) => setDocumentAccessInTx(tx, user.org_id, employee.id, parsed.data));
+      (tx, agent) => setDocumentAccessInTx(tx, user.org_id, employee.id, parsed.data, agent));
     if (!managed.ok) return managementRefused(c, managed);
     // With no live token there is nothing to change: `token: false` says so (the Developer page asks for a token first).
     return c.json({ document_access: managed.value });
@@ -4434,7 +4449,7 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
       stopped: StoppedAgentWork;
     }>>>;
     try {
-      managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx) => {
+      managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx, agent) => {
         await lockOpenAgentWorkInTx(tx, user.org_id, [id]);
         const [current] = await tx
           .select()
@@ -4455,6 +4470,14 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
         if (invalidReference) throw new SettingRefused(invalidReference);
 
         const preview = previewAccessPresetTransition(current, nextPolicy, data.project_ids);
+        const { current: before, proposed: after } = preview;
+        if ((before.preset !== 'workspace' && (
+          after.preset === 'workspace' ||
+          after.allowed_user_ids.some(person => !before.allowed_user_ids.includes(person)) ||
+          (after.preset === 'team' && after.allowed_team_ids.some(team => before.preset !== 'team' || !before.allowed_team_ids.includes(team)))
+        )) || (!before.legacy_broad_project_access && (
+          after.legacy_broad_project_access || after.project_ids?.some(project => !before.project_ids?.includes(project))
+        ))) requireCurrentOwner(agent);
         const mergedOverrides = mergeAccessPolicyIntoHeartbeatOverrides(current.heartbeat_overrides, nextPolicy);
         const updates: Partial<typeof agentEmployees.$inferInsert> = {
           heartbeat_overrides: mergedOverrides,

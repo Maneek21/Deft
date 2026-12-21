@@ -45,9 +45,7 @@ export type ManagementActor = {
   orgId: string;
   /** Only these two operations also admit a non-admin member. */
   memberAccess?: 'creator' | 'skill';
-  /** True for issuing credentials or resuming, false when leaving an agent
-   * off or changing settings. For a state change decided inside the callback
-   * (connected apps), check the resulting state before commit. */
+  /** True for operations that wake the employee or grant it access. */
   requiresOwner?: boolean;
   /** Deletion and takeover retire the account through lockMembership. */
   retireAccount?: boolean;
@@ -129,6 +127,10 @@ async function lockedManagerRole(tx: AgentManagementTx, actor: ManagementActor) 
   return acting.role;
 }
 
+export function requireCurrentOwner(agent: ManagedAgent) {
+  if (agent.ownerLeft) refuseAgentManagement({ status: 409, error: OWNER_LEFT_MESSAGE, code: 'OWNER_LEFT' });
+}
+
 /** The choke point: authorize under the agent's locks, then run `work` on the same transaction. */
 export async function manageAgent<T>(
   actor: ManagementActor,
@@ -138,17 +140,8 @@ export async function manageAgent<T>(
   try {
     return await db.transaction(async (tx) => {
       const agent = await authorizeAgentManagement(tx, actor, employeeId);
-      const refuseOwnerLeft = () => refuseAgentManagement({ status: 409, error: OWNER_LEFT_MESSAGE, code: 'OWNER_LEFT' });
-      if (agent.ownerLeft && actor.requiresOwner) refuseOwnerLeft();
+      if (actor.requiresOwner) requireCurrentOwner(agent);
       const value = await work(tx, agent);
-      // State changes also come from connected apps. Roll back a write
-      // leaving an ownerless agent active. Pausing it and taking it over
-      // remain possible, including for agents running before this rule.
-      if (agent.ownerLeft && actor.requiresOwner === undefined) {
-        const [running] = await tx.select({ id: agentEmployees.id }).from(agentEmployees)
-          .where(and(eq(agentEmployees.org_id, actor.orgId), eq(agentEmployees.id, employeeId), eq(agentEmployees.is_active, true)));
-        if (running) refuseOwnerLeft();
-      }
       return { ok: true as const, value, agent };
     });
   } catch (err) {
