@@ -84,6 +84,8 @@ export type AccessPresetTransitionPreview = {
   proposed: AccessPresetSnapshot;
   warnings: string[];
   changes_broad_project_access: boolean;
+  /** Requests still waiting or running that stop when this is saved. */
+  requests_stopped?: number;
 };
 
 export type AccessPresetRequestBody = {
@@ -710,6 +712,12 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
                     </li>
                   )}
                 </ul>
+              )}
+
+              {(preview.requests_stopped ?? 0) > 0 && (
+                <p className="mt-2.5 font-medium text-[var(--on-surface)]" data-requests-stopped={preview.requests_stopped}>
+                  {preview.requests_stopped === 1 ? '1 waiting request will stop.' : `${preview.requests_stopped} waiting requests will stop.`}
+                </p>
               )}
 
               {preview.warnings.length > 0 && (

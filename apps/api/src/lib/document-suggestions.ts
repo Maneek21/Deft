@@ -791,33 +791,30 @@ class EmployeeSuggestionRefusedInWrite extends Error {
  * lost source room is the source-authority check's), and neither is a
  * completed work item (I1).
  *
- * `hold` (M8 consult S-F2, inside the apply's write): the work item row, then
- * its events, are read FOR SHARE and held until the write commits (consult
- * confirm S-F2: an event is cancelled before its work item is, by
- * routes/agent-channel.ts's ack, so the event is fenced too). A cancellation
- * in flight is waited for and then seen; one that comes later waits for the
- * commit. The order is the work item, then its events (by id). Nothing takes
- * them the other way round in one transaction: the ack updates the event and
- * then the work item in two statements of their own, never holding one while
- * it waits for the other, and an operator's cancellation updates the event
- * alone.
+ * `hold` (M8 consult S-F2, inside the apply's write): the work item's events,
+ * then its row, are read FOR SHARE and held until the write commits. A
+ * cancellation in flight is waited for and then seen; one that comes later
+ * waits for the commit. The order is the events (by id), then the work item:
+ * the order an acknowledgement (routes/agent-channel.ts), a cancelled lease
+ * (lib/agent-work-lease.ts) and work stopped by an access change
+ * (lib/agent-stopped-work.ts) take them in, each in one transaction.
  */
 async function workItemCancelled(orgId: string, employeeId: string, workItemId: string, executor: Tx | typeof db = db, hold = false): Promise<boolean> {
   const lock = hold ? sql` FOR SHARE` : sql``;
-  const item = await executor.execute(sql`SELECT work_item.channel_event_id,
+  const events = await executor.execute(sql`SELECT work_event.status
+    FROM agent_channel_events work_event
+    WHERE work_event.org_id = ${orgId} AND work_event.agent_employee_id = ${employeeId}
+      AND (work_event.payload->>'pending_action_id' = ${workItemId} OR work_event.id = (SELECT linked.channel_event_id
+        FROM agent_actions linked WHERE linked.id = ${workItemId} AND linked.org_id = ${orgId} AND linked.agent_employee_id = ${employeeId}))
+    ORDER BY work_event.id${lock}`);
+  if ((events.rows as Array<{ status?: unknown }>).some((event) => event.status === 'cancelled')) return true;
+  const item = await executor.execute(sql`SELECT
       (work_item.approval_status = 'rejected' OR coalesce(work_item.result->>'work_outcome', '') = 'cancelled') AS cancelled
     FROM agent_actions work_item
     WHERE work_item.id = ${workItemId} AND work_item.org_id = ${orgId} AND work_item.agent_employee_id = ${employeeId}
       AND work_item.action IN ('chat_mention', 'task_assigned')
     LIMIT 1${lock}`);
-  const row = item.rows[0] as { channel_event_id?: string | null; cancelled?: unknown } | undefined;
-  if (!row || row.cancelled !== false) return true;
-  const events = await executor.execute(sql`SELECT work_event.status
-    FROM agent_channel_events work_event
-    WHERE work_event.org_id = ${orgId} AND work_event.agent_employee_id = ${employeeId}
-      AND (work_event.id = ${row.channel_event_id ?? null} OR work_event.payload->>'pending_action_id' = ${workItemId})
-    ORDER BY work_event.id${lock}`);
-  return (events.rows as Array<{ status?: unknown }>).some((event) => event.status === 'cancelled');
+  return (item.rows[0] as { cancelled?: unknown } | undefined)?.cancelled !== false;
 }
 
 /** Thrown inside the write when the suggestion stopped being claimed (it was cancelled meanwhile): the write rolls back. */

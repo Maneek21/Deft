@@ -2179,7 +2179,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                   </div>
                 )}
                 <p className="mt-2 border-t border-[var(--ghost-border)] pt-2 text-[12px] leading-4 text-[var(--outline)]">
-                  Runtime transport: {agentOutcome.runtime_error ? `degraded · ${agentOutcome.runtime_error}` : agentOutcome.runtime_state.replaceAll('_', ' ')}
+                  Runtime transport: {agentOutcome.runtime_error && agentOutcome.business_outcome !== 'cancelled' ? `degraded · ${agentOutcome.runtime_error}` : agentOutcome.runtime_state.replaceAll('_', ' ')}
                 </p>
               </section>
             );

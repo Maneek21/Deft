@@ -81,6 +81,7 @@ import { loadAgentActivity, readableEventTextIds, readableRecordIds, sessionTurn
 import { describeAgentRuntimeRecovery } from '../lib/agent-runtime-recovery.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
+import { closeStoppedAgentWorkInTx, countRequestsStoppedBy, finishStoppedAgentWork, lockClaimedAgentWorkInTx, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { generateReceipt } from '../lib/receipts.js';
 import { invalidatePlatformContextCacheFor } from '../lib/mcp-tools/context.js';
 import { isDraftTextAction, receiptForViewer, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from '../lib/document-draft-params.js';
@@ -4366,15 +4367,20 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
         return c.json({ error: invalidReference, code: 'VALIDATION_ERROR' }, 400);
       }
       const preview = previewAccessPresetTransition(existing, nextPolicy, data.project_ids);
-      return c.json({ dry_run: true, preview });
+      const requestsStopped = await countRequestsStoppedBy(
+        db, user.org_id, existing.id, mergeAccessPolicyIntoHeartbeatOverrides(existing.heartbeat_overrides, nextPolicy),
+      );
+      return c.json({ dry_run: true, preview: { ...preview, requests_stopped: requestsStopped } });
     }
 
     let managed: Awaited<ReturnType<typeof manageAgent<{
       updated: typeof agentEmployees.$inferSelect;
       preview: ReturnType<typeof previewAccessPresetTransition>;
+      stopped: StoppedAgentWork;
     }>>>;
     try {
       managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+        await lockClaimedAgentWorkInTx(tx, user.org_id, id);
         const [current] = await tx
           .select()
           .from(agentEmployees)
@@ -4407,10 +4413,12 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
           .set(updates)
           .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
           .returning();
+        const stopped = await closeStoppedAgentWorkInTx(tx, { orgId: user.org_id, employeeId: id });
 
         return {
           updated: updated ?? { ...current, ...updates },
           preview,
+          stopped,
         };
       });
     } catch (err) {
@@ -4419,6 +4427,7 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
     }
 
     if (!managed.ok) return managementRefused(c, managed);
+    await finishStoppedAgentWork(managed.value.stopped);
     if (data.project_ids !== undefined) {
       invalidatePlatformContextCacheFor(id);
     }
@@ -4426,7 +4435,7 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
     return c.json({
       ok: true,
       access_profile: describeAgentOperatorProfile(managed.value.updated),
-      preview: managed.value.preview,
+      preview: { ...managed.value.preview, requests_stopped: managed.value.stopped.requests },
     });
   } catch (err) {
     console.error('Failed to update agent access preset:');

@@ -11,6 +11,7 @@ import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../lib/people-visibility.js';
 import { cancelPendingScheduledMessagesForSpace } from '../lib/scheduled-message-cancel.js';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
+import { closeStoppedAgentWorkInTx, finishStoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { lockRoomAccessChange } from '../lib/room-access-lock.js';
 import { applyAccessLossInTx, finishAccessLoss } from '../lib/document-access-change.js';
 import { parseSharedCursor, spaceDocuments } from '../lib/chat-documents.js';
@@ -49,7 +50,7 @@ async function canSeeSpaceForCreatorRoute(space: { id: string; created_by: strin
  * worker while the worker waits on the membership row.
  */
 async function removeSpaceMember(orgId: string, spaceId: string, userId: string) {
-  const { removed, closedActions, documentLoss } = await db.transaction(async (tx) => {
+  const { removed, closedActions, documentLoss, stoppedWork } = await db.transaction(async (tx) => {
     // DFX2: the person's room-access lock first (lib/room-access-lock.ts).
     await lockRoomAccessChange(tx, orgId, userId);
     const removed = await tx.delete(spaceMembers)
@@ -63,10 +64,13 @@ async function removeSpaceMember(orgId: string, spaceId: string, userId: string)
     // memberships, links, shares) leaves with the person, in this transaction.
     const change = { orgId, spaceId, userIds: [userId] };
     const documentLoss = removed.length ? { change, result: await applyAccessLossInTx(tx, change) } : null;
-    return { removed, closedActions, documentLoss };
+    // And what they asked an agent here, or in a document the room had given them.
+    const stoppedWork = removed.length ? await closeStoppedAgentWorkInTx(tx, { orgId, askerId: userId }) : null;
+    return { removed, closedActions, documentLoss, stoppedWork };
   });
   // Receipts and attention items (never throws; the sweep repairs a failure).
   await finishLostRoomCancellations(orgId, closedActions);
+  if (stoppedWork) await finishStoppedAgentWork(stoppedWork);
   if (documentLoss) await finishAccessLoss(documentLoss.change, documentLoss.result);
   return removed;
 }

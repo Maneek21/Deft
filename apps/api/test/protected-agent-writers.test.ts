@@ -67,6 +67,7 @@ const NOT_MANAGEMENT: Record<string, { n: number; why: string }> = {
   'lib/agent-channel.ts|function renewAgentChannelEventLease|update agent_channel_events': { n: 1, why: 'the agent renewing the lease on its own event' },
   'lib/agent-work-lease.ts|function claimUnifiedWorkLease|update agent_channel_events': { n: 1, why: 'unified work-lease helper claiming the authenticated agent employee’s own event while enforcing active/authority guards' },
   'lib/agent-work-lease.ts|function renewUnifiedWorkLease|update agent_channel_events': { n: 1, why: 'unified work-lease helper renewing the authenticated agent employee’s own active lease with fail-closed cutoff' },
+  'lib/agent-stopped-work.ts|function closeStoppedAgentWorkInTx|update agent_channel_events': { n: 1, why: 'closes waiting requests of people who may no longer ask the agent; it only ever cancels, and gives nobody anything' },
   'lib/agent-work-lease.ts|function cancelUnifiedWorkLease|update agent_channel_events': { n: 1, why: 'unified work-lease helper cancelling the authenticated agent employee’s own claimed lease' },
   'routes/agent-channel.ts|function completeAutonomousReplyTransport|update agent_channel_events': { n: 1, why: 'the agent completing its own reply' },
   'routes/agent-channel.ts|POST /accept|update agent_channel_events': { n: 1, why: 'the agent accepting its own event over its channel key' },

@@ -32,10 +32,13 @@ import { and, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import { actionReceipts, agentActions, attentionItems } from '@deft/db/schema';
 import { db } from './db.js';
 import { actionRequesterIdSql } from './agent-action-requester.js';
+import { ASKER_LOST_ACCESS_REASON } from './agent-channel-authority.js';
 import { closedPendingActionParams, finishClosedModuleAction } from './agent-approval-resolver.js';
 import { resolveAttentionBySource } from './attention.js';
+import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION } from './document-comments.js';
 import { DOCUMENT_EDIT_ACTION, syncSuggestionWithAction } from './document-suggestions.js';
 import { DOCUMENT_DRAFT_ACTION, isDraftTextAction, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from './document-draft-params.js';
+import { EXTERNAL_DECISION_ACTION } from './external-decisions.js';
 import { canonicalDeftyActionSql, MODULE_GOVERNED_WRITE_ACTION_NAMES, requesterKeepsSourceRoomsSql } from './module-action-visibility.js';
 import { markWorkIntentsExpiredForActions } from './work-intents.js';
 
@@ -43,6 +46,9 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** Recorded on the action (`error`) and on its receipt. Names no room. */
 export const LOST_ROOM_CANCEL_REASON = 'Cancelled: the person who asked no longer has access to the conversation this came from';
+/** An outside agent's proposal whose chat message was deleted: nobody can see or decide it any more. */
+export const DELETED_MESSAGE_REASON = 'Stopped: the message this came from was deleted';
+type ClosedActionReason = typeof LOST_ROOM_CANCEL_REASON | typeof ASKER_LOST_ACCESS_REASON | typeof DELETED_MESSAGE_REASON;
 /** Attention items of a closed action resolve with this. */
 export const LOST_ROOM_ATTENTION_RESOLUTION = 'source_room_access_lost';
 
@@ -56,7 +62,7 @@ const BATCH = 500;
  * room today; the resolver pre-checks the requester's rooms before routing
  * them, but their own release is not fenced by it.
  */
-const OWN_LIFECYCLE_ACTIONS = ['app_run_invoke', 'app_record_mirror_nominate'];
+export const OWN_LIFECYCLE_ACTIONS = ['app_run_invoke', 'app_record_mirror_nominate'];
 
 const lostRoomPendingSql = () => and(
   eq(agentActions.approval_status, 'pending'),
@@ -93,12 +99,22 @@ async function closeOneBatch(tx: Tx, scope: { orgId: string; requesterId?: strin
     .orderBy(agentActions.id)
     .limit(BATCH)
     .for('update');
-  if (rows.length === 0) return { seen: 0, closed: [] };
+  return { seen: rows.length, closed: await closePendingActionsInTx(tx, scope.orgId, rows, LOST_ROOM_CANCEL_REASON) };
+}
+
+/**
+ * Close pending actions the caller has locked, with a recorded reason, and
+ * what hangs on each: its work intent, suggestion, hidden comment and draft
+ * text. Returns the ids closed; pass them to `finishLostRoomCancellations`
+ * after the commit.
+ */
+export async function closePendingActionsInTx(tx: Tx, orgId: string, rows: ReadonlyArray<typeof agentActions.$inferSelect>, reason: ClosedActionReason): Promise<string[]> {
+  if (rows.length === 0) return [];
   // The work intent reads the raw params, so it closes before they are scrubbed.
   await markWorkIntentsExpiredForActions({
-    orgId: scope.orgId,
+    orgId,
     actions: rows.map((row) => ({ id: row.id, params: row.params })),
-    reason: LOST_ROOM_CANCEL_REASON,
+    reason,
   }, tx);
   const closed: string[] = [];
   for (const row of rows) {
@@ -106,8 +122,9 @@ async function closeOneBatch(tx: Tx, scope: { orgId: string; requesterId?: strin
     const [done] = await tx.update(agentActions)
       .set({
         approval_status: 'expired',
-        error: LOST_ROOM_CANCEL_REASON,
+        error: reason,
         updated_at: new Date(),
+        ...(row.action === EXTERNAL_DECISION_ACTION ? { result: expiredDecisionResult(row.result, reason) } : {}),
         ...(scrubbed ? { params: scrubbed, result: null, before_state: null, after_state: null, executed_at: new Date() } : {}),
         // A cancelled document draft keeps no title or Markdown (M7 fix round 1, I3).
         ...(row.action === DOCUMENT_DRAFT_ACTION ? { params: settledDocumentDraftParamsSql() } : {}),
@@ -117,11 +134,26 @@ async function closeOneBatch(tx: Tx, scope: { orgId: string; requesterId?: strin
     if (!done) continue;
     // A document edit suggestion closes with its action (lib/document-suggestions.ts).
     if (row.action === DOCUMENT_EDIT_ACTION) await syncSuggestionWithAction(tx, row.id, 'cancelled');
+    // A proposed comment that was never shown keeps no text.
+    if (row.action === COMMENT_ON_DOCUMENT_ACTION) await clearPendingCommentInTx(tx, row.org_id, row.id);
     // A cancelled document draft's approval items name nothing, in this commit (M7 fix round 3, I3).
     if (isDraftTextAction(row.action)) await scrubDocumentDraftItems(tx, [row.id]);
     closed.push(done.id);
   }
-  return { seen: rows.length, closed };
+  return closed;
+}
+
+/** A decision an outside system asked for, closed before anyone made it. */
+function expiredDecisionResult(result: unknown, reason: string): Record<string, unknown> {
+  const current = result && typeof result === 'object' && !Array.isArray(result) ? result as Record<string, unknown> : {};
+  const at = new Date().toISOString();
+  return {
+    ...current, state: 'expired', expired_at: at, verified: false, invalidation_code: 'DECISION_EXPIRED', invalidation_reason: reason,
+    history: [
+      ...(Array.isArray(current.history) ? current.history : []),
+      { state: 'expired', at, actor: { kind: 'system', id: 'access_change' }, code: 'DECISION_EXPIRED', detail: reason },
+    ],
+  };
 }
 
 /**
@@ -178,7 +210,7 @@ export async function repairLostRoomCancellations(orgId?: string): Promise<void>
 async function repairOnce(orgId?: string): Promise<void> {
   const closedRow = and(
     eq(agentActions.approval_status, 'expired'),
-    eq(agentActions.error, LOST_ROOM_CANCEL_REASON),
+    inArray(agentActions.error, [LOST_ROOM_CANCEL_REASON, ASKER_LOST_ACCESS_REASON, DELETED_MESSAGE_REASON]),
     orgId ? eq(agentActions.org_id, orgId) : undefined,
   );
   const missingReceipt = await db.select({ id: agentActions.id, org_id: agentActions.org_id }).from(agentActions)
