@@ -9,7 +9,8 @@ export const nextDailyResetIso = sql<string>`to_char(${utcDay} + interval '1 day
 const sessionMidnight = sql`(${utcDay} AT TIME ZONE 'UTC')::timestamp`;
 const resetDue = (resetAt: ReturnType<typeof sql>, createdAt: ReturnType<typeof sql>) =>
   sql`coalesce(${resetAt} < ${utcDay}, ${createdAt} < ${sessionMidnight})`;
-export const dailyResetDue = resetDue(sql`daily_action_reset_at`, sql`created_at`);
+// Membership joins also have a created_at column.
+export const dailyResetDue = resetDue(sql`${agentEmployees.daily_action_reset_at}`, sql`${agentEmployees.created_at}`);
 export const atDailyLimit = (agent: ReturnType<typeof sql>) => sql`(${agent}.daily_action_count >= ${agent}.max_daily_actions
   AND NOT ${resetDue(sql`${agent}.daily_action_reset_at`, sql`${agent}.created_at`)})`;
 // A charge may reach the row before the midnight worker. Keep it in the new day.

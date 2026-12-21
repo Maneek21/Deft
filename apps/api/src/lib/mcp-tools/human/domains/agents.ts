@@ -1,6 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
-import { agentPolicyCteAllowsSql, agentPolicyCteSql } from '../../../agent-channel-authority.js';
+import { agentDiagnosticsVisibleSql, agentForViewer } from '../../../agent-diagnostics.js';
 import { currentDailyUsage } from '../../../agent-daily-limit.js';
 import { changeAgentState } from '../../../agent-state.js';
 import { agentEmployees } from '@deft/db/schema';
@@ -10,25 +10,19 @@ import { type HumanToolContext, requireScope, canManageWorkspace, type HumanTool
 import { withIdempotency } from '../idempotency.js';
 import { read, write, id, limit } from '../schema-helpers.js';
 
-// Seeing a participant in a room does not grant access to its diagnostics.
-// Evaluate the channel's policy in the same query for every visible employee.
 function employeeFields(ctx: HumanToolContext) {
   return {
     id: agentEmployees.id, name: agentEmployees.name, slug: agentEmployees.slug, role: agentEmployees.role,
     job_title: agentEmployees.job_title, runtime_kind: agentEmployees.runtime_kind, is_active: agentEmployees.is_active,
-    canUse: sql<boolean>`exists (
-      select 1 from (${agentPolicyCteSql(sql`${ctx.org_id}`, sql`agent_employees.id`)}) visible_agent
-      where ${agentPolicyCteAllowsSql('visible_agent', sql`${ctx.user_id}`)})`,
-    health: {
-      unhealthy: agentEmployees.unhealthy, unhealthy_reason: agentEmployees.unhealthy_reason,
-      certification_status: agentEmployees.certification_status, last_mcp_call_at: agentEmployees.last_mcp_call_at,
-      last_work_outcome_at: agentEmployees.last_work_outcome_at,
-    },
+    canUse: agentDiagnosticsVisibleSql(ctx.org_id, ctx.user_id),
+    unhealthy: agentEmployees.unhealthy, unhealthy_reason: agentEmployees.unhealthy_reason,
+    certification_status: agentEmployees.certification_status, last_mcp_call_at: agentEmployees.last_mcp_call_at,
+    last_work_outcome_at: agentEmployees.last_work_outcome_at,
   };
 }
 
-function forViewer<T extends { id: string; canUse: boolean; health: object }>({ canUse, health, ...employee }: T) {
-  return { ...employee, ...(canUse ? health : {}), url: `/settings/agent-employees/${employee.id}` };
+function forViewer<T extends { id: string; canUse: boolean }>(row: T) {
+  return { ...agentForViewer(row), url: `/settings/agent-employees/${row.id}` };
 }
 
 export async function humanAgentEmployeeList(args: { include_paused?: boolean; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -46,13 +40,10 @@ export async function humanAgentEmployeeGet(args: { employee_id?: string }, ctx:
   const scopeError = requireScope(ctx, 'read:workspace'); if (scopeError) return scopeError;
   if (!args.employee_id) return errorResult('employee_id is required');
   const viewer = await peopleViewer(ctx.org_id, ctx.user_id);
-  const fields = employeeFields(ctx);
   const [row] = await db.select({
-    ...fields, expertise_description: agentEmployees.expertise_description,
-    health: {
-      ...fields.health, trust_level: agentEmployees.trust_level, last_verified_at: agentEmployees.last_verified_at,
-      max_daily_actions: agentEmployees.max_daily_actions, daily_action_count: currentDailyUsage.daily_action_count,
-    },
+    ...employeeFields(ctx), expertise_description: agentEmployees.expertise_description,
+    trust_level: agentEmployees.trust_level, last_verified_at: agentEmployees.last_verified_at,
+    max_daily_actions: agentEmployees.max_daily_actions, daily_action_count: currentDailyUsage.daily_action_count,
   }).from(agentEmployees).where(and(
     eq(agentEmployees.id, args.employee_id), eq(agentEmployees.org_id, ctx.org_id), eq(agentEmployees.is_deleted, false),
     personVisibleSql(viewer, agentEmployees.user_id),
