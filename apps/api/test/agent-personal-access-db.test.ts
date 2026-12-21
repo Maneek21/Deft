@@ -143,3 +143,26 @@ test('messages and document comments use the live clone’s own connection', asy
   assert.ok(result.skipped.some(row => row.employeeId === clone && row.reason === 'invoke_not_allowed'));
   assert.deepEqual(result.dispatched, []);
 });
+
+test('sharing while the personal program runs is refused and does not change access', async () => {
+  const { id } = await ws.agent('Robin', owner, { preset: 'private' });
+  await personal(id);
+  const response = await change(owner, id, 'access-preset', { preset: 'workspace' });
+  assert.equal(response.status, 409);
+  assert.match((await response.json() as { error: string }).error, /close.*program/i);
+  const { rows } = await ws.run(sql`SELECT heartbeat_overrides->'access_policy'->>'preset' AS preset FROM agent_employees WHERE id = ${id}`);
+  assert.equal(rows[0]?.preset, 'private');
+});
+
+for (const setting of ['access-preset', 'regenerate-channel-token']) {
+  test(`${setting} lets a shared agent work for its team again`, async () => {
+    const { id, userId } = await ws.agent('Robin', owner, { preset: 'workspace' });
+    await personal(id, setting === 'access-preset' ? 'disconnected' : 'connected');
+    assert.equal(await agentAccessNotice(ws.orgId, member, [userId]), 'Robin answers only Maya.');
+    const response = await change(owner, id, setting, setting === 'access-preset' ? { preset: 'workspace' } : undefined);
+    assert.equal(response.status, 200);
+    assert.equal(await agentAccessNotice(ws.orgId, member, [userId]), null);
+    const { rows } = await ws.run(sql`SELECT status, metadata->>'program_state' AS state FROM agent_channel_connections WHERE agent_employee_id = ${id}`);
+    assert.deepEqual(rows, [{ status: 'disconnected', state: null }]);
+  });
+}

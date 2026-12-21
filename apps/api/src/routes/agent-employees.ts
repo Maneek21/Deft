@@ -81,7 +81,7 @@ import { MODULE_WRITE_ACTION_NAMES } from '../lib/module-action-visibility.js';
 import { summarizeAgentChannelLifecycle, summarizeAgentChannelMetrics } from '../lib/agent-channel-lifecycle.js';
 import { loadAgentActivity, readableEventTextIds, readableRecordIds, sessionTurnContentVisibleSql } from '../lib/agent-activity.js';
 import { describeAgentRuntimeRecovery } from '../lib/agent-runtime-recovery.js';
-import { personalProgramOf } from '../lib/agent-personal-program.js';
+import { personalProgramOf, resetPersonalProgram } from '../lib/agent-personal-program.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
 import { agentsWhoseOwnerLeft, takeOverAgent } from '../lib/agent-ownership.js';
@@ -2302,6 +2302,7 @@ async function requireOwnerOrAdmin(c: Context): Promise<Response | null> {
 
 /** A refusal of a setting raised inside the transaction that writes it. */
 class SettingRefused extends Error {}
+class PersonalProgramRunning extends Error {}
 
 /**
  * The `disabled_tools` entries the server accepts: tool names, plus Deft's one
@@ -4491,6 +4492,13 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
         });
         if (invalidReference) throw new SettingRefused(invalidReference);
 
+        if (data.preset !== 'private' || data.allowed_user_ids?.length) {
+          const agent = { org_id: user.org_id, employee_id: id };
+          const program = await personalProgramOf(agent, tx);
+          if (program?.running) throw new PersonalProgramRunning();
+          if (program) await resetPersonalProgram(tx, agent);
+        }
+
         const preview = previewAccessPresetTransition(current, nextPolicy, data.project_ids);
         const mergedOverrides = mergeAccessPolicyIntoHeartbeatOverrides(current.heartbeat_overrides, nextPolicy);
         const updates: Partial<typeof agentEmployees.$inferInsert> = {
@@ -4514,6 +4522,9 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
         };
       });
     } catch (err) {
+      if (err instanceof PersonalProgramRunning) {
+        return c.json({ error: 'Close the program running this agent on your computer before sharing it.', code: 'PERSONAL_PROGRAM_RUNNING' }, 409);
+      }
       if (err instanceof SettingRefused) return c.json({ error: err.message, code: 'VALIDATION_ERROR' }, 400);
       throw err;
     }
@@ -4557,6 +4568,7 @@ agentEmployeeRoutes.post('/:id/regenerate-channel-token', async (c) => {
         createdBy: user.id,
         deactivateExisting: true,
       });
+      await resetPersonalProgram(tx, { org_id: user.org_id, employee_id: id });
       return { employee, channelToken };
     });
     if (!managed.ok) return managementRefused(c, managed);

@@ -5,7 +5,7 @@
  */
 import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelConnections, agentEmployees } from '@deft/db/schema';
-import { db } from './db.js';
+import { db, type DbTransaction } from './db.js';
 import type { AgentChannelPrincipal } from './agent-channel.js';
 
 /** Declared by that program at /connect, and by no other runtime. */
@@ -29,8 +29,8 @@ export function isPersonalProgram(metadata: unknown): boolean {
 }
 
 /** The program that connected last, when it is a person's own. */
-export async function personalProgramOf(agent: AgentKey): Promise<PersonalProgram | null> {
-  const [connection] = await db
+export async function personalProgramOf(agent: AgentKey, reader: Pick<typeof db, 'select'> = db): Promise<PersonalProgram | null> {
+  const [connection] = await reader
     .select({
       status: agentChannelConnections.status,
       last_seen_at: agentChannelConnections.last_seen_at,
@@ -50,6 +50,20 @@ export async function personalProgramOf(agent: AgentKey): Promise<PersonalProgra
     running: connection!.status !== 'disconnected'
       && Date.now() - (connection!.last_seen_at?.getTime() ?? 0) < STILL_RUNNING_MS,
   };
+}
+
+/** Management holds the same account lock as a new connection. Keep unrelated diagnostics. */
+export async function resetPersonalProgram(tx: DbTransaction, agent: AgentKey) {
+  await tx.update(agentChannelConnections).set({
+    status: 'disconnected',
+    metadata: sql`${agentChannelConnections.metadata} - 'runtime_capabilities' - 'worker_id' - 'connected_at' - 'program_state'`,
+    updated_at: sql`now()`,
+  }).where(and(
+    eq(agentChannelConnections.org_id, agent.org_id),
+    eq(agentChannelConnections.agent_employee_id, agent.employee_id),
+    sql`(${agentChannelConnections.metadata}->'runtime_capabilities' ? ${PERSONAL_PROGRAM_CAPABILITY}
+      OR ${agentChannelConnections.metadata}->>'program_state' IS NOT NULL)`,
+  ));
 }
 
 /**
