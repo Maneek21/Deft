@@ -213,6 +213,8 @@ export function agentPolicyCteSql(
     ae.space_ids,
     ae.unhealthy,
     ae.daily_action_count,
+    ae.daily_action_reset_at,
+    ae.created_at,
     ae.max_daily_actions,
     ${personalProgramSql('ae')} as personal_program,
     ${trimmed(sql`ae.created_by`)} as owner_trimmed,
