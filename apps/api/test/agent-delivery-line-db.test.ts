@@ -483,3 +483,14 @@ test('deleting an employee removes outstanding lines', async () => {
   assert.equal(result.status, 200, await result.text());
   assert.deepEqual(await lines(), []);
 });
+
+test('a stopped and paused agent needs a restart before it can resume', async () => {
+  const { eventId } = await ask();
+  await db.execute(sql`UPDATE agent_employees SET is_active = false, unhealthy = true WHERE id = ${employeeId}`);
+  try {
+    await refresh(eventId);
+    assert.deepEqual(await lines(), ['Robin is stopped. An owner or admin can restart it.']);
+  } finally {
+    await db.execute(sql`UPDATE agent_employees SET is_active = true, unhealthy = false WHERE id = ${employeeId}`);
+  }
+});

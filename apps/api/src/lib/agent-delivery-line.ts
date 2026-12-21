@@ -74,8 +74,8 @@ function readState(facts: Facts): { state: DeliveryState | null; again: number |
   if (!facts.asked || facts.answered) return gone;
   if (facts.status === 'failed' || (facts.accepted && facts.failed)) return { state: 'failed', again: null };
   if (facts.status === 'completed' || facts.status === 'cancelled' || facts.closed) return gone;
-  if (facts.paused) return { state: 'paused', again: null };
   if (facts.unhealthy) return { state: 'stopped', again: null };
+  if (facts.paused) return { state: 'paused', again: null };
   if (facts.at_limit) return { state: 'limit', again: null };
   const program = programState({ busy: facts.busy, channel: facts.channel, channelMsAgo: facts.channel_ms, callMsAgo: facts.call_ms });
   if (facts.lease_ms !== null) return { state: 'working', again: facts.lease_ms + 2_000 };
