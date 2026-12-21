@@ -77,7 +77,9 @@ test('a delivery line is still displayed in chat but does not add to room unread
 test('a newer status leaves the last real reply, its count and read marker alone', options, async () => {
   const room = await get('/api/messages/' + fx.spaces.team);
   const parent = room.messages.find((row: { id: string }) => row.id === root);
-  const [reply] = (await q('SELECT created_at FROM messages WHERE id = $1', [answer])).rows;
+  // The API stores UTC in a timestamp without time zone. Tell pg how to
+  // interpret it even when the test process runs in another time zone.
+  const [reply] = (await q("SELECT created_at AT TIME ZONE 'UTC' AS created_at FROM messages WHERE id = $1", [answer])).rows;
   assert.deepEqual([parent.reply_count, parent.has_unread_thread_replies, parent.latest_reply_at], [1, false, reply.created_at.toISOString()]);
 });
 
