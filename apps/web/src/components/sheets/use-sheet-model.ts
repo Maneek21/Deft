@@ -39,6 +39,7 @@ import { SHEET_SORT_STATE_MAX_CHARS, sheetStateFingerprint, whenEditsAcknowledge
 import {
   clampSelectionToView,
   computeVisibleRowIndices,
+  followSelection,
   normalizeSelection,
   type ColumnFilter,
   type SheetSelection,
@@ -271,7 +272,6 @@ export type SheetModel = {
     expected: Record<string, CellRawValue | null>,
   ) => boolean;
   setCellRaw: (rowId: string, colId: string, raw: CellRawValue | null) => void;
-  applyCellBatch: (updates: Record<string, CellRawValue | null>) => void;
   clearSelectionCells: () => void;
   insertRow: (atIndex: number) => void;
   deleteRows: (rowIds: string[]) => void;
@@ -285,6 +285,35 @@ export type SheetModel = {
 };
 
 export const LOCAL_UNDO_ORIGIN = 'sheet-local-edit';
+
+type SheetView = Pick<SheetModel, 'snapshot' | 'computed' | 'selection' | 'visibleRowIndices' | 'filters' | 'sort'> & {
+  remoteMoves: number;
+};
+
+// Publish data and selection together so a key can never see positions from the previous view.
+// Keep local commands' usual position semantics unless a peer has split the range.
+function updateView(prev: SheetView, change: Partial<Pick<SheetView, 'snapshot' | 'computed' | 'filters' | 'sort'>>, remote = false): SheetView {
+  const next = { ...prev, ...change };
+  if (remote) {
+    // A filter on a deleted column would hide every row in the view.
+    next.filters = next.filters.filter((f) => next.snapshot.cols.includes(f.colId));
+    if (next.sort && !next.snapshot.cols.includes(next.sort.colId)) next.sort = null;
+  }
+  next.visibleRowIndices = computeVisibleRowIndices(next.snapshot, next.computed, next.filters, next.sort);
+  // Keep the selection object stable during ordinary edits. Otherwise the grid scrolls
+  // back to the active cell each time someone types elsewhere.
+  if (prev.snapshot.cols.length === next.snapshot.cols.length
+    && prev.snapshot.cols.every((id, i) => next.snapshot.cols[i] === id)
+    && prev.visibleRowIndices.length === next.visibleRowIndices.length
+    && prev.visibleRowIndices.every((r, i) => prev.snapshot.rows[r] === next.snapshot.rows[next.visibleRowIndices[i]!])) {
+    return next;
+  }
+  if (remote) next.remoteMoves += 1;
+  next.selection = remote || prev.selection.members
+    ? followSelection(prev.selection, prev, next)
+    : clampSelectionToView(prev.selection, next.visibleRowIndices.length, next.snapshot.cols.length) ?? prev.selection;
+  return next;
+}
 
 export function useSheetModel(args: {
   documentId?: string | null;
@@ -301,28 +330,36 @@ export function useSheetModel(args: {
   const evaluatorRef = useRef<SheetEvaluator | null>(null);
   const undoManagerRef = useRef<Y.UndoManager | null>(null);
 
-  const [snapshot, setSnapshot] = useState<SheetSnapshotV1>(() => {
+  const [view, setView] = useState<SheetView>(() => {
+    let snapshot = initialSnapshot;
     if (ydoc) {
       try {
-        return yDocToSnapshot(ydoc);
+        snapshot = yDocToSnapshot(ydoc);
       } catch {
-        return initialSnapshot ?? createEmptySnapshot();
+        // Use the initial snapshot until the live sheet is ready.
       }
     }
-    return initialSnapshot ?? createEmptySnapshot();
+    snapshot ??= createEmptySnapshot();
+    const computed = initialComputed ?? new SheetEvaluator(snapshot).evaluateAll();
+    return {
+      snapshot, computed, filters: [], sort: null, remoteMoves: 0,
+      visibleRowIndices: computeVisibleRowIndices(snapshot, computed, [], null),
+      selection: { anchorRow: 0, anchorCol: 0, focusRow: 0, focusCol: 0 },
+    };
   });
-
-  const [computed, setComputed] = useState<SheetComputedV1>(() => {
-    if (initialComputed) return initialComputed;
-    const ev = new SheetEvaluator(snapshot);
-    evaluatorRef.current = ev;
-    return ev.evaluateAll();
-  });
+  const { snapshot, computed, selection, sort, filters, visibleRowIndices } = view;
+  const setSelection = useCallback<SheetModel['setSelection']>((next) => {
+    setView((prev) => {
+      // Absolute positions come from the view that handled the event. A remote update
+      // can already be queued even if React hasn't drawn it yet (or the clipboard waited).
+      const selection = typeof next === 'function' ? next(prev.selection)
+        : prev.remoteMoves === view.remoteMoves ? next : followSelection(next, view, prev);
+      return { ...prev, selection };
+    });
+  }, [view]);
+  const setSort = useCallback((sort: SheetSortSpec | null) => setView((prev) => updateView(prev, { sort })), []);
 
   const [sizeWarning, setSizeWarning] = useState(false);
-  const [selection, setSelection] = useState<SheetSelection>({ anchorRow: 0, anchorCol: 0, focusRow: 0, focusCol: 0 });
-  const [sort, setSort] = useState<SheetSortSpec | null>(null);
-  const [filters, setFilters] = useState<ColumnFilter[]>([]);
   const [remoteSelections, setRemoteSelections] = useState<RemoteSheetSelection[]>([]);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
@@ -331,29 +368,22 @@ export function useSheetModel(args: {
   // Sync static read-only snapshot updates
   useEffect(() => {
     if (ydoc || !initialSnapshot) return;
-    setSnapshot(initialSnapshot);
-    if (initialComputed) {
-      setComputed(initialComputed);
-    } else {
-      const ev = new SheetEvaluator(initialSnapshot);
-      evaluatorRef.current = ev;
-      setComputed(ev.evaluateAll());
-    }
+    const computed = initialComputed ?? new SheetEvaluator(initialSnapshot).evaluateAll();
+    setView((prev) => updateView(prev, { snapshot: initialSnapshot, computed }, true));
   }, [ydoc, initialSnapshot, initialComputed]);
 
   // Bind live Y.Doc + UndoManager
   useEffect(() => {
     if (!ydoc) return;
 
-    const rebuildFromDoc = () => {
+    const rebuildFromDoc = (remote: boolean) => {
       try {
         const nextSnap = yDocToSnapshot(ydoc);
         const ev = evaluatorRef.current ?? new SheetEvaluator();
         evaluatorRef.current = ev;
         ev.loadSnapshot(nextSnap);
         const nextComputed = ev.evaluateAll();
-        setSnapshot(nextSnap);
-        setComputed(nextComputed);
+        setView((prev) => updateView(prev, { snapshot: nextSnap, computed: nextComputed }, remote));
         const metaMap = ydoc.getMap('deft_meta');
         setSizeWarning(metaMap.get('size_warning') === true);
       } catch {
@@ -361,7 +391,7 @@ export function useSheetModel(args: {
       }
     };
 
-    rebuildFromDoc();
+    rebuildFromDoc(false);
 
     const um = new Y.UndoManager(
       [
@@ -385,7 +415,7 @@ export function useSheetModel(args: {
     um.on('stack-item-popped', syncUndoFlags);
     syncUndoFlags();
 
-    const onUpdate = () => rebuildFromDoc();
+    const onUpdate = (_update: Uint8Array, origin: unknown) => rebuildFromDoc(origin !== LOCAL_UNDO_ORIGIN && origin !== um);
     ydoc.on('update', onUpdate);
 
     return () => {
@@ -399,28 +429,7 @@ export function useSheetModel(args: {
 
   const rowIndexMap = useMemo(() => new Map(snapshot.rows.map((id, i) => [id, i])), [snapshot.rows]);
   const colIndexMap = useMemo(() => new Map(snapshot.cols.map((id, i) => [id, i])), [snapshot.cols]);
-  const visibleRowIndices = useMemo(
-    () => computeVisibleRowIndices(snapshot, computed, filters, sort),
-    [snapshot, computed, filters, sort],
-  );
   const populatedCount = useMemo(() => Object.keys(snapshot.cells).length, [snapshot.cells]);
-
-  // Reconcile selection whenever row/col counts or visible filtered rows shrink.
-  useEffect(() => {
-    setSelection((prev) => {
-      const clamped = clampSelectionToView(prev, visibleRowIndices.length, snapshot.cols.length);
-      if (!clamped) return prev;
-      if (
-        clamped.anchorRow === prev.anchorRow
-        && clamped.anchorCol === prev.anchorCol
-        && clamped.focusRow === prev.focusRow
-        && clamped.focusCol === prev.focusCol
-      ) {
-        return prev;
-      }
-      return clamped;
-    });
-  }, [visibleRowIndices.length, snapshot.cols.length]);
 
   // Publish local selection to awareness and subscribe to remote selections
   useEffect(() => {
@@ -461,10 +470,11 @@ export function useSheetModel(args: {
     const awareness = provider?.awareness;
     if (!awareness || !userId) return;
     const norm = normalizeSelection(selection);
-    const rStart = snapshot.rows[visibleRowIndices[norm.minRow] ?? norm.minRow];
-    const rEnd = snapshot.rows[visibleRowIndices[norm.maxRow] ?? norm.maxRow];
-    const cStart = snapshot.cols[norm.minCol];
-    const cEnd = snapshot.cols[norm.maxCol];
+    // Awareness can describe one rectangle. For split ranges share just the active cell.
+    const rStart = snapshot.rows[visibleRowIndices[selection.members ? selection.anchorRow : norm.minRow] ?? -1];
+    const rEnd = snapshot.rows[visibleRowIndices[selection.members ? selection.anchorRow : norm.maxRow] ?? -1];
+    const cStart = snapshot.cols[selection.members ? selection.anchorCol : norm.minCol];
+    const cEnd = snapshot.cols[selection.members ? selection.anchorCol : norm.maxCol];
     awareness.setLocalStateField('user', { id: userId, color: userColor ?? '#2563eb' });
     if (rStart && rEnd && cStart && cEnd) {
       awareness.setLocalStateField('sheetSelection', {
@@ -491,22 +501,6 @@ export function useSheetModel(args: {
     [snapshot.cells, rowIndexMap, colIndexMap],
   );
 
-  const applyCellBatch = useCallback(
-    (updates: Record<string, CellRawValue | null>) => {
-      if (!canEdit || !ydoc) return;
-      const res = applyCellBatchToYDoc(ydoc, updates, LOCAL_UNDO_ORIGIN);
-      if (!res.ok) setNotice(res.message);
-    },
-    [canEdit, ydoc],
-  );
-
-  const setCellRaw = useCallback(
-    (rowId: string, colId: string, raw: CellRawValue | null) => {
-      applyCellBatch({ [cellKey(rowId, colId)]: raw });
-    },
-    [applyCellBatch],
-  );
-
   const applyCellBatchIfUnchanged = useCallback(
     (updates: Record<string, CellRawValue | null>, expected: Record<string, CellRawValue | null>) => {
       if (!canEdit || !ydoc) return true;
@@ -517,6 +511,16 @@ export function useSheetModel(args: {
       return true;
     },
     [canEdit, ydoc],
+  );
+
+  const setCellRaw = useCallback(
+    (rowId: string, colId: string, raw: CellRawValue | null) => {
+      const key = cellKey(rowId, colId);
+      if (!applyCellBatchIfUnchanged({ [key]: raw }, { [key]: snapshot.cells[key] ?? null })) {
+        setNotice('That cell changed. Nothing was saved.');
+      }
+    },
+    [applyCellBatchIfUnchanged, snapshot.cells],
   );
 
   const setCellInputIfUnchanged = useCallback(
@@ -532,21 +536,22 @@ export function useSheetModel(args: {
   );
 
   const clearSelectionCells = useCallback(() => {
-    if (!canEdit || !ydoc) return;
+    if (!canEdit || !ydoc || selection.replaced) return;
     const norm = normalizeSelection(selection);
     const updates: Record<string, null> = {};
-    for (let vr = norm.minRow; vr <= norm.maxRow; vr += 1) {
-      const srcRow = visibleRowIndices[vr];
-      if (srcRow === undefined) continue;
-      const rowId = snapshot.rows[srcRow];
+    const expected: Record<string, CellRawValue | null> = {};
+    for (const vr of norm.rows) {
+      const rowId = snapshot.rows[visibleRowIndices[vr] ?? -1];
       if (!rowId) continue;
-      for (let c = norm.minCol; c <= norm.maxCol; c += 1) {
-        const colId = snapshot.cols[c];
-        if (colId) updates[cellKey(rowId, colId)] = null;
+      for (const c of norm.cols) {
+        const key = cellKey(rowId, snapshot.cols[c]!);
+        if (snapshot.cells[key] === undefined) continue;
+        updates[key] = null;
+        expected[key] = snapshot.cells[key];
       }
     }
-    applyCellBatch(updates);
-  }, [canEdit, ydoc, selection, visibleRowIndices, snapshot.rows, snapshot.cols, applyCellBatch]);
+    if (!applyCellBatchIfUnchanged(updates, expected)) setNotice('Those cells changed. Nothing was cleared.');
+  }, [canEdit, ydoc, selection, visibleRowIndices, snapshot, applyCellBatchIfUnchanged]);
 
   const insertRow = useCallback(
     (atIndex: number) => {
@@ -670,7 +675,7 @@ export function useSheetModel(args: {
         setNotice('Could not sort the spreadsheet.');
       }
     },
-    [canEdit, documentId, ydoc, provider],
+    [canEdit, documentId, ydoc, provider, setSort],
   );
 
   const setFrozenRows = useCallback(
@@ -685,16 +690,15 @@ export function useSheetModel(args: {
   );
 
   const setFilter = useCallback((filter: ColumnFilter) => {
-    setFilters((prev) => [...prev.filter((f) => f.colId !== filter.colId), filter]);
+    setView((prev) => updateView(prev, { filters: [...prev.filters.filter((f) => f.colId !== filter.colId), filter] }));
   }, []);
 
   const removeFilter = useCallback((colId: string) => {
-    setFilters((prev) => prev.filter((f) => f.colId !== colId));
+    setView((prev) => updateView(prev, { filters: prev.filters.filter((f) => f.colId !== colId) }));
   }, []);
 
   const clearViewFilters = useCallback(() => {
-    setFilters([]);
-    setSort(null);
+    setView((prev) => updateView(prev, { filters: [], sort: null }));
   }, []);
 
   const undo = useCallback(() => { undoManagerRef.current?.undo(); }, []);
@@ -726,7 +730,6 @@ export function useSheetModel(args: {
     setCellInputIfUnchanged,
     applyCellBatchIfUnchanged,
     setCellRaw,
-    applyCellBatch,
     clearSelectionCells,
     insertRow,
     deleteRows,
