@@ -330,7 +330,7 @@ async function takeOverAccount(
   // Employee memory can be keyed by employee even on a shared account.
   await tx.update(wikiPages).set({ is_deleted: true, updated_at: new Date() }).where(and(
     eq(wikiPages.org_id, orgId), or(eq(wikiPages.scope, 'user'), and(eq(wikiPages.scope, 'space'), isNull(wikiPages.space_id))),
-    or(and(eq(wikiPages.agent_employee_id, agent.id), isNull(wikiPages.user_id)),
+    or(eq(wikiPages.agent_employee_id, agent.id),
       !sibling ? eq(wikiPages.user_id, oldId) : undefined),
   ));
   return { userId, left, documentLosses, kept: new Set(keep.map(({ seat }) => seat.space_id)) };

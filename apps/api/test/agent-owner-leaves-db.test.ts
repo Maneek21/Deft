@@ -518,6 +518,15 @@ test('taking over one older clone leaves the other its rooms, tasks, files and p
   const sibling = await ws.agent('Cloud', owner);
   await db.execute(sql`UPDATE agent_employees SET user_id = ${agent.userId} WHERE id = ${sibling.id}`);
   await db.execute(sql`UPDATE agent_employees SET avatar_url = 'cloud.png', job_title = 'Helper' WHERE id = ${sibling.id}`);
+  const pages = [];
+  for (const employee of [agent, sibling]) {
+    for (const scope of ['user', 'space']) {
+      const id = randomUUID();
+      await db.execute(sql`INSERT INTO wiki_pages (id, org_id, user_id, agent_employee_id, scope, type, title, slug, content)
+        VALUES (${id}, ${ws.orgId}, ${agent.userId}, ${employee.id}, ${scope}, 'fact', 'Private', ${id}, 'Private')`);
+      pages.push({ id, employeeId: employee.id });
+    }
+  }
   const hidden = await ws.room('private', [owner, agent.userId]);
   const shared = await ws.room('private', [maya, agent.userId]);
   const doc = await ws.commentedDocument(owner, [agent.userId]);
@@ -532,6 +541,10 @@ test('taking over one older clone leaves the other its rooms, tasks, files and p
   await ok(as(maya, 'POST', `${path}/resume`));
   const live = await ok(as(maya, 'GET', path));
   assert.notEqual(live.user_id, agent.userId);
+  for (const page of pages) {
+    assert.deepEqual(await one(sql`SELECT is_deleted FROM wiki_pages WHERE org_id = ${ws.orgId} AND id = ${page.id}`),
+      { is_deleted: page.employeeId === agent.id });
+  }
   const rooms = (id: string) => rowsOf(sql`SELECT space_id FROM space_members WHERE user_id = ${id} AND space_id IN (${hidden}, ${shared})`);
   assert.deepEqual(await rooms(live.user_id), [{ space_id: shared }]);
   assert.equal((await rooms(agent.userId)).length, 2);
