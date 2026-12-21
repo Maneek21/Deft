@@ -1,10 +1,21 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
-import { agentChannelEvents, agentEmployees } from '@deft/db/schema';
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { agentChannelEvents, agentEmployees, users } from '@deft/db/schema';
 import { manageAgent, refuseAgentManagement, type AgentManagementTx, type ManagedAgent, type ManagementActor } from './agent-management.js';
 import { accessLossInTx, finishAccessLoss } from './document-access-change.js';
 import { emitDocumentAccessChanged } from './document-access-events.js';
 import { refreshDeliveryLines } from './agent-delivery-line.js';
 import { unansweredWorkSql } from './agent-daily-limit.js';
+
+/** Chat and members read the account name. Keep it with the employee edit
+ * under manageAgent's locks. Older clones can share another agent's account. */
+export async function syncAgentAccountName(tx: AgentManagementTx, employee: typeof agentEmployees.$inferSelect) {
+  if (employee.is_deleted) refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
+  const [account] = await tx.update(users).set({ name: employee.name }).where(and(
+    eq(users.id, employee.user_id), eq(users.kind, 'agent'),
+    or(isNull(users.agent_employee_id), eq(users.agent_employee_id, employee.id)),
+  )).returning({ id: users.id });
+  if (!account) refuseAgentManagement({ status: 403, error: 'This account does not belong to this agent.', code: 'FORBIDDEN' });
+}
 
 /** The settings page and personal tools change the same employee under the
  * same locks. A restart can be part of a larger settings edit. */
@@ -31,6 +42,7 @@ export async function changeAgentState(
       ? await tx.update(agentEmployees).set(updates).where(current).returning()
       : await tx.select().from(agentEmployees).where(current).limit(1);
     if (!employee) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
+    if (updates.name !== undefined) await syncAgentAccountName(tx, employee);
 
     if (releaseClaims) {
       // A paused or stopped employee is refused before /reply can release the claim.
