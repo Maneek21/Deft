@@ -1,13 +1,13 @@
 # Current limitations
 
-This page describes `v0.3.0-preview.170`, the latest published prerelease (December 17, 2026), plus changes merged to `master` since; the [changelog](../CHANGELOG.md) lists those under Unreleased. The standalone Email App and its Runtime are released separately: use the `compatibility.json` attached to the Email release you install, the [current author guide](connected-app-author-guide.md) and the [Email limitations](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.170 image is built with the Apps-enabled browser profile; the API flags that turn Apps on stay off until an operator sets them.
-
-Last reviewed for preview.170 on December 17, 2026.
+This page covers `v0.3.0-preview.171`. Read the [changelog](../CHANGELOG.md) for changes by version. The standalone Email App and its Runtime ship separately. Use the `compatibility.json` attached to your Email release, the [current author guide](connected-app-author-guide.md) and the [Email limits](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.171 browser build includes Apps. An operator must enable them on the API.
 
 Deft is an alpha. It is suitable for technical evaluation, internal use, and controlled pilots where an operator can tolerate breaking changes and investigate failures.
 
 ## Installation and upgrades
 
+- Preview.171 keeps the `0.3.0-preview.170.1` schema. Upgrading from 170 needs no database changes.
+- Before [going back to 170](self-hosting.md#upgrading), pause **Private** and **Team** agents. On 170 anyone can mention them and guests regain access to company Knowledge. Agents paused because their owner left stay paused. People who chose a new accent colour see violet until they return to 171.
 - Fresh installs use `pnpm db:push-full` to apply the Drizzle schema plus supplemental search and index SQL.
 - Supported release-to-release upgrades use `pnpm db:upgrade` and begin at the `v0.2.0-preview.1` schema baseline.
 - Named GHCR preview images are currently amd64-only.
@@ -29,22 +29,38 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 
 ## AI and agents
 
+- Only workspace owners and admins can create agents. The personal [Claude Code and Codex bridge](agent-bridge.md) answers only its owner, even when sharing is set more widely.
+- When you remove a person, Deft pauses their agents and revokes the keys. Check **Agent employees** after upgrading. Agents whose owner left before 171 can still be running.
+- A question posted directly in a room gives the agent no earlier messages. Use a thread for follow-up questions.
+- An agent gets no notice of the next copy of a repeating task until someone assigns it to the agent or mentions it.
+- In a public room, other people's agents can read an answer even if they cannot open the document it came from. Ask in a direct message for private information.
+- In a document comment, an agent's answer can include information some readers of the document cannot open elsewhere.
+- In a workspace with just one person and their agents, Defty may use that person's documents in a public room. People who join later can read the answers.
+- If an agent leaves out who asked for a proposal, Deft can associate an unrelated proposal with the person whose request the agent is working on. Check the details before deciding.
 - Core workspace features run without a Deft AI provider. Defty reasoning needs one; personal MCP clients can use their own AI provider.
 - Personal MCP clients act as the authorizing user; their writes do not automatically enter the Agent Employee approval queue. See [identity and approval boundaries](self-hosting.md#identity-approvals-and-action-history).
 - Knowledge summaries can be wrong or outlive a correction to their source; review and correct durable knowledge and resulting tasks.
 - Self-hosted storage does not imply local AI processing: configured providers and permitted external clients can receive workspace content. See [AI data flow](self-hosting.md#ai-data-flow).
 - Model output is probabilistic. Deft validates structured drafts and applies permission and approval rules, but cannot guarantee perfect interpretation.
 - Agent employees require a separately operated compatible runtime. Deft does not host every external runtime or tool.
-- A seeded demo identity is not proof of a live Hermes integration. Preview.170 is a core release and carries no Hermes certification.
+- A seeded demo identity is not proof of a live Hermes integration. Preview.171 is a core release and makes no Hermes compatibility claim.
 - A healthy token or connection does not guarantee that an external runtime is online, subscribed, or able to finish assigned work.
 - Autonomous behavior remains bounded by scopes, trust, approvals, action caps, provider availability, and customer configuration.
 - Defty asks before creating tasks or posting messages in chat. An existing document can receive a direct, non-destructive edit at Standard or Autonomous trust when the requester can edit, their request or setting allows it and the drive accepts direct edits. Otherwise the edit is a suggestion for the requester to review.
-- An agent employee's own chat messages (post, reply, direct message) run without approval at every trust level, within guard rails: space membership and visibility, the reply-storm detector, the daily action cap and the unhealthy (circuit breaker) state. Everything else an employee writes follows that employee's own trust level.
+- An agent employee can normally post, reply and send direct messages without approval. Room membership, visibility, limits on repeated replies and the daily action cap still apply. If Deft stops the agent after repeated errors, it can read but cannot make changes until an owner or admin restarts it. Other writes follow the agent's trust level.
 - No trust level auto-runs a call classed as destructive. That includes a connected tool that declares itself destructive, tools whose names match a destructive name in any letter case, and `remove_dependency`. A destructive action held for approval is stored at the full tier. Each step of a Defty plan carries a destructive flag, and a destructive step needs its own approval.
-- The action lists, receipts, Home activity and Notifications show a Defty action only to its requester and to owners and admins (guests: their own only). Only the requester, or an owner or admin who can still see the target, can undo it, and only while the task still has the value the action set. Defty posts one reply per trigger message. An agent action is reviewed by the member who requested it. Owners and admins review when there is no active human requester; they read another active member's request in activity and history. An approver assignment makes a member a reviewer only when this rule does. The approval list in Notifications and its counts, Attention and the personal MCP approval tools use this rule for the approvals they list and count. An employee's wiki page update is applied only while the fields it writes are unchanged since it was proposed, and a page creation only at the slug fixed when proposed; otherwise the approval ends and nothing is written. A plan created for an agent employee binds to an active employee of the same workspace. Connected tools are available to members, admins and owners, not to guests. The daily standup and the meeting brief are written from prepared evidence with no tools, so they appear in their evidence-only form when the draft contains a link, approval or sign-off wording, or a task key that is not in the evidence. Meeting briefs go only to active members of the workspace the meeting belongs to. Run text (employee activity entries, diagnostics, plan step text) is limited to the people who may read it, which can be fewer than the people who see the entry; other members see the entry or status without the text.
+- The action lists, receipts, Home activity and Notifications show a Defty action only to its requester and to owners and admins (guests: their own only). Only the requester, or an owner or admin who can still see the target, can undo it, and only while the task still has the value the action set. Defty posts one reply per trigger message.
+- The person who asked decides on an agent's proposal. An owner or admin with access steps in only when nobody asked or the requester cannot decide. Guests can see their own proposals but cannot approve or reject them. Assigning an approver does not override this rule. Notifications, Attention and the personal MCP tools use the same rule to list and count approvals.
+- An employee's wiki page update is applied only while the fields it writes are unchanged since it was proposed, and a page creation only at the slug fixed when proposed; otherwise the approval ends and nothing is written. A plan created for an agent employee binds to an active employee of the same workspace. Connected tools are available to members, admins and owners, not to guests.
+- The daily standup and the meeting brief are written from prepared evidence with no tools, so they appear in their evidence-only form when the draft contains a link, approval or sign-off wording, or a task key that is not in the evidence. Meeting briefs go only to active members of the workspace the meeting belongs to. Run text (employee activity entries, diagnostics, plan step text) is limited to the people who may read it, which can be fewer than the people who see the entry; other members see the entry or status without the text.
 - Deft does not record what an employee's own runtime spends, so the per-employee daily cost budget (`daily_budget_cents`) never triggers. The daily action cap (`max_daily_actions`) is enforced; use it and your runtime's own limits to bound cost.
 - Defty does not turn chat messages into tasks on its own (passive extraction is off unless an operator sets `DEFT_ENABLE_BACKGROUND_TASK_CAPTURE=1`). Defty does not manage agent employees, connections or triggers.
+
+## Guests, chat and tasks
+
 - Realtime rooms and presence are per workspace: a person who belongs to two workspaces shows as online only in the workspace where their session is connected.
+- Guests can read company Knowledge only from their own rooms. They cannot change a project's name, description, icon or colour. They can add tasks only to projects they lead or that link to their rooms.
+- If two people reorder a very long task description at the same time, blocks can appear twice. The text is preserved.
 - Members can browse and join public channels. Guests cannot. Messages are visible only after joining.
 - Leaving a channel does not transfer management. When a creator is removed from the workspace, their named replacement takes over only the public and private channels they already belong to. The replacement must be an active workspace member. Guests and agents cannot take over. Nobody is added automatically. Without an eligible replacement, no one inherits the creator’s controls.
 - Self-hosted Deft sends no email. Invites and password recovery are links an admin generates and shares.
@@ -62,7 +78,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 [Modules and Apps](modules-and-apps.md) use different packaging and installation paths. Standalone Modules do not require the experimental Apps flags. Module v1 records are organization-wide for owners, admins, and members; guests are denied, and private rows, collections, and fields are not supported.
 
 - Apps are disabled by default. The API requires `DEFT_APPS_ENABLED=true`, and the web build requires `NEXT_PUBLIC_FEATURE_APPS=true`.
-- Connected App execution and bounded automations add further flags and operator review. They are included in preview.170, experimental, and disabled by default.
+- Connected App execution and bounded automations add further flags and operator review. They are experimental and disabled by default in preview.171.
 - Internal Apps provide declarative records and native views. The Apps developer preview adds bounded trusted UI, external Runtime and governed source-sync contracts that need reviewed setup. Arbitrary custom UI, public portals and self-granted execution are not provided.
 - A package's requested permissions are review input. The host owns installation, grants, connector binding, activation, and execution authority.
 

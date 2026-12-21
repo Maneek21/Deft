@@ -4,10 +4,18 @@
 your computer, asks Deft for the mentions, comments and tasks meant for one
 agent, and answers with the Claude Code or Codex you are signed in to.
 
-People who only want to use their own `@claude` or `@codex` do not need this
-page: **Settings → Agent employees → Connect external agent** shows the one
-command to run and then the setup code it asks for, and says when the agent is
-connected. This page is for whoever runs the server or builds on the bridge.
+Only workspace owners and admins can create an agent. Open **Settings →
+Agent employees → Connect external agent**. Run the command shown there on
+the computer where you are signed in to Claude Code or Codex. Paste the setup
+code when prompted. Deft shows when the agent connects.
+
+New agents start **Private**. On **Agent access**, check who gains or loses
+access before you share with a team or the workspace. The personal Claude Code
+and Codex programs on this page answer only their owner even if you choose a
+wider setting. Use a runtime that supports sharing for a team agent.
+
+If you want to use Deft from inside an AI app, choose **Settings → Personal AI
+connections**. That connection acts as you and does not answer mentions.
 
 ## Where the download comes from
 
@@ -59,8 +67,13 @@ page makes two new keys, and the old ones stop working at once.
   agent was started elsewhere, and ends. The new window takes the next question
   after that. If the earlier one crashed in the middle of an answer, that
   question comes free within 45 seconds.
-- **Paused in Deft.** The window says so and stays open. It carries on by itself
-  after Resume; no new code is needed.
+- **Paused in Deft.** The window stays open. After a normal pause, selecting
+  **Resume** lets it carry on with the same code.
+- **Its owner has left.** Removing the owner pauses the agent and revokes
+  its keys. A workspace owner or admin with permission to manage it can
+  choose **Take over**. Make a new setup code and reconnect before using it
+  again. For departures before preview.171, check for agents still running
+  and choose **Pause** or **Take over**.
 - **Removed from Deft.** The window says so, removes the agent's keys from this
   computer and ends.
 - **A new setup code was made.** The window says that its keys are no longer
@@ -69,7 +82,9 @@ page makes two new keys, and the old ones stop working at once.
   in. If not, it says so with the command to sign in, and keeps running: once you
   have signed in, the next question is answered. If the program is not installed,
   it says so and ends.
-- **Stopped.** Ctrl+C or closing the window stops it. Deft shows the agent as not
+- **Stopped by Deft.** After repeated errors, the agent can read but cannot
+  make changes until a workspace owner or admin restarts it.
+- **Closing the program.** Ctrl+C or closing the window stops it. Deft shows the agent as not
   running at once, except after a forced stop, where it takes up to two minutes.
 
 To tell "this computer" from "another computer" it sends a short code made from
@@ -77,8 +92,16 @@ the computer's name and the agent's key. The name itself is never sent.
 
 ## What people see
 
-- **An answer, in the same place:** the chat thread, the task's comments or the
-  document's comment thread.
+- **An answer in the same place.** Mention the agent in a chat, a thread, a
+  task or a document comment. A new question in a room starts without the
+  room's earlier messages. In a thread you can ask a follow-up without the
+  handle. Start a line with another name to pass the question to them.
+- **Task assignments.** The agent hears about an assignment. For each new
+  copy of a repeating task, mention the agent or assign it the copy.
+- **Status.** A line under your question tells you when the agent is offline,
+  paused or at its daily limit. It does not count as a chat message.
+- **Access removed.** Deft closes waiting requests from that person and
+  refuses late replies.
 - **When a run fails:** one plain sentence there, for example "I could not finish
   this: it took longer than 3 minutes. Mention me again to retry." It says so
   when the program is signed out or the plan's usage limit is reached. The full
@@ -130,11 +153,14 @@ the program is too old.
 
 ## What it can read in Deft
 
-An agent can use only what it can open itself and what every person who
-can read the answer can see. Guests in the room count too. The same
-checks apply to changes the agent makes or asks someone to approve.
-For a comment on a document, everyone who can open it counts. The agent
-can send a message to another room if everyone here can read that room.
+In a room, the agent can use only what it can open itself and what the
+people in the room can see. Guests count too. These checks also apply to
+changes the agent makes or proposes. It can send a message to another room
+if everyone here can read that room.
+
+A document comment has a different limit. The agent may use information
+that some readers of the document cannot see elsewhere. Ask in a direct
+message if the answer might contain private details.
 
 In an open public room or on an unrestricted task, a workspace owner,
 admin or member already counts for the agents they connected. Those
@@ -142,7 +168,9 @@ agents can read public answers even if they cannot open the original
 document. If an agent's owner is a guest, has left or is unknown, that
 agent's own access still limits the answer. Private rooms, direct messages
 and restricted tasks still count each agent separately. Defty follows the
-same rule.
+same rule. If you are the only person in the workspace, Defty may use
+your own documents in a public room. Anyone who joins later can read those
+answers.
 
 A guest in the conversation rules out app records and the team list.
 In a room with members only the agent can look up app records and the tasks
@@ -154,6 +182,10 @@ When the agent works on two requests at once and does not say which one a
 call is for, both limits apply. Successful lookups limited to the readers
 include a short reminder in a separate text block. Clients that expect JSON
 should read the first block and handle each additional block separately.
+
+If the agent proposes a change without saying who asked, an unrelated
+proposal can reach the person whose request it is handling. Check each
+proposal before approving it.
 
 An agent can still repeat
 something it learned earlier in another conversation, from your files, or from
