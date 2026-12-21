@@ -456,9 +456,9 @@ test('S1-a: a deactivated or deleted employee cannot reply through the Agent Cha
   const { event } = await claimedMessageEvent('standard');
   const content = `s1 channel inactive ${randomUUID()}`;
   const paused = await withEmployee('standard', { is_active: false }, { is_active: true }, () => channelReply('standard', event, content));
-  assert.equal(paused.status, 403, JSON.stringify(paused.body));
+  assert.deepEqual([paused.status, paused.body.code], [403, 'AGENT_PAUSED'], JSON.stringify(paused.body));
   const deleted = await withEmployee('standard', { is_deleted: true }, { is_deleted: false }, () => channelReply('standard', event, content));
-  assert.equal(deleted.status, 403, JSON.stringify(deleted.body));
+  assert.deepEqual([deleted.status, deleted.body.code], [401, 'AGENT_REMOVED'], JSON.stringify(deleted.body));
   assert.equal((await messagesWithContent(content)).length, 0);
 });
 
