@@ -129,7 +129,7 @@ export async function loadThreadFollowContext(
   if (!recent.some(turn => turn.userId === defty.id || asked(turn))) return null;
   const participantFirstNames = await participantNames(input.orgId, input.authorId,
     [input.content, ...recent.map(turn => turn.content)],
-    recent.flatMap(turn => [turn.userId, ...recipients.get(turn.id)!.userIds]), executor);
+    recent.flatMap(turn => [turn.userId, ...recipients.get(turn.id)!.userIds]), executor, true);
   const group = recent.some(turn => turn.kind === 'human' && !turn.isAgent && turn.userId !== input.authorId);
   const deftyName = DEFTY_NAME.toLowerCase();
   const pendingMessage = recent.find((turn) => turn.userId === defty.id

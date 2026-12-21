@@ -35,7 +35,16 @@ const ben = ['Ben'];
 const withBen = [{ userId: 'ben', content: 'Afternoon planning' }, ask, answer()];
 const toBen = [...withBen, dana('Ben, take Task A?')];
 
+const mixed = [...withBen, answer(robin)];
 const sentences: Sentence[] = [
+  ['Ember, can you double check Robin’s numbers?', 'Ember', mixed, ben],
+  ['Defty, can you check that?', null, [other, ...withBen], ben],
+  ['Ember, can you verify that?', 'Ember', [...withBen, other], ben],
+  ['And Friday?', 'Ember', [...mixed, dana('Ember, check this')], ben],
+  ['And Friday?', null, [other, ...withBen, dana('Defty, check this')], ben],
+  ['And Friday?', 'Ember', [...withBen, other, dana('Ember, check this')], ben],
+  ['Which day?', 'Robin', mixed, ben],
+  ['Robin, please check.', 'Robin', [ask, { ...dana('compare'), asked: [ember, robin] }]],
   ['Ben, can you check the numbers, please?', null, withBen, ben],
   ['Ben, look at this, thanks!', null, withBen, ben],
   ['Ben, let us meet at noon, ok?', null, withBen, ben],

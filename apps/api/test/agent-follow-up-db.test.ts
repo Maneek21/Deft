@@ -158,6 +158,16 @@ test('Defty follows only where Defty itself answered', options, async () => {
   assert.deepEqual(await heard(await say(dana, 'What time?', root)), ['Defty'], 'a later answer beats an earlier mention');
 });
 
+test('a leading name can switch agents in either direction and only one answers', options, async () => {
+  for (const [first, second, name] of [[ember, robin, 'Ember'], [ember, defty, 'Ember'], [defty, ember, 'Defty']] as const) {
+    const root = await say(dana, 'Review');
+    await answers(first, root);
+    await answers(second, root);
+    assert.deepEqual(await heard(await say(dana, `${name}, can you verify that, please?`, root)), [name]);
+    assert.deepEqual(await heard(await say(dana, 'And tomorrow?', root)), [name]);
+  }
+});
+
 test('asking Defty most recently also works before the answer and a later agent answer takes over', options, async () => {
   const root = await say(dana, 'Planning');
   await answers(ember, root);

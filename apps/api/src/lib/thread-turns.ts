@@ -5,7 +5,7 @@
  */
 import { and, eq, inArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { leadingNativeMentions } from '@deft/shared';
-import { orgMembers, users } from '@deft/db/schema';
+import { agentEmployees, orgMembers, users } from '@deft/db/schema';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { peopleViewer } from './people-visibility.js';
 import { personVisibleSql } from './people-visibility-sql.js';
@@ -82,7 +82,7 @@ export const GROUP_FOLLOW_MS = 24 * 60 * 60 * 1000;
 /** Only a visible writer or mention in this conversation can be addressed by first name. */
 export async function participantNames(
   orgId: string, actorId: string, contents: readonly string[], participantIds: readonly string[],
-  executor: Pick<CoreDatabaseTransaction, 'select'>,
+  executor: Pick<CoreDatabaseTransaction, 'select'>, includeAgents = false,
 ): Promise<string[]> {
   if (!contents.some(openingName)) return [];
   const ids = [...new Set(participantIds)].filter((id) => id !== actorId);
@@ -92,5 +92,13 @@ export async function participantNames(
     .innerJoin(users, eq(users.id, orgMembers.user_id))
     .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true),
       eq(users.kind, 'human'), eq(users.is_agent, false), inArray(orgMembers.user_id, ids), personVisibleSql(viewer, users.id)));
+  if (includeAgents) {
+    // Defty must also yield to a named employee, even if that employee
+    // cannot answer. Its users.name may predate a rename.
+    const agents = await executor.select({ name: agentEmployees.name }).from(agentEmployees)
+      .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_deleted, false),
+        inArray(agentEmployees.user_id, ids), personVisibleSql(viewer, agentEmployees.user_id)));
+    people.push(...agents);
+  }
   return people.flatMap((person) => person.name?.trim().split(/\s+/)[0] || []);
 }
