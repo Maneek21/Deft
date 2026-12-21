@@ -27,7 +27,7 @@ import { agentChannelRoutes } from '../src/routes/agent-channel.js';
 import { handleAgentDailyReset } from '../src/workers/handlers/agent-daily-reset.js';
 import { handleAgentEmployeeMessage } from '../src/workers/handlers/agent-employee-message.js';
 
-const org = randomUUID(), owner = randomUUID(), admin = randomUUID(), member = randomUUID();
+const org = randomUUID(), owner = randomUUID(), admin = randomUUID(), member = randomUUID(), guest = randomUUID();
 const agent = randomUUID(), employeeId = randomUUID(), room = randomUUID();
 const LIMIT = "Robin has reached today's limit and will continue after the daily reset, or when an owner or admin raises it.";
 let bearer = '', defty = '';
@@ -92,7 +92,7 @@ async function answer(event: { id: string; claim_token: string }, content: strin
 
 before(async () => {
   await db.execute(sql`INSERT INTO orgs (id, name, slug, timezone) VALUES (${org}, 'Limit test', ${`limit-${org}`}, 'UTC')`);
-  for (const [id, name, role] of [[owner, 'Olu', 'owner'], [admin, 'Ada', 'admin'], [member, 'Mia', 'member']]) {
+  for (const [id, name, role] of [[owner, 'Olu', 'owner'], [admin, 'Ada', 'admin'], [member, 'Mia', 'member'], [guest, 'Gil', 'guest']]) {
     await db.execute(sql`INSERT INTO users (id, email, name, kind, is_agent, email_verified) VALUES (${id}, ${`${id}@test.invalid`}, ${name}, 'human', false, true)`);
     await db.execute(sql`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (${randomUUID()}, ${org}, ${id}, ${role}, true)`);
   }
@@ -129,12 +129,12 @@ after(async () => {
   await db.execute(sql`DELETE FROM job_queue WHERE data->>'orgId' = ${org}`);
   await db.execute(sql`UPDATE messages SET parent_id = NULL WHERE org_id = ${org}`);
   await db.execute(sql`DELETE FROM messages WHERE org_id = ${org}`);
-  await db.execute(sql`DELETE FROM space_members WHERE space_id = ${room}`);
+  await db.execute(sql`DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id = ${org})`);
   await db.execute(sql`DELETE FROM spaces WHERE org_id = ${org}`);
   await db.execute(sql`UPDATE users SET agent_employee_id = NULL WHERE id = ${agent}`);
   await db.execute(sql`DELETE FROM agent_employees WHERE org_id = ${org}`);
   await db.execute(sql`DELETE FROM org_members WHERE org_id = ${org}`);
-  await db.execute(sql`DELETE FROM users WHERE id IN (${owner}, ${admin}, ${member}, ${agent})`);
+  await db.execute(sql`DELETE FROM users WHERE id IN (${owner}, ${admin}, ${member}, ${agent}, ${guest})`);
   await db.execute(sql`DELETE FROM orgs WHERE id = ${org}`);
   await closeDb();
 });
@@ -169,6 +169,33 @@ test('asked when its actions for today are used up: the asker is told that, not 
   await db.execute(sql`UPDATE notifications SET created_at = created_at - interval '1 day' WHERE org_id = ${org}`);
   await mention(await say('@robin good morning'));
   assert.equal((await limitNotices()).length, 4, 'and again the next day');
+});
+
+test('a waiting question hidden from a guest still tells admins about the limit without room details', async () => {
+  const guestRoom = randomUUID(), question = randomUUID();
+  await db.execute(sql`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES (${guestRoom}, ${org}, 'Guest discussion', 'public', ${member})`);
+  for (const user of [member, guest]) await db.execute(sql`INSERT INTO space_members (id, space_id, user_id) VALUES (${randomUUID()}, ${guestRoom}, ${user})`);
+  await setAgent({ daily_action_count: 5 });
+  await db.insert(messages).values({ id: question, org_id: org, space_id: guestRoom, user_id: member, content: '@robin confidential question' });
+  await handleAgentEmployeeMessage({ data: { messageId: question, spaceId: guestRoom, orgId: org, employeeId, isDM: false } } as never);
+  assert.deepEqual(await notes(), [], 'there is no public line naming the agent');
+  const { rows: [event] } = await db.execute(sql`SELECT id FROM agent_channel_events WHERE org_id = ${org} AND source_id = ${question}`);
+  assert.ok(event);
+  await tellAdminsOfDailyLimit(org, employeeId);
+  const notices = await limitNotices();
+  assert.deepEqual(notices.map(n => n.user_id).sort(), [owner, admin].sort());
+  for (const n of notices) {
+    assert.equal(n.title, "Robin has reached today's limit");
+    assert.equal(n.link, `/settings/agent-employees/${employeeId}/heartbeats`);
+    assert.deepEqual(n.metadata, { subtype: 'agent_daily_limit', agent_employee_id: employeeId });
+    for (const detail of [question, guestRoom, member, 'Guest discussion', 'confidential question']) {
+      assert.equal(JSON.stringify(n).includes(detail), false);
+    }
+  }
+  await db.delete(notifications).where(eq(notifications.org_id, org));
+  await db.execute(sql`UPDATE agent_channel_events SET payload = payload || '{"manual_answer_id":"answered"}'::jsonb WHERE id = ${event.id}`);
+  await tellAdminsOfDailyLimit(org, employeeId);
+  assert.deepEqual(await limitNotices(), [], 'a question with a manual answer no longer counts');
 });
 
 test('UTC midnight divides admin notices and first-day counters in the database session time zone', async () => {

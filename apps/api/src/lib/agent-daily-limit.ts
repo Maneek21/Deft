@@ -29,6 +29,11 @@ export const dailyLimitLine = (agentName: string) =>
 
 export const unansweredWorkSql = (event: ReturnType<typeof sql>) => sql`NOT (${event}.payload ? 'manual_answer_id')`;
 
+// Private questions have the same pending action as questions with a room
+// line. They must still be found when the agent changes state or answers.
+export const openQuestion = sql`e.status IN ('pending', 'delivered', 'running', 'acknowledged', 'approval_pending')
+  AND ${unansweredWorkSql(sql`e`)} AND (NOT line.is_deleted OR e.payload->>'pending_action_id' IS NOT NULL)`;
+
 /**
  * Hold work while an agent is stopped or at its daily limit. Otherwise its
  * program would keep taking work it cannot answer. Connection checks pass.
@@ -99,11 +104,10 @@ export async function tellAgentAdmins(orgId: string, employeeId: string, reason:
         offline ? sql`NOT EXISTS (SELECT 1 FROM agent_channel_connections live WHERE live.org_id = ${orgId}
           AND live.agent_employee_id = ${employeeId} AND live.last_seen_at > now() - interval '3 minutes')` : and(
           atDailyLimit(sql`${agentEmployees}`),
-          sql`EXISTS (SELECT 1 FROM agent_channel_events waiting
-            JOIN messages line ON line.id = 'agent-line:' || waiting.id AND line.org_id = waiting.org_id AND NOT line.is_deleted
-            WHERE waiting.org_id = ${orgId} AND waiting.agent_employee_id = ${employeeId}
-              AND waiting.status IN ('pending','delivered','running','approval_pending','acknowledged')
-              AND ${unansweredWorkSql(sql`waiting`)})`,
+          sql`EXISTS (SELECT 1 FROM agent_channel_events e
+            LEFT JOIN messages line ON line.id = 'agent-line:' || e.id AND line.org_id = e.org_id
+            WHERE e.org_id = ${orgId} AND e.agent_employee_id = ${employeeId}
+              AND e.kind = 'message.created' AND ${openQuestion})`,
         ),
         sql`NOT EXISTS (SELECT 1 FROM notifications told
           WHERE told.org_id = ${orgId} AND told.user_id = ${orgMembers.user_id} AND told.type = 'system'

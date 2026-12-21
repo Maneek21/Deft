@@ -11,7 +11,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelEvents, messages, notifications, users } from '@deft/db/schema';
 import { STILL_RUNNING_MS } from './agent-personal-program.js';
 import { acceptedAutonomousEventSql } from './agent-work-lease.js';
-import { atDailyLimit, dailyLimitLine, nextDailyResetIso, tellAgentAdmins, unansweredWorkSql } from './agent-daily-limit.js';
+import { atDailyLimit, dailyLimitLine, nextDailyResetIso, tellAgentAdmins, openQuestion } from './agent-daily-limit.js';
 import { db } from './db.js';
 import type { ToolContext } from './mcp-tools/types.js';
 import { ensureDeftyMembership } from './ensure-defty-membership.js';
@@ -215,11 +215,6 @@ export async function refreshDeliveryLine(eventId: string, options?: { retry?: b
   if (warnOffline || state === 'limit') await tellAgentAdmins(event.org_id, event.employee_id, warnOffline ? 'offline' : 'limit');
   return state;
 }
-
-// Private questions have the same pending action as questions with a room
-// line. They must still be found when the agent changes state or answers.
-const openQuestion = sql`e.status IN ('pending', 'delivered', 'running', 'acknowledged', 'approval_pending')
-  AND ${unansweredWorkSql(sql`e`)} AND (NOT line.is_deleted OR e.payload->>'pending_action_id' IS NOT NULL)`;
 
 /** A manual post can be linked to a question by the request guard. Only
  * unbound posts fall back to a manual claim, then the oldest waiting question. */
