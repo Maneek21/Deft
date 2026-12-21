@@ -662,8 +662,9 @@ async function dispatchTool(
   }
 
   // A stopped employee reads but does not write, and its refused writes use no
-  // daily action. The executors check again when they run.
-  if (WRITE_TOOLS[canonicalToolName] || APP_WRITING_TOOLS.has(canonicalToolName)) {
+  // daily action. The executors check again when they run. App record writes
+  // are left to theirs: it comes after a repeated call got the stored result.
+  if ((WRITE_TOOLS[canonicalToolName] && !MODULE_MCP_WRITE_TOOLS[canonicalToolName]) || APP_WRITING_TOOLS.has(canonicalToolName)) {
     const stopped = await stoppedAgentRefusal(ctx.org_id, ctx.employee_id);
     if (stopped) {
       await auditMcpCall({ ctx, toolName, success: false, error: stopped, metadata: { ...auditMetadata, stopped: true } });
