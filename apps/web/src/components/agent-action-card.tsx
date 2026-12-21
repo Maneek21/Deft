@@ -1049,7 +1049,7 @@ export function AgentActionCard({
         </div>
       )}
 
-      {localError && <Callout tone="error" urgent><span className="break-words [overflow-wrap:anywhere]">{warning?.message ?? approvalErrorText(localError)}</span></Callout>}
+      {localError && <Callout tone="error" urgent><span className="break-words [overflow-wrap:anywhere]">{approvalErrorText(localError)}</span></Callout>}
 
       <div className="flex flex-wrap items-center gap-2">
         {reviewControls.approve && restUnread && (
