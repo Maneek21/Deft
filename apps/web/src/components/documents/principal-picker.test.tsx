@@ -51,6 +51,17 @@ test('with excludeSelf the caller is not offered; the others and the chat are', 
   assert.match(html, />Chat</);
 });
 
+test('an agent is offered as an agent, not as a person', () => {
+  const members = [{ id: 'user-bot', name: 'Miabot', kind: 'agent', avatar_url: null }, { id: 'user-ana', name: 'Mia Ana', kind: 'human', avatar_url: null }];
+  const fallback = { [membersKey(SCOPE)!]: members, [spacesKey(SCOPE)!]: [] };
+  const html = renderToStaticMarkup(createElement(
+    SWRConfig, { value: { fallback, provider: () => new Map() } },
+    createElement(PrincipalPicker, { scope: SCOPE, selfId: 'user-me', excludeSelf: true, exclude: new Set<string>(), picked: null, onPick: () => {}, initialQuery: 'mia' }),
+  ));
+  const kinds = [...html.matchAll(/data-principal-name="true"[^>]*>([^<]*)<\/span><span[^>]*>([^<]*)</g)].map((m) => `${m[1]}: ${m[2]}`);
+  assert.deepEqual(kinds, ['Miabot: Agent', 'Mia Ana: Person']);
+});
+
 test('without excludeSelf the caller is offered (the drive Members tab adding yourself)', () => {
   const names = options(markup(false));
   assert.ok(names.includes('Mia Member'), `the caller is an option: ${names.join(', ')}`);
