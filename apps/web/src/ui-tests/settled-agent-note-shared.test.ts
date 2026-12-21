@@ -278,6 +278,6 @@ test('B: a conversation that goes away tells the page it has no room any more', 
   await until(mounted, () => Boolean(rooms.at(-1)?.agent), `the page is told the agent: ${JSON.stringify(rooms)}`);
   mounted.window.__settled.show(false);
   await until(mounted, () => mainNote(mounted) === 'absent', 'the conversation is gone');
-  assert.equal(rooms.at(-1), null, 'the last word is null, so nothing stale is left for a remount');
+  await until(mounted, () => rooms.at(-1) === null, 'the last word is null, so nothing stale is left for a remount');
   assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
 });
