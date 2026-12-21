@@ -12,10 +12,11 @@
 import { and, desc, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import {
   agentCertificationChallenges, agentChannelConnections, agentChannelTokens, agentEmployees, agentWebhooks, apiKeys, mcpTokens, orgMembers, spaceMembers, spaces, users,
-  agentMemory, notes, taskAssignees, tasks, taskWatchers, teamMembers, teams, wikiPages,
+  agentMemory, taskAssignees, tasks, taskWatchers, teamMembers, teams, wikiPages,
 } from '@deft/db/schema';
 import { docFolderLinks, documents, documentShares, driveMembers, drives } from '@deft/db/documents';
 import { folderIdLinkVisibleSql, highestRoleSql, roleAtLeast, visibleDriveCondition, visibleDriveIdSql, visibleDocumentIdSql, type DocRole } from './document-access.js';
+import { archivePrivateNotesInTx } from './drives-move/archive-private-notes.js';
 import { endDriveAccessOnDepartureInTx } from './drives.js';
 import { lockMembership, recordMembershipChange, recordPrivilege } from './membership-guard.js';
 import { visibleTaskSql } from './task-visibility.js';
@@ -311,7 +312,7 @@ async function takeOverAccount(
     await recordMembershipChange(tx, { orgId, targetUserId: oldId, locked, change: { isActive: false } });
     await tx.update(orgMembers).set({ is_active: false }).where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, oldId)));
     await tx.update(users).set({ agent_employee_id: null }).where(eq(users.id, oldId));
-    await tx.update(notes).set({ is_deleted: true }).where(and(eq(notes.org_id, orgId), eq(notes.user_id, oldId), eq(notes.visibility, 'private')));
+    await archivePrivateNotesInTx(tx, orgId, oldId);
     await tx.update(agentMemory).set({ scope: 'archived' }).where(and(
       eq(agentMemory.org_id, orgId), eq(agentMemory.user_id, oldId), inArray(agentMemory.scope, ['user', 'conversation']),
     ));
