@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import test, { type TestContext } from 'node:test';
+import { parseArgs } from 'node:util';
 import * as React from 'react';
 import * as jsxRuntime from 'react/jsx-runtime';
 import * as icons from 'lucide-react';
@@ -243,6 +244,37 @@ test('Personal AI connections keeps all granted tools in quick setup and compact
   assert.match(bodyText, /\?profile=full/);
   assert.match(bodyText, /\/\.well-known\/oauth-protected-resource\/api\/mcp\/v1/);
   assert.match(bodyText, /Profile toolsets/);
+});
+
+test('Claude Code receives the server name and URL before the variadic header', async t => {
+  const { document } = await connectionsPage(t);
+  for (const label of ['Add connection', 'Review access', 'Continue to connect']) {
+    const button = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === label);
+    assert.ok(button && !button.disabled, label);
+    await act(async () => button.click());
+  }
+  const shown = document.querySelector('pre[aria-label="Claude Code CLI"]')?.textContent;
+  assert.ok(shown);
+  const check = (command: string, url: string) => {
+    const args = Array.from(command.matchAll(/"([^"]*)"|(\S+)/g), match => match[1] ?? match[2]!);
+    assert.deepEqual(args.splice(0, 3), ['claude', 'mcp', 'add']);
+    // Claude Code consumes all remaining values after --header as headers.
+    const header = args.indexOf('--header');
+    assert.notEqual(header, -1);
+    const { positionals, values } = parseArgs({
+      args: args.slice(0, header), allowPositionals: true,
+      options: { transport: { type: 'string' }, scope: { type: 'string' } },
+    });
+    assert.deepEqual(positionals, ['deft', url]);
+    assert.equal(values.transport, 'http');
+    assert.equal(values.scope, 'user');
+    assert.deepEqual(args.slice(header + 1), ['Authorization: Bearer <paste-token-here>']);
+  };
+  check(shown, SAMPLE_DIAGNOSTICS.profile_urls.full);
+  const docs = readText('../../../../docs/self-hosting.md');
+  const example = docs.split(/\r?\n/).find(line => line.startsWith('claude mcp add ') && line.includes('--header'));
+  assert.ok(example);
+  check(example, 'https://your-domain.com/api/mcp/v1?profile=full');
 });
 
 // Names of permissions, addresses and protocols, which mean nothing to somebody who wants to use Claude with Deft.

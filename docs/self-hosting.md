@@ -458,6 +458,13 @@ https://your-domain.com/.well-known/oauth-authorization-server
 
 For clients that support HTTP MCP but do not complete OAuth, create a personal
 token in Settings -> Personal AI connections and use it as a bearer token.
+For Claude Code, replace the domain and token placeholder in this example.
+Keep the server name and URL before `--header` because Claude Code treats
+the values that follow it as headers.
+
+```sh
+claude mcp add --transport http --scope user deft "https://your-domain.com/api/mcp/v1?profile=full" --header "Authorization: Bearer <paste-token-here>"
+```
 
 | Client | Status | Recommended setup |
 |---|---|---|

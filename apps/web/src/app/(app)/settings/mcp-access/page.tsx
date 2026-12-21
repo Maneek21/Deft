@@ -848,7 +848,7 @@ export default function McpAccessPage() {
       return {
         title: 'Claude Code CLI',
         detail: 'Run this in a terminal, then use /mcp in Claude Code to check the connection. Do not paste the token into a Claude chat.',
-        value: `claude mcp add --transport http --scope user --header "Authorization: Bearer ${tokenForConfig}" deft "${setupUrl}"`,
+        value: `claude mcp add --transport http --scope user deft "${setupUrl}" --header "Authorization: Bearer ${tokenForConfig}"`,
       };
     }
     return {
