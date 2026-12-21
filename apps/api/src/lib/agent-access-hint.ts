@@ -77,13 +77,15 @@ export async function taskDispatchNotice(
   if (result.reason === 'invoke_not_allowed') {
     return notice(await agentAccessNotice(orgId, assignedBy, [assigneeUserId]) ?? `This agent won’t respond. ${askForAccess(null)}.`);
   }
-  const name = await peopleViewer(orgId, assignedBy).then(async (viewer) => {
+  let name = 'This agent';
+  try {
+    const viewer = await peopleViewer(orgId, assignedBy);
     const [agent] = await db.select({ name: users.name }).from(users)
       .innerJoin(agentEmployees, and(eq(agentEmployees.user_id, users.id), eq(agentEmployees.org_id, orgId)))
       .where(and(eq(users.id, assigneeUserId), personVisibleSql(viewer, users.id))).limit(1);
-    return agent?.name;
-  }).catch(() => null) ?? 'This agent';
+    if (agent?.name) name = agent.name;
+  } catch { /* The assignment stands. Keep the general wording if visibility could not be checked. */ }
   if (result.reason === 'project_not_allowed') return notice(`${name} won’t work on this task. It has no access to this project.`);
   if (result.reason === 'posting_only') return notice(`${name} won’t work on this task. It only posts messages.`);
-  return notice(`${name} was not told about this task. Try again.`);
+  return notice(`${name} could not be told about this task. Try again.`);
 }

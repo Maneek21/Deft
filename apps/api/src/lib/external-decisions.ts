@@ -1222,7 +1222,7 @@ export async function createExternalDecisionProposal(
     return {
       ok: false,
       code: 'EMPLOYEE_NOT_FOUND',
-      error: 'The requesting agent employee no longer exists.',
+      error: 'This agent no longer exists.',
     };
   }
 

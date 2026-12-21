@@ -135,6 +135,7 @@ test('the person who created it may change its name, picture, starter prompts an
     const res = await patch(people.creator, id, { [field]: value, name: 'Smuggled' });
     assert.equal(res.status, 403, `${field}: ${JSON.stringify(res.json)}`);
     assert.equal(res.json.code, 'FORBIDDEN');
+    assert.equal(res.json.error, 'Only owners and admins can change this setting');
   }
   assert.deepEqual(await stored(id), after, 'nothing changed');
 });

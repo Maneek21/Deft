@@ -165,6 +165,7 @@ test('task delivery notices name only agents the person can see', options, async
       });
       assert.match((await notice(gus))!.message, /^This agent /);
       assert.match((await notice(omar))!.message, /^Robin /);
+      if (reason === 'enqueue_failed') assert.equal((await notice(omar))!.message, 'Robin could not be told about this task. Try again.');
     }
   } finally {
     await q('INSERT INTO space_members (id,space_id,user_id) VALUES ($1,$2,$3)', [randomUUID(), fx.spaces.team, robin]);

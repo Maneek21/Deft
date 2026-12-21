@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { logId } from '../../lib/log-metadata.js';
 import { emitCurrentMessageToSpaceViewers } from '../../lib/agent-message-run-details.js';
 // Handler: agent-employee-message — processes DMs and @mentions directed at agent employees.
@@ -94,15 +95,23 @@ async function tellAsker(asked: AgentQuestion, reason: 'daily-limit' | 'stopped'
   if (!message) return;
   const { deftyConversationAudience, peopleVisibleToAudience } = await import('../../lib/defty-audience.js');
   const audience = await deftyConversationAudience(asked.orgId, asked.spaceId, message.asker);
-  const inRoom = (await peopleVisibleToAudience(audience, [message.agentUser])).has(message.agentUser);
+  // Even a room whose sole reader is the asker needs the guest visibility check.
+  const inRoom = (await peopleVisibleToAudience({ ...audience, shared: true }, [message.agentUser])).has(message.agentUser);
   const id = `agent-${reason}:${asked.messageId}:${asked.employeeId}`;
+  let ownerOnly = false;
+  if (reason === 'stopped') {
+    const { agentManagementView } = await import('../../lib/agent-management.js');
+    ownerOnly = (await agentManagementView({ orgId: asked.orgId, userId: message.asker, role: null }, message.agentUser)).owner_only;
+  }
+  const restartBy = ownerOnly ? 'the workspace owner' : 'an owner or admin';
   const line = (name: string) => reason === 'daily-limit' ? dailyLimitLine(name)
-    : `${name} was stopped and will not answer until an admin restarts it.`;
+    : `${name} was stopped and will not answer until ${restartBy} restarts it.`;
   if (!inRoom) {
     const { peopleViewer, canSeePerson, visiblePersonIds } = await import('../../lib/people-visibility.js');
     const visible = await visiblePersonIds(await peopleViewer(asked.orgId, message.asker));
     await db.insert(notifications).values({
-      id, org_id: asked.orgId, user_id: message.asker, type: 'system', title: 'Your message',
+      id: createHash('sha256').update(id).digest('hex'), org_id: asked.orgId,
+      user_id: message.asker, type: 'system', title: 'Your message',
       body: line(canSeePerson(visible, message.agentUser) ? message.agent : 'This agent'),
       metadata: { subtype: 'agent_message_waiting' },
     }).onConflictDoNothing();

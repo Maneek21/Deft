@@ -97,6 +97,17 @@ function makeHarness(initialIso = '2026-06-01T12:00:00.000Z') {
 
 // ─── 1. Full 4-state happy path & mandatory honest disclosure ────────────────
 
+test('a request from a missing agent says so plainly', async () => {
+  const { deps } = makeHarness();
+  const result = await createExternalDecisionProposal({
+    orgId: 'org_acme', employeeId: 'removed', employeeSlug: 'removed',
+    proposal: { external_system: 'calendar', external_operation: 'update', summary: 'Move the meeting',
+      target_ref: 'meeting', pin_target_ref_only: true, expires_at: '2026-06-01T14:00:00.000Z' },
+  }, deps);
+  assert.equal(result.ok, false);
+  assert.equal(result.error, 'This agent no longer exists.');
+});
+
 test('full 4-state lifecycle (accepted -> authorized -> reported -> verified) preserves distinct evidence and honest disclosure', async () => {
   const { clock, store, channelEvents, deps } = makeHarness();
   const expiresAt = '2026-06-01T14:00:00.000Z';

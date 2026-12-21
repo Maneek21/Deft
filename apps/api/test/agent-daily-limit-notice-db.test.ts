@@ -179,6 +179,17 @@ test('when a guest cannot see the agent only the asker gets the delivery notice'
   }
 });
 
+test('a protected agent can only be restarted by the workspace owner', async () => {
+  await setAgent({ unhealthy: true });
+  await db.execute(sql`UPDATE org_members SET role='admin' WHERE org_id=${org} AND user_id=${agent}`);
+  try {
+    await mention(await say('@robin help'));
+    assert.deepEqual(await notes(), ['Robin was stopped and will not answer until the workspace owner restarts it.']);
+  } finally {
+    await db.execute(sql`UPDATE org_members SET role='member' WHERE org_id=${org} AND user_id=${agent}`);
+  }
+});
+
 test('an agent under its limit, and one that was stopped, are not said to be at it', async () => {
   await mention(await say('@robin hello'));
   const [first, ...more] = await notes();
@@ -186,7 +197,7 @@ test('an agent under its limit, and one that was stopped, are not said to be at 
   assert.equal(more.length, 0);
   await setAgent({ unhealthy: true, unhealthy_reason: 'it sent the same message 5 times in a row' });
   await mention(await say('@robin hello again'));
-  assert.equal((await notes())[1], 'Robin was stopped and will not answer until an admin restarts it.');
+  assert.equal((await notes())[1], 'Robin was stopped and will not answer until an owner or admin restarts it.');
   await consumeAgentDailyActionBudget(org, employeeId);
   assert.equal((await limitNotices()).length, 0);
 });

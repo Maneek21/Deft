@@ -1496,7 +1496,7 @@ export async function takeoverWorkRecord(
       403,
       'takeover_not_allowed',
       existingRow.record.owner_kind === 'human'
-        ? 'Only the person who holds this work or an admin can hand it on'
+        ? 'Only the person working on this, an owner or an admin can pass it on'
         : 'You can take over work only from an agent you may use',
     );
   }
