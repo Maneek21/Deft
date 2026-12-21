@@ -104,7 +104,7 @@ function checkedRole(min: DocRole): DocRole {
  * the condition asked at full, edit, comment and view in turn. CASE stops at
  * the first that holds, and each EXISTS at its first matching grant.
  */
-function highestRoleSql(visibleAt: (min: DocRole) => SQL): SQL {
+export function highestRoleSql(visibleAt: (min: DocRole) => SQL): SQL {
   return sql`SELECT CASE ${sql.join(DOC_ROLES.map((role) => sql`WHEN ${visibleAt(role)} THEN ${sql.raw(`'${role}'`)}`), sql` `)} END AS role`;
 }
 

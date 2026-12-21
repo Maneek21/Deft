@@ -201,6 +201,13 @@ export async function fetchUnread(
       eq(messages.org_id, ctx.org_id),
       eq(messages.is_deleted, false),
       ne(messages.user_id, shadowUserId),
+      // The room's read position moves with the employee. Its own replies
+      // after that position still belong to it, up to the account change.
+      sql`not exists (select 1 from audit_log change
+        where change.org_id = ${ctx.org_id} and change.entity_type = 'agent_employee'
+          and change.entity_id = ${ctx.employee_id} and change.action = 'agent_employee.take_over'
+          and change.before_state->>'account_user_id' = ${messages.user_id}
+          and change.created_at >= ${messages.created_at})`,
       // A cancelled mention must not come back through the unread message list.
       sql`NOT EXISTS (
         SELECT 1 FROM agent_channel_events cancelled

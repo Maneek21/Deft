@@ -439,14 +439,15 @@ test('takeover removes direct grants, every task seat and private notes on an in
   const path = `/api/agent-employees/${agent.id}`;
   await ok(as(maya, 'POST', `${path}/take-over`));
   await ok(as(maya, 'POST', `${path}/resume`));
-  assert.equal((await ok(as(maya, 'GET', path))).user_id, agent.userId);
-  assert.equal(await documentRoleFor(agent.userId, ws.orgId, hidden.documentId), null);
-  assert.equal(await documentRoleFor(agent.userId, ws.orgId, direct.documentId), null);
-  assert.equal(await documentRoleFor(agent.userId, ws.orgId, byRoom.documentId), null);
-  assert.equal(await driveRoleFor(agent.userId, ws.orgId, personal.id), null);
-  assert.ok(await documentRoleFor(agent.userId, ws.orgId, shared.documentId));
+  const liveId = (await ok(as(maya, 'GET', path))).user_id as string;
+  assert.notEqual(liveId, agent.userId);
+  assert.equal(await documentRoleFor(liveId, ws.orgId, hidden.documentId), null);
+  assert.equal(await documentRoleFor(liveId, ws.orgId, direct.documentId), null);
+  assert.equal(await documentRoleFor(liveId, ws.orgId, byRoom.documentId), null);
+  assert.equal(await driveRoleFor(liveId, ws.orgId, personal.id), null);
+  assert.ok(await documentRoleFor(liveId, ws.orgId, shared.documentId));
   assert.deepEqual(await rowsOf(sql`SELECT id FROM tasks WHERE org_id = ${ws.orgId} AND id IN (${hiddenTask}, ${assigned}, ${sharedTask})
-    AND ${visibleTaskSql(agent.userId)}`), [{ id: sharedTask }]);
+    AND ${visibleTaskSql(liveId)}`), [{ id: sharedTask }]);
   assert.deepEqual(await one(sql`SELECT is_deleted, title FROM notes WHERE user_id = ${agent.userId}`), { is_deleted: true, title: 'Private' });
   assert.deepEqual(await one(sql`SELECT scope, value FROM agent_memory WHERE user_id = ${agent.userId}`), { scope: 'archived', value: 'Private' });
 });
@@ -489,6 +490,7 @@ test('taking over one older clone leaves the other its rooms, tasks, files and p
   const agent = await ws.agent('Sky', departing);
   const sibling = await ws.agent('Cloud', owner);
   await db.execute(sql`UPDATE agent_employees SET user_id = ${agent.userId} WHERE id = ${sibling.id}`);
+  await db.execute(sql`UPDATE agent_employees SET avatar_url = 'cloud.png', job_title = 'Helper' WHERE id = ${sibling.id}`);
   const hidden = await ws.room('private', [owner, agent.userId]);
   const shared = await ws.room('private', [maya, agent.userId]);
   const doc = await ws.commentedDocument(owner, [agent.userId]);
@@ -507,6 +509,8 @@ test('taking over one older clone leaves the other its rooms, tasks, files and p
   assert.equal(await documentRoleFor(live.user_id, ws.orgId, doc.documentId), null);
   assert.ok(await documentRoleFor(agent.userId, ws.orgId, doc.documentId));
   assert.ok(await driveRoleFor(agent.userId, ws.orgId, personal.id));
+  assert.deepEqual(await one(sql`SELECT name, title, avatar_url, agent_employee_id FROM users WHERE id = ${agent.userId}`),
+    { name: 'Cloud', title: 'Helper', avatar_url: 'cloud.png', agent_employee_id: sibling.id });
   const canOpen = async (id: string) => (await one<{ sees: boolean }>(sql`SELECT ${visibleTaskSql(id)} AS sees FROM tasks WHERE id = ${task}`)).sees;
   assert.equal(await canOpen(live.user_id), false);
   assert.equal(await canOpen(agent.userId), true);
