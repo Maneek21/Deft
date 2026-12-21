@@ -843,9 +843,12 @@ test('a waiting connected app approval expires together with its run on takeover
     assert.deepEqual(await one(sql`SELECT approval_status FROM agent_actions WHERE id = ${action}`), { approval_status: 'expired' });
     assert.deepEqual(await one(sql`SELECT state FROM app_runs WHERE id = ${run}`), { state: 'expired' });
   } finally {
-    await db.execute(sql`DELETE FROM agent_actions WHERE id = ${action}`);
-    await db.execute(sql`DELETE FROM app_runs WHERE id = ${run}`);
-    await db.execute(sql`DELETE FROM capability_provider_snapshots WHERE id = ${snapshot}`);
+    await db.transaction(async tx => {
+      await tx.execute(sql`SELECT set_config('deft.app_run_maintenance', 'on', true)`);
+      await tx.execute(sql`DELETE FROM agent_actions WHERE org_id = ${ws.orgId} AND id = ${action}`);
+      await tx.execute(sql`DELETE FROM app_runs WHERE org_id = ${ws.orgId} AND id = ${run}`);
+      await tx.execute(sql`DELETE FROM capability_provider_snapshots WHERE org_id = ${ws.orgId} AND id = ${snapshot}`);
+    });
   }
 });
 
