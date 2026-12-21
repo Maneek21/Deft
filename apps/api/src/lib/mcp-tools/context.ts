@@ -275,7 +275,7 @@ const CACHE_MAX = 200;
 
 function hashArgs(obj: unknown): string {
   const s = JSON.stringify(obj ?? {});
-  return createHash('sha1').update(s).digest('hex').slice(0, 16);
+  return createHash('sha256').update(s).digest('hex');
 }
 
 function cacheKey(

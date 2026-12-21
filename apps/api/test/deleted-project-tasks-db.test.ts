@@ -200,7 +200,7 @@ test('a connected AI app gets the same sentence', async () => {
   ] as const) {
     const result = await run() as { isError?: boolean; content: Array<{ text?: string }> };
     assert.equal(result.isError, true, name);
-    assert.match(result.content[0]!.text ?? '', new RegExp(SENTENCE.replace(/[.]/g, '\\.')), name);
+    assert.ok(result.content[0]!.text?.includes(SENTENCE), name);
   }
   assert.deepEqual(await goneState(), before);
 });

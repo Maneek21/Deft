@@ -83,18 +83,18 @@ async function pendingAction(t, action, { agentOwner = false } = {}) {
   };
   const { default: MembersPage } = component('app/(app)/settings/members/page.tsx', {
     '@/lib/api': { api },
-    '@/components/confirm-dialog': component('components/confirm-dialog.tsx', {
+    '@/components/confirm-dialog': agentOwner ? component('components/confirm-dialog.tsx', {
       './overlay-primitives': {
         AppDialog: ({ open, title, description, children, footer }) => open
           ? createElement('div', { role: 'dialog' }, createElement('h2', null, title), description, children, footer)
           : null,
       },
-    }),
+    }) : () => assert.fail('No agents should need pausing for these members'),
     '@/lib/auth-context': { useAuth: () => ({ user: { id: 'viewer', role: 'owner' } }) },
     '@/lib/bulk-invite': {},
     '@/lib/buy-seats': {}, '@/components/bulk-invite-panel': {}, './personal-drive-note': {},
     '@/components/person-avatar': { PersonAvatar: () => null }, '@/components/ai-badge': { AIBadge: () => null },
-    '@/hooks/use-agent-states': { useAgentStates: () => new Map() }, '@/lib/agent-state': { agentStateLabel: () => null },
+    '@/hooks/use-agent-states': { useAgentStates: () => new Map() }, '@/lib/agent-state': { currentAgentState: () => null },
     '@/lib/settings-request': component('lib/settings-request.ts', {}), '@/components/load-failed': { LoadFailed: () => null },
     '@/lib/people-selection': component('lib/people-selection.ts', {}),
     '@/lib/member-identity': component('lib/member-identity.ts', {}),
