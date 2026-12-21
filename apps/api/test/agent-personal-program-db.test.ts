@@ -25,6 +25,7 @@ import {
 import { PERSONAL_PROGRAM_CAPABILITY } from '../src/lib/agent-personal-program.js';
 import { resolveAgentEmployeeMessageTargets } from '../src/lib/dispatch-agent-message.js';
 import { PERSONAL_PROGRAM_CAPABILITY as DECLARED, runCli, type FetchLike, type SpawnLike } from '../../../packages/agent-bridge/src/index.js';
+import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
 import { agentChannelRoutes } from '../src/routes/agent-channel.js';
 
 const orgId = randomUUID(), owner = randomUUID(), agent = randomUUID(), employeeId = randomUUID(), room = randomUUID();
@@ -49,7 +50,7 @@ before(async () => {
 
 beforeEach(async () => {
   await db.execute(sql`UPDATE agent_employees SET is_active = true, is_deleted = false, unhealthy = false WHERE id = ${employeeId}`);
-  await db.execute(sql`UPDATE agent_channel_tokens SET is_active = true, revoked_at = null WHERE agent_employee_id = ${employeeId}`);
+  await db.execute(sql`UPDATE agent_channel_tokens SET is_active = true, revoked_at = null WHERE agent_employee_id = ${employeeId} AND token_prefix = ${bearer.slice(0, 18)}`);
   await db.execute(sql`DELETE FROM agent_channel_delivery_attempts WHERE org_id = ${orgId}`);
   await db.execute(sql`DELETE FROM agent_channel_cursors WHERE org_id = ${orgId}`);
   await db.execute(sql`DELETE FROM agent_channel_events WHERE org_id = ${orgId}`);
@@ -84,6 +85,7 @@ async function ask(content: string): Promise<string> {
 
 /** One program, spoken to the way the bridge does. */
 function program(workerId: string, options: { personal?: boolean } = {}) {
+  const key = bearer;
   const query = (extra: Record<string, string> = {}) => new URLSearchParams({
     protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION, adapter_version: 'one-window-test', worker_id: workerId,
     capabilities: [...AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, ...(options.personal === false ? [] : [PERSONAL_PROGRAM_CAPABILITY])].join(','),
@@ -92,7 +94,7 @@ function program(workerId: string, options: { personal?: boolean } = {}) {
   const call = async (route: string, body?: Record<string, unknown>) => {
     const response = await app.request(`/channel${route}`, {
       method: body ? 'POST' : 'GET',
-      headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     return { status: response.status, body: await response.json() as Record<string, any> };
@@ -158,6 +160,42 @@ test('a second start takes over at once, and the first finishes its answer witho
   await first.offline();
   assert.equal((await connection()).status, 'connected', 'the one that was replaced does not report the agent as gone');
 });
+
+for (const transition of ['new key', 'older program']) {
+  test(`${transition} releases the unfinished question immediately and only the new window can answer`, async () => {
+    const rotating = transition === 'new key';
+    const first = program('first', { personal: rotating });
+    const version = rotating ? 'one-window-test' : '@deft/agent-bridge/0.1.0';
+    await first.connect(version);
+    const id = await ask('one');
+    const claimed = (await first.look({ adapter_version: version, lease_ms: '600000' })).body.events[0];
+    assert.equal((await first.start(claimed)).status, 200);
+    assert.ok(await leaseLeft(id) > 100);
+    if (rotating) {
+      const settings = new Hono();
+      settings.use('*', async (c, next) => {
+        c.set('user', { id: owner, org_id: orgId, role: 'owner' } as any);
+        await next();
+      });
+      settings.route('/agents', agentEmployeeRoutes);
+      const changed = await settings.request(`/agents/${employeeId}/regenerate-channel-token`, { method: 'POST' });
+      assert.equal(changed.status, 200);
+      bearer = (await changed.json() as { channel_key: string }).channel_key;
+      assert.ok(await leaseLeft(id) <= 0);
+    }
+    const next = program('next');
+    assert.equal((await next.connect()).status, 200);
+    const q2 = await ask('two');
+    const again = (await next.look()).body.events[0];
+    assert.equal(again?.id, id);
+    assert.notEqual(again.claim_token, claimed.claim_token);
+    assert.equal((await first.renew(claimed)).status, rotating ? 401 : 409);
+    assert.equal((await first.reply(claimed, 'Late.')).status, rotating ? 401 : 409);
+    assert.equal((await next.start(again)).status, 200);
+    assert.equal((await next.reply(again, 'Once.')).status, 200);
+    assert.equal((await next.look()).body.events[0]?.id, q2);
+  });
+}
 
 test('after a crash the next start waits less than a minute, and not at all once the crash is a minute old', async () => {
   const crashed = program('crashed');
@@ -273,6 +311,9 @@ test('a channel worker keeps a distinct name and never takes over a manual lease
   assert.equal((await connection()).status, 'disconnected');
   await program('next').connect();
   assert.ok(await leaseLeft(id) > 60);
+  const second = await ask('a different question');
+  assert.equal((await program('next').look()).body.events[0]?.id, second);
+  assert.ok(await leaseLeft(id) > 60);
 });
 
 test('the current program reports sign-in and installation changes with its heartbeat', async () => {
@@ -303,6 +344,18 @@ test('a stop after repeated errors takes precedence over a pause', async () => {
       assert.equal(answer.body.error, 'Deft stopped Claude after repeated errors. An owner or admin can restart it on its Developer page.');
     }
   }
+});
+
+test('an older program polling after a new start warns the new window and gets no work', async () => {
+  const current = program('current');
+  await current.connect();
+  assert.equal((await current.look()).body.older_program_running, undefined);
+  const id = await ask('one');
+  const old = program('old', { personal: false });
+  assert.equal((await old.look({ adapter_version: '@deft/agent-bridge/0.1.0' })).status, 409);
+  const polled = await current.look();
+  assert.equal(polled.body.older_program_running, true);
+  assert.equal(polled.body.events[0]?.id, id);
 });
 
 test('a recent connection from an older bridge is reported to the new one', async () => {
@@ -382,7 +435,7 @@ test('paused, removed and a key that never was one are three different answers',
   }
   const held = bearer;
   bearer = `${held.slice(0, 18)}${'x'.repeat(held.length - 18)}`;
-  const guess = await window.look();
+  const guess = await program('window').look();
   bearer = held;
   assert.deepEqual([guess.status, guess.body.code], [401, 'UNAUTHORIZED'], 'a guess learns nothing');
 

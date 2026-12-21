@@ -81,7 +81,7 @@ import { MODULE_WRITE_ACTION_NAMES } from '../lib/module-action-visibility.js';
 import { summarizeAgentChannelLifecycle, summarizeAgentChannelMetrics } from '../lib/agent-channel-lifecycle.js';
 import { loadAgentActivity, readableEventTextIds, readableRecordIds, sessionTurnContentVisibleSql } from '../lib/agent-activity.js';
 import { describeAgentRuntimeRecovery } from '../lib/agent-runtime-recovery.js';
-import { personalProgramOf, resetPersonalProgram } from '../lib/agent-personal-program.js';
+import { personalProgramOf, resetPersonalProgram, takeOverFromEarlierProgram } from '../lib/agent-personal-program.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
 import { agentsWhoseOwnerLeft, takeOverAgent } from '../lib/agent-ownership.js';
@@ -4557,6 +4557,7 @@ agentEmployeeRoutes.post('/:id/regenerate-channel-token', async (c) => {
     // Keep bcrypt off the pool while concurrent rotations wait for the same account locks.
     const prepared = await prepareAgentChannelToken();
     const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+      await lockClaimedAgentWorkInTx(tx, user.org_id, id);
       const employee = await employeeForNewKey(tx, user.org_id, id);
       if (!employee) return null;
       const channelToken = await issueAgentChannelToken({
@@ -4568,7 +4569,9 @@ agentEmployeeRoutes.post('/:id/regenerate-channel-token', async (c) => {
         createdBy: user.id,
         deactivateExisting: true,
       });
-      await resetPersonalProgram(tx, { org_id: user.org_id, employee_id: id });
+      const agent = { org_id: user.org_id, employee_id: id };
+      await takeOverFromEarlierProgram(tx, agent, null);
+      await resetPersonalProgram(tx, agent);
       return { employee, channelToken };
     });
     if (!managed.ok) return managementRefused(c, managed);

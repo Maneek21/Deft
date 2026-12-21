@@ -130,27 +130,31 @@ export async function answersOnlyItsOwner(orgId: string, employeeId: string): Pr
 export async function takeOverFromEarlierProgram(
   tx: DbTransaction,
   agent: AgentKey,
-  workerId: string,
+  workerId: string | null,
 ): Promise<{ worker_id: string; since: string | null } | null> {
-  const earlier = await personalProgramOf(agent, tx);
-  if (!earlier || earlier.worker_id === workerId) return null;
+  // A revoked key (no successor yet) or a legacy bridge cannot finish a
+  // handoff. Release those claims now, preserving the event and its identity.
+  const earlier = workerId ? await personalProgramOf(agent, tx) : null;
+  if (earlier?.worker_id === workerId) return null;
   // A third start must also find the first window's work. Its own event,
   // not the second window's connection, records its last progress.
+  const cutoff = earlier ? sql`
+    CASE WHEN e.claim_owner = ${earlier.worker_id} AND NOT ${earlier.running} THEN clock_timestamp()
+         ELSE (CASE WHEN e.claim_owner = ${earlier.worker_id} THEN
+           (SELECT c.last_seen_at FROM agent_channel_connections c
+            WHERE c.org_id = e.org_id AND c.agent_employee_id = e.agent_employee_id)
+           ELSE e.updated_at END) + (${STILL_RUNNING_MS} * interval '1 millisecond') END`
+    : sql`clock_timestamp()`;
   await tx.execute(sql`
     UPDATE agent_channel_events AS e
-    SET lease_expires_at = LEAST(e.lease_expires_at,
-      CASE WHEN e.claim_owner = ${earlier.worker_id} AND NOT ${earlier.running} THEN clock_timestamp()
-           ELSE (CASE WHEN e.claim_owner = ${earlier.worker_id} THEN c.last_seen_at ELSE e.updated_at END)
-                + (${STILL_RUNNING_MS} * interval '1 millisecond') END)
-    FROM agent_channel_connections AS c
+    SET lease_expires_at = LEAST(e.lease_expires_at, ${cutoff})
     WHERE e.org_id = ${agent.org_id} AND e.agent_employee_id = ${agent.employee_id}
-      AND c.org_id = e.org_id AND c.agent_employee_id = e.agent_employee_id
-      AND e.claim_owner <> ${workerId}
+      AND e.claim_owner IS DISTINCT FROM ${workerId}
       AND e.claim_owner NOT LIKE 'mcp-manual:%'
       AND e.status IN ('delivered', 'acknowledged', 'running', 'approval_pending')
       AND e.lease_expires_at > clock_timestamp()
   `);
-  return earlier.running ? { worker_id: earlier.worker_id, since: earlier.since } : null;
+  return earlier?.running ? { worker_id: earlier.worker_id, since: earlier.since } : null;
 }
 
 /**
