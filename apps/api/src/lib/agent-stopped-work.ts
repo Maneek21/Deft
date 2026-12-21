@@ -21,9 +21,7 @@
 import { and, eq, inArray, isNotNull, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import { agentActions, agentChannelEvents, jobQueue, triggers, type notifications } from '@deft/db/schema';
 import { db } from './db.js';
-import { APP_RUN_APPROVAL_ACTION, postgresAppRunApprovalResolver } from './app-run-approval-adapter.js';
-import { getAppRunRuntime } from './app-run-runtime.js';
-import { APP_RUNS_ENABLED } from './env.js';
+import { APP_RUN_APPROVAL_ACTION, type PostgresAppRunApprovalResolver } from './app-run-approval-adapter.js';
 import { actionAskerAuthoritySql, actionDeliveryIdSql, ASKER_LOST_ACCESS_REASON, askerAuthoritySql, askingRequestSql, ASKING_EVENT_KINDS } from './agent-channel-authority.js';
 import { syncNotificationToAttention } from './attention.js';
 import { closePendingActionsInTx, DELETED_MESSAGE_REASON, finishLostRoomCancellations, OWN_LIFECYCLE_ACTIONS } from './lost-room-action-cancellation.js';
@@ -191,7 +189,10 @@ async function stopQueuedDeliveries(tx: Tx, orgId: string, employeeId: string) {
 }
 
 type StopScope = (Scope & { orgId: string; oneBatch?: boolean; takeover?: false })
-  | { orgId: string; employeeId: string; takeover: true; newOwnerId: string; oneBatch?: never };
+  | {
+    orgId: string; employeeId: string; takeover: true; newOwnerId: string; oneBatch?: never;
+    approvalResolver: Pick<PostgresAppRunApprovalResolver, 'expireOnTakeoverInTx'>;
+  };
 
 /**
  * Stop, in the caller's transaction, the work of `scope` whose asker may no
@@ -241,10 +242,8 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promi
     if (scope.takeover) {
       for (const { action } of waiting) {
         if (action.action !== APP_RUN_APPROVAL_ACTION) continue;
-        // Even with App Runs switched off, a pending run must expire with
-        // its approval. A live service records the receipt in this transaction.
-        const resolver = APP_RUNS_ENABLED ? (await getAppRunRuntime()).approvalResolver : postgresAppRunApprovalResolver;
-        await resolver.expireOnTakeoverInTx(tx, action, scope.newOwnerId);
+        // Use the same reason as ordinary approvals so attention repair can retry both.
+        await scope.approvalResolver.expireOnTakeoverInTx(tx, action, scope.newOwnerId, ASKER_LOST_ACCESS_REASON);
         closed.add(action.id);
       }
     }

@@ -14,7 +14,7 @@ import bcrypt from 'bcryptjs';
 import { Hono } from 'hono';
 import { sql, type SQL } from 'drizzle-orm';
 import { canActorInvokeEmployee, canUserInvokeAgent, readAgentAccessPolicy } from '../src/lib/agent-access-policy.js';
-import { agentAccessAllowsSql } from '../src/lib/agent-channel-authority.js';
+import { agentAccessAllowsSql, ASKER_LOST_ACCESS_REASON } from '../src/lib/agent-channel-authority.js';
 import { agentAccessNotice } from '../src/lib/agent-access-hint.js';
 import { manageAgent } from '../src/lib/agent-management.js';
 import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
@@ -940,7 +940,8 @@ test('a waiting connected app approval expires together with its run on takeover
     VALUES (${action}, ${ws.orgId}, ${owner}, ${agent.id}, 'app_run', ${run}, 'app_run_invoke', ${JSON.stringify({ run_id: run })}::jsonb, 'full', 'pending')`);
   try {
     await takeOverAndResume(person, agent);
-    assert.deepEqual(await one(sql`SELECT approval_status FROM agent_actions WHERE id = ${action}`), { approval_status: 'expired' });
+    assert.deepEqual(await one(sql`SELECT approval_status, error FROM agent_actions WHERE id = ${action}`),
+      { approval_status: 'expired', error: ASKER_LOST_ACCESS_REASON });
     assert.deepEqual(await one(sql`SELECT state FROM app_runs WHERE id = ${run}`), { state: 'expired' });
   } finally {
     await db.transaction(async tx => {

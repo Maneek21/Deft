@@ -20,6 +20,9 @@ import { endDriveAccessOnDepartureInTx } from './drives.js';
 import { lockMembership, recordMembershipChange, recordPrivilege } from './membership-guard.js';
 import { visibleTaskSql } from './task-visibility.js';
 import { closeStoppedAgentWorkInTx, lockOpenAgentWorkInTx, STOPPED_WORK_DETAIL, type StoppedAgentWork } from './agent-stopped-work.js';
+import { postgresAppRunApprovalResolver } from './app-run-approval-adapter.js';
+import { getAppRunRuntime } from './app-run-runtime.js';
+import { APP_RUNS_ENABLED } from './env.js';
 import { db } from './db.js';
 import { agentOwnerLeftSql, ownerOnlyAgentUsers, manageAgent, refuseAgentManagement, type AgentManagementResult, type AgentManagementTx, type ManagementActor } from './agent-management.js';
 import { logAuditEvent } from './audit.js';
@@ -347,6 +350,8 @@ export type TakeOverResult = { taken: false } | { taken: true; name: string; roo
  * which also answers the second of two admins doing this at once.
  */
 export async function takeOverAgent(actor: ManagementActor, employeeId: string): Promise<AgentManagementResult<TakeOverResult>> {
+  // Cold runtime setup uses the pool. Finish it before taking a transaction connection.
+  const approvalResolver = APP_RUNS_ENABLED ? (await getAppRunRuntime()).approvalResolver : postgresAppRunApprovalResolver;
   return manageAgent({ ...actor, retireAccount: true }, employeeId, async (tx, managed): Promise<TakeOverResult> => {
     const [agent] = await tx.select()
       .from(agentEmployees)
@@ -359,7 +364,9 @@ export async function takeOverAgent(actor: ManagementActor, employeeId: string):
 
     const at = new Date();
     await stopAgentsInTx(tx, actor.orgId, [employeeId], at);
-    const stopped = await closeStoppedAgentWorkInTx(tx, { orgId: actor.orgId, employeeId, takeover: true, newOwnerId: actor.userId });
+    const stopped = await closeStoppedAgentWorkInTx(tx, {
+      orgId: actor.orgId, employeeId, takeover: true, newOwnerId: actor.userId, approvalResolver,
+    });
     await tx.update(agentCertificationChallenges).set({
       status: 'cancelled', failure_reason: STOPPED_WORK_DETAIL, completed_at: at, updated_at: at,
     }).where(and(eq(agentCertificationChallenges.org_id, actor.orgId), eq(agentCertificationChallenges.employee_id, employeeId),
