@@ -1,3 +1,4 @@
+import { writableTaskCondition } from '../../../deleted-project.js';
 import { taskDescriptionText } from '@deft/shared/rich-text';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
@@ -55,7 +56,7 @@ export async function humanListMyTasks(args: { status?: string; include_complete
   const status = args.status ?? args.filter?.status;
   const conditions = [
     eq(tasks.org_id, ctx.org_id),
-    eq(tasks.is_deleted, false),
+    writableTaskCondition(),
     eq(tasks.assignee_id, ctx.user_id),
   ];
   if (status) {
@@ -71,7 +72,11 @@ export async function humanListMyTasks(args: { status?: string; include_complete
     .orderBy(desc(tasks.updated_at))
     .limit(Math.min(Math.max(1, args.limit ?? 20), 50));
   // A parent hidden from a guest is not named, not even by id (task-parent-projection.ts).
-  return textResult(await withoutHiddenParents(rows, ctx.org_id, ctx.user_id));
+  const visible = await withoutHiddenParents(rows, ctx.org_id, ctx.user_id);
+  return textResult(visible.map(task => ({
+    ...task,
+    description: task.description == null ? null : taskDescriptionText(task.description),
+  })));
 }
 
 export async function humanTaskGet(args: { task_id?: string }, ctx: HumanToolContext): Promise<ToolResult> {

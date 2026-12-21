@@ -1191,6 +1191,7 @@ taskRoutes.get('/:id', async (c) => {
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
       project_name: projects.name,
+      project_deleted: projects.is_deleted,
       project_prefix: projects.prefix,
     })
       .from(tasks)
@@ -2314,14 +2315,18 @@ taskRoutes.patch('/:id', async (c) => {
 
     if (parsed.data.parent_task_id !== undefined) {
       const newParent = parsed.data.parent_task_id || null;
-      if (newParent !== existingTask.parent_task_id) {
-        for (const parent of [newParent, existingTask.parent_task_id]) {
-          if (!parent) continue;
-          const refusal = await taskLinkRefusal(parent, user.org_id, user.id);
-          if (refusal) return c.json(refusal.body, refusal.status);
-        }
-        updateData.parent_task_id = newParent;
-        activityEntries.push({ action: 'parent_changed', field: 'parent_task_id', old_value: existingTask.parent_task_id ?? null, new_value: newParent });
+      if (newParent) {
+        const refusal = await taskLinkRefusal(newParent, user.org_id, user.id);
+        if (refusal) return c.json(refusal.body, refusal.status);
+      }
+      const previous = existingTask.parent_task_id;
+      const oldLink = previous && previous !== newParent ? await taskLinkRefusal(previous, user.org_id, user.id) : null;
+      if (oldLink?.status === 409) return c.json(oldLink.body, oldLink.status);
+      // Clearing a parent looks the same whether it is absent, gone or hidden.
+      updateData.parent_task_id = newParent;
+      const visibleParent = oldLink ? null : previous;
+      if (visibleParent !== newParent) {
+        activityEntries.push({ action: 'parent_changed', field: 'parent_task_id', old_value: visibleParent, new_value: newParent });
       }
     }
 
@@ -3064,8 +3069,7 @@ taskRoutes.delete('/:id/dependencies/:relationId', async (c) => {
     const [link] = await db.select().from(taskRelationships).where(match).limit(1);
     if (!link) return c.json({ error: 'Dependency not found', code: 'NOT_FOUND' }, 404);
     const otherId = link.source_task_id === taskId ? link.target_task_id : link.source_task_id;
-    const refusal = await taskLinkRefusal(otherId, user.org_id, user.id);
-    if (refusal) return c.json(refusal.body, refusal.status);
+    if (await inDeletedProject([otherId], user.org_id, user.id)) return c.json(PROJECT_DELETED, 409);
 
     const deleted = await db.delete(taskRelationships).where(match).returning();
     if (deleted.length === 0) {

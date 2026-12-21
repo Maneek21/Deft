@@ -1,6 +1,8 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
+import { deletedProjectText } from '@/lib/deleted-project';
+import { useToast } from './toast';
 import { api } from '@/lib/api';
 import { Plus, X } from 'lucide-react';
 import { AnchoredOverlay } from './overlay-primitives';
@@ -52,18 +54,17 @@ export function TagPicker({ entityType, entityId, appliedTags, onTagsChange, com
   );
   const canCreate = !loadFailed && query.trim().length > 0 && !allTags.some(t => t.name === query.trim().toLowerCase().replace(/\s+/g, '-'));
 
-  const applyTag = async (tag: Tag) => {
-    await api.post(`/api/tags/${tag.id}/apply`, { entity_type: entityType, entity_id: entityId });
-    onTagsChange([...appliedTags, tag]);
-  };
-
-  const removeTag = async (tag: Tag) => {
-    // DELETE with body — need to use fetch directly since api.delete doesn't send body
-    await api.fetch(`/api/tags/${tag.id}/apply`, {
-      method: 'DELETE',
-      body: JSON.stringify({ entity_type: entityType, entity_id: entityId }),
-    });
-    onTagsChange(appliedTags.filter(t => t.id !== tag.id));
+  const toast = useToast();
+  const changeTag = async (tag: Tag, add: boolean) => {
+    const path = `/api/tags/${tag.id}/apply`;
+    const body = { entity_type: entityType, entity_id: entityId };
+    const result = await (add ? api.post(path, body)
+      : api.fetch(path, { method: 'DELETE', body: JSON.stringify(body) })).catch(() => null);
+    if (!result?.ok) {
+      toast({ message: await deletedProjectText(result) ?? 'The tag change could not be saved. Try again.', tone: 'error' });
+      return;
+    }
+    onTagsChange(add ? [...appliedTags, tag] : appliedTags.filter(t => t.id !== tag.id));
   };
 
   const createAndApply = async () => {
@@ -72,8 +73,7 @@ export function TagPicker({ entityType, entityId, appliedTags, onTagsChange, com
     const res = await api.post('/api/tags', { name });
     if (res.ok) {
       const tag = await res.json();
-      await api.post(`/api/tags/${tag.id}/apply`, { entity_type: entityType, entity_id: entityId });
-      onTagsChange([...appliedTags, { id: tag.id, name: tag.name, color: tag.color }]);
+      await changeTag(tag, true);
       setAllTags(prev => [...prev, { id: tag.id, name: tag.name, color: tag.color }]);
       setQuery('');
     }
@@ -83,7 +83,7 @@ export function TagPicker({ entityType, entityId, appliedTags, onTagsChange, com
     <div className="flex flex-wrap items-center gap-1">
       {appliedTags.map((tag) => (
         <TaskLabelChip key={tag.id} name={`#${tag.name}`} color={tag.color || 'var(--outline)'}>
-          <button type="button" onClick={() => removeTag(tag)} className="-mr-1 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full hover:bg-[var(--surface-container-highest)] [@media(hover:none)]:-mr-2 [@media(hover:none)]:h-11 [@media(hover:none)]:w-11" aria-label={`Remove ${tag.name}`}>
+          <button type="button" onClick={() => changeTag(tag, false)} className="-mr-1 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full hover:bg-[var(--surface-container-highest)] [@media(hover:none)]:-mr-2 [@media(hover:none)]:h-11 [@media(hover:none)]:w-11" aria-label={`Remove ${tag.name}`}>
             <X size={12} aria-hidden="true" />
           </button>
         </TaskLabelChip>
@@ -108,7 +108,7 @@ export function TagPicker({ entityType, entityId, appliedTags, onTagsChange, com
 
         <div className="max-h-56 overflow-y-auto">
           {filtered.map(tag => (
-            <button key={tag.id} type="button" onClick={() => { void applyTag(tag); setQuery(''); }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2 px-2 py-1.5 text-left text-[13px]">
+            <button key={tag.id} type="button" onClick={() => { void changeTag(tag, true); setQuery(''); }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2 px-2 py-1.5 text-left text-[13px]">
               <span aria-hidden="true" className="h-2 w-2 flex-shrink-0 rounded-full" style={{ background: tag.color || 'var(--outline)' }} />
               <span className="min-w-0 truncate">#{tag.name}</span>
             </button>

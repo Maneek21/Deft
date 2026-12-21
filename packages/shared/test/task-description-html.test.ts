@@ -87,3 +87,13 @@ test('plain task previews preserve typed text and decode one layer of editor mar
   assert.equal(taskDescriptionText(taskDescriptionHtml(plain)), plain);
   assert.equal(taskDescriptionText('<p>A&lt;B&gt; and C<S></p><p>Other<br>line</p>'), 'A<B> and C<S>\nOther\nline');
 });
+
+test('editor attributes may contain quoted comparisons', () => {
+  for (const html of [
+    '<p><img src="/api/files/1" alt="a < b chart"></p>',
+    "<p><a href='/help' title='x < y and y > z'>Read</a></p>",
+  ]) {
+    assert.equal(taskDescriptionHtml(html), html);
+  }
+  assert.equal(taskDescriptionText('<p><a href="/help" title="1 < 2">Read</a></p>'), 'Read');
+});

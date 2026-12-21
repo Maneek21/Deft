@@ -24,6 +24,7 @@ import { taskTemplateRoutes } from '../src/routes/task-templates.js';
 import { fileServingRoutes, uploadRoutes } from '../src/routes/upload.js';
 import {
   humanCommentOnTask,
+  humanListMyTasks,
   humanTaskBulkUpdate,
   humanTaskCreate,
   humanTaskTransition,
@@ -309,4 +310,46 @@ test('a task file cannot be discarded like a staged upload after project deletio
   await c.query('INSERT INTO task_attachments(org_id,task_id,file_id,position) VALUES($1,$2,$3,0)', [org, goneTask, file]);
   assert.equal((await call('DELETE', `/files/${file}`)).status, 404);
   assert.equal((await c.query('SELECT id FROM files WHERE id=$1', [file])).rowCount, 1);
+});
+
+test('a child can lose or replace a hidden or deleted parent without naming it', async () => {
+  const child = randomUUID(), other = randomUUID(), hidden = randomUUID();
+  await c.query(`INSERT INTO tasks(id,org_id,project_id,number,title,created_by)
+    VALUES($1,$4,$5,80,'Visible child',$6),($2,$4,$5,81,'New parent',$6),($3,$4,$5,82,'Old parent',$7)`,
+    [child, other, hidden, org, live, guest, owner]);
+  for (const deleted of [false, true]) {
+    await c.query('UPDATE tasks SET is_deleted=$1 WHERE id=$2', [deleted, hidden]);
+    const as = deleted ? undefined : guest;
+    for (const parent of [null, other]) {
+      await c.query('UPDATE tasks SET parent_task_id=$1 WHERE id=$2', [hidden, child]);
+      const result = await call('PATCH', `/tasks/${child}`, { parent_task_id: parent }, { as });
+      assert.equal(result.status, 200);
+      assert.equal(result.body.parent_task_id, parent);
+      assert.equal(JSON.stringify(result.body).includes(hidden), false);
+    }
+    assert.equal((await call('PATCH', `/tasks/${child}`, { parent_task_id: hidden }, { as })).status, 404);
+    const link = randomUUID();
+    await c.query("INSERT INTO task_relationships(id,source_task_id,target_task_id,type) VALUES($1,$2,$3,'blocks')", [link, child, hidden]);
+    assert.equal((await call('DELETE', `/tasks/${child}/dependencies/${link}`, undefined, { as })).status, 200);
+    assert.equal((await c.query('SELECT 1 FROM task_relationships WHERE id=$1', [link])).rowCount, 0);
+  }
+  await c.query('UPDATE tasks SET parent_task_id=$1 WHERE id=$2', [goneTask, child]);
+  assert.deepEqual(await call('PATCH', `/tasks/${child}`, { parent_task_id: null }), refused);
+  assert.equal((await call('PATCH', `/tasks/${child}`, { parent_task_id: null }, { as: guest })).status, 200);
+  assert.equal((await call('PATCH', `/tasks/${child}`, { parent_task_id: null }, { as: guest })).status, 200);
+});
+
+test('my assigned tasks exclude deleted projects before limiting and show plain descriptions', async () => {
+  const ids = [randomUUID(), randomUUID()];
+  await c.query(`INSERT INTO tasks(id,org_id,project_id,number,title,created_by,assignee_id,description,updated_at)
+    VALUES($1,$3,$4,91,'Live',$6,$6,'<p>Use Array&lt;string&gt;<br>today</p>',now()),
+          ($2,$3,$5,92,'Deleted',$6,$6,'Hidden',now() + interval '1 minute')`, [...ids, org, live, gone, owner]);
+  const result = await humanListMyTasks({ limit: 1 }, { ...ctx, scopes: ['read:tasks'] } as HumanToolContext);
+  const rows = JSON.parse(result.content[0]!.text!);
+  assert.deepEqual(rows.map((row: { id: string; description: string }) => [row.id, row.description]), [[ids[0], 'Use Array<string>\ntoday']]);
+});
+
+test('task detail tells an editor when the project is still deleted', async () => {
+  assert.equal((await call('GET', `/tasks/${goneTask}`)).body.project_deleted, true);
+  assert.equal((await call('GET', `/tasks/${liveTask}`)).body.project_deleted, false);
 });

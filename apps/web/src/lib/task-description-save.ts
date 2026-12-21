@@ -6,7 +6,7 @@ import { readChatDraft, writeChatDraft } from './chat-drafts';
 import { projectDeletedText } from './deleted-project';
 
 /** A description as the server held it, and when. */
-export type SavedDescription = { description: string | null; updated_at: string };
+export type SavedDescription = { description: string | null; updated_at: string; project_deleted?: boolean };
 export type DescriptionSaveResult =
   | { kind: 'saved'; task: Record<string, unknown> & SavedDescription }
   | { kind: 'changed'; other: SavedDescription };
@@ -44,22 +44,36 @@ export async function saveTaskDescription(
     if (!sameDescription(current.description, base?.description)) return { kind: 'changed', other: { description: current.description, updated_at: current.updated_at } };
     version = current.updated_at;
   }
-  throw new Error('Description could not be saved. Retry before notifying.');
+  throw new Error('Description could not be saved. Try again.');
 }
 
 /**
- * Share only identical leading and trailing blocks. Keep each middle intact, in order,
- * including repeated blocks and anything the other person removed from the base.
+ * Match whole paragraphs in order. Each occurrence may be shared once, so
+ * repeated paragraphs and both people's order survive even when blocks move.
  */
 export function combineDescriptions(_base: string, mine: string, other: string): string {
   const left = taskDescriptionBlocks(mine);
   const right = taskDescriptionBlocks(other);
-  let start = 0;
-  while (start < left.length && left[start] === right[start]) start++;
-  let end = 0;
-  const common = Math.min(left.length, right.length);
-  while (end < common - start && left[left.length - 1 - end] === right[right.length - 1 - end]) end++;
-  return left.slice(0, left.length - end).join('') + right.slice(start).join('');
+  const positions = new Map<string, number[]>();
+  for (let i = right.length - 1; i >= 0; i--) {
+    const block = right[i]!;
+    const matches = positions.get(block) ?? [];
+    matches.push(i);
+    positions.set(block, matches);
+  }
+  const combined: string[] = [];
+  let next = 0;
+  for (const block of left) {
+    const matches = positions.get(block);
+    while (matches?.length && matches[matches.length - 1]! < next) matches.pop();
+    const shared = matches?.pop();
+    if (shared !== undefined) {
+      while (next < shared) combined.push(right[next++]!);
+      next++;
+    }
+    combined.push(block);
+  }
+  return combined.join('') + right.slice(next).join('');
 }
 
 // What was typed and is not on the server yet stays in this browser tab, beside the chat drafts and under their rules

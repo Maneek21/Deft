@@ -11,7 +11,7 @@ import { useRouter } from 'next/navigation';
 import type { TaskReference } from '@/lib/task-references';
 import { TaskReferenceItem } from './task-reference-item';
 import { useAuth } from '@/lib/auth-context';
-import { taskDescriptionHtml, taskDescriptionText } from '@deft/shared/rich-text';
+import { hasTaskDescription, taskDescriptionHtml, taskDescriptionText } from '@deft/shared/rich-text';
 import { stripHtml } from '@/lib/strip-html';
 import { taskEventIds, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { api, isSameWebSession } from '@/lib/api';
@@ -131,6 +131,7 @@ type Task = {
   project_id: string;
   project_prefix: string;
   project_name: string;
+  project_deleted?: boolean;
   project_color: string | null;
   labels: { id: string; name: string; color: string }[];
   parent_task_id: string | null;
@@ -1142,7 +1143,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   };
   /** Whether the task is still open as it is drawn now: not refused since, not opened again, no other one in its place. */
   const stillOpen = startRead();
-  const { writing, descValue, editDescription, flushDescription, otherDescription, chooseDescription,
+  const { writing, descValue, editDescription, flushDescription, discardDescription, otherDescription, chooseDescription,
     receiveDescription, unsavedDescription, keepForCopy } = useTaskDescription({
     taskId, descriptionDraftKey, sessionCacheScope, setSaveNotice,
     onGone: (response) => leaveIfGone.current(response),
@@ -1181,6 +1182,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
       setTask(normalized);
       // A read in the background leaves a title that is being typed alone.
       if (!background || !titleRef.current) setTitleValue(normalized.title);
+      writing.title = normalized.title;
       writing.key = `${normalized.project_prefix || projectPrefix}-${normalized.number}`;
       receiveDescription.current(normalized, revision);
       setSubtasks(data.subtasks || []);
@@ -1634,6 +1636,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                 <div role="group" aria-label="Your description, not saved" tabIndex={0} className={`${EDITOR_BOX} deft-editor select-text px-3 py-2 text-[14px]`}>
                   <NativeMentionContent html={unsavedDescription()} />
                 </div>
+                <button type="button" className="deft-btn deft-btn-ghost deft-btn-sm mt-2" onClick={discardDescription}>Discard</button>
               </div>
             )}
             {newComment.trim() && (
@@ -2199,7 +2202,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                 <p role="alert"><strong className="font-semibold">This description changed while you were writing.</strong> Your text is below and is not saved yet.</p>
                 <p className="deft-label mb-1 mt-2">The other version</p>
                 <div role="group" aria-label="The other version" tabIndex={0} className="deft-editor max-h-40 select-text overflow-y-auto rounded-[var(--radius-sm)] border border-[var(--ghost-border)] bg-[var(--surface-container)] px-3 py-2 text-[14px]">
-                  {taskDescriptionText(otherDescription.description).trim() ? <NativeMentionContent html={taskDescriptionHtml(otherDescription.description)} /> : <p className="text-[var(--outline)]">Empty</p>}
+                  {hasTaskDescription(otherDescription.description) ? <NativeMentionContent html={taskDescriptionHtml(otherDescription.description)} /> : <p className="text-[var(--outline)]">Empty</p>}
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <button type="button" onClick={() => chooseDescription('both')} className="deft-btn deft-btn-primary deft-btn-sm">Keep both</button>
@@ -2212,7 +2215,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
               key={taskId}
               value={descValue}
               readOnly={Boolean(writing.refusal)}
-              onBlur={flushDescription}
+              onBlur={() => void flushDescription()}
               onChange={editDescription}
             />
             {mentionsEnabled && (
@@ -2220,7 +2223,15 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                 To notify someone, type @ and choose them from the list. A typed name alone won’t notify them.
               </p>
             )}
-            {['Description not yet saved', 'Description not saved. Try again before leaving.'].includes(saveNotice) && <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm mt-2" onClick={() => void flushDescription()}>Save description</button>}
+            {!otherDescription && !writing.refusal && (writing.recovery || ['Description not yet saved', 'Description not saved. Try again before leaving.'].includes(saveNotice)) && (
+              <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm mt-2" onClick={() => void flushDescription(true)}>Save description</button>
+            )}
+            {writing.refusal && (
+              <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm mt-2" onClick={() => void openTask()}>Retry</button>
+            )}
+            {!otherDescription && writing.dirty && (writing.refusal || writing.recovery) && (
+              <button type="button" className="deft-btn deft-btn-ghost deft-btn-sm mt-2" onClick={discardDescription}>Discard</button>
+            )}
             <button type="button" onClick={startComment} className="deft-input mt-4 text-left text-[var(--outline)]">
               Add a comment...{comments.length > 0 ? ` (${comments.length})` : ''}
             </button>

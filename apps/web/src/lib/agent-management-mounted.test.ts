@@ -100,7 +100,7 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
 async function mount(browser: any, script: string, viewer: Viewer, params: Record<string, string>, api: (pathname: string) => unknown) {
   const tab = await browser.newPage();
   tab.setDefaultTimeout(8000);
-  await tab.route('**/*', (route: any) => {
+  await tab.route('**/*', async (route: any) => {
     const url = new URL(route.request().url());
     if (url.origin !== 'http://127.0.0.1') return route.abort();
     if (url.pathname === '/page') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
@@ -109,6 +109,7 @@ async function mount(browser: any, script: string, viewer: Viewer, params: Recor
     }
     const body = api(url.pathname);
     if (body === undefined) return route.abort();
+    if (body instanceof Response) return route.fulfill({ status: body.status, contentType: 'application/json', body: await body.text() });
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
   });
   await tab.goto('http://127.0.0.1/page');
@@ -327,7 +328,11 @@ test('a stopped agent: the list says Needs attention and why, and Restart on its
     });
     const notice = tab.getByText(`Stopped: ${REASON}. It can read but not change anything until an owner or admin restarts it.`, { exact: true });
     await notice.waitFor();
-    await tab.getByRole('button', { name: /Skipped [(]stopped[)]/ }).waitFor();
+    const check = tab.getByRole('button', { name: /Agent stopped/ });
+    await check.click();
+    await tab.getByText('Every 30 min').waitFor();
+    await tab.getByText(/Instructions version/).waitFor();
+    assert.doesNotMatch(await tab.locator('body').innerText(), /heartbeat tick|idempotent|prompt_sha|circuit breaker/i);
     await tab.getByRole('button', { name: 'Restart' }).click();
     await notice.waitFor({ state: 'detached' });
     assert.deepEqual(sent, [{ mark_healthy: true }]);
@@ -344,9 +349,15 @@ test('a stopped agent: the list says Needs attention and why, and Restart on its
 
     current = { ...stopped(false), daily_action_count: 1, management: management('member', false) };
     const member = await mount(browser, heartbeats, 'member', { id: 'repeater' }, api);
-    await member.getByText(`Circuit breaker tripped: ${REASON}`, { exact: true }).waitFor();
-    assert.equal(await member.getByRole('button', { name: /Mark healthy|Reset action count/ }).count(), 0);
+    await member.getByText(`This agent stopped. ${REASON}`, { exact: true }).waitFor();
+    assert.equal(await member.getByRole('button', { name: /Restart|Reset action count/ }).count(), 0);
     await member.close();
+    const denied = await mount(browser, heartbeats, 'member', { id: 'repeater' }, p =>
+      p.endsWith('/heartbeats') ? Response.json({ error: 'Only managers can see usage.' }, { status: 403 }) : api(p));
+    await denied.getByText('Only managers can see usage.').waitFor();
+    assert.equal(await denied.getByRole('button', { name: /Restart|Reset action count/ }).count(), 0);
+    assert.equal(await denied.getByText(REASON).count(), 0);
+    await denied.close();
   } finally {
     await browser.close();
   }
