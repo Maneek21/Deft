@@ -54,19 +54,6 @@ export function taskDescriptionPreview(html: string): string | null {
     // If the schema cannot read the saved version, leave it intact.
   }
 
-  // Imports can omit the wrappers the editor normally writes around a callout.
-  for (const callout of source.content.querySelectorAll('div[data-callout]')) {
-    callout.classList.add('deft-callout');
-    if (callout.querySelector(':scope > .deft-callout-emoji')) continue;
-    const emoji = source.content.ownerDocument.createElement('span');
-    emoji.className = 'deft-callout-emoji';
-    emoji.textContent = callout.getAttribute('data-emoji') || '💡';
-    const body = source.content.ownerDocument.createElement('div');
-    body.className = 'deft-callout-body';
-    Array.from(callout.childNodes).forEach(child => body.appendChild(child));
-    callout.append(emoji, body);
-  }
-
   // The reader removes inputs and data-checked. Show the ticks as text, never as editable controls.
   for (const item of source.content.querySelectorAll('li[data-checked], li[data-type="taskItem"]')) {
     const input = item.querySelector(':scope > label > input, :scope > input');

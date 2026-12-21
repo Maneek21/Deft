@@ -1783,7 +1783,8 @@ textarea.deft-input { padding-block: 7px; }
   transition: transform 120ms;
   color: var(--outline);
 }
-.deft-toggle-open > .deft-toggle-summary::before {
+.deft-toggle-open > .deft-toggle-summary::before,
+details[open] > .deft-toggle-summary::before {
   transform: rotate(90deg);
 }
 .deft-toggle-summary:hover {

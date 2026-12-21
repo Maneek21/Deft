@@ -632,6 +632,7 @@ test('task comments show plain instructions literally and retain editor formatti
     'GET /api/tasks/t4/comments': [
       { ...author, id: 'plain', content: plain },
       { ...author, id: 'rich', content: '<p><strong>Check</strong> Map&lt;number&gt; &amp; 3 &lt; 5</p>' },
+      { ...author, id: 'marks', content: '<p><s>Before</s> <u>Now</u></p>' },
     ],
   } });
   const panel = panelOf(page);
@@ -640,6 +641,7 @@ test('task comments show plain instructions literally and retain editor formatti
   assert.equal(await comment('plain').innerText(), plain);
   assert.equal(await comment('rich').innerText(), 'Check Map<number> & 3 < 5');
   assert.equal(await comment('rich').locator('strong').textContent(), 'Check');
+  assert.deepEqual(await comment('marks').locator('s, u').allTextContents(), ['Before', 'Now']);
 });
 
 /** Writes a comment on FEST-4 that the server does not take, and checks that its words stay and the button is free. */
@@ -1305,6 +1307,24 @@ const checklist = '<ul data-type="taskList"><li data-type="taskItem" data-checke
 const handout = picture + table + checklist + '<p>End</p>';
 const savedView = (page: any) => panelOf(page).getByRole('group', { name: 'Task description', exact: true });
 
+test('protected description keeps local images and never requests outside images', async t => {
+  const { page } = await open(t, { at: AT_T4, keeps: true });
+  await descriptionOf(page).waitFor();
+  const requests: string[] = [];
+  page.on('request', (request: { url(): string }) => {
+    if (request.url().includes('outside.example')) requests.push(request.url());
+  });
+  const description = picture + '<p><img src="https://outside.example/logo.png" alt="Remote logo">'
+    + '<img src="//outside.example/photo.png" alt="Remote photo"></p>';
+  await elsewhere(page, { description });
+  await savedView(page).getByAltText('Logo', { exact: true }).waitFor({ state: 'attached' });
+  assert.equal(await savedView(page).locator('img').count(), 1);
+  assert.match(await savedView(page).textContent(), /Remote logo.*Remote photo/);
+  await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+  assert.deepEqual(requests, []);
+  assert.equal(await onServer(page), description);
+});
+
 for (const reopen of [false, true]) {
   test(`Keep both retries a protected description after a failed save ${reopen ? 'on reopen' : 'in place'}`, async t => {
     const { page, errors } = await open(t, { at: AT_T4, keeps: true, failing: ['PATCH /api/tasks/t4'] });
@@ -1354,13 +1374,14 @@ for (const [kind, html, selector] of [
 
 test('protected description keeps callouts and toggles beside a table', async t => {
   const description = '<div data-callout data-emoji="💡"><p>Note</p></div>'
-    + '<details open=""><summary>More</summary><div data-type="detailsContent"><p>Behind the toggle</p></div></details>' + table;
+    + '<details class="deft-toggle" open=""><summary class="deft-toggle-summary">More</summary><div data-type="detailsContent"><p>Behind the toggle</p></div></details>' + table;
   const { page } = await open(t, { at: AT_T4, keeps: true, tasks: [{ ...TASKS[0], description }] });
   const preview = savedView(page);
   await preview.locator('table').waitFor();
   assert.equal(await preview.locator('div[data-callout][data-emoji="💡"]').count(), 1);
   assert.equal(await preview.locator('.deft-callout .deft-callout-emoji').textContent(), '💡');
   assert.equal(await preview.locator('details[open] summary').count(), 1);
+  assert.notEqual(await preview.locator('summary').evaluate((node: Element) => getComputedStyle(node, '::before').transform), 'none');
   await preview.getByText('More', { exact: true }).click();
   assert.equal(await preview.getByText('Behind the toggle').isVisible(), false);
   assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);

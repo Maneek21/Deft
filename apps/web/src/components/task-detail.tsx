@@ -1622,7 +1622,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
               <div className="flex-shrink-0 px-5 pb-5">
                 <p className="deft-label mb-1.5">Your description, not saved</p>
                 <div role="group" aria-label="Your description, not saved" tabIndex={0} className={`${EDITOR_BOX} deft-editor select-text px-3 py-2 text-[14px]`}>
-                  <NativeMentionContent html={unsavedDescription()} />
+                  <NativeMentionContent mode="task-description" html={unsavedDescription()} />
                 </div>
                 <button type="button" className="deft-btn deft-btn-ghost deft-btn-sm mt-2" onClick={discardDescription}>Discard</button>
               </div>
@@ -2669,7 +2669,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                             })}
                           </span>
                         </div>
-                        <div className="deft-editor mt-0.5 text-[14px]"><NativeMentionContent html={taskDescriptionHtml(c.content)} /></div>
+                        <div className="deft-editor mt-0.5 text-[14px]"><NativeMentionContent mode="task-description" html={taskDescriptionHtml(c.content)} /></div>
                       </div>
                     </div>
                   ))}
