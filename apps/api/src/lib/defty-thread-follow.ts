@@ -5,7 +5,7 @@ import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { DEFTY_EMAIL, DEFTY_NAME } from './defty-identity.js';
 import { isAgentSilentNotice } from './message-notice.js';
 import { conversationText, plainHandles } from './conversation-text.js';
-import { GROUP_FOLLOW_MS, isDeftNoticeSql, openingName, participantNames, threadMentions, THREAD_TURN_LIMIT } from './thread-turns.js';
+import { GROUP_FOLLOW_MS, isDeftNoticeSql, openingName, participantNames, threadMentions, threadRecipients, THREAD_TURN_LIMIT } from './thread-turns.js';
 
 const PENDING_WINDOW_MS = 30 * 60 * 1000;
 const THREAD_SPACE_TYPES = new Set(['public', 'private', 'group_dm']);
@@ -117,18 +117,19 @@ export async function loadThreadFollowContext(
     ne(messages.id, input.triggerMessageId),
     or(eq(messages.id, input.parentId), eq(messages.parent_id, input.parentId)));
   const recent = await executor.select({
-    userId: messages.user_id, createdAt: messages.created_at, metadata: messages.metadata,
+    id: messages.id, userId: messages.user_id, createdAt: messages.created_at, metadata: messages.metadata,
     content: messages.content, kind: users.kind, isAgent: users.is_agent,
   }).from(messages)
     .innerJoin(users, eq(users.id, messages.user_id))
     .where(and(threadScope, not(isDeftNoticeSql(messages.metadata))))
     .orderBy(desc(messages.created_at), desc(messages.id)).limit(THREAD_TURN_LIMIT);
-  const asked = (content: string) => threadMentions(content).userIds.includes(defty.id)
-    || /<@agent\|Defty?>/i.test(conversationText(content));
-  if (!recent.some(turn => turn.userId === defty.id || asked(turn.content))) return null;
+  const recipients = threadRecipients(recent);
+  const asked = (turn: typeof recent[number]) => recipients.get(turn.id)!.userIds.includes(defty.id)
+    || /<@agent\|Defty?>/i.test(conversationText(turn.content));
+  if (!recent.some(turn => turn.userId === defty.id || asked(turn))) return null;
   const participantFirstNames = await participantNames(input.orgId, input.authorId,
     [input.content, ...recent.map(turn => turn.content)],
-    recent.flatMap(turn => [turn.userId, ...threadMentions(turn.content).userIds]), executor);
+    recent.flatMap(turn => [turn.userId, ...recipients.get(turn.id)!.userIds]), executor);
   const group = recent.some(turn => turn.kind === 'human' && !turn.isAgent && turn.userId !== input.authorId);
   const deftyName = DEFTY_NAME.toLowerCase();
   const pendingMessage = recent.find((turn) => turn.userId === defty.id
@@ -144,8 +145,8 @@ export async function loadThreadFollowContext(
       if (!otherPersonSpoke) latest = { userId: turn.userId, createdAt: turn.createdAt, metadata: turn.metadata };
       break;
     }
-    const mentions = threadMentions(turn.content);
-    const askedDefty = asked(turn.content);
+    const mentions = recipients.get(turn.id)!;
+    const askedDefty = asked(turn);
     const name = openingName(turn.content);
     if (turn.isAgent || turn.kind === 'agent' || mentions.here || mentions.all
       || mentions.userIds.some((id) => id !== defty.id && !(askedDefty && id === 'agent'))

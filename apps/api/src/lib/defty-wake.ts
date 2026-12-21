@@ -245,7 +245,7 @@ export async function planDeftyWake(input: DeftyWakeInput): Promise<DeftyWakePla
   const explicitSource: ExplicitDeftyWakeSource = await resolveExplicitDeftyWakeSource(input);
   const explicit = explicitSource !== null;
   if (!explicit) {
-    if (!input.parentId) return none;
+    if (!input.parentId || input.mentionedUserIds.length) return none;
     // A message explicitly addressing another @handle (such as @claude or @chatgpt)
     // must never wake Defty through implicit thread follow-up.
     if (hasExplicitNonDeftyHandleMention(input.content)) return none;

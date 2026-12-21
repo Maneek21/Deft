@@ -256,6 +256,20 @@ test('an old answer stays open for one person, but a group needs to name the age
   }
 });
 
+test('replying directly to an agent resumes its turn without changing the thread root', options, async () => {
+  for (const [agent, name] of [[ember, 'Ember'], [defty, 'Defty']] as const) {
+    const root = await say(kai, 'Schedule');
+    await answers(agent, root);
+    const answer = (await q('SELECT id FROM messages WHERE parent_id = $1 AND user_id = $2', [root, agent])).rows[0].id;
+    assert.deepEqual(await heard(await say(dana, 'Kai, can you take this?', root)), []);
+    assert.deepEqual(await heard(await say(kai, 'Yes', root)), []);
+    const direct = await say(dana, 'When?', answer);
+    assert.deepEqual(await heard(direct), [name]);
+    assert.equal((await q('SELECT parent_id FROM messages WHERE id = $1', [direct])).rows[0].parent_id, root);
+    assert.deepEqual(await heard(await say(dana, 'And tomorrow?', root)), [name]);
+  }
+});
+
 test('an answer that failed is a notice and cannot take the next turn', options, async () => {
   const root = await say(dana, 'Agenda');
   await answers(ember, root);

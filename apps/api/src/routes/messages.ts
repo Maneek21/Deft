@@ -1,4 +1,4 @@
-import { isConversationMessageSql } from '../lib/thread-turns.js';
+import { directReply, isConversationMessageSql } from '../lib/thread-turns.js';
 import { logId } from '../lib/log-metadata.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { Hono } from 'hono';
@@ -470,12 +470,14 @@ messageRoutes.post('/:spaceId', async (c) => {
 
     if (await isPrivateDeftySpace(user.org_id, spaceId)) return c.json({ error: 'Use the reviewed private context turn', code: 'PRIVATE_CONTEXT_REQUIRED' }, 409);
 
+    let reply: ReturnType<typeof directReply> = null;
     if (parsed.data.parent_id) {
       const parentMsg = await getVisibleMessage(parsed.data.parent_id, user.org_id, user.id);
       if (!parentMsg || parentMsg.space_id !== spaceId) {
         return c.json({ error: 'Parent message not found', code: 'NOT_FOUND' }, 404);
       }
       parsed.data.parent_id = await threadRootId(parentMsg.id, user.org_id);
+      reply = directReply(parentMsg, parsed.data.parent_id, parsed.data.content);
     }
 
     // Normalize plain @defty / @deft / @agent and plain agent-employee aliases
@@ -513,7 +515,8 @@ messageRoutes.post('/:spaceId', async (c) => {
     // not env. Gating on Anthropic here silently dropped Defty whenever the
     // org ran on OpenAI/etc. with no Anthropic key.
     const deftyWakeInput = {
-      orgId: user.org_id, userId: user.id, spaceId, content: normalizedContent, mentionedUserIds,
+      orgId: user.org_id, userId: user.id, spaceId, content: normalizedContent,
+      mentionedUserIds: reply ? [reply.userId] : mentionedUserIds,
       parentId: parsed.data.parent_id ?? null, notice,
     };
     const deftyWake = await planDeftyWake(deftyWakeInput);
@@ -531,7 +534,7 @@ messageRoutes.post('/:spaceId', async (c) => {
       orgId: user.org_id,
       actorUserId: user.id,
       content: normalizedContent,
-      mentionedUserIds,
+      mentionedUserIds: deftyWakeInput.mentionedUserIds,
       notice,
       parentId: parsed.data.parent_id ?? null,
     });
@@ -556,7 +559,10 @@ messageRoutes.post('/:spaceId', async (c) => {
         user_id: user.id,
         content: normalizedContent,
         parent_id: parsed.data.parent_id,
-        ...(documentIds.length > 0 ? { metadata: { documents: documentIds.map((id) => ({ id })), ...(notice ? { notice } : {}) } } : {}),
+        ...(documentIds.length || reply ? { metadata: {
+          ...reply?.metadata,
+          ...(documentIds.length ? { documents: documentIds.map((id) => ({ id })), ...(notice ? { notice } : {}) } : {}),
+        } } : {}),
         }).returning();
         if (!insertedMessage) throw new Error('Message insert returned no row');
         await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },

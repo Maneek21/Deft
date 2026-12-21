@@ -6,6 +6,7 @@ import { enqueueNativeMentionPublication } from '../../../native-mentions.js';
 import { messages, spaceMembers, spaces, users } from '@deft/db/schema';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { readableSpaceSql } from '../../../space-membership.js';
+import { directReply } from '../../../thread-turns.js';
 import { threadRootId } from '../../../thread-root.js';
 import { dispatchAgentEmployeeMessage, resolveAgentEmployeeMessageTargets } from '../../../dispatch-agent-message.js';
 import { projectMessagesForViewer } from '../../../agent-message-run-details.js';
@@ -95,22 +96,24 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
   const result = await withIdempotency('message_post', args, ctx, async (saveReceipt) => {
     if (!(await userCanSeeSpace(ctx, spaceId))) return errorResult('message_post: space not found or not visible to user');
     if (!(await userIsSpaceMember(ctx, spaceId))) return errorResult('message_post: user is not a member of this space');
+    let reply: ReturnType<typeof directReply> = null;
     let parentId: string | null = null;
     if (args.parent_id) {
       const [parent] = await db
-        .select({ id: messages.id, space_id: messages.space_id })
+        .select({ id: messages.id, space_id: messages.space_id, user_id: messages.user_id, metadata: messages.metadata })
         .from(messages)
         .where(and(eq(messages.id, args.parent_id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false)))
         .limit(1);
       if (!parent || parent.space_id !== spaceId) return errorResult('message_post: parent message not found in target space');
       parentId = await threadRootId(parent.id, ctx.org_id);
+      reply = directReply(parent, parentId, rawContent);
     }
     // Same mention normalisation as the web route, before storage and the wake decision.
     const content = await normalizeChatMentions(ctx.org_id, rawContent, ctx.user_id);
     // A08: wake Defty under exactly the web route's conditions (lib/defty-wake.ts).
     const deftyWakeInput = {
       orgId: ctx.org_id, userId: ctx.user_id, spaceId, content, parentId,
-      mentionedUserIds: await resolveMentionedUserIds(content, ctx.org_id),
+      mentionedUserIds: reply ? [reply.userId] : await resolveMentionedUserIds(content, ctx.org_id),
     };
     const deftyWake = await planDeftyWake(deftyWakeInput);
     const agentTargets = await resolveAgentEmployeeMessageTargets({ ...deftyWakeInput, actorUserId: ctx.user_id });
@@ -118,6 +121,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
     const { row, receipt } = await db.transaction(async tx => {
       const [inserted] = await tx.insert(messages).values({
         org_id: ctx.org_id, space_id: spaceId, user_id: ctx.user_id, content, parent_id: parentId,
+        ...(reply ? { metadata: reply.metadata } : {}),
       }).returning();
       await enqueueNativeMentionPublication(tx, { orgId: ctx.org_id, userId: ctx.user_id },
         { kind: 'message', id: inserted!.id }, content);
@@ -177,13 +181,14 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
 
     let spaceId: string | null = null;
     let spaceName: string | null = null;
+    let reply: ReturnType<typeof directReply> = null;
     let parentId: string | null = null;
     let targetKind: 'space' | 'thread' | 'dm' = 'space';
     let targetUser: { id: string; name: string | null; email: string | null } | null = null;
 
     if (threadId) {
       const [parent] = await db
-        .select({ id: messages.id, space_id: messages.space_id })
+        .select({ id: messages.id, space_id: messages.space_id, user_id: messages.user_id, metadata: messages.metadata })
         .from(messages)
         .where(and(eq(messages.id, threadId), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false)))
         .limit(1);
@@ -193,6 +198,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       spaceId = parent.space_id;
       spaceName = space?.name ?? null;
       parentId = await threadRootId(parent.id, ctx.org_id);
+      reply = directReply(parent, parentId, rawContent);
       targetKind = 'thread';
     } else if (directSpace.space_id || directSpace.space_name) {
       const spaceResult = await resolveVisibleSpace(ctx, directSpace);
@@ -221,7 +227,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
     // A08: wake Defty under exactly the web route's conditions (lib/defty-wake.ts).
     const deftyWakeInput = {
       orgId: ctx.org_id, userId: ctx.user_id, spaceId: spaceId!, content, parentId,
-      mentionedUserIds: await resolveMentionedUserIds(content, ctx.org_id),
+      mentionedUserIds: reply ? [reply.userId] : await resolveMentionedUserIds(content, ctx.org_id),
     };
     const deftyWake = await planDeftyWake(deftyWakeInput);
     const agentTargets = await resolveAgentEmployeeMessageTargets({ ...deftyWakeInput, actorUserId: ctx.user_id });
@@ -229,6 +235,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
     const { row, receipt } = await db.transaction(async tx => {
       const [inserted] = await tx.insert(messages).values({
         org_id: ctx.org_id, space_id: spaceId!, user_id: ctx.user_id, content, parent_id: parentId,
+        ...(reply ? { metadata: reply.metadata } : {}),
       }).returning();
       await enqueueNativeMentionPublication(tx, { orgId: ctx.org_id, userId: ctx.user_id },
         { kind: 'message', id: inserted!.id }, content);

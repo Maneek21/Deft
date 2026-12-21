@@ -9,7 +9,7 @@ import { orgMembers, users } from '@deft/db/schema';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { peopleViewer } from './people-visibility.js';
 import { personVisibleSql } from './people-visibility-sql.js';
-import { conversationText } from './conversation-text.js';
+import { conversationText, plainHandles } from './conversation-text.js';
 import { parseMentions } from './mentions.js';
 import { toPlainText } from './plain-text.js';
 
@@ -44,6 +44,27 @@ export function threadMentions(content: string) {
   const ids = new Set(parsed.userIds);
   for (const ref of leadingNativeMentions(content)) if (ref.resource_type === 'person') ids.add(ref.resource_id);
   return { ...parsed, userIds: [...ids] };
+}
+
+/** The root is how every thread post is stored. Only choosing a particular
+ * reply gives an addressee, and an explicit mention wins over that choice. */
+export function directReply(parent: { id: string; user_id: string; metadata: unknown }, rootId: string, content: string) {
+  if (parent.id === rootId || isDeftNotice(parent.metadata)) return null;
+  const mentions = threadMentions(content);
+  if (mentions.userIds.length || mentions.here || mentions.all || plainHandles(content).length) return null;
+  return { userId: parent.user_id, metadata: { reply_to_message_id: parent.id } };
+}
+
+/** Recover that choice from the same live, visible turns as the rest of the thread. */
+export function threadRecipients(turns: readonly { id: string; userId: string; metadata: unknown; content: string }[]) {
+  const authors = new Map(turns.map(turn => [turn.id, turn.userId]));
+  return new Map(turns.map(turn => {
+    const mentions = threadMentions(turn.content);
+    const replyId = (turn.metadata as { reply_to_message_id?: string } | null)?.reply_to_message_id;
+    const to = replyId && authors.get(replyId);
+    if (to) mentions.userIds.push(to);
+    return [turn.id, mentions] as const;
+  }));
 }
 
 const OPENERS = new Set(['no', 'yes', 'so', 'ok', 'okay', 'well', 'wait', 'sure', 'thanks', 'please', 'hey', 'hi', 'hello']);
