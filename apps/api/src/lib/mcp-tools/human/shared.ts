@@ -20,6 +20,8 @@ export type HumanToolContext = {
   client_id?: string;
   grant_id?: string;
   principal_kind?: 'human' | 'oauth';
+  profile?: import('../../mcp-tool-profiles.js').McpToolProfile;
+  private_tools?: readonly { name: string }[];
 };
 
 export type HumanToolHandler = (args: any, ctx: HumanToolContext) => Promise<ToolResult>;

@@ -1054,7 +1054,8 @@ export default function McpAccessPage() {
                   <p className="mt-1 text-sm" style={muted}>
                     These apps act as you. Ask for updates each time. A read-only connection cannot make changes.
                     To request write access, reconnect with the permissions you need if your account allows it.
-                    Document edits may become suggestions. Use Deft for chat corrections, uploads, meeting invitations
+                    Document edits may become suggestions. Drive uploads need the Full profile and workspace write access.
+                    Use Deft for chat corrections, meeting invitations
                     and room membership, or to change who can open an existing document.
                   </p>
                 </div>

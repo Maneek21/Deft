@@ -1,6 +1,6 @@
-import { discoverPersonalInstalledTools } from '../../installed-apps.js';
+import { filterHumanCatalogByProfile } from '../../../mcp-tool-profiles.js';
 import { textResult, type ToolResult } from '../../types.js';
-import { type HumanToolContext, requireScope, canManageWorkspace, type HumanToolDescriptor } from '../shared.js';
+import { type HumanToolContext, requireScope, type HumanToolDescriptor } from '../shared.js';
 import { read } from '../schema-helpers.js';
 
 function operationalBoundary() {
@@ -8,7 +8,7 @@ function operationalBoundary() {
     operationally_headless: false,
     ui_only: [
       'chat corrections and reactions',
-      'file uploads and changing who can open an existing document',
+      'changing who can open an existing document',
       'meeting invitations and room membership changes',
       'initial workspace authentication and connector authorization',
       'billing and provider secrets',
@@ -22,19 +22,27 @@ function operationalBoundary() {
 export async function humanWorkspaceCapabilities(_args: Record<string, never>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:workspace');
   if (scopeError) return scopeError;
-  const { HUMAN_TOOLS, HUMAN_READ_TOOLS, HUMAN_WRITE_TOOLS, humanToolHasRequiredScope } = await import('../registry.js');
-  const installed = await discoverPersonalInstalledTools(ctx, Object.keys(HUMAN_TOOLS));
-  const available = [...HUMAN_READ_TOOLS, ...HUMAN_WRITE_TOOLS].filter((name) => {
-    if (!humanToolHasRequiredScope(ctx.scopes, name)) return false;
-    if (name === 'agent_employee_update_state' && !canManageWorkspace(ctx)) return false;
-    return true;
-  });
+  const { humanCatalog } = await import('../catalog.js');
+  const { humanToolScopeError } = await import('../registry.js');
+  const { profile, available, authorized, native } = await humanCatalog(ctx);
+  const names = (tools: readonly { name?: unknown }[]) => tools.map(tool => String(tool.name)).sort();
+  const visible = new Set(names(available));
+  const granted = new Set(names(authorized));
+  const additional: Record<string, string[]> = {};
+  for (const larger of ['work', 'full'] as const) {
+    if (profile === 'full' || profile === larger) continue;
+    additional[larger] = names(filterHumanCatalogByProfile(authorized, larger)).filter(name => !visible.has(name));
+  }
   return textResult({
     ...operationalBoundary(),
     role: ctx.role,
     granted_scopes: ctx.scopes,
-    available_tools: [...available, ...installed.map(tool => tool.name)].sort(),
-    guidance: 'Ask for updates with attention_digest. This connection does not push updates. Use resolve_targets for people and projects. Space lookups also need read:messages. Confirm exact IDs before writing. Reuse idempotency_key only for the same intent. Open Deft for actions listed in ui_only.',
+    profile,
+    available_tools: [...visible],
+    additional_tools_by_profile: additional,
+    requires_permission: Object.fromEntries(names(native).filter(name => !granted.has(name))
+      .map(name => [name, humanToolScopeError(name)])),
+    guidance: 'Ask for updates each time. This connection does not push updates. A larger profile shows more tools without granting access. For tools that need permission, use ?profile=full and reconnect with the listed permissions. Access to each item still applies. Confirm exact IDs before writing. Reuse idempotency_key only for the same intent. Open Deft for actions listed in ui_only.',
   });
 }
 
