@@ -2069,7 +2069,7 @@ test('a stop between the decision and the write refuses the edit without a sugge
   const doc = await employeeEditable('sf3');
   let tripped = 0;
   await withTeardown('S-F3', async () => {
-    writeTools._setBeforeDirectEditWriteHookForTest(async (documentId: string) => {
+    writeTools._setDirectEditRecheckHookForTest(async (documentId: string) => {
       if (documentId !== doc.id) return;
       tripped += 1;
       await fx.client.query('UPDATE agent_employees SET unhealthy = true WHERE id = $1', [employeeId]);
@@ -2082,7 +2082,7 @@ test('a stop between the decision and the write refuses the edit without a sugge
     assert.equal((await suggestionsOf(doc.id)).length, 0, 'nothing queued');
     assert.deepEqual(await blocks(doc.id), [[doc.a, 'Alpha intro'], [doc.b, 'Beta body']]);
   }, async () => {
-    writeTools._setBeforeDirectEditWriteHookForTest(null);
+    writeTools._setDirectEditRecheckHookForTest(null);
     await fx.client.query('UPDATE agent_employees SET unhealthy = false WHERE id = $1', [employeeId]);
   });
 });
@@ -2104,7 +2104,7 @@ test('a stop while writing spreadsheet cells leaves neither an edit nor a sugges
     const id = sheet.content.document_id;
     await fx.share(id, { user: fx.people.agentUser }, 'edit');
     let tripped = false;
-    writeTools._setBeforeDirectEditWriteHookForTest(async (documentId: string) => {
+    writeTools._setDirectEditRecheckHookForTest(async (documentId: string) => {
       if (documentId !== id) return;
       tripped = true;
       await fx.client.query('UPDATE agent_employees SET unhealthy = true WHERE id = $1', [employeeId]);
@@ -2119,7 +2119,7 @@ test('a stop while writing spreadsheet cells leaves neither an edit nor a sugges
     assert.equal((await agentVersions(id)).length, 0);
     assert.equal((await suggestionsOf(id)).length, 0);
   } finally {
-    writeTools._setBeforeDirectEditWriteHookForTest(null);
+    writeTools._setDirectEditRecheckHookForTest(null);
     if (previous === undefined) delete process.env.DEFT_SHEETS_ENABLED;
     else process.env.DEFT_SHEETS_ENABLED = previous;
     await fx.client.query('UPDATE agent_employees SET unhealthy = false WHERE id = $1', [employeeId]);
