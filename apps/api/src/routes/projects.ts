@@ -34,12 +34,14 @@ export const projectRoutes = new Hono();
 // GET /api/projects — list all projects for current org
 // Query flags:
 //   ?include_archived=true  — include is_archived=true rows (default: exclude)
+//   ?space_id=…             — add linked_to_space: the project is linked to that chat, which the reader is in
 // Soft-deleted rows (is_deleted=true) are always excluded from this endpoint.
 // See GET /api/projects/recently-deleted for the 7-day recovery window.
 projectRoutes.get('/', async (c) => {
   try {
     const user = c.get('user');
     const includeArchived = c.req.query('include_archived') === 'true';
+    const spaceId = c.req.query('space_id');
     // A guest is not shown a project's task counter (it counts every task ever
     // made there, including those hidden from them: lib/task-visibility.ts).
     const guest = (await peopleViewer(user.org_id, user.id)).guest;
@@ -78,6 +80,11 @@ projectRoutes.get('/', async (c) => {
       )`.as('done_tasks'),
       is_archived: projects.is_archived,
       created_at: projects.created_at,
+      ...(spaceId ? { linked_to_space: sql<boolean>`EXISTS (
+        SELECT 1 FROM project_spaces link
+        JOIN space_members reader ON reader.space_id = link.space_id AND reader.user_id = ${user.id}
+        WHERE link.project_id = "projects"."id" AND link.space_id = ${spaceId}
+      )` } : {}),
     })
       .from(projects)
       .where(and(...conditions));

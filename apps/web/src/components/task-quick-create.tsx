@@ -22,10 +22,16 @@ export type TaskQuickCreateNotice = { queued: false; reason: string; message: st
 export type TaskQuickCreateResult = {
   task?: Record<string, unknown>;
   agentDispatchNotice?: TaskQuickCreateNotice | null;
+  /** Where the task went. */
+  projectId?: string;
 };
+export type TaskQuickCreateProject = { id: string; name: string; prefix: string };
 
 type Props = {
-  projectId: string;
+  /** Null only with `projects`: the person has to choose. */
+  projectId: string | null;
+  /** Shows the project the task goes to and lets the person change it, where no project is open. */
+  projects?: TaskQuickCreateProject[];
   defaultStatus?: string;
   initialTitle?: string;
   initialDescription?: string;
@@ -48,9 +54,12 @@ const DEFAULT_STATUS_OPTIONS = [
 ];
 
 const PRIORITY_OPTIONS = ['p0', 'p1', 'p2', 'p3'];
+const CHOOSE_PROJECT = 'Choose a project for this task.';
 
-export function TaskQuickCreate({ projectId, defaultStatus, initialTitle, initialDescription, defaultDueDate, defaultPriority, defaultAssigneeId, sourceMessageId, sourceLink, beforeCreate, onReview, onClose, onCreated }: Props) {
+export function TaskQuickCreate({ projectId: firstProjectId, projects, defaultStatus, initialTitle, initialDescription, defaultDueDate, defaultPriority, defaultAssigneeId, sourceMessageId, sourceLink, beforeCreate, onReview, onClose, onCreated }: Props) {
   const [title, setTitle] = useState(initialTitle || '');
+  const [chosenId, setChosenId] = useState(firstProjectId);
+  const projectId = projects ? chosenId : firstProjectId;
   const [status, setStatus] = useState(defaultStatus || 'backlog');
   const [priority, setPriority] = useState(defaultPriority || 'p2');
   const [assigneeId, setAssigneeId] = useState<string | null>(defaultAssigneeId ?? null);
@@ -107,6 +116,7 @@ export function TaskQuickCreate({ projectId, defaultStatus, initialTitle, initia
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!title.trim() || submitting || savedTaskId) return;
+    if (!projectId) return setError(CHOOSE_PROJECT);
 
     setSubmitting(true);
     setError(null);
@@ -134,7 +144,7 @@ export function TaskQuickCreate({ projectId, defaultStatus, initialTitle, initia
         }
       }
       if (onReview) { await onReview(body as TaskQuickCreateDraft); setSubmitting(false); return; }
-      const intentKey = await createIntentRef.current.keyFor(body);
+      const intentKey = await createIntentRef.current.keyFor(projects ? { ...body, project_id: projectId } : body);
       await beforeCreate?.();
       sourceCreateAttempted.current = Boolean(sourceLink);
       const res = await api.post(`/api/projects/${projectId}/tasks`, body, {
@@ -173,6 +183,7 @@ export function TaskQuickCreate({ projectId, defaultStatus, initialTitle, initia
       onCreated({
         task: createdData ?? undefined,
         agentDispatchNotice,
+        projectId,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong');
@@ -230,6 +241,14 @@ export function TaskQuickCreate({ projectId, defaultStatus, initialTitle, initia
 
             {/* Fields */}
             <div className="flex flex-wrap items-center gap-2">
+              {projects && (
+                <TaskFieldMenu
+                  label="Project"
+                  width={260}
+                  value={{ text: projects.find((project) => project.id === projectId)?.name ?? 'Choose a project' }}
+                  items={projects.map((project) => ({ label: project.name, checked: project.id === projectId, onSelect: () => { setChosenId(project.id); setError((now) => (now === CHOOSE_PROJECT ? null : now)); } }))}
+                />
+              )}
               <TaskFieldMenu
                 label="Status"
                 value={{ text: STATUS_OPTIONS.find((s) => s.value === status)?.label ?? 'Status', show: <><StatusMark status={status} size={14} decorative />{STATUS_OPTIONS.find((s) => s.value === status)?.label}</> }}
@@ -332,7 +351,7 @@ export function TaskQuickCreate({ projectId, defaultStatus, initialTitle, initia
                 <span className="text-[12px] leading-4 text-[var(--outline)] max-sm:hidden">
                   Press Enter to create
                 </span>
-                {!onReview && <button type="button" onClick={() => setTemplatePickerOpen(true)} className="deft-btn deft-btn-ghost deft-btn-sm">
+                {!onReview && projectId && <button type="button" onClick={() => setTemplatePickerOpen(true)} className="deft-btn deft-btn-ghost deft-btn-sm">
                   + from template
                 </button>}
               </div>
@@ -348,7 +367,7 @@ export function TaskQuickCreate({ projectId, defaultStatus, initialTitle, initia
           </form>
       </AppDialog>
 
-      {!onReview && templatePickerOpen && (
+      {!onReview && projectId && templatePickerOpen && (
         <TemplatePickerModal
           projectId={projectId}
           onClose={() => setTemplatePickerOpen(false)}
