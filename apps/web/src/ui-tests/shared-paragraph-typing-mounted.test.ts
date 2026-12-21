@@ -24,9 +24,9 @@ async function bundle(file: string): Promise<string> {
     stdin: {
       contents: `
         import { cases, run } from './test/mounted/shared-editing-cases';
-        import { openAlone, paragraph, startOf } from './test/mounted/shared-editing';
+        import { openAlone, openShared, paragraph, replaceBlock, startOf } from './test/mounted/shared-editing';
         import { trials } from './test/mounted/shared-editing-trials';
-        Object.assign(window, { cases, run, trials, openAlone, paragraph, startOf });`,
+        Object.assign(window, { cases, run, trials, openAlone, openShared, paragraph, replaceBlock, startOf });`,
       resolveDir: web, loader: 'tsx',
     },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
@@ -76,6 +76,55 @@ for (const file of files) {
     await t.test('150 random trials', async () => {
       assert.deepEqual(await tab.evaluate(() => (window as any).trials(150)), []);
     });
+    await t.test('large changes skip pairwise comparisons, independent of clock speed', async () => {
+      // Count the cells allocated for word comparisons. A wall-clock cutoff would also measure CI load.
+      const largest = await tab.evaluate(() => {
+        const { openShared, paragraph, replaceBlock } = window as any;
+        const words = (prefix: string, suffix: string, count = 499) =>
+          Array.from({ length: count }, (_, i) => `${prefix}${i}${suffix}`).join(' ');
+        const long = 'a'.repeat(95);
+        const tables: number[] = [];
+        const observe = (change: () => void) => {
+          const { Uint16Array, Uint32Array } = window;
+          const track = <T extends typeof Uint16Array | typeof Uint32Array>(ctor: T) => new Proxy(ctor, {
+            construct(target, args) {
+              if (typeof args[0] === 'number') tables.push(args[0]);
+              return Reflect.construct(target, args);
+            },
+          });
+          try {
+            window.Uint16Array = track(Uint16Array);
+            window.Uint32Array = track(Uint32Array);
+            change();
+          } finally {
+            Object.assign(window, { Uint16Array, Uint32Array });
+          }
+        };
+        for (const [before, after] of [
+          [words(long, 'x'), words(long, 'y')],
+          [words('alpha', ''), words('amaze', '')],
+        ]) {
+          const doc = openShared([paragraph('p1', before)]);
+          try {
+            doc.people[1].at('p1', 1000);
+            observe(() => replaceBlock(doc.server, paragraph('p1', after)));
+            if (doc.people[1].editor.state.doc.textContent !== after) throw new Error('Rewrite was not shown');
+          } finally { doc.close(); }
+        }
+        const mention = { type: 'nativeMention', attrs: { kind: 'person', id: 'u-cy' } };
+        const text = words('hello', '', 490);
+        const doc = openShared([paragraph('p1', mention, text)]);
+        try {
+          const [ana, ben] = doc.people;
+          ben.at('p1', 1000);
+          ana.away().at('p1', 1, 2).type('X').at('p1', text.length, text.length + 1).type('Y');
+          observe(() => ana.back());
+          if (ben.ends().head !== 1001) throw new Error('Cursor moved in unchanged text');
+        } finally { doc.close(); }
+        return Math.max(0, ...tables);
+      });
+      assert.ok(largest <= 16384, `comparison table has ${largest} cells`);
+    });
     await tab.close();
   });
 }
@@ -83,9 +132,9 @@ for (const file of files) {
 const CALL = 'The call is on Thursday.';
 
 /** Ana and Ben, each with their own page, cursor and keyboard, in one paragraph. */
-async function twoPages(anaAt: number, benAt: number) {
+async function twoPages(anaAt: number, benAt: number, lines = [CALL]) {
   const tabs = [await openTab('index.js'), await openTab('index.js')];
-  const start = await tabs[0].evaluate((text: string) => (window as any).startOf([(window as any).paragraph('p1', text)]), CALL);
+  const start = await tabs[0].evaluate((text: string[]) => (window as any).startOf(text.map((line, i) => (window as any).paragraph(`p${i + 1}`, line))), lines);
   for (const [index, tab] of tabs.entries()) {
     const other = tabs[1 - index];
     await tab.exposeFunction('send', (update: number[]) => other.evaluate((sent: number[]) => (window as any).me.receive(sent), update));
@@ -102,6 +151,7 @@ async function twoPages(anaAt: number, benAt: number) {
   return {
     ana: ana.keyboard,
     ben: ben.keyboard,
+    tabs,
     /** Waits until both pages have everything, then checks what is shown and saved on each, and both cursors. */
     async ends(text: string, anaCursor: number, benCursor: number) {
       const read = () => Promise.all(tabs.map((tab) => tab.evaluate(() => { const { me } = window as any; return { shown: me.shown(), saved: me.saved(), cursor: me.cursor() }; })));
@@ -131,3 +181,54 @@ test('real keyboards on two pages: taking turns, with Backspace', async () => {
   await ben.type(' Yes.');
   await ends('Note: all, The call is on Friday. Yes.', 11, 38);
 });
+
+test('real keyboards: both replace a selected year one key at a time', async () => {
+  const text = 'Ten: due in 2025.';
+  const { ana, ben, tabs } = await twoPages(text.length - 1, text.length - 1, [text]);
+  try {
+    for (const keyboard of [ana, ben]) {
+      for (let i = 0; i < 4; i++) await keyboard.press('Shift+ArrowLeft');
+    }
+    await ana.type('2026');
+    await tabs[1].waitForFunction(() => (window as any).me.saved() === 'Ten: due in 2026.');
+    await ben.type('2027');
+    for (const tab of tabs) {
+      await tab.waitForFunction(() => (window as any).me.saved().includes('2027'));
+      assert.deepEqual(await tab.evaluate(() => [(window as any).me.shown(), (window as any).me.saved()]),
+        ['Ten: due in 20262027.', 'Ten: due in 20262027.']);
+    }
+  } finally {
+    for (const tab of tabs) await tab.close();
+  }
+});
+
+// A command such as toggleHeading skips the input rule that runs when a person types the shortcut.
+for (const [keys, type] of [
+  ['# ', 'heading'], ['## ', 'heading'], ['``` ', 'codeBlock'],
+  ['- ', 'bulletList'], ['1. ', 'orderedList'], ['> ', 'blockquote'], ['[ ] ', 'taskList'],
+] as const) {
+  test(`real keyboards: typing "${keys}" keeps the other cursor in the ${type}`, async () => {
+    const first = 'Six: Bring lunch.';
+    const second = 'Seven: middle here.';
+    const { ana, ben, tabs } = await twoPages(0, first.length, [first, second]);
+    try {
+      await ana.type(keys);
+      await tabs[1].waitForFunction((kind: string) => (window as any).me.json().content[0].type === kind, type, { timeout: 5000 });
+      await ben.type(' And cake.');
+      for (const tab of tabs) {
+        await tab.waitForFunction(() => (window as any).me.saved().includes(' And cake.'));
+        const { content } = await tab.evaluate(() => (window as any).me.json());
+        assert.equal(content[0].type, type);
+        if (type === 'heading') assert.equal(content[0].attrs.level, keys.length - 1);
+        let block = content[0];
+        while (block.type !== 'paragraph' && block.type !== 'heading' && block.type !== 'codeBlock') block = block.content[0];
+        assert.equal(block.content[0].text, first + ' And cake.');
+        assert.equal(block.attrs.id, 'p1');
+        assert.equal(content[1].content[0].text, second);
+        assert.equal(content[1].attrs.id, 'p2');
+      }
+    } finally {
+      for (const tab of tabs) await tab.close();
+    }
+  });
+}

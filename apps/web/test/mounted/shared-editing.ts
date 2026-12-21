@@ -148,6 +148,7 @@ export function openAlone(name: string, clientId: number, start: number[], send:
     /** What the person sees, and what would be saved. */
     shown: () => textOf(editor.state.doc),
     saved: () => textOf(editor.schema.nodeFromJSON(yDocToJson(ydoc))),
+    json: () => yDocToJson(ydoc),
     cursor: () => editor.state.selection.head - 1,
   };
 }
@@ -282,8 +283,13 @@ export function openShared(content: JSONContent[], names: string[] = ['Ana', 'Be
         return false;
       }
       node.forEach((child, offset) => {
-        const units = child.isText ? [...child.text!] : [sign(child.type.name)];
-        units.forEach((unit, i) => { markAt(pos + 1 + offset + i); line += unit; });
+        // ProseMirror counts UTF-16 code units, including both halves of a surrogate pair.
+        let at = pos + 1 + offset;
+        for (const unit of child.isText ? child.text! : [sign(child.type.name)]) {
+          markAt(at);
+          line += unit;
+          at += unit.length;
+        }
       });
       markAt(pos + 1 + node.content.size);
       out.push(line);

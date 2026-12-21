@@ -1,44 +1,29 @@
-A cursor stays with the text it is in while someone else edits the same block.
+Keep text cursors and selections with the edited paragraph.
 
-@tiptap/y-tiptap 3.3.1 takes any change to a block's text as "the block was
-moved": it looks the block up again and puts the cursor back at its old
-character count. In documents whose blocks have unique ids this happens on every
-remote keystroke, so two people typing in one paragraph scramble each other's
-words, and the document is saved that way.
+In @tiptap/y-tiptap 3.3.1 a change in text triggers the moved-block lookup.
+Restoring the previous character count after each remote key can interleave
+two people's words. Use the surviving Yjs characters in a uniquely identified
+block, even across a change of block type. A replaced selection can collapse
+to a cursor so the next key preserves the replacement.
 
-This patch (dist/index.js and dist/index.cjs, the same change in both) finds the
-block by its id, also when it became a heading or a list, or without an id by
-its type and attributes. Then the place in it is worked out from the characters
-that are still there:
-- a cursor stays behind the character before it, or behind what replaced it;
-- a selection keeps the characters in it that are left, and takes in nothing
-  that someone else wrote at its edges, so the next key cannot delete that;
-- characters are the same ones if Yjs kept them. What was deleted and written
-  again (undo, an agent's edit, a line break or mention that came, went or
-  moved) is compared word by word.
-Blocks that cannot be told apart are looked up as before. Only the cursor is
-affected: nothing changes in how documents are read or written back.
+Undo, whole-block rewrites and inline nodes can recreate text. Matching it
+is approximate. Bound word comparisons by the character counts of both
+blocks and compare only common ends for larger edits. Use the existing
+lookup for ambiguous blocks or if recovery fails.
 
-Remove it only when apps/web/src/ui-tests/shared-paragraph-typing-mounted.test.ts
-passes without it. 3.3.3 (18 Dec 2026) trusts the position Yjs gives, which is
-enough for plain typing, but 85 of the test's 179 cases fail with it. 3.3.2 and
-3.3.3 also change how documents are written back, so that move needs its own
-tests.
+Only text selection recovery changes in these two distribution files.
+Recheck apps/web/src/ui-tests/shared-paragraph-typing-mounted.test.ts
+without this patch when upgrading the library.
 
 diff --git a/dist/index.cjs b/dist/index.cjs
-index c0c4c65..2fb73c7 100644
+index c0c4c65..673b6fc 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
-@@ -594,13 +594,253 @@ const isMisresolvedAfterStructuralChange = (oldDoc, newDoc, oldAbs, resolvedAbs)
+@@ -594,13 +594,258 @@ const isMisresolvedAfterStructuralChange = (oldDoc, newDoc, oldAbs, resolvedAbs)
  };
  //#endregion
  //#region src/lib/utils/positions/restoreRelativeSelection.ts
--const recoverSelectionEndpoint = (newDoc, oldDoc, oldAbs, resolved) => {
-+/**
-+* Finds where the content of a textblock starts in the new document: by its unique `id` whatever type it has now, or
-+* without one by its type and attrs, if they tell it apart from every other block. Returns null if they don't, or if
-+* another block has its old text now: then the blocks moved and the attrs stayed with the place.
-+*/
++/** Require a unique block. Defer possible moves to the original lookup. */
 +const findSameBlock = (oldDoc, newDoc, block) => {
 +	if (!block.isTextblock || !hasDistinctiveAttrs(block)) return null;
 +	const text = block.textContent;
@@ -52,10 +37,7 @@ index c0c4c65..2fb73c7 100644
 +			else if (text !== "" && node.textContent === text) othersWithText++;
 +			return false;
 +		});
-+		return {
-+			starts,
-+			othersWithText
-+		};
++		return { starts, othersWithText };
 +	};
 +	const before = lookIn(oldDoc);
 +	const after = lookIn(newDoc);
@@ -64,79 +46,55 @@ index c0c4c65..2fb73c7 100644
 +/** Stands for an inline node that is not text, so that every offset in a block is an offset in its text. */
 +const inlineNodeText = "\ufffc";
 +const getBlockText = (block) => block.textBetween(0, block.content.size, null, inlineNodeText);
-+/** Adds a stretch that an old and a new text have in common, as [old offset, new offset, length, is it a guess]. */
-+const addStretch = (stretches, oldOffset, newOffset, length, isGuess = false) => {
-+	const last = stretches[stretches.length - 1];
-+	if (last && last[0] + last[2] === oldOffset && last[1] + last[2] === newOffset) {
-+		last[2] += length;
-+		last[3] = last[3] && isGuess;
-+	} else if (length > 0) stretches.push([oldOffset, newOffset, length, isGuess]);
++/** Runs of matching text as [old offset, new offset, length]. */
++const addStretch = (runs, a, b, length) => {
++	if (!length) return;
++	const last = runs[runs.length - 1];
++	if (last && last[0] + last[2] === a && last[1] + last[2] === b) last[2] += length;
++	else runs.push([a, b, length]);
 +};
-+const getLength = (stretches) => stretches.reduce((sum, stretch) => sum + stretch[2], 0);
-+const words = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|[\p{L}\p{M}\p{N}_]+|[^]/gu;
-+/** Counts the letters that two words have in common at the start, and after those at the end. */
-+const getCommonEnds = (a, b) => {
-+	const length = Math.min(a.length, b.length);
-+	let start = 0;
-+	let end = 0;
-+	while (start < length && a[start] === b[start]) start++;
-+	if (start < length && /[\ud800-\udbff]/.test(a[start - 1])) start--;
-+	while (end < length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
-+	if (end > 0 && /[\udc00-\udfff]/.test(a[a.length - end])) end--;
-+	return [start, end];
-+};
-+/**
-+* Lists what two texts have in common: as many letters as possible in the same words, and at the ends of changed ones.
-+* A space or a full stop between other words, or less than half of a word, is a guess.
-+*/
-+const getCommonStretches = (before, after) => {
-+	const a = before.match(words) || [];
-+	const b = after.match(words) || [];
-+	let start = 0;
-+	let aEnd = a.length;
-+	let bEnd = b.length;
-+	while (start < aEnd && start < bEnd && a[start] === b[start]) start++;
-+	while (aEnd > start && bEnd > start && a[aEnd - 1] === b[bEnd - 1]) {
-+		aEnd--;
-+		bEnd--;
++const getLength = (runs) => runs.reduce((n, run) => n + run[2], 0);
++/** Align whole tokens in short rewrites. On ties take the first match. No character diff inside the table. */
++const matchWords = (a, b) => {
++	const words = /[\p{L}\p{N}\p{M}_]+|[^]/gu;
++	const x = a.match(words) || [];
++	const y = b.match(words) || [];
++	const width = y.length + 1;
++	const scores = new Uint16Array((x.length + 1) * width);
++	const at = (i, j) => i * width + j;
++	for (let i = x.length - 1; i >= 0; i--) for (let j = y.length - 1; j >= 0; j--) {
++		scores[at(i, j)] = x[i] === y[j] ? scores[at(i + 1, j + 1)] + 1 : Math.max(scores[at(i + 1, j)], scores[at(i, j + 1)]);
 +	}
-+	const width = bEnd - start + 1;
-+	const at = (i, j) => (i - start) * width + j - start;
-+	const most = new Uint32Array((aEnd - start) * width <= 1e6 ? (aEnd - start + 1) * width : 0);
-+	const count = (i, j) => a[i] === b[j] ? 2 * a[i].length : a[i][0] === b[j][0] || a[i].slice(-1) === b[j].slice(-1) ? getCommonEnds(a[i], b[j]).reduce((sum, length) => sum + length) : 0;
-+	if (most.length > 0) for (let i = aEnd - 1; i >= start; i--) for (let j = bEnd - 1; j >= start; j--) most[at(i, j)] = Math.max(most[at(i + 1, j)], most[at(i, j + 1)], most[at(i + 1, j + 1)] + count(i, j));
-+	const stretches = [];
-+	let oldOffset = 0;
-+	let newOffset = 0;
-+	for (let i = 0, j = 0; i < a.length || j < b.length;) {
-+		const isMiddle = i >= start && (i < aEnd || j < bEnd);
-+		const isOldGone = isMiddle && (j === bEnd || i < aEnd && (most.length === 0 || most[at(i, j)] === most[at(i + 1, j)]));
-+		const isNewAdded = isMiddle && !isOldGone && (i === aEnd || most[at(i, j)] === most[at(i, j + 1)]);
-+		if (!isOldGone && !isNewAdded) {
-+			const [atStart, atEnd] = getCommonEnds(a[i], b[j]);
-+			const isGuess = isMiddle && (a[i] === b[j] ? !/[\p{L}\p{N}\ufffc]/u.test(a[i]) : atStart + atEnd < a[i].length && 2 * (atStart + atEnd) < Math.max(a[i].length, b[j].length));
-+			addStretch(stretches, oldOffset, newOffset, atStart, isGuess);
-+			addStretch(stretches, oldOffset + a[i].length - atEnd, newOffset + b[j].length - atEnd, atEnd, isGuess);
++	const runs = [];
++	for (let i = 0, j = 0, oldPos = 0, newPos = 0; i < x.length && j < y.length;) {
++		if (x[i] === y[j]) {
++			addStretch(runs, oldPos, newPos, x[i].length);
++			oldPos += x[i++].length;
++			newPos += y[j++].length;
++		} else if (scores[at(i + 1, j)] >= scores[at(i, j + 1)]) oldPos += x[i++].length;
++		else newPos += y[j++].length;
++	}
++	return runs;
++};
++/** Compare just the ends of each remaining gap with the same surrogate-safe diff used when writing text. */
++const compareText = (before, after, short) => {
++	const matches = short ? matchWords(before, after) : [];
++	const runs = [];
++	let a = 0;
++	let b = 0;
++	matches.push([before.length, after.length, 0]);
++	for (const [i, j, length] of matches) {
++		if (i > a && j > b) {
++			const { index, remove } = (0, lib0_diff.simpleDiff)(before.slice(a, i), after.slice(b, j));
++			const suffix = i - a - index - remove;
++			addStretch(runs, a, b, index);
++			addStretch(runs, i - suffix, j - suffix, suffix);
 +		}
-+		if (!isNewAdded) oldOffset += a[i++].length;
-+		if (!isOldGone) newOffset += b[j++].length;
++		addStretch(runs, i, j, length);
++		a = i + length;
++		b = j + length;
 +	}
-+	return stretches;
-+};
-+/** Adds to the stretches in `kept` what the texts between them have in common; a guess if that is little. */
-+const fillStretches = (before, after, kept) => {
-+	const stretches = [];
-+	let oldEnd = 0;
-+	let newEnd = 0;
-+	for (const [oldOffset, newOffset, length, isGuess] of [...kept, [before.length, after.length, 0]]) {
-+		const common = getCommonStretches(before.slice(oldEnd, oldOffset), after.slice(newEnd, newOffset));
-+		const isNew = getLength(common) < oldOffset - oldEnd && 3 * getLength(common) < Math.max(oldOffset - oldEnd, newOffset - newEnd);
-+		for (const [start, newStart, size, isGuessed] of common) stretches.push([oldEnd + start, newEnd + newStart, size, isGuessed || isNew]);
-+		stretches.push([oldOffset, newOffset, length, isGuess]);
-+		oldEnd = oldOffset + length;
-+		newEnd = newOffset + length;
-+	}
-+	return stretches;
++	return runs;
 +};
 +/** Lists the stretches of a block's text that Yjs kept in a transaction, or null if the block did not have the text `before`. */
 +const getKeptStretches = (blockType, transaction, before) => {
@@ -159,69 +117,89 @@ index c0c4c65..2fb73c7 100644
 +	read(blockType, true, true);
 +	return oldText === before ? stretches : null;
 +};
-+/**
-+* Moves the kept stretches that follow replaced text behind the new text. A space typed in front of another one is saved
-+* behind it, so half of a new sentence would end up behind the space that follows the sentence. `leaning` is an offset
-+* behind text that somebody is replacing letter by letter, or -1.
-+*/
-+const moveBehindNewText = (before, after, kept, leaning) => {
-+	const stretches = kept.flatMap(([oldOffset, newOffset, length]) => {
-+		const size = leaning - oldOffset;
-+		return size > 0 && size < length ? [[oldOffset, newOffset, size], [leaning, newOffset + size, length - size]] : [[oldOffset, newOffset, length]];
-+	});
-+	for (let i = stretches.length - 2; i >= 0; i--) {
-+		const [oldOffset, , length] = stretches[i];
-+		const [nextOldOffset, nextNewOffset] = stretches[i + 1];
-+		const isBehindReplaced = oldOffset === leaning || oldOffset > (i === 0 ? 0 : stretches[i - 1][0] + stretches[i - 1][2]);
-+		if (isBehindReplaced && oldOffset + length === nextOldOffset && before.slice(oldOffset, nextOldOffset) === after.slice(nextNewOffset - length, nextNewOffset)) stretches[i][1] = nextNewOffset - length;
++/** simpleDiff favours the first copy of a repeated character. When a deletion and typing arrive
++* together, align an isolated copy with the unchanged suffix. Never shift a whole word onto a paste. */
++const alignSeparators = (kept, before, after, leaning) => {
++	for (let k = kept.length - 2; k >= 0; k--) {
++		const [a, b, size] = kept[k];
++		const [i, j] = kept[k + 1];
++		const added = b > (k ? kept[k - 1][1] + kept[k - 1][2] : 0);
++		const removed = a > (k ? kept[k - 1][0] + kept[k - 1][2] : 0);
++		if (size === 1 && added && !removed && i > a + 1 && before[i - 1] === before[a]) kept[k][0] = i - 1;
++		const space = before[i - 1] === " ";
++		const followsEdit = size === 1 && removed && (added || space) || space && i - 1 === leaning;
++		if (followsEdit && i === a + size && j > b + size && before[i - 1] === after[j - 1]) {
++			kept[k][2]--;
++			kept[k + 1] = [i - 1, j - 1, kept[k + 1][2] + 1];
++		}
 +	}
-+	return stretches;
 +};
-+/** Lists what two texts have in common when the inline nodes in them are left out, so that a word with a node in it is one word. */
-+const getCommonStretchesAroundNodes = (before, after) => {
-+	const [a, b] = [before, after].map((text) => Array.from(text.matchAll(/[^\ufffc]/g), (match) => match.index));
-+	const stretches = [];
-+	for (const [start, newStart, length, isGuess] of getCommonStretches(before.replaceAll(inlineNodeText, ""), after.replaceAll(inlineNodeText, ""))) for (let i = 0; i < length; i++) addStretch(stretches, a[start + i], b[newStart + i], 1, isGuess);
-+	return stretches;
-+};
-+/**
-+* Lists the stretches of a block's text that are still there after a transaction: the characters that Yjs kept, and
-+* between them what was deleted and written again. When an inline node comes, goes or moves, the library writes the text
-+* around it again and keeps some characters by chance, so then the texts are compared if they have more in common.
-+*/
-+const getStretches = (binding, transaction, block, before, after, leaning) => {
++const getStretches = (binding, transaction, block, before, after, leaning, cursor) => {
 +	let kept = null;
 +	binding.mapping.forEach((node, type) => {
 +		if (node === block) kept = getKeptStretches(type, transaction, before);
 +	});
-+	const stretches = kept === null ? [] : fillStretches(before, after, moveBehindNewText(before, after, kept, leaning));
-+	if (kept !== null && !before.includes(inlineNodeText) && !after.includes(inlineNodeText)) return stretches;
-+	const common = fillStretches(before, after, getCommonStretchesAroundNodes(before, after));
-+	return getLength(common) > getLength(stretches) ? common : stretches;
-+};
-+/** Finds the nearest characters on both sides of an offset that are still there, as [old offset, new offset]; `ends` is the end of the block. */
-+const findNeighbours = (stretches, ends, offset) => {
-+	let left = [0, 0];
-+	for (const [start, newStart, length] of stretches) {
-+		if (start < offset) left = [Math.min(start + length, offset), newStart + Math.min(length, offset - start)];
-+		if (start + length > offset) return [left, [Math.max(start, offset), newStart + Math.max(0, offset - start)]];
++	// Bound the sum of all gap tables by the product of the two block lengths, even for long words.
++	const short = (before.length + 1) * (after.length + 1) <= 16384;
++	const runs = kept === null ? compareText(before, after, short) : [];
++	if (kept) {
++		alignSeparators(kept, before, after, leaning);
++		let a = 0;
++		let b = 0;
++		for (const [i, j, length] of [...kept.filter((run) => run[2]), [before.length, after.length, 0]]) {
++			if (i > a && j > b) {
++				const old = before.slice(a, i);
++				const text = after.slice(b, j);
++				const common = compareText(old, text, short);
++				const count = getLength(common);
++				// Undo may recreate text. Sparse matches can place a cursor between words, but are unsafe to select.
++				const phrase = /\s/.test(old);
++				const similar = count * 2 >= old.length && (phrase || cursor && old.length === text.length);
++				const sameWords = cursor && phrase && old.split(" ").length === text.split(" ").length;
++				if (text.startsWith(old) || count >= 2 && (similar || sameWords)) {
++					for (const [x, y, size] of common) addStretch(runs, a + x, b + y, size);
++				}
++			}
++			addStretch(runs, i, j, length);
++			a = i + length;
++			b = j + length;
++		}
 +	}
-+	return [left, ends];
++	// A moved inline node can cause the entire surrounding text to be recreated.
++	if (!before.includes(inlineNodeText) && !after.includes(inlineNodeText)) return runs;
++	const [a, b] = [before, after].map((text) => Array.from(text.matchAll(/[^\ufffc]/g), (match) => match.index));
++	const plain = compareText(before.replaceAll(inlineNodeText, ""), after.replaceAll(inlineNodeText, ""), short);
++	const score = getLength(plain), keptScore = getLength(runs);
++	// A single extra letter is weak evidence for moving a selection onto new text.
++	if (score < keptScore || (cursor ? score === keptScore : score < b.length && score <= keptScore + 1)) return runs;
++	// Falling back to a character offset can split a surrogate pair.
++	if (2 * score < a.length) return cursor && !/[\ud800-\udfff]/.test(after) ? null : runs;
++	const mapped = [];
++	for (const [i, j, size] of plain) for (let n = 0; n < size; n++) {
++		const x = a[i + n], y = b[j + n];
++		// Include adjacent inline nodes that stayed in place when another one moved.
++		let same = 0;
++		while (before[x - same - 1] === inlineNodeText && after[y - same - 1] === inlineNodeText) same++;
++		addStretch(mapped, x - same, y - same, same + 1);
++	}
++	return mapped;
 +};
-+/**
-+* Recovers a text selection after somebody else's change. A selection keeps the characters in it that are still there,
-+* and nothing that somebody else wrote at its edges; without any it becomes a cursor. A cursor stays behind the
-+* character before it. If that one was replaced it leans on the one after it, so it is behind the new text, also while
-+* that is still being typed; if both are gone it goes to where the text in front of it ends now.
-+*/
++/** Nearest remaining characters on either side as [old offset, new offset]. */
++const neighbours = (block, offset) => {
++	let left = [0, 0];
++	for (const [a, b, length] of block.runs) {
++		if (a < offset) left = [Math.min(a + length, offset), b + Math.min(length, offset - a)];
++		if (a + length > offset) return [left, [Math.max(a, offset), b + Math.max(0, offset - a)]];
++	}
++	return [left, [block.before.length, block.after.length]];
++};
++/** A cursor stays on the left unless the character before it was replaced. Then follow the
++* right neighbour as the replacement is typed. The two ends of a selection face inwards. */
 +const recoverTextSelection = (newDoc, oldDoc, relSel, anchor, head, binding, transaction) => {
 +	const { absAnchor, absHead } = relSel;
-+	if (absAnchor == null || absHead == null) return {
-+		anchor,
-+		head
-+	};
++	if (absAnchor == null || absHead == null) return { anchor, head };
 +	const from = Math.min(absAnchor, absHead);
-+	const wasLeaning = binding.leaning !== null && binding.leaning.doc === oldDoc && binding.leaning.pos === from;
++	const wasLeaning = binding.leaning?.doc === oldDoc && binding.leaning.pos === from;
 +	const blocks = new Map();
 +	const getBlock = ($old) => {
 +		const start = findSameBlock(oldDoc, newDoc, $old.parent);
@@ -230,51 +208,67 @@ index c0c4c65..2fb73c7 100644
 +		const before = getBlockText($old.parent);
 +		const after = getBlockText(block);
 +		if (before.length !== $old.parent.content.size || after.length !== block.content.size) return null;
-+		return {
-+			start,
-+			ends: [before.length, after.length],
-+			stretches: before === after ? [[0, 0, before.length]] : getStretches(binding, transaction, block, before, after, wasLeaning ? from - $old.start() : -1)
-+		};
++		const runs = before === after ? [[0, 0, before.length]] : getStretches(binding, transaction, block, before, after, wasLeaning ? from - $old.start() : -1, absAnchor === absHead);
++		return runs && { start, before, after, runs };
 +	};
-+	/** `side` is -1 for the end of a selection, 1 for its start, and 0 for a cursor. */
 +	const recover = (oldAbs, resolved, side) => {
-+		if (oldAbs < 0 || oldAbs > oldDoc.content.size) return resolved;
 +		const $old = oldDoc.resolve(oldAbs);
 +		const $new = resolved === null ? null : newDoc.resolve(resolved);
-+		const isUnchanged = $new !== null && $old.parentOffset !== 0 && $old.parentOffset === $new.parentOffset && $old.parent.eq($new.parent);
-+		if (!isUnchanged && !blocks.has($old.parent)) blocks.set($old.parent, getBlock($old));
-+		const block = isUnchanged ? null : blocks.get($old.parent);
-+		let pos = resolved;
-+		let leans = wasLeaning;
-+		if (block !== null) {
-+			const [left, right] = findNeighbours(side === 0 ? block.stretches : block.stretches.filter((stretch) => !stretch[3]), block.ends, $old.parentOffset);
-+			leans = right[0] === $old.parentOffset && (wasLeaning || left[0] !== $old.parentOffset);
-+			pos = block.start + (side > 0 || side === 0 && leans ? right : left)[1];
-+		} else if (!isUnchanged) {
-+			leans = false;
-+			pos = recoverMovedPosition(newDoc, oldDoc, oldAbs, resolved);
++		if ($new && $old.parentOffset === $new.parentOffset && $old.parent.eq($new.parent)) {
++			if (wasLeaning && side >= 0) binding.leaning = { doc: newDoc, pos: resolved };
++			return resolved;
 +		}
-+		if (side >= 0) binding.leaning = leans ? {
-+			doc: newDoc,
-+			pos
-+		} : null;
++		if (!blocks.has($old.parent)) blocks.set($old.parent, getBlock($old));
++		const block = blocks.get($old.parent);
++		if (!block) return recoverSelectionEndpoint(newDoc, oldDoc, oldAbs, resolved);
++		const offset = $old.parentOffset;
++		const [left, right] = neighbours(block, offset);
++		const leans = right[0] === offset && (left[0] !== offset || wasLeaning && block.runs.length <= 2);
++		let place = (side > 0 || side === 0 && leans ? right : left)[1];
++		if (side === 0 && left[0] < offset && offset < right[0]) {
++			const gap = block.after.slice(left[1], right[1]);
++			if (/[\s\ufffc]/.test(gap) && !/[\ud800-\udfff]/.test(gap) && !/\p{M}/u.test(gap)) place = Math.min(right[1], Math.max(left[1], offset));
++		}
++		const pos = block.start + place;
++		if (side >= 0) binding.leaning = leans ? { doc: newDoc, pos } : null;
 +		return pos;
 +	};
 +	if (absAnchor !== absHead) {
 +		const way = absAnchor < absHead ? 1 : -1;
-+		const selection = {
-+			anchor: recover(absAnchor, anchor, way),
-+			head: recover(absHead, head, -way)
-+		};
-+		if (selection.anchor === null || selection.head === null || (selection.head - selection.anchor) * way > 0) return selection;
++		const a = recover(absAnchor, anchor, way);
++		const b = recover(absHead, head, -way);
++		const $from = oldDoc.resolve(from);
++		const $to = oldDoc.resolve(Math.max(absAnchor, absHead));
++		const block = blocks.get($from.parent);
++		if (block && $from.sameParent($to)) {
++			const { before, after, start } = block;
++			const lo = $from.parentOffset;
++			const hi = $to.parentOffset;
++			const [left, first] = neighbours(block, lo);
++			const [last, right] = neighbours(block, hi);
++			const was = before.slice(lo, hi);
++			const now = after.slice(left[1], right[1]);
++			// Even a paste over a whole word can leave the first or last few letters in Yjs.
++			const whole = !was.includes(inlineNodeText) && !/[\p{L}\p{M}\p{N}]/u.test((before[lo - 1] || "") + (before[hi] || ""));
++			const { remove, insert } = (0, lib0_diff.simpleDiff)(was, now);
++			const changed = left[0] === lo && right[0] === hi && after.slice(first[1], last[1]) !== was;
++			const fragment = !/\s/u.test(was) && (first[0] > lo || last[0] < hi);
++			const rewrite = remove * 2 > was.length && (first[0] > lo && last[0] < hi || insert.length * 2 > now.length);
++			// The first key may equal the first or last character. Yjs then reports only a deletion.
++			const firstKey = remove && /^.$/u.test(now);
++			const replaced = whole && changed && (firstKey || remove && insert && (fragment || rewrite) || /\p{Extended_Pictographic}/u.test(was));
++			if (last[0] <= first[0] || replaced) {
++				const pos = start + right[1];
++				binding.leaning = { doc: newDoc, pos };
++				return { anchor: pos, head: pos };
++			}
++		}
++		if (a === null || b === null || (b - a) * way > 0) return { anchor: a, head: b };
 +	}
-+	const pos = absAnchor < absHead ? recover(absAnchor, anchor, 0) : recover(absHead, head, 0);
-+	return {
-+		anchor: pos,
-+		head: pos
-+	};
++	const pos = recover(from, absAnchor < absHead ? anchor : head, 0);
++	return { anchor: pos, head: pos };
 +};
-+const recoverMovedPosition = (newDoc, oldDoc, oldAbs, resolved) => {
+ const recoverSelectionEndpoint = (newDoc, oldDoc, oldAbs, resolved) => {
  	if (oldAbs == null || oldAbs < 0 || oldAbs > oldDoc.content.size) return resolved;
  	if (!(resolved === null || oldAbs > 1 && resolved <= 1 || isMisresolvedAfterStructuralChange(oldDoc, newDoc, oldAbs, resolved))) return resolved;
  	const recovered = findAbsolutePositionAfterStructuralChange(oldDoc, newDoc, oldAbs);
@@ -285,19 +279,26 @@ index c0c4c65..2fb73c7 100644
  	if (relSel !== null && relSel.anchor !== null && relSel.head !== null) {
  		if (relSel.type === "all") tr.setSelection(new prosemirror_state.AllSelection(tr.doc));
  		else if (relSel.type === "node") {
-@@ -614,10 +854,7 @@ const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
+@@ -614,10 +859,14 @@ const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
  		} else {
  			let anchor = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.anchor, binding.mapping);
  			let head = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.head, binding.mapping);
 -			if (oldDoc != null) {
++			if (oldDoc != null) try {
++				({anchor, head} = recoverTextSelection(tr.doc, oldDoc, relSel, anchor, head, binding, transaction));
++			} catch {
++				// A failed lookup must not prevent dispatch of the incoming document.
++				binding.leaning = null;
 -				anchor = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absAnchor, anchor);
 -				head = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absHead, head);
 -			}
-+			if (oldDoc != null) ({anchor, head} = recoverTextSelection(tr.doc, oldDoc, relSel, anchor, head, binding, transaction));
++				anchor = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absAnchor, anchor);
++				head = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absHead, head);
++			}
  			if (anchor === null) anchor = head;
  			if (head === null) head = anchor;
  			if (anchor !== null && head !== null) tr.setSelection(prosemirror_state.TextSelection.between(tr.doc.resolve(anchor), tr.doc.resolve(head)));
-@@ -1246,6 +1483,7 @@ var ProsemirrorBinding = class {
+@@ -1246,6 +1495,7 @@ var ProsemirrorBinding = class {
  		this.mux = (0, lib0_mutex.createMutex)();
  		this.isOMark = /* @__PURE__ */ new Map();
  		this.beforeTransactionSelection = null;
@@ -305,7 +306,7 @@ index c0c4c65..2fb73c7 100644
  		this._domSelectionInView = null;
  		this._invalidContentError = null;
  		this.projectionError = null;
-@@ -1462,7 +1700,7 @@ var ProsemirrorBinding = class {
+@@ -1462,7 +1712,7 @@ var ProsemirrorBinding = class {
  			transaction.changedParentTypes.forEach(delType);
  			let tr = replaceChangedChildren(this._tr, this.createDocumentContent());
  			newError = this.updateInvalidContentError();
@@ -315,19 +316,14 @@ index c0c4c65..2fb73c7 100644
  				isChangeOrigin: true,
  				isUndoRedoOperation
 diff --git a/dist/index.js b/dist/index.js
-index 186b363..f70ed54 100644
+index 186b363..df29f64 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -561,13 +561,253 @@ const isMisresolvedAfterStructuralChange = (oldDoc, newDoc, oldAbs, resolvedAbs)
+@@ -561,13 +561,258 @@ const isMisresolvedAfterStructuralChange = (oldDoc, newDoc, oldAbs, resolvedAbs)
  };
  //#endregion
  //#region src/lib/utils/positions/restoreRelativeSelection.ts
--const recoverSelectionEndpoint = (newDoc, oldDoc, oldAbs, resolved) => {
-+/**
-+* Finds where the content of a textblock starts in the new document: by its unique `id` whatever type it has now, or
-+* without one by its type and attrs, if they tell it apart from every other block. Returns null if they don't, or if
-+* another block has its old text now: then the blocks moved and the attrs stayed with the place.
-+*/
++/** Require a unique block. Defer possible moves to the original lookup. */
 +const findSameBlock = (oldDoc, newDoc, block) => {
 +	if (!block.isTextblock || !hasDistinctiveAttrs(block)) return null;
 +	const text = block.textContent;
@@ -341,10 +337,7 @@ index 186b363..f70ed54 100644
 +			else if (text !== "" && node.textContent === text) othersWithText++;
 +			return false;
 +		});
-+		return {
-+			starts,
-+			othersWithText
-+		};
++		return { starts, othersWithText };
 +	};
 +	const before = lookIn(oldDoc);
 +	const after = lookIn(newDoc);
@@ -353,79 +346,55 @@ index 186b363..f70ed54 100644
 +/** Stands for an inline node that is not text, so that every offset in a block is an offset in its text. */
 +const inlineNodeText = "\ufffc";
 +const getBlockText = (block) => block.textBetween(0, block.content.size, null, inlineNodeText);
-+/** Adds a stretch that an old and a new text have in common, as [old offset, new offset, length, is it a guess]. */
-+const addStretch = (stretches, oldOffset, newOffset, length, isGuess = false) => {
-+	const last = stretches[stretches.length - 1];
-+	if (last && last[0] + last[2] === oldOffset && last[1] + last[2] === newOffset) {
-+		last[2] += length;
-+		last[3] = last[3] && isGuess;
-+	} else if (length > 0) stretches.push([oldOffset, newOffset, length, isGuess]);
++/** Runs of matching text as [old offset, new offset, length]. */
++const addStretch = (runs, a, b, length) => {
++	if (!length) return;
++	const last = runs[runs.length - 1];
++	if (last && last[0] + last[2] === a && last[1] + last[2] === b) last[2] += length;
++	else runs.push([a, b, length]);
 +};
-+const getLength = (stretches) => stretches.reduce((sum, stretch) => sum + stretch[2], 0);
-+const words = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|[\p{L}\p{M}\p{N}_]+|[^]/gu;
-+/** Counts the letters that two words have in common at the start, and after those at the end. */
-+const getCommonEnds = (a, b) => {
-+	const length = Math.min(a.length, b.length);
-+	let start = 0;
-+	let end = 0;
-+	while (start < length && a[start] === b[start]) start++;
-+	if (start < length && /[\ud800-\udbff]/.test(a[start - 1])) start--;
-+	while (end < length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
-+	if (end > 0 && /[\udc00-\udfff]/.test(a[a.length - end])) end--;
-+	return [start, end];
-+};
-+/**
-+* Lists what two texts have in common: as many letters as possible in the same words, and at the ends of changed ones.
-+* A space or a full stop between other words, or less than half of a word, is a guess.
-+*/
-+const getCommonStretches = (before, after) => {
-+	const a = before.match(words) || [];
-+	const b = after.match(words) || [];
-+	let start = 0;
-+	let aEnd = a.length;
-+	let bEnd = b.length;
-+	while (start < aEnd && start < bEnd && a[start] === b[start]) start++;
-+	while (aEnd > start && bEnd > start && a[aEnd - 1] === b[bEnd - 1]) {
-+		aEnd--;
-+		bEnd--;
++const getLength = (runs) => runs.reduce((n, run) => n + run[2], 0);
++/** Align whole tokens in short rewrites. On ties take the first match. No character diff inside the table. */
++const matchWords = (a, b) => {
++	const words = /[\p{L}\p{N}\p{M}_]+|[^]/gu;
++	const x = a.match(words) || [];
++	const y = b.match(words) || [];
++	const width = y.length + 1;
++	const scores = new Uint16Array((x.length + 1) * width);
++	const at = (i, j) => i * width + j;
++	for (let i = x.length - 1; i >= 0; i--) for (let j = y.length - 1; j >= 0; j--) {
++		scores[at(i, j)] = x[i] === y[j] ? scores[at(i + 1, j + 1)] + 1 : Math.max(scores[at(i + 1, j)], scores[at(i, j + 1)]);
 +	}
-+	const width = bEnd - start + 1;
-+	const at = (i, j) => (i - start) * width + j - start;
-+	const most = new Uint32Array((aEnd - start) * width <= 1e6 ? (aEnd - start + 1) * width : 0);
-+	const count = (i, j) => a[i] === b[j] ? 2 * a[i].length : a[i][0] === b[j][0] || a[i].slice(-1) === b[j].slice(-1) ? getCommonEnds(a[i], b[j]).reduce((sum, length) => sum + length) : 0;
-+	if (most.length > 0) for (let i = aEnd - 1; i >= start; i--) for (let j = bEnd - 1; j >= start; j--) most[at(i, j)] = Math.max(most[at(i + 1, j)], most[at(i, j + 1)], most[at(i + 1, j + 1)] + count(i, j));
-+	const stretches = [];
-+	let oldOffset = 0;
-+	let newOffset = 0;
-+	for (let i = 0, j = 0; i < a.length || j < b.length;) {
-+		const isMiddle = i >= start && (i < aEnd || j < bEnd);
-+		const isOldGone = isMiddle && (j === bEnd || i < aEnd && (most.length === 0 || most[at(i, j)] === most[at(i + 1, j)]));
-+		const isNewAdded = isMiddle && !isOldGone && (i === aEnd || most[at(i, j)] === most[at(i, j + 1)]);
-+		if (!isOldGone && !isNewAdded) {
-+			const [atStart, atEnd] = getCommonEnds(a[i], b[j]);
-+			const isGuess = isMiddle && (a[i] === b[j] ? !/[\p{L}\p{N}\ufffc]/u.test(a[i]) : atStart + atEnd < a[i].length && 2 * (atStart + atEnd) < Math.max(a[i].length, b[j].length));
-+			addStretch(stretches, oldOffset, newOffset, atStart, isGuess);
-+			addStretch(stretches, oldOffset + a[i].length - atEnd, newOffset + b[j].length - atEnd, atEnd, isGuess);
++	const runs = [];
++	for (let i = 0, j = 0, oldPos = 0, newPos = 0; i < x.length && j < y.length;) {
++		if (x[i] === y[j]) {
++			addStretch(runs, oldPos, newPos, x[i].length);
++			oldPos += x[i++].length;
++			newPos += y[j++].length;
++		} else if (scores[at(i + 1, j)] >= scores[at(i, j + 1)]) oldPos += x[i++].length;
++		else newPos += y[j++].length;
++	}
++	return runs;
++};
++/** Compare just the ends of each remaining gap with the same surrogate-safe diff used when writing text. */
++const compareText = (before, after, short) => {
++	const matches = short ? matchWords(before, after) : [];
++	const runs = [];
++	let a = 0;
++	let b = 0;
++	matches.push([before.length, after.length, 0]);
++	for (const [i, j, length] of matches) {
++		if (i > a && j > b) {
++			const { index, remove } = simpleDiff(before.slice(a, i), after.slice(b, j));
++			const suffix = i - a - index - remove;
++			addStretch(runs, a, b, index);
++			addStretch(runs, i - suffix, j - suffix, suffix);
 +		}
-+		if (!isNewAdded) oldOffset += a[i++].length;
-+		if (!isOldGone) newOffset += b[j++].length;
++		addStretch(runs, i, j, length);
++		a = i + length;
++		b = j + length;
 +	}
-+	return stretches;
-+};
-+/** Adds to the stretches in `kept` what the texts between them have in common; a guess if that is little. */
-+const fillStretches = (before, after, kept) => {
-+	const stretches = [];
-+	let oldEnd = 0;
-+	let newEnd = 0;
-+	for (const [oldOffset, newOffset, length, isGuess] of [...kept, [before.length, after.length, 0]]) {
-+		const common = getCommonStretches(before.slice(oldEnd, oldOffset), after.slice(newEnd, newOffset));
-+		const isNew = getLength(common) < oldOffset - oldEnd && 3 * getLength(common) < Math.max(oldOffset - oldEnd, newOffset - newEnd);
-+		for (const [start, newStart, size, isGuessed] of common) stretches.push([oldEnd + start, newEnd + newStart, size, isGuessed || isNew]);
-+		stretches.push([oldOffset, newOffset, length, isGuess]);
-+		oldEnd = oldOffset + length;
-+		newEnd = newOffset + length;
-+	}
-+	return stretches;
++	return runs;
 +};
 +/** Lists the stretches of a block's text that Yjs kept in a transaction, or null if the block did not have the text `before`. */
 +const getKeptStretches = (blockType, transaction, before) => {
@@ -448,69 +417,89 @@ index 186b363..f70ed54 100644
 +	read(blockType, true, true);
 +	return oldText === before ? stretches : null;
 +};
-+/**
-+* Moves the kept stretches that follow replaced text behind the new text. A space typed in front of another one is saved
-+* behind it, so half of a new sentence would end up behind the space that follows the sentence. `leaning` is an offset
-+* behind text that somebody is replacing letter by letter, or -1.
-+*/
-+const moveBehindNewText = (before, after, kept, leaning) => {
-+	const stretches = kept.flatMap(([oldOffset, newOffset, length]) => {
-+		const size = leaning - oldOffset;
-+		return size > 0 && size < length ? [[oldOffset, newOffset, size], [leaning, newOffset + size, length - size]] : [[oldOffset, newOffset, length]];
-+	});
-+	for (let i = stretches.length - 2; i >= 0; i--) {
-+		const [oldOffset, , length] = stretches[i];
-+		const [nextOldOffset, nextNewOffset] = stretches[i + 1];
-+		const isBehindReplaced = oldOffset === leaning || oldOffset > (i === 0 ? 0 : stretches[i - 1][0] + stretches[i - 1][2]);
-+		if (isBehindReplaced && oldOffset + length === nextOldOffset && before.slice(oldOffset, nextOldOffset) === after.slice(nextNewOffset - length, nextNewOffset)) stretches[i][1] = nextNewOffset - length;
++/** simpleDiff favours the first copy of a repeated character. When a deletion and typing arrive
++* together, align an isolated copy with the unchanged suffix. Never shift a whole word onto a paste. */
++const alignSeparators = (kept, before, after, leaning) => {
++	for (let k = kept.length - 2; k >= 0; k--) {
++		const [a, b, size] = kept[k];
++		const [i, j] = kept[k + 1];
++		const added = b > (k ? kept[k - 1][1] + kept[k - 1][2] : 0);
++		const removed = a > (k ? kept[k - 1][0] + kept[k - 1][2] : 0);
++		if (size === 1 && added && !removed && i > a + 1 && before[i - 1] === before[a]) kept[k][0] = i - 1;
++		const space = before[i - 1] === " ";
++		const followsEdit = size === 1 && removed && (added || space) || space && i - 1 === leaning;
++		if (followsEdit && i === a + size && j > b + size && before[i - 1] === after[j - 1]) {
++			kept[k][2]--;
++			kept[k + 1] = [i - 1, j - 1, kept[k + 1][2] + 1];
++		}
 +	}
-+	return stretches;
 +};
-+/** Lists what two texts have in common when the inline nodes in them are left out, so that a word with a node in it is one word. */
-+const getCommonStretchesAroundNodes = (before, after) => {
-+	const [a, b] = [before, after].map((text) => Array.from(text.matchAll(/[^\ufffc]/g), (match) => match.index));
-+	const stretches = [];
-+	for (const [start, newStart, length, isGuess] of getCommonStretches(before.replaceAll(inlineNodeText, ""), after.replaceAll(inlineNodeText, ""))) for (let i = 0; i < length; i++) addStretch(stretches, a[start + i], b[newStart + i], 1, isGuess);
-+	return stretches;
-+};
-+/**
-+* Lists the stretches of a block's text that are still there after a transaction: the characters that Yjs kept, and
-+* between them what was deleted and written again. When an inline node comes, goes or moves, the library writes the text
-+* around it again and keeps some characters by chance, so then the texts are compared if they have more in common.
-+*/
-+const getStretches = (binding, transaction, block, before, after, leaning) => {
++const getStretches = (binding, transaction, block, before, after, leaning, cursor) => {
 +	let kept = null;
 +	binding.mapping.forEach((node, type) => {
 +		if (node === block) kept = getKeptStretches(type, transaction, before);
 +	});
-+	const stretches = kept === null ? [] : fillStretches(before, after, moveBehindNewText(before, after, kept, leaning));
-+	if (kept !== null && !before.includes(inlineNodeText) && !after.includes(inlineNodeText)) return stretches;
-+	const common = fillStretches(before, after, getCommonStretchesAroundNodes(before, after));
-+	return getLength(common) > getLength(stretches) ? common : stretches;
-+};
-+/** Finds the nearest characters on both sides of an offset that are still there, as [old offset, new offset]; `ends` is the end of the block. */
-+const findNeighbours = (stretches, ends, offset) => {
-+	let left = [0, 0];
-+	for (const [start, newStart, length] of stretches) {
-+		if (start < offset) left = [Math.min(start + length, offset), newStart + Math.min(length, offset - start)];
-+		if (start + length > offset) return [left, [Math.max(start, offset), newStart + Math.max(0, offset - start)]];
++	// Bound the sum of all gap tables by the product of the two block lengths, even for long words.
++	const short = (before.length + 1) * (after.length + 1) <= 16384;
++	const runs = kept === null ? compareText(before, after, short) : [];
++	if (kept) {
++		alignSeparators(kept, before, after, leaning);
++		let a = 0;
++		let b = 0;
++		for (const [i, j, length] of [...kept.filter((run) => run[2]), [before.length, after.length, 0]]) {
++			if (i > a && j > b) {
++				const old = before.slice(a, i);
++				const text = after.slice(b, j);
++				const common = compareText(old, text, short);
++				const count = getLength(common);
++				// Undo may recreate text. Sparse matches can place a cursor between words, but are unsafe to select.
++				const phrase = /\s/.test(old);
++				const similar = count * 2 >= old.length && (phrase || cursor && old.length === text.length);
++				const sameWords = cursor && phrase && old.split(" ").length === text.split(" ").length;
++				if (text.startsWith(old) || count >= 2 && (similar || sameWords)) {
++					for (const [x, y, size] of common) addStretch(runs, a + x, b + y, size);
++				}
++			}
++			addStretch(runs, i, j, length);
++			a = i + length;
++			b = j + length;
++		}
 +	}
-+	return [left, ends];
++	// A moved inline node can cause the entire surrounding text to be recreated.
++	if (!before.includes(inlineNodeText) && !after.includes(inlineNodeText)) return runs;
++	const [a, b] = [before, after].map((text) => Array.from(text.matchAll(/[^\ufffc]/g), (match) => match.index));
++	const plain = compareText(before.replaceAll(inlineNodeText, ""), after.replaceAll(inlineNodeText, ""), short);
++	const score = getLength(plain), keptScore = getLength(runs);
++	// A single extra letter is weak evidence for moving a selection onto new text.
++	if (score < keptScore || (cursor ? score === keptScore : score < b.length && score <= keptScore + 1)) return runs;
++	// Falling back to a character offset can split a surrogate pair.
++	if (2 * score < a.length) return cursor && !/[\ud800-\udfff]/.test(after) ? null : runs;
++	const mapped = [];
++	for (const [i, j, size] of plain) for (let n = 0; n < size; n++) {
++		const x = a[i + n], y = b[j + n];
++		// Include adjacent inline nodes that stayed in place when another one moved.
++		let same = 0;
++		while (before[x - same - 1] === inlineNodeText && after[y - same - 1] === inlineNodeText) same++;
++		addStretch(mapped, x - same, y - same, same + 1);
++	}
++	return mapped;
 +};
-+/**
-+* Recovers a text selection after somebody else's change. A selection keeps the characters in it that are still there,
-+* and nothing that somebody else wrote at its edges; without any it becomes a cursor. A cursor stays behind the
-+* character before it. If that one was replaced it leans on the one after it, so it is behind the new text, also while
-+* that is still being typed; if both are gone it goes to where the text in front of it ends now.
-+*/
++/** Nearest remaining characters on either side as [old offset, new offset]. */
++const neighbours = (block, offset) => {
++	let left = [0, 0];
++	for (const [a, b, length] of block.runs) {
++		if (a < offset) left = [Math.min(a + length, offset), b + Math.min(length, offset - a)];
++		if (a + length > offset) return [left, [Math.max(a, offset), b + Math.max(0, offset - a)]];
++	}
++	return [left, [block.before.length, block.after.length]];
++};
++/** A cursor stays on the left unless the character before it was replaced. Then follow the
++* right neighbour as the replacement is typed. The two ends of a selection face inwards. */
 +const recoverTextSelection = (newDoc, oldDoc, relSel, anchor, head, binding, transaction) => {
 +	const { absAnchor, absHead } = relSel;
-+	if (absAnchor == null || absHead == null) return {
-+		anchor,
-+		head
-+	};
++	if (absAnchor == null || absHead == null) return { anchor, head };
 +	const from = Math.min(absAnchor, absHead);
-+	const wasLeaning = binding.leaning !== null && binding.leaning.doc === oldDoc && binding.leaning.pos === from;
++	const wasLeaning = binding.leaning?.doc === oldDoc && binding.leaning.pos === from;
 +	const blocks = new Map();
 +	const getBlock = ($old) => {
 +		const start = findSameBlock(oldDoc, newDoc, $old.parent);
@@ -519,51 +508,67 @@ index 186b363..f70ed54 100644
 +		const before = getBlockText($old.parent);
 +		const after = getBlockText(block);
 +		if (before.length !== $old.parent.content.size || after.length !== block.content.size) return null;
-+		return {
-+			start,
-+			ends: [before.length, after.length],
-+			stretches: before === after ? [[0, 0, before.length]] : getStretches(binding, transaction, block, before, after, wasLeaning ? from - $old.start() : -1)
-+		};
++		const runs = before === after ? [[0, 0, before.length]] : getStretches(binding, transaction, block, before, after, wasLeaning ? from - $old.start() : -1, absAnchor === absHead);
++		return runs && { start, before, after, runs };
 +	};
-+	/** `side` is -1 for the end of a selection, 1 for its start, and 0 for a cursor. */
 +	const recover = (oldAbs, resolved, side) => {
-+		if (oldAbs < 0 || oldAbs > oldDoc.content.size) return resolved;
 +		const $old = oldDoc.resolve(oldAbs);
 +		const $new = resolved === null ? null : newDoc.resolve(resolved);
-+		const isUnchanged = $new !== null && $old.parentOffset !== 0 && $old.parentOffset === $new.parentOffset && $old.parent.eq($new.parent);
-+		if (!isUnchanged && !blocks.has($old.parent)) blocks.set($old.parent, getBlock($old));
-+		const block = isUnchanged ? null : blocks.get($old.parent);
-+		let pos = resolved;
-+		let leans = wasLeaning;
-+		if (block !== null) {
-+			const [left, right] = findNeighbours(side === 0 ? block.stretches : block.stretches.filter((stretch) => !stretch[3]), block.ends, $old.parentOffset);
-+			leans = right[0] === $old.parentOffset && (wasLeaning || left[0] !== $old.parentOffset);
-+			pos = block.start + (side > 0 || side === 0 && leans ? right : left)[1];
-+		} else if (!isUnchanged) {
-+			leans = false;
-+			pos = recoverMovedPosition(newDoc, oldDoc, oldAbs, resolved);
++		if ($new && $old.parentOffset === $new.parentOffset && $old.parent.eq($new.parent)) {
++			if (wasLeaning && side >= 0) binding.leaning = { doc: newDoc, pos: resolved };
++			return resolved;
 +		}
-+		if (side >= 0) binding.leaning = leans ? {
-+			doc: newDoc,
-+			pos
-+		} : null;
++		if (!blocks.has($old.parent)) blocks.set($old.parent, getBlock($old));
++		const block = blocks.get($old.parent);
++		if (!block) return recoverSelectionEndpoint(newDoc, oldDoc, oldAbs, resolved);
++		const offset = $old.parentOffset;
++		const [left, right] = neighbours(block, offset);
++		const leans = right[0] === offset && (left[0] !== offset || wasLeaning && block.runs.length <= 2);
++		let place = (side > 0 || side === 0 && leans ? right : left)[1];
++		if (side === 0 && left[0] < offset && offset < right[0]) {
++			const gap = block.after.slice(left[1], right[1]);
++			if (/[\s\ufffc]/.test(gap) && !/[\ud800-\udfff]/.test(gap) && !/\p{M}/u.test(gap)) place = Math.min(right[1], Math.max(left[1], offset));
++		}
++		const pos = block.start + place;
++		if (side >= 0) binding.leaning = leans ? { doc: newDoc, pos } : null;
 +		return pos;
 +	};
 +	if (absAnchor !== absHead) {
 +		const way = absAnchor < absHead ? 1 : -1;
-+		const selection = {
-+			anchor: recover(absAnchor, anchor, way),
-+			head: recover(absHead, head, -way)
-+		};
-+		if (selection.anchor === null || selection.head === null || (selection.head - selection.anchor) * way > 0) return selection;
++		const a = recover(absAnchor, anchor, way);
++		const b = recover(absHead, head, -way);
++		const $from = oldDoc.resolve(from);
++		const $to = oldDoc.resolve(Math.max(absAnchor, absHead));
++		const block = blocks.get($from.parent);
++		if (block && $from.sameParent($to)) {
++			const { before, after, start } = block;
++			const lo = $from.parentOffset;
++			const hi = $to.parentOffset;
++			const [left, first] = neighbours(block, lo);
++			const [last, right] = neighbours(block, hi);
++			const was = before.slice(lo, hi);
++			const now = after.slice(left[1], right[1]);
++			// Even a paste over a whole word can leave the first or last few letters in Yjs.
++			const whole = !was.includes(inlineNodeText) && !/[\p{L}\p{M}\p{N}]/u.test((before[lo - 1] || "") + (before[hi] || ""));
++			const { remove, insert } = simpleDiff(was, now);
++			const changed = left[0] === lo && right[0] === hi && after.slice(first[1], last[1]) !== was;
++			const fragment = !/\s/u.test(was) && (first[0] > lo || last[0] < hi);
++			const rewrite = remove * 2 > was.length && (first[0] > lo && last[0] < hi || insert.length * 2 > now.length);
++			// The first key may equal the first or last character. Yjs then reports only a deletion.
++			const firstKey = remove && /^.$/u.test(now);
++			const replaced = whole && changed && (firstKey || remove && insert && (fragment || rewrite) || /\p{Extended_Pictographic}/u.test(was));
++			if (last[0] <= first[0] || replaced) {
++				const pos = start + right[1];
++				binding.leaning = { doc: newDoc, pos };
++				return { anchor: pos, head: pos };
++			}
++		}
++		if (a === null || b === null || (b - a) * way > 0) return { anchor: a, head: b };
 +	}
-+	const pos = absAnchor < absHead ? recover(absAnchor, anchor, 0) : recover(absHead, head, 0);
-+	return {
-+		anchor: pos,
-+		head: pos
-+	};
++	const pos = recover(from, absAnchor < absHead ? anchor : head, 0);
++	return { anchor: pos, head: pos };
 +};
-+const recoverMovedPosition = (newDoc, oldDoc, oldAbs, resolved) => {
+ const recoverSelectionEndpoint = (newDoc, oldDoc, oldAbs, resolved) => {
  	if (oldAbs == null || oldAbs < 0 || oldAbs > oldDoc.content.size) return resolved;
  	if (!(resolved === null || oldAbs > 1 && resolved <= 1 || isMisresolvedAfterStructuralChange(oldDoc, newDoc, oldAbs, resolved))) return resolved;
  	const recovered = findAbsolutePositionAfterStructuralChange(oldDoc, newDoc, oldAbs);
@@ -574,19 +579,26 @@ index 186b363..f70ed54 100644
  	if (relSel !== null && relSel.anchor !== null && relSel.head !== null) {
  		if (relSel.type === "all") tr.setSelection(new AllSelection(tr.doc));
  		else if (relSel.type === "node") {
-@@ -581,10 +821,7 @@ const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
+@@ -581,10 +826,14 @@ const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
  		} else {
  			let anchor = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.anchor, binding.mapping);
  			let head = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.head, binding.mapping);
 -			if (oldDoc != null) {
++			if (oldDoc != null) try {
++				({anchor, head} = recoverTextSelection(tr.doc, oldDoc, relSel, anchor, head, binding, transaction));
++			} catch {
++				// A failed lookup must not prevent dispatch of the incoming document.
++				binding.leaning = null;
 -				anchor = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absAnchor, anchor);
 -				head = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absHead, head);
 -			}
-+			if (oldDoc != null) ({anchor, head} = recoverTextSelection(tr.doc, oldDoc, relSel, anchor, head, binding, transaction));
++				anchor = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absAnchor, anchor);
++				head = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absHead, head);
++			}
  			if (anchor === null) anchor = head;
  			if (head === null) head = anchor;
  			if (anchor !== null && head !== null) tr.setSelection(TextSelection.between(tr.doc.resolve(anchor), tr.doc.resolve(head)));
-@@ -1213,6 +1450,7 @@ var ProsemirrorBinding = class {
+@@ -1213,6 +1462,7 @@ var ProsemirrorBinding = class {
  		this.mux = createMutex();
  		this.isOMark = /* @__PURE__ */ new Map();
  		this.beforeTransactionSelection = null;
@@ -594,7 +606,7 @@ index 186b363..f70ed54 100644
  		this._domSelectionInView = null;
  		this._invalidContentError = null;
  		this.projectionError = null;
-@@ -1429,7 +1667,7 @@ var ProsemirrorBinding = class {
+@@ -1429,7 +1679,7 @@ var ProsemirrorBinding = class {
  			transaction.changedParentTypes.forEach(delType);
  			let tr = replaceChangedChildren(this._tr, this.createDocumentContent());
  			newError = this.updateInvalidContentError();

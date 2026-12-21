@@ -14,7 +14,7 @@
 //   Next.js router instead of opening a new tab (priority 1100, ahead of
 //   TipTap Link's priority 1000).
 
-import { Extension, type AnyExtension } from '@tiptap/core';
+import { Extension, InputRule, type AnyExtension, type Node as TiptapNode } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { parseInternalDocumentHref } from './wiki-link';
 
@@ -28,15 +28,29 @@ export function stripInheritedHeadingShortcuts(starterKit: AnyExtension): AnyExt
   return (starterKit as Extension).extend({
     addExtensions() {
       const parent = this.parent?.() ?? [];
-      return parent.map((child) =>
-        child.name === 'heading'
-          ? (child as AnyExtension & { extend: (config: { addKeyboardShortcuts: () => Record<string, never> }) => AnyExtension }).extend({
-            addKeyboardShortcuts() {
-              return {};
-            },
-          })
-          : child,
-      );
+      return parent.map((child) => {
+        if (child.name !== 'heading' && child.name !== 'codeBlock') return child;
+        return (child as TiptapNode).extend({
+          ...(child.name === 'heading' ? { addKeyboardShortcuts: () => ({}) } : {}),
+          // These input rules replace the block's attributes. Keep its identity in the
+          // same transaction, before UniqueID assigns a new one and other cursors lose it.
+          addInputRules() {
+            return (this.parent?.() ?? []).map((rule) => new InputRule({
+              find: rule.find,
+              undoable: rule.undoable,
+              handler: (props) => {
+                const { range, state } = props;
+                const id = state.doc.resolve(range.from).parent.attrs.id;
+                const result = rule.handler(props);
+                if (result === null || !id) return result;
+                const { tr } = state;
+                const start = tr.doc.resolve(range.from);
+                if (start.parent.type === this.type && !start.parent.attrs.id) tr.setNodeAttribute(start.before(), 'id', id);
+              },
+            }));
+          },
+        });
+      });
     },
   });
 }
