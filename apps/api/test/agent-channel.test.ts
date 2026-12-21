@@ -3243,7 +3243,7 @@ async function privateAuthorityFixture(run: (roomId: string, messageId: string) 
   const roomId = crypto.randomUUID();
   const messageId = crypto.randomUUID();
   await db.insert(spaces).values({ id: roomId, org_id: orgId, name: 'authority-private', type: 'private', created_by: humanUserId });
-  await db.insert(spaceMembers).values({ id: crypto.randomUUID(), space_id: roomId, user_id: agentUserId });
+  await db.insert(spaceMembers).values([agentUserId, humanUserId].map((userId) => ({ id: crypto.randomUUID(), space_id: roomId, user_id: userId })));
   await db.insert(messages).values({ id: messageId, org_id: orgId, space_id: roomId, user_id: humanUserId, content: 'private authority sentinel' });
   try { await run(roomId, messageId); } finally {
     await db.delete(agentChannelDeliveryAttempts).where(eq(agentChannelDeliveryAttempts.agent_employee_id, employeeId));
@@ -3415,7 +3415,7 @@ test('room authority: canonical task assignment rechecks restricted visibility a
   const taskId = crypto.randomUUID();
   await db.insert(tasks).values({ id: taskId, org_id: orgId, project_id: projectId, number: recoveryTaskNumber++, title: 'restricted authority', created_by: humanUserId,
     assignee_id: agentUserId, metadata: { visibility: 'restricted' } });
-  const event = (await publishAgentChannelEvent({ orgId, employeeId, kind: 'task.assigned', sourceKind: 'task', sourceId: taskId, idempotencyKey: crypto.randomUUID() })).event!;
+  const event = (await publishAgentChannelEvent({ orgId, employeeId, kind: 'task.assigned', sourceKind: 'task', sourceId: taskId, actorUserId: humanUserId, idempotencyKey: crypto.randomUUID() })).event!;
   try {
     assert.equal(await authorityAllowed(event.id), true);
     await db.update(tasks).set({ assignee_id: null }).where(eq(tasks.id, taskId));
@@ -3517,7 +3517,6 @@ test('approval continuation: actual targetless publisher preserves a second appr
 
 test('approval continuation: actual private ancestry remains revocable after a second approval', async () => {
   await privateAuthorityFixture(async (roomId, messageId) => {
-    await db.insert(spaceMembers).values({ id: crypto.randomUUID(), space_id: roomId, user_id: humanUserId });
     const event = await publishActualApprovedContinuationPair(messageId);
     assert.equal(await authorityAllowed(event.id), true);
     await acceptAutonomousEvent(event.id);
@@ -3540,7 +3539,7 @@ test('a pre-upgrade assignment retry reuses its event and loses pickup authority
   await db.insert(tasks).values({ id: taskId, org_id: orgId, project_id: projectId,
     number: recoveryTaskNumber++, title: 'Legacy assignment', assignee_id: agentUserId, created_by: humanUserId });
   const { event } = await publishAgentChannelEvent({
-    orgId, employeeId, kind: 'task.assigned', sourceKind: 'task', sourceId: taskId,
+    orgId, employeeId, kind: 'task.assigned', sourceKind: 'task', sourceId: taskId, actorUserId: humanUserId,
     idempotencyKey: `task:${taskId}:assigned:${employeeId}`,
     payload: { task_id: taskId, pending_action_id: actionId },
   });
@@ -3662,13 +3661,13 @@ async function documentReplyFixture(t: TestContext) {
     await db.execute(sql`DELETE FROM drives WHERE id = ${driveId}`);
   });
   await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
-    VALUES (${crypto.randomUUID()}, ${orgId}, ${driveId}, 'user', ${agentUserId}, 'full')`);
+    VALUES (${crypto.randomUUID()}, ${orgId}, ${driveId}, 'user', ${agentUserId}, 'full'), (${crypto.randomUUID()}, ${orgId}, ${driveId}, 'user', ${humanUserId}, 'full')`);
   await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, content_json, created_by)
     VALUES (${docId}, ${orgId}, ${driveId}, 'Policy', '{"type":"doc","content":[{"type":"paragraph"}]}', ${humanUserId})`);
   await db.execute(sql`INSERT INTO document_comments (id, org_id, document_id, body_json, body_text, author_user_id)
     VALUES (${commentId}, ${orgId}, ${docId}, '{}', 'Please reply', ${humanUserId})`);
   const { event: docEvent } = await publishAgentChannelEvent({
-    orgId, employeeId, kind: 'document.commented', sourceKind: 'document_comment', sourceId: commentId,
+    orgId, employeeId, kind: 'document.commented', sourceKind: 'document_comment', sourceId: commentId, actorUserId: humanUserId,
     idempotencyKey: commentId, payload: { document_id: docId, comment_id: commentId },
   });
   assert.ok(docEvent);

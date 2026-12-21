@@ -4,7 +4,7 @@ import { saveAgentMentions, type AgentMentionResult } from './native-mentions.js
 import { tasks, taskActivity, projects, taskRelationships } from '@deft/db/schema';
 import { reserveTaskNumberRange } from './task-numbering.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
-import { currentAgentChannelEventAuthoritySql } from './agent-channel-authority.js';
+import { agentMayActOnEventSql } from './agent-channel-authority.js';
 import { isTaskPriority, taskPriorityError, type TaskPriority } from './task-priority.js';
 import {
   readTaskAssignmentRevisionId,
@@ -305,7 +305,7 @@ export async function createTaskBundle(params: TaskBundleCreateParams): Promise<
         sql`exists (select 1 from agent_channel_events source_event
           where source_event.id = ${params.sourceChannelEventId} and source_event.org_id = ${params.orgId}
             and source_event.agent_employee_id = ${params.actingAgentEmployeeId ?? null}
-            and ${currentAgentChannelEventAuthoritySql(sql`source_event.id`)})`,
+            and ${agentMayActOnEventSql(sql`source_event.id`)})`,
       )).returning({ id: tasks.id });
       if (!authorized) throw new Error('task_create: source is no longer accessible');
     }

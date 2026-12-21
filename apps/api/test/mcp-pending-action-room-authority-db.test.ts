@@ -68,8 +68,8 @@ before(async () => withClient(async client => {
   await client.query("INSERT INTO projects(id,org_id,name,prefix) VALUES ($1,$2,'Source project','SRC'),($3,$2,'Other project','OTHER')",[projectId,orgId,outsideProjectId]);
   await client.query("INSERT INTO tasks(id,org_id,project_id,number,title,description,created_by,assignee_id,metadata) VALUES ($1,$2,$3,1,$4,$4,$5,$6,'{\"visibility\":\"restricted\"}')",
     [taskId,orgId,projectId,taskCanary,humanId,agentUserId]);
-  await client.query("INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,source_kind,source_id,idempotency_key) VALUES ($1,$2,$3,'task.assigned','task',$4,$1),($5,$2,$3,'message.created','message',$6,$5)",
-    [taskEventId,orgId,employeeId,taskId,wrongEventId,source.public]);
+  await client.query("INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,source_kind,source_id,idempotency_key,actor_user_id) VALUES ($1,$2,$3,'task.assigned','task',$4,$1,$7),($5,$2,$3,'message.created','message',$6,$5,$7)",
+    [taskEventId,orgId,employeeId,taskId,wrongEventId,source.public,humanId]);
   // A readable message event cannot be substituted for the canonical task source.
   await client.query('UPDATE agent_channel_events SET space_id=$1 WHERE id=$2',[rooms.public,wrongEventId]);
   for (const [kind,id] of Object.entries(taskActions)) {

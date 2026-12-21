@@ -141,6 +141,198 @@ export function currentAgentChannelEventAuthoritySql(eventId: SQLWrapper, reader
   )`;
 }
 
+/** What `String.prototype.trim` removes, so the policy below trims exactly what lib/agent-access-policy.ts trims. */
+const JS_WHITESPACE = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+
+/**
+ * True when the agent's access policy lets `actorId` ask it to work: the
+ * answer of `readAgentAccessPolicy` with `canUserInvokeAgent`
+ * (lib/agent-access-policy.ts), in SQL. No policy means the whole workspace; a
+ * malformed one means its owner only. Change both together:
+ * test/agent-asker-authority-db.test.ts runs every case through both.
+ */
+export function agentAccessAllowsSql(agent: { orgId: SQLWrapper; ownerId: SQLWrapper; overrides: SQLWrapper }, actorId: SQLWrapper): SQL {
+  const trimmed = (value: SQLWrapper) => sql`btrim(${value}, ${JS_WHITESPACE})`;
+  const policy = sql`(${agent.overrides} -> 'access_policy')`;
+  const lists = (key: 'allowed_user_ids' | 'allowed_team_ids', id: SQLWrapper) => {
+    const list = sql`${policy} -> ${sql.raw(`'${key}'`)}`;
+    return sql`exists (
+      select 1 from jsonb_array_elements(case when jsonb_typeof(${list}) = 'array' then ${list} else '[]'::jsonb end) listed(entry)
+      where jsonb_typeof(listed.entry) = 'string' and ${trimmed(sql`(listed.entry #>> '{}')`)} = ${id})`;
+  };
+  return sql`(case
+    when coalesce(${trimmed(actorId)}, '') = '' then false
+    when coalesce(jsonb_typeof(${agent.overrides}), 'null') = 'null' then true
+    when jsonb_typeof(${agent.overrides}) = 'object' and ${policy} is null then true
+    when ${trimmed(agent.ownerId)} = ${trimmed(actorId)} then true
+    when jsonb_typeof(${agent.overrides}) <> 'object' or jsonb_typeof(${policy}) <> 'object'
+      or jsonb_typeof(${policy} -> 'preset') is distinct from 'string' then false
+    when ${policy} ->> 'preset' = 'workspace' then true
+    when ${policy} ->> 'preset' not in ('private', 'team') then false
+    when ${lists('allowed_user_ids', trimmed(actorId))} then true
+    when ${policy} ->> 'preset' = 'team' then exists (
+      select 1 from team_members asker_team
+      join teams allowed_team on allowed_team.id = asker_team.team_id
+        and allowed_team.org_id = ${agent.orgId} and allowed_team.is_archived = false
+      where asker_team.org_id = ${agent.orgId} and asker_team.user_id = ${actorId}
+        and ${lists('allowed_team_ids', sql`asker_team.team_id`)})
+    else false end)`;
+}
+
+/**
+ * Recorded (`error`) on an event and an action closed because the person who
+ * asked lost access (lib/agent-stopped-work.ts). Names nobody.
+ */
+export const ASKER_LOST_ACCESS_REASON = 'Stopped: the person who asked no longer has access';
+
+/** The events a person starts by asking. Every other kind is started by the system, or answers an approval. */
+export const ASKING_EVENT_KINDS = ['message.created', 'task.assigned', 'task.commented', 'task.status_changed', 'document.commented'] as const;
+
+/** An event, stored or about to be, as the asker rule reads it. */
+type AskedEvent = { orgId: SQLWrapper; employeeId: SQLWrapper; kind: SQLWrapper; sourceId: SQLWrapper; spaceId: SQLWrapper; actorId: SQLWrapper };
+/** Another `heartbeat_overrides` to read the policy from, before it is saved. */
+type ProposedAccess = { overrides: SQLWrapper };
+
+/**
+ * The person can still read the room, task or document their request came
+ * from. Only a loss of access makes it false: a source that was deleted, or a
+ * room that was archived, is refused by `currentAgentChannelEventAuthoritySql`
+ * and may come back.
+ */
+function askerKeepsSourceSql(event: AskedEvent): SQL {
+  return sql`(case
+      when ${event.kind} = 'message.created' then exists (select 1 from spaces asked_room
+        where asked_room.id = ${event.spaceId} and asked_room.org_id = ${event.orgId}
+          and ((asked_room.is_archived = false and ${publicSpaceVisibleSql(sql`asked_room.type`, sql`asked_room.org_id`, event.actorId)})
+            or exists (select 1 from space_members asked_seat
+              where asked_seat.space_id = asked_room.id and asked_seat.user_id = ${event.actorId})))
+      when ${event.kind} = 'document.commented' then not exists (select 1 from document_comments asked_comment
+        join documents asked_document on asked_document.id = asked_comment.document_id
+          and asked_document.org_id = asked_comment.org_id and asked_document.is_deleted = false
+        where asked_comment.id = ${event.sourceId} and asked_comment.org_id = ${event.orgId}
+          and ${visibleDocumentIdSql(sql`${event.actorId}`, sql`${event.orgId}`, sql`asked_comment.document_id`, 'view')} is not true)
+      else not exists (select 1 from tasks asked_task
+        where asked_task.id = ${event.sourceId} and asked_task.org_id = ${event.orgId} and asked_task.is_deleted = false
+          and ${visibleTaskSql(event.actorId, taskAliasColumns('asked_task'))} is not true)
+      end)`;
+}
+
+/**
+ * True when the person who started an asking event may still ask: an active
+ * member of the workspace, allowed by the agent's access policy, who can still
+ * read what they asked about.
+ */
+function askerKeepsAccessSql(event: AskedEvent, proposed?: ProposedAccess): SQL {
+  return sql`(${event.actorId} is not null
+    and exists (select 1 from org_members asker_membership
+      where asker_membership.org_id = ${event.orgId} and asker_membership.user_id = ${event.actorId} and asker_membership.is_active = true)
+    and exists (select 1 from agent_employees asked_agent
+      where asked_agent.id = ${event.employeeId} and asked_agent.org_id = ${event.orgId}
+        and ${agentAccessAllowsSql({
+          orgId: sql`asked_agent.org_id`,
+          ownerId: sql`asked_agent.created_by`,
+          overrides: proposed?.overrides ?? sql`asked_agent.heartbeat_overrides`,
+        }, event.actorId)})
+    and ${askerKeepsSourceSql(event)})`;
+}
+
+const askingKindSql = (kind: SQLWrapper) => sql`${kind} in (${sql.join(ASKING_EVENT_KINDS.map((asking) => sql.raw(`'${asking}'`)), sql`, `)})`;
+
+/** The asker rule for an event that is not stored yet (`publishAgentChannelEvent`). */
+export function askerMayStartEventSql(event: AskedEvent): SQL {
+  return sql`(${askingKindSql(event.kind)} is not true or ${askerKeepsAccessSql(event)})`;
+}
+
+/** The columns of a request the rule walks. `closed`: it was stopped for good when its asker lost access. */
+const askedColumns = (alias: string) => sql.raw(['id', 'org_id', 'agent_employee_id', 'kind', 'source_id', 'space_id', 'actor_user_id', 'idempotency_key']
+  .map((name) => `${alias}.${name}`).join(', ')
+  + `, coalesce(${alias}.status = 'cancelled' and ${alias}.error = '${ASKER_LOST_ACCESS_REASON}', false) as closed`);
+
+/**
+ * The delivery an action answers: the event it was made for, or the recorded
+ * delivery of the message it cites (written by the message worker; the ids an
+ * agent sends are never read).
+ */
+export const actionDeliveryIdSql = (alias: string) => sql.raw(`coalesce(${alias}.channel_event_id, (
+  select recorded_delivery.id from agent_channel_events recorded_delivery
+  where recorded_delivery.org_id = ${alias}.org_id and recorded_delivery.agent_employee_id = ${alias}.agent_employee_id
+    and recorded_delivery.idempotency_key = 'message:' || ${alias}.message_id || ':employee:' || ${alias}.agent_employee_id))`);
+
+/**
+ * `asked`: a request and, when it is an approval's result, the requests it
+ * follows back to, so the person who asked is found, never the approver.
+ */
+function askedChainSql(started: SQL): SQL {
+  return sql`with recursive asked as (
+      select started.*, 0 as asked_depth, array[started.id] as asked_path from (${started}) started
+      union all
+      select ${askedColumns('origin')}, asked.asked_depth + 1, asked.asked_path || origin.id
+      from asked
+      join agent_actions decided on asked.kind = 'approval.resolved'
+        and decided.id = split_part(asked.idempotency_key, ':', 2)
+        and asked.idempotency_key = 'approval.resolved:' || decided.id || ':' || decided.approval_status
+        and decided.org_id = asked.org_id and decided.agent_employee_id = asked.agent_employee_id
+      join agent_channel_events origin on origin.id = ${actionDeliveryIdSql('decided')}
+        and origin.org_id = asked.org_id and origin.agent_employee_id = asked.agent_employee_id
+      where asked.asked_depth < 16 and not origin.id = any(asked.asked_path)
+    )`;
+}
+
+/** Every person who asked along the chain may still ask. Giving access back does not reopen what was stopped. */
+function askersKeepAccessSql(started: SQL, proposed?: ProposedAccess): SQL {
+  return sql`not exists (${askedChainSql(started)}
+    select 1 from asked where asked.closed or (${askingKindSql(sql`asked.kind`)} and ${askerKeepsAccessSql({
+      orgId: sql`asked.org_id`, employeeId: sql`asked.agent_employee_id`, kind: sql`asked.kind`,
+      sourceId: sql`asked.source_id`, spaceId: sql`asked.space_id`, actorId: sql`asked.actor_user_id`,
+    }, proposed)} is not true))`;
+}
+
+/**
+ * The request behind an event, as a subquery of one row: its `id`, who asked (`actor_user_id`),
+ * where (`kind`, `source_id`, `space_id`), and whether they can still open it
+ * (`source_open`). No row for work nobody asked for.
+ */
+export function askingRequestSql(eventId: SQLWrapper): SQL {
+  return sql`(${askedChainSql(sql`select ${askedColumns('asking_event')} from agent_channel_events asking_event where asking_event.id = ${eventId}`)}
+    select asked.id, asked.kind, asked.source_id, asked.space_id, asked.actor_user_id, ${askerKeepsSourceSql({
+      orgId: sql`asked.org_id`, employeeId: sql`asked.agent_employee_id`, kind: sql`asked.kind`,
+      sourceId: sql`asked.source_id`, spaceId: sql`asked.space_id`, actorId: sql`asked.actor_user_id`,
+    })} as source_open
+    from asked where ${askingKindSql(sql`asked.kind`)} order by asked.asked_depth limit 1)`;
+}
+
+/**
+ * The person who asked may still ask. `currentAgentChannelEventAuthoritySql`
+ * says whether the source still exists for a reader, and people read finished
+ * work through it, so this one stays apart: use it where the agent acts
+ * (`agentMayActOnEventSql`), never where a person reads.
+ */
+export function askerAuthoritySql(eventId: SQLWrapper, proposed?: ProposedAccess): SQL {
+  return askersKeepAccessSql(sql`select ${askedColumns('asking_event')} from agent_channel_events asking_event where asking_event.id = ${eventId}`, proposed);
+}
+
+/** The agent may take, continue or answer this event now: its source is open to it, and the person who asked may still ask. */
+export function agentMayActOnEventSql(eventId: SQLWrapper): SQL {
+  return sql`(${currentAgentChannelEventAuthoritySql(eventId)} and ${askerAuthoritySql(eventId)})`;
+}
+
+/**
+ * The same rule for an `agent_actions` row: queued work, or a proposal waiting
+ * for a decision. A mention queued without a delivery is asked by its author.
+ * An action that answers no recorded request has no asker to lose.
+ */
+export function actionAskerAuthoritySql(actionAlias = 'agent_actions', proposed?: ProposedAccess): SQL {
+  const action = sql.raw(actionAlias);
+  return askersKeepAccessSql(sql`select ${askedColumns('asking_event')} from agent_channel_events asking_event
+      where asking_event.id = ${actionDeliveryIdSql(actionAlias)}
+        and asking_event.org_id = ${action}.org_id and asking_event.agent_employee_id = ${action}.agent_employee_id
+    union all
+    select ${action}.id, ${action}.org_id, ${action}.agent_employee_id, 'message.created', ${action}.message_id,
+      (select mentioned.space_id from messages mentioned where mentioned.id = ${action}.message_id and mentioned.org_id = ${action}.org_id),
+      ${action}.user_id, '', false
+    where ${action}.action = 'chat_mention' and ${actionDeliveryIdSql(actionAlias)} is null`, proposed);
+}
+
 /**
  * The human audience of an action with no source: its requester (lib/agent-action-requester.ts) and
  * current org owners/admins. Agent and system readers pass; their source authority is checked separately.

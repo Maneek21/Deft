@@ -416,8 +416,8 @@ test('what a connected agent did on its own from a message shows its receipt in 
   await q(`INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$3,$4,$5,'Please track this'),($2,$3,$4,$5,'Thanks')`, [asked, other, orgId, room.launch, asker]);
   // The agent is handling the message somebody sent it.
   const delivery = randomUUID();
-  await q(`INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,source_kind,source_id,space_id,idempotency_key)
-    VALUES($1,$2,$3,'message.created','message',$4,$5,$1)`, [delivery, orgId, helper, asked, room.launch]);
+  await q(`INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,source_kind,source_id,space_id,actor_user_id,idempotency_key)
+    VALUES($1,$2,$3,'message.created','message',$4,$5,$6,$1)`, [delivery, orgId, helper, asked, room.launch, asker]);
   const handling = { ...ctx, channel_event_id: delivery };
   const made = await taskCreate({ caller_employee_slug: ctx.employee_slug, title: `From chat ${s}`, source_message_id: asked }, handling);
   assert.equal(made.isError ?? false, false, made.content[0]?.text);

@@ -68,7 +68,7 @@ import { employeeCanAccessSpace } from './employee-space-access.js';
 import { threadRootId } from '../thread-root.js';
 import { isPostMessagesOnly, postingOnlyWriteAllowedSql } from '../agent-posting-only.js';
 import { verifiedCitedMessage } from './cited-message.js';
-import { currentAgentChannelEventAuthoritySql, currentEmployeeSpaceAuthoritySql } from '../agent-channel-authority.js';
+import { agentMayActOnEventSql, currentEmployeeSpaceAuthoritySql } from '../agent-channel-authority.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG } from '../ensure-defty-membership.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
 import {
@@ -840,7 +840,7 @@ export async function executeTaskUpdate(
     const write = (executor: Pick<typeof db, 'update'>) => executor.update(tasks)
       .set(update)
       .where(and(eq(tasks.id, args.task_id), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false),
-        ctx.channel_event_id ? currentAgentChannelEventAuthoritySql(sql`${ctx.channel_event_id}`) : sql`true`))
+        ctx.channel_event_id ? agentMayActOnEventSql(sql`${ctx.channel_event_id}`) : sql`true`))
       .returning();
     let notices: AgentMentionResult = {};
     let statusActuallyChanged = false;
@@ -927,7 +927,7 @@ export async function executeTaskUpdate(
       const inserted = await db.execute<{ id: string }>(sql`insert into task_comments (id, org_id, task_id, user_id, content)
         select ${commentId}, ${ctx.org_id}, ${args.task_id}, ${shadowUserId}, ${comment}
         where exists (select 1 from tasks t where t.id = ${args.task_id} and t.org_id = ${ctx.org_id} and t.is_deleted = false)
-          and ${ctx.channel_event_id ? currentAgentChannelEventAuthoritySql(sql`${ctx.channel_event_id}`) : sql`true`}
+          and ${ctx.channel_event_id ? agentMayActOnEventSql(sql`${ctx.channel_event_id}`) : sql`true`}
         returning id`);
       const commentRow = inserted.rows[0];
       if (!commentRow) return errorResult('task_update: source is no longer accessible');
@@ -1429,7 +1429,7 @@ export async function executeSendMessage(opts: {
             and internal_employee.is_active = true and internal_employee.runtime_kind = 'defty_system'
             and internal_employee.slug = ${DEFTY_SYSTEM_EMPLOYEE_SLUG} and internal_employee.is_byoa = false
             and internal_space.type = 'public' and internal_space.is_archived = false))
-        and ${ctx.channel_event_id ? currentAgentChannelEventAuthoritySql(sql`${ctx.channel_event_id}`) : sql`true`}
+        and ${ctx.channel_event_id ? agentMayActOnEventSql(sql`${ctx.channel_event_id}`) : sql`true`}
         and ${postingOnlyWriteAllowedSql(sql`${orgId}`, sql`${ctx.employee_id}`, sql`${spaceId}`)}
       returning id`);
     const insertedRows = Array.isArray(inserted) ? inserted : (inserted as { rows?: unknown[] }).rows ?? [];

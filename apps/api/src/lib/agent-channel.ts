@@ -1,7 +1,7 @@
 import { prepareAgentChannelToken } from './agent-token-material.js';
 import { parsePgTimestampUtc } from './pg-timestamp-utc.js';
 import bcrypt from 'bcryptjs';
-import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db } from './db.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { readAgentAccessPolicy, type AgentAccessPreset } from './agent-access-policy.js';
@@ -21,7 +21,7 @@ import {
   tasks,
 } from '@deft/db/schema';
 import { McpAuthError } from './mcp-token.js';
-import { currentAgentChannelEventAuthoritySql } from './agent-channel-authority.js';
+import { agentMayActOnEventSql, ASKER_LOST_ACCESS_REASON, askerMayStartEventSql, currentAgentChannelEventAuthoritySql } from './agent-channel-authority.js';
 import { emitToVisiblePeople } from '../socket.js';
 import {
   employeeCanAccessProject,
@@ -101,7 +101,7 @@ export async function getActiveAgentChannelRuntimeCorrelation(
     runtime_request_key: agentChannelDeliveryAttempts.idempotency_key,
     source_kind: agentChannelEvents.source_kind,
     source_id: agentChannelEvents.source_id,
-    source_authorized: currentAgentChannelEventAuthoritySql(agentChannelEvents.id),
+    source_authorized: agentMayActOnEventSql(agentChannelEvents.id),
   })
     .from(agentChannelDeliveryAttempts)
     .innerJoin(agentChannelEvents, and(
@@ -114,7 +114,16 @@ export async function getActiveAgentChannelRuntimeCorrelation(
       eq(agentChannelDeliveryAttempts.agent_employee_id, employeeId),
       eq(agentChannelDeliveryAttempts.direction, 'outbound_runtime'),
       eq(agentChannelDeliveryAttempts.status, 'started'),
-      sql`${agentChannelEvents.lease_expires_at} > now()`,
+      // A run whose request was closed stays known after its lease: the runtime
+      // may still be finishing, and its calls are not ordinary ones. Its next
+      // run ends this (startRuntimeAttempt); so does an hour.
+      or(
+        sql`${agentChannelEvents.lease_expires_at} > now()`,
+        and(
+          eq(agentChannelEvents.status, 'cancelled'), eq(agentChannelEvents.error, ASKER_LOST_ACCESS_REASON),
+          sql`${agentChannelEvents.outcome_at} > now() - interval '1 hour'`,
+        ),
+      ),
     ))
     .orderBy(desc(agentChannelDeliveryAttempts.created_at))
     .limit(2);
@@ -140,12 +149,22 @@ export async function getActiveAgentChannelRuntimeCorrelation(
 
   // Drizzle unqualifies columns in single-table projections. Keep this
   // correlation explicit so the inner root cannot shadow the outer event.
-  const boundTasks = await db.select({ authorized: currentAgentChannelEventAuthoritySql(sql`agent_channel_events.id`) })
+  // An accepted assignment that was closed stays refused until the task is
+  // assigned to this employee again.
+  const boundTasks = await db.select({ authorized: agentMayActOnEventSql(sql`agent_channel_events.id`) })
     .from(agentChannelEvents).where(and(
       eq(agentChannelEvents.org_id, orgId), eq(agentChannelEvents.agent_employee_id, employeeId),
       eq(agentChannelEvents.kind, 'task.assigned'), eq(agentChannelEvents.source_id, autonomousTaskId),
-      eq(agentChannelEvents.status, 'acknowledged'), isNull(agentChannelEvents.completed_at),
-      isNull(agentChannelEvents.work_outcome),
+      or(
+        and(eq(agentChannelEvents.status, 'acknowledged'), isNull(agentChannelEvents.completed_at), isNull(agentChannelEvents.work_outcome)),
+        and(
+          eq(agentChannelEvents.status, 'cancelled'), eq(agentChannelEvents.error, ASKER_LOST_ACCESS_REASON), isNotNull(agentChannelEvents.acked_at),
+          sql`not exists (select 1 from agent_channel_events later_assignment
+            where later_assignment.org_id = ${orgId} and later_assignment.agent_employee_id = ${employeeId}
+              and later_assignment.kind = 'task.assigned' and later_assignment.source_id = ${autonomousTaskId}
+              and later_assignment.created_at > agent_channel_events.created_at)`,
+        ),
+      ),
     )).limit(2);
   if (boundTasks.some((row) => !row.authorized)) {
     throw new McpAuthError(403, 'forbidden', 'The accepted Agent Channel source is no longer accessible');
@@ -370,7 +389,8 @@ export async function publishAgentChannelEvent(input: PublishAgentChannelEventIn
   }
 
   const exec = input.executor ?? db;
-  // A "Post messages only" employee gets no events (lib/agent-posting-only.ts).
+  // A "Post messages only" employee gets no events (lib/agent-posting-only.ts),
+  // and no request reaches an agent once the person who made it may not ask.
   const [recipient] = await exec
     .select({ id: agentEmployees.id })
     .from(agentEmployees)
@@ -378,6 +398,14 @@ export async function publishAgentChannelEvent(input: PublishAgentChannelEventIn
       eq(agentEmployees.id, input.employeeId),
       eq(agentEmployees.org_id, input.orgId),
       employeeNotPostingOnlyCondition(),
+      askerMayStartEventSql({
+        orgId: sql`${input.orgId}::text`,
+        employeeId: sql`${input.employeeId}::text`,
+        kind: sql`${input.kind}::text`,
+        sourceId: sql`${input.sourceId ?? null}::text`,
+        spaceId: sql`${input.spaceId ?? null}::text`,
+        actorId: sql`${input.actorUserId ?? null}::text`,
+      }),
     ))
     .limit(1);
   if (!recipient) return { event: null, created: false };
@@ -616,7 +644,7 @@ export async function listPendingChannelEvents(params: {
       FROM agent_channel_events
       WHERE org_id = ${params.principal.org_id}
         AND agent_employee_id = ${params.principal.employee_id}
-        AND ${currentAgentChannelEventAuthoritySql(sql`agent_channel_events.id`)}
+        AND ${agentMayActOnEventSql(sql`agent_channel_events.id`)}
         AND EXISTS (
           SELECT 1
           FROM agent_employees AS scoped_employee
@@ -725,7 +753,7 @@ export async function renewAgentChannelEventLease(params: {
       AND status IN ('delivered', 'acknowledged', 'running', 'approval_pending')
       AND claim_token = ${params.claimToken}
       AND lease_expires_at > clock_timestamp()
-      AND ${currentAgentChannelEventAuthoritySql(sql`agent_channel_events.id`)}
+      AND ${agentMayActOnEventSql(sql`agent_channel_events.id`)}
       AND ${currentTaskAssignmentEventSql('agent_channel_events')}
     RETURNING *
   `);

@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { htmlToText } from '@deft/shared/rich-text';
 import type { agentChannelEvents } from '@deft/db/schema';
-import { currentAgentChannelEventAuthoritySql } from './agent-channel-authority.js';
+import { agentMayActOnEventSql } from './agent-channel-authority.js';
 import type { AgentChannelPrincipal } from './agent-channel.js';
 import { manifestsByMessageId } from './attachment-manifests.js';
 import { db } from './db.js';
@@ -60,7 +60,7 @@ export async function loadAgentEventConversation(
     ) item ON true
     WHERE event.id = ${event.id} AND event.org_id = ${principal.org_id}
       AND event.agent_employee_id = ${principal.employee_id}
-      AND ${currentAgentChannelEventAuthoritySql(sql`event.id`)}
+      AND ${agentMayActOnEventSql(sql`event.id`)}
     ORDER BY item.created_at DESC, item.id DESC
   `);
   const rows = (result.rows ?? []) as Row[];
