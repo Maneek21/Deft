@@ -30,7 +30,7 @@ test('describeExternalDecisionState cleanly separates all 7 states', () => {
     ExternalDecisionState,
     { label: string; stepIndex: number; badgeTone: string }
   > = {
-    accepted: { label: 'Accepted', stepIndex: 0, badgeTone: 'neutral' },
+    accepted: { label: 'Waiting for a decision', stepIndex: 0, badgeTone: 'neutral' },
     authorized: { label: 'Authorized', stepIndex: 1, badgeTone: 'accent' },
     reported: { label: 'Reported', stepIndex: 2, badgeTone: 'warning' },
     verified: { label: 'Verified', stepIndex: 3, badgeTone: 'success' },
@@ -52,7 +52,7 @@ test('describeExternalDecisionState cleanly separates all 7 states', () => {
 });
 
 test('buildExternalDecisionStepper maps all 7 states across the 4 ordered stages', () => {
-  const expectedStages = ['Accepted', 'Authorized', 'Reported', 'Verified'];
+  const expectedStages = ['Requested', 'Authorized', 'Reported', 'Verified'];
   const expectedStatuses: Record<ExternalDecisionState, string[]> = {
     accepted: ['current', 'upcoming', 'upcoming', 'upcoming'],
     authorized: ['completed', 'current', 'upcoming', 'upcoming'],
