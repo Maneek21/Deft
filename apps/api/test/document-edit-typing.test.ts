@@ -8,6 +8,7 @@ import {
   DOCUMENT_FRAGMENT, getDocumentSchema, jsonToText, jsonToYDoc, markdownToJson, yDocToJson,
 } from '@deft/doc-schema';
 import { applyOpsToJson, applyProposalToJson, applyToFragment } from '../src/lib/document-edit.js';
+import { updateBlock } from '../src/lib/document-edit-text.js';
 
 function documentWith(markdown: string) {
   const json = markdownToJson(markdown);
@@ -55,8 +56,10 @@ test('typing reaches the edited paragraph even when the agent changes both ends'
   cross('Old', 'New Old', 3, ' Yes.', 'New Old Yes.');
 });
 
-test('two changes inside one word keep the letters in between, including emoji', () => {
-  cross('a😀middle😃z', 'b🦊middle🐈y', 6, 'XYZ', 'b🦊midXYZdle🐈y');
+test('small changes within a word keep the letters and whole emoji between them', () => {
+  cross('report', 'reports', 3, 'XYZ', 'repXYZorts');
+  cross('Thursday,', 'Thursday.', 5, 'XYZ', 'ThursXYZday.');
+  cross('abcd😀middle😃wxyz', 'abcd🦊middle🐈wxyz', 9, 'XYZ', 'abcd🦊midXYZdle🐈wxyz');
 });
 
 test('typing follows the text after an agent inserts a mention or a hard break', () => {
@@ -87,9 +90,10 @@ test('a nested paragraph keeps its id, and a change of block type keeps the oute
 });
 
 test('a long paragraph with two small changes still keeps typing in the middle', () => {
-  const side = 'word '.repeat(600);
-  cross('old ' + side + 'here ' + side + 'end', 'new ' + side + 'here ' + side + 'tail',
-    4 + side.length + 2, 'XYZ', 'new ' + side + 'heXYZre ' + side + 'tail');
+  const side = 'word '.repeat(300);
+  const tail = side.repeat(3);
+  cross('old ' + side + 'here ' + tail + 'end', 'new one two three ' + side + 'here ' + tail + 'tail',
+    4 + side.length + 2, 'XYZ', 'new one two three ' + side + 'heXYZre ' + tail + 'tail');
 });
 
 test('a new list item leaves the following paragraph and its id in place', () => {
@@ -171,4 +175,48 @@ test('seeded edits and typing keep every letter where it was typed on both sides
     cross(oldLeft + middle + ' ' + word(), newLeft + middle + right, oldLeft.length + at, letters,
       newLeft + middle.slice(0, at) + letters + middle.slice(at) + right);
   }
+});
+
+for (const [oldWords, newWords] of [
+  ['budget', 'updated'], ['discount', 'surcharge'], ['budget report', 'hiring forecast'], ['draft report', 'final summary'],
+] as const) {
+  test('a comment and selection on ' + oldWords + ' collapse behind ' + newWords, () => {
+    const prefix = 'Send the ';
+    const doc = documentWith(prefix + oldWords + ' today.');
+    try {
+      const root = fragment(doc);
+      const { mapping } = initProseMirrorDoc(root, getDocumentSchema());
+      const start = 1 + prefix.length;
+      const range = [start, start + oldWords.length].map((p) => absolutePositionToRelativePosition(p, root, mapping));
+      replace(doc, prefix + newWords + ' today.');
+      const now = initProseMirrorDoc(root, getDocumentSchema());
+      const [from, to] = range.map((p) => relativePositionToAbsolutePosition(doc, root, p, now.mapping));
+      assert.ok(from != null && to != null);
+      assert.equal(from, to, 'there are no words left to highlight');
+      assert.equal(from, start + newWords.length, 'the selection is a cursor after the replacement');
+      const run = (root.get(0) as Y.XmlElement).get(0) as Y.XmlText;
+      run.insert(from - 1, '#');
+      assert.equal(text(doc), prefix + newWords + '# today.');
+    } finally {
+      doc.destroy();
+    }
+  });
+}
+
+test('one comparison uses at most 65,536 pairs and a batch at most a million', () => {
+  const budget = { cells: 1_000_000 };
+  const rewrite = (size: number) => {
+    const doc = documentWith(Array(size).fill('old').join(' '));
+    try {
+      const next = markdownToJson(Array(size).fill('new').join(' ')).content![0]!;
+      updateBlock(doc, fragment(doc).get(0) as Y.XmlElement, next, budget);
+      assert.equal(text(doc), Array(size).fill('new').join(' '));
+    } finally {
+      doc.destroy();
+    }
+  };
+  rewrite(257);
+  assert.equal(budget.cells, 1_000_000, 'too large for the table');
+  for (let i = 0; i < 16; i++) rewrite(256);
+  assert.equal(budget.cells, 1_000_000 - 15 * 65_536, 'the last table would exceed the edit budget');
 });

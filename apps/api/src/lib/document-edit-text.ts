@@ -2,85 +2,71 @@ import * as Y from 'yjs';
 import { updateYFragment, yXmlFragmentToProsemirrorJSON } from '@tiptap/y-tiptap';
 import { BLOCK_ID_TYPES, getDocumentSchema, jsonToText, withoutFileImageSources } from '@deft/doc-schema';
 import type { JSONContent } from '../collab/persistence.js';
-import { diffTokens, WORD_DIFF_MAX_CELLS } from './document-diff.js';
+import { matchingRanges } from './document-sequence.js';
 
 type Budget = { cells: number };
 type Delta = Array<{ retain: number } | { delete: number } | { insert: string }>;
+const MAX_CELLS = 65_536;
+export const EDIT_TOTAL_CELLS = 1_000_000;
 
-// Keep the space before a word with it. A comment's left edge is anchored to that space.
-const words = (s: string) => s.match(/\s*\S+|\s+/g) ?? [];
-
-/** Above the table limit, preserve common ends and a matching stretch around the midpoint in linear time. */
-function largeChange(a: string[], b: string[], delta: Delta) {
-  let start = 0;
-  while (start < a.length && start < b.length && a[start] === b[start]) start++;
-  let endA = a.length;
-  let endB = b.length;
-  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
-    endA--;
-    endB--;
-  }
-
-  const keep = (lo: number, hi: number) => {
-    if (hi > lo) delta.push({ retain: a.slice(lo, hi).join('').length });
-  };
-  const replace = (i: number, j: number, x: number, y: number) => {
-    if (j > i) delta.push({ delete: a.slice(i, j).join('').length });
-    if (y > x) delta.push({ insert: b.slice(x, y).join('') });
-  };
-  keep(0, start);
-  const mid = Math.floor((start + endA) / 2);
-  let match = -1;
-  for (let i = start; i < endB; i++) {
-    if (a[mid] === b[i] && (match < 0 || Math.abs(i - mid) < Math.abs(match - mid))) match = i;
-  }
-  if (match < 0) {
-    replace(start, endA, start, endB);
-  } else {
-    const shift = match - mid;
-    let left = mid;
-    let right = mid + 1;
-    while (left > start && left + shift > start && a[left - 1] === b[left + shift - 1]) left--;
-    while (right < endA && right + shift < endB && a[right] === b[right + shift]) right++;
-    replace(start, left, start, left + shift);
-    keep(left, right);
-    replace(right, endA, right + shift, endB);
-  }
-  keep(endA, a.length);
+/** Words, letters and nested blocks all spend from the same edit budget. */
+function matches(a: string[], b: string[], budget: Budget) {
+  const result = matchingRanges(a, b, Math.min(MAX_CELLS, budget.cells), true)!;
+  budget.cells -= result.cells;
+  result.matches.push({ a: a.length, b: b.length, length: 0 });
+  return result.matches;
 }
 
-/** Match whole words first, then code points within each changed span. Yjs counts UTF-16 units. */
-function changes(before: string, after: string, delta: Delta, budget: Budget, letters = false): void {
-  if (!before || !after) {
-    if (before) delta.push({ delete: before.length });
-    if (after) delta.push({ insert: after });
-    return;
-  }
+// Keep the space before a word with it. A comment's left edge is anchored to that space.
+const words = (s: string): string[] => s.match(/\s*\S+|\s+/g) ?? [];
+
+/** Ignore leading whitespace when deciding whether this is a small edit within one word. */
+function similarWord(a: string, b: string) {
+  const left = Array.from(a.trimStart());
+  const right = Array.from(b.trimStart());
+  const limit = Math.min(left.length, right.length);
+  let head = 0;
+  let tail = 0;
+  while (head < limit && left[head] === right[head]) head++;
+  while (tail < limit - head && left.at(-1 - tail) === right.at(-1 - tail)) tail++;
+  return limit > 0 && 2 * (head + tail) >= Math.max(left.length, right.length);
+}
+
+/** Only a close one-word edit may retain individual letters. Yjs counts UTF-16 units. */
+function changes(before: string, after: string, delta: Delta, budget: Budget, letters = false) {
   const a = letters ? Array.from(before) : words(before);
   const b = letters ? Array.from(after) : words(after);
-  const diff = diffTokens(a, b, Math.min(WORD_DIFF_MAX_CELLS, budget.cells));
-  if (!diff) return largeChange(a, b, delta);
-  budget.cells -= diff.cells;
-  let removed = '';
-  let inserted = '';
-  const flush = () => {
-    if (!removed && !inserted) return;
-    if (!letters) changes(removed, inserted, delta, budget, true);
-    else {
-      if (removed) delta.push({ delete: removed.length });
-      if (inserted) delta.push({ insert: inserted });
-    }
-    removed = inserted = '';
+  const keys = (tokens: string[]) => letters ? tokens : tokens.map((token) => token.trimStart());
+  let i = 0;
+  let j = 0;
+  const replace = (removed: string, inserted: string) => {
+    // Put new words before the deleted items so both selection ends resolve behind them.
+    if (inserted) delta.push({ insert: inserted });
+    if (removed) delta.push({ delete: removed.length });
   };
-  for (const { op, text } of diff.ops) {
-    if (op === 'del') removed += text;
-    else if (op === 'ins') inserted += text;
-    else {
-      flush();
-      delta.push({ retain: text.length });
+  for (const match of matches(keys(a), keys(b), budget)) {
+    if (!letters && match.a === i + 1 && match.b === j + 1 && similarWord(a[i]!, b[j]!)) {
+      changes(a[i]!, b[j]!, delta, budget, true);
+    } else if (i < match.a || j < match.b) {
+      replace(a.slice(i, match.a).join(''), b.slice(j, match.b).join(''));
     }
+    i = match.a;
+    j = match.b;
+    let retain = 0;
+    for (let k = 0; k < match.length; k++) {
+      const old = a[i++]!;
+      const next = b[j++]!;
+      if (old === next) retain += old.length;
+      else {
+        // The word still exists but gained or lost whitespace, e.g. at the start of a paragraph.
+        if (retain) delta.push({ retain });
+        const word = old.trimStart();
+        replace(old.slice(0, old.length - word.length), next.slice(0, next.length - word.length));
+        retain = word.length;
+      }
+    }
+    if (retain) delta.push({ retain });
   }
-  flush();
 }
 
 const blockTypes = new Set<string>(BLOCK_ID_TYPES);
@@ -166,6 +152,7 @@ function prepare(element: Y.XmlElement, node: JSONContent, budget: Budget) {
 
 export function updateBlock(doc: Y.Doc, element: Y.XmlElement, block: JSONContent, budget: Budget) {
   const next = structuredClone(withoutFileImageSources(block));
+  budget.cells = Math.min(EDIT_TOTAL_CELLS, budget.cells);
   prepare(element, next, budget);
   const node = getDocumentSchema().nodeFromJSON(next);
   updateYFragment(doc, element, node, { mapping: new Map(), isOMark: new Map() });

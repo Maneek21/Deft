@@ -88,8 +88,7 @@ import { documentRoleFor, roleAtLeast } from './document-access.js';
 import { createVersionInTx, isGuest, withAutomaticVersionsPaused } from './document-versions.js';
 import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused, writeDocument } from './document-writer.js';
-import { WORD_DIFF_TOTAL_CELLS } from './document-diff.js';
-import { updateBlock } from './document-edit-text.js';
+import { EDIT_TOTAL_CELLS, updateBlock } from './document-edit-text.js';
 import { imageFileIds, replaceImagesExcept } from './document-images.js';
 import { linkToolImagesInTx, toolImages, withInferredImageFileIds } from './note-tool-images.js';
 import { isSheetEditDetails, undoSheetDocumentEdit } from './sheet-edit.js';
@@ -392,7 +391,7 @@ export function applyToFragment(doc: Y.Doc, next: JSONContent, changedBlockIds: 
   const blocks = next.content ?? [];
   const kept = new Set(blocks.map(idOf));
   const changed = new Set(changedBlockIds);
-  const budget = { cells: WORD_DIFF_TOTAL_CELLS };
+  const budget = { cells: EDIT_TOTAL_CELLS };
   doc.transact(() => {
     for (const id of changedBlockIds) {
       if (kept.has(id)) continue;
@@ -670,7 +669,7 @@ function undoInDoc(doc: Y.Doc, details: EditDetails): { restored: string[]; conf
   const restored: string[] = [];
   const conflicted: string[] = [];
   const missing: string[] = [];
-  const budget = { cells: WORD_DIFF_TOTAL_CELLS };
+  const budget = { cells: EDIT_TOTAL_CELLS };
   doc.transact(() => {
     for (const id of details.changed_block_ids) {
       const afterHash = own(details.after_hashes, id) ?? null;

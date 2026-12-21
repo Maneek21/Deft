@@ -56,6 +56,7 @@ import {
 } from '@deft/sheet-schema';
 import type { JSONContent } from '../collab/persistence.js';
 import { db } from './db.js';
+import { longestIncreasing, matchingRanges } from './document-sequence.js';
 import { DocumentRefusal } from './documents.js';
 import { currentDocumentJson, type VersionKind } from './document-versions.js';
 
@@ -99,60 +100,21 @@ export function diffWords(before: string, after: string, maxCells: number = WORD
 
 /** diffWords, with the token pairs it used. */
 function countedWordDiff(before: string, after: string, maxCells: number): { ops: InlineChange[]; cells: number } | null {
-  return diffTokens(tokenize(before), tokenize(after), maxCells);
-}
-
-/** The same bounded comparison for the edit writer's words and Unicode code points. */
-export function diffTokens(a: string[], b: string[], maxCells: number): { ops: InlineChange[]; cells: number } | null {
-  let start = 0;
-  while (start < a.length && start < b.length && a[start] === b[start]) start += 1;
-  let endA = a.length;
-  let endB = b.length;
-  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
-    endA -= 1;
-    endB -= 1;
-  }
-  const n = endA - start;
-  const m = endB - start;
-  if (n * m > maxCells) return null;
-
+  const a = tokenize(before);
+  const b = tokenize(after);
+  const result = matchingRanges(a, b, maxCells);
+  if (!result) return null;
   const ops: InlineChange[] = [];
-  const push = (op: InlineChange['op'], text: string) => {
-    if (!text) return;
-    const last = ops[ops.length - 1];
-    if (last && last.op === op) last.text += text;
-    else ops.push({ op, text });
-  };
-  push('eq', a.slice(0, start).join(''));
-  // lcs[i * width + j]: the longest common subsequence of the middle's suffixes from i (before) and j (after).
-  const width = m + 1;
-  const lcs = new Uint32Array((n + 1) * width);
-  for (let i = n - 1; i >= 0; i -= 1) {
-    for (let j = m - 1; j >= 0; j -= 1) {
-      lcs[i * width + j] = a[start + i] === b[start + j]
-        ? lcs[(i + 1) * width + j + 1]! + 1
-        : Math.max(lcs[(i + 1) * width + j]!, lcs[i * width + j + 1]!);
-    }
-  }
   let i = 0;
   let j = 0;
-  while (i < n && j < m) {
-    if (a[start + i] === b[start + j]) {
-      push('eq', a[start + i]!);
-      i += 1;
-      j += 1;
-    } else if (lcs[(i + 1) * width + j]! >= lcs[i * width + j + 1]!) {
-      push('del', a[start + i]!);
-      i += 1;
-    } else {
-      push('ins', b[start + j]!);
-      j += 1;
-    }
+  for (const match of [...result.matches, { a: a.length, b: b.length, length: 0 }]) {
+    if (i < match.a) ops.push({ op: 'del', text: a.slice(i, match.a).join('') });
+    if (j < match.b) ops.push({ op: 'ins', text: b.slice(j, match.b).join('') });
+    i = match.a + match.length;
+    j = match.b + match.length;
+    if (match.length) ops.push({ op: 'eq', text: a.slice(match.a, i).join('') });
   }
-  for (; i < n; i += 1) push('del', a[start + i]!);
-  for (; j < m; j += 1) push('ins', b[start + j]!);
-  push('eq', a.slice(endA).join(''));
-  return { ops, cells: n * m };
+  return { ops, cells: result.cells };
 }
 
 // ---------------------------------------------------------------------------
@@ -170,26 +132,6 @@ function keyedBlocks(json: JSONContent): Array<KeyedBlock & { node: JSONContent 
     seen.add(key);
     return { key, hash: blockHash(node), node };
   });
-}
-
-/** The positions (indexes into `values`) of one longest strictly increasing subsequence. */
-function longestIncreasing(values: number[]): Set<number> {
-  const tails: number[] = [];
-  const previous = new Array<number>(values.length).fill(-1);
-  for (let k = 0; k < values.length; k += 1) {
-    let lo = 0;
-    let hi = tails.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (values[tails[mid]!]! < values[k]!) lo = mid + 1;
-      else hi = mid;
-    }
-    if (lo > 0) previous[k] = tails[lo - 1]!;
-    tails[lo] = k;
-  }
-  const kept = new Set<number>();
-  for (let k = tails.length ? tails[tails.length - 1]! : -1; k !== -1; k = previous[k]!) kept.add(k);
-  return kept;
 }
 
 /** The block changes from `before` to `after`, in order (the header). */
