@@ -6,8 +6,12 @@ import { aliasesForAgent, type AgentMentionIdentity } from './agent-mention-norm
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { readAgentHandleAliases } from './mention-handle-routing.js';
+import { peopleViewer } from './people-visibility.js';
+import { personVisibleSql } from './people-visibility-sql.js';
 
 export async function loadOrgMentionCollisionContext(orgId: string, actorUserId: string, content: string) {
+  const viewer = await peopleViewer(orgId, actorUserId);
+  const visible = personVisibleSql(viewer, users.id);
   const [agentIdentities, humanNames] = await Promise.all([
     db
       .select({
@@ -26,6 +30,7 @@ export async function loadOrgMentionCollisionContext(orgId: string, actorUserId:
         eq(agentEmployees.is_deleted, false),
         ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND),
         employeeNotPostingOnlyCondition(),
+        visible,
       )),
     // Active human members of this org compete for the same token: a human
     // whose whole name is the token (including "Defty" or "Agent") makes it
@@ -38,6 +43,7 @@ export async function loadOrgMentionCollisionContext(orgId: string, actorUserId:
         eq(orgMembers.org_id, orgId),
         eq(orgMembers.is_active, true),
         eq(users.kind, 'human'),
+        visible,
       )),
   ]);
 

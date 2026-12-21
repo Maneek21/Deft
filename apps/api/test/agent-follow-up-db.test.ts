@@ -198,6 +198,21 @@ test('only visible participants other than the writer can be addressed by name',
   }
 });
 
+test('a guest’s typed handle reveals neither an unseen agent nor a competing human', options, async () => {
+  const hidden = await fx.addPerson({ kind: 'agent', agentEmployeeId: randomUUID() });
+  await q("UPDATE agent_employees SET name = 'Hidden Assistant', slug = 'unseen' WHERE user_id = $1", [hidden]);
+  const content = 'Hey @unseen what is this?';
+  const posted = await call(fx.people.guest, 'POST', `/api/messages/${fx.spaces.team}`, { content });
+  assert.equal(posted.content, content);
+  assert.equal(JSON.stringify(posted).includes(hidden), false);
+  assert.equal(JSON.stringify(posted).includes('Hidden Assistant'), false);
+  assert.deepEqual(await heard(posted.id), []);
+  const { normalizeChatMentions } = await import('../src/lib/defty-wake.js');
+  await q("UPDATE users SET name = 'Ember' WHERE id = $1", [fx.people.owner]);
+  assert.equal(await normalizeChatMentions(fx.orgId, '@ember help', fx.people.guest), `<@${ember}|Ember> help`);
+  assert.equal(await normalizeChatMentions(fx.orgId, '@ember help', dana), '@ember help');
+});
+
 test('a guest’s follow-up ignores even a mentioned participant whose name they cannot see', options, async () => {
   await q("UPDATE users SET name = 'Luna Smith' WHERE id = $1", [fx.people.owner]);
   const root = await say(dana, `${at(fx.people.owner)} agenda`);
