@@ -23,6 +23,11 @@ function wrong(was: string[], now: string[]): string | null {
   const whole = (!was[0] || was[0].endsWith(' ')) && (!was[2] || was[2].startsWith(' '));
   if (whole && now[1] && [now[0]!.at(-1), now[2]![0]].some((letter, i) =>
     letter && letter !== ' ' && now[1]!.at(i === 0 ? 0 : -1) !== ' ')) return 'it selected part of a word';
+  // New words after a one-word replacement must survive the next keystroke.
+  const last = inside!.at(-1);
+  const oldTail = was[1]!.slice(last ? was[1]!.lastIndexOf(last) + 1 : 0);
+  const newTail = now[1]!.slice(last ? now[1]!.lastIndexOf(last) + 1 : 0);
+  if (oldTail && !oldTail.includes(' ') && newTail.includes(' ')) return 'it took in words after the replacement';
   // Replacement letters belong to the selection. At a surviving edge only the rest of that word may join it.
   for (const end of [0, -1]) {
     const edge = was[1]!.at(end);
