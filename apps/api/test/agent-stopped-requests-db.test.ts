@@ -413,8 +413,12 @@ test('4. Approved document edit (beforeWrite) and document comment reply re-chec
     ops: [{ op: 'replace', block_id: blockId, markdown: 'Changed after loss' }],
   });
   assert.equal(editRes.status, 200, editRes.text);
-  const editBody = JSON.parse(editRes.json!.content[0].text) as { landing: string; suggestion_id: string };
+  const editBody = JSON.parse(editRes.json!.content[0].text) as { landing: string };
   assert.equal(editBody.landing, 'suggest', editRes.text);
+  const [suggestion] = await rowsOf<{ id: string }>(sql`
+    SELECT id FROM document_suggestions WHERE org_id = ${ws.orgId} AND document_id = ${docId} AND status = 'pending'
+  `);
+  assert.ok(suggestion, 'pending suggestion created');
 
   let hooked = 0;
   _setSuggestionApplyInWriteHookForTest(async () => {
@@ -424,7 +428,7 @@ test('4. Approved document edit (beforeWrite) and document comment reply re-chec
   });
 
   await assert.rejects(
-    applySuggestion({ orgId: ws.orgId, suggestionId: editBody.suggestion_id, userId: sam, blockIds: 'all' }),
+    applySuggestion({ orgId: ws.orgId, suggestionId: suggestion.id, userId: sam, blockIds: 'all' }),
     (err: any) => err?.status === 409,
   );
   _setSuggestionApplyInWriteHookForTest(null);
