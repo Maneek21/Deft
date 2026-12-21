@@ -108,8 +108,15 @@ test('the start says what a message in Deft can reach, and a folder is a choice'
   assert.ok(chosen.output.includes(`It can read the files in ${homeDir}, and no other files.`), chosen.output);
   const changing = await run(['--claude-code'], { homeDir, env: { DEFT_CLI_CWD: other, DEFT_CLAUDE_PERMISSION_MODE: 'acceptEdits' } });
   assert.ok(changing.output.includes(`It can read and change the files in ${other}, and no other files.`), changing.output);
-  const codex = await run(['--codex', '--folder', homeDir], { homeDir });
-  assert.match(codex.output, /Warning: Codex also runs commands and can read your other files/);
+  // Codex cannot be kept inside a folder, so it does not start with one, whichever way it is given.
+  for (const refused of [
+    await run(['--codex', '--folder', homeDir], { homeDir }),
+    await run(['--codex'], { homeDir, env: { DEFT_CLI_CWD: homeDir } }),
+  ]) {
+    assert.equal(refused.exitCode, 2);
+    assert.match(refused.output, /^Codex could read files outside the folder you choose, so a folder works only with Claude Code\./);
+    assert.equal(refused.seen.length, 0, 'it stops before it connects');
+  }
 
   const missing = await run(['--claude-code', '--folder', path.join(homeDir, 'gone')], { homeDir });
   assert.equal(missing.exitCode, 2);

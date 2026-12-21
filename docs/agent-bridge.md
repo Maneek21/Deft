@@ -71,24 +71,18 @@ gets its own empty folder, which is removed afterwards. It does not load your
 settings, hooks, plugins, skills or other tool servers, and it has no tool that
 opens files or runs commands. Your sign-in keeps working.
 
-To let it work with your files, choose one folder:
+To let Claude Code work with your files, choose one folder:
 
 ```text
 --folder ~/projects/site
 ```
 
-| With a folder | Claude Code | Codex |
-| --- | --- | --- |
-| Read files in it | Yes | Yes |
-| Change files in it | Only with `DEFT_CLAUDE_PERMISSION_MODE=acceptEdits` | Only with `DEFT_CODEX_SANDBOX=workspace-write` |
-| Read your other files | No | **Yes, any file you can read** |
-| Run commands | No | Yes, in its sandbox, without internet access |
+It can then read the files in that folder and no others. It changes them only
+with `DEFT_CLAUDE_PERMISSION_MODE=acceptEdits`, and it still runs no commands.
 
-Codex opens files by running commands, and its sandbox limits what those can
-change, not what they can read. With a folder, a message in Deft could make Codex
-put the text of another file into its answer. Choose a folder for Codex only when
-that is acceptable, or use Claude Code for it. On Windows, Codex needs the
-sandbox it sets up the first time you use it.
+Codex does not start with a folder. It opens files by running commands, and its
+sandbox limits what those can change, not what they can read: a message in Deft
+could make it put the text of any of your files into its answer.
 
 What stays, with or without a folder:
 

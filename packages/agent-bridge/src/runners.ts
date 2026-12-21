@@ -14,7 +14,6 @@ import type {
 } from './worker.js';
 
 export type PersonalCliKind = 'claude-code' | 'codex';
-export type CodexSandboxMode = 'read-only' | 'workspace-write';
 export type ClaudePermissionMode = 'default' | 'plan' | 'acceptEdits';
 
 export const DEFAULT_CLI_TIMEOUT_MS = 180_000;
@@ -45,7 +44,7 @@ const CODEX_LIMITS = [
   '--ignore-user-config',
   '--ignore-rules',
   ...[
-    'hooks', 'plugins', 'remote_plugin', 'apps', 'browser_use', 'browser_use_external', 'computer_use', 'in_app_browser',
+    'shell_tool', 'unified_exec', 'hooks', 'plugins', 'remote_plugin', 'apps', 'browser_use', 'browser_use_external', 'computer_use', 'in_app_browser',
     'view_image', 'image_generation', 'multi_agent', 'goals', 'skill_mcp_dependency_install', 'tool_suggest', 'workspace_dependencies',
   ].flatMap((feature) => ['--disable', feature]),
   ...[
@@ -57,8 +56,8 @@ const CODEX_LIMITS = [
     "shell_environment_policy.inherit='core'",
   ].flatMap((setting) => ['-c', setting]),
 ];
-/** Codex reads files through its shell, so these go only when no folder was chosen. */
-const CODEX_NO_COMMANDS = ['--disable', 'shell_tool', '--disable', 'unified_exec'];
+/** Codex opens files by running commands, and nothing limits what those can read. So it gets neither, and no folder. */
+export const CODEX_NO_FOLDER = 'Codex could read files outside the folder you choose, so a folder works only with Claude Code. Start Codex without --folder and DEFT_CLI_CWD.';
 const TERMINAL_TASK_STATUSES = new Set(['cancelled', 'done', 'completed']);
 const SECRET_ENV_KEYS = new Set([
   'DEFT_CHANNEL_TOKEN',
@@ -80,14 +79,13 @@ export interface PersonalCliRunnerOptions {
   employeeSlug?: string | null;
   executable?: string;
   model?: string;
-  /** The folder it may work in. Without one, a run starts in its own empty folder and has no file or command tools. */
+  /** The folder Claude Code may work in. Without one, a run starts in its own empty folder and has no file or command tools. */
   cwd?: string;
   timeoutMs?: number;
   closeGraceMs?: number;
   mcpUrl?: string;
   mcpToken?: string;
   channelToken?: string;
-  codexSandbox?: CodexSandboxMode;
   claudePermissionMode?: ClaudePermissionMode;
   claudeAllowedTools?: string;
   env?: Readonly<Record<string, string | undefined>>;
@@ -107,14 +105,6 @@ export function validateSafeCliToken(value: string, label: string): string {
     throw new Error(`Invalid ${label}: contains unsupported characters.`);
   }
   return trimmed;
-}
-
-export function validateCodexSandbox(value: string | undefined): CodexSandboxMode {
-  const normalized = (value ?? 'read-only').trim();
-  if (normalized === 'read-only' || normalized === 'workspace-write') {
-    return normalized;
-  }
-  throw new Error(`Invalid DEFT_CODEX_SANDBOX "${normalized}": expected "read-only" or "workspace-write".`);
 }
 
 export function validateClaudePermissionMode(value: string | undefined): ClaudePermissionMode {
@@ -826,7 +816,7 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
   const closeGraceMs = Math.max(50, options.closeGraceMs ?? DEFAULT_CLOSE_GRACE_MS);
   const model = options.model?.trim() ? validateSafeCliToken(options.model, 'DEFT_CLI_MODEL') : undefined;
   const folder = resolveAbsoluteCwd(options.cwd);
-  const codexSandbox = validateCodexSandbox(options.codexSandbox);
+  if (options.kind === 'codex' && folder) throw new Error(CODEX_NO_FOLDER);
   const claudePermissionMode = validateClaudePermissionMode(options.claudePermissionMode);
   const claudeAllowedTools = validateAllowedTools(options.claudeAllowedTools);
   const mcpUrl = options.mcpUrl?.trim() ? validateMcpUrl(options.mcpUrl) : undefined;
@@ -963,10 +953,8 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
         }
       } else {
         codexOutputPath = path.join(tempDir, 'last-message.txt');
-        args.push('exec', '--ephemeral', '--skip-git-repo-check', '--color', 'never', '--sandbox', folder ? codexSandbox : 'read-only', '-o', codexOutputPath);
-        args.push(...CODEX_LIMITS, ...(folder ? [] : CODEX_NO_COMMANDS), '-C', cwd);
-        // Without this Codex refuses every command on Windows; its other Windows sandbox leaves the internet open.
-        if (folder && platform === 'win32') args.push('-c', "windows.sandbox='elevated'");
+        args.push('exec', '--ephemeral', '--skip-git-repo-check', '--color', 'never', '--sandbox', 'read-only', '-o', codexOutputPath);
+        args.push(...CODEX_LIMITS, '-C', cwd);
         if (model) args.push('-m', model);
         if (mcpUrl && mcpToken) {
           const mcpUrlToml = mcpUrl.includes("'")

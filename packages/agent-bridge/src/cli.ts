@@ -14,10 +14,10 @@ import {
   type FetchLike,
 } from './client.js';
 import {
+  CODEX_NO_FOLDER,
   createPersonalCliHandler,
   DEFAULT_CLI_TIMEOUT_MS,
   type ClaudePermissionMode,
-  type CodexSandboxMode,
   type PersonalCliKind,
   type SpawnLike,
 } from './runners.js';
@@ -72,7 +72,8 @@ function extractEchoContent(event: AgentChannelEvent): string {
 }
 
 const USAGE = [
-  'Usage: deft-agent-bridge --claude-code | --codex  [--agent <name>] [--folder <path>]',
+  'Usage: deft-agent-bridge --claude-code [--agent <name>] [--folder <path>]',
+  '       deft-agent-bridge --codex [--agent <name>]',
   '       deft-agent-bridge --forget <name>',
   '       deft-agent-bridge --probe | --echo',
   '',
@@ -80,7 +81,7 @@ const USAGE = [
   '  --claude-code    Answer your mentions in Deft with your signed-in Claude Code.',
   '  --codex          Answer your mentions in Deft with your signed-in Codex.',
   '  --agent <name>   Start this agent, such as claude or claude@deft.example.com. If it is not saved here yet, set it up.',
-  '  --folder <path>  Let it work with the files in this folder. Without it, it has only the Deft tools.',
+  '  --folder <path>  Let Claude Code work with the files in this folder. Without it, it has only the Deft tools.',
   '  --forget <name>  Remove a saved agent and its keys from this computer.',
   '',
   'The first time, it asks for the setup code from the agent\'s page in Deft and saves it for you in ~/.deft/agents.',
@@ -108,7 +109,6 @@ const USAGE = [
   '  DEFT_CLAUDE_PERMISSION_MODE   default | plan | acceptEdits (default: default); acceptEdits may change files in --folder',
   '  DEFT_CLAUDE_ALLOWED_TOOLS     MCP tool allowlist for Claude Code (default: mcp__deft__*)',
   '  DEFT_CODEX_BIN                Optional explicit path to the Codex executable',
-  '  DEFT_CODEX_SANDBOX            read-only | workspace-write (default: read-only); workspace-write may change files in --folder',
 ].join('\n');
 
 /** The four settings a run uses, from the environment or from a saved agent. */
@@ -147,11 +147,9 @@ function readArguments(argv: readonly string[]) {
 }
 
 /** One line at the start, so nobody has to guess what a message from Deft can reach on this computer. */
-function describeReach(kind: PersonalCliKind, folder: string | undefined, mayChange: boolean): string {
+function describeReach(folder: string | undefined, mayChange: boolean): string {
   if (!folder) return 'It has only the Deft tools: it cannot open files on this computer or run commands.';
-  const files = `It can read ${mayChange ? 'and change ' : ''}the files in ${path.resolve(folder)}`;
-  if (kind === 'claude-code') return `${files}, and no other files.`;
-  return `${files}. Warning: Codex also runs commands and can read your other files, so a message in Deft could make it show them.`;
+  return `It can read ${mayChange ? 'and change ' : ''}the files in ${path.resolve(folder)}, and no other files.`;
 }
 
 const listAgents = (agents: readonly SavedAgent[]) => agents.map((saved) => `  ${agentAddress(saved)}`).join('\n');
@@ -222,6 +220,10 @@ export async function runCli(
   }
 
   const folder = (args.folder ?? env.DEFT_CLI_CWD)?.trim() || undefined;
+  if (cliKind === 'codex' && folder) {
+    safeStderr(CODEX_NO_FOLDER);
+    return 2;
+  }
   if (cliKind && folder && !statSync(folder, { throwIfNoEntry: false })?.isDirectory()) {
     safeStderr(`There is no folder at ${folder}.`);
     return 2;
@@ -369,7 +371,6 @@ export async function runCli(
         mcpUrl: connection.mcpUrl,
         mcpToken: connection.mcpToken,
         channelToken: connection.channelToken,
-        codexSandbox: env.DEFT_CODEX_SANDBOX as CodexSandboxMode | undefined,
         claudePermissionMode: env.DEFT_CLAUDE_PERMISSION_MODE as ClaudePermissionMode | undefined,
         claudeAllowedTools: env.DEFT_CLAUDE_ALLOWED_TOOLS,
         env,
@@ -431,11 +432,9 @@ export async function runCli(
     }
   }
 
-  const mayChange = cliKind === 'codex'
-    ? env.DEFT_CODEX_SANDBOX?.trim() === 'workspace-write'
-    : env.DEFT_CLAUDE_PERMISSION_MODE?.trim() === 'acceptEdits';
+  const mayChange = env.DEFT_CLAUDE_PERMISSION_MODE?.trim() === 'acceptEdits';
   safeStdout(cliKind
-    ? `${connection.saved?.name ?? 'Your agent'} is running. Mention ${connectedIdentity.slug ? `@${connectedIdentity.slug}` : 'it'} in Deft and it answers from this computer.\n${describeReach(cliKind, folder, mayChange)}\nKeep this window open. To stop, close it or press Ctrl+C.`
+    ? `${connection.saved?.name ?? 'Your agent'} is running. Mention ${connectedIdentity.slug ? `@${connectedIdentity.slug}` : 'it'} in Deft and it answers from this computer.\n${describeReach(folder, mayChange)}\nKeep this window open. To stop, close it or press Ctrl+C.`
     : `Starting @deft/agent-bridge echo worker (${client.workerId}) against ${client.channelUrl}`);
   try {
     await worker.start();

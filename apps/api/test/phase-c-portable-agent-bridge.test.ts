@@ -1937,7 +1937,6 @@ test('createPersonalCliHandler (codex): passes prompt on stdin, passes MCP token
     employeeName: 'Codex',
     employeeSlug: 'codex',
     executable: '/usr/local/bin/codex',
-    codexSandbox: 'read-only',
     mcpUrl: 'https://deft.local/api/mcp/v1',
     mcpToken: mcpSecret,
     channelToken: EXPECTED_TOKEN,
@@ -2037,10 +2036,6 @@ test('createPersonalCliHandler handles non-zero exit, timeout, and rejects unsaf
   assert.throws(
     () => createPersonalCliHandler({ kind: 'claude-code', model: 'sonnet;rm -rf /' }),
     /Invalid DEFT_CLI_MODEL/,
-  );
-  assert.throws(
-    () => createPersonalCliHandler({ kind: 'codex', codexSandbox: 'danger-full-access' as never }),
-    /Invalid DEFT_CODEX_SANDBOX/,
   );
 
   const notices: string[] = [];
@@ -2231,7 +2226,8 @@ test('createPersonalCliHandler skips targetless events, starts npm and pnpm .cmd
     assert.ok(shimFake.records[0]?.args.includes("mcp_servers.deft.bearer_token_env_var='DEFT_MCP_BEARER_TOKEN'"));
     assert.equal(shimFake.records[0]?.env.DEFT_MCP_BEARER_TOKEN, mcpSecret);
 
-    // 4. pnpm shim, and a working directory that a command shell would misread
+    // 4. pnpm shim, and an argument that a command shell would misread
+    const oddUrl = 'https://deft.local/api/mcp/v1?a=R&D=%25PATH%25';
     const pnpmShim = path.join(tempRoot, 'pnpm-codex.cmd');
     writeFileSync(
       pnpmShim,
@@ -2243,7 +2239,8 @@ test('createPersonalCliHandler skips targetless events, starts npm and pnpm .cmd
       kind: 'codex',
       ownerUserId: 'owner-1',
       executable: pnpmShim,
-      cwd: path.join(tempRoot, 'R&D %PATH%'),
+      mcpUrl: oddUrl,
+      mcpToken: mcpSecret,
       platform: 'win32',
       spawnImpl: pnpmFake.spawnImpl,
     })(
@@ -2253,7 +2250,7 @@ test('createPersonalCliHandler skips targetless events, starts npm and pnpm .cmd
     assert.equal(pnpmRes?.replyContent, 'pnpm-ok');
     assert.equal(pnpmFake.records[0]?.command, process.execPath);
     assert.equal(path.resolve(pnpmFake.records[0]?.args[0] ?? ''), path.resolve(targetJs));
-    assert.ok(pnpmFake.records[0]?.args.includes(path.join(tempRoot, 'R&D %PATH%')));
+    assert.ok(pnpmFake.records[0]?.args.includes(`mcp_servers.deft.url='${oddUrl}'`));
 
     // 5. A .cmd file whose program cannot be read is refused; cmd.exe never sees the arguments
     const genericShim = path.join(tempRoot, 'custom-codex.cmd');

@@ -47,7 +47,7 @@ test('without a folder, Claude Code starts in an empty one with only the Deft to
 });
 
 test('without a folder, Codex cannot run commands, read files or load what its owner installed', async () => {
-  const { args, after, cwd, filesAtStart } = await run({ kind: 'codex', codexSandbox: 'workspace-write' });
+  const { args, after, cwd, filesAtStart } = await run({ kind: 'codex' });
   for (const feature of ['shell_tool', 'unified_exec', 'view_image', 'hooks', 'plugins', 'apps', 'browser_use', 'computer_use']) {
     assert.ok(after('--disable').includes(feature), feature);
   }
@@ -75,18 +75,10 @@ test('a chosen folder adds its files and keeps every other limit', async () => {
   const changing = await run({ cwd, claudePermissionMode: 'acceptEdits' });
   assert.deepEqual(changing.after('--tools'), ['Read,Glob,Grep,Edit,Write']);
   assert.deepEqual(changing.after('--permission-mode'), ['acceptEdits']);
-
-  const codex = await run({ kind: 'codex', cwd, codexSandbox: 'workspace-write' });
-  assert.deepEqual(codex.after('--sandbox'), ['workspace-write']);
-  assert.ok(!codex.after('--disable').includes('shell_tool'), 'Codex reads files through its shell');
-  assert.ok(codex.after('--disable').includes('hooks') && codex.args.includes('--ignore-user-config'));
-  assert.ok(codex.after('-c').includes("shell_environment_policy.inherit='core'"), 'commands do not see keys in the environment');
-  assert.ok(!codex.after('-c').some((setting) => setting.startsWith('windows.')));
 });
 
-test('on Windows, Codex gets the sandbox that also closes the internet', async () => {
-  const windows = { kind: 'codex' as const, platform: 'win32' as const, executable: 'codex.exe' };
-  assert.ok((await run({ ...windows, cwd: tmpdir() })).after('-c').includes("windows.sandbox='elevated'"));
+test('Codex is never started with a folder, because it could read the files outside it', () => {
+  assert.throws(() => createPersonalCliHandler({ kind: 'codex', ownerUserId: 'owner', cwd: tmpdir() }), /only with Claude Code/);
 });
 
 test('a program too old for these limits is not run without them', async () => {
