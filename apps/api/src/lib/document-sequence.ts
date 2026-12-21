@@ -54,6 +54,17 @@ export function matchingRanges(a: string[], b: string[], maxCells: number, keepA
 /** Keep tokens occurring once on both sides, in order, and extend across identical neighbours. */
 function uniqueMatches(a: string[], b: string[], start: number, endA: number, endB: number,
   keep: (i: number, j: number, length: number) => void) {
+  // A change at each end often leaves the entire interior intact. Verify every
+  // token before retaining it, without building an index of the unchanged text.
+  if (endA === endB && endA - start > 2) {
+    let i = start + 1;
+    while (i < endA - 1 && a[i] === b[i]) i++;
+    if (i === endA - 1) {
+      keep(start + 1, start + 1, endA - start - 2);
+      return;
+    }
+  }
+
   const positions = new Map<string, number>();
   for (let i = start; i < endA; i++) {
     const token = a[i]!;

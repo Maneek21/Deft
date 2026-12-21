@@ -92,6 +92,8 @@ test('a nested paragraph keeps its id, and a change of block type keeps the oute
 test('a long paragraph with two small changes still keeps typing in the middle', () => {
   const side = 'word '.repeat(300);
   const tail = side.repeat(3);
+  cross('old ' + side + 'end', 'new ' + side + 'tail', 102, 'XYZ',
+    'new ' + side.slice(0, 98) + 'XYZ' + side.slice(98) + 'tail');
   cross('old ' + side + 'here ' + tail + 'end', 'new one two three ' + side + 'here ' + tail + 'tail',
     4 + side.length + 2, 'XYZ', 'new one two three ' + side + 'heXYZre ' + tail + 'tail');
 });
