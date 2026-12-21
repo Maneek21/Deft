@@ -550,6 +550,13 @@ test('the stop does not reach Defty', async () => {
   }
 });
 
+test('refused task writes return their daily action', async () => {
+  const before = await dailyCount('autonomous');
+  const refused = await mcpCall('autonomous', 'task_update', { task_id: randomUUID(), patch: { comment: 'hello' } });
+  assert.ok(refused.body.isError, refused.text);
+  assert.equal(await dailyCount('autonomous'), before);
+});
+
 test('S1-b: a healthy Autonomous employee still posts on every MCP message path', async () => {
   const [root] = await db.insert(messages).values({
     org_id: orgId, space_id: publicSpaceId, user_id: ownerId, content: `s1 b healthy root ${randomUUID()}`,

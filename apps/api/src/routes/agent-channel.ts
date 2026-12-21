@@ -1923,7 +1923,7 @@ agentChannelRoutes.post('/reply', async (c) => {
     // changed the attempt), releases the claim exactly and posts nothing.
     const wonClaim = claim;
     const priorAttempt = claimedFrom;
-    const releaseClaim = async () => {
+    const releaseClaim = (held = false) => db.transaction(async (tx) => {
       const ownClaim = and(
         eq(agentChannelDeliveryAttempts.id, wonClaim.id),
         eq(agentChannelDeliveryAttempts.org_id, principal.org_id),
@@ -1932,20 +1932,19 @@ agentChannelRoutes.post('/reply', async (c) => {
         eq(agentChannelDeliveryAttempts.status, 'started'),
         attemptGenerationMatches(wonClaim),
       );
-      if (!priorAttempt) {
-        await db.delete(agentChannelDeliveryAttempts).where(ownClaim);
-        return;
-      }
-      await db.update(agentChannelDeliveryAttempts)
-        .set({
-          status: priorAttempt.status,
-          request_json: priorAttempt.request_json,
-          response_json: priorAttempt.response_json,
-          error: priorAttempt.error,
-          updated_at: priorAttempt.updated_at,
-        })
-        .where(ownClaim);
-    };
+      const released = !priorAttempt
+        ? await tx.delete(agentChannelDeliveryAttempts).where(ownClaim)
+        : await tx.update(agentChannelDeliveryAttempts).set({
+          status: priorAttempt.status, request_json: priorAttempt.request_json,
+          response_json: priorAttempt.response_json, error: priorAttempt.error, updated_at: priorAttempt.updated_at,
+        }).where(ownClaim);
+      // A refused answer ends this lease. Leave a newer worker's claim alone.
+      if (held && released.rowCount) await tx.update(agentChannelEvents).set({
+        status: 'pending', acked_at: null, claim_owner: null, claim_token: null, claimed_at: null, lease_expires_at: null,
+      }).where(and(eq(agentChannelEvents.id, event.id), eq(agentChannelEvents.org_id, principal.org_id),
+        eq(agentChannelEvents.agent_employee_id, principal.employee_id),
+        autonomousReply ? sql`status = 'acknowledged' AND claim_token IS NULL` : eq(agentChannelEvents.claim_token, parsed.data.claim_token!)));
+    });
     if (taskReply || documentCommentReply) {
       const tool = taskReply ? 'task_update' : 'document_comment';
       const policy = await getActiveAgentToolPolicy(principal.org_id, principal.employee_id);
@@ -1970,7 +1969,7 @@ agentChannelRoutes.post('/reply', async (c) => {
     }
     // At most one slot per attempt: a generation that reclaims an attempt an
     // earlier generation already charged is not charged again.
-    const charge = await chargeEmployeeChatPostOncePerAttempt({
+    const charge = event.kind === 'certification.challenge' ? { ok: true as const } : await chargeEmployeeChatPostOncePerAttempt({
       orgId: principal.org_id,
       employeeId: principal.employee_id,
       attemptId: claim.id,
@@ -1980,7 +1979,7 @@ agentChannelRoutes.post('/reply', async (c) => {
       return errorResponse(c, 409, 'REPLY_ATTEMPT_RECLAIMED', 'The reply attempt was reclaimed before this handler could charge it');
     }
     if (!charge.ok) {
-      await releaseClaim();
+      await releaseClaim(charge.code === 'DAILY_ACTION_LIMIT');
       if (chatReply) await sayWhereItStands(event.id);
       return errorResponse(c, charge.status, charge.code, charge.message);
     }
@@ -2011,10 +2010,13 @@ agentChannelRoutes.post('/reply', async (c) => {
     trust_level: principal.trust_level,
     channel_event_id: event.id,
   };
-  if (!(await getEventForPrincipal(event.id, principal, c))) return errorResponse(c, 404, 'NOT_FOUND', 'Channel event not found');
+  const lostAccess = !(await getEventForPrincipal(event.id, principal, c));
+  const effectId = certificationMessageId ?? autonomousReplyEffectId ?? randomUUID();
   let documentCommentRefusal: { status: 400 | 403 | 404; code: string; message: string } | null = null;
   let result: { content?: Array<{ type: string; text: string }>; isError?: boolean };
-  if (autonomousNotificationReply) {
+  if (lostAccess) {
+    result = { isError: true, content: [{ type: 'text', text: 'Channel event not found' }] };
+  } else if (autonomousNotificationReply) {
     result = {
       content: [{ type: 'text', text: JSON.stringify({ acknowledged: true, event_id: event.id }) }],
       isError: false,
@@ -2024,7 +2026,7 @@ agentChannelRoutes.post('/reply', async (c) => {
       caller_employee_slug: principal.employee_slug,
       task_id: event.source_id!,
       patch: { comment: executionContent },
-    }, toolContext, { commentId: autonomousReplyEffectId ?? undefined });
+    }, toolContext, { commentId: effectId });
   } else if (documentCommentReply) {
     try {
       const bodyJson = markdownToJson(executionContent) as Parameters<typeof replyToComment>[4];
@@ -2034,7 +2036,7 @@ agentChannelRoutes.post('/reply', async (c) => {
         documentCommentTarget!.documentId!,
         documentCommentTarget!.commentId!,
         bodyJson,
-        { replyId: autonomousReplyEffectId ?? undefined },
+        { replyId: effectId },
       );
       result = {
         isError: false,
@@ -2081,7 +2083,7 @@ agentChannelRoutes.post('/reply', async (c) => {
       content: executionContent,
       parentId: executionThreadId,
       ctx: toolContext,
-      messageId: certificationMessageId ?? autonomousReplyEffectId ?? undefined,
+      messageId: effectId,
     });
   }
 
@@ -2110,16 +2112,19 @@ agentChannelRoutes.post('/reply', async (c) => {
     && !(durableAutonomousReply && 'reply' in durableAutonomousReply),
   );
   if (durableCertificationReply) responseJson = durableCertificationReply;
-  // Nothing was written, or only that the run failed: the action it cost goes back.
-  const returnsAction = (chatReply || taskReply || documentCommentReply) && (replyFailed || (!autonomousReply && parsed.data.outcome === 'failed'));
+  // An executor can report an error after inserting the answer (e.g. while writing a receipt).
+  const target = taskReply ? taskComments : documentCommentReply ? documentCommentReplies : messages;
+  const refund = replyFailed && !autonomousNotificationReply && !certificationMessageId &&
+    !(await db.select({ id: target.id }).from(target)
+      .where(and(eq(target.id, effectId), eq(target.org_id, principal.org_id))).limit(1)).length;
 
-  const [finalizedAttempt] = await db
+  const finalize = (tx: DbTransaction) => tx
     .update(agentChannelDeliveryAttempts)
     .set({
       status: replyFailed ? 'failed' : 'completed',
       response_json: responseJson,
       error: replyFailed ? text : null,
-      ...(returnsAction ? { request_json: sql`${agentChannelDeliveryAttempts.request_json} - 'daily_action_charged'` } : {}),
+      ...(refund ? { request_json: sql`${agentChannelDeliveryAttempts.request_json} - 'daily_action_charged'` } : {}),
       updated_at: new Date(),
     })
     .where(and(
@@ -2127,15 +2132,21 @@ agentChannelRoutes.post('/reply', async (c) => {
       eq(agentChannelDeliveryAttempts.org_id, principal.org_id),
       eq(agentChannelDeliveryAttempts.agent_employee_id, principal.employee_id),
       eq(agentChannelDeliveryAttempts.event_id, event.id),
-      currentAgentChannelEventAuthoritySql(sql`${event.id}`),
+      refund ? undefined : currentAgentChannelEventAuthoritySql(sql`${event.id}`),
       eq(agentChannelDeliveryAttempts.status, 'started'),
       attemptGenerationMatches(claim),
     ))
-    .returning({ id: agentChannelDeliveryAttempts.id });
+    .returning({ chargedAt: sql<string | null>`request_json->>'daily_action_charged_at'` });
+  const finalizedAttempt = await db.transaction(async (tx) => {
+    const [attempt] = await finalize(tx);
+    if (!attempt) return null;
+    return { freed: refund && attempt.chargedAt && await returnDailyAction(principal.org_id, principal.employee_id, attempt.chargedAt, tx) };
+  });
   if (!finalizedAttempt) {
     return errorResponse(c, 409, 'REPLY_ATTEMPT_RECLAIMED', 'The reply attempt was reclaimed before this handler could finalize it');
   }
-  if (returnsAction) await returnDailyAction(principal.org_id, principal.employee_id);
+  if (finalizedAttempt.freed) await refreshDeliveryLines(principal.org_id, principal.employee_id);
+  if (lostAccess) return errorResponse(c, 404, 'NOT_FOUND', 'Channel event not found');
   if (durableAutonomousReplyError) {
     return errorResponse(c, 409, 'AUTONOMOUS_REPLY_RECONCILIATION_CONFLICT', durableAutonomousReplyError);
   }

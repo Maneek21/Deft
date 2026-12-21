@@ -1,6 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { agentEmployees, notifications, orgMembers } from '@deft/db/schema';
-import { db } from './db.js';
+import { db, type DbTransaction } from './db.js';
 
 /** What the person who asked is told. The agent is not offline: the work waits for the daily reset, or for an admin. */
 export const dailyLimitLine = (agentName: string) =>
@@ -13,11 +13,32 @@ export const dailyLimitLine = (agentName: string) =>
 export const canTakeWorkSql = (event: ReturnType<typeof sql>, employee: ReturnType<typeof sql>) =>
   sql`(${event}.kind = 'certification.challenge' OR (NOT ${employee}.unhealthy AND ${employee}.daily_action_count < ${employee}.max_daily_actions))`;
 
-/** An answer that did nothing (it failed, or only says that the run did) gives its action back. */
-export async function returnDailyAction(orgId: string, employeeId: string): Promise<void> {
-  await db.update(agentEmployees)
-    .set({ daily_action_count: sql`greatest(${agentEmployees.daily_action_count} - 1, 0)` })
-    .where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgId)));
+/** Refund only this count, returning whether held questions can now go out. */
+export async function returnDailyAction(orgId: string, employeeId: string, chargedAt: string, writer: DbTransaction | typeof db = db) {
+  const [row] = await writer.update(agentEmployees)
+    .set({ daily_action_count: sql`${agentEmployees.daily_action_count} - 1` })
+    .where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgId),
+      sql`${agentEmployees.daily_action_count} > 0 AND (${agentEmployees.daily_action_reset_at} IS NULL
+        OR ${agentEmployees.daily_action_reset_at} <= ${chargedAt}::timestamp)`))
+    .returning({ freed: sql<boolean>`daily_action_count = max_daily_actions - 1` });
+  return row?.freed ?? false;
+}
+
+/** Settle the charge at the tool boundary, before response formatting or auditing can fail. */
+export async function runChargedTool<T extends { isError?: boolean }>(
+  orgId: string, employeeId: string, chargedAt: string | undefined, run: () => Promise<T>,
+) {
+  let completed = false;
+  try {
+    const result = await run();
+    completed = !result.isError;
+    return result;
+  } finally {
+    if (chargedAt && !completed && await returnDailyAction(orgId, employeeId, chargedAt)) {
+      const { refreshDeliveryLines } = await import('./agent-delivery-line.js');
+      await refreshDeliveryLines(orgId, employeeId);
+    }
+  }
 }
 
 /** Tells the workspace's owners and admins that an agent has reached its daily limit, once a day. */
