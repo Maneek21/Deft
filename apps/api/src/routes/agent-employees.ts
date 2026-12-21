@@ -81,6 +81,7 @@ import { loadAgentActivity, readableEventTextIds, readableRecordIds, sessionTurn
 import { describeAgentRuntimeRecovery } from '../lib/agent-runtime-recovery.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
+import { ASKER_LOST_ACCESS_REASON } from '../lib/agent-channel-authority.js';
 import { agentsWhoseOwnerLeft, takeOverAgent } from '../lib/agent-ownership.js';
 import { closeStoppedAgentWorkInTx, countRequestsStoppedBy, finishStoppedAgentWork, lockOpenAgentWorkInTx, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { generateReceipt } from '../lib/receipts.js';
@@ -3038,6 +3039,8 @@ agentEmployeeRoutes.post('/:id/take-over', async (c) => {
     if (!managed.value.taken) {
       return c.json({ error: 'Its owner is still in this workspace', code: 'OWNER_ACTIVE' }, 409);
     }
+    invalidatePlatformContextCacheFor(managed.agent.employeeId);
+    await finishStoppedAgentWork(managed.value.stopped);
     await finishDriveLosses(managed.value.documentLosses);
     return c.json({ success: true, is_active: false, rooms_left: managed.value.roomsLeft });
   } catch (err) {
@@ -3118,6 +3121,7 @@ agentEmployeeRoutes.post('/:id/channel-events/:eventId/retry', async (c) => {
     eq(agentChannelEvents.agent_employee_id, id),
     eq(agentChannelEvents.org_id, user.org_id),
     or(eq(agentChannelEvents.status, 'failed'), eq(agentChannelEvents.status, 'cancelled')),
+    sql`${agentChannelEvents.error} is distinct from ${ASKER_LOST_ACCESS_REASON}`,
   )).returning());
   if (!managed.ok) return managementRefused(c, managed);
   const [updated] = managed.value;

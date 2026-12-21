@@ -160,11 +160,24 @@ export type StoppedAgentWork = {
  * longer ask. Run it after the access change, so the rule sees it. Each asker
  * who is still in the workspace gets one private line per agent.
  */
-export async function closeStoppedAgentWorkInTx(tx: Tx, scope: Scope & { orgId: string; oneBatch?: boolean }): Promise<StoppedAgentWork> {
+type StopScope = (Scope & { orgId: string; oneBatch?: boolean; takeover?: false })
+  | { orgId: string; employeeId: string; takeover: true; oneBatch?: never };
+
+export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promise<StoppedAgentWork> {
+  // A takeover ends the old account's entire queue, even for sources the
+  // new account can also see. This includes deliveries without an asker.
+  const eventFilter = scope.takeover ? and(
+    eq(agentChannelEvents.org_id, scope.orgId), eq(agentChannelEvents.agent_employee_id, scope.employeeId),
+    inArray(agentChannelEvents.status, OPEN_EVENT_STATUSES),
+  ) : stoppedEventSql(scope);
+  const actionFilter = scope.takeover ? and(
+    eq(agentActions.org_id, scope.orgId), eq(agentActions.agent_employee_id, scope.employeeId),
+    eq(agentActions.approval_status, 'pending'), notInArray(agentActions.action, OWN_LIFECYCLE_ACTIONS),
+  ) : stoppedActionSql(scope);
   const events: Array<{ id: string; agent_employee_id: string; source_kind: string | null; source_id: string | null }> = [];
   for (;;) {
     const waiting = await tx.select({ id: agentChannelEvents.id }).from(agentChannelEvents)
-      .where(stoppedEventSql(scope)).orderBy(agentChannelEvents.id).limit(BATCH).for('update');
+      .where(eventFilter).orderBy(agentChannelEvents.id).limit(BATCH).for('update');
     if (waiting.length > 0) {
       events.push(...await tx.update(agentChannelEvents).set({
         status: 'cancelled',
@@ -183,15 +196,15 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: Scope & { orgId: 
     }
     if (scope.oneBatch || waiting.length < BATCH) break;
   }
-  const actions: Array<{ id: string; delivery_id: string | null }> = [];
+  const actions: Array<{ id: string; delivery_id: string | null; requested: boolean }> = [];
   for (;;) {
     const waiting = await tx.select({ action: agentActions, delivery_id: deliveryId }).from(agentActions)
-      .where(stoppedActionSql(scope)).orderBy(agentActions.id).limit(BATCH).for('update');
+      .where(actionFilter).orderBy(agentActions.id).limit(BATCH).for('update');
     const closed = new Set(await closePendingActionsInTx(tx, scope.orgId, waiting.map((row) => row.action), ASKER_LOST_ACCESS_REASON));
-    actions.push(...waiting.flatMap((row) => (closed.has(row.action.id) ? [{ id: row.action.id, delivery_id: row.delivery_id }] : [])));
+    actions.push(...waiting.flatMap((row) => (closed.has(row.action.id) ? [{ id: row.action.id, delivery_id: row.delivery_id, requested: Boolean(row.delivery_id || row.action.message_id) }] : [])));
     if (scope.oneBatch || waiting.length < BATCH) break;
   }
-  const { eventIds, mentionIds } = requestRows(events, actions);
+  const { eventIds, mentionIds } = requestRows(events, actions.filter(row => row.requested));
   const requests = await requestsBehind(tx, scope.orgId, eventIds, mentionIds);
   return {
     orgId: scope.orgId,

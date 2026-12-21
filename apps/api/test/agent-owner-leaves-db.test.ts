@@ -627,3 +627,29 @@ test('a running agent without an owner can lose access and pause, but cannot gai
   await ok(as(maya, 'POST', `${path}/pause`));
   assert.equal(await isActive(agent), false);
 });
+
+test('takeover closes the whole queue, including webhooks and work in retained rooms, and tells the asker once', async () => {
+  const person = await ws.person('Former');
+  const agent = await ws.agent('Jay', person, { preset: 'workspace' });
+  const path = `/api/agent-employees/${agent.id}`;
+  const room = await ws.room('private', [maya, agent.userId, owner]);
+  const message = await ws.say(room, owner);
+  const request = randomUUID(), hook = randomUUID(), assignment = randomUUID();
+  const task = await ws.task(owner, { assigneeId: agent.userId });
+  await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, idempotency_key, status) VALUES
+    (${request}, ${ws.orgId}, ${agent.id}, 'message.created', 'message', ${message}, ${room}, ${owner}, ${request}, 'running'),
+    (${hook}, ${ws.orgId}, ${agent.id}, 'webhook', 'webhook', ${hook}, null, null, ${hook}, 'pending'),
+    (${assignment}, ${ws.orgId}, ${agent.id}, 'task.assigned', 'task', ${task}, null, ${owner}, ${assignment}, 'approval_pending')`);
+  await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, source, action, params, approval_tier, approval_status, channel_event_id) VALUES
+    (${randomUUID()}, ${ws.orgId}, ${owner}, ${agent.id}, 'mcp', 'message_post', '{}', 'full', 'pending', ${request}),
+    (${randomUUID()}, ${ws.orgId}, ${owner}, ${agent.id}, 'mcp', 'task_assigned', '{}', 'full', 'pending', ${assignment})`);
+  await db.execute(sql`UPDATE org_members SET is_active = false WHERE org_id = ${ws.orgId} AND user_id = ${person}`);
+  await ok(as(maya, 'POST', `${path}/take-over`));
+  assert.equal((await rowsOf(sql`SELECT id FROM agent_channel_events WHERE agent_employee_id = ${agent.id} AND status = 'cancelled'
+    AND outcome_detail = 'Stopped because access changed'`)).length, 3);
+  assert.equal((await rowsOf(sql`SELECT id FROM agent_actions WHERE agent_employee_id = ${agent.id} AND approval_status = 'expired'`)).length, 2);
+  assert.equal((await rowsOf(sql`SELECT id FROM notifications WHERE user_id = ${owner} AND metadata->>'agent_employee_id' = ${agent.id}
+    AND metadata->>'subtype' = 'agent_request_stopped'`)).length, 1);
+  assert.equal((await as(maya, 'POST', `${path}/channel-events/${hook}/retry`)).status, 409);
+  assert.deepEqual(await one(sql`SELECT assignee_id FROM tasks WHERE id = ${task}`), { assignee_id: (await ok(as(maya, 'GET', path))).user_id });
+});

@@ -11,7 +11,7 @@
  */
 import { and, desc, eq, inArray, isNotNull, isNull, ne, not, or, sql } from 'drizzle-orm';
 import {
-  agentChannelConnections, agentChannelTokens, agentEmployees, agentWebhooks, apiKeys, mcpTokens, orgMembers, spaceMembers, spaces, users,
+  agentCertificationChallenges, agentChannelConnections, agentChannelTokens, agentEmployees, agentWebhooks, apiKeys, mcpTokens, orgMembers, spaceMembers, spaces, users,
   agentMemory, notes, projects, taskAssignees, tasks, taskWatchers, wikiPages,
 } from '@deft/db/schema';
 import { docFolderLinks, documentShares, driveMembers, drives } from '@deft/db/documents';
@@ -19,7 +19,7 @@ import { visibleDriveCondition, visibleDriveIdSql, visibleDocumentIdSql } from '
 import { endDriveAccessOnDepartureInTx } from './drives.js';
 import { lockMembership, recordMembershipChange, recordPrivilege } from './membership-guard.js';
 import { visibleTaskSql } from './task-visibility.js';
-import { lockOpenAgentWorkInTx } from './agent-stopped-work.js';
+import { closeStoppedAgentWorkInTx, lockOpenAgentWorkInTx, STOPPED_WORK_DETAIL, type StoppedAgentWork } from './agent-stopped-work.js';
 import { db } from './db.js';
 import { buildTaskAssignmentRevisionMetadataSql } from './task-assignment-revision.js';
 import { agentOwnerLeftSql, ownerOnlyAgentUsers, manageAgent, refuseAgentManagement, type AgentManagementResult, type AgentManagementTx, type ManagementActor } from './agent-management.js';
@@ -289,7 +289,7 @@ async function takeOverAccount(
   return { userId, left, documentLosses };
 }
 
-export type TakeOverResult = { taken: false } | { taken: true; name: string; roomsLeft: number; documentLosses: PendingAccessLoss[] };
+export type TakeOverResult = { taken: false } | { taken: true; name: string; roomsLeft: number; stopped: StoppedAgentWork; documentLosses: PendingAccessLoss[] };
 
 /**
  * Makes `actor`, an owner or admin the route has checked, the owner of an
@@ -312,6 +312,11 @@ export async function takeOverAgent(actor: ManagementActor, employeeId: string):
 
     const at = new Date();
     await stopAgentsInTx(tx, actor.orgId, [employeeId], at);
+    const stopped = await closeStoppedAgentWorkInTx(tx, { orgId: actor.orgId, employeeId, takeover: true });
+    await tx.update(agentCertificationChallenges).set({
+      status: 'cancelled', failure_reason: STOPPED_WORK_DETAIL, completed_at: at, updated_at: at,
+    }).where(and(eq(agentCertificationChallenges.org_id, actor.orgId), eq(agentCertificationChallenges.employee_id, employeeId),
+      eq(agentCertificationChallenges.status, 'pending')));
     const { userId, left, documentLosses } = await takeOverAccount(tx, actor, agent, managed.protected);
     await tx.update(agentEmployees).set({
       created_by: actor.userId, user_id: userId, updated_at: at,
@@ -324,6 +329,6 @@ export async function takeOverAgent(actor: ManagementActor, employeeId: string):
       afterState: { owner_user_id: actor.userId, is_active: false },
       metadata: { rooms_left: left.length },
     }, tx);
-    return { taken: true, name: agent.name, roomsLeft: left.length, documentLosses };
+    return { taken: true, name: agent.name, roomsLeft: left.length, stopped, documentLosses };
   });
 }
