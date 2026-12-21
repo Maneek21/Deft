@@ -44,7 +44,7 @@ export type AttachmentReadArgs = {
   question?: string;
 };
 
-async function canReadMessage(messageId: string, ctx: ToolContext): Promise<boolean> {
+export async function canReadMessage(messageId: string, ctx: ToolContext): Promise<boolean> {
   const [message] = await db.select({ space_id: messages.space_id })
     .from(messages)
     .where(and(
@@ -57,7 +57,7 @@ async function canReadMessage(messageId: string, ctx: ToolContext): Promise<bool
     && await roomReadableByAudience(ctx.room?.audience, message.space_id));
 }
 
-async function canReadTask(taskId: string, ctx: ToolContext): Promise<boolean> {
+export async function canReadTask(taskId: string, ctx: ToolContext): Promise<boolean> {
   const access = await loadEmployeeProjectAccess(ctx);
   if (!access.resolved) return false;
   const [task] = await db.select({ project_id: tasks.project_id })

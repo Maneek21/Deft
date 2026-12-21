@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, type SQL } from 'drizzle-orm';
 import { agentEmployees, projects } from '@deft/db/schema';
 import { db } from '../db.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG } from '../ensure-defty-membership.js';
@@ -95,6 +95,7 @@ export function employeeProjectAccessAllows(
 export async function defaultTaskProjectId(
   orgId: string,
   access: EmployeeProjectAccess,
+  permitted?: SQL,
 ): Promise<string | null> {
   if (!access.resolved) return null;
   const availableProjects = await db
@@ -103,6 +104,7 @@ export async function defaultTaskProjectId(
     .where(and(
       eq(projects.org_id, orgId),
       eq(projects.is_archived, false),
+      permitted,
       eq(projects.is_deleted, false),
       access.unrestricted ? undefined : inArray(projects.id, access.projectIds),
     ))

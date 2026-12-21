@@ -22,7 +22,7 @@ import {
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { invalidatePlatformContextCacheFor } from './context.js';
-import type { DeftyAudience } from '../defty-audience.js';
+import { roomReadableByAudienceSql, taskVisibleToAudienceSql, type DeftyAudience } from '../defty-audience.js';
 import { audienceForRead, resolveChannelEventSpaceId } from './cited-message.js';
 import {
   agentNoteVisibleSql,
@@ -484,6 +484,7 @@ async function validateMemorySources(
   sources: MemoryWriteArgs['source_refs'],
   orgId: string,
   employeeUserId: string,
+  audience?: DeftyAudience,
 ): Promise<{ sources?: ValidatedMemorySource[]; error?: string }> {
   const validated: ValidatedMemorySource[] = [];
   for (const source of sources ?? []) {
@@ -502,6 +503,7 @@ async function validateMemorySources(
         .innerJoin(spaces, eq(spaces.id, messages.space_id))
         .where(and(
           eq(messages.id, id),
+          roomReadableByAudienceSql(audience, messages.space_id, messages.org_id),
           eq(messages.org_id, orgId),
           eq(spaces.org_id, orgId),
           eq(messages.is_deleted, false),
@@ -532,6 +534,7 @@ async function validateMemorySources(
           eq(projects.is_deleted, false),
           eq(tasks.is_deleted, false),
           visibleTaskCondition(employeeUserId),
+          taskVisibleToAudienceSql(audience),
         ))
         .limit(1);
       if (!task) return { error: `memory_write: task source ${id} is unavailable to this employee` };
@@ -657,7 +660,7 @@ export async function memoryWrite(
       .where(and(eq(agentEmployees.id, ctx.employee_id), eq(agentEmployees.org_id, ctx.org_id)))
       .limit(1);
     if (!employee?.user_id) return errorResult('memory_write: employee shadow user not found');
-    const sourceValidation = await validateMemorySources(args.source_refs, ctx.org_id, employee.user_id);
+    const sourceValidation = await validateMemorySources(args.source_refs, ctx.org_id, employee.user_id, ctx.room?.audience);
     if (sourceValidation.error) return errorResult(sourceValidation.error);
     const validatedSources = sourceValidation.sources ?? [];
     const result = await db.transaction(async (tx) => {

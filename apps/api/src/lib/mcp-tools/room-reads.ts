@@ -95,10 +95,28 @@ export const READ_TOOL_PLACES: Readonly<Record<string, 'held' | 'members' | 'dir
   mention_attention_acknowledge: 'work',
 };
 
+/** Writes can return the old value or a proposed change. Check the target
+ * before processing the write, including before asking for approval. */
+export const WRITE_TOOL_PLACES: typeof READ_TOOL_PLACES = {
+  task_create: 'held', task_update: 'held',
+  message_post: 'held', send_message: 'held', space_memory_set: 'held',
+  memory_write: 'held', memory_update: 'held', wiki_create: 'held', wiki_update: 'held',
+  workspace_plan_import: 'held', work_record_upsert: 'held',
+  document_send: 'held', document_create: 'held', document_comment: 'held',
+  document_edit: 'held', sheet_write_cells: 'held', work_item_close: 'held',
+  module_record_create: 'members', module_record_bulk_create: 'members',
+  module_record_update: 'members', module_record_archive: 'members',
+  module_record_task_link: 'members', module_record_task_unlink: 'members',
+  delegation_self_report: 'work', record_conversation_turn: 'work',
+  record_decision: 'work', record_outcome: 'work', record_progress: 'work',
+  record_reasoning_step: 'work', record_action_attempt: 'work', request_human_approval: 'work',
+  request_external_decision: 'direct', report_external_outcome: 'direct',
+};
+
 /** The refusal for the read tool `toolName` with these readers, or null when it runs. */
 export function roomLookupRefusal(toolName: string, room: RoomReads | undefined): string | null {
   if (!room || room.lookups === 'all') return null;
-  const place = READ_TOOL_PLACES[toolName] ?? 'direct';
+  const place = READ_TOOL_PLACES[toolName] ?? WRITE_TOOL_PLACES[toolName] ?? 'direct';
   return place === 'held' || place === 'work' || (place === 'members' && room.lookups === 'members') ? null : ROOM_LOOKUP_REFUSAL;
 }
 

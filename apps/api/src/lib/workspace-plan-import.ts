@@ -26,6 +26,7 @@ import { parseCsv, type ParsedCsv } from './module-csv-import.js';
 import { reserveTaskNumberRange } from './task-numbering.js';
 import { taskPrioritySchema } from './task-priority.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
+import { projectVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { visibleProjectSql } from './project-visibility.js';
 import { peopleViewer } from './people-visibility.js';
 import { fullWorkspaceViewSql } from './people-visibility-sql.js';
@@ -366,6 +367,7 @@ async function readPlanAttachment(params: {
 }
 
 async function resolveWorkspacePlan(params: {
+  audience?: DeftyAudience;
   orgId: string;
   employeeId?: string;
   /** The person importing: a guest's plan names only people who share a space with them. */
@@ -380,9 +382,7 @@ async function resolveWorkspacePlan(params: {
     prefix: projects.prefix,
     is_archived: projects.is_archived,
     is_deleted: projects.is_deleted,
-    // A guest importer matches only the projects connected to what they can
-    // see (project-visibility.ts), and cannot create one.
-    visible: sql<boolean>`${visibleProjectSql(params.actorUserId)}`,
+    visible: sql<boolean>`${visibleProjectSql(params.actorUserId)} AND ${projectVisibleToAudienceSql(params.audience)}`,
   }).from(projects).where(eq(projects.org_id, params.orgId));
   const guestImporter = (await peopleViewer(params.orgId, params.actorUserId)).guest;
   const access = params.employeeId
@@ -392,7 +392,7 @@ async function resolveWorkspacePlan(params: {
 
   const assignees = new Map<string, { id: string; name: string }>();
   for (const name of [...new Set(params.table.rows.map((row) => row.assigneeName).filter((name): name is string => Boolean(name)))]) {
-    const resolved = await resolveAssigneeWithMatches(name, params.orgId, { visibleTo: params.actorUserId });
+    const resolved = await resolveAssigneeWithMatches(name, params.orgId, { visibleTo: params.actorUserId, audience: params.audience });
     if (!resolved.ok) {
       throw new Error(resolved.ambiguous
         ? `Assignee '${name}' is ambiguous: ${resolved.matches.map((match) => match.name).join(', ')}`
@@ -497,6 +497,7 @@ function clarificationDraft(question: string): CompiledActionDraft {
 }
 
 export async function compileMessageWorkspacePlanImport(params: {
+  audience?: DeftyAudience;
   orgId: string;
   actorUserId: string;
   messageId: string;
@@ -516,6 +517,7 @@ export async function compileMessageWorkspacePlanImport(params: {
     });
     const sourceSeed = `${params.orgId}:${params.messageId}:${file.id}:${file.content_sha256}`;
     const planProjects = await resolveWorkspacePlan({
+      audience: params.audience,
       orgId: params.orgId,
       employeeId: params.employeeId,
       actorUserId: params.actorUserId,

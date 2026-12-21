@@ -50,6 +50,7 @@ import {
   type ToolHandler,
 } from '../lib/mcp-tools/index.js';
 import { errorResult, type ToolContext, type ToolResult } from '../lib/mcp-tools/types.js';
+import { roomWriteRefusal } from '../lib/mcp-tools/room-writes.js';
 import { loadRoomReads, REQUEST_HEADER, roomLookupRefusal } from '../lib/mcp-tools/room-reads.js';
 import { discoverPersonalInstalledTools, executePersonalInstalledTool } from '../lib/mcp-tools/installed-apps.js';
 import {
@@ -659,6 +660,15 @@ async function dispatchTool(
   }
 
   try {
+    // While the agent works on a request, what it reads is held to everyone
+    // who reads the answer (lib/mcp-tools/room-reads.ts).
+    const room = await loadRoomReads(ctx);
+    const refusal = roomLookupRefusal(canonicalToolName, room)
+      ?? await roomWriteRefusal(canonicalToolName, args, { ...ctx, room });
+    if (refusal) {
+      await auditMcpCall({ ctx, toolName, success: false, error: refusal, metadata: { ...auditMetadata, room_readers_refused: true } });
+      return errorResult(refusal);
+    }
     // A "Post messages only" employee's target is checked before the daily
     // cap is charged, so a refused post never uses a slot. The executor checks
     // again at the insert, on the live employee row.
@@ -692,14 +702,6 @@ async function dispatchTool(
         });
         return result;
       }
-    }
-    // While the agent works on a request, what it reads is held to everyone
-    // who reads the answer (lib/mcp-tools/room-reads.ts).
-    const room = await loadRoomReads(ctx);
-    const refusal = READ_ONLY_TOOLS[canonicalToolName] ? roomLookupRefusal(canonicalToolName, room) : null;
-    if (refusal) {
-      await auditMcpCall({ ctx, toolName, success: false, error: refusal, metadata: { ...auditMetadata, room_readers_refused: true } });
-      return errorResult(refusal);
     }
     const result = clientSafeToolResult(await handler(args, { ...ctx, room }), toolName);
     const success = !result.isError;

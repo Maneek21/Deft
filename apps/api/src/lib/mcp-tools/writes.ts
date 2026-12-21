@@ -60,6 +60,7 @@ import { getProjectResolvedConfig } from '../project-resolved-config.js';
 import { allowedNextStatuses, isValidTransition } from '../task-status-machine.js';
 import { spawnNextRecurringTaskIfNeeded } from '../task-recurrence-service.js';
 import { enqueue, QUEUE_NAMES } from '../queues.js';
+import { projectVisibleToAudienceSql, taskVisibleToAudienceSql } from '../defty-audience.js';
 import { resolveAssigneeWithMatches } from '../resolve-assignee.js';
 import { createTaskBundle, validateTaskBundleSubtasks, type TaskBundleSubtaskInput } from '../task-bundle.js';
 import { isTaskStatus, taskPriorityError } from '../task-priority.js';
@@ -264,10 +265,15 @@ async function getShadowUserId(employeeId: string): Promise<string | null> {
 
 // ─── cross-tenant scope guards (Phase 12 code-review fix) ─────────────────
 
+function taskProjectCondition(room?: ToolContext['room']) {
+  return projectVisibleToAudienceSql(room?.audience);
+}
+
 /** Resolves a project_id only if it belongs to the caller's org. */
 async function verifyProjectInOrg(
   projectId: string,
   orgId: string,
+  room?: ToolContext['room'],
 ): Promise<boolean> {
   const [row] = await db
     .select({ id: projects.id })
@@ -276,6 +282,7 @@ async function verifyProjectInOrg(
       eq(projects.id, projectId),
       eq(projects.org_id, orgId),
       eq(projects.is_archived, false),
+      taskProjectCondition(room),
       eq(projects.is_deleted, false),
     ))
     .limit(1);
@@ -321,6 +328,7 @@ async function loadAccessibleTaskForEmployee(
       eq(projects.org_id, ctx.org_id),
       eq(projects.is_deleted, false),
       visibleTaskCondition(access.userId),
+      taskVisibleToAudienceSql(ctx.room?.audience),
       access.unrestricted ? undefined : inArray(tasks.project_id, access.projectIds),
     ))
     .limit(1);
@@ -449,12 +457,12 @@ export async function executeTaskCreate(
     if (projectId) {
       if (
         !employeeProjectAccessAllows(projectAccess, projectId)
-        || !(await verifyProjectInOrg(projectId, ctx.org_id))
+        || !(await verifyProjectInOrg(projectId, ctx.org_id, ctx.room))
       ) {
         return errorResult('task_create: project not found');
       }
     } else {
-      projectId = await defaultTaskProjectId(ctx.org_id, projectAccess);
+      projectId = await defaultTaskProjectId(ctx.org_id, projectAccess, taskProjectCondition(ctx.room));
       if (!projectId) return errorResult('task_create: no project available in org');
     }
 
@@ -484,7 +492,7 @@ export async function executeTaskCreate(
 
     let assigneeId: string | null = null;
     if (args.assignee_id?.trim()) {
-      const resolved = await resolveAssigneeWithMatches(args.assignee_id, ctx.org_id, { visibleTo: await employeeUserId(ctx) });
+      const resolved = await resolveAssigneeWithMatches(args.assignee_id, ctx.org_id, { visibleTo: await employeeUserId(ctx), audience: ctx.room?.audience });
       if (!resolved.ok) {
         return errorResult(
           `task_create: assignee_id ${args.assignee_id} not found in caller's org`,
@@ -492,7 +500,7 @@ export async function executeTaskCreate(
       }
       assigneeId = resolved.value.id;
     } else if (args.assignee_name?.trim()) {
-      const resolved = await resolveAssigneeWithMatches(args.assignee_name, ctx.org_id, { visibleTo: await employeeUserId(ctx) });
+      const resolved = await resolveAssigneeWithMatches(args.assignee_name, ctx.org_id, { visibleTo: await employeeUserId(ctx), audience: ctx.room?.audience });
       if (!resolved.ok) {
         if (resolved.ambiguous) {
           return errorResult(
@@ -532,6 +540,7 @@ export async function executeTaskCreate(
       sourceChannelEventId: ctx.channel_event_id ?? null,
       actionId: opts?.actionId ?? null,
       actingAgentEmployeeId: ctx.employee_id,
+      audience: ctx.room?.audience,
       subtasks: Array.isArray(args.subtasks) ? args.subtasks : null,
     });
     const task = bundle.parent;
@@ -617,13 +626,13 @@ export async function projectForNewTask(
   const named = typeof requested === 'string' ? requested : null;
   if (
     !access.resolved
-    || (requested && (!named || !employeeProjectAccessAllows(access, named) || !(await verifyProjectInOrg(named, ctx.org_id))))
+    || (requested && (!named || !employeeProjectAccessAllows(access, named) || !(await verifyProjectInOrg(named, ctx.org_id, ctx.room))))
   ) {
     return { refusal: 'task_create: project not found' };
   }
   // With no project the task could only fail after someone approved it, so the
   // agent hears about it now and nothing reaches the Inbox.
-  const projectId = named || await defaultTaskProjectId(ctx.org_id, access);
+  const projectId = named || await defaultTaskProjectId(ctx.org_id, access, taskProjectCondition(ctx.room));
   return projectId ? { projectId } : { refusal: noTaskProjectMessage(access) };
 }
 
@@ -648,7 +657,7 @@ export async function taskCreate(
     return queueAction('task_create', { ...args, project_id: project.projectId } as Record<string, unknown>, ctx, cited.messageId);
   }
 
-  return executeTaskCreate(args, ctx, { citedMessageId: cited.deliveredId });
+  return executeTaskCreate({ ...args, project_id: project.projectId }, ctx, { citedMessageId: cited.deliveredId });
 }
 
 // ─── task_update ──────────────────────────────────────────────────────────
@@ -710,7 +719,7 @@ export async function executeTaskUpdate(
     // A capture action changes only a task its source message author can see.
     if (!accessible || (opts?.sourceReaderUserId
       && !(await taskVisibleToUser(accessible.task.id, opts.sourceReaderUserId, ctx.org_id)))) {
-      return errorResult(`task_update: task ${args.task_id} not found`);
+      return errorResult(ctx.room ? 'Task not found' : `task_update: task ${args.task_id} not found`);
     }
     const sourceMessageId = (args as { source_message_id?: unknown }).source_message_id;
     if (opts?.sourceReaderUserId && typeof sourceMessageId === 'string' && sourceMessageId.trim()
@@ -767,7 +776,7 @@ export async function executeTaskUpdate(
     if (patch.assignee_id !== undefined) {
       const assigneeId = patch.assignee_id || null;
       if (assigneeId) {
-        const resolved = await resolveAssigneeWithMatches(assigneeId, ctx.org_id, { visibleTo: await employeeUserId(ctx) });
+        const resolved = await resolveAssigneeWithMatches(assigneeId, ctx.org_id, { visibleTo: await employeeUserId(ctx), audience: ctx.room?.audience });
         if (!resolved.ok) {
           return errorResult(
             `task_update: assignee_id ${assigneeId} not found in caller's org`,
@@ -919,7 +928,7 @@ export async function executeTaskUpdate(
       row = existingTask;
     }
 
-    if (!row) return errorResult(`task_update: task ${args.task_id} not found`);
+    if (!row) return errorResult(ctx.room ? 'Task not found' : `task_update: task ${args.task_id} not found`);
 
     const comment = typeof patch.comment === 'string' ? patch.comment.trim() : '';
     if (comment) {
@@ -1064,7 +1073,7 @@ export async function taskUpdate(
   if ('refusal' in cited) return errorResult(`task_update: ${cited.refusal}`);
 
   if (!(await loadAccessibleTaskForEmployee(args.task_id, ctx))) {
-    return errorResult(`task_update: task ${args.task_id} not found`);
+    return errorResult(ctx.room ? 'Task not found' : `task_update: task ${args.task_id} not found`);
   }
 
   if (!shouldAutoExecute('task_update', ctx.trust_level)) {

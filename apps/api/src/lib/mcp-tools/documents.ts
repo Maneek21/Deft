@@ -62,6 +62,7 @@
 //   asker's words count only from a message within those 24 hours, and the
 //   employee closes a finished one with work_item_close. An optional
 //   idempotency_key names the request too (consult O-F2).
+import { workSourceVisibleSql } from './room-reads.js';
 import { createHash } from 'node:crypto';
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { agentActions, agentEmployees, messages } from '@deft/db/schema';
@@ -598,6 +599,7 @@ type WorkItem = { id: string; askerId: string; askerMessageText: string | null; 
  */
 function workItemAuthorizesSql(ctx: ToolContext, workItemId: string, readerId?: string) {
   return and(
+    workSourceVisibleSql(ctx),
     eq(agentActions.id, workItemId), eq(agentActions.org_id, ctx.org_id), eq(agentActions.agent_employee_id, ctx.employee_id),
     inArray(agentActions.action, [...WORK_ITEM_ACTIONS]), eq(agentActions.approval_status, 'pending'), isNull(agentActions.executed_at),
     sql`${agentActions.created_at} > now() - ${MESSAGE_BINDING_WINDOW}::interval`,
@@ -721,6 +723,7 @@ export async function employeeWorkItemClose(args: unknown, ctx: ToolContext): Pr
   if (!workItemId) return failure({ error: 'work_item_id is required', code: 'VALIDATION_ERROR' });
   if (!ID_SHAPE.test(workItemId)) return failure(WORK_ITEM_NOT_FOUND);
   const own = and(
+    workSourceVisibleSql(ctx),
     eq(agentActions.id, workItemId), eq(agentActions.org_id, ctx.org_id), eq(agentActions.agent_employee_id, ctx.employee_id),
     inArray(agentActions.action, [...WORK_ITEM_ACTIONS]),
   );

@@ -197,7 +197,7 @@ before(async () => {
   }
   await say(guestRoom, maya, `${aside} from the client`);
   bearer = (await issueScopedEmployeeMcpToken({
-    orgId, employeeId, createdBy: maya, bcryptRounds: 4, resourceScopes: ['read:workspace', 'read:tasks', 'read:wiki'], scopes: ['read:apps'],
+    orgId, employeeId, createdBy: maya, bcryptRounds: 4, resourceScopes: ['read:workspace', 'read:tasks', 'read:wiki', 'write:tasks', 'write:workspace'], scopes: ['read:apps'],
   })).raw;
 });
 
@@ -205,7 +205,7 @@ after(async () => {
   if (!url) return;
   await settle();
   for (const table of [
-    'notifications', 'attention_items', 'job_queue', 'agent_mcp_call_audit', 'mcp_tokens', 'space_memory', 'wiki_citations', 'wiki_memory_syncs', 'wiki_pages', 'documents', 'drive_members', 'drives',
+    'notifications', 'attention_items', 'job_queue', 'agent_cooperative_log', 'agent_mcp_call_audit', 'mcp_tokens', 'space_memory', 'wiki_citations', 'wiki_memory_syncs', 'wiki_pages', 'documents', 'drive_members', 'drives',
     'team_members', 'teams', 'task_activity', 'tasks', 'messages',
   ]) await db.execute(sql`DELETE FROM ${sql.raw(table)} WHERE org_id = ${orgId}`);
   await db.execute(sql`DELETE FROM project_spaces WHERE project_id IN (SELECT id FROM projects WHERE org_id = ${orgId})`);
@@ -547,4 +547,54 @@ test('an agent note follows the readers of its origin on every lookup', options,
   await request({ room: ownerDm });
   const answer = await call('memory_list');
   assert.ok(answer.text.includes(unknown) && answer.text.includes(personal), answer.text);
+});
+
+for (const [tool, args] of [
+  ['task_update', { task_id: record.hidden.task, patch: { status: 'in_progress' } }],
+  ['task_create', { project_id: record.hidden.project, title: 'Follow up' }],
+  ['wiki_update', { page_id: record.hidden.page, patch: { confidence: 0.8 } }],
+  ['memory_update', { slug: `hidden-page-${run}`, patch: { confidence: 0.8 } }],
+  ['task_create', { project_id: record.visible.project, title: 'Follow up', assignee_id: omar }],
+  ['task_create', { project_id: record.visible.project, title: 'Follow up', subtasks: [{ title: 'First', assignee_id: omar }] }],
+  ['send_message', { target: { space_id: membersRoom }, content: 'Other room' }],
+  ['send_message', { target: { thread_id: record.hidden.message }, content: 'Other thread' }],
+  ['workspace_plan_import', { message_id: record.hidden.message }],
+  ['document_send', { source_message_id: record.visible.message, target: { space_id: membersRoom }, filename: 'note.txt', mime_type: 'text/plain', content: 'Other room' }],
+  ['space_memory_set', { space_id: membersRoom, key: 'note', value: 'Changed' }],
+  ['work_record_upsert', { anchor_kind: 'space', anchor_id: membersRoom, goal: 'Other room' }],
+] as const) {
+  test(`${tool} cannot act on a target outside the readers' view (${('target' in args ? Object.keys(args.target) : Object.keys(args)).join(', ')})`, options, async () => {
+    await fresh();
+    await request({ room: guestRoom });
+    const answer = await call(tool, args);
+    assert.ok(answer.isError, `${tool} must refuse before a write or proposal`);
+    assert.equal((await db.execute(sql`SELECT id FROM agent_actions WHERE org_id = ${orgId}`)).rows.length, 0);
+  });
+}
+
+test('a work item cannot authorize a document edit outside the room', options, async () => {
+  await fresh();
+  const event = await request({ room: guestRoom });
+  const workItem = randomUUID();
+  await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, message_id, channel_event_id, action, params, approval_tier, approval_status)
+    SELECT ${workItem}, org_id, ${maya}, agent_employee_id, source_id, id, 'chat_mention', '{}', 'auto', 'pending' FROM agent_channel_events WHERE id = ${event}`);
+  for (const tool of ['document_edit', 'sheet_write_cells']) {
+    const edit = (document_id: string) => call(tool, {
+      work_item_id: workItem, document_id, summary: 'Add a note', ops: [{ op: 'append', markdown: 'New note' }],
+    });
+    const hidden = await edit(record.hidden.document);
+    assert.ok(hidden.isError && !hidden.text.includes(marker('document', 'hidden')), tool);
+    assert.deepEqual(hidden, await edit(randomUUID()));
+  }
+  await db.execute(sql`UPDATE agent_actions SET message_id = ${record.hidden.message}, channel_event_id = NULL WHERE id = ${workItem}`);
+  assert.ok((await call('work_item_close', { work_item_id: workItem })).isError);
+});
+
+test('a message can go to another room every reader knows or be sent from the owner DM', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  assert.equal((await call('send_message', { target: { space_id: openRoom }, content: 'Public reply' })).isError, false);
+  await fresh();
+  await request({ room: ownerDm });
+  assert.equal((await call('send_message', { target: { space_id: membersRoom }, content: 'Team reply' })).isError, false);
 });
