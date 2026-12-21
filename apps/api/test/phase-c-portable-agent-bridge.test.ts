@@ -2443,7 +2443,7 @@ test('real Windows cmd.exe wrapper timeout terminates node grandchild via taskki
       kind: 'claude-code',
       ownerUserId: 'owner-1',
       executable: wrapperCmd,
-      timeoutMs: 1_000,
+      timeoutMs: 2_000,
       closeGraceMs: 2_500,
       platform: 'win32',
     });
@@ -2491,6 +2491,7 @@ test('createPersonalCliHandler routes event kinds explicitly and skips approvals
     { id: 'ev-empty-msg', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: '<p>   </p>' }, status: 'delivered' },
     { id: 'ev-empty-task', kind: 'task.assigned', source_kind: 'task', source_id: 'task-3', actor_user_id: 'owner-1', payload: {}, status: 'delivered' },
     { id: 'ev-empty-tsc', kind: 'task.status_changed', source_kind: 'task', source_id: 'task-4', actor_user_id: 'owner-1', payload: {}, status: 'delivered' },
+    { id: 'ev-blank-new-status', kind: 'task.status_changed', source_kind: 'task', source_id: 'task-5', actor_user_id: 'owner-1', payload: { new_status: '   ', status: 'todo', title: 'Stale' }, status: 'delivered' },
   ] satisfies AgentChannelEvent[]) {
     const res = await handler(skippedEvent, ctx);
     assert.equal(res?.skipReply, true, `Expected skipReply for ${skippedEvent.kind}/${skippedEvent.id}`);

@@ -1503,7 +1503,7 @@ export function buildRuntimeSetup(
       tool_name_style: 'bare',
       tool_call_names: [...CERTIFICATION_REQUIRED_TOOLS],
       setup_steps: [
-        'Build the bridge from the Deft repo with `pnpm --filter @deft/agent-bridge build`, then run `node packages/agent-bridge/dist/cli.js` with Node 20+.',
+        `Build the bridge from the Deft repo with \`pnpm --filter @deft/agent-bridge build\`, then run \`node packages/agent-bridge/dist/cli.js --probe\` (or \`${cliFlag}\`) with Node 20+.`,
         `Export DEFT_CHANNEL_URL="${channelEndpoint}", DEFT_CHANNEL_TOKEN, DEFT_MCP_URL="${endpoint}", and DEFT_MCP_TOKEN for this agent (on Windows PowerShell, set $env:DEFT_CHANNEL_URL="..." etc. before running deft-agent-bridge).`,
         'Verify channel auth and challenge delivery first with `deft-agent-bridge --probe`.',
         `Start the personal owner-only listener with \`deft-agent-bridge ${cliFlag}\` while your local ${cliName} is signed in.`,

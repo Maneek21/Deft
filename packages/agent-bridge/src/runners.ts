@@ -222,7 +222,10 @@ function resolveEventPrompt(
   }
 
   if (event.kind === 'task.status_changed') {
-    const newStatus = readStringField(payload, ['new_status', 'status']);
+    const hasExplicitNewStatus = Boolean(payload && Object.prototype.hasOwnProperty.call(payload, 'new_status'));
+    const newStatus = hasExplicitNewStatus
+      ? (typeof payload?.new_status === 'string' ? payload.new_status.trim() : '')
+      : readStringField(payload, ['status']);
     const normalizedNew = newStatus.toLowerCase();
     if (!normalizedNew) {
       return {
@@ -249,7 +252,7 @@ function resolveEventPrompt(
       `Task: ${taskKey}`,
       `Task ID: ${taskId}`,
       title ? `Title: ${title}` : null,
-      `Status: ${oldStatus} -> ${newStatus || 'unknown'}`,
+      `Status: ${oldStatus} -> ${newStatus}`,
       priority ? `Priority: ${priority}` : null,
       description ? `Description:\n${description}` : null,
     ].filter(Boolean);
@@ -481,6 +484,9 @@ function terminateChild(
   };
 
   if (platform === 'win32' && pid !== null) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      return () => {};
+    }
     if (killProcessTreeImpl) {
       // Do NOT race child.kill() synchronously ahead of a tree-kill implementation.
       try {
@@ -538,19 +544,19 @@ function terminateChild(
     } catch {
       // Ignore missing process group.
     }
-  }
-  if (child.exitCode === null && child.signalCode === null) {
-    killImmediateChild('SIGTERM');
-  }
-  const forceTimer = setTimeout(() => {
-    if (platform !== 'win32' && pid !== null && !isCustomSpawn) {
-      // Escalate the entire process group regardless of whether the leader already exited.
+    // Keep POSIX process-group SIGKILL escalation independent of leader 'close'/finish()
+    // so surviving descendants with detached stdio still receive SIGKILL at 1500ms.
+    const groupForceTimer = setTimeout(() => {
       try {
         process.kill(-pid, 'SIGKILL');
       } catch {
         // Ignore already-reaped process group.
       }
-    }
+    }, 1500);
+    if (typeof groupForceTimer.unref === 'function') groupForceTimer.unref();
+  }
+  killImmediateChild('SIGTERM');
+  const forceTimer = setTimeout(() => {
     killImmediateChild('SIGKILL');
   }, 1500);
   if (typeof forceTimer.unref === 'function') forceTimer.unref();
