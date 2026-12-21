@@ -1,6 +1,7 @@
 import { describe, test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { Hono } from 'hono';
+import { sql } from 'drizzle-orm';
 import { agentChannelEvents, spaces } from '@deft/db/schema';
 
 const ORG_ID = 'org-1';
@@ -194,7 +195,7 @@ mock.module('../src/lib/ensure-agent-conversation-space.js', {
 });
 
 class MockAgentManagementRefused extends Error {
-  constructor(readonly refusal: { status: 403 | 404; error: string; code: 'FORBIDDEN' | 'NOT_FOUND' }) {
+  constructor(readonly refusal: { status: 403 | 404 | 409; error: string; code: 'FORBIDDEN' | 'NOT_FOUND' | 'OWNER_LEFT' }) {
     super(refusal.error);
   }
 }
@@ -202,6 +203,10 @@ class MockAgentManagementRefused extends Error {
 mock.module('../src/lib/agent-management.js', {
   namedExports: {
     AgentSetGrew: class AgentSetGrew extends Error {},
+    agentOwnerLeftSql: () => sql`false`,
+    requireCurrentOwner: (agent: { ownerLeft: boolean }) => {
+      if (agent.ownerLeft) throw new MockAgentManagementRefused({ status: 409, code: 'OWNER_LEFT', error: 'Its owner has left. Take it over first.' });
+    },
     PROTECTED_AGENT_REFUSAL: 'Only the owner can manage an agent that is or was an owner or admin',
     authorizeAgentManagement: async (_tx: unknown, _actor: unknown, employeeId: string) => ({
       employeeId,

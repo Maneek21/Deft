@@ -615,6 +615,7 @@ for (const preset of ['private', 'team'] as const) {
         policy: readAgentAccessPolicy(employee), ownerUserId: person, actorUserId: person,
       }), listed);
       assert.equal(await canActorInvokeEmployee(ws.orgId, employee, person), listed);
+      assert.equal(await canActorInvokeEmployee(ws.orgId, employee, ` ${person} `), listed);
       assert.deepEqual(await one(sql`SELECT ${agentAccessAllowsSql({
         orgId: sql`e.org_id`, ownerId: sql`e.created_by`, overrides: sql`e.heartbeat_overrides`,
       }, sql`${person}::text`)} AS allowed FROM agent_employees e WHERE e.id = ${agent.id}`), { allowed: listed });
@@ -769,6 +770,46 @@ test('a running agent without an owner can lose access and pause, but cannot gai
   assert.deepEqual(responses, responses.map(([suffix]) => [suffix, 409, 'OWNER_LEFT', 'Its owner has left. Take it over first.']));
   await ok(as(maya, 'POST', `${path}/pause`));
   assert.equal(await isActive(agent), false);
+});
+
+test('a deleted agent no longer blocks editing a skill installed on a live agent', async () => {
+  const person = await ws.person('Former'), old = await ws.agent('Heron', person), live = await ws.agent('Wren', owner);
+  const skill = randomUUID();
+  await db.execute(sql`INSERT INTO skills (id, org_id, name, slug, source, agent_config)
+    VALUES (${skill}, ${ws.orgId}, 'Shared guide', ${skill}, 'org', '{}')`);
+  for (const agent of [old, live]) {
+    await db.execute(sql`INSERT INTO agent_employee_skills (agent_employee_id, skill_id, installed_version)
+      VALUES (${agent.id}, ${skill}, '1.0.0')`);
+  }
+  await ok(as(owner, 'DELETE', `/api/members/${person}`, {}));
+  const edit = () => as(maya, 'PATCH', `/api/skills/${skill}`, { agent_config: { triggers: ['member.joined'] } });
+  assert.equal((await edit()).body.code, 'OWNER_LEFT', 'a paused installation still counts');
+  await ok(as(maya, 'DELETE', `/api/agent-employees/${old.id}`, {}));
+  await ok(edit());
+  assert.deepEqual(await one(sql`SELECT agent_config FROM skills WHERE id = ${skill} AND org_id = ${ws.orgId}`),
+    { agent_config: { triggers: ['member.joined'] } });
+});
+
+test('a running agent needs takeover for new instructions and masks its former owner on preset changes', async () => {
+  const person = await ws.person('Former'), agent = await ws.agent('Dove', person, { preset: 'workspace' });
+  const path = `/api/agent-employees/${agent.id}`;
+  await db.execute(sql`UPDATE org_members SET is_active = false WHERE user_id = ${person} AND org_id = ${ws.orgId}`);
+  assert.equal(await isActive(agent), true);
+  const changes = [{ heartbeat_config: 'New checklist' }, { system_prompt: 'New instructions' }];
+  const results = [];
+  for (const change of changes) results.push(await as(maya, 'PUT', path, change));
+  for (const result of results) {
+    assert.equal(result.status, 409);
+    assert.deepEqual(result.body, { code: 'OWNER_LEFT', error: 'Its owner has left. Take it over first.' });
+  }
+  await ok(as(maya, 'PUT', path, { name: 'Renamed', system_prompt: 'test' }));
+  const narrowed = await ok(as(maya, 'PUT', path + '/access-preset', { preset: 'private' }));
+  assert.equal(narrowed.access_profile.owner_user_id, null);
+  await ok(as(maya, 'POST', path + '/take-over'));
+  await ok(as(maya, 'PUT', path, { ...changes[0], ...changes[1] }));
+  const current = await ok(as(maya, 'GET', path));
+  assert.equal(current.system_prompt, 'New instructions');
+  assert.equal(current.heartbeat_config, 'New checklist');
 });
 
 test('a takeover is required to reset limits, clone, widen a key or change installed instructions', async () => {

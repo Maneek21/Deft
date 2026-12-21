@@ -2187,7 +2187,9 @@ agentEmployeeRoutes.put('/:id', async (c) => {
           if (!current) return undefined;
           const adds = (next: string[] | null | undefined, previous: string[] | null) =>
             next?.some(value => !previous?.includes(value));
-          if ((data.heartbeat_enabled && !current.heartbeat_enabled) ||
+          if ((data.system_prompt !== undefined && data.system_prompt !== current.system_prompt) ||
+            (data.heartbeat_config !== undefined && data.heartbeat_config !== current.heartbeat_config) ||
+            (data.heartbeat_enabled && !current.heartbeat_enabled) ||
             (data.wake_mode !== undefined && data.wake_mode !== 'manual' && data.wake_mode !== current.wake_mode) ||
             (data.max_daily_actions !== undefined && data.max_daily_actions > current.max_daily_actions) ||
             (data.heartbeat_interval_min !== undefined && data.heartbeat_interval_min < current.heartbeat_interval_min) ||
@@ -4623,7 +4625,8 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
 
     return c.json({
       ok: true,
-      access_profile: describeAgentOperatorProfile(managed.value.updated),
+      access_profile: describeAgentOperatorProfile(managed.agent.ownerLeft
+        ? { ...managed.value.updated, created_by: null } : managed.value.updated),
       preview: { ...managed.value.preview, requests_stopped: managed.value.stopped.requests },
     });
   } catch (err) {

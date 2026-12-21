@@ -13,6 +13,7 @@ import 'zod';
 import { Hono } from 'hono';
 import {
   agentEmployees,
+  orgMembers,
   projects,
   tasks,
   teamMembers,
@@ -95,6 +96,7 @@ type InMemoryTaskRow = {
 
 type InMemoryDbState = {
   users: Map<string, InMemoryUserRow>;
+  activeMembers: Array<{ org_id: string; user_id: string }>;
   employees: InMemoryEmployeeRow[];
   teams: Array<{ id: string; org_id: string; is_archived: boolean }>;
   teamMembers: Array<{ org_id: string; team_id: string; user_id: string }>;
@@ -105,6 +107,7 @@ type InMemoryDbState = {
 
 const dbState: InMemoryDbState = {
   users: new Map(),
+  activeMembers: [],
   employees: [],
   teams: [],
   teamMembers: [],
@@ -170,6 +173,16 @@ const mockDb = {
               .map((id) => dbState.users.get(id))
               .filter((row): row is InMemoryUserRow => Boolean(row));
             return makeQueryResult(matched);
+          },
+        };
+      }
+      if (table === orgMembers) {
+        return {
+          where: (cond: unknown) => {
+            const bound = new Set(extractBoundStrings(cond));
+            return makeQueryResult(dbState.activeMembers
+              .filter(member => bound.has(member.org_id) && bound.has(member.user_id))
+              .map(member => ({ id: member.user_id })));
           },
         };
       }
@@ -1532,6 +1545,7 @@ describe('Drill 3 — Offboarding & Zero Post-Revocation Grace Period', () => {
       [EMP_TEAM_USER, { id: EMP_TEAM_USER, name: 'Eng Team Assistant', email: 'eng@agent.local', kind: 'agent', is_agent: true, agent_employee_id: EMP_TEAM }],
       [EMP_POSTING_ONLY_USER, { id: EMP_POSTING_ONLY_USER, name: 'Status Announcer', email: 'announce@agent.local', kind: 'agent', is_agent: true, agent_employee_id: EMP_POSTING_ONLY }],
     ]);
+    dbState.activeMembers = [OWNER_ALICE, ADMIN_CAROL, MEMBER_BOB].map(user_id => ({ org_id: ORG_ID, user_id }));
     dbState.teams = [{ id: TEAM_ENG, org_id: ORG_ID, is_archived: false }];
     dbState.teamMembers = [{ org_id: ORG_ID, team_id: TEAM_ENG, user_id: MEMBER_BOB }];
     dbState.projects = [{ id: PROJ_CORE, org_id: ORG_ID, is_archived: false, is_deleted: false }];

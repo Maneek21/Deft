@@ -111,6 +111,7 @@ type MockState = {
   usersById: Map<string, MockUserRow>;
   employees: MockEmployee[];
   threadMessages: MockMessageRow[];
+  throwOnOwnerLookup: boolean;
   throwOnTeamLookup: boolean;
   enqueuedJobs: Array<{ queue: string; name: string; data: unknown; opts: unknown }>;
   publishedChannelEvents: Array<Record<string, unknown>>;
@@ -132,6 +133,7 @@ const state: MockState = {
   usersById: new Map(),
   employees: [],
   threadMessages: [],
+  throwOnOwnerLookup: false,
   throwOnTeamLookup: false,
   enqueuedJobs: [],
   publishedChannelEvents: [],
@@ -278,6 +280,7 @@ function resetState() {
     },
   ];
   state.threadMessages = [];
+  state.throwOnOwnerLookup = false;
   state.throwOnTeamLookup = false;
   state.enqueuedJobs = [];
   state.publishedChannelEvents = [];
@@ -416,7 +419,10 @@ function buildMockExecutor(isTx = false) {
                 matching(cond).map((m) => ({ id: m.user_id, name: state.usersById.get(m.user_id)?.name })),
               ),
             }),
-            where: (cond: unknown) => makeQueryResult(matching(cond)),
+            where: (cond: unknown) => {
+              if (state.throwOnOwnerLookup) throw new Error('Owner lookup failed');
+              return makeQueryResult(matching(cond));
+            },
           };
         }
         if (table === teams) {
@@ -519,7 +525,7 @@ const mockDb = buildMockExecutor(false);
 const mockTx = buildMockExecutor(true);
 
 class MockRefused extends Error {
-  constructor(readonly refusal: { status: 403 | 404; error: string; code: 'FORBIDDEN' | 'NOT_FOUND' }) {
+  constructor(readonly refusal: { status: 403 | 404 | 409; error: string; code: 'FORBIDDEN' | 'NOT_FOUND' | 'OWNER_LEFT' }) {
     super(refusal.error);
   }
 }
@@ -582,6 +588,10 @@ mock.module(new URL('../src/lib/agent-management.ts', import.meta.url).href, {
   namedExports: {
     PROTECTED_AGENT_REFUSAL: 'Only the owner can manage an agent that is or was an owner or admin',
     AgentSetGrew: class AgentSetGrew extends Error {},
+    agentOwnerLeftSql: () => sql`false`,
+    requireCurrentOwner: (agent: { ownerLeft: boolean }) => {
+      if (agent.ownerLeft) throw new MockRefused({ status: 409, code: 'OWNER_LEFT', error: 'Its owner has left. Take it over first.' });
+    },
     authorizeAgentManagement: async () => ({ employeeId: '', userId: null, protected: false }),
     manageAgentIfBound: async () => ({ ok: true as const, value: null, agent: null }),
     ownerOnlyAgentUsers: async () => new Set<string>(),
@@ -912,6 +922,14 @@ describe('Shared Agent Access Presets, Invoke-ACL & Unified Operator Profile', (
   });
 
   describe('DB helper: canActorInvokeEmployee fail-closed behavior', () => {
+    test('fails closed when owner membership lookup throws, even for a padded id', async () => {
+      const privateEmp = state.employees.find(e => e.id === PRIVATE_EMP_ID)!;
+      assert.equal(await canActorInvokeEmployee(ORG_ID, privateEmp, ` ${OWNER_ALICE_ID} `), true);
+      state.throwOnOwnerLookup = true;
+      assert.equal(await canActorInvokeEmployee(ORG_ID, privateEmp, ` ${OWNER_ALICE_ID} `), false);
+      assert.equal(await canActorInvokeEmployee(ORG_ID, privateEmp, OWNER_ALICE_ID), false);
+    });
+
     test('fails closed when team membership lookup throws', async () => {
       state.throwOnTeamLookup = true;
       const teamEmp = state.employees.find((e) => e.id === TEAM_EMP_ID)!;
