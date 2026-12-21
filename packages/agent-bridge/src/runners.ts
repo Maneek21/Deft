@@ -24,7 +24,9 @@ export const MAX_CLI_REPLY_CHARS = 15_500;
 export const MAX_CLI_PROMPT_CHARS = 15_500;
 const SAFE_MODEL_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/;
 const SAFE_ALLOWED_TOOLS_RE = /^[a-zA-Z0-9_*][a-zA-Z0-9_*.,: /-]{0,511}$/;
-const CMD_UNSAFE_RE = /["%!^&|<>()\r\n]|\\$/;
+// npm writes `"%_prog%"  "%dp0%\\...js" %*`; pnpm writes `"%~dp0\\node.exe"  "%~dp0\\...js" %*`.
+const SHIM_SCRIPT_RE = /(?:"%_prog%"|"%~dp0\\node\.exe"|\bnode) +"%(?:dp0%|~dp0)\\([^"\r\n]+\.[cm]?js)" +%\*/i;
+const SHIM_EXE_RE = /"%(?:dp0%|~dp0)\\([^"\r\n]+\.exe)" +%\*/i;
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 const TERMINAL_TASK_STATUSES = new Set(['cancelled', 'done', 'completed']);
 const SECRET_ENV_KEYS = new Set([
@@ -121,13 +123,8 @@ function validateMcpUrl(value: string): string {
 
 function resolveAbsoluteCwd(raw: string | undefined): string | undefined {
   const trimmed = raw?.trim();
-  if (!trimmed) return undefined;
-  const resolved = path.resolve(trimmed);
-  const root = path.parse(resolved).root;
-  if (resolved !== root) {
-    return resolved.replace(/[\\/]+$/, '');
-  }
-  return resolved;
+  // path.resolve() already drops trailing separators except on a filesystem root.
+  return trimmed ? path.resolve(trimmed) : undefined;
 }
 
 export function resolveCliExecutable(
@@ -170,9 +167,30 @@ function readStringField(record: Record<string, unknown> | undefined, keys: read
   return '';
 }
 
+/**
+ * Replaces each HTML tag with a space in one forward pass, so cost stays linear in the input length.
+ * A "<" that cannot start a tag, as in "3 < 5", is ordinary text and stays.
+ */
+function replaceTagsWithSpaces(raw: string): string {
+  let text = '';
+  let cursor = 0;
+  for (;;) {
+    const open = raw.indexOf('<', cursor);
+    if (open < 0) return text + raw.slice(cursor);
+    if (!/[a-z/!]/i.test(raw.charAt(open + 1))) {
+      text += raw.slice(cursor, open + 1);
+      cursor = open + 1;
+      continue;
+    }
+    const close = raw.indexOf('>', open + 1);
+    if (close < 0) return text + raw.slice(cursor);
+    text += `${raw.slice(cursor, open)} `;
+    cursor = close + 1;
+  }
+}
+
 function stripHtmlTags(raw: string): string {
-  return raw
-    .replace(/<[^>]+>/g, ' ')
+  return replaceTagsWithSpaces(raw)
     .replace(/&nbsp;/gi, ' ')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
@@ -392,78 +410,44 @@ export function buildCliEventPrompt(
   return formatPromptWithHeader(label, [`Event: ${event.kind}`], decision.detail);
 }
 
-function quoteForCmd(arg: string): string {
-  if (CMD_UNSAFE_RE.test(arg)) {
-    throw new Error('Refusing to pass unsafe metacharacters through Windows cmd.exe.');
-  }
-  return `"${arg}"`;
-}
-
-function resolveContainedShimPath(shimDir: string, rawRel: string): string | null {
-  const normalizedTarget = rawRel.replace(/\\/g, '/');
-  const targetPath = path.resolve(shimDir, normalizedTarget);
-  const rel = path.relative(shimDir, targetPath);
-  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-    return null;
-  }
-  if (!existsSync(targetPath)) return null;
-  return targetPath;
-}
-
-function resolveNpmCmdShimTarget(
+/** Reads the program a Windows `.cmd`/`.bat` launcher starts, so it can be started without a shell. */
+function resolveShimTarget(
   executable: string,
 ): { command: string; prefixArgs: string[] } | null {
+  let content: string;
   try {
-    const content = readFileSync(executable, 'utf8');
-    const shimDir = path.dirname(path.resolve(executable));
-
-    const jsMatch = content.match(/"%_prog%"\s+"%dp0%\\([^"\r\n]+\.(?:c?js|mjs))"\s+%\*/i);
-    if (jsMatch?.[1]) {
-      const targetJs = resolveContainedShimPath(shimDir, jsMatch[1]);
-      if (targetJs) {
-        return { command: process.execPath, prefixArgs: [targetJs] };
-      }
-    }
-
-    const exeMatch = content.match(/"%dp0%\\([^"\r\n]+\.exe)"\s+%\*/i);
-    if (exeMatch?.[1]) {
-      const targetExe = resolveContainedShimPath(shimDir, exeMatch[1]);
-      if (targetExe) {
-        return { command: targetExe, prefixArgs: [] };
-      }
-    }
-
-    return null;
+    content = readFileSync(executable, 'utf8');
   } catch {
     return null;
   }
+  const locate = (pattern: RegExp): string | null => {
+    const relative = content.match(pattern)?.[1];
+    if (!relative) return null;
+    const target = path.resolve(path.dirname(path.resolve(executable)), relative.replace(/\\/g, '/'));
+    return existsSync(target) ? target : null;
+  };
+  const script = locate(SHIM_SCRIPT_RE);
+  if (script) return { command: process.execPath, prefixArgs: [script] };
+  const program = locate(SHIM_EXE_RE);
+  return program ? { command: program, prefixArgs: [] } : null;
 }
 
 function buildSpawnInvocation(
   executable: string,
   args: readonly string[],
   platform: NodeJS.Platform,
-  env: Readonly<Record<string, string | undefined>>,
-): { command: string; args: string[]; windowsVerbatimArguments: boolean } {
-  const isCmdShim = platform === 'win32' && /\.(cmd|bat)$/i.test(executable);
-  if (!isCmdShim) {
-    return { command: executable, args: [...args], windowsVerbatimArguments: false };
+): { command: string; args: string[] } {
+  if (platform !== 'win32' || !/\.(?:cmd|bat)$/i.test(executable)) {
+    return { command: executable, args: [...args] };
   }
-  const shimTarget = resolveNpmCmdShimTarget(executable);
-  if (shimTarget) {
-    return {
-      command: shimTarget.command,
-      args: [...shimTarget.prefixArgs, ...args],
-      windowsVerbatimArguments: false,
-    };
+  const target = resolveShimTarget(executable);
+  if (!target) {
+    // Never hand arguments to cmd.exe: it re-parses them as a command line.
+    throw new Error(
+      `Cannot start ${path.basename(executable)} without a command shell. Point DEFT_CLAUDE_BIN or DEFT_CODEX_BIN at the program's .exe file.`,
+    );
   }
-  const comspec = env.ComSpec ?? env.COMSPEC ?? 'cmd.exe';
-  const cmdLine = [executable, ...args].map(quoteForCmd).join(' ');
-  return {
-    command: comspec,
-    args: ['/d', '/s', '/c', `"${cmdLine}"`],
-    windowsVerbatimArguments: true,
-  };
+  return { command: target.command, args: [...target.prefixArgs, ...args] };
 }
 
 function terminateChild(
@@ -541,19 +525,19 @@ function terminateChild(
   if (platform !== 'win32' && pid !== null && !isCustomSpawn) {
     try {
       process.kill(-pid, 'SIGTERM');
+      // Keep POSIX process-group SIGKILL escalation independent of leader 'close'/finish()
+      // so surviving descendants with detached stdio still receive SIGKILL at 1500ms. The timer
+      // stays ref'd so stopping the bridge itself cannot leave such descendants running.
+      setTimeout(() => {
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch {
+          // Ignore already-reaped process group.
+        }
+      }, 1500);
     } catch {
-      // Ignore missing process group.
+      // No such process group: there is nothing left to escalate against.
     }
-    // Keep POSIX process-group SIGKILL escalation independent of leader 'close'/finish()
-    // so surviving descendants with detached stdio still receive SIGKILL at 1500ms.
-    const groupForceTimer = setTimeout(() => {
-      try {
-        process.kill(-pid, 'SIGKILL');
-      } catch {
-        // Ignore already-reaped process group.
-      }
-    }, 1500);
-    if (typeof groupForceTimer.unref === 'function') groupForceTimer.unref();
   }
   killImmediateChild('SIGTERM');
   const forceTimer = setTimeout(() => {
@@ -575,7 +559,6 @@ interface ProcessResult {
 function runSubprocessWithStdin(params: {
   command: string;
   args: readonly string[];
-  windowsVerbatimArguments: boolean;
   cwd?: string;
   env: Record<string, string | undefined>;
   stdinText: string;
@@ -638,7 +621,6 @@ function runSubprocessWithStdin(params: {
           aborted,
         });
       }, params.closeGraceMs);
-      if (typeof settleTimer.unref === 'function') settleTimer.unref();
     };
 
     let child: ChildProcessByStdio<Writable, Readable, Readable>;
@@ -649,7 +631,6 @@ function runSubprocessWithStdin(params: {
         shell: false,
         detached: params.platform !== 'win32' && !params.isCustomSpawn,
         windowsHide: true,
-        windowsVerbatimArguments: params.windowsVerbatimArguments,
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     } catch (error) {
@@ -708,6 +689,8 @@ function runSubprocessWithStdin(params: {
       scheduleBoundedClose();
     };
 
+    // This timer and settleTimer stay ref'd: they are the only things that settle this promise when
+    // the child holds no live handles. finish() clears both, so neither outlives the run.
     timer = setTimeout(() => {
       timedOut = true;
       cancelTermTimers.push(
@@ -715,7 +698,6 @@ function runSubprocessWithStdin(params: {
       );
       scheduleBoundedClose();
     }, params.timeoutMs);
-    if (typeof timer.unref === 'function') timer.unref();
 
     if (params.signal.aborted) {
       onAbort();
@@ -903,13 +885,12 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
 
       if (ctx.signal.aborted) return;
 
-      const invocation = buildSpawnInvocation(executable, args, platform, baseEnv);
+      const invocation = buildSpawnInvocation(executable, args, platform);
       const childEnv = buildSanitizedChildEnv(baseEnv, options.kind, extraEnv);
 
       const proc = await runSubprocessWithStdin({
         command: invocation.command,
         args: invocation.args,
-        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
         cwd,
         env: childEnv,
         stdinText: prompt,

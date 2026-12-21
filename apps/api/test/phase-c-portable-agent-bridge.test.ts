@@ -1771,7 +1771,6 @@ interface FakeSpawnRecord {
   mcpConfigSnapshot: string | null;
   tempPaths: string[];
   killed: boolean;
-  windowsVerbatimArguments?: boolean;
 }
 
 function createFakeSpawn(options: {
@@ -1812,7 +1811,6 @@ function createFakeSpawn(options: {
       mcpConfigSnapshot,
       tempPaths,
       killed: false,
-      windowsVerbatimArguments: spawnOpts.windowsVerbatimArguments,
     };
     records.push(record);
 
@@ -2151,7 +2149,7 @@ test('runCli --claude-code connects, warns when agent is not Private, posts repl
   assert.equal(redactMultipleSecrets(`a=${EXPECTED_TOKEN} b=${mcpSecret}`, [EXPECTED_TOKEN, mcpSecret]).includes(mcpSecret), false);
 });
 
-test('createPersonalCliHandler skips targetless events, resolves Windows npm .cmd shims directly, and falls back safely for non-npm .cmd shims', async () => {
+test('createPersonalCliHandler skips targetless events, starts npm and pnpm .cmd shims directly, and refuses .cmd files that need a shell', async () => {
   // 1. Targetless events must never spawn the local CLI
   const noopFake = createFakeSpawn({ stdout: 'must not run' });
   const targetlessHandler = createPersonalCliHandler({
@@ -2223,56 +2221,58 @@ test('createPersonalCliHandler skips targetless events, resolves Windows npm .cm
     assert.equal(shimRes?.outcome, 'completed');
     assert.equal(shimRes?.replyContent, 'shim-ok');
     assert.equal(shimFake.records[0]?.command, process.execPath);
-    assert.equal(shimFake.records[0]?.windowsVerbatimArguments, false);
     assert.equal(path.resolve(shimFake.records[0]?.args[0] ?? ''), path.resolve(targetJs));
     assert.ok(shimFake.records[0]?.args.includes("mcp_servers.deft.url='https://deft.local/api/mcp/v1'"));
     assert.ok(shimFake.records[0]?.args.includes("mcp_servers.deft.bearer_token_env_var='DEFT_MCP_BEARER_TOKEN'"));
     assert.equal(shimFake.records[0]?.env.DEFT_MCP_BEARER_TOKEN, mcpSecret);
 
-    // 4. Generic non-npm .cmd shim falls back to cmd.exe /d /s /c cleanly with single-quoted Codex -c flags
+    // 4. pnpm shim, and a working directory that a command shell would misread
+    const pnpmShim = path.join(tempRoot, 'pnpm-codex.cmd');
+    writeFileSync(
+      pnpmShim,
+      '@SETLOCAL\r\n@IF EXIST "%~dp0\\node.exe" (\r\n  "%~dp0\\node.exe"  "%~dp0\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n) ELSE (\r\n  @SET PATHEXT=%PATHEXT:;.JS;=;%\r\n  node  "%~dp0\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n)\r\n',
+      'utf8',
+    );
+    const pnpmFake = createFakeSpawn({ writeCodexOutput: 'pnpm-ok' });
+    const pnpmRes = await createPersonalCliHandler({
+      kind: 'codex',
+      ownerUserId: 'owner-1',
+      executable: pnpmShim,
+      cwd: path.join(tempRoot, 'R&D %PATH%'),
+      platform: 'win32',
+      spawnImpl: pnpmFake.spawnImpl,
+    })(
+      { id: 'ev-pnpm', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'ping' }, status: 'delivered' },
+      { signal: new AbortController().signal, runtimeRequestKey: 'rt-pnpm', reportProgress: async () => {} },
+    );
+    assert.equal(pnpmRes?.replyContent, 'pnpm-ok');
+    assert.equal(pnpmFake.records[0]?.command, process.execPath);
+    assert.equal(path.resolve(pnpmFake.records[0]?.args[0] ?? ''), path.resolve(targetJs));
+    assert.ok(pnpmFake.records[0]?.args.includes(path.join(tempRoot, 'R&D %PATH%')));
+
+    // 5. A .cmd file whose program cannot be read is refused; cmd.exe never sees the arguments
     const genericShim = path.join(tempRoot, 'custom-codex.cmd');
     writeFileSync(genericShim, '@ECHO off\r\necho generic\r\n', 'utf8');
-    const fallbackFake = createFakeSpawn({ stdout: 'fallback-ok' });
-    const fallbackHandler = createPersonalCliHandler({
-      kind: 'codex',
-      ownerUserId: 'owner-1',
-      executable: genericShim,
-      mcpUrl: 'https://deft.local/api/mcp/v1',
-      mcpToken: mcpSecret,
-      env: { ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
-      platform: 'win32',
-      spawnImpl: fallbackFake.spawnImpl,
-    });
-    const fallbackRes = await fallbackHandler(
-      { id: 'ev-fb', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'ping' }, status: 'delivered' },
-      { signal: new AbortController().signal, runtimeRequestKey: 'rt-fb', reportProgress: async () => {} },
-    );
-    assert.equal(fallbackRes?.outcome, 'completed');
-    assert.equal(fallbackRes?.replyContent, 'fallback-ok');
-    assert.equal(fallbackFake.records[0]?.command, 'C:\\Windows\\System32\\cmd.exe');
-    assert.equal(fallbackFake.records[0]?.windowsVerbatimArguments, true);
-    assert.deepEqual(fallbackFake.records[0]?.args.slice(0, 3), ['/d', '/s', '/c']);
-    assert.match(fallbackFake.records[0]?.args[3] ?? '', /mcp_servers\.deft\.url='https:\/\/deft\.local\/api\/mcp\/v1'/);
-    assert.match(fallbackFake.records[0]?.args[3] ?? '', /mcp_servers\.deft\.bearer_token_env_var='DEFT_MCP_BEARER_TOKEN'/);
-
-    // 5. Fallback non-npm .cmd shim still rejects unsafe cmd metacharacters
-    const unsafeFake = createFakeSpawn({ stdout: 'must not run' });
-    const unsafeHandler = createPersonalCliHandler({
-      kind: 'codex',
-      ownerUserId: 'owner-1',
-      executable: genericShim,
-      cwd: 'C:\\safe\\dir&calc',
-      platform: 'win32',
-      spawnImpl: unsafeFake.spawnImpl,
-    });
-    const unsafeRes = await unsafeHandler(
-      { id: 'ev-unsafe', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'ping' }, status: 'delivered' },
-      { signal: new AbortController().signal, runtimeRequestKey: 'rt-unsafe', reportProgress: async () => {} },
-    );
-    assert.equal(unsafeRes?.skipReply, true);
-    assert.equal(unsafeRes?.outcome, 'failed');
-    assert.match(unsafeRes?.detail ?? '', /unsafe metacharacters/);
-    assert.equal(unsafeFake.records.length, 0);
+    const missingTargetShim = path.join(tempRoot, 'missing-codex.cmd');
+    writeFileSync(missingTargetShim, '@ECHO off\r\n"%_prog%"  "%dp0%\\node_modules\\gone.js" %*\r\n', 'utf8');
+    for (const executable of [genericShim, missingTargetShim]) {
+      const refusedFake = createFakeSpawn({ stdout: 'must not run' });
+      const refused = await createPersonalCliHandler({
+        kind: 'codex',
+        ownerUserId: 'owner-1',
+        executable,
+        env: { ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
+        platform: 'win32',
+        spawnImpl: refusedFake.spawnImpl,
+      })(
+        { id: 'ev-refused', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'ping' }, status: 'delivered' },
+        { signal: new AbortController().signal, runtimeRequestKey: 'rt-refused', reportProgress: async () => {} },
+      );
+      assert.equal(refused?.skipReply, true);
+      assert.equal(refused?.outcome, 'failed');
+      assert.match(refused?.detail ?? '', /without a command shell.*DEFT_CODEX_BIN/);
+      assert.equal(refusedFake.records.length, 0);
+    }
 
     // 6. Redact additional Deft token prefixes
     assert.equal(redactSecrets('tok=deft_mcp_abc123 deft_emp_xyz789 deft_ag_111 deft_pat_222'), 'tok=[REDACTED] [REDACTED] [REDACTED] [REDACTED]');
@@ -2352,7 +2352,6 @@ test('createPersonalCliHandler surfaces sync spawn errors without TDZ ReferenceE
     );
     assert.equal(exeRes?.outcome, 'completed');
     assert.equal(exeRes?.replyContent, 'exe-ok');
-    assert.equal(exeFake.records[0]?.windowsVerbatimArguments, false);
     assert.equal(path.resolve(exeFake.records[0]?.command ?? ''), path.resolve(targetExe));
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
@@ -2420,56 +2419,113 @@ test('createPersonalCliHandler triggers process-tree kill without racing child.k
   assert.ok(Date.now() - startAbort < 1_500, 'Abort must settle within closeGraceMs instead of hanging');
   assert.ok(killedPids.some((k) => k.pid === 424242 && k.platform === 'win32'));
   assert.equal(immediateKillCalls, 0, 'child.kill must NOT race win32 tree kill on abort');
+
+  // The program already exited but its output pipes are still held open: settle without killing a
+  // process id that Windows may have given to something else.
+  killedPids.length = 0;
+  const exitedRes = await createPersonalCliHandler({
+    kind: 'codex',
+    ownerUserId: 'owner-1',
+    timeoutMs: 1_000,
+    closeGraceMs: 100,
+    platform: 'win32',
+    spawnImpl: (...args) => {
+      const child = stubbornSpawn(...args);
+      (child as unknown as { exitCode: number }).exitCode = 0;
+      return child;
+    },
+    killProcessTreeImpl: (pid, plat) => {
+      killedPids.push({ pid, platform: plat, immediateKillCallsAtTreeKill: immediateKillCalls });
+    },
+  })(
+    { id: 'ev-exited', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'hang' }, status: 'delivered' },
+    { signal: new AbortController().signal, runtimeRequestKey: 'rt-exited', reportProgress: async () => {} },
+  );
+  assert.equal(exitedRes?.outcome, 'failed');
+  assert.equal(killedPids.length, 0);
+  assert.equal(immediateKillCalls, 0);
 });
 
-test('real Windows cmd.exe wrapper timeout terminates node grandchild via taskkill /T /F', { skip: process.platform !== 'win32' }, async () => {
-  const tempRoot = mkdtempSync(path.join(tmpdir(), 'deft-win-tree-kill-'));
+test('a real CLI timeout also ends the processes that CLI started', async () => {
+  const windows = process.platform === 'win32';
+  const tempRoot = mkdtempSync(path.join(tmpdir(), 'deft-tree-kill-'));
+  const pidFile = path.join(tempRoot, 'grandchild.pid');
   let grandchildPid = 0;
+  const isAlive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+    }
+  };
   try {
-    const pidFile = path.join(tempRoot, 'grandchild.pid');
-    const childScript = path.join(tempRoot, 'idle-grandchild.js');
+    // The grandchild ignores SIGTERM and holds none of the CLI's pipes, so only a kill of the whole
+    // tree (Windows) or of the process group (elsewhere) ends it.
+    const grandchild = path.join(tempRoot, 'grandchild.cjs');
     writeFileSync(
-      childScript,
-      `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid), 'utf8'); setInterval(() => {}, 1000);\n`,
+      grandchild,
+      `process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);\n`,
       'utf8',
     );
-    const wrapperCmd = path.join(tempRoot, 'custom-wrapper.cmd');
+    const script = path.join(tempRoot, 'cli.js');
     writeFileSync(
-      wrapperCmd,
-      `@ECHO off\r\n"${process.execPath}" "${childScript}"\r\n`,
-      'utf8',
+      script,
+      `#!${process.execPath}\nrequire('node:child_process').spawn(process.execPath, [${JSON.stringify(grandchild)}], { stdio: 'ignore' }); setInterval(() => {}, 1000);\n`,
+      { encoding: 'utf8', mode: 0o755 },
     );
-    const handler = createPersonalCliHandler({
+    const shim = path.join(tempRoot, 'claude.cmd');
+    writeFileSync(shim, '@ECHO off\r\n"%_prog%"  "%dp0%\\cli.js" %*\r\n', 'utf8');
+
+    const res = await createPersonalCliHandler({
       kind: 'claude-code',
       ownerUserId: 'owner-1',
-      executable: wrapperCmd,
-      timeoutMs: 2_000,
+      executable: windows ? shim : script,
+      timeoutMs: 3_000,
       closeGraceMs: 2_500,
-      platform: 'win32',
-    });
-    const res = await handler(
+    })(
       { id: 'ev-real-tree', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'wait' }, status: 'delivered' },
       { signal: new AbortController().signal, runtimeRequestKey: 'rt-real-tree', reportProgress: async () => {} },
     );
     assert.equal(res?.outcome, 'failed');
     assert.match(res?.detail ?? '', /timed out/);
-    assert.equal(existsSync(pidFile), true, 'Expected grandchild to have started and written its PID');
-    grandchildPid = Number.parseInt(readFileSync(pidFile, 'utf8').trim(), 10);
-    assert.ok(Number.isFinite(grandchildPid) && grandchildPid > 0);
-    let alive = false;
-    try {
-      process.kill(grandchildPid, 0);
-      alive = true;
-    } catch (err) {
-      alive = (err as NodeJS.ErrnoException)?.code !== 'ESRCH';
+    assert.equal(existsSync(pidFile), true, 'Expected the grandchild to have started');
+    grandchildPid = Number.parseInt(readFileSync(pidFile, 'utf8'), 10);
+    assert.ok(grandchildPid > 0);
+    const deadline = Date.now() + 5_000;
+    while (isAlive(grandchildPid) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    assert.equal(alive, false, `Expected grandchild PID ${grandchildPid} to be dead after taskkill /T /F`);
+    assert.equal(isAlive(grandchildPid), false, `Expected grandchild ${grandchildPid} to be gone`);
   } finally {
     if (grandchildPid > 0) {
       try { process.kill(grandchildPid, 'SIGKILL'); } catch {}
     }
-    rmSync(tempRoot, { recursive: true, force: true });
+    rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+});
+
+test('an unclosed "<" in long document text does not slow the prompt down', async () => {
+  const fake = createFakeSpawn({ stdout: 'ok' });
+  const handler = createPersonalCliHandler({ kind: 'claude-code', ownerUserId: 'owner-1', platform: 'linux', spawnImpl: fake.spawnImpl });
+  const event = (id: string, html: string) => handler(
+    {
+      id,
+      kind: 'document.commented',
+      source_kind: 'document_comment',
+      source_id: 'comment-1',
+      actor_user_id: 'owner-1',
+      payload: { content: html },
+      status: 'delivered',
+    },
+    { signal: new AbortController().signal, runtimeRequestKey: id, reportProgress: async () => {} },
+  );
+  await event('ev-tags', '<p>keep <b>this</b> and 1 <> 2, and 3 < 5 > 4</p>');
+  assert.match(fake.records[0]?.stdin ?? '', /keep this and 1 <> 2, and 3 < 5 > 4/);
+  const started = Date.now();
+  await event('ev-long', '<'.repeat(200_000));
+  await event('ev-long-open', '<a'.repeat(200_000));
+  assert.ok(Date.now() - started < 2_000, 'Tag removal must stay linear');
 });
 
 test('createPersonalCliHandler routes event kinds explicitly and skips approvals, terminal statuses, empty, and unknown events', async () => {
