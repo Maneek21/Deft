@@ -179,6 +179,9 @@ async function appRunApprovalResolver(): Promise<PostgresAppRunApprovalResolver>
   return appRunApprovalResolverForTest ?? (await getAppRunRuntime()).approvalResolver;
 }
 import { isAgentToolDisabled, stoppedAgentMessage } from './agent-tool-policy.js';
+import { deliveryLine } from './agent-delivery-line.js';
+import { ownerLeftMarker } from './agent-owner-rule.js';
+import { OWNER_LEFT_MESSAGE } from './agent-access-policy.js';
 import {
   MODULE_OPERATION_DEFINITIONS,
   MODULE_OPERATION_NAMES,
@@ -1004,6 +1007,7 @@ async function loadEmployeeForAction(employeeId: string) {
       disabled_tools: agentEmployees.disabled_tools,
       unhealthy: agentEmployees.unhealthy,
       unhealthy_reason: agentEmployees.unhealthy_reason,
+      heartbeat_overrides: agentEmployees.heartbeat_overrides,
       is_active: agentEmployees.is_active,
       is_deleted: agentEmployees.is_deleted,
       runtime_kind: agentEmployees.runtime_kind,
@@ -1032,6 +1036,52 @@ function buildCtxFromEmployee(emp: {
     employee_slug: emp.slug,
     trust_level: emp.trust_level as TrustLevel,
   };
+}
+
+/** Check the proposing employee before any new decision, including approvals
+ * that have their own executor. Human proposals have no employee to check. */
+export async function approvalEmployeeContext(
+  row: typeof agentActions.$inferSelect,
+): Promise<ToolContext | ApprovalResolverError | null> {
+  if (!row.agent_employee_id) return null;
+  const emp = await loadEmployeeForAction(row.agent_employee_id);
+  if (emp && emp.org_id !== row.org_id) {
+    return { status: 'error', code: 'FORBIDDEN', message: 'This agent does not belong to this workspace.' };
+  }
+  const ctx = emp ? {
+    ...buildCtxFromEmployee(emp),
+    ...(row.channel_event_id ? { channel_event_id: row.channel_event_id } : {}),
+    ...(row.runtime_request_key ? { runtime_request_key: row.runtime_request_key } : {}),
+  } : null;
+  const isModule = MODULE_MUTATION_ACTIONS.has(row.action);
+  async function refuse(code: 'EMPLOYEE_MISSING' | 'INVALID_STATE' | 'FORBIDDEN', message: string): Promise<ApprovalResolverError> {
+    // Module proposals expire with a scrubbed record and receipt. Other
+    // proposals can still be declined or reviewed after the agent returns.
+    if (isModule) {
+      await expireModuleActionForEmployeePolicy({ row, reason: message, ctx });
+      return { status: 'error', code: 'INVALID_STATE', message };
+    }
+    return { status: 'error', code, message };
+  }
+
+  // Defty's system row is hidden from the employee list, but still runs.
+  if (!emp || (emp.is_deleted && emp.runtime_kind !== 'defty_system')) {
+    return refuse('EMPLOYEE_MISSING', 'This agent was removed. Ask another agent to do this.');
+  }
+  if (!emp.is_active) {
+    return refuse('EMPLOYEE_MISSING', ownerLeftMarker(emp.heartbeat_overrides)
+      ? OWNER_LEFT_MESSAGE : deliveryLine(emp.name, 'paused', 'here'));
+  }
+  if (emp.unhealthy && (isModule || emp.runtime_kind !== 'defty_system')) {
+    return refuse('INVALID_STATE', stoppedAgentMessage(emp.unhealthy_reason, emp.name));
+  }
+  // An external decision is stored under a different name from the tool
+  // the employee used to propose it.
+  if (isAgentToolDisabled(emp.disabled_tools, row.action)
+    || (row.action === EXTERNAL_DECISION_ACTION && isAgentToolDisabled(emp.disabled_tools, 'request_external_decision'))) {
+    return refuse('FORBIDDEN', `This tool is disabled for ${emp.name}. Ask an owner or admin to turn it on.`);
+  }
+  return ctx;
 }
 
 async function dispatchAction(
@@ -1326,6 +1376,9 @@ async function approveActionLocked(
     .where(and(eq(agentActions.id, actionId), decisionSource)).limit(1);
   if (!sourceCurrent) return sourceUnavailable();
 
+  const pendingCtx = row.approval_status === 'pending' ? await approvalEmployeeContext(row) : null;
+  if (pendingCtx && 'status' in pendingCtx) return pendingCtx;
+
   if (row.action === APP_RUN_APPROVAL_ACTION) {
     return (await appRunApprovalResolver()).approve(actionId, approverUserId, options.appRunFinalGuard);
   }
@@ -1395,12 +1448,6 @@ async function approveActionLocked(
       code: 'INVALID_STATE',
       message: `action ${actionId} is not pending`,
     };
-  }
-
-  const emp = row.agent_employee_id ? await loadEmployeeForAction(row.agent_employee_id) : null;
-  // A stopped employee's proposal waits until it is restarted (or is declined). Defty is not stopped.
-  if (!isModuleMutation && emp?.unhealthy && emp.org_id === row.org_id && emp.runtime_kind !== 'defty_system') {
-    return { status: 'error', code: 'INVALID_STATE', message: stoppedAgentMessage(emp.unhealthy_reason, emp.name) };
   }
 
   // Record-mirror nominations resolve by re-running the owner's ordinary human
@@ -1574,64 +1621,10 @@ async function approveActionLocked(
     }
   }
 
-  if (row.agent_employee_id && !emp) {
-    if (isModuleMutation) {
-      const reason = 'Agent employee no longer exists; module action expired before approval';
-      await expireModuleActionForEmployeePolicy({ row, reason });
-      return { status: 'error', code: 'INVALID_STATE', message: reason };
-    }
-    return {
-      status: 'error',
-      code: 'EMPLOYEE_MISSING',
-      message: `agent_employee ${row.agent_employee_id} not found`,
-    };
-  }
-  if (emp && emp.org_id !== row.org_id) {
-    return {
-      status: 'error',
-      code: 'FORBIDDEN',
-      message: 'agent employee does not belong to the action org',
-    };
-  }
-
-  const ctx = emp ? {
-    ...buildCtxFromEmployee(emp),
-    ...(row.channel_event_id ? { channel_event_id: row.channel_event_id } : {}),
-    ...(row.runtime_request_key ? { runtime_request_key: row.runtime_request_key } : {}),
-  } : null;
-  const employeeOperational = emp
-    ? emp.is_active && (!emp.is_deleted || emp.runtime_kind === 'defty_system')
-    : false;
-  if (emp && !employeeOperational) {
-    if (isModuleMutation) {
-      const reason = 'Agent employee was paused or deleted; module action expired before approval';
-      await expireModuleActionForEmployeePolicy({ row, reason, ctx });
-      return { status: 'error', code: 'INVALID_STATE', message: reason };
-    }
-    return {
-      status: 'error',
-      code: 'EMPLOYEE_MISSING',
-      message: `agent_employee ${row.agent_employee_id} is inactive or deleted`,
-    };
-  }
-
-  if (emp?.unhealthy && isModuleMutation) {
-    const reason = `${emp.name} was stopped before approval${emp.unhealthy_reason ? `: ${emp.unhealthy_reason}` : ''}`;
-    await expireModuleActionForEmployeePolicy({ row, reason, ctx });
-    return { status: 'error', code: 'INVALID_STATE', message: reason };
-  }
-  if (emp && isAgentToolDisabled(emp.disabled_tools, row.action)) {
-    if (isModuleMutation) {
-      const reason = `Tool '${row.action}' was disabled before approval`;
-      await expireModuleActionForEmployeePolicy({ row, reason, ctx });
-      return { status: 'error', code: 'INVALID_STATE', message: reason };
-    }
-    return {
-      status: 'error',
-      code: 'FORBIDDEN',
-      message: `tool '${row.action}' is disabled for this agent employee`,
-    };
-  }
+  // Recover a committed module result even if the employee later changed.
+  // Only an outstanding mutation needs permission to run now.
+  const ctx = resumesApprovedModule ? await approvalEmployeeContext(row) : pendingCtx;
+  if (ctx && 'status' in ctx) return ctx;
 
   if (isModuleMutation) {
     try {
