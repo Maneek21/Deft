@@ -120,7 +120,7 @@ test('a private answer hides activity and spending from someone who cannot ask',
     const status = describeAgentRuntimeRecovery({ ...own, ...facts, viewerNote: 'It answers only Dana.' });
     assert.equal(status.state, 'restricted');
     assert.equal(status.detail, 'It answers only Dana.');
-    assert.doesNotMatch(status.title, /connected|waiting|working|limit|budget/i);
+    assert.equal(status.title, 'Casey has limited access');
   }
 });
 
