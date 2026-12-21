@@ -73,11 +73,12 @@ const NOT_MANAGEMENT: Record<string, { n: number; why: string }> = {
   'lib/agent-ownership.ts|function stopAgentsInTx|update agent_employees': { n: 1, why: 'helper; both callers (a removal, and taking over inside the choke point) run it under the locks of the agent on their transaction' },
   // Waking and authority tables (agent_channel_events, agent_certification_challenges, agent_employee_skills).
   'lib/agent-channel.ts|function publishAgentChannelEvent|insert agent_channel_events': { n: 1, why: 'the event publisher; its operator-facing callers (channel-test, certification) are inside the choke point, the rest are workspace activity (mentions, assignments, triggers)' },
-  'lib/agent-channel.ts|function listPendingChannelEvents|update agent_channel_events': { n: 1, why: 'the agent claiming its own events over its channel key' },
+  'lib/agent-channel.ts|function claim|update agent_channel_events': { n: 1, why: 'listPendingChannelEvents leases only the authenticated agent’s eligible events to its polling worker' },
   'lib/agent-channel.ts|function renewAgentChannelEventLease|update agent_channel_events': { n: 1, why: 'the agent renewing the lease on its own event' },
   'lib/agent-personal-program.ts|function takeOverFromEarlierProgram|update agent_channel_events': { n: 1, why: 'the agent, connecting over its own channel key, shortens the leases its own earlier program holds; it takes no event and changes no status' },
   'lib/agent-work-lease.ts|function claimUnifiedWorkLease|update agent_channel_events': { n: 1, why: 'unified work-lease helper claiming the authenticated agent employee’s own event while enforcing active/authority guards' },
   'lib/agent-work-lease.ts|function renewUnifiedWorkLease|update agent_channel_events': { n: 1, why: 'unified work-lease helper renewing the authenticated agent employee’s own active lease with fail-closed cutoff' },
+  'lib/agent-work-lease.ts|function closeExpiredRequests|update agent_channel_events': { n: 1, why: 'cancels unfinished requests six hours after autonomous acceptance and rejects their pending fallback work' },
   'lib/agent-stopped-work.ts|function closeStoppedAgentWorkInTx|update agent_channel_events': { n: 1, why: 'closes waiting requests of people who may no longer ask the agent; it only ever cancels, and gives nobody anything' },
   'lib/agent-work-lease.ts|function cancelUnifiedWorkLease|update agent_channel_events': { n: 1, why: 'unified work-lease helper cancelling the authenticated agent employee’s own claimed lease' },
   'routes/agent-channel.ts|function completeAutonomousReplyTransport|update agent_channel_events': { n: 1, why: 'the agent completing its own reply' },
