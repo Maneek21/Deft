@@ -23,7 +23,7 @@ import { sanitizeHandleAliases } from '../lib/mention-handle-routing.js';
 import { POST_MESSAGES_ONLY_MARKER, isPostMessagesOnly, unknownReservedDisabledTool } from '../lib/agent-posting-only.js';
 import { lockMembership, recordMembershipChange } from '../lib/membership-guard.js';
 import { accessLossInTx } from '../lib/document-access-change.js';
-import { changeAgentState } from '../lib/agent-state.js';
+import { changeAgentState, syncAgentAccountName } from '../lib/agent-state.js';
 import { endDriveAccessOnDepartureInTx, finishDriveLosses } from '../lib/drives.js';
 import { reviewableApprovalCountsByEmployee } from '../lib/pending-approval-audience.js';
 import { hermesBundleAvailability, type HermesBundleAvailability } from '../lib/hermes-release.js';
@@ -2244,10 +2244,7 @@ agentEmployeeRoutes.put('/:id', async (c) => {
             await tx.insert(spaceMembers).values({ space_id: spaceId, user_id: row.user_id }).onConflictDoNothing();
           }
         }
-        // Also update the user name if changed
-        if (row && data.name) {
-          await tx.update(users).set({ name: data.name }).where(eq(users.id, row.user_id));
-        }
+        if (row && data.name !== undefined) await syncAgentAccountName(tx, row);
         if (row && data.job_title !== undefined) {
           await tx.update(users).set({ title: data.job_title ?? roleToTitle(row.role) }).where(eq(users.id, row.user_id));
         }
