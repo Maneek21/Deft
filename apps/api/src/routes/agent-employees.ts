@@ -1,3 +1,4 @@
+import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
 import { prepareAgentChannelToken, prepareEmployeeApiKey } from '../lib/agent-token-material.js';
 import { publicApiBase } from '../lib/public-api-base.js';
 import { Hono, type Context } from 'hono';
@@ -2200,6 +2201,8 @@ agentEmployeeRoutes.put('/:id', async (c) => {
     if (data.project_ids !== undefined) {
       invalidatePlatformContextCacheFor(id);
     }
+    // What waited for a higher limit goes out now, and the lines under those questions say so.
+    if (data.max_daily_actions !== undefined) await refreshDeliveryLines(user.org_id, id);
     return c.json(employeeForViewer(managed.value!, user));
   } catch (err) {
     console.error('Failed to update agent employee:');
@@ -2522,6 +2525,7 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
         console.warn('[agent-employees] rescheduleHeartbeat failed:');
       }
     }
+    if (parsed.data.max_daily_actions !== undefined || parsed.data.mark_healthy) await refreshDeliveryLines(user.org_id, id);
 
     return c.json(employeeForViewer(updated, user));
   } catch (err) {
@@ -2607,6 +2611,7 @@ agentEmployeeRoutes.post('/:id/action-budget/reset', async (c) => {
         },
       });
     }
+    await refreshDeliveryLines(user.org_id, employeeId);
 
     return c.json({
       ok: true,

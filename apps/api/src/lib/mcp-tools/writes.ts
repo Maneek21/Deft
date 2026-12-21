@@ -26,11 +26,13 @@ import { saveAgentMentions, type AgentMentionResult } from '../native-mentions.j
 import { employeeMentionWriteError } from './native-mention-write-guard.js';
 import { agentMentionWriteRefs } from '../native-mention-agent-writes.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../task-assignment-revision.js';
+import { refreshDeliveryLines } from '../agent-delivery-line.js';
 import {
   tasks,
   taskComments,
   messages,
   agentActions,
+  agentChannelEvents,
   agentEmployees,
   projects,
   spaces,
@@ -1080,6 +1082,26 @@ export async function executeTaskUpdate(
   }
 }
 
+export async function taskReplyCommentRefusal(
+  args: { task_id?: unknown; patch?: unknown }, ctx: ToolContext,
+): Promise<ToolResult | null> {
+  // The channel posts the reply itself through executeTaskUpdate. A second
+  // comment here would either appear twice or become a duplicate approval.
+  const comment = (args.patch as { comment?: unknown } | undefined)?.comment;
+  if (ctx.channel_event_id && typeof args.task_id === 'string' && typeof comment === 'string' && comment.trim()) {
+    const [reply] = await db.select({ id: agentChannelEvents.id }).from(agentChannelEvents).where(and(
+      eq(agentChannelEvents.org_id, ctx.org_id),
+      eq(agentChannelEvents.agent_employee_id, ctx.employee_id),
+      eq(agentChannelEvents.id, ctx.channel_event_id),
+      eq(agentChannelEvents.source_kind, 'task'),
+      eq(agentChannelEvents.source_id, args.task_id),
+      inArray(agentChannelEvents.kind, ['task.assigned', 'task.commented']),
+    )).limit(1);
+    if (reply) return errorResult('Deft posts your reply as the comment on this task. Put the comment in your final reply. Send any other changes again without the comment.');
+  }
+  return null;
+}
+
 // Trust-gating verified by apps/api/test/task-update-trust.test.ts
 export async function taskUpdate(
   args: TaskUpdateArgs,
@@ -1100,6 +1122,9 @@ export async function taskUpdate(
   if (!(await loadAccessibleTaskForEmployee(args.task_id, ctx))) {
     return errorResult(ctx.room ? 'Task not found' : `task_update: task ${args.task_id} not found`);
   }
+
+  const duplicate = await taskReplyCommentRefusal(args, ctx);
+  if (duplicate) return duplicate;
 
   if (!shouldAutoExecute('task_update', ctx.trust_level)) {
     return queueAction('task_update', args as Record<string, unknown>, ctx, cited.messageId);
@@ -1422,7 +1447,10 @@ export async function sendMessage(
     );
   }
 
-  return executeSendMessage({ orgId: ctx.org_id, spaceId, content, parentId, ctx }, { citedMessageId: cited.deliveredId });
+  const sent = await executeSendMessage({ orgId: ctx.org_id, spaceId, content, parentId, ctx }, { citedMessageId: cited.deliveredId });
+  // It may be the answer to a question this agent fetched by hand.
+  await refreshDeliveryLines(ctx.org_id, ctx.employee_id);
+  return sent;
 }
 
 export async function executeSendMessage(opts: {

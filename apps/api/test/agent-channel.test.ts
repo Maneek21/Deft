@@ -3732,6 +3732,9 @@ test('task and document channel replies refuse disabled, unhealthy and over-budg
   const [prior] = await db.select().from(agentEmployees).where(eq(agentEmployees.id, employeeId));
   try {
     for (const [event, tool] of [[taskEvent, 'task_update'], [docEvent, 'document_comment']] as const) {
+      // Work is only handed out while the agent has actions left for the day.
+      await db.update(agentEmployees).set({ disabled_tools: [], unhealthy: false, daily_action_count: 0, max_daily_actions: 1 })
+        .where(eq(agentEmployees.id, employeeId));
       const claim = await claimUnifiedWorkLease({ orgId, employeeId, eventId: event.id, workerId: 'guard-test' });
       assert.ok(claim.ok);
       for (const code of ['TOOL_DISABLED', 'EMPLOYEE_UNHEALTHY', 'DAILY_ACTION_LIMIT']) {

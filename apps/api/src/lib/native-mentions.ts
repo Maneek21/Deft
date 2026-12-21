@@ -687,7 +687,8 @@ export async function resolveNativeMentions(ctx: NativeMentionContext, refs: Nat
   });
 }
 
-export async function searchNativeMentions(ctx: NativeMentionContext, query: string) {
+/** `spaceId`: the room the reference is written in, whose missing agents are marked. */
+export async function searchNativeMentions(ctx: NativeMentionContext, query: string, spaceId?: string) {
   if (!(await employeeBoundary(ctx, { project_id: null, space_id: null }))) return [];
   const pattern = `%${query.replace(/[\\%_]/g, '\\$&')}%`;
   // A guest finds only the people who share a space with them (lib/people-visibility.ts).
@@ -715,12 +716,25 @@ export async function searchNativeMentions(ctx: NativeMentionContext, query: str
       AND ${nativeSourceAccessSql(ctx.userId, sql`'wiki_page'`, sql`mention_wiki.id`, sql`mention_wiki.org_id`)}
     ORDER BY mention_wiki.updated_at DESC LIMIT 8`));
   const docs = nativeMentionsEnabled() ? await documentMentionSearchQuery(ctx.userId, ctx.orgId, pattern) : [];
-  return (await resolveNativeMentions(ctx, [
+  const items = (await resolveNativeMentions(ctx, [
     ...people.map(row => nativeMentionRef('person', row.id)),
     ...tasks.map(row => nativeMentionRef('task', row.id)),
     ...wiki.map(row => nativeMentionRef('wiki_page', row.id)),
     ...docs.map(row => nativeMentionRef('document', row.id)),
   ])).filter(item => item.state === 'available');
+  const absent = spaceId ? await agentsOutside(ctx, spaceId, people.map(row => row.id)) : new Set<string>();
+  return items.map(item => item.ref.resource_type === 'person' && absent.has(item.ref.resource_id) ? { ...item, not_in_room: true } : item);
+}
+
+/** Which of `userIds` are connected agents that cannot see the room `spaceId`, asked by a member of it. Everyone sees a public one. */
+async function agentsOutside(ctx: NativeMentionContext, spaceId: string, userIds: string[]): Promise<Set<string>> {
+  if (userIds.length === 0) return new Set();
+  const outside = await db.execute(sql`SELECT ae.user_id FROM agent_employees ae JOIN spaces s ON s.id = ${spaceId} AND s.org_id = ae.org_id
+    WHERE ae.org_id = ${ctx.orgId} AND ae.user_id = ANY(${sql.param(userIds)}::text[]) AND ae.is_deleted = false AND NOT ${canonicalDeftySql}
+      AND s.type <> 'public'
+      AND EXISTS (SELECT 1 FROM space_members asker WHERE asker.space_id = s.id AND asker.user_id = ${ctx.userId})
+      AND NOT EXISTS (SELECT 1 FROM space_members seat WHERE seat.space_id = s.id AND seat.user_id = ae.user_id)`);
+  return new Set(rows<{ user_id: string }>(outside).map(row => row.user_id));
 }
 
 /** The documents `userId` can open whose title matches `pattern` (an ILIKE pattern), newest first (drives S3). */

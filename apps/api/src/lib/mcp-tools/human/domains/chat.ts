@@ -7,7 +7,7 @@ import { messages, spaceMembers, spaces, users } from '@deft/db/schema';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { readableSpaceSql } from '../../../space-membership.js';
 import { threadRootId } from '../../../thread-root.js';
-import { dispatchAgentEmployeeMessage } from '../../../dispatch-agent-message.js';
+import { dispatchAgentEmployeeMessage, resolveAgentEmployeeMessageTargets } from '../../../dispatch-agent-message.js';
 import { projectMessagesForViewer } from '../../../agent-message-run-details.js';
 import {
   enqueueDeftyWake,
@@ -106,13 +106,14 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
       parentId = await threadRootId(parent.id, ctx.org_id);
     }
     // Same mention normalisation as the web route, before storage and the wake decision.
-    const content = await normalizeChatMentions(ctx.org_id, rawContent);
+    const content = await normalizeChatMentions(ctx.org_id, rawContent, ctx.user_id);
     // A08: wake Defty under exactly the web route's conditions (lib/defty-wake.ts).
     const deftyWakeInput = {
       orgId: ctx.org_id, userId: ctx.user_id, spaceId, content, parentId,
       mentionedUserIds: await resolveMentionedUserIds(content, ctx.org_id),
     };
     const deftyWake = await planDeftyWake(deftyWakeInput);
+    const agentTargets = await resolveAgentEmployeeMessageTargets({ ...deftyWakeInput, actorUserId: ctx.user_id });
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;
     const { row, receipt } = await db.transaction(async tx => {
       const [inserted] = await tx.insert(messages).values({
@@ -120,7 +121,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
       }).returning();
       await enqueueNativeMentionPublication(tx, { orgId: ctx.org_id, userId: ctx.user_id },
         { kind: 'message', id: inserted!.id }, content);
-      deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: inserted!.id });
+      deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: inserted!.id, followedByAgent: agentTargets.followed });
       const receipt = textResult({ id: inserted!.id });
       await saveReceipt(tx, receipt);
       return { row: inserted, receipt };
@@ -134,6 +135,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
       content,
       mentionedUserIds: deftyWakeInput.mentionedUserIds,
       parentId,
+      targets: agentTargets,
     });
     return receipt;
   });
@@ -163,7 +165,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
   const result = await withIdempotency('send_message', args, ctx, async (saveReceipt) => {
     // Same mention normalisation as the web route, before any write (including
     // creating a DM space), storage and the wake decision.
-    const content = await normalizeChatMentions(ctx.org_id, rawContent);
+    const content = await normalizeChatMentions(ctx.org_id, rawContent, ctx.user_id);
     const target = args.target && typeof args.target === 'object' && !Array.isArray(args.target)
       ? args.target
       : {};
@@ -222,6 +224,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       mentionedUserIds: await resolveMentionedUserIds(content, ctx.org_id),
     };
     const deftyWake = await planDeftyWake(deftyWakeInput);
+    const agentTargets = await resolveAgentEmployeeMessageTargets({ ...deftyWakeInput, actorUserId: ctx.user_id });
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;
     const { row, receipt } = await db.transaction(async tx => {
       const [inserted] = await tx.insert(messages).values({
@@ -229,7 +232,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       }).returning();
       await enqueueNativeMentionPublication(tx, { orgId: ctx.org_id, userId: ctx.user_id },
         { kind: 'message', id: inserted!.id }, content);
-      deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: inserted!.id });
+      deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: inserted!.id, followedByAgent: agentTargets.followed });
       const receipt = textResult({
         id: inserted!.id,
         target_kind: targetKind,
@@ -252,6 +255,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       content,
       mentionedUserIds: deftyWakeInput.mentionedUserIds,
       parentId,
+      targets: agentTargets,
     });
 
     return receipt;

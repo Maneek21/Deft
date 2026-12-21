@@ -34,6 +34,7 @@ import { db } from '../db.js';
 import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
 import { currentPendingTaskAssignmentActionSql } from '../task-assignment-revision.js';
 import { documentTextParamsForViewer } from '../document-draft-params.js';
+import { refreshDeliveryLines } from '../agent-delivery-line.js';
 import {
   agentActions,
   agentChannelEvents,
@@ -47,7 +48,7 @@ import { citedMessageRefusal, employeeCanReadCitedMessage } from './cited-messag
 import { workForRoomSql } from './room-reads.js';
 import { normalizeMcpApprovalAction } from '../mcp-approval-actions.js';
 import { citedWikiSourceRefusal, wikiCreateProposalTarget, wikiTargetUnavailableResult, wikiUpdateProposalTarget } from './wiki-create.js';
-import { projectForNewTask } from './writes.js';
+import { projectForNewTask, taskReplyCommentRefusal } from './writes.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
 import { taskBasisValues } from '../task-proposal-basis.js';
 import { emitTaskAgentProgress } from '../../socket.js';
@@ -471,6 +472,10 @@ export async function requestHumanApproval(
   if (!normalized.ok) {
     return errorResult(normalized.error);
   }
+  if (normalized.action === 'task_update') {
+    const duplicate = await taskReplyCommentRefusal(normalized.params, ctx);
+    if (duplicate) return duplicate;
+  }
   // A wiki update is frozen to the page revision this employee may update
   // now; a wiki create to the slug it will be created at.
   const frozenWikiTarget = normalized.action === 'wiki_update'
@@ -646,6 +651,7 @@ export async function pollPendingWork(
   const jsSkippedActiveLeases = pending.length - unclaimedPending.length;
 
   const { page, skipped: raceSkippedActiveLeases } = await claimManualPendingActions(unclaimedPending, ctx, limit);
+  if (page.length > 0) await refreshDeliveryLines(ctx.org_id, ctx.employee_id);
   const skippedActiveLeases =
     sqlSkippedActiveLeases + jsSkippedActiveLeases + raceSkippedActiveLeases;
 
@@ -740,6 +746,7 @@ export async function cancelWorkLease(
   if (!result.ok) {
     return errorResult(`work lease cancellation rejected: ${result.reason}`);
   }
+  await refreshDeliveryLines(ctx.org_id, ctx.employee_id);
   return textResult({
     ok: true,
     event_id: result.eventId,

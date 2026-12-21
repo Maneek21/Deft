@@ -9,6 +9,7 @@ import {
   currentTaskAssignmentEventSql,
   readTaskAssignmentRevisionId,
 } from './task-assignment-revision.js';
+import { canTakeWorkSql } from './agent-daily-limit.js';
 import { acceptedAutonomousEventSql } from './agent-work-lease.js';
 import {
   agentChannelConnections,
@@ -665,6 +666,7 @@ export async function listPendingChannelEvents(params: {
        AND agent_ctx.org_id = agent_channel_events.org_id
       WHERE agent_channel_events.org_id = ${params.principal.org_id}
         AND agent_channel_events.agent_employee_id = ${params.principal.employee_id}
+        AND ${canTakeWorkSql(sql`agent_channel_events`, sql`agent_ctx`)}
         ${stateFilter}
         ${kindFilter}
         AND (agent_channel_events.claim_token IS NULL OR agent_channel_events.lease_expires_at IS NULL OR agent_channel_events.lease_expires_at <= now())

@@ -12,7 +12,7 @@ import { supportsChatBroadcasts } from '@/lib/mention-suggestions';
 import React, { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
-import { agentAccessNotice } from '@/lib/agent-access';
+import { agentAccessNotice, onAddAgentToRoom, sayAgentsNotInRoom } from '@/lib/agent-access';
 import { tryChatWrite } from '@/lib/chat-write';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { createNoteInChat, deftyOpenProblem, openDeftyDmOutcome } from '@/lib/quick-actions';
@@ -590,6 +590,9 @@ export function SpaceChat({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const moreButtonRef = useRef<HTMLButtonElement>(null);
   const [showMembers, setShowMembers] = useState(false);
+  /** The agent the members panel opens to add, after a message it could not see. */
+  const [agentToAdd, setAgentToAdd] = useState<string | null>(null);
+  useEffect(() => onAddAgentToRoom(spaceId, (userId) => { setAgentToAdd(userId); setShowMembers(true); }), [spaceId]);
   const [showKnowledge, setShowKnowledge] = useState(false);
   const [knowledgeLies, setKnowledgeLies] = useState<PanelLies>('beside');
   const [mobileActionMsg, setMobileActionMsg] = useState<Message | null>(null);
@@ -1458,6 +1461,7 @@ export function SpaceChat({
     intent.acknowledgeSuccess(intentKey);
     const accessLine = agentAccessNotice(createdMessage);
     if (accessLine) sayFailed(accessLine);
+    sayAgentsNotInRoom(createdMessage, requestSpaceId, toast);
     if (activeSpaceIdRef.current !== requestSpaceId) return;
     const sentFileIds = new Set(pendingFilesToSend.map((file) => file.id));
     setPendingFiles((current) => current.filter((file) => !sentFileIds.has(file.id)));
@@ -1662,7 +1666,7 @@ export function SpaceChat({
             }}
             pinsRef={pinsButtonRef}
             memberCount={memberCount?.spaceId === spaceId ? memberCount.count : null}
-            onMembers={() => setShowMembers(true)}
+            onMembers={() => { setAgentToAdd(null); setShowMembers(true); }}
             notifyLevel={notifyLevel}
             onNotifyLevel={(level) => {
               void levels.save(spaceId, currentSpace, { level }, refreshSpaces)
@@ -1730,6 +1734,8 @@ export function SpaceChat({
         <NoticeSlot listRef={scrollContainerRef} />
         {showMembers && (
           <SpaceMembersPanel
+            key={agentToAdd ?? ''}
+            agentToAdd={agentToAdd}
             spaceId={spaceId}
             spaceName={spaceName}
             spaceType={spaceType}

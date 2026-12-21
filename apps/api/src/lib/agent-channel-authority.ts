@@ -209,6 +209,9 @@ export function agentPolicyCteSql(
     ae.project_ids,
     ae.disabled_tools,
     ae.space_ids,
+    ae.unhealthy,
+    ae.daily_action_count,
+    ae.max_daily_actions,
     ${trimmed(sql`ae.created_by`)} as owner_trimmed,
     case
       when coalesce(jsonb_typeof(${ov}), 'null') = 'null' then 'all'

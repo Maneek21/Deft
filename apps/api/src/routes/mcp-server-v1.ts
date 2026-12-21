@@ -1,3 +1,4 @@
+import { returnDailyAction } from '../lib/agent-daily-limit.js';
 import { nativeMentionAgentToolScopes } from '../lib/native-mention-agent-contract.js';
 import { isPostMessagesOnly, postingOnlyListedTool } from '../lib/agent-posting-only.js';
 import { filterHumanCatalogByProfile, parseMcpToolProfile } from '../lib/mcp-tool-profiles.js';
@@ -742,6 +743,10 @@ async function dispatchTool(
     }
     const result = clientSafeToolResult(await handler(args, { ...ctx, room }), toolName);
     const success = !result.isError;
+    // A refused message was not posted.
+    if (!success && (canonicalToolName === 'send_message' || canonicalToolName === 'message_post')) {
+      await returnDailyAction(ctx.org_id, ctx.employee_id);
+    }
     let resultAuditMetadata: Record<string, unknown> = {};
     if (success && canonicalToolName === 'memory_write') {
       const resultText = result.content?.find((item) => item.type === 'text')?.text;

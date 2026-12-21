@@ -75,3 +75,12 @@ test('files on the new message are named, and an older server still works', () =
     .endsWith('\nAttached files: plan.pdf'));
   assert.ok(buildCliEventPrompt(event({})).endsWith('---\nmake the second one shorter'));
 });
+
+test('an assignment and a task follow-up use the final answer as the comment', () => {
+  for (const kind of ['task.assigned', 'task.commented'] as const) {
+    const prompt = buildCliEventPrompt(event({ kind, payload: { task_id: 't1', title: 'Two ideas', content: 'One more?' } }));
+    assert.match(prompt, /posts your final reply as a comment on this task/);
+    assert.match(prompt, /Do not add or propose a separate comment/);
+    assert.doesNotMatch(prompt, /chat thread reply/);
+  }
+});

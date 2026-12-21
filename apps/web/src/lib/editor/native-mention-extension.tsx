@@ -20,9 +20,11 @@ function View({ node }: NodeViewProps) {
 /**
  * `broadcasts: false` (a direct message or group DM, M2): the chat list offers no @here or @all.
  * `onPersonTagged`: told each person the list inserts, for the note on who won't be told (M2).
+ * `spaceId`: the room being written in, so that the list marks an agent that is not in it.
  */
 export const NativeMention = Node.create<{
   onMenuStateChange?: (open: boolean) => void; surface?: EditorSurface; broadcasts?: boolean; onPersonTagged?: (id: string) => void;
+  spaceId?: () => string | null | undefined;
 }>({
   name: 'nativeMention', group: 'inline', inline: true, atom: true, selectable: false,
   addOptions: () => ({}),
@@ -58,7 +60,7 @@ export const NativeMention = Node.create<{
       items: async ({ query }) => {
         searchError = undefined;
         try {
-          const items = await searchNativeReferences(query);
+          const items = await searchNativeReferences(query, this.options.spaceId?.());
           if (this.options.surface === 'chat') {
             for (const broadcast of broadcastMentionOptions(query, { directMessage: this.options.broadcasts === false })) {
               items.push({ ref: nativeMentionRef('person', broadcast), state: 'available', label: '@' + broadcast, group: 'Channel', broadcast });

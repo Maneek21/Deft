@@ -74,6 +74,8 @@ import {
 } from '../lib/agent-personal-program.js';
 import { buildAgentChannelLifecyclePatch } from '../lib/agent-channel-lifecycle.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
+import { returnDailyAction } from '../lib/agent-daily-limit.js';
+import { refreshDeliveryLine, refreshDeliveryLines } from '../lib/agent-delivery-line.js';
 
 export const agentChannelRoutes = new Hono();
 
@@ -579,6 +581,12 @@ async function completeAutonomousReplyTransport(params: {
     channelState: 'completed',
     transportReply: 'sent',
   });
+  await sayWhereItStands(params.event.id);
+}
+
+/** The line under the question says what is true after this call. What the program did stands either way. */
+async function sayWhereItStands(eventId: string): Promise<void> {
+  await refreshDeliveryLine(eventId).catch(() => console.warn('[agent-channel] could not bring the line under a question up to date'));
 }
 
 agentChannelRoutes.get('/contract', (c) => c.json(channelContract()));
@@ -620,6 +628,7 @@ agentChannelRoutes.get('/connect', async (c) => {
     },
   });
   await updateAgentChannelCursor({ principal, connectionId: connection?.id ?? null });
+  await refreshDeliveryLines(principal.org_id, principal.employee_id);
 
   return c.json({
     ok: true,
@@ -687,6 +696,8 @@ agentChannelRoutes.get('/events', async (c) => {
       connectionId: connection?.id ?? null,
       lastDeliveredEventId: lastEventId,
     });
+    // What it has taken is being worked on; the rest waits for a program that runs.
+    await refreshDeliveryLines(principal.org_id, principal.employee_id);
   }
 
   const delivered = [];
@@ -982,7 +993,10 @@ agentChannelRoutes.post('/ack', async (c) => {
     return errorResponse(c, 409, 'STALE_CLAIM', 'The Agent Channel claim expired before the acknowledgement committed');
   }
 
-  if (reportedOutcome) emitTaskProgress(updated, principal.employee_id, reportedOutcome);
+  if (reportedOutcome) {
+    emitTaskProgress(updated, principal.employee_id, reportedOutcome);
+    await sayWhereItStands(event.id);
+  }
   await touchAgentChannelConnection(principal, {
     status: parsed.data.state === 'failed' ? 'degraded' : 'connected',
     lastEventId: event.id,
@@ -2006,11 +2020,7 @@ agentChannelRoutes.post('/reply', async (c) => {
     }
     if (!charge.ok) {
       await releaseClaim();
-      if (chatReply && charge.code === 'DAILY_ACTION_LIMIT' && event.source_kind === 'message' && event.source_id) {
-        const asked = { orgId: principal.org_id, employeeId: principal.employee_id, spaceId: event.space_id!, messageId: event.source_id };
-        await import('../workers/handlers/agent-employee-message.js').then((handler) => handler.tellAskerOfDailyLimit(asked))
-          .catch(() => console.warn('[agent-channel] could not post the daily limit note'));
-      }
+      if (chatReply) await sayWhereItStands(event.id);
       return errorResponse(c, charge.status, charge.code, charge.message);
     }
   }
@@ -2139,6 +2149,8 @@ agentChannelRoutes.post('/reply', async (c) => {
     && !(durableAutonomousReply && 'reply' in durableAutonomousReply),
   );
   if (durableCertificationReply) responseJson = durableCertificationReply;
+  // Nothing was written, or only that the run failed: the action it cost goes back.
+  const returnsAction = (chatReply || taskReply || documentCommentReply) && (replyFailed || (!autonomousReply && parsed.data.outcome === 'failed'));
 
   const [finalizedAttempt] = await db
     .update(agentChannelDeliveryAttempts)
@@ -2146,6 +2158,7 @@ agentChannelRoutes.post('/reply', async (c) => {
       status: replyFailed ? 'failed' : 'completed',
       response_json: responseJson,
       error: replyFailed ? text : null,
+      ...(returnsAction ? { request_json: sql`${agentChannelDeliveryAttempts.request_json} - 'daily_action_charged'` } : {}),
       updated_at: new Date(),
     })
     .where(and(
@@ -2161,6 +2174,7 @@ agentChannelRoutes.post('/reply', async (c) => {
   if (!finalizedAttempt) {
     return errorResponse(c, 409, 'REPLY_ATTEMPT_RECLAIMED', 'The reply attempt was reclaimed before this handler could finalize it');
   }
+  if (returnsAction) await returnDailyAction(principal.org_id, principal.employee_id);
   if (durableAutonomousReplyError) {
     return errorResponse(c, 409, 'AUTONOMOUS_REPLY_RECONCILIATION_CONFLICT', durableAutonomousReplyError);
   }
@@ -2266,6 +2280,7 @@ agentChannelRoutes.post('/reply', async (c) => {
       outcome: reportedOutcome,
     });
   }
+  if (chatReply) await sayWhereItStands(event.id);
 
   if (replyFailed && documentCommentRefusal) {
     return c.json({

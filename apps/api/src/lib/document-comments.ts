@@ -46,7 +46,7 @@
 // action runs (publishAgentComment): at once when the trust level lets it,
 // else when the person who asked approves it.
 import { createHash, randomUUID } from 'node:crypto';
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { agentActions, agentEmployees, notifications, orgMembers, users } from '@deft/db/schema';
 import { documentCommentReplies, documentComments, documents, type DocumentCommentAnchor } from '@deft/db/documents';
@@ -73,6 +73,7 @@ import { peopleViewer, visiblePersonIds } from './people-visibility.js';
 import { canSeePerson } from './people-visibility-sql.js';
 import { deftyUserId } from './legacy-notes.js';
 import { actionReviewerSql } from './agent-action-requester.js';
+import { commentFollowUserId } from './employee-thread-follow.js';
 import { deliverNotices, enqueueDocumentNoticeInTx, writeNoticeOnce, type CommentNoticeJob } from './document-notices.js';
 import {
   dispatchMentionedAgentsOnDocumentComment,
@@ -410,7 +411,8 @@ export async function replyToComment(
     return { notices, thread };
   });
   await tryCommentNotices(notices);
-  if (notices?.mentioned.length) {
+  const followed = notices?.mentioned.length ? null : await agentToFollow(orgId, userId, thread, id, text);
+  if (notices?.mentioned.length || followed) {
     const anchorMeta = extractDocumentCommentAnchorMetadata(thread.block_id, thread.anchor);
     await tryDispatchMentionedAgentsOnDocumentComment({
       orgId,
@@ -422,7 +424,8 @@ export async function replyToComment(
       blockId: thread.block_id,
       anchorQuote: anchorMeta.anchorQuote,
       anchorPosition: anchorMeta.anchorPosition,
-      mentionedUserIds: notices.mentioned,
+      mentionedUserIds: followed ? [followed] : notices!.mentioned,
+      followed: followed !== null,
     });
   }
   return { id, ...(await accessNoticeFor(orgId, userId, notices)) };
@@ -898,6 +901,23 @@ async function tryCommentNotices(job: CommentNoticeJob | null): Promise<void> {
 async function accessNoticeFor(orgId: string, writerId: string, notices: CommentNoticeJob | null): Promise<{ agent_access_notice?: string }> {
   const notice = await agentAccessNotice(orgId, writerId, notices?.mentioned ?? []);
   return notice ? { agent_access_notice: notice } : {};
+}
+
+/** The agent a reply without a mention continues with (employee-thread-follow.ts), or null. Never throws. */
+async function agentToFollow(
+  orgId: string, actorId: string, thread: typeof documentComments.$inferSelect, replyId: string, text: string,
+): Promise<string | null> {
+  try {
+    const replies = await db.select().from(documentCommentReplies).where(and(
+      eq(documentCommentReplies.org_id, orgId), eq(documentCommentReplies.comment_id, thread.id),
+      eq(documentCommentReplies.is_deleted, false), ne(documentCommentReplies.id, replyId),
+    )).orderBy(asc(documentCommentReplies.created_at), asc(documentCommentReplies.id));
+    return await commentFollowUserId({ orgId, actorUserId: actorId, text,
+      earlier: [thread, ...replies].map((comment) => ({ userId: comment.agent_user_id ?? comment.author_user_id, text: comment.body_text })) });
+  } catch {
+    console.error('[document-comments] could not tell whether a reply continues with an agent');
+    return null;
+  }
 }
 
 /** After the commit: dispatch Agent Channel events for any active agents mentioned in a human comment/reply. Never throws. */

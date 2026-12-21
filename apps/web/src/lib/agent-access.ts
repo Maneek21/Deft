@@ -1,3 +1,5 @@
+import type { ToastInput } from '@/components/toast';
+
 /**
  * An agent this person may not use: whom to ask, in the words the server sends
  * with the member. Undefined for a person, and for an agent they may use.
@@ -15,4 +17,36 @@ export function personFieldOption(member: { name: string; agent_can_invoke?: boo
 export function agentAccessNotice(answer: unknown): string | null {
   const line = (answer as { agent_access_notice?: unknown } | null)?.agent_access_notice;
   return typeof line === 'string' && line ? line : null;
+}
+
+export type AgentNotInRoom = { user_id: string; message: string; can_add: boolean };
+
+/** The agents a message names that are not in its room, as the server tells its sender alone. */
+export function agentsNotInRoom(answer: unknown): AgentNotInRoom[] {
+  const agents = (answer as { agents_not_in_room?: unknown } | null)?.agents_not_in_room;
+  return Array.isArray(agents) ? agents.filter((agent): agent is AgentNotInRoom => typeof agent?.user_id === 'string' && typeof agent?.message === 'string') : [];
+}
+
+const ADD_AGENT_EVENT = 'deft-add-agent-to-room';
+
+/** Tells the sender about those agents; "Add to room" opens the room's own question about adding an agent. */
+export function sayAgentsNotInRoom(answer: unknown, spaceId: string, toast: (toast: ToastInput) => void): void {
+  for (const agent of agentsNotInRoom(answer)) {
+    toast({
+      message: agent.message, tone: 'error',
+      ...(agent.can_add === true ? { action: { label: 'Add to room', run: async () => {
+        window.dispatchEvent(new CustomEvent(ADD_AGENT_EVENT, { detail: { spaceId, userId: agent.user_id } }));
+      } } } : {}),
+    });
+  }
+}
+
+/** Calls `open` when someone chose to add an agent to `spaceId`. */
+export function onAddAgentToRoom(spaceId: string, open: (userId: string) => void): () => void {
+  const listen = (event: Event) => {
+    const asked = (event as CustomEvent<{ spaceId: string; userId: string }>).detail;
+    if (asked.spaceId === spaceId) open(asked.userId);
+  };
+  window.addEventListener(ADD_AGENT_EVENT, listen);
+  return () => window.removeEventListener(ADD_AGENT_EVENT, listen);
 }

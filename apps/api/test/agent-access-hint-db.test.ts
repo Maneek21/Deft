@@ -206,6 +206,53 @@ test('task delivery notices name only agents the person can see', options, async
   }
 });
 
+test('an agent that is not in the room: the sender alone is told, may add it, and it is never added for them', options, async () => {
+  const room = async (type: string, people: string[]) => {
+    const id = randomUUID();
+    await q('INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, $4, $5)', [id, fx.orgId, `outside-${type}`, type, dana]);
+    for (const user of people) await q('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), id, user]);
+    return id;
+  };
+  const said = async (as: string, spaceId: string, content: string) => {
+    const sent = await call(as, 'POST', `/api/messages/${spaceId}`, { content });
+    assert.equal(sent.status, 201, JSON.stringify(sent.json));
+    return sent.json;
+  };
+  const marked = async (as: string, spaceId?: string) => ((await call(as, 'GET', `/api/native-mentions/search?q=ember${spaceId ? `&space_id=${spaceId}` : ''}`)).json.items as any[])
+    .find((item) => item.ref.resource_id === open)?.not_in_room;
+  const before = await events();
+
+  const closed = await room('private', [dana, omar]);
+  assert.equal(await marked(dana, closed), true, 'the list says so before it is picked');
+  const line = { user_id: open, message: 'Ember isn’t in this room, so it can’t see your message.', can_add: true };
+  const root = await said(dana, closed, `${at(open)} can you check this?`);
+  assert.deepEqual(root.agents_not_in_room, [line]);
+  assert.deepEqual((await said(dana, closed, '@ember please')).agents_not_in_room, [line], 'typed, not picked');
+  assert.equal(await events(), before, 'it hears nothing');
+  assert.equal(Number((await q('SELECT count(*) AS n FROM space_members WHERE space_id = $1', [closed])).rows[0].n), 2);
+  assert.doesNotMatch(JSON.stringify((await call(omar, 'GET', `/api/messages/${closed}`)).json), /isn’t in this room|agents_not_in_room/, 'nobody else reads it');
+
+  const refused = await said(omar, closed, `${at(robin)} and you?`);
+  assert.equal(refused.agent_access_notice, ROBIN, 'an agent they may not use: whom to ask, not how to add it');
+  assert.equal('agents_not_in_room' in refused, false);
+
+  const direct = await room('dm', [dana, omar]);
+  assert.deepEqual((await said(dana, direct, `${at(open)} can you check this?`)).agents_not_in_room,
+    [{ user_id: open, message: 'Ember isn’t in this conversation, so it can’t see your message.', can_add: false }]);
+
+  assert.equal(await events(), before);
+  await q('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), closed, open]);
+  assert.equal(await marked(dana, closed), undefined);
+  assert.equal('agents_not_in_room' in await said(dana, closed, `${at(open)} and now?`), false);
+  assert.equal(await events(), before + 1);
+
+  const everyone = await room('public', [dana]);
+  assert.equal(await marked(dana, everyone), undefined, 'everyone sees a public room');
+  assert.equal('agents_not_in_room' in await said(dana, everyone, `${at(open)} hello`), false);
+  assert.equal(await marked(omar, await room('private', [dana])), undefined, 'and nothing is said about a room one is not in');
+  assert.equal(await marked(dana), undefined);
+});
+
 test('an assignment says the same line however it is made', options, async () => {
   const made = await call(omar, 'POST', '/api/tasks', { title: 'Make it', project_id: project, assignee_id: robin });
   assert.equal(made.status, 201, JSON.stringify(made.json));

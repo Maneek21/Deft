@@ -158,3 +158,20 @@ describe('everyday @defty / @claude / @chatgpt mention routing', () => {
     assert.doesNotMatch(pickerSource, /handle_routes/);
   });
 });
+
+test('both handle resolvers keep tied agents and human names ambiguous', () => {
+  const own = { userId: 'mine', name: 'Robin', slug: 'robin', handleAliases: ['claude'], ownedBySender: true };
+  const other = { userId: 'other', name: 'Claude', slug: 'ember' };
+  for (const [agents, humans, expected] of [
+    [[own, other], [], 'mine'],
+    [[{ ...own, ownedBySender: false, mayUse: false }, other], [], 'other'],
+    [[own, other], ['CLAUDE'], null],
+    [[own, { ...other, ownedBySender: true }], [], null],
+    [[{ ...own, ownedBySender: false }, other], [], null],
+  ] as const) {
+    const result = resolveMentionHandleDestination({ handle: '@Claude', activeEmployees: [...agents], humanNames: [...humans],
+      deftyUserId: 'defty', deftyProviderReady: true });
+    assert.equal(result.kind === 'employee' ? result.employee.userId : result.kind, expected ?? 'ambiguous');
+    assert.deepEqual(normalizePlainAgentMentions('@claude', [...agents], [...humans]).resolvedUserIds, expected ? [expected] : []);
+  }
+});

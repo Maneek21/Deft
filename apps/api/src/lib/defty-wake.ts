@@ -12,7 +12,7 @@ import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js
  *   3. `finishDeftyWake` after commit: the visible "no reasoning provider" reply.
  */
 import { and, eq, inArray } from 'drizzle-orm';
-import { agentEmployees, messages, orgMembers, orgs, spaceMembers, spaces, userGroupMembers, userGroups, users } from '@deft/db/schema';
+import { messages, orgMembers, orgs, spaceMembers, spaces, userGroupMembers, userGroups, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { DEFTY_EMAIL, ensureDeftyMembership } from './ensure-defty-membership.js';
 import { BROADCAST_HANDLES, parseMentions } from './mentions.js';
@@ -23,7 +23,6 @@ import {
 } from './org-ai-config.js';
 import {
   formatProviderUnavailableReply,
-  readAgentHandleAliases,
   resolveMentionHandleDestination,
 } from './mention-handle-routing.js';
 import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
@@ -36,6 +35,7 @@ import { isPrivateDeftySpace } from './app-private-defty-message-guard.js';
 import { isAgentSilentNotice } from './message-notice.js';
 import { claimDeftyReplySlot } from './defty-reply-guard.js';
 import { getIO } from '../socket.js';
+import { loadOrgMentionCollisionContext } from './agent-mention-context.js';
 import { normalizePlainAgentMentions } from './agent-mention-normalization.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 
@@ -92,51 +92,11 @@ async function resolveGroupMentionUserIds(content: string, orgId: string): Promi
 /**
  * Normalise a human's chat post before it is stored and before any wake
  * decision: plain `@defty` / `@deft` / `@agent` become a structured Defty
- * mention, and a plain `@token` that exactly and uniquely matches an active
- * agent employee's slug or one-token name becomes a structured mention of that
- * employee. Any other token (including unbound `@claude` or `@chatgpt`) stays
- * plain text. Used by the web route and the human MCP post tools.
+ * mention. Other exact handles use the sender's access and ownership to
+ * resolve collisions. Ambiguous and unbound handles stay plain text.
+ * Used by the web route and the human MCP post tools.
  */
-async function loadOrgMentionCollisionContext(orgId: string) {
-  const [agentIdentities, humanNames] = await Promise.all([
-    db
-      .select({
-        userId: agentEmployees.user_id,
-        name: agentEmployees.name,
-        slug: agentEmployees.slug,
-        heartbeatOverrides: agentEmployees.heartbeat_overrides,
-      })
-      .from(agentEmployees)
-      .innerJoin(users, eq(agentEmployees.user_id, users.id))
-      .where(and(
-        eq(agentEmployees.org_id, orgId),
-        eq(agentEmployees.is_active, true),
-      )),
-    // Active human members of this org compete for the same token: a human
-    // whose whole name is the token (including "Defty" or "Agent") makes it
-    // ambiguous, so it stays plain instead of being hijacked by Defty or an employee.
-    db
-      .select({ name: users.name })
-      .from(orgMembers)
-      .innerJoin(users, eq(users.id, orgMembers.user_id))
-      .where(and(
-        eq(orgMembers.org_id, orgId),
-        eq(orgMembers.is_active, true),
-        eq(users.kind, 'human'),
-      )),
-  ]);
-
-  const activeEmployees = agentIdentities.flatMap((agent) => agent.userId ? [{
-    userId: agent.userId,
-    name: agent.name,
-    slug: agent.slug,
-    handleAliases: readAgentHandleAliases(agent.heartbeatOverrides),
-  }] : []);
-  const competingHumanNames = humanNames.map((human) => human.name);
-  return { activeEmployees, competingHumanNames };
-}
-
-export async function normalizeChatMentions(orgId: string, content: string): Promise<string> {
+export async function normalizeChatMentions(orgId: string, content: string, actorUserId: string): Promise<string> {
   let normalizedContent = content;
   const plainMentionScan = removeLegacyMentionTokens(normalizedContent);
   const hasPlainToken = /(^|[^a-z0-9_])@[a-z0-9_-]/i.test(plainMentionScan);
@@ -147,7 +107,7 @@ export async function normalizeChatMentions(orgId: string, content: string): Pro
     return normalizedContent;
   }
 
-  const { activeEmployees, competingHumanNames } = await loadOrgMentionCollisionContext(orgId);
+  const { activeEmployees, competingHumanNames } = await loadOrgMentionCollisionContext(orgId, actorUserId, plainMentionScan);
 
   if (hasLegacyDefty) {
     const matches = Array.from(
@@ -232,7 +192,7 @@ async function resolveExplicitDeftyWakeSource(params: {
     params.content.matchAll(/(^|[^\p{L}\p{M}\p{N}_-])@(agent|defty|deft)(?![\p{L}\p{M}\p{N}_-])/giu),
   );
   if (plainDeftyMatches.length > 0) {
-    const { activeEmployees, competingHumanNames } = await loadOrgMentionCollisionContext(params.orgId);
+    const { activeEmployees, competingHumanNames } = await loadOrgMentionCollisionContext(params.orgId, params.userId, params.content);
     for (const match of plainDeftyMatches) {
       const dest = resolveMentionHandleDestination({
         handle: match[2]!.toLowerCase(),
@@ -363,7 +323,7 @@ export type DeftyWakeOutcome = {
 export async function enqueueDeftyWake(
   tx: WakeTransaction,
   plan: DeftyWakePlan,
-  input: DeftyWakeInput & { messageId: string },
+  input: DeftyWakeInput & { messageId: string; /** The reply goes to a connected agent instead (dispatch-agent-message.ts). */ followedByAgent?: boolean },
 ): Promise<DeftyWakeOutcome> {
   if (plan.explicit) {
     if (plan.providerReady) {
@@ -397,6 +357,7 @@ export async function enqueueDeftyWake(
         orgId: input.orgId, spaceId: input.spaceId, triggerMessageId: input.messageId,
         spaceType, parentId,
         authorId: input.userId, content: input.content, mentionsHuman: humanMentions.length > 0, notice: input.notice ?? null,
+        followedByAgent: input.followedByAgent,
       }, {
         loadContext: (value) => loadThreadFollowContext(value, savepoint),
       });

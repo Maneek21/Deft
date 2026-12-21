@@ -19,7 +19,7 @@ import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canReadSpace, requireSpaceMembership, unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
 import { enqueueChatObservation } from '../lib/chat-observation.js';
 import { createNotificationIfAllowed, createNotificationsIfAllowed } from '../lib/notification-policy.js';
-import { agentAccessNotice } from '../lib/agent-access-hint.js';
+import { agentAccessNotice, agentsNotInRoom } from '../lib/agent-access-hint.js';
 import { enqueueAgentEmployeeMessageJobs, resolveAgentEmployeeMessageTargets } from '../lib/dispatch-agent-message.js';
 import { enqueueDeftyWake, finishDeftyWake, type DeftyWakeOutcome, normalizeChatMentions, planDeftyWake, resolveMentionedUserIds } from '../lib/defty-wake.js';
 import { emitMessageToSpaceViewers, projectMessagesForViewer } from '../lib/agent-message-run-details.js';
@@ -506,7 +506,7 @@ messageRoutes.post('/:spaceId', async (c) => {
 
     // Normalize plain @defty / @deft / @agent and plain agent-employee aliases
     // into structured mentions (shared with the human MCP tools).
-    const normalizedContent = await normalizeChatMentions(user.org_id, parsed.data.content);
+    const normalizedContent = await normalizeChatMentions(user.org_id, parsed.data.content, user.id);
 
     const attachmentIds = normalizeAttachmentIds(parsed.data.file_ids, normalizedContent);
     if (attachmentIds.length > MAX_MESSAGE_ATTACHMENTS) {
@@ -587,7 +587,7 @@ messageRoutes.post('/:spaceId', async (c) => {
         if (!insertedMessage) throw new Error('Message insert returned no row');
         await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
           { kind: 'message', id: insertedMessage.id }, normalizedContent);
-        deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: insertedMessage.id });
+        deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: insertedMessage.id, followedByAgent: employeeWakeTargets.followed });
         await enqueueAgentEmployeeMessageJobs(employeeWakeTargets, {
           messageId: insertedMessage.id, spaceId, orgId: user.org_id,
         }, tx);
@@ -651,7 +651,10 @@ messageRoutes.post('/:spaceId', async (c) => {
 
     // Only the sender reads this: it is in the answer to them, never in the message or its live event.
     const accessNotice = await agentAccessNotice(user.org_id, user.id, employeeWakeTargets.refusedUserIds ?? []);
-    const answer = accessNotice ? { ...messageWithUser, agent_access_notice: accessNotice } : messageWithUser;
+    const notInRoom = await agentsNotInRoom(user.org_id, user.id, employeeWakeTargets.absent);
+    const answer = {
+      ...messageWithUser, ...(accessNotice ? { agent_access_notice: accessNotice } : {}), ...(notInRoom.length > 0 ? { agents_not_in_room: notInRoom } : {}),
+    };
 
     if (replayed) return c.json(answer, 201);
 

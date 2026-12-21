@@ -11,10 +11,11 @@ export const nativeMentionRoutes = new Hono();
 nativeMentionRoutes.get('/capabilities', c => c.json({ enabled: nativeMentionsEnabled() }));
 nativeMentionRoutes.get('/search', async c => {
   const query = z.string().max(120).safeParse(c.req.query('q') ?? '');
-  if (!query.success) return c.json({ error: 'Invalid search query', code: 'VALIDATION_ERROR' }, 400);
+  const spaceId = z.string().min(1).max(64).optional().safeParse(c.req.query('space_id'));
+  if (!query.success || !spaceId.success) return c.json({ error: 'Invalid search query', code: 'VALIDATION_ERROR' }, 400);
   if (!nativeMentionsEnabled()) return c.json({ items: [] });
   const user = c.get('user');
-  return c.json({ items: await searchNativeMentions({ orgId: user.org_id, userId: user.id }, query.data) });
+  return c.json({ items: await searchNativeMentions({ orgId: user.org_id, userId: user.id }, query.data, spaceId.data) });
 });
 nativeMentionRoutes.post('/resolve', async c => {
   const parsed = z.strictObject({ refs: NativeMentionRefsSchema }).safeParse(await c.req.json().catch(() => null));

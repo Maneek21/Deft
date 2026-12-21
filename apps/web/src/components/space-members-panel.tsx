@@ -10,6 +10,7 @@ import { useAuth } from '@/lib/auth-context';
 import { X, Plus, UserMinus, Search, Users, LogOut } from 'lucide-react';
 import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
+import { useToast } from './toast';
 import { PersonAvatar } from './person-avatar';
 import { useAgentStates } from '@/hooks/use-agent-states';
 import { agentStateLabel, type AgentStateFacts } from '@/lib/agent-state';
@@ -33,6 +34,8 @@ type Props = {
   spaceName: string;
   spaceType?: string;
   onClose: () => void;
+  /** Opens on the question about adding this agent. */
+  agentToAdd?: string | null;
   /** Reserve this roster's place among the header's reads before loading. */
   beginMemberCountRead?: () => (count: number) => void;
   /**
@@ -74,7 +77,7 @@ function renderPickerRow(
   );
 }
 
-export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, beginMemberCountRead, beginMemberListRead, onMembersChanged }: Props) {
+export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, agentToAdd, beginMemberCountRead, beginMemberListRead, onMembersChanged }: Props) {
   const { user, org } = useAuth();
   const deftyUserId = org?.defty_user_id ?? null;
   const [members, setMembers] = useState<Member[]>([]);
@@ -83,6 +86,8 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
   const [agentEmployees, setAgentEmployees] = useState<Array<AgentStateFacts & { user_id: string }>>([]);
   const [agentDisclosure, setAgentDisclosure] = useState<{ member: Member; error?: string } | null>(null);
   const pendingAgent = agentDisclosure?.member;
+  const agentAsked = useRef(agentToAdd);
+  const toast = useToast();
   const [search, setSearch] = useState('');
   const [showAddSection, setShowAddSection] = useState(false);
   const [showNewGroupDm, setShowNewGroupDm] = useState(false);
@@ -140,6 +145,11 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
         showCount?.(nextMembers.length);
       }
       if (nextAll) { setAllMembers(nextAll); setPeopleLoaded(true); }
+      if (agentAsked.current && Array.isArray(nextAll) && Array.isArray(nextMembers)) {
+        const asked = (nextAll as Member[]).find((member) => member.id === agentAsked.current);
+        if (asked && !(nextMembers as Member[]).some((member) => member.id === asked.id)) setAgentDisclosure({ member: asked });
+        agentAsked.current = null;
+      }
       if (nextAgents) setAgentEmployees(nextAgents);
       setLoading(false);
     }
@@ -222,6 +232,8 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
         if (added) {
           setMembers(prev => prev.some((m) => m.id === added.id) ? prev : [...prev, added]);
         }
+        // It is not told of the message it could not see.
+        if (added && userId === agentToAdd) toast({ message: `${added.name} is in this room now. Mention it again to ask it.` });
         setReloadKey((k) => k + 1); // the server's list after the add
         membersChanged.current?.();
         setAgentDisclosure(null);

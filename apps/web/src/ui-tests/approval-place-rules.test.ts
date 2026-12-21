@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { nextPlacedUnder, placeActions, PLACE_WINDOW_MS, reservedReplies, type PlaceAction, type PlaceMessage, type PlacedUnder } from '../lib/approval-place';
+import { isDrawnChatMessage, nextPlacedUnder, placeActions, PLACE_WINDOW_MS, reservedReplies, type PlaceAction, type PlaceMessage, type PlacedUnder } from '../lib/approval-place';
 import { roomActions } from '../hooks/use-room-receipts';
 import type { AgentAction } from '../components/agent-action-card';
 
@@ -327,4 +327,10 @@ test('Round 5. a later request still cannot take the answer a gone card holds, a
   assert.deepEqual(place(ASTRA, { askA: [y], askB: [b] }), { y: 'replyA', b: 'replyB' }, 'read again');
   // y goes too: answer A is still A's request's; B does not take it.
   assert.deepEqual(place(ASTRA, { askB: [b] }), { b: 'replyB' });
+});
+
+test('a line about a request that Deft took away is not drawn; a message a person deleted still is', () => {
+  assert.equal(isDrawnChatMessage(msg('line', 'u-defty', 0, { metadata: NOTE_META })), true);
+  assert.equal(isDrawnChatMessage(msg('line', 'u-defty', 0, { metadata: { kind: 'system_note' }, is_deleted: true })), false);
+  assert.equal(isDrawnChatMessage(msg('ask', 'u-nadia', 0, { is_deleted: true })), true);
 });

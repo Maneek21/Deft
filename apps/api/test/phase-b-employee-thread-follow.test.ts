@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   agentEmployees,
   messages,
+  orgMembers,
   spaceMembers,
   spaces,
   userGroups,
@@ -38,6 +39,8 @@ type MockEmployeeRow = {
   is_deleted: boolean;
   runtime_kind: string;
   disabled_tools: string[];
+  created_by?: string;
+  heartbeat_overrides?: unknown;
 };
 
 type MockMessageRow = {
@@ -45,6 +48,7 @@ type MockMessageRow = {
   userId: string;
   content: string;
   createdAt: Date;
+  metadata?: unknown;
 };
 
 type MockDbState = {
@@ -206,6 +210,7 @@ const mockDb = {
                 userEmail: u?.email ?? 'unknown@acme.test',
                 userKind: u?.kind ?? 'human',
                 userIsAgent: u?.is_agent ?? false,
+                metadata: msg.metadata ?? null,
               };
             });
         return {
@@ -215,6 +220,19 @@ const mockDb = {
               const bound = extractBoundStrings(cond);
               const excludeIds = new Set(bound.filter((v) => v !== ORG_ID && v !== SPACE_ID && v !== PARENT_ID));
               return makeQueryResult(buildRows(excludeIds));
+            },
+          }),
+        };
+      }
+      // The people a message names in its first word (a role lookup asks for no name).
+      if (table === orgMembers && fields && 'name' in fields) {
+        return {
+          innerJoin: () => ({
+            where: (cond: unknown) => {
+              const bound = new Set(extractBoundStrings(cond));
+              return makeQueryResult([...state.usersById.values()]
+                .filter((u) => u.kind === 'human' && bound.has(u.name.split(' ')[0]!.toLowerCase()))
+                .map((u) => ({ name: u.name })));
             },
           }),
         };
@@ -391,7 +409,7 @@ describe('BYOA Single-Employee Thread Follow-Up', () => {
       }
     });
 
-    test('mixed-agent threads (Studio + QA, or Defty + Studio) wake NOBODY', () => {
+    test('the latest answer wins when several agents spoke', () => {
       const twoEmployees = decideEmployeeThreadFollow({
         spaceType: 'public',
         parentId: PARENT_ID,
@@ -404,7 +422,7 @@ describe('BYOA Single-Employee Thread Follow-Up', () => {
           { userId: QA_USER_ID, content: 'QA view', employee: activeQa, isAgentUser: true },
         ],
       });
-      assert.deepEqual(twoEmployees, { followEmployeeId: null, reason: 'mixed_agents' });
+      assert.deepEqual(twoEmployees, { followEmployeeId: QA_EMP_ID, reason: 'single_employee_thread' });
 
       const deftyAndByoa = decideEmployeeThreadFollow({
         spaceType: 'public',
@@ -418,7 +436,7 @@ describe('BYOA Single-Employee Thread Follow-Up', () => {
           { userId: STUDIO_USER_ID, content: 'Studio reply', employee: activeStudio, isAgentUser: true },
         ],
       });
-      assert.deepEqual(deftyAndByoa, { followEmployeeId: null, reason: 'mixed_agents' });
+      assert.deepEqual(deftyAndByoa, { followEmployeeId: STUDIO_EMP_ID, reason: 'single_employee_thread' });
     });
 
     test('Defty-only thread does not wake any BYOA employee', () => {
@@ -516,6 +534,43 @@ describe('BYOA Single-Employee Thread Follow-Up', () => {
       });
       assert.deepEqual(directedByFirstName, { followEmployeeId: null, reason: 'directed_to_participant' });
     });
+
+    const ask = { userId: HUMAN_ALICE_ID, content: `<@${STUDIO_USER_ID}|Studio> check build`, asked: [activeStudio] };
+    const answer = { userId: STUDIO_USER_ID, content: 'Build is green.', employee: activeStudio, isAgentUser: true };
+    const sentLine = { userId: DEFTY_USER_ID, content: 'Sent to Studio.', isDefty: true, isAgentUser: true, isNotice: true };
+    const more = { userId: HUMAN_ALICE_ID, content: 'And staging?' };
+    const decide = (priorMessages: Parameters<typeof decideEmployeeThreadFollow>[0]['priorMessages'], over = {}) => decideEmployeeThreadFollow({
+      spaceType: 'public', parentId: PARENT_ID, actorUserId: HUMAN_ALICE_ID, actorIsAgent: false, content: 'And production?', priorMessages, ...over,
+    });
+
+    test('a line about where a question went is nobody taking part', () => {
+      assert.deepEqual(decide([ask, sentLine, answer]), { followEmployeeId: STUDIO_EMP_ID, reason: 'single_employee_thread' });
+      assert.deepEqual(decide([ask, sentLine, answer, more, sentLine, answer, more, sentLine, answer]),
+        { followEmployeeId: STUDIO_EMP_ID, reason: 'single_employee_thread' });
+      assert.deepEqual(decide([more, sentLine]), { followEmployeeId: null, reason: 'no_employee_in_thread' });
+    });
+
+    test('the agent asked last is next, also before it answered', () => {
+      assert.deepEqual(decide([ask, sentLine]), { followEmployeeId: STUDIO_EMP_ID, reason: 'asked_last' });
+      assert.deepEqual(decide([ask, sentLine, more, more]), { followEmployeeId: STUDIO_EMP_ID, reason: 'asked_last' });
+      const askQa = { userId: HUMAN_ALICE_ID, content: `<@${QA_USER_ID}|QA> and you?`, asked: [activeQa] };
+      assert.deepEqual(decide([ask, answer, askQa, sentLine]), { followEmployeeId: QA_EMP_ID, reason: 'asked_last' });
+      assert.deepEqual(decide([{ ...ask, asked: [activeStudio, activeQa] }]), { followEmployeeId: null, reason: 'mixed_agents' }, 'two asked at once');
+    });
+
+    test('Defty that answered something itself does take part', () => {
+      const defty = { userId: DEFTY_USER_ID, content: 'Here is the plan.', isDefty: true, isAgentUser: true };
+      assert.deepEqual(decide([ask, answer, defty]), { followEmployeeId: null, reason: 'no_employee_in_thread' });
+      assert.deepEqual(decide([defty, ask, sentLine]), { followEmployeeId: STUDIO_EMP_ID, reason: 'asked_last' });
+    });
+
+    test('two people talking about something else wake nobody', () => {
+      const names = { participantFirstNames: ['Bob'] };
+      const toBob = { userId: HUMAN_ALICE_ID, content: 'Hey Bob, can you book the room?' };
+      assert.deepEqual(decide([ask, answer], { ...names, content: 'Hey Bob, can you book the room?' }), { followEmployeeId: null, reason: 'directed_to_participant' });
+      assert.deepEqual(decide([ask, answer, toBob], { ...names, actorUserId: HUMAN_BOB_ID, content: 'Sure, done.' }), { followEmployeeId: null, reason: 'directed_away' });
+      assert.deepEqual(decide([ask, answer, toBob, ask, sentLine], names), { followEmployeeId: STUDIO_EMP_ID, reason: 'single_employee_thread' }, 'the agent was asked again');
+    });
   });
 
   describe('Dispatch resolution precedence: resolveAgentEmployeeMessageTargets & dispatchAgentEmployeeMessage', () => {
@@ -560,6 +615,28 @@ describe('BYOA Single-Employee Thread Follow-Up', () => {
         isDM: false,
         followed: true,
       });
+    });
+
+    test('follow-ups keep reaching the agent with the server\'s own lines in between, and before it answered', async () => {
+      const line = (id: string) => ({
+        id, userId: DEFTY_USER_ID, content: 'Sent to Studio. They will reply here when they pick it up.', createdAt: new Date('2026-12-18T10:00:30Z'),
+        metadata: { kind: 'system_note', subtype: 'byoa_mention_received', agent_employee_id: STUDIO_EMP_ID, delivery_state: 'sent' },
+      });
+      const followUp = (over = {}) => resolveEmployeeThreadFollowTarget({
+        orgId: ORG_ID, spaceId: SPACE_ID, parentId: PARENT_ID, actorUserId: HUMAN_ALICE_ID, content: 'And staging?', ...over,
+      });
+      const [question, answer] = state.threadMessages as [MockMessageRow, MockMessageRow];
+
+      state.threadMessages = [question, line('line-1'), answer, line('line-2')];
+      assert.deepEqual(await followUp(), { followEmployeeId: STUDIO_EMP_ID, reason: 'single_employee_thread' });
+      state.threadMessages = [question, line('line-1')];
+      assert.deepEqual(await followUp(), { followEmployeeId: STUDIO_EMP_ID, reason: 'asked_last' });
+      // Defty saying the same words itself did take part.
+      state.threadMessages = [question, answer, { ...line('line-1'), metadata: null }];
+      assert.deepEqual(await followUp(), { followEmployeeId: null, reason: 'no_employee_in_thread' });
+      // Bob has not written in this thread, and is still a person of the workspace.
+      state.threadMessages = [question, line('line-1'), answer];
+      assert.deepEqual(await followUp({ content: 'Bob, can you book the room?' }), { followEmployeeId: null, reason: 'directed_to_participant' });
     });
 
     test('explicit mention of a second agent wins over implicit follow (only the addressed agent wakes)', async () => {
@@ -632,7 +709,7 @@ describe('BYOA Single-Employee Thread Follow-Up', () => {
       });
     });
 
-    test('mixed-agent thread (Studio + QA, or Defty + Studio) with no explicit mention wakes NOBODY', async () => {
+    test('the latest answer in a mixed thread selects QA or leaves it to Defty', async () => {
       state.threadMessages.push({
         id: 'msg-qa-1',
         userId: QA_USER_ID,
@@ -648,9 +725,9 @@ describe('BYOA Single-Employee Thread Follow-Up', () => {
         parentId: PARENT_ID,
       });
       assert.deepEqual(studioPlusQa, {
-        employeeIds: [],
+        employeeIds: [QA_EMP_ID],
         isDirect: false,
-        followed: false,
+        followed: true,
       });
 
       // Replace QA reply with Defty reply -> Defty + Studio mixed thread
@@ -798,7 +875,8 @@ describe('BYOA Single-Employee Thread Follow-Up', () => {
           `<@${QA_USER_ID}|QA> summarize`,
           '@defty summarize',
         ]) {
-          const suppressed = await resolveAgentEmployeeMessageTargets({
+          // `absent` names an agent that is not here; it only decides what the sender is told.
+          const { absent: _absent, ...suppressed } = await resolveAgentEmployeeMessageTargets({
             orgId: ORG_ID,
             spaceId: SPACE_ID,
             actorUserId: HUMAN_ALICE_ID,

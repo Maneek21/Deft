@@ -18,6 +18,7 @@ import {
   agentHeartbeatTurns,
 } from '@deft/db/schema';
 import { eq, and, desc, gt, inArray, sql } from 'drizzle-orm';
+import { refreshDeliveryLines } from '../../lib/agent-delivery-line.js';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import { emitToVisiblePeople } from '../../socket.js';
 import { HEARTBEAT_PROMPT_FORMAT } from '../../lib/heartbeat-tick-scrub.js';
@@ -324,6 +325,7 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
             last_heartbeat_at: new Date(),
           })
           .where(eq(agentEmployees.id, employee.id));
+        await refreshDeliveryLines(employee.org_id, employee.id);
         console.warn("[heartbeat] <redacted>: <redacted>"
         );
         await logHeartbeatTurn({

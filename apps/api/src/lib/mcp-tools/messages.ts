@@ -21,6 +21,7 @@ import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql } from '.
 import { currentPendingTaskAssignmentActionSql } from '../task-assignment-revision.js';
 import { documentTextParamsForViewer } from '../document-draft-params.js';
 import { roomReadMarker } from '../room-read-marker.js';
+import { refreshDeliveryLines } from '../agent-delivery-line.js';
 import {
   filterUnclaimedChannelWork,
   claimManualPendingActions,
@@ -355,6 +356,7 @@ export async function fetchUnread(
       leased.messageIds,
     );
     const { page, skipped, skippedMessages } = await claimManualPendingActions(unclaimedActionRows, ctx, 25);
+    if (page.length > 0) await refreshDeliveryLines(ctx.org_id, ctx.employee_id);
     const skippedActiveLeases =
       skipped + sqlSkippedUnreadLeases
       + sqlSkippedActionLeases

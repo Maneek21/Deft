@@ -6,6 +6,8 @@ export type NativeMentionPopupRef = { onKeyDown: (event: KeyboardEvent) => boole
 export type NativeMentionPopupProps = {
   items: NativeProjection[]; command: (item: NativeProjection) => void; loading?: boolean; error?: string;
 };
+const note = (item: NativeProjection) => item.ask_for_access ?? (item.not_in_room ? 'Not in this room' : item.description);
+
 export const NativeMentionPopup = forwardRef<NativeMentionPopupRef, NativeMentionPopupProps>(
   function NativeMentionPopup({ items, command, loading, error }, ref) {
     // What can be picked: an agent this person may not use is shown and passed over.
@@ -41,7 +43,7 @@ export const NativeMentionPopup = forwardRef<NativeMentionPopupRef, NativeMentio
           className={`deft-menu-item w-full px-2.5 py-1.5 text-left ${item.ask_for_access ? '' : '!text-[var(--on-surface)]'} ${selected === i ? 'deft-option-chosen' : ''}`}
           onMouseDown={e => e.preventDefault()} onClick={() => { if (!item.ask_for_access) command(item); }}>
           <span className="block truncate">{item.label}</span>
-          {(item.ask_for_access ?? item.description) && <span className="block truncate text-[12px] font-normal leading-4 text-[var(--outline)]">{item.ask_for_access ?? item.description}</span>}
+          {note(item) && <span className="block truncate text-[12px] font-normal leading-4 text-[var(--outline)]">{note(item)}</span>}
         </button>
       </div>)}
     </div>;

@@ -293,6 +293,10 @@ async function getAgentJobHandler(jobName: string): Promise<JobHandler | null> {
       const mod = await import('./handlers/agent-employee-message.js');
       return mod.handleAgentEmployeeMessage;
     }
+    case 'agent-delivery-line': {
+      const mod = await import('../lib/agent-delivery-line.js');
+      return async (job) => { await mod.refreshDeliveryLine((job.data as { eventId: string }).eventId); };
+    }
     case 'agent-employee-task': {
       const mod = await import('./handlers/agent-employee-task.js');
       return mod.handleAgentEmployeeTask;
