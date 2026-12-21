@@ -23,20 +23,26 @@ export function currentEmployeeOwnerSql(orgId: string | SQLWrapper) {
   return currentAgentOwnerSql({ orgId, ownerId: agentEmployees.created_by, overrides: agentEmployees.heartbeat_overrides });
 }
 
+type OwnerFields = { created_by?: unknown; heartbeat_overrides?: unknown };
+
+function ownerCandidate(employee: OwnerFields): string | null {
+  return ownerLeftMarker(employee.heartbeat_overrides) || typeof employee.created_by !== 'string'
+    ? null : employee.created_by.trim() || null;
+}
+
 /** For a loaded row, ownerLeft includes the membership check from agentOwnerLeftSql.
  * Also honor the marker on rows returned directly by a settings write. */
-export function currentAgentOwnerId(employee: { created_by?: unknown; heartbeat_overrides?: unknown }, ownerLeft: boolean) {
-  return ownerLeft || ownerLeftMarker(employee.heartbeat_overrides) || typeof employee.created_by !== 'string'
-    ? null : employee.created_by.trim() || null;
+export function currentAgentOwnerId(employee: OwnerFields, ownerLeft: boolean) {
+  return ownerLeft ? null : ownerCandidate(employee);
 }
 
 /** A loaded employee may predate the departure marker. Check the membership
  * even on a workspace agent before letting a personal program answer. */
 export async function actorIsCurrentAgentOwner(
   reader: Pick<typeof db, 'select'>, orgId: string,
-  employee: { created_by?: string | null; heartbeat_overrides?: unknown }, actorId: string,
+  employee: OwnerFields, actorId: string,
 ): Promise<boolean> {
-  if (ownerLeftMarker(employee.heartbeat_overrides) || employee.created_by?.trim() !== actorId) return false;
+  if (ownerCandidate(employee) !== actorId) return false;
   const [owner] = await reader.select({ id: orgMembers.user_id }).from(orgMembers)
     .where(and(eligibleAgentOwner(orgId), eq(orgMembers.user_id, actorId))).limit(1);
   return Boolean(owner);

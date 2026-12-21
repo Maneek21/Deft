@@ -16,6 +16,7 @@ import {
   mergeAccessPolicyIntoHeartbeatOverrides,
   normalizeAgentAccessPolicy,
   previewAccessPresetTransition,
+  type AgentAccessEmployeeShape,
   type AgentAccessPolicy,
 } from '../lib/agent-access-policy.js';
 import { sanitizeHandleAliases } from '../lib/mention-handle-routing.js';
@@ -180,6 +181,11 @@ async function agentOwnerNames(viewer: PeopleViewer, orgId: string, employees: A
   return new Map(owners.map((owner) => [owner.id, owner.name]));
 }
 
+function namedAgentProfile(employee: AgentAccessEmployeeShape, ownerLeft: boolean, names: Map<string, string>) {
+  const profile = describeAgentOperatorProfile(employee, ownerLeft);
+  return { ...profile, owner_name: names.get(profile.owner_user_id ?? '') ?? null };
+}
+
 // GET / — list org's agent employees
 // Phase 6.5 — supports `?expand=stats` to enrich each row with pending
 // action counts, 24h session turn counts, last turn timestamp, and 24h
@@ -213,7 +219,7 @@ agentEmployeeRoutes.get('/', async (c) => {
           ...employeeForViewer(row, user, ownerLeft),
           management: managementFor(user.role, ownerOnly.has(row.user_id)),
           ...(manager && { owner_left: ownerLeft }),
-          access_profile: { ...describeAgentOperatorProfile(ownerLeft ? { ...row, created_by: null } : row), owner_name: ownerLeft ? null : ownerNames.get(row.created_by ?? '') ?? null },
+          access_profile: namedAgentProfile(row, ownerLeft, ownerNames),
         }));
       });
 
@@ -653,7 +659,7 @@ agentEmployeeRoutes.get('/:id', async (c) => {
       ...employeeForViewer(employee, user, ownerLeft),
       management,
       ...((user.role === 'owner' || user.role === 'admin') && { owner_left: ownerLeft }),
-      access_profile: { ...describeAgentOperatorProfile(ownerLeft ? { ...employee, created_by: null } : employee), owner_name: ownerLeft ? null : ownerNames.get(employee.created_by ?? '') ?? null },
+      access_profile: namedAgentProfile(employee, ownerLeft, ownerNames),
     });
   } catch (err) {
     console.error('Failed to get agent employee:');
@@ -4627,8 +4633,7 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
 
     return c.json({
       ok: true,
-      access_profile: describeAgentOperatorProfile(managed.agent.ownerLeft
-        ? { ...managed.value.updated, created_by: null } : managed.value.updated),
+      access_profile: describeAgentOperatorProfile(managed.value.updated, managed.agent.ownerLeft),
       preview: { ...managed.value.preview, requests_stopped: managed.value.stopped.requests },
     });
   } catch (err) {

@@ -2,7 +2,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { teamMembers, teams } from '@deft/db/schema';
 import { answersOnlyItsOwner } from './agent-personal-program.js';
 import { db } from './db.js';
-import { actorIsCurrentAgentOwner, ownerLeftMarker } from './agent-owner-rule.js';
+import { actorIsCurrentAgentOwner, currentAgentOwnerId, ownerLeftMarker } from './agent-owner-rule.js';
 
 export const OWNER_LEFT_MESSAGE = 'Its owner has left. Take it over first.';
 
@@ -257,7 +257,7 @@ function summarizeResourceAccess(employee: Pick<AgentAccessEmployeeShape, 'proje
 /**
  * Returns the unified operator / People profile summary for an agent employee.
  */
-export function describeAgentOperatorProfile(employee: AgentAccessEmployeeShape): AgentOperatorProfile {
+export function describeAgentOperatorProfile(employee: AgentAccessEmployeeShape, ownerLeft = false): AgentOperatorProfile {
   const policy = readAgentAccessPolicy(employee);
   const pickup_mode: AgentPickupMode = !employee.is_active
     ? 'paused'
@@ -267,7 +267,7 @@ export function describeAgentOperatorProfile(employee: AgentAccessEmployeeShape)
 
   return {
     preset: policy.preset,
-    owner_user_id: employee.created_by ?? null,
+    owner_user_id: currentAgentOwnerId(employee, ownerLeft),
     allowed_user_ids: policy.allowed_user_ids,
     allowed_team_ids: policy.allowed_team_ids,
     pickup_mode,
@@ -432,7 +432,7 @@ export async function canActorInvokeEmployee(
   }
 }
 
-/** Loads the actor's active team memberships when `policy.preset === 'team'` and fails closed on error. */
+/** Only team policies can require another lookup. The caller refuses on any lookup error. */
 async function isSharedWithActor(
   orgId: string,
   employee: Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'>,
@@ -443,26 +443,19 @@ async function isSharedWithActor(
   const ownerUserId = '';
   if (canUserInvokeAgent({ policy, ownerUserId, actorUserId })) return true;
 
-  if (policy.allowed_team_ids.length === 0) {
-    return false;
-  }
+  if (policy.preset !== 'team' || policy.allowed_team_ids.length === 0) return false;
 
-  try {
-    const memberships = await db
-      .select({ team_id: teamMembers.team_id })
-      .from(teamMembers)
-      .innerJoin(teams, eq(teams.id, teamMembers.team_id))
-      .where(and(
-        eq(teamMembers.org_id, orgId),
-        eq(teamMembers.user_id, actorUserId),
-        inArray(teamMembers.team_id, policy.allowed_team_ids),
-        eq(teams.org_id, orgId),
-        eq(teams.is_archived, false),
-      ));
-    const actorTeamIds = memberships.map((row) => row.team_id);
-    return canUserInvokeAgent({ policy, ownerUserId, actorUserId, actorTeamIds });
-  } catch {
-    // Fail closed if team membership lookup throws.
-    return false;
-  }
+  const memberships = await db
+    .select({ team_id: teamMembers.team_id })
+    .from(teamMembers)
+    .innerJoin(teams, eq(teams.id, teamMembers.team_id))
+    .where(and(
+      eq(teamMembers.org_id, orgId),
+      eq(teamMembers.user_id, actorUserId),
+      inArray(teamMembers.team_id, policy.allowed_team_ids),
+      eq(teams.org_id, orgId),
+      eq(teams.is_archived, false),
+    ));
+  const actorTeamIds = memberships.map((row) => row.team_id);
+  return canUserInvokeAgent({ policy, ownerUserId, actorUserId, actorTeamIds });
 }

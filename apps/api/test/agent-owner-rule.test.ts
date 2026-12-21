@@ -16,7 +16,6 @@ const inventory: Record<string, Read[]> = {
     ['ownerId: agentEmployees.created_by,', 'Input to the shared SQL membership check.'],
     ["typeof employee.created_by !== 'string'", 'Reject an absent creator.'],
     ['employee.created_by.trim() || null', 'Normalize a creator after the owner check.'],
-    ['employee.created_by?.trim() !== actorId', 'Reject a different actor before looking up membership.'],
   ],
   'lib/agent-ownership.ts': [
     ['eq(agentEmployees.created_by, memberId)', 'Pause and mark the agents of someone who has already left.', 2],
@@ -33,18 +32,10 @@ const inventory: Record<string, Read[]> = {
     ['ownerId: sql`asked_employee.created_by`,', 'Input to agentAccessAllowsSql for proposals.'],
   ],
   'lib/agent-management.ts': [[projection, 'Loaded alongside ownerLeft for currentAgentOwnerId under lock.']],
-  'lib/agent-access-policy.ts': [
-    ['owner_user_id: employee.created_by ?? null,', 'The operator profile receives a row with the former owner masked.'],
-  ],
-  'lib/agent-access-hint.ts': [
-    [projection, dispatch],
-    ['agent.created_by ? [agent.created_by] : []', 'Collect candidates for the eligibleAgentOwner query.'],
-    ["names.get(agent.created_by ?? '')", 'Only visible eligible owners without a departure marker get a name.'],
-  ],
+  'lib/agent-access-policy.ts': [],
+  'lib/agent-access-hint.ts': [[projection, dispatch]],
   'routes/agent-employees.ts': [
     ['employee.created_by ?? []', 'Collect candidate names for the visible membership query.'],
-    ["ownerLeft ? null : ownerNames.get(row.created_by ?? '')", 'List names require a current owner.'],
-    ["ownerLeft ? null : ownerNames.get(employee.created_by ?? '')", 'Detail names require a current owner.'],
   ],
   'lib/dispatch-agent-message.ts': [[projection, dispatch, 2]],
   'lib/dispatch-agent-task.ts': [[projection, dispatch, 3]],
