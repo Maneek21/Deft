@@ -180,7 +180,7 @@ async function loadRequestPlaces(
       CASE WHEN e.kind = 'approval.resolved' THEN root.actor_user_id ELSE e.actor_user_id END AS actor_user_id,
       e.created_at,
       resolved_space.space_id,
-      COALESCE(sp.type IN ('dm', 'group_dm', 'agent_conversation'), false) AS is_dm,
+      COALESCE(sp.type IN ('dm', 'agent_conversation'), false) AS is_dm,
       CASE
         WHEN (CASE WHEN e.kind = 'approval.resolved' THEN root.kind ELSE e.kind END) = 'message.created'
           OR (e.kind <> 'approval.resolved' AND e.source_kind = 'message')
