@@ -69,7 +69,9 @@ People write the threads, tasks and documents it reads, and some of that text ma
 try to misuse it. So it starts with the Deft tools and nothing else. Each run
 gets its own empty folder, which is removed afterwards. It does not load your
 settings, hooks, plugins, skills or other tool servers, and it has no tool that
-opens files or runs commands. Your sign-in keeps working.
+opens files or runs commands. Your sign-in keeps working. The agent's key for the
+Deft tools goes to the program in its environment and is not written to that
+folder, so a forced stop leaves no key behind.
 
 To let Claude Code work with your files, choose one folder:
 

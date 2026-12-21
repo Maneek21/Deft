@@ -1918,8 +1918,11 @@ test('createPersonalCliHandler (claude-code): passes prompt via stdin, keeps sec
   assert.equal(rec.env.CLAUDECODE, undefined);
   assert.equal(rec.env.DEFT_CHANNEL_TOKEN, undefined);
   assert.equal(rec.env.DEFT_MCP_TOKEN, undefined);
-  assert.equal(rec.env.DEFT_MCP_BEARER_TOKEN, undefined);
-  assert.ok(rec.mcpConfigSnapshot && rec.mcpConfigSnapshot.includes(mcpSecret));
+  // A forced stop leaves the file behind, so the key is only in the environment of the program itself.
+  assert.ok(rec.mcpConfigSnapshot && rec.mcpConfigSnapshot.includes('https://deft.local/api/mcp/v1'));
+  assert.equal(rec.mcpConfigSnapshot.includes(mcpSecret), false, 'the key must never be written to a file');
+  assert.equal(JSON.parse(rec.mcpConfigSnapshot).mcpServers.deft.headers.Authorization, 'Bearer ${DEFT_MCP_BEARER_TOKEN}');
+  assert.equal(rec.env.DEFT_MCP_BEARER_TOKEN, mcpSecret);
   assert.equal(existsSync(rec.tempPaths[0]!), false, 'Temp MCP config file must be deleted after exit');
 
   assert.equal(res?.outcome, 'completed');

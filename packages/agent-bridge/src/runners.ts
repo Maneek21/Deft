@@ -944,11 +944,13 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
               deft: {
                 type: 'http',
                 url: mcpUrl,
-                headers: { Authorization: `Bearer ${mcpToken}` },
+                // The name, not the key: a forced stop leaves this file behind.
+                headers: { Authorization: 'Bearer ${DEFT_MCP_BEARER_TOKEN}' },
               },
             },
           };
           await writeFile(mcpConfigPath, JSON.stringify(mcpConfig), { mode: 0o600, encoding: 'utf8' });
+          extraEnv.DEFT_MCP_BEARER_TOKEN = mcpToken;
           args.push('--mcp-config', mcpConfigPath, '--allowedTools', claudeAllowedTools);
         }
       } else {
