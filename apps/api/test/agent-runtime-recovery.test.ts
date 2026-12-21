@@ -124,6 +124,18 @@ test('a private answer hides activity and spending from someone who cannot ask',
   }
 });
 
+test('a new key comes before old sign-in details, and a silent program needs starting again', () => {
+  const signedOut = { ...own, runtimeKind: 'claude_code', programState: 'signed_out' };
+  for (const programState of ['signed_out', 'not_installed']) {
+    assert.equal(describeAgentRuntimeRecovery({ ...signedOut, programState, hasChannelToken: false }).state, 'setup_required');
+  }
+  for (const facts of [{ lastSeenAt: new Date(now.getTime() - 45_000) }, { connectionStatus: 'disconnected' }]) {
+    assert.equal(describeAgentRuntimeRecovery({ ...signedOut, ...facts }).detail,
+      'Sign in to Claude Code on the computer that runs Casey, then start Casey again.');
+  }
+  assert.doesNotMatch(describeAgentRuntimeRecovery(signedOut).detail, /start Casey again/);
+});
+
 test('runtime recovery does not report an uncertified transport as healthy', () => {
   assert.equal(describeAgentRuntimeRecovery({ ...base, certificationStatus: 'challenge_issued' }).state, 'certifying');
 });

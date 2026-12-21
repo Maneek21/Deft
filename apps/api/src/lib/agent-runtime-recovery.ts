@@ -51,14 +51,17 @@ function describeOwnAgent(input: RecoveryInput, name: string, now: Date): AgentR
       ? note('daily_limit', `${name} has reached its daily limit`, reset)
       : note('over_budget', `${name} has used its daily budget`, reset);
   }
+  const setup = () => note('setup_required', `${name} is not connected`,
+    'Follow the setup steps on your computer. Deft will tell you when it works.');
+  if (!input.hasChannelToken) return setup();
+  const recent = input.lastSeenAt && now.getTime() - input.lastSeenAt.getTime() < STILL_RUNNING_MS;
+  const running = input.busy || (input.connectionStatus === 'connected' && recent);
   if (input.programState === 'signed_out') return note('signed_out', `${program} is signed out`,
-    `Sign in to ${program} on the computer that runs ${name}.`);
+    `Sign in to ${program} on the computer that runs ${name}${running ? '.' : `, then start ${name} again.`}`);
   if (input.programState === 'not_installed') return note('not_installed', `${program} is not installed`,
     `Install ${program} on that computer, then start ${name} again.`);
-  if (!input.hasChannelToken || (!input.lastSeenAt && !input.busy)) return note('setup_required', `${name} is not connected`,
-    'Follow the setup steps on your computer. Deft will tell you when it works.');
-  const recent = input.lastSeenAt && now.getTime() - input.lastSeenAt.getTime() < STILL_RUNNING_MS;
-  if (!input.busy && (input.connectionStatus !== 'connected' || !recent)) return note('offline', `${name} is not running`,
+  if (!input.lastSeenAt && !input.busy) return setup();
+  if (!running) return note('offline', `${name} is not running`,
     'Start it again with the command on its Developer page. Keep that window open.');
   const count = input.pendingDeliveries;
   if (count > 0) return note('backlogged', `${count} ${count === 1 ? 'question is' : 'questions are'} waiting for ${name}`,
