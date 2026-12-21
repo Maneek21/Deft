@@ -39,6 +39,7 @@ import { agentChannelRoutes } from '../src/routes/agent-channel.js';
 import { documentRoutes } from '../src/routes/documents.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
 import { SUGGESTION_WORK_ITEM_CANCELLED_REASON } from '../src/lib/document-suggestions.js';
+import { toolSchemas } from '../src/lib/mcp-tools/index.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { connectCollab, pollUntil, startCollabTestServer, tokenFor, type CollabTestClient, type CollabTestServer } from './fixtures/collab-client.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -1099,4 +1100,477 @@ test('6. Bridge prompt includes sanitized Work item id for message, task, and do
   });
   assert.ok(!injectedPrompt.includes('bad\n'), injectedPrompt);
   assert.ok(injectedPrompt.includes('Work item: evt-safe-1'), injectedPrompt);
+});
+
+test('7. Headered bridge run still receives heartbeat_tick check-ins and pull-only work from the same room without taking other channel events', { skip }, async () => {
+  const rose = fx.people.owner;
+  const ben = fx.people.member;
+  const room = await createSpace('private', `checkin-room-${tok('7')}`, [rose, ben, sharedAgentUserId]);
+  const hiddenRoom = await createSpace('private', `checkin-hidden-${tok('7')}`, [rose, sharedAgentUserId]);
+
+  const bridge = makeBridgeClient(sharedChannelToken, `checkin-run-${run}`, false);
+  await bridge.connect();
+
+  // Rose asks in room -> bridge claims & acks roseEvent.
+  const roseMsg = await postMessage(room, rose, 'Rose question in room.');
+  await handleAgentEmployeeMessage({
+    id: randomUUID(),
+    name: 'agent-employee-message',
+    attempts: 1,
+    data: { messageId: roseMsg, spaceId: room, orgId: fx.orgId, employeeId: sharedEmployeeId },
+  } as any);
+  const roseEvent = await claimAndAckEvent(bridge);
+  const roseWorkItemId = String(roseEvent.payload.pending_action_id);
+
+  // Queued check-in (no channel event).
+  const tickId = randomUUID();
+  await fx.client.query(
+    `INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, action, params, approval_tier, approval_status, source)
+     VALUES ($1, $2, $3, $4, 'heartbeat_tick', '{}'::jsonb, 'auto', 'pending', 'heartbeat')`,
+    [tickId, fx.orgId, sharedAgentUserId, sharedEmployeeId],
+  );
+
+  // Pull-only mention in the same room (no channel event).
+  const pullMsg = await postMessage(room, ben, 'Ben pull-only mention in same room.');
+  const pullActionId = randomUUID();
+  await fx.client.query(
+    `INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, message_id, action, params, approval_tier, approval_status, source)
+     VALUES ($1, $2, $3, $4, $5, 'chat_mention', '{}'::jsonb, 'auto', 'pending', 'mention')`,
+    [pullActionId, fx.orgId, ben, sharedEmployeeId, pullMsg],
+  );
+
+  // Unclaimed channel-event-backed mention from Ben in the same room: must NOT be offered or lease-stolen.
+  const benChannelMsg = await postMessage(room, ben, 'Ben bridged mention in same room.');
+  await handleAgentEmployeeMessage({
+    id: randomUUID(),
+    name: 'agent-employee-message',
+    attempts: 1,
+    data: { messageId: benChannelMsg, spaceId: room, orgId: fx.orgId, employeeId: sharedEmployeeId },
+  } as any);
+  const { rows: [benChannelRow] } = await fx.client.query(
+    `SELECT id, payload->>'pending_action_id' AS work_item_id
+     FROM agent_channel_events WHERE org_id = $1 AND agent_employee_id = $2 AND source_id = $3`,
+    [fx.orgId, sharedEmployeeId, benChannelMsg],
+  );
+  assert.ok(benChannelRow?.work_item_id);
+
+  // Pull-only mention from a hidden room Ben cannot read: must stay hidden by workForRoomSql.
+  const hiddenMsg = await postMessage(hiddenRoom, rose, 'Rose private other room.');
+  const hiddenActionId = randomUUID();
+  await fx.client.query(
+    `INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, message_id, action, params, approval_tier, approval_status, source)
+     VALUES ($1, $2, $3, $4, $5, 'chat_mention', '{}'::jsonb, 'auto', 'pending', 'mention')`,
+    [hiddenActionId, fx.orgId, rose, sharedEmployeeId, hiddenMsg],
+  );
+
+  for (const tool of ['fetch_unread', 'poll_pending_work'] as const) {
+    const res = await callMcp(sharedMcpToken, tool, {}, { eventId: roseEvent.id });
+    assert.equal(res.isError, false, `${tool}: ${res.text}`);
+    const ids = (res.content.pending_actions as Array<{ id: string }>).map((row) => row.id);
+    assert.ok(ids.includes(roseWorkItemId), `${tool} includes own item: ${res.text}`);
+    assert.ok(ids.includes(tickId), `${tool} includes heartbeat_tick: ${res.text}`);
+    assert.ok(ids.includes(pullActionId), `${tool} includes same-room pull-only item: ${res.text}`);
+    assert.ok(!ids.includes(benChannelRow.work_item_id), `${tool} excludes unclaimed bridged event: ${res.text}`);
+    assert.ok(!ids.includes(hiddenActionId), `${tool} excludes hidden-room item: ${res.text}`);
+  }
+
+  // Ben's bridged event remains unclaimed (pending).
+  const { rows: [benAfter] } = await fx.client.query(
+    `SELECT status, claim_owner FROM agent_channel_events WHERE id = $1`,
+    [benChannelRow.id],
+  );
+  assert.equal(benAfter.status, 'pending');
+  assert.equal(benAfter.claim_owner, null);
+
+  // Also when handling a document.commented event alongside a heartbeat_tick, BOTH are returned.
+  await bridge.ackEvent({
+    eventId: roseEvent.id,
+    claimToken: roseEvent.claim_token!,
+    state: 'completed',
+    runtimeRequestKey: `bridge-run:${roseEvent.id}`,
+  });
+  const doc = await createSharedDoc('checkindoc', 'Check-in beside comment doc.', [sharedAgentUserId]);
+  const commentId = randomUUID();
+  await fx.client.query(
+    `INSERT INTO document_comments (id, org_id, document_id, block_id, body_json, body_text, author_user_id)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)`,
+    [commentId, fx.orgId, doc.id, doc.p1, JSON.stringify({ type: 'doc', content: [] }), 'Please review.', rose],
+  );
+  await dispatchMentionedAgentsOnDocumentComment({
+    orgId: fx.orgId,
+    documentId: doc.id,
+    commentId,
+    actorUserId: rose,
+    text: 'Please review.',
+    blockId: doc.p1,
+    mentionedUserIds: [sharedAgentUserId],
+  });
+  const docEvent = await claimAndAckEvent(bridge, { expectedKind: 'document.commented' });
+  for (const tool of ['fetch_unread', 'poll_pending_work'] as const) {
+    const res = await callMcp(sharedMcpToken, tool, {}, { eventId: docEvent.id });
+    assert.equal(res.isError, false, `${tool} doc: ${res.text}`);
+    const ids = (res.content.pending_actions as Array<{ id: string }>).map((row) => row.id);
+    assert.ok(ids.includes(docEvent.id), `${tool} includes document.commented work item beside check-in: ${res.text}`);
+    assert.ok(ids.includes(tickId), `${tool} includes heartbeat_tick beside document.commented: ${res.text}`);
+  }
+});
+
+test('8. work_item_close description matches comment-request lifecycle and un-headered calls cannot act on pending comment events', { skip }, async () => {
+  const rose = fx.people.owner;
+  await setAgentEditMode({ orgId: fx.orgId, userId: rose, mode: 'direct' });
+
+  // Description explicitly states work_item_close applies to chat mentions and task assignments, while comment requests end on completion.
+  const editSchema = toolSchemas.find((tool) => tool.name === 'document_edit');
+  assert.ok(editSchema, 'document_edit schema exists');
+  assert.match(
+    editSchema.description,
+    /once it completes or \(for a chat mention or task assignment\) you close it with work_item_close/,
+    editSchema.description,
+  );
+
+  // Undelivered (pending) document.commented event cannot be used by an un-headered call before the bridge claims it.
+  const doc = await createSharedDoc('pendingdoc', 'Pending comment guard paragraph.', [sharedAgentUserId]);
+  const commentId = randomUUID();
+  const commentText = 'Add a release note line, just do it.';
+  await fx.client.query(
+    `INSERT INTO document_comments (id, org_id, document_id, block_id, body_json, body_text, author_user_id)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)`,
+    [commentId, fx.orgId, doc.id, doc.p1, JSON.stringify({ type: 'doc', content: [] }), commentText, rose],
+  );
+  await dispatchMentionedAgentsOnDocumentComment({
+    orgId: fx.orgId,
+    documentId: doc.id,
+    commentId,
+    actorUserId: rose,
+    text: commentText,
+    blockId: doc.p1,
+    mentionedUserIds: [sharedAgentUserId],
+  });
+  const { rows: [pendingEvent] } = await fx.client.query(
+    `SELECT id, status FROM agent_channel_events WHERE org_id = $1 AND agent_employee_id = $2 AND source_id = $3`,
+    [fx.orgId, sharedEmployeeId, commentId],
+  );
+  assert.equal(pendingEvent?.status, 'pending');
+
+  const prematureEdit = await callMcp(sharedMcpToken, 'document_edit', {
+    document_id: doc.id,
+    ops: [{ op: 'append', markdown: 'Premature un-headered edit.' }],
+    summary: 'Premature edit',
+    work_item_id: pendingEvent.id,
+  });
+  assert.equal(prematureEdit.isError, true, prematureEdit.text);
+  assert.equal(prematureEdit.content.code, 'WORK_ITEM_UNAVAILABLE', prematureEdit.text);
+  assert.deepEqual(await liveBlocks(doc.id), [[doc.p1, 'Pending comment guard paragraph.']]);
+
+  // Once the bridge claims the event and calls with X-Deft-Channel-Event, the edit lands; work_item_close still reports WORK_ITEM_NOT_FOUND for comment ids.
+  const bridge = makeBridgeClient(sharedChannelToken, `pending-run-${run}`, false);
+  await bridge.connect();
+  const claimed = await claimAndAckEvent(bridge, { expectedEventId: pendingEvent.id });
+  const closeComment = await callMcp(sharedMcpToken, 'work_item_close', { work_item_id: claimed.id }, { eventId: claimed.id });
+  assert.equal(closeComment.isError, true, closeComment.text);
+  assert.equal(closeComment.content.code, 'WORK_ITEM_NOT_FOUND', closeComment.text);
+
+  const line = `Claimed comment edit ${tok('pend')}.`;
+  const claimedEdit = await callMcp(
+    sharedMcpToken,
+    'document_edit',
+    {
+      document_id: doc.id,
+      ops: [{ op: 'append', markdown: line }],
+      summary: 'Add release note line',
+      work_item_id: claimed.id,
+    },
+    { eventId: claimed.id },
+  );
+  assert.equal(claimedEdit.isError, false, claimedEdit.text);
+  assert.equal(claimedEdit.content.landing, 'direct', claimedEdit.text);
+  assert.ok((await liveBlocks(doc.id)).some(([, body]) => body === line));
+});
+
+test('9. Refused cases: guest, viewer, removed person, another workspace, aged >24h request, and commenter who lost source document', { skip }, async () => {
+  const rose = fx.people.owner;
+  const ben = fx.people.member;
+  const guest = fx.people.guest;
+  await setAgentEditMode({ orgId: fx.orgId, userId: rose, mode: 'direct' });
+  await setAgentEditMode({ orgId: fx.orgId, userId: ben, mode: 'direct' });
+
+  const bridge = makeBridgeClient(sharedChannelToken, `refused-run-${run}`, false);
+  await bridge.connect();
+
+  // 9a. Guest commenter cannot authorize document_edit even with edit share on a private document.
+  const guestDrive = await fx.insertDrive({ kind: 'private', name: `GuestDrive ${run}` });
+  await fx.addDriveMember(guestDrive, { user: rose }, 'full');
+  await fx.addDriveMember(guestDrive, { user: guest }, 'edit');
+  await fx.addDriveMember(guestDrive, { user: sharedAgentUserId }, 'edit');
+  const guestDocP1 = `${tok('gdoc')}-p1`;
+  const guestDocId = await fx.insertDocument({
+    driveId: guestDrive,
+    title: `Guest doc ${tok('gdoc')}`,
+    json: { type: 'doc', content: [paragraph(guestDocP1, 'Guest body.')] },
+  });
+  const guestCommentId = randomUUID();
+  await fx.client.query(
+    `INSERT INTO document_comments (id, org_id, document_id, block_id, body_json, body_text, author_user_id)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)`,
+    [guestCommentId, fx.orgId, guestDocId, guestDocP1, JSON.stringify({ type: 'doc', content: [] }), 'Add a line, just do it.', guest],
+  );
+  await dispatchMentionedAgentsOnDocumentComment({
+    orgId: fx.orgId,
+    documentId: guestDocId,
+    commentId: guestCommentId,
+    actorUserId: guest,
+    text: 'Add a line, just do it.',
+    blockId: guestDocP1,
+    mentionedUserIds: [sharedAgentUserId],
+  });
+  const guestEvent = await claimAndAckEvent(bridge, { expectedKind: 'document.commented' });
+  const guestEdit = await callMcp(
+    sharedMcpToken,
+    'document_edit',
+    {
+      document_id: guestDocId,
+      ops: [{ op: 'append', markdown: 'Guest should not edit.' }],
+      summary: 'Guest edit',
+      work_item_id: guestEvent.id,
+    },
+    { eventId: guestEvent.id },
+  );
+  assert.equal(guestEdit.isError, true, guestEdit.text);
+  assert.equal(guestEdit.content.code, 'WORK_ITEM_UNAVAILABLE', guestEdit.text);
+  assert.deepEqual(await liveBlocks(guestDocId), [[guestDocP1, 'Guest body.']]);
+  await bridge.ackEvent({ eventId: guestEvent.id, claimToken: guestEvent.claim_token!, state: 'completed', runtimeRequestKey: `bridge-run:${guestEvent.id}` });
+
+  // 9b. Viewer-only asker cannot authorize document_edit on a document they can only view.
+  const viewOnlyDrive = await fx.insertDrive({ kind: 'private', name: `ViewDrive ${run}` });
+  await fx.addDriveMember(viewOnlyDrive, { user: rose }, 'full');
+  await fx.addDriveMember(viewOnlyDrive, { user: ben }, 'view');
+  await fx.addDriveMember(viewOnlyDrive, { user: sharedAgentUserId }, 'edit');
+  const viewDocP1 = `${tok('vdoc')}-p1`;
+  const viewDocId = await fx.insertDocument({
+    driveId: viewOnlyDrive,
+    title: `View doc ${tok('vdoc')}`,
+    json: { type: 'doc', content: [paragraph(viewDocP1, 'Viewer body.')] },
+  });
+  const viewerRoom = await createSpace('private', `viewer-room-${tok('9')}`, [ben, sharedAgentUserId]);
+  const viewerMsg = await postMessage(viewerRoom, ben, 'Edit the view-only doc, just do it.');
+  await handleAgentEmployeeMessage({
+    id: randomUUID(),
+    name: 'agent-employee-message',
+    attempts: 1,
+    data: { messageId: viewerMsg, spaceId: viewerRoom, orgId: fx.orgId, employeeId: sharedEmployeeId },
+  } as any);
+  const viewerEvent = await claimAndAckEvent(bridge, { expectedKind: 'message.created' });
+  const viewerEdit = await callMcp(
+    sharedMcpToken,
+    'document_edit',
+    {
+      document_id: viewDocId,
+      ops: [{ op: 'append', markdown: 'Viewer should not edit.' }],
+      summary: 'Viewer edit',
+      work_item_id: String(viewerEvent.payload.pending_action_id),
+    },
+    { eventId: viewerEvent.id },
+  );
+  assert.equal(viewerEdit.isError, true, viewerEdit.text);
+  assert.equal(viewerEdit.content.reason, 'asker_cannot_edit', viewerEdit.text);
+  assert.deepEqual(await liveBlocks(viewDocId), [[viewDocP1, 'Viewer body.']]);
+  await bridge.ackEvent({ eventId: viewerEvent.id, claimToken: viewerEvent.claim_token!, state: 'completed', runtimeRequestKey: `bridge-run:${viewerEvent.id}` });
+
+  // 9c. Removed person (org_members.is_active = false) is refused (403 with or without header).
+  const targetDoc = await createSharedDoc('refusedtarget', 'Target doc body.', [sharedAgentUserId]);
+  const removedCommentId = randomUUID();
+  await fx.client.query(
+    `INSERT INTO document_comments (id, org_id, document_id, block_id, body_json, body_text, author_user_id)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)`,
+    [removedCommentId, fx.orgId, targetDoc.id, targetDoc.p1, JSON.stringify({ type: 'doc', content: [] }), 'Update target, just do it.', ben],
+  );
+  await dispatchMentionedAgentsOnDocumentComment({
+    orgId: fx.orgId,
+    documentId: targetDoc.id,
+    commentId: removedCommentId,
+    actorUserId: ben,
+    text: 'Update target, just do it.',
+    blockId: targetDoc.p1,
+    mentionedUserIds: [sharedAgentUserId],
+  });
+  const removedEvent = await claimAndAckEvent(bridge, { expectedKind: 'document.commented' });
+  await fx.client.query(`UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2`, [fx.orgId, ben]);
+  try {
+    const removedWithHeader = await callMcp(
+      sharedMcpToken,
+      'document_edit',
+      {
+        document_id: targetDoc.id,
+        ops: [{ op: 'append', markdown: 'Removed person edit.' }],
+        summary: 'Removed edit',
+        work_item_id: removedEvent.id,
+      },
+      { eventId: removedEvent.id },
+    );
+    assert.equal(removedWithHeader.status, 403, removedWithHeader.text);
+
+    const removedNoHeader = await callMcp(sharedMcpToken, 'document_edit', {
+      document_id: targetDoc.id,
+      ops: [{ op: 'append', markdown: 'Removed person edit no header.' }],
+      summary: 'Removed edit no header',
+      work_item_id: removedEvent.id,
+    });
+    assert.equal(removedNoHeader.status, 403, removedNoHeader.text);
+  } finally {
+    await fx.client.query(`UPDATE org_members SET is_active = true WHERE org_id = $1 AND user_id = $2`, [fx.orgId, ben]);
+    await fx.client.query(
+      `UPDATE agent_channel_events SET status = 'cancelled', completed_at = now(), lease_expires_at = NULL WHERE id = $1`,
+      [removedEvent.id],
+    );
+    await fx.client.query(
+      `UPDATE agent_channel_delivery_attempts SET status = 'abandoned' WHERE event_id = $1 AND status = 'started'`,
+      [removedEvent.id],
+    );
+  }
+
+  // 9d. Another workspace's event and document are refused.
+  const foreignDriveId = randomUUID();
+  const foreignEmpId = randomUUID();
+  const foreignEventId = randomUUID();
+  const foreignCommentId = randomUUID();
+  await fx.client.query(
+    `INSERT INTO drives (id, org_id, name, kind, default_role, created_by) VALUES ($1, $2, 'Foreign', 'open', 'edit', $3)`,
+    [foreignDriveId, fx.otherOrgId, fx.people.outsider],
+  );
+  const foreignDocP1 = `${tok('fdoc')}-p1`;
+  const foreignRealDocId = await fx.insertDocument({
+    driveId: foreignDriveId,
+    title: `Foreign doc ${tok('fdoc')}`,
+    json: { type: 'doc', content: [paragraph(foreignDocP1, 'Foreign body.')] },
+  });
+  await fx.client.query(
+    `INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, trust_level, is_active, is_byoa, runtime_kind, created_by)
+     VALUES ($1, $2, $3, 'Foreign Agent', $4, 'custom', 'Test.', 'standard', true, true, 'custom_mcp', $3)`,
+    [foreignEmpId, fx.otherOrgId, fx.people.outsider, `foreign-agent-${run}`],
+  );
+  await fx.client.query(
+    `INSERT INTO document_comments (id, org_id, document_id, block_id, body_json, body_text, author_user_id)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)`,
+    [foreignCommentId, fx.otherOrgId, foreignRealDocId, foreignDocP1, JSON.stringify({ type: 'doc', content: [] }), 'Foreign edit, just do it.', fx.people.outsider],
+  );
+  await fx.client.query(
+    `INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, actor_user_id, idempotency_key, payload, status)
+     VALUES ($1, $2, $3, 'document.commented', 'document_comment', $4, $5, $6, $7::jsonb, 'delivered')`,
+    [foreignEventId, fx.otherOrgId, foreignEmpId, foreignCommentId, fx.people.outsider, `foreign:${foreignEventId}`, JSON.stringify({ document_id: foreignRealDocId, comment_id: foreignCommentId })],
+  );
+  try {
+    const crossOrgTarget = await callMcp(
+      sharedMcpToken,
+      'document_edit',
+      {
+        document_id: targetDoc.id,
+        ops: [{ op: 'append', markdown: 'Cross-org event should fail.' }],
+        summary: 'Cross-org event',
+        work_item_id: foreignEventId,
+      },
+      { eventId: foreignEventId },
+    );
+    assert.equal(crossOrgTarget.isError, true, crossOrgTarget.text);
+    assert.equal(crossOrgTarget.content.code, 'WORK_ITEM_UNAVAILABLE', crossOrgTarget.text);
+
+    const crossOrgDoc = await callMcp(
+      sharedMcpToken,
+      'document_edit',
+      {
+        document_id: foreignRealDocId,
+        ops: [{ op: 'append', markdown: 'Cross-org doc should fail.' }],
+        summary: 'Cross-org doc',
+        work_item_id: foreignEventId,
+      },
+      { eventId: foreignEventId },
+    );
+    assert.equal(crossOrgDoc.isError, true, crossOrgDoc.text);
+  } finally {
+    await fx.client.query(`DELETE FROM agent_channel_events WHERE org_id = $1`, [fx.otherOrgId]);
+    await fx.client.query(`DELETE FROM agent_employees WHERE id = $1`, [foreignEmpId]);
+  }
+
+  // 9e. Aged request (> 24 hours old) authorizes nothing.
+  const agedCommentId = randomUUID();
+  await fx.client.query(
+    `INSERT INTO document_comments (id, org_id, document_id, block_id, body_json, body_text, author_user_id)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)`,
+    [agedCommentId, fx.orgId, targetDoc.id, targetDoc.p1, JSON.stringify({ type: 'doc', content: [] }), 'Aged edit, just do it.', rose],
+  );
+  await dispatchMentionedAgentsOnDocumentComment({
+    orgId: fx.orgId,
+    documentId: targetDoc.id,
+    commentId: agedCommentId,
+    actorUserId: rose,
+    text: 'Aged edit, just do it.',
+    blockId: targetDoc.p1,
+    mentionedUserIds: [sharedAgentUserId],
+  });
+  const agedEvent = await claimAndAckEvent(bridge, { expectedKind: 'document.commented' });
+  await fx.client.query(`UPDATE agent_channel_events SET created_at = now() - interval '25 hours' WHERE id = $1`, [agedEvent.id]);
+  const agedEdit = await callMcp(
+    sharedMcpToken,
+    'document_edit',
+    {
+      document_id: targetDoc.id,
+      ops: [{ op: 'append', markdown: 'Aged edit should fail.' }],
+      summary: 'Aged edit',
+      work_item_id: agedEvent.id,
+    },
+    { eventId: agedEvent.id },
+  );
+  assert.equal(agedEdit.isError, true, agedEdit.text);
+  assert.equal(agedEdit.content.code, 'WORK_ITEM_UNAVAILABLE', agedEdit.text);
+  await bridge.ackEvent({ eventId: agedEvent.id, claimToken: agedEvent.claim_token!, state: 'completed', runtimeRequestKey: `bridge-run:${agedEvent.id}` });
+
+  // 9f. Commenter who lost access to commented document A cannot authorize editing workspace document B.
+  const privateDriveA = await fx.insertDrive({ kind: 'private', name: `SourceDriveA ${run}` });
+  await fx.addDriveMember(privateDriveA, { user: rose }, 'full');
+  await fx.addDriveMember(privateDriveA, { user: ben }, 'comment');
+  await fx.addDriveMember(privateDriveA, { user: sharedAgentUserId }, 'view');
+  const docAP1 = `${tok('docA')}-p1`;
+  const docAId = await fx.insertDocument({
+    driveId: privateDriveA,
+    title: `Source A ${tok('docA')}`,
+    json: { type: 'doc', content: [paragraph(docAP1, 'Source A body.')] },
+  });
+  const lostCommentId = randomUUID();
+  await fx.client.query(
+    `INSERT INTO document_comments (id, org_id, document_id, block_id, body_json, body_text, author_user_id)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)`,
+    [lostCommentId, fx.orgId, docAId, docAP1, JSON.stringify({ type: 'doc', content: [] }), 'Edit target doc, just do it.', ben],
+  );
+  await dispatchMentionedAgentsOnDocumentComment({
+    orgId: fx.orgId,
+    documentId: docAId,
+    commentId: lostCommentId,
+    actorUserId: ben,
+    text: 'Edit target doc, just do it.',
+    blockId: docAP1,
+    mentionedUserIds: [sharedAgentUserId],
+  });
+  const lostEvent = await claimAndAckEvent(bridge, { expectedKind: 'document.commented' });
+  await fx.client.query(`DELETE FROM drive_members WHERE drive_id = $1 AND principal_id = $2`, [privateDriveA, ben]);
+  const lostWithHeader = await callMcp(
+    sharedMcpToken,
+    'document_edit',
+    {
+      document_id: targetDoc.id,
+      ops: [{ op: 'append', markdown: 'Lost source doc edit.' }],
+      summary: 'Lost source edit',
+      work_item_id: lostEvent.id,
+    },
+    { eventId: lostEvent.id },
+  );
+  assert.equal(lostWithHeader.status, 403, lostWithHeader.text);
+  const lostNoHeader = await callMcp(sharedMcpToken, 'document_edit', {
+    document_id: targetDoc.id,
+    ops: [{ op: 'append', markdown: 'Lost source doc edit no header.' }],
+    summary: 'Lost source edit no header',
+    work_item_id: lostEvent.id,
+  });
+  assert.equal(lostNoHeader.isError, true, lostNoHeader.text);
+  assert.equal(lostNoHeader.content.code, 'WORK_ITEM_UNAVAILABLE', lostNoHeader.text);
+
+  assert.deepEqual(await liveBlocks(targetDoc.id), [[targetDoc.p1, 'Target doc body.']]);
 });
