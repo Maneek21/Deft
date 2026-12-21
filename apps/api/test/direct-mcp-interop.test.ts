@@ -103,15 +103,15 @@ describe('direct Personal MCP interop and discovery', () => {
     assert.match(apiIndexSource, /Mcp-Session-Id/);
   });
 
-  test('MCP Access settings cover all six client routes and state personal non-listener boundary', () => {
+  test('Personal AI connections lists the six clients and explains that connections do not answer mentions', () => {
     for (const required of [
-      'ChatGPT web (Hosted connector)',
-      'ChatGPT desktop (Codex host)',
-      'Claude Desktop (Remote custom connector)',
-      'Cursor / Grok Build editor',
-      'Grok Build terminal',
-      'T3 Code',
-      'does not create an inbound',
+      "name: 'ChatGPT web'",
+      "name: 'ChatGPT desktop'",
+      "name: 'Claude Desktop'",
+      "name: 'Cursor / Grok Build editor'",
+      "name: 'Grok Build terminal'",
+      "name: 'T3 Code'",
+      'This connection does not answer @mentions in Deft.',
     ]) {
       assert.ok(
         mcpAccessPageSource.includes(required),
