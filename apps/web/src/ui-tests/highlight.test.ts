@@ -4,9 +4,9 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { HIGHLIGHT_COLOURS, HIGHLIGHTS } from '@deft/shared';
-import { customTones } from '@/lib/custom-highlight';
-import { below, block, chain, cross, css, over, ratio, resolve, SURFACES, tokensFor } from './theme-tokens';
+import { HIGHLIGHT_COLOURS, HIGHLIGHTS, type Highlight } from '@deft/shared';
+import { customTones, fromHsv, KEPT_CUSTOM, keptForm, toHsv, typedColour } from '@/lib/custom-highlight';
+import { below, block, chain, cross, css, EVERY_COLOUR, HARD_COLOURS, over, ratio, resolve, SURFACES, tokensFor, type Theme } from './theme-tokens';
 
 // The highlight is the one colour a person can change: five values, `--hl-*`, per colour and mode. Everything that
 // follows it goes through them, and nothing else does.
@@ -19,27 +19,32 @@ const ROLES = {
   '--hl-ring': ['--primary-container', '--input-focus'],
 } as const;
 
-for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as const) {
-  test(`${highlight} ${theme}: white on the fill, the text, the soft fill and the ring are readable everywhere`, () => {
-    const tokens = tokensFor(theme, highlight);
-    assert.deepEqual(below(tokens, 4.5, [['#fff', '--hl-fill'], ['#fff', '--hl-fill-hover']]), []);
-    assert.deepEqual(below(tokens, 4.5, cross(['--hl-text'], [...SURFACES, '--raised-bg', '--hl-soft'])), []);
-    assert.deepEqual(below(tokens, 4.5, cross(TEXT, ['--hl-soft', '--raised-bg'])), []);
-    assert.deepEqual(below(tokens, 3, cross(['--hl-ring'], [...SURFACES, '--raised-bg', '--hl-soft'])), []);
-    // The edge of a field or an unticked box, also in a chosen row; in the dark also under the pointer.
-    const grounds = [...SURFACES, '--raised-bg', '--hl-soft'];
-    assert.deepEqual(below(tokens, 3, cross(['--input-border'], grounds)), []);
-    if (theme === 'dark') for (const ground of grounds) {
-      const value = ratio(resolve(tokens, '--input-border'), over(resolve(tokens, '--bg-hover'), resolve(tokens, ground)));
-      assert.ok(value >= 3, `the edge of a field on ${ground} under the pointer: ${value.toFixed(2)}`);
-    }
-    // A filled button's edge: the fill itself in light; in dark the line inside it, at rest and on hover.
-    const line = resolve(tokens, '--accent-fill-line');
-    for (const fill of ['--hl-fill', '--hl-fill-hover']) for (const surface of SURFACES) {
-      const value = ratio(over(line, resolve(tokens, fill)), resolve(tokens, surface));
-      assert.ok(value >= 3, `the edge of ${fill} on ${surface}: ${value.toFixed(2)}`);
-    }
-  });
+/** Every named colour, and the hardest of the ones people can make themselves. */
+const LOOKS = [...HIGHLIGHTS, ...HARD_COLOURS];
+
+function readableEverywhere(highlight: Highlight, theme: Theme) {
+  const tokens = tokensFor(theme, highlight);
+  assert.deepEqual(below(tokens, 4.5, [['#fff', '--hl-fill'], ['#fff', '--hl-fill-hover']]), []);
+  assert.deepEqual(below(tokens, 4.5, cross(['--hl-text'], [...SURFACES, '--raised-bg', '--hl-soft'])), []);
+  assert.deepEqual(below(tokens, 4.5, cross(TEXT, ['--hl-soft', '--raised-bg'])), []);
+  assert.deepEqual(below(tokens, 3, cross(['--hl-ring'], [...SURFACES, '--raised-bg', '--hl-soft'])), []);
+  // The edge of a field or an unticked box, also in a chosen row; in the dark also under the pointer.
+  const grounds = [...SURFACES, '--raised-bg', '--hl-soft'];
+  assert.deepEqual(below(tokens, 3, cross(['--input-border'], grounds)), []);
+  if (theme === 'dark') for (const ground of grounds) {
+    const value = ratio(resolve(tokens, '--input-border'), over(resolve(tokens, '--bg-hover'), resolve(tokens, ground)));
+    assert.ok(value >= 3, `the edge of a field on ${ground} under the pointer: ${value.toFixed(2)}`);
+  }
+  // A filled button's edge: the fill itself in light; in dark the line inside it, at rest and on hover.
+  const line = resolve(tokens, '--accent-fill-line');
+  for (const fill of ['--hl-fill', '--hl-fill-hover']) for (const surface of SURFACES) {
+    const value = ratio(over(line, resolve(tokens, fill)), resolve(tokens, surface));
+    assert.ok(value >= 3, `the edge of ${fill} on ${surface}: ${value.toFixed(2)}`);
+  }
+}
+
+for (const highlight of LOOKS) for (const theme of ['light', 'dark'] as const) {
+  test(`${highlight} ${theme}: white on the fill, the text, the soft fill and the ring are readable everywhere`, () => readableEverywhere(highlight, theme));
 
   test(`${highlight} ${theme}: each role takes its own highlight value`, () => {
     const tokens = tokensFor(theme, highlight);
@@ -49,6 +54,13 @@ for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as con
 
 test('every highlight sets all five values in both modes, and its light block comes after its dark one', () => {
   const FIVE = Object.keys(ROLES).sort();
+  // A colour of one's own takes the values the page worked out for it, and none of its own.
+  for (const [selector, theme] of [[':root[data-accent^="#"]', 'dark'], ['.light[data-accent^="#"]', 'light']] as const) {
+    assert.deepEqual(block(selector), Object.fromEntries(Object.keys(ROLES).map((name) => [name, `var(${name.replace('--hl-', `--own-${theme}-`)})`])), selector);
+  }
+  assert.ok(css.indexOf('\n.light[data-accent^="#"] {') > css.indexOf('\n:root[data-accent^="#"] {'));
+  // The not-found page and paper keep the standard colour over it: a stronger rule, and a later one as strong.
+  assert.ok(css.indexOf('\n@media print {') > css.indexOf('\n.light[data-accent^="#"] {'));
   for (const highlight of HIGHLIGHTS.filter((name) => name !== 'violet')) {
     for (const selector of [`:root[data-accent="${highlight}"]`, `.light[data-accent="${highlight}"]`]) assert.deepEqual(Object.keys(block(selector)).sort(), FIVE, selector);
     assert.ok(css.indexOf(`\n.light[data-accent="${highlight}"] {`) > css.indexOf(`\n:root[data-accent="${highlight}"] {`), highlight);
@@ -85,6 +97,50 @@ test('the six colours of 170 keep their exact values, and the five of 171 are wo
   }
 });
 
+test('no colour a person can pick is unreadable anywhere, and each can be seen and kept', () => {
+  const apart = (a: readonly number[], b: readonly number[]) => Math.max(...[0, 1, 2].map((i) => Math.abs(a[i]! - b[i]!)));
+  for (const colour of EVERY_COLOUR) {
+    for (const theme of ['light', 'dark'] as const) {
+      try {
+        readableEverywhere(colour, theme);
+        chosenRowsRead(colour, theme);
+      } catch (error) {
+        assert.fail(`${colour} ${theme}: ${(error as Error).message}`);
+      }
+      // The pointer changes a button, and a soft fill stands off the page, a well and a card.
+      const tokens = tokensFor(theme, colour);
+      const color = (name: string) => resolve(tokens, name);
+      assert.ok(apart(color('--hl-fill'), color('--hl-fill-hover')) >= 5, `${colour} ${theme}: hover`);
+      for (const ground of ['--surface', '--surface-container-low', '--surface-container']) {
+        assert.ok(apart(color('--hl-soft'), color(ground)) >= 6, `${colour} ${theme}: the soft fill on ${ground}`);
+      }
+    }
+    // The picker's handles lead back to the same HEX, and what is kept is of the form the first paint reads.
+    assert.equal(fromHsv(toHsv(colour)), colour);
+    assert.match(keptForm(colour), KEPT_CUSTOM);
+  }
+});
+
+test('a colour of one\'s own that reads as it is stays as it is on the button; another moves only as far as it must', () => {
+  assert.equal(customTones('#C73661')['--own-light-fill'], '#C73661');
+  assert.equal(customTones('#C73661')['--own-dark-fill'], '#C73661');
+  assert.equal(customTones('#DC4D21')['--own-light-fill'], '#CF481F');
+  // Too dark for the dark page: lighter there, and as chosen in light.
+  assert.equal(customTones('#1C2B4A')['--own-light-fill'], '#1C2B4A');
+  assert.notEqual(customTones('#1C2B4A')['--own-dark-fill'], '#1C2B4A');
+});
+
+test('a typed colour: six digits, with or without the #, in any case; anything else is refused', () => {
+  for (const text of ['#dc4d21', 'DC4D21', ' #DC4D21 ', '#Dc4d21']) assert.equal(typedColour(text), '#DC4D21', text);
+  for (const text of ['', '#', '#FFF', 'FFF', '#GGGGGG', '#DC4D2', '#DC4D211', '#DC4D21FF', '##DC4D21', 'red', 'rgb(1,2,3)', '#DC 4D21']) assert.equal(typedColour(text), null, text);
+});
+
+test('a grey keeps the hue it came from, and black its saturation too, so the picker does not jump', () => {
+  const before = { h: 210, s: 0.5, v: 0.8 };
+  assert.deepEqual(toHsv('#808080', before), { h: 210, s: 0, v: 128 / 255 });
+  assert.deepEqual(toHsv('#000000', before), { h: 210, s: 0.5, v: 0 });
+});
+
 test('a light value that was forgotten fails: every colour and shadow in :root has its own value in .light', () => {
   const dark = block(':root');
   const light = block('.light');
@@ -115,13 +171,13 @@ test('print uses the light violet set, whatever is on screen', () => {
   const printed = Object.fromEntries([...print.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1]!, m[2]!.trim()]));
   for (const name of Object.keys(ROLES)) assert.equal(printed[name], block('.light')[name], name);
   // What paper shows: every colour comes out the same from either mode and any highlight, and it is the light violet one.
-  const ofPage = (theme: 'light' | 'dark', highlight: (typeof HIGHLIGHTS)[number]) => ({ ...tokensFor(theme, highlight), ...printed });
+  const ofPage = (theme: 'light' | 'dark', highlight: Highlight) => ({ ...tokensFor(theme, highlight), ...printed });
   const light = tokensFor('light');
   const onPaper = ofPage('light', 'violet');
   const isColour = (name: string) => { try { resolve(onPaper, name); return true; } catch { return false; } };
   const colours = Object.keys(light).filter(isColour);
   assert.ok(colours.length >= 120, `${colours.length} colours`);
-  for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as const) for (const name of colours) {
+  for (const highlight of [...HIGHLIGHTS, '#FFFF00'] as const) for (const theme of ['light', 'dark'] as const) for (const name of colours) {
     assert.deepEqual(resolve(ofPage(theme, highlight), name), resolve(onPaper, name), `${name} printed from ${highlight} ${theme}`);
   }
   for (const name of [...Object.values(ROLES).flat(), '--on-primary-container', '--accent-fill-line', '--ghost-border', '--border-default', '--raised-bg', '--surface-dim', '--input-border']) {
@@ -159,16 +215,18 @@ test('a chosen row of a floating list is told by a stronger fill, heavier text a
     // A label with a weight of its own would not get heavier with its row.
     assert.doesNotMatch(text, /<(?:div|span) [^>]*className="[^"]*\bfont-medium\b/, `${file}: the label takes the row's weight`);
   }
-  // The chosen fill (12% of the ring over the soft fill) stands further from the card than the soft fill did, and the
-  // row's text reads on it, in every highlight and mode.
-  for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as const) {
-    const tokens = tokensFor(theme, highlight);
-    const card = resolve(tokens, '--surface-container');
-    const chosenFill = over(resolve(tokens, '--primary-container'), resolve(tokens, '--bg-active'), 0.12);
-    assert.ok(ratio(chosenFill, card) > ratio(resolve(tokens, '--bg-active'), card), `stronger on a card, ${highlight} ${theme}`);
-    for (const ink of ['--on-surface', '--primary']) assert.ok(ratio(resolve(tokens, ink), chosenFill) >= 4.5, `${ink} on the chosen fill, ${highlight} ${theme}`);
-  }
+  for (const highlight of LOOKS) for (const theme of ['light', 'dark'] as const) chosenRowsRead(highlight, theme);
 });
+
+/** The chosen fill (12% of the ring over the soft fill) stands further from the card than the soft fill did, and the
+    row's text reads on it. */
+function chosenRowsRead(highlight: Highlight, theme: Theme) {
+  const tokens = tokensFor(theme, highlight);
+  const card = resolve(tokens, '--surface-container');
+  const chosenFill = over(resolve(tokens, '--primary-container'), resolve(tokens, '--bg-active'), 0.12);
+  assert.ok(ratio(chosenFill, card) > ratio(resolve(tokens, '--bg-active'), card), `stronger on a card, ${highlight} ${theme}`);
+  for (const ink of ['--on-surface', '--primary']) assert.ok(ratio(resolve(tokens, ink), chosenFill) >= 4.5, `${ink} on the chosen fill, ${highlight} ${theme}`);
+}
 
 test('small secondary text on a chosen row keeps 4.5:1 at rest, hovered, focused and pressed', () => {
   const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -207,7 +265,7 @@ test('small secondary text on a chosen row keeps 4.5:1 at rest, hovered, focused
   };
   assert.ok(states['row hover'] > 0 && states['row press'] > states['row hover'], 'a chosen row still answers to hover and press');
   assert.ok(states['option hover and focus'] > 0 && states['option press'] > states['option hover and focus'], 'and so does a chosen option');
-  for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as const) {
+  for (const highlight of [...HIGHLIGHTS, ...EVERY_COLOUR]) for (const theme of ['light', 'dark'] as const) {
     const tokens = tokensFor(theme, highlight);
     const main = resolve(tokens, '--on-surface');
     const quiet = over(main, resolve(tokens, '--on-surface-variant'), 0.5);

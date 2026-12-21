@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { renderToStaticMarkup as render } from 'react-dom/server';
-import { HIGHLIGHTS } from '@deft/shared';
+import { HIGHLIGHTS, type Highlight } from '@deft/shared';
 import { Search } from 'lucide-react';
 import { SegmentedTabs } from '@/components/segmented-tabs';
 import { RecordKey, RecordPath } from '@/components/record-key';
@@ -9,7 +9,7 @@ import { PageHeader } from '@/components/page-header';
 import { EmptyState } from '@/components/empty-state';
 import { Checkbox } from '@/components/controls/checkbox';
 import { MenuSelect } from '@/components/controls/menu-select';
-import { css, over, ratio, resolve, SURFACES, tokensFor, type Rgba, type Tokens } from './theme-tokens';
+import { css, EVERY_COLOUR, over, ratio, resolve, SURFACES, tokensFor, type Rgba, type Theme, type Tokens } from './theme-tokens';
 
 // One set of controls (170). The classes are in globals.css; here: every class has every state, the chosen one never
 // relies on its fill alone, and each pair of colours reads in all six highlights. controls-mounted.test.ts measures them
@@ -120,7 +120,21 @@ function paint(tokens: Tokens, value: string): Rgba {
 /** The last value a property gets from the rules with exactly this class and state. */
 const given = (start: string, state: RegExp, property: string) => RULES.filter((r) => r.selectors.some((s) => s.startsWith(start) && state.test(s))).map((r) => new RegExp(`(?:^|[;\\s])${property}: ([^;!]+)`).exec(r.body)?.[1]).filter(Boolean).at(-1)!;
 
-for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as const) test(`${highlight} ${theme}: pressed, chosen and off all read, and a pressed button keeps its edge`, () => {
+/** Runs a check on every named highlight, and on every colour a person can make. */
+function inEveryLook(what: string, check: (highlight: Highlight, theme: Theme) => void) {
+  for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as const) test(`${highlight} ${theme}: ${what}`, () => check(highlight, theme));
+  test(`a colour of one's own: ${what}`, () => {
+    for (const colour of EVERY_COLOUR) for (const theme of ['light', 'dark'] as const) {
+      try {
+        check(colour, theme);
+      } catch (error) {
+        assert.fail(`${colour} ${theme}: ${(error as Error).message}`);
+      }
+    }
+  });
+}
+
+inEveryLook('pressed, chosen and off all read, and a pressed button keeps its edge', (highlight, theme) => {
   const local = RULES.find((r) => r.selectors.some((s) => (theme === 'light' ? /^\.light :is\(\.deft-btn-primary/ : /^\.deft-btn-primary$/).test(s)) && r.body.includes('--deft-press-ink'))!.body;
   const tokens = { ...tokensFor(theme, highlight), ...Object.fromEntries([...local.matchAll(/(--[\w-]+): ([^;]+);/g)].map((m) => [m[1]!, m[2]!])) };
   const color = (v: string) => paint(tokens, v.startsWith('--') ? `var(${v})` : v);
@@ -205,7 +219,7 @@ test('forced colours draw an outline for what is selected, and the busy ring sta
   assert.match(plain, /@media \(prefers-reduced-motion: reduce\) \{[^@]*aria-busy="true"[^@]*animation: none/);
 });
 
-for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as const) test(`${highlight} ${theme}: text in every control reads, at rest, on hover and when chosen`, () => {
+inEveryLook('text in every control reads, at rest, on hover and when chosen', (highlight, theme) => {
   const tokens = tokensFor(theme, highlight);
   const on = (ink: string, ground: string) => ratio(resolve(tokens, ink), resolve(tokens, ground));
   for (const [where, ink, ground] of [

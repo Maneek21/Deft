@@ -5,9 +5,9 @@
 
 import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { Check, Monitor, Moon, Sun } from 'lucide-react';
-import { HIGHLIGHTS, type Highlight, type ThemeMode } from '@deft/shared';
+import { HIGHLIGHTS, type NamedHighlight, type ThemeMode } from '@deft/shared';
 import { StatusMark } from '@/components/status-mark';
-import { useTheme } from '@/components/theme-provider';
+import { useHighlight, useTheme } from '@/components/theme-provider';
 import { useSaveAppearance, type SaveStatus } from '@/lib/appearance-sync';
 import { TASK_STATUS_VISUALS } from '@/lib/task-visuals';
 
@@ -17,7 +17,7 @@ const MODES: { value: ThemeMode; label: string; icon: typeof Sun }[] = [
   { value: 'system', label: 'Match system', icon: Monitor },
 ];
 
-const COLOUR_NAMES: Record<Highlight, string> = {
+const COLOUR_NAMES: Record<NamedHighlight, string> = {
   rose: 'Rose', orange: 'Orange', gold: 'Gold', moss: 'Moss', jade: 'Jade', teal: 'Teal', sky: 'Sky', blue: 'Blue',
   violet: 'Violet', plum: 'Plum', graphite: 'Graphite',
 };
@@ -68,7 +68,8 @@ function StatusChip({ status }: { status: 'in_progress' | 'done' }) {
 }
 
 export function AppearanceForm() {
-  const { mode, highlight, setMode, setHighlight } = useTheme();
+  const { mode, setMode, setHighlight } = useTheme();
+  const highlight = useHighlight();
   const { status, retry } = useSaveAppearance();
   // "Try now" stays while the try it started is out, so the keyboard does not lose its place.
   const [tried, setTried] = useState(false);

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_HIGHLIGHT, type Highlight } from '@deft/shared';
+import { DEFAULT_HIGHLIGHT, isCustomHighlight, type CustomHighlight, type Highlight } from '@deft/shared';
+import { customTones } from '@/lib/custom-highlight';
 
 // The colours of globals.css as a browser resolves them, for the contrast tests. Pure: no browser.
 export const css = readFileSync(fileURLToPath(new URL('../app/globals.css', import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
@@ -10,26 +11,46 @@ export type Tokens = Record<string, string>;
 export type Theme = 'dark' | 'light';
 export type Rgba = [number, number, number, number];
 
+const blocks = new Map<string, Tokens>();
+
 /** The custom properties declared in the first `selector {…}` block of globals.css. */
 export function block(selector: string): Tokens {
+  const known = blocks.get(selector);
+  if (known) return known;
   const start = css.indexOf(`\n${selector} {`);
   assert.ok(start >= 0, `${selector} block`);
   const body = css.slice(css.indexOf('{', start) + 1, css.indexOf('\n}', start));
   const tokens: Tokens = {};
   for (const match of body.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) tokens[match[1]!] = match[2]!.trim();
+  blocks.set(selector, tokens);
   return tokens;
 }
 
 /** Every token on <html> in a theme with a highlight, in the order the browser applies the blocks. */
 export function tokensFor(theme: Theme, highlight: Highlight = DEFAULT_HIGHLIGHT): Tokens {
-  const picked = highlight === DEFAULT_HIGHLIGHT ? null : `[data-accent="${highlight}"]`;
+  const own = isCustomHighlight(highlight);
+  const picked = highlight === DEFAULT_HIGHLIGHT ? null : own ? '[data-accent^="#"]' : `[data-accent="${highlight}"]`;
   return {
+    ...(own ? customTones(highlight) : {}),
     ...block(':root'),
     ...(theme === 'light' ? block('.light') : {}),
     ...(picked ? block(`:root${picked}`) : {}),
     ...(picked && theme === 'light' ? block(`.light${picked}`) : {}),
   };
 }
+
+const hexOf = (...rgb: number[]) => `#${rgb.map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase()}` as CustomHighlight;
+
+/** Colours of a person's own that are most likely to go wrong, for the tests that look at every highlight. */
+export const HARD_COLOURS: CustomHighlight[] = [
+  '#000000', '#FFFFFF', '#FFFF00', '#0000FF', '#FF0000', '#808080', '#00FF00', '#00FFFF', '#FF00FF', '#DC4D21', '#1E0069', '#96785A',
+];
+/** What a person can pick, looked at evenly: every sixteenth step of red, green and blue, and every grey. */
+export const EVERY_COLOUR: CustomHighlight[] = [
+  ...HARD_COLOURS,
+  ...Array.from({ length: 16 ** 3 }, (_, i) => hexOf((i >> 8) * 17, ((i >> 4) & 15) * 17, (i & 15) * 17)),
+  ...Array.from({ length: 256 }, (_, i) => hexOf(i, i, i)),
+];
 
 /** A token or a colour value, through var() aliases. */
 export function resolve(tokens: Tokens, value: string): Rgba {

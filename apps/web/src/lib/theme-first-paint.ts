@@ -13,7 +13,8 @@
 // The script is a constant, built only from the constants below: nothing from a request, a person or the environment
 // is ever put into it. That is what lets its hash be pinned (below, and in theme-first-paint.test.ts).
 
-import { HIGHLIGHTS, isHighlight, isThemeMode, THEME_MODES, type Highlight, type ThemeMode } from '@deft/shared';
+import { HIGHLIGHTS, isCustomHighlight, isHighlight, isThemeMode, THEME_MODES, type Highlight, type ThemeMode } from '@deft/shared';
+import { CUSTOM_VARIABLES, KEPT_CUSTOM } from './custom-highlight';
 
 export type Theme = 'light' | 'dark';
 
@@ -43,20 +44,22 @@ const PUBLIC_PATTERN = PUBLIC_PATHS.map((path) => path.slice(1)).join('|');
 
 /**
  * Sets `light` or `dark` and `data-mode` on <html> from localStorage `deft-theme` and the device, and `data-accent`
- * from `deft-accent` for a signed-in person on a page that is not public. Change one character and
- * THEME_FIRST_PAINT_SCRIPT_SHA256 must change with it (the test says what to). No less-than, greater-than or
- * ampersand, which HTML could read as its own.
+ * from `deft-accent` for a signed-in person on a page that is not public. A colour of the person's own is kept as its
+ * HEX and the ten values worked out from it: nothing but HEX codes gets past the pattern, and each goes into a variable
+ * of its own. Change one character and THEME_FIRST_PAINT_SCRIPT_SHA256 must change with it (the test says what to). No
+ * less-than, greater-than or ampersand, which HTML could read as its own.
  */
 export const THEME_FIRST_PAINT_SCRIPT = `(function(){var m='${DEFAULT_MODE}',a=null;`
   + `try{var s=localStorage.getItem('${THEME_STORAGE_KEY}');if(/^(${THEME_MODES.join('|')})$/.test(s))m=s;`
-  + `var h=localStorage.getItem('${HIGHLIGHT_STORAGE_KEY}');if(/^(${HIGHLIGHTS.join('|')})$/.test(h))`
+  + `var h=localStorage.getItem('${HIGHLIGHT_STORAGE_KEY}');if(/^(${HIGHLIGHTS.join('|')})$/.test(h)||/${KEPT_CUSTOM.source}/.test(h))`
   + `if(localStorage.getItem('${SESSION_STORAGE_KEY}'))if(!/^\\/(${PUBLIC_PATTERN})(\\/|$)/.test(location.pathname))a=h}catch(e){}`
   + `var t=m;if(m==='system'){t='dark';try{if(!matchMedia('${DEVICE_DARK}').matches)t='light'}catch(e){}}`
   + `var r=document.documentElement,c=r.classList;c.remove('light','dark');c.add(t);`
-  + `r.setAttribute('data-mode',m);if(a)r.setAttribute('data-accent',a)})()`;
+  + `r.setAttribute('data-mode',m);if(a){a=a.split(' ');r.setAttribute('data-accent',a[0]);`
+  + `if(a[1])'${CUSTOM_VARIABLES.join(' ')}'.split(' ').forEach(function(n,i){r.style.setProperty(n,a[i+1])})}})()`;
 
 /** base64 of the SHA-256 of THEME_FIRST_PAINT_SCRIPT, as a Content-Security-Policy hash wants it. */
-export const THEME_FIRST_PAINT_SCRIPT_SHA256 = 'Gz9vmqmjtocPicn+8jw156uNz4iNCyeOk56ZjT/OcNE=';
+export const THEME_FIRST_PAINT_SCRIPT_SHA256 = 'z649H8UgmyrJnuOsVYQhxtYeKLNrLPcYBEdlY0L6VVI=';
 
 /**
  * The script-src source for the script. The page policy allows inline scripts with 'unsafe-inline' today
@@ -81,9 +84,13 @@ export function storedMode(storage: Readable | undefined = globalStorage()): The
   return read(THEME_STORAGE_KEY, isThemeMode, storage);
 }
 
+/** A name, or a colour of one's own with its ten values: what the first-paint script accepts, and nothing else. */
+const isKeptHighlight = (value: unknown): value is string =>
+  typeof value === 'string' && (KEPT_CUSTOM.test(value) || (isHighlight(value) && !isCustomHighlight(value)));
+
 /** The stored highlight, or null when nothing valid is stored or storage can't be read. */
 export function storedHighlight(storage: Readable | undefined = globalStorage()): Highlight | null {
-  return read(HIGHLIGHT_STORAGE_KEY, isHighlight, storage);
+  return (read(HIGHLIGHT_STORAGE_KEY, isKeptHighlight, storage)?.split(' ')[0] as Highlight | undefined) ?? null;
 }
 
 export function resolveTheme(mode: ThemeMode, prefersDark: boolean): Theme {

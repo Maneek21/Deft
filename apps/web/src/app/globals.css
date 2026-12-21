@@ -480,6 +480,24 @@
   --hl-ring: #117BB5;
 }
 
+/* A colour of the person's own: `data-accent` is its HEX. Its ten values are variables on <html>, worked out by
+   lib/custom-highlight.ts and there from the first paint. They are only named here, so that the two rules that keep the
+   standard colour, below and in print, win over them as over any other. */
+:root[data-accent^="#"] {
+  --hl-fill: var(--own-dark-fill);
+  --hl-fill-hover: var(--own-dark-fill-hover);
+  --hl-soft: var(--own-dark-soft);
+  --hl-text: var(--own-dark-text);
+  --hl-ring: var(--own-dark-ring);
+}
+.light[data-accent^="#"] {
+  --hl-fill: var(--own-light-fill);
+  --hl-fill-hover: var(--own-light-fill-hover);
+  --hl-soft: var(--own-light-soft);
+  --hl-text: var(--own-light-text);
+  --hl-ring: var(--own-light-ring);
+}
+
 /* An unknown address has no path the first-paint script can name. It is violet from the first paint all the same,
    until DefaultHighlight takes the attribute off. The values are those of `:root` and `.light` above. */
 :root[data-accent]:has([data-default-highlight]) {
