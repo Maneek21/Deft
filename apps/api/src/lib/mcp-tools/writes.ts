@@ -160,9 +160,8 @@ const QUEUE_MESSAGE =
 //   - the canonical Defty system employee or any defty_system runtime row
 //     (Defty in chat stays approval-only);
 //   - an employee that is inactive or deleted (refused by the shared guard).
-// An employee marked unhealthy by the circuit breaker never posts on its
-// own, at ANY trust level including Autonomous: it falls back to the
-// approval queue. Every guard rail lives in the shared
+// An employee that was stopped (`unhealthy`) is refused at every trust level.
+// Every guard rail lives in the shared
 // lib/employee-chat-post-guard.ts (also used by the Agent Channel reply and
 // the legacy /mcp/call post): reply-storm detector, health, active/deleted,
 // and the daily action cap (for MCP v1 charged in mcp-server-v1
@@ -178,12 +177,10 @@ function employeeOwnChatMessageAutoExecutes(
   toolName: 'send_message' | 'message_post',
   args: Record<string, unknown>,
   ctx: ToolContext,
-  guard: { poster: EmployeeChatPoster; requiresApproval: boolean },
+  guard: { poster: EmployeeChatPoster },
 ): boolean {
   // Defty keeps its unchanged trust gate (Defty in chat stays approval-only).
   if (guard.poster.isDefty) return shouldAutoExecute(toolName, ctx.trust_level);
-  // Circuit breaker: never post on its own, whatever the trust level.
-  if (guard.requiresApproval) return false;
   if (shouldAutoExecute(toolName, ctx.trust_level)) return true;
   const allowedKeys = EMPLOYEE_OWN_CHAT_MESSAGE_ARG_KEYS[toolName];
   if (Object.keys(args).some((key) => !allowedKeys.has(key))) return false;
@@ -1208,7 +1205,6 @@ export async function messagePost(
     orgId: ctx.org_id,
     employeeId: ctx.employee_id,
     parentId: args.parent_id ?? null,
-    onUnhealthy: 'queue',
   });
   if (!guard.ok) return errorResult(employeeChatPostToolError(guard));
 
@@ -1305,8 +1301,8 @@ export type SendMessageArgs = {
  *   - { user_id }    — DM target user; creates DM space if missing
  *
  * Tier 'full', but the employee's own plain post runs without approval at
- * every trust level (employeeOwnChatMessageAutoExecutes); unhealthy
- * employees, Defty and unexpected arguments keep the trust gate.
+ * every trust level (employeeOwnChatMessageAutoExecutes); Defty and
+ * unexpected arguments keep the trust gate, and a stopped employee is refused.
  */
 export async function sendMessage(
   args: SendMessageArgs,
@@ -1335,7 +1331,6 @@ export async function sendMessage(
     orgId: ctx.org_id,
     employeeId: ctx.employee_id,
     parentId: 'thread_id' in target ? target.thread_id : null,
-    onUnhealthy: 'queue',
   });
   if (!guard.ok) return errorResult(employeeChatPostToolError(guard));
 

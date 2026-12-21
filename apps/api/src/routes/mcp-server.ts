@@ -186,7 +186,7 @@ async function legacyEmployeePostMessage(
   const content = typeof params.content === 'string' ? params.content : '';
   if (!content.trim()) return fail('post_message requires content');
 
-  const guard = await checkEmployeeChatPost({ orgId, employeeId, parentId: null, onUnhealthy: 'queue' });
+  const guard = await checkEmployeeChatPost({ orgId, employeeId, parentId: null });
   if (!guard.ok) return fail(employeeChatPostToolError(guard));
 
   // Resolve only among spaces this employee can access, so an inaccessible

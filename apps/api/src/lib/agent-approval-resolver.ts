@@ -177,7 +177,7 @@ async function reviewerRecheckPoint(point: ReviewerRecheckPoint, actionId: strin
 async function appRunApprovalResolver(): Promise<PostgresAppRunApprovalResolver> {
   return appRunApprovalResolverForTest ?? (await getAppRunRuntime()).approvalResolver;
 }
-import { isAgentToolDisabled } from './agent-tool-policy.js';
+import { isAgentToolDisabled, stoppedAgentMessage } from './agent-tool-policy.js';
 import {
   MODULE_OPERATION_DEFINITIONS,
   MODULE_OPERATION_NAMES,
@@ -995,6 +995,7 @@ async function loadEmployeeForAction(employeeId: string) {
     .select({
       id: agentEmployees.id,
       org_id: agentEmployees.org_id,
+      name: agentEmployees.name,
       slug: agentEmployees.slug,
       trust_level: agentEmployees.trust_level,
       disabled_tools: agentEmployees.disabled_tools,
@@ -1604,9 +1605,13 @@ async function approveActionLocked(
   }
 
   if (emp?.unhealthy && isModuleMutation) {
-    const reason = `Agent employee became unhealthy before approval${emp.unhealthy_reason ? `: ${emp.unhealthy_reason}` : ''}`;
+    const reason = `${emp.name} was stopped before approval${emp.unhealthy_reason ? `: ${emp.unhealthy_reason}` : ''}`;
     await expireModuleActionForEmployeePolicy({ row, reason, ctx });
     return { status: 'error', code: 'INVALID_STATE', message: reason };
+  }
+  // A stopped employee's proposal waits until it is restarted (or is declined). Defty is not stopped.
+  if (emp?.unhealthy && emp.runtime_kind !== 'defty_system') {
+    return { status: 'error', code: 'INVALID_STATE', message: stoppedAgentMessage(emp.unhealthy_reason, emp.name) };
   }
 
   if (emp && isAgentToolDisabled(emp.disabled_tools, row.action)) {
