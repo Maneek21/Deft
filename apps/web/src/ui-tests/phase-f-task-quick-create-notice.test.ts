@@ -152,10 +152,13 @@ test('TaskQuickCreate reads 201 response body, surfaces agent_dispatch_notice to
 
 test('POST /api/projects/:id/tasks and tasks/page.tsx propagate and surface agent_dispatch_notice with Open task recovery', () => {
   const projectsRouteSource = readFileSync(resolve(here, '..', '..', '..', 'api', 'src', 'routes', 'projects.ts'), 'utf8');
+  assert.match(projectsRouteSource, /import \{ taskDispatchNotice, type TaskDispatchNotice \} from '\.\.\/lib\/agent-access-hint\.js'/);
+  assert.match(projectsRouteSource, /agentDispatchNotice = await taskDispatchNotice\(agentDispatch, \{ orgId: user\.org_id, assignedBy: user\.id, assigneeUserId: task!\.assignee_id \}\)/);
   assert.match(projectsRouteSource, /agent_dispatch_notice:\s*agentDispatchNotice/);
-  assert.match(projectsRouteSource, /project_not_allowed/);
-  assert.match(projectsRouteSource, /invoke_not_allowed/);
-  assert.match(projectsRouteSource, /posting_only/);
+  const noticeSource = readFileSync(resolve(here, '..', '..', '..', 'api', 'src', 'lib', 'agent-access-hint.ts'), 'utf8');
+  assert.match(noticeSource, /if \(result\.reason === 'project_not_allowed'\) return notice\(/);
+  assert.match(noticeSource, /if \(result\.reason === 'invoke_not_allowed'\) \{\s*return notice\(await agentAccessNotice\(/);
+  assert.match(noticeSource, /if \(result\.reason === 'posting_only'\) return notice\(/);
 
   const tasksPageSource = readFileSync(resolve(here, '..', 'app', '(app)', 'tasks', 'page.tsx'), 'utf8');
   assert.match(tasksPageSource, /showAgentDispatchNotice/);
