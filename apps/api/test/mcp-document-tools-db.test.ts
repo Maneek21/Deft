@@ -893,8 +893,8 @@ const cancelOutcome = (workItemId: string) => fx.client.query(
 /** The work item's Agent Channel event (its delivery), with `status`. */
 async function workItemEvent(ask: { workItemId: string; messageId: string }, status: string): Promise<string> {
   const id = randomUUID();
-  await fx.client.query(`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, idempotency_key, payload, status)
-    VALUES ($1, $2, $3, 'message.created', 'message', $4, $5, $6, $7::jsonb, $8)`,
+  await fx.client.query(`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, idempotency_key, payload, status, actor_user_id)
+    VALUES ($1, $2, $3, 'message.created', 'message', $4, $5, $6, $7::jsonb, $8, (SELECT user_id FROM messages WHERE id = $4))`,
   [id, fx.orgId, employeeId, ask.messageId, fx.spaces.team, `message:${ask.messageId}:employee:${employeeId}`,
     JSON.stringify({ pending_action_id: ask.workItemId }), status]);
   return id;

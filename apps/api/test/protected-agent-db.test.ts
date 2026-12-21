@@ -152,6 +152,11 @@ test('agents that are or were owner or admin are managed only by the owner', { s
           // Reassigning takes the trigger from every other agent: start each case with no holder.
           if (op.route.includes('reassign-trigger')) await db.update(agentEmployees).set({ trigger_subscriptions: [] }).where(eq(agentEmployees.org_id, orgId));
           const target = await agent(state);
+          // Only an agent whose owner has left can be taken over.
+          if (op.route.includes('take-over')) {
+            const [departed] = await db.insert(users).values({ email: `departed-${target.employeeId}@test.invalid`, name: 'Departed' }).returning({ id: users.id });
+            await db.update(agentEmployees).set({ created_by: departed!.id }).where(eq(agentEmployees.id, target.employeeId));
+          }
           const before = await snapshot(target);
           const res = await op.run(target, call(actor), mcp(actor));
           const label = `${actor.role} / ${state} agent / ${op.route}: ${res.status} ${JSON.stringify(res.json).slice(0, 300)}`;

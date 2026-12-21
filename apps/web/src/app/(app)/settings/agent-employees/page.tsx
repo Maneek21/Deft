@@ -24,6 +24,7 @@ import {
   type AgentEmployeeFleetFilter,
 } from '@/lib/agent-employee-fleet';
 import { presetShortLabel, type AgentAccessProfile } from '@/components/agent-access-preset-section';
+import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { AgentStateNote } from '@/components/agent-state-note';
 import { EmptyState } from '@/components/empty-state';
 import { LoadFailed } from '@/components/load-failed';
@@ -68,6 +69,7 @@ type AgentEmployee = {
   required_workspace_skill_installed?: boolean;
   management?: AgentManagement;
   access_profile?: Pick<AgentAccessProfile, 'preset' | 'owner_name'>;
+  owner_left?: boolean;
 };
 
 const ROLE_LABELS: Record<string, string> = {
@@ -331,7 +333,7 @@ export default function AgentEmployeesPage() {
             return (
             <div
               key={emp.id}
-              className="deft-soft-card flex flex-col gap-2 px-3 py-2.5 md:flex-row md:items-center md:gap-3"
+              className="deft-soft-card flex flex-col gap-2 px-3 py-2.5 md:flex-row md:flex-wrap md:items-center md:gap-3"
             >
               {/* Clickable area: avatar + name/role + secondary metadata */}
               <Link
@@ -491,6 +493,7 @@ export default function AgentEmployeesPage() {
                   Workspace owner only
                 </span>
               )}
+              <AgentOwnerLeft agent={emp} onChanged={fetchEmployees} className="md:basis-full" />
             </div>
             );
           })}

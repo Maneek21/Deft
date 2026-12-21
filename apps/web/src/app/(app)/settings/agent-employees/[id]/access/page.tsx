@@ -26,6 +26,7 @@ import {
   type TeamChoice,
 } from '@/components/agent-access-preset-section';
 import { EmployeeAccessForm } from '@/components/agent-employee-access-form';
+import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { LoadFailed } from '@/components/load-failed';
 
 // The Settings pages' own colours (globals.css and settings.module.css); the app defines no Tailwind theme
@@ -44,6 +45,8 @@ const SAVED_BOX = {
 type Employee = {
   id: string;
   name: string;
+  is_active: boolean;
+  owner_left?: boolean;
   disabled_tools: string[] | null;
   space_ids: string[] | null;
   project_ids?: string[] | null;
@@ -145,6 +148,13 @@ export default function EmployeeAccessPage() {
   }, [employeeId, isAdmin]);
 
   useEffect(() => { void load(); }, [load]);
+
+  /** After Take over or Pause: the agent as it is now. Choices not saved yet stay. */
+  const refreshEmployee = async () => {
+    const res = await api.fetch(`/api/agent-employees/${employeeId}`).catch(() => null);
+    if (!res?.ok) return load();
+    setEmployee((await res.json()) as Employee);
+  };
 
   const canManage = isAdmin && canManageAgent(employee?.management);
   const canEdit = canManage && !channelsFailed;
@@ -318,6 +328,7 @@ export default function EmployeeAccessPage() {
           </div>
         ) : (
           <div className="space-y-5">
+            <AgentOwnerLeft agent={employee} onChanged={refreshEmployee} />
             <AccessPresetSection
               employeeName={employee.name}
               canManage={canManage}

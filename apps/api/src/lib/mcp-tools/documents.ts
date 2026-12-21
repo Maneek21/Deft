@@ -78,7 +78,7 @@ import {
 import { noteContentJson } from '../legacy-notes.js';
 import { executeAction, executeActionDirect } from '../agent-actions.js';
 import { loadActionRequesterId, MESSAGE_BINDING_WINDOW, requesterActionColumns } from '../agent-action-requester.js';
-import { currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
+import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
 import { holdDocumentToolResponse, storableRef } from '../document-audience.js';
 import type { DeftyAudience } from '../defty-audience.js';
 import { sheetEditOpsJsonSchema } from '../sheet-edit.js';
@@ -609,6 +609,7 @@ function workItemAuthorizesSql(ctx: ToolContext, workItemId: string, readerId?: 
           OR EXISTS (SELECT 1 FROM task_assignees work_assignee
             WHERE work_assignee.task_id = work_task.id AND work_assignee.user_id = work_employee.user_id))))`,
     currentAgentActionSourceAuthoritySql('agent_actions', readerId ? sql`${readerId}` : undefined),
+    actionAskerAuthoritySql(),
     sql`NOT EXISTS (SELECT 1 FROM agent_channel_events work_event
       WHERE work_event.org_id = ${agentActions.org_id} AND work_event.agent_employee_id = ${agentActions.agent_employee_id}
         AND (work_event.id = ${agentActions.channel_event_id} OR work_event.payload->>'pending_action_id' = ${agentActions.id})

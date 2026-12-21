@@ -87,7 +87,7 @@ before(async () => {
     VALUES (${taskId}, ${orgId}, ${projectId}, 1, 'Pick a name', ${maya})`);
   await db.execute(sql`INSERT INTO drives (id, org_id, name, kind, created_by) VALUES (${driveId}, ${orgId}, 'Drive', 'private', ${maya})`);
   await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
-    VALUES (${randomUUID()}, ${orgId}, ${driveId}, 'user', ${agent}, 'full')`);
+    VALUES (${randomUUID()}, ${orgId}, ${driveId}, 'user', ${agent}, 'full'), (${randomUUID()}, ${orgId}, ${driveId}, 'user', ${maya}, 'full')`);
   await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, content_json, created_by)
     VALUES (${documentId}, ${orgId}, ${driveId}, 'Name ideas', '{"type":"doc","content":[{"type":"paragraph"}]}', ${maya})`);
   bearer = (await issueAgentChannelToken({ orgId, employeeId, employeeName: 'Claude', createdBy: maya })).raw;

@@ -192,7 +192,7 @@ import {
 } from './module-service.js';
 import { resolveAttentionBySource } from './attention.js';
 import { publishAgentChannelEvent } from './agent-channel.js';
-import { currentAgentActionSourceAuthoritySql } from './agent-channel-authority.js';
+import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql } from './agent-channel-authority.js';
 import { canonicalDeftyActionSql, isModuleWriteActionName, requesterKeepsSourceRoomsSql } from './module-action-visibility.js';
 import { terminalModuleActionParams as sharedTerminalModuleActionParams } from './module-action-terminalization.js';
 import { lockRoomAccessForClaim } from './room-access-lock.js';
@@ -742,9 +742,9 @@ function actionSourceAuthoritySql(readerUserId?: string, scope: ReviewGateScope 
   return sql`${employeeSource} and ${captureEvidence}`;
 }
 
-async function actionSourceIsCurrent(actionId: string, readerUserId?: string) {
+async function actionSourceIsCurrent(actionId: string, readerUserId?: string, alsoAsker = false) {
   const [row] = await db.select({ id: agentActions.id }).from(agentActions)
-    .where(and(eq(agentActions.id, actionId), actionSourceAuthoritySql(readerUserId))).limit(1);
+    .where(and(eq(agentActions.id, actionId), actionSourceAuthoritySql(readerUserId), alsoAsker ? actionAskerAuthoritySql() : undefined)).limit(1);
   return Boolean(row);
 }
 
@@ -1760,7 +1760,7 @@ async function approveActionLocked(
   try {
     const actionParams = (row.params ?? {}) as Record<string, unknown>;
     const sourceReaderUserId = captureSourceUserId(row);
-    if (!await actionSourceIsCurrent(actionId, sourceReaderId)) {
+    if (!await actionSourceIsCurrent(actionId, sourceReaderId, true)) {
       toolResult = { content: [{ type: 'text', text: sourceUnavailable().message }], isError: true };
     } else if (
       isNativeAction

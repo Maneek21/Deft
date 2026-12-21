@@ -76,10 +76,10 @@ before(async () => {
       work_outcome,outcome_detail,error,completed_at,outcome_at)
     VALUES($1,$2,$3,'message.created','message',$4,$5,$6,'completed','needs_human','CANARY-EVENT-DETAIL','CANARY-EVENT-ERROR',now(),now())`,
   [messageEventId, orgId, employeeId, sourceMessageId, privateSpace, `w2a4:${messageEventId}`]);
-  await q(`INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,source_kind,source_id,idempotency_key,status,
+  await q(`INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,source_kind,source_id,actor_user_id,idempotency_key,status,
       claim_owner,claim_token,claimed_at,lease_expires_at,delivered_at,acked_at)
-    VALUES($1,$2,$3,'task.assigned','task',$4,$5,'acknowledged','w2a4-worker',$6,now(),now() + interval '10 minutes',now(),now())`,
-  [taskEventId, orgId, employeeId, taskId, `w2a4:${taskEventId}`, claimToken]);
+    VALUES($1,$2,$3,'task.assigned','task',$4,$7,$5,'acknowledged','w2a4-worker',$6,now(),now() + interval '10 minutes',now(),now())`,
+  [taskEventId, orgId, employeeId, taskId, `w2a4:${taskEventId}`, claimToken, ids.insider]);
   await q(`INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,idempotency_key,status,outcome_detail,error,failed_at)
     VALUES($1,$2,$3,'trigger.fired',$4,'failed','CANARY-LOOSE-DETAIL','CANARY-LOOSE-ERROR',now())`, [looseEventId, orgId, employeeId, `w2a4:${looseEventId}`]);
   await q(`INSERT INTO agent_mcp_call_audit(id,org_id,employee_id,tool_name,success,error) VALUES($1,$2,$3,'task_update',false,'CANARY-CALL')`, [randomUUID(), orgId, employeeId]);

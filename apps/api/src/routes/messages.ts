@@ -43,6 +43,8 @@ import { canPostDocuments, MAX_MESSAGE_DOCUMENTS } from '../lib/chat-documents.j
 import { isAgentSilentNotice, MESSAGE_NOTICES } from '../lib/message-notice.js';
 import { notADriveFileSql } from '../lib/drive-file-guards.js';
 import { markChatMentionsSeen } from '../lib/chat-mention-seen.js';
+import { closeDeletedMessageProposalsInTx } from '../lib/agent-stopped-work.js';
+import { finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
 
 export const messageRoutes = new Hono();
 
@@ -955,10 +957,12 @@ messageRoutes.delete('/:id', async (c) => {
     return c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403);
   }
 
-  const [deleted] = await db.update(messages)
-    .set({ is_deleted: true })
-    .where(eq(messages.id, messageId))
-    .returning();
+  // An agent's proposal that hangs on this message closes with it: nobody could see it any more.
+  const closedProposals = await db.transaction(async (tx) => {
+    await tx.update(messages).set({ is_deleted: true }).where(eq(messages.id, messageId));
+    return closeDeletedMessageProposalsInTx(tx, user.org_id, messageId);
+  });
+  await finishLostRoomCancellations(user.org_id, closedProposals);
 
   const io = getIO();
   if (io) {

@@ -17,7 +17,7 @@ import { errorResult, textResult } from './types.js';
 import { manifestsByMessageId } from '../attachment-manifests.js';
 import { boundMentionAttention } from './mention-attention.js';
 import { workForRoomSql } from './room-reads.js';
-import { currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
+import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
 import { currentPendingTaskAssignmentActionSql } from '../task-assignment-revision.js';
 import { documentTextParamsForViewer } from '../document-draft-params.js';
 import { roomReadMarker } from '../room-read-marker.js';
@@ -302,6 +302,7 @@ export async function fetchUnread(
       eq(agentActions.agent_employee_id, ctx.employee_id),
       eq(agentActions.approval_status, 'pending'),
       currentAgentActionSourceAuthoritySql(),
+      actionAskerAuthoritySql(),
       currentPendingTaskAssignmentActionSql(),
       // A step of a plan whose creator lost one of its rooms is not
       // offered (DFX3), as a person no longer sees it.

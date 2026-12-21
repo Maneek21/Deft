@@ -6,7 +6,7 @@ import { legacyNoteVisibleSql } from './legacy-note-rule.js';
 import { SPECIAL_APPROVAL_ACTIONS } from './pending-approval-audience.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
-import { currentAgentActionSourceAuthoritySql, currentUserSpaceAuthoritySql } from './agent-channel-authority.js';
+import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql, currentUserSpaceAuthoritySql } from './agent-channel-authority.js';
 import { actionRequesterIdSql, actionReviewerSql } from './agent-action-requester.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { readableSpaceSql } from './space-visibility.js';
@@ -91,8 +91,9 @@ function referencedRoomsReadableSql(userId: string | SQL, rule: 'review' | 'hist
  * active member of the workspace whenever the action names a room. For a
  * capture the rooms include its captured room (params). False once they lost
  * one: removed from it, left it, it was made private without them, they left
- * the workspace or became a guest of it (no unjoined public rooms). Employee
- * actions and actions that name no room are true. A reference to a room that
+ * the workspace or became a guest of it (no unjoined public rooms). An
+ * employee's action follows the person whose request it answers
+ * (`actionAskerAuthoritySql`). Actions that name no room are true. A reference to a room that
  * is not in the workspace adds no room. An archived room stays readable for
  * its members (an archived public room is not readable unjoined).
  *
@@ -135,7 +136,7 @@ export function requesterKeepsSourceRoomsSql(): SQL {
   // (DFX3): its own row may name fewer rooms than the plan.
   const planRoomsKept = actionPlanRoomsReadableSql();
   return sql`(${planRoomsKept} AND (CASE
-    WHEN ${agentActions.agent_employee_id} IS NOT NULL AND NOT ${canonicalDeftyActionSql()} AND NOT ${isCapture} THEN true
+    WHEN ${agentActions.agent_employee_id} IS NOT NULL AND NOT ${canonicalDeftyActionSql()} AND NOT ${isCapture} THEN ${actionAskerAuthoritySql()}
     WHEN ${isCapture} THEN (${captureRoom} IS NULL AND NOT ${namesRoom})
       OR ((NOT ${resolvesRoom(true)} OR ${activeMember}) AND ${captureRoomReadable} AND ${referencedRoomsReadableSql(requester, 'history')})
     WHEN NOT ${namesRoom} THEN true

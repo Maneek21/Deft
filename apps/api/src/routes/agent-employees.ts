@@ -81,6 +81,8 @@ import { loadAgentActivity, readableEventTextIds, readableRecordIds, sessionTurn
 import { describeAgentRuntimeRecovery } from '../lib/agent-runtime-recovery.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
+import { agentsWhoseOwnerLeft, takeOverAgent } from '../lib/agent-ownership.js';
+import { closeStoppedAgentWorkInTx, countRequestsStoppedBy, finishStoppedAgentWork, lockClaimedAgentWorkInTx, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { generateReceipt } from '../lib/receipts.js';
 import { invalidatePlatformContextCacheFor } from '../lib/mcp-tools/context.js';
 import { isDraftTextAction, receiptForViewer, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from '../lib/document-draft-params.js';
@@ -198,9 +200,11 @@ agentEmployeeRoutes.get('/', async (c) => {
       .then(async (rows) => {
         const ownerOnly = rows.length > 0 ? await ownerOnlyAgentUsers(user.org_id) : new Set<string>();
         const ownerNames = await agentOwnerNames(viewer, user.org_id, rows);
+        const ownerLeft = await agentsWhoseOwnerLeft(user.org_id, rows);
         return rows.map((row) => ({
           ...employeeForViewer(row, user),
           management: managementFor(user.role, ownerOnly.has(row.user_id)),
+          owner_left: ownerLeft.has(row.id),
           access_profile: { ...describeAgentOperatorProfile(row), owner_name: ownerNames.get(row.created_by ?? '') ?? null },
         }));
       });
@@ -625,6 +629,7 @@ agentEmployeeRoutes.get('/:id', async (c) => {
     return c.json({
       ...employeeForViewer(employee, user),
       management,
+      owner_left: (await agentsWhoseOwnerLeft(user.org_id, [employee])).has(employee.id),
       access_profile: { ...describeAgentOperatorProfile(employee), owner_name: ownerNames.get(employee.created_by ?? '') ?? null },
     });
   } catch (err) {
@@ -3021,6 +3026,28 @@ agentEmployeeRoutes.post('/:id/resume', async (c) => {
   }
 });
 
+// ═══ TAKE OVER ═══
+
+// An owner or admin becomes the owner of an agent whose owner has left. It
+// stays paused, with no key, until they resume it and make a new one.
+agentEmployeeRoutes.post('/:id/take-over', async (c) => {
+  try {
+    const authorizationError = await requireOwnerOrAdmin(c);
+    if (authorizationError) return authorizationError;
+    const user = c.get('user');
+    const managed = await takeOverAgent({ userId: user.id, orgId: user.org_id }, c.req.param('id'));
+    if (!managed.ok) return managementRefused(c, managed);
+    if (!managed.value.taken) {
+      return c.json({ error: 'Its owner is still in this workspace', code: 'OWNER_ACTIVE' }, 409);
+    }
+    await finishDriveLosses(managed.value.documentLosses);
+    return c.json({ success: true, is_active: false, rooms_left: managed.value.roomsLeft });
+  } catch (err) {
+    console.error('Failed to take over agent employee:');
+    return c.json({ error: 'Failed to take over agent employee', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
 // ═══ ACTIVITY ═══
 
 agentEmployeeRoutes.get('/:id/activity', async (c) => {
@@ -4408,15 +4435,20 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
         return c.json({ error: invalidReference, code: 'VALIDATION_ERROR' }, 400);
       }
       const preview = previewAccessPresetTransition(existing, nextPolicy, data.project_ids);
-      return c.json({ dry_run: true, preview });
+      const requestsStopped = await countRequestsStoppedBy(
+        db, user.org_id, existing.id, mergeAccessPolicyIntoHeartbeatOverrides(existing.heartbeat_overrides, nextPolicy),
+      );
+      return c.json({ dry_run: true, preview: { ...preview, requests_stopped: requestsStopped } });
     }
 
     let managed: Awaited<ReturnType<typeof manageAgent<{
       updated: typeof agentEmployees.$inferSelect;
       preview: ReturnType<typeof previewAccessPresetTransition>;
+      stopped: StoppedAgentWork;
     }>>>;
     try {
       managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+        await lockClaimedAgentWorkInTx(tx, user.org_id, id);
         const [current] = await tx
           .select()
           .from(agentEmployees)
@@ -4449,10 +4481,12 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
           .set(updates)
           .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
           .returning();
+        const stopped = await closeStoppedAgentWorkInTx(tx, { orgId: user.org_id, employeeId: id });
 
         return {
           updated: updated ?? { ...current, ...updates },
           preview,
+          stopped,
         };
       });
     } catch (err) {
@@ -4461,6 +4495,7 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
     }
 
     if (!managed.ok) return managementRefused(c, managed);
+    await finishStoppedAgentWork(managed.value.stopped);
     if (data.project_ids !== undefined) {
       invalidatePlatformContextCacheFor(id);
     }
@@ -4468,7 +4503,7 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
     return c.json({
       ok: true,
       access_profile: describeAgentOperatorProfile(managed.value.updated),
-      preview: managed.value.preview,
+      preview: { ...managed.value.preview, requests_stopped: managed.value.stopped.requests },
     });
   } catch (err) {
     console.error('Failed to update agent access preset:');

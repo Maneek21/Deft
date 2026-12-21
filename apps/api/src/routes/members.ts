@@ -13,7 +13,6 @@ import {
   spaceMembers,
   agentEmployees,
   agentChannelConnections,
-  agentChannelTokens,
   mcpTokens,
   invites,
   apiKeys,
@@ -46,6 +45,8 @@ import { roleMustHaveSecondStep } from '../lib/two-step-policy.js';
 import { userTwoStep } from '@deft/db/two-step';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
 import { lockRoomAccessChange } from '../lib/room-access-lock.js';
+import { closeStoppedAgentWorkInTx, finishStoppedAgentWork, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
+import { endAgentsOfDepartedInTx, previewDepartureOfAgents } from '../lib/agent-ownership.js';
 import { applyAccessLossInTx, finishAccessLoss, type PendingAccessLoss } from '../lib/document-access-change.js';
 import { emitDocumentAccessChanged } from '../lib/document-access-events.js';
 import {
@@ -146,12 +147,13 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  * drives and documents. Runs inside the caller's transaction, which holds
  * the person's account and membership locks (lib/membership-guard.ts), so it
  * can never act on a membership that was restored after the removal was
- * authorized. The closed room actions and the document access loss are
- * pushed onto `closedActions` and `documentLosses`, for
- * afterWorkspaceAccessEnded.
+ * authorized. The closed room actions, the document access loss and the work
+ * agents were doing for them are pushed onto `closedActions`,
+ * `documentLosses` and `stoppedWork`, for afterWorkspaceAccessEnded.
  */
 async function endWorkspaceAccess(
   tx: Tx, orgId: string, memberId: string, revokedAt: Date, closedActions: string[] = [], documentLosses: PendingAccessLoss[] = [],
+  stoppedWork: StoppedAgentWork[] = [],
 ): Promise<string[]> {
   const sessions = await tx.select({ id: webSessions.id })
     .from(webSessions)
@@ -229,21 +231,12 @@ async function endWorkspaceAccess(
           AND user_id = ${memberId}
       )
   `);
-  // An agent's own credentials are keyed by the employee, not the user: a
-  // removed agent stops working too, and is paused.
-  const employees = await tx.select({ id: agentEmployees.id }).from(agentEmployees)
-    .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.user_id, memberId)));
-  if (employees.length) {
-    const employeeIds = employees.map((employee) => employee.id);
-    await tx.update(mcpTokens).set({ revoked_at: revokedAt, updated_at: revokedAt })
-      .where(and(eq(mcpTokens.org_id, orgId), inArray(mcpTokens.agent_employee_id, employeeIds), sql`${mcpTokens.revoked_at} IS NULL`));
-    await tx.update(apiKeys).set({ is_active: false, updated_at: revokedAt })
-      .where(and(eq(apiKeys.org_id, orgId), inArray(apiKeys.agent_employee_id, employeeIds), eq(apiKeys.is_active, true)));
-    await tx.update(agentChannelTokens).set({ is_active: false, revoked_at: revokedAt })
-      .where(and(eq(agentChannelTokens.org_id, orgId), inArray(agentChannelTokens.agent_employee_id, employeeIds), eq(agentChannelTokens.is_active, true)));
-    await tx.update(agentEmployees).set({ is_active: false })
-      .where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployees.id, employeeIds)));
-  }
+  // What they asked an agent, before the agents' own rows below: an
+  // acknowledgement takes its event and then the agent's row.
+  stoppedWork.push(await closeStoppedAgentWorkInTx(tx, { orgId, askerId: memberId }));
+  // The agents they own stop, and so does a removed agent itself
+  // (lib/agent-ownership.ts).
+  documentLosses.push(...await endAgentsOfDepartedInTx(tx, orgId, memberId, revokedAt));
   // DFX2: every room went with the workspace; their pending assistant
   // actions from rooms close with a reason, committed with the removal.
   for (const id of await closeLostRoomActionsInTx(tx, { orgId, requesterId: memberId })) closedActions.push(id);
@@ -271,12 +264,13 @@ async function afterCommitStep(step: () => unknown): Promise<boolean> {
  * document access finish first (rule C3: the access generation moves and live
  * document connections re-check; a frozen or handed-on drive's documents are
  * refetched by their viewers, C4), then the handed-on drives (the new
- * holder's notice), then sessions, the closed room actions, and the huddle
- * eviction, which only applies if the person is still removed.
+ * holder's notice), then sessions, the closed room actions, the stopped agent
+ * work, and the huddle eviction, which only applies if the person is still
+ * removed.
  */
 async function afterWorkspaceAccessEnded(
   orgId: string, memberId: string, sessionIds: string[], closedActions: string[], documentLosses: PendingAccessLoss[] = [],
-  handovers: DriveHandover[] = [],
+  handovers: DriveHandover[] = [], stoppedWork: StoppedAgentWork[] = [],
 ) {
   if (!(await afterCommitStep(() => finishDriveLosses(documentLosses)))) {
     console.error('[members] finishing document access after a removal failed');
@@ -291,6 +285,7 @@ async function afterWorkspaceAccessEnded(
   if (!(await afterCommitStep(() => finishLostRoomCancellations(orgId, closedActions)))) {
     console.error('[members] finishing closed room actions after a removal failed');
   }
+  for (const work of stoppedWork) await finishStoppedAgentWork(work);
   const huddlesEnded = await afterCommitStep(async () => {
     const [still] = await db.select({ is_active: orgMembers.is_active }).from(orgMembers)
       .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, memberId))).limit(1);
@@ -342,6 +337,7 @@ async function revokeMemberWorkspaceAccess(
     let reassigned: Reassigned = { replacement_user_id: replacementUserId, primary_open_tasks: 0, led_projects: 0, led_teams: 0 };
     const closedActions: string[] = [];
     const documentLosses: PendingAccessLoss[] = [];
+    const stoppedWork: StoppedAgentWork[] = [];
     const handovers: DriveHandover[] = [];
     let revokedSessionIds: string[];
     try {
@@ -359,7 +355,7 @@ async function revokeMemberWorkspaceAccess(
         }
         await recordMembershipChange(tx, { orgId, targetUserId: memberId, locked, change: { isActive: false } });
         await tx.update(orgMembers).set({ is_active: false, updated_at: revokedAt }).where(eq(orgMembers.id, locked.membership.id));
-        return endWorkspaceAccess(tx, orgId, memberId, revokedAt, closedActions, documentLosses);
+        return endWorkspaceAccess(tx, orgId, memberId, revokedAt, closedActions, documentLosses, stoppedWork);
       });
     } catch (error) {
       if (attempt >= REMOVAL_ATTEMPTS || !isDeadlock(error)) throw error;
@@ -367,7 +363,7 @@ async function revokeMemberWorkspaceAccess(
       continue;
     }
     // Committed: these run once, outside the retry, each step on its own.
-    await afterWorkspaceAccessEnded(orgId, memberId, revokedSessionIds, closedActions, documentLosses, handovers);
+    await afterWorkspaceAccessEnded(orgId, memberId, revokedSessionIds, closedActions, documentLosses, handovers, stoppedWork);
     return reassigned;
   }
 }
@@ -529,8 +525,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
     secondaryTaskRows,
     ledProjects,
     ledTeams,
-    mcpRows,
-    apiRows,
+    departing,
     oauthRows,
     spaceCountRows,
     teamCountRows,
@@ -614,12 +609,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
       .where(and(eq(teams.org_id, orgId), eq(teams.lead_user_id, memberId), eq(teams.is_archived, false)))
       .orderBy(teams.name)
       .limit(12),
-    db.select({ count: sql<number>`count(*)::int` })
-      .from(mcpTokens)
-      .where(and(eq(mcpTokens.org_id, orgId), eq(mcpTokens.user_id, memberId), sql`${mcpTokens.revoked_at} IS NULL`)),
-    db.select({ count: sql<number>`count(*)::int` })
-      .from(apiKeys)
-      .where(and(eq(apiKeys.org_id, orgId), eq(apiKeys.created_by, memberId), eq(apiKeys.is_active, true))),
+    previewDepartureOfAgents(orgId, memberId),
     db.select({ count: sql<number>`count(*)::int` })
       .from(oauthGrants)
       .where(and(eq(oauthGrants.org_id, orgId), eq(oauthGrants.user_id, memberId), sql`${oauthGrants.revoked_at} IS NULL`)),
@@ -690,8 +680,11 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
       teams: teamRows,
       groups: groupRows,
       secondary_task_assignments: Number(secondaryTaskRows[0]?.count ?? 0),
-      active_mcp_tokens: Number(mcpRows[0]?.count ?? 0),
-      active_api_keys: Number(apiRows[0]?.count ?? 0),
+      // The agents they own, which pause, and every key that ends: theirs, those agents', and those they made for other agents.
+      agents: departing.agents,
+      active_mcp_tokens: departing.mcpTokens,
+      active_api_keys: departing.apiKeys,
+      active_channel_keys: departing.channelKeys,
       active_oauth_grants: Number(oauthRows[0]?.count ?? 0),
     },
     needs_reassignment: {
@@ -709,8 +702,9 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
       secondary_task_assignments: Number(secondaryTaskRows[0]?.count ?? 0),
       led_projects: Number(ledProjectCountRows[0]?.count ?? 0),
       led_teams: Number(ledTeamCountRows[0]?.count ?? 0),
-      active_mcp_tokens: Number(mcpRows[0]?.count ?? 0),
-      active_api_keys: Number(apiRows[0]?.count ?? 0),
+      active_mcp_tokens: departing.mcpTokens,
+      active_api_keys: departing.apiKeys,
+      active_channel_keys: departing.channelKeys,
       active_oauth_grants: Number(oauthRows[0]?.count ?? 0),
     },
   };
@@ -1711,6 +1705,7 @@ memberRoutes.delete('/invites/:id', async (c) => {
       const revokedSessionIds: string[] = [];
       const closedActions: string[] = [];
       const documentLosses: PendingAccessLoss[] = [];
+      const stoppedWork: StoppedAgentWork[] = [];
       let deactivatedUserId: string | null = null;
       if (userId && locked) {
         const user = locked.account;
@@ -1720,12 +1715,12 @@ memberRoutes.delete('/invites/:id', async (c) => {
           await tx.update(orgMembers).set({ is_active: false, updated_at: revokedAt }).where(eq(orgMembers.id, membership.id));
           // Every access ends here, under the same locks: nothing runs later
           // that could reach a membership the owner restored in between.
-          revokedSessionIds.push(...await endWorkspaceAccess(tx, currentUser.org_id, userId, revokedAt, closedActions, documentLosses));
+          revokedSessionIds.push(...await endWorkspaceAccess(tx, currentUser.org_id, userId, revokedAt, closedActions, documentLosses, stoppedWork));
           deactivatedUserId = userId;
         }
       }
       await tx.delete(invites).where(eq(invites.id, inviteId));
-      return { revokedSessionIds, deactivatedUserId, closedActions, documentLosses };
+      return { revokedSessionIds, deactivatedUserId, closedActions, documentLosses, stoppedWork };
     });
     if ('failure' in result) {
       if (result.failure === 'NOT_FOUND') return c.json({ error: 'Invite not found', code: 'NOT_FOUND' }, 404);
@@ -1733,7 +1728,9 @@ memberRoutes.delete('/invites/:id', async (c) => {
       return c.json({ error: 'Accepted invites cannot be revoked here', code: 'INVITE_ACCEPTED' }, 409);
     }
     if (result.deactivatedUserId) {
-      await afterWorkspaceAccessEnded(currentUser.org_id, result.deactivatedUserId, result.revokedSessionIds, result.closedActions, result.documentLosses);
+      await afterWorkspaceAccessEnded(
+        currentUser.org_id, result.deactivatedUserId, result.revokedSessionIds, result.closedActions, result.documentLosses, [], result.stoppedWork,
+      );
     } else {
       emitWebSessionRevocations(result.revokedSessionIds);
     }
@@ -1819,8 +1816,10 @@ memberRoutes.patch('/:id', async (c) => {
     // hosted cell, one seat lock): a guest becoming a member takes a seat.
     let closedOnRoleChange: string[] = [];
     let documentLoss: PendingAccessLoss | null = null;
+    let stoppedWork: StoppedAgentWork | null = null;
     const changed = await withSeatRetry(() => db.transaction(async (tx) => {
       documentLoss = null;
+      stoppedWork = null;
       // DFX2: the person's room-access lock first (lib/room-access-lock.ts);
       // a demotion to guest ends their unjoined public rooms.
       await lockRoomAccessChange(tx, currentUser.org_id, memberId);
@@ -1877,6 +1876,8 @@ memberRoutes.patch('/:id', async (c) => {
         || (parsed.data.role === 'member' && targetMembership.role === 'admin')) {
         const change = { orgId: currentUser.org_id, userIds: [memberId] };
         documentLoss = { change, result: await applyAccessLossInTx(tx, change) };
+        // What they asked an agent in a room, task or document they can no longer open.
+        stoppedWork = await closeStoppedAgentWorkInTx(tx, { orgId: currentUser.org_id, askerId: memberId });
       }
       return { previousRole: targetMembership.role, role: parsed.data.role };
     }), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
@@ -1904,6 +1905,8 @@ memberRoutes.patch('/:id', async (c) => {
       });
     }
     await finishLostRoomCancellations(currentUser.org_id, closedOnRoleChange);
+    const stopped = stoppedWork as StoppedAgentWork | null;
+    if (stopped) await finishStoppedAgentWork(stopped);
     // A lowered role finishes its document access loss; a raised one (guest
     // to member, member to admin) is an access change live editing re-checks.
     const loss = documentLoss as PendingAccessLoss | null;

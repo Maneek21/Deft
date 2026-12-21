@@ -8,6 +8,7 @@ import {
 } from './module-action-visibility.js';
 import { terminalizePendingModuleActions } from './module-action-terminalization.js';
 import { cancelLostRoomActions } from './lost-room-action-cancellation.js';
+import { sweepStoppedAgentWork } from './agent-stopped-work.js';
 import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION } from './document-comments.js';
 import { DOCUMENT_EDIT_ACTION } from './document-suggestions.js';
 import { EXTERNAL_DECISION_ACTION } from './external-decisions.js';
@@ -29,6 +30,13 @@ export async function maintainAttentionSystem(
     await cancelLostRoomActions();
   } catch {
     console.error('[attention-maintenance] lost-room sweep failed; retrying next pass');
+  }
+  // The same for what people asked an outside agent, and for proposals whose
+  // message was deleted.
+  try {
+    await sweepStoppedAgentWork();
+  } catch {
+    console.error('[attention-maintenance] stopped-work sweep failed; retrying next pass');
   }
 
   // Module proposals carry record values until a reviewer decides. Their TTL

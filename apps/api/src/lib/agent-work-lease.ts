@@ -15,7 +15,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, gt, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import { agentChannelEvents, agentEmployees } from '@deft/db/schema';
 import { db } from './db.js';
-import { currentAgentChannelEventAuthoritySql } from './agent-channel-authority.js';
+import { agentMayActOnEventSql } from './agent-channel-authority.js';
 import { currentTaskAssignmentEventSql } from './task-assignment-revision.js';
 import { isPostMessagesOnly, postingOnlyColumnSql } from './agent-posting-only.js';
 
@@ -285,7 +285,7 @@ export async function claimUnifiedWorkLease(
           AND emp.is_deleted = false
           AND NOT ${postingOnlyColumnSql(sql`emp.disabled_tools`)}
       )
-      AND ${currentAgentChannelEventAuthoritySql(sql`event.id`)}
+      AND ${agentMayActOnEventSql(sql`event.id`)}
       AND ${currentTaskAssignmentEventSql('event')}
     RETURNING event.id, event.claim_token, event.lease_expires_at
   `);
@@ -314,7 +314,7 @@ export async function claimUnifiedWorkLease(
       claim_token: agentChannelEvents.claim_token,
       lease_expires_at: agentChannelEvents.lease_expires_at,
       autonomous_accepted: acceptedAutonomousEventSql(),
-      authorized: currentAgentChannelEventAuthoritySql(sql`agent_channel_events.id`),
+      authorized: agentMayActOnEventSql(sql`agent_channel_events.id`),
       assignment_current: currentTaskAssignmentEventSql('agent_channel_events'),
     })
     .from(agentChannelEvents)
@@ -384,7 +384,7 @@ export async function renewUnifiedWorkLease(
           AND emp.is_deleted = false
           AND NOT ${postingOnlyColumnSql(sql`emp.disabled_tools`)}
       )
-      AND ${currentAgentChannelEventAuthoritySql(sql`event.id`)}
+      AND ${agentMayActOnEventSql(sql`event.id`)}
       AND ${currentTaskAssignmentEventSql('event')}
     RETURNING event.id, event.claim_token, event.lease_expires_at
   `);
@@ -410,7 +410,7 @@ export async function renewUnifiedWorkLease(
       status: agentChannelEvents.status,
       claim_token: agentChannelEvents.claim_token,
       lease_expires_at: agentChannelEvents.lease_expires_at,
-      authorized: currentAgentChannelEventAuthoritySql(sql`agent_channel_events.id`),
+      authorized: agentMayActOnEventSql(sql`agent_channel_events.id`),
       assignment_current: currentTaskAssignmentEventSql('agent_channel_events'),
     })
     .from(agentChannelEvents)
@@ -483,7 +483,7 @@ export async function cancelUnifiedWorkLease(
             AND emp.is_active AND NOT emp.is_deleted
             AND NOT ${postingOnlyColumnSql(sql`emp.disabled_tools`)}
         )
-        AND ${currentAgentChannelEventAuthoritySql(agentChannelEvents.id)}
+        AND ${agentMayActOnEventSql(agentChannelEvents.id)}
         AND ${currentTaskAssignmentEventSql()}
       RETURNING id
     `);

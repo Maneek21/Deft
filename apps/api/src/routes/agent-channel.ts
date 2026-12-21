@@ -63,7 +63,7 @@ import { CommentRefusal, replyToComment } from '../lib/document-comments.js';
 import { threadRootId } from '../lib/thread-root.js';
 import { getActiveAgentToolPolicy, isAgentToolDisabled, stoppedAgentMessage } from '../lib/agent-tool-policy.js';
 import { chargeEmployeeChatPostOncePerAttempt, checkEmployeeChatPost } from '../lib/employee-chat-post-guard.js';
-import { currentAgentChannelEventAuthoritySql, currentEmployeeMessageAuthoritySql } from '../lib/agent-channel-authority.js';
+import { agentMayActOnEventSql, ASKER_LOST_ACCESS_REASON, currentEmployeeMessageAuthoritySql } from '../lib/agent-channel-authority.js';
 import { loadAgentEventConversation } from '../lib/agent-channel-conversation.js';
 import { buildAgentChannelLifecyclePatch } from '../lib/agent-channel-lifecycle.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
@@ -122,7 +122,7 @@ async function finalizeReplyResponse(c: Context, principal: AgentChannelPrincipa
     WHERE final_event.id IN (${sql.join(eventIds.map((id) => sql`${id}`), sql`, `)})
       AND final_event.org_id = ${principal.org_id}
       AND final_event.agent_employee_id = ${principal.employee_id}
-      AND ${currentAgentChannelEventAuthoritySql(sql`final_event.id`)}
+      AND ${agentMayActOnEventSql(sql`final_event.id`)}
   `);
   const found = (rows.rows ?? []) as Array<{ event_id: string; reply_id: string | null; reply_content: string | null }>;
   const eventReadable = eventIds.every((id) => found.some((row) => row.event_id === id));
@@ -146,7 +146,7 @@ async function recheckEventAuthority(c: Context) {
     inArray(agentChannelEvents.id, authority.eventIds),
     eq(agentChannelEvents.org_id, authority.principal.org_id),
     eq(agentChannelEvents.agent_employee_id, authority.principal.employee_id),
-    currentAgentChannelEventAuthoritySql(agentChannelEvents.id),
+    agentMayActOnEventSql(agentChannelEvents.id),
   ));
   const allowed = new Set(rows.map((row) => row.id));
   if (authority.eventIds.every((id) => allowed.has(id))) return;
@@ -384,7 +384,7 @@ async function getEventForPrincipal(eventId: string, principal: AgentChannelPrin
         eq(agentChannelEvents.id, eventId),
         eq(agentChannelEvents.org_id, principal.org_id),
         eq(agentChannelEvents.agent_employee_id, principal.employee_id),
-        currentAgentChannelEventAuthoritySql(agentChannelEvents.id),
+        agentMayActOnEventSql(agentChannelEvents.id),
       ),
     )
     .limit(1);
@@ -440,6 +440,9 @@ async function startRuntimeAttempt(params: {
               AND active_event.org_id = ${params.principal.org_id}
               AND active_event.agent_employee_id = ${params.principal.employee_id}
               AND active_event.lease_expires_at > now()
+              -- Closed because the person who asked lost access: this new run
+              -- shows that the runtime has left it.
+              AND NOT (active_event.status = 'cancelled' AND active_event.error IS NOT DISTINCT FROM ${ASKER_LOST_ACCESS_REASON})
           )
         )`,
       ));
@@ -496,7 +499,7 @@ async function settleRuntimeAttempt(writer: DbTransaction | typeof db, params: {
       eq(agentChannelDeliveryAttempts.org_id, params.principal.org_id),
       eq(agentChannelDeliveryAttempts.agent_employee_id, params.principal.employee_id),
       eq(agentChannelDeliveryAttempts.event_id, params.event.id),
-      currentAgentChannelEventAuthoritySql(sql`${params.event.id}`),
+      agentMayActOnEventSql(sql`${params.event.id}`),
       eq(agentChannelDeliveryAttempts.direction, 'outbound_runtime'),
       eq(agentChannelDeliveryAttempts.idempotency_key, params.runtimeRequestKey),
     ));
@@ -537,7 +540,7 @@ async function closeFallbackWorkForEvent(writer: DbTransaction | typeof db, para
       eq(agentActions.org_id, params.principal.org_id),
       eq(agentActions.agent_employee_id, params.principal.employee_id),
       eq(agentActions.approval_status, 'pending'),
-      currentAgentChannelEventAuthoritySql(sql`${params.event.id}`),
+      agentMayActOnEventSql(sql`${params.event.id}`),
     ));
 }
 
@@ -557,7 +560,7 @@ async function completeAutonomousReplyTransport(params: {
       .set({ ...lifecyclePatch, claim_token: null, claim_owner: null, claimed_at: null, lease_expires_at: null })
       .where(and(
         eq(agentChannelEvents.id, params.event.id),
-        currentAgentChannelEventAuthoritySql(agentChannelEvents.id),
+        agentMayActOnEventSql(agentChannelEvents.id),
         eq(agentChannelEvents.org_id, params.principal.org_id),
         eq(agentChannelEvents.agent_employee_id, params.principal.employee_id),
         sql`${agentChannelEvents.status} NOT IN ('completed', 'failed', 'cancelled')`,
@@ -757,7 +760,7 @@ agentChannelRoutes.post('/accept', async (c) => {
     })
     .where(and(
       eq(agentChannelEvents.id, event.id),
-      currentAgentChannelEventAuthoritySql(agentChannelEvents.id),
+      agentMayActOnEventSql(agentChannelEvents.id),
       eq(agentChannelEvents.org_id, principal.org_id),
       eq(agentChannelEvents.agent_employee_id, principal.employee_id),
       eq(agentChannelEvents.claim_token, parsed.data.claim_token!),
@@ -907,7 +910,7 @@ agentChannelRoutes.post('/ack', async (c) => {
       })
       .where(and(
         eq(agentChannelEvents.id, event.id),
-        currentAgentChannelEventAuthoritySql(agentChannelEvents.id),
+        agentMayActOnEventSql(agentChannelEvents.id),
         eq(agentChannelEvents.org_id, principal.org_id),
         eq(agentChannelEvents.agent_employee_id, principal.employee_id),
         eq(agentChannelEvents.claim_token, parsed.data.claim_token),
@@ -1159,7 +1162,7 @@ agentChannelRoutes.post('/reply', async (c) => {
         })
         .where(and(
           eq(agentChannelEvents.id, event.id),
-          currentAgentChannelEventAuthoritySql(agentChannelEvents.id),
+          agentMayActOnEventSql(agentChannelEvents.id),
           eq(agentChannelEvents.org_id, principal.org_id),
           eq(agentChannelEvents.agent_employee_id, principal.employee_id),
           eq(agentChannelEvents.status, event.status),
@@ -1232,7 +1235,7 @@ agentChannelRoutes.post('/reply', async (c) => {
         eq(agentChannelDeliveryAttempts.org_id, principal.org_id),
         eq(agentChannelDeliveryAttempts.agent_employee_id, principal.employee_id),
         eq(agentChannelDeliveryAttempts.event_id, event.id),
-        currentAgentChannelEventAuthoritySql(sql`${event.id}`),
+        agentMayActOnEventSql(sql`${event.id}`),
       ));
     const storedRequest = attempt.request_json && typeof attempt.request_json === 'object'
       ? attempt.request_json as Record<string, unknown>
@@ -1427,7 +1430,7 @@ agentChannelRoutes.post('/reply', async (c) => {
         eq(agentChannelDeliveryAttempts.org_id, principal.org_id),
         eq(agentChannelDeliveryAttempts.agent_employee_id, principal.employee_id),
         eq(agentChannelDeliveryAttempts.event_id, event.id),
-        currentAgentChannelEventAuthoritySql(sql`${event.id}`),
+        agentMayActOnEventSql(sql`${event.id}`),
         eq(agentChannelDeliveryAttempts.status, attempt.status),
         attemptGenerationMatches(attempt),
       ))
@@ -1468,7 +1471,7 @@ agentChannelRoutes.post('/reply', async (c) => {
         eq(agentChannelDeliveryAttempts.org_id, principal.org_id),
         eq(agentChannelDeliveryAttempts.agent_employee_id, principal.employee_id),
         eq(agentChannelDeliveryAttempts.event_id, event.id),
-        currentAgentChannelEventAuthoritySql(sql`${event.id}`),
+        agentMayActOnEventSql(sql`${event.id}`),
         reclaimableState,
         attemptGenerationMatches(attempt),
       ))
@@ -2114,7 +2117,7 @@ agentChannelRoutes.post('/reply', async (c) => {
       eq(agentChannelDeliveryAttempts.org_id, principal.org_id),
       eq(agentChannelDeliveryAttempts.agent_employee_id, principal.employee_id),
       eq(agentChannelDeliveryAttempts.event_id, event.id),
-      currentAgentChannelEventAuthoritySql(sql`${event.id}`),
+      agentMayActOnEventSql(sql`${event.id}`),
       eq(agentChannelDeliveryAttempts.status, 'started'),
       attemptGenerationMatches(claim),
     ))
@@ -2184,7 +2187,7 @@ agentChannelRoutes.post('/reply', async (c) => {
       })
       .where(and(
         eq(agentChannelEvents.id, event.id),
-        currentAgentChannelEventAuthoritySql(agentChannelEvents.id),
+        agentMayActOnEventSql(agentChannelEvents.id),
         eq(agentChannelEvents.claim_token, parsed.data.claim_token!),
       ))
       .returning();

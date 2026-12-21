@@ -21,8 +21,8 @@ test('approval dispatch carries canonical source context and original trust to i
       VALUES($1,$2,$3,'Context fixture',$1,'project_manager','Fixture','conservative',true,true,$4)`,[employee,org,shadow,owner]);
     await c.query('INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,$1,\'public\',$3)',[room,org,owner]);
     await c.query('INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,\'Fixture\')',[message,org,room,owner]);
-    await c.query(`INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,source_kind,source_id,space_id,idempotency_key,payload)
-      VALUES($1,$2,$3,'message.created','message',$4,$5,$1,'{}')`,[event,org,employee,message,room]);
+    await c.query(`INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,source_kind,source_id,space_id,actor_user_id,idempotency_key,payload)
+      VALUES($1,$2,$3,'message.created','message',$4,$5,$6,$1,'{}')`,[event,org,employee,message,room,owner]);
     await c.query(`INSERT INTO agent_actions(id,org_id,user_id,agent_employee_id,source,action,params,approval_tier,approval_status,channel_event_id,runtime_request_key)
       VALUES($1,$2,$3,$4,'mcp','task_create',$5::jsonb,'quick','pending',$6,$7)`,[action,org,owner,employee,
         JSON.stringify({title:'Context fixture',channel_event_id:'model-forged-event',runtime_request_key:'model-forged-runtime'}),event,runtimeKey]);
