@@ -11,7 +11,7 @@ import {
 } from '@/lib/agent-document-access';
 import { accessCreateFields, fetchChannelChoices, type ChannelChoice } from '@/lib/agent-posting-only';
 import { AgentBridgeSetup } from '@/components/agent-bridge-setup';
-import { AgentConnectionNote } from '@/components/agent-connection-note';
+import { AgentAccessEnded, AgentConnectionNote } from '@/components/agent-connection-note';
 import { AgentRemoved } from '@/components/agent-removed';
 import { PostingChannelList } from '@/components/agent-employee-access-form';
 import { AppDialog } from '@/components/overlay-primitives';
@@ -123,6 +123,11 @@ function CreateAgentForm() {
   const [copiedChannelUrl, setCopiedChannelUrl] = useState(false);
   const [copiedConfig, setCopiedConfig] = useState(false);
   const [removed, setRemoved] = useState(false);
+  const [accessEnded, setAccessEnded] = useState(false);
+  const endAccess = useCallback(() => {
+    setMcpModal(null);
+    setAccessEnded(true);
+  }, []);
   const showRemoved = useCallback(() => {
     setMcpModal(null);
     setRemoved(true);
@@ -234,6 +239,7 @@ function CreateAgentForm() {
     }
   };
 
+  if (accessEnded) return <AgentAccessEnded />;
   if (removed) return <AgentRemoved />;
 
   const closeConnected = () => {
@@ -730,7 +736,7 @@ function CreateAgentForm() {
         >
             {ownAgent && (
               <>
-                <AgentConnectionNote employeeId={mcpModal.employeeId} onRemoved={showRemoved} className="mb-4" />
+                <AgentConnectionNote employeeId={mcpModal.employeeId} onRemoved={showRemoved} onForbidden={endAccess} className="mb-4" />
                 <AgentBridgeSetup
                   agent={{ kind: ownAgent, name: mcpModal.name, slug: mcpModal.slug, mcpUrl: mcpModal.mcpUrl, channelUrl: mcpModal.channelUrl }}
                   keys={mcpModal.channelKey ? { mcp: mcpModal.apiKey, channel: mcpModal.channelKey } : null}

@@ -16,17 +16,22 @@ export type AgentConnection = {
 const WAITING_MS = 5_000;
 const CONNECTED_MS = 15_000;
 
+export function AgentAccessEnded() {
+  return <p role="alert" className="deft-soft-card m-5 p-4 text-sm">Your access has ended. Ask a workspace owner or admin for help.</p>;
+}
+
 /**
  * How a person's own @claude or @codex is doing, read again while the page is open: it says that the agent works as
  * soon as it does, and what to do next. Shown in the setup window and on the Developer page.
  */
 export function AgentConnectionNote<T extends AgentConnection = AgentConnection>({
-  employeeId, known, onRead, onRemoved, className,
+  employeeId, known, onRead, onRemoved, onForbidden, className,
 }: {
   employeeId: string;
   known?: T;
   onRead?: (data: T) => void;
   onRemoved: () => void;
+  onForbidden: () => void;
   className?: string;
 }) {
   const { openDmWith } = useChatContext();
@@ -39,6 +44,8 @@ export function AgentConnectionNote<T extends AgentConnection = AgentConnection>
   const check = useCallback(async (signal: AbortSignal) => {
     try {
       const res = await api.fetch(`/api/agent-employees/${employeeId}/developer`, { signal, requestTimeoutMs: 15_000 });
+      if (signal.aborted) return;
+      if (res.status === 403) return onForbidden();
       if (res.status === 404) {
         const body = await res.json();
         if (!signal.aborted && body?.code === 'AGENT_REMOVED') return onRemoved();
@@ -54,7 +61,7 @@ export function AgentConnectionNote<T extends AgentConnection = AgentConnection>
       // Retry without offering a direct message on the strength of an old reading.
     }
     if (!signal.aborted) setUnavailable(true);
-  }, [employeeId, onRead, onRemoved]);
+  }, [employeeId, onRead, onRemoved, onForbidden]);
   useAgentStatusPoll(check, works ? CONNECTED_MS : WAITING_MS, !connection);
 
   if (unavailable) return <p role="status" className={className}>Could not check this agent. Trying again…</p>;

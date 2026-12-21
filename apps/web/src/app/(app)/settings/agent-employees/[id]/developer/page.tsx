@@ -16,7 +16,7 @@ import { agentKeyUsed, newKeyConfirmation, newKeyLabel, type AgentKey } from '@/
 import { ownAgentKind } from '@/lib/agent-bridge-setup';
 import { runtimeLabel } from '@/lib/agent-runtime-catalog';
 import { AgentBridgeSetup } from '@/components/agent-bridge-setup';
-import { AgentConnectionNote } from '@/components/agent-connection-note';
+import { AgentAccessEnded, AgentConnectionNote } from '@/components/agent-connection-note';
 import { AgentRemoved } from '@/components/agent-removed';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { Check, Copy, Loader2, Play, RefreshCw, RotateCcw, Terminal, X } from 'lucide-react';
@@ -229,6 +229,18 @@ export default function DeveloperPage() {
   const [newToken, setNewToken] = useState<string | null>(null);
   const [newTokenId, setNewTokenId] = useState<string | null>(null);
   const [newChannelToken, setNewChannelToken] = useState<string | null>(null);
+  const [accessEnded, setAccessEnded] = useState(false);
+  const endAccess = useCallback(() => {
+    setAccessEnded(true);
+    setData(null);
+    setNewToken(null);
+    setNewTokenId(null);
+    setNewChannelToken(null);
+  }, []);
+  // A save or a new key replaces the snapshot the read started with. Keep that newer result.
+  const acceptStatus = useCallback((next: DeveloperPayload) => {
+    setData(current => current === data ? next : current);
+  }, [data]);
   const [regenerating, setRegenerating] = useState(false);
   const [regeneratingChannel, setRegeneratingChannel] = useState(false);
   const [copyHint, setCopyHint] = useState<string | null>(null);
@@ -482,6 +494,7 @@ export default function DeveloperPage() {
     }
   };
 
+  if (accessEnded) return <AgentAccessEnded />;
   if (removed) return <AgentRemoved />;
   if (loading && !data) {
     return (
@@ -597,8 +610,8 @@ export default function DeveloperPage() {
       )}
       {error && <div role="alert" className="mb-3 rounded-xl bg-[var(--danger-subtle)] px-3 py-2 text-xs text-[var(--on-surface)]">{error}</div>}
 
-      {ownAgent && <AgentConnectionNote<DeveloperPayload> employeeId={employeeId} known={data} onRead={setData}
-        onRemoved={showRemoved} className="mb-4" />}
+      {ownAgent && <AgentConnectionNote<DeveloperPayload> employeeId={employeeId} known={data} onRead={acceptStatus}
+        onRemoved={showRemoved} onForbidden={endAccess} className="mb-4" />}
       {!ownAgent && <div className={`mb-4 rounded-xl px-3 py-2 text-xs text-[var(--on-surface)] ${data.channel.recovery.state === 'ready' ? 'bg-[var(--status-done-bg)]' : 'bg-[var(--status-review-bg)]'}`}>
         <div className="font-medium">{data.channel.recovery.title}</div>
         <div className="mt-0.5 text-[var(--on-surface-variant)]">{data.channel.recovery.detail}</div>

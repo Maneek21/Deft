@@ -426,6 +426,51 @@ test('a burst of disconnects refreshes the server status once, and none while hi
   assert.equal(reads, 3);
 });
 
+test('a status request started before Save access cannot undo the save', async () => {
+  const data = developer(WORKS, { document_access: { token: true, read: false, write: false } });
+  const { tab } = await mount(await page('[id]/developer'), { id: 'e1' }, method => method === 'PATCH'
+    ? { body: { document_access: { token: true, read: true, write: false } } }
+    : { body: data }, 'admin', true);
+  await tab.waitForFunction(() => (window as any).checks.size === 1);
+  await tab.evaluate((stale: unknown) => {
+    const w = window as any;
+    const original = w.fetch;
+    w.fetch = (url: string, init: RequestInit) => String(url).endsWith('/developer')
+      ? new Promise(resolve => { w.finish = () => resolve(Response.json(stale)); })
+      : original(url, init);
+    w.tick();
+  }, data);
+  await tab.waitForFunction(() => !!(window as any).finish);
+  const read = tab.getByRole('checkbox', { name: 'Can read workspace documents' });
+  await read.check();
+  await tab.getByRole('button', { name: 'Save access' }).click();
+  await tab.getByText('Document access saved.').waitFor();
+  await tab.evaluate(() => (window as any).finish());
+  await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await read.isChecked(), true);
+});
+
+for (const name of ['create', '[id]/developer'] as const) {
+  test(`a refused status read closes ${name} and hides keys`, async () => {
+    const initial = createApi(() => developer(WORKS));
+    let reads = 0;
+    const { tab } = await mount(await page(name), { id: 'e1' }, (method, path) => {
+      if (path.endsWith('/developer') && ++reads > 1) return { status: 403, body: { code: 'FORBIDDEN' } };
+      return initial(method, path);
+    }, 'admin', true);
+    if (name === 'create') await tab.getByRole('button', { name: 'Create', exact: true }).click();
+    await tab.getByRole('button', { name: 'Say hello' }).waitFor();
+    await tab.waitForFunction(() => (window as any).checks.size === 1);
+    await tab.evaluate(() => (window as any).tick());
+    await tab.getByText(/access has ended|Trying again/).waitFor();
+    const words = await tab.locator('body').innerText();
+    assert.match(words, /access has ended/);
+    assert.doesNotMatch(words, /Trying again|Copy setup code|Bearer token|endpoint URL|Say hello/);
+    assert.equal(await tab.evaluate(() => { (window as any).visible(true); return (window as any).checks.size; }), 0);
+    assert.equal(reads, 2);
+  });
+}
+
 /** Drive only the status timers, leaving the page and its network requests intact. */
 async function controlChecks(tab: any) {
   await tab.evaluate(() => {
