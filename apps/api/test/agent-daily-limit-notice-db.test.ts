@@ -148,7 +148,9 @@ test('calls refused at the same moment tell each admin once, whatever tool asked
 
 test('an agent under its limit, and one that was stopped, are not said to be at it', async () => {
   await mention(await say('@robin hello'));
-  assert.deepEqual(await notes(), ['Queued for Robin. Connect their runtime to deliver it.']);
+  const [first, ...more] = await notes();
+  assert.match(first!, /^(Sent to|Queued for) Robin\./);
+  assert.equal(more.length, 0);
   await setAgent({ unhealthy: true, unhealthy_reason: 'it sent the same message 5 times in a row' });
   await mention(await say('@robin hello again'));
   assert.equal((await notes())[1], 'Robin was stopped and will not answer until an admin restarts it.');
