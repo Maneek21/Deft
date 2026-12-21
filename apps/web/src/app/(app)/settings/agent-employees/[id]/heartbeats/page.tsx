@@ -5,7 +5,7 @@ import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { api } from '@/lib/api';
-import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { atDailyLimit, DAILY_LIMIT_REACHED, resetCountQuestion } from '@/lib/agent-daily-limit';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { ArrowLeft, Activity, ChevronDown, ChevronRight } from 'lucide-react';
@@ -88,12 +88,17 @@ export default function HeartbeatsPage() {
         api.get(`/api/agent-employees/${id}`),
       ]);
       if (!turnsRes.ok) {
+        setTurns([]);
+        setSummary(null);
+        setEmployee(null);
+        setConfirmReset(false);
         const body = await turnsRes.json().catch(() => ({}));
         throw new Error(body.error ?? `Request failed with ${turnsRes.status}`);
       }
       const data = await turnsRes.json();
       setTurns(data.turns ?? []);
       setSummary(data.cost_summary_24h ?? null);
+      if (!empRes.ok) setEmployee(null);
       if (empRes.ok) {
         const emp = await empRes.json();
         setEmployee({
@@ -227,10 +232,10 @@ export default function HeartbeatsPage() {
                   {DAILY_LIMIT_REACHED}
                 </span>
               )}
-              {!canManageAgent(employee.management) && (
+              {employee.management?.owner_only && !employee.management.can_manage && (
                 <span className="text-xs text-[var(--outline)]" title={OWNER_ONLY_AGENT_NOTE}>Owner only</span>
               )}
-              {canManageAgent(employee.management) && employee.daily_action_count > 0 && (
+              {employee.management?.can_manage && employee.daily_action_count > 0 && (
                 <button
                   type="button"
                   ref={resetButton}
@@ -241,7 +246,7 @@ export default function HeartbeatsPage() {
                   {resettingBudget ? 'Resetting...' : 'Reset action count'}
                 </button>
               )}
-              {canManageAgent(employee.management) && employee.unhealthy && (
+              {employee.management?.can_manage && employee.unhealthy && (
                 <button
                   disabled={markHealing}
                   onClick={async () => {

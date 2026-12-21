@@ -435,7 +435,7 @@ test('member picker gives only viewer-specific invocation permission for visible
   }
 });
 
-test('020 Employee sub-routes & costs: hidden employee returns 404 on all 4 sub-routes for guests; cost fields null for guests only', async () => {
+test('020 Employee sub-routes & costs: hidden employee returns 404 on all 4 sub-routes for guests; only managers can read usage', async () => {
   const hiddenSubRoutes = [
     `/api/agent-employees/${HIDDEN_EMPLOYEE_ID}/turns`,
     `/api/agent-employees/${HIDDEN_EMPLOYEE_ID}/heartbeats`,
@@ -451,44 +451,34 @@ test('020 Employee sub-routes & costs: hidden employee returns 404 on all 4 sub-
     assert.equal(body.error, 'Agent employee not found', `${path} must answer like a missing employee`);
   }
 
-  // Non-guests keep 200 on all 4 sub-routes (owner sees any org action receipt; member sees turns/heartbeats/activity)
+  // Owners can read all four. Members can read turns and activity.
   for (const path of hiddenSubRoutes) {
     const res = await makeApp(OWNER_ID).request(path);
     assert.equal(res.status, 200, `owner must still read ${path}, got ${res.status}`);
   }
   for (const path of [
     `/api/agent-employees/${HIDDEN_EMPLOYEE_ID}/turns`,
-    `/api/agent-employees/${HIDDEN_EMPLOYEE_ID}/heartbeats`,
     `/api/agent-employees/${HIDDEN_EMPLOYEE_ID}/activity`,
   ]) {
     const res = await makeApp(MEMBER_VISIBLE_ID).request(path);
     assert.equal(res.status, 200, `member must still read ${path}, got ${res.status}`);
   }
 
-  // Guest who DOES share a space with VISIBLE_EMPLOYEE_ID can read turns, heartbeats, activity
+  // Guest who DOES share a space with VISIBLE_EMPLOYEE_ID can read turns and activity
   for (const path of [
     `/api/agent-employees/${VISIBLE_EMPLOYEE_ID}/turns`,
-    `/api/agent-employees/${VISIBLE_EMPLOYEE_ID}/heartbeats`,
     `/api/agent-employees/${VISIBLE_EMPLOYEE_ID}/activity`,
   ]) {
     const res = await makeApp(GUEST_SHARED_ID).request(path);
     assert.equal(res.status, 200, `shared guest should read visible employee ${path}`);
   }
 
-  // Heartbeats cost_cents and cost_summary_24h: null for guests, populated for member/admin/owner
-  const guestHb = await makeApp(GUEST_SHARED_ID).request(`/api/agent-employees/${VISIBLE_EMPLOYEE_ID}/heartbeats`);
-  assert.equal(guestHb.status, 200);
-  const guestHbBody = (await guestHb.json()) as {
-    turns: Array<{ cost_cents: number | null }>;
-    cost_summary_24h: unknown;
-  };
-  assert.ok(guestHbBody.turns.length >= 1);
-  for (const turn of guestHbBody.turns) {
-    assert.equal(turn.cost_cents, null, 'guest must see cost_cents: null');
+  for (const uid of [GUEST_SHARED_ID, MEMBER_VISIBLE_ID]) {
+    const res = await makeApp(uid).request(`/api/agent-employees/${VISIBLE_EMPLOYEE_ID}/heartbeats`);
+    assert.equal(res.status, 403);
   }
-  assert.equal(guestHbBody.cost_summary_24h, null, 'guest must see cost_summary_24h: null');
 
-  for (const uid of [MEMBER_VISIBLE_ID, ADMIN_ID, OWNER_ID]) {
+  for (const uid of [ADMIN_ID, OWNER_ID]) {
     const res = await makeApp(uid).request(`/api/agent-employees/${VISIBLE_EMPLOYEE_ID}/heartbeats`);
     assert.equal(res.status, 200);
     const body = (await res.json()) as {

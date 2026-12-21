@@ -142,10 +142,11 @@ test('turn payload and room name are hidden from outsiders and retained for read
   assert.equal((await read('guest', 'turns')).status, 404);
 });
 test('heartbeat summary hidden; server-generated reason retained only for operators', async () => {
-  for (const viewer of ['owner','admin','member'] as const) {
+  assert.equal((await read('member', 'heartbeats')).status, 403);
+  for (const viewer of ['owner','admin'] as const) {
     const r = await read(viewer, 'heartbeats'); assert.equal(r.status, 200);
     assert.doesNotMatch(r.body, /SECRET-HEARTBEAT-SUMMARY/);
-    assert.equal(r.body.includes('SECRET-HEARTBEAT-REASON'), viewer === 'owner' || viewer === 'admin');
+    assert.ok(r.body.includes('SECRET-HEARTBEAT-REASON'));
   }
   // P8 (020): unshared guest gets 404 on hidden employee heartbeats.
   assert.equal((await read('guest', 'heartbeats')).status, 404);

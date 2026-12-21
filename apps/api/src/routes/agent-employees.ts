@@ -434,16 +434,23 @@ agentEmployeeRoutes.get('/:id/heartbeats', async (c) => {
 
     const viewer = await peopleViewer(user.org_id, user.id);
     const [existing] = await db
-      .select({ id: agentEmployees.id, org_id: agentEmployees.org_id })
+      .select({ userId: agentEmployees.user_id })
       .from(agentEmployees)
       .where(and(
         eq(agentEmployees.id, id),
         eq(agentEmployees.org_id, user.org_id),
+        eq(agentEmployees.is_deleted, false),
         personVisibleSql(viewer, agentEmployees.user_id),
       ))
       .limit(1);
     if (!existing) {
       return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
+    }
+
+    const role = await getOrgRole(user.id, user.org_id);
+    const management = await agentManagementView({ userId: user.id, orgId: user.org_id, role }, existing.userId);
+    if (!management.can_manage) {
+      return c.json({ error: 'Only people who can manage this agent can see its usage.', code: 'FORBIDDEN' }, 403);
     }
 
     const limitRaw = c.req.query('limit');
@@ -457,7 +464,7 @@ agentEmployeeRoutes.get('/:id/heartbeats', async (c) => {
     }
     const outcome = c.req.query('outcome');
 
-    const conds = [eq(agentHeartbeatTurns.agent_employee_id, id)];
+    const conds = [eq(agentHeartbeatTurns.org_id, user.org_id), eq(agentHeartbeatTurns.agent_employee_id, id)];
     if (outcome) conds.push(eq(agentHeartbeatTurns.outcome, outcome));
 
     const turns = await db
@@ -479,41 +486,30 @@ agentEmployeeRoutes.get('/:id/heartbeats', async (c) => {
       .orderBy(desc(agentHeartbeatTurns.fired_at))
       .limit(limit);
 
-    // Cost summary — sum of cost_cents over the last 24h (null for guests).
-    const [costSummary] = viewer.guest
-      ? [null]
-      : await db
-          .select({
-            total_cents: sql<number>`COALESCE(SUM(${agentHeartbeatTurns.cost_cents}), 0)::int`,
-            total_actions: sql<number>`COALESCE(SUM(${agentHeartbeatTurns.action_count}), 0)::int`,
-            turn_count: sql<number>`COUNT(*)::int`,
-          })
-          .from(agentHeartbeatTurns)
-          .where(
-            and(
-              eq(agentHeartbeatTurns.agent_employee_id, id),
-              sql`${agentHeartbeatTurns.fired_at} > NOW() - INTERVAL '24 hours'`,
-            ),
-          );
+    const [costSummary] = await db
+      .select({
+        total_cents: sql<number>`COALESCE(SUM(${agentHeartbeatTurns.cost_cents}), 0)::int`,
+        total_actions: sql<number>`COALESCE(SUM(${agentHeartbeatTurns.action_count}), 0)::int`,
+        turn_count: sql<number>`COUNT(*)::int`,
+      })
+      .from(agentHeartbeatTurns)
+      .where(
+        and(
+          eq(agentHeartbeatTurns.org_id, user.org_id),
+          eq(agentHeartbeatTurns.agent_employee_id, id),
+          sql`${agentHeartbeatTurns.fired_at} > NOW() - INTERVAL '24 hours'`,
+        ),
+      );
 
-    // The summary (a slice of the heartbeat prompt, which carries the
-    // employee's tasks and room messages) and the outcome reason (dispatcher
-    // errors, health reasons) are operator diagnostics for owners/admins.
-    // W2-FIX-006: the summary carries room messages and tasks of rooms the
-    // viewer may not read, and names no room, so nobody receives it here.
-    const canSeeDiagnostics = user.role === 'owner' || user.role === 'admin';
+    // A summary may include messages from rooms even a manager cannot read.
     return c.json({
       turns: turns.map((turn) => ({
         ...turn,
-        cost_cents: viewer.guest ? null : turn.cost_cents,
         summary: null,
-        outcome_reason: canSeeDiagnostics ? turn.outcome_reason : null,
         ...(turn.summary ? { summary_hidden: true as const } : {}),
       })),
       limit,
-      cost_summary_24h: viewer.guest
-        ? null
-        : (costSummary ?? { total_cents: 0, total_actions: 0, turn_count: 0 }),
+      cost_summary_24h: costSummary ?? { total_cents: 0, total_actions: 0, turn_count: 0 },
     });
   } catch (err) {
     console.error('Failed to list heartbeat turns:');
