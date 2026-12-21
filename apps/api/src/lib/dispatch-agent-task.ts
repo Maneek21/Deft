@@ -20,7 +20,7 @@ import crypto from 'node:crypto';
 import { and, desc, eq, inArray, ne } from 'drizzle-orm';
 import { extractNativeMentions, NativeMentionLimitError } from '@deft/shared';
 import { db } from './db.js';
-import { agentEmployees, orgMembers, projects, taskComments, tasks, users } from '@deft/db/schema';
+import { agentEmployees, projects, taskComments, tasks, users } from '@deft/db/schema';
 import { employeeNotPostingOnlyCondition, isPostMessagesOnly } from './agent-posting-only.js';
 import { DEFTY_EMAIL, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
@@ -31,7 +31,7 @@ import { visibleTaskSql } from './task-visibility.js';
 import { parseMentions } from './mentions.js';
 import { removeLegacyMentionTokens } from './legacy-mention-tokens.js';
 import { normalizePlainAgentMentions } from './agent-mention-normalization.js';
-import { readAgentHandleAliases } from './mention-handle-routing.js';
+import { loadOrgMentionCollisionContext } from './agent-mention-context.js';
 import { canActorInvokeEmployee } from './agent-access-policy.js';
 import { commentFollowUserId } from './employee-thread-follow.js';
 import { persistTaskAssignmentRevision } from './task-assignment-revision.js';
@@ -257,14 +257,15 @@ function containsId(
 export async function extractMentionedAgentUserIds(params: {
   orgId: string;
   content: string;
-  actorUserId?: string | null;
+  actorUserId: string;
   extraUserIds?: readonly string[];
 }): Promise<string[]> {
-  const userIds = new Set<string>(params.extraUserIds ?? []);
+  const extraIds = new Set(params.extraUserIds);
+  const userIds = new Set<string>();
   const content = params.content ?? '';
   if (!content) {
-    if (params.actorUserId) userIds.delete(params.actorUserId);
-    return Array.from(userIds);
+    extraIds.delete(params.actorUserId);
+    return Array.from(extraIds);
   }
 
   for (const id of parseMentions(content).userIds) {
@@ -281,57 +282,24 @@ export async function extractMentionedAgentUserIds(params: {
   const plainMentionScan = removeLegacyMentionTokens(content);
   if (/(^|[^a-z0-9_])@[a-z0-9_-]/i.test(plainMentionScan)) {
     try {
-      const agentIdentities = await db
-        .select({
-          userId: agentEmployees.user_id,
-          name: agentEmployees.name,
-          slug: agentEmployees.slug,
-          heartbeatOverrides: agentEmployees.heartbeat_overrides,
-        })
-        .from(agentEmployees)
-        .where(and(
-          eq(agentEmployees.org_id, params.orgId),
-          eq(agentEmployees.is_active, true),
-          eq(agentEmployees.is_deleted, false),
-          ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND),
-          employeeNotPostingOnlyCondition(),
-        ));
-      if (agentIdentities.length > 0) {
-        const humanNames = await db
-          .select({ name: users.name })
-          .from(orgMembers)
-          .innerJoin(users, eq(users.id, orgMembers.user_id))
-          .where(and(
-            eq(orgMembers.org_id, params.orgId),
-            eq(orgMembers.is_active, true),
-            eq(users.kind, 'human'),
-          ));
-        const activeEmployees = agentIdentities.flatMap((agent) => (
-          agent.userId
-            ? [{
-                userId: agent.userId,
-                name: agent.name,
-                slug: agent.slug,
-                handleAliases: readAgentHandleAliases(agent.heartbeatOverrides),
-              }]
-            : []
-        ));
-        const plainResolution = normalizePlainAgentMentions(
-          plainMentionScan,
-          activeEmployees,
-          humanNames.map((human) => human.name),
-        );
-        for (const id of plainResolution.resolvedUserIds) {
-          userIds.add(id);
-        }
-      }
+      const { activeEmployees, competingHumanNames } = await loadOrgMentionCollisionContext(
+        params.orgId, params.actorUserId, plainMentionScan,
+      );
+      // A display name found by the notification lookup must not add a second
+      // agent for a handle we already resolved (or deliberately left ambiguous).
+      for (const employee of activeEmployees) extraIds.delete(employee.userId);
+      const plain = normalizePlainAgentMentions(plainMentionScan, activeEmployees, competingHumanNames);
+      for (const id of plain.resolvedUserIds) userIds.add(id);
     } catch (err) {
+      // Do not let the older name lookup choose a substitute on a lookup failure.
+      extraIds.clear();
       console.error('[dispatch-agent-task] failed to resolve plain agent mentions:');
     }
   }
 
-  if (params.actorUserId) userIds.delete(params.actorUserId);
-  if (params.actorUserId && userIds.size > 0) {
+  for (const id of extraIds) userIds.add(id);
+  userIds.delete(params.actorUserId);
+  if (userIds.size > 0) {
     try {
       const visible = await visiblePersonIds(await peopleViewer(params.orgId, params.actorUserId));
       for (const id of Array.from(userIds)) {

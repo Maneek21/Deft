@@ -228,3 +228,36 @@ test('under a task comment, a reply reaches the agent that answered it, once', o
   await agentComment(ember, assigned);
   assert.deepEqual(await handed(await comment(dana, assigned, 'And for Monday?')), ['Ember'], 'whose task it is hears every comment, once');
 });
+
+test('a shared handle goes to my agent, or the only one I can ask, in chat, my own app and task comments', options, async () => {
+  const { humanSendMessage, humanMessagePost } = await import('../src/lib/mcp-tools/human.js');
+  const ctx = { org_id: fx.orgId, user_id: dana, role: 'member', principal_kind: 'human', scopes: ['read:workspace', 'read:messages', 'write:messages'] } as any;
+  const task = (await call(dana, 'POST', '/api/tasks', { title: 'Who answers?', project_id: project })).id;
+  const comment = async (as: string) => handed((await call(as, 'POST', `/api/tasks/${task}/comments`, { content: '@claude help' })).id);
+  await q(`UPDATE agent_employees SET heartbeat_overrides = coalesce(heartbeat_overrides, '{}'::jsonb)
+    || '{"handle_aliases":["claude"]}'::jsonb WHERE user_id IN ($1, $2)`, [ember, robin]);
+  // The notification lookup can also find this agent by its user name.
+  await q("UPDATE users SET name = 'Claude' WHERE id = $1", [ember]);
+  try {
+    assert.deepEqual(await heard(await say(dana, '@CLAUDE help')), ['Robin']);
+    assert.deepEqual(await heard(await say(kai, '@claude help')), ['Ember']);
+    assert.deepEqual(await comment(dana), ['Robin']);
+    assert.deepEqual(await comment(kai), ['Ember']);
+    for (const post of [humanSendMessage, humanMessagePost]) {
+      const result = await post({ space_id: fx.spaces.team, content: '@claude help' }, ctx);
+      assert.equal(Boolean(result.isError), false);
+      assert.deepEqual(await heard(JSON.parse((result.content[0] as { text: string }).text).id), ['Robin']);
+    }
+    await q('UPDATE agent_employees SET is_active = false WHERE user_id = $1', [robin]);
+    assert.deepEqual(await heard(await say(dana, '@claude help')), [], 'no substitute while mine is paused');
+    assert.deepEqual(await comment(dana), []);
+    await q('UPDATE agent_employees SET is_active = true WHERE user_id = $1', [robin]);
+    await q("UPDATE users SET name = 'Claude' WHERE id = $1", [kai]);
+    assert.deepEqual(await heard(await say(dana, '@claude help')), [], 'a person keeps the handle ambiguous');
+    assert.deepEqual(await comment(dana), []);
+  } finally {
+    await q("UPDATE users SET name = 'Ember' WHERE id = $1", [ember]);
+    await q("UPDATE users SET name = 'Kai Lund' WHERE id = $1", [kai]);
+    await q("UPDATE agent_employees SET is_active = true, heartbeat_overrides = heartbeat_overrides - 'handle_aliases' WHERE user_id IN ($1, $2)", [ember, robin]);
+  }
+});

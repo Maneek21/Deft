@@ -569,15 +569,15 @@ describe('Defty Handle-Routes Removal & Mention Routing Invariants', () => {
         };
 
         assert.equal(
-          await normalizeChatMentions(ORG_ID, 'Hey @claude summarize this thread'),
+          await normalizeChatMentions(ORG_ID, 'Hey @claude summarize this thread', USER_ID),
           'Hey @claude summarize this thread',
         );
         assert.equal(
-          await normalizeChatMentions(ORG_ID, '@chatgpt draft a summary'),
+          await normalizeChatMentions(ORG_ID, '@chatgpt draft a summary', USER_ID),
           '@chatgpt draft a summary',
         );
         assert.equal(
-          await normalizeChatMentions(ORG_ID, '@agent-sales check the pipeline'),
+          await normalizeChatMentions(ORG_ID, '@agent-sales check the pipeline', USER_ID),
           '@agent-sales check the pipeline',
         );
 
@@ -609,7 +609,7 @@ describe('Defty Handle-Routes Removal & Mention Routing Invariants', () => {
           ai_models: { reason: { provider: 'anthropic', model: 'claude-sonnet-4-5' } },
         };
 
-        const normalized = await normalizeChatMentions(ORG_ID, 'Hey @defty summarize this thread');
+        const normalized = await normalizeChatMentions(ORG_ID, 'Hey @defty summarize this thread', USER_ID);
         assert.equal(normalized, `Hey <@${DEFTY_ID}|Defty> summarize this thread`);
 
         const wakeInput = {
@@ -691,7 +691,7 @@ describe('Defty Handle-Routes Removal & Mention Routing Invariants', () => {
       ];
       state.humanNames = [{ name: 'Alice' }];
 
-      const normalized = await normalizeChatMentions(ORG_ID, 'Hey @claude check PR 42');
+      const normalized = await normalizeChatMentions(ORG_ID, 'Hey @claude check PR 42', USER_ID);
       assert.equal(normalized, 'Hey <@user-agent-claude|Claude Code> check PR 42');
     });
 
@@ -701,7 +701,7 @@ describe('Defty Handle-Routes Removal & Mention Routing Invariants', () => {
       ];
       state.humanNames = [{ name: 'Claude' }];
 
-      const normalized = await normalizeChatMentions(ORG_ID, 'Hey @claude check PR 42');
+      const normalized = await normalizeChatMentions(ORG_ID, 'Hey @claude check PR 42', USER_ID);
       assert.equal(normalized, 'Hey @claude check PR 42');
     });
   });
@@ -845,7 +845,7 @@ describe('Defty Handle-Routes Removal & Mention Routing Invariants', () => {
       // 1. Human named "Defty" blocks BOTH plain @defty rewrite AND explicit Defty wake in planDeftyWake().
       state.humanNames = [{ name: 'Alice' }, { name: 'Defty' }];
       state.employees = [];
-      const collidingDefty = await normalizeChatMentions(ORG_ID, 'Hey @defty can you review this?');
+      const collidingDefty = await normalizeChatMentions(ORG_ID, 'Hey @defty can you review this?', USER_ID);
       assert.equal(collidingDefty, 'Hey @defty can you review this?');
       const collidingWakePlan = await planDeftyWake({
         orgId: ORG_ID,
@@ -878,12 +878,12 @@ describe('Defty Handle-Routes Removal & Mention Routing Invariants', () => {
           heartbeatOverrides: { handle_aliases: ['@claude', 'CLAUDE', 'all', 'defty'] },
         },
       ];
-      const resolvedAlias = await normalizeChatMentions(ORG_ID, 'Please check @claude on PR #42');
+      const resolvedAlias = await normalizeChatMentions(ORG_ID, 'Please check @claude on PR #42', USER_ID);
       assert.equal(resolvedAlias, 'Please check <@user-emp-release|Release Helper> on PR #42');
 
       // 3. A human named "Claude" prevents @claude from resolving to the aliased employee.
       state.humanNames = [{ name: 'Alice' }, { name: 'Claude' }];
-      const collidingAlias = await normalizeChatMentions(ORG_ID, 'Please check @claude on PR #42');
+      const collidingAlias = await normalizeChatMentions(ORG_ID, 'Please check @claude on PR #42', USER_ID);
       assert.equal(collidingAlias, 'Please check @claude on PR #42');
 
       // 4. Inside a Defty DM / agent_conversation, unbound @claude / @chatgpt does NOT wake Defty,
@@ -920,7 +920,7 @@ describe('Defty Handle-Routes Removal & Mention Routing Invariants', () => {
           state.spaceType = spaceType;
           state.employees = [{ userId: 'user-agent-claude', name: 'Claude Code', slug: 'claude' }];
           for (const raw of ['@claude please check', '<@user-agent-claude|Claude Code> please check']) {
-            const normalized = await normalizeChatMentions(ORG_ID, raw);
+            const normalized = await normalizeChatMentions(ORG_ID, raw, USER_ID);
             const mentionedUserIds = ['user-agent-claude'];
             mockDb.select = (fields?: Record<string, unknown>) => ({
               from: (table: unknown) =>

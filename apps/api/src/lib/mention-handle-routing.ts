@@ -1,4 +1,4 @@
-import type { AgentMentionIdentity } from './agent-mention-normalization.js';
+import { aliasesForAgent, preferredAgentMatches, type AgentMentionIdentity } from './agent-mention-normalization.js';
 import { BROADCAST_HANDLES } from './mentions.js';
 
 const HANDLE_TOKEN = /^[a-z0-9_-]+$/;
@@ -65,17 +65,6 @@ export function readAgentHandleAliases(heartbeatOverrides: unknown): string[] {
   return sanitizeHandleAliases((heartbeatOverrides as Record<string, unknown>).handle_aliases);
 }
 
-function aliasesForEmployee(agent: AgentMentionIdentity): string[] {
-  const candidates = [agent.slug, agent.name, ...(agent.handleAliases ?? [])];
-  return Array.from(
-    new Set(
-      candidates
-        .map((v) => v.trim().toLowerCase())
-        .filter((v) => HANDLE_TOKEN.test(v) && !BROADCAST_HANDLES.includes(v)),
-    ),
-  );
-}
-
 /**
  * Deterministic, collision-safe resolution for everyday `@handle` mentions
  * (`@defty`, or any active connected agent employee).
@@ -110,9 +99,9 @@ export function resolveMentionHandleDestination(params: {
     .filter((name) => name.trim().toLowerCase() === handle)
     .map((name) => ({ kind: 'human' as const, label: name.trim() }));
 
-  const matchingEmployees = params.activeEmployees.filter((emp) =>
-    aliasesForEmployee(emp).includes(handle),
-  );
+  const matchingEmployees = preferredAgentMatches(params.activeEmployees.filter((emp) =>
+    aliasesForAgent(emp).includes(handle),
+  ));
 
   const isDeftyAlias = DEFTY_ALIASES.has(handle);
 

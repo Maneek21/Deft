@@ -477,7 +477,7 @@ messageRoutes.post('/:spaceId', async (c) => {
 
     // Normalize plain @defty / @deft / @agent and plain agent-employee aliases
     // into structured mentions (shared with the human MCP tools).
-    const normalizedContent = await normalizeChatMentions(user.org_id, parsed.data.content);
+    const normalizedContent = await normalizeChatMentions(user.org_id, parsed.data.content, user.id);
 
     const attachmentIds = normalizeAttachmentIds(parsed.data.file_ids, normalizedContent);
     if (attachmentIds.length > MAX_MESSAGE_ATTACHMENTS) {

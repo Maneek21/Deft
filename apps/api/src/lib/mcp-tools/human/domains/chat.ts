@@ -106,7 +106,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
       parentId = await threadRootId(parent.id, ctx.org_id);
     }
     // Same mention normalisation as the web route, before storage and the wake decision.
-    const content = await normalizeChatMentions(ctx.org_id, rawContent);
+    const content = await normalizeChatMentions(ctx.org_id, rawContent, ctx.user_id);
     // A08: wake Defty under exactly the web route's conditions (lib/defty-wake.ts).
     const deftyWakeInput = {
       orgId: ctx.org_id, userId: ctx.user_id, spaceId, content, parentId,
@@ -165,7 +165,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
   const result = await withIdempotency('send_message', args, ctx, async (saveReceipt) => {
     // Same mention normalisation as the web route, before any write (including
     // creating a DM space), storage and the wake decision.
-    const content = await normalizeChatMentions(ctx.org_id, rawContent);
+    const content = await normalizeChatMentions(ctx.org_id, rawContent, ctx.user_id);
     const target = args.target && typeof args.target === 'object' && !Array.isArray(args.target)
       ? args.target
       : {};
