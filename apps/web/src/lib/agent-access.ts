@@ -44,11 +44,16 @@ function typedMessage(text: string, html?: string) {
     }
     text = htmlToText(body.innerHTML, { blockSeparator: '\n' });
   }
-  // Pasted Markdown can still be literal text. Keep the request around each example.
+  // Pair code fences before removing quoted lines, which can contain the
+  // closing fence. Only a fence on its own line can start an unfinished block.
   return text
+    .replace(/(```|~~~)[\s\S]*?\1/g, ' ')
+    .replace(/^[ \t]*(?:```|~~~)[\w.+-]*[ \t]*\r?\n[\s\S]*/m, ' ')
+    .replace(/``[^\n]*?``|`[^`\n]*`/g, ' ')
+    .replace(/^[ \t]*(?:-+[ \t]*)?(?:begin forwarded message:|forwarded message[ \t]*[-:]|original message[ \t]*-)[\s\S]*/im, ' ')
     .replace(/^[ \t]*>[^\n]*/gm, ' ')
-    .replace(/(```|~~~)[\s\S]*?(?:\1|$)|``[^\n]*?``|`[^`\n]*`/g, ' ')
-    .replace(/\[[^[\]\n]*\]\([^[)\n]*\)/g, ' ');
+    .replace(/\[[^[\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)/g, ' ')
+    .replace(/“[^”\n]*”|"[^"\n]*"/g, ' ');
 }
 
 function couldBePerson(handle: string, members: readonly MentionIdentity[]) {

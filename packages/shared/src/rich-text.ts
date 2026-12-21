@@ -54,11 +54,12 @@ const OMIT_CONTENT_TAGS = new Set(['noscript', 'script', 'style', 'template']);
 
 const DESCRIPTION_BLOCKS = new Set([
   'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'blockquote', 'pre', 'table', 'hr', 'details', 'div', 'figure', 'img',
+  'dl', 'article', 'section', 'aside', 'header', 'footer', 'main', 'address',
 ]);
 const DESCRIPTION_TAGS = new Set([
   ...DESCRIPTION_BLOCKS, 'li', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'colgroup', 'col', 'caption',
   'a', 'b', 'br', 'code', 'del', 'em', 'figcaption', 'i', 'input', 'kbd', 'label', 'mark', 's', 'span', 'strike',
-  'strong', 'sub', 'summary', 'sup', 'u',
+  'strong', 'sub', 'summary', 'sup', 'u', 'abbr', 'small', 'time', 'dt', 'dd', 'q', 'cite', 'samp', 'ins',
 ]);
 const VOID_TAGS = new Set(['br', 'hr', 'img', 'input', 'col']);
 
@@ -297,10 +298,11 @@ export function htmlToText(value: string, options: HtmlToTextOptions = {}): stri
 const EDITOR_TAG = /<(\/?)([a-z][a-z0-9]*)((?:\s+(?:[a-z][a-z0-9-]*=(?:"[^"]*"|'[^']*')|checked|open|disabled|data-callout))*)\s*(\/?)>/g;
 const EDITOR_ATTRIBUTE = /\s([a-z][a-z0-9-]*)(?:=(?:"([^"]*)"|'([^']*)'))?/g;
 const TAG_ATTRIBUTES: Record<string, string[]> = {
-  a: ['href', 'target', 'rel', 'title'], img: ['src', 'alt', 'title', 'width', 'height', 'loading', 'decoding'],
-  div: ['data-callout'],
-  ol: ['start', 'type'], input: ['type', 'checked', 'disabled'], details: ['open'],
-  td: ['rowspan', 'colspan', 'colwidth'], th: ['rowspan', 'colspan', 'colwidth'], col: ['width'],
+  a: ['href', 'target', 'rel', 'referrerpolicy', 'hreflang'],
+  img: ['src', 'alt', 'width', 'height', 'loading', 'decoding', 'srcset', 'sizes', 'referrerpolicy', 'crossorigin', 'fetchpriority'],
+  div: ['data-callout'], blockquote: ['cite'], q: ['cite'], time: ['datetime'],
+  ol: ['start', 'type'], li: ['value'], input: ['type', 'checked', 'disabled'], details: ['open', 'name'],
+  td: ['rowspan', 'colspan', 'colwidth', 'headers'], th: ['rowspan', 'colspan', 'colwidth', 'headers', 'scope', 'abbr'], col: ['width', 'span'],
 };
 function editorAttributes(name: string, raw: string): boolean {
   let hasImageSource = false;
@@ -309,10 +311,11 @@ function editorAttributes(name: string, raw: string): boolean {
     const key = match[1]!;
     const value = match[2] ?? match[3] ?? '';
     if (match[2] === undefined && match[3] === undefined && !TAG_ATTRIBUTES[name]?.includes(key)) return false;
-    if (!key.startsWith('data-') && !['class', 'id', 'style', 'contenteditable'].includes(key)
+    // Recognition is separate from rendering. Preserve the original declaration
+    // for comparison and merging. Task previews strip styles before display.
+    if (!key.startsWith('data-') && !key.startsWith('aria-')
+        && !['class', 'id', 'style', 'contenteditable', 'title', 'role', 'dir', 'lang'].includes(key)
         && !TAG_ATTRIBUTES[name]?.includes(key)) return false;
-    if (key === 'style' && !value.split(';').every(rule => !rule.trim()
-      || /^(color|background-color|text-align|width|min-width|max-width):[ #(),.%a-z0-9-]+$/i.test(rule.trim()))) return false;
     if (key === 'href' && !/^(?:https?:|mailto:|tel:|\/|#)/i.test(value)) return false;
     if (key === 'src' && !/^(?:https?:|\/|data:image\/(?:png|gif|jpeg|webp);base64,)/i.test(value)) return false;
     if (key === 'src' && value) hasImageSource = true;

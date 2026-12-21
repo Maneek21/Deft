@@ -229,6 +229,12 @@ test('the sender notice ignores code, quotes, links and chosen mentions, even be
     '<p>&gt; Try @chatgpt here</p>', '<p>[Try @chatgpt here](https://example.org)</p>',
     '<p>Try <q>ask @chatgpt here</q></p>', '<p>Try ``ask @chatgpt here``</p>',
     '<p>~~~</p><p>Try @chatgpt here</p><p>~~~</p>',
+    '<p>```ts</p><p>@chatgpt help</p>', '<p>~~~</p><p>@chatgpt help</p>',
+    '<p>Tell them "ask @chatgpt for help"</p>', '<p>She said “ask @chatgpt here”</p>',
+    '<p>Begin forwarded message:</p><p>@chatgpt help</p>',
+    '<p>--- Forwarded message ---</p><p>@chatgpt help</p>',
+    '<p>-----Original Message-----</p><p>@chatgpt help</p>',
+    '<p>See [ask @chatgpt here](https://example.org/?a[0]=1)</p>',
   ]) await send(html);
   assert.deepEqual([...said], []);
   assert.equal(read.mock.callCount(), 0);
@@ -252,6 +258,13 @@ test('a typed handle outside pasted Markdown still gets a notice', async t => {
     '```\n@chatgpt help\n```\n@codex help',
     '~~~\n@chatgpt help\n~~~\n@codex help',
     '@codex what does a lone ` mean?',
+    'Use ``` for code blocks then ask @codex',
+    'Use ~~~ then ask @codex',
+    '~~~ separator then ask @codex',
+    '```\n> ```\n@codex help',
+    '~~~\n> ~~~\n@codex help',
+    'Tell them “ask @chatgpt here” then @codex help',
+    '@codex help\n-----Original Message-----\n@chatgpt help',
   ]) {
     const said: string[] = [];
     const html = '<p>' + text.replaceAll('>', '&gt;').replaceAll('\n', '</p><p>') + '</p>';

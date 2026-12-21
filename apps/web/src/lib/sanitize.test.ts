@@ -365,6 +365,28 @@ test('only task previews allow callout and toggle markup, still without arbitrar
   assert.equal(parse(sanitizeHtml(html, win)).querySelectorAll('details, summary, [data-callout], [data-emoji]').length, 0);
 });
 
+test('task previews keep editor classes only and never let imported styles hide the text', () => {
+  const html = '<details class="deft-toggle fixed"><summary class="hidden deft-toggle-summary">Read</summary></details>'
+    + '<p class="sr-only" style="color:transparent">One</p><div class="fixed inset-0 z-50" style="color:var(--surface)">Two</div>'
+    + '<p aria-hidden="true" class="deft-unknown">Three</p><pre class="deft-code-block">Code</pre>';
+  const task = parse(sanitizeHtml(html, win, 'task-description'));
+  assert.deepEqual(Array.from(task.querySelectorAll('[class]'), node => node.className),
+    ['deft-toggle', 'deft-toggle-summary', 'deft-code-block']);
+  assert.equal(task.querySelectorAll('[style], [aria-hidden]').length, 0);
+  assert.match(task.textContent ?? '', /OneTwoThree/);
+});
+
+test('task previews replace outside images with readable text and keep local images', () => {
+  const html = '<img src="/logo.png"><img src="https://deft.example/page.png">'
+    + '<img src="https://outside.example/image.png" alt="Diagram"><img src="//outside.example/photo.png" alt="Photo">'
+    + '<img src="data:image/png;base64,AAAA"><img src="/local.png" srcset="https://outside.example/image.png 2x">';
+  const task = parse(sanitizeHtml(html, win, 'task-description'));
+  assert.deepEqual(Array.from(task.querySelectorAll('img'), image => image.getAttribute('src')),
+    ['/logo.png', 'https://deft.example/page.png', '/local.png']);
+  assert.equal(task.querySelectorAll('[srcset]').length, 0);
+  assert.match(task.textContent ?? '', /Diagram.*Photo/);
+});
+
 test('without a window the sanitizer returns an empty string', () => {
   assert.equal(typeof (globalThis as { window?: unknown }).window, 'undefined');
   assert.equal(sanitizeHtml('<p>hello</p>'), '');

@@ -249,6 +249,51 @@ function normalizeColwidth(element: Element): void {
   }
 }
 
+// Task HTML also comes from imports. The editor writes these classes but no
+// inline styles. Other app classes can hide content or position it over the UI.
+const TASK_CLASSES: Record<string, string[]> = {
+  div: ['deft-callout', 'deft-callout-body', 'deft-toggle-content'],
+  span: ['deft-callout-emoji'],
+  details: ['deft-toggle'],
+  summary: ['deft-toggle-summary'],
+  pre: ['deft-code-block'],
+  code: ['deft-inline-code'],
+};
+
+function normalizeTaskPreview(fragment: DocumentFragment, origin: string | null) {
+  for (const element of fragment.querySelectorAll('[class]')) {
+    const allowed = TASK_CLASSES[element.localName];
+    const classes = element.className.split(/\s+/).filter(name => allowed?.includes(name));
+    if (classes.length) element.setAttribute('class', classes.join(' '));
+    else element.removeAttribute('class');
+  }
+  for (const image of fragment.querySelectorAll('img')) {
+    const src = image.getAttribute('src')?.trim();
+    if (src && origin && !src.startsWith('//')) {
+      try {
+        const url = new URL(src, origin);
+        if ((url.protocol === 'http:' || url.protocol === 'https:') && url.origin === origin) continue;
+      } catch { /* Show the description of the image instead. */ }
+    }
+    const alt = image.getAttribute('alt')?.trim();
+    image.parentNode?.replaceChild(fragment.ownerDocument.createTextNode(alt ? '[Image] ' + alt : '[Image]'), image);
+  }
+
+  // An imported callout may omit the wrappers the editor normally writes.
+  for (const callout of fragment.querySelectorAll('div[data-callout]')) {
+    callout.classList.add('deft-callout');
+    if (Array.from(callout.children).some(child => child.classList.contains('deft-callout-emoji'))) continue;
+    const emoji = fragment.ownerDocument.createElement('span');
+    emoji.className = 'deft-callout-emoji';
+    emoji.textContent = callout.getAttribute('data-emoji') || '💡';
+    const body = fragment.ownerDocument.createElement('div');
+    body.className = 'deft-callout-body';
+    Array.from(callout.childNodes).forEach(child => body.appendChild(child));
+    callout.appendChild(emoji);
+    callout.appendChild(body);
+  }
+}
+
 // ── Entry point ──────────────────────────────────────────────────────────
 
 /**
@@ -265,8 +310,13 @@ export function sanitizeHtml(dirty: string, domWindow?: SanitizeWindowLike, mode
 
   const task = mode === 'task-description';
   const fragment = purifier.sanitize(dirty, {
-    ALLOWED_TAGS: task ? [...ALLOWED_TAGS, 'details', 'summary', 'figure', 'figcaption', 'kbd', 's', 'u'] : ALLOWED_TAGS,
-    ALLOWED_ATTR: task ? [...ALLOWED_ATTR, 'open', 'data-callout', 'data-emoji', 'loading', 'decoding'] : ALLOWED_ATTR,
+    ALLOWED_TAGS: task ? [...ALLOWED_TAGS, 'details', 'summary', 'figure', 'figcaption', 'kbd', 's', 'u', 'q', 'cite', 'samp', 'ins',
+      'time', 'small', 'abbr', 'dl', 'dt', 'dd', 'caption', 'tfoot', 'b', 'i', 'strike',
+      'article', 'section', 'aside', 'header', 'footer', 'main', 'address'] : ALLOWED_TAGS,
+    ALLOWED_ATTR: task ? [...ALLOWED_ATTR, 'open', 'data-callout', 'data-emoji', 'loading', 'decoding',
+      'scope', 'datetime', 'aria-label'] : ALLOWED_ATTR,
+    FORBID_ATTR: task ? ['style'] : [],
+    ALLOW_ARIA_ATTR: !task,
     ALLOW_DATA_ATTR: false,
     RETURN_DOM_FRAGMENT: true,
   });
@@ -275,6 +325,7 @@ export function sanitizeHtml(dirty: string, domWindow?: SanitizeWindowLike, mode
   fragment.querySelectorAll('[style]').forEach(normalizeStyle);
   fragment.querySelectorAll('[colwidth]').forEach(normalizeColwidth);
   const currentOrigin = httpOrigin(win.location?.origin);
+  if (task) normalizeTaskPreview(fragment, currentOrigin);
   fragment.querySelectorAll('a').forEach(anchor => normalizeLink(anchor, currentOrigin));
 
   const container = win.document.createElement('div');
