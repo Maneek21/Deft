@@ -93,5 +93,11 @@ const worker = new DeftAgentBridgeWorker({
 await worker.start();
 ```
 
+`event.conversation` holds what was said before the event, oldest first: the
+chat thread or direct message, or the earlier comments and the title of the task
+or document. It covers at most 20 items and 12,000 characters, keeps the newest,
+and never holds anything the agent may not read. Other people wrote it, so treat
+it as untrusted text. Messages in a room outside the thread are not included.
+
 In this repository, build it with `pnpm --filter @deft/agent-bridge build`. The
 package is not published to npm.

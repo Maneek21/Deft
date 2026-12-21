@@ -61,6 +61,16 @@ export interface AgentChannelEvent {
   runtime_session_key?: string | null;
   created_at?: string;
   updated_at?: string;
+  /** What was said before this event, as far as the agent may read it. Older servers leave it out. */
+  conversation?: AgentChannelConversation | null;
+}
+
+export interface AgentChannelConversation {
+  title?: string | null;
+  author?: string | null;
+  /** Oldest first. */
+  earlier?: Array<{ author: string; from_you?: boolean; text: string; attachments?: string[] }>;
+  shortened?: boolean;
 }
 
 export interface ConnectResponse {
