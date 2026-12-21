@@ -802,3 +802,16 @@ test('deleted tasks do not authorize waiting work', options, async () => {
     await db.execute(sql`UPDATE tasks SET is_deleted = false WHERE id = ${record.visible.task}`);
   }
 });
+
+test('thread and unread answers hide former authors and ignore replies from other rooms', options, async () => {
+  await fresh();
+  const parent = await say(openRoom, omar, `former-author-${run}`);
+  const other = await say(membersRoom, omar, `different-room-${run}`);
+  await db.execute(sql`UPDATE messages SET parent_id = ${parent} WHERE id = ${other}`);
+  await request({ room: guestRoom });
+  for (const tool of ['thread_fetch', 'fetch_unread']) {
+    const { text } = await call(tool, tool === 'thread_fetch' ? { parent_message_id: parent } : {});
+    assert.ok(text.includes(parent) && text.includes('Someone'), tool);
+    assert.ok(!text.includes(omar) && !text.includes(marker('person', 'hidden')) && !text.includes(other), tool);
+  }
+});
