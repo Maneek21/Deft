@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import test, { type TestContext } from 'node:test';
+import { parseArgs } from 'node:util';
 import * as React from 'react';
 import * as jsxRuntime from 'react/jsx-runtime';
 import * as icons from 'lucide-react';
@@ -146,7 +147,7 @@ function connectionsPage(t: TestContext, guest = false) {
   });
 }
 
-test('Personal AI connections groups clients into 4 primary categories, highlights Claude + ChatGPT, defaults quick setup to ?profile=core, and preserves diagnostics', async (t) => {
+test('Personal AI connections keeps all granted tools in quick setup and compact profiles in diagnostics', async (t) => {
   const { document } = await connectionsPage(t);
 
   assert.match(document.body.textContent!, /runs on your own AI plan and can see and do only what you can/);
@@ -174,12 +175,12 @@ test('Personal AI connections groups clients into 4 primary categories, highligh
   assert.ok(selectedButton, 'A default client must be selected');
   assert.match(selectedButton.textContent ?? '', /^Claude Code/);
 
-  // Step through Claude Code -> quick setup snippet defaults to ?profile=core
+  // The recommended collaboration choice includes wiki edits and App records.
   await clickExact('Review access');
   await clickExact('Continue to connect');
   const claudeCodePre = document.querySelector('pre[aria-label="Claude Code CLI"]');
   assert.ok(claudeCodePre, 'Claude Code CLI snippet rendered');
-  assert.match(claudeCodePre.textContent ?? '', /\?profile=core/);
+  assert.match(claudeCodePre.textContent ?? '', /\?profile=full/);
   // Quick setup keeps Full profile URL and detailed scope bullets tucked inside diagnostics
   assert.equal(
     document.querySelector('button[aria-label="Copy Full profile URL"]'),
@@ -187,7 +188,7 @@ test('Personal AI connections groups clients into 4 primary categories, highligh
     'Full profile URL copy control should stay hidden inside diagnostics during quick setup',
   );
 
-  // Step 1 -> Installed Apps preset automatically switches quick setup URL to ?profile=full so CRM/Apps tools match Step 3's verification prompt
+  // The installed Apps choice must also include App tools.
   await clickExact('Back');
   const setAccessLevelSelect = async (value: 'work' | 'apps') => {
     const select = document.querySelector('select') as HTMLSelectElement | null;
@@ -215,7 +216,7 @@ test('Personal AI connections groups clients into 4 primary categories, highligh
   await clickExact('Back');
   await setAccessLevelSelect('work');
 
-  // Back to Step 0 and pick Claude Desktop -> OAuth connector URL defaults to ?profile=core
+  // OAuth may grant additional permissions after the URL is copied.
   await clickExact('Back');
   const claudeDesktopBtn = Array.from(document.querySelectorAll('button')).find((b) =>
     b.textContent?.startsWith('Claude Desktop'),
@@ -226,7 +227,7 @@ test('Personal AI connections groups clients into 4 primary categories, highligh
   await clickExact('Continue to connect');
   assert.match(
     document.body.textContent!,
-    /https:\/\/workspace\.example\.test\/api\/mcp\/v1\?profile=core/,
+    /https:\/\/workspace\.example\.test\/api\/mcp\/v1\?profile=full/,
   );
 
   // Open Details -> verify Copy for support, profile URLs, and RFC 9728 metadata
@@ -243,6 +244,37 @@ test('Personal AI connections groups clients into 4 primary categories, highligh
   assert.match(bodyText, /\?profile=full/);
   assert.match(bodyText, /\/\.well-known\/oauth-protected-resource\/api\/mcp\/v1/);
   assert.match(bodyText, /Profile toolsets/);
+});
+
+test('Claude Code receives the server name and URL before the variadic header', async t => {
+  const { document } = await connectionsPage(t);
+  for (const label of ['Add connection', 'Review access', 'Continue to connect']) {
+    const button = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === label);
+    assert.ok(button && !button.disabled, label);
+    await act(async () => button.click());
+  }
+  const shown = document.querySelector('pre[aria-label="Claude Code CLI"]')?.textContent;
+  assert.ok(shown);
+  const check = (command: string, url: string) => {
+    const args = Array.from(command.matchAll(/"([^"]*)"|(\S+)/g), match => match[1] ?? match[2]!);
+    assert.deepEqual(args.splice(0, 3), ['claude', 'mcp', 'add']);
+    // Claude Code consumes all remaining values after --header as headers.
+    const header = args.indexOf('--header');
+    assert.notEqual(header, -1);
+    const { positionals, values } = parseArgs({
+      args: args.slice(0, header), allowPositionals: true,
+      options: { transport: { type: 'string' }, scope: { type: 'string' } },
+    });
+    assert.deepEqual(positionals, ['deft', url]);
+    assert.equal(values.transport, 'http');
+    assert.equal(values.scope, 'user');
+    assert.deepEqual(args.slice(header + 1), ['Authorization: Bearer <paste-token-here>']);
+  };
+  check(shown, SAMPLE_DIAGNOSTICS.profile_urls.full);
+  const docs = readText('../../../../docs/self-hosting.md');
+  const example = docs.split(/\r?\n/).find(line => line.startsWith('claude mcp add ') && line.includes('--header'));
+  assert.ok(example);
+  check(example, 'https://your-domain.com/api/mcp/v1?profile=full');
 });
 
 // Names of permissions, addresses and protocols, which mean nothing to somebody who wants to use Claude with Deft.

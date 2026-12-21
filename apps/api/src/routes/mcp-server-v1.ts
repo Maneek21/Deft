@@ -1,7 +1,8 @@
 import { runChargedTool } from '../lib/agent-daily-limit.js';
 import { nativeMentionAgentToolScopes } from '../lib/native-mention-agent-contract.js';
 import { isPostMessagesOnly, postingOnlyListedTool } from '../lib/agent-posting-only.js';
-import { filterHumanCatalogByProfile, parseMcpToolProfile } from '../lib/mcp-tool-profiles.js';
+import { parseMcpToolProfile } from '../lib/mcp-tool-profiles.js';
+import { humanCatalog } from '../lib/mcp-tools/human/catalog.js';
 import { postingOnlyTargetRefusal } from '../lib/mcp-tools/writes.js';
 /**
  * Phase 3 — MCP streamable-http server mounted at `/api/mcp/v1`.
@@ -36,6 +37,7 @@ import {
   McpAuthError,
   type ResolvedGateway,
   type ResolvedMcpPrincipal,
+  type McpHumanPrincipal,
   type GatewayEmployee,
 } from '../lib/mcp-token.js';
 import { OWNER_LEFT_MESSAGE } from '../lib/agent-access-policy.js';
@@ -56,10 +58,9 @@ import { errorResult, type ToolContext, type ToolResult } from '../lib/mcp-tools
 import { roomToolRefusal } from '../lib/mcp-tools/room-writes.js';
 import { loadRoomReads, READ_TOOL_PLACES, REQUEST_HEADER, ROOM_READ_NOTICE, WRITE_TOOL_PLACES } from '../lib/mcp-tools/room-reads.js';
 import { guardStoppedRequestMcpCall } from '../lib/mcp-tools/stopped-request-guard.js';
-import { discoverPersonalInstalledTools, executePersonalInstalledTool } from '../lib/mcp-tools/installed-apps.js';
+import { executePersonalInstalledTool } from '../lib/mcp-tools/installed-apps.js';
 import {
   HUMAN_TOOLS,
-  buildHumanToolSchemas,
   humanToolChallengeScope,
   humanToolHasRequiredScope,
   humanToolScopeError,
@@ -798,11 +799,15 @@ async function dispatchTool(
   }
 }
 
-async function humanCatalog(scopes: string[], principal?: {kind:string;org_id:string;user_id:string;token_id:string}) {
-  const native = buildHumanToolSchemas(toolSchemas as unknown as Array<Record<string, unknown>>)
-    .filter(schema => humanToolHasRequiredScope(scopes, String(schema.name ?? '')));
-  const installed = principal ? await discoverPersonalInstalledTools({principal_kind:principal.kind,org_id:principal.org_id,user_id:principal.user_id,token_id:principal.token_id},[...Object.keys(HUMAN_TOOLS),...native.map(schema=>String(schema.name))]) : [];
-  return [...native,...installed];
+function humanContext(c: Context, principal: McpHumanPrincipal): HumanToolContext {
+  const { kind, ...identity } = principal;
+  return {
+    ...identity,
+    principal_kind: kind,
+    profile: parseMcpToolProfile(c.req.query('profile')),
+    // Private discovery needs the original, authenticated principal.
+    private_tools: principal.role === 'guest' ? [] : privateMcpCatalog(principal),
+  };
 }
 
 // This tool reports the management refusal as an MCP text error. Preserve
@@ -987,13 +992,9 @@ mcpServerV1Routes.post('/', async (c) => {
       if (!bearer) throw new McpAuthError(401, 'unauthorized', 'Missing bearer token');
       const principal = await resolveMcpPrincipal(bearer, () => clientKey(c));
       if (principal.kind === 'human' || principal.kind === 'oauth') {
-        const profile = parseMcpToolProfile(c.req.query('profile'));
-        const authorizedTools = [
-          ...await humanCatalog(principal.scopes, principal),
-          ...privateMcpCatalog(principal),
-        ];
+        const { available } = await humanCatalog(humanContext(c, principal));
         return {
-          tools: sortedCatalog(filterHumanCatalogByProfile(authorizedTools, profile)),
+          tools: sortedCatalog(available),
           ...(requestMetadata.era === 'modern'
             ? { ttlMs: 0, cacheScope: 'private' as const }
             : {}),
@@ -1048,16 +1049,7 @@ mcpServerV1Routes.post('/', async (c) => {
           );
         }
         const knownTool = Boolean(HUMAN_TOOLS[canonicalToolName]);
-        const result = await dispatchHumanTool(toolName, args, {
-          org_id: principal.org_id,
-          user_id: principal.user_id,
-          role: principal.role,
-          scopes: principal.scopes,
-          token_id: principal.token_id,
-          client_id: principal.client_id,
-          grant_id: principal.grant_id,
-          principal_kind: principal.kind,
-        });
+        const result = await dispatchHumanTool(toolName, args, humanContext(c, principal));
         await auditOAuth({
           orgId: principal.org_id,
           userId: principal.user_id,
@@ -1254,7 +1246,8 @@ mcpServerV1Routes.post('/tools/list', async (c) => {
   }
 
   if (principal.kind === 'human' || principal.kind === 'oauth') {
-    return c.json({ tools: sortedCatalog([...await humanCatalog(principal.scopes,principal), ...privateMcpCatalog(principal)]) });
+    const { available } = await humanCatalog(humanContext(c, principal));
+    return c.json({ tools: sortedCatalog(available) });
   }
 
   const resolved = principal as ResolvedGateway;
@@ -1327,16 +1320,7 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
         humanToolScopeError(canonicalToolName) ?? 'Missing MCP scope',
       );
     }
-    const result = await dispatchHumanTool(toolName, args, {
-      org_id: principal.org_id,
-      user_id: principal.user_id,
-      role: principal.role,
-      scopes: principal.scopes,
-      token_id: principal.token_id,
-      client_id: principal.client_id,
-      grant_id: principal.grant_id,
-      principal_kind: principal.kind,
-    });
+    const result = await dispatchHumanTool(toolName, args, humanContext(c, principal));
     await auditOAuth({
       orgId: principal.org_id,
       userId: principal.user_id,

@@ -767,21 +767,11 @@ export default function McpAccessPage() {
   }
 
   const endpointForConfig = diagnostics?.canonical_mcp_url || endpoint || '<deft-api-url>/api/mcp/v1';
-  const coreEndpointForConfig =
-    diagnostics?.focused_core_url ||
-    diagnostics?.profile_urls?.core ||
-    `${endpointForConfig}${endpointForConfig.includes('?') ? '&' : '?'}profile=core`;
-  const fullEndpointForConfig =
+  // Even read-only setup includes App records. Compact profiles omit those
+  // and wiki edits, so let the actual grant determine the setup catalog.
+  const setupEndpointForConfig =
     diagnostics?.profile_urls?.full ||
     `${endpointForConfig}${endpointForConfig.includes('?') ? '&' : '?'}profile=full`;
-  const needsFullSetupProfile =
-    accessPreset === 'apps' ||
-    accessPreset === 'operate' ||
-    selectedScopes.includes('read:apps') ||
-    selectedScopes.includes('invoke:apps') ||
-    selectedScopes.includes('approve:actions');
-  const setupProfile: 'core' | 'full' = needsFullSetupProfile ? 'full' : 'core';
-  const setupEndpointForConfig = setupProfile === 'full' ? fullEndpointForConfig : coreEndpointForConfig;
   const tokenForConfig = newToken ?? '<paste-token-here>';
 
   const selectedSnippet = useMemo(() => {
@@ -858,7 +848,7 @@ export default function McpAccessPage() {
       return {
         title: 'Claude Code CLI',
         detail: 'Run this in a terminal, then use /mcp in Claude Code to check the connection. Do not paste the token into a Claude chat.',
-        value: `claude mcp add --transport http --scope user --header "Authorization: Bearer ${tokenForConfig}" deft "${setupUrl}"`,
+        value: `claude mcp add --transport http --scope user deft "${setupUrl}" --header "Authorization: Bearer ${tokenForConfig}"`,
       };
     }
     return {
@@ -930,10 +920,8 @@ export default function McpAccessPage() {
         'Start a new chat and ask about your work. This connection does not answer @mentions in Deft.',
       ];
   const remoteSetupEndpointUrl = remote?.mcp_endpoint_url
-    ? `${remote.mcp_endpoint_url}${remote.mcp_endpoint_url.includes('?') ? '&' : '?'}profile=${setupProfile}`
-    : setupProfile === 'full'
-      ? diagnostics?.profile_urls?.full
-      : diagnostics?.focused_core_url;
+    ? `${remote.mcp_endpoint_url}${remote.mcp_endpoint_url.includes('?') ? '&' : '?'}profile=full`
+    : diagnostics ? setupEndpointForConfig : undefined;
   const claudeConnectorFields = [
     {
       label: 'Name',
@@ -1066,7 +1054,8 @@ export default function McpAccessPage() {
                   <p className="mt-1 text-sm" style={muted}>
                     These apps act as you. Ask for updates each time. A read-only connection cannot make changes.
                     To request write access, reconnect with the permissions you need if your account allows it.
-                    Document edits may become suggestions. Use Deft for chat corrections, uploads, meeting invitations
+                    Document edits may become suggestions. Drive uploads need the Full profile and workspace write access.
+                    Use Deft for chat corrections, meeting invitations
                     and room membership, or to change who can open an existing document.
                   </p>
                 </div>
@@ -1898,7 +1887,7 @@ export default function McpAccessPage() {
                   <dl className="grid gap-3 rounded-xl border p-4 text-xs sm:grid-cols-2" style={{ ...border, background: 'var(--surface-container-low)' }}>
                     <div className="sm:col-span-2 flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <dt className="font-medium">Focused core URL (default — everyday)</dt>
+                        <dt className="font-medium">Core profile URL (everyday tools)</dt>
                         <dd className="mt-1 break-all font-mono" style={muted}>{resolvedProfileUrls.core}</dd>
                       </div>
                       <CopyControl label="Core profile URL" value={resolvedProfileUrls.core} copied={copied} onCopy={copy} />
@@ -1912,7 +1901,7 @@ export default function McpAccessPage() {
                     </div>
                     <div className="sm:col-span-2 flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <dt className="font-medium">Full profile URL (approvals, Drive uploads, all granted tools)</dt>
+                        <dt className="font-medium">Full profile URL (setup default, all granted tools)</dt>
                         <dd className="mt-1 break-all font-mono" style={muted}>{resolvedProfileUrls.full}</dd>
                         <dd className="mt-1.5 space-y-1 text-xs" style={muted}>
                           <p>

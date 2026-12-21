@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
 import { REMOTE_MCP_READ_SCOPES, REMOTE_MCP_WRITE_SCOPES, REMOTE_MCP_SCOPES } from '../src/lib/oauth-mcp.js';
 
 const broad = [...REMOTE_MCP_READ_SCOPES, ...REMOTE_MCP_WRITE_SCOPES];
@@ -20,7 +23,7 @@ function fingerprint(text: string) {
 
 // Keep the HTTP handler, schema transforms, sorting and serialization real.
 // Supply only fixture identities, private availability and in-memory event sinks.
-test('personal and employee catalogs retain their wire order and capabilities', async t => {
+async function catalogRoutes(t: TestContext) {
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       const route = context.parentURL?.endsWith('/routes/mcp-server-v1.ts');
@@ -36,6 +39,8 @@ test('personal and employee catalogs retain their wire order and capabilities', 
         fixture = 'export const firstClassMcpAuthentication = principal => principal;';
       } else if (privateTools && specifier === './app-private-mcp-authority.js') {
         fixture = 'export const privateMcpEnabled = () => true;';
+      } else if (context.parentURL?.endsWith('/mcp-tools/installed-apps.ts') && specifier === '../app-installed-tool-discovery.js') {
+        fixture = "export const installedToolSchemas = async () => [{ name: 'installed_fixture' }];";
       }
       if (!fixture) return nextResolve(specifier, context);
       const real = new URL(specifier.replace(/\.js$/, '.ts'), context.parentURL).href;
@@ -45,6 +50,108 @@ test('personal and employee catalogs retain their wire order and capabilities', 
   });
   t.after(() => { hooks.deregister(); Reflect.deleteProperty(globalThis, 'catalogPrincipal'); });
   const { mcpServerV1Routes } = await import('../src/routes/mcp-server-v1.js');
+  return mcpServerV1Routes;
+}
+
+test('each setup choice exposes its promised tools through the suggested URL', async t => {
+  const routes = await catalogRoutes(t);
+  // Evaluate the guide's actual choices and URL selection without loading React or a browser.
+  const page = readFileSync(new URL('../../web/src/app/(app)/settings/mcp-access/page.tsx', import.meta.url), 'utf8');
+  const between = (start: string, end: string) => page.slice(page.indexOf(start), page.indexOf(end, page.indexOf(start)));
+  const source = [
+    between('const READ_SCOPES', 'type ClientId'),
+    between('const PRESETS:', 'const CONTEXT_PACKET_CARDS'),
+    'PRESETS.map(({ id: accessPreset, scopes: customScopes }) => {',
+    between('const selectedScopes =', 'const load ='),
+    between('const endpointForConfig =', 'const tokenForConfig ='),
+    'return { id: accessPreset, scopes: selectedScopes, url: setupEndpointForConfig }; })',
+  ].join('\n');
+  const choices: { id: string; scopes: string[]; url: string }[] = runInNewContext(
+    ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText,
+    { diagnostics: null, endpoint: 'https://example.test/api/mcp/v1', useMemo: (fn: () => unknown) => fn() },
+  );
+  const reads = ['document_get', 'memory_recall', 'wiki_search', 'task_get', 'messages_recent',
+    'calendar_list', 'module_record_get', 'module_record_query'];
+  const tasks = ['task_create', 'task_update', 'task_bulk_update', 'comment_on_task'];
+  const records = ['module_record_create', 'module_record_update', 'module_record_bulk_create'];
+  const collaborate = [...reads, ...tasks, ...records, 'send_message', 'wiki_upsert', 'memory_write'];
+  const promised: Record<string, string[]> = {
+    read: reads,
+    work: collaborate,
+    apps: ['task_get', ...tasks, ...records, 'module_record_get', 'module_record_archive',
+      'capability_list', 'app_binding_invoke', 'app_run_get'],
+    operate: [...collaborate, 'document_create', 'document_edit', 'note_archive', 'calendar_event_create',
+      'calendar_event_update', 'calendar_event_cancel', 'inbox_mark_read', 'approval_approve', 'approval_reject',
+      'project_create', 'project_update', 'agent_employee_update_state'],
+    custom: reads,
+  };
+  assert.deepEqual(Array.from(choices, choice => choice.id).sort(), Object.keys(promised).sort());
+  const missing: string[] = [];
+  for (const { id, scopes, url } of choices) {
+    Object.assign(globalThis, { catalogPrincipal: { org_id: 'org', user_id: 'user', role: 'admin', kind: 'oauth', scopes } });
+    const response = await routes.request('/' + new URL(url).search, {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer fixture' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    const { result } = await response.json() as { result: { tools: { name: string }[] } };
+    const names = new Set(result.tools.map(tool => tool.name));
+    for (const tool of promised[id]!) if (!names.has(tool)) missing.push(id + ': ' + tool);
+    if (id === 'read' || id === 'custom') assert.equal(names.has('wiki_upsert'), false);
+  }
+  assert.deepEqual(missing, []);
+});
+
+test('workspace capabilities track discovery, larger profiles and missing permissions on both transports', async t => {
+  const routes = await catalogRoutes(t);
+  const uploads = ['drive_upload_prepare', 'drive_upload_finalize'];
+  for (const [kind, role, scopes] of [
+    ['oauth', 'admin', broad], ['oauth', 'member', broad], ['human', 'member', ['read:workspace', 'read:wiki', 'write:wiki']],
+    ['oauth', 'guest', broad], ['human', 'member', ['read:workspace', 'read:app-private-resources']],
+  ] as const) {
+    Object.assign(globalThis, { catalogPrincipal: { org_id: 'org', user_id: 'user', token_id: 'fixture', kind, role, scopes } });
+    for (const legacy of [false, true]) {
+      for (const profile of ['core', 'work', 'full']) {
+        async function request(method: string, params = {}) {
+          const response = await routes.request((legacy ? '/' + method : '/') + '?profile=' + profile, {
+            method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer fixture' },
+            body: JSON.stringify(legacy ? params : { jsonrpc: '2.0', id: 1, method, params }),
+          });
+          assert.equal(response.status, 200);
+          const body = await response.json() as any;
+          return legacy ? body : body.result;
+        }
+        const list = await request('tools/list');
+        const names = list.tools.map((tool: { name: string }) => tool.name);
+        const call = await request('tools/call', { name: 'workspace_capabilities', arguments: {} });
+        const report = JSON.parse(call.content[0].text);
+        assert.deepEqual(report.available_tools, names, role + ' ' + profile);
+        assert.equal(report.profile, profile);
+        assert.doesNotMatch(report.ui_only.join(' '), /upload/i);
+        assert.equal(names.includes('agent_employee_update_state'), role === 'admin' && profile === 'full');
+        assert.equal(names.includes('installed_fixture'), kind === 'human' && profile === 'full');
+        assert.equal(names.includes('app_private_resource_read'), profile === 'full' && scopes.some(s => s === 'read:app-private-resources'));
+        if (role === 'guest') {
+          for (const tool of ['memory_write', 'project_create', 'module_record_get', 'capability_list']) {
+            assert.ok(!names.includes(tool) && !(tool in report.requires_permission));
+          }
+        }
+        if (profile === 'core') assert.ok(report.additional_tools_by_profile.work.includes('drive_list'));
+        for (const tool of uploads) {
+          const granted = scopes.some(s => s === 'write:workspace');
+          assert.equal(names.includes(tool), granted && profile === 'full');
+          assert.equal(report.additional_tools_by_profile.full?.includes(tool) ?? false, granted && profile !== 'full');
+          if (!granted) assert.match(report.requires_permission[tool], /write:workspace/);
+        }
+        if (scopes.some(s => s === 'write:wiki') && profile !== 'full') {
+          assert.ok(report.additional_tools_by_profile.full.includes('wiki_upsert'));
+        }
+      }
+    }
+  }
+});
+
+test('personal and employee catalogs retain their wire order and report only listed capabilities', async t => {
+  const mcpServerV1Routes = await catalogRoutes(t);
   const human = await import('../src/lib/mcp-tools/human.js');
   const { toolSchemas } = await import('../src/lib/mcp-tools/index.js');
   const employee = JSON.stringify(toolSchemas);
@@ -84,6 +191,10 @@ test('personal and employee catalogs retain their wire order and capabilities', 
     const capabilities = await rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } });
     const workspace = names.includes('workspace_capabilities') && name !== 'employee'
       ? await rpc('tools/call', { name: 'workspace_capabilities', arguments: {} }) : null;
+    if (workspace) {
+      const report = JSON.parse(JSON.parse(workspace).result.content[0].text);
+      assert.deepEqual(report.available_tools, names, name);
+    }
     snapshot[name] = [names.length, ...fingerprint(list), ...fingerprint(JSON.stringify(JSON.parse(capabilities).result.capabilities)),
       ...(workspace ? fingerprint(workspace) : [])];
   }
@@ -103,13 +214,13 @@ test('personal and employee catalogs retain their wire order and capabilities', 
     [...HUMAN_READ_TOOLS], [...HUMAN_WRITE_TOOLS], responses, human.buildHumanToolSchemas([]), employee]));
   // Count, list bytes/hash, initialize capabilities bytes/hash, then workspace result bytes/hash when listed.
   assert.deepEqual(snapshot, {
-    member: [99, 81779, '9be750cd9ef72ca8cd26a76c5e172058a26f53cc7ea2448e9ba62a8882685361', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3094, '2c2c3b341d702ad6edd6c15b91bca1ef36bffabbdba88434b603a21f0dda9a43'],
-    admin: [99, 81779, '9be750cd9ef72ca8cd26a76c5e172058a26f53cc7ea2448e9ba62a8882685361', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3125, 'ffc2f028b05760c512c494cdc462dfaf52555934c9789915cfffa57a3a9d7f03'],
-    guest: [59, 35964, '15350d0b98e524f787e8d1e69d6fd29c7b1b80c1bb48e51ed93bded1fcc91159', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 2116, 'fa3452770b24fced2a712fadeba207b3fc5ae6cca5aaf15bea80d19de0412a60'],
+    member: [98, 81175, '4b249fe28a847114fba870c3f928470d132f232b52dcbb6977ca8bc2be8cb8b2', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3859, '4c597a97d57528590889393a03f475fa6c68199373025b1db7551d0604ad342b'],
+    admin: [99, 81779, '9be750cd9ef72ca8cd26a76c5e172058a26f53cc7ea2448e9ba62a8882685361', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3890, '30d780fa9a89615ec5543b2a112e451393637e183615be135564df891468ca20'],
+    guest: [51, 28377, '48a53f9219f0ea3b00800d525de398a53ab026b3867b1b7e1a263cacd56cdb04', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 4004, '19028d4f261266e638bd940d405a61884b7b7783f362bde5882fd14980397ea1'],
     tasks: [16, 12904, '228f103874b56afc46cc4503f548f390c5f1d118e82f1dce00f94f06e6ab164d', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019'],
     employee: [82, 79533, 'c78f087912f905f6fc8e5a38f3ae70e36ac9df9a52d9159f785c3b3efd96afbc', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019'],
-    apps: [108, 90339, 'e909f3c3daa2d43306f639a7a0c0a9a984f2877566c76141fa9a9aaf4257246b', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3357, '47ecce23fb8828d643b499cd9b6fcb51940f8f80e21eb46a4373d0dd9003cb57'],
-    private: [34, 17896, '82b6b6f46f2511e16982144e544328f2cee5141d4aa4219f9e9aa67e39404838', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 1502, '89482ea41483180972b427d7bfd2f73531d003e13a703aae7ed53e7b715afff3'],
+    apps: [107, 89735, '61579717abd919a8e8065fd9ecc3784389be1b7a626b4560c8a62f16088b91f7', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3514, '725a7dd9f7d4245400bd03f0f427cafa6b290ece41a38dfd3c987e550ee0bb52'],
+    private: [34, 17896, '82b6b6f46f2511e16982144e544328f2cee5141d4aa4219f9e9aa67e39404838', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 6364, '48c6bae9ad35bfc3bc58ea20b82766cf086914131a71c34642540764e1acbc0a'],
     legacy: [144544, '71dff394dc5f55b4ac59a5adba533a1ab2770b05e382f4e18c86c3dd96803f21'],
   });
 });
