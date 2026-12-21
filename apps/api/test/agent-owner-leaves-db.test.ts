@@ -699,7 +699,7 @@ async function waitForBlocked(tx: Pick<typeof db, 'execute'>, count = 1) {
   assert.fail('the competing transaction did not reach the lock');
 }
 
-test('removal locks a request before the employee even when nobody has picked it up', async () => {
+test('removal holds the employee while waiting for an unclaimed request, in the same order as pickup and acknowledgement', async () => {
   const person = await ws.person('Leaving');
   const agent = await ws.agent('Jay', person);
   const id = randomUUID(), room = await ws.room('private', [person, agent.userId]);
@@ -711,10 +711,18 @@ test('removal locks a request before the employee even when nobody has picked it
     await tx.execute(sql`SELECT id FROM agent_channel_events WHERE id = ${id} FOR UPDATE`);
     removal = as(maya, 'DELETE', `/api/members/${person}`, {});
     await waitForBlocked(tx);
-    return (await tx.execute(sql`SELECT id FROM agent_employees WHERE id = ${agent.id} FOR UPDATE SKIP LOCKED`)).rows.length;
+    // A key-share lock alone would let this probe through. Removal must
+    // already hold the employee for update before it waits for the event.
+    return (await tx.execute(sql`SELECT id FROM agent_employees WHERE org_id = ${ws.orgId}
+      AND id = ${agent.id} FOR NO KEY UPDATE SKIP LOCKED`)).rows;
   });
   await ok(removal);
-  assert.equal(unlocked, 1);
+  assert.deepEqual(unlocked, []);
+  assert.equal(await isActive(agent), false);
+  assert.deepEqual(await one(sql`SELECT status, work_outcome, outcome_detail, error FROM agent_channel_events
+    WHERE org_id = ${ws.orgId} AND agent_employee_id = ${agent.id} AND id = ${id}`), {
+    status: 'cancelled', work_outcome: 'cancelled', outcome_detail: 'Stopped because access changed', error: ASKER_LOST_ACCESS_REASON,
+  });
 });
 
 test('a pick-up and acknowledgement can finish while removal waits on the account', async () => {
@@ -856,23 +864,40 @@ test('takeover closes the whole queue, including webhooks and work in retained r
   const path = `/api/agent-employees/${agent.id}`;
   const room = await ws.room('private', [maya, agent.userId, owner]);
   const message = await ws.say(room, owner);
-  const request = randomUUID(), hook = randomUUID(), assignment = randomUUID();
+  const request = randomUUID(), hook = randomUUID(), assignment = randomUUID(), legacy = randomUUID();
+  const olderMessage = await ws.say(room, owner, 'Older request');
   const task = await ws.task(owner, { assigneeId: agent.userId });
   await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, idempotency_key, status) VALUES
     (${request}, ${ws.orgId}, ${agent.id}, 'message.created', 'message', ${message}, ${room}, ${owner}, ${request}, 'running'),
     (${hook}, ${ws.orgId}, ${agent.id}, 'webhook', 'webhook', ${hook}, null, null, ${hook}, 'pending'),
+    (${legacy}, ${ws.orgId}, ${agent.id}, 'message.created', 'message', ${olderMessage}, ${room}, null, ${legacy}, 'pending'),
     (${assignment}, ${ws.orgId}, ${agent.id}, 'task.assigned', 'task', ${task}, null, ${owner}, ${assignment}, 'approval_pending')`);
   await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, source, action, params, approval_tier, approval_status, channel_event_id) VALUES
     (${randomUUID()}, ${ws.orgId}, ${owner}, ${agent.id}, 'mcp', 'message_post', '{}', 'full', 'pending', ${request}),
     (${randomUUID()}, ${ws.orgId}, ${owner}, ${agent.id}, 'mcp', 'task_assigned', '{}', 'full', 'pending', ${assignment})`);
   await db.execute(sql`UPDATE org_members SET is_active = false WHERE org_id = ${ws.orgId} AND user_id = ${person}`);
   await ok(as(maya, 'POST', `${path}/take-over`));
-  assert.equal((await rowsOf(sql`SELECT id FROM agent_channel_events WHERE agent_employee_id = ${agent.id} AND status = 'cancelled'
-    AND outcome_detail = 'Stopped because access changed'`)).length, 3);
+  const closed = await rowsOf<{ id: string }>(sql`SELECT id, status, work_outcome, outcome_detail, error,
+    completed_at IS NOT NULL AS finished, outcome_at IS NOT NULL AS recorded
+    FROM agent_channel_events WHERE org_id = ${ws.orgId} AND agent_employee_id = ${agent.id}
+    AND id IN (${request}, ${hook}, ${assignment}, ${legacy})`);
+  assert.deepEqual(closed.map(row => row.id).sort(), [request, hook, assignment, legacy].sort());
+  for (const row of closed) {
+    // A webhook has no asker by design. Only the old human request whose
+    // asker is missing must close without a visible reason.
+    assert.deepEqual(row, {
+      id: row.id, status: 'cancelled', work_outcome: 'cancelled', finished: true, recorded: true,
+      outcome_detail: row.id === legacy ? null : 'Stopped because access changed',
+      error: row.id === legacy ? null : ASKER_LOST_ACCESS_REASON,
+    });
+  }
   assert.equal((await rowsOf(sql`SELECT id FROM agent_actions WHERE agent_employee_id = ${agent.id} AND approval_status = 'expired'`)).length, 2);
   assert.equal((await rowsOf(sql`SELECT id FROM notifications WHERE user_id = ${owner} AND metadata->>'agent_employee_id' = ${agent.id}
     AND metadata->>'subtype' = 'agent_request_stopped'`)).length, 1);
-  assert.equal((await as(maya, 'POST', `${path}/channel-events/${hook}/retry`)).status, 409);
+  const retry = await as(maya, 'POST', `${path}/channel-events/${hook}/retry`);
+  assert.equal(retry.status, 409);
+  assert.equal(retry.body.code, 'STOPPED_REQUEST');
+  assert.equal((await as(maya, 'POST', `${path}/channel-events/${legacy}/retry`)).status, 409);
   assert.deepEqual(await one(sql`SELECT assignee_id FROM tasks WHERE id = ${task}`), { assignee_id: (await ok(as(maya, 'GET', path))).user_id });
 });
 
