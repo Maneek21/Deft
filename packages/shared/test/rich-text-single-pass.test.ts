@@ -50,3 +50,14 @@ test('htmlToText reads repeated unfinished openings in one pass (4x input takes 
     assert.ok(large <= 8 * small, `${JSON.stringify(piece)}: scan work grew from ${small} to ${large}`);
   }
 });
+
+test('previews preserve nested type arguments without treating unfinished markup as types', () => {
+  const preview = (value: string) => htmlToText(value, { keepTypeArguments: true });
+  const types = 'Array<string> and Map<K, Set<V>> and Promise<Array<Set<number>>>';
+  assert.equal(preview(types), types);
+  const pairs = 'Pair<Array<T>, U> and Map<Set<number>, Set<string>>';
+  assert.equal(preview(pairs), pairs);
+  assert.equal(preview('word<unfinished <strong>formatted</strong>'), 'wordformatted');
+  assert.equal(preview('word<unfinished<em>formatted</em>'), 'wordformatted');
+  assert.equal(preview('word<unfinished<number>'), 'word');
+});
