@@ -875,7 +875,8 @@ describe('BYOA Single-Employee Thread Follow-Up', () => {
           `<@${QA_USER_ID}|QA> summarize`,
           '@defty summarize',
         ]) {
-          const suppressed = await resolveAgentEmployeeMessageTargets({
+          // `absent` names an agent that is not here; it only decides what the sender is told.
+          const { absent: _absent, ...suppressed } = await resolveAgentEmployeeMessageTargets({
             orgId: ORG_ID,
             spaceId: SPACE_ID,
             actorUserId: HUMAN_ALICE_ID,

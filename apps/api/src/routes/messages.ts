@@ -18,7 +18,7 @@ import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canReadSpace, requireSpaceMembership, unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
 import { enqueueChatObservation } from '../lib/chat-observation.js';
 import { createNotificationIfAllowed, createNotificationsIfAllowed } from '../lib/notification-policy.js';
-import { agentAccessNotice } from '../lib/agent-access-hint.js';
+import { agentAccessNotice, agentsNotInRoom } from '../lib/agent-access-hint.js';
 import { enqueueAgentEmployeeMessageJobs, resolveAgentEmployeeMessageTargets } from '../lib/dispatch-agent-message.js';
 import { enqueueDeftyWake, finishDeftyWake, type DeftyWakeOutcome, normalizeChatMentions, planDeftyWake, resolveMentionedUserIds } from '../lib/defty-wake.js';
 import { emitMessageToSpaceViewers, projectMessagesForViewer } from '../lib/agent-message-run-details.js';
@@ -622,7 +622,10 @@ messageRoutes.post('/:spaceId', async (c) => {
 
     // Only the sender reads this: it is in the answer to them, never in the message or its live event.
     const accessNotice = await agentAccessNotice(user.org_id, user.id, employeeWakeTargets.refusedUserIds ?? []);
-    const answer = accessNotice ? { ...messageWithUser, agent_access_notice: accessNotice } : messageWithUser;
+    const notInRoom = await agentsNotInRoom(user.org_id, user.id, employeeWakeTargets.absent);
+    const answer = {
+      ...messageWithUser, ...(accessNotice ? { agent_access_notice: accessNotice } : {}), ...(notInRoom.length > 0 ? { agents_not_in_room: notInRoom } : {}),
+    };
 
     if (replayed) return c.json(answer, 201);
 

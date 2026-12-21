@@ -10,7 +10,7 @@ import { formatChatInline } from '@/lib/chat-links';
 import { Fragment, useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
-import { agentAccessNotice } from '@/lib/agent-access';
+import { agentAccessNotice, sayAgentsNotInRoom } from '@/lib/agent-access';
 import { tryChatWrite } from '@/lib/chat-write';
 import { runThreadSlashCommand, THREAD_SLASH_COMMANDS } from '@/lib/quick-actions';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
@@ -682,6 +682,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     intent.acknowledgeSuccess(intentKey);
     const accessLine = agentAccessNotice(createdReply);
     if (accessLine) toast({ message: accessLine, tone: 'error' });
+    sayAgentsNotInRoom(createdReply, spaceId, toast);
     if (activeMessageIdRef.current !== requestMessageId) return;
     const sentFileIds = new Set(pendingFilesToSend.map((file) => file.id));
     setPendingFiles((current) => current.filter((file) => !sentFileIds.has(file.id)));

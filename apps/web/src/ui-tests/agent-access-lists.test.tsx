@@ -16,7 +16,7 @@ const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const { Window } = createRequire(path.join(web, '../../packages/doc-schema/package.json'))('happy-dom');
 
 const ASK = 'Ask Dana for access';
-const KEYS = ['window', 'document', 'HTMLElement', 'Element', 'Node', 'KeyboardEvent', 'localStorage', 'requestAnimationFrame', 'cancelAnimationFrame', 'IS_REACT_ACT_ENVIRONMENT'] as const;
+const KEYS = ['window', 'document', 'HTMLElement', 'Element', 'Node', 'KeyboardEvent', 'localStorage', 'requestAnimationFrame', 'cancelAnimationFrame', 'IS_REACT_ACT_ENVIRONMENT', 'CustomEvent'] as const;
 const saved = new Map<string, PropertyDescriptor | undefined>();
 let win: any;
 
@@ -25,7 +25,7 @@ before(() => {
   const values: Record<string, unknown> = {
     window: win, document: win.document, HTMLElement: win.HTMLElement, Element: win.Element, Node: win.Node, KeyboardEvent: win.KeyboardEvent,
     localStorage: win.localStorage, requestAnimationFrame: win.requestAnimationFrame.bind(win), cancelAnimationFrame: win.cancelAnimationFrame.bind(win),
-    IS_REACT_ACT_ENVIRONMENT: true,
+    IS_REACT_ACT_ENVIRONMENT: true, CustomEvent: win.CustomEvent,
   };
   for (const key of KEYS) {
     saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
@@ -172,4 +172,35 @@ test('the line for the sender is read from the answer to what they sent', async 
   const { agentAccessNotice } = await import('@/lib/agent-access');
   assert.equal(agentAccessNotice({ id: 'm1', agent_access_notice: 'Robin won’t respond. Ask Dana for access.' }), 'Robin won’t respond. Ask Dana for access.');
   for (const answer of [null, {}, { agent_access_notice: '' }, { agent_access_notice: 4 }]) assert.equal(agentAccessNotice(answer), null);
+});
+
+test('an agent that is not in the room is marked in the list, and can still be picked', async () => {
+  const { NativeMentionPopup } = await import('@/components/editor/native-mention-popup');
+  const picked: string[] = [];
+  const items = [item('ember', 'Ember', { not_in_room: true, description: 'Research' })];
+  await mounted(createElement(NativeMentionPopup, { items, command: (chosen) => picked.push(chosen.label!) }), async (host, act) => {
+    const option = host.querySelector<HTMLButtonElement>('[role="option"]')!;
+    assert.match(option.textContent!, /Ember.*Not in this room/);
+    assert.equal(option.getAttribute('aria-disabled'), null);
+    await act(() => option.click());
+    assert.deepEqual(picked, ['Ember']);
+  });
+});
+
+test('the sender reads that an agent is not in the room, with "Add to room" only where they may add it', async () => {
+  const { sayAgentsNotInRoom, onAddAgentToRoom } = await import('@/lib/agent-access');
+  const said: Array<{ message: string; action?: { label: string; run: () => Promise<void> } }> = [];
+  const line = (can_add: boolean) => ({ agents_not_in_room: [{ user_id: 'ember', message: 'Ember isn’t in this room, so it can’t see your message.', can_add }] });
+  sayAgentsNotInRoom(line(true), 'room-1', (toast) => said.push(toast));
+  sayAgentsNotInRoom(line(false), 'room-1', (toast) => said.push(toast));
+  for (const answer of [null, {}, { agents_not_in_room: 'no' }, { agents_not_in_room: [{}] }]) sayAgentsNotInRoom(answer, 'room-1', (toast) => said.push(toast));
+  assert.deepEqual(said.map((toast) => [toast.message, toast.action?.label]), [
+    ['Ember isn’t in this room, so it can’t see your message.', 'Add to room'], ['Ember isn’t in this room, so it can’t see your message.', undefined],
+  ]);
+
+  const asked: string[] = [];
+  const stop = [onAddAgentToRoom('room-1', (id) => asked.push(`1:${id}`)), onAddAgentToRoom('room-2', (id) => asked.push(`2:${id}`))];
+  await said[0]!.action!.run();
+  assert.deepEqual(asked, ['1:ember'], 'only that room asks about adding it');
+  stop.forEach((end) => end());
 });

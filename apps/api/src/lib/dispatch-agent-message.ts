@@ -22,6 +22,8 @@ export type AgentEmployeeMessageTargets = {
   followed?: boolean;
   /** The users of the employees the post is for but its author may not use: they are not woken, and the author is told (agent-access-hint.ts). */
   refusedUserIds?: string[];
+  /** The users of the employees the post is for that are not in its room and so cannot see it: not woken either, and the author is told. */
+  absent?: { userIds: string[]; canAdd: boolean };
 };
 
 export type TargetParams = {
@@ -106,15 +108,22 @@ export async function resolveAgentEmployeeMessageTargets(params: TargetParams): 
       ));
     const allowedIds: string[] = [];
     const refusedUserIds: string[] = [];
+    const absentUserIds: string[] = [];
     for (const employee of employees) {
       if (!targetUserIds.has(employee.user_id)) continue;
       if (!(await canActorInvokeEmployee(params.orgId, employee, params.actorUserId))) {
         refusedUserIds.push(employee.user_id);
       } else if (!accessibleUserIds || accessibleUserIds.has(employee.user_id)) {
         allowedIds.push(employee.id);
+      } else {
+        absentUserIds.push(employee.user_id);
       }
     }
-    return { employeeIds: allowedIds, isDirect, followed: false, ...(refusedUserIds.length > 0 ? { refusedUserIds } : {}) };
+    return {
+      employeeIds: allowedIds, isDirect, followed: false, ...(refusedUserIds.length > 0 ? { refusedUserIds } : {}),
+      // Any member of a private room may add someone to it; a direct message is between the people in it.
+      ...(absentUserIds.length > 0 ? { absent: { userIds: absentUserIds, canAdd: space.type === 'private' } } : {}),
+    };
   }
 
   // 3) Implicit single-employee thread follow-up for unaddressed thread replies.

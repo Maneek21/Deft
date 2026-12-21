@@ -61,6 +61,30 @@ export async function agentAccessNotice(orgId: string, senderId: string, agentUs
   }
 }
 
+export type AgentNotInRoom = { user_id: string; message: string; can_add: boolean };
+
+/**
+ * For the sender alone, about each agent they mentioned that is not in the
+ * room: it cannot see the message, and whether they may add it. An agent is
+ * never added for them. Never throws: what they sent stands.
+ */
+export async function agentsNotInRoom(
+  orgId: string, senderId: string, absent: { userIds: readonly string[]; canAdd: boolean } | undefined,
+): Promise<AgentNotInRoom[]> {
+  if (!absent || absent.userIds.length === 0) return [];
+  try {
+    const viewer = await peopleViewer(orgId, senderId);
+    const agents = await db.select({ user_id: users.id, name: users.name }).from(users)
+      .where(and(inArray(users.id, [...absent.userIds]), personVisibleSql(viewer, users.id))).orderBy(users.name);
+    return agents.map(({ user_id, name }) => ({
+      user_id, message: `${name} isn’t in this ${absent.canAdd ? 'room' : 'conversation'}, so it can’t see your message.`, can_add: absent.canAdd,
+    }));
+  } catch {
+    console.error('[agent-access-hint] could not say which agents are not in the room');
+    return [];
+  }
+}
+
 export type TaskDispatchNotice = { queued: false; reason: string; message: string };
 
 /**
