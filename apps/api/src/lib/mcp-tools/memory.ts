@@ -18,7 +18,6 @@ import {
   spaces,
   tasks,
   wikiPages,
-  wikiMemorySyncs,
 } from '@deft/db/schema';
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
@@ -635,17 +634,6 @@ export async function memoryWrite(
   // scope promotion to org with approval.
   const digest = memoryDigest(args);
   const idempotencyKey = args.idempotency_key.trim();
-  if (ctx.replayOnly) {
-    // Reusing a sync key with different content would update the page.
-    const [page] = await db.select({ page_id: wikiPages.id, slug: wikiPages.slug, version: wikiPages.version })
-      .from(wikiMemorySyncs).innerJoin(wikiPages, and(
-        eq(wikiPages.id, wikiMemorySyncs.page_id), eq(wikiPages.org_id, ctx.org_id), eq(wikiPages.is_deleted, false),
-      )).where(and(
-        eq(wikiMemorySyncs.org_id, ctx.org_id), eq(wikiMemorySyncs.agent_employee_id, ctx.employee_id),
-        eq(wikiMemorySyncs.idempotency_key, idempotencyKey), eq(wikiMemorySyncs.content_digest, digest),
-      )).limit(1);
-    return page ? textResult({ ...page, content_digest: digest, replayed: true, updated: false }) : errorResult(ctx.replayOnly);
-  }
   const baseSlug = slugify(args.title);
   const suffix = idempotencyKey
     ? createHash('sha256').update(`${ctx.employee_id}:${idempotencyKey}`).digest('hex').slice(0, 8)
@@ -679,6 +667,8 @@ export async function memoryWrite(
           FOR UPDATE OF s, p
         `);
         const existing = queryRows(existingRows)[0];
+        // Reusing a sync key with different content would update the page.
+        if (ctx.replayOnly && existing?.content_digest !== digest) return null;
         if (existing) {
           if (existing.is_deleted) throw new Error('memory_write: canonical page was deleted; human review is required');
           if (existing.content_digest === digest) {
@@ -773,8 +763,9 @@ export async function memoryWrite(
       return { id, slug: first.slug, version: first.version, replayed: false, updated: false };
     });
 
-    // Update search_vector so memory_recall can find this page immediately.
-    await db.execute(sql`
+    if (!result) return errorResult(ctx.replayOnly!);
+    // A stopped agent's exact retry must not even update the search index.
+    if (!ctx.replayOnly) await db.execute(sql`
       UPDATE wiki_pages SET search_vector =
         setweight(to_tsvector('english', COALESCE(title, '')), 'A') ||
         setweight(to_tsvector('english', COALESCE(summary, '')), 'B') ||
