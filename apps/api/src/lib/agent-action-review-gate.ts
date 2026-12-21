@@ -1,6 +1,7 @@
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { agentActionApprovers, agentActions, orgMembers } from '@deft/db/schema';
 import { db } from './db.js';
+import type { SourcePurpose } from './agent-channel-authority.js';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
 import { actionRequesterIdSql, actionReviewerSql } from './agent-action-requester.js';
 import { canonicalDeftyActionSql, moduleRoleAudienceSql, sourceMessageRoomSql, visibleAgentActionSourceSql } from './module-action-visibility.js';
@@ -87,10 +88,13 @@ export async function readReviewGateScope(
  * them). For the actions it owns, the approval resolver adds its own
  * reviewer rule on top (see `viewerReviewAuthority`).
  */
-export function reviewableActionSql(user: { id: UserRef; org_id: UserRef; role?: string }, scope = EVERY_REVIEW_GATE_ACTION, knownRequester?: SQL) {
+export function reviewableActionSql(
+  user: { id: UserRef; org_id: UserRef; role?: string }, scope = EVERY_REVIEW_GATE_ACTION,
+  knownRequester?: SQL, purpose: SourcePurpose = 'review',
+) {
   return and(
     sql`${agentActions.org_id} = ${user.org_id}`,
-    reviewGateSql(user.id, (requester) => moduleRoleAudienceSql(user.role, { userId: user.id, orgId: user.org_id, requester }), scope, knownRequester),
+    reviewGateSql(user.id, (requester) => moduleRoleAudienceSql(user.role, { userId: user.id, orgId: user.org_id, requester }), scope, knownRequester, purpose),
   )!;
 }
 
@@ -110,7 +114,7 @@ export function reviewsActionSql(userId: UserRef, scope = EVERY_REVIEW_GATE_ACTI
 export function assigneeRoomSql(userId: SQL): SQL {
   return and(
     visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` }),
-    visibleAgentActionSourceSql({ userId }),
+    visibleAgentActionSourceSql({ userId, purpose: 'review' }),
     sourceMessageRoomSql(userId),
   )!;
 }
@@ -143,13 +147,16 @@ export function assigneeRoomSql(userId: SQL): SQL {
  * A positive filter, like the rule it replaces: it may be false where that
  * rule was NULL, so never negate it.
  */
-function reviewGateSql(userId: UserRef, audience: (requester: SQL) => SQL, scope: ReviewGateScope, knownRequester?: SQL): SQL {
+function reviewGateSql(
+  userId: UserRef, audience: (requester: SQL) => SQL, scope: ReviewGateScope, knownRequester?: SQL,
+  purpose: SourcePurpose = 'review',
+): SQL {
   const reader = sql.raw('gate_reader.user_id');
   const requester = sql.raw('gate_requester.id');
   const reviews = and(
     actionReviewerSql(reader, undefined, requester),
     scope.captures ? visibleCaptureActionSql({ id: reader, org_id: sql`${agentActions.org_id}` }) : undefined,
-    scope.employeeActions ? visibleAgentActionSourceSql({ userId: reader, requester, noChannelEvents: scope.noChannelEvents }) : undefined,
+    scope.employeeActions ? visibleAgentActionSourceSql({ userId: reader, requester, noChannelEvents: scope.noChannelEvents, purpose }) : undefined,
     sourceMessageRoomSql(reader, 'reviewer'),
   )!;
   const excluded = [

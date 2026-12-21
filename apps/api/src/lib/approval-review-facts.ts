@@ -13,11 +13,13 @@ import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import { agentActions, agentEmployees, mcpConnections, projects, tasks, users } from '@deft/db/schema';
 import { documents, drives } from '@deft/db/documents';
 import { db } from './db.js';
+import { agentOwnerLeftSql } from './agent-management.js';
+import { postingOnlyColumnSql } from './agent-posting-only.js';
 import { authorizeNativeActionTarget, memberSpaces } from './agent-action-visibility.js';
 import { loadActionRequesterIds, requesterActionColumns } from './agent-action-requester.js';
 import { parseProjectTaskIdentifier } from './agent-actions.js';
 import { TOOL_APPROVAL_TIERS, isDestructiveAction, wasHeldAsDestructive, type ToolAnnotations } from './agent-approval.js';
-import { DEFTY_EMAIL, isCanonicalDeftyEmployee } from './defty-identity.js';
+import { canonicalDeftyEmployeeCondition, DEFTY_EMAIL, isCanonicalDeftyEmployee } from './defty-identity.js';
 import { visibleDocumentCondition, visibleDriveCondition } from './document-access-sql.js';
 import { documentTextHiddenFrom, noteToWikiParamsWithoutTitle } from './document-draft-params.js';
 import { EXTERNAL_DECISION_ACTION } from './external-decisions.js';
@@ -53,6 +55,7 @@ export type ApprovalReviewFacts = {
   /** Null when the action posts, sends and creates nothing, or when its content is hidden from this reader. */
   target: ApprovalTarget | null;
   proposer: ApprovalProposer;
+  employee_state?: 'paused' | 'stopped' | 'removed' | 'owner_left' | 'posting_only';
   /**
    * Who asked for it, for the line "Only Nadia can read this draft." The one
    * rule of who asked (lib/agent-action-requester.ts), so also for a task Defty
@@ -145,6 +148,19 @@ type EmployeeIdentity = { slug?: string | null; runtime_kind?: string | null; is
  */
 export function proposerWithoutEmployee(source: string | null): 'defty' | 'unknown' {
   return source !== null && DEFTY_ACTION_SOURCES.includes(source) ? 'defty' : 'unknown';
+}
+
+/** A label for a pending proposal, never permission to run the action. */
+export function approvalEmployeeStateSql(orgId: string) {
+  return sql<ApprovalReviewFacts['employee_state'] | null>`CASE
+    WHEN ${agentActions.approval_status} <> 'pending' OR ${agentActions.agent_employee_id} IS NULL THEN NULL
+    WHEN ${canonicalDeftyEmployeeCondition()} THEN NULL
+    WHEN ${agentEmployees.is_deleted} THEN 'removed'
+    WHEN NOT ${agentEmployees.is_active} AND ${agentOwnerLeftSql(orgId)} THEN 'owner_left'
+    WHEN ${agentEmployees.unhealthy} THEN 'stopped'
+    WHEN NOT ${agentEmployees.is_active} THEN 'paused'
+    WHEN ${postingOnlyColumnSql(sql`${agentEmployees.disabled_tools}`)} THEN 'posting_only'
+  END`;
 }
 
 /** Who proposed the action, as far as the row proves it. */
@@ -350,6 +366,7 @@ export async function approvalReviewFacts(viewer: Viewer, actionIds: readonly st
     mcp_connection_id: agentActions.mcp_connection_id,
     employee: { slug: agentEmployees.slug, runtime_kind: agentEmployees.runtime_kind, is_byoa: agentEmployees.is_byoa },
     employee_user_id: agentEmployees.user_id,
+    employee_state: approvalEmployeeStateSql(viewer.org_id),
     content_visible: actionContentVisibleSql(viewer.role, { userId: viewer.id, orgId: viewer.org_id }),
   })
     .from(agentActions)
@@ -374,6 +391,7 @@ export async function approvalReviewFacts(viewer: Viewer, actionIds: readonly st
       || (row.action === 'comment_on_document' && !openDocuments.has(commentedOn(row) ?? '')),
     target: targets.get(row.id) ?? null,
     proposer: approvalProposer(row),
+    ...(row.employee_state && approvalProposer(row) === 'employee' ? { employee_state: row.employee_state } : {}),
     requested_by_name: askers.get(asker(row) ?? '') ?? null,
     requested_by_viewer: asker(row) === viewer.id,
     ...(row.action === EXTERNAL_DECISION_ACTION ? {

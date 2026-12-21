@@ -68,6 +68,14 @@ const RUNS_OUTSIDE = 'This runs in a connected tool. Deft cannot undo it.';
 /** Verbs that take something away, so the box that asks has a red button. */
 const TAKES_AWAY = /^(?:remove|delete|archive|cancel|unlink|revoke|clear|void|refund)\b/i;
 
+const EMPLOYEE_STATE_LABEL = {
+  paused: 'This agent is paused.',
+  stopped: 'This agent was stopped.',
+  owner_left: "This agent's owner has left.",
+  removed: 'This agent was removed.',
+  posting_only: 'This agent can only post messages.',
+};
+
 export type AgentAction = {
   id: string;
   action: string;
@@ -82,6 +90,7 @@ export type AgentAction = {
   approval_tier?: 'auto' | 'quick' | 'full' | string | null;
   source?: string | null;
   employee_name?: string | null;
+  employee_state?: keyof typeof EMPLOYEE_STATE_LABEL | null;
   proposer?: 'user' | 'employee' | 'defty' | 'unknown' | string | null;
   /** What the thing is like now, when the server keeps it for a change. */
   before_state?: unknown;
@@ -999,6 +1008,9 @@ export function AgentActionCard({
           <p className="mt-0.5 break-words text-[12px] leading-4 [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
             {time}{time && audience ? ', ' : ''}{audience}
           </p>
+        )}
+        {resolvedStatus === 'pending' && action.employee_state && (
+          <p className="mt-1 text-[12px] font-medium leading-4">{EMPLOYEE_STATE_LABEL[action.employee_state]}</p>
         )}
       </header>
 

@@ -4,7 +4,7 @@ import { actionRequesterIdSql } from './agent-action-requester.js';
 import { PERSONAL_PROGRAM_CAPABILITY } from './agent-personal-program.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { postingOnlyColumnSql, postingOnlySpaceRuleSql } from './agent-posting-only.js';
-import { visibleDocumentIdSql } from './document-access-sql.js';
+import { visibleDocumentIdSql, visibleDocumentProposalSourceSql } from './document-access-sql.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
 
 /** Leaving a public room keeps read access. Other rooms require a seat even for an agent. */
@@ -16,27 +16,31 @@ function employeeHasRoomSeatSql(spaceAlias: string, userId: SQLWrapper): SQL {
   ))`;
 }
 
+// A human can review an existing proposal while its employee cannot work.
+// Both paths still check the source, seats, grants and approval ancestry.
+export type SourcePurpose = 'work' | 'review';
+
 /** Current room authority, resolved from canonical rows rather than event payloads. */
-export function currentEmployeeSpaceAuthoritySql(orgId: SQLWrapper, employeeId: SQLWrapper, spaceId: SQLWrapper): SQL {
+export function currentEmployeeSpaceAuthoritySql(orgId: SQLWrapper, employeeId: SQLWrapper, spaceId: SQLWrapper, purpose: SourcePurpose = 'work'): SQL {
   return sql`exists (
     select 1 from spaces authority_space
     join agent_employees authority_employee
       on authority_employee.id = ${employeeId}
       and authority_employee.org_id = ${orgId}
-      and authority_employee.is_active = true and authority_employee.is_deleted = false
     where authority_space.id = ${spaceId} and authority_space.org_id = ${orgId}
       and authority_space.is_archived = false
-      and ${postingOnlySpaceRuleSql('authority_employee', 'authority_space')}
+      ${purpose === 'work' ? sql`and authority_employee.is_active = true and authority_employee.is_deleted = false
+        and ${postingOnlySpaceRuleSql('authority_employee', 'authority_space')}` : sql``}
       and ${employeeHasRoomSeatSql('authority_space', sql`authority_employee.user_id`)}
   )`;
 }
 
-export function currentEmployeeMessageAuthoritySql(orgId: SQLWrapper, employeeId: SQLWrapper, messageId: SQLWrapper): SQL {
+export function currentEmployeeMessageAuthoritySql(orgId: SQLWrapper, employeeId: SQLWrapper, messageId: SQLWrapper, purpose: SourcePurpose = 'work'): SQL {
   return sql`exists (
     select 1 from messages authority_message
     where authority_message.id = ${messageId} and authority_message.org_id = ${orgId}
       and authority_message.is_deleted = false
-      and ${currentEmployeeSpaceAuthoritySql(orgId, employeeId, sql`authority_message.space_id`)}
+      and ${currentEmployeeSpaceAuthoritySql(orgId, employeeId, sql`authority_message.space_id`, purpose)}
   )`;
 }
 
@@ -64,7 +68,12 @@ function taskVisibleToSql(userId: SQLWrapper): SQL {
   return visibleTaskSql(userId, taskAliasColumns('task'));
 }
 
-export function currentAgentChannelEventAuthoritySql(eventId: SQLWrapper, readerUserId?: SQLWrapper): SQL {
+export function currentAgentChannelEventAuthoritySql(
+  eventId: SQLWrapper, readerUserId?: SQLWrapper, purpose: SourcePurpose = 'work',
+): SQL {
+  const documentVisible = purpose === 'review' && readerUserId
+    ? visibleDocumentProposalSourceSql(sql`viewer.user_id`, sql`chain.org_id`, sql`comment_source.document_id`, sql`doc_employee.id`)
+    : visibleDocumentIdSql(sql`viewer.user_id`, sql`chain.org_id`, sql`comment_source.document_id`);
   return sql`exists (
     with recursive authority_chain as (
       select root.org_id, root.agent_employee_id, root.kind, root.source_kind, root.source_id,
@@ -94,7 +103,7 @@ export function currentAgentChannelEventAuthoritySql(eventId: SQLWrapper, reader
               and comment_source.is_deleted = false
               and not exists (
                 select 1 from (values (doc_employee.user_id)${readerUserId ? sql`, (${readerUserId}::text)` : sql``}) viewer(user_id)
-                where ${visibleDocumentIdSql(sql`viewer.user_id`, sql`chain.org_id`, sql`comment_source.document_id`, 'view')} is not true
+                where ${documentVisible} is not true
               )
           )) is not true
       )
@@ -102,11 +111,9 @@ export function currentAgentChannelEventAuthoritySql(eventId: SQLWrapper, reader
         select 1 from authority_chain chain where (
           exists (select 1 from agent_employees employee
             where employee.id = chain.agent_employee_id and employee.org_id = chain.org_id
-              and employee.is_active = true and employee.is_deleted = false
-              -- A "Post messages only" employee gets no events, including
-              -- ones queued or claimed before the switch (lib/agent-posting-only.ts).
-              and not ${postingOnlyColumnSql(sql`employee.disabled_tools`)})
-          and (chain.space_id is null or ${currentEmployeeSpaceAuthoritySql(sql`chain.org_id`, sql`chain.agent_employee_id`, sql`chain.space_id`)})
+              ${purpose === 'work' ? sql`and employee.is_active = true and employee.is_deleted = false
+                and not ${postingOnlyColumnSql(sql`employee.disabled_tools`)}` : sql``})
+          and (chain.space_id is null or ${currentEmployeeSpaceAuthoritySql(sql`chain.org_id`, sql`chain.agent_employee_id`, sql`chain.space_id`, purpose)})
           and (chain.space_id is null or ${readerUserId ? currentUserSpaceAuthoritySql(sql`chain.org_id`, readerUserId, sql`chain.space_id`) : sql`true`})
           and (case when chain.kind = 'message.created' or chain.source_kind = 'message' then
             chain.source_kind = 'message' and chain.source_id is not null and chain.space_id is not null
@@ -135,7 +142,7 @@ export function currentAgentChannelEventAuthoritySql(eventId: SQLWrapper, reader
               and (action.action <> 'chat_mention' or action.message_id is not null)
               and (action.action not in ('document_send', 'workspace_plan_import') or action.message_id is not null)
               and (action.action <> 'task_assigned' or action.channel_event_id is not null)
-              and (action.message_id is null or ${currentEmployeeMessageAuthoritySql(sql`chain.org_id`, sql`chain.agent_employee_id`, sql`action.message_id`)})
+              and (action.message_id is null or ${currentEmployeeMessageAuthoritySql(sql`chain.org_id`, sql`chain.agent_employee_id`, sql`action.message_id`, purpose)})
               and (action.message_id is null or ${readerMessageAuthoritySql(sql`chain.org_id`, readerUserId, sql`action.message_id`)})
               and (action.message_id is not null or action.channel_event_id is not null
                 or ${sourcelessActionAudienceSql('action', readerUserId)})
@@ -548,7 +555,11 @@ function sourcelessActionAudienceSql(actionAlias: string, readerUserId?: SQLWrap
  * Source-less work is private to its human requester and current org owners/admins; employee reads retain their source authority.
  * `requester` is the row's requester when the statement already has it.
  */
-export function currentAgentActionSourceAuthoritySql(actionAlias = 'agent_actions', readerUserId?: SQLWrapper, requester?: SQLWrapper, noChannelEvents = false): SQL {
+export function currentAgentActionSourceAuthoritySql(
+  actionAlias = 'agent_actions', readerUserId?: SQLWrapper, requester?: SQLWrapper, noChannelEvents = false,
+  purpose: SourcePurpose = 'work',
+): SQL {
+  if (purpose === 'review' && !readerUserId) return sql`false`;
   const field = (name: string) => sql`${sql.identifier(actionAlias)}.${sql.identifier(name)}`;
   // Older task-extraction dispatches stored source identity only in their
   // server-created payload. Apply source authority to those queued rows too.
@@ -558,7 +569,7 @@ export function currentAgentActionSourceAuthoritySql(actionAlias = 'agent_action
   return sql`(${field('action')} <> 'chat_mention' or ${field('message_id')} is not null)
     and (case when ${field('message_id')} is not null
       or (${field('action')} = 'trigger_dispatch' and ${field('params')}->>'trigger_kind' = 'event:task-extract') then
-      ${currentEmployeeMessageAuthoritySql(field('org_id'), field('agent_employee_id'), sourceMessage)}
+      ${currentEmployeeMessageAuthoritySql(field('org_id'), field('agent_employee_id'), sourceMessage, purpose)}
       and ${readerMessageAuthoritySql(field('org_id'), readerUserId, sourceMessage)}
       else true end)
     and (${field('action')} not in ('document_send', 'workspace_plan_import') or ${field('message_id')} is not null)
@@ -568,7 +579,7 @@ export function currentAgentActionSourceAuthoritySql(actionAlias = 'agent_action
       select 1 from agent_channel_events source_event where source_event.id = ${field('channel_event_id')}
         and source_event.org_id = ${field('org_id')} and source_event.agent_employee_id = ${field('agent_employee_id')}
         and (${field('action')} <> 'task_assigned' or (source_event.kind = 'task.assigned' and source_event.source_kind = 'task'))
-        and ${currentAgentChannelEventAuthoritySql(sql`source_event.id`, readerUserId)}
+        and ${currentAgentChannelEventAuthoritySql(sql`source_event.id`, readerUserId, purpose)}
       offset 0
     )`})`;
 }

@@ -1649,7 +1649,7 @@ function settledApprovalResponse(c: Context, row: typeof agentActions.$inferSele
  * checked by the same predicate as the first read. Null when they are no
  * longer an active member of the org.
  */
-async function currentReviewerSql(user: { id: string; org_id: string }) {
+async function currentReviewerSql(user: { id: string; org_id: string }, purpose: 'review' | 'work' = 'review') {
   const [membership] = await db.select({ role: orgMembers.role }).from(orgMembers).where(and(
     eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true),
   )).limit(1);
@@ -1657,7 +1657,7 @@ async function currentReviewerSql(user: { id: string; org_id: string }) {
   // The role is re-read inside the statement that uses it, so a change after
   // the read above fails the decision instead of applying the older role.
   return and(
-    reviewableActionSql({ ...user, role: membership.role }),
+    reviewableActionSql({ ...user, role: membership.role }, undefined, undefined, purpose),
     sql`EXISTS (
       SELECT 1 FROM ${orgMembers} reviewer_membership
       WHERE reviewer_membership.org_id = ${user.org_id}
@@ -1724,9 +1724,9 @@ async function approveOrdinaryActionLeased(
     return c.json({ error: employee.message, code: employee.code }, employee.code === 'FORBIDDEN' ? 403 : 400);
   }
 
-  // The claim itself carries the review check, so a reviewer who loses the
-  // right before it runs leaves the action pending.
-  const reviewer = await currentReviewerSql(user);
+  // Recheck the reviewer and the employee's live source authority in the
+  // claim itself, in case either lost access after the checks above.
+  const reviewer = await currentReviewerSql(user, 'work');
   if (!reviewer) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
   const token = await claimPendingApproval(current, user.id, reviewer);
   if (!token) {

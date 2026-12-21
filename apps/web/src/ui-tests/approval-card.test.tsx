@@ -55,6 +55,14 @@ test('the card names the agent the server names, and never takes an unknown one 
   assert.match(headline({ proposer: 'user', requested_by_name: 'Nadia' }), /^Nadia wants to post in/);
 });
 
+test('pending cards show the proposing employee state and still offer rejection', () => {
+  for (const variant of VARIANTS) {
+    const html = markup(post({ proposer: 'employee', employee_name: 'Robin', employee_state: 'paused' }), variant);
+    assert.match(read(html), /agent is paused/i);
+    assert.ok(buttons(html).includes('Dismiss'));
+  }
+});
+
 test('a place Deft cannot name is said, and never guessed from the request', () => {
   for (const variant of VARIANTS) {
     const html = markup(post({ target: { kind: 'space', id: 'room-9', name: null } }), variant);
