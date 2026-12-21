@@ -407,7 +407,16 @@ async function transitionHumanAttention(
       actorUserId: ctx.user_id,
     });
     return row ? textResult({ updated: true }) : errorResult('Attention item not found');
-  }, { bind: itemId });
+  }, {
+    bind: itemId,
+    // A newer reply can reopen even a resolved item under the same id.
+    fallbackVersion: async tx => {
+      const [row] = await tx.select({ version: attentionItems.version, state: attentionItems.state })
+        .from(attentionItems).where(itemWhere).limit(1);
+      const target = action === 'acknowledge' ? 'acknowledged' : action === 'snooze' ? 'snoozed' : 'resolved';
+      return row?.state === target ? String(row.version) : null;
+    },
+  });
   if (result.isError) return result;
   // Dedupe may reuse this id for a newer reply. Never replay a prior item's body.
   const current = await visible();
@@ -453,7 +462,16 @@ export async function humanInboxMarkRead(args: Record<string, unknown>, ctx: Hum
     const [row] = await db.update(notifications).set({ is_read: true }).where(and(eq(notifications.id, args.notification_id as string), eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id),
       nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`))).returning();
     return row ? textResult({ marked_read: true }) : errorResult('Notification not found');
-  }, { bind: args.notification_id });
+  }, {
+    bind: args.notification_id,
+    fallbackVersion: async tx => {
+      const [row] = await tx.select({ version: sql<string>`xmin::text` }).from(notifications).where(and(
+        eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id),
+        eq(notifications.id, args.notification_id as string), eq(notifications.is_read, true),
+      )).limit(1);
+      return row?.version ?? null;
+    },
+  });
   if (result.isError) return result;
   // A replay records the write outcome, never authority to read an old snapshot.
   const [row] = await db.select().from(notifications).where(and(
@@ -465,10 +483,16 @@ export async function humanInboxMarkRead(args: Record<string, unknown>, ctx: Hum
 
 export async function humanInboxMarkAllRead(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
+  const unread = and(eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id), eq(notifications.is_read, false),
+    nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`));
   return withIdempotency('inbox_mark_all_read', args, ctx, async () => {
-    const rows = await db.update(notifications).set({ is_read: true }).where(and(eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id), eq(notifications.is_read, false),
-      nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`))).returning({ id: notifications.id });
+    const rows = await db.update(notifications).set({ is_read: true }).where(unread).returning({ id: notifications.id });
     return textResult({ marked_read: rows.length });
+  }, {
+    fallbackVersion: async tx => {
+      const [next] = await tx.select({ id: notifications.id }).from(notifications).where(unread).limit(1);
+      return next ? null : 'all_read';
+    },
   });
 }
 

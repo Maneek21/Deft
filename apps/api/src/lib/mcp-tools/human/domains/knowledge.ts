@@ -712,6 +712,15 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
       version: page?.version,
       url: page?.slug ? `/knowledge?slug=${encodeURIComponent(page.slug)}` : undefined,
     });
+  }, {
+    fallbackVersion: async (tx, result) => {
+      const page = JSON.parse(result.content[0]!.text) as { id: string; version: number };
+      const [current] = await tx.select({ version: sql<string>`xmin::text` }).from(wikiPages).where(and(
+        eq(wikiPages.org_id, ctx.org_id), eq(wikiPages.id, page.id), eq(wikiPages.version, page.version),
+        eq(wikiPages.is_deleted, false), visibleWikiPageCondition(ctx.user_id),
+      )).limit(1);
+      return current?.version ?? null;
+    },
   });
 }
 

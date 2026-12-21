@@ -90,6 +90,14 @@ export async function humanCalendarEventUpdate(args: Record<string, unknown>, ct
     updates.metadata = metadata;
     const [updated] = await db.update(events).set(updates).where(eq(events.id, current.id)).returning();
     return textResult({ updated: true, event: updated, url: `/calendar?event=${updated!.id}` });
+  }, {
+    fallbackVersion: async (tx, stored) => {
+      const event = JSON.parse(stored.content[0]!.text).event as { id: string; updated_at: string };
+      const [row] = await tx.select({ stamp: sql<string>`xmin::text`, updated: events.updated_at }).from(events)
+        .where(and(eq(events.id, event.id), eq(events.org_id, ctx.org_id), eq(events.user_id, ctx.user_id),
+          eq(events.source, 'native'))).limit(1);
+      return row && row.updated.toISOString() === event.updated_at ? row.stamp : null;
+    },
   });
 }
 
