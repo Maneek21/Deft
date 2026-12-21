@@ -233,3 +233,13 @@ test('someone who may not connect an agent is told whom to ask, and fills in not
   await alone.tab.getByText('Only owners and admins can connect an agent. Ask one of them.', { exact: true }).waitFor();
   await alone.tab.close();
 });
+
+test('the steps give the command first and the code after it, as the program asks for them', async () => {
+  const { tab, errors } = await mount(await page('create'), {}, createApi(() => developer(WAITING)));
+  await tab.getByRole('button', { name: 'Create', exact: true }).click();
+  const steps = tab.getByRole('dialog', { name: 'Start Casey' }).getByRole('listitem');
+  await steps.nth(1).getByRole('button', { name: 'Copy command', exact: true }).waitFor();
+  await steps.nth(2).getByRole('button', { name: 'Copy setup code', exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+  await tab.close();
+});

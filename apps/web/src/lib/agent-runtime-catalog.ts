@@ -30,7 +30,7 @@ export const AGENT_RUNTIMES: AgentRuntime[] = [
     transports: ['@deft/agent-bridge (Agent Channel v2)', 'MCP streamable HTTP'],
     setupNotes: [
       'You need a computer with Node.js 20 or newer where Claude Code is signed in.',
-      'After you press Create, copy the setup code, run one command on that computer, and paste the code.',
+      'After you press Create, run one command on that computer and paste the setup code when it asks.',
       'It answers while that window is open.',
     ],
     certificationTools: ['platform_context', 'task_query', 'ping_alive', 'record_conversation_turn', 'record_decision'],
@@ -52,7 +52,7 @@ export const AGENT_RUNTIMES: AgentRuntime[] = [
     transports: ['@deft/agent-bridge (Agent Channel v2)', 'MCP streamable HTTP'],
     setupNotes: [
       'You need a computer with Node.js 20 or newer where Codex is signed in.',
-      'After you press Create, copy the setup code, run one command on that computer, and paste the code.',
+      'After you press Create, run one command on that computer and paste the setup code when it asks.',
       'It answers while that window is open.',
     ],
     certificationTools: ['platform_context', 'task_query', 'ping_alive', 'record_conversation_turn', 'record_decision'],

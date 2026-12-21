@@ -8,8 +8,8 @@ import { AGENT_BRIDGE_FILE, OWN_AGENT_PROGRAM, agentSetupCode, agentStartCommand
 type System = 'mac-linux' | 'windows';
 
 /**
- * How a person starts their own @claude or @codex: copy the setup code, run one command, paste. Shown when the agent is
- * made and later on its Developer page, where `makeCode` offers a new code because Deft never keeps the keys.
+ * How a person starts their own @claude or @codex: run one command, then paste the setup code it asks for. Shown when
+ * the agent is made and later on its Developer page, where `makeCode` offers a new code because Deft never keeps the keys.
  */
 export function AgentBridgeSetup({ agent, keys, makeCode, copyRef, file = AGENT_BRIDGE_FILE }: {
   agent: OwnAgent;
@@ -64,19 +64,7 @@ export function AgentBridgeSetup({ agent, keys, makeCode, copyRef, file = AGENT_
         (<a href="https://nodejs.org" target="_blank" rel="noreferrer" className="underline">get Node.js</a>).
       </li>
       <li>
-        <p>{keys ? 'Copy the setup code. It holds this agent’s keys, so keep it private.' : 'Make a setup code for that computer.'}</p>
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          {keys && (
-            <button type="button" ref={copyRef} onClick={() => copy('code', agentSetupCode(agent, keys))} className="deft-btn deft-btn-primary">
-              {copied === 'code' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-              {copied === 'code' ? 'Copied' : 'Copy setup code'}
-            </button>
-          )}
-          {makeCode}
-        </div>
-      </li>
-      <li>
-        <p>Open a terminal there, run this command, and paste the code when it asks.</p>
+        <p>Open a terminal there and run this command.</p>
         <SegmentedTabs
           label="Your computer"
           items={[{ id: 'mac-linux', label: 'Mac or Linux' }, { id: 'windows', label: 'Windows' }]}
@@ -95,6 +83,18 @@ export function AgentBridgeSetup({ agent, keys, makeCode, copyRef, file = AGENT_
           <button type="button" onClick={() => copy('command', command)} className="deft-icon-button flex-shrink-0" title="Copy command" aria-label="Copy command">
             {copied === 'command' ? <Check size={14} /> : <Copy size={14} />}
           </button>
+        </div>
+      </li>
+      <li>
+        <p>{keys ? 'When it asks, paste this setup code. It holds this agent’s keys, so keep it private.' : 'When it asks for a setup code, make one here and paste it.'}</p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          {keys && (
+            <button type="button" ref={copyRef} onClick={() => copy('code', agentSetupCode(agent, keys))} className="deft-btn deft-btn-primary">
+              {copied === 'code' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+              {copied === 'code' ? 'Copied' : 'Copy setup code'}
+            </button>
+          )}
+          {makeCode}
         </div>
       </li>
       <li>Leave that window open. {agent.name} answers while it runs. Next time, the same command starts without asking.</li>

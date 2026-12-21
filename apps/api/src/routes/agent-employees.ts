@@ -1504,8 +1504,8 @@ export function buildRuntimeSetup(
       tool_call_names: [...CERTIFICATION_REQUIRED_TOOLS],
       setup_steps: [
         `Use a computer where ${program} is signed in. It needs Node.js 20 or newer.`,
-        'Copy the setup code and the start command from this agent\'s Developer page in Deft.',
-        'Run the command in a terminal there and paste the code when it asks. Next time, the same command starts without asking.',
+        'Run the start command from this agent\'s Developer page in a terminal there.',
+        'Paste the setup code from the same page when it asks. Next time, the same command starts without asking.',
         `Leave that window open: ${employee.name} answers while it runs.`,
         subscriptionNote,
       ],
