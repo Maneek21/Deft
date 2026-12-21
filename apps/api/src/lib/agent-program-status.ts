@@ -10,9 +10,10 @@ import { db } from './db.js';
 type Employee = Pick<typeof agentEmployees.$inferSelect,
   'id' | 'name' | 'slug' | 'runtime_kind' | 'is_active' | 'unhealthy' | 'is_deleted' | 'disabled_tools'
   | 'daily_action_count' | 'max_daily_actions' | 'daily_cost_cents' | 'daily_budget_cents'
-  | 'created_by' | 'heartbeat_overrides' | 'project_ids'>;
+  | 'heartbeat_overrides' | 'project_ids'>;
 type Connection = Pick<typeof agentChannelConnections.$inferSelect, 'status' | 'last_seen_at' | 'metadata'>;
-type Program = { employee: Employee; connection?: Connection; ownerName?: string | null };
+// The list has already removed internal settings. Carry the resolved owner separately.
+type Program = { employee: Employee; ownerId: string | null; connection?: Connection; ownerName?: string | null };
 type Status = { recovery: AgentRuntimeRecovery; viewerCanUse: boolean; access: AgentAccessPreset; pending: number };
 
 const atLimit = (e: Employee) => e.daily_action_count >= e.max_daily_actions;
@@ -60,16 +61,17 @@ export async function agentProgramStatuses(orgId: string, viewerId: string, rows
   const queue = new Map(work.map((row) => [row.id, row]));
   const actorTeamIds = memberships.map(({ id }) => id);
 
-  for (const { employee, connection, ownerName } of programs) {
+  for (const { employee, ownerId, connection, ownerName } of programs) {
     const policy = readAgentAccessPolicy(employee);
     const owner = ownerName?.trim() || 'its owner';
-    const others = policy.allowed_user_ids.filter((id) => id !== employee.created_by).length;
+    const others = policy.allowed_user_ids.filter((id) => id !== ownerId).length;
     const onlyOwner = isOnlyForItsOwner(employee, isPersonalProgram(connection?.metadata))
       || (policy.preset === 'private' && others === 0);
-    const viewerCanUse = onlyOwner ? employee.created_by === viewerId : canUserInvokeAgent({
-      policy, actorUserId: viewerId, actorTeamIds, ownerUserId: employee.created_by ?? '',
+    const viewerCanUse = onlyOwner ? ownerId === viewerId : canUserInvokeAgent({
+      policy, actorUserId: viewerId, actorTeamIds, ownerUserId: ownerId ?? '',
     });
     const viewerNote = viewerCanUse ? null
+      : !ownerId ? 'Ask an admin for access.'
       : onlyOwner ? `It answers only ${owner}.`
       : policy.preset === 'private' && others > 0 ? `It answers ${owner} and ${others} other ${others === 1 ? 'person' : 'people'}.`
       : `Ask ${ownerName?.trim() || 'an admin'} for access.`;

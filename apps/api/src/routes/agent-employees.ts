@@ -231,7 +231,8 @@ agentEmployeeRoutes.get('/', async (c) => {
       .where(eq(agentChannelConnections.org_id, user.org_id));
     const channelMap = new Map(channelRows.map((row) => [row.employee_id, row]));
     const programs = await agentProgramStatuses(user.org_id, user.id, rows.map((employee) => ({
-      employee, connection: channelMap.get(employee.id), ownerName: employee.access_profile.owner_name,
+      employee, connection: channelMap.get(employee.id),
+      ownerId: employee.access_profile.owner_user_id, ownerName: employee.access_profile.owner_name,
     })));
     const employees = rows.map(row => {
       const program = programs.get(row.id);
@@ -3509,10 +3510,11 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
       : null;
 
     const ownerLeft = (await agentsWhoseOwnerLeft(user.org_id, [employee])).has(employee.id);
-    const ownerNames = !ownerLeft && isOwnAgent(employee.runtime_kind) && employee.created_by && employee.created_by !== user.id
+    const ownerId = currentAgentOwnerId(employee, ownerLeft);
+    const ownerNames = ownerId && isOwnAgent(employee.runtime_kind) && ownerId !== user.id
       ? await agentOwnerNames(await peopleViewer(user.org_id, user.id), user.org_id, [employee]) : null;
     const program = (await agentProgramStatuses(user.org_id, user.id, [{
-      employee, connection: channelConnection, ownerName: ownerNames?.get(employee.created_by ?? ''),
+      employee, connection: channelConnection, ownerId, ownerName: ownerNames?.get(ownerId ?? ''),
     }])).get(id);
     const viewerCanUse = program?.viewerCanUse ?? await canActorInvokeEmployee(user.org_id, employee, user.id);
 

@@ -669,6 +669,43 @@ test('personal programs require a current owner for dispatch, pending requests a
   assert.deepEqual(await one(sql`SELECT status FROM agent_channel_events WHERE id = ${event}`), { status: 'cancelled' });
 });
 
+test('program status and usage on the list and Developer require current ownership or ordinary sharing', async () => {
+  const person = await ws.person('Returned', 'admin');
+  const personal = await ws.agent('Ivy', person, { preset: 'workspace' });
+  const team = await ws.agent('Indigo', person, { preset: 'team' });
+  await ws.room('private', [person, personal.userId, team.userId]);
+  await db.execute(sql`UPDATE agent_employees SET runtime_kind = 'codex' WHERE id IN (${personal.id}, ${team.id})`);
+  await db.execute(sql`INSERT INTO agent_channel_connections (id, org_id, agent_employee_id, runtime_kind, protocol_version, status, last_seen_at, metadata)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${personal.id}, 'codex', '2', 'connected', now(), '{"runtime_capabilities":["personal_program_v1"]}')`);
+  const developer = (viewer: string) => ok(as(viewer, 'GET', `/api/agent-employees/${personal.id}/developer`));
+  const healthy = await developer(person);
+  assert.equal(healthy.viewer_can_use, true);
+  assert.ok(healthy.channel.queue && healthy.channel.metrics);
+  for (const state of ['returned', 'guest']) {
+    await db.execute(sql`UPDATE agent_employees SET heartbeat_overrides = heartbeat_overrides || jsonb_build_object('owner_left', ${state === 'returned'}::boolean)
+      WHERE id IN (${personal.id}, ${team.id})`);
+    if (state === 'guest') await db.execute(sql`UPDATE org_members SET role = 'guest' WHERE org_id = ${ws.orgId} AND user_id = ${person}`);
+    const list = await ok(as(person, 'GET', '/api/agent-employees'));
+    for (const agent of [personal, team]) {
+      const row = list.find((r: Agent) => r.id === agent.id);
+      assert.equal(row.viewer_can_use, false, `${state} ${agent.name}`);
+      assert.equal(row.program_status.state, 'restricted');
+      assert.equal(row.program_status.detail, 'Ask an admin for access.');
+      for (const field of ['daily_action_count', 'max_daily_actions', 'daily_cost_cents', 'daily_budget_cents']) {
+        assert.equal(field in row, false, field);
+      }
+    }
+    for (const viewer of state === 'returned' ? [person, maya] : [maya]) {
+      const result = await developer(viewer);
+      assert.equal(result.viewer_can_use, false);
+      assert.equal(result.channel.recovery.state, 'restricted');
+      assert.equal(result.channel.recovery.detail, 'Ask an admin for access.');
+      assert.equal(result.channel.queue, undefined);
+      assert.equal(result.channel.metrics, undefined);
+    }
+  }
+});
+
 test('a paused agent answers the sender and assigner with a notice and queues no work', async () => {
   const person = await ws.person('Former'), agent = await ws.agent('Finch', person, { preset: 'workspace' });
   const dm = await ws.room('dm', [maya, agent.userId]);
