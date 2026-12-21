@@ -134,7 +134,7 @@ async function loadRequestPlaces(
     mode === 'open' ? { requireActiveNotPostingOnly: true } : undefined,
   );
 
-  const result = await db.execute(sql`
+  const result = await db.execute<PlaceRow>(sql`
     WITH agent_ctx AS MATERIALIZED (${cte}),
     candidates AS MATERIALIZED (
       SELECT
@@ -224,7 +224,7 @@ async function loadRequestPlaces(
       ON sp.id = resolved_space.space_id
      AND sp.org_id = e.org_id
   `);
-  return ((result as { rows?: PlaceRow[] }).rows ?? []) as PlaceRow[];
+  return result.rows;
 }
 
 async function findExistingDmSpaceId(orgId: string, employeeId: string, otherUserId: string): Promise<string | null> {
