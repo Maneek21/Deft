@@ -1790,3 +1790,38 @@ test('a slow task read cannot replace a newer description in the conflict box', 
   assert.match(await onServer(page), /Mine.*New version from a teammate/);
   assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 2);
 });
+
+test('a description refused after closing can be copied without clipboard access', async (t) => {
+  const { page } = await open(t, { at: AT_T4, refused: { 'PATCH /api/tasks/t4': { status: 403, body: {} } } });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined });
+    Object.defineProperty(document, 'execCommand', { value(command: string) {
+      const field = document.activeElement;
+      if (command !== 'copy' || !(field instanceof HTMLTextAreaElement)) return false;
+      (window as any).__copiedText = field.value.slice(field.selectionStart, field.selectionEnd);
+      return true;
+    } });
+  });
+  await hold(page, 'PATCH /api/tasks/t4');
+  await typeAtEnd(page, ' Keep this.');
+  await page.waitForFunction(() => (window as any).__deftLastPatch?.description);
+  await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+  await letGo(page);
+  await page.getByRole('button', { name: 'Copy description' }).click();
+  await page.waitForFunction(() => (window as any).__copiedText?.endsWith('Keep this.'));
+  assert.equal(await page.locator('textarea').filter({ hasText: 'Keep this.' }).count(), 0);
+});
+
+test('a cleared description refused after closing offers no empty copy', async (t) => {
+  const { page } = await open(t, { at: AT_T4, refused: { 'PATCH /api/tasks/t4': { status: 404, body: {} } } });
+  await hold(page, 'PATCH /api/tasks/t4');
+  await descriptionOf(page).focus();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Backspace');
+  await page.waitForFunction(() => (window as any).__deftLastPatch?.description === '<p></p>');
+  await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+  await letGo(page);
+  const notices = page.getByRole('region', { name: 'Messages' });
+  await notices.getByText(/FEST-4.*was not saved/).waitFor();
+  assert.equal(await notices.getByRole('button', { name: 'Copy description' }).count(), 0);
+});

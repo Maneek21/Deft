@@ -10,6 +10,29 @@ import {
   type DescriptionSaveResult, type SavedDescription,
 } from './task-description-save';
 
+async function copyDescription(html: string) {
+  const text = taskDescriptionText(html) || html;
+  if (navigator.clipboard?.writeText) {
+    try { return await navigator.clipboard.writeText(text); } catch { /* Try a selected text field below. */ }
+  }
+  // Clipboard access can be missing on a self-hosted site over HTTP.
+  const previous = document.activeElement;
+  const field = document.createElement('textarea');
+  field.value = text;
+  field.readOnly = true;
+  field.className = 'pointer-events-none fixed left-0 top-0 opacity-0';
+  document.body.appendChild(field);
+  try {
+    field.select();
+    if (document.execCommand('copy')) return;
+  } catch { /* The browser may block both ways of copying. */ }
+  finally {
+    field.remove();
+    if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
+  }
+  throw new Error('Your browser blocked copying. Allow copying and try again.');
+}
+
 const descriptionWaits = (key: string) => `Your description for ${key} is not saved yet. Open the task again to finish it.`;
 
 type OpenDescription = Pick<Options, 'setSaveNotice' | 'onSaved' | 'onGone' | 'reload'> & {
@@ -132,10 +155,10 @@ export function useTaskDescription(options: Options) {
           toast({
             message: `The description for ${writing.key} (${writing.title}) was not saved. ${error.message}`,
             tone: 'error',
-            action: { label: 'Copy description', run: async () => {
+            action: hasTaskDescription(copy) ? { label: 'Copy description', run: async () => {
               if (!sameWriter(writing)) throw new Error('Sign in again to copy your description.');
-              await navigator.clipboard.writeText(taskDescriptionText(copy) || copy);
-            } },
+              await copyDescription(copy);
+            } } : undefined,
           });
         }
         return;
