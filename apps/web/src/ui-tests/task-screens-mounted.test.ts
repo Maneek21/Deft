@@ -1705,7 +1705,15 @@ test('reopening a description queues the next edit behind its original save with
   await heading(page, 'Print run on Press 2').waitFor();
   await page.locator('[data-task-card="t4"]').first().click();
   await heading(page, 'Saddle stitch and trim').waitFor();
-  await typeAtEnd(page, ' Second.');
+  const reopened = descriptionOf(page);
+  await reopened.getByText('First.').waitFor();
+  await reopened.focus();
+  await page.keyboard.press('Control+End');
+  await page.waitForFunction(() => {
+    const caret = window.getSelection();
+    return caret?.isCollapsed && caret.focusNode?.textContent?.endsWith('First.') && caret.focusOffset === caret.focusNode.textContent.length;
+  });
+  await page.keyboard.type(' Second.');
   await page.waitForTimeout(950);
   assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 1);
   await letGo(page);
