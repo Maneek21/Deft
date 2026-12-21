@@ -12,7 +12,7 @@
  */
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { sql } from 'drizzle-orm';
 import { nativeMentionRef } from '@deft/shared';
@@ -999,4 +999,69 @@ test('resolved message destinations must be readable even beside a visible targe
   const [queued] = (await db.execute(sql`SELECT params FROM agent_actions WHERE org_id = ${orgId} AND id = ${JSON.parse(answer.text).action_id}`)).rows;
   assert.deepEqual(queued?.params && (queued.params as typeof params).target, target);
   assert.ok(!JSON.stringify(queued?.params).includes(membersRoom));
+});
+
+test('document creation retries stay in the conversation and recheck the created document', options, async () => {
+  await fresh();
+  const { REQUEST_HEADER } = await import('../src/lib/mcp-tools/room-reads.js');
+  const key = randomUUID();
+  const create = async (drive_id: string, event?: string) => {
+    const answer = await call('document_create', { title: 'Draft', drive_id, idempotency_key: key }, 'rpc', event ? { [REQUEST_HEADER]: event } : {});
+    assert.equal(answer.isError, false, answer.text);
+    return JSON.parse(answer.text);
+  };
+  const original = await create(record.hidden.drive);
+  const oldKey = createHash('sha256').update([orgId, employeeId, key].join('\\0')).digest('hex');
+  const [stored] = (await db.execute(sql`SELECT runtime_request_key FROM agent_actions WHERE org_id = ${orgId} AND id = ${original.approval_id}`)).rows;
+  assert.equal(stored?.runtime_request_key, `document-create:${oldKey}`);
+  const owner = await request({ room: ownerDm });
+  const guest = await request({ room: guestRoom });
+  const privateDraft = await create(record.hidden.drive, owner);
+  const shared = await create(record.visible.drive, guest);
+  assert.ok(shared.approval_id && privateDraft.approval_id);
+  assert.notEqual(privateDraft.approval_id, shared.approval_id);
+  assert.notEqual(original.approval_id, privateDraft.approval_id);
+  assert.deepEqual(await create(record.visible.drive, guest), shared);
+  // The document was approved, then moved away from the shared drive.
+  await db.execute(sql`UPDATE agent_actions SET approval_status = 'approved', executed_at = now(),
+    result = ${JSON.stringify({ document_id: record.visible.document })}::jsonb WHERE org_id = ${orgId} AND id = ${shared.approval_id}`);
+  const replay = await create(record.visible.drive, guest);
+  assert.equal(replay.document_id, record.visible.document);
+  assert.equal(replay.replayed, true);
+  try {
+    await db.execute(sql`UPDATE documents SET drive_id = ${record.hidden.drive} WHERE id = ${record.visible.document}`);
+    const hidden = await call('document_create', { title: 'Draft', drive_id: record.visible.drive, idempotency_key: key },
+      'rpc', { [REQUEST_HEADER]: guest });
+    assert.ok(hidden.isError && !hidden.text.includes(record.visible.document) && !hidden.text.includes(shared.approval_id));
+  } finally {
+    await db.execute(sql`UPDATE documents SET drive_id = ${record.visible.drive} WHERE id = ${record.visible.document}`);
+  }
+});
+
+test('document send retries follow the current conversation and its readable source', options, async () => {
+  await fresh();
+  const { REQUEST_HEADER } = await import('../src/lib/mcp-tools/room-reads.js');
+  const key = randomUUID();
+  const source = await say(ownerDm, maya, 'Write the report');
+  const send = (source_message_id: string, event?: string) => call('document_send', {
+    source_message_id, filename: 'report.txt', mime_type: 'text/plain', content: 'Report', idempotency_key: key,
+  }, 'rpc', event ? { [REQUEST_HEADER]: event } : {});
+  const first = await send(source);
+  assert.equal(first.isError, false, first.text);
+  const original = JSON.parse(first.text);
+  assert.equal(original.preview.idempotency_key, key);
+  assert.equal(JSON.parse((await send(source)).text).action_id, original.action_id);
+  const owner = await request({ room: ownerDm });
+  const guest = await request({ room: guestRoom });
+  const privateSend = await send(source, owner);
+  assert.equal(privateSend.isError, false, privateSend.text);
+  const shared = await send(record.visible.message, guest);
+  assert.equal(shared.isError, false, shared.text);
+  assert.notEqual(JSON.parse(privateSend.text).action_id, original.action_id);
+  assert.notEqual(JSON.parse(privateSend.text).action_id, JSON.parse(shared.text).action_id);
+  const replay = JSON.parse((await send(record.visible.message, guest)).text);
+  assert.equal(replay.action_id, JSON.parse(shared.text).action_id);
+  assert.equal(replay.idempotent, true);
+  assert.equal(replay.preview.idempotency_key, key);
+  assert.ok((await send(source, guest)).isError);
 });

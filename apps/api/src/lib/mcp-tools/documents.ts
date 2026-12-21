@@ -62,7 +62,7 @@
 //   asker's words count only from a message within those 24 hours, and the
 //   employee closes a finished one with work_item_close. An optional
 //   idempotency_key names the request too (consult O-F2).
-import { workSourceVisibleSql } from './room-reads.js';
+import { conversationRetry, workSourceVisibleSql } from './room-reads.js';
 import { createHash } from 'node:crypto';
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { agentActions, agentEmployees, messages } from '@deft/db/schema';
@@ -502,19 +502,20 @@ export async function employeeDocumentCreate(args: unknown, ctx: ToolContext): P
   const params = createParams(args);
   if (typeof params.title !== 'string' || !params.title.trim()) return failure({ error: 'title is required', code: 'VALIDATION_ERROR' });
   const record = isRecord(args) ? args : {};
-  const idempotencyKey = typeof record.idempotency_key === 'string' && record.idempotency_key.trim() ? record.idempotency_key.trim().slice(0, 300) : null;
+  const { idempotencyKey } = conversationRetry(ctx.room,
+    typeof record.idempotency_key === 'string' ? record.idempotency_key.trim().slice(0, 300) : '');
   const requestKey = idempotencyKey
     ? `document-create:${createHash('sha256').update(`${ctx.org_id}\u0000${ctx.employee_id}\u0000${idempotencyKey}`).digest('hex')}`
     : null;
   if (requestKey) {
     const [prior] = await db.select({
       id: agentActions.id, approval_status: agentActions.approval_status, result: agentActions.result, error: agentActions.error,
-      executed_at: agentActions.executed_at,
+      executed_at: agentActions.executed_at, params: agentActions.params,
     }).from(agentActions).where(and(
       eq(agentActions.org_id, ctx.org_id), eq(agentActions.agent_employee_id, ctx.employee_id), eq(agentActions.runtime_request_key, requestKey),
       eq(agentActions.action, CREATE_DOCUMENT_ACTION),
     )).limit(1);
-    if (prior) return createReplay(prior);
+    if (prior) return createReplay(prior, ctx.room?.audience);
   }
   const outcome = await executeActionDirect(CREATE_DOCUMENT_ACTION, params, ctx.org_id, actor.userId, null, 'quick', {
     agentEmployeeId: ctx.employee_id, source: 'mcp', ...(requestKey ? { runtimeRequestKey: requestKey } : {}),
@@ -591,11 +592,27 @@ async function employeeCommentReplay(orgId: string, requestKey: string): Promise
 }
 
 /** A retried employee document_create: the first call's action, by references only. */
-function createReplay(prior: { id: string; approval_status: string; result: unknown; error: string | null; executed_at: Date | null }): ToolResult {
+async function createReplay(
+  prior: { id: string; approval_status: string; result: unknown; error: string | null; executed_at: Date | null; params: unknown },
+  audience?: DeftyAudience,
+): Promise<ToolResult> {
+  const documentId = isRecord(prior.result) ? storableRef(prior.result.document_id) : null;
+  if (audience) {
+    // The room may have gained a reader, or the document may have moved.
+    // Before creation, check the original destination of the pending action.
+    const params = isRecord(prior.params) ? prior.params : {};
+    const parent = storableRef(params.parent_document_id);
+    const drive = storableRef(params.drive_id);
+    const visible = documentId
+      ? (await documentsVisibleToAudience(audience, [documentId])).has(documentId)
+      : prior.approval_status === 'pending'
+        && (!parent || (await documentsVisibleToAudience(audience, [parent])).has(parent))
+        && (!drive || (await drivesVisibleToAll(audience.orgId, [drive], [...audience.readerIds])).has(drive));
+    if (!visible) return errorResult('Document not found');
+  }
   if (prior.approval_status === 'pending') {
     return textResult({ status: 'queued_for_approval', approval_id: prior.id, message: 'The document will be created once a person approves it.' });
   }
-  const documentId = isRecord(prior.result) ? storableRef(prior.result.document_id) : null;
   if (prior.approval_status === 'approved' && prior.executed_at && !prior.error && documentId) {
     return textResult({ created: true, document_id: documentId, url: `/d/${documentId}`, action_id: prior.id, replayed: true });
   }

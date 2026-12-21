@@ -16,6 +16,7 @@
  * agent says. An agent can repeat something it learned earlier in another
  * room (docs/agent-bridge.md tells the owner so).
  */
+import { createHash } from 'node:crypto';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { agentActions, agentChannelEvents, agentEmployees } from '@deft/db/schema';
 import { db } from '../db.js';
@@ -124,6 +125,20 @@ export function roomLookupRefusal(toolName: string, room: RoomReads | undefined)
   const place = READ_TOOL_PLACES[toolName] ?? WRITE_TOOL_PLACES[toolName] ?? 'direct';
   if (place === 'members') return room.lookups === 'members' ? null : ROOM_GUEST_REFUSAL;
   return place === 'direct' ? ROOM_LOOKUP_REFUSAL : null;
+}
+
+// A retry belongs to the conversation, across deliveries. With no single
+// request, identify the combined readers without storing their names or ids.
+export function conversationRetry(room: RoomReads | undefined, key: string) {
+  const request = room?.request;
+  const originSpaceId = request?.space_id ?? null;
+  const origin = room && !request
+    ? { reader_set: createHash('sha256').update(JSON.stringify([...room.audience.readerIds].sort())).digest('hex') }
+    : request && !originSpaceId ? { task_id: request.task_id, document_id: request.document_id } : {};
+  const idempotencyKey = room && key
+    ? createHash('sha256').update(JSON.stringify([originSpaceId, origin, key])).digest('hex')
+    : key;
+  return { originSpaceId, origin, idempotencyKey };
 }
 
 /** The header a connection sends to say which request its calls are for. The model does not set it. */
