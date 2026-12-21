@@ -625,6 +625,23 @@ test('several tasks given to an agent that hears of none of them: the notice say
   await page.getByText('2 tasks were assigned. Scout was not told about this task.', { exact: true }).waitFor();
 });
 
+test('task comments show plain instructions literally and retain editor formatting', async (t) => {
+  const plain = 'Check Array<string> when 3 < 5. 键盘优先 🌿\nRead Map<number> &amp; <sample> aloud.';
+  const author = { user_id: 'u-priya', user_name: 'Priya Shah', user_avatar: null, user_kind: 'human', created_at: '2026-12-01T09:00:00.000Z' };
+  const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', answers: {
+    'GET /api/tasks/t4/comments': [
+      { ...author, id: 'plain', content: plain },
+      { ...author, id: 'rich', content: '<p><strong>Check</strong> Map&lt;number&gt; &amp; 3 &lt; 5</p>' },
+    ],
+  } });
+  const panel = panelOf(page);
+  await panel.getByRole('tab', { name: /^Comments/ }).click();
+  const comment = (id: string) => panel.locator(`#task-comment-${id} .deft-editor`);
+  assert.equal(await comment('plain').innerText(), plain);
+  assert.equal(await comment('rich').innerText(), 'Check Map<number> & 3 < 5');
+  assert.equal(await comment('rich').locator('strong').textContent(), 'Check');
+});
+
 /** Writes a comment on FEST-4 that the server does not take, and checks that its words stay and the button is free. */
 async function refusedComment(t: any, options: Options, says: string) {
   const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', ...options });

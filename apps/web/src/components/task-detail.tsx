@@ -2668,7 +2668,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                             })}
                           </span>
                         </div>
-                        <div className="deft-editor mt-0.5 text-[14px]"><NativeMentionContent html={c.content} /></div>
+                        <div className="deft-editor mt-0.5 text-[14px]"><NativeMentionContent html={taskDescriptionHtml(c.content)} /></div>
                       </div>
                     </div>
                   ))}

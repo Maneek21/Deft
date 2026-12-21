@@ -54,3 +54,11 @@ test('wiki fragments remain links and external chat links retain safe new-tab be
   assert.match(chat, /href="https:\/\/example.test\/page" target="_blank" rel="noopener noreferrer"/);
   assert.doesNotMatch(chat, /href="\/\/example.test"/);
 });
+
+test('Knowledge and chat show type arguments alongside Markdown formatting', () => {
+  for (const chat of [false, true]) {
+    const html = renderToStaticMarkup(<NativeMentionMarkdown chat={chat}
+      content={'**Verify** Array<string> when 3 < 5. 键盘优先 🌿 Read Map<number> and `Array<T>`.'} />);
+    assert.match(html, /<strong>Verify<\/strong> Array&lt;string&gt; when 3 &lt; 5\. 键盘优先 🌿 Read Map&lt;number&gt; and <code>Array&lt;T&gt;<\/code>/);
+  }
+});

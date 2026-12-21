@@ -12,7 +12,7 @@ export { decodeHtmlEntitiesOnce, htmlToText, type HtmlToTextOptions };
  */
 export function stripHtml(html: string | null | undefined): string {
   if (!html) return '';
-  return htmlToText(html)
+  return htmlToText(html, { keepTypeArguments: true })
     .replace(/\s+/g, ' ')
     .trim();
 }
