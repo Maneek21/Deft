@@ -50,3 +50,17 @@ test('the header the bridge sends is the one the server reads', () => {
   const bridge = readFileSync(new URL('../../../packages/agent-bridge/src/runners.ts', import.meta.url), 'utf8');
   assert.ok(bridge.includes("'X-Deft-Channel-Event'") && REQUEST_HEADER === 'x-deft-channel-event');
 });
+
+test('approval parameters leave server-resolved fields to the server', async () => {
+  const { normalizeMcpApprovalAction } = await import('../src/lib/mcp-approval-actions.js');
+  const supplied = { resolved_space_id: 'private', resolved_project_id: 'project', resolved_task_id: 'task', resolved_task_title: 'Title' };
+  const target = { space_id: 'shared' };
+  const message = normalizeMcpApprovalAction('send_message', { ...supplied, target, content: 'Hello' }, 'agent');
+  assert.deepEqual(message, { ok: true, action: 'send_message', params: { target, content: 'Hello', caller_employee_slug: 'agent' } });
+  const stored = normalizeMcpApprovalAction('send_message', { resolved_space_id: 'dm', target: { user_id: 'sam' } }, 'agent', 'stored');
+  assert.ok(stored.ok && stored.params.resolved_space_id === 'dm');
+  const comment = normalizeMcpApprovalAction('add_task_comment', { ...supplied, task_id: 'visible', comment: 'Update' }, 'agent');
+  assert.deepEqual(comment, { ok: true, action: 'task_update', params: {
+    task_id: 'visible', patch: { comment: 'Update' }, caller_employee_slug: 'agent',
+  } });
+});

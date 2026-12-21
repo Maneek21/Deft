@@ -80,7 +80,7 @@ export async function roomWriteRefusal(tool: string, args: Record<string, unknow
   }
 
   // A message can go to a wider room when everyone here can read it. Approval still applies.
-  for (const space of [target.space_id, args.space_id, args.source_space_id, patch.space_id].map(id).filter(Boolean)) {
+  for (const space of [target.space_id, args.space_id, args.resolved_space_id, args.source_space_id, patch.space_id].map(id).filter(Boolean)) {
     if (!(await roomReadableByAudience(audience, space))) return 'Room not found';
   }
   const thread = id(target.thread_id ?? args.thread_id ?? args.parent_id);

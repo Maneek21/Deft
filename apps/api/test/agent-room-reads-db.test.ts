@@ -984,3 +984,19 @@ test('migrated notes use current document access and errors omit the reader noti
     }
   }
 });
+
+test('resolved message destinations must be readable even beside a visible target', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  const target = { space_id: guestRoom };
+  const params = { target, content: 'Hello', resolved_space_id: membersRoom };
+  const { roomWriteRefusal } = await import('../src/lib/mcp-tools/room-writes.js');
+  const { loadRoomReads } = await import('../src/lib/mcp-tools/room-reads.js');
+  const ctx = { org_id: orgId, employee_id: employeeId, employee_slug: `claude-${run}`, trust_level: 'standard' as const };
+  assert.equal(await roomWriteRefusal('send_message', params, { ...ctx, room: await loadRoomReads(ctx) }), 'Room not found');
+  const answer = await call('request_human_approval', { action: 'send_message', summary: 'Post here', params });
+  assert.equal(answer.isError, false, answer.text);
+  const [queued] = (await db.execute(sql`SELECT params FROM agent_actions WHERE org_id = ${orgId} AND id = ${JSON.parse(answer.text).action_id}`)).rows;
+  assert.deepEqual(queued?.params && (queued.params as typeof params).target, target);
+  assert.ok(!JSON.stringify(queued?.params).includes(membersRoom));
+});
