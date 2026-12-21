@@ -27,6 +27,7 @@ import {
   type TrustViewPatch,
 } from '@/components/trust-level-control';
 import { useAuth } from '@/lib/auth-context';
+import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { EmployeeTrustActions } from './employee-trust-actions';
 import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 
@@ -83,6 +84,7 @@ type Employee = {
   avg_latency_ms_24h?: number | null;
   /** Whether this viewer may manage it (an agent that is or was an admin is the owner's). */
   management?: AgentManagement;
+  owner_left?: boolean;
 };
 
 type Turn = SessionTurn;
@@ -507,6 +509,7 @@ export default function AgentSettingsPage() {
                       </span>
                       <AgentStateNote state={agentStateLabel(emp)} />
                     </div>
+                    <AgentOwnerLeft agent={emp} onChanged={fetchEmployees} className="pointer-events-auto mt-2" />
                     <div className="flex flex-wrap items-center gap-1.5 mt-1">
                       {triggers.length === 0 ? (
                         <span className="text-[11px]" style={{ color: 'var(--muted)' }}>

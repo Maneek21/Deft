@@ -19,8 +19,11 @@
  * so each of them either commits before the change or finds the row closed.
  */
 import { and, eq, inArray, isNotNull, ne, notInArray, or, sql, type SQL } from 'drizzle-orm';
-import { agentActions, agentChannelEvents, agentEmployees, orgMembers, users, type notifications } from '@deft/db/schema';
+import { agentActions, agentChannelEvents, agentEmployees, jobQueue, orgMembers, triggers, users, type notifications } from '@deft/db/schema';
 import { db } from './db.js';
+import { APP_RUN_APPROVAL_ACTION, postgresAppRunApprovalResolver } from './app-run-approval-adapter.js';
+import { getAppRunRuntime } from './app-run-runtime.js';
+import { APP_RUNS_ENABLED } from './env.js';
 import {
   actionAskerAuthoritySql,
   actionDeliveryIdSql,
@@ -106,8 +109,8 @@ type StoppedRequest = {
 };
 
 /** The requests behind closed events and actions, each once, whatever number of rows it left. */
-async function requestsBehind(reader: Reader, orgId: string, eventIds: string[], mentionIds: string[]): Promise<StoppedRequest[]> {
-  if (eventIds.length === 0 && mentionIds.length === 0) return [];
+async function requestsBehind(reader: Reader, orgId: string, eventIds: string[], mentionIds: string[], jobIds: string[] = []): Promise<StoppedRequest[]> {
+  if (eventIds.length === 0 && mentionIds.length === 0 && jobIds.length === 0) return [];
   const ids = (list: string[]) => sql`(select jsonb_array_elements_text(${JSON.stringify(list)}::jsonb))`;
   const { rows } = await reader.execute(sql`
     with raw_requests as (
@@ -131,6 +134,18 @@ async function requestsBehind(reader: Reader, orgId: string, eventIds: string[],
       select mention.id, 'message.created', mention.message_id, null::text, mention.user_id, mention.agent_employee_id
       from agent_actions mention
       where mention.org_id = ${orgId} and mention.id in ${ids(mentionIds)}
+      ${jobIds.length ? sql`union all
+        select job.id, job.name, null, null,
+          case when job.name = 'agent-employee-task' then job.data->>'assignedBy' else original.user_id end,
+          job.data->>'employeeId'
+        from job_queue job
+        left join messages original on original.org_id = job.org_id and original.id = job.data->>'messageId'
+        where job.org_id = ${orgId} and job.id in ${ids(jobIds)}
+          and job.name in ('agent-employee-message','agent-employee-task')
+          and not exists (select 1 from agent_channel_events delivered
+            where delivered.org_id = job.org_id and delivered.agent_employee_id = job.data->>'employeeId'
+              and delivered.source_id = coalesce(job.data->>'messageId', job.data->>'taskId')
+              and delivered.created_at >= job.created_at)` : sql``}
     ),
     distinct_requests as (
       select distinct on (id) id, kind, source_id, space_id, asker_id, employee_id
@@ -324,6 +339,29 @@ export type StoppedAgentWork = {
   hasMore: boolean;
 };
 
+// Deliveries can still be waiting for a worker to create the channel
+// event or proposal. Retire their leases too, so a later resume cannot
+// revive an old webhook, mention, assignment or trigger.
+async function stopQueuedDeliveries(tx: Tx, orgId: string, employeeId: string) {
+  const owned = tx.select({ id: triggers.id }).from(triggers)
+    .where(and(eq(triggers.org_id, orgId), eq(triggers.agent_employee_id, employeeId)));
+  const jobs = await tx.update(jobQueue).set({
+    status: 'completed', completed_at: new Date(), error: STOPPED_WORK_DETAIL,
+    lock_token: null, locked_by: null, lock_expires_at: null,
+  }).where(and(
+    eq(jobQueue.org_id, orgId), eq(jobQueue.queue, 'agent-jobs'), inArray(jobQueue.status, ['pending', 'running']),
+    or(
+      and(eq(jobQueue.name, 'employee-trigger'), sql`${jobQueue.data}->>'employee_id' = ${employeeId}`),
+      and(inArray(jobQueue.name, ['agent-employee-message', 'agent-employee-task']), sql`${jobQueue.data}->>'employeeId' = ${employeeId}`),
+      and(eq(jobQueue.name, 'agent-employee-trigger'), inArray(sql`${jobQueue.data}->>'triggerId'`, owned)),
+    ),
+  )).returning({ id: jobQueue.id });
+  return jobs.map(job => job.id);
+}
+
+type StopScope = (Scope & { orgId: string; oneBatch?: boolean; takeover?: false })
+  | { orgId: string; employeeId: string; takeover: true; newOwnerId: string; oneBatch?: never };
+
 /**
  * Stop, in the caller's transaction, at most one batch of work in `scope`
  * whose asker may no longer ask. Run it after the access change, so the rule
@@ -331,10 +369,22 @@ export type StoppedAgentWork = {
  * transaction. Notices are returned as drafts and written after commit in
  * `finishStoppedAgentWork`.
  */
-export async function closeStoppedAgentWorkInTx(tx: Tx, scope: Scope & { orgId: string; oneBatch?: boolean }): Promise<StoppedAgentWork> {
+export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promise<StoppedAgentWork> {
   await lockAffectedAgentsInTx(tx, scope);
 
-  const waitingEventsRes = scope.employeeId
+  // A takeover ends the old account's entire queue, even for sources the
+  // new account can also see. This includes deliveries without an asker.
+  const jobs = scope.takeover ? await stopQueuedDeliveries(tx, scope.orgId, scope.employeeId) : [];
+  const eventFilter = scope.takeover ? and(
+    eq(agentChannelEvents.org_id, scope.orgId), eq(agentChannelEvents.agent_employee_id, scope.employeeId),
+    inArray(agentChannelEvents.status, OPEN_EVENT_STATUSES),
+  ) : stoppedEventSql(scope);
+  const actionFilter = scope.takeover ? and(
+    eq(agentActions.org_id, scope.orgId), eq(agentActions.agent_employee_id, scope.employeeId),
+    eq(agentActions.approval_status, 'pending'),
+  ) : stoppedActionSql(scope);
+
+  const waitingEventsRes = scope.employeeId && !scope.takeover
     ? await tx.execute(sql`
         with agent_ctx as materialized (${agentPolicyCteSql(sql`${scope.orgId}`, sql`${scope.employeeId}`)})
         select agent_channel_events.id, agent_channel_events.kind, agent_channel_events.actor_user_id
@@ -348,16 +398,13 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: Scope & { orgId: 
         for update of agent_channel_events
       `)
     : null;
+  const selectEvents = tx.select({ id: agentChannelEvents.id, kind: agentChannelEvents.kind, actor_user_id: agentChannelEvents.actor_user_id }).from(agentChannelEvents)
+    .where(eventFilter).orderBy(agentChannelEvents.id).for('update');
   const waitingEvents = waitingEventsRes
     ? (waitingEventsRes.rows as Array<{ id: string; kind: string; actor_user_id: string | null }>)
-    : await tx.select({
-        id: agentChannelEvents.id,
-        kind: agentChannelEvents.kind,
-        actor_user_id: agentChannelEvents.actor_user_id,
-      }).from(agentChannelEvents)
-        .where(stoppedEventSql(scope)).orderBy(agentChannelEvents.id).limit(BATCH + 1).for('update');
+    : await (scope.takeover ? selectEvents : selectEvents.limit(BATCH + 1));
 
-  const moreEvents = waitingEvents.length > BATCH;
+  const moreEvents = !scope.takeover && waitingEvents.length > BATCH;
   const eventBatch = moreEvents ? waitingEvents.slice(0, BATCH) : waitingEvents;
   const unknownAskerEventIds = new Set<string>(
     eventBatch.filter((row) => row.kind !== 'approval.resolved' && row.actor_user_id === null).map((row) => row.id),
@@ -401,7 +448,7 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: Scope & { orgId: 
       })
     : [];
 
-  const waitingActions = await tx.select({
+  const selectActions = tx.select({
     action: agentActions,
     delivery_id: deliveryId,
     delivery_actor_id: sql<string | null>`(
@@ -413,12 +460,20 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: Scope & { orgId: 
       where ev.id = ${deliveryId} and ev.org_id = ${agentActions.org_id}
     )`,
   }).from(agentActions)
-    .where(stoppedActionSql(scope)).orderBy(agentActions.id).limit(BATCH + 1).for('update');
-  const moreActions = waitingActions.length > BATCH;
+    .where(actionFilter).orderBy(agentActions.id).for('update');
+  const waitingActions = await (scope.takeover ? selectActions : selectActions.limit(BATCH + 1));
+  const moreActions = !scope.takeover && waitingActions.length > BATCH;
   const actionBatch = moreActions ? waitingActions.slice(0, BATCH) : waitingActions;
   const knownActionRows: Array<typeof agentActions.$inferSelect> = [];
   const unknownActionRows: Array<typeof agentActions.$inferSelect> = [];
+  const expiredRuns: string[] = [];
   for (const row of actionBatch) {
+    if (scope.takeover && row.action.action === APP_RUN_APPROVAL_ACTION) {
+      const resolver = APP_RUNS_ENABLED ? (await getAppRunRuntime()).approvalResolver : postgresAppRunApprovalResolver;
+      await resolver.expireOnTakeoverInTx(tx, row.action, scope.newOwnerId);
+      expiredRuns.push(row.action.id);
+      continue;
+    }
     const isUnknown = Boolean(
       row.delivery_id && (
         unknownAskerEventIds.has(row.delivery_id)
@@ -429,10 +484,11 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: Scope & { orgId: 
     else knownActionRows.push(row.action);
   }
   const closed = new Set<string>([
+    ...expiredRuns,
     ...await closePendingActionsInTx(tx, scope.orgId, knownActionRows, ASKER_LOST_ACCESS_REASON),
     ...await closePendingActionsInTx(tx, scope.orgId, unknownActionRows, UNKNOWN_ASKER_REASON),
   ]);
-  const actions = actionBatch.flatMap((row) => (closed.has(row.action.id) ? [{ id: row.action.id, delivery_id: row.delivery_id }] : []));
+  const actions = actionBatch.flatMap((row) => (closed.has(row.action.id) ? [{ id: row.action.id, delivery_id: row.delivery_id, requested: Boolean(row.delivery_id || row.action.message_id) }] : []));
 
   const hasMore = moreEvents || moreActions;
   if (hasMore) {
@@ -445,8 +501,8 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: Scope & { orgId: 
   }
 
   const knownEvents = events.filter((event) => !unknownAskerEventIds.has(event.id));
-  const { eventIds, mentionIds } = requestRows(knownEvents, actions);
-  const requests = (await requestsBehind(tx, scope.orgId, eventIds, mentionIds))
+  const { eventIds, mentionIds } = requestRows(knownEvents, actions.filter((row) => row.requested));
+  const requests = (await requestsBehind(tx, scope.orgId, eventIds, mentionIds, jobs))
     .filter((request) => request.asker_id !== null);
   const notices = await buildNoticeDrafts(tx, scope.orgId, requests);
   return {

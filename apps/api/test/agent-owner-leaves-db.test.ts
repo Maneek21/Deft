@@ -18,6 +18,9 @@ import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
 import { documentRoleFor, driveRoleFor } from '../src/lib/document-access.js';
 import { ensurePersonalDrive } from '../src/lib/drives.js';
 import { visibleTaskSql } from '../src/lib/task-visibility.js';
+import { resolveAssignee } from '../src/lib/resolve-assignee.js';
+import { handleEmployeeTrigger } from '../src/workers/handlers/employee-trigger.js';
+import { fetchUnread } from '../src/lib/mcp-tools/messages.js';
 import { db } from '../src/lib/db.js';
 import { sweepStoppedAgentWork } from '../src/lib/agent-stopped-work.js';
 import { agentChannelRoutes } from '../src/routes/agent-channel.js';
@@ -105,6 +108,13 @@ before(async () => {
   maya = await ws.person('Maya', 'admin');
 });
 after(async () => {
+  await db.execute(sql`DELETE FROM agent_certification_challenges WHERE org_id = ${ws.orgId}`);
+  await db.execute(sql`DELETE FROM agent_employee_skills WHERE agent_employee_id IN (SELECT id FROM agent_employees WHERE org_id = ${ws.orgId})`);
+  await db.execute(sql`DELETE FROM skills WHERE org_id = ${ws.orgId}`);
+  await db.execute(sql`DELETE FROM events WHERE org_id = ${ws.orgId}`);
+  await db.execute(sql`DELETE FROM connected_accounts WHERE org_id = ${ws.orgId}`);
+  await db.execute(sql`DELETE FROM doc_folder_links WHERE org_id = ${ws.orgId}`);
+  await db.execute(sql`DELETE FROM doc_folders WHERE org_id = ${ws.orgId}`);
   await db.execute(sql`DELETE FROM invites WHERE org_id = ${ws.orgId}`);
   await db.execute(sql`DELETE FROM wiki_pages WHERE org_id = ${ws.orgId}`);
   await db.execute(sql`DELETE FROM agent_employee_templates WHERE org_id = ${ws.orgId}`);
@@ -155,7 +165,12 @@ test('removing a person pauses the agents they own and ends every key, for good,
   // Neither coming back nor resuming the agents revives a key.
   await db.execute(sql`UPDATE org_members SET is_active = true WHERE org_id = ${ws.orgId} AND user_id = ${lena}`);
   assert.equal(await isActive(robin), false, 'still paused');
-  for (const agent of [robin, elder]) await ok(as(owner, 'POST', `/api/agent-employees/${agent.id}/resume`));
+  for (const agent of [robin, elder]) {
+    const path = `/api/agent-employees/${agent.id}`;
+    assert.equal((await as(owner, 'POST', `${path}/resume`)).body.code, 'OWNER_LEFT');
+    await ok(as(owner, 'POST', `${path}/take-over`));
+    await ok(as(owner, 'POST', `${path}/resume`));
+  }
   await expectAll(ending, false, 'after they are resumed');
   assert.equal(await wake(), 410);
 });
@@ -283,8 +298,19 @@ test('taking over: admins only, only once its owner has left, by one person, and
   assert.equal((await as(lena, 'POST', path)).status, 403, 'nor the person who left');
   assert.equal((await as(maya, 'POST', `/api/agent-employees/${randomUUID()}/take-over`)).status, 404);
 
-  const both = await Promise.all([as(maya, 'POST', path), as(owner, 'POST', path)]);
+  // A task neither admin can see requires a change of account even for
+  // agents that have never shared their account with a clone.
+  await ws.task(robin.userId, { visibleTo: [] });
+  // Both see the same old account before either can retire it.
+  let attempts!: ReturnType<typeof as>[];
+  await db.transaction(async tx => {
+    await tx.execute(sql`SELECT id FROM users WHERE id = ${robin.userId} FOR UPDATE`);
+    attempts = [as(maya, 'POST', path), as(owner, 'POST', path)];
+    await waitForBlocked(tx, 2);
+  });
+  const both = await Promise.all(attempts);
   assert.deepEqual(both.map((answer) => answer.status).sort(), [200, 409], 'two admins at once');
+  assert.deepEqual(both.find(answer => answer.status === 409)?.body, { code: 'OWNER_ACTIVE', error: 'Its owner is still in this workspace' });
   const newOwner = both[0]!.status === 200 ? maya : owner;
   assert.deepEqual(await one(sql`SELECT created_by, is_active FROM agent_employees WHERE id = ${robin.id}`), { created_by: newOwner, is_active: false });
   assert.deepEqual(await rowsOf(sql`SELECT actor_id, before_state->>'owner_user_id' AS was, after_state->>'owner_user_id' AS now FROM audit_log WHERE action = 'agent_employee.take_over' AND entity_id = ${robin.id}`),
@@ -364,8 +390,8 @@ test('a connected app cannot start an agent before takeover', async () => {
   const agent = await ws.agent('Nell', departing);
   await ok(as(maya, 'DELETE', `/api/members/${departing}`, {}));
   const { raw } = await issuePersonalMcpToken({ orgId: ws.orgId, userId: maya, createdBy: maya, scopes: ['write:workspace'], name: 'Settings' });
-  for (const url of ['/mcp/tools/call', '/mcp']) {
-    const call = { name: 'agent_employee_update_state', arguments: { employee_id: agent.id, state: 'active', idempotency_key: randomUUID() } };
+  for (const state of ['active', 'healthy']) for (const url of ['/mcp/tools/call', '/mcp']) {
+    const call = { name: 'agent_employee_update_state', arguments: { employee_id: agent.id, state, idempotency_key: randomUUID() } };
     const res = await outside.request(url, {
       method: 'POST', headers: { authorization: `Bearer ${raw}`, 'content-type': 'application/json' },
       body: JSON.stringify(url === '/mcp' ? { jsonrpc: '2.0', id: 1, method: 'tools/call', params: call } : call),
@@ -454,14 +480,15 @@ test('takeover removes direct grants, every task seat and private notes on an in
   const path = `/api/agent-employees/${agent.id}`;
   await ok(as(maya, 'POST', `${path}/take-over`));
   await ok(as(maya, 'POST', `${path}/resume`));
-  assert.equal((await ok(as(maya, 'GET', path))).user_id, agent.userId);
-  assert.equal(await documentRoleFor(agent.userId, ws.orgId, hidden.documentId), null);
-  assert.equal(await documentRoleFor(agent.userId, ws.orgId, direct.documentId), null);
-  assert.equal(await documentRoleFor(agent.userId, ws.orgId, byRoom.documentId), null);
-  assert.equal(await driveRoleFor(agent.userId, ws.orgId, personal.id), null);
-  assert.ok(await documentRoleFor(agent.userId, ws.orgId, shared.documentId));
+  const liveId = (await ok(as(maya, 'GET', path))).user_id as string;
+  assert.notEqual(liveId, agent.userId);
+  assert.equal(await documentRoleFor(liveId, ws.orgId, hidden.documentId), null);
+  assert.equal(await documentRoleFor(liveId, ws.orgId, direct.documentId), null);
+  assert.equal(await documentRoleFor(liveId, ws.orgId, byRoom.documentId), null);
+  assert.equal(await driveRoleFor(liveId, ws.orgId, personal.id), null);
+  assert.ok(await documentRoleFor(liveId, ws.orgId, shared.documentId));
   assert.deepEqual(await rowsOf(sql`SELECT id FROM tasks WHERE org_id = ${ws.orgId} AND id IN (${hiddenTask}, ${assigned}, ${sharedTask})
-    AND ${visibleTaskSql(agent.userId)}`), [{ id: sharedTask }]);
+    AND ${visibleTaskSql(liveId)}`), [{ id: sharedTask }]);
   assert.deepEqual(await one(sql`SELECT is_deleted, title FROM notes WHERE user_id = ${agent.userId}`), { is_deleted: true, title: 'Private' });
   assert.deepEqual(await one(sql`SELECT scope, value FROM agent_memory WHERE user_id = ${agent.userId}`), { scope: 'archived', value: 'Private' });
 });
@@ -504,10 +531,13 @@ test('taking over one older clone leaves the other its rooms, tasks, files and p
   const agent = await ws.agent('Sky', departing);
   const sibling = await ws.agent('Cloud', owner);
   await db.execute(sql`UPDATE agent_employees SET user_id = ${agent.userId} WHERE id = ${sibling.id}`);
+  await db.execute(sql`UPDATE agent_employees SET avatar_url = 'cloud.png', job_title = 'Helper' WHERE id = ${sibling.id}`);
   const hidden = await ws.room('private', [owner, agent.userId]);
   const shared = await ws.room('private', [maya, agent.userId]);
   const doc = await ws.commentedDocument(owner, [agent.userId]);
   const personal = await ensurePersonalDrive(ws.orgId, agent.userId);
+  await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${personal.id}, 'user', ${maya}, 'full')`);
   const task = await ws.task(owner, { visibleTo: [agent.userId] });
   await ok(as(maya, 'DELETE', `/api/members/${departing}`, {}));
   assert.ok(await documentRoleFor(agent.userId, ws.orgId, doc.documentId), 'the sibling also keeps access while waiting');
@@ -522,7 +552,354 @@ test('taking over one older clone leaves the other its rooms, tasks, files and p
   assert.equal(await documentRoleFor(live.user_id, ws.orgId, doc.documentId), null);
   assert.ok(await documentRoleFor(agent.userId, ws.orgId, doc.documentId));
   assert.ok(await driveRoleFor(agent.userId, ws.orgId, personal.id));
+  assert.equal(await driveRoleFor(live.user_id, ws.orgId, personal.id), null);
+  assert.deepEqual(await one(sql`SELECT name, title, avatar_url, agent_employee_id FROM users WHERE id = ${agent.userId}`),
+    { name: 'Cloud', title: 'Helper', avatar_url: 'cloud.png', agent_employee_id: sibling.id });
   const canOpen = async (id: string) => (await one<{ sees: boolean }>(sql`SELECT ${visibleTaskSql(id)} AS sees FROM tasks WHERE id = ${task}`)).sees;
   assert.equal(await canOpen(live.user_id), false);
   assert.equal(await canOpen(agent.userId), true);
+});
+
+for (const role of ['member', 'admin', 'former guest', 'legacy member']) {
+  test(`return as ${role} still requires takeover, even after settings edits`, async () => {
+    const person = await ws.person('Returning');
+    const agent = await ws.agent('Robin', person);
+    const path = `/api/agent-employees/${agent.id}`;
+    if (role === 'former guest') {
+      await ok(as(owner, 'PATCH', `/api/members/${person}`, { role: 'guest' }));
+      await ok(as(owner, 'PATCH', `/api/members/${person}`, { role: 'member' }));
+    } else {
+      if (role === 'legacy member') {
+        await db.execute(sql`UPDATE org_members SET is_active = false WHERE org_id = ${ws.orgId} AND user_id = ${person}`);
+      } else await ok(as(owner, 'DELETE', `/api/members/${person}`, {}));
+      await ok(as(owner, 'POST', '/api/members/invite', { email: `${person}@test.invalid`, role: role === 'admin' ? role : 'member' }));
+    }
+    assert.equal((await ok(as(maya, 'GET', path))).owner_left, true);
+    await ok(as(maya, 'PATCH', path, { heartbeat_cadence_minutes: 60, heartbeat_overrides: { owner_left: false } }));
+    await ok(as(maya, 'PUT', `${path}/access-preset`, { preset: 'private' }));
+    assert.equal((await as(maya, 'POST', `${path}/resume`)).body.code, 'OWNER_LEFT');
+    assert.equal((await ok(as(maya, 'GET', path))).owner_left, true);
+    assert.equal((await ok(as(await ws.person('Viewer'), 'GET', path))).heartbeat_overrides?.owner_left, undefined);
+    if (role !== 'admin') assert.equal((await as(person, 'POST', `${path}/take-over`)).status, 403);
+    await ok(as(role === 'admin' ? person : maya, 'POST', `${path}/take-over`));
+    const current = await ok(as(maya, 'GET', path));
+    assert.equal(current.owner_left, false);
+    assert.equal(current.heartbeat_overrides.cadence_minutes, 60);
+    assert.equal(current.heartbeat_overrides.access_policy.preset, 'private');
+  });
+}
+
+async function waitForBlocked(tx: Pick<typeof db, 'execute'>, count = 1) {
+  for (let i = 0; i < 100; i++) {
+    const waiting = await tx.execute(sql`SELECT DISTINCT pid FROM pg_locks WHERE NOT granted AND
+      (pg_backend_pid() = ANY(pg_blocking_pids(pid)) OR EXISTS (
+        SELECT 1 FROM unnest(pg_blocking_pids(pid)) blocker WHERE pg_backend_pid() = ANY(pg_blocking_pids(blocker))))`);
+    if (waiting.rows.length >= count) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.fail('the competing transaction did not reach the lock');
+}
+
+test('removal locks a request before the employee even when nobody has picked it up', async () => {
+  const person = await ws.person('Leaving');
+  const agent = await ws.agent('Jay', person);
+  const id = randomUUID(), room = await ws.room('private', [person, agent.userId]);
+  const message = await ws.say(room, person);
+  await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, idempotency_key, status)
+    VALUES (${id}, ${ws.orgId}, ${agent.id}, 'message.created', 'message', ${message}, ${room}, ${person}, ${id}, 'pending')`);
+  let removal!: ReturnType<typeof as>;
+  const unlocked = await db.transaction(async tx => {
+    await tx.execute(sql`SELECT id FROM agent_channel_events WHERE id = ${id} FOR UPDATE`);
+    removal = as(maya, 'DELETE', `/api/members/${person}`, {});
+    await waitForBlocked(tx);
+    return (await tx.execute(sql`SELECT id FROM agent_employees WHERE id = ${agent.id} FOR UPDATE SKIP LOCKED`)).rows.length;
+  });
+  await ok(removal);
+  assert.equal(unlocked, 1);
+});
+
+test('a pick-up and acknowledgement can finish while removal waits on the account', async () => {
+  const person = await ws.person('Leaving');
+  const agent = await ws.agent('Jay', person, { preset: 'workspace' });
+  const key = await channelKey(maya, agent);
+  const headers = { authorization: `Bearer ${key.raw}`, 'content-type': 'application/json' };
+  const id = randomUUID(), room = await ws.room('private', [owner, agent.userId]);
+  const message = await ws.say(room, owner);
+  await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, idempotency_key, status)
+    VALUES (${id}, ${ws.orgId}, ${agent.id}, 'message.created', 'message', ${message}, ${room}, ${owner}, ${id}, 'pending')`);
+  let removal!: ReturnType<typeof as>;
+  await db.transaction(async tx => {
+    await tx.execute(sql`SELECT id FROM users WHERE id = ${agent.userId} FOR NO KEY UPDATE`);
+    removal = as(maya, 'DELETE', `/api/members/${person}`, {});
+    await waitForBlocked(tx);
+    const response = await outside.request(`/channel/events?${compatibility}&lease_ms=30000&limit=10`, { headers });
+    const [taken] = ((await response.json()) as { events: Array<{ claim_token: string }> }).events;
+    assert.ok(taken);
+    const ack = await outside.request('/channel/ack', { method: 'POST', headers, body: JSON.stringify({
+      event_id: id, claim_token: taken.claim_token, runtime_request_key: randomUUID(), state: 'completed',
+    }) });
+    assert.equal(ack.status, 200);
+  });
+  await ok(removal);
+  assert.equal(await isActive(agent), false);
+});
+
+test('a running agent without an owner can lose access and pause, but cannot gain access or wake', async () => {
+  const person = await ws.person('Leaving');
+  const agent = await ws.agent('Jay', person, { preset: 'private' });
+  const path = `/api/agent-employees/${agent.id}`;
+  await mcpKey(maya, agent);
+  await ok(as(maya, 'PATCH', `${path}/document-access`, { read: true, write: true }));
+  const event = randomUUID(), skill = randomUUID();
+  await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, idempotency_key, status)
+    VALUES (${event}, ${ws.orgId}, ${agent.id}, 'webhook', ${event}, 'failed')`);
+  await db.execute(sql`INSERT INTO skills (id, org_id, name, slug, source, agent_config)
+    VALUES (${skill}, ${ws.orgId}, 'Welcome', ${skill}, 'org', '{"triggers":["member.joined"]}')`);
+  await db.execute(sql`UPDATE org_members SET is_active = false WHERE org_id = ${ws.orgId} AND user_id = ${person}`);
+  await ok(as(maya, 'PATCH', `${path}/document-access`, { read: true, write: false }));
+  await ok(as(maya, 'PATCH', path, { name: 'Jay edited', max_daily_actions: 5, trust_level: 'conservative' }));
+  const responses = [];
+  for (const [method, suffix, body] of [
+    ['PATCH', '/document-access', { read: true, write: true }],
+    ['POST', '/channel-test/start', {}], ['POST', '/certification/check', {}], ['POST', '/certification/start', {}],
+    ['PUT', '', { wake_mode: 'polling' }], ['PATCH', '', { trust_level: 'autonomous' }],
+    ['PUT', '', { max_daily_actions: 10 }], ['PATCH', '', { max_daily_actions: 10 }],
+    ['POST', `/channel-events/${event}/retry`, {}],
+    ['POST', '/reassign-trigger', { trigger_kind: 'member.joined', skill_id: skill }],
+    ['PATCH', '', { mark_healthy: true }], ['PATCH', '', { heartbeat_enabled: true }],
+    ['PUT', '/access-preset', { preset: 'workspace' }],
+  ] as const) {
+    const response = await as(maya, method, path + suffix, body);
+    responses.push([suffix, response.status, response.body.code, response.body.error]);
+  }
+  assert.deepEqual(responses, responses.map(([suffix]) => [suffix, 409, 'OWNER_LEFT', 'Its owner has left. Take it over first.']));
+  await ok(as(maya, 'POST', `${path}/pause`));
+  assert.equal(await isActive(agent), false);
+});
+
+test('takeover closes the whole queue, including webhooks and work in retained rooms, and tells the asker once', async () => {
+  const person = await ws.person('Former');
+  const agent = await ws.agent('Jay', person, { preset: 'workspace' });
+  const path = `/api/agent-employees/${agent.id}`;
+  const room = await ws.room('private', [maya, agent.userId, owner]);
+  const message = await ws.say(room, owner);
+  const request = randomUUID(), hook = randomUUID(), assignment = randomUUID();
+  const task = await ws.task(owner, { assigneeId: agent.userId });
+  await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, idempotency_key, status) VALUES
+    (${request}, ${ws.orgId}, ${agent.id}, 'message.created', 'message', ${message}, ${room}, ${owner}, ${request}, 'running'),
+    (${hook}, ${ws.orgId}, ${agent.id}, 'webhook', 'webhook', ${hook}, null, null, ${hook}, 'pending'),
+    (${assignment}, ${ws.orgId}, ${agent.id}, 'task.assigned', 'task', ${task}, null, ${owner}, ${assignment}, 'approval_pending')`);
+  await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, source, action, params, approval_tier, approval_status, channel_event_id) VALUES
+    (${randomUUID()}, ${ws.orgId}, ${owner}, ${agent.id}, 'mcp', 'message_post', '{}', 'full', 'pending', ${request}),
+    (${randomUUID()}, ${ws.orgId}, ${owner}, ${agent.id}, 'mcp', 'task_assigned', '{}', 'full', 'pending', ${assignment})`);
+  await db.execute(sql`UPDATE org_members SET is_active = false WHERE org_id = ${ws.orgId} AND user_id = ${person}`);
+  await ok(as(maya, 'POST', `${path}/take-over`));
+  assert.equal((await rowsOf(sql`SELECT id FROM agent_channel_events WHERE agent_employee_id = ${agent.id} AND status = 'cancelled'
+    AND outcome_detail = 'Stopped because access changed'`)).length, 3);
+  assert.equal((await rowsOf(sql`SELECT id FROM agent_actions WHERE agent_employee_id = ${agent.id} AND approval_status = 'expired'`)).length, 2);
+  assert.equal((await rowsOf(sql`SELECT id FROM notifications WHERE user_id = ${owner} AND metadata->>'agent_employee_id' = ${agent.id}
+    AND metadata->>'subtype' = 'agent_request_stopped'`)).length, 1);
+  assert.equal((await as(maya, 'POST', `${path}/channel-events/${hook}/retry`)).status, 409);
+  assert.deepEqual(await one(sql`SELECT assignee_id FROM tasks WHERE id = ${task}`), { assignee_id: (await ok(as(maya, 'GET', path))).user_id });
+});
+
+async function takeOverAndResume(person: string, agent: Agent) {
+  const path = `/api/agent-employees/${agent.id}`;
+  await ok(as(maya, 'DELETE', `/api/members/${person}`, {}));
+  await ok(as(maya, 'POST', `${path}/take-over`));
+  await ok(as(maya, 'POST', `${path}/resume`));
+  return (await ok(as(maya, 'GET', path))).user_id as string;
+}
+
+test('drive, document, sheet and room roles never exceed either grant', async () => {
+  const person = await ws.person('Former');
+  const agent = await ws.agent('Cloudy', person);
+  const cases = [];
+  for (const [held, allowed, lower] of [
+    ['full', 'view', 'view'], ['view', 'full', 'view'], ['edit', 'view', 'view'], ['view', 'edit', 'view'],
+    ['edit', 'full', 'edit'], ['full', 'edit', 'edit'], ['full', 'full', 'full'], ['edit', 'comment', 'comment'],
+  ] as const) {
+    const drive = await ws.commentedDocument(owner, []);
+    const byRoom = await ws.commentedDocument(owner, []);
+    const room = await ws.room('public', [agent.userId]);
+    await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role) VALUES
+      (${randomUUID()}, ${ws.orgId}, ${drive.driveId}, 'user', ${agent.userId}, ${held}),
+      (${randomUUID()}, ${ws.orgId}, ${drive.driveId}, 'user', ${maya}, ${allowed}),
+      (${randomUUID()}, ${ws.orgId}, ${byRoom.driveId}, 'space', ${room}, ${held}),
+      (${randomUUID()}, ${ws.orgId}, ${byRoom.driveId}, 'user', ${maya}, ${allowed})`);
+    const doc = await ws.commentedDocument(owner, []);
+    const sheet = { driveId: doc.driveId, documentId: randomUUID() };
+    await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, kind, content_json, created_by)
+      VALUES (${sheet.documentId}, ${ws.orgId}, ${sheet.driveId}, 'Costs', 'spreadsheet', '{}', ${owner})`);
+    // A document has full access only through its drive.
+    for (const { driveId, documentId } of [doc, sheet]) {
+      for (const [user, role] of [[maya, allowed], [agent.userId, held]] as const) {
+        if (role === 'full') await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
+          VALUES (${randomUUID()}, ${ws.orgId}, ${driveId}, 'user', ${user}, ${role}) ON CONFLICT DO NOTHING`);
+        else await db.execute(sql`INSERT INTO document_shares (id, org_id, document_id, principal_type, principal_id, role)
+          VALUES (${randomUUID()}, ${ws.orgId}, ${documentId}, 'user', ${user}, ${role})`);
+      }
+    }
+    cases.push({ drive, doc, sheet, byRoom, lower, held, allowed });
+  }
+  const live = await takeOverAndResume(person, agent);
+  for (const { drive, doc, sheet, byRoom, lower, held, allowed } of cases) {
+    const label = `agent ${held}, owner ${allowed}`;
+    assert.equal(await driveRoleFor(live, ws.orgId, drive.driveId), lower, label);
+    assert.equal(await documentRoleFor(live, ws.orgId, drive.documentId), lower, label);
+    // An agent with only a drive grant cannot keep the drive through a share of one document.
+    const expected = held === 'full' && allowed !== 'full' ? null : lower;
+    for (const item of [doc, sheet]) assert.equal(await documentRoleFor(live, ws.orgId, item.documentId), expected, label);
+    assert.equal(await driveRoleFor(live, ws.orgId, byRoom.driveId), held === lower ? held : null, label);
+  }
+});
+
+test('an unjoined public room cannot carry a stronger document or folder grant', async () => {
+  const person = await ws.person('Former'), agent = await ws.agent('Cloudy', person);
+  const doc = await ws.commentedDocument(owner, []), folder = randomUUID();
+  const first = await ws.room('public', [agent.userId]), second = await ws.room('public', [agent.userId]);
+  await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${doc.driveId}, 'user', ${maya}, 'view')`);
+  await db.execute(sql`INSERT INTO document_shares (id, org_id, document_id, principal_type, principal_id, role)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${doc.documentId}, 'space', ${first}, 'edit')`);
+  await db.execute(sql`INSERT INTO doc_folders (id, org_id, drive_id, name) VALUES (${folder}, ${ws.orgId}, ${doc.driveId}, 'Folder')`);
+  await db.execute(sql`INSERT INTO doc_folder_links (id, org_id, drive_id, folder_id, principal_type, principal_id, role)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${doc.driveId}, ${folder}, 'space', ${second}, 'edit')`);
+  const live = await takeOverAndResume(person, agent);
+  assert.deepEqual(await rowsOf(sql`SELECT space_id FROM space_members WHERE user_id = ${live}`), []);
+});
+
+for (const role of ['view', 'edit', 'full']) test(`a personal drive with ${role} access freezes unless the new owner has full access`, async () => {
+  const person = await ws.person('Former'), agent = await ws.agent('Personal', person);
+  const drive = await ensurePersonalDrive(ws.orgId, agent.userId);
+  await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${drive.id}, 'user', ${maya}, ${role})`);
+  const live = await takeOverAndResume(person, agent);
+  assert.deepEqual(await one(sql`SELECT frozen_at IS NOT NULL AS frozen, owner_user_id FROM drives WHERE id = ${drive.id}`),
+    { frozen: role !== 'full', owner_user_id: role === 'full' ? live : agent.userId });
+  assert.equal(await driveRoleFor(live, ws.orgId, drive.id), role === 'full' ? 'full' : null);
+});
+
+test('the same two-person direct message keeps its cursor and ignores old replies from the same agent', async () => {
+  const person = await ws.person('Former'), agent = await ws.agent('Lark', person);
+  const room = await ws.room('dm', [maya, agent.userId]);
+  const read = await ws.say(room, maya, 'Seen');
+  await db.execute(sql`UPDATE space_members SET last_read_at = (SELECT created_at FROM messages WHERE id = ${read}), last_read_message_id = ${read}
+    WHERE user_id = ${agent.userId} AND space_id = ${room}`);
+  const reply = await ws.say(room, agent.userId, 'My reply');
+  const live = await takeOverAndResume(person, agent);
+  assert.notEqual(live, agent.userId);
+  assert.equal((await ok(as(maya, 'POST', '/api/spaces', { name: 'Lark', type: 'dm', user_ids: [live] }))).id, room);
+  assert.equal((await rowsOf(sql`SELECT id FROM space_members WHERE space_id = ${room}`)).length, 2);
+  assert.deepEqual(await one(sql`SELECT last_read_message_id, last_read_at = (SELECT created_at FROM messages WHERE id = ${read}) AS exact
+    FROM space_members WHERE user_id = ${live} AND space_id = ${room}`), { last_read_message_id: read, exact: true });
+  const unread = async () => {
+    const result = await fetchUnread({ space_id: room }, { org_id: ws.orgId, employee_id: agent.id, employee_slug: 'lark', trust_level: 'standard' });
+    assert.ok(!result.isError);
+    return JSON.parse(result.content[0]!.text).unread_messages.map((message: { id: string }) => message.id);
+  };
+  assert.deepEqual(await unread(), []);
+  const latest = await ws.say(room, maya, 'New');
+  assert.deepEqual(await unread(), [latest]);
+  assert.deepEqual(await one(sql`SELECT u.name, u.agent_employee_id, m.is_active FROM messages msg JOIN users u ON u.id = msg.user_id
+    JOIN org_members m ON m.user_id = u.id AND m.org_id = msg.org_id WHERE msg.id = ${reply}`),
+    { name: 'Lark', agent_employee_id: null, is_active: false });
+  assert.equal(await resolveAssignee(agent.userId, ws.orgId), null);
+  assert.equal((await as(maya, 'POST', '/api/spaces', { name: 'Lark', type: 'dm', user_ids: [agent.userId] })).status, 400);
+  assert.equal((await ok(as(maya, 'GET', '/api/members/directory'))).members.some((m: { id: string }) => m.id === agent.userId), false);
+});
+
+test('only open assignments and watches move, with the same revision, teams and normalized named viewers', async () => {
+  const person = await ws.person('Former'), agent = await ws.agent('Lark', person);
+  const team = await ws.team([agent.userId, maya]);
+  const viewer = await ws.person('Also named');
+  const named = await ws.task(owner, { visibleTo: [] });
+  const assigned = await ws.task(maya, { assigneeId: agent.userId, visibleTo: [] });
+  const done = await ws.task(maya, { assigneeId: agent.userId });
+  await db.execute(sql`UPDATE tasks SET status = 'done' WHERE id = ${done}`);
+  await db.execute(sql`UPDATE tasks SET metadata = ${JSON.stringify({ visibility: 'restricted', visible_user_ids: { [maya]: true, [viewer]: true, [agent.userId]: true } })}::jsonb WHERE id = ${named}`);
+  await db.execute(sql`UPDATE tasks SET metadata = '{"visibility":"restricted","visible_user_ids":null,"_agent_assignment_revision_id":"existing"}' WHERE id = ${assigned}`);
+  for (const id of [named, done]) await db.execute(sql`INSERT INTO task_watchers (id, task_id, user_id) VALUES (${randomUUID()}, ${id}, ${agent.userId})`);
+  await db.execute(sql`INSERT INTO task_assignees (id, task_id, user_id) VALUES (${randomUUID()}, ${named}, ${agent.userId})`);
+  const live = await takeOverAndResume(person, agent);
+  const ids = await one<{ people: string[] }>(sql`SELECT metadata->'visible_user_ids' AS people FROM tasks WHERE id = ${named}`);
+  assert.deepEqual(ids.people.sort(), [maya, viewer, agent.userId, live].sort());
+  assert.deepEqual(await one(sql`SELECT assignee_id, metadata->'visible_user_ids' AS people, metadata->>'_agent_assignment_revision_id' AS revision FROM tasks WHERE id = ${assigned}`),
+    { assignee_id: live, people: [live], revision: 'existing' });
+  assert.deepEqual(await one(sql`SELECT assignee_id FROM tasks WHERE id = ${done}`), { assignee_id: agent.userId });
+  assert.deepEqual(await rowsOf(sql`SELECT task_id FROM task_watchers WHERE user_id = ${live}`), [{ task_id: named }]);
+  assert.deepEqual(await rowsOf(sql`SELECT task_id FROM task_assignees WHERE user_id = ${live}`), [{ task_id: named }]);
+  assert.deepEqual(await rowsOf(sql`SELECT team_id FROM team_members WHERE user_id = ${live}`), [{ team_id: team }]);
+});
+
+test('project leadership, future restricted tasks, personal events and accounts stay behind', async () => {
+  const person = await ws.person('Former'), agent = await ws.agent('Rook', person);
+  const task = await ws.task(owner);
+  const old = agent.userId, page = randomUUID();
+  await db.execute(sql`UPDATE projects SET lead_id = ${old} WHERE id = (SELECT project_id FROM tasks WHERE id = ${task})`);
+  await db.execute(sql`INSERT INTO events (id, org_id, user_id, source, event_type, timestamp, metadata)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${old}, 'native', 'calendar_event', now(), '{}')`);
+  await db.execute(sql`INSERT INTO connected_accounts (id, org_id, user_id, provider, access_token_encrypted)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${old}, 'calendar', '')`);
+  await db.execute(sql`INSERT INTO wiki_pages (id, org_id, user_id, scope, type, title, slug, content)
+    VALUES (${page}, ${ws.orgId}, ${old}, 'space', 'fact', 'Private', ${page}, 'Private')`);
+  const live = await takeOverAndResume(person, agent);
+  const later = await ws.task(owner, { visibleTo: [] });
+  assert.deepEqual(await rowsOf(sql`SELECT id FROM tasks WHERE id = ${later} AND ${visibleTaskSql(live)}`), []);
+  assert.deepEqual(await rowsOf(sql`SELECT id FROM connected_accounts WHERE user_id = ${live}`), []);
+  assert.deepEqual(await rowsOf(sql`SELECT id FROM events WHERE user_id = ${live}`), []);
+  assert.deepEqual(await one(sql`SELECT is_deleted FROM wiki_pages WHERE id = ${page}`), { is_deleted: true });
+  await db.execute(sql`UPDATE projects SET lead_id = NULL WHERE lead_id = ${old}`);
+});
+
+test('a waiting connected app approval expires together with its run on takeover', async () => {
+  const person = await ws.person('Former'), agent = await ws.agent('Rook', person);
+  const run = randomUUID(), snapshot = randomUUID(), action = randomUUID();
+  await db.execute(sql`INSERT INTO capability_provider_snapshots (id, org_id, provider_kind, provider_instance_id,
+    adapter_contract_version, snapshot_digest, safe_snapshot, captured_at)
+    VALUES (${snapshot}, ${ws.orgId}, 'mcp', 'connection', 'deft.capability.v1', ${'sha256:' + '1'.repeat(64)}, '{}', now())`);
+  await db.execute(sql`INSERT INTO app_runs (id, org_id, contract_version, origin_kind, initiating_actor_type, initiating_actor_id,
+    execution_actor_type, execution_actor_id, provider_kind, provider_instance_id, operation_name, provider_snapshot_id,
+    state, risk_class, review_requirement, review_scope, retry_class, retention_class, idempotency_key_version,
+    idempotency_fingerprint, input_fingerprint_key_version, input_fingerprint, authorization_snapshot, safe_preview,
+    root_run_id, input_expires_at, result_expires_at, idempotency_expires_at, attempt_limit)
+    VALUES (${run}, ${ws.orgId}, 'deft.app_run.v1', 'core', 'human', ${owner}, 'agent_employee', ${agent.id}, 'mcp', 'connection',
+      'review', ${snapshot}, 'pending_approval', 'external_write', 'always', 'per_invocation', 'idempotent_with_key',
+      'standard', 'v1', ${'hmac-sha256:' + '1'.repeat(64)}, 'v1', ${'hmac-sha256:' + '2'.repeat(64)}, '{}', '{}', ${run},
+      now() + interval '5 minutes', now() + interval '10 minutes', now() + interval '1 day', 1)`);
+  await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, source, app_run_id, action, params, approval_tier, approval_status)
+    VALUES (${action}, ${ws.orgId}, ${owner}, ${agent.id}, 'app_run', ${run}, 'app_run_invoke', ${JSON.stringify({ run_id: run })}::jsonb, 'full', 'pending')`);
+  try {
+    await takeOverAndResume(person, agent);
+    assert.deepEqual(await one(sql`SELECT approval_status FROM agent_actions WHERE id = ${action}`), { approval_status: 'expired' });
+    assert.deepEqual(await one(sql`SELECT state FROM app_runs WHERE id = ${run}`), { state: 'expired' });
+  } finally {
+    await db.transaction(async tx => {
+      await tx.execute(sql`SELECT set_config('deft.app_run_maintenance', 'on', true)`);
+      await tx.execute(sql`DELETE FROM agent_actions WHERE org_id = ${ws.orgId} AND id = ${action}`);
+      await tx.execute(sql`DELETE FROM app_runs WHERE org_id = ${ws.orgId} AND id = ${run}`);
+      await tx.execute(sql`DELETE FROM capability_provider_snapshots WHERE org_id = ${ws.orgId} AND id = ${snapshot}`);
+    });
+  }
+});
+
+test('webhooks waiting in the worker queue cannot appear again after takeover', async () => {
+  const person = await ws.person('Former'), agent = await ws.agent('Gale', person);
+  const { webhook, hmac_key } = await ok(as(maya, 'POST', '/api/agent-webhooks', { agent_employee_id: agent.id }));
+  const fired = await outside.request(`/hooks/${webhook.slug}`, {
+    method: 'POST', body: '{}', headers: { 'x-deft-webhook-signature': `sha256=${createHmac('sha256', hmac_key).update('{}').digest('hex')}` },
+  });
+  assert.equal(fired.status, 200);
+  assert.equal((await fired.json() as { accepted: boolean }).accepted, true);
+  const lease = randomUUID();
+  const job = await one<{ id: string; data: Record<string, unknown> }>(sql`UPDATE job_queue SET status = 'running', lock_token = ${lease}
+    WHERE org_id = ${ws.orgId} AND name = 'employee-trigger' AND data->>'employee_id' = ${agent.id} RETURNING id, data`);
+  const other = randomUUID();
+  await db.execute(sql`INSERT INTO job_queue (id, org_id, queue, name, data)
+    VALUES (${other}, ${ws.orgId}, 'agent-jobs', 'employee-trigger', ${JSON.stringify(job.data)}::jsonb)`);
+  await takeOverAndResume(person, agent);
+  const statuses = await rowsOf(sql`SELECT status, lock_token FROM job_queue WHERE id IN (${job.id}, ${other})`);
+  assert.deepEqual(statuses, Array(2).fill({ status: 'completed', lock_token: null }));
+  await handleEmployeeTrigger({ ...job, attempts: 1, name: 'employee-trigger', orgId: ws.orgId, lockToken: lease });
+  assert.deepEqual(await rowsOf(sql`SELECT id FROM agent_actions WHERE agent_employee_id = ${agent.id} AND approval_status = 'pending'`), []);
 });

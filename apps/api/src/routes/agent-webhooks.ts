@@ -29,7 +29,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { boundedTextIdSchema } from '../lib/input-text.js';
 import crypto from 'node:crypto';
-import { eq, and, desc } from 'drizzle-orm';
+import { eq, and, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { employeeNotPostingOnlyCondition } from '../lib/agent-posting-only.js';
 import { agentWebhooks, agentEmployees } from '@deft/db/schema';
@@ -292,25 +292,28 @@ publicAgentWebhookRoutes.post(
         employeeNotPostingOnlyCondition(),
       ))
       .limit(1);
-    if (wakeable) await enqueue(QUEUE_NAMES.AGENT_JOBS, 'employee-trigger', {
-      employee_id: hook.agent_employee_id,
-      org_id: hook.org_id,
-      trigger_kind: 'webhook',
-      context: {
-        webhook_slug: slug,
-        webhook_label: hook.label,
-        payload,
-      },
-      goal: `An external webhook "${hook.label ?? slug}" just fired. Process the payload using your webhook playbook.`,
+    // Serialize acceptance with disabling the hook. A takeover either
+    // sees the queued delivery and closes it, or this request sees it off.
+    const accepted = await db.transaction(async tx => {
+      const [live] = await tx.update(agentWebhooks)
+        .set({ last_fired_at: new Date(), fire_count: sql`${agentWebhooks.fire_count} + 1` })
+        .where(and(eq(agentWebhooks.id, hook.id), eq(agentWebhooks.org_id, hook.org_id), eq(agentWebhooks.enabled, true)))
+        .returning({ id: agentWebhooks.id });
+      if (!live) return false;
+      if (wakeable) await enqueue(QUEUE_NAMES.AGENT_JOBS, 'employee-trigger', {
+        employee_id: hook.agent_employee_id,
+        org_id: hook.org_id,
+        trigger_kind: 'webhook',
+        context: {
+          webhook_slug: slug,
+          webhook_label: hook.label,
+          payload,
+        },
+        goal: `An external webhook "${hook.label ?? slug}" just fired. Process the payload using your webhook playbook.`,
+      }, { executor: tx });
+      return true;
     });
-
-    await db
-      .update(agentWebhooks)
-      .set({
-        last_fired_at: new Date(),
-        fire_count: hook.fire_count + 1,
-      })
-      .where(eq(agentWebhooks.id, hook.id));
+    if (!accepted) return c.json({ error: 'Webhook disabled', code: 'DISABLED' }, 410);
 
     return c.json({ accepted: true, webhook_id: hook.id, auth_method: authMethod });
   } catch (err) {

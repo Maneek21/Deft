@@ -5,7 +5,8 @@ import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { api } from '@/lib/api';
-import { OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { AgentOwnerLeft } from '@/components/agent-owner-left';
+import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { atDailyLimit, DAILY_LIMIT_REACHED, resetCountQuestion } from '@/lib/agent-daily-limit';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { ArrowLeft, Activity, ChevronDown, ChevronRight } from 'lucide-react';
@@ -37,6 +38,8 @@ type EmployeeSummary = {
   unhealthy: boolean;
   unhealthy_reason: string | null;
   management?: AgentManagement;
+  is_active: boolean;
+  owner_left?: boolean;
 };
 
 const OUTCOME_LABELS: Record<string, { label: string; tone: string }> = {
@@ -109,6 +112,8 @@ export default function HeartbeatsPage() {
           unhealthy: !!emp.unhealthy,
           unhealthy_reason: emp.unhealthy_reason ?? null,
           management: emp.management,
+          is_active: emp.is_active,
+          owner_left: emp.owner_left,
         });
       }
     } catch (err) {
@@ -222,6 +227,7 @@ export default function HeartbeatsPage() {
 
       {employee && (
         <div className="deft-soft-card p-4 mb-4">
+          <AgentOwnerLeft agent={employee} onChanged={load} className="mb-3" />
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <h2 ref={usageHeading} tabIndex={-1} className="text-sm font-medium text-[var(--on-surface)] focus:outline-none focus-visible:outline-none">
               Today&apos;s usage
@@ -246,7 +252,7 @@ export default function HeartbeatsPage() {
                   {resettingBudget ? 'Resetting...' : 'Reset action count'}
                 </button>
               )}
-              {employee.management?.can_manage && employee.unhealthy && (
+              {!employee.owner_left && canManageAgent(employee.management) && employee.unhealthy && (
                 <button
                   disabled={markHealing}
                   onClick={async () => {

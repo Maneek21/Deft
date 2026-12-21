@@ -49,7 +49,7 @@ import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lo
 import { lockRoomAccessChange } from '../lib/room-access-lock.js';
 import { closeStoppedAgentWorkInTx, finishStoppedAgentWork, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
-import { agentsWhoseOwnerLeft, endAgentsOfDepartedInTx, previewDepartureOfAgents } from '../lib/agent-ownership.js';
+import { agentsWhoseOwnerLeft, endAgentsOfDepartedInTx, previewDepartureOfAgents, rememberDepartedOwnerInTx } from '../lib/agent-ownership.js';
 import { accessLossInTx, applyAccessLossInTx, finishAccessLoss, type PendingAccessLoss } from '../lib/document-access-change.js';
 import { emitDocumentAccessChanged } from '../lib/document-access-events.js';
 import {
@@ -1511,6 +1511,7 @@ memberRoutes.post('/invite', async (c) => {
       let userId = locked?.account?.id ?? null;
       let generation = locked?.account?.password_version ?? 0;
       if (locked?.account && locked.membership) {
+        await rememberDepartedOwnerInTx(tx, currentUser.org_id, locked.account.id);
         generation = await recordMembershipChange(tx, { orgId: currentUser.org_id, targetUserId: locked.account.id, locked, change: { isActive: true, role } });
         await tx.update(orgMembers)
           .set({ is_active: true, role })
@@ -1883,6 +1884,9 @@ memberRoutes.patch('/:id', async (c) => {
         if (!seat.ok) return { seatRefusal: seat };
       }
 
+      if (targetMembership.role === 'guest' && parsed.data.role !== 'guest') {
+        await rememberDepartedOwnerInTx(tx, currentUser.org_id, memberId);
+      }
       await recordMembershipChange(tx, { orgId: currentUser.org_id, targetUserId: memberId, locked, change: { role: parsed.data.role } });
       await tx.update(orgMembers)
         .set({ role: parsed.data.role })

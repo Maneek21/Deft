@@ -38,7 +38,7 @@ export async function humanAgentEmployeeUpdateState(args: Record<string, unknown
     else return errorResult('state must be active, paused, or healthy');
     // The same choke point as the HTTP routes (lib/agent-management.ts): an
     // agent that is or was an owner or admin is the owner's to pause or resume.
-    const managed = await manageAgent({ userId: ctx.user_id, orgId: ctx.org_id }, args.employee_id as string, async (tx, agent) => {
+    const managed = await manageAgent({ userId: ctx.user_id, orgId: ctx.org_id, requiresOwner: args.state !== 'paused' }, args.employee_id as string, async (tx, agent) => {
       const rows = await tx.update(agentEmployees).set(updates).where(and(eq(agentEmployees.id, args.employee_id as string), eq(agentEmployees.org_id, ctx.org_id), eq(agentEmployees.is_deleted, false))).returning({ id: agentEmployees.id, name: agentEmployees.name, is_active: agentEmployees.is_active, unhealthy: agentEmployees.unhealthy });
       // Rule C3: a paused agent holds no drive or document access.
       const loss = rows.length > 0 && updates.is_active === false && agent.userId

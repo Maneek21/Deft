@@ -45,10 +45,10 @@ export type ManagementActor = {
   orgId: string;
   /** Only these two operations also admit a non-admin member. */
   memberAccess?: 'creator' | 'skill';
-  /** True for issuing credentials or resuming, false when leaving an agent
-   * off or changing settings. For a state change decided inside the callback
-   * (connected apps), check the resulting state before commit. */
+  /** True for operations that wake the employee or grant it access. */
   requiresOwner?: boolean;
+  /** Deletion and takeover retire the account through lockMembership. */
+  retireAccount?: boolean;
 };
 export type ManagedAgent = {
   employeeId: string;
@@ -70,12 +70,19 @@ class Refused extends Error {
   }
 }
 
+export function agentOwnerLeftSql(orgId: string) {
+  return sql<boolean>`${agentEmployees.runtime_kind} <> ${DEFTY_SYSTEM_RUNTIME_KIND} and (
+    coalesce(${agentEmployees.heartbeat_overrides}->>'owner_left' = 'true', false)
+    or not exists (select 1 from ${orgMembers} where ${eligibleAgentOwner(orgId)}
+      and ${orgMembers.user_id} = ${agentEmployees.created_by}))`;
+}
+
 /**
  * Inside an open transaction: lock the agent's account and membership, decide
  * the rule, and return the agent, or throw a refusal that `manageAgent` turns
  * into its result (and that rolls the transaction back).
  */
-export async function authorizeAgentManagement(tx: AgentManagementTx, actor: ManagementActor, employeeId: string): Promise<ManagedAgent> {
+export async function authorizeAgentManagement(tx: AgentManagementTx, actor: ManagementActor, employeeId: string, retryMovedAccount = true): Promise<ManagedAgent> {
   const [employee] = await tx.select({ id: agentEmployees.id, user_id: agentEmployees.user_id }).from(agentEmployees)
     .where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, actor.orgId))).limit(1);
   if (!employee) throw new Refused({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
@@ -87,22 +94,25 @@ export async function authorizeAgentManagement(tx: AgentManagementTx, actor: Man
   let isProtected = false;
   if (employee.user_id) {
     // Same order as a role change (membership-guard lockMembership): account, then membership.
-    await tx.select({ id: users.id }).from(users).where(eq(users.id, employee.user_id)).for('no key update');
+    const strength = actor.retireAccount ? 'update' : 'no key update';
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, employee.user_id)).for(strength);
     const [membership] = await tx.select({ role: orgMembers.role }).from(orgMembers)
-      .where(and(eq(orgMembers.org_id, actor.orgId), eq(orgMembers.user_id, employee.user_id))).for('no key update');
+      .where(and(eq(orgMembers.org_id, actor.orgId), eq(orgMembers.user_id, employee.user_id))).for(strength);
     isProtected = membership ? await isProtectedMembership(tx, actor.orgId, employee.user_id, membership.role) : false;
   }
   // Read the current owner after locking the agent. An older clone may have
   // moved to its own account while we waited. Never manage it under stale locks.
   const [current] = await tx.select({
     userId: agentEmployees.user_id, creator: agentEmployees.created_by,
-    ownerLeft: sql<boolean>`${agentEmployees.runtime_kind} <> ${DEFTY_SYSTEM_RUNTIME_KIND} and not exists (
-      select 1 from ${orgMembers} where ${eligibleAgentOwner(actor.orgId)} and ${orgMembers.user_id} = ${agentEmployees.created_by})`,
+    ownerLeft: agentOwnerLeftSql(actor.orgId),
   }).from(agentEmployees).where(and(eq(agentEmployees.org_id, actor.orgId), eq(agentEmployees.id, employeeId))).limit(1);
+  if (current && current.userId !== employee.user_id && retryMovedAccount) {
+    return authorizeAgentManagement(tx, actor, employeeId, false);
+  }
   if (!current || current.userId !== employee.user_id) throw new Refused({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
   const role = await lockedManagerRole(tx, actor);
   if (isProtected && role !== 'owner') throw new Refused({ status: 403, error: PROTECTED_AGENT_REFUSAL, code: 'FORBIDDEN' });
-  if (role === 'member' && actor.memberAccess === 'creator' && current.creator !== actor.userId) {
+  if (role === 'member' && actor.memberAccess === 'creator' && (current.ownerLeft || current.creator !== actor.userId)) {
     throw new Refused({ status: 403, error: 'Only owners, admins or the person who created this agent can change it', code: 'FORBIDDEN' });
   }
   return { employeeId: employee.id, userId: employee.user_id, protected: isProtected, ownerLeft: current.ownerLeft };
@@ -117,6 +127,10 @@ async function lockedManagerRole(tx: AgentManagementTx, actor: ManagementActor) 
   return acting.role;
 }
 
+export function requireCurrentOwner(agent: ManagedAgent) {
+  if (agent.ownerLeft) refuseAgentManagement({ status: 409, error: OWNER_LEFT_MESSAGE, code: 'OWNER_LEFT' });
+}
+
 /** The choke point: authorize under the agent's locks, then run `work` on the same transaction. */
 export async function manageAgent<T>(
   actor: ManagementActor,
@@ -126,17 +140,8 @@ export async function manageAgent<T>(
   try {
     return await db.transaction(async (tx) => {
       const agent = await authorizeAgentManagement(tx, actor, employeeId);
-      const refuseOwnerLeft = () => refuseAgentManagement({ status: 409, error: OWNER_LEFT_MESSAGE, code: 'OWNER_LEFT' });
-      if (agent.ownerLeft && actor.requiresOwner) refuseOwnerLeft();
+      if (actor.requiresOwner) requireCurrentOwner(agent);
       const value = await work(tx, agent);
-      // State changes also come from connected apps. Roll back a write
-      // leaving an ownerless agent active. Pausing it and taking it over
-      // remain possible, including for agents running before this rule.
-      if (agent.ownerLeft && actor.requiresOwner === undefined) {
-        const [running] = await tx.select({ id: agentEmployees.id }).from(agentEmployees)
-          .where(and(eq(agentEmployees.org_id, actor.orgId), eq(agentEmployees.id, employeeId), eq(agentEmployees.is_active, true)));
-        if (running) refuseOwnerLeft();
-      }
       return { ok: true as const, value, agent };
     });
   } catch (err) {

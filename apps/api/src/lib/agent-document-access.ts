@@ -10,6 +10,7 @@
 // management choke point, lib/agent-management.ts).
 import { and, eq, isNull } from 'drizzle-orm';
 import { agentEmployees, mcpTokens } from '@deft/db/schema';
+import { requireCurrentOwner, type ManagedAgent } from './agent-management.js';
 import type { DbExecutor, EmployeeMcpResourceScope } from './mcp-token.js';
 
 export type DocumentAccess = { read: boolean; write: boolean };
@@ -78,12 +79,15 @@ export function isDocumentScope(scope: string): boolean {
  * every other scope. The tokens keep working: nothing is rotated. Returns the
  * access the tokens now give.
  */
-export async function setDocumentAccessInTx(tx: DbExecutor, orgId: string, employeeId: string, access: DocumentAccess): Promise<DocumentAccess & { token: boolean }> {
+export async function setDocumentAccessInTx(tx: DbExecutor, orgId: string, employeeId: string, access: DocumentAccess, agent?: ManagedAgent): Promise<DocumentAccess & { token: boolean }> {
   // The employee, then its tokens: the order token issue and private-resource readers use (mcp-token.ts).
   await tx.select({ id: agentEmployees.id }).from(agentEmployees)
     .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employeeId))).for('update');
   const rows = await tx.select({ id: mcpTokens.id, scopes: mcpTokens.scopes }).from(mcpTokens)
     .where(activeAgentTokens(orgId, employeeId)).for('update');
+  // Check each token. A scope on one does not permit adding it to another.
+  if (agent?.ownerLeft && documentAccessScopes(access).some(scope =>
+    !rows.length || rows.some(row => !row.scopes.includes(scope)))) requireCurrentOwner(agent);
   const now = new Date();
   for (const row of rows) {
     await tx.update(mcpTokens).set({ scopes: withDocumentAccess(row.scopes, access), updated_at: now })

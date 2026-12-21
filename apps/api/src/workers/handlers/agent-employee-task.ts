@@ -7,6 +7,7 @@ import { logId } from '../../lib/log-metadata.js';
 // Channel and retain an MCP pull fallback. The task itself stays in its
 // current status; the BYOA agent decides when to move it.
 import type { JobData } from '../types.js';
+import { deliveryStillOpen } from '../employee-delivery.js';
 import { db } from '../../lib/db.js';
 import {
   agentActions,
@@ -139,92 +140,98 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
       employeeId,
       assignmentRevisionId,
     });
-    const published = await publishAgentChannelEvent({
-      orgId,
-      employeeId,
-      kind: 'task.assigned',
-      sourceKind: 'task',
-      sourceId: task.id,
-      actorUserId: assignedBy,
-      idempotencyKey,
-      payload: {
-        task_id: task.id,
-        title: task.title,
-        description: task.description == null ? null : taskDescriptionText(task.description),
-        priority: task.priority,
-        status: task.status,
-        assigned_by: assignedBy,
-        assignee_user_id: employee.user_id,
-        pending_action_id: candidateActionId,
-        assignment_revision_id: assignmentRevisionId,
-        occurrence_id: occurrenceId,
-        recurrence_source_id: task.recurrence_source_id ?? null,
-      },
-    });
-    const validChannelEvent = Boolean(
-      published.event?.id
-      && published.event.org_id === orgId
-      && published.event.agent_employee_id === employeeId
-      && published.event.source_kind === 'task'
-      && published.event.source_id === task.id
-      && published.event.kind === 'task.assigned',
-    );
-    if (!validChannelEvent || !published.event) {
-      return;
-    }
-
-    let existingAction: { id: string } | undefined;
-    if (!published.created) {
-      [existingAction] = await db.select({ id: agentActions.id })
-        .from(agentActions)
-        .where(and(
-          eq(agentActions.org_id, orgId),
-          eq(agentActions.agent_employee_id, employeeId),
-          eq(agentActions.channel_event_id, published.event.id),
-          eq(agentActions.action, 'task_assigned'),
-        ))
-        .limit(1);
-    }
-
-    if (!existingAction) {
-      const eventPayload = published.event.payload && typeof published.event.payload === 'object'
-        ? published.event.payload as Record<string, unknown>
-        : {};
-      const actionId = nonEmptyId(eventPayload.pending_action_id) ?? candidateActionId;
-      const [actionRow] = await db.insert(agentActions).values({
-        id: actionId,
-        org_id: orgId,
-        user_id: assignedBy,
-        agent_employee_id: employeeId,
-        channel_event_id: published.event.id,
-        source: 'task_assignment',
-        action: 'task_assigned',
-        params: {
+    const queued = await db.transaction(async tx => {
+      if (!await deliveryStillOpen(tx, job, orgId, employee.user_id)) return false;
+      const published = await publishAgentChannelEvent({
+        executor: tx,
+        orgId,
+        employeeId,
+        kind: 'task.assigned',
+        sourceKind: 'task',
+        sourceId: task.id,
+        actorUserId: assignedBy,
+        idempotencyKey,
+        payload: {
           task_id: task.id,
           title: task.title,
           description: task.description == null ? null : taskDescriptionText(task.description),
           priority: task.priority,
           status: task.status,
+          assigned_by: assignedBy,
+          assignee_user_id: employee.user_id,
+          pending_action_id: candidateActionId,
           assignment_revision_id: assignmentRevisionId,
           occurrence_id: occurrenceId,
           recurrence_source_id: task.recurrence_source_id ?? null,
         },
-        approval_tier: 'auto',
-        approval_status: 'pending',
-      }).returning({ id: agentActions.id });
-
-      await db.insert(taskActivity).values({
-        org_id: orgId,
-        task_id: task.id,
-        user_id: assignedBy,
-        action: 'agent_handoff_queued',
-        field: 'assignee_id',
-        old_value: null,
-        new_value: employee.user_id,
-        agent_action_id: actionRow?.id ?? null,
-        acting_agent_employee_id: employeeId,
       });
-    }
+      const validChannelEvent = Boolean(
+        published.event?.id
+        && published.event.org_id === orgId
+        && published.event.agent_employee_id === employeeId
+        && published.event.source_kind === 'task'
+        && published.event.source_id === task.id
+        && published.event.kind === 'task.assigned',
+      );
+      if (!validChannelEvent || !published.event) {
+        return false;
+      }
+
+      let existingAction: { id: string } | undefined;
+      if (!published.created) {
+        [existingAction] = await tx.select({ id: agentActions.id })
+          .from(agentActions)
+          .where(and(
+            eq(agentActions.org_id, orgId),
+            eq(agentActions.agent_employee_id, employeeId),
+            eq(agentActions.channel_event_id, published.event.id),
+            eq(agentActions.action, 'task_assigned'),
+          ))
+          .limit(1);
+      }
+
+      if (!existingAction) {
+        const eventPayload = published.event.payload && typeof published.event.payload === 'object'
+          ? published.event.payload as Record<string, unknown>
+          : {};
+        const actionId = nonEmptyId(eventPayload.pending_action_id) ?? candidateActionId;
+        const [actionRow] = await tx.insert(agentActions).values({
+          id: actionId,
+          org_id: orgId,
+          user_id: assignedBy,
+          agent_employee_id: employeeId,
+          channel_event_id: published.event.id,
+          source: 'task_assignment',
+          action: 'task_assigned',
+          params: {
+            task_id: task.id,
+            title: task.title,
+            description: task.description == null ? null : taskDescriptionText(task.description),
+            priority: task.priority,
+            status: task.status,
+            assignment_revision_id: assignmentRevisionId,
+            occurrence_id: occurrenceId,
+            recurrence_source_id: task.recurrence_source_id ?? null,
+          },
+          approval_tier: 'auto',
+          approval_status: 'pending',
+        }).returning({ id: agentActions.id });
+
+        await tx.insert(taskActivity).values({
+          org_id: orgId,
+          task_id: task.id,
+          user_id: assignedBy,
+          action: 'agent_handoff_queued',
+          field: 'assignee_id',
+          old_value: null,
+          new_value: employee.user_id,
+          agent_action_id: actionRow?.id ?? null,
+          acting_agent_employee_id: employeeId,
+        });
+      }
+      return true;
+    });
+    if (!queued) return;
   } catch (err) {
     console.error(`[agent-employee-task] failed to queue task ${logId(taskId)} for ${logId(employeeId)}:`);
     throw err;
