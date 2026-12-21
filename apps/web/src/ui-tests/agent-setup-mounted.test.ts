@@ -7,6 +7,7 @@ import path from 'node:path';
 // Setting up a person's own @claude or @codex, mounted in Chromium: the real pages, the network replaced.
 // - The setup window and the Developer page say that the agent works as soon as it does, and open its direct message.
 // - Neither shows the words of a check these agents never take.
+// - The Access page offers no sharing for them, unless one was shared before.
 // Made-up names only.
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
@@ -122,7 +123,7 @@ function developer(recovery: { state: string; title: string; detail: string; act
 }
 
 const scripts = new Map<string, Promise<string>>();
-const page = (name: '[id]/developer' | 'create') => {
+const page = (name: '[id]/developer' | '[id]/access' | 'create') => {
   const entry = `src/app/(app)/settings/agent-employees/${name}/page.tsx`;
   if (!scripts.has(entry)) scripts.set(entry, bundle(entry));
   return scripts.get(entry)!;
@@ -240,6 +241,56 @@ test('the steps give the command first and the code after it, as the program ask
   const steps = tab.getByRole('dialog', { name: 'Start Casey' }).getByRole('listitem');
   await steps.nth(1).getByRole('button', { name: 'Copy command', exact: true }).waitFor();
   await steps.nth(2).getByRole('button', { name: 'Copy setup code', exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+/** Answers the Access page of an agent of `kind` that Dana Reyes owns, shared as `preset` says. */
+function accessApi(kind: string, preset: 'private' | 'team' | 'workspace', over: Record<string, unknown> = {}) {
+  return (method: string, p: string): Answer => {
+    if (method !== 'GET') return undefined;
+    if (p !== '/api/agent-employees/e1') return { body: [] };
+    return { body: {
+      id: 'e1', name: 'Casey', runtime_kind: kind, disabled_tools: [], space_ids: null, project_ids: null, is_deleted: false,
+      heartbeat_overrides: { access_policy: { preset } }, management: { owner_only: false, can_manage: true },
+      access_profile: {
+        preset, owner_user_id: 'u-dana', owner_name: 'Dana Reyes', allowed_user_ids: [], allowed_team_ids: [], pickup_mode: 'listener',
+        legacy_broad_project_access: true, last_verified_at: null, invoke_summary: 'Only the owner', resource_summary: 'All projects and the chats it has joined',
+      },
+      ...over,
+    } };
+  };
+}
+
+test("the Access page offers no sharing for someone's own Claude, and says why in one line", async () => {
+  const { tab, errors } = await mount(await page('[id]/access'), { id: 'e1' }, accessApi('claude_code', 'private'));
+  const who = tab.getByRole('region', { name: 'Who can use this agent' });
+  await who.getByText('Only Dana Reyes can use it, because it runs on Dana Reyes’s own Claude plan.', { exact: true }).waitFor();
+  assert.equal(await who.getByRole('radio').count() + await who.getByRole('checkbox').count() + await who.getByRole('button').count(), 0);
+  await tab.getByText('What this agent can do', { exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+test('an own Codex that was shared before keeps its setting, and the page says whom our program answers', async () => {
+  const { tab, errors } = await mount(await page('[id]/access'), { id: 'e1' }, accessApi('codex', 'team'));
+  await tab.getByRole('note').getByText(/it answers only Dana Reyes, whatever is chosen here, because it runs on Dana Reyes’s own ChatGPT plan/).waitFor();
+  assert.equal(await tab.getByRole('region', { name: 'Who can use this agent' }).getByRole('radio').count(), 3);
+  assert.deepEqual(errors, []);
+  await tab.close();
+
+  const other = await mount(await page('[id]/access'), { id: 'e1' }, accessApi('hermes', 'private'));
+  const choices = other.tab.getByRole('region', { name: 'Who can use this agent' }).getByRole('radio');
+  await choices.first().waitFor();
+  assert.equal(await choices.count(), 3);
+  assert.equal(await other.tab.getByRole('note').count(), 0);
+  await other.tab.close();
+});
+
+test('the Access page of a removed agent says it was removed', async () => {
+  const { tab, errors } = await mount(await page('[id]/access'), { id: 'e1' }, accessApi('claude_code', 'private', { is_deleted: true }));
+  await tab.getByText('This agent was removed from Deft.', { exact: true }).waitFor();
+  assert.equal(await tab.getByRole('button', { name: /Save/ }).count(), 0);
   assert.deepEqual(errors, []);
   await tab.close();
 });

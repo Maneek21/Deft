@@ -26,7 +26,9 @@ import {
   type TeamChoice,
 } from '@/components/agent-access-preset-section';
 import { EmployeeAccessForm } from '@/components/agent-employee-access-form';
+import { AgentRemoved } from '@/components/agent-removed';
 import { LoadFailed } from '@/components/load-failed';
+import { OwnAgentAccess } from '@/components/own-agent-access';
 
 // The Settings pages' own colours (globals.css and settings.module.css); the app defines no Tailwind theme
 // colours, so its theme-colour utility classes draw nothing.
@@ -44,6 +46,8 @@ const SAVED_BOX = {
 type Employee = {
   id: string;
   name: string;
+  runtime_kind?: string | null;
+  is_deleted?: boolean;
   disabled_tools: string[] | null;
   space_ids: string[] | null;
   project_ids?: string[] | null;
@@ -286,6 +290,8 @@ export default function EmployeeAccessPage() {
     }
   };
 
+  if (employee?.is_deleted) return <AgentRemoved />;
+
   return (
     <div className="h-full min-h-0 overflow-y-auto overflow-x-hidden">
       <div className="mx-auto w-full min-w-0 max-w-4xl px-4 py-7 md:px-6">
@@ -318,29 +324,31 @@ export default function EmployeeAccessPage() {
           </div>
         ) : (
           <div className="space-y-5">
-            <AccessPresetSection
-              employeeName={employee.name}
-              canManage={canManage}
-              readOnlyNote={presetReadOnlyNote}
-              accessProfile={employee.access_profile ?? null}
-              neverChosen={sharingNeverChosen(employee.access_profile, employee.heartbeat_overrides)}
-              preset={preset}
-              selectedTeamIds={selectedTeamIds}
-              selectedUserIds={selectedUserIds}
-              teams={teams}
-              members={members}
-              audienceLoadError={audienceLoadError}
-              preview={presetPreview}
-              previewing={previewingPreset}
-              saving={savingPreset}
-              error={presetErr}
-              saved={presetSaved}
-              onPresetChange={handlePresetChange}
-              onToggleTeam={toggleTeam}
-              onToggleUser={toggleUser}
-              onPreview={previewAccessPreset}
-              onSave={saveAccessPreset}
-            />
+            <OwnAgentAccess runtimeKind={employee.runtime_kind} profile={employee.access_profile ?? null} viewerId={user?.id ?? null}>
+              <AccessPresetSection
+                employeeName={employee.name}
+                canManage={canManage}
+                readOnlyNote={presetReadOnlyNote}
+                accessProfile={employee.access_profile ?? null}
+                neverChosen={sharingNeverChosen(employee.access_profile, employee.heartbeat_overrides)}
+                preset={preset}
+                selectedTeamIds={selectedTeamIds}
+                selectedUserIds={selectedUserIds}
+                teams={teams}
+                members={members}
+                audienceLoadError={audienceLoadError}
+                preview={presetPreview}
+                previewing={previewingPreset}
+                saving={savingPreset}
+                error={presetErr}
+                saved={presetSaved}
+                onPresetChange={handlePresetChange}
+                onToggleTeam={toggleTeam}
+                onToggleUser={toggleUser}
+                onPreview={previewAccessPreset}
+                onSave={saveAccessPreset}
+              />
+            </OwnAgentAccess>
 
             <EmployeeAccessForm
               employeeName={employee.name}

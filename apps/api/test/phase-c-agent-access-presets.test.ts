@@ -832,16 +832,16 @@ describe('Shared Agent Access Presets, Invoke-ACL & Unified Operator Profile', (
         space_ids: [SPACE_PRIVATE_ID],
       };
       const cliWiden = previewAccessPresetTransition(cliEmployee, { preset: 'team', allowed_team_ids: [TEAM_ENG_ID] });
-      assert.ok(cliWiden.warnings.some((w) => w.includes('individual use only')));
+      assert.ok(cliWiden.warnings.some((w) => w.includes('plan is for one person')));
 
       const cliAllowedUser = previewAccessPresetTransition(
         { ...cliEmployee, runtime_kind: 'codex' },
         { preset: 'private', allowed_user_ids: [MEMBER_BOB_ID] },
       );
-      assert.ok(cliAllowedUser.warnings.some((w) => w.includes('individual use only')));
+      assert.ok(cliAllowedUser.warnings.some((w) => w.includes('plan is for one person')));
 
       const cliStayPrivate = previewAccessPresetTransition(cliEmployee, { preset: 'private' });
-      assert.equal(cliStayPrivate.warnings.some((w) => w.includes('individual use only')), false);
+      assert.equal(cliStayPrivate.warnings.some((w) => w.includes('plan is for one person')), false);
     });
 
     test('mergeAccessPolicyIntoHeartbeatOverrides preserves checklist and cadence_minutes', () => {

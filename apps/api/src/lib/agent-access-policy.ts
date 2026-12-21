@@ -364,9 +364,7 @@ export function previewAccessPresetTransition(
     (employee.runtime_kind === 'claude_code' || employee.runtime_kind === 'codex')
     && (normalizedNext.preset !== 'private' || normalizedNext.allowed_user_ids.length > 0)
   ) {
-    warnings.push(
-      'Personal Claude Code and Codex CLI subscriptions are for individual use only. Only widen access beyond the owner if this agent runs on commercial API keys or an authorized workspace plan.',
-    );
+    warnings.push('A personal Claude or ChatGPT plan is for one person. Share this agent only if it runs on a company plan or on API keys.');
   }
 
   return {

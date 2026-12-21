@@ -3,6 +3,7 @@
 import { useCallback, useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
 import type { LucideIcon } from 'lucide-react';
 import {
   AlertTriangle,
@@ -66,7 +67,7 @@ type AgentEmployee = {
   installed_skill_count?: number;
   required_workspace_skill_installed?: boolean;
   management?: AgentManagement;
-  access_profile?: Pick<AgentAccessProfile, 'preset' | 'owner_name'>;
+  access_profile?: Pick<AgentAccessProfile, 'preset' | 'owner_name' | 'owner_user_id' | 'allowed_user_ids'>;
 };
 
 const ROLE_LABELS: Record<string, string> = {
@@ -141,6 +142,7 @@ function FleetMetric({ icon: Icon, label, value, tone = 'default' }: {
 }
 
 export default function AgentEmployeesPage() {
+  const { user } = useAuth();
   const [employees, setEmployees] = useState<AgentEmployee[]>([]);
   const [loading, setLoading] = useState(true);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
@@ -339,7 +341,7 @@ export default function AgentEmployeesPage() {
           )}
           {visibleEmployees.map((emp) => {
             const connection = agentConnectionStatus(emp);
-            const lifecycle = agentEmployeeLifecycle(emp);
+            const lifecycle = agentEmployeeLifecycle(emp, undefined, user?.id);
             const lifecycleTone = STATUS_TONES[lifecycle.tone];
             const connectionTone = STATUS_TONES[connection.tone];
             const state = agentStateLabel(emp);
