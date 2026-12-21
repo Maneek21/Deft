@@ -147,10 +147,13 @@ async function resolveMemoryReadRoom(
     return { error: errorResult(`${tool}: space_id must be a non-empty space id`) };
   }
   const requestedSpaceId = typeof rawSpaceId === 'string' ? rawSpaceId.trim() || undefined : undefined;
+  if (ctx.room && requestedSpaceId && requestedSpaceId !== ctx.room.request?.space_id) {
+    return { error: errorResult('This is not the request you are answering.') };
+  }
   if (requestedSpaceId && !(await canEmployeeSeeSpace(requestedSpaceId, ctx.org_id, ctx.employee_id))) {
     return { error: errorResult(`${tool}: employee cannot access space ${requestedSpaceId}`) };
   }
-  const channelEventSpaceId = await resolveChannelEventSpaceId(ctx);
+  const channelEventSpaceId = ctx.room ? ctx.room.request?.space_id : await resolveChannelEventSpaceId(ctx);
   if (channelEventSpaceId && requestedSpaceId && requestedSpaceId !== channelEventSpaceId) {
     return { error: errorResult(`${tool}: the requested space is not the room of the delivery being handled`) };
   }

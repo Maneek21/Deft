@@ -81,7 +81,7 @@ import { executeAction, executeActionDirect } from '../agent-actions.js';
 import { loadActionRequesterId, MESSAGE_BINDING_WINDOW, requesterActionColumns } from '../agent-action-requester.js';
 import { currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
 import { holdDocumentToolResponse, storableRef } from '../document-audience.js';
-import type { DeftyAudience } from '../defty-audience.js';
+import { documentsVisibleToAudience, type DeftyAudience } from '../defty-audience.js';
 import { sheetEditOpsJsonSchema } from '../sheet-edit.js';
 import {
   COMMENT_ON_DOCUMENT_ACTION, commentAsPerson, commentByRequestKey, CommentRefusal, commentRequestKey, isCommentRequestConflict,
@@ -136,18 +136,38 @@ const scopeError = (scope: string) => errorResult(`Missing MCP scope: ${scope}`)
 /** The read tool's answer for `readerId` (M3's tools, the one access check): its result, or its refusal as a tool error. */
 async function readFor(
   tool: DocumentReadToolName, args: unknown, orgId: string, readerId: string,
-  /** An employee's readers (ctx.room): what not all of them can open comes back as `{ id, withheld: true }`. */
+  /** An employee's readers (ctx.room). Only visible rows reach MCP. */
   audience?: DeftyAudience,
 ): Promise<ToolResult> {
   const params = isRecord(args) ? args : {};
-  const held = async (toolName: string, response: { result: any; citations: Array<{ type: string; id: string }> }) => (audience
-    ? (await holdDocumentToolResponse({ orgId, askerId: audience.askerId, conversationId: audience.conversationId, toolName, response, audience })).result
-    : response.result);
-  if (tool === 'sheet_read_range') {
-    const { result } = await readSheetRangeForAgent(orgId, readerId, params);
-    return 'error' in result ? failure(result) : textResult(await held('read_sheet_range', { result, citations: [] }));
+  const missing = () => tool === 'drive_list'
+    ? failure({ code: 'DRIVE_NOT_FOUND', error: 'Drive not found' })
+    : failure({ code: 'DOCUMENT_NOT_FOUND', error: 'Document not found' });
+  if (audience && (tool === 'document_get' || tool === 'sheet_read_range') && typeof params.document_id === 'string') {
+    const id = params.document_id.trim();
+    if (id && !(await documentsVisibleToAudience(audience, [id])).has(id)) return missing();
   }
-  const result = await held(READ_TOOL[tool], await runDocumentReadTool(READ_TOOL[tool], params, orgId, readerId));
+  const name = tool === 'sheet_read_range' ? 'read_sheet_range' : READ_TOOL[tool];
+  const response = tool === 'sheet_read_range'
+    ? await readSheetRangeForAgent(orgId, readerId, params)
+    : await runDocumentReadTool(READ_TOOL[tool], params, orgId, readerId, audience);
+  const result = audience ? (await holdDocumentToolResponse({
+    orgId, askerId: audience.askerId, conversationId: audience.conversationId, toolName: name, response, audience,
+  })).result : response.result;
+  if (audience && isRecord(result)) {
+    if (result.withheld || ['WRONG_DOCUMENT_KIND', 'DOCUMENT_NOT_FOUND', 'DRIVE_NOT_FOUND', 'FOLDER_NOT_FOUND'].includes(String(result.code))) {
+      return missing();
+    }
+    // Defty's conversation notices use withheld references. An MCP client
+    // gets only the visible entries, including in the returned count.
+    for (const field of ['documents', 'drives']) {
+      const rows = result[field];
+      if (!Array.isArray(rows)) continue;
+      const visible = rows.filter(row => isRecord(row) && !row.withheld)
+        .map(row => tool === 'document_search' && row.drive_name == null ? { ...row, drive_id: null } : row);
+      return textResult({ ...result, [field]: visible, ...(field === 'documents' && tool === 'document_search' ? { count: visible.length } : {}) });
+    }
+  }
   return isRecord(result) && typeof result.error === 'string' ? failure(result) : textResult(result);
 }
 

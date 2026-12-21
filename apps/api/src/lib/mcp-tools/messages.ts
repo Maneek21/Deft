@@ -90,16 +90,9 @@ export async function threadFetch(
         and(eq(messages.id, args.parent_message_id), eq(messages.org_id, ctx.org_id)),
       )
       .limit(1);
-    if (!parent) {
-      return errorResult(
-        `thread_fetch: parent message ${args.parent_message_id} not found in caller's org`,
-      );
-    }
-    if (!(await canEmployeeSeeSpace(parent.space_id, ctx.org_id, ctx.employee_id))
+    if (!parent || !(await canEmployeeSeeSpace(parent.space_id, ctx.org_id, ctx.employee_id))
       || !(await roomReadableByAudience(ctx.room?.audience, parent.space_id))) {
-      return errorResult(
-        `thread_fetch: employee not a member of space ${parent.space_id}`,
-      );
+      return errorResult('Thread not found');
     }
 
     const rows = await db

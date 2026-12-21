@@ -21,6 +21,7 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 const url = safeTestDatabaseUrl();
 const options = { skip: !url };
 process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
+process.env.DEFT_SHEETS_ENABLED = 'true';
 
 const run = randomUUID().replace(/-/g, '').slice(0, 8);
 const word = `budget${run}`;
@@ -648,4 +649,59 @@ test('uploading a plan checks project sharing at preview and again at approval',
     await db.execute(sql`UPDATE tasks SET assignee_id = NULL WHERE id = ${record.visible.task}`);
     await db.execute(sql`INSERT INTO project_spaces (id, project_id, space_id) VALUES (${randomUUID()}, ${record.visible.project}, ${guestRoom})`);
   }
+});
+
+for (const [tool, field, hidden] of [
+  ['document_get', 'document_id', record.hidden.document],
+  ['sheet_read_range', 'document_id', record.hidden.document],
+  ['drive_list', 'drive_id', record.hidden.drive],
+  ['project_progress', 'project_id', record.hidden.project],
+  ['thread_fetch', 'parent_message_id', record.hidden.message],
+  ['messages_search', 'author_name', omar],
+] as const) {
+  test(`${tool} answers alike for a missing and a hidden target`, options, async () => {
+    await fresh();
+    await request({ room: guestRoom });
+    const ask = (value: string) => call(tool, { [field]: value, ...(tool === 'messages_search' ? { query: word } : {}) });
+    const missing = await ask(randomUUID());
+    assert.deepEqual(await ask(hidden), missing);
+    if (tool === 'sheet_read_range') assert.deepEqual(await ask(record.visible.document), missing);
+  });
+}
+
+test('a visible message does not name an author the readers cannot see', options, async () => {
+  await fresh();
+  const query = `former${run}`;
+  await say(openRoom, omar, query);
+  await request({ room: guestRoom });
+  const found = await call('messages_search', { query });
+  assert.ok(found.text.includes(query) && !found.text.includes(marker('person', 'hidden')), found.text);
+});
+
+test('a document search omits hidden hits from both the page and the count', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  const result = await call('document_search', { query: word });
+  assert.equal(result.isError, false, result.text);
+  const hits = JSON.parse(result.text);
+  assert.deepEqual(hits.documents.map((row: { id: string }) => row.id), [record.visible.document]);
+  assert.equal(hits.count, 1);
+  assert.ok(!result.text.includes('withheld'));
+});
+
+test('a trigger supplied by the agent has to match the request it is answering', options, async () => {
+  await fresh();
+  const event = await request({ room: guestRoom });
+  for (const otherRoom of [membersRoom, randomUUID()]) {
+    const headers = { 'X-Deft-Channel-Event': event };
+    for (const tool of ['platform_context', 'memory_list', 'memory_recall']) {
+      const args = tool === 'platform_context'
+        ? { trigger: { kind: 'mention', space_id: otherRoom, triggering_message_id: record.hidden.message } }
+        : { space_id: otherRoom, query: word };
+      const answer = await call(tool, args, 'rpc', headers);
+      assert.ok(answer.isError && !answer.text.includes(otherRoom), tool);
+    }
+  }
+  const different = await say(guestRoom, maya, 'Another question');
+  assert.ok((await call('platform_context', { trigger: { kind: 'mention', triggering_message_id: different } })).isError);
 });
