@@ -327,20 +327,22 @@ function makeQueryResult(rows: unknown[]) {
     leftJoin: (...args: unknown[]) => ReturnType<typeof makeQueryResult>;
     where: (...args: unknown[]) => ReturnType<typeof makeQueryResult>;
     orderBy: (...args: unknown[]) => ReturnType<typeof makeQueryResult>;
-    for: () => Promise<unknown[]>;
-    limit: (...args: unknown[]) => Promise<unknown[]> & { for: () => Promise<unknown[]> };
+    for: () => ReturnType<typeof makeQueryResult>;
+    limit: (n: number) => ReturnType<typeof makeQueryResult>;
   };
   promise.innerJoin = () => makeQueryResult(rows);
   promise.leftJoin = () => makeQueryResult(rows);
   promise.where = () => makeQueryResult(rows);
   promise.orderBy = () => makeQueryResult(rows);
-  promise.for = async () => rows;
-  promise.limit = () => Object.assign(Promise.resolve(rows), { for: async () => rows });
+  promise.for = () => makeQueryResult(rows);
+  promise.limit = (n) => makeQueryResult(rows.slice(0, n));
   return promise;
 }
 
 function buildMockExecutor(isTx = false) {
   return {
+    // The access preview and update both look for queued requests. This fixture has none.
+    execute: async () => ({ rows: [] }),
     select: (fields?: Record<string, unknown>) => ({
       from: (table: unknown) => {
         if (table === spaces) {
@@ -650,6 +652,7 @@ mock.module(new URL('../src/lib/agent-channel.ts', import.meta.url).href, {
     AGENT_CHANNEL_CAPABILITIES: [],
     AGENT_CHANNEL_AUTONOMOUS_REQUIRED_RUNTIME_CAPABILITIES: [],
     DEFT_RELEASE_VERSION: '0.0.0-test',
+    claimableChannelEventSql: () => sql`true`,
     channelEventTextAudienceSql: () => sql`true`,
     issueAgentChannelToken: async () => ({ token: 'tok', prefix: 'tok' }),
     publishAgentChannelEvent: async (input: Record<string, unknown>) => {
@@ -1100,6 +1103,7 @@ describe('Shared Agent Access Presets, Invoke-ACL & Unified Operator Profile', (
         preview: {
           current: { preset: string; project_ids: string[] | null };
           proposed: { preset: string; allowed_team_ids: string[]; project_ids: string[] | null };
+          requests_stopped: number;
           changes_broad_project_access: boolean;
         };
       };
@@ -1110,6 +1114,7 @@ describe('Shared Agent Access Presets, Invoke-ACL & Unified Operator Profile', (
       // Omitted project_ids preserved, never widened
       assert.deepEqual(body.preview.proposed.project_ids, [PROJ_CORE_ID]);
       assert.equal(body.preview.changes_broad_project_access, false);
+      assert.equal(body.preview.requests_stopped, 0);
 
       // Zero writes occurred
       assert.equal(state.employeeUpdates.length, 0);
@@ -1136,11 +1141,12 @@ describe('Shared Agent Access Presets, Invoke-ACL & Unified Operator Profile', (
       const body = (await res.json()) as {
         ok: boolean;
         access_profile: { preset: string; legacy_broad_project_access: boolean };
-        preview: { proposed: { project_ids: string[] | null } };
+        preview: { proposed: { project_ids: string[] | null }; requests_stopped: number };
       };
       assert.equal(body.ok, true);
       assert.equal(body.access_profile.preset, 'team');
       assert.equal(body.access_profile.legacy_broad_project_access, false);
+      assert.equal(body.preview.requests_stopped, 0);
       assert.deepEqual(body.preview.proposed.project_ids, [PROJ_CORE_ID]);
 
       // Went through manageAgent choke point and wrote merged overrides

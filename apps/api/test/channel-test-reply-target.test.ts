@@ -147,7 +147,10 @@ const mockDb = {
 
 mock.module('../src/lib/db.js', {
   namedExports: {
-    db: mockDb,
+    db: {
+      ...mockDb,
+      transaction: <T>(work: (tx: typeof mockDb) => Promise<T>) => work(mockDb),
+    },
     createQueueWakeListenerConnector: () => async () => null,
     connectQueueWakeListener: async () => null,
     adaptQueueWakeListener: () => null,
@@ -255,6 +258,7 @@ mock.module('../src/lib/agent-channel.js', {
     DEFT_RELEASE_VERSION: 'test',
     DEFT_SCHEMA_HEAD: 'test',
     getActiveAgentChannelRuntimeCorrelation: async () => null,
+    claimableChannelEventSql: () => sql`true`,
     channelEventTextAudienceSql: () => ({}),
     issueAgentChannelToken: async () => ({}),
     getAgentChannelPrincipal: async () => ({
@@ -329,6 +333,7 @@ mock.module('../src/lib/mcp-tools/writes.js', {
     verifyParentMessageMatches: async () => true,
     executeTaskCreate: async () => ({ isError: false, content: [] }),
     projectForNewTask: async () => null,
+    taskReplyCommentRefusal: async () => null,
     taskCreate: async () => ({ isError: false, content: [] }),
     taskUpdate: async () => ({ isError: false, content: [] }),
     executeMessagePost: async () => ({ isError: false, content: [] }),
