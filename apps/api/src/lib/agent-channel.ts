@@ -21,7 +21,7 @@ import {
   tasks,
 } from '@deft/db/schema';
 import { McpAuthError } from './mcp-token.js';
-import { agentMayActOnEventSql, ASKER_LOST_ACCESS_REASON, askerMayStartEventSql, currentAgentChannelEventAuthoritySql } from './agent-channel-authority.js';
+import { agentMayActOnEventSql, ASKER_LOST_ACCESS_REASON, askerAuthoritySql, askerMayStartEventSql, currentAgentChannelEventAuthoritySql } from './agent-channel-authority.js';
 import { emitToVisiblePeople } from '../socket.js';
 import {
   employeeCanAccessProject,
@@ -101,7 +101,8 @@ export async function getActiveAgentChannelRuntimeCorrelation(
     runtime_request_key: agentChannelDeliveryAttempts.idempotency_key,
     source_kind: agentChannelEvents.source_kind,
     source_id: agentChannelEvents.source_id,
-    source_authorized: agentMayActOnEventSql(agentChannelEvents.id),
+    current_authority: currentAgentChannelEventAuthoritySql(agentChannelEvents.id),
+    asker_authority: askerAuthoritySql(agentChannelEvents.id),
   })
     .from(agentChannelDeliveryAttempts)
     .innerJoin(agentChannelEvents, and(
@@ -114,43 +115,39 @@ export async function getActiveAgentChannelRuntimeCorrelation(
       eq(agentChannelDeliveryAttempts.agent_employee_id, employeeId),
       eq(agentChannelDeliveryAttempts.direction, 'outbound_runtime'),
       eq(agentChannelDeliveryAttempts.status, 'started'),
-      // A run whose request was closed stays known after its lease: the runtime
-      // may still be finishing, and its calls are not ordinary ones. Its next
-      // run ends this (startRuntimeAttempt); so does an hour.
-      or(
-        sql`${agentChannelEvents.lease_expires_at} > now()`,
-        and(
-          eq(agentChannelEvents.status, 'cancelled'), eq(agentChannelEvents.error, ASKER_LOST_ACCESS_REASON),
-          sql`${agentChannelEvents.outcome_at} > now() - interval '1 hour'`,
-        ),
-      ),
+      sql`${agentChannelEvents.lease_expires_at} > now()`,
+      sql`NOT (${agentChannelEvents.status} = 'cancelled' AND ${agentChannelEvents.error} IS NOT DISTINCT FROM ${ASKER_LOST_ACCESS_REASON})`,
     ))
     .orderBy(desc(agentChannelDeliveryAttempts.created_at))
     .limit(2);
   // A revoked active context must not fall back to a legacy unbound MCP call.
-  if (rows.some((row) => !row.source_authorized)) {
+  // When only the asker lost access, unrelated tool calls continue and the
+  // stopped-request guard (lib/mcp-tools/stopped-request-guard.ts) blocks
+  // writes into that request's place for one hour.
+  if (rows.some((row) => !row.current_authority)) {
     throw new McpAuthError(403, 'forbidden', 'The active Agent Channel source is no longer accessible');
   }
-  if (rows.length === 1 && rows[0]?.runtime_request_key) {
-    if (rows[0].source_kind === 'task') {
-      const task = rows[0].source_id
-        ? await loadActiveAgentChannelTask(orgId, rows[0].source_id)
+  const authorizedRows = rows.filter((row) => row.asker_authority);
+  if (rows.length === 1 && authorizedRows.length === 1 && authorizedRows[0]?.runtime_request_key) {
+    if (authorizedRows[0].source_kind === 'task') {
+      const task = authorizedRows[0].source_id
+        ? await loadActiveAgentChannelTask(orgId, authorizedRows[0].source_id)
         : null;
       if (!task || !employeeProjectAccessAllows(projectAccess, task.project_id)) {
         throw new McpAuthError(403, 'forbidden', 'The active Agent Channel task is no longer accessible');
       }
     }
     return {
-      channel_event_id: rows[0].channel_event_id,
-      runtime_request_key: rows[0].runtime_request_key,
+      channel_event_id: authorizedRows[0].channel_event_id,
+      runtime_request_key: authorizedRows[0].runtime_request_key,
     };
   }
   if (rows.length > 1 || !autonomousTaskId) return null;
 
   // Drizzle unqualifies columns in single-table projections. Keep this
   // correlation explicit so the inner root cannot shadow the outer event.
-  // An accepted assignment that was closed stays refused until the task is
-  // assigned to this employee again.
+  // An accepted assignment that was closed stays refused for one hour unless
+  // another open request exists on that task.
   const boundTasks = await db.select({ authorized: agentMayActOnEventSql(sql`agent_channel_events.id`) })
     .from(agentChannelEvents).where(and(
       eq(agentChannelEvents.org_id, orgId), eq(agentChannelEvents.agent_employee_id, employeeId),
@@ -159,6 +156,7 @@ export async function getActiveAgentChannelRuntimeCorrelation(
         and(eq(agentChannelEvents.status, 'acknowledged'), isNull(agentChannelEvents.completed_at), isNull(agentChannelEvents.work_outcome)),
         and(
           eq(agentChannelEvents.status, 'cancelled'), eq(agentChannelEvents.error, ASKER_LOST_ACCESS_REASON), isNotNull(agentChannelEvents.acked_at),
+          sql`${agentChannelEvents.outcome_at} > now() - interval '1 hour'`,
           sql`not exists (select 1 from agent_channel_events later_assignment
             where later_assignment.org_id = ${orgId} and later_assignment.agent_employee_id = ${employeeId}
               and later_assignment.kind = 'task.assigned' and later_assignment.source_id = ${autonomousTaskId}
