@@ -1421,3 +1421,12 @@ test('the choice between two descriptions fits a phone and both themes', async (
     }
   }
 });
+
+test('a refused reaction reports the deleted project and rolls back', async (t) => {
+  const error = 'This project has been deleted.';
+  const { page } = await open(t, { at: AT_T4, refused: { 'POST /api/tasks/t4/reactions': { status: 409, body: { code: 'PROJECT_DELETED', error } } } });
+  const react = panelOf(page).getByTitle('React with 👍');
+  await react.click();
+  await page.getByRole('region', { name: 'Messages' }).getByText(error).waitFor({ timeout: 2000 });
+  await react.waitFor();
+});

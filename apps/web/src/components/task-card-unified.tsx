@@ -28,6 +28,8 @@ import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { Copy, GripVertical, Link2, ListChecks, MoreHorizontal, OctagonMinus, Repeat, SmilePlus, Trash2 } from 'lucide-react';
 import { statusLabel } from '@/lib/task-status-labels';
+import { useToast } from './toast';
+import { deletedProjectText } from '@/lib/deleted-project';
 import { api } from '@/lib/api';
 import { taskDue, type TaskDue } from '@/lib/task-due';
 import { Checkbox } from '@/components/controls/checkbox';
@@ -628,6 +630,7 @@ export function TaskReactionBar({
    *  the GET /api/tasks/:id/reactions endpoint returns. */
   initialReactions?: ReactionSummary[];
 }) {
+  const toast = useToast();
   const [reactions, setReactions] = useState<ReactionSummary[]>(initialReactions ?? []);
   const [loaded, setLoaded] = useState(initialReactions !== undefined);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -667,11 +670,15 @@ export function TaskReactionBar({
       const res = mine
         ? await api.delete(`/api/tasks/${taskId}/reactions/${encodeURIComponent(emoji)}`)
         : await api.post(`/api/tasks/${taskId}/reactions`, { emoji });
-      if (!res.ok) throw new Error('reaction failed');
+      if (!res.ok) {
+        const notice = await deletedProjectText(res);
+        if (notice) toast({ message: notice, tone: 'error' });
+        throw new Error('reaction failed');
+      }
     } catch {
       // Rollback by re-fetching the canonical list.
-      const res = await api.get(`/api/tasks/${taskId}/reactions`);
-      if (res.ok) setReactions(await res.json());
+      const res = await api.get(`/api/tasks/${taskId}/reactions`).catch(() => null);
+      setReactions(res?.ok ? await res.json() : reactions);
     }
   };
 
