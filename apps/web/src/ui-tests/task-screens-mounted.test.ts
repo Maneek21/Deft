@@ -1646,9 +1646,11 @@ test('a refusal after closing a description gives one named notice and a way to 
   for (const status of [403, 404, 409]) {
     const body = status === 409 ? { code: 'PROJECT_DELETED', error: 'This project has been deleted.' } : {};
     const { page } = await open(t, { at: AT_T4, refused: { 'PATCH /api/tasks/t4': { status, body } } });
-    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: {
-      writeText: async (text: string) => { (window as any).__copiedText = text; },
-    } }));
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: {
+        async writeText(text: string) { (window as any).__copiedText = text; },
+      } });
+    });
     await hold(page, 'PATCH /api/tasks/t4');
     await typeAtEnd(page, ' To copy.');
     await page.waitForFunction(() => (window as any).__deftLastPatch?.description);
