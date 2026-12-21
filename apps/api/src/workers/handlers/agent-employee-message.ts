@@ -19,7 +19,7 @@ import {
 } from '@deft/db/schema';
 import { eq, and, lte, sql } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
-import { getIO } from '../../socket.js';
+import { emitToUser, getIO } from '../../socket.js';
 import { ensureDeftyMembership } from '../../lib/ensure-defty-membership.js';
 import { publishAgentChannelEvent } from '../../lib/agent-channel.js';
 import { dailyLimitLine, tellAdminsOfDailyLimit } from '../../lib/agent-daily-limit.js';
@@ -109,12 +109,14 @@ async function tellAsker(asked: AgentQuestion, reason: 'daily-limit' | 'stopped'
   if (!inRoom) {
     const { peopleViewer, canSeePerson, visiblePersonIds } = await import('../../lib/people-visibility.js');
     const visible = await visiblePersonIds(await peopleViewer(asked.orgId, message.asker));
-    await db.insert(notifications).values({
+    const [notice] = await db.insert(notifications).values({
       id: createHash('sha256').update(id).digest('hex'), org_id: asked.orgId,
       user_id: message.asker, type: 'system', title: 'Your message',
       body: line(canSeePerson(visible, message.agentUser) ? message.agent : 'This agent'),
+      link: `/chat?space=${encodeURIComponent(asked.spaceId)}&message=${encodeURIComponent(asked.messageId)}`,
       metadata: { subtype: 'agent_message_waiting' },
-    }).onConflictDoNothing();
+    }).onConflictDoNothing().returning();
+    if (notice) emitToUser(asked.orgId, message.asker, 'notification:new', notice);
     return;
   }
   const [note] = await db.insert(messages).values({
