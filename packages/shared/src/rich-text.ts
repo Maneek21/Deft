@@ -273,7 +273,7 @@ export function htmlToText(value: string, options: HtmlToTextOptions = {}): stri
 
 // Only lower-case tags in the shapes the editor writes. In particular a type parameter,
 // a comparison and an unmatched inline tag are words, even inside a paragraph.
-const EDITOR_TAG = /<(\/?)([a-z][a-z0-9]*)((?:\s+(?:[a-z][a-z0-9-]*=(?:"[^"<]*"|'[^'<]*')|checked|open|disabled))*)\s*(\/?)>/g;
+const EDITOR_TAG = /<(\/?)([a-z][a-z0-9]*)((?:\s+(?:[a-z][a-z0-9-]*=(?:"[^"]*"|'[^']*')|checked|open|disabled))*)\s*(\/?)>/g;
 const EDITOR_ATTRIBUTE = /\s([a-z][a-z0-9-]*)(?:=(?:"([^"]*)"|'([^']*)'))?/g;
 const TAG_ATTRIBUTES: Record<string, string[]> = {
   a: ['href', 'target', 'rel', 'title'], img: ['src', 'alt', 'title', 'width', 'height'],
