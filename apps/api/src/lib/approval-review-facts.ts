@@ -20,6 +20,7 @@ import { TOOL_APPROVAL_TIERS, isDestructiveAction, wasHeldAsDestructive, type To
 import { DEFTY_EMAIL, isCanonicalDeftyEmployee } from './defty-identity.js';
 import { visibleDocumentCondition, visibleDriveCondition } from './document-access-sql.js';
 import { documentTextHiddenFrom, noteToWikiParamsWithoutTitle } from './document-draft-params.js';
+import { EXTERNAL_DECISION_ACTION } from './external-decisions.js';
 import { actionContentVisibleSql } from './module-action-visibility.js';
 import { hasHumanMcpBulkProvenance } from './module-record-bulk-create.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
@@ -61,6 +62,12 @@ export type ApprovalReviewFacts = {
   requested_by_name: string | null;
   /** True when this reader is the person who asked, by the same rule. */
   requested_by_viewer: boolean;
+  /**
+   * Only on a decision about something outside Deft: whether this reader may
+   * confirm what the agent reported, by the rule of its verify route
+   * (routes/work-records.ts).
+   */
+  viewer_can_verify?: boolean;
 };
 
 type Params = Record<string, unknown>;
@@ -339,6 +346,7 @@ export async function approvalReviewFacts(viewer: Viewer, actionIds: readonly st
     executed_at: agentActions.executed_at,
     approval_status: agentActions.approval_status,
     approval_tier: agentActions.approval_tier,
+    approved_by_user_id: agentActions.approved_by_user_id,
     mcp_connection_id: agentActions.mcp_connection_id,
     employee: { slug: agentEmployees.slug, runtime_kind: agentEmployees.runtime_kind, is_byoa: agentEmployees.is_byoa },
     employee_user_id: agentEmployees.user_id,
@@ -368,6 +376,9 @@ export async function approvalReviewFacts(viewer: Viewer, actionIds: readonly st
     proposer: approvalProposer(row),
     requested_by_name: askers.get(asker(row) ?? '') ?? null,
     requested_by_viewer: asker(row) === viewer.id,
+    ...(row.action === EXTERNAL_DECISION_ACTION ? {
+      viewer_can_verify: viewer.role === 'owner' || viewer.role === 'admin' || row.approved_by_user_id === viewer.id,
+    } : {}),
   }]));
 }
 
