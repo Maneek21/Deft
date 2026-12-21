@@ -952,6 +952,7 @@ describe('repeat task assignment vs job retry', () => {
         isTaskCommentTooLong: () => false,
         TASK_COMMENT_TOO_LONG_ERROR: 'too long',
         parseDueDate: () => null,
+        ...await import('../src/lib/task-proposal-basis.js'),
       };
 
       if (savedPath === 'workflow') {
@@ -2081,6 +2082,7 @@ describe('repeat task assignment vs job retry', () => {
         QUEUE_NAMES: { AGENT_JOBS: 'agent-jobs' },
         enqueue: async (_q: string, name: string) => { if (name === 'workflow-execute') counts.workflows += 1; },
         parseDueDate: () => null,
+        ...await import('../src/lib/task-proposal-basis.js'),
       };
 
       const humanUpdate = bind(humanUpdateSrc, scope, 'humanTaskUpdate');
