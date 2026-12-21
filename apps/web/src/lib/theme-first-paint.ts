@@ -56,7 +56,7 @@ export const THEME_FIRST_PAINT_SCRIPT = `(function(){var m='${DEFAULT_MODE}',a=n
   + `r.setAttribute('data-mode',m);if(a)r.setAttribute('data-accent',a)})()`;
 
 /** base64 of the SHA-256 of THEME_FIRST_PAINT_SCRIPT, as a Content-Security-Policy hash wants it. */
-export const THEME_FIRST_PAINT_SCRIPT_SHA256 = 'PhCed7TYqUbCZLIJLaVYuuMmkWv71KFT41KJrFjTkbs=';
+export const THEME_FIRST_PAINT_SCRIPT_SHA256 = 'Gz9vmqmjtocPicn+8jw156uNz4iNCyeOk56ZjT/OcNE=';
 
 /**
  * The script-src source for the script. The page policy allows inline scripts with 'unsafe-inline' today

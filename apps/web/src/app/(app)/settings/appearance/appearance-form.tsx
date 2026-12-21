@@ -18,7 +18,8 @@ const MODES: { value: ThemeMode; label: string; icon: typeof Sun }[] = [
 ];
 
 const COLOUR_NAMES: Record<Highlight, string> = {
-  violet: 'Violet', moss: 'Moss', blue: 'Blue', plum: 'Plum', teal: 'Teal', graphite: 'Graphite',
+  rose: 'Rose', orange: 'Orange', gold: 'Gold', moss: 'Moss', jade: 'Jade', teal: 'Teal', sky: 'Sky', blue: 'Blue',
+  violet: 'Violet', plum: 'Plum', graphite: 'Graphite',
 };
 
 const STATUS_NOTE = 'Status colours stay the same with every highlight.';

@@ -53,7 +53,7 @@ test('the brand slash is one decorative drawing in the current text colour', () 
 });
 
 test('highlights and modes accept only their own names', () => {
-  assert.deepEqual([...HIGHLIGHTS], ['violet', 'moss', 'blue', 'plum', 'teal', 'graphite']);
+  assert.deepEqual([...HIGHLIGHTS], ['rose', 'orange', 'gold', 'moss', 'jade', 'teal', 'sky', 'blue', 'violet', 'plum', 'graphite']);
   assert.equal(DEFAULT_HIGHLIGHT, 'violet');
   for (const name of HIGHLIGHTS) assert.equal(isHighlight(name), true);
   for (const bad of ['clay', 'Violet', '', 'toString', null, undefined, 0, ['violet']]) assert.equal(isHighlight(bad), false);

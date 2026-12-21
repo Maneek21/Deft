@@ -4,7 +4,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { HIGHLIGHTS } from '@deft/shared';
+import { HIGHLIGHT_COLOURS, HIGHLIGHTS } from '@deft/shared';
+import { customTones } from '@/lib/custom-highlight';
 import { below, block, chain, cross, css, over, ratio, resolve, SURFACES, tokensFor } from './theme-tokens';
 
 // The highlight is the one colour a person can change: five values, `--hl-*`, per colour and mode. Everything that
@@ -57,6 +58,31 @@ test('every highlight sets all five values in both modes, and its light block co
   assert.deepEqual(Object.entries(block('.light')).filter(([name, value]) => value.startsWith('var(') && block(':root')[name] === value), []);
   // No mode block sets a role by itself: it would win over the colour a person picked.
   for (const name of Object.values(ROLES).flat()) assert.equal(block('.light')[name], undefined, `${name} in .light`);
+});
+
+test('the six colours of 170 keep their exact values, and the five of 171 are worked out from their HEX', () => {
+  assert.deepEqual(Object.keys(HIGHLIGHT_COLOURS), [...HIGHLIGHTS]);
+  // The six of 170, to the digit: nobody's saved colour changes.
+  assert.deepEqual(['violet', 'moss', 'blue', 'plum', 'teal', 'graphite'].map((name) => Object.keys(ROLES).map((role) =>
+    `${tokensFor('light', name as 'moss')[role]} ${tokensFor('dark', name as 'moss')[role]}`).join(', ')), [
+    '#5F4FD1 #6F60DC, #5647BC #6456C6, #4A3BB0 #C3BBFA, #E8E5F8 #1F1B36, #5F4FD1 #C3BBFA',
+    '#3D6B52 #45785B, #37604A #3E6C52, #2E5840 #A3CCB2, #E2ECE4 #17231C, #3D6B52 #A3CCB2',
+    '#2F63B0 #3F72BE, #2A599E #3967AB, #244E8C #A9C5F0, #E1E9F5 #141E2F, #2F63B0 #A9C5F0',
+    '#8A3F6B #A0527F, #7C3960 #904A72, #70305A #E9B3D0, #F4E3EC #2A1923, #8A3F6B #E9B3D0',
+    '#1C6A73 #2C7883, #195F68 #286C76, #14525A #93D0D8, #DAEBED #0E2124, #1C6A73 #93D0D8',
+    '#45413B #756F65, #3E3A35 #69645B, #2F2C28 #DAD4C9, #E6E0D6 #2F2C27, #45413B #DAD4C9',
+  ]);
+  for (const name of HIGHLIGHTS) {
+    const colour = HIGHLIGHT_COLOURS[name];
+    if (!['rose', 'orange', 'gold', 'jade', 'sky'].includes(name)) {
+      assert.equal(colour, tokensFor('light', name)['--hl-fill'], name);
+      continue;
+    }
+    const tones = customTones(colour);
+    for (const theme of ['light', 'dark'] as const) for (const role of Object.keys(ROLES)) {
+      assert.equal(tokensFor(theme, name)[role], tones[role.replace('--hl-', `--own-${theme}-`) as keyof typeof tones], `${name} ${theme} ${role}`);
+    }
+  }
 });
 
 test('a light value that was forgotten fails: every colour and shadow in :root has its own value in .light', () => {

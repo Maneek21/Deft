@@ -81,7 +81,7 @@ test('two labelled radio groups, one for the mode and one for the highlight', as
   assert.match(f.text(), /Choose how Deft looks to you\. Nobody else sees your choice\./);
   assert.deepEqual(groups(f), [
     { name: 'Mode', choices: ['Light', 'Dark', 'Match system'], names: 1, chosen: ['system'] },
-    { name: 'Highlight', choices: ['Violet', 'Moss', 'Blue', 'Plum', 'Teal', 'Graphite'], names: 1, chosen: ['violet'] },
+    { name: 'Highlight', choices: ['Rose', 'Orange', 'Gold', 'Moss', 'Jade', 'Teal', 'Sky', 'Blue', 'Violet', 'Plum', 'Graphite'], names: 1, chosen: ['violet'] },
   ]);
 });
 
@@ -106,7 +106,7 @@ test('each swatch shows its own colour, whatever highlight and mode the page is 
     assert.ok(swatch.classList.contains('light'));
     assert.equal(swatch.getAttribute('aria-hidden'), 'true');
   }
-  assert.equal(f.find('[data-swatch]').length, 6);
+  assert.equal(f.find('[data-swatch]').length, 11);
 });
 
 test('the preview shows a button, a link, a selected row, an unread count and a status', async (t) => {

@@ -19,7 +19,7 @@
 const THEME_KEY = 'deft-theme';
 const HIGHLIGHT_KEY = 'deft-accent';
 /** Every highlight colour; the list in packages/shared/src/appearance.ts. */
-const HIGHLIGHTS = ['violet', 'blue', 'teal', 'moss', 'plum', 'graphite'];
+const HIGHLIGHTS = ['rose', 'orange', 'gold', 'moss', 'jade', 'teal', 'sky', 'blue', 'violet', 'plum', 'graphite'];
 const VIEWPORTS = [
   { name: 'desktop', viewport: { width: 1440, height: 900 } },
   { name: 'phone', viewport: { width: 390, height: 844 } },
