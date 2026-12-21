@@ -25,7 +25,8 @@ async function bundle(file: string): Promise<string> {
       contents: `
         import { cases, run } from './test/mounted/shared-editing-cases';
         import { openAlone, paragraph, startOf } from './test/mounted/shared-editing';
-        Object.assign(window, { cases, run, openAlone, paragraph, startOf });`,
+        import { trials } from './test/mounted/shared-editing-trials';
+        Object.assign(window, { cases, run, trials, openAlone, paragraph, startOf });`,
       resolveDir: web, loader: 'tsx',
     },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
@@ -72,6 +73,9 @@ for (const file of files) {
         assert.equal(seen.typed, seen.typedExpect, 'what Ben types next is saved where his cursor is');
       });
     }
+    await t.test('150 random trials', async () => {
+      assert.deepEqual(await tab.evaluate(() => (window as any).trials(150)), []);
+    });
     await tab.close();
   });
 }
