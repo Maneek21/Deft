@@ -6,6 +6,7 @@
 
 import type { SheetCommentAnchor, SheetCommentAnchorInput } from '@deft/sheet-schema';
 import { blockText, type ReviewNode } from '@/lib/suggestion-review';
+import { followsHandleDash } from './mention-suggestions';
 import { HIDDEN_COLLABORATOR } from '@/lib/collab-people';
 
 export type { SheetCommentAnchor as SheetRangeAnchor, SheetCommentAnchorInput };
@@ -63,7 +64,8 @@ const MENTION_STARTS_AFTER = /[\s(>]/;
 function mentionHolds(text: string, mention: CommentMention): boolean {
   if (!mention.id || !mention.name.trim() || mention.from < 0 || mention.to !== mention.from + 1 + mention.name.length) return false;
   if (text.slice(mention.from, mention.to) !== `@${mention.name}`) return false;
-  if (mention.from > 0 && !MENTION_STARTS_AFTER.test(text[mention.from - 1]!)) return false;
+  if (mention.from > 0 && !MENTION_STARTS_AFTER.test(text[mention.from - 1]!) && !followsHandleDash(text, mention.from)) return false;
+  if (text.startsWith('-@', mention.to)) return true;
   return !NAME_GOES_ON.test(text[mention.to] ?? '');
 }
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { normalizePlainAgentMentions } from '../src/lib/agent-mention-normalization.js';
+import { plainHandles } from '../src/lib/conversation-text.js';
 import { parseMentions } from '../src/lib/mentions.js';
 test('native dispatch respects the rollout gate while legacy mentions remain callable', () => {
   const previous = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
@@ -35,6 +36,27 @@ test('resolves exact typed agent names and slugs into structured mentions', () =
     normalizePlainAgentMentions('<p>Ask @research-agent today.</p>', agents).content,
     '<p>Ask <@rita-user|Rita> today.</p>',
   );
+});
+
+test('a dash separates two mentions only when a second handle starts', () => {
+  const agents = ['one', 'two', 'one-two', 'three-four'].map(slug => ({ userId: slug, name: slug, slug }));
+  for (const [text, ids] of [
+    ['@one-@two', ['one', 'two']],
+    ['@one-two-@three-four-@one', ['one-two', 'three-four', 'one']],
+    ['@one-two', ['one-two']],
+    ['@one-unknown', []],
+    ['owner-@two', []],
+  ] as const) {
+    const result = normalizePlainAgentMentions(text, agents);
+    assert.deepEqual(result.resolvedUserIds, ids, text);
+    assert.deepEqual(parseMentions(result.content).userIds, ids, text);
+  }
+  assert.deepEqual(plainHandles('@one-@two'), ['one', 'two']);
+  for (const picked of ['<@two|two>', '[[deft:person:two]]', '<span data-deft-ref-kind="person" data-deft-ref-id="two">@Person</span>']) {
+    assert.ok(plainHandles('@one-' + picked).includes('one'));
+    assert.equal(normalizePlainAgentMentions('@one-' + picked, agents).content, '<@one|one>-' + picked);
+  }
+  assert.equal(normalizePlainAgentMentions('<p>@one-@two</p>', agents).content, '<p><@one|one>-<@two|two></p>');
 });
 
 test('does not resolve email fragments or fuzzy names', () => {
