@@ -1494,6 +1494,9 @@ test('writers: every job_queue write in the API sends a wake, or is listed with 
     'lib/app-automation-scan-progress.ts': ['none', 'wake', 'wake'],
     // cron insert, then progress data on its own running row.
     'lib/app-resource-sync-scanner.ts': ['wake', 'none'],
+    // Takeover only completes employee deliveries. None are agent-reply jobs
+    // that could release a same-space waiter. The sweep uses enqueue.
+    'lib/agent-stopped-work.ts': ['none'],
     'lib/chat-observation.ts': ['wake'],
     // outbox insert, completion of the outbox job (settles), reschedule, sent copy, reconcile.
     'lib/email-outbox-store.ts': ['wake', 'none', 'wake', 'wake', 'wake'],
