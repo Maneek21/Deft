@@ -103,7 +103,7 @@ function workspace() {
 
 /** Claude Code that answers when it is told to. */
 function program() {
-  const waiting: Array<() => void> = [];
+  const waiting: Array<(signedOut?: boolean) => void> = [];
   let started = 0;
   const spawnImpl: SpawnLike = () => {
     started += 1;
@@ -111,13 +111,14 @@ function program() {
       stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null as number | null, signalCode: null,
       kill: () => { setImmediate(() => child.emit('close', null)); return true; },
     });
-    waiting.push(() => {
-      child.stdout.end('The answer.');
-      setImmediate(() => { child.exitCode = 0; child.emit('close', 0); });
+    waiting.push((signedOut) => {
+      if (signedOut) child.stderr.end('Not logged in');
+      else child.stdout.end('The answer.');
+      setImmediate(() => { child.exitCode = signedOut ? 1 : 0; child.emit('close', child.exitCode); });
     });
     return child as unknown as ReturnType<SpawnLike>;
   };
-  return { spawnImpl, answer: () => waiting.splice(0).forEach((done) => done()), get started() { return started; } };
+  return { spawnImpl, signOut: () => waiting.shift()!(true), answer: () => waiting.splice(0).forEach((done) => done()), get started() { return started; } };
 }
 
 /** One open window. */
@@ -332,6 +333,29 @@ test('the window tells Deft when the program is missing, signed out and ready ag
   state = 'ready';
   await until('ready again', () => deft.seen.some(call => call.body?.program_state === 'ready'));
   await until('looking for work', () => deft.seen.some(call => call.path === '/events'));
+  window.stop();
+  assert.equal(await window.done, 0);
+});
+
+test('signing out during a run pauses new questions until sign-in and reports both changes', async (t) => {
+  const { deft, fetchImpl } = workspace();
+  const cli = program();
+  let state: ProgramState = 'ready';
+  deft.events.push({ id: 'q1', content: 'one' }, { id: 'q2', content: 'two' });
+  const window = open(t, home(t), fetchImpl, { spawnImpl: cli.spawnImpl, checkProgram: async () => state });
+  await until('first question starts', () => cli.started === 1);
+  state = 'signed-out';
+  cli.signOut();
+  await until('two sign-out reports', () => deft.seen.filter(call => call.body?.program_state === 'signed_out').length >= 2);
+  assert.equal(cli.started, 1);
+  assert.equal(deft.seen.filter(call => call.path === '/events').length, 1);
+  assert.equal(window.lines.filter(line => line.includes('Work is paused')).length, 1);
+  state = 'ready';
+  await until('next question starts', () => cli.started === 2);
+  assert.ok(deft.seen.some(call => call.body?.program_state === 'ready'));
+  assert.equal(window.lines.filter(line => line.includes('Keep this window open')).length, 2);
+  cli.answer();
+  await until('second reply', () => deft.replies.some(reply => reply.event === 'q2'));
   window.stop();
   assert.equal(await window.done, 0);
 });
