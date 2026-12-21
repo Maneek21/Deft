@@ -98,17 +98,15 @@ async function mintChannelKey(employeeId: string) {
   return bearer;
 }
 
-async function mintMcpKey(employeeId: string, scopes: string[] = [
-  'read:workspace', 'read:tasks', 'read:wiki', 'read:messages', 'read:documents',
-  'write:workspace', 'write:tasks', 'write:documents',
-]) {
+async function mintMcpKey(employeeId: string) {
   const issued = await issueScopedEmployeeMcpToken({
     orgId: ws.orgId,
     employeeId,
     createdBy: maya,
-    scopes,
+    resourceScopes: ['read:workspace', 'write:workspace', 'read:messages', 'read:wiki', 'read:tasks', 'write:tasks'],
+    bcryptRounds: 4,
   });
-  return issued.token;
+  return issued.raw;
 }
 
 async function callMcp(
@@ -169,7 +167,7 @@ async function makeEditableDoc(author: string, editors: string[], text = 'Origin
     await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
       VALUES (${randomUUID()}, ${ws.orgId}, ${driveId}, 'user', ${userId}, 'full')`);
   }
-  await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, content_json, yjs_state, revision, created_by)
+  await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, content_json, ydoc_state, revision, created_by)
     VALUES (${docId}, ${ws.orgId}, ${driveId}, 'Spec', ${JSON.stringify(contentJson)}::jsonb, ${yjsState}, 1, ${author})`);
   return { driveId, docId, blockId };
 }
@@ -253,7 +251,7 @@ test('1. Only the stopped request place is blocked for 1h; reads, other rooms/ta
   assert.equal(stillBlockedSamThread.status, 403, stillBlockedSamThread.text);
 
   // Complete Maya's request, then age Sam's stopped request past 1 hour: roomA unblocks
-  await db.execute(sql`UPDATE agent_channel_events SET status = 'completed', completed_at = now(), claim_token = null, lease_expires_at = null WHERE id = ${mayaEv.id}`);
+  await db.execute(sql`UPDATE agent_channel_events SET status = 'completed', completed_at = now(), claim_token = NULL, claim_owner = NULL, claimed_at = NULL, lease_expires_at = NULL WHERE id = ${mayaEv.id}`);
   await db.execute(sql`UPDATE agent_channel_events SET outcome_at = now() - interval '61 minutes' WHERE id = ${samEv.id}`);
   const afterHourWrite = await callMcp(mcpKey, 'send_message', { target: { space_id: roomA }, content: 'heartbeat after 1h' });
   assert.equal(afterHourWrite.status, 200, afterHourWrite.text);
@@ -336,10 +334,10 @@ test('2. Autonomous /accept, pull-mode fetch_unread/poll_pending_work, task/doc 
   const doc1 = await ws.commentedDocument(sam2, [maya, sam2, robin2.userId]);
   const doc2 = await ws.commentedDocument(maya, [maya, robin2.userId]);
   await db.execute(sql`INSERT INTO agent_channel_events
-    (id, org_id, agent_employee_id, kind, source_kind, source_id, actor_user_id, idempotency_key, status, delivered_at, claimed_at, outcome_at, error)
+    (id, org_id, agent_employee_id, kind, source_kind, source_id, actor_user_id, idempotency_key, status, delivered_at, outcome_at, error)
     VALUES
-      (${randomUUID()}, ${ws.orgId}, ${robin2.id}, 'task.assigned', 'task', ${task1}, ${sam2}, ${`t1-${randomUUID()}`}, 'cancelled', now(), now(), now(), 'Stopped: the person who asked no longer has access'),
-      (${randomUUID()}, ${ws.orgId}, ${robin2.id}, 'document.commented', 'document_comment', ${doc1.commentId}, ${sam2}, ${`d1-${randomUUID()}`}, 'cancelled', now(), now(), now(), 'Stopped: the person who asked no longer has access')`);
+      (${randomUUID()}, ${ws.orgId}, ${robin2.id}, 'task.assigned', 'task', ${task1}, ${sam2}, ${`t1-${randomUUID()}`}, 'cancelled', now(), now(), 'Stopped: the person who asked no longer has access'),
+      (${randomUUID()}, ${ws.orgId}, ${robin2.id}, 'document.commented', 'document_comment', ${doc1.commentId}, ${sam2}, ${`d1-${randomUUID()}`}, 'cancelled', now(), now(), 'Stopped: the person who asked no longer has access')`);
 
   assert.equal((await callMcp(mcpKey2, 'task_update', { task_id: task1, patch: { comment: 'late on task1' } })).status, 403);
   const task2Res = await callMcp(mcpKey2, 'task_update', { task_id: task2, patch: { comment: 'ok on task2' } });

@@ -107,12 +107,10 @@ async function mintMcpKey(employeeId: string) {
     orgId: ws.orgId,
     employeeId,
     createdBy: maya,
-    scopes: [
-      'read:workspace', 'read:tasks', 'read:wiki', 'read:messages', 'read:documents',
-      'write:workspace', 'write:tasks', 'write:documents',
-    ],
+    resourceScopes: ['read:workspace', 'write:workspace', 'read:messages', 'read:wiki', 'read:tasks', 'write:tasks'],
+    bcryptRounds: 4,
   });
-  return issued.token;
+  return issued.raw;
 }
 
 async function callMcp(key: string, name: string, args: Record<string, unknown>, namedEventId?: string) {
@@ -171,7 +169,7 @@ async function createSuggestionForSam(robin: { id: string; userId: string }, sam
     await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
       VALUES (${randomUUID()}, ${ws.orgId}, ${driveId}, 'user', ${userId}, 'full')`);
   }
-  await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, content_json, yjs_state, revision, created_by)
+  await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, content_json, ydoc_state, revision, created_by)
     VALUES (${docId}, ${ws.orgId}, ${driveId}, 'Spec', ${JSON.stringify(contentJson)}::jsonb, ${yjsState}, 1, ${maya})`);
   const ask = await ws.say(room, sam, 'please edit the spec');
   await queueMessage(robin.id, room, ask);
@@ -187,6 +185,12 @@ async function createSuggestionForSam(robin: { id: string; userId: string }, sam
     ops: [{ op: 'replace', block_id: blockId, markdown: 'Changed' }],
   });
   assert.equal(res.status, 200, res.text);
+  const parsed = JSON.parse(res.text);
+  assert.ok(!parsed.isError, res.text);
+  const suggestions = await rowsOf<{ id: string }>(sql`
+    SELECT id FROM document_suggestions WHERE org_id = ${ws.orgId} AND document_id = ${docId} AND status = 'pending'
+  `);
+  assert.equal(suggestions.length, 1, 'pending document suggestion created');
   return { docId, workItemId: workItem.id, ask };
 }
 
@@ -245,12 +249,17 @@ test('1. Unnamed proposals link only when the place or cited message matches an 
   const samApproveBoard = await asUser(sam, 'POST', `/api/agent/actions/${boardPost.id}/approve`, {});
   assert.notEqual(samApproveBoard.status, 200, 'Sam cannot approve a board-room post');
 
-  // Unnamed post directly into Sam's thread DOES link to Sam
-  const samThreadRes = await callMcp(mcpKey, 'send_message', { target: { thread_id: samMsg }, content: 'Lunch is pasta' });
+  // Unnamed proposal directly into Sam's thread DOES link to Sam
+  const samThreadRes = await callMcp(mcpKey, 'request_human_approval', {
+    action: 'send_message',
+    summary: 'Reply to Sam',
+    params: { target: { thread_id: samMsg }, content: 'Lunch is pasta' },
+  });
   assert.equal(samThreadRes.status, 200, samThreadRes.text);
   const [samThreadAction] = await rowsOf<any>(sql`SELECT * FROM agent_actions WHERE org_id = ${ws.orgId} AND params->>'content' = 'Lunch is pasta'`);
   assert.ok(samThreadAction);
-  assert.equal(samThreadAction.channel_event_id, samEv.id, 'unnamed reply in Sam thread links to Sam request');
+  assert.equal(samThreadAction.approval_status, 'pending', 'thread proposal starts pending');
+  assert.equal(samThreadAction.channel_event_id, samEv.id, 'unnamed proposal in Sam thread links to Sam request');
   const threadReviewers = (await loadActionReviewers([samThreadAction])).get(samThreadAction.id) ?? [];
   assert.deepEqual(threadReviewers, [sam], 'Sam is the reviewer for a proposal into Sam thread');
 
