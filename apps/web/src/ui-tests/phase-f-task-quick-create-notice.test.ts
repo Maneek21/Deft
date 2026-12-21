@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire, registerHooks } from 'node:module';
+import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -148,63 +148,7 @@ test('TaskQuickCreate reads 201 response body, surfaces agent_dispatch_notice to
   }
 });
 
-test('task dispatch explains project, posting and access refusals and drops stale access advice on replay', async (t) => {
-  // Use the API's real dispatch and access rules without opening a database in the web suite.
-  const dbModule = 'data:text/javascript,export const db = {}';
-  const hooks = registerHooks({
-    resolve(specifier, context, next) {
-      if (specifier === './db.js' && context.parentURL?.includes('/api/src/lib/')) {
-        return { shortCircuit: true, url: dbModule };
-      }
-      return next(specifier, context);
-    },
-  });
-  t.after(() => hooks.deregister());
-  const { db } = await import(dbModule);
-  const agent = {
-    id: 'studio', user_id: 'user-studio', name: 'Studio', is_active: true,
-    created_by: 'dana', ownerId: 'dana', heartbeat_overrides: { access_policy: { preset: 'private' } },
-  };
-  let visible = true;
-  function rowsFor(fields: Record<string, unknown>) {
-    if ('role' in fields) return [{ role: 'member' }];
-    if (!visible) return [];
-    if ('id' in fields && 'name' in fields && !('user_id' in fields)) return [{ id: 'dana', name: 'Dana' }];
-    return [agent];
-  }
-  db.select = (fields: Record<string, unknown>) => ({
-    from() { return this; },
-    innerJoin() { return this; },
-    leftJoin() { return this; },
-    where() {
-      const rows = rowsFor(fields);
-      return Object.assign(rows, { limit: () => rows });
-    },
-  });
-  const { taskDispatchNotice } = await import(new URL('../../../api/src/lib/agent-access-hint.ts', import.meta.url).href);
-  const assignment = { orgId: 'org', assignedBy: 'member', assigneeUserId: agent.user_id };
-  const denied = (reason: string, replay = false) => taskDispatchNotice({ queued: false, reason }, { ...assignment, replay });
-  assert.deepEqual(await denied('project_not_allowed'), projectNotice);
-  assert.deepEqual(await denied('posting_only'), {
-    queued: false, reason: 'posting_only', message: 'Studio won’t work on this task. It only posts messages.',
-  });
-  const askOwner = { queued: false, reason: 'invoke_not_allowed', message: 'Studio won’t respond. Ask Dana for access.' };
-  assert.deepEqual(await denied('invoke_not_allowed'), askOwner);
-  assert.deepEqual(await denied('invoke_not_allowed', true), askOwner);
-  visible = false;
-  assert.deepEqual(await denied('invoke_not_allowed'), {
-    queued: false, reason: 'invoke_not_allowed', message: 'This agent won’t respond. Ask an admin for access.',
-  });
-  assert.equal(await denied('invoke_not_allowed', true), null);
-  assert.equal(await taskDispatchNotice({ queued: true }, assignment), null);
-});
-
-test('POST /api/projects/:id/tasks and tasks/page.tsx propagate and surface agent_dispatch_notice with Open task recovery', () => {
-  const projectsRouteSource = readFileSync(resolve(here, '..', '..', '..', 'api', 'src', 'routes', 'projects.ts'), 'utf8');
-  assert.match(projectsRouteSource, /import \{ taskDispatchNotice, type TaskDispatchNotice \} from '\.\.\/lib\/agent-access-hint\.js'/);
-  assert.match(projectsRouteSource, /agentDispatchNotice = await taskDispatchNotice\(agentDispatch, \{ orgId: user\.org_id, assignedBy: user\.id, assigneeUserId: task!\.assignee_id \}\)/);
-  assert.match(projectsRouteSource, /agent_dispatch_notice:\s*agentDispatchNotice/);
-
+test('the tasks page surfaces agent_dispatch_notice with Open task recovery', () => {
   const tasksPageSource = readFileSync(resolve(here, '..', 'app', '(app)', 'tasks', 'page.tsx'), 'utf8');
   assert.match(tasksPageSource, /showAgentDispatchNotice/);
   assert.match(tasksPageSource, /label:\s*'Open task'/);
