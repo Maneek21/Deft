@@ -51,7 +51,7 @@ import {
 } from '../lib/mcp-tools/index.js';
 import { errorResult, type ToolContext, type ToolResult } from '../lib/mcp-tools/types.js';
 import { roomToolRefusal } from '../lib/mcp-tools/room-writes.js';
-import { loadRoomReads, READ_TOOL_PLACES, REQUEST_HEADER, ROOM_READ_NOTICE } from '../lib/mcp-tools/room-reads.js';
+import { loadRoomReads, READ_TOOL_PLACES, REQUEST_HEADER, ROOM_READ_NOTICE, WRITE_TOOL_PLACES } from '../lib/mcp-tools/room-reads.js';
 import { discoverPersonalInstalledTools, executePersonalInstalledTool } from '../lib/mcp-tools/installed-apps.js';
 import {
   HUMAN_TOOLS,
@@ -662,7 +662,8 @@ async function dispatchTool(
   try {
     // While the agent works on a request, what it reads is held to everyone
     // who reads the answer (lib/mcp-tools/room-reads.ts).
-    const room = await loadRoomReads(ctx);
+    const place = READ_TOOL_PLACES[canonicalToolName] ?? WRITE_TOOL_PLACES[canonicalToolName];
+    const room = place === 'work' ? undefined : await loadRoomReads(ctx);
     const refusal = await roomToolRefusal(canonicalToolName, args, { ...ctx, room });
     if (refusal) {
       await auditMcpCall({ ctx, toolName, success: false, error: refusal, metadata: { ...auditMetadata, room_readers_refused: true } });
@@ -727,8 +728,7 @@ async function dispatchTool(
     });
     // Keep the primary block machine-readable. Use identical wording for
     // empty, complete and filtered lookups, including a missing target.
-    const place = READ_TOOL_PLACES[canonicalToolName];
-    if (room && room.lookups !== 'all' && (place === 'held' || place === 'members')) {
+    if (READ_TOOL_PLACES[canonicalToolName] && room && room.lookups !== 'all' && (place === 'held' || place === 'members')) {
       return { ...result, content: [...result.content, { type: 'text', text: ROOM_READ_NOTICE }] };
     }
     return result;

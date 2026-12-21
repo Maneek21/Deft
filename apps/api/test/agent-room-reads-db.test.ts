@@ -928,3 +928,33 @@ test('progress and attention respect the readers of the request', options, async
     assert.equal(progress.text, 'Task not found');
   }
 });
+
+test('housekeeping skips reader lookups while targeted calls still check the room', options, async t => {
+  await fresh();
+  await request({ room: guestRoom });
+  const { default: pg } = await import('pg');
+  const original = pg.Client.prototype.query;
+  let count = 0, audienceChecks = 0;
+  pg.Client.prototype.query = function (this: InstanceType<typeof pg.Client>, ...args: any[]) {
+    const statement = String(args[0]?.text ?? args[0]);
+    if (statement !== 'SET jit = off') count++;
+    if (statement.includes(' AS project_scopes')) audienceChecks++;
+    return Reflect.apply(original, this, args);
+  } as typeof original;
+  try {
+    const checks: Record<string, number> = {};
+    for (const [tool, args] of [
+      ['ping_alive', {}], ['record_conversation_turn', { summary: 'Reading a question' }],
+      ['member_list', {}], ['task_create', { title: 'Follow up', project_id: record.visible.project }],
+    ] as const) {
+      count = audienceChecks = 0;
+      const result = await call(tool, args);
+      assert.equal(result.isError, false, result.text);
+      checks[tool] = audienceChecks;
+      t.diagnostic(`${tool} issued ${count} statements, ${audienceChecks} reader queries`);
+    }
+    assert.deepEqual(checks, { ping_alive: 0, record_conversation_turn: 0, member_list: 1, task_create: 1 });
+  } finally {
+    pg.Client.prototype.query = original;
+  }
+});

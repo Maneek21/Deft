@@ -39,7 +39,7 @@ import { agentEmployees, tasks, projects, teams, wikiPages } from '@deft/db/sche
 import { db } from './db.js';
 import { DEFTY_EMAIL, isCanonicalDeftyEmployee } from './defty-identity.js';
 import { taskAliasColumns, visibleTaskSql, type TaskVisibilityColumns } from './task-visibility.js';
-import { visibleDocumentIdSql } from './document-access-sql.js';
+import { documentViewersQuery, visibleDocumentIdSql } from './document-access-sql.js';
 import { visibleProjectSql, type ProjectVisibilityColumns } from './project-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { fullWorkspaceViewSql, sharedSpacePeopleSql } from './people-visibility-sql.js';
@@ -181,14 +181,12 @@ export const NOT_ONE_ROOM = '*';
 export async function documentCommentAudience(orgId: string, documentId: string, askerId: string): Promise<DeftyAudience> {
   const rows = (await db.execute(sql`SELECT ${READER_FIELDS}
     FROM documents conv
-    JOIN LATERAL (
-      SELECT m.user_id FROM org_members m WHERE m.org_id = conv.org_id AND m.is_active
-      UNION
-      SELECT e.user_id FROM agent_employees e WHERE e.org_id = conv.org_id AND e.is_active AND NOT e.is_deleted
-    ) reader ON true
+    CROSS JOIN (
+      SELECT DISTINCT candidates.user_id FROM (${documentViewersQuery(orgId, [documentId])}) candidates
+      WHERE candidates.user_id IS NOT NULL
+    ) reader
     ${READER_JOINS}
-    WHERE conv.id = ${documentId} AND conv.org_id = ${orgId} AND NOT conv.is_deleted
-      AND ${visibleDocumentIdSql(sql.raw('reader.user_id'), orgId, sql.raw('conv.id'))}`)).rows as unknown as ReaderRow[];
+    WHERE conv.id = ${documentId} AND conv.org_id = ${orgId} AND NOT conv.is_deleted`)).rows as unknown as ReaderRow[];
   return audienceFromReaders(orgId, NOT_ONE_ROOM, askerId, rows);
 }
 
