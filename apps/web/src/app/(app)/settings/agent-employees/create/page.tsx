@@ -3,6 +3,7 @@
 import { useState, useEffect, useId } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
 import { AGENT_RUNTIMES, type AgentRuntimeId, getRuntimeById } from '@/lib/agent-runtime-catalog';
 import { ownAgentAnswersOnly, ownAgentKind } from '@/lib/agent-bridge-setup';
 import {
@@ -55,6 +56,32 @@ type Template = {
 };
 
 export default function CreateAgentEmployeePage() {
+  const { user } = useAuth();
+  return user?.role === 'owner' || user?.role === 'admin' ? <CreateAgentForm /> : <WhomToAsk />;
+}
+
+/** In place of the form for someone Deft would refuse at the end of it. */
+function WhomToAsk() {
+  const [names, setNames] = useState<string[] | null>(null);
+  useEffect(() => {
+    api.get('/api/members').then(async (res) => {
+      const people = (res.ok ? await res.json() : []) as Array<{ name: string; kind: string; role: string }>;
+      setNames(people.filter((person) => person.kind === 'human' && (person.role === 'owner' || person.role === 'admin')).map((person) => person.name).slice(0, 3));
+    }).catch(() => setNames([]));
+  }, []);
+  if (names === null) return null;
+  const ask = names.length > 0 ? new Intl.ListFormat('en', { type: 'disjunction' }).format(names) : 'one of them';
+  return (
+    <div className="p-6 max-w-[520px]">
+      <h1 className="deft-page-title text-[var(--on-surface)] mb-2">Connect an agent</h1>
+      <p role="status" className="deft-soft-card p-5 text-[13px] text-[var(--on-surface)]">
+        Only owners and admins can connect an agent. Ask {ask}.
+      </p>
+    </div>
+  );
+}
+
+function CreateAgentForm() {
   const router = useRouter();
 
   // Single-step BYOA wizard. We collect identity + trust level on one page,

@@ -216,3 +216,20 @@ test('the Developer page of a removed agent says it was removed, on opening and 
   assert.deepEqual(errors, []);
   await tab.close();
 });
+
+test('someone who may not connect an agent is told whom to ask, and fills in nothing', async () => {
+  const people = [
+    { id: 'viewer', name: 'Viewer', kind: 'human', role: 'member' }, { id: 'u1', name: 'Dana Reyes', kind: 'human', role: 'owner' },
+    { id: 'u2', name: 'Kofi Mensah', kind: 'human', role: 'admin' }, { id: 'u3', name: 'Robin', kind: 'agent', role: 'admin' },
+  ];
+  const { tab, errors } = await mount(await page('create'), {}, (method, p) => (p === '/api/members' ? { body: people } : createApi(() => null)(method, p)), 'member');
+  await tab.getByText('Only owners and admins can connect an agent. Ask Dana Reyes or Kofi Mensah.', { exact: true }).waitFor();
+  assert.equal(await tab.getByRole('textbox').count(), 0);
+  assert.equal(await tab.getByRole('button', { name: 'Create', exact: true }).count(), 0);
+  assert.deepEqual(errors, []);
+  await tab.close();
+
+  const alone = await mount(await page('create'), {}, () => undefined, 'member');
+  await alone.tab.getByText('Only owners and admins can connect an agent. Ask one of them.', { exact: true }).waitFor();
+  await alone.tab.close();
+});

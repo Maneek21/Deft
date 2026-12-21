@@ -283,6 +283,7 @@ test('Connect an agent defaults to claude_code, puts OpenClaw and Hermes under a
   const { document } = await mountCompiled(t, createAgentCompiled, {
     'next/navigation': { useRouter: () => ({ push() {} }) },
     '@/lib/agent-runtime-catalog': runtimeCatalog,
+    '@/lib/auth-context': { useAuth: () => ({ user: { id: 'admin-1', role: 'admin' } }) },
     '@/lib/agent-bridge-setup': bridgeSetup,
     '@/components/agent-bridge-setup': { AgentBridgeSetup: (props: Record<string, unknown>) => { setups.push(props); return null; } },
     '@/components/agent-connection-note': { AgentConnectionNote: () => null },
