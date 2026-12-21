@@ -885,3 +885,46 @@ test('drive and mention limits count only visible candidates', options, async ()
   const result = await call('native_mentions_search', { query: word });
   assert.ok(result.text.includes(record.visible.task) && result.text.includes(record.visible.document), result.text);
 });
+
+test('unreadable work sources are checked before ownership', options, async () => {
+  await fresh();
+  const { upsertWorkRecord } = await import('../src/lib/agent-work-records.js');
+  const input = { work_record_id: randomUUID(), anchor_kind: 'space' as const, anchor_id: openRoom, goal: 'Report' };
+  await upsertWorkRecord({ ...input, org_id: orgId, owner_kind: 'human', owner_id: maya,
+    log_employee_id: employeeId, permitted_sources: [{ kind: 'space', id: membersRoom }] });
+  await request({ room: guestRoom });
+  const answer = await call('work_record_upsert', input);
+  assert.equal(answer.text, 'Work record not found');
+});
+
+test('memory retries are local to the origin, including concurrent saves and length checks', options, async () => {
+  await fresh();
+  const idempotency_key = randomUUID();
+  const save = (body: string) => call('memory_write', { title: 'Saved idea', type: 'fact', body, idempotency_key });
+  await request({ room: ownerDm });
+  const first = JSON.parse((await save('Personal note')).text);
+  await db.execute(sql`UPDATE wiki_pages SET content = repeat('a', 500010) WHERE id = ${first.page_id}`);
+  await fresh();
+  await request({ room: guestRoom });
+  const long = await save('a'.repeat(500001));
+  assert.match(long.text, /Page is too long/);
+  const results = await Promise.all([save('Shared note'), save('Shared note')]);
+  for (const result of results) assert.equal(result.isError, false, result.text);
+  const [a, b] = results.map(result => JSON.parse(result.text));
+  assert.notEqual(a.page_id, first.page_id);
+  assert.equal(a.page_id, b.page_id);
+  assert.notEqual(a.replayed, b.replayed);
+});
+
+test('progress and attention respect the readers of the request', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  await request({ task: record.hidden.task, state: 'accepted' });
+  const { ROOM_LOOKUP_REFUSAL } = await import('../src/lib/mcp-tools/room-reads.js');
+  const attention = await call('mention_attention_acknowledge', { attention_id: randomUUID() });
+  assert.equal(attention.text, ROOM_LOOKUP_REFUSAL);
+  for (const task_id of [record.hidden.task, randomUUID()]) {
+    const progress = await call('record_progress', { task_id, summary: 'In progress', idempotency_key: randomUUID() });
+    assert.equal(progress.text, 'Task not found');
+  }
+});

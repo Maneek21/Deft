@@ -44,6 +44,7 @@ import {
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { citedMessageRefusal, employeeCanReadCitedMessage } from './cited-message.js';
+import { canReadTask } from './attachments.js';
 import { roomToolRefusal } from './room-writes.js';
 import { workForRoomSql } from './room-reads.js';
 import { normalizeMcpApprovalAction } from '../mcp-approval-actions.js';
@@ -237,6 +238,8 @@ export async function recordProgress(args: ProgressArgs, ctx: ToolContext): Prom
     if (!event || event.source_kind !== 'task' || !event.source_id) {
       return { error: 'record_progress is only available for an active task assignment' } as const;
     }
+    // The server can also infer an assignment without a task argument.
+    if (ctx.room && !(await canReadTask(event.source_id, ctx))) return { error: 'Task not found' } as const;
     if (['completed', 'failed', 'cancelled'].includes(event.status)) {
       return { error: 'record_progress cannot append to a terminal assignment' } as const;
     }

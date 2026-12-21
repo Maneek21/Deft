@@ -48,7 +48,7 @@ export async function roomWriteRefusal(tool: string, args: Record<string, unknow
     if (!page) return 'Page not found';
   }
 
-  if (tool === 'task_update' && !(await canReadTask(id(args.task_id), ctx))) return 'Task not found';
+  if ((tool === 'task_update' || (tool === 'record_progress' && args.task_id)) && !(await canReadTask(id(args.task_id), ctx))) return 'Task not found';
   if (tool === 'task_create' || tool === 'task_update') {
     const subtasks = Array.isArray(args.subtasks) ? args.subtasks : [];
     for (const row of [args, patch, ...subtasks.map(fields)]) {
