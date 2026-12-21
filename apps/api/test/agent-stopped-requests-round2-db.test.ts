@@ -213,7 +213,7 @@ test('1. Unnamed proposals link only when the place or cited message matches an 
   const robin = await ws.agent('RobinLink', maya, { preset: 'private', allowed_user_ids: [sam] });
   await db.execute(sql`UPDATE agent_employees SET trust_level = 'conservative' WHERE id = ${robin.id}`);
   const samRoom = await ws.room('private', [sam, robin.userId]);
-  const boardRoom = await ws.room('private', [maya, owner, robin.userId]);
+  const otherRoom = await ws.room('private', [maya, owner, sam, robin.userId]);
   await ws.task(maya);
   const project = (await rowsOf<{ id: string }>(sql`SELECT id FROM projects WHERE org_id = ${ws.orgId} LIMIT 1`))[0]!.id;
   const chKey = await mintChannelKey(robin.id);
@@ -237,17 +237,23 @@ test('1. Unnamed proposals link only when the place or cited message matches an 
   assert.ok(!unrelatedReviewers.includes(sam), 'Sam must not review an unrelated proposal');
   assert.ok(unrelatedReviewers.includes(maya) || unrelatedReviewers.includes(owner), 'admins review unrelated proposals');
 
-  // Unrelated unnamed post to another room must NOT link to Sam or be approvable by Sam
-  const boardPostRes = await callMcp(mcpKey, 'send_message', { target: { space_id: boardRoom }, content: 'Board-only update' });
-  assert.equal(boardPostRes.status, 200, boardPostRes.text);
-  const [boardPost] = await rowsOf<any>(sql`SELECT * FROM agent_actions WHERE org_id = ${ws.orgId} AND params->>'content' = 'Board-only update'`);
+  // Unrelated unnamed proposal to another room must NOT link to Sam or be approvable by Sam
+  const otherRoomRes = await callMcp(mcpKey, 'request_human_approval', {
+    action: 'send_message',
+    summary: 'Post update in other room',
+    params: { target: { space_id: otherRoom }, content: 'Other-room update' },
+  });
+  assert.equal(otherRoomRes.status, 200, otherRoomRes.text);
+  assert.ok(!JSON.parse(otherRoomRes.text).isError, otherRoomRes.text);
+  const [boardPost] = await rowsOf<any>(sql`SELECT * FROM agent_actions WHERE org_id = ${ws.orgId} AND params->>'content' = 'Other-room update'`);
   assert.ok(boardPost);
-  assert.equal(boardPost.channel_event_id, null, 'post to another room must not link to Sam');
+  assert.equal(boardPost.approval_status, 'pending', 'other-room proposal starts pending');
+  assert.equal(boardPost.channel_event_id, null, 'proposal to another room must not link to Sam');
   const samPending = await asUser(sam, 'GET', '/api/agent/actions/pending');
   assert.equal(samPending.status, 200);
   assert.ok(!(samPending.body?.actions ?? []).some((a: any) => a.id === unrelatedTask.id || a.id === boardPost.id), 'Sam sees neither unrelated proposal');
   const samApproveBoard = await asUser(sam, 'POST', `/api/agent/actions/${boardPost.id}/approve`, {});
-  assert.notEqual(samApproveBoard.status, 200, 'Sam cannot approve a board-room post');
+  assert.notEqual(samApproveBoard.status, 200, 'Sam cannot approve an unrelated room proposal');
 
   // Unnamed proposal directly into Sam's thread DOES link to Sam
   const samThreadRes = await callMcp(mcpKey, 'request_human_approval', {
