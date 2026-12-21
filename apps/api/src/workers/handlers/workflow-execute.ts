@@ -1,3 +1,4 @@
+import { writableTaskCondition } from '../../lib/deleted-project.js';
 import { logId, logNumber } from '../../lib/log-metadata.js';
 // Handler: workflow-execute — runs a single workflow_rule's actions against
 // a task. Enqueued by task PATCH when a status change matches a stored
@@ -63,7 +64,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
   if (!rule || !rule.is_active) return;
 
   const [task] = await db.select().from(tasks)
-    .where(and(eq(tasks.id, task_id), eq(tasks.org_id, rule.org_id))).limit(1);
+    .where(and(eq(tasks.id, task_id), eq(tasks.org_id, rule.org_id), writableTaskCondition())).limit(1);
   if (!task) return;
 
   if (!actor_user_id || !(await isActiveMember(rule.org_id, actor_user_id))) {
@@ -138,7 +139,8 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                 globalThis.crypto.randomUUID(),
               ),
             })
-            .where(and(eq(tasks.id, task.id), or(unrestrictedTaskCondition(), visibleTaskSql(action.user_id))))
+            .where(and(eq(tasks.id, task.id), eq(tasks.org_id, rule.org_id), writableTaskCondition(),
+              or(unrestrictedTaskCondition(), visibleTaskSql(action.user_id))))
             .returning({ id: tasks.id });
           if (!assigned) { results.push({ kind: 'assign_to', ok: false, error: 'assignee may not see the task' }); break; }
           results.push({ kind: 'assign_to', ok: true });
@@ -205,7 +207,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                 assignee_id: tasks.assignee_id,
               })
               .from(tasks)
-              .where(and(eq(tasks.id, edge.dependent_id), eq(tasks.org_id, rule.org_id)))
+              .where(and(eq(tasks.id, edge.dependent_id), eq(tasks.org_id, rule.org_id), writableTaskCondition()))
               .limit(1);
             if (!dep || !dep.assignee_id) continue;
             if (dep.status === 'done' || dep.status === 'cancelled') continue;

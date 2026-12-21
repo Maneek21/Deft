@@ -397,9 +397,16 @@ test('W2a4-D2: heartbeat outcome reasons go to owners/admins only; summaries (ro
   };
   assert.deepEqual(canaries(JSON.stringify(await read(ids.admin))), ['CANARY-HEARTBEAT-REASON']);
   for (const viewer of [ids.insider, ids.peer]) {
-    const body = await read(viewer);
-    assert.deepEqual(canaries(JSON.stringify(body)), []);
-    assert.equal(body.turns[0]?.outcome, 'error', 'the outcome stays');
+    assert.equal((await asViewer(viewer, `/${employeeId}/heartbeats`)).status, 403);
+  }
+  // The session's admin claim cannot outlive the membership or override an owner-only agent.
+  for (const [who, role] of [[ids.admin, 'member'], [ids.agent, 'admin']] as const) {
+    try {
+      await client!.query('UPDATE org_members SET role=$1 WHERE org_id=$2 AND user_id=$3', [role, orgId, who]);
+      assert.equal((await asViewer(ids.admin, `/${employeeId}/heartbeats`)).status, 403);
+    } finally {
+      await client!.query('UPDATE org_members SET role=$1 WHERE org_id=$2 AND user_id=$3', [roles[who], orgId, who]);
+    }
   }
   // P8 (020): unshared guest gets 404 on hidden employee heartbeats.
   assert.equal((await asViewer(ids.guest, `/${employeeId}/heartbeats`)).status, 404);

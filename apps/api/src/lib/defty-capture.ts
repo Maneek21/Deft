@@ -1,3 +1,4 @@
+import { taskDescriptionText } from '@deft/shared/rich-text';
 import { logId } from './log-metadata.js';
 import { and, eq, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
@@ -554,7 +555,7 @@ async function findSimilarActiveTask(params: {
 
   const wantedTitle = normalizeComparable(params.title);
   for (const row of rows) {
-    const existingComparable = `${row.title}\n${row.description ?? ''}`;
+    const existingComparable = `${row.title}\n${taskDescriptionText(row.description)}`;
     if (hasMissingDistinctiveReference(`${params.title}\n${params.content}`, existingComparable)) {
       continue;
     }

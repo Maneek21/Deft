@@ -11,11 +11,17 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
-import { closeDb } from '../src/lib/db.js';
+import { tagRoutes } from '../src/routes/tags.js';
+import { executeAction } from '../src/lib/agent-actions.js';
+import { persistTaskAssignmentRevision } from '../src/lib/task-assignment-revision.js';
+import { checkUndo } from '../src/lib/agent-action-receipts.js';
+import { postProactiveAgentComment } from '../src/workers/handlers/nudge-check.js';
+import { handleWorkflowExecute } from '../src/workers/handlers/workflow-execute.js';
+import { closeDb, db } from '../src/lib/db.js';
 import { projectRoutes } from '../src/routes/projects.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 import { taskTemplateRoutes } from '../src/routes/task-templates.js';
-import { uploadRoutes } from '../src/routes/upload.js';
+import { fileServingRoutes, uploadRoutes } from '../src/routes/upload.js';
 import {
   humanCommentOnTask,
   humanTaskBulkUpdate,
@@ -59,6 +65,9 @@ before(async () => {
 });
 after(async () => {
   for (const sql of [
+    'DELETE FROM workflow_runs WHERE rule_id IN (SELECT id FROM workflow_rules WHERE org_id=$1)',
+    'DELETE FROM workflow_rules WHERE org_id=$1',
+    'DELETE FROM entity_tags WHERE org_id=$1', 'DELETE FROM tags WHERE org_id=$1',
     'DELETE FROM task_relationships WHERE source_task_id IN (SELECT id FROM tasks WHERE org_id=$1)',
     'DELETE FROM task_comments WHERE org_id=$1', 'DELETE FROM task_activity WHERE org_id=$1',
     'DELETE FROM task_labels WHERE task_id IN (SELECT id FROM tasks WHERE org_id=$1)',
@@ -82,10 +91,12 @@ function app(user = owner, role = 'owner') {
     request.set('user' as never, { id: user, org_id: org, email: `${user}@deleted.test`, role, sid: 's' } as never);
     await next();
   });
+  hono.route('/tags', tagRoutes);
   hono.route('/tasks', taskRoutes);
   hono.route('/projects', projectRoutes);
   hono.route('/projects', taskTemplateRoutes);
   hono.route('/upload', uploadRoutes);
+  hono.route('/files', fileServingRoutes);
   return hono;
 }
 async function call(method: string, path: string, body?: unknown, options: { as?: string; key?: string } = {}) {
@@ -210,4 +221,92 @@ test('a task sent twice before the project was deleted still answers with that t
   assert.deepEqual(await call('POST', `/projects/${live}/tasks`, { title: 'Another' }, { key: randomUUID() }), refused);
   await c.query('UPDATE projects SET is_deleted=false, deleted_at=null WHERE id=$1', [live]);
   assert.equal((await call('POST', `/projects/${live}/tasks`, { title: 'After it is restored' })).status, 201);
+});
+
+test('a live task cannot be made a child of a task in a deleted project', async () => {
+  const child = { title: 'New part', parent_task_id: goneTask };
+  for (const path of [`/projects/${live}/tasks`, `/tasks/project/${live}`, '/tasks']) {
+    assert.deepEqual(await call('POST', path, { ...child, project_id: live }), refused, path);
+  }
+  assert.deepEqual(await call('PATCH', `/tasks/${liveTask}`, { parent_task_id: goneTask }), refused);
+});
+
+test('both ends of a dependency must allow changes, including when removing it', async () => {
+  const path = `/tasks/${liveTask}/dependencies`;
+  const id = randomUUID();
+  await c.query("INSERT INTO task_relationships(id,source_task_id,target_task_id,type) VALUES($1,$2,$3,'blocks')", [id, goneTask, liveTask]);
+  const remove = await call('DELETE', `${path}/${id}`);
+  const add = await call('POST', path, { target_task_id: goneTask, type: 'relates_to' });
+  assert.deepEqual([remove, add], [refused, refused]);
+  assert.equal((await c.query('SELECT id FROM task_relationships WHERE id=$1', [id])).rowCount, 1);
+});
+
+test('tags cannot be applied or removed from a task in a deleted project', async () => {
+  const tag = randomUUID();
+  await c.query("INSERT INTO tags(id,org_id,name,color) VALUES($1,$2,'urgent','#ff0000')", [tag, org]);
+  for (const method of ['POST', 'DELETE']) {
+    assert.deepEqual(await call(method, `/tags/${tag}/apply`, { entity_type: 'task', entity_id: goneTask }), refused);
+  }
+});
+
+test('assignment bookkeeping and undo follow the project through deletion and restoration', async () => {
+  const id = randomUUID();
+  await c.query(`INSERT INTO tasks(id,org_id,project_id,number,title,created_by)
+    VALUES($1,$2,$3,9,'Unchanged',$4)`, [id, org, gone, owner]);
+  const receipt = { id: randomUUID(), org_id: org, result: { task_id: id }, before_state: null, after_state: null };
+  const revision = randomUUID();
+  const stamp = async () => {
+    await persistTaskAssignmentRevision({ taskId: id, orgId: org, assignmentRevisionId: revision });
+    return (await c.query("SELECT metadata->>'_agent_assignment_revision_id' AS revision FROM tasks WHERE id=$1", [id])).rows[0].revision;
+  };
+  assert.equal((await checkUndo(db, 'create_task', receipt)).ok, false);
+  assert.equal(await stamp(), null);
+  await c.query('UPDATE projects SET is_deleted=false, deleted_at=null WHERE id=$1', [gone]);
+  try {
+    assert.equal((await checkUndo(db, 'create_task', receipt)).ok, true);
+    assert.equal(await stamp(), revision);
+  } finally {
+    await c.query('UPDATE projects SET is_deleted=true, deleted_at=now() WHERE id=$1', [gone]);
+  }
+});
+
+test('an undo, a queued rule and a reminder leave a deleted project alone', async () => {
+  const workflow = randomUUID();
+  await c.query(`INSERT INTO workflow_rules(id,org_id,name,trigger_type,trigger_config,action_type,action_config,created_by)
+    VALUES($1,$2,'Reminder','task.status_changed','{}','add_comment','{"template":"hello"}',$3)`, [workflow, org, owner]);
+  const undo = await checkUndo(db, 'create_task', { id: randomUUID(), org_id: org, result: { task_id: repeating }, before_state: null, after_state: null });
+  const before = await goneState();
+  await handleWorkflowExecute({ id: randomUUID(), name: 'workflow-execute', attempts: 1,
+    data: { workflow_id: workflow, task_id: otherGoneTask, actor_user_id: owner, org_id: org } });
+  await postProactiveAgentComment({ orgId: org, agentUserId: owner, taskId: repeating, body: 'Still working?' });
+  assert.deepEqual([undo.ok, (await goneState()).comments], [false, before.comments]);
+});
+
+test('Defty checks project state on both task references and previously resolved ids', async () => {
+  const before = await goneState();
+  const unexpected: string[] = [];
+  for (const [action, params] of [
+    ['comment_on_task', { task_identifier: goneTask, content: 'Review this' }],
+    ['set_priority', { task_identifier: 'GON-1', priority: 'p0' }],
+    ['set_due_date', { task_identifier: goneTask, due_date: '2027-01-01' }],
+    ['add_label', { task_identifier: goneTask, label_name: 'late' }],
+    ['assign_task', { task_identifier: 'LIV-1', resolved_task_id: goneTask, assignee_name: owner }],
+    ['update_task_status', { task_identifier: 'LIV-1', resolved_task_id: goneTask, new_status: 'todo' }],
+    ['add_dependency', { source_task_identifier: liveTask, target_task_identifier: 'GON-1', type: 'blocks' }],
+    ['remove_dependency', { source_task_identifier: goneTask, target_task_identifier: otherGoneTask, type: 'blocks' }],
+  ] as const) {
+    const result = await executeAction(randomUUID(), action, params, org, owner);
+    if (result.success || !/task not found/i.test(result.error ?? '')) unexpected.push(action);
+  }
+  assert.deepEqual(unexpected, []);
+  assert.deepEqual(await goneState(), before);
+});
+
+test('a task file cannot be discarded like a staged upload after project deletion', async () => {
+  const file = randomUUID();
+  await c.query(`INSERT INTO files(id,org_id,uploaded_by,filename,mime_type,size_bytes,storage_key)
+    VALUES($1,$2,$3,'sample.txt','text/plain',10,$1)`, [file, org, owner]);
+  await c.query('INSERT INTO task_attachments(org_id,task_id,file_id,position) VALUES($1,$2,$3,0)', [org, goneTask, file]);
+  assert.equal((await call('DELETE', `/files/${file}`)).status, 404);
+  assert.equal((await c.query('SELECT id FROM files WHERE id=$1', [file])).rowCount, 1);
 });

@@ -1,3 +1,4 @@
+import { writableTaskCondition } from './deleted-project.js';
 import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js';
 import { createHash } from 'node:crypto';
 import { isKnowledgePageTooLong, isTaskCommentTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
@@ -1300,7 +1301,7 @@ export async function resolveTaskIdentifier(
     const [t] = await executor
       .select({ id: tasks.id })
       .from(tasks)
-      .where(and(eq(tasks.project_id, proj.id), eq(tasks.number, parsed.number)))
+      .where(and(eq(tasks.project_id, proj.id), eq(tasks.number, parsed.number), eq(tasks.org_id, orgId), writableTaskCondition()))
       .limit(1);
     return t?.id ?? null;
   }
@@ -1308,7 +1309,7 @@ export async function resolveTaskIdentifier(
   const [t] = await executor
     .select({ id: tasks.id })
     .from(tasks)
-    .where(and(eq(tasks.id, identifier), eq(tasks.org_id, orgId)))
+    .where(and(eq(tasks.id, identifier), eq(tasks.org_id, orgId), writableTaskCondition()))
     .limit(1);
   return t?.id ?? null;
 }
@@ -1349,7 +1350,8 @@ function taskIdentifiersForEmployeeWrite(
       ? params.task_ids.filter((value: unknown): value is string => typeof value === 'string')
       : [];
   }
-  if (action === 'update_task_status' && typeof params.resolved_task_id === 'string') {
+  if (['update_task_status', 'close_task', 'reopen_task', 'assign_task'].includes(action)
+      && typeof params.resolved_task_id === 'string' && params.resolved_task_id.trim()) {
     return [params.resolved_task_id];
   }
   return typeof params.task_identifier === 'string' ? [params.task_identifier] : [];
@@ -2219,32 +2221,14 @@ export async function executeAction(
       }
 
       case 'update_task_status': {
-        let taskId = typeof params.resolved_task_id === 'string' && params.resolved_task_id.trim()
+        const taskId = typeof params.resolved_task_id === 'string' && params.resolved_task_id.trim()
           ? params.resolved_task_id
-          : params.task_identifier as string;
-        const m = typeof params.resolved_task_id === 'string' && params.resolved_task_id.trim()
-          ? null
-          : taskId.match(/^([A-Z]+)-(\d+)$/);
-        if (m) {
-          const [proj] = await db
-            .select({ id: projects.id })
-            .from(projects)
-            .where(and(eq(projects.org_id, orgId), eq(projects.prefix, m[1]!)))
-            .limit(1);
-          if (proj) {
-            const [f] = await db
-              .select({ id: tasks.id })
-              .from(tasks)
-              .where(and(eq(tasks.project_id, proj.id), eq(tasks.number, parseInt(m[2]!))))
-              .limit(1);
-            if (f) taskId = f.id;
-          }
-        }
-
+          : await resolveTaskIdentifier(params.task_identifier, orgId);
+        if (!taskId) return { success: false, result: null, error: 'Task not found' };
         const [existing] = await db
           .select()
           .from(tasks)
-          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)))
+          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()))
           .limit(1);
         if (!existing) return { success: false, result: null, error: 'Task not found' };
         if (!isTaskStatus(params.new_status)) {
@@ -2260,7 +2244,7 @@ export async function executeAction(
           const lockQuery = tx
             .select()
             .from(tasks)
-            .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)));
+            .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()));
           const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
             ? await (lockQuery as { for: (mode: 'update') => Promise<Array<typeof tasks.$inferSelect>> }).for('update')
             : await lockQuery;
@@ -2285,7 +2269,7 @@ export async function executeAction(
           const [updated] = await tx
             .update(tasks)
             .set({ status: params.new_status })
-            .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)))
+            .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()))
             .returning();
           if (!updated) {
             lockedTaskFound = false;
@@ -2459,31 +2443,14 @@ export async function executeAction(
       }
 
       case 'assign_task': {
-        const pinnedTaskId = typeof params.resolved_task_id === 'string' && params.resolved_task_id.trim()
+        const taskId = typeof params.resolved_task_id === 'string' && params.resolved_task_id.trim()
           ? params.resolved_task_id
-          : null;
-        let taskId = pinnedTaskId ?? params.task_identifier as string;
-        const m = pinnedTaskId ? null : taskId.match(/^([A-Z]+)-(\d+)$/);
-        if (m) {
-          const [proj] = await db
-            .select({ id: projects.id })
-            .from(projects)
-            .where(and(eq(projects.org_id, orgId), eq(projects.prefix, m[1]!)))
-            .limit(1);
-          if (proj) {
-            const [f] = await db
-              .select({ id: tasks.id })
-              .from(tasks)
-              .where(and(eq(tasks.project_id, proj.id), eq(tasks.number, parseInt(m[2]!))))
-              .limit(1);
-            if (f) taskId = f.id;
-          }
-        }
-
+          : await resolveTaskIdentifier(params.task_identifier, orgId);
+        if (!taskId) return { success: false, result: null, error: 'Task not found' };
         const [existing] = await db
           .select()
           .from(tasks)
-          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId)))
+          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()))
           .limit(1);
         if (!existing) return { success: false, result: null, error: 'Task not found' };
 
@@ -2509,7 +2476,7 @@ export async function executeAction(
           const lockQuery = tx
             .select({ assignee_id: tasks.assignee_id })
             .from(tasks)
-            .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)));
+            .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()));
           const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
             ? await (lockQuery as { for: (mode: 'update') => Promise<Array<{ assignee_id: string | null }>> }).for('update')
             : await lockQuery;
@@ -2526,7 +2493,7 @@ export async function executeAction(
           await tx.update(tasks).set({
             assignee_id: newAssigneeId,
             metadata: buildTaskAssignmentRevisionMetadataSql(nextAssignmentRevisionId),
-          }).where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)));
+          }).where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()));
         });
         if (!lockedTaskFound) return { success: false, result: null, error: 'Task not found' };
 
@@ -2828,7 +2795,10 @@ export async function executeAction(
           newDue = parsed;
         }
 
-        await db.update(tasks).set({ due_date: newDue }).where(eq(tasks.id, taskId));
+        const [updated] = await db.update(tasks).set({ due_date: newDue })
+          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()))
+          .returning({ id: tasks.id });
+        if (!updated) return { success: false, result: null, error: 'Task not found' };
 
         await db.insert(taskActivity).values({
           org_id: orgId,
@@ -2893,7 +2863,10 @@ export async function executeAction(
         if (!existing) return { success: false, result: null, error: 'Task not found' };
 
         const oldPriority = existing.priority;
-        await db.update(tasks).set({ priority }).where(eq(tasks.id, taskId));
+        const [updated] = await db.update(tasks).set({ priority })
+          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()))
+          .returning({ id: tasks.id });
+        if (!updated) return { success: false, result: null, error: 'Task not found' };
 
         await db.insert(taskActivity).values({
           org_id: orgId,
@@ -3283,7 +3256,7 @@ export async function executeAction(
         const validTasks = await db
           .select({ id: tasks.id })
           .from(tasks)
-          .where(and(inArray(tasks.id, taskIds), eq(tasks.org_id, orgId)));
+          .where(and(inArray(tasks.id, taskIds), eq(tasks.org_id, orgId), writableTaskCondition()));
         const requesterVisible = new Set<string>(
           Array.isArray(params.requester_visible_task_ids) ? params.requester_visible_task_ids : [],
         );

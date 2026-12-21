@@ -1,6 +1,7 @@
 // Saving a task's description without losing anybody's words. A save names the version the text was based on. When only
 // other parts of the task changed since, it is sent again with the new version. When the description itself changed, the
 // save stops: the caller shows both texts and the person chooses.
+import { taskDescriptionBlocks, taskDescriptionHtml } from '@deft/shared/rich-text';
 import { readChatDraft, writeChatDraft } from './chat-drafts';
 import { projectDeletedText } from './deleted-project';
 
@@ -14,9 +15,12 @@ export type DescriptionSaveResult =
 const SAVE_TRIES = 5;
 
 /** Refused for good, with the server's own sentence: sending the same words again would not help. */
-export class DescriptionRefused extends Error {}
+export class DescriptionRefused extends Error {
+  constructor(message: string, readonly status = 409) { super(message); }
+}
 
-export const sameDescription = (a: string | null | undefined, b: string | null | undefined) => (a ?? '') === (b ?? '');
+export const sameDescription = (a: string | null | undefined, b: string | null | undefined) =>
+  (a ?? '') === (b ?? '') || taskDescriptionHtml(a) === taskDescriptionHtml(b);
 
 export async function saveTaskDescription(
   patch: (body: { description: string; expected_updated_at?: string }) => Promise<Response>,
@@ -27,6 +31,9 @@ export async function saveTaskDescription(
   for (let tries = 0; tries < SAVE_TRIES; tries += 1) {
     const response = await patch({ description: html, ...(version ? { expected_updated_at: version } : {}) });
     if (response.ok) return { kind: 'saved', task: await response.json() };
+    if (response.status === 403 || response.status === 404) {
+      throw new DescriptionRefused('This task is no longer available.', response.status);
+    }
     const refusal = response.status === 409 ? await response.json().catch(() => null) : null;
     const projectDeleted = projectDeletedText(refusal);
     if (projectDeleted) throw new DescriptionRefused(projectDeleted);
@@ -41,29 +48,27 @@ export async function saveTaskDescription(
 }
 
 /**
- * Both texts in one: the other version, with every part of mine that it does not hold put after the part it followed in
- * my text. A part I did not write, one that was there before we both began, is not brought back when they removed it.
+ * Share only identical leading and trailing blocks. Keep each middle intact, in order,
+ * including repeated blocks and anything the other person removed from the base.
  */
-export function combineDescriptions(base: string, mine: string, other: string): string {
-  const parts = (html: string) => Array.from(new DOMParser().parseFromString(html, 'text/html').body.children, (part) => part.outerHTML);
-  const before = new Set(parts(base));
-  const combined = parts(other);
-  let at = 0;
-  for (const part of parts(mine)) {
-    const held = combined.indexOf(part);
-    if (held >= 0) at = held + 1;
-    else if (!before.has(part) && part !== '<p></p>') combined.splice(at++, 0, part);
-  }
-  return combined.join('');
+export function combineDescriptions(_base: string, mine: string, other: string): string {
+  const left = taskDescriptionBlocks(mine);
+  const right = taskDescriptionBlocks(other);
+  let start = 0;
+  while (start < left.length && left[start] === right[start]) start++;
+  let end = 0;
+  const common = Math.min(left.length, right.length);
+  while (end < common - start && left[left.length - 1 - end] === right[right.length - 1 - end]) end++;
+  return left.slice(0, left.length - end).join('') + right.slice(start).join('');
 }
 
 // What was typed and is not on the server yet stays in this browser tab, beside the chat drafts and under their rules
 // (whose they are, when they go), so closing the panel loses nothing.
 const DRAFT_MAX_BYTES = 1024 * 1024;
-export type DescriptionDraft = { html: string; base: SavedDescription };
+export type DescriptionDraft = { html: string; base: SavedDescription; refusal?: string };
 
-export function keepDescriptionDraft(key: string | null, html: string, base: SavedDescription | undefined): void {
-  if (base) writeChatDraft(key, { type: 'doc', attrs: { html, base: { description: base.description, updated_at: base.updated_at } } }, DRAFT_MAX_BYTES);
+export function keepDescriptionDraft(key: string | null, html: string, base: SavedDescription | undefined, refusal?: string): void {
+  if (base) writeChatDraft(key, { type: 'doc', attrs: { html, refusal, base: { description: base.description, updated_at: base.updated_at } } }, DRAFT_MAX_BYTES);
 }
 
 export function keptDescriptionDraft(key: string | null): DescriptionDraft | null {
@@ -78,6 +83,7 @@ export function dropDescriptionDraft(key: string | null): void {
 /** `html` is on the server. Words typed since then stay kept, now based on it. */
 export function settleDescriptionDraft(key: string | null, html: string, saved: SavedDescription | undefined): void {
   const kept = keptDescriptionDraft(key);
+  if (kept?.refusal) return;
   if (!kept || kept.html === html) dropDescriptionDraft(key);
   else keepDescriptionDraft(key, kept.html, saved);
 }

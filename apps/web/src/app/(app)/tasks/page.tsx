@@ -499,7 +499,7 @@ export default function TasksPage() {
       const ids = new Set(taskEventIds(payload));
       if (ids.size === 0) return;
       setTasks((prev) => (prev.some((t) => ids.has(t.id)) ? prev.filter((t) => !ids.has(t.id)) : prev));
-      setSelectedTask((prev) => (prev && ids.has(prev.id) ? null : prev));
+      // TaskDetail handles the same event and stays open when there is a draft to copy.
       if (view === 'table') refetch.schedule();
     };
 

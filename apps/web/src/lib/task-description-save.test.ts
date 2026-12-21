@@ -3,9 +3,11 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { DescriptionRefused, sameDescription, saveTaskDescription, settleDescriptionDraft } from './task-description-save';
+import { taskDescriptionHtml } from '@deft/shared/rich-text';
+import { combineDescriptions, DescriptionRefused, sameDescription, saveTaskDescription, settleDescriptionDraft } from './task-description-save';
 
-const source = readFileSync(new URL('../components/task-detail.tsx', import.meta.url), 'utf8');
+const source = readFileSync(new URL('../components/task-detail.tsx', import.meta.url), 'utf8')
+  + readFileSync(new URL('./use-task-description.ts', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('task-detail.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 function initializer(name: string) {
   let found: string | undefined;
@@ -25,14 +27,14 @@ function deferred<T>() {
 function fixture(api: any) {
   const state = { task: { id: 'A', description: 'Initial' } as any, description: 'Edited', notice: '', updates: [] as any[], toasts: [] as string[] };
   const context: any = { api, taskId: 'A', task: state.task, descValue: 'Edited',
-    leaveIfGone: { current() {} }, access: { current: { refused: false } }, startRead: () => () => context.activeTaskId.current === 'A', panelOpen: { current: true }, titleRef: { current: null }, taskKey: { current: 'KEY-1' }, descriptionDraftKey: null,
-    DescriptionRefused, sameDescription, saveTaskDescription, settleDescriptionDraft, descriptionSaves: { current: { count: 0, readAgain: false } }, otherDescriptionRef: { current: null }, loadTaskRef: { current: async () => {} },
-    // What a read does with the text is receiveDescription's own business (ui-tests/task-screens-mounted.test.ts): here, that a stale read never gets there.
-    receiveDescription: { current: () => assert.fail('A stale load cannot adopt description bytes') }, offerOtherDescription(value: any) { context.otherDescriptionRef.current = value; }, toastRef: { current: (toast: any) => { state.toasts.push(toast.message); } }, stillOpen: () => context.activeTaskId.current === 'A', activeTaskId: { current: 'A' }, descriptionRevision: { current: 1 }, descriptionDirty: { current: true },
-    descriptionQueue: { current: Promise.resolve() }, savedDescriptions: { current: new Map() },
-    pendingDescriptionSave: { current: null }, descriptionDebounce: { current: undefined },
+    leaveIfGone: { current() {} }, access: { current: { refused: false } }, startRead: () => () => context.activeTaskId.current === 'A', panelOpen: { current: true }, titleRef: { current: null }, descriptionDraftKey: null, projectPrefix: 'KEY',
+    DescriptionRefused, sameDescription, saveTaskDescription, settleDescriptionDraft, loadTaskRef: { current: async () => {} },
+    writing: { key: 'KEY-1', saving: 0, dirty: true, revision: 1, html: 'Edited', queue: Promise.resolve() },
+    sameWriter: () => true, cancelDescriptionSave: () => {}, descriptionWaits: (key: string) => key,
+    receiveDescription: { current: () => assert.fail('A stale load cannot adopt description bytes') }, offerOtherDescription(value: any) { context.writing.other = value; },
+    callbacks: { current: { onGone() {}, onSaved(result: any) { state.task = { ...state.task, ...result }; state.updates.push(result); } } },
+    toast: (event: any) => { state.toasts.push(event.message); }, activeTaskId: { current: 'A' },
     clearTimeout, useCallback: (fn: any) => fn, normalizeTaskDetailPayload: (value: any) => value,
-    rememberSavedDescription() { assert.fail('A stale load cannot adopt description bytes'); },
     setSaveNotice: (value: string) => { state.notice = value; },
     setTask: (value: any) => { state.task = typeof value === 'function' ? value(state.task) : value; },
     setDescValue: (value: string) => { state.description = value; },
@@ -57,9 +59,9 @@ test('a load started before an edit cannot overwrite the newer description', asy
   const held = deferred<any>(), fx = fixture({ get: () => held.promise });
   const read: unknown[] = [];
   fx.context.receiveDescription.current = (saved: any, revision: number) => { read.push([saved.description, revision]); };
-  fx.context.descriptionDirty.current = false;
+  fx.context.writing.dirty = false;
   const pending = fx.actual('loadTask')();
-  fx.context.descriptionRevision.current++; fx.context.descriptionDirty.current = true;
+  fx.context.writing.revision++; fx.context.writing.dirty = true;
   held.resolve(response('Old saved text')); await pending;
   assert.equal(fx.state.description, 'Edited');
   assert.deepEqual(read, [['Old saved text', 1]], 'it is handed on with the edit it began before');
@@ -77,40 +79,37 @@ test('switching tasks while response JSON decodes cannot apply the old task', as
 test('actual description saves serialize requests and only the latest revision clears dirty state', async () => {
   const first = deferred<any>(), second = deferred<any>(), calls: string[] = [];
   const fx = fixture({ patch: (_url: string, input: any) => { calls.push(input.description); return calls.length === 1 ? first.promise : second.promise; } });
-  fx.context.rememberSavedDescription = fx.actual('rememberSavedDescription');
   const save = fx.actual('saveDescription'), one = save('First');
   await Promise.resolve(); assert.deepEqual(calls, ['First']);
-  fx.context.descriptionRevision.current++;
+  fx.context.writing.revision++;
   const two = save('Second'); await Promise.resolve(); assert.deepEqual(calls, ['First']);
   first.resolve(response('First')); await one;
-  assert.equal(fx.context.descriptionDirty.current, true);
+  assert.equal(fx.context.writing.dirty, true);
   await Promise.resolve(); assert.deepEqual(calls, ['First', 'Second']);
   second.resolve(response('Second')); await two;
-  assert.equal(fx.context.descriptionDirty.current, false); assert.equal(fx.state.notice, 'Description saved');
+  assert.equal(fx.context.writing.dirty, false); assert.equal(fx.state.notice, 'Description saved');
   assert.equal(fx.state.task.description, 'Second');
 });
 
 test('failed saves remain dirty and explicit flush retries the retained current text', async () => {
   let calls = 0;
   const fx = fixture({ patch: async () => ++calls === 1 ? { ok: false } : response('Edited') });
-  fx.context.rememberSavedDescription = fx.actual('rememberSavedDescription');
   fx.context.saveDescription = fx.actual('saveDescription');
   await assert.rejects(fx.context.saveDescription('Edited'), /Description could not be saved/);
-  assert.equal(fx.context.descriptionDirty.current, true); assert.match(fx.state.notice, /not saved/);
+  assert.equal(fx.context.writing.dirty, true); assert.match(fx.state.notice, /not saved/);
   await fx.actual('flushDescription')();
-  assert.equal(calls, 2); assert.equal(fx.context.descriptionDirty.current, false);
+  assert.equal(calls, 2); assert.equal(fx.context.writing.dirty, false);
   assert.equal(fx.state.notice, 'Description saved');
 });
 
 test('a save completed after switching tasks cannot publish an update or notice into the new task', async () => {
   const held = deferred<any>(), fx = fixture({ patch: () => held.promise });
-  fx.context.rememberSavedDescription = fx.actual('rememberSavedDescription');
   const pending = fx.actual('saveDescription')('A text'); await Promise.resolve();
-  fx.context.activeTaskId.current = 'B'; fx.context.descriptionRevision.current++;
+  fx.context.activeTaskId.current = 'B'; fx.context.writing.closed = true; fx.context.writing.revision++;
   fx.state.task = { id: 'B' }; fx.state.notice = 'B notice';
   held.resolve(response('A text')); await pending;
   assert.equal(fx.state.task.id, 'B'); assert.equal(fx.state.notice, 'B notice');
-  assert.equal(fx.state.updates.length, 0); assert.equal(fx.context.descriptionDirty.current, true);
+  assert.equal(fx.state.updates.length, 0); assert.equal(fx.context.writing.dirty, true);
 });
 
 /** A server that keeps one task, with someone else's changes slipped in before each save arrives. */
@@ -156,4 +155,39 @@ test('a task that keeps changing, or a server that refuses, ends in an error and
   let asked = 0;
   await assert.rejects(saveTaskDescription(async () => { asked += 1; return { ok: false, status: 500, json: async () => ({}) } as Response; }, base, '<p>Mine</p>'), /could not be saved/);
   assert.equal(asked, 1);
+});
+
+test('Keep both preserves both texts in order, including repeated words and whole blocks', () => {
+  const samples = [
+    'One line', 'two\nlines', 'First line<br>second line', 'See <a href="/page">the page</a> now',
+    '<b>Note:</b> check stock', '<p>A</p><p>A</p>', '<ul><li>one</li><li>two</li></ul>',
+    '<table><tbody><tr><td><p>one</p></td></tr></tbody></table>', '<p><img src="/files/1" alt="diagram"></p>',
+  ];
+  for (const text of samples) {
+    const both = combineDescriptions(text, text, '<p>theirs</p>');
+    assert.equal(both, taskDescriptionHtml(text) + '<p>theirs</p>');
+    assert.equal(combineDescriptions('', '<p>mine</p>', text), '<p>mine</p>' + taskDescriptionHtml(text));
+  }
+  assert.equal(combineDescriptions('', '<p>Intro</p><p>one</p>', '<p>Intro</p><p>two</p>'), '<p>Intro</p><p>one</p><p>two</p>');
+  assert.equal(combineDescriptions('one', 'one', 'two'), '<p>one</p><p>two</p>');
+  let seed = 41;
+  const random = () => (seed = (seed * 16807) % 2147483647);
+  const words = () => Array.from({ length: 1 + random() % 15 }, () => String.fromCharCode(97 + random() % 5));
+  const wrap = (letters: string[]) => letters.map(letter => '<p>' + letter + '</p>').join('');
+  for (let i = 0; i < 500; i++) {
+    const pair = [words(), words()];
+    const both = combineDescriptions(wrap(words()), wrap(pair[0]!), wrap(pair[1]!)).replace(/<\/?p>/g, '');
+    for (const side of pair) assert.match(both, new RegExp(side.join('.*')));
+  }
+});
+
+test('a permanent refusal cancels later writes already queued from the same editor', async () => {
+  let count = 0;
+  const fx = fixture({ patch: async () => { count++; return { status: 403, ok: false }; } });
+  fx.context.keptDescriptionDraft = () => null;
+  const save = fx.actual('saveDescription');
+  await Promise.all([save('One'), save('Two')]);
+  assert.equal(count, 1);
+  assert.equal(fx.context.writing.dirty, true);
+  assert.match(fx.context.writing.refusal, /no longer available/);
 });

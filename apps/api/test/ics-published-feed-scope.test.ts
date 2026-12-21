@@ -49,7 +49,7 @@ before(async () => {
     { id: projectIds.foreign, org_id: foreignOrg, name: 'Foreign', prefix: `F${s.slice(0, 6)}` },
   ]);
   await db.insert(tasks).values([
-    task(projectIds.live, 1, 'LIVE-A-TASK'),
+    task(projectIds.live, 1, 'LIVE-A-TASK', { description: '<p>Array&lt;string&gt;<br>never null</p><p>Second &amp; last</p>' }),
     task(projectIds.live, 2, 'SOFTDELETED-A-TASK', { is_deleted: true }),
     task(projectIds.live, 3, 'TEMPLATE-A-TASK', { is_template: true }),
     task(projectIds.live, 4, 'RESTRICTED-OWNER-TASK', { metadata: { visibility: 'restricted' } }),
@@ -88,6 +88,7 @@ test('the feed lists only live tasks the owner may see', async () => {
   const res = await fetchFeed(ownerToken);
   assert.equal(res.status, 200);
   assert.match(res.body, /LIVE-A-TASK/);
+  assert.ok(res.body.includes('DESCRIPTION:Array<string>\\nnever null\\nSecond & last'));
   assert.equal(new Map(res.headers).get('cache-control'), 'private, no-store', 'check 14.3: the feed is never kept by a browser or proxy');
   assert.match(res.body, /EVENT-A/);
   assert.match(res.body, /RESTRICTED-OWNER-TASK/, 'assignee may see a restricted task under the current rule');

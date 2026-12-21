@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { taskDescriptionText } from '@deft/shared/rich-text';
 import { logId } from '../../lib/log-metadata.js';
 // Handler: agent-employee-task — processes task assignments to agent employees.
 //
@@ -149,7 +150,7 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
       payload: {
         task_id: task.id,
         title: task.title,
-        description: task.description ?? null,
+        description: task.description == null ? null : taskDescriptionText(task.description),
         priority: task.priority,
         status: task.status,
         assigned_by: assignedBy,
@@ -201,7 +202,7 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
         params: {
           task_id: task.id,
           title: task.title,
-          description: task.description ?? null,
+          description: task.description == null ? null : taskDescriptionText(task.description),
           priority: task.priority,
           status: task.status,
           assignment_revision_id: assignmentRevisionId,

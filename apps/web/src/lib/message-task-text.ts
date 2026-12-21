@@ -1,6 +1,5 @@
 import { nativeMentionChipsToTokens, nativeMentionKey, nativeMentionTextRefs, nativeMentionTokensToText, type NativeMentionRef } from '@deft/shared';
-import { taskDescriptionHtml } from '@deft/shared/rich-text';
-import { htmlToText } from './strip-html';
+import { taskDescriptionText } from '@deft/shared/rich-text';
 
 /**
  * A chat message as the words of a new task: no markup, its line breaks kept, and each mention by the name that `label`
@@ -9,7 +8,7 @@ import { htmlToText } from './strip-html';
 export async function messageTaskText(content: string, label: (ref: NativeMentionRef) => Promise<string | null | undefined>): Promise<{ title: string; text: string }> {
   // `<@id|Name>` is how older messages and agents mention a person.
   const written = nativeMentionChipsToTokens(content).replace(/<@[^|>]*\|([^>]+)>/g, '@$1').replace(/<@[^>]*>|\[\[file:[^\]]+\]\]/g, '');
-  const plain = htmlToText(taskDescriptionHtml(written), { blockSeparator: '\n' });
+  const plain = taskDescriptionText(written);
   const names = new Map(await Promise.all(nativeMentionTextRefs(plain).map(async (ref) => [nativeMentionKey(ref), await label(ref).catch(() => null)] as const)));
   const text = nativeMentionTokensToText(plain, (ref) => names.get(nativeMentionKey(ref))).split('\n').map((line) => line.trim()).filter(Boolean).join('\n');
 

@@ -40,7 +40,12 @@ export function TaskFromChat({ spaceId, title, description, messageId, onClose }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spaceId]);
 
-  if (!projects) return null;
+  if (!projects) return (
+    <div className="fixed inset-x-0 top-4 z-50 mx-auto flex w-fit items-center gap-3 rounded-lg bg-[var(--surface-container)] px-4 py-2 text-sm shadow-md">
+      <span role="status">Loading projects…</span>
+      <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={onClose}>Cancel</button>
+    </div>
+  );
   const who = user && org ? { orgId: org.id, userId: user.id } : null;
   const linked = projects.filter((project) => project.linked_to_space);
   const likely = linked.length ? linked : projects;

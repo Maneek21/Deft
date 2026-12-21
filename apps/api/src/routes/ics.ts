@@ -1,3 +1,4 @@
+import { taskDescriptionText } from '@deft/shared/rich-text';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { eq, and, isNotNull, isNull, gte, lte, inArray, sql } from 'drizzle-orm';
@@ -139,7 +140,7 @@ export function createIcsPublicRoutes(limiter: IcsFeedRateLimiter = icsFeedLimit
       ...taskRows.map((t) => ({
         uid: `task-${t.id}@deft`,
         summary: `[task] ${t.title}`,
-        description: t.description ?? null,
+        description: taskDescriptionText(t.description),
         start: t.due_date as Date,
         end: null,
         all_day: true,

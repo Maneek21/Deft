@@ -604,6 +604,7 @@ export function SpaceChat({
   const listEnd = useKeepAtEnd(scrollContainerRef, listContentRef, (away) => setShowJumpToLatest(away > 200));
   const previousSpaceIdRef = useRef(spaceId);
   const messageIntentRef = useRef<{ spaceId: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
+  const taskRequest = useRef(0);
   const [createTaskMsg, setCreateTaskMsg] = useState<{ title: string; description: string; messageId: string } | null>(null);
   const [recapSummary, setRecapSummary] = useState<string | null>(null);
   const [recapLoading, setRecapLoading] = useState(false);
@@ -768,12 +769,13 @@ export function SpaceChat({
   const plainMessageText = (content: string) => stripHtml(content);
 
   const openTaskFromMessage = async (msg: Message) => {
+    const request = ++taskRequest.current;
     const { title, text } = await messageTaskText(msg.content, async (ref) => {
       const { state, label } = await resolveNativeReference(ref);
       return state === 'available' ? label : null;
     });
     // The person may have gone to another chat while the names were read.
-    if (previousSpaceIdRef.current !== spaceId) return;
+    if (request !== taskRequest.current || previousSpaceIdRef.current !== spaceId) return;
     const from = spaceType === 'dm' || spaceType === 'group_dm' ? 'Created from a direct message' : `Created from chat in #${spaceName}`;
     setCreateTaskMsg({ title, description: text ? `${text}\n\n${from}` : from, messageId: msg.id });
   };
@@ -921,6 +923,7 @@ export function SpaceChat({
   useEffect(() => {
     if (previousSpaceIdRef.current === spaceId) return;
     previousSpaceIdRef.current = spaceId;
+    ++taskRequest.current;
 
     setRenamingSpace(false);
     setThreadMessage(null);
@@ -2501,6 +2504,7 @@ export function SpaceChat({
           onSlashCommand={async (command, args) => {
             switch (command) {
               case 'task':
+                ++taskRequest.current;
                 setCreateTaskMsg({ title: args || 'New task', description: '', messageId: '' });
                 break;
 
@@ -2604,7 +2608,7 @@ export function SpaceChat({
         {showScheduled && <ScheduledPanel onClose={() => setShowScheduled(false)} />}
 
         {/* Create task from message */}
-        {createTaskMsg && <TaskFromChat key={createTaskMsg.messageId} spaceId={spaceId} {...createTaskMsg} onClose={() => setCreateTaskMsg(null)} />}
+        {createTaskMsg && <TaskFromChat key={createTaskMsg.messageId} spaceId={spaceId} {...createTaskMsg} onClose={() => { ++taskRequest.current; setCreateTaskMsg(null); }} />}
 
         {/* Lightbox */}
         {lightboxSrc && (

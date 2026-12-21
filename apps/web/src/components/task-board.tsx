@@ -252,14 +252,28 @@ export function TaskBoard({
     const unfolded = args.droppableContainers.filter((c) => !folded.has(String(c.id)));
     const board = scrollRef.current?.getBoundingClientRect();
     if (!args.pointerCoordinates || !board) return closestCorners({ ...args, droppableContainers: unfolded });
-    // Only columns that can be seen: the board scrolls, and an open task can lie over its end.
-    const x = Math.min(Math.max(args.pointerCoordinates.x, board.left), board.right);
-    const away = (id: string) => {
+    const { x, y } = args.pointerCoordinates;
+    const scroller = scrollRef.current;
+    // Hit-test the uncovered board, including gaps between columns. The drag preview
+    // is transparent to pointer events so an open task above the board wins.
+    if (!scroller?.contains(document.elementFromPoint(x, y))) return [];
+    let under: string | undefined;
+    let nearest = Infinity;
+    for (const { id } of COLUMNS) {
       const box = args.droppableRects.get(id);
-      return box ? Math.max(box.left - x, x - box.right, 0) : Infinity;
-    };
-    const under = COLUMNS.map((c) => c.id).sort((a, b) => away(a) - away(b))[0]!;
-    const cards = folded.has(under) ? [] : unfolded.filter((c) => columnTasks[under]!.some((task) => task.id === c.id));
+      if (!box) continue;
+      const left = Math.max(box.left, board.left), right = Math.min(box.right, board.right);
+      if (right <= left) continue;
+      const distance = Math.max(left - x, x - right, 0);
+      if (distance >= nearest) continue;
+      const inside = Math.min(right - 0.5, Math.max(left + 0.5, x));
+      if (!scroller.contains(document.elementFromPoint(inside, y))) continue;
+      nearest = distance;
+      under = id;
+    }
+    if (!under) return [];
+    const items = columnTasks[under]!;
+    const cards = folded.has(under) ? [] : unfolded.filter((c) => items.some((task) => task.id === c.id));
     return cards.length ? closestCorners({ ...args, droppableContainers: cards }) : [{ id: under }];
   };
 
@@ -369,7 +383,7 @@ export function TaskBoard({
         </div>
       </div>
 
-      <DragOverlay>
+      <DragOverlay style={{ pointerEvents: 'none' }}>
         {activeTask ? (
           <TaskCard
             task={activeTask}

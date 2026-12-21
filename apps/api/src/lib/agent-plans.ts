@@ -1,3 +1,4 @@
+import { writableTaskCondition } from './deleted-project.js';
 import { logId } from './log-metadata.js';
 /**
  * Multi-step plan execution engine.
@@ -1537,7 +1538,7 @@ async function rollbackCompletedSteps(
           await db
             .update(tasks)
             .set({ is_deleted: true, updated_at: new Date() })
-            .where(and(eq(tasks.id, createdId), eq(tasks.org_id, orgId)));
+            .where(and(eq(tasks.id, createdId), eq(tasks.org_id, orgId), writableTaskCondition()));
           break;
         }
         case 'post_message': {

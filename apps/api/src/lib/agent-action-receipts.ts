@@ -3,6 +3,7 @@
 // would throw away, which the undo route runs on locked rows and a receipt
 // runs without locks, so the screen offers Undo only where the route would
 // accept it.
+import { writableTaskCondition } from './deleted-project.js';
 import { and, eq, exists, gte, inArray, isNull, like, ne, not, or, sql } from 'drizzle-orm';
 import {
   actionReceipts as signedReceipts, agentActions, agentEmployees, auditLog, crossReferences, files, messages, projects, taskActivity, taskAssignees,
@@ -109,7 +110,7 @@ export async function checkUndo(executor: Executor, kind: UndoKind, action: Undo
       const written = record(action.after_state).status;
       if (typeof written !== 'string') return conflict('This action did not record the status it set, so it cannot be undone safely.');
       const [task] = await tasksById(executor, orgId, [taskId], lock);
-      if (!task || task.is_deleted) return conflict('The task was already deleted.');
+      if (!task || !task.writable) return conflict('This task is no longer available.');
       const history = await fieldSince(executor, action, taskId, ['status']);
       if (history === 'unknown') return NO_HISTORY;
       return task.status === written && history === 'same'
@@ -125,7 +126,7 @@ export async function checkUndo(executor: Executor, kind: UndoKind, action: Undo
       const [task] = await tasksById(executor, orgId, [taskId], lock);
       const handed = await handedToAgent(executor, [{ id: taskId, assignee_id: written }]);
       if (handed) return handed;
-      if (!task || task.is_deleted) return conflict('The task was already deleted.');
+      if (!task || !task.writable) return conflict('This task is no longer available.');
       const history = await fieldSince(executor, action, taskId, ['assignee', 'assignee_id']);
       if (history === 'unknown') return NO_HISTORY;
       return task.assignee_id === written && history === 'same'
@@ -166,13 +167,13 @@ async function checkCreatedTask(
     .filter((id): id is string => id !== null && id !== taskId);
   const made = await tasksById(executor, orgId, [taskId, ...recorded], lock);
   const task = made.find((row) => row.id === taskId);
-  if (!task || task.is_deleted) return conflict('The task was already deleted.');
+  if (!task || !task.writable) return conflict('This task is no longer available.');
   // Only what would go with it: a recorded id that is no part of this task is not this action's to speak of.
   const handed = await handedToAgent(executor, made.filter((row) => row.id === taskId || row.parent_task_id === taskId));
   if (handed) return handed;
 
   // Undo takes the task with every part it was made with, so a part somebody already deleted is theirs to keep deleted.
-  if (made.some((row) => row.is_deleted)) return conflict('A subtask of this task has been deleted since.');
+  if (made.some((row) => !row.writable)) return conflict('A subtask is no longer available.');
 
   const ids = made.map((row) => row.id);
   const [comment] = await executor.select({ id: taskComments.id }).from(taskComments)
@@ -242,7 +243,7 @@ function tasksById(executor: Executor, orgId: string, taskIds: readonly string[]
     parent_task_id: tasks.parent_task_id,
     status: tasks.status,
     assignee_id: tasks.assignee_id,
-    is_deleted: tasks.is_deleted,
+    writable: writableTaskCondition(),
     // In the database: a JavaScript date drops what is below a millisecond.
     changed: sql<boolean>`${tasks.updated_at} IS DISTINCT FROM ${tasks.created_at}`,
   }).from(tasks).where(and(inArray(tasks.id, [...taskIds]), eq(tasks.org_id, orgId))).orderBy(tasks.id);

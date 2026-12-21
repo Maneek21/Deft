@@ -1,3 +1,4 @@
+import { taskDescriptionText } from '@deft/shared/rich-text';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { executeNativeMentionRuntimeTool } from './native-mention-runtime-tools.js';
 import { NATIVE_MENTION_AGENT_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
@@ -874,6 +875,7 @@ async function executeToolCallFor(
       return {
         result: {
           ...task,
+          description: task.description == null ? null : taskDescriptionText(task.description),
           url: taskUrl,
           subtasks: subtasks.map((child) => ({
             ...child,

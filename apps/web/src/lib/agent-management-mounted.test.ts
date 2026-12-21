@@ -341,6 +341,12 @@ test('a stopped agent: the list says Needs attention and why, and Restart on its
     await locked.getByText('Owner only').waitFor();
     assert.equal(await locked.getByRole('button', { name: 'Restart' }).count(), 0, 'an admin who is not the owner cannot clear it');
     await locked.close();
+
+    current = { ...stopped(false), daily_action_count: 1, management: management('member', false) };
+    const member = await mount(browser, heartbeats, 'member', { id: 'repeater' }, api);
+    await member.getByText(`Circuit breaker tripped: ${REASON}`, { exact: true }).waitFor();
+    assert.equal(await member.getByRole('button', { name: /Mark healthy|Reset action count/ }).count(), 0);
+    await member.close();
   } finally {
     await browser.close();
   }

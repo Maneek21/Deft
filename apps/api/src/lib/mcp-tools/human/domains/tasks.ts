@@ -1,3 +1,4 @@
+import { taskDescriptionText } from '@deft/shared/rich-text';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { projectNameSchema } from '../../../input-text.js';
@@ -129,6 +130,7 @@ export async function humanTaskGet(args: { task_id?: string }, ctx: HumanToolCon
   return textResult({
     task: {
       ...task,
+      description: task.description == null ? null : taskDescriptionText(task.description),
       ...(parentHidden ? { parent_task_id: null } : {}),
       assignee_email: emailFor(viewer, task.assignee_id, task.assignee_email ?? null),
       created_by_email: emailFor(viewer, task.created_by, task.created_by_email ?? null),
