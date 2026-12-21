@@ -179,18 +179,25 @@ test('an agent whose owner left before this release keeps running, and says so',
   const key = await mcpKey(lena, robin);
   const flags = async () => {
     const list = await ok(as(maya, 'GET', '/api/agent-employees')) as unknown as Array<{ id: string; owner_left: boolean }>;
-    return [list.find((agent) => agent.id === robin.id)!.owner_left, (await ok(as(maya, 'GET', `/api/agent-employees/${robin.id}`))).owner_left];
+    const members = await ok(as(maya, 'GET', '/api/members')) as unknown as Array<{ id: string; owner_left: boolean; owner_name: string | null }>;
+    const member = members.find((agent) => agent.id === robin.userId);
+    return [
+      list.find((agent) => agent.id === robin.id)!.owner_left,
+      (await ok(as(maya, 'GET', `/api/agent-employees/${robin.id}`))).owner_left,
+      member?.owner_left, member?.owner_name,
+    ];
   };
-  assert.deepEqual(await flags(), [false, false]);
+  assert.deepEqual(await flags(), [false, false, false, 'Lena']);
   await db.execute(sql`UPDATE org_members SET is_active = false WHERE org_id = ${ws.orgId} AND user_id = ${lena}`);
   await sweepStoppedAgentWork();
   assert.equal(await isActive(robin), true, 'nothing stops it by itself');
   await expectAll([key], true, 'meanwhile');
-  assert.deepEqual(await flags(), [true, true]);
+  assert.deepEqual(await flags(), [true, true, true, null]);
 
   // Taking it over ends the key the former owner may still hold.
   await ok(as(maya, 'POST', `/api/agent-employees/${robin.id}/take-over`));
-  assert.deepEqual(await flags(), [false, false]);
+  // The new owner pauses the agent, so it leaves the list of active members.
+  assert.deepEqual(await flags(), [false, false, undefined, undefined]);
   assert.equal(await isActive(robin), false);
   await expectAll([key], false, 'after it is taken over');
 });

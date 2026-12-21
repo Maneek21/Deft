@@ -47,7 +47,7 @@ import { userTwoStep } from '@deft/db/two-step';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
 import { lockRoomAccessChange } from '../lib/room-access-lock.js';
 import { closeStoppedAgentWorkInTx, finishStoppedAgentWork, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
-import { endAgentsOfDepartedInTx, previewDepartureOfAgents } from '../lib/agent-ownership.js';
+import { agentsWhoseOwnerLeft, endAgentsOfDepartedInTx, previewDepartureOfAgents } from '../lib/agent-ownership.js';
 import { applyAccessLossInTx, finishAccessLoss, type PendingAccessLoss } from '../lib/document-access-change.js';
 import { emitDocumentAccessChanged } from '../lib/document-access-events.js';
 import {
@@ -874,6 +874,7 @@ memberRoutes.get('/', async (c) => {
       status_text: users.status_text,
       status_expires_at: users.status_expires_at,
       role: orgMembers.role,
+      agent_employee_id: agentEmployees.id,
       agent_slug: agentEmployees.slug,
       agent_wake_mode: agentEmployees.wake_mode,
       agent_is_active: agentEmployees.is_active,
@@ -923,7 +924,12 @@ memberRoutes.get('/', async (c) => {
       : [];
     // Whom to ask about an agent this person may not use: its owner, when they are in this very list.
     const peopleNames = new Map(members.filter((member) => member.kind === 'human').map((member) => [member.id, member.name]));
-    const result = members.map(({ agent_creator, agent_heartbeat_overrides, agent_channel_status, agent_channel_last_seen_at, agent_connected_as, ...member }, index) => {
+    // An owner the viewer cannot see may still be an active workspace member.
+    const ownerLeft = await agentsWhoseOwnerLeft(user.org_id, members.flatMap((m) =>
+      m.agent_employee_id && m.agent_creator && m.agent_runtime_kind
+        ? [{ id: m.agent_employee_id, created_by: m.agent_creator, runtime_kind: m.agent_runtime_kind }]
+        : []));
+    const result = members.map(({ agent_employee_id, agent_creator, agent_heartbeat_overrides, agent_channel_status, agent_channel_last_seen_at, agent_connected_as, ...member }, index) => {
       // is_defty is read before a guest's view hides the email address.
       const agentHandleAliases = readAgentHandleAliases(agent_heartbeat_overrides);
       const isEmployeeAgent = Boolean(member.agent_slug);
@@ -947,7 +953,11 @@ memberRoutes.get('/', async (c) => {
         email: emailFor(viewer, member.id, member.email),
         is_defty: member.email === DEFTY_EMAIL,
         ...(agentHandleAliases.length > 0 ? { agent_handle_aliases: agentHandleAliases } : {}),
-        ...(isEmployeeAgent ? { agent_can_invoke: canInvoke } : {}),
+        ...(isEmployeeAgent ? {
+          agent_can_invoke: canInvoke,
+          owner_left: ownerLeft.has(agent_employee_id ?? ''),
+          owner_name: peopleNames.get(agent_creator ?? '') ?? null,
+        } : {}),
         ...(isEmployeeAgent && !canInvoke ? { agent_ask_for_access: (ownerAlone ? answersOnly : askForAccess)(peopleNames.get(agent_creator ?? '')) } : {}),
         ...(agentChannelConnected !== undefined ? { agent_channel_connected: agentChannelConnected } : {}),
       };
