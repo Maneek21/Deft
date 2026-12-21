@@ -208,34 +208,37 @@ test('removing an owner or making them a guest refreshes a waiting question afte
   }
 });
 
-test('removal waits for the agent before locking a request or its proposal', async () => {
-  const departing = await ws.person('Leaver');
-  const agent = await ws.agent('Jay', departing, { preset: 'workspace' });
-  const room = await ws.room('private', [agent.userId, departing]);
-  const message = await ws.say(room, departing);
-  const request = randomUUID(), proposal = randomUUID();
-  await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, idempotency_key, status)
-    VALUES (${request}, ${ws.orgId}, ${agent.id}, 'message.created', 'message', ${message}, ${room}, ${departing}, ${request}, 'pending')`);
-  await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, source, action, params, approval_tier, approval_status, channel_event_id)
-    VALUES (${proposal}, ${ws.orgId}, ${departing}, ${agent.id}, 'mcp', 'message_post', '{}'::jsonb, 'full', 'pending', ${request})`);
-  let removal!: ReturnType<typeof as>;
-  const unlocked = await db.transaction(async tx => {
-    await tx.execute(sql`SELECT id FROM users WHERE id = ${agent.userId} FOR UPDATE`);
-    removal = as(maya, 'DELETE', `/api/members/${departing}`, {});
-    for (let i = 0; i < 100; i++) {
-      const waiting = await tx.execute(sql`SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
-      if (waiting.rows.length) {
-        const event = await tx.execute(sql`SELECT id FROM agent_channel_events WHERE id = ${request} FOR UPDATE SKIP LOCKED`);
-        const action = await tx.execute(sql`SELECT id FROM agent_actions WHERE id = ${proposal} FOR UPDATE SKIP LOCKED`);
-        return [event.rows.length, action.rows.length];
+for (const held of ['account', 'employee'] as const) {
+  test(`removal waits for the agent ${held} before locking a claimed request or its proposal`, async () => {
+    const departing = await ws.person('Leaver');
+    const agent = await ws.agent('Jay', departing, { preset: 'workspace' });
+    const room = await ws.room('private', [agent.userId, departing]);
+    const message = await ws.say(room, departing);
+    const request = randomUUID(), proposal = randomUUID();
+    await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, idempotency_key, status, claim_token, claim_owner, claimed_at, lease_expires_at)
+      VALUES (${request}, ${ws.orgId}, ${agent.id}, 'message.created', 'message', ${message}, ${room}, ${departing}, ${request}, 'delivered', ${randomUUID()}, 'worker', now(), now() + interval '1 minute')`);
+    await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, source, action, params, approval_tier, approval_status, channel_event_id)
+      VALUES (${proposal}, ${ws.orgId}, ${departing}, ${agent.id}, 'mcp', 'message_post', '{}'::jsonb, 'full', 'pending', ${request})`);
+    let removal!: ReturnType<typeof as>;
+    const unlocked = await db.transaction(async tx => {
+      if (held === 'account') await tx.execute(sql`SELECT id FROM users WHERE id = ${agent.userId} FOR UPDATE`);
+      else await tx.execute(sql`SELECT id FROM agent_employees WHERE id = ${agent.id} FOR UPDATE`);
+      removal = as(maya, 'DELETE', `/api/members/${departing}`, {});
+      for (let i = 0; i < 100; i++) {
+        const waiting = await tx.execute(sql`SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
+        if (waiting.rows.length) {
+          const event = await tx.execute(sql`SELECT id FROM agent_channel_events WHERE id = ${request} FOR UPDATE SKIP LOCKED`);
+          const action = await tx.execute(sql`SELECT id FROM agent_actions WHERE id = ${proposal} FOR UPDATE SKIP LOCKED`);
+          return [event.rows.length, action.rows.length];
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
       }
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
-    return null;
+      return null;
+    });
+    await ok(removal);
+    assert.deepEqual(unlocked, [1, 1], `the ${held} lock comes first`);
   });
-  await ok(removal);
-  assert.deepEqual(unlocked, [1, 1], 'the account lock comes first');
-});
+}
 
 test('an agent whose owner left before this release keeps running, and says so', async () => {
   const lena = await ws.person('Lena', 'admin');

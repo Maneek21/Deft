@@ -269,7 +269,7 @@ export async function countRequestsStoppedBy(reader: Reader, orgId: string, empl
  * and `endAgentsOfDepartedInTx` so member removal, access settings and `/ack`
  * never wait on each other in opposite orders.
  */
-async function lockAffectedAgentsInTx(tx: Tx, scope: Scope & { orgId: string }): Promise<void> {
+export async function lockAffectedAgentsInTx(tx: Tx, scope: Scope & { orgId: string }): Promise<void> {
   const agents = scope.employeeId
     ? await tx.select({ id: agentEmployees.id, user_id: agentEmployees.user_id })
         .from(agentEmployees)

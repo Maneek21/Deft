@@ -11,7 +11,7 @@
  */
 import { and, desc, eq, inArray, isNotNull, isNull, ne, not, or, sql } from 'drizzle-orm';
 import {
-  agentChannelConnections, agentChannelEvents, agentChannelTokens, agentEmployees, agentWebhooks, apiKeys, mcpTokens, orgMembers, spaceMembers, spaces, users,
+  agentChannelConnections, agentChannelTokens, agentEmployees, agentWebhooks, apiKeys, mcpTokens, orgMembers, spaceMembers, spaces, users,
   agentMemory, notes, projects, taskAssignees, tasks, taskWatchers, wikiPages,
 } from '@deft/db/schema';
 import { docFolderLinks, documentShares, driveMembers, drives } from '@deft/db/documents';
@@ -20,6 +20,7 @@ import { endDriveAccessOnDepartureInTx } from './drives.js';
 import { lockMembership, recordMembershipChange, recordPrivilege } from './membership-guard.js';
 import { visibleTaskSql } from './task-visibility.js';
 import { db } from './db.js';
+import { lockAffectedAgentsInTx } from './agent-stopped-work.js';
 import { eligibleAgentOwner } from './agent-access-policy.js';
 import { buildTaskAssignmentRevisionMetadataSql } from './task-assignment-revision.js';
 import { ownerOnlyAgentUsers, manageAgent, refuseAgentManagement, type AgentManagementResult, type AgentManagementTx, type ManagementActor } from './agent-management.js';
@@ -41,13 +42,11 @@ const agentsEndingWith = (orgId: string, memberId: string) => and(
  */
 async function stopAgentsInTx(tx: AgentManagementTx, orgId: string, employeeIds: string[], at: Date): Promise<void> {
   if (employeeIds.length === 0) return;
-  // As in access settings, take the agent accounts first, then claimed
-  // requests by id before changing the employee row an acknowledgement writes.
-  await tx.select({ id: agentChannelEvents.id }).from(agentChannelEvents).where(and(
-    eq(agentChannelEvents.org_id, orgId), inArray(agentChannelEvents.agent_employee_id, employeeIds),
-    inArray(agentChannelEvents.status, ['pending', 'delivered', 'acknowledged', 'running', 'approval_pending']),
-    isNotNull(agentChannelEvents.claim_token),
-  )).orderBy(agentChannelEvents.id).for('update');
+  // Takeover pauses one agent. Departure already holds these employee rows
+  // with the other affected agents. Requests are locked later in id order.
+  await tx.select({ id: agentEmployees.id }).from(agentEmployees)
+    .where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployees.id, employeeIds)))
+    .orderBy(agentEmployees.id).for('no key update');
   await tx.update(mcpTokens).set({ revoked_at: at, updated_at: at })
     .where(and(eq(mcpTokens.org_id, orgId), inArray(mcpTokens.agent_employee_id, employeeIds), isNull(mcpTokens.revoked_at)));
   await tx.update(apiKeys).set({ is_active: false, updated_at: at })
@@ -70,14 +69,10 @@ async function stopAgentsInTx(tx: AgentManagementTx, orgId: string, employeeIds:
 export async function endAgentsOfDepartedInTx(tx: AgentManagementTx, orgId: string, memberId: string, at: Date, guest = false) {
   const agents = await tx.select({ id: agentEmployees.id, user_id: agentEmployees.user_id }).from(agentEmployees)
     .where(and(agentsEndingWith(orgId, memberId), guest ? ne(agentEmployees.user_id, memberId) : undefined)).orderBy(agentEmployees.user_id, agentEmployees.id);
-  // The locks `manageAgent` takes, in its order, so a key being made or an
-  // agent being resumed right now is over before this, or comes after it.
+  // Include agents the departing member asked, even if someone else owns them.
+  // Take all accounts, memberships and employees in the same order as a sweep.
   const accounts = [...new Set(agents.map((agent) => agent.user_id))].filter((id) => id !== memberId);
-  if (accounts.length > 0) {
-    await tx.select({ id: users.id }).from(users).where(inArray(users.id, accounts)).orderBy(users.id).for('no key update');
-    await tx.select({ id: orgMembers.id }).from(orgMembers)
-      .where(and(eq(orgMembers.org_id, orgId), inArray(orgMembers.user_id, accounts))).orderBy(orgMembers.user_id).for('no key update');
-  }
+  await lockAffectedAgentsInTx(tx, { orgId, askerId: memberId });
   // The keys they made for other people's agents.
   await tx.update(mcpTokens).set({ revoked_at: at, updated_at: at })
     .where(and(eq(mcpTokens.org_id, orgId), eq(mcpTokens.created_by, memberId), isNotNull(mcpTokens.agent_employee_id), isNull(mcpTokens.revoked_at)));

@@ -58,6 +58,9 @@ async function removeSpaceMember(orgId: string, spaceId: string, userId: string)
       .where(and(eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, userId)))
       .returning();
     await cancelPendingScheduledMessagesForSpace(tx, { orgId, spaceId, userId });
+    // Removing the seat changes visibility immediately. Lock agents and their
+    // requests before the room and document hooks take proposal locks.
+    const stoppedWork = removed.length ? await closeStoppedAgentWorkInTx(tx, { orgId, askerId: userId }) : null;
     // DFX2: their pending assistant actions from this room close with a
     // reason, committed with the removal.
     const closedActions = removed.length ? await closeLostRoomActionsInTx(tx, { orgId, requesterId: userId }) : [];
@@ -65,8 +68,6 @@ async function removeSpaceMember(orgId: string, spaceId: string, userId: string)
     // memberships, links, shares) leaves with the person, in this transaction.
     const change = { orgId, spaceId, userIds: [userId] };
     const documentLoss = removed.length ? { change, result: await applyAccessLossInTx(tx, change) } : null;
-    // And what they asked an agent here, or in a document the room had given them.
-    const stoppedWork = removed.length ? await closeStoppedAgentWorkInTx(tx, { orgId, askerId: userId }) : null;
     return { removed, closedActions, documentLoss, stoppedWork };
   });
   // Receipts and attention items (never throws; the sweep repairs a failure).
