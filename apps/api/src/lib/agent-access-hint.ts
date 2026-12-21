@@ -7,9 +7,10 @@
  * someone who may see the owner (lib/people-visibility.ts). It decides nothing:
  * who may use an agent is lib/agent-access-policy.ts.
  */
-import { and, eq, inArray, ne } from 'drizzle-orm';
+import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { agentEmployees, orgMembers, users } from '@deft/db/schema';
 import { canActorInvokeEmployee, type AgentAccessEmployeeShape } from './agent-access-policy.js';
+import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { db } from './db.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import type { AgentTaskDispatchResult } from './dispatch-agent-task.js';
@@ -74,8 +75,12 @@ export async function agentsNotInRoom(
   if (!absent || absent.userIds.length === 0) return [];
   try {
     const viewer = await peopleViewer(orgId, senderId);
-    const agents = await db.select({ user_id: users.id, name: users.name }).from(users)
-      .where(and(inArray(users.id, [...absent.userIds]), personVisibleSql(viewer, users.id))).orderBy(users.name);
+    const agents = await db.select({
+      user_id: users.id, name: sql<string>`coalesce(nullif(trim(${agentEmployees.name}), ''), ${users.name})`,
+    }).from(agentEmployees).innerJoin(users, eq(users.id, agentEmployees.user_id))
+      .where(and(eq(agentEmployees.org_id, orgId), inArray(users.id, [...absent.userIds]),
+        eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false), employeeNotPostingOnlyCondition(),
+        personVisibleSql(viewer, users.id))).orderBy(agentEmployees.name);
     return agents.map(({ user_id, name }) => ({
       user_id, message: `${name} isn’t in this ${absent.canAdd ? 'room' : 'conversation'}, so it can’t see your message.`, can_add: absent.canAdd,
     }));
