@@ -48,6 +48,16 @@ for (const nativeMentions of ['false', 'true']) {
   });
 }
 
+test('an existing mention keeps its recipient and label even when both match agent handles', () => {
+  const markers = 'Hello <em>team</em>\r\n<@rory|Rory> <@casey|Ask @Rory>';
+  assert.deepEqual(normalizePlainAgentMentions(markers, agents, competing), {
+    content: markers, resolvedUserIds: [], ambiguousAliases: [],
+  });
+  assert.deepEqual(normalizePlainAgentMentions(markers + ' @Rory', agents, competing), {
+    content: markers + ' <@rory-agent|Rory>', resolvedUserIds: ['rory-agent'], ambiguousAliases: [],
+  });
+});
+
 test('agent-name normalization matches the frozen reference on 10,000 generated chat inputs', () => {
   let sample = 0;
   for (const input of [...chatTextExamples, ...generatedChatText(), longChatText(100_000)]) {
