@@ -317,23 +317,35 @@ test('agents that are or were owner or admin are managed only by the owner', { s
     await db.update(agentEmployees).set({ daily_action_count: 100 }).where(eq(agentEmployees.id, target.employeeId));
     const holder = new pg.Client({ connectionString: databaseUrl! });
     await holder.connect();
-    const order: string[] = [];
+    // Receipts and delivery lines run after commit. Observe the database's
+    // wait chain while both transactions are live, independent of HTTP timing.
+    async function waiterBehind(blocker: number, message: string): Promise<number> {
+      for (let attempt = 0; attempt < 20; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        const { rows } = await holder.query<{ pid: number }>(
+          'SELECT pid FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid))', [blocker]);
+        if (rows.length) {
+          assert.equal(rows.length, 1, message);
+          return rows[0]!.pid;
+        }
+      }
+      assert.fail(message);
+    }
     try {
-      // Hold the agent's row so the reset waits after it has decided.
       await holder.query('BEGIN');
-      await holder.query('SELECT 1 FROM agent_employees WHERE id = $1 FOR UPDATE', [target.employeeId]);
-      const reset = call(admin)('POST', `/api/agent-employees/${target.employeeId}/action-budget/reset`, {}).then((r) => { order.push('reset'); return r; });
-      await new Promise((resolve) => setTimeout(resolve, 400));
-      const promotion = call(owner)('PATCH', `/api/members/${target.userId}`, { role: 'admin' }).then((r) => { order.push('promotion'); return r; });
-      await new Promise((resolve) => setTimeout(resolve, 400));
-      assert.deepEqual(order, [], 'the promotion waits for the reset’s locks');
+      const { rows } = await holder.query<{ pid: number }>(
+        'SELECT pg_backend_pid() AS pid FROM agent_employees WHERE id = $1 FOR UPDATE', [target.employeeId]);
+      const reset = call(admin)('POST', `/api/agent-employees/${target.employeeId}/action-budget/reset`, {});
+      const resetPid = await waiterBehind(rows[0]!.pid, 'the reset waits for the employee row');
+      const promotion = call(owner)('PATCH', `/api/members/${target.userId}`, { role: 'admin' });
+      await waiterBehind(resetPid, 'the promotion waits for the reset to release the account lock');
       await holder.query('COMMIT');
       const [resetResult, promotionResult] = await Promise.all([reset, promotion]);
-      // Serialized: the reset, decided while the agent was a member, commits
-      // first; the promotion follows. Never a reset after the promotion.
-      assert.deepEqual(order, ['reset', 'promotion']);
       assert.equal(resetResult.status, 200);
       assert.equal(promotionResult.status, 200);
+      const after = await snapshot(target);
+      assert.equal(after.employee!.daily_action_count, 0);
+      assert.equal(after.membership!.role, 'admin');
     } finally {
       await holder.end();
     }
