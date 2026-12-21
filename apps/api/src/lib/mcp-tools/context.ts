@@ -587,7 +587,10 @@ export async function platformContext(
     trigger,
     effectiveSpaceId,
   )}:${viewer.guest ? 'guest' : 'member'}`;
-  const cached = viewer.guest ? undefined : cacheGet(key);
+  // Nor is anything asked while the agent works on a request: who reads that
+  // answer can change between two calls.
+  const cacheable = !viewer.guest && !ctx.room;
+  const cached = cacheable ? cacheGet(key) : undefined;
   if (cached) {
     // Re-emit with the cache flag set so callers (and our tests) can tell.
     // The first content block is a JSON string — we re-parse, tag, re-stringify,
@@ -951,7 +954,7 @@ export async function platformContext(
     };
 
     const result = textResult(payload);
-    if (!viewer.guest) cacheSet(key, result);
+    if (cacheable) cacheSet(key, result);
     return result;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

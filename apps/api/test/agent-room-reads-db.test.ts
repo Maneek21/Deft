@@ -383,3 +383,20 @@ test('answering, and asking for an approval, work as before while others read', 
   assert.equal(proposed.isError, false, proposed.text);
   assert.equal((await call('ping_alive')).isError, false);
 });
+
+for (const over of ['rpc', 'legacy'] as const) {
+  test(`a guest who joins between two calls: nothing wider comes out of an earlier answer (${over})`, options, async () => {
+    await fresh();
+    // Read once with nothing in hand and once with members only, so anything kept is the wide answer.
+    await call('platform_context', {}, over);
+    await request({ room: publicRoom, key: true });
+    for (const [name, args] of LOOKUPS) await call(name, args, over);
+    assert.ok((await call('platform_context', {}, over)).text.includes(marker('project', 'hidden')), 'members only so far');
+    await db.execute(sql`INSERT INTO space_members (id, space_id, user_id) VALUES (${randomUUID()}, ${publicRoom}, ${gail})`);
+    try {
+      await assertGuestSafe('Gail joined', over);
+    } finally {
+      await db.execute(sql`DELETE FROM space_members WHERE space_id = ${publicRoom} AND user_id = ${gail}`);
+    }
+  });
+}
