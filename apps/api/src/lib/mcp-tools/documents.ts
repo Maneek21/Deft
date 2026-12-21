@@ -86,7 +86,11 @@ import { visibleDocumentIdSql } from '../document-access-sql.js';
 import { drivesVisibleToAll, holdDocumentToolResponse, storableRef } from '../document-audience.js';
 import { documentsVisibleToAudience, roomReadableByAudienceSql, sharedAudience, taskVisibleToAudienceSql, type DeftyAudience } from '../defty-audience.js';
 import { taskAliasColumns } from '../task-visibility.js';
-import { ACTIVE_LEASE_EVENT_STATUSES } from '../agent-work-lease.js';
+import {
+  acceptedAutonomousEventSql,
+  ACTIVE_LEASE_EVENT_STATUSES,
+  expiredAcceptedEventSql,
+} from '../agent-work-lease.js';
 import { sheetEditOpsJsonSchema } from '../sheet-edit.js';
 import {
   COMMENT_ON_DOCUMENT_ACTION, commentAsPerson, commentByRequestKey, CommentRefusal, commentRequestKey, isCommentRequestConflict,
@@ -769,9 +773,12 @@ function eventWorkItemAuthorizesSql(ctx: ToolContext, eventId: string, readerId?
     inArray(agentChannelEvents.kind, [...EVENT_WORK_ITEM_KINDS]),
     isNull(agentChannelEvents.completed_at),
     inArray(agentChannelEvents.status, [...OPEN_EVENT_WORK_STATUSES]),
+    sql`NOT ${expiredAcceptedEventSql('agent_channel_events')}`,
     sql`${agentChannelEvents.created_at} > now() - ${MESSAGE_BINDING_WINDOW}::interval`,
     sql`NOT ${activeLeaseBlocksCallerSql(ctx, 'agent_channel_events')}`,
-    ...(namedId ? [eq(agentChannelEvents.id, namedId)] : []),
+    ...(namedId
+      ? [eq(agentChannelEvents.id, namedId)]
+      : [sql`(${acceptedAutonomousEventSql('agent_channel_events')} OR (${agentChannelEvents.status} IN (${sql.join(ACTIVE_LEASE_EVENT_STATUSES.map((s) => sql`${s}`), sql`, `)}) AND ${agentChannelEvents.claim_owner} = ${`mcp-manual:${ctx.employee_id}`} AND ${agentChannelEvents.claim_token} IS NOT NULL AND ${agentChannelEvents.lease_expires_at} > now()))`]),
     // A linked chat_mention or task_assigned work item that was closed/rejected/expired cannot be bypassed via the event id.
     sql`NOT EXISTS (SELECT 1 FROM agent_actions linked_work
       WHERE linked_work.org_id = ${agentChannelEvents.org_id}
@@ -1227,7 +1234,7 @@ export function documentToolSchemas(callerSlug: Record<string, unknown>): Array<
     },
     {
       name: 'document_edit',
-      description: 'Edit a Deft document by its blocks, for the person who asked you: document_get first and use the <!-- block:<id> --> ids it shows. Each op is replace (block_id, markdown), insert_after (block_id, markdown), append (markdown) or delete (block_id). Pass work_item_id: the id of the pending chat mention, task assignment, task comment or document comment (from your request or fetch_unread) you are answering, or omit it when handling an active request. It authorizes edits for 24 hours, a task assignment only while the task is still assigned to you and open, and none once you close it with work_item_close. Without one the edit is refused as unprompted, and you can only comment. You and that person both need edit on the document. Depending on the workspace and your trust level, the drive, the person\'s setting and their own words, the edit goes straight in (landing "direct", with an undo action id) or waits as a suggestion only they review (landing "suggest").',
+      description: 'Edit a Deft document by its blocks, for the person who asked you: document_get first and use the <!-- block:<id> --> ids it shows. Each op is replace (block_id, markdown), insert_after (block_id, markdown), append (markdown) or delete (block_id). Pass work_item_id: the id of the pending chat mention, task assignment, task comment or document comment (from your request or fetch_unread) you are answering, or omit it when handling an active request. It authorizes edits for 24 hours, a task assignment only while the task is still assigned to you and open, and none once it completes or (for a chat mention or task assignment) you close it with work_item_close. Without one the edit is refused as unprompted, and you can only comment. You and that person both need edit on the document. Depending on the workspace and your trust level, the drive, the person\'s setting and their own words, the edit goes straight in (landing "direct", with an undo action id) or waits as a suggestion only they review (landing "suggest").',
       inputSchema: {
         type: 'object',
         properties: {
