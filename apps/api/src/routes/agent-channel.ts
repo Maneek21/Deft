@@ -2165,7 +2165,10 @@ agentChannelRoutes.post('/reply', async (c) => {
     return errorResponse(c, 409, 'REPLY_ATTEMPT_RECLAIMED', 'The reply attempt was reclaimed before this handler could finalize it');
   }
   if (finalizedAttempt.refresh) await refreshDeliveryLines(principal.org_id, principal.employee_id);
-  if (lostAccess) return errorResponse(c, 404, 'NOT_FOUND', 'Channel event not found');
+  if (lostAccess) {
+    if (chatReply) await sayWhereItStands(event.id);
+    return errorResponse(c, 404, 'NOT_FOUND', 'Channel event not found');
+  }
   if (durableAutonomousReplyError) {
     return errorResponse(c, 409, 'AUTONOMOUS_REPLY_RECONCILIATION_CONFLICT', durableAutonomousReplyError);
   }

@@ -86,6 +86,7 @@ before(async () => {
     c.set('user', { id, org_id: org, email: `${id}@test.invalid` });
     await next();
   });
+  app.route('/spaces', (await import('../src/routes/spaces.js')).spaceRoutes);
   app.route('/messages', (await import('../src/routes/messages.js')).messageRoutes);
   app.route('/employees', (await import('../src/routes/agent-employees.js')).agentEmployeeRoutes);
   deliver = handleAgentEmployeeMessage as never;
@@ -374,6 +375,34 @@ test('two workers starting before a line exists create it only once', async () =
   await Promise.all([refresh(eventId), refresh(eventId)]);
   assert.equal((await lines()).length, 1);
   assert.equal(lineEvents().length, 1);
+});
+
+for (const [who, user] of [['agent', agent], ['asker', member]] as const) {
+  test(`removing the ${who} from the private room clears the line immediately`, async () => {
+    const { eventId } = await ask();
+    assert.deepEqual(await lines(), [OFF]);
+    try {
+      const response = await app.request(`/spaces/${room}/members/${user}`, { method: 'DELETE' });
+      assert.equal(response.status, 200, await response.text());
+      assert.deepEqual(await lines(), []);
+      await refresh(eventId);
+      assert.deepEqual(await lines(), []);
+    } finally {
+      await db.execute(sql`INSERT INTO space_members (id, space_id, user_id) VALUES (${randomUUID()}, ${room}, ${user}) ON CONFLICT DO NOTHING`);
+    }
+  });
+}
+
+test('renaming the agent changes a line already on screen', async () => {
+  await ask();
+  try {
+    const response = await app.request(`/employees/${employeeId}`, { method: 'PATCH',
+      headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Finch' }) });
+    assert.equal(response.status, 200, await response.text());
+    assert.deepEqual(await lines(), [OFF.replace('Robin', 'Finch')]);
+  } finally {
+    await db.execute(sql`UPDATE agent_employees SET name = 'Robin' WHERE id = ${employeeId}`);
+  }
 });
 
 test('deleting an employee removes outstanding lines', async () => {

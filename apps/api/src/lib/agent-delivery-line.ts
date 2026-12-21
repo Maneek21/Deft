@@ -13,6 +13,7 @@ import { atDailyLimit, dailyLimitLine, tellAgentAdmins } from './agent-daily-lim
 import { db } from './db.js';
 import { ensureDeftyMembership } from './ensure-defty-membership.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
+import { readableSpaceSql } from './space-visibility.js';
 import { getIO } from '../socket.js';
 
 export type DeliveryState = 'waiting' | 'checks_in' | 'working' | 'off' | 'limit' | 'paused' | 'stopped' | 'failed';
@@ -98,7 +99,9 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
     const ms = (from: ReturnType<typeof sql>, to: ReturnType<typeof sql>) => sql`(EXTRACT(EPOCH FROM (${to} - ${from})) * 1000)::float8`;
     const result = await tx.execute(sql`
       SELECT event.org_id, event.space_id, event.status, event.thread_id AS answer_thread, question.parent_id AS asked_in_thread,
-        coalesce(NOT question.is_deleted, false) AND NOT agent.is_deleted AS asked,
+        coalesce(NOT question.is_deleted, false) AND NOT agent.is_deleted AND question.space_id = event.space_id
+          AND ${readableSpaceSql(sql`agent.user_id`, sql`event.space_id`, sql`event.org_id`)}
+          AND ${readableSpaceSql(sql`question.user_id`, sql`event.space_id`, sql`event.org_id`)} AS asked,
         agent.id AS employee_id, agent.name AS agent, NOT agent.is_active AS paused, agent.unhealthy,
         ${atDailyLimit(sql`agent`)} AS at_limit,
         CASE WHEN event.claim_token IS NOT NULL AND event.lease_expires_at > now() THEN ${ms(sql`now()`, sql`event.lease_expires_at`)} END AS lease_ms,
@@ -109,7 +112,7 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
         reply.status = 'failed' AS failed,
         ${ms(sql`coalesce(greatest(channel.last_seen_at, agent.last_mcp_call_at), event.created_at)`, sql`now()`)} AS silence_ms,
         EXISTS (SELECT 1 FROM agent_channel_events other WHERE other.agent_employee_id = agent.id AND other.org_id = event.org_id
-          AND other.status NOT IN ('completed', 'failed', 'cancelled')
+          AND other.status IN ('pending', 'delivered', 'running', 'acknowledged', 'approval_pending')
           AND ((other.claim_owner NOT LIKE 'mcp-manual:%' AND other.lease_expires_at > now())
             OR (${acceptedAutonomousEventSql('other')} AND (other.payload->>'accepted_until')::timestamp > now()))) AS busy,
         channel.status AS channel, ${ms(sql`channel.last_seen_at`, sql`now()`)} AS channel_ms, ${ms(sql`agent.last_mcp_call_at`, sql`now()`)} AS call_ms
@@ -193,14 +196,28 @@ export async function recordManualAnswer(orgId: string, employeeId: string, mess
   } catch { console.warn('[agent-delivery-line] could not match the answer'); }
 }
 
-/** Looks again at every open question of an agent: its program started or took one of them, or its limit changed. Never throws. */
-export async function refreshDeliveryLines(orgId: string, target: string | { questionId: string }): Promise<void> {
+type RefreshTarget = string | { questionId: string } | { spaceId: string; userId: string } | { employeeId: string };
+
+/** Routine connection changes only visit active work. A deletion can also remove a failure notice. */
+export async function refreshDeliveryLines(orgId: string, target: RefreshTarget): Promise<void> {
   try {
-    const open = await db.select({ id: agentChannelEvents.id }).from(agentChannelEvents).where(and(
-      eq(agentChannelEvents.org_id, orgId), eq(agentChannelEvents.kind, 'message.created'),
-      typeof target === 'string' ? eq(agentChannelEvents.agent_employee_id, target) : eq(agentChannelEvents.source_id, target.questionId),
-      sql`EXISTS (SELECT 1 FROM messages line WHERE line.id = 'agent-line:' || ${agentChannelEvents.id} AND line.is_deleted = false)`,
-    )).orderBy(agentChannelEvents.created_at);
+    // For a deleted question, probe the unique key used by the message worker
+    // once per employee in this workspace. source_id alone has no index.
+    const source = typeof target !== 'string' && 'questionId' in target
+      ? sql`agent_employees a CROSS JOIN LATERAL (
+          SELECT ev.id, ev.org_id, ev.kind, ev.source_id, ev.created_at FROM agent_channel_events ev WHERE ev.org_id = a.org_id AND ev.agent_employee_id = a.id
+            AND ev.idempotency_key = 'message:' || ${target.questionId}::text || ':employee:' || a.id LIMIT 1) e`
+      : sql`agent_channel_events e`;
+    const filter = typeof target === 'string'
+      ? sql`e.agent_employee_id = ${target} AND e.status IN ('pending', 'delivered', 'running', 'acknowledged', 'approval_pending')`
+      : 'questionId' in target ? sql`a.org_id = ${orgId} AND e.source_id = ${target.questionId}`
+      : 'spaceId' in target ? sql`e.space_id = ${target.spaceId} AND (e.actor_user_id = ${target.userId}
+          OR e.agent_employee_id IN (SELECT id FROM agent_employees WHERE org_id = ${orgId} AND user_id = ${target.userId}))`
+      : sql`e.agent_employee_id = ${target.employeeId}`;
+    const { rows: open } = await db.execute<{ id: string }>(sql`
+      SELECT e.id FROM ${source} JOIN messages line ON line.id = 'agent-line:' || e.id AND line.org_id = e.org_id
+      WHERE e.org_id = ${orgId} AND e.kind = 'message.created' AND NOT line.is_deleted AND ${filter}
+      ORDER BY e.created_at`);
     // eslint-disable-next-line no-await-in-loop
     for (const event of open) await refreshDeliveryLine(event.id);
   } catch {

@@ -20,6 +20,7 @@ import { DocumentRefusal } from '../lib/documents.js';
 import { jsonBody } from '../lib/request-body.js';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
 import { markChatMentionsSeen } from '../lib/chat-mention-seen.js';
+import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
 
 export const spaceRoutes = new Hono();
 
@@ -66,6 +67,7 @@ async function removeSpaceMember(orgId: string, spaceId: string, userId: string)
     return { removed, closedActions, documentLoss };
   });
   // Receipts and attention items (never throws; the sweep repairs a failure).
+  if (removed.length) await refreshDeliveryLines(orgId, { spaceId, userId });
   await finishLostRoomCancellations(orgId, closedActions);
   if (documentLoss) await finishAccessLoss(documentLoss.change, documentLoss.result);
   return removed;

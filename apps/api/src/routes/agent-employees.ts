@@ -2182,7 +2182,7 @@ agentEmployeeRoutes.put('/:id', async (c) => {
       invalidatePlatformContextCacheFor(id);
     }
     // What waited for a higher limit goes out now, and the lines under those questions say so.
-    if (data.max_daily_actions !== undefined) await refreshDeliveryLines(user.org_id, id);
+    if (data.name !== undefined || data.max_daily_actions !== undefined) await refreshDeliveryLines(user.org_id, { employeeId: id });
     return c.json(employeeForViewer(managed.value!, user));
   } catch (err) {
     console.error('Failed to update agent employee:');
@@ -2506,7 +2506,7 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
         console.warn('[agent-employees] rescheduleHeartbeat failed:');
       }
     }
-    if (parsed.data.max_daily_actions !== undefined || parsed.data.mark_healthy) await refreshDeliveryLines(user.org_id, id);
+    if (parsed.data.name !== undefined || parsed.data.max_daily_actions !== undefined || parsed.data.mark_healthy) await refreshDeliveryLines(user.org_id, { employeeId: id });
 
     return c.json(employeeForViewer(updated, user));
   } catch (err) {
@@ -2887,7 +2887,7 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
       return endDriveAccessOnDepartureInTx(tx, user.org_id, existing.user_id);
     });
     if (!managed.ok) return managementRefused(c, managed);
-    await refreshDeliveryLines(user.org_id, id);
+    await refreshDeliveryLines(user.org_id, { employeeId: id });
     await finishDriveLosses(managed.value);
 
     // Module proposals temporarily contain record values for review. Close
