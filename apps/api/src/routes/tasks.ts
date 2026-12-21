@@ -41,7 +41,7 @@ import {
   readTaskDispatchNotice,
   stripReservedAssignmentRevisionKey,
   withTaskAssignmentRevision,
-  withTaskDispatchNotice,
+  withoutTaskAssignmentMetadata,
 } from '../lib/task-assignment-revision.js';
 import { inDeletedProject, PROJECT_DELETED, ProjectDeletedError, taskLinkRefusal } from '../lib/deleted-project.js';
 import { reserveNextTaskNumber } from '../lib/task-numbering.js';
@@ -396,7 +396,7 @@ taskRoutes.get('/my', async (c) => {
     );
 
     const tasksWithLabels = result.map((t) => ({
-      ...t,
+      ...withoutTaskAssignmentMetadata(t),
       labels: labelsMap.get(t.id) ?? [],
       subtask_count: subtaskCountMap.get(t.id)?.total ?? 0,
       subtask_done_count: subtaskCountMap.get(t.id)?.done ?? 0,
@@ -1386,7 +1386,7 @@ taskRoutes.get('/:id', async (c) => {
     }
 
     return c.json({
-      ...task,
+      ...withoutTaskAssignmentMetadata(task),
       // A parent hidden from a guest is not named, not even by id (lib/task-visibility.ts).
       parent_task_id: task.parent_task_id && !parentTask
         ? (await withoutHiddenParent(task, user.org_id, user.id)).parent_task_id
@@ -1982,7 +1982,9 @@ async function createTaskForProject(
   } });
   if (replayed) {
     const replayedTask = await withoutHiddenParent(task, orgId, userId);
-    const replayedNotice = readTaskDispatchNotice(task.metadata);
+    const replayedNotice = await taskDispatchNotice(readTaskDispatchNotice(task.metadata), {
+      orgId, assignedBy: userId, assigneeUserId: task.assignee_id, replay: true,
+    });
     return { task: replayedTask, project, agentDispatchNotice: replayedNotice };
   }
   const taskNumber = task.number;
@@ -2039,27 +2041,20 @@ async function createTaskForProject(
   }
 
   const agentDispatchNotice = await taskDispatchNotice(agentDispatch, { orgId, assignedBy: userId, assigneeUserId: task!.assignee_id });
-  let finalTask: Record<string, any> = task!;
-  if (agentDispatchNotice && task!.assignee_id && initialAssignmentRevisionId) {
+  if (requestKey && agentDispatchNotice && task.assignee_id && initialAssignmentRevisionId) {
     try {
-      const persisted = await persistTaskDispatchNoticeIfCurrent({
-        taskId: task!.id,
+      await persistTaskDispatchNoticeIfCurrent({
+        taskId: task.id,
         orgId,
-        expectedAssigneeUserId: task!.assignee_id,
+        expectedAssigneeUserId: task.assignee_id,
         expectedAssignmentRevisionId: initialAssignmentRevisionId,
         notice: agentDispatchNotice,
       });
-      if (persisted) {
-        finalTask = {
-          ...task!,
-          metadata: withTaskDispatchNotice(task!.metadata, agentDispatchNotice),
-        };
-      }
     } catch {
       console.error('Failed to persist agent dispatch notice on task creation.');
     }
   }
-  return { task: finalTask, project, agentDispatchNotice };
+  return { task: withoutTaskAssignmentMetadata(task), project, agentDispatchNotice };
 }
 
 // POST /api/tasks — root endpoint for REST discoverability.
