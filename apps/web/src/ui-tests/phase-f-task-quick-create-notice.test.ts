@@ -58,6 +58,7 @@ test('TaskQuickCreate reads 201 response body, surfaces agent_dispatch_notice to
     postCalls++;
     assert.equal(url, '/api/projects/proj-1/tasks');
     assert.equal(body.assignee_id, 'user-studio');
+    assert.equal(body.description, '<p>Return Array&lt;string&gt;<br>never null</p>', 'typed text is saved as it reads');
     return {
       ok: true,
       status: 201,
@@ -88,6 +89,7 @@ test('TaskQuickCreate reads 201 response body, surfaces agent_dispatch_notice to
       root.render(createElement(TaskQuickCreate, {
         projectId: 'proj-1',
         initialTitle: 'Triage release notes',
+        initialDescription: 'Return Array<string>\nnever null',
         defaultAssigneeId: 'user-studio',
         onClose() {},
         onCreated(result?: TaskQuickCreateResult) {

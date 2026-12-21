@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { plainTextToHtml } from '@deft/shared/rich-text';
 import { api } from '@/lib/api';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
@@ -112,7 +113,8 @@ export function TaskQuickCreate({ projectId, defaultStatus, initialTitle, initia
 
     try {
       const body: Record<string, any> = { title: title.trim() };
-      if (description.trim()) body.description = description.trim();
+      // A review hands the words back to this form, so they stay as typed. A task keeps them as HTML that reads the same.
+      if (description.trim()) body.description = onReview ? description.trim() : plainTextToHtml(description);
       if (sourceLink) body.description = taskDescriptionWithSource(description, sourceLink);
       if (status && status !== 'backlog') body.status = status;
       if (priority && priority !== 'p2') body.priority = priority;

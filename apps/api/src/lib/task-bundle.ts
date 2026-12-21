@@ -2,6 +2,7 @@ import { and, asc, eq, sql } from 'drizzle-orm';
 import { db } from './db.js';
 import { saveAgentMentions, type AgentMentionResult } from './native-mentions.js';
 import { tasks, taskActivity, projects, taskRelationships } from '@deft/db/schema';
+import { isRichText } from '@deft/shared/rich-text';
 import { reserveTaskNumberRange } from './task-numbering.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { currentAgentChannelEventAuthoritySql } from './agent-channel-authority.js';
@@ -93,7 +94,7 @@ export function normalizeTaskDescriptionForStorage(description: unknown): string
   if (typeof description !== 'string') return null;
   const trimmed = description.trim();
   if (!trimmed) return null;
-  if (/<(p|ul|ol|li|h[1-6]|blockquote|pre|div|br)\b/i.test(trimmed)) {
+  if (isRichText(trimmed)) {
     return trimmed;
   }
 
@@ -104,7 +105,7 @@ export function normalizeTaskDescriptionForStorage(description: unknown): string
 
   const flushParagraph = () => {
     if (paragraphLines.length === 0) return;
-    blocks.push(`<p>${escapeHtml(paragraphLines.join(' ').replace(/\s+/g, ' ').trim())}</p>`);
+    blocks.push(`<p>${paragraphLines.map((line) => escapeHtml(line.replace(/\s+/g, ' '))).join('<br>')}</p>`);
     paragraphLines = [];
   };
   const flushList = () => {

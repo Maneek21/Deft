@@ -9,6 +9,7 @@ import { useRouter } from 'next/navigation';
 import type { TaskReference } from '@/lib/task-references';
 import { TaskReferenceItem } from './task-reference-item';
 import { useAuth } from '@/lib/auth-context';
+import { taskDescriptionHtml } from '@deft/shared/rich-text';
 import { htmlToText, stripHtml } from '@/lib/strip-html';
 import { api, isSameWebSession } from '@/lib/api';
 import { hasUnsavedDescription, saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
@@ -624,7 +625,7 @@ function CustomFieldRow({
  */
 function htmlToLines(html: string | null): string[] {
   if (!html) return [];
-  const decoded = htmlToText(html, {
+  const decoded = htmlToText(taskDescriptionHtml(html), {
     blockSeparator: '\n',
     inlineSeparator: '',
   });
@@ -1194,7 +1195,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
       const draft = keptDescriptionDraft(descriptionDraftKey);
       if (!draft || sameDescription(draft.html, saved.description)) {
         if (draft) dropDescriptionDraft(descriptionDraftKey);
-        setDescValue(saved.description || '');
+        setDescValue(taskDescriptionHtml(saved.description));
         return;
       }
       // Words from before the panel closed that did not reach the server.
@@ -1221,10 +1222,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
     if (choice === 'other') {
       descriptionDirty.current = false;
       dropDescriptionDraft(descriptionDraftKey);
-      setDescValue(other.description || '');
+      setDescValue(taskDescriptionHtml(other.description));
       return;
     }
-    const text = choice === 'both' ? combineDescriptions(base, descValue, other.description ?? '') : descValue;
+    const text = choice === 'both' ? combineDescriptions(taskDescriptionHtml(base), descValue, taskDescriptionHtml(other.description)) : descValue;
     descriptionDirty.current = true;
     keepDescriptionDraft(descriptionDraftKey, text, other);
     setDescValue(text);
@@ -2316,7 +2317,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                 <p role="alert"><strong className="font-semibold">This description changed while you were writing.</strong> Your text is below and is not saved yet.</p>
                 <p className="deft-label mb-1 mt-2">The other version</p>
                 <div role="group" aria-label="The other version" tabIndex={0} className="deft-editor max-h-40 select-text overflow-y-auto rounded-[var(--radius-sm)] border border-[var(--ghost-border)] bg-[var(--surface-container)] px-3 py-2 text-[14px]">
-                  {htmlToText(otherDescription.description ?? '').trim() ? <NativeMentionContent html={otherDescription.description ?? ''} /> : <p className="text-[var(--outline)]">Empty</p>}
+                  {htmlToText(taskDescriptionHtml(otherDescription.description)).trim() ? <NativeMentionContent html={taskDescriptionHtml(otherDescription.description)} /> : <p className="text-[var(--outline)]">Empty</p>}
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <button type="button" onClick={() => chooseDescription('both')} className="deft-btn deft-btn-primary deft-btn-sm">Keep both</button>

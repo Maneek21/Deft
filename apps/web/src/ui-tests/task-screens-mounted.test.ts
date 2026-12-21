@@ -1204,6 +1204,23 @@ for (const told of [true, false]) {
   });
 }
 
+test('a description saved as plain text reads as it was written, and stays so when somebody edits it', async (t) => {
+  const { page, errors } = await open(t, { at: AT_T4, keeps: true });
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await elsewhere(page, { description: 'Return Array<string>\nnever null\n\nNo <img src=x onerror="window.__ran = 1"> here' });
+  await descriptionOf(page).getByText('never null').waitFor();
+  const shown = await descriptionOf(page).evaluate((el: HTMLElement) => el.innerText.split('\n').map((line) => line.trim()).filter(Boolean));
+  assert.deepEqual(shown, ['Return Array<string>', 'never null', 'No <img src=x onerror="window.__ran = 1"> here']);
+  // Reading it saves nothing.
+  await page.waitForTimeout(1000);
+  assert.match(await onServer(page), /^Return Array<string>\n/);
+  await typeAtEnd(page, ' or there.');
+  await panelOf(page).getByText('Description saved').waitFor();
+  assert.equal(await onServer(page), '<p>Return Array&lt;string&gt;<br>never null</p><p>No &lt;img src=x onerror="window.__ran = 1"&gt; here or there.</p>');
+  assert.equal(await page.evaluate(() => (window as any).__ran), undefined);
+  assert.deepEqual(errors, []);
+});
+
 test('closing the task on an unsaved description keeps its words, for a choice or for a server that did not answer', async (t) => {
   const other = '<p>Two colours, coated stock. Bring the price list.</p>';
   for (const why of ['a choice', 'found out after closing', 'no connection']) {
