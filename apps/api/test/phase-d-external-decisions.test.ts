@@ -98,7 +98,8 @@ function makeHarness(initialIso = '2026-06-01T12:00:00.000Z') {
 // ─── 1. Full 4-state happy path & mandatory honest disclosure ────────────────
 
 test('a request from a missing agent says so plainly', async () => {
-  const { deps } = makeHarness();
+  const { deps, store } = makeHarness();
+  store.resolveEmployeeUserId = async () => null;
   const result = await createExternalDecisionProposal({
     orgId: 'org_acme', employeeId: 'removed', employeeSlug: 'removed',
     proposal: { external_system: 'calendar', external_operation: 'update', summary: 'Move the meeting',
