@@ -199,3 +199,20 @@ test('the setup window says it works while it is still open', async () => {
   assert.deepEqual(errors, []);
   await tab.close();
 });
+
+test('the Developer page of a removed agent says it was removed, on opening and when a key is asked for', async () => {
+  const gone = { status: 404, body: { error: 'This agent was removed from Deft.', code: 'AGENT_REMOVED' } };
+  const opened = await mount(await page('[id]/developer'), { id: 'e1' }, () => gone);
+  await opened.tab.getByText('This agent was removed from Deft.', { exact: true }).waitFor();
+  assert.equal(await opened.tab.getByRole('link', { name: 'Back to agents' }).getAttribute('href'), '/settings/agent-employees');
+  assert.doesNotMatch(await opened.tab.locator('#root').innerText(), /HTTP|404/);
+  await opened.tab.close();
+
+  // Somebody else removes it while the page is open.
+  const { tab, errors } = await mount(await page('[id]/developer'), { id: 'e1' }, (method) => (method === 'GET' ? { body: developer(WAITING) } : gone));
+  await tab.getByRole('button', { name: 'Make setup code', exact: true }).click();
+  await tab.getByText('This agent was removed from Deft.', { exact: true }).waitFor();
+  assert.equal(await tab.getByRole('button', { name: 'Make setup code' }).count(), 0);
+  assert.deepEqual(errors, []);
+  await tab.close();
+});

@@ -130,6 +130,12 @@ test('deleting an agent employee revokes its service API key, MCP token, channel
   // The Agent Channel token: 401.
   assert.equal(await statusOf(resolveAgentChannelBearer(body.channel_key)), 401);
 
+  // Its settings pages can say that it was removed, and make no new keys for it.
+  for (const [method, page] of [['GET', 'developer'], ['POST', 'regenerate-token'], ['POST', 'regenerate-channel-token']] as const) {
+    const answer = await app().request(`/api/agent-employees/${employeeId}/${page}`, { method });
+    assert.deepEqual([answer.status, (await answer.json() as { code: string }).code], [404, 'AGENT_REMOVED'], page);
+  }
+
   // The employee's webhooks are disabled.
   const hooks = await db.execute(sql`SELECT enabled FROM agent_webhooks WHERE org_id = ${ORG_ID} AND agent_employee_id = ${employeeId}`);
   assert.deepEqual((((hooks as any).rows ?? hooks) as Array<{ enabled: boolean }>).map((row) => row.enabled), [false]);

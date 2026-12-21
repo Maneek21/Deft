@@ -2231,6 +2231,9 @@ async function getOrgRole(userId: string, orgId: string): Promise<string | null>
   return m?.role ?? null;
 }
 
+/** What the settings pages of an agent that somebody removed are told, so they can say it. */
+const REMOVED_AGENT = { error: 'This agent was removed from Deft.', code: 'AGENT_REMOVED' };
+
 async function requireOwnerOrAdmin(c: Context): Promise<Response | null> {
   const user = c.get('user') as { id: string; org_id: string };
   const role = await getOrgRole(user.id, user.org_id);
@@ -3233,6 +3236,7 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
       .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
       .limit(1);
     if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
+    if (employee.is_deleted) return c.json(REMOVED_AGENT, 404);
 
     const [latestChallenge] = await db
       .select()
@@ -4196,6 +4200,7 @@ agentEmployeeRoutes.post('/:id/regenerate-token', async (c) => {
       .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
       .limit(1);
     if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
+    if (employee.is_deleted) return c.json(REMOVED_AGENT, 404);
 
     // Keep bcrypt off the pool while concurrent rotations wait for the same account locks.
     const prepared = await prepareEmployeeApiKey();
@@ -4462,6 +4467,7 @@ agentEmployeeRoutes.post('/:id/regenerate-channel-token', async (c) => {
       .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
       .limit(1);
     if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
+    if (employee.is_deleted) return c.json(REMOVED_AGENT, 404);
 
     // Keep bcrypt off the pool while concurrent rotations wait for the same account locks.
     const prepared = await prepareAgentChannelToken();

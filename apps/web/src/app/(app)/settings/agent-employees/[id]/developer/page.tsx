@@ -16,6 +16,7 @@ import { agentKeyUsed, newKeyConfirmation, newKeyLabel, type AgentKey } from '@/
 import { ownAgentKind } from '@/lib/agent-bridge-setup';
 import { AgentBridgeSetup } from '@/components/agent-bridge-setup';
 import { AgentConnectionNote } from '@/components/agent-connection-note';
+import { AgentRemoved } from '@/components/agent-removed';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { Check, Copy, Loader2, Play, RefreshCw, RotateCcw, Terminal, X } from 'lucide-react';
 
@@ -222,6 +223,7 @@ export default function DeveloperPage() {
   const [data, setData] = useState<DeveloperPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [removed, setRemoved] = useState(false);
   const [newToken, setNewToken] = useState<string | null>(null);
   const [newTokenId, setNewTokenId] = useState<string | null>(null);
   const [newChannelToken, setNewChannelToken] = useState<string | null>(null);
@@ -250,25 +252,29 @@ export default function DeveloperPage() {
   // After a confirmed new key: where focus goes once the request has settled (the question's button is gone by then).
   const [refocus, setRefocus] = useState<{ key: AgentKey; invoker: HTMLElement | null; made: boolean } | null>(null);
 
+  /** Why Deft refused, in its own words. An agent that somebody removed meanwhile has no page any more. */
+  const refusal = useCallback(async (res: Response): Promise<string> => {
+    const body = (await res.json().catch(() => null)) as { error?: string; code?: string } | null;
+    if (body?.code === 'AGENT_REMOVED') setRemoved(true);
+    return body?.error || 'That did not work. Try again.';
+  }, []);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const res = await api.fetch(`/api/agent-employees/${employeeId}/developer`);
       if (!res.ok) {
-        if (res.status === 403) {
-          setError('Only org admins can view developer credentials.');
-          return;
-        }
-        throw new Error(`HTTP ${res.status}`);
+        setError(res.status === 403 ? 'Only org admins can view developer credentials.' : await refusal(res));
+        return;
       }
       setData(await res.json());
-    } catch (e) {
-      setError((e as Error).message);
+    } catch {
+      setError('Could not load this agent. Try again.');
     } finally {
       setLoading(false);
     }
-  }, [employeeId]);
+  }, [employeeId, refusal]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -284,7 +290,7 @@ export default function DeveloperPage() {
           setError('Only org owners or admins can regenerate this token.');
           return false;
         }
-        throw new Error(`HTTP ${res.status}`);
+        throw new Error(await refusal(res));
       }
       const payload = (await res.json()) as RegeneratePayload;
       setIssued((now) => new Set(now).add('mcp'));
@@ -319,7 +325,7 @@ export default function DeveloperPage() {
       const res = await api.patch(`/api/agent-employees/${employeeId}/document-access`, documentDraft);
       const body = await res.json().catch(() => ({} as { error?: string; document_access?: DocumentAccess & { token: boolean } }));
       if (!res.ok) {
-        setError(res.status === 403 ? 'Only org owners or admins can change document access.' : (body.error ?? `HTTP ${res.status}`));
+        setError(res.status === 403 ? 'Only org owners or admins can change document access.' : (body.error ?? 'That did not work. Try again.'));
         return;
       }
       setData((current) => (current && body.document_access ? { ...current, document_access: body.document_access } : current));
@@ -343,7 +349,7 @@ export default function DeveloperPage() {
           setError('Only org owners, admins, or the employee creator can regenerate this channel token.');
           return false;
         }
-        throw new Error(`HTTP ${res.status}`);
+        throw new Error(await refusal(res));
       }
       const payload = (await res.json()) as RegenerateChannelPayload;
       setIssued((now) => new Set(now).add('channel'));
@@ -381,7 +387,7 @@ export default function DeveloperPage() {
             .join(' ');
           throw new Error(failed || failure.error);
         }
-        throw new Error(failure?.error || `HTTP ${res.status}`);
+        throw new Error(failure?.error || 'That did not work. Try again.');
       }
       const payload = await res.json();
       if (action === 'check') {
@@ -407,7 +413,7 @@ export default function DeveloperPage() {
     setCertResult(null);
     try {
       const res = await api.post(`/api/agent-employees/${employeeId}/channel-test/start`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw new Error(await refusal(res));
       const payload = await res.json();
       setCertResult(`Channel test event queued. Nonce: ${payload.nonce}`);
       await load();
@@ -423,7 +429,7 @@ export default function DeveloperPage() {
     setError(null);
     try {
       const res = await api.post(`/api/agent-employees/${employeeId}/channel-events/${eventId}/${action}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw new Error(await refusal(res));
       await load();
     } catch (e) {
       setError((e as Error).message);
@@ -476,6 +482,7 @@ export default function DeveloperPage() {
     }
   };
 
+  if (removed) return <AgentRemoved />;
   if (loading && !data) {
     return (
       <div className="mx-auto max-w-4xl p-6 text-sm text-[var(--on-surface-variant)]">
