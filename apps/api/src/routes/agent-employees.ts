@@ -2143,7 +2143,7 @@ agentEmployeeRoutes.put('/:id', async (c) => {
 
     let managed: Awaited<ReturnType<typeof manageAgent<typeof agentEmployees.$inferSelect | undefined>>>;
     try {
-      managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+      managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx) => {
         // The references are checked on the same transaction as the write.
         const invalidReference = await validateAgentTenantReferences({
           orgId: user.org_id,
@@ -2451,7 +2451,7 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
     if (parsed.data.max_daily_actions !== undefined) updates.max_daily_actions = parsed.data.max_daily_actions;
     if (parsed.data.heartbeat_enabled !== undefined) updates.heartbeat_enabled = parsed.data.heartbeat_enabled;
 
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, memberAccess: adminOnly ? undefined : 'creator' }, id, async (tx) => {
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, memberAccess: adminOnly ? undefined : 'creator', requiresOwner: false }, id, async (tx) => {
       const refused = await agentSettingsRefusal(tx, user, id, { adminOnly, lock: true });
       if (refused) refuseAgentManagement(refused);
       let row = existing;
@@ -2520,7 +2520,7 @@ agentEmployeeRoutes.post('/:id/action-budget/reset', async (c) => {
     const user = c.get('user');
     const employeeId = c.req.param('id');
     const now = new Date();
-    const managedReset = await manageAgent({ userId: user.id, orgId: user.org_id }, employeeId, async (tx) => {
+    const managedReset = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, employeeId, async (tx) => {
       const [employee] = await tx.select({
         id: agentEmployees.id,
         daily_action_count: agentEmployees.daily_action_count,
@@ -2822,7 +2822,7 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
     // render it as a real employee.
     // The agent's membership ends on the membership locked path
     // (lib/membership-guard.ts), under the choke point's locks.
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx) => {
       // A clone shares its source's user (POST /:id/clone). While another
       // employee still names that user, the user stays in the workspace and
       // keeps its personal drive: only this employee goes. manageAgent holds
@@ -2954,7 +2954,7 @@ agentEmployeeRoutes.post('/:id/pause', async (c) => {
 
     // A paused agent holds no drive or document access (lib/document-access.ts
     // needs an active employee): the access-loss path, rule C3.
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx) => {
       await tx.update(agentEmployees).set({ is_active: false }).where(eq(agentEmployees.id, id));
       return accessLossInTx(tx, { orgId: user.org_id, userIds: [existing.user_id] });
     });
@@ -3076,7 +3076,7 @@ agentEmployeeRoutes.post('/:id/channel-events/:eventId/retry', async (c) => {
   }
 
   // Re-delivering an event wakes the agent: the choke point decides.
-  const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, (tx) => tx.update(agentChannelEvents).set({
+  const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, (tx) => tx.update(agentChannelEvents).set({
     status: 'pending',
     delivered_at: null,
     acked_at: null,
@@ -3125,7 +3125,7 @@ agentEmployeeRoutes.post('/:id/channel-events/:eventId/cancel', async (c) => {
     return c.json({ error: 'Terminal deliveries cannot be cancelled', code: 'INVALID_STATE' }, 409);
   }
 
-  const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, (tx) => tx.update(agentChannelEvents).set({
+  const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, (tx) => tx.update(agentChannelEvents).set({
     status: 'cancelled',
     error: 'Cancelled by an operator',
     failed_at: new Date(),
@@ -3702,7 +3702,7 @@ agentEmployeeRoutes.post('/:id/channel-test/start', async (c) => {
     // A test event wakes the agent: the choke point decides, and the reply
     // lands in a reusable private conversation scoped to the initiating
     // operator and this employee so /api/agent-channel/v1/reply has a real destination.
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id, async (tx) => {
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, employee.id, async (tx) => {
       const nowMs = Date.now();
       if (!force) {
         const existingChallenge = await findActiveChannelTestEvent(tx, {
@@ -3840,7 +3840,7 @@ agentEmployeeRoutes.post('/:id/certification/start', async (c) => {
       : 0;
 
     const nonce = `deft-cert-${employee.slug}-${crypto.randomBytes(6).toString('hex')}`;
-    const started = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id, async (tx) => {
+    const started = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, employee.id, async (tx) => {
       await cancelPendingCertification(user.org_id, employee.id, 'Superseded by a new certification challenge', tx);
       const [challenge] = await tx
         .insert(agentCertificationChallenges)
@@ -4096,7 +4096,7 @@ agentEmployeeRoutes.post('/:id/certification/check', async (c) => {
     });
 
     // Recording the result changes the agent's certification: the choke point decides.
-    const recorded = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+    const recorded = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx) => {
       if (completed && challenge.status !== 'completed') {
         const now = new Date();
         const [completedChallenge] = await tx
@@ -4188,7 +4188,7 @@ agentEmployeeRoutes.post('/:id/certification/reset', async (c) => {
       .limit(1);
     if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
 
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx) => {
       await cancelPendingCertification(user.org_id, id, 'Reset by operator', tx);
       await tx
         .update(agentEmployees)
@@ -4294,7 +4294,7 @@ agentEmployeeRoutes.patch('/:id/document-access', async (c) => {
       .limit(1);
     if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
 
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id,
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, employee.id,
       (tx) => setDocumentAccessInTx(tx, user.org_id, employee.id, parsed.data));
     if (!managed.ok) return managementRefused(c, managed);
     // With no live token there is nothing to change: `token: false` says so (the Developer page asks for a token first).
@@ -4426,7 +4426,7 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
       stopped: StoppedAgentWork;
     }>>>;
     try {
-      managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+      managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx) => {
         await lockClaimedAgentWorkInTx(tx, user.org_id, id);
         const [current] = await tx
           .select()
@@ -4592,7 +4592,7 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
     // channels that this admin may list (not its DMs). Clones made before
     // share their source's user; document tools refuse them
     // (lib/mcp-tools/documents.ts).
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx) => {
       // The source as it is now, on this transaction: a change saved since
       // the read above (its tools or channels) is what the clone copies.
       const [live] = await tx
@@ -4714,7 +4714,7 @@ agentEmployeeRoutes.post('/:id/save-as-template', async (c) => {
     if (refusal) return managementRefused(c, refusal);
 
     try {
-      const managed = await manageAgent({ userId: user.id, orgId: user.org_id, memberAccess: 'creator' }, id, async (tx) => {
+      const managed = await manageAgent({ userId: user.id, orgId: user.org_id, memberAccess: 'creator', requiresOwner: false }, id, async (tx) => {
         const [source] = await tx
           .select()
           .from(agentEmployees)

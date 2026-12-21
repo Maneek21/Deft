@@ -231,6 +231,10 @@ test('an agent whose owner left before this release keeps running, and says so',
   await expectAll([key], true, 'meanwhile');
   assert.deepEqual(await flags(), [true, true]);
 
+  // A settings edit must not be mistaken for a request to start it.
+  await ok(as(maya, 'PATCH', `/api/agent-employees/${robin.id}`, { name: 'Robin edited' }));
+  assert.equal(await isActive(robin), true);
+
   // Taking it over ends the key the former owner may still hold.
   await ok(as(maya, 'POST', `/api/agent-employees/${robin.id}/take-over`));
   assert.deepEqual(await flags(), [false, false]);
@@ -302,6 +306,8 @@ test('only admins see a missing owner, and starting or connecting must wait for 
   const departing = await ws.person('Leaver');
   const member = await ws.person('Member');
   const agent = await ws.agent('Piper', departing);
+  await apiKey(maya, agent);
+  const key = await one<{ id: string }>(sql`SELECT id FROM api_keys WHERE org_id = ${ws.orgId} AND agent_employee_id = ${agent.id}`);
   const path = `/api/agent-employees/${agent.id}`;
   await ok(as(maya, 'DELETE', `/api/members/${departing}`, {}));
   const attempts = [
@@ -315,6 +321,7 @@ test('only admins see a missing owner, and starting or connecting must wait for 
     assert.deepEqual(response.body, { code: 'OWNER_LEFT', error: 'Its owner has left. Take it over first.' });
   }
   assert.equal(await isActive(agent), false);
+  assert.equal((await as(maya, 'PUT', `/api/api-keys/${key.id}`, { is_active: true })).status, 409);
   assert.equal((await ok(as(maya, 'GET', `${path}/developer`))).employee.owner_left, true);
   assert.equal((await ok(as(member, 'GET', path))).owner_left, undefined);
   const list = await ok(as(member, 'GET', '/api/agent-employees'));

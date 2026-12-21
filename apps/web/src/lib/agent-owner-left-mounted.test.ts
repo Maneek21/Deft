@@ -195,6 +195,27 @@ test('a developer or webhook page offers takeover in place of new keys and webho
   }
 });
 
+test('an inactive API key points to takeover instead of offering to turn it on', async () => {
+  const page = await bundle('src/app/(app)/settings/api-access/page.tsx');
+  const browser = await launch();
+  try {
+    const employee = agent('robin', 'Robin', { owner_left: true, is_active: false });
+    const { tab } = await mount(browser, page, 'admin', {}, ({ path: at }) => {
+      if (at === '/api/agent-employees') return [employee];
+      if (at === '/api/api-keys') return [{
+        id: 'key', name: 'Reports', key_prefix: 'reports', agent_employee_id: employee.id, management: employee.management,
+        permissions: ['read:tasks'], is_active: false, request_count: 0, created_at: '2026-11-01T00:00:00Z',
+      }];
+      return undefined;
+    });
+    await tab.getByText('Reports', { exact: true }).first().waitFor();
+    assert.equal(await tab.getByRole('switch').count(), 0);
+    assert.equal(await tab.getByRole('link', { name: 'Take over' }).getAttribute('href'), '/settings/agent-employees/robin/access');
+  } finally {
+    await browser.close();
+  }
+});
+
 test('removing a person names the agents that stop and counts every key that ends', async () => {
   const page = await bundle('src/app/(app)/settings/members/page.tsx');
   const browser = await launch();

@@ -45,8 +45,9 @@ export type ManagementActor = {
   orgId: string;
   /** Only these two operations also admit a non-admin member. */
   memberAccess?: 'creator' | 'skill';
-  /** True for credentials and resume, false for revocation. Other state
-   * writes are checked before commit, including those from connected apps. */
+  /** True for issuing credentials or resuming, false when leaving an agent
+   * off or changing settings. For a state change decided inside the callback
+   * (connected apps), check the resulting state before commit. */
   requiresOwner?: boolean;
 };
 export type ManagedAgent = {
