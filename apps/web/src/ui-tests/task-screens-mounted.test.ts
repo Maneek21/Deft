@@ -1840,3 +1840,25 @@ test('an older read in the same millisecond cannot replace a newer description',
   await heading(page, 'Earlier read arrived').waitFor();
   assert.match(await descriptionOf(page).textContent(), /Two colours/);
 });
+
+test('Discard then Retry keeps the description read-only until the deleted project returns', async (t) => {
+  const error = 'This project has been deleted.';
+  const { page } = await open(t, { at: AT_T4, refused: { 'PATCH /api/tasks/t4': { status: 409, body: { code: 'PROJECT_DELETED', error } } } });
+  await typeAtEnd(page, ' Unsent.');
+  const panel = panelOf(page);
+  await panel.getByText(error).waitFor();
+  await panel.getByRole('button', { name: 'Discard', exact: true }).click();
+  await page.evaluate(() => Object.assign((window as any).__deftTestData.tasks[0], { project_deleted: true, title: 'Still deleted' }));
+  await panel.getByRole('button', { name: 'Retry', exact: true }).click();
+  await heading(page, 'Still deleted').waitFor();
+  await descriptionOf(page).waitFor();
+  assert.equal(await descriptionOf(page).isEditable(), false);
+  assert.equal(await panel.getByText(error).count(), 1);
+  assert.doesNotMatch(await descriptionOf(page).textContent(), /Unsent/);
+  await page.evaluate(() => Object.assign((window as any).__deftTestData.tasks[0], { project_deleted: false, title: 'Restored' }));
+  await panel.getByRole('button', { name: 'Retry', exact: true }).click();
+  await heading(page, 'Restored').waitFor();
+  assert.equal(await descriptionOf(page).isEditable(), true);
+  assert.equal(await panel.getByText(error).count(), 0);
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 1);
+});

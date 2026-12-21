@@ -235,8 +235,10 @@ export function useTaskDescription(options: Options) {
       const draft = keptDescriptionDraft(descriptionDraftKey);
       if (!draft || sameDescription(draft.html, saved.description)) {
         if (draft) dropDescriptionDraft(descriptionDraftKey);
-        if (writing.refusal) setSaveNotice('');
-        writing.refusal = '';
+        if (saved.project_deleted || writing.refusal) {
+          writing.refusal = saved.project_deleted ? 'This project has been deleted.' : '';
+          setSaveNotice(writing.refusal);
+        }
         setDescValue(taskDescriptionHtml(saved.description));
         return;
       }
@@ -245,8 +247,8 @@ export function useTaskDescription(options: Options) {
       writing.html = draft.html;
       setDescValue(draft.html);
       writing.base = draft.base;
-      if (draft.refusal) {
-        writing.refusal = draft.refusal;
+      if (draft.refusal || saved.project_deleted) {
+        writing.refusal = draft.refusal ?? '';
         return recoverDescription(saved);
       }
       if (sameDescription(draft.base.description, saved.description)) {
