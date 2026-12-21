@@ -1,6 +1,6 @@
 /**
  * An agent answers to the person who owns it (`created_by`). When that person
- * leaves the workspace, removed or deactivated, the agents they own are paused
+ * leaves the workspace or becomes a guest, the agents they own are paused
  * and every key ends, with the keys they made for other people's agents.
  * Coming back revives nothing. An owner or admin may take such an agent over;
  * it stays paused, with no key, until they resume it and make a new one.
@@ -11,10 +11,11 @@
  */
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import {
-  agentChannelConnections, agentChannelTokens, agentEmployees, agentWebhooks, apiKeys, mcpTokens, orgMembers, spaceMembers, spaces, users,
+  agentChannelConnections, agentChannelEvents, agentChannelTokens, agentEmployees, agentWebhooks, apiKeys, mcpTokens, orgMembers, spaceMembers, spaces, users,
 } from '@deft/db/schema';
 import { db } from './db.js';
-import { manageAgent, refuseAgentManagement, type AgentManagementResult, type AgentManagementTx, type ManagementActor } from './agent-management.js';
+import { eligibleAgentOwner } from './agent-access-policy.js';
+import { ownerOnlyAgentUsers, manageAgent, refuseAgentManagement, type AgentManagementResult, type AgentManagementTx, type ManagementActor } from './agent-management.js';
 import { logAuditEvent } from './audit.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { accessLossInTx, type PendingAccessLoss } from './document-access-change.js';
@@ -33,6 +34,13 @@ const agentsEndingWith = (orgId: string, memberId: string) => and(
  */
 async function stopAgentsInTx(tx: AgentManagementTx, orgId: string, employeeIds: string[], at: Date): Promise<void> {
   if (employeeIds.length === 0) return;
+  // As in access settings, take the agent accounts first, then claimed
+  // requests by id before changing the employee row an acknowledgement writes.
+  await tx.select({ id: agentChannelEvents.id }).from(agentChannelEvents).where(and(
+    eq(agentChannelEvents.org_id, orgId), inArray(agentChannelEvents.agent_employee_id, employeeIds),
+    inArray(agentChannelEvents.status, ['pending', 'delivered', 'acknowledged', 'running', 'approval_pending']),
+    isNotNull(agentChannelEvents.claim_token),
+  )).orderBy(agentChannelEvents.id).for('update');
   await tx.update(mcpTokens).set({ revoked_at: at, updated_at: at })
     .where(and(eq(mcpTokens.org_id, orgId), inArray(mcpTokens.agent_employee_id, employeeIds), isNull(mcpTokens.revoked_at)));
   await tx.update(apiKeys).set({ is_active: false, updated_at: at })
@@ -49,19 +57,12 @@ async function stopAgentsInTx(tx: AgentManagementTx, orgId: string, employeeIds:
 
 /**
  * Part of ending a person's access (`endWorkspaceAccess`, routes/members.ts),
- * in its transaction. Returns the document access the agents lost, to finish
- * after the commit.
+ * in its transaction. Returns the accounts whose document access must be
+ * rechecked after the requests and proposals have been locked.
  */
-export async function endAgentsOfDepartedInTx(tx: AgentManagementTx, orgId: string, memberId: string, at: Date): Promise<PendingAccessLoss[]> {
-  // The keys they made for other people's agents. Their API keys, whatever the agent, end with them already.
-  await tx.update(mcpTokens).set({ revoked_at: at, updated_at: at })
-    .where(and(eq(mcpTokens.org_id, orgId), eq(mcpTokens.created_by, memberId), isNotNull(mcpTokens.agent_employee_id), isNull(mcpTokens.revoked_at)));
-  await tx.update(agentChannelTokens).set({ is_active: false, revoked_at: at })
-    .where(and(eq(agentChannelTokens.org_id, orgId), eq(agentChannelTokens.created_by, memberId), eq(agentChannelTokens.is_active, true)));
-
+export async function endAgentsOfDepartedInTx(tx: AgentManagementTx, orgId: string, memberId: string, at: Date, guest = false): Promise<string[]> {
   const agents = await tx.select({ id: agentEmployees.id, user_id: agentEmployees.user_id }).from(agentEmployees)
-    .where(agentsEndingWith(orgId, memberId)).orderBy(agentEmployees.user_id, agentEmployees.id);
-  if (agents.length === 0) return [];
+    .where(and(agentsEndingWith(orgId, memberId), guest ? ne(agentEmployees.user_id, memberId) : undefined)).orderBy(agentEmployees.user_id, agentEmployees.id);
   // The locks `manageAgent` takes, in its order, so a key being made or an
   // agent being resumed right now is over before this, or comes after it.
   const accounts = [...new Set(agents.map((agent) => agent.user_id))].filter((id) => id !== memberId);
@@ -70,9 +71,31 @@ export async function endAgentsOfDepartedInTx(tx: AgentManagementTx, orgId: stri
     await tx.select({ id: orgMembers.id }).from(orgMembers)
       .where(and(eq(orgMembers.org_id, orgId), inArray(orgMembers.user_id, accounts))).orderBy(orgMembers.user_id).for('no key update');
   }
+  // The keys they made for other people's agents.
+  await tx.update(mcpTokens).set({ revoked_at: at, updated_at: at })
+    .where(and(eq(mcpTokens.org_id, orgId), eq(mcpTokens.created_by, memberId), isNotNull(mcpTokens.agent_employee_id), isNull(mcpTokens.revoked_at)));
+  await tx.update(agentChannelTokens).set({ is_active: false, revoked_at: at })
+    .where(and(eq(agentChannelTokens.org_id, orgId), eq(agentChannelTokens.created_by, memberId), eq(agentChannelTokens.is_active, true)));
+
+  await tx.update(agentWebhooks).set({ enabled: false, updated_at: at })
+    .where(and(eq(agentWebhooks.org_id, orgId), eq(agentWebhooks.created_by, memberId), eq(agentWebhooks.enabled, true)));
+  // On removal all their API keys end. A guest loses only their agent keys.
+  if (guest) await tx.update(apiKeys).set({ is_active: false, updated_at: at })
+    .where(and(eq(apiKeys.org_id, orgId), eq(apiKeys.created_by, memberId), isNotNull(apiKeys.agent_employee_id), eq(apiKeys.is_active, true)));
   await stopAgentsInTx(tx, orgId, agents.map((agent) => agent.id), at);
-  // A paused agent opens no document (lib/document-access.ts), as in POST /:id/pause.
-  return accounts.length > 0 ? [await accessLossInTx(tx, { orgId, userIds: accounts })] : [];
+  if (accounts.length === 0) return [];
+  // A shared account follows the employee it points at. Keep a surviving
+  // clone's document access live even before the other agent is taken over.
+  const siblings = await tx.select({ userId: agentEmployees.user_id, id: agentEmployees.id }).from(agentEmployees)
+    .where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployees.user_id, accounts),
+      eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false)))
+    .orderBy(agentEmployees.created_at, agentEmployees.id);
+  const stopping = agents.map(agent => agent.id);
+  for (const sibling of siblings) {
+    await tx.update(users).set({ agent_employee_id: sibling.id })
+      .where(and(eq(users.id, sibling.userId), inArray(users.agent_employee_id, stopping)));
+  }
+  return accounts.filter(id => !siblings.some(sibling => sibling.userId === id));
 }
 
 /**
@@ -81,7 +104,7 @@ export async function endAgentsOfDepartedInTx(tx: AgentManagementTx, orgId: stri
  * and on the agent's own row, with one hash; it is counted once.
  */
 export async function previewDepartureOfAgents(orgId: string, memberId: string) {
-  const agents = await db.select({ id: agentEmployees.id, name: agentEmployees.name }).from(agentEmployees)
+  const agents = await db.select({ id: agentEmployees.id, name: agentEmployees.name, userId: agentEmployees.user_id }).from(agentEmployees)
     .where(and(agentsEndingWith(orgId, memberId), eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false), ne(agentEmployees.user_id, memberId)))
     .orderBy(agentEmployees.name, agentEmployees.id);
   const theirs = db.select({ id: agentEmployees.id }).from(agentEmployees).where(agentsEndingWith(orgId, memberId));
@@ -105,7 +128,11 @@ export async function previewDepartureOfAgents(orgId: string, memberId: string) 
       sql`not exists (select 1 from ${apiKeys} where ${apiKeys.org_id} = ${agentEmployees.org_id} and ${apiKeys.key_hash} = ${agentEmployees.mcp_token_hash})`)),
   ]);
   const count = (rows: Array<{ total: number }>) => Number(rows[0]?.total ?? 0);
-  return { agents, mcpTokens: count(mcp) + count(older), apiKeys: count(api), channelKeys: count(channel) };
+  const protectedUsers = agents.length ? await ownerOnlyAgentUsers(orgId) : new Set<string>();
+  return {
+    agents: agents.map(({ userId, ...agent }) => ({ ...agent, owner_only: protectedUsers.has(userId) })),
+    mcpTokens: count(mcp) + count(older), apiKeys: count(api), channelKeys: count(channel),
+  };
 }
 
 /** Of these agents, the ones whose owner is no longer an active member. */
@@ -113,7 +140,7 @@ export async function agentsWhoseOwnerLeft(orgId: string, agents: ReadonlyArray<
   const owned = agents.filter((agent) => agent.runtime_kind !== DEFTY_SYSTEM_RUNTIME_KIND);
   if (owned.length === 0) return new Set();
   const here = new Set((await db.select({ user_id: orgMembers.user_id }).from(orgMembers).where(and(
-    eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), inArray(orgMembers.user_id, [...new Set(owned.map((agent) => agent.created_by))]),
+    eligibleAgentOwner(orgId), inArray(orgMembers.user_id, [...new Set(owned.map((agent) => agent.created_by))]),
   ))).map((row) => row.user_id));
   return new Set(owned.filter((agent) => !here.has(agent.created_by)).map((agent) => agent.id));
 }
@@ -129,7 +156,7 @@ export type TakeOverResult = { taken: false } | { taken: true; name: string; roo
  * which also answers the second of two admins doing this at once.
  */
 export async function takeOverAgent(actor: ManagementActor, employeeId: string): Promise<AgentManagementResult<TakeOverResult>> {
-  return manageAgent(actor, employeeId, async (tx): Promise<TakeOverResult> => {
+  return manageAgent(actor, employeeId, async (tx, managed): Promise<TakeOverResult> => {
     const [agent] = await tx.select({ name: agentEmployees.name, user_id: agentEmployees.user_id, owner_id: agentEmployees.created_by, is_active: agentEmployees.is_active })
       .from(agentEmployees)
       .where(and(
@@ -137,9 +164,7 @@ export async function takeOverAgent(actor: ManagementActor, employeeId: string):
         ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND),
       )).limit(1);
     if (!agent) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
-    const [owner] = await tx.select({ id: orgMembers.id }).from(orgMembers)
-      .where(and(eq(orgMembers.org_id, actor.orgId), eq(orgMembers.user_id, agent.owner_id), eq(orgMembers.is_active, true))).limit(1);
-    if (owner) return { taken: false };
+    if (!managed.ownerLeft) return { taken: false };
 
     const at = new Date();
     await stopAgentsInTx(tx, actor.orgId, [employeeId], at);

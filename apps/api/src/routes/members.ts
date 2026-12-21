@@ -47,7 +47,7 @@ import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lo
 import { lockRoomAccessChange } from '../lib/room-access-lock.js';
 import { closeStoppedAgentWorkInTx, finishStoppedAgentWork, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { endAgentsOfDepartedInTx, previewDepartureOfAgents } from '../lib/agent-ownership.js';
-import { applyAccessLossInTx, finishAccessLoss, type PendingAccessLoss } from '../lib/document-access-change.js';
+import { accessLossInTx, applyAccessLossInTx, finishAccessLoss, type PendingAccessLoss } from '../lib/document-access-change.js';
 import { emitDocumentAccessChanged } from '../lib/document-access-events.js';
 import {
   canHoldDocumentAccessLocked, endDriveAccessOnDepartureInTx, finishDriveHandover, finishDriveLosses, handOverPersonalDriveInTx,
@@ -155,6 +155,9 @@ async function endWorkspaceAccess(
   tx: Tx, orgId: string, memberId: string, revokedAt: Date, closedActions: string[] = [], documentLosses: PendingAccessLoss[] = [],
   stoppedWork: StoppedAgentWork[] = [],
 ): Promise<string[]> {
+  // Lock their agents before closing requests and then proposals. The
+  // access settings route takes the same locks in this order.
+  const pausedAccounts = await endAgentsOfDepartedInTx(tx, orgId, memberId, revokedAt);
   const sessions = await tx.select({ id: webSessions.id })
     .from(webSessions)
     .where(and(eq(webSessions.org_id, orgId), eq(webSessions.user_id, memberId), sql`${webSessions.revoked_at} IS NULL`))
@@ -231,12 +234,7 @@ async function endWorkspaceAccess(
           AND user_id = ${memberId}
       )
   `);
-  // What they asked an agent, before the agents' own rows below: an
-  // acknowledgement takes its event and then the agent's row.
   stoppedWork.push(await closeStoppedAgentWorkInTx(tx, { orgId, askerId: memberId }));
-  // The agents they own stop, and so does a removed agent itself
-  // (lib/agent-ownership.ts).
-  documentLosses.push(...await endAgentsOfDepartedInTx(tx, orgId, memberId, revokedAt));
   // DFX2: every room went with the workspace; their pending assistant
   // actions from rooms close with a reason, committed with the removal.
   for (const id of await closeLostRoomActionsInTx(tx, { orgId, requesterId: memberId })) closedActions.push(id);
@@ -244,6 +242,7 @@ async function endWorkspaceAccess(
   // lost above (their membership, their chats) is what the hooks see. The
   // one departure seam (lib/drives.ts), shared with deleting an agent: it
   // freezes their personal drive, unless a removal handed it on already.
+  if (pausedAccounts.length) documentLosses.push(await accessLossInTx(tx, { orgId, userIds: pausedAccounts }));
   documentLosses.push(...await endDriveAccessOnDepartureInTx(tx, orgId, memberId));
   return sessions.map(session => session.id);
 }
@@ -1864,20 +1863,20 @@ memberRoutes.patch('/:id', async (c) => {
       await tx.update(orgMembers)
         .set({ role: parsed.data.role })
         .where(eq(orgMembers.id, targetMembership.id));
-      // DFX2: a guest reads no public room it has not joined; those pending
-      // assistant actions close with the role change.
-      closedOnRoleChange = parsed.data.role === 'guest' && targetMembership.role !== 'guest'
-        ? await closeLostRoomActionsInTx(tx, { orgId: currentUser.org_id, requesterId: memberId })
+      const becomingGuest = parsed.data.role === 'guest' && targetMembership.role !== 'guest';
+      const pausedAccounts = becomingGuest
+        ? await endAgentsOfDepartedInTx(tx, currentUser.org_id, memberId, new Date(), true)
         : [];
-      // Drives and documents (rule C3): a guest loses every open drive's
-      // default role, and an admin made a member loses full access on open
-      // drives. Both run the access-loss path, after the room rule.
-      if ((parsed.data.role === 'guest' && targetMembership.role !== 'guest')
-        || (parsed.data.role === 'member' && targetMembership.role === 'admin')) {
-        const change = { orgId: currentUser.org_id, userIds: [memberId] };
-        documentLoss = { change, result: await applyAccessLossInTx(tx, change) };
-        // What they asked an agent in a room, task or document they can no longer open.
+      // As on removal, lock agents before requests, then proposals. A guest
+      // loses unjoined public rooms and open drives. An admin made a member
+      // loses full access on open drives.
+      if (becomingGuest || (parsed.data.role === 'member' && targetMembership.role === 'admin')) {
         stoppedWork = await closeStoppedAgentWorkInTx(tx, { orgId: currentUser.org_id, askerId: memberId });
+        closedOnRoleChange = becomingGuest
+          ? await closeLostRoomActionsInTx(tx, { orgId: currentUser.org_id, requesterId: memberId })
+          : [];
+        const change = { orgId: currentUser.org_id, userIds: [memberId, ...pausedAccounts] };
+        documentLoss = { change, result: await applyAccessLossInTx(tx, change) };
       }
       return { previousRole: targetMembership.role, role: parsed.data.role };
     }), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));

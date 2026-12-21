@@ -60,6 +60,8 @@ const NOT_MANAGEMENT: Record<string, { n: number; why: string }> = {
   'routes/members.ts|function endWorkspaceAccess|update mcp_tokens': { n: 1, why: 'removal, after authorizeMembershipOperation under lockMembership (lib/membership-guard.ts)' },
   'routes/members.ts|function endWorkspaceAccess|update api_keys': { n: 1, why: 'removal, after authorizeMembershipOperation under lockMembership (lib/membership-guard.ts)' },
   // The same removal, for the agents the person owns and the keys they made. It takes the locks of the choke point itself.
+  'lib/agent-ownership.ts|function endAgentsOfDepartedInTx|update agent_webhooks': { n: 1, why: 'disables webhooks made by a departing member under membership locks' },
+  'lib/agent-ownership.ts|function endAgentsOfDepartedInTx|update api_keys': { n: 1, why: 'ends agent keys made by a member becoming a guest under membership locks' },
   'lib/agent-ownership.ts|function endAgentsOfDepartedInTx|update mcp_tokens': { n: 1, why: 'only called by endWorkspaceAccess (routes/members.ts) on its transaction' },
   'lib/agent-ownership.ts|function endAgentsOfDepartedInTx|update agent_channel_tokens': { n: 1, why: 'only called by endWorkspaceAccess (routes/members.ts) on its transaction' },
   'lib/agent-ownership.ts|function stopAgentsInTx|update mcp_tokens': { n: 1, why: 'helper; both callers (a removal, and taking over inside the choke point) run it under the locks of the agent on their transaction' },

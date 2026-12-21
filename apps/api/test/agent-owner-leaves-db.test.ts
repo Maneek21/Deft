@@ -177,6 +177,35 @@ test('a key made at the very moment its maker is removed does not outlive them',
   }
 });
 
+test('removal waits for the agent before locking a request or its proposal', async () => {
+  const departing = await ws.person('Leaver');
+  const agent = await ws.agent('Jay', departing, { preset: 'workspace' });
+  const room = await ws.room('private', [agent.userId, departing]);
+  const message = await ws.say(room, departing);
+  const request = randomUUID(), proposal = randomUUID();
+  await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, idempotency_key, status)
+    VALUES (${request}, ${ws.orgId}, ${agent.id}, 'message.created', 'message', ${message}, ${room}, ${departing}, ${request}, 'pending')`);
+  await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, source, action, params, approval_tier, approval_status, channel_event_id)
+    VALUES (${proposal}, ${ws.orgId}, ${departing}, ${agent.id}, 'mcp', 'message_post', '{}'::jsonb, 'full', 'pending', ${request})`);
+  let removal!: ReturnType<typeof as>;
+  const unlocked = await db.transaction(async tx => {
+    await tx.execute(sql`SELECT id FROM users WHERE id = ${agent.userId} FOR UPDATE`);
+    removal = as(maya, 'DELETE', `/api/members/${departing}`, {});
+    for (let i = 0; i < 100; i++) {
+      const waiting = await tx.execute(sql`SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
+      if (waiting.rows.length) {
+        const event = await tx.execute(sql`SELECT id FROM agent_channel_events WHERE id = ${request} FOR UPDATE SKIP LOCKED`);
+        const action = await tx.execute(sql`SELECT id FROM agent_actions WHERE id = ${proposal} FOR UPDATE SKIP LOCKED`);
+        return [event.rows.length, action.rows.length];
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    return null;
+  });
+  await ok(removal);
+  assert.deepEqual(unlocked, [1, 1], 'the account lock comes first');
+});
+
 test('an agent whose owner left before this release keeps running, and says so', async () => {
   const lena = await ws.person('Lena', 'admin');
   const robin = await ws.agent('Robin', lena, { preset: 'workspace' });
@@ -290,6 +319,44 @@ test('a connected app cannot start an agent before takeover', async () => {
     assert.match(await res.text(), /Its owner has left\. Take it over first\./);
     assert.equal(await isActive(agent), false);
   }
+});
+
+test('making a person a guest pauses their agents and allows takeover', async () => {
+  const departing = await ws.person('Leaver');
+  const agent = await ws.agent('Reed', departing);
+  const key = await channelKey(maya, agent);
+  await ok(as(maya, 'PATCH', `/api/members/${departing}`, { role: 'guest' }));
+  assert.equal(await isActive(agent), false);
+  assert.equal((await ok(as(maya, 'GET', `/api/agent-employees/${agent.id}`))).owner_left, true);
+  await ok(as(maya, 'POST', `/api/agent-employees/${agent.id}/take-over`));
+  await ok(as(maya, 'POST', `/api/agent-employees/${agent.id}/resume`));
+  await expectAll([key], false, 'after guest conversion');
+});
+
+test('a webhook ends with its maker even if somebody else owns the agent', async () => {
+  const maker = await ws.person('Maker', 'admin');
+  const agent = await ws.agent('Reed', maya);
+  const hook = async (person: string) => (await ok(as(person, 'POST', '/api/agent-webhooks', { agent_employee_id: agent.id }))).webhook.id;
+  const ends = await hook(maker), stays = await hook(maya);
+  await ok(as(owner, 'DELETE', `/api/members/${maker}`, {}));
+  assert.deepEqual(await rowsOf(sql`SELECT id FROM agent_webhooks WHERE agent_employee_id = ${agent.id} AND enabled`), [{ id: stays }]);
+  assert.ok(ends !== stays);
+  assert.equal(await isActive(agent), true);
+});
+
+test('an owner-only agent pauses with its creator and only the workspace owner may take it over or save a template', async () => {
+  const departing = await ws.person('Leaver');
+  const agent = await ws.agent('Finch', departing);
+  const path = `/api/agent-employees/${agent.id}`;
+  await db.execute(sql`UPDATE org_members SET role = 'admin' WHERE org_id = ${ws.orgId} AND user_id = ${agent.userId}`);
+  const preview = await ok(as(maya, 'GET', `/api/members/${departing}/offboarding-preview`));
+  assert.deepEqual(preview.revoke_now.agents, [{ id: agent.id, name: agent.name, owner_only: true }]);
+  assert.equal((await as(maya, 'POST', `${path}/save-as-template`, { slug: randomUUID(), name: 'Finch', description: 'Test' })).status, 403);
+  assert.equal((await as(maya, 'PATCH', path, { name: 'New name' })).status, 403);
+  await ok(as(maya, 'DELETE', `/api/members/${departing}`, {}));
+  assert.equal(await isActive(agent), false);
+  assert.equal((await as(maya, 'POST', `${path}/take-over`)).status, 403);
+  await ok(as(owner, 'POST', `${path}/take-over`));
 });
 
 test('management checks the live role, with the creator exception limited to settings and templates', async () => {
