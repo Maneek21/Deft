@@ -1179,6 +1179,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
       setTask(normalized);
       // A read in the background leaves a title that is being typed alone.
       if (!background || !titleRef.current) setTitleValue(normalized.title);
+      writing.title = normalized.title;
       writing.key = `${normalized.project_prefix || projectPrefix}-${normalized.number}`;
       receiveDescription.current(normalized, revision);
       setSubtasks(data.subtasks || []);

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { hasTaskDescription, taskDescriptionHtml } from '@deft/shared/rich-text';
+import { hasTaskDescription, taskDescriptionHtml, taskDescriptionText } from '@deft/shared/rich-text';
 import { useToast } from '@/components/toast';
 import { api, isSameWebSession, requestAccessToken } from '@/lib/api';
 import { hasUnsavedDescription } from './task-detail-updates';
@@ -15,7 +15,7 @@ const descriptionWaits = (key: string) => `Your description for ${key} is not sa
 /** A save and any answer to it always belong to the same editor, even after another task opens. */
 function descriptionState(session: string | null) {
   return {
-    session, key: '', revision: 0, dirty: false, closed: false, refusal: '', html: '',
+    session, key: '', title: '', revision: 0, dirty: false, closed: false, refusal: '', html: '',
     base: undefined as SavedDescription | undefined,
     other: null as SavedDescription | null,
     debounce: undefined as ReturnType<typeof setTimeout> | undefined,
@@ -109,6 +109,16 @@ export function useTaskDescription(options: Options) {
         if (shown()) {
           setSaveNotice(error.message);
           callbacks.current.onGone(error);
+        } else {
+          const copy = writing.html;
+          toast({
+            message: `The description for ${writing.key} (${writing.title}) was not saved. ${error.message}`,
+            tone: 'error',
+            action: { label: 'Copy description', run: async () => {
+              if (!sameWriter(writing)) throw new Error('Sign in again to copy your description.');
+              await navigator.clipboard.writeText(taskDescriptionText(copy) || copy);
+            } },
+          });
         }
         return;
       }

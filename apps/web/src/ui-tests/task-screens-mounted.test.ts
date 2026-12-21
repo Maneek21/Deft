@@ -1630,3 +1630,26 @@ test('a picture alone is a description in a conflict and in the copy after acces
   await panelOf(page).getByRole('group', { name: 'Your description, not saved' }).getByAltText('Proof').waitFor({ state: 'attached' });
   assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
 });
+
+test('a refusal after closing a description gives one named notice and a way to copy it', async (t) => {
+  for (const status of [403, 404, 409]) {
+    const body = status === 409 ? { code: 'PROJECT_DELETED', error: 'This project has been deleted.' } : {};
+    const { page } = await open(t, { at: AT_T4, refused: { 'PATCH /api/tasks/t4': { status, body } } });
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: {
+      writeText: async (text: string) => { (window as any).__copiedText = text; },
+    } }));
+    await hold(page, 'PATCH /api/tasks/t4');
+    await typeAtEnd(page, ' To copy.');
+    await page.waitForFunction(() => (window as any).__deftLastPatch?.description);
+    await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+    await letGo(page);
+    const notices = page.getByRole('region', { name: 'Messages' });
+    const action = notices.getByRole('button', { name: 'Copy description' });
+    await action.waitFor();
+    assert.equal(await action.count(), 1);
+    assert.match(await notices.innerText(), /FEST-4.*Saddle stitch and trim/);
+    await action.click();
+    await page.waitForFunction(() => (window as any).__copiedText?.endsWith('To copy.'));
+    assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 1);
+  }
+});
