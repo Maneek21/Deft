@@ -16,6 +16,7 @@ import { agentEmployees, messages, notifications } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { AGENT_CHANNEL_PROTOCOL_VERSION, AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, issueAgentChannelToken } from '../src/lib/agent-channel.js';
 import { consumeAgentDailyActionBudget } from '../src/lib/agent-tool-policy.js';
+import { refreshDeliveryLines } from '../src/lib/agent-delivery-line.js';
 import { claimUnifiedWorkLease } from '../src/lib/agent-work-lease.js';
 import { ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
 import { agentChannelRoutes } from '../src/routes/agent-channel.js';
@@ -201,7 +202,36 @@ test('an agent under its limit, and one that was stopped, are not said to be at 
   assert.deepEqual(await notes(), ["Robin isn't running right now. It will answer when it's back."]);
   await setAgent({ unhealthy: true, unhealthy_reason: 'it sent the same message 5 times in a row' });
   await mention(await say('@robin hello again'));
-  assert.equal((await notes())[1], 'Robin was stopped and will not answer until an admin restarts it.');
+  assert.equal((await notes())[1], 'Robin is stopped. An owner or admin can restart it.');
   await consumeAgentDailyActionBudget(org, employeeId);
   assert.equal((await limitNotices()).length, 0);
+});
+
+test('a stopped agent receives a waiting question once after restart', async () => {
+  await setAgent({ unhealthy: true, unhealthy_reason: 'repeated answers' });
+  const asked = await say('@robin are you there?');
+  await mention(asked);
+  assert.deepEqual(await taken(), []);
+  assert.deepEqual(await taken(), []);
+  assert.deepEqual(await notes(), ['Robin is stopped. An owner or admin can restart it.']);
+  await setAgent({ unhealthy: false, unhealthy_reason: null });
+  await refreshDeliveryLines(org, employeeId);
+  assert.ok(!(await notes())[0]?.includes('stopped'));
+  const event = await claim(asked);
+  assert.deepEqual(await taken(), []);
+  assert.equal((await answer(event, 'Yes.')).status, 200);
+  assert.deepEqual(await taken(), []);
+});
+
+test('manual pickup also holds a stopped question, including a repeat fetch of its own claim', async () => {
+  const asked = await say('@robin hello');
+  await mention(asked);
+  const { rows } = await db.execute(sql`SELECT id FROM agent_channel_events WHERE source_id = ${asked}`);
+  const fetch = () => claimUnifiedWorkLease({ orgId: org, employeeId, eventId: rows[0]!.id as string, workerId: `mcp-manual:${employeeId}` });
+  await setAgent({ unhealthy: true });
+  assert.equal((await fetch()).ok, false);
+  await setAgent({ unhealthy: false });
+  assert.equal((await fetch()).ok, true);
+  await setAgent({ unhealthy: true });
+  assert.equal((await fetch()).ok, false);
 });

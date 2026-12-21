@@ -7,12 +7,11 @@ export const dailyLimitLine = (agentName: string) =>
   `${agentName} has reached today's limit and will continue tomorrow, or when an admin raises it.`;
 
 /**
- * Whether an event may be handed to its agent today. While the agent has used
- * its actions for the day its work is held: its program would do it, be refused
- * the answer, and take it again a moment later. Checks of the connection pass.
+ * Hold work while an agent is stopped or at its daily limit. Otherwise its
+ * program would keep taking work it cannot answer. Connection checks pass.
  */
-export const withinDailyLimitSql = (event: ReturnType<typeof sql>, employee: ReturnType<typeof sql>) =>
-  sql`(${event}.kind = 'certification.challenge' OR ${employee}.daily_action_count < ${employee}.max_daily_actions)`;
+export const canTakeWorkSql = (event: ReturnType<typeof sql>, employee: ReturnType<typeof sql>) =>
+  sql`(${event}.kind = 'certification.challenge' OR (NOT ${employee}.unhealthy AND ${employee}.daily_action_count < ${employee}.max_daily_actions))`;
 
 /** An answer that did nothing (it failed, or only says that the run did) gives its action back. */
 export async function returnDailyAction(orgId: string, employeeId: string): Promise<void> {

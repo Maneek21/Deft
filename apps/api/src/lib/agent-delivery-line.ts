@@ -26,7 +26,7 @@ export function deliveryLine(agent: string, state: DeliveryState, place: AnswerP
     case 'working': return `${agent} is working on it.`;
     case 'off': return `${agent} isn't running right now. It will answer when it's back.`;
     case 'limit': return dailyLimitLine(agent);
-    case 'stopped': return `${agent} was stopped and will not answer until an admin restarts it.`;
+    case 'stopped': return `${agent} is stopped. An owner or admin can restart it.`;
     case 'failed': return `${agent} stopped before it answered. Ask again.`;
   }
 }

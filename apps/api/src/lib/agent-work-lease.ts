@@ -10,7 +10,7 @@
  * All lease claims and renewals fail closed when the employee is paused,
  * deleted, switched to posting-only, or loses source authority.
  */
-import { withinDailyLimitSql } from './agent-daily-limit.js';
+import { canTakeWorkSql } from './agent-daily-limit.js';
 import { parsePgTimestampUtc } from './pg-timestamp-utc.js';
 import { randomUUID } from 'node:crypto';
 import { and, eq, gt, inArray, isNotNull, or, sql } from 'drizzle-orm';
@@ -284,7 +284,7 @@ export async function claimUnifiedWorkLease(
           AND emp.org_id = event.org_id
           AND emp.is_active = true
           AND emp.is_deleted = false
-          AND ${withinDailyLimitSql(sql`event`, sql`emp`)}
+          AND ${canTakeWorkSql(sql`event`, sql`emp`)}
           AND NOT ${postingOnlyColumnSql(sql`emp.disabled_tools`)}
       )
       AND ${currentAgentChannelEventAuthoritySql(sql`event.id`)}
@@ -325,6 +325,10 @@ export async function claimUnifiedWorkLease(
         eq(agentChannelEvents.id, params.eventId),
         eq(agentChannelEvents.org_id, params.orgId),
         eq(agentChannelEvents.agent_employee_id, params.employeeId),
+        // A repeat manual fetch can reuse its current claim without the UPDATE.
+        sql`EXISTS (SELECT 1 FROM agent_employees emp
+          WHERE emp.id = agent_channel_events.agent_employee_id AND emp.org_id = agent_channel_events.org_id
+            AND ${canTakeWorkSql(sql`agent_channel_events`, sql`emp`)})`,
       ),
     )
     .limit(1);
