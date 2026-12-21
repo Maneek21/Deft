@@ -156,7 +156,7 @@ export function approvalEmployeeStateSql(orgId: string) {
     WHEN ${agentActions.approval_status} <> 'pending' OR ${agentActions.agent_employee_id} IS NULL THEN NULL
     WHEN ${canonicalDeftyEmployeeCondition()} THEN NULL
     WHEN ${agentEmployees.is_deleted} THEN 'removed'
-    WHEN NOT ${agentEmployees.is_active} AND ${agentOwnerLeftSql(orgId)} THEN 'owner_left'
+    WHEN (NOT ${agentEmployees.is_active} OR ${agentEmployees.unhealthy}) AND ${agentOwnerLeftSql(orgId)} THEN 'owner_left'
     WHEN ${agentEmployees.unhealthy} THEN 'stopped'
     WHEN NOT ${agentEmployees.is_active} THEN 'paused'
     WHEN ${postingOnlyColumnSql(sql`${agentEmployees.disabled_tools}`)} THEN 'posting_only'
@@ -373,6 +373,12 @@ export async function approvalReviewFacts(viewer: Viewer, actionIds: readonly st
     .leftJoin(agentEmployees, and(eq(agentEmployees.id, agentActions.agent_employee_id), eq(agentEmployees.org_id, agentActions.org_id)))
     .where(and(inArray(agentActions.id, ids), eq(agentActions.org_id, viewer.org_id)));
 
+  // Facts can also be requested directly, outside a reviewer-filtered list.
+  // Check only the pending cards that would disclose employee diagnostics.
+  const stateIds = rows.filter(row => row.employee_state && approvalProposer(row) === 'employee').map(row => row.id);
+  const reviewers = stateIds.length
+    ? await (await import('./agent-approval-resolver.js')).viewerReviewAuthority(viewer, stateIds)
+    : null;
   const annotations = await connectedToolAnnotations(viewer.org_id, rows);
   const commentedOn = (row: { action: string; params: unknown }) =>
     row.action === 'comment_on_document' ? text(record(row.params).document_id) : null;
@@ -391,7 +397,7 @@ export async function approvalReviewFacts(viewer: Viewer, actionIds: readonly st
       || (row.action === 'comment_on_document' && !openDocuments.has(commentedOn(row) ?? '')),
     target: targets.get(row.id) ?? null,
     proposer: approvalProposer(row),
-    ...(row.employee_state && approvalProposer(row) === 'employee' ? { employee_state: row.employee_state } : {}),
+    ...(row.employee_state && reviewers?.get(row.id)?.viewer_can_reject ? { employee_state: row.employee_state } : {}),
     requested_by_name: askers.get(asker(row) ?? '') ?? null,
     requested_by_viewer: asker(row) === viewer.id,
     ...(row.action === EXTERNAL_DECISION_ACTION ? {

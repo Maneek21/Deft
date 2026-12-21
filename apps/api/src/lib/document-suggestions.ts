@@ -1431,8 +1431,15 @@ export async function reviewSuggestion(i: { orgId: string; suggestionId: string;
 }
 
 /** The approval resolver's answer as a refusal of the route: the action stayed pending, or was settled by someone else. */
-function refusalOf(result: ApprovalResolverResult): Error {
+async function refusalOf(result: ApprovalResolverResult, row: SuggestionRow): Promise<Error> {
   if (result.status !== 'error') return resolving();
+  // Only the verified asker with current document access reaches this point.
+  // Expiry can race the decision, or predate the suggestion repair job.
+  if (result.code === 'NOT_FOUND' || result.code === 'FORBIDDEN' || result.code === 'NOT_AUTHORIZED') {
+    const [action] = await db.select({ approval_status: agentActions.approval_status }).from(agentActions)
+      .where(and(eq(agentActions.org_id, row.org_id), eq(agentActions.id, row.action_id))).limit(1);
+    if (action?.approval_status === 'expired') return resolving();
+  }
   // These codes also cover reviewer checks and internal diagnostics. Only
   // the employee policy check supplies a message intended for this review.
   if ('employeeRefusal' in result && result.employeeRefusal) {
@@ -1503,7 +1510,7 @@ export async function applySuggestion(i: { orgId: string; suggestionId: string; 
     }
     throw resolving();
   }
-  throw refusalOf(result);
+  throw await refusalOf(result, row);
 }
 
 /** Rejects the asker's pending suggestion through rejectAction (404 and 403 as askersSuggestion; 409 once it is settled). */
@@ -1513,7 +1520,7 @@ export async function rejectSuggestion(i: { orgId: string; suggestionId: string;
   const { rejectAction } = await import('./agent-approval-resolver.js');
   const result = await rejectAction(row.action_id, i.userId);
   if (result.status === 'rejected' && !result.decidedElsewhere) return;
-  throw refusalOf(result);
+  throw await refusalOf(result, row);
 }
 
 // ---------------------------------------------------------------------------

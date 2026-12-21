@@ -7,6 +7,9 @@ import { SPECIAL_APPROVAL_ACTIONS } from './pending-approval-audience.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql, currentUserSpaceAuthoritySql, type SourcePurpose } from './agent-channel-authority.js';
+import { currentRoleReviewableActionSql } from './agent-action-review-gate.js';
+import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
+import { postingOnlyColumnSql } from './agent-posting-only.js';
 import { actionRequesterIdSql, actionReviewerSql } from './agent-action-requester.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { readableSpaceSql } from './space-visibility.js';
@@ -395,8 +398,22 @@ export function visibleModuleActionSql(
   const room = role === 'owner' || role === 'admin' || !options?.userId
     ? sql`true`
     : sourceMessageRoomSql(options.userId, 'history');
-  const purpose = options?.userId && !options.agentEmployeeId ? 'review' : 'work';
-  return sql`${visibleAgentActionSourceSql({ ...options, purpose })} and ${moduleRoleAudienceSql(role, options)} and ${room}`;
+  // Pausing an employee must not make its proposals public to other room
+  // readers. Only the actual reviewer can use the less restrictive source
+  // check, including on a completed decision. Agent reads always use work.
+  const ordinary = visibleAgentActionSourceSql(options);
+  const source = options?.userId && !options.agentEmployeeId
+    ? sql`CASE WHEN EXISTS (
+        SELECT 1 FROM agent_employees
+        WHERE agent_employees.org_id = ${agentActions.org_id} AND agent_employees.id = ${agentActions.agent_employee_id}
+          AND (NOT agent_employees.is_active OR agent_employees.is_deleted OR agent_employees.unhealthy
+            OR ${postingOnlyColumnSql(sql`agent_employees.disabled_tools`)}
+            OR (${agentActions.approval_status} = 'pending' AND ${currentEmployeeOwnerSql(agentActions.org_id)} IS NULL))
+      ) AND NOT ${canonicalDeftyActionSql()}
+      THEN ${currentRoleReviewableActionSql(options.userId)}
+      ELSE ${ordinary} END`
+    : ordinary;
+  return sql`${source} and ${moduleRoleAudienceSql(role, options)} and ${room}`;
 }
 
 /** `requester`: the row's requester, when the statement already has it. */

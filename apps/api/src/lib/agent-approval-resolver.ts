@@ -1084,7 +1084,9 @@ export async function approvalEmployeeContext(
     return refuse('EMPLOYEE_MISSING', deliveryLine(emp.name, 'paused', 'here', owner_only));
   }
   if (await isAgentActionDisabled(emp.disabled_tools, row.org_id, row.action, row.params)) {
-    return refuse('FORBIDDEN', `This tool is disabled for ${emp.name}. Ask an owner or admin to turn it on.`);
+    const { owner_only } = await agentManagementView({ orgId: row.org_id, userId: row.user_id, role: null }, emp.user_id);
+    const manager = owner_only ? 'the workspace owner' : 'an owner or admin';
+    return refuse('FORBIDDEN', `This tool is disabled for ${emp.name}. Ask ${manager} to turn it on.`);
   }
   return ctx;
 }

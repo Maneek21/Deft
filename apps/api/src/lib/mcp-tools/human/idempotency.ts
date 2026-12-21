@@ -60,9 +60,8 @@ function stableJson(value: unknown): string {
 }
 
 /**
- * Match duplicate creations and terminal decisions only. Two identical edits
- * can be separate requests if the object changed in between (pause, resume,
- * pause). A caller retrying an edit can provide an explicit idempotency_key.
+ * Argument-only matches are limited to creations and terminal decisions.
+ * Edits must also supply a version of their effect (see fallbackVersion).
  */
 function fallbackDedupeInput(toolName: string, args: Record<string, unknown>): Record<string, unknown> | null {
   switch (toolName) {
@@ -105,8 +104,8 @@ function fallbackDedupeInput(toolName: string, args: Record<string, unknown>): R
   }
 }
 
-function fallbackDedupeSignature(toolName: string, args: Record<string, unknown>): string | null {
-  const input = fallbackDedupeInput(toolName, args);
+function fallbackDedupeSignature(toolName: string, args: Record<string, unknown>, versioned: boolean): string | null {
+  const input = versioned ? args : fallbackDedupeInput(toolName, args);
   if (!input) return null;
   return createHash('sha256').update(`${toolName}:${stableJson(input)}`).digest('hex');
 }
@@ -124,6 +123,9 @@ export async function withIdempotency(
   execute: (saveReceipt: (tx: DbTransaction, result: ToolResult) => Promise<void>) => Promise<ToolResult>,
   options: {
     bind?: string;
+    /** For unkeyed edits, compare the effect after success and at retry under
+     * the reservation lock. A missing or invisible target never matches. */
+    fallbackVersion?: (tx: DbTransaction, stored: ToolResult) => Promise<string | null>;
     store?: (result: ToolResult) => Promise<boolean>;
     /** What is kept for replay, when not the answer itself (rule C4: no document text). */
     storedAs?: (result: ToolResult) => ToolResult;
@@ -135,7 +137,8 @@ export async function withIdempotency(
   // keeps an unsettled answer from being stored for replay.
   const bind = options.bind ?? null;
   const idempotencyKey = normalizeIdempotencyKey(args.idempotency_key);
-  const fallbackSignature = idempotencyKey ? null : fallbackDedupeSignature(toolName, args);
+  const version = idempotencyKey ? undefined : options.fallbackVersion;
+  const fallbackSignature = idempotencyKey ? null : fallbackDedupeSignature(toolName, args, !!version);
 
   const clientId = ctx.client_id ?? `personal-token:${ctx.token_id ?? 'unknown'}`;
   if (!idempotencyKey && !fallbackSignature) return execute(async () => {});
@@ -167,13 +170,17 @@ export async function withIdempotency(
   );
   async function lockedRequest(tx: DbTransaction) {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
+    const completed = desc(sql`${audit.event} = 'mcp_idempotency_result'`);
+    const newest = desc(audit.created_at);
     const [row] = await tx.select({ id: audit.id, event: audit.event, metadata: audit.metadata, recent })
       .from(audit)
       .where(and(sameRequest, sql`(
         (${audit.event} = 'mcp_idempotency_result' AND ${idempotencyKey ? sql`true` : recent})
         OR ${audit.event} = 'mcp_idempotency_pending'
       )`))
-      .orderBy(desc(sql`${audit.event} = 'mcp_idempotency_result'`), desc(audit.created_at))
+      // A fresh edit can supersede a receipt within its two-minute window.
+      // Read its newer reservation until the replacement result commits.
+      .orderBy(...(version ? [newest, completed] : [completed, newest]))
       .limit(1);
     return row;
   }
@@ -183,10 +190,19 @@ export async function withIdempotency(
   for (;;) {
     const reservation = await db.transaction(async tx => {
       const existing = await lockedRequest(tx);
-      if (existing?.event === 'mcp_idempotency_result') return storedToolResult(existing.metadata.result) ?? 'pending';
-      if (existing?.recent) return 'pending';
-      if (existing) await tx.delete(audit).where(and(sameRequest, eq(audit.event, 'mcp_idempotency_pending')));
-      await tx.insert(audit).values({ ...principal, id: token, event: 'mcp_idempotency_pending', metadata });
+      if (existing?.event === 'mcp_idempotency_result') {
+        const stored = storedToolResult(existing.metadata.result);
+        if (!stored) return 'pending';
+        if (!version || (typeof existing.metadata.fallback_version === 'string'
+          && existing.metadata.fallback_version === await version(tx, stored))) return stored;
+      } else if (existing) {
+        if (existing.recent) return 'pending';
+        await tx.delete(audit).where(and(sameRequest, eq(audit.event, 'mcp_idempotency_pending')));
+      }
+      await tx.insert(audit).values({
+        ...principal, id: token, event: 'mcp_idempotency_pending', metadata,
+        created_at: sql`clock_timestamp()`,
+      });
       return 'reserved';
     });
     if (reservation === 'reserved') break;
@@ -202,9 +218,12 @@ export async function withIdempotency(
       throw new ReservationLost(storedToolResult(existing.metadata.result));
     }
     if (existing?.id !== token) throw new ReservationLost(null);
+    const stored = options.storedAs ? options.storedAs(result) : result;
+    const stamp = version ? await version(writer, stored) : null;
+    if (version && stamp === null) return;
     await writer.insert(audit).values({
       ...principal, event: 'mcp_idempotency_result', created_at: sql`clock_timestamp()`,
-      metadata: { ...metadata, result: options.storedAs ? options.storedAs(result) : result },
+      metadata: { ...metadata, result: stored, ...(stamp === null ? {} : { fallback_version: stamp }) },
     });
     saved = true;
   };
