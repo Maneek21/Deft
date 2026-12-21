@@ -45,6 +45,7 @@ import { buildInviteUrl as buildSecretInviteUrl, buildRecoveryUrl as buildSecret
 import { roleMustHaveSecondStep } from '../lib/two-step-policy.js';
 import { userTwoStep } from '@deft/db/two-step';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
+import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
 import { lockRoomAccessChange } from '../lib/room-access-lock.js';
 import { applyAccessLossInTx, finishAccessLoss, type PendingAccessLoss } from '../lib/document-access-change.js';
 import { emitDocumentAccessChanged } from '../lib/document-access-events.js';
@@ -291,6 +292,7 @@ async function afterWorkspaceAccessEnded(
   if (!(await afterCommitStep(() => finishLostRoomCancellations(orgId, closedActions)))) {
     console.error('[members] finishing closed room actions after a removal failed');
   }
+  await refreshDeliveryLines(orgId, { userId: memberId });
   const huddlesEnded = await afterCommitStep(async () => {
     const [still] = await db.select({ is_active: orgMembers.is_active }).from(orgMembers)
       .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, memberId))).limit(1);

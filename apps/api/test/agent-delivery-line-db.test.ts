@@ -87,6 +87,7 @@ before(async () => {
     c.set('user', { id, org_id: org, email: `${id}@test.invalid` });
     await next();
   });
+  app.route('/members', (await import('../src/routes/members.js')).memberRoutes);
   app.route('/spaces', (await import('../src/routes/spaces.js')).spaceRoutes);
   app.route('/messages', (await import('../src/routes/messages.js')).messageRoutes);
   app.route('/employees', (await import('../src/routes/agent-employees.js')).agentEmployeeRoutes);
@@ -442,6 +443,19 @@ test('renaming the agent changes a line already on screen', async () => {
     assert.deepEqual(await lines(), [OFF.replace('Robin', 'Finch')]);
   } finally {
     await db.execute(sql`UPDATE agent_employees SET name = 'Robin' WHERE id = ${employeeId}`);
+  }
+});
+
+test('removing an agent from the workspace clears its open lines', async () => {
+  await ask();
+  assert.deepEqual(await lines(), [OFF]);
+  try {
+    const response = await app.request(`/members/${agent}`, { method: 'DELETE' });
+    assert.equal(response.status, 200, await response.text());
+    assert.deepEqual(await lines(), []);
+  } finally {
+    await db.execute(sql`UPDATE org_members SET is_active = true WHERE org_id = ${org} AND user_id = ${agent}`);
+    await db.execute(sql`INSERT INTO space_members (id, space_id, user_id) VALUES (${randomUUID()}, ${room}, ${agent}) ON CONFLICT DO NOTHING`);
   }
 });
 

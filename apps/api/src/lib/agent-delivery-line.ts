@@ -204,7 +204,7 @@ export async function recordManualAnswer(orgId: string, employeeId: string, mess
   } catch { console.warn('[agent-delivery-line] could not match the answer'); }
 }
 
-type RefreshTarget = string | { questionId: string } | { spaceId: string; userId: string } | { employeeId: string };
+type RefreshTarget = string | { questionId: string } | { spaceId?: string; userId: string } | { employeeId: string };
 
 /** Routine connection changes only visit active work. A deletion can also remove a failure notice. */
 export async function refreshDeliveryLines(orgId: string, target: RefreshTarget): Promise<void> {
@@ -219,7 +219,8 @@ export async function refreshDeliveryLines(orgId: string, target: RefreshTarget)
     const filter = typeof target === 'string'
       ? sql`e.agent_employee_id = ${target} AND e.status IN ('pending', 'delivered', 'running', 'acknowledged', 'approval_pending')`
       : 'questionId' in target ? sql`a.org_id = ${orgId} AND e.source_id = ${target.questionId}`
-      : 'spaceId' in target ? sql`e.space_id = ${target.spaceId} AND (e.actor_user_id = ${target.userId}
+      : 'userId' in target ? sql`${target.spaceId ? sql`e.space_id = ${target.spaceId} AND` : sql``}
+          (e.actor_user_id = ${target.userId}
           OR e.agent_employee_id IN (SELECT id FROM agent_employees WHERE org_id = ${orgId} AND user_id = ${target.userId}))`
       : sql`e.agent_employee_id = ${target.employeeId}`;
     const { rows: open } = await db.execute<{ id: string }>(sql`
