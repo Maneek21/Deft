@@ -218,7 +218,7 @@ test('real keyboards: both replace a selected year one key at a time', async () 
     for (const tab of tabs) {
       await tab.waitForFunction(() => (window as any).me.saved().includes('2027'));
       assert.deepEqual(await tab.evaluate(() => [(window as any).me.shown(), (window as any).me.saved()]),
-        ['Ten: due in 20262027.', 'Ten: due in 20262027.']);
+        ['Ten: due in 2027.', 'Ten: due in 2027.']);
     }
   } finally {
     for (const tab of tabs) await tab.close();
