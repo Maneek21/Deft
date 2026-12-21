@@ -42,6 +42,13 @@ test('a reply that already goes to a connected agent, or opens with a greeting a
   assert.equal(await follows({ followedByAgent: true }), false);
   assert.equal(await follows({ content: 'Hi Rahul, can you pair with me?' }, context({ participantFirstNames: ['Rahul'] })), false);
 });
+test('only a person’s name or mention turns a reply away from Defty', async () => {
+  const state = context({ participantFirstNames: ['No', 'Please', 'Defty'] });
+  for (const content of ['No, Tuesday', 'Please, try again', 'Defty, can you check?']) {
+    assert.equal(await follows({ content }, state), true, content);
+  }
+  assert.equal(await follows({ content: '[[deft:person:u-kai]] check this' }, state), false);
+});
 test('reply after the 30-minute window does not dispatch', async () => {
   assert.equal(await follows({}, context({ latest: { ...deftyMessage, createdAt: new Date('2026-10-22T08:59:59.999Z') } })), false);
   assert.equal(await follows({}, context({ latest: { ...deftyMessage, createdAt: new Date('2026-10-22T09:00:00.000Z') } })), false);

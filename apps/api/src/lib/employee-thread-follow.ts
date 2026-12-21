@@ -1,15 +1,14 @@
-import { and, asc, eq, inArray, ne, or } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne, not, or } from 'drizzle-orm';
 import { agentEmployees, messages, spaceMembers, spaces, userGroups, users } from '@deft/db/schema';
-import { leadingNativeMentions } from '@deft/shared';
 import { db } from './db.js';
 import { DEFTY_EMAIL, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { isPostMessagesOnly } from './agent-posting-only.js';
 import { canActorInvokeEmployee, type AgentAccessEmployeeShape } from './agent-access-policy.js';
 import { isAgentThreadFollowEnabled } from './agent-rollout-flags.js';
-import { BROADCAST_HANDLES, parseMentions } from './mentions.js';
+import { BROADCAST_HANDLES } from './mentions.js';
 import { hasExplicitNonDeftyHandleMention } from './defty-thread-follow.js';
 import { isAgentSilentNotice } from './message-notice.js';
-import { isDeftNotice, openingName, peopleNamed } from './thread-turns.js';
+import { isDeftNoticeSql, openingName, participantNames, threadMentions, THREAD_TURN_LIMIT } from './thread-turns.js';
 
 const THREAD_FOLLOW_SPACE_TYPES = new Set(['public', 'private', 'group_dm']);
 const LEGACY_DEFTY_MENTION_RE =
@@ -40,6 +39,7 @@ export type EmployeeThreadFollowDecision = {
 export type ThreadEmployeeRecord = {
   id: string;
   userId: string;
+  name?: string;
   isActive: boolean;
   isDeleted: boolean;
   isPostingOnly: boolean;
@@ -68,7 +68,7 @@ type FollowUp = {
   content: string;
   /** Chronological (oldest -> newest) prior messages in the thread (root + prior replies). */
   priorMessages: ThreadPriorMessage[];
-  /** First names of the people in the conversation (never of an agent). */
+  /** Visible participants other than the writer. */
   participantFirstNames?: string[];
 };
 
@@ -109,7 +109,7 @@ export function hasExplicitChatMention(params: {
 }): boolean {
   if ((params.mentionedUserIds?.length ?? 0) > 0) return true;
   if (params.hasExplicitGroupMention) return true;
-  const parsed = parseMentions(params.content);
+  const parsed = threadMentions(params.content);
   if (parsed.userIds.length > 0 || parsed.here || parsed.all) return true;
   if (STRUCTURED_MENTION_RE.test(params.content)) return true;
   if (LEGACY_DEFTY_MENTION_RE.test(params.content)) return true;
@@ -172,14 +172,10 @@ export function decideEmployeeThreadFollow(
  * - Whoever was asked or answered last, even before an answer arrives.
  * - Two agents asked in the same message: nobody until one answers.
  * - Deft's own lines about a request are no turn (thread-turns.ts).
- * - Nobody once the conversation turned to someone else, by mention or by name.
+ * - Mentions change who is next. A first name addresses just the current message.
  * - The agent must be active, may answer, and still see the conversation.
  */
 function decideFollowUp(input: FollowUp): EmployeeThreadFollowDecision {
-  const people = new Set((input.participantFirstNames ?? []).map((name) => name.toLowerCase()));
-  const namesAPerson = (content: string) => people.has(openingName(content) ?? '');
-  if (namesAPerson(input.content)) return { followEmployeeId: null, reason: 'directed_to_participant' };
-
   const newestFirst = input.priorMessages.filter((message) => !message.isNotice).reverse();
   const speakers = new Set(newestFirst.filter((turn) => turn.isDefty || turn.isAgentUser || turn.employee).map((turn) => turn.userId));
   const involved = newestFirst.findIndex((turn) => turn.asked?.length || speakers.has(turn.userId));
@@ -188,6 +184,11 @@ function decideFollowUp(input: FollowUp): EmployeeThreadFollowDecision {
   if ((latest.asked?.length ?? 0) > 1) return { followEmployeeId: null, reason: 'mixed_agents' };
   const agent = latest.asked?.[0] ?? latest.employee;
   if (!agent) return { followEmployeeId: null, reason: 'employee_unavailable' };
+  const name = openingName(input.content);
+  if (name && name !== agent.name?.trim().split(/\s+/)[0]?.toLowerCase()
+    && input.participantFirstNames?.some((person) => name === person.toLowerCase())) {
+    return { followEmployeeId: null, reason: 'directed_to_participant' };
+  }
   if (agent.userId === input.actorUserId) return { followEmployeeId: null, reason: 'bot_origin_suppressed' };
   if (!agent.isActive || agent.isDeleted || agent.isPostingOnly || !agent.hasSpaceAccess) {
     return { followEmployeeId: null, reason: 'employee_unavailable' };
@@ -197,14 +198,7 @@ function decideFollowUp(input: FollowUp): EmployeeThreadFollowDecision {
   // do not pull the agent back in uninvited.
   for (const later of newestFirst.slice(0, involved)) {
     if (!later.content || speakers.has(later.userId)) continue;
-    const mentions = parseMentions(later.content);
-    if (
-      mentions.here
-      || mentions.all
-      || mentions.userIds.some((id) => id !== agent.userId)
-      || LEGACY_DEFTY_MENTION_RE.test(later.content)
-      || namesAPerson(later.content)
-    ) {
+    if (hasExplicitChatMention({ content: later.content })) {
       return { followEmployeeId: null, reason: 'directed_away' };
     }
   }
@@ -281,11 +275,9 @@ export async function resolveEmployeeThreadFollowTarget(
       userId: messages.user_id,
       content: messages.content,
       createdAt: messages.created_at,
-      userName: users.name,
       userEmail: users.email,
       userKind: users.kind,
       userIsAgent: users.is_agent,
-      metadata: messages.metadata,
     })
     .from(messages)
     .innerJoin(users, eq(messages.user_id, users.id))
@@ -293,18 +285,20 @@ export async function resolveEmployeeThreadFollowTarget(
       eq(messages.org_id, params.orgId),
       eq(messages.space_id, params.spaceId),
       eq(messages.is_deleted, false),
+      not(isDeftNoticeSql(messages.metadata)),
       or(eq(messages.id, params.parentId), eq(messages.parent_id, params.parentId)),
       ...(params.excludeMessageId ? [ne(messages.id, params.excludeMessageId)] : []),
     ))
-    .orderBy(asc(messages.created_at), asc(messages.id));
+    .orderBy(desc(messages.created_at), desc(messages.id))
+    .limit(THREAD_TURN_LIMIT);
 
   if (threadRows.length === 0) {
     return { followEmployeeId: null, reason: 'no_employee_in_thread' };
   }
 
-  const mentionsOf = new Map(threadRows.map((row) => [row.id, parseMentions(row.content).userIds]));
-  const { deftyUserIds: deftyEmployeeUserIds, employees } = await loadThreadAgents(params.orgId,
-    [...threadRows.map((row) => row.userId), ...Array.from(mentionsOf.values()).flat()]);
+  const mentionsOf = new Map(threadRows.map((row) => [row.id, threadMentions(row.content).userIds]));
+  const participants = [...threadRows.map((row) => row.userId), ...Array.from(mentionsOf.values()).flat()];
+  const { deftyUserIds: deftyEmployeeUserIds, employees } = await loadThreadAgents(params.orgId, participants);
 
   let accessibleUserIds = params.accessibleUserIds ?? null;
   if (spaceType !== 'public' && !accessibleUserIds) {
@@ -320,8 +314,7 @@ export async function resolveEmployeeThreadFollowTarget(
     hasSpaceAccess: spaceType === 'public' || Boolean(accessibleUserIds?.has(employee.record.userId)),
   }]));
 
-  const participantFirstNamesSet = new Set<string>();
-  const priorMessages: ThreadPriorMessage[] = threadRows.map((row) => {
+  const priorMessages: ThreadPriorMessage[] = threadRows.reverse().map((row) => {
     const isDefty = row.userEmail === DEFTY_EMAIL || deftyEmployeeUserIds.has(row.userId);
     const employee = isDefty ? null : (employeeByUserId.get(row.userId) ?? null);
     const isAgentUser =
@@ -329,11 +322,6 @@ export async function resolveEmployeeThreadFollowTarget(
       || row.userIsAgent === true
       || row.userKind === 'agent'
       || Boolean(employee);
-
-    if (!isAgentUser && row.userId !== params.actorUserId) {
-      const firstName = row.userName?.trim().split(/\s+/)[0];
-      if (firstName) participantFirstNamesSet.add(firstName);
-    }
 
     return {
       id: row.id,
@@ -343,14 +331,9 @@ export async function resolveEmployeeThreadFollowTarget(
       isDefty,
       isAgentUser,
       employee,
-      isNotice: isDeftNotice(row.metadata),
     };
   });
   await markLastAsk(params.orgId, priorMessages, (message) => mentionsOf.get(message.id!) ?? [], employees, employeeByUserId);
-  for (const name of await peopleNamed(params.orgId, [params.content, ...threadRows.map((row) => row.content)], db)) {
-    participantFirstNamesSet.add(name);
-  }
-
   return decideEmployeeThreadFollow({
     spaceType,
     parentId: params.parentId,
@@ -360,7 +343,7 @@ export async function resolveEmployeeThreadFollowTarget(
     mentionedUserIds: params.mentionedUserIds,
     notice: params.notice,
     priorMessages,
-    participantFirstNames: Array.from(participantFirstNamesSet),
+    participantFirstNames: await participantNames(params.orgId, params.actorUserId, params.content, participants, db),
   });
 }
 
@@ -373,11 +356,12 @@ export async function commentFollowUserId(params: {
   orgId: string;
   actorUserId: string;
   text: string;
-  earlier: ReadonlyArray<{ userId: string; text: string }>;
+  earlier: ReadonlyArray<{ userId: string; text: string; askedUserIds?: string[] }>;
+  participants?: ReadonlyArray<{ userId: string; text: string }>;
 }): Promise<string | null> {
   const { orgId, actorUserId, text, earlier } = params;
-  const mentionsOf = earlier.map((comment) => mentionedUserIds(comment.text));
-  if (!isAgentThreadFollowEnabled() || hasExplicitChatMention({ content: text, mentionedUserIds: mentionedUserIds(text) })) return null;
+  if (!isAgentThreadFollowEnabled() || hasExplicitChatMention({ content: text })) return null;
+  const mentionsOf = earlier.map((comment) => [...threadMentions(comment.text).userIds, ...(comment.askedUserIds ?? [])]);
   if (!(await isPerson(actorUserId))) return null;
   const { deftyUserIds, employees } = await loadThreadAgents(orgId, [...earlier.map((comment) => comment.userId), ...mentionsOf.flat()]);
   if (employees.size === 0) return null;
@@ -391,18 +375,14 @@ export async function commentFollowUserId(params: {
     isNotice: deftyUserIds.has(comment.userId),
   }));
   await markLastAsk(orgId, turns, (turn) => mentionsOf[Number(turn.id)]!, employees, records);
+  const participants = params.participants && openingName(text)
+    ? params.participants.flatMap((comment) => [comment.userId, ...threadMentions(comment.text).userIds])
+    : [...earlier.map((comment) => comment.userId), ...mentionsOf.flat()];
   const { followEmployeeId } = decideFollowUp({
     actorUserId, content: text, priorMessages: turns,
-    participantFirstNames: await peopleNamed(orgId, [text, ...earlier.map((comment) => comment.text)], db),
+    participantFirstNames: await participantNames(orgId, actorUserId, text, participants, db),
   });
   return Array.from(records.values()).find((record) => record.id === followEmployeeId)?.userId ?? null;
-}
-
-/** The people and agents mentioned in a comment, which keeps mentions as the editor writes them. */
-function mentionedUserIds(text: string): string[] {
-  const ids = new Set(parseMentions(text).userIds);
-  for (const ref of leadingNativeMentions(text)) if (ref.resource_type === 'person') ids.add(ref.resource_id);
-  return [...ids];
 }
 
 async function isPerson(userId: string): Promise<boolean> {
@@ -423,6 +403,7 @@ async function loadThreadAgents(orgId: string, userIds: readonly string[]): Prom
   const rows = userIds.length === 0 ? [] : await db
     .select({
       id: agentEmployees.id,
+      name: agentEmployees.name,
       user_id: agentEmployees.user_id,
       is_active: agentEmployees.is_active,
       is_deleted: agentEmployees.is_deleted,
@@ -443,6 +424,7 @@ async function loadThreadAgents(orgId: string, userIds: readonly string[]): Prom
     const record: ThreadEmployeeRecord = {
       id: row.id,
       userId: row.user_id,
+      name: row.name,
       isActive: row.is_active === true,
       isDeleted: row.is_deleted === true,
       isPostingOnly: isPostMessagesOnly(row.disabled_tools),

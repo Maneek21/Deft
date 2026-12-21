@@ -181,18 +181,74 @@ test('someone who may not use the agent does not reach it by replying, and Defty
   assert.deepEqual(await heard(await say(dana, 'I can ask it.', refused)), [], 'it never heard the first question');
 });
 
+test('only visible participants other than the writer can be addressed by name', options, async () => {
+  const root = await say(dana, 'Agenda');
+  await answers(ember, root);
+  assert.deepEqual(await heard(await say(dana, 'Kai, check this', root)), ['Ember'], 'room member outside the thread');
+  assert.deepEqual(await heard(await say(dana, 'Dana, how about tomorrow?', root)), ['Ember'], 'writer');
+  await say(kai, 'Here I am', root);
+  await answers(ember, root);
+  assert.deepEqual(await heard(await say(dana, 'Kai, can you check?', root)), []);
+  assert.deepEqual(await heard(await say(dana, 'And tomorrow?', root)), ['Ember']);
+  await q("UPDATE users SET name = 'Ember James' WHERE id = $1", [kai]);
+  try {
+    assert.deepEqual(await heard(await say(dana, 'Ember, how about Friday?', root)), ['Ember']);
+  } finally {
+    await q("UPDATE users SET name = 'Kai Lund' WHERE id = $1", [kai]);
+  }
+});
+
+test('a guest’s follow-up ignores even a mentioned participant whose name they cannot see', options, async () => {
+  await q("UPDATE users SET name = 'Luna Smith' WHERE id = $1", [fx.people.owner]);
+  const root = await say(dana, `${at(fx.people.owner)} agenda`);
+  await answers(ember, root);
+  assert.deepEqual(await heard(await say(fx.people.guest, 'Luna, can you check?', root)), ['Ember']);
+  assert.deepEqual(await heard(await say(dana, 'Luna, can you check?', root)), []);
+});
+
+test('Defty ignores previous name-only openings and respects the current participants', options, async () => {
+  const root = await say(kai, 'Agenda');
+  await answers(defty, root);
+  assert.deepEqual(await heard(await say(dana, 'Kai, which day?', root)), []);
+  assert.deepEqual(await heard(await say(dana, 'And tomorrow?', root)), ['Defty']);
+});
+
+test('an answer that failed is a notice and cannot take the next turn', options, async () => {
+  const root = await say(dana, 'Agenda');
+  await answers(ember, root);
+  await answers(defty, root, 'I could not finish this reply.');
+  await q(`UPDATE messages SET metadata = '{"kind":"defty_reply_failed"}' WHERE parent_id = $1 AND user_id = $2`, [root, defty]);
+  assert.deepEqual(await heard(await say(dana, 'Any luck?', root)), ['Ember']);
+});
+
+test('only the last 50 turns of a thread of 300 replies count, excluding notices', options, async () => {
+  for (const agent of [ember, defty]) {
+    const root = await say(dana, 'Schedule');
+    await answers(agent, root);
+    await q(`INSERT INTO messages (id, org_id, space_id, user_id, content, parent_id, created_at)
+      SELECT gen_random_uuid()::text, $1, $2, $3, 'Detail ' || n, $4, now() - interval '2 seconds' + n * interval '1 millisecond'
+      FROM generate_series(2, 300) n`, [fx.orgId, fx.spaces.team, dana, root]);
+    assert.deepEqual(await heard(await say(dana, 'Anything else?', root)), [], 'the first answer is out of view');
+    await answers(agent, root);
+    await q(`INSERT INTO messages (id, org_id, space_id, user_id, content, parent_id, metadata)
+      SELECT gen_random_uuid()::text, $1, $2, $3, 'Working', $4, '{"kind":"system_note"}' FROM generate_series(1, 50)`,
+    [fx.orgId, fx.spaces.team, defty, root]);
+    assert.deepEqual(await heard(await say(dana, 'And tomorrow?', root)), [agent === ember ? 'Ember' : 'Defty']);
+  }
+});
+
 test('people talking to each other in the thread wake nobody, until the agent is asked again', options, async () => {
   const root = await say(dana, `${at(ember)} what is left?`);
   await heard(root);
   await answers(ember, root);
-  assert.deepEqual(await heard(await say(dana, 'Kai, can you book the room?', root)), []);
+  assert.deepEqual(await heard(await say(dana, `${at(kai)} can you book the room?`, root)), []);
   assert.deepEqual(await heard(await say(kai, 'Sure, done.', root)), []);
   assert.deepEqual(await heard(await say(dana, 'Thanks!', root)), []);
   assert.deepEqual(await heard(await say(dana, `${at(ember)} anything else?`, root)), ['Ember']);
   assert.deepEqual(await heard(await say(dana, 'By Friday I mean', root)), ['Ember']);
 });
 
-test('under a document comment, a reply reaches the agent that answered there', options, async () => {
+async function documentThread() {
   // An agent opens only what is shared with it.
   for (const agent of [ember, robin]) await fx.addDriveMember(fx.workspaceDriveId, { user: agent }, 'comment');
   const document = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Plan', json: {
@@ -206,19 +262,45 @@ test('under a document comment, a reply reaches the agent that answered there', 
     (await call(as, 'POST', `${comments}/${thread}/replies`, body(text, mention))).id;
 
   const thread = (await call(dana, 'POST', comments, { block_id: 'follow-a', ...body(' is this right?', ember) })).id;
+  return { thread, reply, comments, body };
+}
+
+test('under a document comment, a reply reaches the agent that answered there', options, async () => {
+  const { thread, reply, comments, body } = await documentThread();
   assert.deepEqual(await handed(thread), ['Ember']);
   assert.deepEqual(await handed(await reply(dana, thread, 'The first line, I mean.')), ['Ember (follow-up)'], 'before it answered');
   assert.deepEqual(await handed(await reply(ember, thread, 'Yes.')), []);
   assert.deepEqual(await handed(await reply(dana, thread, 'And the second?')), ['Ember (follow-up)']);
-  assert.deepEqual(await handed(await reply(dana, thread, 'Kai, can you check it too?')), []);
-  assert.deepEqual(await handed(await reply(kai, thread, 'Will do.')), []);
-
+  assert.deepEqual(await handed(await reply(dana, thread, 'Kai, can you check it too?')), ['Ember (follow-up)']);
   const people = (await call(dana, 'POST', comments, { block_id: 'follow-a', ...body('Too long?') })).id;
   assert.deepEqual(await handed(await reply(kai, people, 'I think so.')), []);
 
   const mine = (await call(dana, 'POST', comments, { block_id: 'follow-a', ...body(' and this?', robin) })).id;
   await reply(robin, mine, 'Fine.');
   assert.deepEqual(await handed(await reply(kai, mine, 'Why?')), [], 'Kai may not use Robin');
+});
+
+test('a picked person redirects a document conversation with native mentions disabled', options, async () => {
+  const { thread, reply } = await documentThread();
+  await reply(ember, thread, 'Yes.');
+  delete process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+  try {
+    await reply(dana, thread, ' can you check?', kai);
+    assert.deepEqual(await handed(await reply(kai, thread, 'Will do.')), []);
+  } finally {
+    process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
+  }
+});
+
+test('document follow-up reads only the last 50 replies of 300', options, async () => {
+  const { thread, reply } = await documentThread();
+  await q(`INSERT INTO document_comment_replies (id, org_id, comment_id, body_json, body_text, author_user_id, created_at)
+    SELECT gen_random_uuid()::text, $1, $2, '{}', 'Detail ' || n, $3, now() + n * interval '1 millisecond'
+    FROM generate_series(1, 300) n`, [fx.orgId, thread, dana]);
+  await q(`UPDATE document_comment_replies SET created_at = created_at - interval '5 seconds' WHERE comment_id = $1`, [thread]);
+  assert.deepEqual(await handed(await reply(dana, thread, 'One more thing.')), [], 'the root mention is out of view');
+  await reply(ember, thread, 'Here it is.');
+  assert.deepEqual(await handed(await reply(dana, thread, 'And tomorrow?')), ['Ember (follow-up)']);
 });
 
 test('under a task comment, a reply reaches the agent that answered it, once', options, async () => {
@@ -239,8 +321,24 @@ test('under a task comment, a reply reaches the agent that answered it, once', o
   assert.deepEqual(await handed(await comment(dana, task, 'Right, thanks.')), [], 'and Dana answers Kai');
 
   const assigned = await newTask(ember);
+  await agentComment(robin, assigned);
+  assert.deepEqual((await handed(await comment(dana, assigned, 'And Monday?'))).sort(), ['Ember', 'Robin (follow-up)']);
   await agentComment(ember, assigned);
   assert.deepEqual(await handed(await comment(dana, assigned, 'And for Monday?')), ['Ember'], 'whose task it is hears every comment, once');
+});
+
+test('a typed task mention keeps its original recipient before the answer', options, async () => {
+  const task = (await call(dana, 'POST', '/api/tasks', { title: 'Can you help?', project_id: project })).id;
+  const comment = async (content: string) => handed((await call(dana, 'POST', `/api/tasks/${task}/comments`, { content })).id);
+  assert.deepEqual(await comment('@robin any news?'), ['Robin']);
+  await q("UPDATE agent_employees SET name = 'Finch', slug = 'finch' WHERE user_id = $1", [robin]);
+  try {
+    assert.deepEqual(await comment('For Friday.'), ['Finch (follow-up)']);
+  } finally {
+    await q("UPDATE agent_employees SET name = 'Robin', slug = 'robin' WHERE user_id = $1", [robin]);
+  }
+  assert.deepEqual(await comment('@design please review'), []);
+  assert.deepEqual(await comment('One more thing.'), []);
 });
 
 test('a shared handle goes to my agent, or the only one I can ask, in chat, my own app and task comments', options, async () => {

@@ -45,10 +45,22 @@ test('R4: reactions reconcile by emoji and user', () => {
   assert.deepEqual(base[0]!.reactions, [{ emoji: '🎉', count: 1, users: ['alice'] }], 'input is not mutated');
 });
 
-test('R4: an edit older than the shown row is ignored; a count older than the shown one too', () => {
+test('R4: an older edit or an older latest reply without a removal is ignored', () => {
   const base = [row('a', 1, { content: 'newer', edited_at: '2026-11-10T12:00:00.000Z', reply_count: 5, latest_reply_at: '2026-11-10T12:00:00.000Z' })];
   assert.equal(applyMessageEvent(base, { type: 'edited', id: 'a', content: 'older', edited_at: '2026-11-10T11:00:00.000Z' }), base);
-  assert.equal(applyMessageEvent(base, { type: 'thread_updated', parent_id: 'a', reply_count: 4, latest_reply_at: '2026-11-10T11:00:00.000Z' }), base);
+  assert.equal(applyMessageEvent(base, { type: 'thread_updated', parent_id: 'a', reply_count: 5, latest_reply_at: '2026-11-10T11:00:00.000Z' }), base);
+});
+
+test('a removal can move the latest reply back or clear the thread', () => {
+  const base = [row('a', 1, { reply_count: 2, latest_reply_at: '2026-11-10T12:00:00.000Z' })];
+  const removal: MessageEvent = { type: 'thread_updated', parent_id: 'a', reply_count: 1, latest_reply_at: '2026-11-10T11:00:00.000Z' };
+  const next = applyMessageEvent(base, removal);
+  assert.equal(next[0]?.reply_count, 1);
+  assert.equal(next[0]?.latest_reply_at, removal.latest_reply_at);
+  assert.deepEqual(replayMessageEvents(next, [removal]), next);
+  const empty = applyMessageEvent(next, { ...removal, reply_count: 0, latest_reply_at: null });
+  assert.equal(empty[0]?.reply_count, 0);
+  assert.equal(empty[0]?.latest_reply_at, null);
 });
 
 test('R4 finding 2: Alice reacted during the outage (fetched), Bob reacts live during the read: both stay', () => {

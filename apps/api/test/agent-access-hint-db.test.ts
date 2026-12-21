@@ -253,6 +253,34 @@ test('an agent that is not in the room: the sender alone is told, may add it, an
   assert.equal(await marked(dana), undefined);
 });
 
+test('a missing agent uses its current name in the picker and sender notice', options, async () => {
+  const room = fx.spaces.other;
+  await q("UPDATE agent_employees SET name = 'Firefly' WHERE user_id = $1", [open]);
+  try {
+    const sent = await call(omar, 'POST', `/api/messages/${room}`, { content: `${at(open)} hello` });
+    assert.equal(sent.json.agents_not_in_room[0].message, 'Firefly isn’t in this room, so it can’t see your message.');
+    const result = await call(omar, 'GET', `/api/native-mentions/search?q=firefly&space_id=${room}`);
+    assert.equal(result.json.items.find((item: any) => item.ref.resource_id === open)?.label, 'Firefly');
+  } finally {
+    await q("UPDATE agent_employees SET name = 'Ember' WHERE user_id = $1", [open]);
+  }
+});
+
+test('the picker calls a direct message a conversation and never flags a posting-only agent', options, async () => {
+  const item = async (room: string) => (await call(omar, 'GET', `/api/native-mentions/search?q=ember&space_id=${room}`))
+    .json.items.find((candidate: any) => candidate.ref.resource_id === open);
+  const direct = await item(dm);
+  assert.equal(direct.description, 'Not in this conversation');
+  assert.equal(direct.not_in_room, undefined);
+  await q("UPDATE agent_employees SET disabled_tools = ARRAY['deft:post-messages-only'] WHERE user_id = $1", [open]);
+  try {
+    assert.equal((await item(fx.spaces.other))?.not_in_room, undefined);
+    assert.notEqual((await item(dm))?.description, 'Not in this conversation');
+  } finally {
+    await q('UPDATE agent_employees SET disabled_tools = NULL WHERE user_id = $1', [open]);
+  }
+});
+
 test('an assignment says the same line however it is made', options, async () => {
   const made = await call(omar, 'POST', '/api/tasks', { title: 'Make it', project_id: project, assignee_id: robin });
   assert.equal(made.status, 201, JSON.stringify(made.json));

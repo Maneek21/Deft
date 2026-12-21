@@ -18,10 +18,11 @@ import { logId } from './log-metadata.js';
  * not roll back the task write.
  */
 import crypto from 'node:crypto';
-import { and, desc, eq, inArray, ne } from 'drizzle-orm';
+import { THREAD_TURN_LIMIT } from './thread-turns.js';
+import { and, desc, eq, gte, inArray, ne, sql } from 'drizzle-orm';
 import { extractNativeMentions, NativeMentionLimitError } from '@deft/shared';
 import { db } from './db.js';
-import { agentEmployees, projects, taskComments, tasks, users } from '@deft/db/schema';
+import { agentChannelEvents, agentEmployees, projects, taskComments, tasks, users } from '@deft/db/schema';
 import { employeeNotPostingOnlyCondition, isPostMessagesOnly } from './agent-posting-only.js';
 import { DEFTY_EMAIL, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
@@ -34,6 +35,7 @@ import { removeLegacyMentionTokens } from './legacy-mention-tokens.js';
 import { normalizePlainAgentMentions } from './agent-mention-normalization.js';
 import { loadOrgMentionCollisionContext } from './agent-mention-context.js';
 import { canActorInvokeEmployee } from './agent-access-policy.js';
+import { hasExplicitNonDeftyHandleMention } from './defty-thread-follow.js';
 import { commentFollowUserId } from './employee-thread-follow.js';
 import { persistTaskAssignmentRevision } from './task-assignment-revision.js';
 
@@ -340,24 +342,36 @@ export type PublishTaskCommentMentionsResult = {
  */
 async function agentToFollow(params: PublishTaskCommentMentionsParams): Promise<string | null> {
   try {
-    const newestFirst = await db.select({ userId: taskComments.user_id, text: taskComments.content, email: users.email })
+    const newestFirst = await db.select({
+      id: taskComments.id, createdAt: taskComments.created_at, userId: taskComments.user_id, text: taskComments.content,
+    })
       .from(taskComments)
       .innerJoin(users, eq(users.id, taskComments.user_id))
       .where(and(
         eq(taskComments.org_id, params.orgId), eq(taskComments.task_id, params.task.id),
-        eq(taskComments.is_deleted, false), ne(taskComments.id, params.commentId),
+        eq(taskComments.is_deleted, false), ne(taskComments.id, params.commentId), ne(users.email, DEFTY_EMAIL),
       ))
       .orderBy(desc(taskComments.created_at), desc(taskComments.id))
-      .limit(50);
-    // Reminders and notes under Defty's name (nudge-check.ts, github-sync.ts) are nobody's turn.
-    const turns = newestFirst.filter((comment) => comment.email !== DEFTY_EMAIL);
-    const other = turns.findIndex((comment) => comment.userId !== params.actorUserId);
-    const earlier = (other < 0 ? turns : turns.slice(0, other + 1)).reverse();
-    if (earlier.length === 0) return null;
-    const [assignee] = !params.task.assignee_id ? [] : await db.select({ kind: users.kind }).from(users)
-      .where(eq(users.id, params.task.assignee_id)).limit(1);
-    if (assignee?.kind === 'agent') return null;
-    return await commentFollowUserId({ orgId: params.orgId, actorUserId: params.actorUserId, text: params.content, earlier });
+      .limit(THREAD_TURN_LIMIT);
+    const other = newestFirst.findIndex((comment) => comment.userId !== params.actorUserId);
+    const recent = newestFirst.slice(0, other < 0 ? undefined : other + 1);
+    if (!recent.length) return null;
+    // Tasks store a typed handle verbatim. Use its original delivery, never a new
+    // interpretation of the handle after an agent was renamed or replaced.
+    const typed = recent.find((comment) => hasExplicitNonDeftyHandleMention(comment.text));
+    const asked = !typed ? [] : await db.select({ userId: agentEmployees.user_id }).from(agentChannelEvents)
+      .innerJoin(agentEmployees, eq(agentEmployees.id, agentChannelEvents.agent_employee_id))
+      .where(and(eq(agentChannelEvents.org_id, params.orgId), eq(agentEmployees.org_id, params.orgId),
+        eq(agentChannelEvents.kind, 'task.commented'), eq(agentChannelEvents.source_id, params.task.id),
+        eq(agentChannelEvents.actor_user_id, typed.userId), gte(agentChannelEvents.created_at, typed.createdAt),
+        sql`${agentChannelEvents.payload}->>'comment_id' = ${typed.id}`,
+        sql`${agentChannelEvents.payload}->>'mentioned_explicitly' = 'true'`));
+    const earlier = recent.reverse().map((comment) => comment === typed
+      ? { ...comment, askedUserIds: asked.map((agent) => agent.userId) } : comment);
+    const target = await commentFollowUserId({
+      orgId: params.orgId, actorUserId: params.actorUserId, text: params.content, earlier, participants: newestFirst,
+    });
+    return target === params.task.assignee_id ? null : target;
   } catch {
     console.error('[dispatch-agent-task] could not tell whether a comment continues with an agent');
     return null;

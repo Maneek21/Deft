@@ -4,8 +4,12 @@
  * a connected agent (employee-thread-follow.ts).
  */
 import { and, eq, inArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { leadingNativeMentions } from '@deft/shared';
 import { orgMembers, users } from '@deft/db/schema';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
+import { peopleViewer } from './people-visibility.js';
+import { personVisibleSql } from './people-visibility-sql.js';
+import { parseMentions } from './mentions.js';
 import { toPlainText } from './plain-text.js';
 
 /**
@@ -13,7 +17,7 @@ import { toPlainText } from './plain-text.js';
  * asking something: where a question was sent, that an agent is at its limit or
  * stopped, that no AI is set up. Known by what the server recorded on them.
  */
-const NOTICE_KINDS = ['system_note', 'defty_provider_unavailable'];
+const NOTICE_KINDS = ['system_note', 'defty_provider_unavailable', 'defty_reply_failed'];
 
 export function isDeftNotice(metadata: unknown): boolean {
   if (!metadata || typeof metadata !== 'object') return false;
@@ -25,22 +29,41 @@ export function isDeftNotice(metadata: unknown): boolean {
 export const isDeftNoticeSql = (metadata: SQLWrapper): SQL => sql`(coalesce(${metadata}->>'kind', '') IN (${sql.join(NOTICE_KINDS.map((kind) => sql`${kind}`), sql`, `)})
   OR ${metadata}->>'defty_notice' IS NOT NULL)`;
 
-/** The name a message opens with ("Kai, can you…", "Hi Kai: …"), in lower case, or null. */
-export function openingName(content: string): string | null {
-  return toPlainText(content).match(/^(?:(?:hey|hi|hello|ok|thanks)\s+)?([^\s,:]+)\s*[:,]/iu)?.[1]?.toLowerCase() ?? null;
+/** Delivery states, including old sent/queued lines, belong in chat only.
+ * Other notices (for example a private explanation about a document) remain readable. */
+export const isConversationMessageSql = (metadata: SQLWrapper): SQL => sql`${metadata}->>'kind' IS DISTINCT FROM 'system_note'`;
+
+export const THREAD_TURN_LIMIT = 50;
+
+/** Stored mentions still identify the addressee when the native picker is off. */
+export function threadMentions(content: string) {
+  const parsed = parseMentions(content);
+  if (process.env.DEFT_NATIVE_MENTIONS_ENABLED === 'true') return parsed;
+  const ids = new Set(parsed.userIds);
+  for (const ref of leadingNativeMentions(content)) if (ref.resource_type === 'person') ids.add(ref.resource_id);
+  return { ...parsed, userIds: [...ids] };
 }
 
-/** Which of the opening names of these messages are people of the workspace, whether or not they wrote in the conversation. */
-export async function peopleNamed(
-  orgId: string,
-  contents: ReadonlyArray<string | null | undefined>,
+const OPENERS = new Set(['no', 'yes', 'so', 'ok', 'okay', 'well', 'wait', 'sure', 'thanks', 'please', 'hey', 'hi', 'hello']);
+
+/** The name a message opens with ("Kai, can you…", "Hi Kai: …"), in lower case, or null. */
+export function openingName(content: string): string | null {
+  const name = toPlainText(content).match(/^(?:(?:hey|hi|hello|ok|thanks)\s+)?([^\s,:]+)\s*[:,]/iu)?.[1]?.toLowerCase();
+  return name && !OPENERS.has(name) ? name : null;
+}
+
+/** Only a visible writer or mention in this conversation can be addressed by first name. */
+export async function participantNames(
+  orgId: string, actorId: string, content: string, participantIds: readonly string[],
   executor: Pick<CoreDatabaseTransaction, 'select'>,
 ): Promise<string[]> {
-  const names = [...new Set(contents.flatMap((content) => openingName(content ?? '') ?? []))];
-  if (names.length === 0) return [];
+  if (!openingName(content)) return [];
+  const ids = [...new Set(participantIds)].filter((id) => id !== actorId);
+  if (!ids.length) return [];
+  const viewer = await peopleViewer(orgId, actorId, executor);
   const people = await executor.select({ name: users.name }).from(orgMembers)
     .innerJoin(users, eq(users.id, orgMembers.user_id))
-    .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), eq(users.kind, 'human'),
-      inArray(sql`lower(split_part(btrim(${users.name}), ' ', 1))`, names)));
+    .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true),
+      inArray(orgMembers.user_id, ids), personVisibleSql(viewer, users.id)));
   return people.flatMap((person) => person.name?.trim().split(/\s+/)[0] || []);
 }

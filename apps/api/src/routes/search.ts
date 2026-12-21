@@ -1,3 +1,4 @@
+import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { Hono } from 'hono';
 import { eq, and, ilike, desc, or, gte, lte, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { db } from '../lib/db.js';
@@ -78,6 +79,7 @@ export async function searchMessagesPage(i: {
   const conditions: any[] = [
     eq(messages.org_id, user.org_id),
     eq(messages.is_deleted, false),
+    isConversationMessageSql(messages.metadata),
     messageSearchMatch(q),
   ];
   if (filters.authorId) conditions.push(eq(messages.user_id, filters.authorId));

@@ -1,4 +1,5 @@
 import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
+import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { logId } from '../lib/log-metadata.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { Hono } from 'hono';
@@ -202,6 +203,7 @@ async function getReplyStats(messageIds: string[]) {
       and(
         inArray(messages.parent_id, messageIds),
         eq(messages.is_deleted, false),
+        isConversationMessageSql(messages.metadata),
       )
     )
     .groupBy(messages.parent_id);
@@ -432,6 +434,7 @@ messageRoutes.get('/:spaceId', async (c) => {
         .where(and(
           inArray(messages.parent_id, msgsWithReplies),
           eq(messages.is_deleted, false),
+          isConversationMessageSql(messages.metadata),
           sql`${messages.created_at} > COALESCE((SELECT ${threadReads.last_read_at} FROM ${threadReads}
             WHERE ${threadReads.parent_message_id} = ${messages.parent_id} AND ${threadReads.user_id} = ${user.id}), 'epoch'::timestamp)`,
         ))

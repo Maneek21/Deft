@@ -1,3 +1,4 @@
+import { postingOnlyColumnSql } from './agent-posting-only.js';
 import { accessHints } from './agent-access-hint.js';
 import type { AgentAccessEmployeeShape } from './agent-access-policy.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
@@ -624,18 +625,18 @@ export async function resolveNativeMentions(ctx: NativeMentionContext, refs: Nat
   };
   let hints = new Map<string, string>();
   if (personIds.length) {
-    type Person = { id: string; agent: Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'> | null };
+    type Person = { id: string; label: string; agent: (Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'> & { name: string }) | null };
     const people = rows<Person>(await db.execute(sql`SELECT u.id, u.name AS label, u.avatar_url, u.kind, u.title AS description,
-        (SELECT jsonb_build_object('created_by', asked_agent.created_by, 'heartbeat_overrides', asked_agent.heartbeat_overrides, 'project_ids', asked_agent.project_ids)
+        (SELECT jsonb_build_object('name', asked_agent.name, 'created_by', asked_agent.created_by, 'heartbeat_overrides', asked_agent.heartbeat_overrides, 'project_ids', asked_agent.project_ids)
           FROM agent_employees asked_agent WHERE u.kind = 'agent' AND asked_agent.user_id = u.id AND asked_agent.org_id = om.org_id
-            AND asked_agent.is_deleted = false LIMIT 1) AS agent
+            AND asked_agent.is_active = true AND asked_agent.is_deleted = false LIMIT 1) AS agent
       FROM users u JOIN org_members om ON om.user_id = u.id
       WHERE om.org_id = ${ctx.orgId} AND om.is_active = true AND u.id = ANY(${sql.param(personIds)}::text[])
         AND ${personVisibleSql(viewer, sql`u.id`)}
         AND (u.kind <> 'agent' OR EXISTS (SELECT 1 FROM agent_employees ae
           WHERE ae.user_id = u.id AND ae.org_id = om.org_id
             AND ae.is_active = true AND (ae.is_deleted = false OR ${canonicalDeftySql})))`));
-    keep('person', people);
+    keep('person', people.map(row => ({ ...row, label: row.agent?.name?.trim() || row.label })));
     // What a person may ask an agent to do; an agent reading a mention asks nobody.
     if (!ctx.employeeId) hints = await accessHints(viewer, people.flatMap(({ id, agent }) => agent ? [{ user_id: id, ...agent }] : []));
   }
@@ -696,12 +697,11 @@ export async function searchNativeMentions(ctx: NativeMentionContext, query: str
   const people = rows<{ id: string }>(await db.execute(sql`SELECT id FROM (
     SELECT u.id, u.kind, u.name, row_number() OVER (PARTITION BY u.kind ORDER BY u.name, u.id) AS ordinal
     FROM users u JOIN org_members om ON om.user_id = u.id
-    WHERE om.org_id = ${ctx.orgId} AND om.is_active = true AND u.name ILIKE ${pattern}
+    WHERE om.org_id = ${ctx.orgId} AND om.is_active = true
       AND ${personVisibleSql(viewer, sql`u.id`)}
-      AND u.kind IN ('human', 'agent')
-      AND (u.kind = 'human' OR EXISTS (SELECT 1 FROM agent_employees ae
+      AND ((u.kind = 'human' AND u.name ILIKE ${pattern}) OR (u.kind = 'agent' AND EXISTS (SELECT 1 FROM agent_employees ae
         WHERE ae.org_id = om.org_id AND ae.user_id = u.id AND ae.is_active = true
-          AND (ae.is_deleted = false OR ${canonicalDeftySql})))
+          AND (ae.is_deleted = false OR ${canonicalDeftySql}) AND (u.name ILIKE ${pattern} OR ae.name ILIKE ${pattern}))))
     ) candidates WHERE ordinal <= 8 ORDER BY kind, name LIMIT 16`));
   const tasks = rows<{ id: string }>(await db.execute(sql`SELECT t.id FROM tasks t
     JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
@@ -722,19 +722,24 @@ export async function searchNativeMentions(ctx: NativeMentionContext, query: str
     ...wiki.map(row => nativeMentionRef('wiki_page', row.id)),
     ...docs.map(row => nativeMentionRef('document', row.id)),
   ])).filter(item => item.state === 'available');
-  const absent = spaceId ? await agentsOutside(ctx, spaceId, people.map(row => row.id)) : new Set<string>();
-  return items.map(item => item.ref.resource_type === 'person' && absent.has(item.ref.resource_id) ? { ...item, not_in_room: true } : item);
+  if (!spaceId) return items;
+  const absent = await agentsOutside(ctx, spaceId, people.map(row => row.id));
+  return items.map(item => {
+    const type = item.ref.resource_type === 'person' && absent.get(item.ref.resource_id);
+    if (!type) return item;
+    return type === 'private' ? { ...item, not_in_room: true } : { ...item, description: 'Not in this conversation' };
+  });
 }
 
 /** Which of `userIds` are connected agents that cannot see the room `spaceId`, asked by a member of it. Everyone sees a public one. */
-async function agentsOutside(ctx: NativeMentionContext, spaceId: string, userIds: string[]): Promise<Set<string>> {
-  if (userIds.length === 0) return new Set();
-  const outside = await db.execute(sql`SELECT ae.user_id FROM agent_employees ae JOIN spaces s ON s.id = ${spaceId} AND s.org_id = ae.org_id
+async function agentsOutside(ctx: NativeMentionContext, spaceId: string, userIds: string[]): Promise<Map<string, string>> {
+  if (userIds.length === 0) return new Map();
+  const outside = await db.execute(sql`SELECT ae.user_id, s.type FROM agent_employees ae JOIN spaces s ON s.id = ${spaceId} AND s.org_id = ae.org_id
     WHERE ae.org_id = ${ctx.orgId} AND ae.user_id = ANY(${sql.param(userIds)}::text[]) AND ae.is_deleted = false AND NOT ${canonicalDeftySql}
-      AND s.type <> 'public'
+      AND s.type <> 'public' AND ae.is_active = true AND NOT ${postingOnlyColumnSql(sql`ae.disabled_tools`)}
       AND EXISTS (SELECT 1 FROM space_members asker WHERE asker.space_id = s.id AND asker.user_id = ${ctx.userId})
       AND NOT EXISTS (SELECT 1 FROM space_members seat WHERE seat.space_id = s.id AND seat.user_id = ae.user_id)`);
-  return new Set(rows<{ user_id: string }>(outside).map(row => row.user_id));
+  return new Map(rows<{ user_id: string; type: string }>(outside).map(row => [row.user_id, row.type]));
 }
 
 /** The documents `userId` can open whose title matches `pattern` (an ILIKE pattern), newest first (drives S3). */
