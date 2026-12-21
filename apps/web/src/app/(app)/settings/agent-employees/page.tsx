@@ -443,28 +443,29 @@ export default function AgentEmployeesPage() {
                     Usage
                   </Link>
                 )}
-                {/* Toggle switch */}
-                <button
-                  type="button"
-                  onClick={(e) => { e.stopPropagation(); handleToggleActive(emp); }}
-                  disabled={togglingId === emp.id}
-                  className="deft-control deft-control-sm flex shrink-0 items-center justify-center"
-                  title={emp.is_active ? 'Pause agent' : 'Resume agent'}
-                  aria-label={emp.is_active ? `Pause ${emp.name}` : `Resume ${emp.name}`}
-                >
-                  <span
-                    className="deft-switch relative block h-5 w-9 rounded-full border"
-                    style={{
-                      background: emp.is_active ? 'var(--accent-fill)' : 'var(--outline)',
-                      borderColor: emp.is_active ? 'var(--primary-container)' : 'var(--input-border)',
-                    }}
+                {!emp.owner_left && (
+                  <button
+                    type="button"
+                    onClick={(e) => { e.stopPropagation(); handleToggleActive(emp); }}
+                    disabled={togglingId === emp.id}
+                    className="deft-control deft-control-sm flex shrink-0 items-center justify-center"
+                    title={emp.is_active ? 'Pause agent' : 'Resume agent'}
+                    aria-label={emp.is_active ? `Pause ${emp.name}` : `Resume ${emp.name}`}
                   >
                     <span
-                      className="deft-switch-thumb absolute h-4 w-4 rounded-full bg-white"
-                      style={{ top: 1, left: 1, transform: emp.is_active ? 'translateX(16px)' : 'translateX(0)' }}
-                    />
-                  </span>
-                </button>
+                      className="deft-switch relative block h-5 w-9 rounded-full border"
+                      style={{
+                        background: emp.is_active ? 'var(--accent-fill)' : 'var(--outline)',
+                        borderColor: emp.is_active ? 'var(--primary-container)' : 'var(--input-border)',
+                      }}
+                    >
+                      <span
+                        className="deft-switch-thumb absolute h-4 w-4 rounded-full bg-white"
+                        style={{ top: 1, left: 1, transform: emp.is_active ? 'translateX(16px)' : 'translateX(0)' }}
+                      />
+                    </span>
+                  </button>
+                )}
 
                 {/* Delete */}
                 {confirmDelete === emp.id ? (

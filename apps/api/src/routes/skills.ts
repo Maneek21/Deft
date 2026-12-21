@@ -357,7 +357,7 @@ skillsRoutes.patch('/:id', async (c) => {
       let employeeIds = await installed(db);
       for (let attempt = 1; ; attempt += 1) {
         try {
-          const managed = await manageAgents({ userId: user.id, orgId: user.org_id }, employeeIds, async (tx) => {
+          const managed = await manageAgents({ userId: user.id, orgId: user.org_id, memberAccess: 'skill' }, employeeIds, async (tx) => {
             const current = await installed(tx);
             if (current.some((employeeId) => !employeeIds.includes(employeeId))) {
               throw new AgentSetGrew([...employeeIds, ...current]);

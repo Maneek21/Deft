@@ -364,7 +364,7 @@ export async function editNoteContentAsPerson(ctx: HumanToolContext, documentId:
   try {
     markdown = jsonToMarkdown(noteContentJson(content));
   } catch {
-    return { ok: false, error: 'The note content isn’t valid', code: 'VALIDATION_ERROR' };
+    return { ok: false, error: 'The note content isnâ€™t valid', code: 'VALIDATION_ERROR' };
   }
   const [first, ...rest] = blockIds;
   const ops = first
@@ -375,7 +375,7 @@ export async function editNoteContentAsPerson(ctx: HumanToolContext, documentId:
   const request = idempotencyKey
     ?? `state:${createHash('sha256').update(`${state.revision}\u0000${state.contentHash}\u0000${content}`).digest('hex')}`;
   const key = mcpDocumentEditRequestKey(ctx.org_id, ['note_update', ctx.user_id, clientOf(ctx), request], input);
-  if (!key) return { ok: false, error: 'The note content isn’t valid', code: 'VALIDATION_ERROR' };
+  if (!key) return { ok: false, error: 'The note content isnâ€™t valid', code: 'VALIDATION_ERROR' };
   const outcome = await runMcpDocumentEditCall({
     orgId: ctx.org_id, askerId: ctx.user_id, input, askerMessageText: null, key, path: personEditPath(),
     executeDirect: executeActionDirect, executeExisting: executeAction,

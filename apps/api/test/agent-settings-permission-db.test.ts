@@ -168,13 +168,16 @@ test('an agent that is or was an admin stays the owner’s alone', options, asyn
 
 test('someone who lost the right between the check and the write is refused', options, async () => {
   const cases: Array<{ label: string; role: Role; body: object; change: string }> = [
+    { label: 'owner demoted while changing an owner-only agent', role: 'owner', body: OWN_FIELDS, change: `role = 'admin'` },
+    { label: 'admin demoted while saving a template', role: 'admin', body: { slug: randomUUID(), name: 'Template', description: 'Test' }, change: `role = 'member'` },
+    { label: 'admin demoted while pausing', role: 'admin', body: {}, change: `role = 'member'` },
     { label: 'creator made a guest', role: 'member', body: OWN_FIELDS, change: `role = 'guest'` },
     { label: 'creator removed', role: 'member', body: OWN_FIELDS, change: 'is_active = false' },
     { label: 'admin demoted', role: 'admin', body: ADMIN_FIELDS, change: `role = 'member'` },
   ];
   for (const { label, role, body, change } of cases) {
     const actor = await person(role);
-    const id = await agent({ createdBy: role === 'admin' ? people.creator.id : actor.id });
+    const id = await agent({ protected: role === 'owner', createdBy: role === 'member' ? actor.id : people.creator.id });
     const before = await stored(id);
     const holder = await sql.connect();
     try {
@@ -182,7 +185,9 @@ test('someone who lost the right between the check and the write is refused', op
       await holder.query('BEGIN');
       await holder.query(`UPDATE org_members SET ${change} WHERE org_id = $1 AND user_id = $2`, [orgId, actor.id]);
       const pid = (await holder.query('SELECT pg_backend_pid() AS pid')).rows[0].pid as number;
-      const pending = patch(actor, id, body);
+      const pending = 'slug' in body ? call(actor, 'POST', `/api/agent-employees/${id}/save-as-template`, body)
+        : Object.keys(body).length === 0 ? call(actor, 'POST', `/api/agent-employees/${id}/pause`, body)
+          : patch(actor, id, body);
       const settled = pending.then(() => true);
       for (let i = 0; i < 100; i++) {
         const waiting = await sql.query('SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [pid]);

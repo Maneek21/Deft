@@ -1,5 +1,5 @@
 /**
- * thread_fetch MCP tool — Phase 3 read-only conversation history fetch.
+ * thread_fetch MCP tool â€” Phase 3 read-only conversation history fetch.
  *
  * Given a parent message id, returns the parent + its replies in chronological
  * order. The employee uses this to get context before replying in a thread.
@@ -152,7 +152,7 @@ export async function threadFetch(
   }
 }
 
-// ─── fetch_unread ────────────────────────────────────────────────────────────
+// â”€â”€â”€ fetch_unread â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export type FetchUnreadArgs = {
   caller_employee_slug: string;
@@ -161,7 +161,7 @@ export type FetchUnreadArgs = {
 };
 
 /**
- * Phase 3 of agent-chat unification — unified inbox tool.
+ * Phase 3 of agent-chat unification â€” unified inbox tool.
  *
  * Returns:
  *   unread_messages: messages newer than caller's last_read_at in spaces they
@@ -188,7 +188,7 @@ export async function fetchUnread(
       .limit(1);
 
     if (!emp?.user_id) {
-      return errorResult('fetch_unread: employee has no shadow user — cannot resolve space membership');
+      return errorResult('fetch_unread: employee has no shadow user â€” cannot resolve space membership');
     }
 
     const shadowUserId = emp.user_id;

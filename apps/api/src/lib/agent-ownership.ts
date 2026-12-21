@@ -1,6 +1,6 @@
 /**
  * An agent answers to the person who owns it (`created_by`). When that person
- * leaves the workspace, removed or deactivated, the agents they own are paused
+ * leaves the workspace or becomes a guest, the agents they own are paused
  * and every key ends, with the keys they made for other people's agents.
  * Coming back revives nothing. An owner or admin may take such an agent over;
  * it stays paused, with no key, until they resume it and make a new one.
@@ -9,12 +9,20 @@
  * An agent whose owner left before this rule keeps running; the agents list
  * and its access page say that its owner has left.
  */
-import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, ne, not, or, sql } from 'drizzle-orm';
 import {
-  agentChannelConnections, agentChannelTokens, agentEmployees, agentWebhooks, apiKeys, mcpTokens, orgMembers, spaceMembers, spaces, users,
+  agentChannelConnections, agentChannelEvents, agentChannelTokens, agentEmployees, agentWebhooks, apiKeys, mcpTokens, orgMembers, spaceMembers, spaces, users,
+  agentMemory, notes, projects, taskAssignees, tasks, taskWatchers, wikiPages,
 } from '@deft/db/schema';
+import { docFolderLinks, documentShares, driveMembers, drives } from '@deft/db/documents';
+import { visibleDriveCondition, visibleDriveIdSql, visibleDocumentIdSql } from './document-access.js';
+import { endDriveAccessOnDepartureInTx } from './drives.js';
+import { lockMembership, recordMembershipChange, recordPrivilege } from './membership-guard.js';
+import { visibleTaskSql } from './task-visibility.js';
 import { db } from './db.js';
-import { manageAgent, refuseAgentManagement, type AgentManagementResult, type AgentManagementTx, type ManagementActor } from './agent-management.js';
+import { eligibleAgentOwner } from './agent-access-policy.js';
+import { buildTaskAssignmentRevisionMetadataSql } from './task-assignment-revision.js';
+import { ownerOnlyAgentUsers, manageAgent, refuseAgentManagement, type AgentManagementResult, type AgentManagementTx, type ManagementActor } from './agent-management.js';
 import { logAuditEvent } from './audit.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { accessLossInTx, type PendingAccessLoss } from './document-access-change.js';
@@ -33,6 +41,13 @@ const agentsEndingWith = (orgId: string, memberId: string) => and(
  */
 async function stopAgentsInTx(tx: AgentManagementTx, orgId: string, employeeIds: string[], at: Date): Promise<void> {
   if (employeeIds.length === 0) return;
+  // As in access settings, take the agent accounts first, then claimed
+  // requests by id before changing the employee row an acknowledgement writes.
+  await tx.select({ id: agentChannelEvents.id }).from(agentChannelEvents).where(and(
+    eq(agentChannelEvents.org_id, orgId), inArray(agentChannelEvents.agent_employee_id, employeeIds),
+    inArray(agentChannelEvents.status, ['pending', 'delivered', 'acknowledged', 'running', 'approval_pending']),
+    isNotNull(agentChannelEvents.claim_token),
+  )).orderBy(agentChannelEvents.id).for('update');
   await tx.update(mcpTokens).set({ revoked_at: at, updated_at: at })
     .where(and(eq(mcpTokens.org_id, orgId), inArray(mcpTokens.agent_employee_id, employeeIds), isNull(mcpTokens.revoked_at)));
   await tx.update(apiKeys).set({ is_active: false, updated_at: at })
@@ -49,19 +64,12 @@ async function stopAgentsInTx(tx: AgentManagementTx, orgId: string, employeeIds:
 
 /**
  * Part of ending a person's access (`endWorkspaceAccess`, routes/members.ts),
- * in its transaction. Returns the document access the agents lost, to finish
- * after the commit.
+ * in its transaction. Returns the accounts whose document access must be
+ * rechecked after the requests and proposals have been locked.
  */
-export async function endAgentsOfDepartedInTx(tx: AgentManagementTx, orgId: string, memberId: string, at: Date): Promise<PendingAccessLoss[]> {
-  // The keys they made for other people's agents. Their API keys, whatever the agent, end with them already.
-  await tx.update(mcpTokens).set({ revoked_at: at, updated_at: at })
-    .where(and(eq(mcpTokens.org_id, orgId), eq(mcpTokens.created_by, memberId), isNotNull(mcpTokens.agent_employee_id), isNull(mcpTokens.revoked_at)));
-  await tx.update(agentChannelTokens).set({ is_active: false, revoked_at: at })
-    .where(and(eq(agentChannelTokens.org_id, orgId), eq(agentChannelTokens.created_by, memberId), eq(agentChannelTokens.is_active, true)));
-
+export async function endAgentsOfDepartedInTx(tx: AgentManagementTx, orgId: string, memberId: string, at: Date, guest = false): Promise<string[]> {
   const agents = await tx.select({ id: agentEmployees.id, user_id: agentEmployees.user_id }).from(agentEmployees)
-    .where(agentsEndingWith(orgId, memberId)).orderBy(agentEmployees.user_id, agentEmployees.id);
-  if (agents.length === 0) return [];
+    .where(and(agentsEndingWith(orgId, memberId), guest ? ne(agentEmployees.user_id, memberId) : undefined)).orderBy(agentEmployees.user_id, agentEmployees.id);
   // The locks `manageAgent` takes, in its order, so a key being made or an
   // agent being resumed right now is over before this, or comes after it.
   const accounts = [...new Set(agents.map((agent) => agent.user_id))].filter((id) => id !== memberId);
@@ -70,9 +78,31 @@ export async function endAgentsOfDepartedInTx(tx: AgentManagementTx, orgId: stri
     await tx.select({ id: orgMembers.id }).from(orgMembers)
       .where(and(eq(orgMembers.org_id, orgId), inArray(orgMembers.user_id, accounts))).orderBy(orgMembers.user_id).for('no key update');
   }
+  // The keys they made for other people's agents.
+  await tx.update(mcpTokens).set({ revoked_at: at, updated_at: at })
+    .where(and(eq(mcpTokens.org_id, orgId), eq(mcpTokens.created_by, memberId), isNotNull(mcpTokens.agent_employee_id), isNull(mcpTokens.revoked_at)));
+  await tx.update(agentChannelTokens).set({ is_active: false, revoked_at: at })
+    .where(and(eq(agentChannelTokens.org_id, orgId), eq(agentChannelTokens.created_by, memberId), eq(agentChannelTokens.is_active, true)));
+
+  await tx.update(agentWebhooks).set({ enabled: false, updated_at: at })
+    .where(and(eq(agentWebhooks.org_id, orgId), eq(agentWebhooks.created_by, memberId), eq(agentWebhooks.enabled, true)));
+  // On removal all their API keys end. A guest loses only their agent keys.
+  if (guest) await tx.update(apiKeys).set({ is_active: false, updated_at: at })
+    .where(and(eq(apiKeys.org_id, orgId), eq(apiKeys.created_by, memberId), isNotNull(apiKeys.agent_employee_id), eq(apiKeys.is_active, true)));
   await stopAgentsInTx(tx, orgId, agents.map((agent) => agent.id), at);
-  // A paused agent opens no document (lib/document-access.ts), as in POST /:id/pause.
-  return accounts.length > 0 ? [await accessLossInTx(tx, { orgId, userIds: accounts })] : [];
+  if (accounts.length === 0) return [];
+  // A shared account follows the employee it points at. Keep a surviving
+  // clone's document access live even before the other agent is taken over.
+  const siblings = await tx.select({ userId: agentEmployees.user_id, id: agentEmployees.id }).from(agentEmployees)
+    .where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployees.user_id, accounts),
+      eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false)))
+    .orderBy(agentEmployees.created_at, agentEmployees.id);
+  const stopping = agents.map(agent => agent.id);
+  for (const sibling of siblings) {
+    await tx.update(users).set({ agent_employee_id: sibling.id })
+      .where(and(eq(users.id, sibling.userId), inArray(users.agent_employee_id, stopping)));
+  }
+  return accounts.filter(id => !siblings.some(sibling => sibling.userId === id));
 }
 
 /**
@@ -81,7 +111,7 @@ export async function endAgentsOfDepartedInTx(tx: AgentManagementTx, orgId: stri
  * and on the agent's own row, with one hash; it is counted once.
  */
 export async function previewDepartureOfAgents(orgId: string, memberId: string) {
-  const agents = await db.select({ id: agentEmployees.id, name: agentEmployees.name }).from(agentEmployees)
+  const agents = await db.select({ id: agentEmployees.id, name: agentEmployees.name, userId: agentEmployees.user_id }).from(agentEmployees)
     .where(and(agentsEndingWith(orgId, memberId), eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false), ne(agentEmployees.user_id, memberId)))
     .orderBy(agentEmployees.name, agentEmployees.id);
   const theirs = db.select({ id: agentEmployees.id }).from(agentEmployees).where(agentsEndingWith(orgId, memberId));
@@ -105,7 +135,11 @@ export async function previewDepartureOfAgents(orgId: string, memberId: string) 
       sql`not exists (select 1 from ${apiKeys} where ${apiKeys.org_id} = ${agentEmployees.org_id} and ${apiKeys.key_hash} = ${agentEmployees.mcp_token_hash})`)),
   ]);
   const count = (rows: Array<{ total: number }>) => Number(rows[0]?.total ?? 0);
-  return { agents, mcpTokens: count(mcp) + count(older), apiKeys: count(api), channelKeys: count(channel) };
+  const protectedUsers = agents.length ? await ownerOnlyAgentUsers(orgId) : new Set<string>();
+  return {
+    agents: agents.map(({ userId, ...agent }) => ({ ...agent, owner_only: protectedUsers.has(userId) })),
+    mcpTokens: count(mcp) + count(older), apiKeys: count(api), channelKeys: count(channel),
+  };
 }
 
 /** Of these agents, the ones whose owner is no longer an active member. */
@@ -113,9 +147,135 @@ export async function agentsWhoseOwnerLeft(orgId: string, agents: ReadonlyArray<
   const owned = agents.filter((agent) => agent.runtime_kind !== DEFTY_SYSTEM_RUNTIME_KIND);
   if (owned.length === 0) return new Set();
   const here = new Set((await db.select({ user_id: orgMembers.user_id }).from(orgMembers).where(and(
-    eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), inArray(orgMembers.user_id, [...new Set(owned.map((agent) => agent.created_by))]),
+    eligibleAgentOwner(orgId), inArray(orgMembers.user_id, [...new Set(owned.map((agent) => agent.created_by))]),
   ))).map((row) => row.user_id));
   return new Set(owned.filter((agent) => !here.has(agent.created_by)).map((agent) => agent.id));
+}
+
+/**
+ * A task's author and project lead can always read it. When that would
+ * reveal a restricted task, keep the historical account on it and give the
+ * employee a fresh one, just as for a clone sharing another agent's account.
+ * Other agents and historical authorship stay intact.
+ */
+async function takeOverAccount(
+  tx: AgentManagementTx, actor: ManagementActor, agent: typeof agentEmployees.$inferSelect, protectedAgent: boolean,
+) {
+  const { orgId, userId: ownerId } = actor;
+  const oldId = agent.user_id;
+  const [sibling] = await tx.select({ id: agentEmployees.id }).from(agentEmployees).where(and(
+    eq(agentEmployees.org_id, orgId), eq(agentEmployees.user_id, oldId), ne(agentEmployees.id, agent.id), eq(agentEmployees.is_deleted, false),
+  )).orderBy(desc(agentEmployees.is_active), agentEmployees.created_at, agentEmployees.id).limit(1);
+  const restricted = and(eq(tasks.org_id, orgId), sql`${tasks.metadata}->>'visibility' = 'restricted'`);
+  const hidden = and(restricted, not(visibleTaskSql(ownerId)));
+  const [historical] = await tx.select({ id: tasks.id }).from(tasks)
+    .innerJoin(projects, and(eq(projects.id, tasks.project_id), eq(projects.org_id, orgId)))
+    .where(and(hidden, or(eq(tasks.created_by, oldId), eq(projects.lead_id, oldId)))).limit(1);
+  let userId = oldId;
+  if (sibling || historical) {
+    const [original] = await tx.select({ role: orgMembers.role, is_active: orgMembers.is_active }).from(orgMembers)
+      .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, oldId)));
+    const [account] = await tx.insert(users).values({
+      name: agent.name, kind: 'agent', is_agent: true, email_verified: true, agent_employee_id: agent.id,
+      avatar_url: agent.avatar_url, title: agent.job_title,
+    }).returning({ id: users.id });
+    userId = account!.id;
+    await tx.insert(orgMembers).values({ org_id: orgId, user_id: userId, role: original?.role ?? 'member', is_active: original?.is_active ?? false });
+    if (protectedAgent) await recordPrivilege(tx, { orgId, userId, generation: 0 });
+    await tx.update(users).set({ agent_employee_id: sibling?.id ?? null })
+      .where(and(eq(users.id, oldId), eq(users.agent_employee_id, agent.id)));
+    if (!sibling) {
+      const locked = await lockMembership(tx, { orgId, targetUserId: oldId });
+      await recordMembershipChange(tx, { orgId, targetUserId: oldId, locked, change: { isActive: false } });
+      await tx.update(orgMembers).set({ is_active: false }).where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, oldId)));
+    }
+  }
+
+  const rooms = await tx.select({
+    id: spaces.id,
+    type: spaces.type,
+    shared: sql<boolean>`exists (
+      select 1 from space_members seat where seat.space_id = ${spaces.id} and seat.user_id = ${ownerId})`,
+  }).from(spaceMembers).innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
+    .where(and(eq(spaces.org_id, orgId), eq(spaceMembers.user_id, oldId)));
+  const drivesHeld = and(eq(driveMembers.org_id, orgId), eq(driveMembers.principal_type, 'user'), eq(driveMembers.principal_id, oldId));
+  const sharesHeld = and(eq(documentShares.org_id, orgId), eq(documentShares.principal_type, 'user'), eq(documentShares.principal_id, oldId));
+  const driveAllowed = visibleDriveIdSql(ownerId, orgId, sql`${driveMembers.drive_id}`);
+  const shareAllowed = visibleDocumentIdSql(ownerId, orgId, sql`${documentShares.document_id}`);
+  // A public room can give its members a private drive, document or
+  // folder. Keep an unshared seat only when it gives no such extra access.
+  const publicIds = rooms.filter(room => !room.shared && room.type === 'public').map(room => room.id);
+  const leave = new Set(rooms.filter(room => !room.shared && room.type !== 'public').map(room => room.id));
+  if (publicIds.length) {
+    const grants = [
+      ...await tx.select({ room: driveMembers.principal_id }).from(driveMembers).where(and(
+        eq(driveMembers.org_id, orgId), eq(driveMembers.principal_type, 'space'), inArray(driveMembers.principal_id, publicIds), not(driveAllowed))),
+      ...await tx.select({ room: documentShares.principal_id }).from(documentShares).where(and(
+        eq(documentShares.org_id, orgId), eq(documentShares.principal_type, 'space'), inArray(documentShares.principal_id, publicIds), not(shareAllowed))),
+      ...await tx.select({ room: docFolderLinks.principal_id }).from(docFolderLinks).where(and(
+        eq(docFolderLinks.org_id, orgId), inArray(docFolderLinks.principal_id, publicIds),
+        not(visibleDriveIdSql(ownerId, orgId, sql`${docFolderLinks.drive_id}`)))),
+    ];
+    for (const grant of grants) leave.add(grant.room);
+  }
+  const left = [...leave];
+  const keep = rooms.map(room => room.id).filter(id => !leave.has(id));
+  if (userId !== oldId) {
+    if (keep.length) await tx.insert(spaceMembers).values(keep.map(space_id => ({ space_id, user_id: userId })));
+    const memberships = await tx.select({ drive_id: driveMembers.drive_id, role: driveMembers.role }).from(driveMembers)
+      .where(and(drivesHeld, driveAllowed));
+    const shares = await tx.select({ document_id: documentShares.document_id, role: documentShares.role }).from(documentShares)
+      .where(and(sharesHeld, shareAllowed));
+    if (memberships.length) await tx.insert(driveMembers).values(memberships.map(row => ({
+      ...row, org_id: orgId, principal_id: userId, principal_type: 'user' as const, added_by: ownerId,
+    })));
+    if (shares.length) await tx.insert(documentShares).values(shares.map(row => ({
+      ...row, org_id: orgId, principal_id: userId, principal_type: 'user' as const, shared_by: ownerId,
+    })));
+    // Preserve the overlap, including visibility formerly derived from
+    // authorship or leading the project, without changing the other clone.
+    await tx.update(tasks).set({
+      metadata: sql`jsonb_set(${tasks.metadata}, '{visible_user_ids}', coalesce(${tasks.metadata}->'visible_user_ids', '[]'::jsonb) || to_jsonb(${userId}::text))`,
+    }).where(and(restricted, visibleTaskSql(ownerId), visibleTaskSql(oldId)));
+    if (!sibling) {
+      const allowed = tx.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.org_id, orgId), visibleTaskSql(ownerId)));
+      await tx.update(tasks).set({ assignee_id: userId, metadata: buildTaskAssignmentRevisionMetadataSql(crypto.randomUUID()), updated_at: new Date() }).where(and(eq(tasks.org_id, orgId), eq(tasks.assignee_id, oldId), visibleTaskSql(ownerId)));
+      await tx.update(taskAssignees).set({ user_id: userId }).where(and(eq(taskAssignees.user_id, oldId), inArray(taskAssignees.task_id, allowed)));
+      await tx.update(taskWatchers).set({ user_id: userId }).where(and(eq(taskWatchers.user_id, oldId), inArray(taskWatchers.task_id, allowed)));
+    }
+  } else {
+    if (left.length) await tx.delete(spaceMembers).where(and(eq(spaceMembers.user_id, oldId), inArray(spaceMembers.space_id, left)));
+    await tx.delete(documentShares).where(and(sharesHeld, not(shareAllowed)));
+    await tx.delete(driveMembers).where(and(drivesHeld, not(driveAllowed)));
+    const denied = tx.select({ id: tasks.id }).from(tasks).where(hidden);
+    await tx.delete(taskAssignees).where(and(eq(taskAssignees.user_id, oldId), inArray(taskAssignees.task_id, denied)));
+    await tx.delete(taskWatchers).where(and(eq(taskWatchers.user_id, oldId), inArray(taskWatchers.task_id, denied)));
+    await tx.update(tasks).set({ assignee_id: null, metadata: buildTaskAssignmentRevisionMetadataSql(crypto.randomUUID()), updated_at: new Date() }).where(and(hidden, eq(tasks.assignee_id, oldId)));
+    await tx.update(tasks).set({
+      metadata: sql`jsonb_set(${tasks.metadata}, '{visible_user_ids}', (${tasks.metadata}->'visible_user_ids') - ${oldId}::text)`,
+    }).where(and(hidden, sql`(${tasks.metadata}->'visible_user_ids') ? ${oldId}`));
+    await tx.update(notes).set({ is_deleted: true }).where(and(eq(notes.org_id, orgId), eq(notes.user_id, oldId), eq(notes.visibility, 'private')));
+    await tx.update(agentMemory).set({ scope: 'archived' }).where(and(
+      eq(agentMemory.org_id, orgId), eq(agentMemory.user_id, oldId), inArray(agentMemory.scope, ['user', 'conversation']),
+    ));
+  }
+  // Employee memory is keyed by employee, even for a shared account.
+  await tx.update(wikiPages).set({ is_deleted: true, updated_at: new Date() }).where(and(
+    eq(wikiPages.org_id, orgId), eq(wikiPages.scope, 'user'),
+    or(and(eq(wikiPages.agent_employee_id, agent.id), isNull(wikiPages.user_id)),
+      !sibling ? eq(wikiPages.user_id, oldId) : undefined),
+  ));
+  const documentLosses: PendingAccessLoss[] = [];
+  if (!sibling) {
+    for (const spaceId of left) documentLosses.push(await accessLossInTx(tx, { orgId, spaceId, userIds: [oldId] }));
+    const [personal] = await tx.select({ id: drives.id }).from(drives).where(and(
+      eq(drives.org_id, orgId), eq(drives.owner_user_id, oldId), eq(drives.kind, 'personal'), isNull(drives.frozen_at),
+      eq(drives.is_deleted, false), not(visibleDriveCondition(ownerId, orgId)),
+    ));
+    if (personal) documentLosses.push(...await endDriveAccessOnDepartureInTx(tx, orgId, oldId));
+    else documentLosses.push(await accessLossInTx(tx, { orgId, userIds: [oldId] }));
+  }
+  return { userId, left, documentLosses };
 }
 
 export type TakeOverResult = { taken: false } | { taken: true; name: string; roomsLeft: number; documentLosses: PendingAccessLoss[] };
@@ -129,35 +289,26 @@ export type TakeOverResult = { taken: false } | { taken: true; name: string; roo
  * which also answers the second of two admins doing this at once.
  */
 export async function takeOverAgent(actor: ManagementActor, employeeId: string): Promise<AgentManagementResult<TakeOverResult>> {
-  return manageAgent(actor, employeeId, async (tx): Promise<TakeOverResult> => {
-    const [agent] = await tx.select({ name: agentEmployees.name, user_id: agentEmployees.user_id, owner_id: agentEmployees.created_by, is_active: agentEmployees.is_active })
+  return manageAgent(actor, employeeId, async (tx, managed): Promise<TakeOverResult> => {
+    const [agent] = await tx.select()
       .from(agentEmployees)
       .where(and(
         eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, actor.orgId), eq(agentEmployees.is_deleted, false),
         ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND),
       )).limit(1);
     if (!agent) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
-    const [owner] = await tx.select({ id: orgMembers.id }).from(orgMembers)
-      .where(and(eq(orgMembers.org_id, actor.orgId), eq(orgMembers.user_id, agent.owner_id), eq(orgMembers.is_active, true))).limit(1);
-    if (owner) return { taken: false };
+    if (!managed.ownerLeft) return { taken: false };
 
     const at = new Date();
     await stopAgentsInTx(tx, actor.orgId, [employeeId], at);
-    await tx.update(agentEmployees).set({ created_by: actor.userId, updated_at: at }).where(eq(agentEmployees.id, employeeId));
-    const left = await tx.delete(spaceMembers).where(and(
-      eq(spaceMembers.user_id, agent.user_id),
-      inArray(spaceMembers.space_id, tx.select({ id: spaces.id }).from(spaces).where(and(
-        eq(spaces.org_id, actor.orgId), ne(spaces.type, 'public'),
-        sql`not exists (select 1 from space_members new_owner_seat where new_owner_seat.space_id = ${spaces.id} and new_owner_seat.user_id = ${actor.userId})`,
-      ))),
-    )).returning({ space_id: spaceMembers.space_id });
-    // What those rooms had given the agent leaves with them (lib/document-access-change.ts), and so does a paused agent's own access.
-    const documentLosses: PendingAccessLoss[] = [];
-    for (const { space_id } of left) documentLosses.push(await accessLossInTx(tx, { orgId: actor.orgId, spaceId: space_id, userIds: [agent.user_id] }));
-    documentLosses.push(await accessLossInTx(tx, { orgId: actor.orgId, userIds: [agent.user_id] }));
+    const { userId, left, documentLosses } = await takeOverAccount(tx, actor, agent, managed.protected);
+    await tx.update(agentEmployees).set({
+      created_by: actor.userId, user_id: userId, updated_at: at,
+      space_ids: agent.space_ids?.filter(id => !left.includes(id)) ?? null,
+    }).where(and(eq(agentEmployees.org_id, actor.orgId), eq(agentEmployees.id, employeeId)));
     await logAuditEvent({
       orgId: actor.orgId, actorType: 'user', actorId: actor.userId, action: 'agent_employee.take_over', entityType: 'agent_employee', entityId: employeeId,
-      beforeState: { owner_user_id: agent.owner_id, is_active: agent.is_active },
+      beforeState: { owner_user_id: agent.created_by, is_active: agent.is_active },
       afterState: { owner_user_id: actor.userId, is_active: false },
       metadata: { rooms_left: left.length },
     }, tx);

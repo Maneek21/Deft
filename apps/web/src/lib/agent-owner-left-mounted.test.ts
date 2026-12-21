@@ -109,9 +109,12 @@ test('the agents list says that an agent’s owner has left, with Take over and 
     assert.equal(await tab.getByRole('button', { name: 'Pause Robin now' }).count(), 1);
     assert.equal(await tab.getByRole('button', { name: 'Pause Elder now' }).count(), 0, 'already paused');
 
+    assert.equal(await tab.getByRole('button', { name: 'Resume Elder' }).count(), 0);
+    assert.equal(await tab.getByRole('button', { name: 'Pause Robin', exact: true }).count(), 0);
     // One press only asks; the second does it, and an error stays readable.
     await tab.getByRole('button', { name: 'Take over Robin' }).click();
     assert.match(await notice('robin').textContent(), /You become Robin’s owner\. It is paused, its keys stop working/);
+    assert.match(await notice('robin').textContent(), /private notes/);
     assert.equal(calls.length, 0);
     await notice('robin').getByRole('button', { name: 'Take over Robin' }).click();
     await notice('robin').getByRole('alert').waitFor();
@@ -121,9 +124,10 @@ test('the agents list says that an agent’s owner has left, with Take over and 
     assert.equal(await tab.getByRole('button', { name: 'Resume Robin' }).count(), 1, 'the list shows it paused');
     await tab.close();
 
-    // Someone who may not manage it reads the line and nothing else.
+    // A member does not see the notice, even with an old server.
     const member = await mount(browser, page, 'member', {}, ({ path: at }) => (at === '/api/agent-employees' ? [agent('robin', 'Robin', { owner_left: true, management: { owner_only: false, can_manage: false } })] : undefined));
-    await member.tab.getByText('Its owner has left').waitFor();
+    await member.tab.getByText('Robin', { exact: true }).first().waitFor();
+    assert.equal(await member.tab.locator('[data-owner-left]').count(), 0);
     assert.equal(await member.tab.locator('[data-owner-left] button').count(), 0);
   } finally {
     await browser.close();
@@ -171,6 +175,47 @@ test('the access page says it too, pauses the agent, and says how many waiting r
   }
 });
 
+test('a developer or webhook page offers takeover in place of new keys and webhooks', async () => {
+  const browser = await launch();
+  try {
+    for (const section of ['developer', 'webhooks']) {
+      const page = await bundle(`src/app/(app)/settings/agent-employees/[id]/${section}/page.tsx`);
+      const employee = agent('robin', 'Robin', { owner_left: true, is_active: false });
+      const { tab } = await mount(browser, page, 'admin', { id: 'robin' }, ({ path: at }) => {
+        if (at.endsWith('/developer')) return { employee, management: employee.management, channel: { recovery: {} } };
+        if (at.endsWith('/robin')) return employee;
+        return { webhooks: [] };
+      });
+      await tab.getByRole('button', { name: 'Take over Robin' }).waitFor();
+      assert.equal(await tab.getByRole('button', { name: /key|generate|create webhook/i }).count(), 0);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('an inactive API key points to takeover instead of offering to turn it on', async () => {
+  const page = await bundle('src/app/(app)/settings/api-access/page.tsx');
+  const browser = await launch();
+  try {
+    const employee = agent('robin', 'Robin', { owner_left: true, is_active: false });
+    const { tab } = await mount(browser, page, 'admin', {}, ({ path: at }) => {
+      if (at === '/api/agent-employees') return [employee];
+      if (at === '/api/api-keys') return [{
+        id: 'key', name: 'Reports', key_prefix: 'reports', agent_employee_id: employee.id, management: employee.management,
+        permissions: ['read:tasks'], is_active: false, request_count: 0, created_at: '2026-11-01T00:00:00Z',
+      }];
+      return undefined;
+    });
+    await tab.getByText('Reports', { exact: true }).first().waitFor();
+    assert.equal(await tab.getByRole('switch').count(), 0);
+    assert.equal(await tab.getByRole('link', { name: 'Take over' }).getAttribute('href'), '/settings/agent-employees/robin/access');
+  } finally {
+    await browser.close();
+  }
+});
+
 test('removing a person names the agents that stop and counts every key that ends', async () => {
   const page = await bundle('src/app/(app)/settings/members/page.tsx');
   const browser = await launch();
@@ -183,17 +228,17 @@ test('removing a person names the agents that stop and counts every key that end
     });
     const people = [member('viewer', 'Viewer', 'owner'), member('leaver', 'Lena Leaver', 'member')];
     const zero = { spaces: 0, teams: 0, groups: 0, primary_open_tasks: 0, secondary_task_assignments: 0, led_projects: 0, led_teams: 0, active_oauth_grants: 0 };
-    let agents = [{ id: 'elder', name: 'Elder' }, { id: 'robin', name: 'Robin' }];
+    let agents = [{ id: 'elder', name: 'Elder', owner_only: true }, { id: 'robin', name: 'Robin', owner_only: false }];
     const keys = { active_mcp_tokens: 3, active_api_keys: 1, active_channel_keys: 2 };
-    for (const [names, text] of [[agents, 'Their agents stop: Elder and Robin. You can take them over from the agents list.'], [agents.slice(1), 'Their agent stops: Robin. You can take it over from the agents list.'], [[], null]] as const) {
+    for (const [names, text] of [[agents, 'Robin will pause. You can take it over from the agents list. Elder will pause. Only the workspace owner can take it over.'], [agents.slice(1), 'Robin will pause. You can take it over from the agents list.'], [[], null]] as const) {
       agents = [...names];
-      const { tab } = await mount(browser, page, 'owner', {}, ({ path: at }) => {
-        if (at === '/api/members/directory') return { members: people, invites: [], summary: { active: 2, pending: 0, inactive: 0, agents: 0 } };
+      const { tab, calls } = await mount(browser, page, 'admin', {}, ({ path: at }) => {
+        if (at === '/api/members/directory') return { members: people, invites: [{ id: 'invite', status: 'pending', user_id: 'leaver', email: 'leaver@example.test', role: 'member' }], summary: { active: 2, pending: 0, inactive: 0, agents: 0 } };
         if (at === '/api/members/seats') return { hosted: false };
         if (at === '/api/members/leaver/offboarding-preview') {
           return {
             personal_drive_with_documents: false, cannot_hold_drive_ids: [],
-            revoke_now: { spaces: [], hidden_spaces: {}, teams: [], groups: [], secondary_task_assignments: 0, agents, ...keys, active_oauth_grants: 0 },
+            revoke_now: { spaces: [], hidden_spaces: {}, teams: [], groups: [], secondary_task_assignments: 0, agents, ...keys, ...(agents.length === 1 ? { active_mcp_tokens: 0, active_channel_keys: 0 } : {}), active_oauth_grants: 0 },
             needs_reassignment: { primary_open_tasks: [], hidden_primary_open_tasks: 0, led_projects: [], led_teams: [] },
             counts: { ...zero, ...keys },
           };
@@ -203,8 +248,21 @@ test('removing a person names the agents that stop and counts every key that end
         return undefined;
       });
       await tab.getByRole('button', { name: /Lena Leaver/ }).first().click();
+      if (agents.length === 2) {
+        await tab.getByRole('button', { name: 'Member', exact: true }).click();
+        await tab.getByRole('button', { name: 'Guest', exact: true }).click();
+        const prompt = tab.getByRole('dialog');
+        await prompt.getByText(/Only the workspace owner can take it over/).waitFor();
+        assert.match(await prompt.textContent(), /Robin/);
+        await prompt.getByRole('button', { name: 'Cancel' }).click();
+        await tab.getByRole('button', { name: 'Revoke', exact: true }).click();
+        await prompt.getByText(/Robin/).waitFor();
+        assert.match(await prompt.textContent(), /Elder/);
+        await prompt.getByRole('button', { name: 'Cancel' }).click();
+        assert.equal(calls.length, 0);
+      }
       await tab.getByRole('button', { name: 'Remove', exact: true }).click();
-      await tab.getByText(/Also revokes 6 key\(s\)/).waitFor();
+      await tab.getByText(agents.length === 1 ? /Also revokes 1 key,/ : /Also revokes 6 keys,/).waitFor();
       const line = tab.getByTestId('offboarding-agents');
       assert.equal(await line.count() > 0 ? (await line.textContent()).trim() : null, text);
       await tab.close();

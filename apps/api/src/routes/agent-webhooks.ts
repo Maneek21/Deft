@@ -91,7 +91,7 @@ agentWebhookRoutes.post('/', async (c) => {
 
     // A webhook can wake the agent: creating one manages the agent
     // (lib/agent-management.ts), which also checks it is in this org.
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, parsed.data.agent_employee_id, (tx, agent) => tx
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: true }, parsed.data.agent_employee_id, (tx, agent) => tx
       .insert(agentWebhooks)
       .values({
         id,
@@ -174,7 +174,7 @@ agentWebhookRoutes.delete('/:id', async (c) => {
       .where(and(eq(agentWebhooks.id, id), eq(agentWebhooks.org_id, user.org_id))).limit(1);
     if (!hook) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
     // Revoking an agent's webhook manages the agent (lib/agent-management.ts).
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, hook.agent_employee_id, (tx) => tx
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, hook.agent_employee_id, (tx) => tx
       .delete(agentWebhooks)
       .where(and(eq(agentWebhooks.id, id), eq(agentWebhooks.org_id, user.org_id), eq(agentWebhooks.agent_employee_id, hook.agent_employee_id)))
       .returning({ id: agentWebhooks.id }));

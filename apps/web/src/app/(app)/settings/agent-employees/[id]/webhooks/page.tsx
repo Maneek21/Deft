@@ -10,6 +10,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import ConfirmDialog from '@/components/confirm-dialog';
+import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { Copy, Loader2, Plus, Trash2, Webhook, AlertCircle } from 'lucide-react';
 
@@ -39,8 +40,8 @@ export default function WebhooksPage() {
   const [loadFailed, setLoadFailed] = useState(false);
   const [webhookToRevoke, setWebhookToRevoke] = useState<Webhook | null>(null);
   // An agent that is or was an owner or admin: only the owner adds or revokes its webhooks.
-  const [management, setManagement] = useState<AgentManagement | null>(null);
-  const locked = !canManageAgent(management);
+  const [agent, setAgent] = useState<{ id: string; name: string; is_active: boolean; owner_left?: boolean; management?: AgentManagement } | null>(null);
+  const locked = !canManageAgent(agent?.management);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -51,7 +52,7 @@ export default function WebhooksPage() {
         api.fetch(`/api/agent-webhooks?employee_id=${employeeId}`),
         api.fetch(`/api/agent-employees/${employeeId}`),
       ]);
-      if (agentRes.ok) setManagement(((await agentRes.json()) as { management?: AgentManagement }).management ?? null);
+      if (agentRes.ok) setAgent(await agentRes.json());
       if (res.status === 403) {
         setForbidden(true);
         setWebhooks([]);
@@ -172,27 +173,29 @@ export default function WebhooksPage() {
         </div>
       )}
 
-      <section className="deft-soft-card p-4">
-        <div className="mb-2 text-xs font-medium text-[var(--on-surface-variant)]">New webhook</div>
-        <div className="flex gap-2">
-          <input
-            type="text"
-            placeholder="Label (e.g. Stripe events)"
-            value={newLabel}
-            onChange={(e) => setNewLabel(e.target.value)}
-            className="deft-input flex-1"
-          />
-          <button
-            type="button"
-            onClick={create}
-            disabled={locked || creating}
-            className="deft-btn deft-btn-primary"
-          >
-            {creating ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
-            Create webhook
-          </button>
-        </div>
-      </section>
+      {agent?.owner_left ? <AgentOwnerLeft agent={agent} onChanged={load} /> : (
+        <section className="deft-soft-card p-4">
+          <div className="mb-2 text-xs font-medium text-[var(--on-surface-variant)]">New webhook</div>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              placeholder="Label (e.g. Stripe events)"
+              value={newLabel}
+              onChange={(e) => setNewLabel(e.target.value)}
+              className="deft-input flex-1"
+            />
+            <button
+              type="button"
+              onClick={create}
+              disabled={locked || creating}
+              className="deft-btn deft-btn-primary"
+            >
+              {creating ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
+              Create webhook
+            </button>
+          </div>
+        </section>
+      )}
 
       <section className="mt-5">
         <div className="mb-2 text-xs font-medium text-[var(--on-surface-variant)]">Active webhooks</div>
@@ -207,7 +210,7 @@ export default function WebhooksPage() {
           </div>
         ) : webhooks.length === 0 ? (
           <div className="rounded border border-dashed border-[var(--ghost-border)] p-5 text-center text-sm text-[var(--on-surface-variant)]">
-            No webhooks yet. Create one above.
+            No webhooks yet.{!agent?.owner_left && ' Create one above.'}
           </div>
         ) : (
           <div className="space-y-2">
