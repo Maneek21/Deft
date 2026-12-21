@@ -84,6 +84,7 @@ import { loadAgentActivity, readableEventTextIds, readableRecordIds, sessionTurn
 import { describeAgentRuntimeRecovery, isOwnAgent } from '../lib/agent-runtime-recovery.js';
 import { agentProgramStatuses } from '../lib/agent-program-status.js';
 import { currentDailyUsage } from '../lib/agent-daily-limit.js';
+import { agentDiagnosticsVisibleSql, agentForViewer } from '../lib/agent-diagnostics.js';
 import { personalProgramOf, resetPersonalProgram, takeOverFromEarlierProgram } from '../lib/agent-personal-program.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
@@ -165,6 +166,15 @@ agentEmployeeRoutes.get('/templates', async (c) => {
   return c.json(mapped);
 });
 
+function employeeReadFields(user: { org_id: string; id: string; role?: string | null }) {
+  // Managers keep the diagnostics they already see in settings. Personal
+  // programs still withhold private usage from other viewers in the list.
+  return {
+    ...getTableColumns(agentEmployees), ...currentDailyUsage, ownerLeft: agentOwnerLeftSql(user.org_id),
+    canUse: user.role === 'owner' || user.role === 'admin' ? sql<boolean>`true` : agentDiagnosticsVisibleSql(user.org_id, user.id),
+  };
+}
+
 /** Names of the people who own these agents: active members this viewer may see. */
 async function agentOwnerNames(viewer: PeopleViewer, orgId: string, employees: Array<{ created_by: string | null }>): Promise<Map<string, string>> {
   const ownerIds = [...new Set(employees.flatMap((employee) => employee.created_by ?? []))];
@@ -201,7 +211,7 @@ agentEmployeeRoutes.get('/', async (c) => {
     const viewer = await peopleViewer(user.org_id, user.id);
 
     const rows = await db
-      .select({ ...getTableColumns(agentEmployees), ...currentDailyUsage, ownerLeft: agentOwnerLeftSql(user.org_id) })
+      .select(employeeReadFields(user))
       .from(agentEmployees)
       .where(
         and(
@@ -224,7 +234,7 @@ agentEmployeeRoutes.get('/', async (c) => {
         }));
       });
 
-    if (!rows.length || (!wantsStats && !rows.some(row => isOwnAgent(row.runtime_kind)))) return c.json(rows);
+    if (!rows.length || (!wantsStats && !rows.some(row => isOwnAgent(row.runtime_kind)))) return c.json(rows.map(agentForViewer));
 
     const channelRows = await db
       .select({
@@ -255,7 +265,7 @@ agentEmployeeRoutes.get('/', async (c) => {
         }),
       };
     });
-    if (!wantsStats) return c.json(employees);
+    if (!wantsStats) return c.json(employees.map(agentForViewer));
 
     // Pending approvals of each employee that this viewer can review.
     const pendingMap = await reviewableApprovalCountsByEmployee(user);
@@ -343,7 +353,7 @@ agentEmployeeRoutes.get('/', async (c) => {
       };
     });
 
-    return c.json(enriched);
+    return c.json(enriched.map(agentForViewer));
   } catch (err) {
     console.error('Failed to list agent employees:');
     return c.json({ error: 'Failed to list agent employees', code: 'INTERNAL_ERROR' }, 500);
@@ -643,7 +653,7 @@ agentEmployeeRoutes.get('/:id', async (c) => {
     const viewer = await peopleViewer(user.org_id, user.id);
 
     const [found] = await db
-      .select({ ...getTableColumns(agentEmployees), ...currentDailyUsage, ownerLeft: agentOwnerLeftSql(user.org_id) })
+      .select(employeeReadFields(user))
       .from(agentEmployees)
       .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), personVisibleSql(viewer, agentEmployees.user_id)))
       .limit(1);
@@ -657,7 +667,7 @@ agentEmployeeRoutes.get('/:id', async (c) => {
     const management = await agentManagementView({ userId: user.id, orgId: user.org_id, role: user.role }, employee.user_id);
     const ownerNames = await agentOwnerNames(viewer, user.org_id, [employee]);
     return c.json({
-      ...employeeForViewer(employee, user, ownerLeft),
+      ...agentForViewer(employeeForViewer(employee, user, ownerLeft)),
       management,
       ...((user.role === 'owner' || user.role === 'admin') && { owner_left: ownerLeft }),
       access_profile: namedAgentProfile(employee, ownerLeft, ownerNames),
