@@ -123,8 +123,8 @@ function developer(recovery: { state: string; title: string; detail: string; act
 }
 
 const scripts = new Map<string, Promise<string>>();
-const page = (name: '[id]/developer' | '[id]/access' | 'create') => {
-  const entry = `src/app/(app)/settings/agent-employees/${name}/page.tsx`;
+const page = (name: '[id]/developer' | '[id]/access' | 'create' | 'list') => {
+  const entry = `src/app/(app)/settings/agent-employees/${name === 'list' ? '' : name + '/'}page.tsx`;
   if (!scripts.has(entry)) scripts.set(entry, bundle(entry));
   return scripts.get(entry)!;
 };
@@ -292,6 +292,38 @@ test('the Access page of a removed agent says it was removed', async () => {
   const { tab, errors } = await mount(await page('[id]/access'), { id: 'e1' }, accessApi('claude_code', 'private', { is_deleted: true }));
   await tab.getByText('This agent was removed from Deft.', { exact: true }).waitFor();
   assert.equal(await tab.getByRole('button', { name: /Save/ }).count(), 0);
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+test('the list shows just the answer for this viewer, even beside a recent heartbeat', async () => {
+  const cases = [
+    ['paused', 'Paused', 'Casey is paused', 'It takes no new work.'],
+    ['setup_required', 'Not started', 'Casey is not connected', 'Follow the steps on the Developer page.'],
+    ['offline', 'Offline', 'Casey is not running', 'Start it again.'],
+    ['signed_out', 'Signed out', 'Claude Code is signed out', 'Sign in again.'],
+    ['not_installed', 'Not installed', 'Claude Code is not installed', 'Install Claude Code.'],
+    ['posting_only', 'Post messages only', 'Casey only posts messages.', 'It does not answer questions.'],
+    ['daily_limit', 'Daily limit reached', 'Casey reached its daily limit', 'It starts again tomorrow.'],
+    ['over_budget', 'Over budget', 'Casey is over budget', 'It has spent its daily budget.'],
+    ['restricted', 'Private', 'Casey is connected', 'It answers only Dana.'],
+    ['restricted', 'Private', 'Casey is connected', 'It answers Dana and 1 other person.'],
+    ['backlogged', 'Waiting', '1 question is waiting for Casey', 'It answers one question at a time.'],
+  ] as const;
+  const list = cases.map(([state, , title, detail], i) => ({
+    id: `agent-${i}`, name: `Example ${i}`, runtime_kind: 'claude_code', wake_mode: 'polling', is_active: state !== 'paused',
+    channel_status: 'connected', last_heartbeat_at: new Date().toISOString(), last_mcp_call_at: new Date().toISOString(),
+    program_status: { state, title, detail }, management: { can_manage: true }, max_daily_actions: 20,
+    daily_action_count: state === 'daily_limit' ? 20 : 0,
+  }));
+  const { tab, errors } = await mount(await page('list'), {}, (_, p) => p === '/api/agent-employees' ? { body: list } : undefined);
+  await tab.getByText('Example 0', { exact: true }).waitFor();
+  for (const [i, [state, label, , detail]] of cases.entries()) {
+    const row = tab.locator(`a[href="/settings/agent-employees/agent-${i}/developer"]`);
+    assert.equal(await row.getByText(label, { exact: true }).count(), 1, state);
+    assert.ok((await row.innerText()).includes(detail), state);
+    assert.doesNotMatch(await row.innerText(), /Connected|Never connected|Online|say hello|polling/);
+  }
   assert.deepEqual(errors, []);
   await tab.close();
 });

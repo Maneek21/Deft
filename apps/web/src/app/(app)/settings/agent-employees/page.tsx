@@ -3,7 +3,6 @@
 import { useCallback, useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
-import { useAuth } from '@/lib/auth-context';
 import { runtimeLabel } from '@/lib/agent-runtime-catalog';
 import type { LucideIcon } from 'lucide-react';
 import {
@@ -31,7 +30,7 @@ import { EmptyState } from '@/components/empty-state';
 import { LoadFailed } from '@/components/load-failed';
 import { PersonAvatar } from '@/components/person-avatar';
 import { agentStateLabel } from '@/lib/agent-state';
-import { agentConnectionStatus, agentEmployeeLifecycle } from '@/lib/agent-employee-status';
+import { agentEmployeeLifecycle, type AgentEmployeeHealth } from '@/lib/agent-employee-status';
 import { getSocket } from '@/lib/socket';
 import { OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { atDailyLimit, dailyActionsText, DAILY_LIMIT_REACHED } from '@/lib/agent-daily-limit';
@@ -66,6 +65,7 @@ type AgentEmployee = {
   last_turn_at?: string | null;
   channel_last_seen_at?: string | null;
   channel_status?: string | null;
+  program_status?: AgentEmployeeHealth['program_status'];
   installed_skill_count?: number;
   required_workspace_skill_installed?: boolean;
   management?: AgentManagement;
@@ -128,7 +128,6 @@ function FleetMetric({ icon: Icon, label, value, tone = 'default' }: {
 }
 
 export default function AgentEmployeesPage() {
-  const { user } = useAuth();
   const [employees, setEmployees] = useState<AgentEmployee[]>([]);
   const [loading, setLoading] = useState(true);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
@@ -191,9 +190,8 @@ export default function AgentEmployeesPage() {
         : `/api/agent-employees/${emp.id}/resume`;
       const res = await api.post(endpoint);
       if (!res.ok) throw new Error(`Could not ${emp.is_active ? 'pause' : 'resume'} ${emp.name} (${res.status})`);
-      setEmployees((prev) =>
-        prev.map((e) => (e.id === emp.id ? { ...e, is_active: !e.is_active } : e))
-      );
+      if (emp.program_status) await fetchEmployees();
+      else setEmployees((prev) => prev.map((e) => (e.id === emp.id ? { ...e, is_active: !e.is_active } : e)));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update the agent.');
     } finally {
@@ -326,12 +324,10 @@ export default function AgentEmployeesPage() {
             </div>
           )}
           {visibleEmployees.map((emp) => {
-            const connection = agentConnectionStatus(emp);
-            const lifecycle = agentEmployeeLifecycle(emp, undefined, user?.id);
+            const lifecycle = agentEmployeeLifecycle(emp);
             const lifecycleTone = STATUS_TONES[lifecycle.tone];
-            const connectionTone = STATUS_TONES[connection.tone];
-            const state = agentStateLabel(emp);
-            const limitReached = atDailyLimit(emp.daily_action_count, emp.max_daily_actions);
+            const state = emp.program_status ? null : agentStateLabel(emp);
+            const limitReached = !emp.program_status && atDailyLimit(emp.daily_action_count, emp.max_daily_actions);
             return (
             <div
               key={emp.id}
@@ -369,7 +365,7 @@ export default function AgentEmployeesPage() {
                         Owner: {emp.access_profile.owner_name}
                       </span>
                     )}
-                    {emp.access_profile && (
+                    {emp.access_profile && emp.program_status?.state !== 'restricted' && (
                       <span
                         className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium"
                         style={STATUS_TONES.gray}
@@ -385,7 +381,7 @@ export default function AgentEmployeesPage() {
                       {TRUST_LABELS[emp.trust_level] || emp.trust_level}
                     </span>
                     <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
-                      {runtimeLabel(emp.runtime_kind)} / {emp.wake_mode}
+                      {runtimeLabel(emp.runtime_kind)}{!emp.program_status && ` / ${emp.wake_mode}`}
                     </span>
                     <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {emp.installed_skill_count ?? 0} skill{emp.installed_skill_count === 1 ? '' : 's'}
@@ -405,15 +401,6 @@ export default function AgentEmployeesPage() {
                         {DAILY_LIMIT_REACHED}
                       </span>
                     )}
-                    <div className="flex items-center gap-1">
-                      <div
-                        className="w-2 h-2 rounded-full"
-                        style={{ background: connectionTone.color }}
-                      />
-                      <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
-                        {connection.label}
-                      </span>
-                    </div>
                     {emp.unhealthy && (
                       <span className="sr-only">Stopped: {emp.unhealthy_reason || 'needs attention'}</span>
                     )}

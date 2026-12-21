@@ -14,7 +14,7 @@ export type AgentEmployeeHealth = {
   channel_last_seen_at?: string | null;
   channel_status?: string | null;
   required_workspace_skill_installed?: boolean;
-  access_profile?: { preset: string; owner_user_id?: string | null; allowed_user_ids?: string[] };
+  program_status?: { state: string; title: string; detail: string };
 };
 
 export type AgentEmployeeLifecycle = {
@@ -45,28 +45,38 @@ export function formatAgentAge(value?: string | null, now = Date.now()) {
 }
 
 export function latestAgentContact(emp: AgentEmployeeHealth) {
+  if (ownAgentKind(emp.runtime_kind)) return emp.channel_last_seen_at ?? null;
   const values = [emp.last_mcp_call_at, emp.last_heartbeat_at, emp.channel_last_seen_at];
   const timestamp = latestTime(...values);
   if (!timestamp) return null;
   return values.find((value) => validTime(value) === timestamp) ?? null;
 }
 
-/** Its program is heard all the time while it runs. */
-const OWN_AGENT_GONE_MS = 5 * 60_000;
+/** The server decides whether this viewer would get an answer. This page only formats that decision. */
+const PROGRAM_LABELS: Record<string, [string, AgentEmployeeLifecycle['tone']]> = {
+  removed: ['Removed', 'gray'],
+  paused: ['Paused', 'gray'],
+  stopped: ['Stopped', 'red'],
+  posting_only: ['Post messages only', 'gray'],
+  daily_limit: ['Daily limit reached', 'amber'],
+  over_budget: ['Over budget', 'amber'],
+  signed_out: ['Signed out', 'amber'],
+  not_installed: ['Not installed', 'amber'],
+  offline: ['Offline', 'gray'],
+  setup_required: ['Not started', 'amber'],
+  backlogged: ['Waiting', 'amber'],
+  restricted: ['Private', 'gray'],
+  working: ['Working', 'blue'],
+  ready: ['Online', 'green'],
+};
 
-/** Claude Code and Codex on a person's own computer: running or not is all there is; there is no check to pass. */
-function ownAgentLifecycle(emp: AgentEmployeeHealth, now: number, viewerId: string | null): AgentEmployeeLifecycle {
-  const seenAt = latestTime(emp.last_mcp_call_at, emp.channel_last_seen_at);
-  if (!seenAt) return { label: 'Not started', detail: 'open it to see how to start it', tone: 'amber' };
-  if (emp.channel_status === 'disconnected' || now - seenAt > OWN_AGENT_GONE_MS) {
-    return { label: 'Offline', detail: `last seen ${formatAgentAge(new Date(seenAt).toISOString(), now)}`, tone: 'gray' };
-  }
-  const workAt = latestTime(emp.last_work_outcome_at, emp.last_turn_at);
-  if ((emp.pending_action_count ?? 0) > 0) return approvalWaiting(emp.pending_action_count!);
-  if (workAt && now - workAt < 15 * 60_000) return working(workAt, now);
-  const access = emp.access_profile;
-  const notForViewer = access?.preset === 'private' && access.owner_user_id !== viewerId && !access.allowed_user_ids?.includes(viewerId ?? '');
-  return { label: 'Online', detail: notForViewer ? 'ready: answers only its owner' : 'ready: mention it in a room, or say hello', tone: 'green' };
+function ownAgentLifecycle(emp: AgentEmployeeHealth): AgentEmployeeLifecycle {
+  const status = emp.program_status;
+  const display = status && PROGRAM_LABELS[status.state];
+  if (!status || !display) return { label: 'Status unavailable', detail: 'Open the Developer page for details.', tone: 'gray' };
+  const [label, tone] = display;
+  const detail = status.state === 'backlogged' ? `${status.title}. ${status.detail}` : status.detail;
+  return { label, detail, tone };
 }
 
 function approvalWaiting(count: number): AgentEmployeeLifecycle {
@@ -77,8 +87,8 @@ function working(workAt: number, now: number): AgentEmployeeLifecycle {
   return { label: 'Working', detail: `activity ${formatAgentAge(new Date(workAt).toISOString(), now)}`, tone: 'green' };
 }
 
-/** `viewerId` is who reads it: only someone who may use the agent is told to mention it. */
-export function agentEmployeeLifecycle(emp: AgentEmployeeHealth, now = Date.now(), viewerId: string | null = null): AgentEmployeeLifecycle {
+export function agentEmployeeLifecycle(emp: AgentEmployeeHealth, now = Date.now()): AgentEmployeeLifecycle {
+  if (ownAgentKind(emp.runtime_kind)) return ownAgentLifecycle(emp);
   if (emp.unhealthy || emp.channel_status === 'error' || emp.channel_status === 'degraded') {
     return {
       label: 'Needs attention',
@@ -87,7 +97,6 @@ export function agentEmployeeLifecycle(emp: AgentEmployeeHealth, now = Date.now(
     };
   }
   if (emp.is_active === false) return { label: 'Paused', detail: 'will not pick up new work', tone: 'gray' };
-  if (ownAgentKind(emp.runtime_kind)) return ownAgentLifecycle(emp, now, viewerId);
 
   if (emp.channel_status === 'disconnected') {
     const contact = latestAgentContact(emp);
@@ -139,6 +148,7 @@ export function agentEmployeeLifecycle(emp: AgentEmployeeHealth, now = Date.now(
 }
 
 export function agentConnectionStatus(emp: AgentEmployeeHealth, now = Date.now()) {
+  if (ownAgentKind(emp.runtime_kind)) return ownAgentLifecycle(emp);
   const contact = latestAgentContact(emp);
   if (emp.channel_status === 'disconnected') {
     return {
