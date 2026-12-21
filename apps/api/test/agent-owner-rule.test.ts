@@ -62,7 +62,7 @@ const inventory: Record<string, Read[]> = {
 };
 
 function unlisted(source: string, allowed: Read[]) {
-  let text = source.replace(/\s+/g, ' ');
+  let text = source.replace(/^\s*\/\/.*$/gm, '').replace(/\s+/g, ' ');
   for (const [expression, why, count = 1] of allowed) {
     for (let i = 0; i < count; i++) {
       assert.ok(text.includes(expression), `Stale inventory entry for ${expression} (${why})`);
@@ -82,6 +82,7 @@ test('agent access, status and lookups use the current owner', () => {
 });
 
 test('the inventory catches direct, reversed, projected and SQL owner checks', () => {
+  assert.deepEqual(unlisted('// A clone.\ncreated_by: actorId,', []), []);
   for (const read of [
     'employee.created_by?.trim() === actorId', 'user.id !==\n agent.created_by', 'owner_id: agentEmployees.created_by',
     "agent['created_by'] === user", 'eq(agentEmployees.created_by, user)', 'asked_agent.created_by = actor_id',
