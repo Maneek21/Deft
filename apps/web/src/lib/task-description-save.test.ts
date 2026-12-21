@@ -191,3 +191,13 @@ test('a permanent refusal cancels later writes already queued from the same edit
   assert.equal(fx.context.writing.dirty, true);
   assert.match(fx.context.writing.refusal, /no longer available/);
 });
+
+test('Keep both shares paragraphs across plain and formatted descriptions', () => {
+  const mine = '<p>Intro</p><p>Mine</p><p>Footer</p>';
+  const merged = '<p>Intro</p><p>Mine</p><p>Theirs</p><p>Footer</p>';
+  assert.equal(combineDescriptions('', mine, 'Intro\n\nTheirs\n\nFooter'), merged);
+  assert.equal(combineDescriptions('', mine, '<p>Intro</p>\n<p>Theirs</p>\n<p>Footer</p>'), merged);
+  assert.equal(combineDescriptions('', mine, 'Intro\n\nMine\n\nFooter'), mine);
+  assert.equal(combineDescriptions('', 'First\n\nShared\n\nEnd', 'Other\n\nShared\n\nLast'),
+    '<p>First</p><p>Other</p><p>Shared</p><p>End</p><p>Last</p>');
+});

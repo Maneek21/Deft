@@ -343,12 +343,15 @@ export function isRichText(value: string): boolean {
 
 /** Plain text as HTML that reads the same: an empty line starts a paragraph and every other line break stays one. */
 export function plainTextToHtml(value: string): string {
+  return plainTextBlocks(value).join('');
+}
+
+function plainTextBlocks(value: string): string[] {
   const escaped = value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').trim();
-  if (!escaped) return '';
+  if (!escaped) return [];
   return escaped
     .split(/\r?\n(?:[^\S\n]*\n)+/)
-    .map((paragraph) => `<p>${paragraph.replace(/\r?\n/g, '<br>')}</p>`)
-    .join('');
+    .map((paragraph) => `<p>${paragraph.replace(/\r?\n/g, '<br>')}</p>`);
 }
 
 function richDescriptionBlocks(trimmed: string): string[] | null {
@@ -360,7 +363,9 @@ function richDescriptionBlocks(trimmed: string): string[] | null {
   let block = '';
   for (const tag of tags) {
     if (!tag.paired) continue;
-    block += trimmed.slice(copied, tag.start).replace(/</g, '&lt;') + trimmed.slice(tag.start, tag.end);
+    const between = trimmed.slice(copied, tag.start);
+    if (depth || between.trim() || !DESCRIPTION_BLOCKS.has(tag.name)) block += between.replace(/</g, '&lt;');
+    block += trimmed.slice(tag.start, tag.end);
     copied = tag.end;
     if (!VOID_TAGS.has(tag.name)) depth += tag.closing ? -1 : 1;
     if (!depth) { blocks.push(block); block = ''; }
@@ -371,7 +376,7 @@ function richDescriptionBlocks(trimmed: string): string[] | null {
 /** Whole editor blocks for conflict resolution. Never parse unwrapped text as HTML. */
 export function taskDescriptionBlocks(value: string): string[] {
   const trimmed = value.trim();
-  return trimmed ? richDescriptionBlocks(trimmed) ?? [plainTextToHtml(trimmed)] : [];
+  return trimmed ? richDescriptionBlocks(trimmed) ?? plainTextBlocks(trimmed) : [];
 }
 
 /** Still untrusted: show the result through the editor or a sanitizer. */
