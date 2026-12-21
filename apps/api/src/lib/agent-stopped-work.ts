@@ -13,15 +13,16 @@
  * - in the attention maintenance sweep, every 15 minutes, for every other way
  *   access is lost (a task made private, a document no longer shared).
  *
- * Lock order: the access change's own locks, then events by id, then actions by
- * id. A claim, a reply and an approval update the same rows with the status
- * they expect in their WHERE, so each of them either commits before the change
- * or finds the row closed.
+ * Lock order: the agent (account, membership, employee row), then its open
+ * requests by id (claimed or not), then proposals by id. A claim, a reply and
+ * an approval update the same rows with the status they expect in their WHERE,
+ * so each of them either commits before the change or finds the row closed.
  */
-import { and, eq, inArray, isNotNull, notInArray, or, sql, type SQL } from 'drizzle-orm';
-import { agentActions, agentChannelEvents, type notifications } from '@deft/db/schema';
+import { and, eq, inArray, isNotNull, ne, notInArray, or, sql, type SQL } from 'drizzle-orm';
+import { agentActions, agentChannelEvents, agentEmployees, orgMembers, users, type notifications } from '@deft/db/schema';
 import { db } from './db.js';
 import { actionAskerAuthoritySql, actionDeliveryIdSql, ASKER_LOST_ACCESS_REASON, askerAuthoritySql, askingRequestSql, ASKING_EVENT_KINDS } from './agent-channel-authority.js';
+import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { syncNotificationToAttention } from './attention.js';
 import { closePendingActionsInTx, DELETED_MESSAGE_REASON, finishLostRoomCancellations, OWN_LIFECYCLE_ACTIONS } from './lost-room-action-cancellation.js';
 import { canonicalDeftyActionSql } from './module-action-visibility.js';
@@ -134,15 +135,52 @@ export async function countRequestsStoppedBy(reader: Reader, orgId: string, empl
 }
 
 /**
- * First in a transaction that changes an agent's row and may then stop its
- * work: an acknowledgement updates its event and then the agent's row, so the
- * claimed events come before the row here too.
+ * Lock affected agents in canonical order (account -> membership -> employee
+ * row) before locking any open requests or proposals, matching `manageAgent`
+ * and `endAgentsOfDepartedInTx` so member removal, access settings and `/ack`
+ * never wait on each other in opposite orders.
  */
-export async function lockClaimedAgentWorkInTx(tx: Tx, orgId: string, employeeId: string): Promise<void> {
-  await tx.select({ id: agentChannelEvents.id }).from(agentChannelEvents).where(and(
-    eq(agentChannelEvents.org_id, orgId), eq(agentChannelEvents.agent_employee_id, employeeId),
-    inArray(agentChannelEvents.status, OPEN_EVENT_STATUSES), isNotNull(agentChannelEvents.claim_token),
-  )).orderBy(agentChannelEvents.id).for('update');
+async function lockAffectedAgentsInTx(tx: Tx, scope: Scope & { orgId: string }): Promise<void> {
+  const agents = scope.employeeId
+    ? await tx.select({ id: agentEmployees.id, user_id: agentEmployees.user_id })
+        .from(agentEmployees)
+        .where(and(eq(agentEmployees.org_id, scope.orgId), eq(agentEmployees.id, scope.employeeId)))
+    : await tx.select({ id: agentEmployees.id, user_id: agentEmployees.user_id })
+        .from(agentEmployees)
+        .where(and(
+          eq(agentEmployees.org_id, scope.orgId),
+          or(
+            scope.askerId ? eq(agentEmployees.user_id, scope.askerId) : undefined,
+            scope.askerId ? and(eq(agentEmployees.created_by, scope.askerId), ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND)) : undefined,
+            sql`EXISTS (SELECT 1 FROM agent_channel_events open_ev
+              WHERE open_ev.org_id = ${agentEmployees.org_id}
+                AND open_ev.agent_employee_id = ${agentEmployees.id}
+                AND open_ev.status IN (${sql.join(OPEN_EVENT_STATUSES.map((s) => sql`${s}`), sql`, `)})
+                AND (open_ev.kind = 'approval.resolved'
+                  OR (open_ev.kind IN (${sql.join(ASKING_EVENT_KINDS.map((k) => sql`${k}`), sql`, `)})
+                    ${scope.askerId ? sql`AND open_ev.actor_user_id = ${scope.askerId}` : sql``})))`,
+            sql`EXISTS (SELECT 1 FROM agent_actions open_act
+              WHERE open_act.org_id = ${agentEmployees.org_id}
+                AND open_act.agent_employee_id = ${agentEmployees.id}
+                AND open_act.approval_status = 'pending'
+                AND (open_act.channel_event_id IS NOT NULL OR open_act.message_id IS NOT NULL))`,
+          ),
+        ));
+  if (agents.length === 0) return;
+
+  const accountIds = [...new Set(
+    agents.map((agent) => agent.user_id).filter((uid): uid is string => Boolean(uid) && uid !== scope.askerId),
+  )].sort();
+  if (accountIds.length > 0) {
+    await tx.select({ id: users.id }).from(users).where(inArray(users.id, accountIds)).orderBy(users.id).for('no key update');
+    await tx.select({ id: orgMembers.id }).from(orgMembers)
+      .where(and(eq(orgMembers.org_id, scope.orgId), inArray(orgMembers.user_id, accountIds)))
+      .orderBy(orgMembers.user_id).for('no key update');
+  }
+  const employeeIds = [...new Set(agents.map((agent) => agent.id))].sort();
+  await tx.select({ id: agentEmployees.id }).from(agentEmployees)
+    .where(and(eq(agentEmployees.org_id, scope.orgId), inArray(agentEmployees.id, employeeIds)))
+    .orderBy(agentEmployees.id).for('no key update');
 }
 
 /** What one access change stopped. Pass it to `finishStoppedAgentWork` after the commit. */
@@ -160,6 +198,7 @@ export type StoppedAgentWork = {
  * who is still in the workspace gets one private line per agent.
  */
 export async function closeStoppedAgentWorkInTx(tx: Tx, scope: Scope & { orgId: string; oneBatch?: boolean }): Promise<StoppedAgentWork> {
+  await lockAffectedAgentsInTx(tx, scope);
   const events: Array<{ id: string; agent_employee_id: string; source_kind: string | null; source_id: string | null }> = [];
   for (;;) {
     const waiting = await tx.select({ id: agentChannelEvents.id }).from(agentChannelEvents)

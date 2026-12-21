@@ -82,7 +82,7 @@ import { describeAgentRuntimeRecovery } from '../lib/agent-runtime-recovery.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
 import { agentsWhoseOwnerLeft, takeOverAgent } from '../lib/agent-ownership.js';
-import { closeStoppedAgentWorkInTx, countRequestsStoppedBy, finishStoppedAgentWork, lockClaimedAgentWorkInTx, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
+import { closeStoppedAgentWorkInTx, countRequestsStoppedBy, finishStoppedAgentWork, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { generateReceipt } from '../lib/receipts.js';
 import { invalidatePlatformContextCacheFor } from '../lib/mcp-tools/context.js';
 import { isDraftTextAction, receiptForViewer, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from '../lib/document-draft-params.js';
@@ -4429,12 +4429,12 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
     }>>>;
     try {
       managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
-        await lockClaimedAgentWorkInTx(tx, user.org_id, id);
         const [current] = await tx
           .select()
           .from(agentEmployees)
           .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.is_deleted, false)))
-          .limit(1);
+          .limit(1)
+          .for('no key update');
         if (!current) {
           refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
         }

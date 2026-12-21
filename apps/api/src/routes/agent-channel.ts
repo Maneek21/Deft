@@ -897,6 +897,17 @@ agentChannelRoutes.post('/ack', async (c) => {
       };
 
   const updated = await db.transaction(async tx => {
+    if (reportedOutcome) {
+      // Lock the agent before its channel event to match the shared lock order
+      // (agent -> events -> proposals) used by access changes and removals.
+      await tx.select({ id: agentEmployees.id })
+        .from(agentEmployees)
+        .where(and(
+          eq(agentEmployees.id, principal.employee_id),
+          eq(agentEmployees.org_id, principal.org_id),
+        ))
+        .for('no key update');
+    }
     const [updatedRow] = await tx
       .update(agentChannelEvents)
       .set({
