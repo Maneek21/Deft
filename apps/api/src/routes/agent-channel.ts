@@ -68,6 +68,7 @@ import { agentMayActOnEventSql, ASKER_LOST_ACCESS_REASON, currentEmployeeMessage
 import { loadAgentEventConversation } from '../lib/agent-channel-conversation.js';
 import {
   PERSONAL_PROGRAM_CAPABILITY,
+  channelWorkerId,
   earlierProgramIsAnswering,
   lockProgram,
   STILL_RUNNING_MS,
@@ -588,8 +589,9 @@ agentChannelRoutes.get('/contract', (c) => c.json(channelContract()));
 agentChannelRoutes.get('/connect', async (c) => {
   const principal = await resolveChannelPrincipal(c, c.req.query('caller_employee_slug'));
   if (isResponse(principal)) return principal;
-  const workerId = c.req.query('worker_id')?.trim() ?? '';
-  if (!workerId || workerId.length > 200) {
+  const requestedWorker = c.req.query('worker_id')?.trim() ?? '';
+  const workerId = channelWorkerId(requestedWorker);
+  if (!workerId || requestedWorker.length > 200) {
     return errorResponse(c, 400, 'VALIDATION_ERROR', 'worker_id is required and must be at most 200 characters');
   }
   const compatibility = channelCompatibility(c);
@@ -667,7 +669,7 @@ agentChannelRoutes.get('/events', async (c) => {
   if (isResponse(compatibility)) return compatibility;
 
   const limit = Number.parseInt(c.req.query('limit') ?? '25', 10);
-  const workerId = c.req.query('worker_id')?.trim();
+  const workerId = channelWorkerId(c.req.query('worker_id') ?? '');
   if (!workerId) {
     return errorResponse(c, 400, 'VALIDATION_ERROR', 'worker_id is required');
   }
@@ -2328,7 +2330,7 @@ agentChannelRoutes.post('/status', async (c) => {
       : 'connected';
 
   let renewedLeaseExpiresAt: Date | null = null;
-  let workerId = parsed.data.worker_id;
+  let workerId = parsed.data.worker_id ? channelWorkerId(parsed.data.worker_id) : undefined;
   if (parsed.data.event_id) {
     const event = await getEventForPrincipal(parsed.data.event_id, principal, c);
     if (!event) return errorResponse(c, 404, 'NOT_FOUND', 'Agent Channel event not found');

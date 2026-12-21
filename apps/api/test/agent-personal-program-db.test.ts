@@ -260,6 +260,20 @@ test('the first window can finish after the second exits without announcing a ne
   assert.equal((await connection()).status, 'disconnected');
 });
 
+test('a channel worker keeps a distinct name and never takes over a manual lease', async () => {
+  const manual = `mcp-manual:${employeeId}`;
+  const window = program(manual);
+  const started = await window.connect();
+  assert.equal(started.body.connection.metadata.worker_id, `channel:${manual}`);
+  const id = await ask('manual work');
+  assert.equal((await window.look()).body.events[0].claim_owner, `channel:${manual}`);
+  await db.update(agentChannelEvents).set({ claim_owner: manual, lease_expires_at: sql`now() + interval '2 minutes'` }).where(eq(agentChannelEvents.id, id));
+  await window.offline();
+  assert.equal((await connection()).status, 'disconnected');
+  await program('next').connect();
+  assert.ok(await leaseLeft(id) > 60);
+});
+
 test('a clean stop shows at once, and the next start is not told that it still runs', async () => {
   const window = program('window');
   await window.connect();

@@ -8,6 +8,12 @@ import { agentChannelConnections, agentEmployees } from '@deft/db/schema';
 import { db, type DbTransaction } from './db.js';
 import type { AgentChannelPrincipal } from './agent-channel.js';
 
+/** Channel clients and manual MCP claims have distinct worker names. */
+export function channelWorkerId(requested: string) {
+  const worker = requested.trim();
+  return (worker.startsWith('mcp-manual:') ? `channel:${worker}` : worker).slice(0, 200);
+}
+
 /** Declared by that program at /connect, and by no other runtime. */
 export const PERSONAL_PROGRAM_CAPABILITY = 'personal_program_v1';
 

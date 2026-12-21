@@ -3,7 +3,7 @@ import { parsePgTimestampUtc } from './pg-timestamp-utc.js';
 import bcrypt from 'bcryptjs';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db, type DbTransaction } from './db.js';
-import { PERSONAL_PROGRAM_CAPABILITY } from './agent-personal-program.js';
+import { channelWorkerId, PERSONAL_PROGRAM_CAPABILITY } from './agent-personal-program.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { readAgentAccessPolicy, type AgentAccessPreset } from './agent-access-policy.js';
 import {
@@ -635,9 +635,7 @@ export async function listPendingChannelEvents(params: {
 }) {
   const executor = params.executor ?? db;
   const limit = Math.min(Math.max(params.limit ?? 25, 1), 100);
-  // A runtime-supplied name cannot impersonate a manual MCP lease.
-  const requestedWorker = params.workerId.trim();
-  const workerId = (requestedWorker.startsWith('mcp-manual:') ? `channel:${requestedWorker}` : requestedWorker).slice(0, 200);
+  const workerId = channelWorkerId(params.workerId);
   if (!workerId) throw new Error('Agent Channel workerId is required');
   const leaseMs = boundedLeaseMs(params.leaseMs);
   let afterCreatedAt: Date | null = null;
