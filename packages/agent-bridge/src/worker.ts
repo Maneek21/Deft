@@ -453,8 +453,10 @@ export class DeftAgentBridgeWorker {
       ? `certification-reply:${event.id}:final`
       : deterministicKey('reply', event.id, claimToken);
 
-    const ackStartedAt = Date.now();
-    let leaseExpiresAtMs = parseLeaseExpiresAtMs(event.lease_expires_at, ackStartedAt + this.#leaseMs);
+    // Measure from before the request, using the duration Deft granted.
+    // Laptop and server wall clocks can be minutes apart.
+    const ackStartedAt = performance.now();
+    let leaseExpiresAtMs: number;
     try {
       const ackResponse = await this.#client.ackEvent({
         eventId: event.id,
@@ -465,10 +467,7 @@ export class DeftAgentBridgeWorker {
         detail: 'Event claimed by agent bridge worker',
         signal: outerSignal,
       });
-      leaseExpiresAtMs = parseLeaseExpiresAtMs(
-        ackResponse.event?.lease_expires_at,
-        ackStartedAt + this.#leaseMs,
-      );
+      leaseExpiresAtMs = ackStartedAt + (ackResponse.lease_ms ?? this.#leaseMs);
     } catch (error) {
       this.#onError?.(error, { phase: 'ack_received', eventId: event.id });
       return;
@@ -512,7 +511,7 @@ export class DeftAgentBridgeWorker {
         expiryTimer = null;
       }
       if (!leaseLoopActive || executionAbort.signal.aborted) return;
-      const remainingMs = Math.max(0, leaseExpiresAtMs - Date.now());
+      const remainingMs = Math.max(0, leaseExpiresAtMs - performance.now());
       expiryTimer = setTimeout(() => {
         expiryTimer = null;
         if (!leaseLoopActive || executionAbort.signal.aborted) return;
@@ -537,7 +536,7 @@ export class DeftAgentBridgeWorker {
         leaseTimer = null;
         void (async () => {
           if (!leaseLoopActive || executionAbort.signal.aborted) return;
-          const renewStartedAt = Date.now();
+          const renewStartedAt = performance.now();
           let nextDelay: number | undefined;
           try {
             const renewResponse = await this.#client.renewLease({
@@ -546,10 +545,7 @@ export class DeftAgentBridgeWorker {
               leaseMs: this.#leaseMs,
               signal: executionAbort.signal,
             });
-            leaseExpiresAtMs = parseLeaseExpiresAtMs(
-              renewResponse.lease_expires_at ?? renewResponse.event?.lease_expires_at,
-              renewStartedAt + this.#leaseMs,
-            );
+            leaseExpiresAtMs = renewStartedAt + (renewResponse.lease_ms ?? this.#leaseMs);
             refreshExpiryWatchdog();
             this.#onLeaseRenewed?.(event.id);
           } catch (error) {
@@ -566,7 +562,7 @@ export class DeftAgentBridgeWorker {
               return;
             }
             this.#onError?.(error, { phase: 'lease_renew', eventId: event.id });
-            const timeLeftMs = Math.max(0, leaseExpiresAtMs - Date.now());
+            const timeLeftMs = Math.max(0, leaseExpiresAtMs - performance.now());
             nextDelay = Math.max(10, Math.min(renewIntervalMs, Math.floor(timeLeftMs / 2)));
           }
           scheduleLeaseRenewal(nextDelay);
@@ -578,7 +574,7 @@ export class DeftAgentBridgeWorker {
     scheduleLeaseRenewal();
 
     const reportProgress = async (detail: string): Promise<void> => {
-      const progressStartedAt = Date.now();
+      const progressStartedAt = performance.now();
       try {
         const statusResponse = await this.#client.reportStatus({
           state: 'working',
@@ -588,10 +584,7 @@ export class DeftAgentBridgeWorker {
           detail,
           signal: executionAbort.signal,
         });
-        leaseExpiresAtMs = parseLeaseExpiresAtMs(
-          statusResponse.lease_expires_at ?? statusResponse.event?.lease_expires_at,
-          progressStartedAt + this.#leaseMs,
-        );
+        leaseExpiresAtMs = progressStartedAt + (statusResponse.lease_ms ?? this.#leaseMs);
         refreshExpiryWatchdog();
       } catch (error) {
         if (isClaimOrAuthCutoffError(error)) {

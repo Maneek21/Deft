@@ -10,7 +10,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, isNotNull, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from '../lib/db.js';
 import { logId } from '../lib/log-metadata.js';
 import { employeeNotPostingOnlyCondition } from '../lib/agent-posting-only.js';
@@ -401,7 +401,10 @@ function isResponse<T>(value: T | Response): value is Response {
 
 async function getEventForPrincipal(eventId: string, principal: AgentChannelPrincipal, context?: Context) {
   const [event] = await db
-    .select()
+    .select({
+      ...getTableColumns(agentChannelEvents),
+      server_time_ms: sql<number>`(extract(epoch from clock_timestamp()) * 1000)::float8`,
+    })
     .from(agentChannelEvents)
     .where(
       and(
@@ -838,7 +841,7 @@ agentChannelRoutes.post('/accept', async (c) => {
       event,
     });
   }
-  if (!hasActiveAgentChannelClaim(event, parsed.data.claim_token)) {
+  if (!hasActiveAgentChannelClaim(event, parsed.data.claim_token, new Date(event.server_time_ms ?? Date.now()))) {
     return errorResponse(c, 409, 'STALE_CLAIM', 'The Agent Channel claim is missing, expired, or owned by another worker');
   }
 
@@ -895,7 +898,7 @@ agentChannelRoutes.post('/reconcile', async (c) => {
   if (isResponse(principal)) return principal;
   const event = await getEventForPrincipal(parsed.data.event_id, principal, c);
   if (!event) return errorResponse(c, 404, 'NOT_FOUND', 'Channel event not found');
-  if (!hasActiveAgentChannelClaim(event, parsed.data.claim_token)) {
+  if (!hasActiveAgentChannelClaim(event, parsed.data.claim_token, new Date(event.server_time_ms ?? Date.now()))) {
     return errorResponse(c, 409, 'STALE_CLAIM', 'The Agent Channel claim is missing, expired, or owned by another worker');
   }
 
@@ -925,7 +928,7 @@ agentChannelRoutes.post('/ack', async (c) => {
   if (!event) {
     return errorResponse(c, 404, 'NOT_FOUND', 'Channel event not found');
   }
-  if (!hasActiveAgentChannelClaim(event, parsed.data.claim_token)) {
+  if (!hasActiveAgentChannelClaim(event, parsed.data.claim_token, new Date(event.server_time_ms ?? Date.now()))) {
     return errorResponse(c, 409, 'STALE_CLAIM', 'The Agent Channel claim is missing, expired, or owned by another worker');
   }
 
@@ -993,8 +996,8 @@ agentChannelRoutes.post('/ack', async (c) => {
         runtime_session_key: parsed.data.runtime_session_key ?? event.runtime_session_key,
       };
 
+  let duration = leaseMs;
   const updated = await db.transaction(async tx => {
-    let duration = leaseMs;
     if (!reportedOutcome) {
       await lockProgram(tx, principal);
       const latest = await personalProgramOf(principal, tx);
@@ -1005,6 +1008,7 @@ agentChannelRoutes.post('/ack', async (c) => {
       .set({
         ...patch,
         ...claimPatch,
+        updated_at: sql`clock_timestamp()`,
         // A delayed received ack must not undo progress made while it was in flight.
         ...(reportedOutcome ? {} : {
           lease_expires_at: sql`clock_timestamp() + (${duration} * interval '1 millisecond')`,
@@ -1062,7 +1066,7 @@ agentChannelRoutes.post('/ack', async (c) => {
   });
   await updateAgentChannelCursor({ principal, lastAckedEventId: event.id });
 
-  return c.json({ ok: true, event: updated });
+  return c.json({ ok: true, event: updated, ...(!reportedOutcome ? { lease_ms: duration } : {}) });
 });
 
 agentChannelRoutes.post('/reply', async (c) => {
@@ -1691,7 +1695,7 @@ agentChannelRoutes.post('/reply', async (c) => {
     }
     return c.json({ ok: true, idempotent: true, reply_target: replyTarget, result: existingAttempt.response_json, event });
   }
-  if (!autonomousReply && (!parsed.data.claim_token || !hasActiveAgentChannelClaim(event, parsed.data.claim_token))) {
+  if (!autonomousReply && (!parsed.data.claim_token || !hasActiveAgentChannelClaim(event, parsed.data.claim_token, new Date(event.server_time_ms ?? Date.now())))) {
     return errorResponse(c, 409, 'STALE_CLAIM', 'The Agent Channel claim is missing, expired, or owned by another worker');
   }
   // A chat reply posts a message as the employee: the same guard rails as
@@ -2381,6 +2385,7 @@ agentChannelRoutes.post('/status', async (c) => {
       : 'connected';
 
   let renewedLeaseExpiresAt: Date | null = null;
+  let renewedLeaseMs: number | undefined;
   let workerId = parsed.data.worker_id ? channelWorkerId(parsed.data.worker_id) : undefined;
   if (parsed.data.event_id) {
     const event = await getEventForPrincipal(parsed.data.event_id, principal, c);
@@ -2413,6 +2418,9 @@ agentChannelRoutes.post('/status', async (c) => {
         return errorResponse(c, 409, 'STALE_CLAIM', 'The Agent Channel claim is missing, expired, or owned by another worker');
       }
       renewedLeaseExpiresAt = renewed.lease_expires_at ?? null;
+      if (renewedLeaseExpiresAt && renewed.updated_at) {
+        renewedLeaseMs = Math.max(0, renewedLeaseExpiresAt.getTime() - renewed.updated_at.getTime());
+      }
       if (parsed.data.detail) {
         emitTaskProgress(renewed, principal.employee_id, renewed.status);
       }
@@ -2440,6 +2448,7 @@ agentChannelRoutes.post('/status', async (c) => {
     ok: true,
     state: parsed.data.state,
     detail: parsed.data.detail ?? null,
+    lease_ms: renewedLeaseMs,
     lease_expires_at: renewedLeaseExpiresAt ? renewedLeaseExpiresAt.toISOString() : null,
     connection,
   });

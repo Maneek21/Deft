@@ -337,6 +337,26 @@ test('the window tells Deft when the program is missing, signed out and ready ag
   assert.equal(await window.done, 0);
 });
 
+test('a laptop three minutes ahead of Deft can still answer', async (t) => {
+  const { deft, fetchImpl } = workspace();
+  const cli = program();
+  deft.events.push({ id: 'clock', content: 'hello' });
+  const window = open(t, home(t), async (input, init) => {
+    const response = await fetchImpl(input, init);
+    if (!String(input).endsWith('/ack')) return response;
+    const body = await response.json() as { event: Record<string, unknown> };
+    body.event.lease_expires_at = new Date(Date.now() - 60_000).toISOString();
+    return Response.json({ ...body, lease_ms: 120_000 });
+  }, { spawnImpl: cli.spawnImpl });
+  await until('handler starts', () => cli.started === 1);
+  await new Promise(resolve => setTimeout(resolve, 25));
+  cli.answer();
+  await until('clock result', () => deft.replies.length === 1 || window.text.includes('lease_expired'));
+  assert.equal(deft.replies.length, 1);
+  window.stop();
+  assert.equal(await window.done, 0);
+});
+
 test('signing out during a run pauses new questions until sign-in and reports both changes', async (t) => {
   const { deft, fetchImpl } = workspace();
   const cli = program();

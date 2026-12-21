@@ -187,7 +187,9 @@ test('a second start takes over at once, and the first finishes its answer witho
   // The first is still at work: the next question waits for it, and is not taken and then refused for two minutes.
   const waiting = await second.look();
   assert.deepEqual([waiting.status, waiting.body.events], [200, []]);
-  assert.equal((await first.renew(claimed)).status, 200);
+  const renewed = await first.renew(claimed);
+  assert.equal(renewed.status, 200);
+  assert.ok(renewed.body.lease_ms > 0 && renewed.body.lease_ms <= 45_001);
   const left = await leaseLeft(one);
   assert.ok(left > 0 && left <= 45, `a replaced window renewed for ${left} seconds`);
   assert.equal((await connection()).metadata!.worker_id, 'second', 'and does not take the connection back');
@@ -265,7 +267,9 @@ test('late acknowledgements and answers neither revive a stopped window nor hold
   const claimed = (await first.look()).body.events[0];
   await next.connect();
   await next.offline();
-  assert.equal((await first.start(claimed)).status, 200);
+  const received = await first.start(claimed);
+  assert.equal(received.status, 200);
+  assert.equal(received.body.lease_ms, 45_000);
   assert.equal((await connection()).status, 'disconnected');
   assert.ok(await leaseLeft(id) <= 45);
   assert.equal((await first.renew(claimed)).status, 200);

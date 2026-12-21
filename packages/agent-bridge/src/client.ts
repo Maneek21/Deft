@@ -136,6 +136,7 @@ export interface AckEventOptions {
 
 export interface AckEventResponse {
   ok: boolean;
+  lease_ms?: number;
   event: AgentChannelEvent;
 }
 
@@ -186,6 +187,7 @@ export interface ReportStatusOptions {
 
 export interface ReportStatusResponse {
   ok: boolean;
+  lease_ms?: number;
   state: AgentChannelStatusState;
   detail: string | null;
   connection?: Record<string, unknown> | null;
