@@ -65,6 +65,7 @@ import {
   filterUnclaimedChannelWork,
   loadActiveLeasedWorkRefs,
   ownNamedEventActionMatchSql,
+  ownNamedEventActionOrUnboundWorkSql,
   renewUnifiedWorkLease,
   resolveOwnNamedChannelEvent,
 } from '../agent-work-lease.js';
@@ -634,7 +635,7 @@ export async function pollPendingWork(
 
   const fetchLimit = Math.min(limit + 10, 100);
   const pendingQueryWhere = ownEvent
-    ? and(baseWhere, ownNamedEventActionMatchSql(ownEvent), ...leaseExclusionConditions)
+    ? and(baseWhere, ownNamedEventActionOrUnboundWorkSql(ownEvent), ...leaseExclusionConditions)
     : leaseExclusionConditions.length > 0
       ? and(baseWhere, ...leaseExclusionConditions)
       : baseWhere;
@@ -652,7 +653,10 @@ export async function pollPendingWork(
     })
     .from(agentActions)
     .where(pendingQueryWhere)
-    .orderBy(desc(agentActions.created_at))
+    .orderBy(
+      ...(ownEvent ? [sql`CASE WHEN ${ownNamedEventActionMatchSql(ownEvent)} THEN 0 ELSE 1 END`] : []),
+      desc(agentActions.created_at),
+    )
     .limit(fetchLimit);
 
   const unclaimedPending = filterUnclaimedChannelWork(
@@ -689,13 +693,14 @@ export async function pollPendingWork(
       ? { ...shown, channel_event_id: channelEventId }
       : shown;
   });
-  if (pendingActions.length === 0 && ownEvent) {
+  const hasOwnAction = ownEvent ? page.some((row) => row.channel_event_id === ownEvent.id) : false;
+  if (ownEvent && !hasOwnAction) {
     const eventWork = await ownEventWorkItemForUnread(ctx, ownEvent.id);
     if (eventWork) {
       pendingActions = [{
         ...eventWork,
         status: 'pending',
-      }];
+      }, ...pendingActions].slice(0, limit);
     }
   }
 
