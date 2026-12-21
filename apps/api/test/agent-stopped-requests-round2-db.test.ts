@@ -107,12 +107,9 @@ async function mintMcpKey(employeeId: string) {
     orgId: ws.orgId,
     employeeId,
     createdBy: maya,
-    scopes: [
-      'read:workspace', 'read:tasks', 'read:wiki', 'read:messages', 'read:documents',
-      'write:workspace', 'write:tasks', 'write:documents',
-    ],
+    bcryptRounds: 4,
   });
-  return issued.token;
+  return issued.raw;
 }
 
 async function callMcp(key: string, name: string, args: Record<string, unknown>, namedEventId?: string) {
@@ -171,7 +168,7 @@ async function createSuggestionForSam(robin: { id: string; userId: string }, sam
     await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
       VALUES (${randomUUID()}, ${ws.orgId}, ${driveId}, 'user', ${userId}, 'full')`);
   }
-  await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, content_json, yjs_state, revision, created_by)
+  await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, content_json, ydoc_state, revision, created_by)
     VALUES (${docId}, ${ws.orgId}, ${driveId}, 'Spec', ${JSON.stringify(contentJson)}::jsonb, ${yjsState}, 1, ${maya})`);
   const ask = await ws.say(room, sam, 'please edit the spec');
   await queueMessage(robin.id, room, ask);
