@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { api } from '@/lib/api';
 import { AgentOwnerLeft } from '@/components/agent-owner-left';
-import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { atDailyLimit, DAILY_LIMIT_REACHED, resetCountQuestion } from '@/lib/agent-daily-limit';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { ArrowLeft, Activity, ChevronDown, ChevronRight } from 'lucide-react';
@@ -159,6 +159,7 @@ export default function HeartbeatsPage() {
     const button = resetButton.current;
     (!refocus.done && button && button.isConnected && !button.disabled ? button : usageHeading.current)?.focus();
   }, [refocus]);
+  const canManageUsage = !employee?.owner_left && employee?.management?.can_manage;
   const limitReached = employee ? atDailyLimit(employee.daily_action_count, employee.max_daily_actions) : false;
   const question = employee ? resetCountQuestion(employee.name, employee.max_daily_actions) : null;
 
@@ -241,7 +242,7 @@ export default function HeartbeatsPage() {
               {employee.management?.owner_only && !employee.management.can_manage && (
                 <span className="text-xs text-[var(--outline)]" title={OWNER_ONLY_AGENT_NOTE}>Owner only</span>
               )}
-              {!employee.owner_left && canManageAgent(employee.management) && employee.daily_action_count > 0 && (
+              {canManageUsage && employee.daily_action_count > 0 && (
                 <button
                   type="button"
                   ref={resetButton}
@@ -252,7 +253,7 @@ export default function HeartbeatsPage() {
                   {resettingBudget ? 'Resetting...' : 'Reset action count'}
                 </button>
               )}
-              {!employee.owner_left && canManageAgent(employee.management) && employee.unhealthy && (
+              {canManageUsage && employee.unhealthy && (
                 <button
                   disabled={markHealing}
                   onClick={async () => {
