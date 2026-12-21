@@ -65,8 +65,7 @@ import {
   wikiMemorySyncs,
   wikiPages,
 } from '@deft/db/schema';
-import { actionContentVisibleSql, redactReceiptContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
-import { visibleCaptureActionSql } from '../lib/agent-action-visibility.js';
+import { actionContentVisibleSql, redactReceiptContent, visibleReceiptActionSql } from '../lib/module-action-visibility.js';
 import type { SkillAgentConfig } from '../lib/skill-config.js';
 import {
   AGENT_CHANNEL_PROTOCOL_VERSION,
@@ -610,8 +609,8 @@ agentEmployeeRoutes.get('/:id/turns/:turn_id/receipt', async (c) => {
 
     // Find the most recent agent_actions row for this employee where the
     // receipt landed within a small window around the turn.
-    // Only receipts of actions in the caller's current action audience (shared
-    // rule), filtered before LIMIT so a newer hidden receipt never shadows one.
+    // Filter by the same audience as the direct receipt route before LIMIT
+    // so a newer hidden receipt never shadows a visible one.
     const rows = await db.execute(sql`
       SELECT r.*, ${actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id })} AS content_visible
       FROM action_receipts r
@@ -620,8 +619,7 @@ agentEmployeeRoutes.get('/:id/turns/:turn_id/receipt', async (c) => {
         AND turn.employee_id = agent_actions.agent_employee_id
       WHERE agent_actions.agent_employee_id = ${id}
         AND agent_actions.org_id = ${user.org_id}
-        AND ${visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id })}
-        AND ${visibleCaptureActionSql({ id: user.id, org_id: user.org_id })}
+        AND ${visibleReceiptActionSql(user)}
         AND r.created_at BETWEEN turn.created_at - interval '5 seconds'
                              AND turn.created_at + interval '30 seconds'
       ORDER BY r.created_at DESC

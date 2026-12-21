@@ -1,4 +1,4 @@
-import { inArray, notInArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, inArray, notInArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { agentActionApprovers, agentActions, attentionItems, notes, wikiPages } from '@deft/db/schema';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
 import { visibleDocumentIdSql } from './document-access-sql.js';
@@ -414,6 +414,26 @@ export function visibleModuleActionSql(
       ELSE ${ordinary} END`
     : ordinary;
   return sql`${source} and ${moduleRoleAudienceSql(role, options)} and ${room}`;
+}
+
+/**
+ * A manager can audit a settled action without being its reviewer. Only a
+ * reviewer can use review-time source access when the employee stops. Keep
+ * the ordinary source and module checks for managers on both receipt routes.
+ */
+export function visibleReceiptActionSql(user: { id: string; org_id: string; role?: string }): SQL {
+  const options = { userId: user.id, orgId: user.org_id };
+  const audit = user.role === 'owner' || user.role === 'admin'
+    ? and(
+        sql`${agentActions.approval_status} <> 'pending'`,
+        visibleAgentActionSourceSql(options),
+        moduleRoleAudienceSql(user.role, options),
+      )
+    : undefined;
+  return and(
+    visibleCaptureActionSql(user),
+    or(visibleModuleActionSql(user.role, options), audit),
+  )!;
 }
 
 /** `requester`: the row's requester, when the statement already has it. */
