@@ -128,3 +128,7 @@ test('the Tasks screens keep the new look: no small text, capitals, fixed colour
     assert.ok(!/(?:window\.|[^\w.])(?:confirm|alert)\(/.test(code), `${file}: a browser box`);
   }
 });
+
+test('the task page says nothing about internal runtime transport', () => {
+  assert.doesNotMatch(src('components/task-detail.tsx'), /Runtime transport/i);
+});
