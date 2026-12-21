@@ -136,12 +136,13 @@ export async function countRequestsStoppedBy(reader: Reader, orgId: string, empl
 /**
  * First in a transaction that changes an agent's row and may then stop its
  * work: an acknowledgement updates its event and then the agent's row, so the
- * claimed events come before the row here too.
+ * events come before the row here too. Include requests that may be picked
+ * up while the transaction is running.
  */
-export async function lockClaimedAgentWorkInTx(tx: Tx, orgId: string, employeeId: string): Promise<void> {
+export async function lockOpenAgentWorkInTx(tx: Tx, orgId: string, employeeIds: string[]): Promise<void> {
   await tx.select({ id: agentChannelEvents.id }).from(agentChannelEvents).where(and(
-    eq(agentChannelEvents.org_id, orgId), eq(agentChannelEvents.agent_employee_id, employeeId),
-    inArray(agentChannelEvents.status, OPEN_EVENT_STATUSES), isNotNull(agentChannelEvents.claim_token),
+    eq(agentChannelEvents.org_id, orgId), inArray(agentChannelEvents.agent_employee_id, employeeIds),
+    inArray(agentChannelEvents.status, OPEN_EVENT_STATUSES),
   )).orderBy(agentChannelEvents.id).for('update');
 }
 

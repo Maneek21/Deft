@@ -257,8 +257,16 @@ test('taking over: admins only, only once its owner has left, by one person, and
   assert.equal((await as(lena, 'POST', path)).status, 403, 'nor the person who left');
   assert.equal((await as(maya, 'POST', `/api/agent-employees/${randomUUID()}/take-over`)).status, 404);
 
-  const both = await Promise.all([as(maya, 'POST', path), as(owner, 'POST', path)]);
+  // Both see the same old account before either can retire it.
+  let attempts!: ReturnType<typeof as>[];
+  await db.transaction(async tx => {
+    await tx.execute(sql`SELECT id FROM users WHERE id = ${robin.userId} FOR UPDATE`);
+    attempts = [as(maya, 'POST', path), as(owner, 'POST', path)];
+    await waitForBlocked(tx, 2);
+  });
+  const both = await Promise.all(attempts);
   assert.deepEqual(both.map((answer) => answer.status).sort(), [200, 409], 'two admins at once');
+  assert.deepEqual(both.find(answer => answer.status === 409)?.body, { code: 'OWNER_ACTIVE', error: 'Its owner is still in this workspace' });
   const newOwner = both[0]!.status === 200 ? maya : owner;
   assert.deepEqual(await one(sql`SELECT created_by, is_active FROM agent_employees WHERE id = ${robin.id}`), { created_by: newOwner, is_active: false });
   assert.deepEqual(await rowsOf(sql`SELECT actor_id, before_state->>'owner_user_id' AS was, after_state->>'owner_user_id' AS now FROM audit_log WHERE action = 'agent_employee.take_over' AND entity_id = ${robin.id}`),
@@ -529,3 +537,59 @@ for (const role of ['member', 'admin', 'former guest', 'legacy member']) {
     assert.equal(current.heartbeat_overrides.access_policy.preset, 'private');
   });
 }
+
+async function waitForBlocked(tx: Pick<typeof db, 'execute'>, count = 1) {
+  for (let i = 0; i < 100; i++) {
+    const waiting = await tx.execute(sql`SELECT DISTINCT pid FROM pg_locks WHERE NOT granted AND
+      (pg_backend_pid() = ANY(pg_blocking_pids(pid)) OR EXISTS (
+        SELECT 1 FROM unnest(pg_blocking_pids(pid)) blocker WHERE pg_backend_pid() = ANY(pg_blocking_pids(blocker))))`);
+    if (waiting.rows.length >= count) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.fail('the competing transaction did not reach the lock');
+}
+
+test('removal locks a request before the employee even when nobody has picked it up', async () => {
+  const person = await ws.person('Leaving');
+  const agent = await ws.agent('Jay', person);
+  const id = randomUUID(), room = await ws.room('private', [person, agent.userId]);
+  const message = await ws.say(room, person);
+  await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, idempotency_key, status)
+    VALUES (${id}, ${ws.orgId}, ${agent.id}, 'message.created', 'message', ${message}, ${room}, ${person}, ${id}, 'pending')`);
+  let removal!: ReturnType<typeof as>;
+  const unlocked = await db.transaction(async tx => {
+    await tx.execute(sql`SELECT id FROM agent_channel_events WHERE id = ${id} FOR UPDATE`);
+    removal = as(maya, 'DELETE', `/api/members/${person}`, {});
+    await waitForBlocked(tx);
+    return (await tx.execute(sql`SELECT id FROM agent_employees WHERE id = ${agent.id} FOR UPDATE SKIP LOCKED`)).rows.length;
+  });
+  await ok(removal);
+  assert.equal(unlocked, 1);
+});
+
+test('a pick-up and acknowledgement can finish while removal waits on the account', async () => {
+  const person = await ws.person('Leaving');
+  const agent = await ws.agent('Jay', person, { preset: 'workspace' });
+  const key = await channelKey(maya, agent);
+  const headers = { authorization: `Bearer ${key.raw}`, 'content-type': 'application/json' };
+  const id = randomUUID(), room = await ws.room('private', [owner, agent.userId]);
+  const message = await ws.say(room, owner);
+  await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, idempotency_key, status)
+    VALUES (${id}, ${ws.orgId}, ${agent.id}, 'message.created', 'message', ${message}, ${room}, ${owner}, ${id}, 'pending')`);
+  let removal!: ReturnType<typeof as>;
+  let ack!: Promise<Response>;
+  await db.transaction(async tx => {
+    await tx.execute(sql`SELECT id FROM users WHERE id = ${agent.userId} FOR NO KEY UPDATE`);
+    removal = as(maya, 'DELETE', `/api/members/${person}`, {});
+    await waitForBlocked(tx);
+    const response = await outside.request(`/channel/events?${compatibility}&lease_ms=30000&limit=10`, { headers });
+    const [taken] = ((await response.json()) as { events: Array<{ claim_token: string }> }).events;
+    assert.ok(taken);
+    ack = Promise.resolve(outside.request('/channel/ack', { method: 'POST', headers, body: JSON.stringify({
+      event_id: id, claim_token: taken.claim_token, runtime_request_key: randomUUID(), state: 'completed',
+    }) }));
+  });
+  await ok(removal);
+  assert.ok([200, 401, 403, 409].includes((await ack).status));
+  assert.equal(await isActive(agent), false);
+});

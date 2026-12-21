@@ -11,7 +11,7 @@
  */
 import { and, desc, eq, inArray, isNotNull, isNull, ne, not, or, sql } from 'drizzle-orm';
 import {
-  agentChannelConnections, agentChannelEvents, agentChannelTokens, agentEmployees, agentWebhooks, apiKeys, mcpTokens, orgMembers, spaceMembers, spaces, users,
+  agentChannelConnections, agentChannelTokens, agentEmployees, agentWebhooks, apiKeys, mcpTokens, orgMembers, spaceMembers, spaces, users,
   agentMemory, notes, projects, taskAssignees, tasks, taskWatchers, wikiPages,
 } from '@deft/db/schema';
 import { docFolderLinks, documentShares, driveMembers, drives } from '@deft/db/documents';
@@ -19,6 +19,7 @@ import { visibleDriveCondition, visibleDriveIdSql, visibleDocumentIdSql } from '
 import { endDriveAccessOnDepartureInTx } from './drives.js';
 import { lockMembership, recordMembershipChange, recordPrivilege } from './membership-guard.js';
 import { visibleTaskSql } from './task-visibility.js';
+import { lockOpenAgentWorkInTx } from './agent-stopped-work.js';
 import { db } from './db.js';
 import { buildTaskAssignmentRevisionMetadataSql } from './task-assignment-revision.js';
 import { agentOwnerLeftSql, ownerOnlyAgentUsers, manageAgent, refuseAgentManagement, type AgentManagementResult, type AgentManagementTx, type ManagementActor } from './agent-management.js';
@@ -40,13 +41,10 @@ const agentsEndingWith = (orgId: string, memberId: string) => and(
  */
 async function stopAgentsInTx(tx: AgentManagementTx, orgId: string, employeeIds: string[], at: Date): Promise<void> {
   if (employeeIds.length === 0) return;
-  // As in access settings, take the agent accounts first, then claimed
-  // requests by id before changing the employee row an acknowledgement writes.
-  await tx.select({ id: agentChannelEvents.id }).from(agentChannelEvents).where(and(
-    eq(agentChannelEvents.org_id, orgId), inArray(agentChannelEvents.agent_employee_id, employeeIds),
-    inArray(agentChannelEvents.status, ['pending', 'delivered', 'acknowledged', 'running', 'approval_pending']),
-    isNotNull(agentChannelEvents.claim_token),
-  )).orderBy(agentChannelEvents.id).for('update');
+  await lockOpenAgentWorkInTx(tx, orgId, employeeIds);
+  await tx.select({ id: agentEmployees.id }).from(agentEmployees).where(and(
+    eq(agentEmployees.org_id, orgId), inArray(agentEmployees.id, employeeIds),
+  )).orderBy(agentEmployees.id).for('no key update');
   await tx.update(mcpTokens).set({ revoked_at: at, updated_at: at })
     .where(and(eq(mcpTokens.org_id, orgId), inArray(mcpTokens.agent_employee_id, employeeIds), isNull(mcpTokens.revoked_at)));
   await tx.update(apiKeys).set({ is_active: false, updated_at: at })
@@ -302,7 +300,7 @@ export type TakeOverResult = { taken: false } | { taken: true; name: string; roo
  * which also answers the second of two admins doing this at once.
  */
 export async function takeOverAgent(actor: ManagementActor, employeeId: string): Promise<AgentManagementResult<TakeOverResult>> {
-  return manageAgent(actor, employeeId, async (tx, managed): Promise<TakeOverResult> => {
+  return manageAgent({ ...actor, retireAccount: true }, employeeId, async (tx, managed): Promise<TakeOverResult> => {
     const [agent] = await tx.select()
       .from(agentEmployees)
       .where(and(

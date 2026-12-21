@@ -82,7 +82,7 @@ import { describeAgentRuntimeRecovery } from '../lib/agent-runtime-recovery.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
 import { agentsWhoseOwnerLeft, takeOverAgent } from '../lib/agent-ownership.js';
-import { closeStoppedAgentWorkInTx, countRequestsStoppedBy, finishStoppedAgentWork, lockClaimedAgentWorkInTx, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
+import { closeStoppedAgentWorkInTx, countRequestsStoppedBy, finishStoppedAgentWork, lockOpenAgentWorkInTx, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { generateReceipt } from '../lib/receipts.js';
 import { invalidatePlatformContextCacheFor } from '../lib/mcp-tools/context.js';
 import { isDraftTextAction, receiptForViewer, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from '../lib/document-draft-params.js';
@@ -2173,11 +2173,11 @@ agentEmployeeRoutes.put('/:id', async (c) => {
           }
         }
         // Also update the user name if changed
-        if (data.name) {
-          await tx.update(users).set({ name: data.name }).where(eq(users.id, existing.user_id));
+        if (row && data.name) {
+          await tx.update(users).set({ name: data.name }).where(eq(users.id, row.user_id));
         }
-        if (data.job_title !== undefined) {
-          await tx.update(users).set({ title: data.job_title ?? roleToTitle(existing.role) }).where(eq(users.id, existing.user_id));
+        if (row && data.job_title !== undefined) {
+          await tx.update(users).set({ title: data.job_title ?? roleToTitle(row.role) }).where(eq(users.id, row.user_id));
         }
         return row;
       });
@@ -2826,7 +2826,8 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
     // render it as a real employee.
     // The agent's membership ends on the membership locked path
     // (lib/membership-guard.ts), under the choke point's locks.
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx) => {
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false, retireAccount: true }, id, async (tx, agent) => {
+      if (!agent.userId) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
       // A clone shares its source's user (POST /:id/clone). While another
       // employee still names that user, the user stays in the workspace and
       // keeps its personal drive: only this employee goes. manageAgent holds
@@ -2843,20 +2844,20 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
       // dispatch of tasks assigned to the user (lib/dispatch-agent-task.ts).
       const [heir] = await tx.select({ id: agentEmployees.id, is_active: agentEmployees.is_active }).from(agentEmployees)
         .where(and(
-          eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.user_id, existing.user_id), eq(agentEmployees.is_deleted, false),
+          eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.user_id, agent.userId), eq(agentEmployees.is_deleted, false),
           sql`${agentEmployees.id} <> ${id}`,
         ))
         .orderBy(desc(agentEmployees.is_active), asc(agentEmployees.created_at), asc(agentEmployees.id))
         .limit(1);
       if (heir) {
         await tx.update(agentEmployees).set({ is_active: false, is_deleted: true, deleted_at: new Date() }).where(eq(agentEmployees.id, id));
-        const [shared] = await tx.select({ agent_employee_id: users.agent_employee_id }).from(users).where(eq(users.id, existing.user_id)).limit(1);
+        const [shared] = await tx.select({ agent_employee_id: users.agent_employee_id }).from(users).where(eq(users.id, agent.userId)).limit(1);
         if (shared?.agent_employee_id !== id) return [];
-        await tx.update(users).set({ agent_employee_id: heir.id }).where(eq(users.id, existing.user_id));
-        return heir.is_active ? [] : [await accessLossInTx(tx, { orgId: user.org_id, userIds: [existing.user_id] })];
+        await tx.update(users).set({ agent_employee_id: heir.id }).where(eq(users.id, agent.userId));
+        return heir.is_active ? [] : [await accessLossInTx(tx, { orgId: user.org_id, userIds: [agent.userId] })];
       }
-      const locked = await lockMembership(tx, { orgId: user.org_id, targetUserId: existing.user_id });
-      await recordMembershipChange(tx, { orgId: user.org_id, targetUserId: existing.user_id, locked, change: { isActive: false } });
+      const locked = await lockMembership(tx, { orgId: user.org_id, targetUserId: agent.userId });
+      await recordMembershipChange(tx, { orgId: user.org_id, targetUserId: agent.userId, locked, change: { isActive: false } });
       const removedAt = new Date();
       await tx
         .update(agentEmployees)
@@ -2868,22 +2869,22 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
       // like any revoked key. (Web sessions and OAuth tokens need an active
       // membership, which ends above.)
       await tx.update(apiKeys).set({ is_active: false, updated_at: removedAt })
-        .where(and(eq(apiKeys.org_id, user.org_id), or(eq(apiKeys.agent_employee_id, id), eq(apiKeys.created_by, existing.user_id)), eq(apiKeys.is_active, true)));
+        .where(and(eq(apiKeys.org_id, user.org_id), or(eq(apiKeys.agent_employee_id, id), eq(apiKeys.created_by, agent.userId)), eq(apiKeys.is_active, true)));
       await tx.update(mcpTokens).set({ revoked_at: removedAt, updated_at: removedAt })
-        .where(and(eq(mcpTokens.org_id, user.org_id), or(eq(mcpTokens.agent_employee_id, id), eq(mcpTokens.user_id, existing.user_id)), isNull(mcpTokens.revoked_at)));
+        .where(and(eq(mcpTokens.org_id, user.org_id), or(eq(mcpTokens.agent_employee_id, id), eq(mcpTokens.user_id, agent.userId)), isNull(mcpTokens.revoked_at)));
       await tx.update(agentChannelTokens).set({ is_active: false, revoked_at: removedAt })
         .where(and(eq(agentChannelTokens.org_id, user.org_id), eq(agentChannelTokens.agent_employee_id, id), eq(agentChannelTokens.is_active, true)));
       await tx.update(agentWebhooks).set({ enabled: false, updated_at: removedAt })
         .where(and(eq(agentWebhooks.org_id, user.org_id), eq(agentWebhooks.agent_employee_id, id)));
-      await tx.update(users).set({ is_agent: false }).where(eq(users.id, existing.user_id));
+      await tx.update(users).set({ is_agent: false }).where(eq(users.id, agent.userId));
       await tx
         .update(orgMembers)
         .set({ is_active: false, updated_at: new Date() })
-        .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, existing.user_id)));
+        .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, agent.userId)));
       // Drives and documents (rules C3 and C5): the agent leaves the
       // workspace, through the same departure seam as a removed member, which
       // freezes its personal drive.
-      return endDriveAccessOnDepartureInTx(tx, user.org_id, existing.user_id);
+      return endDriveAccessOnDepartureInTx(tx, user.org_id, agent.userId);
     });
     if (!managed.ok) return managementRefused(c, managed);
     await finishDriveLosses(managed.value);
@@ -2958,9 +2959,10 @@ agentEmployeeRoutes.post('/:id/pause', async (c) => {
 
     // A paused agent holds no drive or document access (lib/document-access.ts
     // needs an active employee): the access-loss path, rule C3.
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx) => {
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx, agent) => {
+      if (!agent.userId) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
       await tx.update(agentEmployees).set({ is_active: false }).where(eq(agentEmployees.id, id));
-      return accessLossInTx(tx, { orgId: user.org_id, userIds: [existing.user_id] });
+      return accessLossInTx(tx, { orgId: user.org_id, userIds: [agent.userId] });
     });
     if (!managed.ok) return managementRefused(c, managed);
     await finishAccessLoss(managed.value.change, managed.value.result);
@@ -2998,7 +3000,7 @@ agentEmployeeRoutes.post('/:id/resume', async (c) => {
       tx.update(agentEmployees).set({ is_active: true }).where(eq(agentEmployees.id, id)));
     if (!managed.ok) return managementRefused(c, managed);
     // Resuming takes nothing away: live document connections re-check (rule C3).
-    emitDocumentAccessChanged({ orgId: user.org_id, userIds: [existing.user_id] });
+    if (managed.agent.userId) emitDocumentAccessChanged({ orgId: user.org_id, userIds: [managed.agent.userId] });
 
     return c.json({ success: true, is_active: true });
   } catch (err) {
@@ -3706,14 +3708,15 @@ agentEmployeeRoutes.post('/:id/channel-test/start', async (c) => {
     // A test event wakes the agent: the choke point decides, and the reply
     // lands in a reusable private conversation scoped to the initiating
     // operator and this employee so /api/agent-channel/v1/reply has a real destination.
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, employee.id, async (tx) => {
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, employee.id, async (tx, agent) => {
+      if (!agent.userId) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
       const nowMs = Date.now();
       if (!force) {
         const existingChallenge = await findActiveChannelTestEvent(tx, {
           orgId: user.org_id,
           employeeId: employee.id,
           operatorUserId: user.id,
-          agentUserId: employee.user_id,
+          agentUserId: agent.userId,
           nowMs,
         });
         if (existingChallenge) {
@@ -3730,7 +3733,7 @@ agentEmployeeRoutes.post('/:id/channel-test/start', async (c) => {
       const existingSpace = await findExistingPrivateChannelTestSpace(tx, {
         orgId: user.org_id,
         operatorUserId: user.id,
-        agentUserId: employee.user_id,
+        agentUserId: agent.userId,
         title: channelTestTitle,
       });
       const conversationId = existingSpace?.id ?? crypto.randomUUID();
@@ -3739,7 +3742,7 @@ agentEmployeeRoutes.post('/:id/channel-test/start', async (c) => {
           executor: tx,
           orgId: user.org_id,
           userId: user.id,
-          agentUserId: employee.user_id,
+          agentUserId: agent.userId,
           conversationId,
           title: channelTestTitle,
         });
@@ -3844,7 +3847,8 @@ agentEmployeeRoutes.post('/:id/certification/start', async (c) => {
       : 0;
 
     const nonce = `deft-cert-${employee.slug}-${crypto.randomBytes(6).toString('hex')}`;
-    const started = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, employee.id, async (tx) => {
+    const started = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, employee.id, async (tx, agent) => {
+      if (!agent.userId) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
       await cancelPendingCertification(user.org_id, employee.id, 'Superseded by a new certification challenge', tx);
       const [challenge] = await tx
         .insert(agentCertificationChallenges)
@@ -3862,7 +3866,7 @@ agentEmployeeRoutes.post('/:id/certification/start', async (c) => {
         executor: tx,
         orgId: user.org_id,
         userId: user.id,
-        agentUserId: employee.user_id,
+        agentUserId: agent.userId,
         conversationId: challenge.id,
         title: `${employee.name} onboarding check`,
       });
@@ -4431,7 +4435,7 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
     }>>>;
     try {
       managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx) => {
-        await lockClaimedAgentWorkInTx(tx, user.org_id, id);
+        await lockOpenAgentWorkInTx(tx, user.org_id, [id]);
         const [current] = await tx
           .select()
           .from(agentEmployees)
@@ -4624,7 +4628,7 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
       const rooms = listed ?? [...await listableChannelIds(tx, user.org_id, user.id, (await tx
         .select({ id: spaceMembers.space_id })
         .from(spaceMembers)
-        .where(eq(spaceMembers.user_id, source.user_id))).map((room) => room.id))];
+        .where(eq(spaceMembers.user_id, live.user_id))).map((room) => room.id))];
       for (const spaceId of rooms) {
         await tx.insert(spaceMembers).values({ space_id: spaceId, user_id: cloneUser!.id }).onConflictDoNothing();
       }
