@@ -217,7 +217,7 @@ export function agentPolicyCteSql(
     ae.created_at,
     ae.max_daily_actions,
     ${personalProgramSql('ae')} as personal_program,
-    ${trimmed(sql`ae.created_by`)} as owner_trimmed,
+    ${trimmed(currentAgentOwnerSql({ orgId: sql`ae.org_id`, ownerId: sql`ae.created_by`, overrides: ov }))} as owner_trimmed,
     case
       when coalesce(jsonb_typeof(${ov}), 'null') = 'null' then 'all'
       when jsonb_typeof(${ov}) = 'object' and ${policy} is null then 'all'

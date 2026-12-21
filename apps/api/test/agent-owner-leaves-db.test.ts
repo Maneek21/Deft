@@ -14,7 +14,7 @@ import bcrypt from 'bcryptjs';
 import { Hono } from 'hono';
 import { sql, type SQL } from 'drizzle-orm';
 import { canActorInvokeEmployee, canUserInvokeAgent, readAgentAccessPolicy } from '../src/lib/agent-access-policy.js';
-import { agentAccessAllowsSql, ASKER_LOST_ACCESS_REASON } from '../src/lib/agent-channel-authority.js';
+import { agentAccessAllowsSql, agentPolicyCteAllowsSql, agentPolicyCteSql, ASKER_LOST_ACCESS_REASON } from '../src/lib/agent-channel-authority.js';
 import { agentAccessNotice, taskDispatchNotice } from '../src/lib/agent-access-hint.js';
 import { resolveAgentEmployeeMessageTargets } from '../src/lib/dispatch-agent-message.js';
 import { dispatchAgentEmployeeTask } from '../src/lib/dispatch-agent-task.js';
@@ -610,7 +610,7 @@ for (const preset of ['private', 'team'] as const) {
     const check = async (marked: boolean, listed: boolean) => {
       const overrides = { owner_left: marked, access_policy: { preset, allowed_user_ids: listed ? [person] : [] } };
       await db.execute(sql`UPDATE agent_employees SET heartbeat_overrides = ${JSON.stringify(overrides)}::jsonb WHERE id = ${agent.id}`);
-      const employee = { created_by: person, heartbeat_overrides: overrides };
+      const employee = { id: agent.id, created_by: person, heartbeat_overrides: overrides };
       if (marked) assert.equal(canUserInvokeAgent({
         policy: readAgentAccessPolicy(employee), ownerUserId: person, actorUserId: person,
       }), listed);
@@ -619,6 +619,10 @@ for (const preset of ['private', 'team'] as const) {
       assert.deepEqual(await one(sql`SELECT ${agentAccessAllowsSql({
         orgId: sql`e.org_id`, ownerId: sql`e.created_by`, overrides: sql`e.heartbeat_overrides`,
       }, sql`${person}::text`)} AS allowed FROM agent_employees e WHERE e.id = ${agent.id}`), { allowed: listed });
+      const channel = await one(sql`WITH agent_ctx AS MATERIALIZED (
+        ${agentPolicyCteSql(sql`${ws.orgId}`, sql`${agent.id}`)}
+      ) SELECT ${agentPolicyCteAllowsSql('agent_ctx', sql`${person}::text`)} AS allowed FROM agent_ctx`);
+      assert.deepEqual(channel, { allowed: listed }, 'channel polling must apply the same owner rule');
       assert.equal((await ok(as(person, 'GET', path))).system_prompt, undefined);
       const list = await ok(as(person, 'GET', '/api/agent-employees'));
       assert.equal(list.find((row: Agent) => row.id === agent.id).system_prompt, undefined);
