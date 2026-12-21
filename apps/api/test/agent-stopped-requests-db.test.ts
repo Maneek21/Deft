@@ -433,8 +433,8 @@ test('4. Approved document edit (beforeWrite) and document comment reply re-chec
   );
   _setSuggestionApplyInWriteHookForTest(null);
   assert.equal(hooked, 1, 'beforeWrite hook ran');
-  const [docAfter] = await rowsOf<{ content_json: any; revision: number }>(sql`SELECT content_json, revision FROM documents WHERE id = ${docId}`);
-  assert.equal(docAfter!.revision, 1, 'document revision must remain unchanged');
+  const [docAfter] = await rowsOf<{ content_json: any; revision: number | string }>(sql`SELECT content_json, revision FROM documents WHERE id = ${docId}`);
+  assert.equal(Number(docAfter!.revision), 1, 'document revision must remain unchanged');
   assert.ok(JSON.stringify(docAfter!.content_json).includes('Keep this original'));
   assert.ok(!JSON.stringify(docAfter!.content_json).includes('Changed after loss'));
 

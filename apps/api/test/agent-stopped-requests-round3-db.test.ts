@@ -392,6 +392,13 @@ test('3. Citing another message of the same conversation succeeds for inferred r
   assert.equal(namedMismatch.json?.isError, true, namedMismatch.text);
   assert.ok(String(namedMismatch.json?.content?.[0]?.text ?? '').includes(CITED_MESSAGE_MISMATCH_ERROR), namedMismatch.text);
 
+  // Close the room request before the DM sub-case so room readers do not carry into the DM
+  await db.execute(sql`
+    UPDATE agent_channel_events
+    SET status = 'completed', completed_at = now(), claim_token = NULL, claim_owner = NULL, claimed_at = NULL, lease_expires_at = NULL
+    WHERE id = ${askEv.id}
+  `);
+
   // DM case: citing an earlier DM message while a later DM message is open
   const dm = await ws.room('dm', [sam, robin.userId]);
   const first = await ws.say(dm, sam, 'The logo is wrong on the invoice');
