@@ -134,7 +134,7 @@ apiKeyRoutes.post('/', async (c) => {
 
   // A key bound to an agent acts as that agent: issuing one manages the
   // agent (lib/agent-management.ts), and the agent must be in this org.
-  const issued = await manageAgentIfBound({ userId: user.id, orgId: user.org_id }, body.agent_employee_id, (tx) => tx
+  const issued = await manageAgentIfBound({ userId: user.id, orgId: user.org_id, requiresOwner: true }, body.agent_employee_id, (tx) => tx
     .insert(apiKeys)
     .values({
       org_id: user.org_id,
@@ -170,7 +170,7 @@ apiKeyRoutes.put('/:id', async (c) => {
   const body = parsed.data;
   const boundTo = await keyAgent(user.org_id, keyId);
 
-  const changed = await manageAgentIfBound({ userId: user.id, orgId: user.org_id }, boundTo, (tx) => tx
+  const changed = await manageAgentIfBound({ userId: user.id, orgId: user.org_id, requiresOwner: body.is_active === true }, boundTo, (tx) => tx
     .update(apiKeys)
     .set({
       ...(body.name !== undefined ? { name: body.name } : {}),
@@ -216,7 +216,7 @@ apiKeyRoutes.delete('/:id', async (c) => {
   const keyId = c.req.param('id');
   const boundTo = await keyAgent(user.org_id, keyId);
 
-  const removed = await manageAgentIfBound({ userId: user.id, orgId: user.org_id }, boundTo, (tx) => tx
+  const removed = await manageAgentIfBound({ userId: user.id, orgId: user.org_id, requiresOwner: false }, boundTo, (tx) => tx
     .delete(apiKeys)
     .where(and(eq(apiKeys.id, keyId), eq(apiKeys.org_id, user.org_id), boundTo ? eq(apiKeys.agent_employee_id, boundTo) : isNull(apiKeys.agent_employee_id)))
     .returning({ id: apiKeys.id }));

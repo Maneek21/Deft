@@ -13,6 +13,7 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { Hono } from 'hono';
 import { sql, type SQL } from 'drizzle-orm';
+import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
 import { manageAgent } from '../src/lib/agent-management.js';
 import { db } from '../src/lib/db.js';
 import { sweepStoppedAgentWork } from '../src/lib/agent-stopped-work.js';
@@ -103,6 +104,7 @@ before(async () => {
 after(async () => {
   await db.execute(sql`DELETE FROM invites WHERE org_id = ${ws.orgId}`);
   await db.execute(sql`DELETE FROM agent_employee_templates WHERE org_id = ${ws.orgId}`);
+  await db.execute(sql`DELETE FROM oauth_audit_events WHERE org_id = ${ws.orgId}`);
   await ws.drop();
 });
 
@@ -248,6 +250,46 @@ test('taking over opens none of the former owner’s direct messages or private 
   // What the agent was asked there stays private in its activity too.
   const activity = JSON.stringify(await ok(as(maya, 'GET', `/api/agent-employees/${robin.id}/activity`)));
   for (const room of [dm, hers]) assert.ok(!activity.includes(said[room]!));
+});
+
+test('only admins see a missing owner, and starting or connecting must wait for takeover', async () => {
+  const departing = await ws.person('Leaver');
+  const member = await ws.person('Member');
+  const agent = await ws.agent('Piper', departing);
+  const path = `/api/agent-employees/${agent.id}`;
+  await ok(as(maya, 'DELETE', `/api/members/${departing}`, {}));
+  const attempts = [
+    [`${path}/resume`, {}], [`${path}/regenerate-token`, {}], [`${path}/regenerate-channel-token`, {}],
+    ['/api/agent-webhooks', { agent_employee_id: agent.id }],
+    ['/api/api-keys', { name: 'Test', agent_employee_id: agent.id, permissions: ['read:tasks'] }],
+  ] as const;
+  for (const [url, body] of attempts) {
+    const response = await as(maya, 'POST', url, body);
+    assert.equal(response.status, 409, url);
+    assert.deepEqual(response.body, { code: 'OWNER_LEFT', error: 'Its owner has left. Take it over first.' });
+  }
+  assert.equal(await isActive(agent), false);
+  assert.equal((await ok(as(maya, 'GET', `${path}/developer`))).employee.owner_left, true);
+  assert.equal((await ok(as(member, 'GET', path))).owner_left, undefined);
+  const list = await ok(as(member, 'GET', '/api/agent-employees'));
+  assert.equal(list.find((row: Agent) => row.id === agent.id).owner_left, undefined);
+});
+
+test('a connected app cannot start an agent before takeover', async () => {
+  const departing = await ws.person('Leaver');
+  const agent = await ws.agent('Nell', departing);
+  await ok(as(maya, 'DELETE', `/api/members/${departing}`, {}));
+  const { raw } = await issuePersonalMcpToken({ orgId: ws.orgId, userId: maya, createdBy: maya, scopes: ['write:workspace'], name: 'Settings' });
+  for (const url of ['/mcp/tools/call', '/mcp']) {
+    const call = { name: 'agent_employee_update_state', arguments: { employee_id: agent.id, state: 'active', idempotency_key: randomUUID() } };
+    const res = await outside.request(url, {
+      method: 'POST', headers: { authorization: `Bearer ${raw}`, 'content-type': 'application/json' },
+      body: JSON.stringify(url === '/mcp' ? { jsonrpc: '2.0', id: 1, method: 'tools/call', params: call } : call),
+    });
+    assert.equal(res.status, 409, url);
+    assert.match(await res.text(), /Its owner has left\. Take it over first\./);
+    assert.equal(await isActive(agent), false);
+  }
 });
 
 test('management checks the live role, with the creator exception limited to settings and templates', async () => {

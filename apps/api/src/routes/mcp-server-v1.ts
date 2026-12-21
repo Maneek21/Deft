@@ -36,6 +36,7 @@ import {
   type ResolvedGateway,
   type GatewayEmployee,
 } from '../lib/mcp-token.js';
+import { OWNER_LEFT_MESSAGE } from '../lib/agent-access-policy.js';
 import { agentMcpCallAudit } from '@deft/db/schema';
 import { isMessageTooLong, MESSAGE_TOO_LONG_ERROR } from '@deft/shared';
 import {
@@ -755,6 +756,12 @@ async function humanCatalog(scopes: string[], principal?: {kind:string;org_id:st
   return [...native,...installed];
 }
 
+// This tool reports the management refusal as an MCP text error. Preserve
+// the tool result on both transports while also reporting the HTTP conflict.
+function ownerLeftConflict(tool: string, result: ToolResult) {
+  return tool === 'agent_employee_update_state' && result.isError && result.content[0]?.text === OWNER_LEFT_MESSAGE;
+}
+
 async function dispatchHumanTool(
   toolName: string,
   args: Record<string, unknown>,
@@ -1042,6 +1049,7 @@ mcpServerV1Routes.post('/', async (c) => {
             { name: toolName },
           );
         }
+        if (ownerLeftConflict(canonicalToolName, result)) c.status(409);
         return result;
       }
       const resolved = principal as ResolvedGateway;
@@ -1284,7 +1292,7 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
                 : null,
       },
     });
-    return c.json(result);
+    return c.json(result, ownerLeftConflict(canonicalToolName, result) ? 409 : 200);
   }
 
   // 3. Token-bound employee identity

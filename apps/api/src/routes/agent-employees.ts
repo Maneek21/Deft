@@ -182,11 +182,11 @@ agentEmployeeRoutes.get('/', async (c) => {
       // Whether the fleet page shows Pause, Resume and Delete to this viewer.
       .then(async (rows) => {
         const ownerOnly = rows.length > 0 ? await ownerOnlyAgentUsers(user.org_id) : new Set<string>();
-        const ownerLeft = await agentsWhoseOwnerLeft(user.org_id, rows);
+        const ownerLeft = user.role === 'owner' || user.role === 'admin' ? await agentsWhoseOwnerLeft(user.org_id, rows) : null;
         return rows.map((row) => ({
           ...employeeForViewer(row, user),
           management: managementFor(user.role, ownerOnly.has(row.user_id)),
-          owner_left: ownerLeft.has(row.id),
+          ...(ownerLeft && { owner_left: ownerLeft.has(row.id) }),
           access_profile: describeAgentOperatorProfile(row),
         }));
       });
@@ -610,7 +610,7 @@ agentEmployeeRoutes.get('/:id', async (c) => {
     return c.json({
       ...employeeForViewer(employee, user),
       management,
-      owner_left: (await agentsWhoseOwnerLeft(user.org_id, [employee])).has(employee.id),
+      ...((user.role === 'owner' || user.role === 'admin') && { owner_left: (await agentsWhoseOwnerLeft(user.org_id, [employee])).has(employee.id) }),
       access_profile: describeAgentOperatorProfile(employee),
     });
   } catch (err) {
@@ -2019,7 +2019,7 @@ agentEmployeeRoutes.post('/', async (c) => {
     // have promoted it since: its first keys go through the choke point too
     // (lib/agent-management.ts). If it is now owner-only, the agent stays
     // created without keys and the owner issues them.
-    const firstKeys = await manageAgent({ userId: currentUser.id, orgId: currentUser.org_id }, employee!.id, async (tx) => ({
+    const firstKeys = await manageAgent({ userId: currentUser.id, orgId: currentUser.org_id, requiresOwner: true }, employee!.id, async (tx) => ({
       issuedMcpToken: await issueMcpToken({
         executor: tx,
         orgId: currentUser.org_id,
@@ -2990,7 +2990,7 @@ agentEmployeeRoutes.post('/:id/resume', async (c) => {
       return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
     }
 
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, (tx) =>
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: true }, id, (tx) =>
       tx.update(agentEmployees).set({ is_active: true }).where(eq(agentEmployees.id, id)));
     if (!managed.ok) return managementRefused(c, managed);
     // Resuming takes nothing away: live document connections re-check (rule C3).
@@ -3410,6 +3410,8 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
       management: await agentManagementView({ userId: user.id, orgId: user.org_id, role: user.role }, employee.user_id),
       employee: {
         id: employee.id,
+        is_active: employee.is_active,
+        owner_left: (await agentsWhoseOwnerLeft(user.org_id, [employee])).has(employee.id),
         slug: employee.slug,
         name: employee.name,
         runtime_kind: employee.runtime_kind,
@@ -4231,7 +4233,7 @@ agentEmployeeRoutes.post('/:id/regenerate-token', async (c) => {
 
     // Keep bcrypt off the pool while concurrent rotations wait for the same account locks.
     const prepared = await prepareEmployeeApiKey();
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id, async (tx) => issueMcpToken({
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: true }, employee.id, async (tx) => issueMcpToken({
       executor: tx,
       prepared,
       orgId: user.org_id,
@@ -4505,7 +4507,7 @@ agentEmployeeRoutes.post('/:id/regenerate-channel-token', async (c) => {
 
     // Keep bcrypt off the pool while concurrent rotations wait for the same account locks.
     const prepared = await prepareAgentChannelToken();
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id, (tx) => issueAgentChannelToken({
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: true }, employee.id, (tx) => issueAgentChannelToken({
       executor: tx,
       prepared,
       orgId: user.org_id,
