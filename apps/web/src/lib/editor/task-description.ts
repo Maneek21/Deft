@@ -25,11 +25,14 @@ function features(root: ParentNode) {
   const parts = new Set<string>();
   for (const element of root.querySelectorAll('*')) {
     const tag = equivalents[element.localName] ?? element.localName;
-    parts.add(tag);
+    // Formatting inside code is flattened even if the same mark survives elsewhere.
+    const context = element.parentElement?.closest('pre, code');
+    const kind = context ? `${context.localName} > ${tag}` : tag;
+    parts.add(kind);
     for (const { name, value } of element.attributes) {
       if (name === 'class' || name === 'contenteditable') continue;
       if (tag === 'ol' && (name === 'start' || name === 'type') && value === '1') continue;
-      parts.add(`${tag} ${name}=${name === 'open' ? '' : value}`);
+      parts.add(`${kind} ${name}=${name === 'open' ? '' : value}`);
     }
   }
   return parts;
@@ -49,6 +52,19 @@ export function taskDescriptionPreview(html: string): string | null {
     if ([...features(source.content)].every(part => kept.has(part))) return null;
   } catch {
     // If the schema cannot read the saved version, leave it intact.
+  }
+
+  // Imports can omit the wrappers the editor normally writes around a callout.
+  for (const callout of source.content.querySelectorAll('div[data-callout]')) {
+    callout.classList.add('deft-callout');
+    if (callout.querySelector(':scope > .deft-callout-emoji')) continue;
+    const emoji = source.content.ownerDocument.createElement('span');
+    emoji.className = 'deft-callout-emoji';
+    emoji.textContent = callout.getAttribute('data-emoji') || '💡';
+    const body = source.content.ownerDocument.createElement('div');
+    body.className = 'deft-callout-body';
+    Array.from(callout.childNodes).forEach(child => body.appendChild(child));
+    callout.append(emoji, body);
   }
 
   // The reader removes inputs and data-checked. Show the ticks as text, never as editable controls.

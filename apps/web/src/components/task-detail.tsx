@@ -1132,7 +1132,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   /** Whether the task is still open as it is drawn now: not refused since, not opened again, no other one in its place. */
   const stillOpen = startRead();
   const { writing, descValue, editDescription, flushDescription, discardDescription, otherDescription, chooseDescription,
-    receiveDescription, unsavedDescription, keepForCopy } = useTaskDescription({
+    receiveDescription, unsavedDescription, keepForCopy, canRetryProtectedDescription } = useTaskDescription({
     taskId, descriptionDraftKey, sessionCacheScope, setSaveNotice,
     onGone: (response) => leaveIfGone.current(response),
     reload: () => void loadTaskRef.current(true),
@@ -2190,7 +2190,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                 <p role="alert"><strong className="font-semibold">This description changed while you were writing.</strong> Your text is below and is not saved yet.</p>
                 <p className="deft-label mb-1 mt-2">The other version</p>
                 <div role="group" aria-label="The other version" tabIndex={0} className="deft-editor max-h-40 select-text overflow-y-auto rounded-[var(--radius-sm)] border border-[var(--ghost-border)] bg-[var(--surface-container)] px-3 py-2 text-[14px]">
-                  {hasTaskDescription(otherDescription.description) ? <NativeMentionContent html={taskDescriptionHtml(otherDescription.description)} /> : <p className="text-[var(--outline)]">Empty</p>}
+                  {hasTaskDescription(otherDescription.description) ? <NativeMentionContent mode="task-description" html={taskDescriptionHtml(otherDescription.description)} /> : <p className="text-[var(--outline)]">Empty</p>}
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <button type="button" onClick={() => chooseDescription('both')} className="deft-btn deft-btn-primary deft-btn-sm">Keep both</button>
@@ -2206,12 +2206,12 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                 </p>
                 <div role="group" aria-label="Task description" tabIndex={0}
                   className={`${EDITOR_BOX} message-content deft-editor select-text px-3 py-2 text-[14px] [&_li[data-type=taskItem]]:list-none`}>
-                  <NativeMentionContent html={writing.preview} />
+                  <NativeMentionContent mode="task-description" html={writing.preview} />
                 </div>
                 {writing.recovery && (
                   <div className="mt-3">
                     <p className="deft-label mb-1.5">Your description, not saved</p>
-                    <div className="deft-editor select-text text-[14px]"><NativeMentionContent html={descValue} /></div>
+                    <div className="deft-editor select-text text-[14px]"><NativeMentionContent mode="task-description" html={descValue} /></div>
                   </div>
                 )}
               </>
@@ -2227,7 +2227,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                 To notify someone, type @ and choose them from the list. A typed name alone won’t notify them.
               </p>
             )}
-            {writing.preview === null && !otherDescription && !writing.refusal && (writing.recovery || ['Description not yet saved', 'Description not saved. Try again before leaving.'].includes(saveNotice)) && (
+            {!otherDescription && !writing.refusal && (writing.recovery || ['Description not yet saved', 'Description not saved. Try again before leaving.'].includes(saveNotice))
+              && (writing.preview === null || canRetryProtectedDescription()) && (
               <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm mt-2" onClick={() => void flushDescription(true)}>Save description</button>
             )}
             {writing.refusal && (

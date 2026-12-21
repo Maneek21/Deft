@@ -1305,6 +1305,67 @@ const checklist = '<ul data-type="taskList"><li data-type="taskItem" data-checke
 const handout = picture + table + checklist + '<p>End</p>';
 const savedView = (page: any) => panelOf(page).getByRole('group', { name: 'Task description', exact: true });
 
+for (const reopen of [false, true]) {
+  test(`Keep both retries a protected description after a failed save ${reopen ? 'on reopen' : 'in place'}`, async t => {
+    const { page, errors } = await open(t, { at: AT_T4, keeps: true, failing: ['PATCH /api/tasks/t4'] });
+    await typeAtEnd(page, ' My notes.');
+    await elsewhere(page, { description: handout });
+    await otherVersion(page).getByRole('button', { name: 'Keep both' }).click();
+    await panelOf(page).getByText('Description not saved. Try again before leaving.').waitFor();
+    const merged = '<p>Two colours, coated stock. My notes.</p>' + handout;
+    assert.equal(await onServer(page), handout);
+    assert.equal(await page.evaluate(() => (window as any).__deftLastPatch.description), merged);
+    if (reopen) {
+      await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+      await page.getByRole('button', { name: 'Open FEST-4: Saddle stitch and trim' }).click();
+      await panelOf(page).getByText(/My notes\./).first().waitFor();
+    }
+    await works(page);
+    const save = panelOf(page).getByRole('button', { name: 'Save description' });
+    assert.equal(await save.count(), 1);
+    assert.equal(await descriptionOf(page).count(), 0);
+    await save.click();
+    await panelOf(page).getByText('Description saved').waitFor();
+    assert.equal(await onServer(page), merged);
+    assert.equal(await savedView(page).locator('table td').count(), 2);
+    assert.match(await savedView(page).textContent(), /My notes\./);
+    assert.equal(await save.count(), 0);
+    assert.equal(await page.evaluate(() => Object.keys(sessionStorage).some(key => key.includes('task-description'))), false);
+    assert.deepEqual(errors, []);
+  });
+}
+
+for (const [kind, html, selector] of [
+  ['lazy image', '<p>Logo <img src="/brand/deft-192.png" alt="Logo" loading="lazy"></p>', 'img[alt="Logo"]'],
+  ['sized image', '<p><img src="/brand/deft-192.png" style="max-width: 100%"></p>', 'img'],
+  ['figure', '<figure id="logo"><img src="/brand/deft-192.png"><figcaption>Logo</figcaption></figure>', 'figure figcaption'],
+  ['keyboard key', '<p>Press <kbd>Ctrl</kbd></p>', 'kbd'],
+  ['block with an id', '<p id="intro">Introduction</p>', 'p'],
+  ['repeated link inside code', '<p><a href="/task">Link</a></p><pre><code><a href="/task">Example</a></code></pre>', 'pre code a'],
+] as const) {
+  test(`protected description preserves an imported ${kind}`, async t => {
+    const { page } = await open(t, { at: AT_T4, keeps: true, tasks: [{ ...TASKS[0], description: html }] });
+    await panelOf(page).locator('[aria-label="Task description"]').waitFor();
+    assert.equal(await descriptionOf(page).count(), 0, html);
+    assert.equal(await savedView(page).locator(selector).count(), 1, html);
+    assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
+  });
+}
+
+test('protected description keeps callouts and toggles beside a table', async t => {
+  const description = '<div data-callout data-emoji="💡"><p>Note</p></div>'
+    + '<details open=""><summary>More</summary><div data-type="detailsContent"><p>Behind the toggle</p></div></details>' + table;
+  const { page } = await open(t, { at: AT_T4, keeps: true, tasks: [{ ...TASKS[0], description }] });
+  const preview = savedView(page);
+  await preview.locator('table').waitFor();
+  assert.equal(await preview.locator('div[data-callout][data-emoji="💡"]').count(), 1);
+  assert.equal(await preview.locator('.deft-callout .deft-callout-emoji').textContent(), '💡');
+  assert.equal(await preview.locator('details[open] summary').count(), 1);
+  await preview.getByText('More', { exact: true }).click();
+  assert.equal(await preview.getByText('Behind the toggle').isVisible(), false);
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
+});
+
 for (const width of [1190, 390]) {
   test(`protected description keeps the handout intact at ${width}px`, async t => {
     const { page, errors } = await open(t, { width, touch: width === 390, keeps: true, tasks: [{ ...TASKS[0], description: handout }] });

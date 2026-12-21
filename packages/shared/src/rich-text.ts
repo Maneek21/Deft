@@ -53,11 +53,11 @@ const BLOCK_TAGS = new Set([
 const OMIT_CONTENT_TAGS = new Set(['noscript', 'script', 'style', 'template']);
 
 const DESCRIPTION_BLOCKS = new Set([
-  'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'blockquote', 'pre', 'table', 'hr', 'details', 'div',
+  'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'blockquote', 'pre', 'table', 'hr', 'details', 'div', 'figure', 'img',
 ]);
 const DESCRIPTION_TAGS = new Set([
   ...DESCRIPTION_BLOCKS, 'li', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'colgroup', 'col', 'caption',
-  'a', 'b', 'br', 'code', 'del', 'em', 'i', 'img', 'input', 'label', 'mark', 's', 'span', 'strike',
+  'a', 'b', 'br', 'code', 'del', 'em', 'figcaption', 'i', 'input', 'kbd', 'label', 'mark', 's', 'span', 'strike',
   'strong', 'sub', 'summary', 'sup', 'u',
 ]);
 const VOID_TAGS = new Set(['br', 'hr', 'img', 'input', 'col']);
@@ -279,12 +279,13 @@ export function htmlToText(value: string, options: HtmlToTextOptions = {}): stri
   return decodeHtmlEntitiesOnce(output.join(''));
 }
 
-// Only lower-case tags in the shapes the editor writes. In particular a type parameter,
+// Recognize editor and imported blocks before checking for editor support. A type parameter,
 // a comparison and an unmatched inline tag are words, even inside a paragraph.
-const EDITOR_TAG = /<(\/?)([a-z][a-z0-9]*)((?:\s+(?:[a-z][a-z0-9-]*=(?:"[^"]*"|'[^']*')|checked|open|disabled))*)\s*(\/?)>/g;
+const EDITOR_TAG = /<(\/?)([a-z][a-z0-9]*)((?:\s+(?:[a-z][a-z0-9-]*=(?:"[^"]*"|'[^']*')|checked|open|disabled|data-callout))*)\s*(\/?)>/g;
 const EDITOR_ATTRIBUTE = /\s([a-z][a-z0-9-]*)(?:=(?:"([^"]*)"|'([^']*)'))?/g;
 const TAG_ATTRIBUTES: Record<string, string[]> = {
-  a: ['href', 'target', 'rel', 'title'], img: ['src', 'alt', 'title', 'width', 'height'],
+  a: ['href', 'target', 'rel', 'title'], img: ['src', 'alt', 'title', 'width', 'height', 'loading', 'decoding'],
+  div: ['data-callout'],
   ol: ['start', 'type'], input: ['type', 'checked', 'disabled'], details: ['open'],
   td: ['rowspan', 'colspan', 'colwidth'], th: ['rowspan', 'colspan', 'colwidth'], col: ['width'],
 };
@@ -295,10 +296,10 @@ function editorAttributes(name: string, raw: string): boolean {
     const key = match[1]!;
     const value = match[2] ?? match[3] ?? '';
     if (match[2] === undefined && match[3] === undefined && !TAG_ATTRIBUTES[name]?.includes(key)) return false;
-    if (!key.startsWith('data-') && !['class', 'style', 'contenteditable'].includes(key)
+    if (!key.startsWith('data-') && !['class', 'id', 'style', 'contenteditable'].includes(key)
         && !TAG_ATTRIBUTES[name]?.includes(key)) return false;
     if (key === 'style' && !value.split(';').every(rule => !rule.trim()
-      || /^(color|background-color|text-align|width|min-width):[ #(),.%a-z0-9-]+$/i.test(rule.trim()))) return false;
+      || /^(color|background-color|text-align|width|min-width|max-width):[ #(),.%a-z0-9-]+$/i.test(rule.trim()))) return false;
     if (key === 'href' && !/^(?:https?:|mailto:|tel:|\/|#)/i.test(value)) return false;
     if (key === 'src' && !/^(?:https?:|\/|data:image\/(?:png|gif|jpeg|webp);base64,)/i.test(value)) return false;
     if (key === 'src' && value) hasImageSource = true;

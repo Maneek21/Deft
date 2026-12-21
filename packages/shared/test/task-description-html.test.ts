@@ -34,6 +34,18 @@ test('a type name inside rich text is shown, not swallowed', () => {
   assert.equal(taskDescriptionHtml('<p>Return Array<string> or Map<string, Set<number>></p>'), '<p>Return Array&lt;string> or Map&lt;string, Set&lt;number>></p>');
 });
 
+test('imported description blocks keep the markup the editor needs to check for loss', () => {
+  for (const html of [
+    '<img src="/logo.png" alt="Logo" loading="lazy">',
+    '<p id="intro">Logo <img src="/logo.png" style="max-width: 100%"></p>',
+    '<figure><img src="/logo.png"><figcaption>Logo</figcaption></figure>',
+    '<p>Press <kbd>Ctrl</kbd></p>',
+    '<div data-callout data-emoji="💡"><p>Note</p></div>',
+  ]) {
+    assert.equal(taskDescriptionHtml(html), html);
+  }
+});
+
 test('plain text can never become markup', () => {
   for (const text of [
     '<script>alert(1)</script>',
