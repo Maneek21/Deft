@@ -745,7 +745,7 @@ for (const role of ['view', 'edit', 'full']) test(`a personal drive with ${role}
   assert.equal(await driveRoleFor(live, ws.orgId, drive.id), role === 'full' ? 'full' : null);
 });
 
-test('the same two-person direct message keeps its cursor and ignores the agent?s own old replies', async () => {
+test('the same two-person direct message keeps its cursor and ignores old replies from the same agent', async () => {
   const person = await ws.person('Former'), agent = await ws.agent('Lark', person);
   const room = await ws.room('dm', [maya, agent.userId]);
   const read = await ws.say(room, maya, 'Seen');

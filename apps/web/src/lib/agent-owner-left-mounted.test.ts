@@ -106,7 +106,7 @@ test('the agents list says that an agent’s owner has left, with Take over and 
     await notice('robin').waitFor();
     assert.equal(await tab.getByText('Its owner has left').count(), 2);
     assert.equal(await notice('wren').count(), 0);
-    assert.match(await notice('robin').textContent(), /can?t resume until someone takes it over/);
+    assert.match(await notice('robin').textContent(), /cannot resume until someone takes it over/);
     assert.equal(await tab.getByRole('button', { name: 'Pause Robin now' }).count(), 1);
     assert.equal(await tab.getByRole('button', { name: 'Pause Elder now' }).count(), 0, 'already paused');
 
