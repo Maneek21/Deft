@@ -20,6 +20,8 @@ export type InternalClipboardPayload = {
   originCol: number;
   /** Actual snapshot source row index for each row in `matrix` (handles sorted/filtered views). */
   sourceRowIndices: number[];
+  /** A peer may have moved columns between selected ones. */
+  sourceColIndices?: number[];
   /** Row-major 2D matrix of raw values (formulas expressed in A1 notation). */
   matrix: Array<Array<CellRawValue | null>>;
 };
@@ -52,7 +54,7 @@ export function serializeSelectionForClipboard(
 
   const firstSourceRow = visibleRowIndices[norm.minRow] ?? norm.minRow;
 
-  for (let vr = norm.minRow; vr <= norm.maxRow; vr += 1) {
+  for (const vr of norm.rows) {
     const srcRow = visibleRowIndices[vr];
     if (srcRow === undefined) continue;
     const rowId = snapshot.rows[srcRow];
@@ -60,7 +62,7 @@ export function serializeSelectionForClipboard(
 
     const tsvCols: string[] = [];
     const rawCols: Array<CellRawValue | null> = [];
-    for (let c = norm.minCol; c <= norm.maxCol; c += 1) {
+    for (const c of norm.cols) {
       const colId = snapshot.cols[c];
       if (!colId) continue;
       const key = cellKey(rowId, colId);
@@ -88,6 +90,7 @@ export function serializeSelectionForClipboard(
       originRow: firstSourceRow,
       originCol: norm.minCol,
       sourceRowIndices,
+      ...(selection.members ? { sourceColIndices: norm.cols } : {}),
       matrix,
     },
   };
@@ -160,6 +163,7 @@ export function buildPastePlan(args: {
   visibleRowIndices: readonly number[];
   targetVisibleRow: number;
   targetCol: number;
+  targetMembers?: SheetSelection['members'];
   text: string;
   internal?: InternalClipboardPayload | null;
 }): PastePlanResult {
@@ -180,7 +184,11 @@ export function buildPastePlan(args: {
   let existingPopulated = Object.keys(snapshot.cells).length;
 
   for (let dr = 0; dr < matrix.length; dr += 1) {
-    const vr = targetVisibleRow + dr;
+    const vr = args.targetMembers ? args.targetMembers.rows[dr] : targetVisibleRow + dr;
+    if (vr === undefined) {
+      clipped = true;
+      continue;
+    }
     const srcRow = visibleRowIndices[vr];
     if (srcRow === undefined || srcRow >= snapshot.rows.length) {
       clipped = true;
@@ -190,8 +198,8 @@ export function buildPastePlan(args: {
     const srcMatrixRow = matrix[dr]!;
 
     for (let dc = 0; dc < srcMatrixRow.length; dc += 1) {
-      const c = targetCol + dc;
-      if (c >= snapshot.cols.length) {
+      const c = args.targetMembers ? args.targetMembers.cols[dc] : targetCol + dc;
+      if (c === undefined || c >= snapshot.cols.length) {
         clipped = true;
         continue;
       }
@@ -206,7 +214,7 @@ export function buildPastePlan(args: {
       } else if (internal && typeof val === 'string' && val.startsWith('=')) {
         const srcRowOrigin = internal.sourceRowIndices?.[dr] ?? (internal.originRow + dr);
         const deltaRow = srcRow - srcRowOrigin;
-        const deltaCol = c - (internal.originCol + dc);
+        const deltaCol = c - (internal.sourceColIndices?.[dc] ?? (internal.originCol + dc));
         const shifted = shiftFormulaRefs(val, deltaRow, deltaCol, snapshot.rows.length, snapshot.cols.length);
         nextRaw = a1ToCanonical(shifted, snapshot.rows, snapshot.cols);
       } else if (internal) {

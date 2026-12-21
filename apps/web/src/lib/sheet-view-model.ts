@@ -44,6 +44,10 @@ export type SheetSelection = {
   anchorCol: number;
   focusRow: number;
   focusCol: number;
+  /** Exact survivors of a range split or shortened by a peer. */
+  members?: { rows: number[]; cols: number[] };
+  /** The old cells are gone. Navigation or an explicit choice arms the new cell for editing. */
+  replaced?: boolean;
 };
 
 export type NormalizedSelection = {
@@ -51,23 +55,72 @@ export type NormalizedSelection = {
   maxRow: number;
   minCol: number;
   maxCol: number;
+  rows: number[];
+  cols: number[];
 };
 
+function span(a: number, b: number) {
+  const start = Math.min(a, b);
+  return Array.from({ length: Math.abs(a - b) + 1 }, (_, i) => start + i);
+}
+
 export function normalizeSelection(sel: SheetSelection): NormalizedSelection {
+  const rows = sel.members?.rows ?? span(sel.anchorRow, sel.focusRow);
+  const cols = sel.members?.cols ?? span(sel.anchorCol, sel.focusCol);
   return {
-    minRow: Math.min(sel.anchorRow, sel.focusRow),
-    maxRow: Math.max(sel.anchorRow, sel.focusRow),
-    minCol: Math.min(sel.anchorCol, sel.focusCol),
-    maxCol: Math.max(sel.anchorCol, sel.focusCol),
+    minRow: rows[0]!, maxRow: rows[rows.length - 1]!, rows,
+    minCol: cols[0]!, maxCol: cols[cols.length - 1]!, cols,
   };
 }
 
+type SelectionView = { snapshot: SheetSnapshotV1; visibleRowIndices: readonly number[] };
+
+/** Translate the old visible positions through their IDs, including the interior of a range. */
+export function followSelection(sel: SheetSelection, before: SelectionView, after: SelectionView): SheetSelection {
+  const rowCount = after.visibleRowIndices.length;
+  const colCount = after.snapshot.cols.length;
+  const fallback = clampSelectionToView(sel, rowCount, colCount);
+  if (!before.visibleRowIndices.length || !before.snapshot.cols.length) return fallback ?? sel;
+  if (!fallback) {
+    return { anchorRow: 0, anchorCol: 0, focusRow: 0, focusCol: 0, replaced: true };
+  }
+  const norm = normalizeSelection(sel);
+  const rowPositions = new Map(after.visibleRowIndices.map((r, i) => [after.snapshot.rows[r]!, i]));
+  const colPositions = new Map(after.snapshot.cols.map((c, i) => [c, i]));
+  const row = (i: number) => rowPositions.get(before.snapshot.rows[before.visibleRowIndices[i]!]!);
+  const col = (i: number) => colPositions.get(before.snapshot.cols[i]!);
+  const rows = norm.rows.map(row).filter((i) => i !== undefined);
+  const cols = norm.cols.map(col).filter((i) => i !== undefined);
+  const anchorRow = row(sel.anchorRow) ?? rows[sel.anchorRow <= sel.focusRow ? 0 : rows.length - 1] ?? fallback.anchorRow;
+  const anchorCol = col(sel.anchorCol) ?? cols[sel.anchorCol <= sel.focusCol ? 0 : cols.length - 1] ?? fallback.anchorCol;
+  if (!rows.length || !cols.length) {
+    return { anchorRow, anchorCol, focusRow: anchorRow, focusCol: anchorCol, replaced: true };
+  }
+  const focusRow = row(sel.focusRow) ?? rows[sel.anchorRow <= sel.focusRow ? rows.length - 1 : 0]!;
+  const focusCol = col(sel.focusCol) ?? cols[sel.anchorCol <= sel.focusCol ? cols.length - 1 : 0]!;
+  rows.sort((a, b) => a - b);
+  cols.sort((a, b) => a - b);
+  const rectangle = (indices: number[], a: number, b: number) =>
+    indices.length === Math.abs(a - b) + 1 && indices[0] === Math.min(a, b) && indices.at(-1) === Math.max(a, b);
+  const next = { anchorRow, anchorCol, focusRow, focusCol, replaced: sel.replaced };
+  // A shortened rectangle also needs an explicit boundary: a paste sized for the
+  // old range must not spill onto its new neighbours.
+  if (!sel.members && rows.length === norm.rows.length && cols.length === norm.cols.length
+    && rectangle(rows, anchorRow, focusRow) && rectangle(cols, anchorCol, focusCol)) return next;
+  return { ...next, members: { rows, cols } };
+}
+
 export function isCellInSelection(row: number, col: number, sel: NormalizedSelection): boolean {
-  return row >= sel.minRow && row <= sel.maxRow && col >= sel.minCol && col <= sel.maxCol;
+  return row >= sel.minRow && row <= sel.maxRow && col >= sel.minCol && col <= sel.maxCol
+    && (sel.rows.length === sel.maxRow - sel.minRow + 1 || sel.rows.includes(row))
+    && (sel.cols.length === sel.maxCol - sel.minCol + 1 || sel.cols.includes(col));
 }
 
 export function formatSelectionLabel(sel: SheetSelection): string {
   const n = normalizeSelection(sel);
+  if (n.rows.length !== n.maxRow - n.minRow + 1 || n.cols.length !== n.maxCol - n.minCol + 1) {
+    return `${n.rows.length * n.cols.length} cells`;
+  }
   const start = formatA1Ref(n.minRow, n.minCol);
   if (n.minRow === n.maxRow && n.minCol === n.maxCol) return start;
   return `${start}:${formatA1Ref(n.maxRow, n.maxCol)}`;
@@ -204,7 +257,7 @@ export function moveSelection(
   }
 
   if (opts.extend) {
-    return { ...sel, focusRow: nextRow, focusCol: nextCol };
+    return { anchorRow: sel.anchorRow, anchorCol: sel.anchorCol, focusRow: nextRow, focusCol: nextCol };
   }
   return { anchorRow: nextRow, anchorCol: nextCol, focusRow: nextRow, focusCol: nextCol };
 }
@@ -215,6 +268,7 @@ export function clampSelectionToView(sel: SheetSelection, rowCount: number, colC
   const clampR = (r: number) => Math.max(0, Math.min(rowCount - 1, r));
   const clampC = (c: number) => Math.max(0, Math.min(colCount - 1, c));
   return {
+    ...sel,
     anchorRow: clampR(sel.anchorRow),
     anchorCol: clampC(sel.anchorCol),
     focusRow: clampR(sel.focusRow),
@@ -262,10 +316,13 @@ export function buildSheetCommentDraftFromSelection(
   selection: SheetSelection,
 ): SheetCommentDraftResult {
   const norm = normalizeSelection(selection);
+  if (norm.cols.length !== norm.maxCol - norm.minCol + 1) {
+    return { ok: false, message: 'Select adjacent columns to comment on these cells.' };
+  }
   const srcIndices: number[] = [];
   let minSrc = Infinity;
   let maxSrc = -Infinity;
-  for (let vr = norm.minRow; vr <= norm.maxRow; vr += 1) {
+  for (const vr of norm.rows) {
     const srcIdx = visibleRowIndices[vr];
     if (srcIdx === undefined || !snapshot.rows[srcIdx]) {
       return { ok: false, message: 'Select at least one cell to comment.' };
