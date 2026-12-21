@@ -109,7 +109,10 @@ beforeEach(async () => {
   // Nothing is heard of its program until a test lets it call.
   await db.execute(sql`DELETE FROM agent_channel_cursors WHERE org_id = ${org}`);
   await db.execute(sql`DELETE FROM agent_channel_connections WHERE org_id = ${org}`);
-  await setAgent({ daily_action_count: 0, daily_action_reset_at: new Date(), max_daily_actions: 5, unhealthy: false, unhealthy_reason: null, last_mcp_call_at: null });
+  // The charge and its reset fence must use the same clock, even when the DB is on a different host.
+  await db.execute(sql`UPDATE agent_employees SET daily_action_count = 0, max_daily_actions = 5,
+    daily_action_reset_at = clock_timestamp() AT TIME ZONE 'UTC', unhealthy = false, unhealthy_reason = NULL,
+    last_mcp_call_at = NULL WHERE id = ${employeeId} AND org_id = ${org}`);
 });
 
 after(async () => {
