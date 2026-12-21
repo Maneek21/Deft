@@ -60,6 +60,14 @@ function cancelDescriptionSave(writing: ReturnType<typeof descriptionState>) {
   writing.pending = null;
 }
 
+// Date.parse handles offsets, but discards the precision after milliseconds.
+function compareVersions(a: string, b: string) {
+  const milliseconds = Date.parse(a) - Date.parse(b);
+  if (milliseconds !== 0) return milliseconds;
+  const remainder = (value: string) => (/\.(\d+)/.exec(value)?.[1] ?? '').slice(3).padEnd(6, '0');
+  return Number(remainder(a)) - Number(remainder(b));
+}
+
 function sameWriter(writing: ReturnType<typeof descriptionState>) {
   return isSameWebSession(writing.session, api.getAccessToken()) && isSameWebSession(writing.session, readStoredAccessToken());
 }
@@ -137,9 +145,11 @@ export function useTaskDescription(options: Options) {
       }
       settleDescriptionDraft(descriptionDraftKey, html, saved?.task ?? base);
       if (saved) writing.base = saved.task;
-      if (!writing.view) return;
-      if (writing.revision === revision) { writing.dirty = false; writing.view.setSaveNotice('Description saved'); }
-      if (saved) writing.view.onSaved(saved.task);
+      if (writing.revision === revision) {
+        writing.dirty = false;
+        writing.view?.setSaveNotice('Description saved');
+      }
+      if (saved) writing.view?.onSaved(saved.task);
     }).catch(error => {
       if (!sameWriter(writing) || writing.refusal) return;
       if (error instanceof DescriptionRefused) {
@@ -213,8 +223,8 @@ export function useTaskDescription(options: Options) {
     const known = writing.base;
     // A conflict response can be newer than the draft's base. Only a newer
     // read may replace the version the person is deciding whether to keep.
-    if (writing.other && Date.parse(saved.updated_at) <= Date.parse(writing.other.updated_at)) return;
-    if (known && Date.parse(saved.updated_at) < Date.parse(known.updated_at)) {
+    if (writing.other && compareVersions(saved.updated_at, writing.other.updated_at) <= 0) return;
+    if (known && compareVersions(saved.updated_at, known.updated_at) < 0) {
       if (!writing.dirty) setDescValue(taskDescriptionHtml(known.description));
       return;
     }

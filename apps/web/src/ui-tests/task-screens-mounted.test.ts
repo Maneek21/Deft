@@ -1825,3 +1825,18 @@ test('a cleared description refused after closing offers no empty copy', async (
   await notices.getByText(/FEST-4.*was not saved/).waitFor();
   assert.equal(await notices.getByRole('button', { name: 'Copy description' }).count(), 0);
 });
+
+test('an older read in the same millisecond cannot replace a newer description', async (t) => {
+  const current = { ...TASKS[0]!, updated_at: '2026-12-01T09:00:00.123900Z' };
+  const { page } = await open(t, { at: AT_T4, tasks: [current] });
+  await descriptionOf(page).getByText('Two colours').waitFor();
+  await page.evaluate(() => {
+    const data = (window as any).__deftTestData;
+    data.answers['GET /api/tasks/t4'] = {
+      ...data.tasks[0], title: 'Earlier read arrived', description: '<p>Old words.</p>', updated_at: '2026-12-01T09:00:00.123100Z',
+    };
+    (window as any).__deftDeliver('task:description_changed', { id: 't4', project_id: 'p1' });
+  });
+  await heading(page, 'Earlier read arrived').waitFor();
+  assert.match(await descriptionOf(page).textContent(), /Two colours/);
+});

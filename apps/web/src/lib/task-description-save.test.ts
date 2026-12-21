@@ -236,3 +236,19 @@ test('Keep both aligns a repeated divider and bounds work on large edits', () =>
   const many = '<p>Mine</p>'.repeat(3000), more = '<p>Theirs</p>'.repeat(3000);
   assert.equal(combineDescriptions('', body + many + body, body + more + body), body + many + more + body);
 });
+
+test('a description save that settles without a mounted panel clears only its own revision', async () => {
+  for (const editedAgain of [false, true]) {
+    const held = deferred<any>(), fx = fixture({ patch: () => held.promise });
+    const pending = fx.actual('saveDescription')('Edited');
+    await Promise.resolve();
+    fx.context.writing.view = null;
+    if (editedAgain) fx.context.writing.revision++;
+    fx.state.notice = 'Another task';
+    held.resolve(response('Edited'));
+    await pending;
+    assert.equal(fx.context.writing.dirty, editedAgain);
+    assert.equal(fx.state.notice, 'Another task');
+    assert.equal(fx.state.updates.length, 0);
+  }
+});
