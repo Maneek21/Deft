@@ -412,3 +412,33 @@ test('a disabled tool on a protected agent points only to the workspace owner', 
   assert.doesNotMatch(result.message, /admin/i);
   await pending(id);
 });
+
+test('a private agent stopped in a public room is visible only to its reviewer', options, async () => {
+  const { dashboardRoutes } = await import('../src/routes/dashboard.js');
+  const { approvalReviewFacts } = await import('../src/lib/approval-review-facts.js');
+  const member = await ws.person('Reader');
+  const guest = await ws.person('Guest', 'guest');
+  const agent = await ws.agent('Personal', sam, { preset: 'private', allowed_user_ids: [], allowed_team_ids: [] });
+  const room = await ws.room('public', [sam, member, guest]);
+  const from = await origin(agent, 'message.created', 'message', await ws.say(room, sam), room);
+  const id = await propose(agent, from);
+  await change(agent, sql`is_active = false, unhealthy = true`);
+  for (const [viewer, role] of [[member, 'member'], [guest, 'guest'], [owner, 'owner']] as const) {
+    const reader = new Hono<{ Variables: { user: { id: string; org_id: string; role: string; sid: string } } }>();
+    const user = { id: viewer, org_id: ws.orgId, role, sid: viewer };
+    reader.use('*', async (c, next) => { c.set('user', user); await next(); });
+    reader.route('/api/agent', agentRoutes).route('/api/dashboard', dashboardRoutes);
+    for (const path of ['/api/agent/actions/recent', '/api/agent/actions', '/api/dashboard', '/api/dashboard/agent-activity']) {
+      const res = await reader.request(path);
+      assert.equal(res.status, 200, path);
+      assert.ok(!(await res.text()).includes(id), role + ' saw proposal at ' + path);
+    }
+    assert.equal((await reader.request('/api/agent/actions/' + id)).status, 404);
+    const facts = (await approvalReviewFacts(user, [id])).get(id);
+    assert.equal(facts?.employee_state, undefined, role);
+  }
+  const card = (await list('recent')).find(row => row.id === id);
+  assert.equal(card?.employee_state, 'stopped');
+  assert.ok((await list('pending')).find(row => row.id === id)?.viewer_can_reject);
+  await decide(id, 'reject', 200);
+});
