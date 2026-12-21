@@ -357,12 +357,14 @@ test('a laptop three minutes ahead of Deft can still answer', async (t) => {
   deft.events.push({ id: 'clock', content: 'hello' });
   const window = open(t, home(t), async (input, init) => {
     const response = await fetchImpl(input, init);
-    if (!String(input).endsWith('/ack')) return response;
+    if (!/\/(ack|status)$/.test(String(input))) return response;
+    // The handler reports progress before launching the program, renewing its lease.
     const body = await response.json() as { event: Record<string, unknown> };
-    body.event.lease_expires_at = new Date(Date.now() - 60_000).toISOString();
-    return Response.json({ ...body, lease_ms: 120_000 });
+    const expiry = new Date(Date.now() - 60_000).toISOString();
+    body.event.lease_expires_at = expiry;
+    return Response.json({ ...body, lease_expires_at: expiry, lease_ms: 120_000 });
   }, { spawnImpl: cli.spawnImpl });
-  await until('handler starts', () => cli.started === 1);
+  await until('handler starts', () => cli.started === 1 || window.text.includes('lease_expired'));
   await new Promise(resolve => setTimeout(resolve, 25));
   cli.answer();
   await until('clock result', () => deft.replies.length === 1 || window.text.includes('lease_expired'));

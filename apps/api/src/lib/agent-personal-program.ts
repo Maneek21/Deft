@@ -152,7 +152,8 @@ export async function takeOverFromEarlierProgram(
     : sql`clock_timestamp()`;
   await tx.execute(sql`
     UPDATE agent_channel_events AS e
-    SET lease_expires_at = LEAST(e.lease_expires_at, ${cutoff})
+    SET lease_expires_at = LEAST(e.lease_expires_at, ${cutoff},
+      clock_timestamp() + (${STILL_RUNNING_MS} * interval '1 millisecond'))
     WHERE e.org_id = ${agent.org_id} AND e.agent_employee_id = ${agent.employee_id}
       AND e.claim_owner IS DISTINCT FROM ${workerId}
       AND e.claim_owner NOT LIKE 'mcp-manual:%'

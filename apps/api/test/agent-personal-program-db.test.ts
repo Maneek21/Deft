@@ -124,7 +124,7 @@ const leaseLeft = async (eventId: string) => {
   return Number(row!.left);
 };
 const heardSecondsAgo = (seconds: number) => db.update(agentChannelConnections)
-  .set({ last_seen_at: new Date(Date.now() - seconds * 1_000) }).where(eq(agentChannelConnections.org_id, orgId));
+  .set({ last_seen_at: sql`clock_timestamp() - (${seconds} * interval '1 second')` }).where(eq(agentChannelConnections.org_id, orgId));
 
 test('the program and Deft use the same word for it', () => {
   assert.equal(DECLARED, PERSONAL_PROGRAM_CAPABILITY);
@@ -284,10 +284,14 @@ test('a third window also bounds a lease held by the first', async () => {
   const id = await ask('a question');
   await first.start((await first.look()).body.events[0]);
   await program('two').connect();
-  // A long renewal left by an earlier release.
-  await db.update(agentChannelEvents).set({ lease_expires_at: sql`now() + interval '5 minutes'` }).where(eq(agentChannelEvents.id, id));
+  // A long renewal written by an earlier release with its clock ahead.
+  await db.update(agentChannelEvents).set({
+    lease_expires_at: sql`now() + interval '5 minutes'`,
+    updated_at: sql`now() + interval '3 minutes'`,
+  }).where(eq(agentChannelEvents.id, id));
   await program('three').connect();
-  assert.ok(await leaseLeft(id) <= 45);
+  const left = await leaseLeft(id);
+  assert.ok(left > 0 && left <= 45, `seconds left: ${left}`);
 });
 
 test('the database clock decides how long a crashed window still holds a question', async (t) => {
