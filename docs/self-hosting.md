@@ -775,12 +775,11 @@ prerelease versions (see [RELEASING.md](../RELEASING.md)).
 Setting these variables when a container starts does not change a built image.
 To change them, use a published image built with the profile you want, or
 rebuild. With Compose, set the three variables in `.env` and run
-`docker compose build`. Compose passes only these three to the build
-(`Dockerfile` has no build argument for the other `NEXT_PUBLIC_FEATURE_APP_*`
-flags). `NEXT_PUBLIC_FEATURE_APP_PRIVATE_SHARING` and
-`NEXT_PUBLIC_FEATURE_APP_PRIVATE_MCP` are read by the web app, but the
-`Dockerfile` does not declare them: a Docker build needs them added there first. `NEXT_PUBLIC_FEATURE_APP_PRIVATE_DEFTY` has no effect in this
-release.
+`docker compose build`. Compose passes only these three to the build. The
+`Dockerfile` also declares `NEXT_PUBLIC_FEATURE_APP_PRIVATE_SHARING` and
+`NEXT_PUBLIC_FEATURE_APP_PRIVATE_MCP`, off by default: pass them with
+`docker build --build-arg`. `NEXT_PUBLIC_FEATURE_APP_PRIVATE_DEFTY` has no
+effect in this release.
 
 **2. The server flags.** The repository does not define one complete server
 set for the preview. The Email developer preview documents its own server
