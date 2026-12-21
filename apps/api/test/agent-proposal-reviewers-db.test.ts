@@ -120,11 +120,29 @@ test('the requester must still be allowed to ask the agent', options, async () =
   }
 });
 
+async function assertClosed(id: string) {
+  const [row] = await db.select({ status: agentActions.approval_status }).from(agentActions)
+    .where(and(eq(agentActions.org_id, ws.orgId), eq(agentActions.id, id)));
+  assert.equal(row?.status, 'expired');
+  const pending = await ws.run(sql`SELECT agent_actions.id FROM agent_actions
+    JOIN org_members person ON person.org_id = agent_actions.org_id
+    WHERE agent_actions.org_id = ${ws.orgId} AND agent_actions.id = ${id} AND agent_actions.approval_status = 'pending'
+      AND ${currentRoleReviewableActionSql(sql`person.user_id`)}`);
+  assert.equal(pending.rows.length, 0);
+}
+
 test('a deleted comment no longer chooses a reviewer even when the document is still shared', options, async () => {
   const doc = await ws.commentedDocument(member, [member, owner, admin, robin.userId]);
   const id = await propose(await delivery('document.commented', 'document_comment', doc.commentId));
-  await ws.run(sql`UPDATE document_comments SET is_deleted = true WHERE org_id = ${ws.orgId} AND id = ${doc.commentId}`);
-  await check([id], [owner, admin], 'deleted comment', true);
+  const { deleteComment } = await import('../src/lib/document-comments.js');
+  await deleteComment(member, ws.orgId, doc.documentId, doc.commentId);
+  await assertClosed(id);
+  const older = await ws.commentedDocument(member, [member, robin.userId]);
+  const old = await propose(await delivery('document.commented', 'document_comment', older.commentId));
+  await ws.run(sql`UPDATE document_comments SET is_deleted = true WHERE org_id = ${ws.orgId} AND id = ${older.commentId}`);
+  const { sweepStoppedAgentWork } = await import('../src/lib/agent-stopped-work.js');
+  await sweepStoppedAgentWork();
+  await assertClosed(old);
 });
 
 test('a task in a deleted project cannot supply an asker', options, async () => {

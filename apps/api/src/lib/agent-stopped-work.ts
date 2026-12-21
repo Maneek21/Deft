@@ -39,13 +39,14 @@ const OPEN_EVENT_STATUSES = ['pending', 'delivered', 'acknowledged', 'running', 
 /** Rows closed per statement; the sweep leaves the rest for its next pass. */
 const BATCH = 500;
 
-type Scope = { orgId?: string; employeeId?: string; askerId?: string };
+type Scope = { orgId?: string; employeeId?: string; askerId?: string; commentId?: string };
 
 /** Open requests whose asker may no longer ask. With `overrides`, as they would be under that `heartbeat_overrides`. */
 const stoppedEventSql = (scope: Scope, overrides?: SQL) => and(
   scope.orgId ? eq(agentChannelEvents.org_id, scope.orgId) : undefined,
   scope.employeeId ? eq(agentChannelEvents.agent_employee_id, scope.employeeId) : undefined,
   inArray(agentChannelEvents.status, OPEN_EVENT_STATUSES),
+  scope.commentId ? or(eq(agentChannelEvents.source_id, scope.commentId), eq(agentChannelEvents.kind, 'approval.resolved')) : undefined,
   or(
     and(inArray(agentChannelEvents.kind, [...ASKING_EVENT_KINDS]), scope.askerId ? eq(agentChannelEvents.actor_user_id, scope.askerId) : undefined),
     // An approval's result, which may belong to anyone's request.
@@ -68,6 +69,10 @@ const pendingEmployeeActionSql = (scope: Scope) => and(
 /** Queued work and proposals that answer a request whose asker may no longer ask. */
 const stoppedActionSql = (scope: Scope, overrides?: SQL) => and(
   pendingEmployeeActionSql(scope),
+  scope.commentId ? sql`exists (select 1 from agent_channel_events origin
+    where origin.org_id = ${agentActions.org_id} and origin.agent_employee_id = ${agentActions.agent_employee_id}
+      and origin.id = ${agentActions.channel_event_id}
+      and (origin.source_id = ${scope.commentId} or origin.kind = 'approval.resolved'))` : undefined,
   sql`not ${actionAskerAuthoritySql('agent_actions', overrides && { overrides })}`,
 )!;
 

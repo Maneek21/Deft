@@ -206,7 +206,11 @@ function askerKeepsSourceSql(event: AskedEvent): SQL {
           and ((asked_room.is_archived = false and ${publicSpaceVisibleSql(sql`asked_room.type`, sql`asked_room.org_id`, event.actorId)})
             or exists (select 1 from space_members asked_seat
               where asked_seat.space_id = asked_room.id and asked_seat.user_id = ${event.actorId})))
-      when ${event.kind} = 'document.commented' then not exists (select 1 from document_comments asked_comment
+      when ${event.kind} = 'document.commented' then
+        -- Unlike an archived room, a deleted comment cannot come back.
+        not exists (select 1 from document_comments removed
+          where removed.org_id = ${event.orgId} and removed.id = ${event.sourceId} and removed.is_deleted = true)
+        and not exists (select 1 from document_comments asked_comment
         join documents asked_document on asked_document.id = asked_comment.document_id
           and asked_document.org_id = asked_comment.org_id and asked_document.is_deleted = false
         where asked_comment.id = ${event.sourceId} and asked_comment.org_id = ${event.orgId}
