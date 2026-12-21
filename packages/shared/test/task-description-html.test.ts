@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { htmlToText, isRichText, taskDescriptionHtml } from '../src/rich-text.js';
+import { htmlToText, isRichText, taskDescriptionHtml, taskDescriptionText } from '../src/rich-text.js';
 import { repeatedOpenings } from './helpers/chat-text-fixtures.js';
 
 test('plain text keeps its angle brackets and its line breaks', () => {
@@ -16,8 +16,9 @@ test('rich text stays exactly as it was saved', () => {
   for (const html of [
     '<p>Hello <strong>team</strong></p>',
     '<h2>Goal</h2><ul><li><p>One</p></li></ul>',
-    'First line<br>second line',
-    'See <a href="https://example.com">the page</a>',
+    '<hr>',
+    '<table><tbody><tr><td colspan="2"><p>Cell</p></td></tr></tbody></table>',
+    '<p><a href="https://example.com">Read</a><br><img src="/api/files/1" alt="Page"></p>',
     '<p><span data-deft-ref-kind="person" data-deft-ref-id="u1">@Casey</span></p>',
     '<div data-emoji="💡" data-callout="" class="deft-callout"><span class="deft-callout-emoji" contenteditable="false">💡</span><div class="deft-callout-body"><p>Note</p></div></div>',
     '<details class="toggle" open=""><summary>More</summary><div data-type="detailsContent"><p>Text</p></div></details>',
@@ -53,4 +54,36 @@ test('long text full of openings is read within two seconds', () => {
     taskDescriptionHtml(input);
     assert.ok(performance.now() - start < 2_000, input.slice(0, 30));
   }
+});
+
+test('a description needs a whole editor block, even when the words look like markup', () => {
+  for (const text of [
+    'First line<br>second line', 'Use <hr> here', 'See <a href="https://example.com">the page</a>',
+    '<a href="https://example.com">the page</a>', '<b>Note:</b> check stock', '<strong>First</strong><p>More</p>',
+    '<span style="color:red">Text</span>', '<br><img src="https://example.com/a">', '<img src="x"></img>',
+    'Wrap it in <code>List<S></code>', 'Here is the template\n~~~html\n<p>Hello</p>\n~~~', '<p>First</p> and more',
+    '| Col |\n| --- |\n| Line 1<br>Line 2 |', '<p>One line', '<p>Second <S>',
+  ]) {
+    assert.equal(isRichText(text), false, text);
+    assert.equal(htmlToText(taskDescriptionHtml(text), { blockSeparator: '\n' }).trim(), text);
+  }
+});
+
+test('only well-formed editor tags are markup inside a rich description', () => {
+  for (const text of [
+    'Return List<S> and List<B> and List<P> and Map<K, V>', 'fn foo<T: Clone>(x: T) -> Result<T, E>',
+    'Check if a<b && c>d', 'List<s> and Set<i>', 'a<b and a<c', '<b made-up="x">literal</b>',
+    '<img>', '<input>', '<input type="text">', '<img src="x" onerror="bad()">', '<script>literal</script>', '<a href="javascript:bad()">text</a>',
+  ]) {
+    const html = taskDescriptionHtml('<p>' + text + '</p>');
+    assert.equal(htmlToText(html).trim(), text);
+    assert.equal(taskDescriptionHtml(html), html);
+  }
+});
+
+test('plain task previews preserve typed text and decode one layer of editor markup', () => {
+  const plain = 'Use Array<string> &amp; <br> literally\nSecond line';
+  assert.equal(taskDescriptionText(plain), plain);
+  assert.equal(taskDescriptionText(taskDescriptionHtml(plain)), plain);
+  assert.equal(taskDescriptionText('<p>A&lt;B&gt; and C<S></p><p>Other<br>line</p>'), 'A<B> and C<S>\nOther\nline');
 });

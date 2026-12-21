@@ -9,6 +9,8 @@ export type HtmlToTextOptions = {
    * Inline formatting must not split words, so the default is "".
    */
   inlineSeparator?: string;
+  /** Plain previews can contain unescaped type arguments, e.g. Array<string>. */
+  keepTypeArguments?: boolean;
 };
 
 const BLOCK_TAGS = new Set([
@@ -50,17 +52,15 @@ const BLOCK_TAGS = new Set([
 
 const OMIT_CONTENT_TAGS = new Set(['noscript', 'script', 'style', 'template']);
 
-/** Tags that show nothing but formatting or structure. With BLOCK_TAGS, what a rich description is made of. */
-const INLINE_TAGS = new Set([
-  'a', 'abbr', 'b', 'br', 'caption', 'cite', 'code', 'col', 'colgroup', 'del', 'details', 'em', 'hr', 'i', 'img', 'input',
-  'ins', 'kbd', 'label', 'mark', 'q', 's', 'samp', 'small', 'span', 'strike', 'strong', 'sub', 'summary', 'sup', 'time', 'u', 'var', 'wbr',
+const DESCRIPTION_BLOCKS = new Set([
+  'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'blockquote', 'pre', 'table', 'hr', 'details', 'div',
 ]);
-
-/** Other tags a browser knows. A description never needs them, so what shows it drops them; they are not somebody's text. */
-const OTHER_HTML_TAGS = new Set([
-  ...OMIT_CONTENT_TAGS, 'audio', 'body', 'button', 'center', 'embed', 'font', 'head', 'html', 'iframe', 'link', 'meta', 'object',
-  'option', 'picture', 'select', 'source', 'svg', 'textarea', 'title', 'video',
+const DESCRIPTION_TAGS = new Set([
+  ...DESCRIPTION_BLOCKS, 'li', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'colgroup', 'col', 'caption',
+  'a', 'b', 'br', 'code', 'del', 'em', 'i', 'img', 'input', 'label', 'mark', 's', 'span', 'strike',
+  'strong', 'sub', 'summary', 'sup', 'u',
 ]);
+const VOID_TAGS = new Set(['br', 'hr', 'img', 'input', 'col']);
 
 const NAMED_ENTITIES: Record<string, string> = {
   '&nbsp;': ' ',
@@ -251,6 +251,14 @@ export function htmlToText(value: string, options: HtmlToTextOptions = {}): stri
       continue;
     }
 
+    if (options.keepTypeArguments && tagName && !tag.closing && /\w/.test(value[index - 1] ?? '')
+        && (!DESCRIPTION_TAGS.has(tagName) || /[A-Z]/.test(value[index + 1]!))
+        && /^<[A-Za-z][\w,: ]*>$/.test(value.slice(index, tag.end))) {
+      output.push(value.slice(index, tag.end));
+      index = tag.end;
+      continue;
+    }
+
     const isBlockTag = Boolean(tagName && BLOCK_TAGS.has(tagName));
     const isBlockBoundary =
       tagName === 'br' ||
@@ -263,24 +271,74 @@ export function htmlToText(value: string, options: HtmlToTextOptions = {}): stri
   return decodeHtmlEntitiesOnce(output.join(''));
 }
 
-/**
- * Whether text that may be either was written as HTML: it holds a whole element (`<p>…</p>`) or a line break tag.
- * A lone `<string>`, `<p>` or `List<A>` is somebody's text.
- */
-export function isRichText(value: string): boolean {
-  const findTagEnd = createTagEndFinder(value);
-  const opened = new Set<string>();
-  for (let index = value.indexOf('<'); index !== -1; index = value.indexOf('<', index)) {
-    const tag = parseTag(value, index, findTagEnd);
-    const name = tag?.name;
-    if (name === 'br' || name === 'hr') return true;
-    if (name && (BLOCK_TAGS.has(name) || INLINE_TAGS.has(name))) {
-      if (!tag.closing) opened.add(name);
-      else if (opened.has(name)) return true;
+// Only lower-case tags in the shapes the editor writes. In particular a type parameter,
+// a comparison and an unmatched inline tag are words, even inside a paragraph.
+const EDITOR_TAG = /<(\/?)([a-z][a-z0-9]*)((?:\s+(?:[a-z][a-z0-9-]*=(?:"[^"<]*"|'[^'<]*')|checked|open|disabled))*)\s*(\/?)>/g;
+const EDITOR_ATTRIBUTE = /\s([a-z][a-z0-9-]*)(?:=(?:"([^"]*)"|'([^']*)'))?/g;
+const TAG_ATTRIBUTES: Record<string, string[]> = {
+  a: ['href', 'target', 'rel', 'title'], img: ['src', 'alt', 'title', 'width', 'height'],
+  ol: ['start', 'type'], input: ['type', 'checked', 'disabled'], details: ['open'],
+  td: ['rowspan', 'colspan', 'colwidth'], th: ['rowspan', 'colspan', 'colwidth'], col: ['width'],
+};
+function editorAttributes(name: string, raw: string): boolean {
+  let hasImageSource = false;
+  let isCheckbox = false;
+  for (const match of raw.matchAll(EDITOR_ATTRIBUTE)) {
+    const key = match[1]!;
+    const value = match[2] ?? match[3] ?? '';
+    if (match[2] === undefined && match[3] === undefined && !TAG_ATTRIBUTES[name]?.includes(key)) return false;
+    if (!key.startsWith('data-') && !['class', 'style', 'contenteditable'].includes(key)
+        && !TAG_ATTRIBUTES[name]?.includes(key)) return false;
+    if (key === 'style' && !value.split(';').every(rule => !rule.trim()
+      || /^(color|background-color|text-align|width|min-width):[ #(),.%a-z0-9-]+$/i.test(rule.trim()))) return false;
+    if (key === 'href' && !/^(?:https?:|mailto:|tel:|\/|#)/i.test(value)) return false;
+    if (key === 'src' && !/^(?:https?:|\/|data:image\/(?:png|gif|jpeg|webp);base64,)/i.test(value)) return false;
+    if (key === 'src' && value) hasImageSource = true;
+    if (key === 'type' && name === 'input') {
+      if (value !== 'checkbox') return false;
+      isCheckbox = true;
     }
-    index = tag?.end ?? index + 1;
   }
-  return false;
+  return (name !== 'input' || isCheckbox) && (name !== 'img' || hasImageSource);
+}
+
+type EditorTag = { name: string; start: number; end: number; closing: boolean; paired: boolean };
+
+function descriptionTags(value: string): EditorTag[] | null {
+  if (!value.startsWith('<') || !value.endsWith('>')) return null;
+  const tags: EditorTag[] = [];
+  const opened: EditorTag[] = [];
+  const counts = new Map<string, number>();
+  for (const match of value.matchAll(EDITOR_TAG)) {
+    const [source, slash, name, attrs, selfClosing] = match;
+    if (!name || !DESCRIPTION_TAGS.has(name) || !editorAttributes(name, attrs!)) continue;
+    const single = VOID_TAGS.has(name);
+    if ((selfClosing && !single) || (slash && (single || attrs))) continue;
+    const tag = { name, start: match.index!, end: match.index! + source.length, closing: !!slash, paired: single };
+    if (slash) {
+      if (!counts.get(name)) continue;
+      // Unmatched openings are text. Each is visited at most once.
+      while (opened.length) {
+        const start = opened.pop()!;
+        counts.set(start.name, counts.get(start.name)! - 1);
+        if (start.name !== name) continue;
+        start.paired = tag.paired = true;
+        break;
+      }
+    } else if (!single) {
+      if (name === 'p' && counts.get(name)) continue;
+      opened.push(tag);
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    tags.push(tag);
+  }
+  const first = tags[0], last = tags[tags.length - 1];
+  return first?.start === 0 && first.paired && DESCRIPTION_BLOCKS.has(first.name)
+    && last?.end === value.length && last.paired ? tags : null;
+}
+
+export function isRichText(value: string): boolean {
+  return descriptionTags(value.trim()) !== null;
 }
 
 /** Plain text as HTML that reads the same: an empty line starts a paragraph and every other line break stays one. */
@@ -293,26 +351,37 @@ export function plainTextToHtml(value: string): string {
     .join('');
 }
 
-/**
- * A stored task description as HTML. The task panel saves HTML, but people's quick forms, agents and connected apps may
- * have saved plain text, and that text must read as it was written. In HTML, a tag no browser knows (`Array<string>`)
- * is shown as text too. The result is still untrusted: show it through the editor or a sanitizer.
- */
-export function taskDescriptionHtml(value: string | null | undefined): string {
-  if (!value) return '';
-  if (!isRichText(value)) return plainTextToHtml(value);
-  const findTagEnd = createTagEndFinder(value);
-  let html = '';
+function richDescriptionBlocks(trimmed: string): string[] | null {
+  const tags = descriptionTags(trimmed);
+  if (!tags) return null;
+  const blocks: string[] = [];
   let copied = 0;
-  for (let index = value.indexOf('<'); index !== -1; index = value.indexOf('<', index)) {
-    const tag = parseTag(value, index, findTagEnd);
-    const name = tag?.name;
-    const end = tag?.end ?? index + 1;
-    if (name && !name.includes(':') && !BLOCK_TAGS.has(name) && !INLINE_TAGS.has(name) && !OTHER_HTML_TAGS.has(name)) {
-      html += value.slice(copied, index) + value.slice(index, end).replace(/</g, '&lt;');
-      copied = end;
-    }
-    index = end;
+  let depth = 0;
+  let block = '';
+  for (const tag of tags) {
+    if (!tag.paired) continue;
+    block += trimmed.slice(copied, tag.start).replace(/</g, '&lt;') + trimmed.slice(tag.start, tag.end);
+    copied = tag.end;
+    if (!VOID_TAGS.has(tag.name)) depth += tag.closing ? -1 : 1;
+    if (!depth) { blocks.push(block); block = ''; }
   }
-  return html + value.slice(copied);
+  return blocks;
+}
+
+/** Whole editor blocks for conflict resolution. Never parse unwrapped text as HTML. */
+export function taskDescriptionBlocks(value: string): string[] {
+  const trimmed = value.trim();
+  return trimmed ? richDescriptionBlocks(trimmed) ?? [plainTextToHtml(trimmed)] : [];
+}
+
+/** Still untrusted: show the result through the editor or a sanitizer. */
+export function taskDescriptionHtml(value: string | null | undefined): string {
+  return value ? taskDescriptionBlocks(value).join('') : '';
+}
+
+/** For calendars and text previews. Plain input (including entity-shaped text) is already text. */
+export function taskDescriptionText(value: string | null | undefined): string {
+  if (!value) return '';
+  const blocks = richDescriptionBlocks(value.trim());
+  return blocks ? htmlToText(blocks.join(''), { blockSeparator: '\n' }).trim() : value;
 }
