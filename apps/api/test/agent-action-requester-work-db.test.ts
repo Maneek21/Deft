@@ -183,6 +183,8 @@ test('the next copy of a repeating task belongs to the person who last assigned 
     const { rows: [task] } = await f.client.query(`UPDATE tasks SET status = 'done' WHERE id = $1 RETURNING *`, [taskId]);
     const { nextTaskId } = await spawnNextRecurringTaskIfNeeded({ task, nextStatus: 'done', actorUserId: by });
     assert.ok(nextTaskId);
+    // Out of the way of the numbers the fixture gives its tasks.
+    await f.client.query('UPDATE tasks SET number = number + 100000 WHERE id = $1', [nextTaskId]);
     return nextTaskId;
   };
   const first = await f.insertTask({ title: 'Weekly report' });

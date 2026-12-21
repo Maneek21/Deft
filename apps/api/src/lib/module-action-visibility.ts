@@ -376,10 +376,13 @@ export function visibleModuleActionSql(
   return sql`${visibleAgentActionSourceSql(options)} and ${moduleRoleAudienceSql(role, options)} and ${room}`;
 }
 
+/** `requester`: the row's requester, when the statement already has it. */
+type ModuleAudienceOptions = { userId?: string | SQL; orgId?: string | SQL; agentEmployeeId?: string; requester?: SQL };
+
 /** The role-dependent part of `visibleModuleActionSql` (module writes and private Defty actions). */
 export function moduleRoleAudienceSql(
   role?: string,
-  options?: { userId?: string | SQL; orgId?: string | SQL; agentEmployeeId?: string },
+  options?: ModuleAudienceOptions,
 ): SQL {
   return sql`(${moduleRoleVisibilitySql(role, options)}) and (${privateDeftyActionAudienceSql(role, options)})`;
 }
@@ -399,7 +402,7 @@ export function moduleRoleAudienceSql(
  */
 function privateDeftyActionAudienceSql(
   role?: string,
-  options?: { userId?: string | SQL; orgId?: string | SQL; agentEmployeeId?: string },
+  options?: ModuleAudienceOptions,
 ): SQL {
   if (role === 'owner' || role === 'admin') return sql`true`;
   // A guest sees only actions it requested; an approver assignment (for
@@ -415,21 +418,22 @@ function privateDeftyActionAudienceSql(
 }
 
 /** The requester of one of Defty's own actions. */
-function requesterSql(options?: { userId?: string | SQL }): SQL {
+function requesterSql(options?: ModuleAudienceOptions): SQL {
   return options?.userId
-    ? sql`(${actionRequesterIdSql(undefined, 'defty')} = ${options.userId})`
+    ? sql`(${options.requester ?? actionRequesterIdSql(undefined, 'defty')} = ${options.userId})`
     : sql`false`;
 }
 
 /** The requester, or a user whose approver assignment names a reviewer of the action. */
 function requesterOrReviewerSql(
-  options?: { userId?: string | SQL; orgId?: string | SQL; agentEmployeeId?: string },
+  options?: ModuleAudienceOptions,
   rows: RequesterRows = 'any',
 ): SQL {
   // The requester is read once, in the row the two tests share.
+  const asker = options?.requester ?? sql`action_asker.id`;
   return options?.userId
     ? sql`(
-        SELECT action_asker.id = ${options.userId}
+        SELECT ${asker} = ${options.userId}
         OR (
           EXISTS (
             SELECT 1
@@ -441,9 +445,9 @@ function requesterOrReviewerSql(
                 : sql``}
               AND ${agentActionApprovers.user_id} = ${options.userId}
           )
-          AND ${actionReviewerSql(sql`${options.userId}`, undefined, sql`action_asker.id`)}
+          AND ${actionReviewerSql(sql`${options.userId}`, undefined, asker)}
         )
-        FROM (SELECT ${actionRequesterIdSql(undefined, rows)} AS id OFFSET 0) action_asker
+        ${options.requester ? sql`` : sql`FROM (SELECT ${actionRequesterIdSql(undefined, rows)} AS id OFFSET 0) action_asker`}
       )`
     : options?.agentEmployeeId
       ? sql`${agentActions.agent_employee_id} = ${options.agentEmployeeId}`
@@ -452,7 +456,7 @@ function requesterOrReviewerSql(
 
 function moduleRoleVisibilitySql(
   role?: string,
-  options?: { userId?: string | SQL; orgId?: string | SQL; agentEmployeeId?: string },
+  options?: ModuleAudienceOptions,
 ): SQL {
   if (role === 'guest') {
     return notInArray(agentActions.action, [...MODULE_GOVERNED_WRITE_ACTION_NAMES]);

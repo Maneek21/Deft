@@ -53,6 +53,7 @@ import {
   consumeAgentDailyActionBudget,
   getActiveAgentToolPolicy,
   isAgentToolDisabled,
+  stoppedAgentMessage,
 } from './agent-tool-policy.js';
 import { HELD_AS_DESTRUCTIVE, getApprovalTier, isDestructiveAction, mandatoryApprovalTier, shouldAutoExecute, type ToolAnnotations } from './agent-approval.js';
 import { validateNativeAgentMentionWrite } from './native-mention-agent-writes.js';
@@ -150,9 +151,7 @@ function assertModuleEmployeeActionPolicy(
   action: ModuleGovernedRecordWriteAction,
 ): void {
   if (policy.unhealthy) {
-    throw new Error(
-      `Agent employee is unhealthy and cannot change app records${policy.unhealthyReason ? `: ${policy.unhealthyReason}` : ''}`,
-    );
+    throw new Error(stoppedAgentMessage(policy.unhealthyReason));
   }
   if (isAgentToolDisabled(policy.disabledTools, action)) {
     throw new Error(`Tool '${action}' is disabled for this agent employee`);

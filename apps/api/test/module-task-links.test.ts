@@ -255,7 +255,7 @@ test('module record task links enforce native task and module boundaries', async
     }).where(eq(agentEmployees.id, employeeId));
     await assert.rejects(
       linkModuleRecordToTask(employee, taskId, record.resource_id),
-      (error: any) => error?.code === 'MODULE_ACCESS_DENIED' && /unhealthy/i.test(error.message),
+      (error: any) => error?.code === 'MODULE_ACCESS_DENIED' && /stopped/i.test(error.message),
     );
     await db.update(agentEmployees).set({
       unhealthy: false,
