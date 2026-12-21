@@ -19,17 +19,21 @@ export function conversationText(content: string): string {
 // address or part of a longer handle is never an addressee.
 export const HANDLE_TOKEN = /^[\p{L}\p{M}\p{N}_-]+$/u;
 
-// Accept <@name> and the second handle in @one-@two without treating
+// Accept <@name> and both handles in @one-@two without treating
 // a marker ID (<@id|label>) or an email ending in -@name as a handle.
 const ordinaryStart = /(?<![\p{L}\p{M}\p{N}_@.+<-])@/u;
 const bracketedStart = /(?<=<)@(?=[\p{L}\p{M}\p{N}_-]+>)/u;
 const adjacentStart = /@(?<=@[\p{L}\p{M}\p{N}_-]+-@)/u;
-const handleName = /([\p{L}_][\p{L}\p{M}\p{N}_-]*)(?![\p{L}\p{M}\p{N}_@/-]|\.[\p{L}\p{M}\p{N}])/u;
+const handleName = /([\p{L}_][\p{L}\p{M}\p{N}_-]*)(?=-@[\p{L}_]|(?![\p{L}\p{M}\p{N}_@/-]|\.[\p{L}\p{M}\p{N}]))/u;
 const HANDLE = new RegExp(`(?:${ordinaryStart.source}|${bracketedStart.source}|${adjacentStart.source})${handleName.source}`, 'gu');
 
 export function plainHandles(content: string): string[] {
   if (!content.includes('@')) return [];
-  const text = removeLegacyMentionTokens(conversationText(content));
+  // Selecting the second handle in the picker replaces it with a chip.
+  // Keep the separator out of the first name even after stripping that chip.
+  const text = removeLegacyMentionTokens(conversationText(content).replace(
+    /-(?=<@[^|<>]+\||\[\[deft:person:|<span\b[^<>]*\bdata-deft-ref-kind=["']person["'])/giu, ' ',
+  ));
   return Array.from(text.matchAll(HANDLE), match => match[1]!.toLowerCase());
 }
 
@@ -44,6 +48,10 @@ export function replaceHandles(
   return content.replace(HANDLE, (match, token: string, offset: number) => {
     while (!marker.done && marker.value.end <= offset) marker = legacy.next();
     if (!marker.done && marker.value.start <= offset) return match;
-    return visible[offset] === '@' ? replace(match, token, offset) : match;
+    if (visible[offset] !== '@') return match;
+    if (token.endsWith('-') && !marker.done && marker.value.start === offset + match.length) {
+      return replace(match.slice(0, -1), token.slice(0, -1), offset) + '-';
+    }
+    return replace(match, token, offset);
   });
 }

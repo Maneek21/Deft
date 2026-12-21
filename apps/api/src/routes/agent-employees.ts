@@ -2363,6 +2363,11 @@ async function requireOwnerOrAdmin(c: Context): Promise<Response | null> {
 /** A refusal of a setting raised inside the transaction that writes it. */
 class SettingRefused extends Error {}
 class PersonalProgramRunning extends Error {}
+class PersonalAgentOnly extends Error {
+  constructor(readonly ownerId: string | null, readonly plan: string) {
+    super('This agent answers only its owner.');
+  }
+}
 
 /**
  * The `disabled_tools` entries the server accepts: tool names, plus Deft's one
@@ -4465,6 +4470,15 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
     }
 
     const data = parsed.data;
+    // A personal runtime stays private even before its first connection and
+    // after disconnect. Check the locked row again when applying a preview.
+    const sharing = data.preset !== 'private' || !!data.allowed_user_ids?.length;
+    function checkSharing(employee: AgentAccessEmployeeShape, ownerLeft = false) {
+      if (sharing && isOwnAgent(employee.runtime_kind)) {
+        const plan = employee.runtime_kind === 'claude_code' ? 'Claude' : 'ChatGPT';
+        throw new PersonalAgentOnly(currentAgentOwnerId(employee, ownerLeft), plan);
+      }
+    }
     const nextPolicy: AgentAccessPolicy = {
       preset: data.preset,
       allowed_user_ids: data.allowed_user_ids,
@@ -4490,6 +4504,7 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
       if (invalidReference) {
         return c.json({ error: invalidReference, code: 'VALIDATION_ERROR' }, 400);
       }
+      checkSharing(existing);
       const preview = previewAccessPresetTransition(existing, nextPolicy, data.project_ids);
       const requestsStopped = await countRequestsStoppedBy(
         db, user.org_id, existing.id, mergeAccessPolicyIntoHeartbeatOverrides(existing.heartbeat_overrides, nextPolicy),
@@ -4523,7 +4538,8 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
         });
         if (invalidReference) throw new SettingRefused(invalidReference);
 
-        if (data.preset !== 'private' || data.allowed_user_ids?.length) {
+        checkSharing(current, agent.ownerLeft);
+        if (sharing) {
           const agent = { org_id: user.org_id, employee_id: id };
           const program = await personalProgramOf(agent, tx);
           if (program?.running) throw new PersonalProgramRunning();
@@ -4580,6 +4596,17 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
       preview: { ...managed.value.preview, requests_stopped: managed.value.stopped.requests },
     });
   } catch (err) {
+    if (err instanceof PersonalAgentOnly) {
+      const user = c.get('user');
+      const { ownerId, plan } = err;
+      const names = ownerId && ownerId !== user.id
+        ? await agentOwnerNames(await peopleViewer(user.org_id, user.id), user.org_id, [{ created_by: ownerId }]) : null;
+      const owner = names?.get(ownerId ?? '') ?? 'its owner';
+      const error = ownerId === user.id
+        ? `Only you can use it, because it runs on your own ${plan} plan.`
+        : `Only ${owner} can use it, because it runs on ${owner}’s own ${plan} plan.`;
+      return c.json({ error, code: 'PERSONAL_PROGRAM_OWNER_ONLY' }, 409);
+    }
     console.error('Failed to update agent access preset:');
     return c.json({ error: 'Failed to update agent access preset', code: 'INTERNAL_ERROR' }, 500);
   }

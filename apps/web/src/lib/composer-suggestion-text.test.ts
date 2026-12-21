@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Schema } from '@tiptap/pm/model';
-import { mentionQueryAtCursor, suggestionTextBefore, taskQueryAtCursor, taskSelectionContent } from './mention-suggestions';
+import { chatMentionMatch, mentionQueryAtCursor, suggestionTextBefore, taskQueryAtCursor, taskSelectionContent } from './mention-suggestions';
 
 const schema = new Schema({
   nodes: {
@@ -26,6 +26,19 @@ function textAtEnd(doc: ReturnType<typeof paragraph>) {
 test('an @ or # query at the cursor opens a suggestion', () => {
   assert.equal(mentionQueryAtCursor(textAtEnd(paragraph('edge @RC')))?.query, 'RC');
   assert.equal(taskQueryAtCursor(textAtEnd(paragraph('edge #key')))?.query, 'key');
+});
+
+test('the native chat picker replaces only the second handle after a dash', () => {
+  function match(text: string) {
+    const doc = paragraph(text);
+    return chatMentionMatch({
+      char: '@', allowSpaces: false, allowToIncludeChar: false, allowedPrefixes: [' ', '\n'], startOfLine: false,
+      $position: doc.resolve(doc.content.size - 1),
+    });
+  }
+  assert.deepEqual(match('@one-@two'), { text: '@two', query: 'two', range: { from: 6, to: 10 } });
+  assert.equal(match('@one-two')?.query, 'one-two');
+  assert.equal(match('owner-@two'), null);
 });
 
 test('a query never spans a line break', () => {

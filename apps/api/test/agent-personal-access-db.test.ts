@@ -69,9 +69,9 @@ for (const route of ['regenerate-token', 'regenerate-channel-token']) {
   });
 }
 
-async function personal(id: string, status: 'connected' | 'disconnected' = 'connected') {
+async function personal(id: string, status: 'connected' | 'disconnected' = 'connected', kind = 'claude_code') {
   await ws.run(sql`INSERT INTO agent_channel_connections (id, org_id, agent_employee_id, runtime_kind, protocol_version, status, last_seen_at, metadata)
-    VALUES (${randomUUID()}, ${ws.orgId}, ${id}, 'claude_code', 'test', ${status}, now(),
+    VALUES (${randomUUID()}, ${ws.orgId}, ${id}, ${kind}, 'test', ${status}, now(),
       '{"worker_id":"window","runtime_capabilities":["personal_program_v1"],"program_state":"signed_out"}'::jsonb)`);
 }
 
@@ -143,6 +143,34 @@ test('messages and document comments use the live clone’s own connection', asy
   assert.ok(result.skipped.some(row => row.employeeId === clone && row.reason === 'invoke_not_allowed'));
   assert.deepEqual(result.dispatched, []);
 });
+
+for (const [kind, plan] of [['claude_code', 'Claude'], ['codex', 'ChatGPT']] as const) {
+  test(`${kind} cannot be shared after disconnect, while running or before the first connection`, async () => {
+    const { id } = await ws.agent('Robin', owner, { preset: 'private' });
+    await ws.run(sql`UPDATE agent_employees SET runtime_kind = ${kind} WHERE org_id = ${ws.orgId} AND id = ${id}`);
+    const team = await ws.team([member]);
+    for (const status of ['disconnected', 'connected', 'never'] as const) {
+      if (status !== 'never') await personal(id, status, kind);
+      for (const policy of [
+        { preset: 'workspace' },
+        { preset: 'team', allowed_team_ids: [team] },
+        { preset: 'private', allowed_user_ids: [member] },
+        { preset: 'workspace', dry_run: true },
+      ]) {
+        const response = await change(owner, id, 'access-preset', policy);
+        assert.equal(response.status, 409, `${status} ${policy.preset}`);
+        assert.equal((await response.json() as { error: string }).error, `Only you can use it, because it runs on your own ${plan} plan.`);
+      }
+      const { rows } = await ws.run(sql`SELECT heartbeat_overrides->'access_policy'->>'preset' AS preset FROM agent_employees WHERE id = ${id}`);
+      assert.equal(rows[0]?.preset, 'private');
+      await ws.run(sql`DELETE FROM agent_channel_connections WHERE org_id = ${ws.orgId} AND agent_employee_id = ${id}`);
+    }
+    const fromAdmin = await change(admin, id, 'access-preset', { preset: 'workspace' });
+    assert.equal(fromAdmin.status, 409);
+    assert.equal((await fromAdmin.json() as { error: string }).error, `Only Maya can use it, because it runs on Maya’s own ${plan} plan.`);
+    assert.equal((await change(owner, id, 'access-preset', { preset: 'private' })).status, 200);
+  });
+}
 
 test('sharing while the personal program runs is refused and does not change access', async () => {
   const { id } = await ws.agent('Robin', owner, { preset: 'private' });
