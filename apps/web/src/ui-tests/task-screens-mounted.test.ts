@@ -1616,7 +1616,8 @@ test('a refused tag change leaves the task tags alone and explains why', async (
 test('a description cannot be sent after another tab changes the signed-in person', async (t) => {
   const { page } = await open(t, { at: AT_T4 });
   await typeAtEnd(page, ' Private change.');
-  await page.evaluate(() => localStorage.removeItem('deft-access-token'));
+  const next = `${part({ alg: 'none' })}.${part({ id: 'u-mei', org_id: 'org-1', sid: 'next-session' })}.x`;
+  await page.evaluate((value: string) => localStorage.setItem('deft-access-token', value), next);
   await page.waitForTimeout(1050);
   assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
 });
