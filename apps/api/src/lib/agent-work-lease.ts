@@ -13,8 +13,8 @@
 import { canTakeWorkSql } from './agent-daily-limit.js';
 import { parsePgTimestampUtc } from './pg-timestamp-utc.js';
 import { randomUUID } from 'node:crypto';
-import { and, eq, gt, inArray, isNotNull, or, sql } from 'drizzle-orm';
-import { agentChannelEvents, agentEmployees } from '@deft/db/schema';
+import { and, eq, gt, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { agentActions, agentChannelEvents, agentEmployees } from '@deft/db/schema';
 import { db } from './db.js';
 import { agentMayActOnEventSql } from './agent-channel-authority.js';
 import { currentTaskAssignmentEventSql } from './task-assignment-revision.js';
@@ -598,11 +598,81 @@ function addNonEmptyString(target: Set<string>, value: unknown): void {
  * Hide both live leases and accepted autonomous deliveries from manual readers
  * by event, fallback action and source message before pagination.
  */
+export type OwnNamedChannelEvent = {
+  id: string;
+  kind: string;
+  source_kind: string | null;
+  source_id: string | null;
+  space_id: string | null;
+  actor_user_id: string | null;
+  payload: Record<string, unknown> | null;
+  created_at: Date;
+};
+
+/**
+ * Resolves the single open, authorized Agent Channel event explicitly named by
+ * `X-Deft-Channel-Event` for this employee, or null when no header is present
+ * or the event does not belong to an open authorized request of this employee.
+ */
+export async function resolveOwnNamedChannelEvent(ctx: {
+  org_id: string;
+  employee_id: string;
+  named_event_id?: string;
+}): Promise<OwnNamedChannelEvent | null> {
+  const namedEventId = typeof ctx.named_event_id === 'string' ? ctx.named_event_id.trim() : '';
+  if (!namedEventId) return null;
+  const [row] = await db
+    .select({
+      id: agentChannelEvents.id,
+      kind: agentChannelEvents.kind,
+      source_kind: agentChannelEvents.source_kind,
+      source_id: agentChannelEvents.source_id,
+      space_id: agentChannelEvents.space_id,
+      actor_user_id: agentChannelEvents.actor_user_id,
+      payload: agentChannelEvents.payload,
+      created_at: agentChannelEvents.created_at,
+    })
+    .from(agentChannelEvents)
+    .where(
+      and(
+        eq(agentChannelEvents.id, namedEventId),
+        eq(agentChannelEvents.org_id, ctx.org_id),
+        eq(agentChannelEvents.agent_employee_id, ctx.employee_id),
+        isNull(agentChannelEvents.completed_at),
+        inArray(agentChannelEvents.status, [...CLAIMABLE_LEASE_EVENT_STATUSES]),
+        agentMayActOnEventSql(agentChannelEvents.id),
+      ),
+    )
+    .limit(1);
+  if (!row) return null;
+  const payload = row.payload && typeof row.payload === 'object' && !Array.isArray(row.payload)
+    ? (row.payload as Record<string, unknown>)
+    : null;
+  return { ...row, payload };
+}
+
+/** Matches the pending agent_actions work item belonging to `ownEvent` and no other request. */
+export function ownNamedEventActionMatchSql(
+  ownEvent: Pick<OwnNamedChannelEvent, 'id' | 'source_kind' | 'source_id' | 'payload'>,
+): SQL {
+  const pendingActionId = typeof ownEvent.payload?.pending_action_id === 'string'
+    && ownEvent.payload.pending_action_id.trim()
+    ? ownEvent.payload.pending_action_id.trim()
+    : null;
+  const clauses: SQL[] = [eq(agentActions.channel_event_id, ownEvent.id)];
+  if (pendingActionId) clauses.push(eq(agentActions.id, pendingActionId));
+  if (ownEvent.source_kind === 'message' && ownEvent.source_id) {
+    clauses.push(and(eq(agentActions.action, 'chat_mention'), eq(agentActions.message_id, ownEvent.source_id))!);
+  }
+  return clauses.length === 1 ? clauses[0]! : or(...clauses)!;
+}
+
 export async function loadActiveLeasedWorkRefs(
   orgId: string,
   employeeId: string,
   now: Date = new Date(),
   includeOwnManualWork = false,
+  ownEventId?: string,
 ): Promise<ActiveLeasedWorkRefs> {
   const eventIds = new Set<string>();
   const actionIds = new Set<string>();
@@ -638,6 +708,7 @@ export async function loadActiveLeasedWorkRefs(
   for (const row of rows) {
     if (row.claim_token !== null && !isChannelLeaseActive(row, nowMs)) continue;
     if (includeOwnManualWork && row.claim_owner === `mcp-manual:${employeeId}`) continue;
+    if (ownEventId && row.id === ownEventId) continue;
 
     addNonEmptyString(eventIds, row.id);
 
@@ -680,7 +751,7 @@ export async function loadActiveLeasedWorkRefs(
  * in a batch, including terminal events so their fallbacks cannot resurface. */
 export async function claimManualPendingActions<T extends {
   id: string; channel_event_id: string | null; message_id: string | null; action: string;
-}>(rows: T[], ctx: { org_id: string; employee_id: string }, limit: number) {
+}>(rows: T[], ctx: { org_id: string; employee_id: string }, limit: number, ownEventId?: string) {
   const unlinked = rows.filter(row => !row.channel_event_id);
   const byAction = new Map<string, string>();
   const byMessage = new Map<string, string>();
@@ -714,6 +785,13 @@ export async function claimManualPendingActions<T extends {
       ?? (row.action === 'chat_mention' && row.message_id ? byMessage.get(row.message_id) : undefined);
     if (!eventId) {
       page.push(row);
+      continue;
+    }
+    if (ownEventId && eventId === ownEventId) {
+      page.push({
+        ...row,
+        channel_event_id: eventId,
+      });
       continue;
     }
     const claim = claims.get(eventId) ?? await claimUnifiedWorkLease({

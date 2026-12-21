@@ -144,7 +144,7 @@ import { createVersionInTx, HIDDEN_PERSON_NAME, isGuest } from './document-versi
 import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused } from './document-writer.js';
 import { requesterKeepsSourceRoomsSql } from './module-action-visibility.js';
-import { actionAskerAuthoritySql, ASKER_LOST_ACCESS_REASON, currentAgentActionSourceAuthoritySql } from './agent-channel-authority.js';
+import { actionAskerAuthoritySql, ASKER_LOST_ACCESS_REASON, askerAuthoritySql, currentAgentActionSourceAuthoritySql } from './agent-channel-authority.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
 import { markWorkIntentsExpiredForActions } from './work-intents.js';
 
@@ -800,9 +800,13 @@ async function employeeSuggestionRefusal(orgId: string, actionId: string, employ
   const [askerAllowed] = await executor.select({ id: agentActions.id }).from(agentActions).where(and(
     eq(agentActions.id, actionId), eq(agentActions.org_id, orgId),
     actionAskerAuthoritySql('agent_actions'),
-    sql`EXISTS (SELECT 1 FROM agent_actions work_item
-      WHERE work_item.id = ${workItemId} AND work_item.org_id = ${orgId} AND work_item.agent_employee_id = ${employeeId}
-        AND ${actionAskerAuthoritySql('work_item')})`,
+    sql`(EXISTS (SELECT 1 FROM agent_actions work_item
+        WHERE work_item.id = ${workItemId} AND work_item.org_id = ${orgId} AND work_item.agent_employee_id = ${employeeId}
+          AND ${actionAskerAuthoritySql('work_item')})
+      OR EXISTS (SELECT 1 FROM agent_channel_events work_event
+        WHERE work_event.id = ${workItemId} AND work_event.org_id = ${orgId} AND work_event.agent_employee_id = ${employeeId}
+          AND work_event.kind IN ('message.created', 'task.assigned', 'task.commented', 'document.commented')
+          AND ${askerAuthoritySql(sql`work_event.id`)}))`,
   )).limit(1);
   if (!askerAllowed) return ASKER_LOST_ACCESS_REASON;
   if (!roleAtLeast(await documentRoleFor(s.agent_user_id, orgId, s.document_id, executor), 'edit')) return SUGGESTION_AGENT_ACCESS_LOST_REASON;
@@ -833,20 +837,33 @@ class EmployeeSuggestionRefusedInWrite extends Error {
  */
 async function workItemCancelled(orgId: string, employeeId: string, workItemId: string, executor: Tx | typeof db = db, hold = false): Promise<boolean> {
   const lock = hold ? sql` FOR SHARE` : sql``;
-  const events = await executor.execute(sql`SELECT work_event.status
+  const events = await executor.execute(sql`SELECT work_event.id, work_event.kind, work_event.status, work_event.payload->>'pending_action_id' AS pending_action_id
     FROM agent_channel_events work_event
     WHERE work_event.org_id = ${orgId} AND work_event.agent_employee_id = ${employeeId}
-      AND (work_event.payload->>'pending_action_id' = ${workItemId} OR work_event.id = (SELECT linked.channel_event_id
-        FROM agent_actions linked WHERE linked.id = ${workItemId} AND linked.org_id = ${orgId} AND linked.agent_employee_id = ${employeeId}))
+      AND (work_event.id = ${workItemId}
+        OR work_event.payload->>'pending_action_id' = ${workItemId}
+        OR work_event.id = (SELECT linked.channel_event_id
+          FROM agent_actions linked WHERE linked.id = ${workItemId} AND linked.org_id = ${orgId} AND linked.agent_employee_id = ${employeeId}))
     ORDER BY work_event.id${lock}`);
-  if ((events.rows as Array<{ status?: unknown }>).some((event) => event.status === 'cancelled')) return true;
+  const eventRows = events.rows as Array<{ id?: unknown; kind?: unknown; status?: unknown; pending_action_id?: unknown }>;
+  if (eventRows.some((event) => event.status === 'cancelled')) return true;
+  const directEvent = eventRows.find((event) =>
+    event.id === workItemId
+    && typeof event.kind === 'string'
+    && ['message.created', 'task.assigned', 'task.commented', 'document.commented'].includes(event.kind),
+  );
+  const actionLookupId = directEvent && typeof directEvent.pending_action_id === 'string' && directEvent.pending_action_id.trim()
+    ? directEvent.pending_action_id.trim()
+    : workItemId;
   const item = await executor.execute(sql`SELECT
       (work_item.approval_status = 'rejected' OR coalesce(work_item.result->>'work_outcome', '') = 'cancelled') AS cancelled
     FROM agent_actions work_item
-    WHERE work_item.id = ${workItemId} AND work_item.org_id = ${orgId} AND work_item.agent_employee_id = ${employeeId}
+    WHERE work_item.id = ${actionLookupId} AND work_item.org_id = ${orgId} AND work_item.agent_employee_id = ${employeeId}
       AND work_item.action IN ('chat_mention', 'task_assigned')
     LIMIT 1${lock}`);
-  return (item.rows[0] as { cancelled?: unknown } | undefined)?.cancelled !== false;
+  const row = item.rows[0] as { cancelled?: unknown } | undefined;
+  if (row) return row.cancelled !== false;
+  return !directEvent;
 }
 
 /** Thrown inside the write when the suggestion stopped being claimed (it was cancelled meanwhile): the write rolls back. */
