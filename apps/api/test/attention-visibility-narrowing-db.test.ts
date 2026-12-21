@@ -809,9 +809,14 @@ function formerReviewsSql(userId: string): SQL {
   )!;
 }
 
-/** The room's pending approvals as release 151 listed them (routes/agent.ts, GET /actions/pending-by-space). */
-function formerPendingInRoomSql(user: { id: string; org_id: string; role: string }, spaceId: string): SQL {
-  return sql`SELECT a.id FROM agent_actions a JOIN messages msg ON msg.id = a.message_id
+/** The room's pending approvals without narrowing the gate (routes/agent.ts, GET /actions/pending-by-space). */
+function fullPendingInRoomSql(user: { id: string; org_id: string; role: string }, spaceId: string): SQL {
+  return sql`SELECT a.id FROM agent_actions a
+    LEFT JOIN agent_channel_events origin ON origin.id = a.channel_event_id
+      AND origin.org_id = a.org_id AND origin.agent_employee_id = a.agent_employee_id
+      AND origin.source_kind = 'message' AND a.message_id IS NULL
+    JOIN messages msg ON msg.id = COALESCE(a.message_id, origin.source_id) AND msg.org_id = a.org_id
+      AND (origin.space_id IS NULL OR origin.space_id = msg.space_id)
     WHERE msg.space_id = ${spaceId} AND msg.org_id = ${user.org_id} AND a.org_id = ${user.org_id}
       AND a.approval_status = 'pending' AND a.approval_tier IN ('quick', 'full')
       AND a.source IS DISTINCT FROM 'defty_capture'
@@ -950,11 +955,12 @@ test('a read narrows the Inbox approval rule exactly, by the kinds it read and n
     'stored types passed as a list never narrow the gate');
 });
 
-test('a room\'s pending approvals are exactly what release 151 listed, for every role, room and approval state', async (t) => {
+test('a room\'s pending approvals follow room access and the full review check for every role', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const { Hono } = await import('hono');
   const { agentRoutes } = await import('../src/routes/agent.js');
   const kinds = await actionKinds();
+  const { canReadSpace } = await import('../src/lib/space-membership.js');
   const listed = async (person: string, role: string, room: string) => {
     const app = new Hono();
     app.use('*', async (c, next) => {
@@ -973,10 +979,10 @@ test('a room\'s pending approvals are exactly what release 151 listed, for every
       WHERE m.space_id = $1 AND a.approval_status = 'pending' AND a.org_id = $2`, [room, orgId]);
     pendingKinds.set(roomName, rows.map((row: { id: string }) => kinds.get(row.id)!).filter(Boolean));
     for (const [name, person] of Object.entries(people)) {
-      const member = (await q('SELECT 1 FROM space_members WHERE space_id = $1 AND user_id = $2', [room, person])).rowCount! > 0;
+      const readable = await canReadSpace(room, person, orgId);
       for (const role of ['owner', 'admin', 'member', 'guest']) {
-        const expected = member
-          ? ((await db.execute(formerPendingInRoomSql({ id: person, org_id: orgId, role }, room))).rows as Array<{ id: string }>).map((row) => row.id).sort()
+        const expected = readable
+          ? ((await db.execute(fullPendingInRoomSql({ id: person, org_id: orgId, role }, room))).rows as Array<{ id: string }>).map((row) => row.id).sort()
           : [];
         const got = await listed(person, role, room);
         assert.deepEqual(got, expected, `${name} as ${role}, ${roomName} room`);
@@ -1115,7 +1121,12 @@ test('planning a room\'s pending approvals, and an Inbox approval of a Defty act
   // an Inbox approval item 30 MB. Release 152 plans the review gate only for the kinds of action the rows
   // are: a room with only Defty actions pending 7 MB, one with an outside agent's 19 MB.
   const roomPoll = (scope: ReviewGateScope) => planningGrowth('all', new PgDialect().sqlToQuery(sql`SELECT a.id
-      FROM agent_actions a JOIN messages msg ON msg.id = a.message_id
+      FROM agent_actions a
+    LEFT JOIN agent_channel_events origin ON origin.id = a.channel_event_id
+      AND origin.org_id = a.org_id AND origin.agent_employee_id = a.agent_employee_id
+      AND origin.source_kind = 'message' AND a.message_id IS NULL
+    JOIN messages msg ON msg.id = COALESCE(a.message_id, origin.source_id) AND msg.org_id = a.org_id
+      AND (origin.space_id IS NULL OR origin.space_id = msg.space_id)
       WHERE msg.space_id = ${rooms.priv} AND msg.org_id = ${orgId} AND a.org_id = ${orgId}
         AND a.approval_status = 'pending' AND a.approval_tier IN ('quick', 'full')
         AND a.source IS DISTINCT FROM 'defty_capture'

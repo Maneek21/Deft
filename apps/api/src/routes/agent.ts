@@ -57,6 +57,7 @@ import {
   resumeApprovedModuleActionForMaintenance,
   sanitizeModuleActionParamsForReceipt,
   hasHumanMcpBulkProvenance,
+  viewerReviewAuthority,
 } from '../lib/agent-approval-resolver.js';
 import { checkUndo, undoKindFor, undoKindOf, undoRefusalText, withActionReceipts } from '../lib/agent-action-receipts.js';
 import { approvalReviewFacts, isConnectedToolAction, proposerWithoutEmployee, withApprovalReviewFacts } from '../lib/approval-review-facts.js';
@@ -879,6 +880,17 @@ agentRoutes.get('/conversations/:id/messages', async (c) => {
 
 // ── Action approval / rejection / undo ──
 
+async function withReviewAuthority<T extends { id: string }>(
+  viewer: { id: string; org_id: string; role?: string },
+  rows: T[],
+) {
+  const flags = await viewerReviewAuthority(viewer, rows.map((row) => row.id));
+  return rows.map((row) => ({
+    ...row,
+    ...(flags.get(row.id) ?? { viewer_can_approve: false, viewer_can_reject: false }),
+  }));
+}
+
 // Phase 6.5 — Pending approvals list for the Settings → Agent pending
 // approvals section. Returns the current user's org's pending MCP-sourced
 // actions (the new employee-write kinds) plus the legacy Defty actions.
@@ -931,13 +943,13 @@ agentRoutes.get('/actions/pending', async (c) => {
   // The pending queue is reviewer-gated (the gate's room check included), so
   // this redacts nothing in practice; it keeps the one rule on every list.
   const rowsWithSources = (await attachSourceMessagePreviews(user, rows)).map(({ mcp_connection_id: _connection, ...row }) => redactActionContent(row));
-  return c.json({ actions: await withApprovalReviewFacts(user, rowsWithSources) });
+  return c.json({ actions: await withApprovalReviewFacts(user, await withReviewAuthority(user, rowsWithSources)) });
 });
 
 // P4-4 — Pending actions keyed by message, scoped to a space.
 // The SpaceChat component polls this to render inline approval cards
 // directly below the message that triggered the action.
-// Space membership is checked before returning any rows.
+// Use the room's current read audience, including public rooms.
 agentRoutes.get('/actions/pending-by-space', async (c) => {
   const user = c.get('user');
   const spaceId = c.req.query('space_id');
@@ -945,25 +957,15 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
     return c.json({ error: 'space_id required', code: 'VALIDATION_ERROR' }, 400);
   }
 
-  // Membership check — callers outside the space get an empty list (not a 403)
-  // so the polling loop doesn't error on transitions.
-  const [membership] = await db
-    .select({ id: spaceMembers.id })
-    .from(spaceMembers)
-    .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
-    .where(and(
-      eq(spaceMembers.space_id, spaceId),
-      eq(spaceMembers.user_id, user.id),
-      eq(spaces.org_id, user.org_id),
-    ))
-    .limit(1);
-  if (!membership) {
-    return c.json([], 200);
-  }
+  if (!(await canReadSpace(spaceId, user.id, user.org_id))) return c.json([]);
 
   const pendingInRoom = sql`
     FROM agent_actions a
-    JOIN messages msg ON msg.id = a.message_id
+    LEFT JOIN agent_channel_events origin ON origin.id = a.channel_event_id
+      AND origin.org_id = a.org_id AND origin.agent_employee_id = a.agent_employee_id
+      AND origin.source_kind = 'message' AND a.message_id IS NULL
+    JOIN messages msg ON msg.id = COALESCE(a.message_id, origin.source_id) AND msg.org_id = a.org_id
+      AND (origin.space_id IS NULL OR origin.space_id = msg.space_id)
     WHERE msg.space_id = ${spaceId}
       AND msg.org_id = ${user.org_id}
       AND a.org_id = ${user.org_id}
@@ -988,7 +990,7 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
     const scope = await readReviewGateScope(tx, pendingInRoom, 'a');
     return tx.execute(sql`
       SELECT
-        a.*,
+        a.*, msg.id AS message_id,
         -- The action stays listed when its source message was deleted; the text does not.
         CASE WHEN msg.is_deleted THEN NULL ELSE msg.content END AS source_message_content,
         msg.space_id AS source_message_space_id,
@@ -1028,7 +1030,7 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
     };
   });
 
-  return c.json(await withApprovalReviewFacts(user, normalizedRows as Array<{ id: string }>));
+  return c.json(await withApprovalReviewFacts(user, await withReviewAuthority(user, normalizedRows as Array<{ id: string }>)));
 });
 
 const settledBySpaceSchema = z.object({
@@ -2240,7 +2242,6 @@ agentRoutes.get('/actions/:id', async (c) => {
       // The action keeps how its App Run stood when it was approved; the run itself says how it ended.
       run_state: appRuns.state,
       content_visible: actionContentSql(user),
-      viewer_can_approve: actionReviewerSql(sql`${user.id}`),
       // Whether this reader made the decision that stands.
       decided_by_viewer: sql<boolean>`(${agentActions.approval_status} IN ('approved', 'rejected') AND (
         ${agentActions.approved_by_user_id} IS NOT DISTINCT FROM ${user.id}
@@ -2260,7 +2261,10 @@ agentRoutes.get('/actions/:id', async (c) => {
   const current = runState && stored.result && typeof stored.result === 'object'
     ? { ...stored, result: { ...stored.result, run_state: runState } } : stored;
   const { user_id: _requester, error, ...shown } = redactActionContent(documentTextParamsForViewer(current, user.id));
-  const [answer] = await withActionReceipts(user, await withApprovalReviewFacts(user, [{ ...shown, error: error ? clientSafeErrorText(error, `action ${row.action}`) : null }]));
+  const authorized = await withReviewAuthority(user, [{
+    ...shown, error: error ? clientSafeErrorText(error, `action ${row.action}`) : null,
+  }]);
+  const [answer] = await withActionReceipts(user, await withApprovalReviewFacts(user, authorized));
   return c.json(answer);
 });
 
