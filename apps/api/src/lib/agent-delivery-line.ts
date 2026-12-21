@@ -15,7 +15,7 @@ import { dailyLimitLine, tellAgentAdmins } from './agent-daily-limit.js';
 import { db } from './db.js';
 import { ensureDeftyMembership } from './ensure-defty-membership.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
-import { getIO } from '../socket.js';
+import { emitToUser, getIO } from '../socket.js';
 
 export type DeliveryState = 'waiting' | 'checks_in' | 'working' | 'off' | 'limit' | 'paused' | 'stopped' | 'failed';
 /** Where the answer comes: right here (a direct message), in this thread, or in the thread under a question asked in the room. */
@@ -61,7 +61,7 @@ export function programState(heard: {
 
 type Facts = {
   org_id: string; space_id: string; status: string; answer_thread: string | null;
-  asker: string; agent_user: string; asked_in_thread: string | null; asked: boolean; employee_id: string; agent: string; paused: boolean; unhealthy: boolean; at_limit: boolean;
+  question_id: string; asker: string; agent_user: string; asked_in_thread: string | null; asked: boolean; employee_id: string; agent: string; paused: boolean; unhealthy: boolean; at_limit: boolean;
   lease_ms: number | null; accepted: boolean; closed: boolean; silence_ms: number; answered: boolean; failed: boolean;
   busy: boolean; channel: string | null; channel_ms: number | null; call_ms: number | null;
 };
@@ -95,13 +95,13 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
   if (!event) return null;
   const deftyId = await ensureDeftyMembership(event.org_id);
   let warnOffline = false;
-  const { state, change } = await db.transaction(async (tx) => {
+  const { state, change, notice } = await db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 0))`);
     const ms = (from: ReturnType<typeof sql>, to: ReturnType<typeof sql>) => sql`(EXTRACT(EPOCH FROM (${to} - ${from})) * 1000)::float8`;
     const result = await tx.execute(sql`
       SELECT event.org_id, event.space_id, event.status, event.thread_id AS answer_thread, question.parent_id AS asked_in_thread,
         coalesce(NOT question.is_deleted, false) AND NOT agent.is_deleted AS asked,
-        question.user_id AS asker, agent.user_id AS agent_user,
+        question.id AS question_id, question.user_id AS asker, agent.user_id AS agent_user,
         agent.id AS employee_id, agent.name AS agent, NOT agent.is_active AS paused, agent.unhealthy,
         agent.daily_action_count >= agent.max_daily_actions AS at_limit,
         CASE WHEN event.claim_token IS NOT NULL AND event.lease_expires_at > now() THEN ${ms(sql`now()`, sql`event.lease_expires_at`)} END AS lease_ms,
@@ -139,6 +139,7 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
 
     // A guest can read a public room without sharing any space with this agent.
     // Check every reader again before adding or editing a line with its name.
+    let notice: typeof notifications.$inferSelect | undefined;
     let inRoom = false;
     let ownerOnly = false;
     if (state) {
@@ -150,22 +151,23 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
         const { agentManagementView } = await import('./agent-management.js');
         ownerOnly = (await agentManagementView({ orgId: facts.org_id, userId: facts.asker, role: null }, facts.agent_user, tx)).owner_only;
       }
-      if (!inRoom && audience.readerIds.includes(facts.asker) && (state === 'limit' || state === 'stopped' || state === 'paused' || state === 'failed')) {
+      if (!inRoom && audience.readerIds.includes(facts.asker)) {
         const { peopleViewer, canSeePerson, visiblePersonIds } = await import('./people-visibility.js');
         const people = await visiblePersonIds(await peopleViewer(facts.org_id, facts.asker, tx), tx);
         const agent = canSeePerson(people, facts.agent_user) ? facts.agent : 'This agent';
-        await tx.insert(notifications).values({
-          id: `${id}:${state}`, org_id: facts.org_id, user_id: facts.asker, type: 'system', title: 'Your message',
+        [notice] = await tx.insert(notifications).values({
+          id, org_id: facts.org_id, user_id: facts.asker, type: 'system', title: 'Your message',
+          link: `/chat?space=${encodeURIComponent(facts.space_id)}&message=${encodeURIComponent(facts.question_id)}`,
           body: deliveryLine(agent, state, 'here', ownerOnly), metadata: { subtype: 'agent_message_waiting' },
-        }).onConflictDoNothing();
+        }).onConflictDoNothing().returning();
       }
     }
 
     const [line] = await tx.select().from(messages).where(eq(messages.id, id)).limit(1);
     if (!state || !inRoom) {
-      if (!line || line.is_deleted) return { state, change: null };
+      if (!line || line.is_deleted) return { state, change: null, notice };
       await tx.update(messages).set({ is_deleted: true }).where(eq(messages.id, id));
-      return { state, change: { event: 'message:deleted' as const, line } };
+      return { state, notice, change: { event: 'message:deleted' as const, line } };
     }
     const place = facts.answer_thread === null ? 'here' : facts.asked_in_thread ? 'thread' : 'room';
     const content = deliveryLine(facts.agent, state, place, ownerOnly);
@@ -180,6 +182,7 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
     const [changed] = await tx.update(messages).set({ content, metadata: metadata as never }).where(eq(messages.id, id)).returning();
     return { state, change: { event: 'message:edited' as const, line: changed! } };
   });
+  if (notice) emitToUser(notice.org_id, notice.user_id, 'notification:new', notice);
   if (change?.event === 'message:deleted') {
     const { space_id, parent_id } = change.line;
     const room = getIO()?.to(`space:${space_id}`);

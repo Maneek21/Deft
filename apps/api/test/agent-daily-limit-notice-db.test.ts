@@ -7,7 +7,9 @@
  * Run:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/agent-daily-limit-notice-db.test.ts
  */
-import { after, before, beforeEach, test } from 'node:test';
+import { after, before, beforeEach, mock, test } from 'node:test';
+import { createServer } from 'node:http';
+import { setupSocket } from '../src/socket.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
@@ -283,21 +285,47 @@ test('calls refused at the same moment tell each admin once, whatever tool asked
 });
 
 test('when a guest cannot see the agent only the asker gets the delivery notice', async () => {
+  const io = setupSocket(createServer());
+  const delivered: { target: string; id: string; link: string }[] = [];
+  const stub = mock.method(io, 'to', (target: string | string[]) => ({
+    emit: (event: string, row: { id: string; link: string }) => {
+      if (event === 'notification:new') delivered.push({ target: String(target), id: row.id, link: row.link });
+    },
+  }) as never);
   await db.execute(sql`UPDATE spaces SET type='public' WHERE id=${room}`);
   await db.execute(sql`UPDATE org_members SET role='guest' WHERE org_id=${org} AND user_id=${admin}`);
   await db.execute(sql`UPDATE space_members SET user_id=${admin} WHERE space_id=${room} AND user_id=${agent}`);
   try {
     await setAgent({ daily_action_count: 5 });
-    await mention(await say('@robin the first name'));
+    const limited = await say('@robin the first name');
+    await mention(limited);
+    const stopped = await say('@robin the second name');
     await setAgent({ unhealthy: true });
-    await mention(await say('@robin the second name'));
+    await mention(stopped);
+    await mention(stopped);
     assert.deepEqual(await notes(), []);
     const personal = await db.select().from(notifications).where(and(eq(notifications.org_id, org), eq(notifications.user_id, member)));
     assert.equal(personal.length, 2);
     assert.ok(personal.some((row) => row.body === LIMIT));
     assert.ok(personal.some((row) => row.body?.includes('Robin is stopped')));
+    assert.deepEqual(personal.map((row) => row.link).sort(), [limited, stopped].map((id) => `/chat?space=${room}&message=${id}`).sort());
+    const sentToAsker = () => delivered.filter(({ target }) => target === `org-user:${org}:${member}`);
+    assert.deepEqual(sentToAsker().map((row) => row.id).sort(), personal.map((row) => row.id).sort());
+    assert.deepEqual(sentToAsker().map((row) => row.link).sort(), personal.map((row) => row.link).sort());
+
+    await setAgent({ unhealthy: false, daily_action_count: 0, last_mcp_call_at: new Date() });
+    const healthy = await say('@robin another name');
+    await mention(healthy);
+    assert.deepEqual(await notes(), [], 'the healthy agent is hidden too');
+    const [notice] = await db.select().from(notifications).where(and(
+      eq(notifications.org_id, org), eq(notifications.user_id, member), eq(notifications.link, `/chat?space=${room}&message=${healthy}`),
+    ));
+    assert.match(notice?.body ?? '', /^(Sent to|Queued for) Robin\./);
+    assert.equal(sentToAsker().filter((row) => row.id === notice!.id).length, 1);
     assert.equal((await db.select().from(notifications).where(and(eq(notifications.org_id, org), eq(notifications.user_id, admin)))).length, 0);
   } finally {
+    stub.mock.restore();
+    await new Promise<void>((resolve) => io.close(() => resolve()));
     await db.execute(sql`UPDATE space_members SET user_id=${agent} WHERE space_id=${room} AND user_id=${admin}`);
     await db.execute(sql`UPDATE org_members SET role='admin' WHERE org_id=${org} AND user_id=${admin}`);
     await db.execute(sql`UPDATE spaces SET type='private' WHERE id=${room}`);

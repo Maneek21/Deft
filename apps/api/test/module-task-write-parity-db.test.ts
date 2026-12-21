@@ -13,7 +13,7 @@ import {
 } from '../src/lib/module-service.js';
 import { MODULE_MCP_WRITE_TOOLS } from '../src/lib/mcp-tools/modules.js';
 import type { ToolContext, ToolResult } from '../src/lib/mcp-tools/types.js';
-import { issueEmployeeToken, issuePersonalMcpToken } from '../src/lib/mcp-token.js';
+import { issueScopedEmployeeMcpToken, issuePersonalMcpToken } from '../src/lib/mcp-token.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -158,7 +158,9 @@ test('equipment task-link writes agree across employee and personal MCP boundari
     ));
     assert.deepEqual(replay, linked, 'an employee retry returns the stored link outcome');
 
-    const employeeToken = await issueEmployeeToken(orgId, employeeId, ['write:modules', 'write:tasks']);
+    const { raw: employeeToken } = await issueScopedEmployeeMcpToken({
+      orgId, employeeId, resourceScopes: ['write:modules', 'write:tasks'],
+    });
     await client.query('UPDATE agent_employees SET unhealthy = true WHERE id = $1', [employeeId]);
     try {
       const repeated = await mcpCall(employeeToken, 'module_record_task_link', args(taskId, `employee-link-${suffix}`));

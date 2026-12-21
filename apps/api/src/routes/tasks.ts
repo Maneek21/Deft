@@ -995,7 +995,7 @@ taskRoutes.post('/:id/assignees', async (c) => {
 
     const assigneeId = await validateAssignableAssigneeId(user_id, user.org_id, user.id);
     if (!assigneeId) {
-      return c.json({ error: 'Assignee must be an active user or healthy agent in this organization', code: 'INVALID_ASSIGNEE' }, 400);
+      return c.json({ error: 'This person or agent can’t be assigned to this task.', code: 'INVALID_ASSIGNEE' }, 400);
     }
 
     // Look up the task's primary assignee to enforce "no duplication" invariant.

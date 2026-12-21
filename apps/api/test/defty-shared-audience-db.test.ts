@@ -534,19 +534,27 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     assert.equal(stored.metadata?.citations, undefined, 'a refusal shows no sources: it read nothing');
   });
 
-  test('project names ignore case and short codes require a task number or the word project', async (t) => {
+  test('project names and short codes need enough context to identify the project', async (t) => {
     if (!ready) { t.skip(unavailable); return; }
     const audience = await deftyConversationAudience(org, publicRoom, owner);
     const phoenix = randomUUID(), partners = randomUUID();
     try {
       await q(`INSERT INTO projects (id,org_id,name,prefix,lead_id) VALUES
         ($1,$3,'Phoenix','PHX',$4),($2,$3,'Partner Relations','PR',$4)`, [phoenix, partners, org, owner]);
-      for (const term of ['phoenix', 'PHOENIX', 'pHoEnIx', 'PHX-12', 'phx-12', 'project phx', 'PHX project', 'project PR']) {
+      for (const term of ['Phoenix', 'project phoenix', 'project: phoenix', 'pHoEnIx project', 'PHX-12', 'phx-12',
+        'project phx', 'PHX project', 'project PR', 'project: PHX', 'project:phx', 'partner RELATIONS']) {
         assert.equal((await projectsNamedIn(audience, `What is open in ${term}?`)).length, 1, term);
       }
-      for (const term of ['open PR tasks', 'phx', 'PR-12a', 'projects PR', 'superphoenix']) {
+      for (const term of ['open PR tasks', 'phx', 'PR-12a', 'projects PR', 'superphoenix',
+        'What about phoenix?', 'Is PHOENIX open?', 'Phoenix is a city.', 'Any news? Phoenix is a city.']) {
         assert.deepEqual(await projectsNamedIn(audience, term), [], term);
       }
+      await q("UPDATE projects SET name='Launch' WHERE id=$1", [phoenix]);
+      assert.deepEqual(await projectsNamedIn(audience, 'When do we launch the blog post?'), []);
+      assert.deepEqual(await projectsNamedIn(audience, 'Launch the blog post'), []);
+      assert.equal((await projectsNamedIn(audience, 'What is due in Launch?')).length, 1);
+      await q("UPDATE projects SET name='Alpha42' WHERE id=$1", [phoenix]);
+      assert.equal((await projectsNamedIn(audience, 'alpha42 tasks')).length, 1);
     } finally {
       await q('DELETE FROM projects WHERE id IN ($1,$2)', [phoenix, partners]);
     }
