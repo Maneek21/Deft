@@ -111,6 +111,7 @@ type MockState = {
   usersById: Map<string, MockUserRow>;
   employees: MockEmployee[];
   threadMessages: MockMessageRow[];
+  throwOnOwnerLookup: boolean;
   throwOnTeamLookup: boolean;
   enqueuedJobs: Array<{ queue: string; name: string; data: unknown; opts: unknown }>;
   publishedChannelEvents: Array<Record<string, unknown>>;
@@ -132,6 +133,7 @@ const state: MockState = {
   usersById: new Map(),
   employees: [],
   threadMessages: [],
+  throwOnOwnerLookup: false,
   throwOnTeamLookup: false,
   enqueuedJobs: [],
   publishedChannelEvents: [],
@@ -278,6 +280,7 @@ function resetState() {
     },
   ];
   state.threadMessages = [];
+  state.throwOnOwnerLookup = false;
   state.throwOnTeamLookup = false;
   state.enqueuedJobs = [];
   state.publishedChannelEvents = [];
@@ -404,6 +407,7 @@ function buildMockExecutor(isTx = false) {
         if (table === orgMembers) {
           return {
             where: (cond: unknown) => {
+              if (state.throwOnOwnerLookup) throw new Error('Owner lookup failed');
               const bound = new Set(extractBoundStrings(cond));
               const matched = state.orgMembers.filter(
                 (m) => m.is_active && bound.has(m.org_id) && bound.has(m.user_id),
@@ -907,6 +911,14 @@ describe('Shared Agent Access Presets, Invoke-ACL & Unified Operator Profile', (
   });
 
   describe('DB helper: canActorInvokeEmployee fail-closed behavior', () => {
+    test('fails closed when owner membership lookup throws, even for a padded id', async () => {
+      const privateEmp = state.employees.find(e => e.id === PRIVATE_EMP_ID)!;
+      assert.equal(await canActorInvokeEmployee(ORG_ID, privateEmp, ` ${OWNER_ALICE_ID} `), true);
+      state.throwOnOwnerLookup = true;
+      assert.equal(await canActorInvokeEmployee(ORG_ID, privateEmp, ` ${OWNER_ALICE_ID} `), false);
+      assert.equal(await canActorInvokeEmployee(ORG_ID, privateEmp, OWNER_ALICE_ID), false);
+    });
+
     test('fails closed when team membership lookup throws', async () => {
       state.throwOnTeamLookup = true;
       const teamEmp = state.employees.find((e) => e.id === TEAM_EMP_ID)!;

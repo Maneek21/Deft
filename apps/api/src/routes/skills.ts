@@ -352,7 +352,8 @@ skillsRoutes.patch('/:id', async (c) => {
         .select({ id: agentEmployees.id })
         .from(agentEmployeeSkills)
         .innerJoin(agentEmployees, eq(agentEmployees.id, agentEmployeeSkills.agent_employee_id))
-        .where(and(eq(agentEmployeeSkills.skill_id, id), eq(agentEmployees.org_id, user.org_id))))
+        .where(and(eq(agentEmployeeSkills.skill_id, id), eq(agentEmployees.org_id, user.org_id),
+          eq(agentEmployees.is_deleted, false))))
         .map((row) => row.id);
       let employeeIds = await installed(db);
       for (let attempt = 1; ; attempt += 1) {

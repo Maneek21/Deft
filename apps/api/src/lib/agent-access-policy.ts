@@ -410,16 +410,21 @@ export function previewAccessPresetTransition(
 export async function canActorInvokeEmployee(
   orgId: string,
   employee: Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'>,
-  actorUserId: string,
+  actorId: string,
 ): Promise<boolean> {
+  const actorUserId = actorId?.trim();
   if (!orgId || !actorUserId) return false;
 
   const policy = readAgentAccessPolicy(employee);
-  let ownerUserId = employee.created_by ?? '';
+  let ownerUserId = employee.created_by?.trim() ?? '';
   if (policy.preset !== 'workspace' && !policy.owner_left && ownerUserId === actorUserId) {
-    const [owner] = await db.select({ id: orgMembers.user_id }).from(orgMembers)
-      .where(and(eligibleAgentOwner(orgId), eq(orgMembers.user_id, actorUserId))).limit(1);
-    if (!owner) ownerUserId = '';
+    try {
+      const [owner] = await db.select({ id: orgMembers.user_id }).from(orgMembers)
+        .where(and(eligibleAgentOwner(orgId), eq(orgMembers.user_id, actorUserId))).limit(1);
+      if (!owner) ownerUserId = '';
+    } catch {
+      return false;
+    }
   }
 
   if (policy.preset === 'workspace' || policy.preset === 'private') {
