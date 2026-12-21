@@ -999,6 +999,10 @@ export async function executeTaskUpdate(
         // Socket broadcast is best-effort in tests and headless workers.
       }
     }
+    if (updatedRow && typeof update.description === 'string') {
+      const { emitOrgTaskEvent } = await import('../../socket.js');
+      emitOrgTaskEvent(ctx.org_id, 'task:description_changed', { id: updatedRow.id, project_id: updatedRow.project_id });
+    }
 
     invalidatePlatformContextCacheFor(ctx.employee_id);
 

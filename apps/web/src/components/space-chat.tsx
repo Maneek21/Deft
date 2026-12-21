@@ -65,7 +65,7 @@ import { Lightbox } from './lightbox';
 import { EmptyState } from './empty-state';
 import { RichComposer, SCHEDULE_WITH_DOCUMENTS } from './rich-composer';
 import { SpaceMembersPanel } from './space-members-panel';
-import { TaskQuickCreate } from './task-quick-create';
+import { TaskFromChat } from './task-from-chat';
 import { PinnedBar } from './pinned-messages';
 import { MenuKeys, moveInToolbar } from './message-tools';
 import { SidePanelPlace, type PanelLies } from './side-panel-place';
@@ -123,6 +123,8 @@ import {
   approvalContinuationMessageBody,
 } from '@/lib/approval-continuation';
 import { stripHtml } from '@/lib/strip-html';
+import { messageTaskText } from '@/lib/message-task-text';
+import { resolveNativeReference } from '@/lib/native-mentions';
 import { isTrustedSystemMessage, serializeQuotedMessage } from '@/lib/message-presentation';
 import { noteEmployeeIds, oneToOneDmAgent, settledAgentNotes, type NoteRoom, type NoteRoomMember } from '@/lib/settled-agent-note';
 import { useEditor, EditorContent } from '@tiptap/react';
@@ -602,7 +604,6 @@ export function SpaceChat({
   const previousSpaceIdRef = useRef(spaceId);
   const messageIntentRef = useRef<{ spaceId: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
   const [createTaskMsg, setCreateTaskMsg] = useState<{ title: string; description: string; messageId: string } | null>(null);
-  const [defaultProjectId, setDefaultProjectId] = useState<string | null>(null);
   const [recapSummary, setRecapSummary] = useState<string | null>(null);
   const [recapLoading, setRecapLoading] = useState(false);
   const [showScheduled, setShowScheduled] = useState(false);
@@ -765,20 +766,15 @@ export function SpaceChat({
 
   const plainMessageText = (content: string) => stripHtml(content);
 
-  const openTaskFromMessage = (msg: Message) => {
-    let title = stripHtml(msg.content.replace(/<@[^>]+>/g, ' '))
-      .replace(/\[\[file:[^\]]+\]\]/g, '')
-      .replace(/\*\*|__|~~|`|#/g, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    const sentenceEnd = title.search(/[.!?](\s|$)/);
-    if (sentenceEnd > 0 && sentenceEnd < 80) {
-      title = title.slice(0, sentenceEnd + 1);
-    } else if (title.length > 80) {
-      title = (title.slice(0, title.lastIndexOf(' ', 80)) || title.slice(0, 80)) + '...';
-    }
-    const description = `<blockquote>${msg.content}</blockquote><p><em>Created from chat in #${spaceName}</em></p>`;
-    setCreateTaskMsg({ title: title || 'New task', description, messageId: msg.id });
+  const openTaskFromMessage = async (msg: Message) => {
+    const { title, text } = await messageTaskText(msg.content, async (ref) => {
+      const { state, label } = await resolveNativeReference(ref);
+      return state === 'available' ? label : null;
+    });
+    // The person may have gone to another chat while the names were read.
+    if (previousSpaceIdRef.current !== spaceId) return;
+    const from = spaceType === 'dm' || spaceType === 'group_dm' ? 'Created from a direct message' : `Created from chat in #${spaceName}`;
+    setCreateTaskMsg({ title, description: text ? `${text}\n\n${from}` : from, messageId: msg.id });
   };
 
   const markUnread = async (messageId: string) => {
@@ -1000,19 +996,6 @@ export function SpaceChat({
       if (rereadMemberCount.current === read) rereadMemberCount.current = () => {};
     };
   }, [spaceId, beginMemberCountRead, beginMemberListRead]);
-
-  // Fetch default project for task creation
-  useEffect(() => {
-    if (!createTaskMsg || defaultProjectId) return;
-    async function loadProject() {
-      const res = await api.get('/api/projects');
-      if (res.ok) {
-        const data = await res.json();
-        if (data.length > 0) setDefaultProjectId(data[0].id);
-      }
-    }
-    loadProject();
-  }, [createTaskMsg, defaultProjectId]);
 
   const scrollToBottom = useCallback(() => {
     listEnd.toEnd();
@@ -2001,26 +1984,7 @@ export function SpaceChat({
                         tabIndex={-1}
                         className="deft-icon-button"
                         title="Create task"
-                        onClick={() => {
-                          // Strip mention/file markers, then use the shared
-                          // parser so quoted ">" characters cannot evade tag handling.
-                          let title = stripHtml(msg.content
-                            .replace(/<@[^>]+>/g, ' ')
-                            .replace(/\[\[file:[^\]]+\]\]/g, ' '))
-                            .replace(/\*\*|__|~~|`|#/g, '') // strip markdown
-                            .replace(/\s+/g, ' ') // collapse whitespace
-                            .trim();
-                          // Take first sentence from the beginning of the message
-                          const sentenceEnd = title.search(/[.!?](\s|$)/);
-                          if (sentenceEnd > 0 && sentenceEnd < 80) {
-                            title = title.slice(0, sentenceEnd + 1);
-                          } else if (title.length > 80) {
-                            title = (title.slice(0, title.lastIndexOf(' ', 80)) || title.slice(0, 80)) + '...';
-                          }
-                          // Build description with source attribution
-                          const description = `<blockquote>${msg.content}</blockquote><p><em>Created from chat in #${spaceName}</em></p>`;
-                          setCreateTaskMsg({ title, description, messageId: msg.id });
-                        }}
+                        onClick={() => void openTaskFromMessage(msg)}
                       >
                         <CheckSquare size={16} strokeWidth={1.5} />
                       </button>
@@ -2637,19 +2601,7 @@ export function SpaceChat({
         {showScheduled && <ScheduledPanel onClose={() => setShowScheduled(false)} />}
 
         {/* Create task from message */}
-        {createTaskMsg && defaultProjectId && (
-          <TaskQuickCreate
-            projectId={defaultProjectId}
-            initialTitle={createTaskMsg.title}
-            initialDescription={createTaskMsg.description}
-            sourceMessageId={createTaskMsg.messageId}
-            onClose={() => setCreateTaskMsg(null)}
-            onCreated={(result) => {
-              setCreateTaskMsg(null);
-              say(result?.agentDispatchNotice?.message || 'Task created');
-            }}
-          />
-        )}
+        {createTaskMsg && <TaskFromChat key={createTaskMsg.messageId} spaceId={spaceId} {...createTaskMsg} onClose={() => setCreateTaskMsg(null)} />}
 
         {/* Lightbox */}
         {lightboxSrc && (
@@ -2699,7 +2651,7 @@ export function SpaceChat({
               icon={<CheckSquare size={18} strokeWidth={1.7} />}
               label="Create task"
               onClick={() => {
-                openTaskFromMessage(mobileActionMsg);
+                void openTaskFromMessage(mobileActionMsg);
                 setMobileActionMsg(null);
               }}
             />

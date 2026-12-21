@@ -99,8 +99,9 @@ async function mountCompiled(
   return { document, win };
 }
 
-test('Personal AI connections groups clients into 4 primary categories, highlights Claude + ChatGPT, defaults quick setup to ?profile=core, and preserves diagnostics', async (t) => {
-  const { document } = await mountCompiled(t, mcpPageCompiled, {
+/** The page as this person opens it, with nothing connected yet. */
+function connectionsPage(t: TestContext, guest = false) {
+  return mountCompiled(t, mcpPageCompiled, {
     './page.module.css': { default: {} },
     'next/link': {
       __esModule: true,
@@ -115,7 +116,7 @@ test('Personal AI connections groups clients into 4 primary categories, highligh
         get: async (path: string) => {
           if (path === '/api/mcp-access/tokens') {
             return Response.json({
-              is_guest: false,
+              is_guest: guest,
               tokens: [],
               mcp_endpoint_url: 'https://workspace.example.test/api/mcp/v1',
               diagnostics: SAMPLE_DIAGNOSTICS,
@@ -143,11 +144,12 @@ test('Personal AI connections groups clients into 4 primary categories, highligh
       },
     },
   });
+}
 
-  assert.match(
-    document.body.textContent!,
-    /Uses your own AI plan and acts strictly as you — zero workspace API keys required\./,
-  );
+test('Personal AI connections groups clients into 4 primary categories, highlights Claude + ChatGPT, defaults quick setup to ?profile=core, and preserves diagnostics', async (t) => {
+  const { document } = await connectionsPage(t);
+
+  assert.match(document.body.textContent!, /runs on your own AI plan and can see and do only what you can/);
 
   // Open Add connection wizard -> verify 4 primary categories and default Claude selection
   const clickExact = async (label: string) => {
@@ -165,7 +167,7 @@ test('Personal AI connections groups clients into 4 primary categories, highligh
   );
   assert.deepEqual(
     categories.map((section) => section.querySelector('h3')?.textContent?.trim()),
-    ['Claude', 'ChatGPT', 'Coding IDE & CLI', 'Custom MCP Client'],
+    ['Claude', 'ChatGPT', 'Coding tools', 'Another app or a script'],
   );
 
   const selectedButton = document.querySelector('button[data-selected="true"]');
@@ -227,10 +229,8 @@ test('Personal AI connections groups clients into 4 primary categories, highligh
     /https:\/\/workspace\.example\.test\/api\/mcp\/v1\?profile=core/,
   );
 
-  // Expand Connection diagnostics & advanced URLs -> verify Copy for support, profile URLs, and RFC 9728 metadata
-  const diagToggle = Array.from(document.querySelectorAll('button')).find((b) =>
-    b.textContent?.includes('Connection diagnostics & advanced URLs'),
-  );
+  // Open Details -> verify Copy for support, profile URLs, and RFC 9728 metadata
+  const diagToggle = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.startsWith('Details'));
   assert.ok(diagToggle);
   await act(async () => diagToggle.click());
   assert.ok(
@@ -244,6 +244,38 @@ test('Personal AI connections groups clients into 4 primary categories, highligh
   assert.match(bodyText, /\/\.well-known\/oauth-protected-resource\/api\/mcp\/v1/);
   assert.match(bodyText, /Profile toolsets/);
 });
+
+// Names of permissions, addresses and protocols, which mean nothing to somebody who wants to use Claude with Deft.
+const DEVELOPER_WORDS = /read:|write:|profile=|schema|RFC|metadata|endpoint|Streamable|OAuth|bearer|API key|diagnostics|HTTPS/i;
+
+for (const guest of [false, true]) {
+  test(`Personal AI connections greets a ${guest ? 'guest' : 'member'} in plain words, and keeps developer detail behind Details`, async (t) => {
+    const { document } = await connectionsPage(t, guest);
+    const press = async (label: string) => {
+      const button = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim().startsWith(label));
+      assert.ok(button && !button.disabled, `a button "${label}"`);
+      await act(async () => button.click());
+    };
+    const words = () => document.body.textContent!.replace(/\s+/g, ' ');
+
+    // The list, with nothing connected yet: what an app would be able to read is said, without the names of permissions.
+    assert.doesNotMatch(words(), DEVELOPER_WORDS);
+    assert.match(words(), /private Drive documents/);
+    assert.match(words(), /personal memory/);
+    assert.match(words(), /Details/);
+
+    // Choosing the app.
+    await press('Add connection');
+    assert.doesNotMatch(words(), DEVELOPER_WORDS);
+    assert.match(words(), /private Drive documents, your notes, the details of calendar events you can see, and your personal memory/);
+    assert.equal(/As a guest/.test(words()), guest, 'only a guest is told about guests');
+    assert.doesNotMatch(words(), /owners and admins/i, 'nobody here is told about owners and admins');
+
+    // Everything a developer needs is one press away.
+    await press('Details');
+    for (const shown of [/profile=work/, /oauth-protected-resource/, /Token endpoint/]) assert.match(words(), shown);
+  });
+}
 
 test('Connect an agent defaults to claude_code, puts OpenClaw and Hermes under advanced, and sets new agents to Private preset on creation', async (t) => {
   const calls: Array<{ method: string; path: string; body?: unknown }> = [];

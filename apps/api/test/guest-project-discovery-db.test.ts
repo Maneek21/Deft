@@ -246,6 +246,19 @@ async function call(viewer: string, path: string, init?: { method: string; body?
   return { status: res.status, text, body };
 }
 
+test('REST GET /api/projects?space_id: says which projects the room is linked to, only to its members', async () => {
+  const linkedIn = async (viewer: string, room: string) => {
+    const { status, body } = await call(viewer, `/api/projects?space_id=${room}`);
+    assert.equal(status, 200);
+    return (body as Array<{ id: string; linked_to_space: boolean }>).filter((row) => row.linked_to_space).map((row) => row.id);
+  };
+  assert.deepEqual(await linkedIn(member, guestRoom), [P.linked.id]);
+  assert.deepEqual(await linkedIn(member, memberRoom), [P.secret.id]);
+  assert.deepEqual(await linkedIn(guest, guestRoom), [P.linked.id]);
+  assert.deepEqual(await linkedIn(owner, guestRoom), [], 'the owner is not in that room');
+  assert.equal('linked_to_space' in (await call(member, '/api/projects')).body[0], false);
+});
+
 test('REST GET /api/projects: a guest lists only connected projects; members list every project as before', async () => {
   for (const query of ['', '?include_archived=true']) {
     const forGuest = await call(guest, `/api/projects${query}`);

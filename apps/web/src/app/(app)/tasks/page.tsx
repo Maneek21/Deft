@@ -5,6 +5,7 @@ import { useAuth } from '@/lib/auth-context';
 import { api, isSameWebSession } from '@/lib/api';
 import { isCurrentTaskRoute, taskFiltersFromSearch, taskProjectHref, taskSurfaceHref } from '@/lib/task-surface-url';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
+import { rememberProject } from '@/lib/last-project';
 import { moduleRecordReturnHrefFromTask } from '@/lib/module-list-context';
 import { getSocket } from '@/lib/socket';
 import { createCoalescedRefetch, taskEventConcernsList, taskEventIds, type TaskEventPayload } from '@/lib/task-event-refetch';
@@ -355,6 +356,11 @@ export default function TasksPage() {
     // Choosing a project still navigates with the router.
     if (!currentProjectId) window.history.replaceState(null, '', taskSurfaceHref(searchParams, { project: urlProject.id }));
   }, [currentProjectId, projects, searchParams, isMyTasksView, selectedProject?.id, linkAddress, linkAttempt, projectsAttempt, projectsRead]);
+
+  // A task made from a chat starts on the project that was open last.
+  useEffect(() => {
+    if (selectedProject && user && org) rememberProject({ orgId: org.id, userId: user.id }, selectedProject.id);
+  }, [selectedProject?.id, user?.id, org?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Load tasks when project changes (or for My Tasks view)
   const taskLoadSeqRef = useRef(0);

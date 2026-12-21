@@ -14,9 +14,11 @@ test('setup discloses visible event details, task breadth and renewable sessions
     assert.match(screen, /'read:apps': '.*actions.*read:modules/i);
     assert.match(screen, /'invoke:apps': '.*read:modules.*propose batches for review.*cancel unsent work/i);
     assert.match(screen, /'read:app-runs': '.*batch/i);
-    assert.match(screen, /renew.*even without offline_access/i);
     assert.match(screen, /appAccess\(/);
   }
+  assert.match(authorize, /renew.*even without offline_access/i);
+  assert.match(settings, /stays connected until you revoke it here/i);
+  assert.match(settings, /stays connected until you revoke it under Your connections/i);
   const apps = settings.split("id: 'apps',")[1]!.split('scopes:')[0]!;
   assert.match(apps, /read.*update.*tasks.*bulk.*unlinked/i);
   assert.match(settings, /switching to this option.*read permissions/i);
@@ -86,15 +88,17 @@ test('guest App permissions keep own batch rights and unrelated choices only', (
 test('first setup and authorization explain requests and private data before connecting', () => {
   const first = settings.split('id="setup-heading"')[1]!.split('{error &&')[0]!;
   const empty = settings.split('Connect your first AI app')[1]!.split('</p>')[0]!;
-  assert.match(empty, /ask for updates each time.*read:workspace.*private Drive documents.*read:wiki.*personal memory/i);
+  assert.match(empty, /ask for updates each time.*private Drive documents.*personal memory/i);
   for (const screen of [first, authorize]) {
     assert.match(screen, /ask for updates each time/i);
-    assert.match(screen, /read:workspace[^\n]*private Drive documents/i);
-    assert.match(screen, /read:wiki[^\n]*personal memory/i);
-    assert.match(screen, /guests cannot create projects/i);
-    assert.match(screen, /owners and admins can pause/i);
     assert.doesNotMatch(screen, /Private notes and memories/);
   }
+  assert.match(first, /private Drive documents, your notes, the details of\s+calendar events you can see, and your personal memory/);
+  assert.match(first, /guest && <p>As a guest you can’t create projects or use App records/);
+  assert.match(authorize, /read:workspace[^\n]*private Drive documents/i);
+  assert.match(authorize, /read:wiki[^\n]*personal memory/i);
+  assert.match(authorize, /guests cannot create projects/i);
+  assert.match(authorize, /owners and admins can pause/i);
 });
 
 test('private App context is a separate choice for personal tokens', () => {

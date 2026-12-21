@@ -187,7 +187,7 @@ const CHAT_STUBS: Record<string, string> = {
 };
 for (const [file, names] of Object.entries({
   'emoji-picker': ['EmojiPicker'], 'lightbox': ['Lightbox'], 'empty-state': ['EmptyState'],
-  'space-members-panel': ['SpaceMembersPanel'], 'task-quick-create': ['TaskQuickCreate'], 'pinned-messages': ['PinnedBar'],
+  'space-members-panel': ['SpaceMembersPanel'], 'task-from-chat': ['TaskFromChat'], 'pinned-messages': ['PinnedBar'],
   'scheduled-panel': ['ScheduledPanel'], 'knowledge-panel': ['KnowledgePanel'], 'mobile-action-sheet': ['MobileActionSheet'],
   'clip-card': ['ClipCard'], 'protected-file': ['ProtectedDownload', 'ProtectedImage'],
   'agent-message-blocks': ['AgentMessageBlocks'], 'agent-action-card': ['AgentActionCard'],
