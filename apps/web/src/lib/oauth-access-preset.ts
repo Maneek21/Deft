@@ -4,6 +4,13 @@
 /** A permission that lets the app act: anything but reading and staying connected, a name the page does not know included. */
 export const isActionScope = (scope: string) => !scope.startsWith('read:') && scope !== 'offline_access';
 
+/** A permission can be included without adding it to the submitted scopes. */
+export function includedScopeHelp(scope: string, selected: readonly string[]): string | undefined {
+  if (scope === 'approve:actions' && selected.includes('write:workspace')) {
+    return 'Included with workspace write. Turn off workspace write to choose approvals separately.';
+  }
+}
+
 const guestRestrictions = new Set(['read:modules', 'write:modules', 'read:apps', 'read:app-private-resources']);
 
 export function guestAppLabel(scope: string): string | undefined {

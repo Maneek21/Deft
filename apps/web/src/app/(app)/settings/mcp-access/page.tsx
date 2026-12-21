@@ -4,7 +4,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import Link from 'next/link';
 import { Bot, Check, ChevronDown, Code2, Copy, Globe2, KeyRound, Plug, Wrench } from 'lucide-react';
 import { api } from '@/lib/api';
-import { appAccess, guestAppLabel, narrowerChoices } from '@/lib/oauth-access-preset';
+import { appAccess, guestAppLabel, includedScopeHelp, narrowerChoices } from '@/lib/oauth-access-preset';
 import { useSetPageContext } from '@/components/app-header-context';
 import { SettingsSteps } from '@/components/settings-steps';
 import styles from './page.module.css';
@@ -1504,22 +1504,29 @@ export default function McpAccessPage() {
                   )}
                   {accessPreset === 'custom' ? (
                     <div className="divide-y" style={border}>
-                      {AVAILABLE_SCOPES.map((scope) => (
-                        <label key={scope} className="flex cursor-pointer items-start gap-3 py-3 text-sm leading-5">
-                          <input
-                            type="checkbox"
-                            aria-labelledby={`${permissionId}-label-${scope}`}
-                            aria-describedby={`${permissionId}-scope-${scope}`}
-                            checked={customScopes.includes(scope)}
-                            onChange={() => toggleCustomScope(scope)}
-                            className="mt-1 shrink-0"
-                          />
-                          <span>
-                            <span id={`${permissionId}-label-${scope}`}>{permissionLabel(scope, guest)}</span>
-                            <code id={`${permissionId}-scope-${scope}`} className="block text-xs">{scope}</code>
-                          </span>
-                        </label>
-                      ))}
+                      {AVAILABLE_SCOPES.map((scope) => {
+                        const included = includedScopeHelp(scope, customScopes);
+                        return (
+                          <label key={scope} className={`flex items-start gap-3 py-3 text-sm leading-5 ${included ? '' : 'cursor-pointer'}`}>
+                            <input
+                              type="checkbox"
+                              aria-labelledby={`${permissionId}-label-${scope}`}
+                              aria-describedby={`${permissionId}-scope-${scope}`}
+                              disabled={!!included}
+                              checked={!!included || customScopes.includes(scope)}
+                              onChange={() => toggleCustomScope(scope)}
+                              className="mt-1 shrink-0"
+                            />
+                            <span>
+                              <span id={`${permissionId}-label-${scope}`}>
+                                {permissionLabel(scope, guest)}
+                                {included && <span className="mt-1 block font-medium">{included}</span>}
+                              </span>
+                              <code id={`${permissionId}-scope-${scope}`} className="block text-xs">{scope}</code>
+                            </span>
+                          </label>
+                        );
+                      })}
                       {selectedScopes.length === 0 && (
                         <p role="status" className="pt-3 text-sm" style={{ color: 'var(--danger)' }}>
                           Select at least one permission to continue.

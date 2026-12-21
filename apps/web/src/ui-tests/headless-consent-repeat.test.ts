@@ -263,6 +263,34 @@ test('an existing connection with inactive invocation explains how to reconnect'
   assert.doesNotMatch(access.textContent!, /choose.*here/i);
 });
 
+test('a custom token shows included approvals without changing its requested permissions', async t => {
+  const { document, click, sent } = await mount(t, settings);
+  await click('Add connection');
+  const custom = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.startsWith('Custom MCP client'))!;
+  await act(async () => custom.click());
+  await click('Review access');
+  const box = (scope: string) => Array.from(document.querySelectorAll('fieldset label'))
+    .find(row => row.querySelector('code')?.textContent === scope)!.querySelector('input')!;
+  const write = box('write:workspace');
+  const approve = box('approve:actions');
+  assert.ok(!approve.checked && !approve.disabled);
+  await act(async () => write.click());
+  assert.ok(approve.checked && approve.disabled, 'workspace write includes approval decisions');
+  assert.match(approve.closest('label')!.textContent!, /included with workspace write/i);
+  await act(async () => write.click());
+  assert.ok(!approve.checked && !approve.disabled);
+  await act(async () => approve.click());
+  await act(async () => write.click());
+  assert.ok(approve.checked && approve.disabled);
+  await act(async () => write.click());
+  assert.ok(approve.checked && !approve.disabled, 'an independent choice survives');
+  await act(async () => approve.click());
+  await act(async () => write.click());
+  await click('Continue to connect');
+  await click('Generate token');
+  assert.deepEqual(sent[0]!.scopes, [...serverScopes('REMOTE_MCP_DEFAULT_READ_SCOPES'), 'write:workspace']);
+});
+
 test('guest Settings shows batch controls through token creation', async t => {
   const { document, win, click, sent } = await mount(t, settings, {}, true);
   await click('Add connection');

@@ -8,7 +8,7 @@ import { useAuth } from '@/lib/auth-context';
 import { AuthAlert, AuthCard, AuthScreen } from '@/components/auth-screen';
 import { Checkbox } from '@/components/controls/checkbox';
 import { OAUTH_REDIRECT_REFUSED, oauthRedirectTarget } from '@/lib/oauth-redirect-target';
-import { accessPreset, accessSummary, appAccess, guestAppLabel, isActionScope, narrowerChoices, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
+import { accessPreset, accessSummary, appAccess, guestAppLabel, includedScopeHelp, isActionScope, narrowerChoices, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
 
 type Preview = {
   issuer: string;
@@ -265,7 +265,7 @@ function OAuthAuthorizeContent() {
                     <div className="mt-2 space-y-2">
                       {groups.actions.map((scope) => (
                         <ScopeBox key={scope} title={scope} body={scopeLabel(scope)} checked={checkedScopes.includes(scope)}
-                          included={scope === 'approve:actions' && canWriteWorkspace} onChange={() => toggleScope(scope)} />
+                          included={includedScopeHelp(scope, selectedScopes)} onChange={() => toggleScope(scope)} />
                       ))}
                     </div>
                   ) : (
@@ -376,17 +376,17 @@ function OAuthAuthorizeContent() {
 
 /** One permission with its tick box: the whole row ticks it. */
 function ScopeBox({ title, body, checked, included, onChange }: {
-  title: string; body: string; checked: boolean; included?: boolean; onChange: () => void;
+  title: string; body: string; checked: boolean; included?: string; onChange: () => void;
 }) {
   return (
     <Checkbox
       checked={checked}
-      disabled={included}
+      disabled={!!included}
       onChange={onChange}
       className="min-h-11 w-full items-start! justify-start! rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-2.5 text-left opacity-100!"
       label={<span className="min-w-0 text-[12px] leading-relaxed text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
         <strong className="text-[var(--on-surface)]">{title}</strong><br />{body}
-        {included && <span className="mt-1 block font-medium text-[var(--on-surface)]">Included with workspace write. Turn off workspace write to choose approvals separately.</span>}
+        {included && <span className="mt-1 block font-medium text-[var(--on-surface)]">{included}</span>}
       </span>}
     />
   );
