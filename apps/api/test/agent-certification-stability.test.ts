@@ -17,7 +17,7 @@ const AUTH_SHADOW_USER_ID = `auth-shadow-${SUFFIX}`;
 const AUTH_EMPLOYEE_ID = `auth-employee-${SUFFIX}`;
 const AUTH_EMPLOYEE_SLUG = `auth-employee-${SUFFIX}`;
 const AUTH_EMPLOYEE_NAME = 'Runtime $(touch /tmp/deft-pwn) \\"; whoami; #';
-const AUTH_CHANNEL_BEARER = `deft-channel-${SUFFIX}`;
+const AUTH_CHANNEL_BEARER = `deft_ch_${SUFFIX}`;
 const CHALLENGE_ID = `challenge-${SUFFIX}`;
 const NONCE = `nonce-${SUFFIX}`;
 const REQUIRED_TOOLS = [
@@ -88,9 +88,9 @@ before(async () => {
     await client.query(
       `INSERT INTO agent_channel_tokens
          (id, org_id, agent_employee_id, name, token_hash, token_prefix, scopes, is_active, created_by)
-       VALUES (gen_random_uuid()::text, $1, $2, 'Certification channel', $4, 'deft_channel',
+       VALUES (gen_random_uuid()::text, $1, $2, 'Certification channel', $4, $5,
           '["channel:read","channel:write"]'::jsonb, true, $3)`,
-      [ORG_ID, AUTH_EMPLOYEE_ID, ADMIN_USER_ID, channelTokenHash],
+      [ORG_ID, AUTH_EMPLOYEE_ID, ADMIN_USER_ID, channelTokenHash, AUTH_CHANNEL_BEARER.slice(0, 18)],
     );
     await client.query(
       `INSERT INTO agent_channel_connections
@@ -325,12 +325,11 @@ test('supervised certification proof still requires a terminal session-bound rep
   await withClient(async (client) => {
     await client.query(
       `UPDATE agent_channel_delivery_attempts
-       SET response_json = $1::jsonb, updated_at = now()
+       SET response_json = $1::jsonb || jsonb_build_object('created_at', now()), updated_at = now()
        WHERE org_id = $2 AND agent_employee_id = $3 AND idempotency_key = $4`,
       [
         JSON.stringify({
           content: `Durable supervised certification ${nonce}`,
-          created_at: new Date().toISOString(),
         }),
         ORG_ID,
         EMPLOYEE_ID,

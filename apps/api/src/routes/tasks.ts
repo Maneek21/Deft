@@ -26,7 +26,20 @@ import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { allowedNextStatuses, isValidTransition } from '../lib/task-status-machine.js';
 import { getProjectResolvedConfig } from '../lib/project-resolved-config.js';
 import { detectBlocksCycle } from '../lib/task-dependency.js';
-import { dispatchAgentEmployeeTask, publishTaskChannelEventForAssignee } from '../lib/dispatch-agent-task.js';
+import {
+  dispatchAgentEmployeeTask,
+  extractMentionedAgentUserIds,
+  publishTaskChannelEventForAssignee,
+  publishTaskCommentMentionsForEmployees,
+} from '../lib/dispatch-agent-task.js';
+import {
+  mergeTaskMetadataPreservingAssignmentRevision,
+  persistTaskDispatchNoticeIfCurrent,
+  readTaskDispatchNotice,
+  stripReservedAssignmentRevisionKey,
+  withTaskAssignmentRevision,
+  withTaskDispatchNotice,
+} from '../lib/task-assignment-revision.js';
 import { reserveNextTaskNumber } from '../lib/task-numbering.js';
 import { resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
@@ -43,7 +56,7 @@ import {
 } from '../lib/task-table-query.js';
 import { bulkTaskUpdateSchema, bulkUpdateTasks, BulkTaskUpdateError } from '../lib/task-bulk-update.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
-import { computeNextRecurrenceDate } from '../lib/task-recurrence.js';
+import { restrictionForCopy, spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 import { readableRecordIds } from '../lib/agent-activity.js';
 
@@ -202,19 +215,8 @@ async function getVisibleTaskForOrg(taskId: string, orgId: string, userId: strin
  * grant for a guest, so a guest watcher who may not see the original is not
  * named on the copy). Undefined for a task that is not restricted.
  */
-async function restrictionForCopy(task: { id: string; created_by: string | null; metadata: unknown }) {
-  if (!taskRestrictionMetadata(task.metadata)) return undefined;
-  const [coAssignees, watchers] = await Promise.all([
-    db.select({ user_id: taskAssignees.user_id }).from(taskAssignees).where(eq(taskAssignees.task_id, task.id)),
-    db.select({ user_id: taskWatchers.user_id }).from(taskWatchers).where(eq(taskWatchers.task_id, task.id)),
-  ]);
-  const seeingWatchers: string[] = [];
-  for (const { user_id: watcher } of watchers) {
-    const [seen] = await db.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.id, task.id), visibleTaskSql(watcher))).limit(1);
-    if (seen) seeingWatchers.push(watcher);
-  }
-  return taskRestrictionMetadata(task.metadata, [task.created_by, ...coAssignees.map((row) => row.user_id), ...seeingWatchers]);
-}
+// restrictionForCopy is shared via lib/task-recurrence-service.ts so REST,
+// MCP, reviewed agent writes, and bulk updates clone recurring tasks identically.
 
 /**
  * True when `parentId` may be a subtask's parent for `userId`: a live task of
@@ -271,10 +273,10 @@ async function dispatchMentionNotifications(params: {
   taskPrefix: string;
   taskNumber: number;
   surface: 'description' | 'comment';
-}) {
+}): Promise<string[]> {
   const { content, taskId, orgId, authorId, authorName, taskPrefix, taskNumber, surface } = params;
   const mentionedIds = await resolveMentions(content, orgId, authorId);
-  if (mentionedIds.length === 0) return;
+  if (mentionedIds.length === 0) return [];
 
   const taskRef = `${taskPrefix}-${taskNumber}`;
   const link = `/tasks?task=${taskRef}`;
@@ -303,6 +305,7 @@ async function dispatchMentionNotifications(params: {
       console.error('Failed to create mention notification:');
     }
   }
+  return mentionedIds;
 }
 
 /**
@@ -1119,6 +1122,9 @@ taskRoutes.post('/:id/agent-handoff', async (c) => {
     });
 
     if (!dispatch.queued) {
+      if (dispatch.reason === 'stale_assignee') {
+        return c.json({ error: 'Task assignee or status changed before handoff could be queued', code: 'TASK_STALE', reason: dispatch.reason }, 409);
+      }
       return c.json({ error: 'Could not queue this task for the agent employee', code: 'HANDOFF_FAILED', reason: dispatch.reason }, 500);
     }
 
@@ -1491,6 +1497,8 @@ taskRoutes.post('/:id/comments', async (c) => {
 
     // Notify task assignee about the comment (if not the commenter) and
     // dispatch `mention` notifications for any @-mentions in the body.
+    let commentProjectPrefix: string | null | undefined;
+    let resolvedPlainMentionIds: string[] = [];
     try {
       const [commentedTask] = await db.select({ assignee_id: tasks.assignee_id, number: tasks.number, title: tasks.title, project_id: tasks.project_id })
         .from(tasks).where(eq(tasks.id, taskId)).limit(1);
@@ -1498,6 +1506,7 @@ taskRoutes.post('/:id/comments', async (c) => {
         .from(projects)
         .where(eq(projects.id, commentedTask?.project_id ?? ''))
         .limit(1);
+      commentProjectPrefix = proj?.prefix ?? null;
       const prefix = proj?.prefix || '';
       const number = commentedTask?.number ?? 0;
       const taskId_str = `${prefix}-${number}`;
@@ -1519,7 +1528,7 @@ taskRoutes.post('/:id/comments', async (c) => {
 
       // Task 6.4 — mention notifications for this comment.
       if (commentedTask) {
-        await dispatchMentionNotifications({
+        resolvedPlainMentionIds = await dispatchMentionNotifications({
           content: parsed.data.content,
           taskId,
           orgId: user.org_id,
@@ -1534,12 +1543,35 @@ taskRoutes.post('/:id/comments', async (c) => {
       console.error('Comment notification error:');
     }
 
+    const mentionedAgentUserIds = await extractMentionedAgentUserIds({
+      orgId: user.org_id,
+      content: parsed.data.content,
+      actorUserId: user.id,
+      extraUserIds: resolvedPlainMentionIds,
+    });
+    const mentionDispatch = await publishTaskCommentMentionsForEmployees({
+      orgId: user.org_id,
+      task,
+      commentId: comment!.id,
+      content: parsed.data.content,
+      mentionedUserIds: mentionedAgentUserIds,
+      actorUserId: user.id,
+      projectPrefix: commentProjectPrefix,
+      extraPayload: {
+        commenter_id: user.id,
+        commenter_name: userData?.name ?? null,
+      },
+    });
+
     await publishTaskChannelEventForAssignee({
       orgId: user.org_id,
       task,
       actorUserId: user.id,
       kind: 'task.commented',
       idempotencyKey: `comment:${comment!.id}`,
+      projectPrefix: commentProjectPrefix,
+      skipEmployeeIds: mentionDispatch.publishedEmployeeIds,
+      skipUserIds: mentionDispatch.publishedUserIds,
       payload: {
         comment_id: comment!.id,
         commenter_id: user.id,
@@ -1851,13 +1883,49 @@ taskRoutes.get('/project/:projectId', async (c) => {
  */
 const INVALID_SOURCE_MESSAGE = { error: 'source_message_id must reference a visible message', code: 'VALIDATION_ERROR' } as const;
 
+function formatAgentDispatchNotice(
+  result: Awaited<ReturnType<typeof dispatchAgentEmployeeTask>> | null | undefined,
+): { queued: false; reason: string; message: string } | null {
+  if (!result || result.queued || result.reason === 'not_agent' || result.reason === 'stale_assignee') return null;
+  switch (result.reason) {
+    case 'invoke_not_allowed':
+      return {
+        queued: false,
+        reason: result.reason,
+        message: 'Assignment saved, but this agent is private or restricted for your account so no work was queued.',
+      };
+    case 'project_not_allowed':
+      return {
+        queued: false,
+        reason: result.reason,
+        message: 'Assignment saved, but this agent does not have access to this project so no work was queued.',
+      };
+    case 'posting_only':
+      return {
+        queued: false,
+        reason: result.reason,
+        message: 'Assignment saved, but this agent is configured for posting messages only and cannot accept task work.',
+      };
+    default:
+      return {
+        queued: false,
+        reason: result.reason,
+        message: 'Assignment saved, but queuing work for this agent failed. Use Check now or re-assign to retry.',
+      };
+  }
+}
+
 async function createTaskForProject(
   data: z.infer<typeof createTaskSchema>,
   projectId: string,
   orgId: string,
   userId: string,
   requestKey?: string,
-): Promise<{ task: Record<string, any>; project: { prefix: string; name: string } }> {
+): Promise<{
+  task: Record<string, any>;
+  project: { prefix: string; name: string };
+  agentDispatchNotice?: ReturnType<typeof formatAgentDispatchNotice>;
+}> {
   // Verify project belongs to org
   const [project] = await db.select()
     .from(projects)
@@ -1889,18 +1957,28 @@ async function createTaskForProject(
     throw Object.assign(new Error('Parent task not found'), { code: 'PARENT_NOT_FOUND' });
   }
 
+  const initialAssignmentRevisionId = assigneeId ? crypto.randomUUID() : null;
+  const sanitizedCreateMetadata = stripReservedAssignmentRevisionKey(data.metadata ?? undefined);
+  const createMetadata = initialAssignmentRevisionId
+    ? withTaskAssignmentRevision(sanitizedCreateMetadata, initialAssignmentRevisionId)
+    : sanitizedCreateMetadata;
+
   const { value: task, replayed } = await nativeCreate({
     orgId, userId, operation: `task:${projectId}`, key: requestKey, payload: data,
     replay: async (tx, id) => (await tx.select().from(tasks).where(and(eq(tasks.id, id), eq(tasks.org_id, orgId), eq(tasks.project_id, projectId), eq(tasks.created_by, userId), eq(tasks.is_deleted, false))).limit(1))[0],
     create: async (tx) => {
-    const created = await createNativeTask(tx,{...data,org_id:orgId,project_id:projectId,user_id:userId,assignee_id:assigneeId});
+    const created = await createNativeTask(tx,{...data,metadata:createMetadata,org_id:orgId,project_id:projectId,user_id:userId,assignee_id:assigneeId});
     // A person tagged in the new task's description is told without a separate action.
     if (typeof created.description === 'string') {
       await enqueueSavedNativeMentionPublication(tx, { orgId, userId }, { kind: 'task', id: created.id }, created.description, { previous: null });
     }
     return created;
   } });
-  if (replayed) return { task: await withoutHiddenParent(task, orgId, userId), project };
+  if (replayed) {
+    const replayedTask = await withoutHiddenParent(task, orgId, userId);
+    const replayedNotice = readTaskDispatchNotice(task.metadata);
+    return { task: replayedTask, project, agentDispatchNotice: replayedNotice };
+  }
   const taskNumber = task.number;
 
   // Members reload task content through the audience-checked reads.
@@ -1927,12 +2005,16 @@ async function createTaskForProject(
   }
 
   // If assignee is an agent employee, wake them up to work the task.
+  let agentDispatch: Awaited<ReturnType<typeof dispatchAgentEmployeeTask>> | null = null;
   if (task!.assignee_id) {
-    await dispatchAgentEmployeeTask({
+    agentDispatch = await dispatchAgentEmployeeTask({
       taskId: task!.id,
       orgId,
       assigneeUserId: task!.assignee_id,
       assignedBy: userId,
+      ...(initialAssignmentRevisionId
+        ? { assignmentRevisionId: initialAssignmentRevisionId, persistedRevision: true }
+        : {}),
     });
   }
 
@@ -1950,7 +2032,28 @@ async function createTaskForProject(
     }
   }
 
-  return { task: task!, project };
+  const agentDispatchNotice = formatAgentDispatchNotice(agentDispatch);
+  let finalTask: Record<string, any> = task!;
+  if (agentDispatchNotice && task!.assignee_id && initialAssignmentRevisionId) {
+    try {
+      const persisted = await persistTaskDispatchNoticeIfCurrent({
+        taskId: task!.id,
+        orgId,
+        expectedAssigneeUserId: task!.assignee_id,
+        expectedAssignmentRevisionId: initialAssignmentRevisionId,
+        notice: agentDispatchNotice,
+      });
+      if (persisted) {
+        finalTask = {
+          ...task!,
+          metadata: withTaskDispatchNotice(task!.metadata, agentDispatchNotice),
+        };
+      }
+    } catch {
+      console.error('Failed to persist agent dispatch notice on task creation.');
+    }
+  }
+  return { task: finalTask, project, agentDispatchNotice };
 }
 
 // POST /api/tasks — root endpoint for REST discoverability.
@@ -1980,8 +2083,13 @@ taskRoutes.post('/', async (c) => {
     const { project_id: projectId, ...taskData } = parsed.data;
 
     try {
-      const { task, project } = await createTaskForProject(taskData, projectId, user.org_id, user.id, nativeCreateKey(c.req.header('Idempotency-Key')));
-      return c.json({ ...task, project_prefix: project.prefix, project_name: project.name }, 201);
+      const { task, project, agentDispatchNotice } = await createTaskForProject(taskData, projectId, user.org_id, user.id, nativeCreateKey(c.req.header('Idempotency-Key')));
+      return c.json({
+        ...task,
+        project_prefix: project.prefix,
+        project_name: project.name,
+        ...(agentDispatchNotice ? { agent_dispatch_notice: agentDispatchNotice } : {}),
+      }, 201);
     } catch (err: any) {
       if (err?.code === 'NOT_FOUND') {
         return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);
@@ -2018,8 +2126,13 @@ taskRoutes.post('/project/:projectId', async (c) => {
     }
 
     try {
-      const { task, project } = await createTaskForProject(parsed.data, projectId, user.org_id, user.id, nativeCreateKey(c.req.header('Idempotency-Key')));
-      return c.json({ ...task, project_prefix: project.prefix, project_name: project.name }, 201);
+      const { task, project, agentDispatchNotice } = await createTaskForProject(parsed.data, projectId, user.org_id, user.id, nativeCreateKey(c.req.header('Idempotency-Key')));
+      return c.json({
+        ...task,
+        project_prefix: project.prefix,
+        project_name: project.name,
+        ...(agentDispatchNotice ? { agent_dispatch_notice: agentDispatchNotice } : {}),
+      }, 201);
     } catch (err: any) {
       if (err?.code === 'NOT_FOUND') {
         return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);
@@ -2109,15 +2222,16 @@ taskRoutes.patch('/:id', async (c) => {
       activityEntries.push({ action: 'description_changed', field: 'description', old_value: existingTask.description ?? null, new_value: parsed.data.description });
     }
 
+    let resolvedStatusConfig: Awaited<ReturnType<typeof getProjectResolvedConfig>> | null = null;
     if (parsed.data.status !== undefined && parsed.data.status !== existingTask.status) {
-      const resolvedConfig = await getProjectResolvedConfig(existingTask.project_id);
-      if (!isValidTransition(existingTask.status, parsed.data.status, resolvedConfig)) {
+      resolvedStatusConfig = await getProjectResolvedConfig(existingTask.project_id);
+      if (!isValidTransition(existingTask.status, parsed.data.status, resolvedStatusConfig)) {
         return c.json({
           error: 'Invalid status transition',
           code: 'INVALID_TRANSITION',
           current_status: existingTask.status,
           requested_status: parsed.data.status,
-          allowed_next_statuses: allowedNextStatuses(existingTask.status, resolvedConfig),
+          allowed_next_statuses: allowedNextStatuses(existingTask.status, resolvedStatusConfig),
         }, 400);
       }
       updateData.status = parsed.data.status;
@@ -2211,11 +2325,20 @@ taskRoutes.patch('/:id', async (c) => {
 
     // Task 4.11 — shallow-merge custom field updates into existing metadata
     // so the UI can PATCH a single field without clobbering the others.
-    // Pass null explicitly to clear all custom fields.
+    // Pass null explicitly to clear all custom fields while preserving the
+    // server-owned assignment revision token.
     const metadataPatch = parsed.data.metadata;
-    const mergeMetadata = (current: unknown) => (metadataPatch === null
-      ? null
-      : { ...((current as Record<string, unknown> | null) ?? {}), ...metadataPatch });
+    const assigneeRequestedChange = 'assignee_id' in updateData;
+    const computeMergedMetadata = (current: unknown, nextRevisionId: string | null) => {
+      const base = metadataPatch !== undefined
+        ? mergeTaskMetadataPreservingAssignmentRevision(current, metadataPatch)
+        : (current && typeof current === 'object' && !Array.isArray(current)
+            ? { ...(current as Record<string, unknown>) }
+            : null);
+      return nextRevisionId
+        ? withTaskAssignmentRevision(base, nextRevisionId)
+        : base;
+    };
     // Seeing a task is not deciding who else does: changing its audience
     // (taskAudienceChanged) needs its creator, its project's lead, or an owner
     // or admin. Checked here, and again against the row as locked for the
@@ -2237,7 +2360,7 @@ taskRoutes.patch('/:id', async (c) => {
     };
     const audienceRefusal = () => c.json({ error: 'Only the task\'s creator, its project\'s lead, or an owner or admin can change who sees it', code: 'FORBIDDEN' }, 403);
     if (metadataPatch !== undefined) {
-      updateData.metadata = mergeMetadata(existingTask.metadata);
+      updateData.metadata = computeMergedMetadata(existingTask.metadata, null);
       if (taskAudienceChanged(existingTask.metadata, updateData.metadata) && !await mayChangeAudience()) {
         return audienceRefusal();
       }
@@ -2249,40 +2372,97 @@ taskRoutes.patch('/:id', async (c) => {
     // nothing to handle here.
 
     if (Object.keys(updateData).length === 0) {
+      // Re-sending the current assignee with no other field changes is an
+      // idempotent no-op: return the current task without writing or advancing
+      // the assignment revision so pending work stays intact.
+      if (parsed.data.assignee_id !== undefined && keepsAssignee) {
+        return c.json(await withoutHiddenParent(existingTask, user.org_id, user.id));
+      }
       return c.json({ error: 'No fields to update', code: 'VALIDATION_ERROR' }, 400);
     }
 
-    let updatedTask: typeof tasks.$inferSelect | null = null;
+    let updatedTask: (typeof tasks.$inferSelect | typeof existingTask) | null = null;
     let audienceRefused = false;
+    let taskDeleted = false;
+    const invalidStatusTransition: { value: { current_status: string; requested_status: string; allowed_next_statuses: string[] } | null } = { value: null };
+    let assigneeActuallyChanged = assigneeRequestedChange;
+    const statusRequestedChange = updateData.status !== undefined;
+    let statusActuallyChanged = statusRequestedChange;
+    let committedPreviousStatus = existingTask.status;
+    let committedAssignmentRevisionId: string | null = null;
     // A person tagged in a saved description is told without a separate
     // action. The description autosaves as the person types, so the
     // publication waits; a later save replaces the content and the earlier
     // publication stops at its content check, so only the save after a pause
     // tells anyone.
     const publishDescription = typeof updateData.description === 'string';
-    if (expectedUpdatedAt || labelsChanged || metadataPatch !== undefined || publishDescription) {
+    if (expectedUpdatedAt || labelsChanged || metadataPatch !== undefined || assigneeRequestedChange || statusRequestedChange || publishDescription) {
       updatedTask = await db.transaction(async (tx) => {
-        const [lockedTask] = await tx.select({ updated_at: tasks.updated_at, metadata: tasks.metadata, description: tasks.description })
+        const [lockedTask] = await tx.select()
           .from(tasks)
-          .where(eq(tasks.id, taskId))
+          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
           .for('update');
-        if (!lockedTask || (expectedUpdatedAt && lockedTask.updated_at.getTime() !== expectedUpdatedAt.getTime())) {
+        if (!lockedTask || lockedTask.is_deleted) {
+          taskDeleted = true;
           return null;
         }
-        if (metadataPatch !== undefined) {
+        if (expectedUpdatedAt && lockedTask.updated_at.getTime() !== expectedUpdatedAt.getTime()) {
+          return null;
+        }
+        committedPreviousStatus = lockedTask.status;
+        if (statusRequestedChange) {
+          if (updateData.status === lockedTask.status) {
+            delete updateData.status;
+            statusActuallyChanged = false;
+            const statusIdx = activityEntries.findIndex((entry) => entry.action === 'status_changed' && entry.field === 'status');
+            if (statusIdx >= 0) activityEntries.splice(statusIdx, 1);
+          } else if (resolvedStatusConfig && !isValidTransition(lockedTask.status, updateData.status, resolvedStatusConfig)) {
+            invalidStatusTransition.value = {
+              current_status: lockedTask.status,
+              requested_status: updateData.status,
+              allowed_next_statuses: allowedNextStatuses(lockedTask.status, resolvedStatusConfig),
+            };
+            return null;
+          } else {
+            const statusEntry = activityEntries.find((entry) => entry.action === 'status_changed' && entry.field === 'status');
+            if (statusEntry) statusEntry.old_value = lockedTask.status;
+          }
+        }
+        let revisionForUpdate: string | null = null;
+        if (assigneeRequestedChange) {
+          if (updateData.assignee_id === lockedTask.assignee_id) {
+            delete updateData.assignee_id;
+            assigneeActuallyChanged = false;
+            const assignedIdx = activityEntries.findIndex((entry) => entry.action === 'assigned' && entry.field === 'assignee_id');
+            if (assignedIdx >= 0) activityEntries.splice(assignedIdx, 1);
+          } else {
+            const assignedEntry = activityEntries.find((entry) => entry.action === 'assigned' && entry.field === 'assignee_id');
+            if (assignedEntry) assignedEntry.old_value = lockedTask.assignee_id ?? null;
+            revisionForUpdate = globalThis.crypto.randomUUID();
+            committedAssignmentRevisionId = revisionForUpdate;
+          }
+        }
+        if (metadataPatch !== undefined || revisionForUpdate !== null) {
           // The merge and the audience check again, on the metadata as it is now.
-          const merged = mergeMetadata(lockedTask.metadata);
-          if (taskAudienceChanged(lockedTask.metadata, merged) && !await mayChangeAudience(tx)) {
+          const merged = computeMergedMetadata(lockedTask.metadata, revisionForUpdate);
+          if (metadataPatch !== undefined && taskAudienceChanged(lockedTask.metadata, merged) && !await mayChangeAudience(tx)) {
             audienceRefused = true;
             return null;
           }
           updateData.metadata = merged;
         }
+        if (Object.keys(updateData).length === 0 && !labelsChanged) {
+          return lockedTask;
+        }
         const [updated] = await tx.update(tasks)
           .set(updateData)
-          .where(eq(tasks.id, taskId))
+          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
           .returning();
-        if (updated && publishDescription && typeof updated.description === 'string') {
+        if (!updated) {
+          taskDeleted = true;
+          return null;
+        }
+        if (publishDescription && typeof updated.description === 'string') {
           await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
             { kind: 'task', id: taskId }, updated.description,
             { delay: TASK_DESCRIPTION_PUBLISH_DELAY_MS, revision: crypto.randomUUID(), previous: lockedTask.description });
@@ -2293,19 +2473,30 @@ taskRoutes.patch('/:id', async (c) => {
             await tx.insert(taskLabels).values(nextLabelIds.map((labelId) => ({ task_id: taskId, label_id: labelId })));
           }
         }
-        return updated ?? null;
+        return updated;
       });
     } else {
       const [updated] = await db.update(tasks)
         .set(updateData)
-        .where(eq(tasks.id, taskId))
+        .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
         .returning();
+      if (!updated) taskDeleted = true;
       updatedTask = updated ?? null;
     }
 
     // The row lock makes the version check and update one atomic operation.
     // A concurrent writer cannot slip between them and be overwritten.
     if (audienceRefused) return audienceRefusal();
+    if (invalidStatusTransition.value) {
+      return c.json({
+        error: 'Invalid status transition',
+        code: 'INVALID_TRANSITION',
+        ...invalidStatusTransition.value,
+      }, 400);
+    }
+    if (taskDeleted) {
+      return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
+    }
     if (!updatedTask) {
       const currentTask = await getVisibleTaskForOrg(taskId, user.org_id, user.id);
       return c.json({
@@ -2317,7 +2508,7 @@ taskRoutes.patch('/:id', async (c) => {
 
     if (
       (updateData.status && ['done', 'cancelled'].includes(updateData.status))
-      || parsed.data.assignee_id !== undefined
+      || assigneeActuallyChanged
       || parsed.data.due_date !== undefined
     ) {
       await resolveAttentionBySource({
@@ -2328,7 +2519,7 @@ taskRoutes.patch('/:id', async (c) => {
           ? 'task_completed'
           : updateData.status === 'cancelled'
             ? 'task_cancelled'
-            : parsed.data.assignee_id !== undefined
+            : assigneeActuallyChanged
               ? 'task_reassigned'
               : 'task_due_date_changed',
         actorUserId: user.id,
@@ -2337,7 +2528,7 @@ taskRoutes.patch('/:id', async (c) => {
 
     // Only mutate the additional-assignee table after the guarded task update
     // succeeds, so a stale write cannot leave related state half-updated.
-    if (parsed.data.assignee_id !== undefined && updatedTask.assignee_id) {
+    if (assigneeActuallyChanged && updatedTask.assignee_id) {
       await db.delete(taskAssignees)
         .where(and(
           eq(taskAssignees.task_id, taskId),
@@ -2390,76 +2581,11 @@ taskRoutes.patch('/:id', async (c) => {
     }
 
     // After the task update is committed, check for recurring task
-    if (updateData.status && ['done', 'cancelled'].includes(updateData.status) && updatedTask?.recurrence) {
-      // A restricted task's next occurrence is hidden from the same people.
-      const restriction = await restrictionForCopy(updatedTask);
-      await db.transaction(async (tx) => {
-        // The updated task, locked: closing it twice at once, or closing it,
-        // reopening it and closing it again, makes one next occurrence.
-        const [recurringTask] = await tx.select().from(tasks).where(eq(tasks.id, taskId)).for('no key update');
-        if (!recurringTask?.recurrence) return;
-        const seriesId = recurringTask.recurrence_source_id || recurringTask.id;
-        const series = and(
-          eq(tasks.org_id, recurringTask.org_id),
-          or(eq(tasks.id, seriesId), eq(tasks.recurrence_source_id, seriesId)),
-        );
-        // Read in SQL: a JavaScript date drops the stored microseconds.
-        const madeAt = sql`(SELECT made.created_at FROM tasks made WHERE made.id = ${taskId})`;
-        const [later] = await tx.select({ id: tasks.id }).from(tasks)
-          .where(and(series, sql`${tasks.created_at} > ${madeAt}`, eq(tasks.is_deleted, false)))
-          .limit(1);
-        if (later) return;
-        // The next due date
-        const baseDue = recurringTask.due_date || new Date();
-        const [previous] = await tx.select({ due_date: tasks.due_date }).from(tasks)
-          .where(and(series, sql`${tasks.created_at} < ${madeAt}`, lt(tasks.due_date, baseDue)))
-          .orderBy(desc(tasks.created_at)).limit(1);
-        const nextDue = computeNextRecurrenceDate(new Date(baseDue), recurringTask.recurrence, previous?.due_date);
-
-        const nextNumber = await reserveNextTaskNumber({
-          projectId: recurringTask.project_id,
-          orgId: recurringTask.org_id,
-          executor: tx,
-        });
-
-        // Task 4.12 — clone-gap fix. The previous implementation only
-        // cloned scalar fields; we now also propagate parent_task_id and
-        // the full label set so the next occurrence inherits its full
-        // classification.
-        const [clone] = await tx.insert(tasks).values({
-          org_id: recurringTask.org_id,
-          project_id: recurringTask.project_id,
-          number: nextNumber,
-          title: recurringTask.title,
-          description: recurringTask.description,
-          status: 'todo',
-          priority: recurringTask.priority,
-          assignee_id: recurringTask.assignee_id,
-          due_date: nextDue,
-          estimation: recurringTask.estimation,
-          parent_task_id: recurringTask.parent_task_id,
-          recurrence: recurringTask.recurrence,
-          recurrence_source_id: seriesId,
-          created_by: user.id,
-          metadata: restriction,
-        }).returning({ id: tasks.id });
-
-        // Clone labels via the (task_id, label_id) composite PK. The
-        // onConflictDoNothing is defensive — duplicates should be
-        // impossible for a brand-new clone, but we'd rather no-op than
-        // 500 if the surrounding flow is ever retried.
-        if (clone) {
-          const sourceLabels = await tx.select({ label_id: taskLabels.label_id })
-            .from(taskLabels)
-            .where(eq(taskLabels.task_id, recurringTask.id));
-          if (sourceLabels.length > 0) {
-            await tx.insert(taskLabels)
-              .values(sourceLabels.map((l) => ({ task_id: clone.id, label_id: l.label_id })))
-              .onConflictDoNothing();
-          }
-        }
-
-        // reserveNextTaskNumber already advanced the project task counter.
+    if (updatedTask) {
+      await spawnNextRecurringTaskIfNeeded({
+        task: updatedTask,
+        nextStatus: updateData.status,
+        actorUserId: user.id,
       });
     }
 
@@ -2473,7 +2599,8 @@ taskRoutes.patch('/:id', async (c) => {
       .limit(1);
 
     // Notify assignee (if changed)
-    if (parsed.data.assignee_id !== undefined) {
+    let agentDispatchOnUpdate: Awaited<ReturnType<typeof dispatchAgentEmployeeTask>> | null = null;
+    if (assigneeActuallyChanged) {
       const newAssignee = updateData.assignee_id;
       if (newAssignee && newAssignee !== user.id) {
         try {
@@ -2496,23 +2623,29 @@ taskRoutes.patch('/:id', async (c) => {
 
       // If the new assignee is an AI agent, enqueue the agent worker
       if (newAssignee) {
-        await dispatchAgentEmployeeTask({
+        agentDispatchOnUpdate = await dispatchAgentEmployeeTask({
           taskId,
           orgId: user.org_id,
           assigneeUserId: newAssignee,
           assignedBy: user.id,
+          ...(committedAssignmentRevisionId
+            ? { assignmentRevisionId: committedAssignmentRevisionId, persistedRevision: true }
+            : {}),
         });
       }
     }
 
     // Notify assignee of status change (if they didn't make the change themselves)
-    if (parsed.data.status !== undefined && parsed.data.status !== existingTask.status) {
+    const committedNextStatus = statusActuallyChanged && typeof updateData.status === 'string'
+      ? updateData.status
+      : null;
+    if (committedNextStatus) {
       const assignee = updatedTask!.assignee_id;
       if (assignee && assignee !== user.id) {
         try {
           const [changerUser] = await db.select({ name: users.name }).from(users).where(eq(users.id, user.id)).limit(1);
           const taskId_str = `${project?.prefix || ''}-${updatedTask!.number}`;
-          const statusLabel = { backlog:'Backlog', todo:'To Do', in_progress:'In Progress', in_review:'In Review', done:'Done', cancelled:'Cancelled' }[parsed.data.status] || parsed.data.status;
+          const statusLabel = { backlog:'Backlog', todo:'To Do', in_progress:'In Progress', in_review:'In Review', done:'Done', cancelled:'Cancelled' }[committedNextStatus] || committedNextStatus;
           const notification = await createNotificationIfAllowed({
             org_id: user.org_id,
             user_id: assignee,
@@ -2535,10 +2668,10 @@ taskRoutes.patch('/:id', async (c) => {
         projectPrefix: project?.prefix ?? null,
         actorUserId: user.id,
         kind: 'task.status_changed',
-        idempotencyKey: `activity:${statusActivity?.id ?? `${taskId}:${existingTask.status}:${parsed.data.status}`}`,
+        idempotencyKey: `activity:${statusActivity?.id ?? `${taskId}:${committedPreviousStatus}:${committedNextStatus}`}`,
         payload: {
-          old_status: existingTask.status,
-          new_status: parsed.data.status,
+          old_status: committedPreviousStatus,
+          new_status: committedNextStatus,
         },
       });
     }
@@ -2546,7 +2679,7 @@ taskRoutes.patch('/:id', async (c) => {
     const io = getIO();
 
     // If status changed: broadcast and post system message in linked spaces
-    if (parsed.data.status !== undefined && parsed.data.status !== existingTask.status) {
+    if (committedNextStatus) {
       emitOrgTaskEvent(user.org_id, 'task:updated', { id: taskId, project_id: existingTask.project_id, changed_fields: ['status'] });
 
       // Task 5.7 — enqueue workflow-execute for rules matching this
@@ -2565,7 +2698,7 @@ taskRoutes.patch('/:id', async (c) => {
         for (const rule of matchingRules) {
           const cfg = (rule.trigger_config ?? {}) as Record<string, unknown>;
           const toStatus = (cfg as any).to_status;
-          if (toStatus && toStatus !== parsed.data.status) continue;
+          if (toStatus && toStatus !== committedNextStatus) continue;
           await enqueue(QUEUE_NAMES.AGENT_JOBS, 'workflow-execute', {
             workflow_id: rule.id,
             task_id: taskId,
@@ -2589,7 +2722,7 @@ taskRoutes.patch('/:id', async (c) => {
           .limit(1);
 
         const taskIdentifier = `${project?.prefix ?? ''}-${updatedTask!.number}`;
-        const statusLabel = parsed.data.status.replace(/_/g, ' ');
+        const statusLabel = committedNextStatus.replace(/_/g, ' ');
         const messageContent = `${userData?.name ?? 'Someone'} changed ${taskIdentifier} status to ${statusLabel}`;
 
         for (const { space_id } of linkedSpaces) {
@@ -2614,10 +2747,12 @@ taskRoutes.patch('/:id', async (c) => {
       }
     }
 
+    const agentDispatchNoticeOnUpdate = formatAgentDispatchNotice(agentDispatchOnUpdate);
     return c.json({
       ...(await withoutHiddenParent(updatedTask, user.org_id, user.id)),
       project_prefix: project?.prefix ?? null,
       project_name: project?.name ?? null,
+      ...(agentDispatchNoticeOnUpdate ? { agent_dispatch_notice: agentDispatchNoticeOnUpdate } : {}),
     });
   } catch (err) {
     console.error('Failed to update task:');

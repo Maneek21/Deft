@@ -2,6 +2,7 @@ import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { actionRequesterIdSql } from './agent-action-requester.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { postingOnlyColumnSql, postingOnlySpaceRuleSql } from './agent-posting-only.js';
+import { visibleDocumentIdSql } from './document-access-sql.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
 
 /** Current room authority, resolved from canonical rows rather than event payloads. */
@@ -59,10 +60,12 @@ function taskVisibleToSql(userId: SQLWrapper): SQL {
 export function currentAgentChannelEventAuthoritySql(eventId: SQLWrapper, readerUserId?: SQLWrapper): SQL {
   return sql`exists (
     with recursive authority_chain as (
-      select root.*, 0 as authority_depth, array[root.id] as authority_path
+      select root.org_id, root.agent_employee_id, root.kind, root.source_kind, root.source_id,
+        root.space_id, root.idempotency_key, 0 as authority_depth, array[root.id] as authority_path
       from agent_channel_events root where root.id = ${eventId}
       union all
-      select origin.*, chain.authority_depth + 1, chain.authority_path || origin.id
+      select origin.org_id, origin.agent_employee_id, origin.kind, origin.source_kind, origin.source_id,
+        origin.space_id, origin.idempotency_key, chain.authority_depth + 1, chain.authority_path || origin.id
       from authority_chain chain
       join agent_actions action on chain.kind = 'approval.resolved'
         and chain.idempotency_key = 'approval.resolved:' || action.id::text || ':' || action.approval_status
@@ -72,6 +75,22 @@ export function currentAgentChannelEventAuthoritySql(eventId: SQLWrapper, reader
       where chain.authority_depth < 16 and not origin.id = any(chain.authority_path)
     )
     select 1 where exists (select 1 from authority_chain)
+      -- Only comment origins need the document grants. Check every required
+      -- viewer through one copy of the rule, including approval ancestors.
+      and not exists (
+        select 1 from authority_chain chain
+        where (chain.kind = 'document.commented' or chain.source_kind = 'document_comment')
+          and (chain.source_kind = 'document_comment' and exists (
+            select 1 from document_comments comment_source
+            join agent_employees doc_employee on doc_employee.id = chain.agent_employee_id and doc_employee.org_id = chain.org_id
+            where comment_source.id = chain.source_id and comment_source.org_id = chain.org_id
+              and comment_source.is_deleted = false
+              and not exists (
+                select 1 from (values (doc_employee.user_id)${readerUserId ? sql`, (${readerUserId}::text)` : sql``}) viewer(user_id)
+                where ${visibleDocumentIdSql(sql`viewer.user_id`, sql`chain.org_id`, sql`comment_source.document_id`, 'view')} is not true
+              )
+          )) is not true
+      )
       and not exists (
         select 1 from authority_chain chain where (
           exists (select 1 from agent_employees employee
@@ -86,8 +105,8 @@ export function currentAgentChannelEventAuthoritySql(eventId: SQLWrapper, reader
             chain.source_kind = 'message' and chain.source_id is not null and chain.space_id is not null
             and exists (select 1 from messages source_message
               where source_message.id = chain.source_id and source_message.org_id = chain.org_id
-                and source_message.space_id = chain.space_id and source_message.is_deleted = false
-                and ${currentEmployeeMessageAuthoritySql(sql`chain.org_id`, sql`chain.agent_employee_id`, sql`chain.source_id`)})
+                -- The exact same room was authorized above.
+                and source_message.space_id = chain.space_id and source_message.is_deleted = false)
             else true end)
           and (chain.kind not in ('task.assigned', 'task.commented', 'task.status_changed')
             or (chain.source_kind = 'task' and chain.source_id is not null))
@@ -96,8 +115,10 @@ export function currentAgentChannelEventAuthoritySql(eventId: SQLWrapper, reader
             join agent_employees employee on employee.id = chain.agent_employee_id and employee.org_id = chain.org_id
             where task.id = chain.source_id and task.org_id = chain.org_id and task.is_deleted = false and project.is_deleted = false
               and (cardinality(coalesce(employee.project_ids, ARRAY[]::text[])) = 0 or task.project_id = any(employee.project_ids))
-              and ${taskVisibleToSql(sql`employee.user_id`)}
-              and ${readerUserId ? taskVisibleToSql(readerUserId) : sql`true`}
+              and not exists (
+                select 1 from (values (employee.user_id)${readerUserId ? sql`, (${readerUserId}::text)` : sql``}) viewer(user_id)
+                where ${taskVisibleToSql(sql`viewer.user_id`)} is not true
+              )
           ) else true end)
           and (case when chain.kind = 'approval.resolved' then exists (
             select 1 from agent_actions action
@@ -148,17 +169,16 @@ export function currentAgentActionSourceAuthoritySql(actionAlias = 'agent_action
   const field = (name: string) => sql`${sql.identifier(actionAlias)}.${sql.identifier(name)}`;
   // Older task-extraction dispatches stored source identity only in their
   // server-created payload. Apply source authority to those queued rows too.
-  const extractionMessage = sql`coalesce(${field('message_id')}, ${field('params')}->'trigger_payload'->>'message_id')`;
+  const sourceMessage = sql`coalesce(${field('message_id')}, ${field('params')}->'trigger_payload'->>'message_id')`;
   return sql`(${field('action')} <> 'chat_mention' or ${field('message_id')} is not null)
-    and (case when ${field('action')} = 'trigger_dispatch' and ${field('params')}->>'trigger_kind' = 'event:task-extract' then
-      ${currentEmployeeMessageAuthoritySql(field('org_id'), field('agent_employee_id'), extractionMessage)}
-      and ${readerMessageAuthoritySql(field('org_id'), readerUserId, extractionMessage)}
+    and (case when ${field('message_id')} is not null
+      or (${field('action')} = 'trigger_dispatch' and ${field('params')}->>'trigger_kind' = 'event:task-extract') then
+      ${currentEmployeeMessageAuthoritySql(field('org_id'), field('agent_employee_id'), sourceMessage)}
+      and ${readerMessageAuthoritySql(field('org_id'), readerUserId, sourceMessage)}
       else true end)
     and (${field('action')} not in ('document_send', 'workspace_plan_import') or ${field('message_id')} is not null)
     and (${field('action')} <> 'task_assigned' or ${field('channel_event_id')} is not null)
     and (${field('message_id')} is not null or ${field('channel_event_id')} is not null or ${sourcelessActionAudienceSql(actionAlias, readerUserId)})
-    and (${field('message_id')} is null or ${currentEmployeeMessageAuthoritySql(field('org_id'), field('agent_employee_id'), field('message_id'))})
-    and (${field('message_id')} is null or ${readerMessageAuthoritySql(field('org_id'), readerUserId, field('message_id'))})
     and (${field('channel_event_id')} is null or exists (
       select 1 from agent_channel_events source_event where source_event.id = ${field('channel_event_id')}
         and source_event.org_id = ${field('org_id')} and source_event.agent_employee_id = ${field('agent_employee_id')}

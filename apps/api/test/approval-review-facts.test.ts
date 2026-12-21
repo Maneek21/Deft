@@ -8,6 +8,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { EXTERNAL_DECISION_SOURCE } from '../src/lib/external-decisions.js';
 import { HELD_AS_DESTRUCTIVE, TOOL_APPROVAL_TIERS } from '../src/lib/agent-approval.js';
 import {
   DEFTY_ACTION_SOURCES,
@@ -127,6 +128,7 @@ const PINNED_SOURCES: Record<string, 'defty' | 'unknown' | 'always an employee'>
   mcp_api: 'unknown',
   app_run: 'unknown',
   app_record_mirror: 'unknown',
+  [EXTERNAL_DECISION_SOURCE]: 'always an employee',
   heartbeat: 'always an employee',
   trigger: 'always an employee',
   task_assignment: 'always an employee',
@@ -157,7 +159,9 @@ function writtenActionSources(): { literals: Map<string, string>; unread: string
       const bare = ts.isAsExpression(value) || ts.isParenthesizedExpression(value) ? value.expression : value;
       if (bare !== value) return read(bare, stored);
       if (ts.isStringLiteralLike(value)) literals.set(value.text, where(value));
-      else if (ts.isConditionalExpression(value)) { read(value.whenTrue, stored); read(value.whenFalse, stored); }
+      else if (ts.isIdentifier(value) && value.text === 'EXTERNAL_DECISION_SOURCE' && file === join(SRC, 'lib', 'external-decisions.ts')) {
+        literals.set(EXTERNAL_DECISION_SOURCE, where(value));
+      } else if (ts.isConditionalExpression(value)) { read(value.whenTrue, stored); read(value.whenFalse, stored); }
       else if (ts.isBinaryExpression(value)) { read(value.left, stored); read(value.right, stored); }
       else if (stored && !PASSED_ON.has(value.getText().replace(/[?!]/g, ''))) unread.push(`${where(value)} ${value.getText()}`);
     };
@@ -205,7 +209,7 @@ test('every source an action is written with has an answer here', () => {
   assert.deepEqual([...literals].filter(([source]) => !Object.hasOwn(PINNED_SOURCES, source)), [],
     'a new source needs an answer in PINNED_SOURCES, and in DEFTY_ACTION_SOURCES when Defty writes it');
   assert.deepEqual(unread, [], 'a source this test cannot read');
-  for (const source of ['mcp', 'mcp_api', 'app_run', 'app_record_mirror', 'defty_capture', 'background', 'action_compiler', 'heartbeat']) {
+  for (const source of ['mcp', 'mcp_api', 'app_run', 'app_record_mirror', 'defty_capture', 'background', 'action_compiler', 'heartbeat', EXTERNAL_DECISION_SOURCE]) {
     assert.ok(literals.has(source), `the scan still finds ${source}`);
   }
   for (const [source, answer] of Object.entries(PINNED_SOURCES)) {

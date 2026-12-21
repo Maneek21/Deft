@@ -74,6 +74,13 @@ test('personal and employee catalogs retain their wire order and capabilities', 
     const names = JSON.parse(list).result.tools.map((tool: { name: string }) => tool.name);
     assert.deepEqual(names, [...names].sort());
     assert.equal(names.includes('app_private_resource_read'), name === 'private');
+    for (const tool of ['drive_upload_prepare', 'drive_upload_finalize']) {
+      assert.equal(names.includes(tool), name !== 'employee' && scopes.some(scope => scope === 'write:workspace'), name + ' ' + tool);
+    }
+    for (const tool of ['renew_work_lease', 'cancel_work_lease', 'work_record_get', 'work_record_upsert',
+      'request_external_decision', 'report_external_outcome']) {
+      assert.equal(names.includes(tool), name === 'employee', name + ' ' + tool);
+    }
     const capabilities = await rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } });
     const workspace = names.includes('workspace_capabilities') && name !== 'employee'
       ? await rpc('tools/call', { name: 'workspace_capabilities', arguments: {} }) : null;
@@ -96,13 +103,13 @@ test('personal and employee catalogs retain their wire order and capabilities', 
     [...HUMAN_READ_TOOLS], [...HUMAN_WRITE_TOOLS], responses, human.buildHumanToolSchemas([]), employee]));
   // Count, list bytes/hash, initialize capabilities bytes/hash, then workspace result bytes/hash when listed.
   assert.deepEqual(snapshot, {
-    member: [97, 79184, '9e07dbfd6e7143e76e96961e0c6169a073a9ff9d167a85ddd2e356adf63a5a62', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3023, 'e6525afbc30ca215ae77f68dd498a36fd8b8a4f22cd680d4d974d8744ad1f17e'],
-    admin: [97, 79184, '9e07dbfd6e7143e76e96961e0c6169a073a9ff9d167a85ddd2e356adf63a5a62', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3054, '2f2ad00fb1a2578bbb3137112d8ac761ab310561893b7f79a5edac17cc209208'],
+    member: [99, 81619, '799d07a748673076ffec24bd2ff6fc8d6246d1c8b3568a0b931b645b1b7db522', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3094, '2c2c3b341d702ad6edd6c15b91bca1ef36bffabbdba88434b603a21f0dda9a43'],
+    admin: [99, 81619, '799d07a748673076ffec24bd2ff6fc8d6246d1c8b3568a0b931b645b1b7db522', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3125, 'ffc2f028b05760c512c494cdc462dfaf52555934c9789915cfffa57a3a9d7f03'],
     guest: [59, 35964, '15350d0b98e524f787e8d1e69d6fd29c7b1b80c1bb48e51ed93bded1fcc91159', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 2116, 'fa3452770b24fced2a712fadeba207b3fc5ae6cca5aaf15bea80d19de0412a60'],
     tasks: [16, 12904, '228f103874b56afc46cc4503f548f390c5f1d118e82f1dce00f94f06e6ab164d', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019'],
-    employee: [76, 71924, '13ad9d046729a4ab79fa0a293b7df04c9d8e092eab9a2091b2228feab42fa9e7', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019'],
-    apps: [106, 87744, '446c8879c2102ff458d40ae91b521e9a57eee66ffba124222b2f64709dd85444', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3286, '12a4ebce47959eadbc9d37924ea5951263968eeb54d9e6cd5da4a4d2ac8b8df3'],
+    employee: [82, 79533, 'c78f087912f905f6fc8e5a38f3ae70e36ac9df9a52d9159f785c3b3efd96afbc', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019'],
+    apps: [108, 90179, '7723ba8a5b003f44b1bd8274c8e521ad01c28369b2b42896ae0228bde1cc2f5f', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3357, '47ecce23fb8828d643b499cd9b6fcb51940f8f80e21eb46a4373d0dd9003cb57'],
     private: [34, 17896, '82b6b6f46f2511e16982144e544328f2cee5141d4aa4219f9e9aa67e39404838', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 1502, '89482ea41483180972b427d7bfd2f73531d003e13a703aae7ed53e7b715afff3'],
-    legacy: [132185, 'b040bddb6e23bc10f4b39ee22eca14f96fe3e49b31519c9837e1f1353df3535a'],
+    legacy: [144384, '13d1b5cfd8371b477d07e449ba2df9f8733757ffe433355a12358d1bc2bc5175'],
   });
 });

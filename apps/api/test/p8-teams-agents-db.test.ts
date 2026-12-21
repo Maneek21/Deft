@@ -20,6 +20,7 @@ import { db, closeDb } from '../src/lib/db.js';
 import { teamRoutes } from '../src/routes/teams.js';
 import { groupRoutes } from '../src/routes/groups.js';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
+import { memberRoutes } from '../src/routes/members.js';
 import { getTeamProfile, getTeamContext, listTeamSummaries } from '../src/lib/mcp-tools/team-context.js';
 import { getAgentChannelPrincipal, touchAgentChannelConnection } from '../src/lib/agent-channel.js';
 import { handleAgentEmployeeHeartbeat } from '../src/workers/handlers/agent-employee-heartbeat.js';
@@ -101,6 +102,7 @@ function makeApp(userId: string) {
     } as any);
     await next();
   });
+  app.route('/api/members', memberRoutes);
   app.route('/api/teams', teamRoutes);
   app.route('/api/groups', groupRoutes);
   app.route('/api/agent-employees', agentEmployeeRoutes);
@@ -411,6 +413,25 @@ test('018 Team wiki_page: attach rejects hidden private-space, personal, and rou
   const ctxById = new Map(mcpContext.resources.map((r) => [r.resource_id, r]));
   for (const pageId of [PRIVATE_SPACE_WIKI_ID, PERSONAL_WIKI_ID, ROUTED_EMAIL_WIKI_ID, DELETED_PRIVATE_WIKI_ID]) {
     assert.equal(ctxById.get(pageId)?.label, null);
+  }
+});
+
+test('member picker gives only viewer-specific invocation permission for visible agents', async () => {
+  const policy = { preset: 'private', allowed_user_ids: [MEMBER_VISIBLE_ID], allowed_team_ids: [] };
+  await client.query('UPDATE agent_employees SET heartbeat_overrides=$1 WHERE id=$2',
+    [JSON.stringify({ access_policy: policy }), VISIBLE_EMPLOYEE_ID]);
+  try {
+    for (const [viewer, allowed] of [[GUEST_SHARED_ID, false], [MEMBER_VISIBLE_ID, true], [ADMIN_ID, false], [OWNER_ID, true]] as const) {
+      const res = await makeApp(viewer).request('/api/members');
+      assert.equal(res.status, 200);
+      const rows = await res.json() as Array<Record<string, unknown>>;
+      if (viewer === GUEST_SHARED_ID) assert.ok(!rows.some(row => row.id === HIDDEN_AGENT_USER_ID));
+      const visible = rows.find(row => row.id === VISIBLE_AGENT_USER_ID);
+      assert.equal(visible?.agent_can_invoke, allowed);
+      assert.doesNotMatch(JSON.stringify(visible), /allowed_user_ids|allowed_team_ids|agent_creator|heartbeat_overrides/);
+    }
+  } finally {
+    await client.query('UPDATE agent_employees SET heartbeat_overrides=null WHERE id=$1', [VISIBLE_EMPLOYEE_ID]);
   }
 });
 

@@ -68,7 +68,7 @@ const employees = Object.fromEntries(TRUSTS.map((t) => [t, {
   userId: `s1-u-${t}-${run}`,
   slug: `s1-${t}-${run}`,
   mcpToken: '',
-  channelBearer: `deft-channel-s1-${t}-${randomUUID()}`,
+  channelBearer: `deft_ch_s1-${t}-${randomUUID()}`,
   legacyKey: `deft_${randomUUID().replace(/-/g, '')}`,
 }])) as Record<Trust, Employee>;
 const employeeIds = () => TRUSTS.map((t) => employees[t].id);

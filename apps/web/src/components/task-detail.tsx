@@ -36,6 +36,8 @@ import { RecordKey } from './record-key';
 import { SegmentedTabs, segmentedTabId, type SegmentedTab } from './segmented-tabs';
 import { useToast } from './toast';
 import { TaskModuleRecordLinks } from './task-module-record-links';
+import { WorkRecordHandoffPanel } from './work-record-handoff-panel';
+import { workRecordHandoffModelFromApi, type ApiWorkRecord } from '@/lib/external-decision-ui';
 import { branchNameKey, CopyBranchNameButton } from './copy-branch-name-button';
 import { LinkedDocuments, shownTaskTab, useLinkedDocuments, useProjectDocsEnabled } from './documents/linked-docs';
 import { useEditorNames } from './documents/space-docs-tab';
@@ -735,6 +737,156 @@ function DescriptionEditor({ value, onChange, onBlur }: { value: string; onChang
   );
 }
 
+const WORK_RECORD_HANDOFF_UI_ENABLED = process.env.NEXT_PUBLIC_FEATURE_WORK_RECORD_HANDOFF === 'true';
+
+function TaskWorkRecordHandoffSection({
+  taskId,
+  currentUserId,
+}: {
+  taskId: string;
+  currentUserId?: string | null;
+}) {
+  const [records, setRecords] = useState<ApiWorkRecord[]>([]);
+  const [busyRecordId, setBusyRecordId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<{ recordId: string; message: string } | null>(null);
+
+  const loadWorkRecords = useCallback(async (isActive?: () => boolean) => {
+    try {
+      const res = await api.get(
+        `/api/work-records?anchor_kind=task&anchor_id=${encodeURIComponent(taskId)}`,
+      );
+      if (!res.ok) {
+        if (!isActive || isActive()) setRecords([]);
+        return;
+      }
+      const data = await res.json().catch(() => null) as { work_records?: ApiWorkRecord[] } | null;
+      if (!isActive || isActive()) {
+        setRecords(Array.isArray(data?.work_records) ? data.work_records : []);
+      }
+    } catch {
+      if (!isActive || isActive()) setRecords([]);
+    }
+  }, [taskId]);
+
+  useEffect(() => {
+    let active = true;
+    setRecords([]);
+    setActionError(null);
+    void loadWorkRecords(() => active);
+    return () => { active = false; };
+  }, [loadWorkRecords]);
+
+  if (records.length === 0) return null;
+
+  const handleTakeover = async (record: ApiWorkRecord) => {
+    if (!currentUserId || busyRecordId) return;
+    setBusyRecordId(record.work_record_id);
+    setActionError(null);
+    try {
+      const res = await api.post(
+        `/api/work-records/${encodeURIComponent(record.work_record_id)}/takeover`,
+        {
+          next_owner_kind: 'human',
+          next_owner_id: currentUserId,
+          ...(typeof record.version === 'number' ? { expected_version: record.version } : {}),
+        },
+      );
+      if (!res.ok) {
+        const body = await res.json().catch(() => null) as { error?: unknown } | null;
+        setActionError({
+          recordId: record.work_record_id,
+          message:
+            typeof body?.error === 'string' && body.error.trim()
+              ? body.error
+              : 'Could not take over this work record. Try again.',
+        });
+        return;
+      }
+      await loadWorkRecords();
+    } catch (err) {
+      setActionError({
+        recordId: record.work_record_id,
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Could not take over this work record. Try again.',
+      });
+    } finally {
+      setBusyRecordId(null);
+    }
+  };
+
+  const handleReconcileOp = async (
+    record: ApiWorkRecord,
+    opId: string,
+    state: 'resolved' | 'cancelled',
+  ) => {
+    if (busyRecordId) return;
+    setBusyRecordId(record.work_record_id);
+    setActionError(null);
+    try {
+      const res = await api.post(
+        `/api/work-records/${encodeURIComponent(record.work_record_id)}/external-ops/${encodeURIComponent(opId)}/reconcile`,
+        {
+          state,
+          ...(typeof record.version === 'number' ? { expected_version: record.version } : {}),
+        },
+      );
+      if (!res.ok) {
+        const body = await res.json().catch(() => null) as { error?: unknown } | null;
+        setActionError({
+          recordId: record.work_record_id,
+          message:
+            typeof body?.error === 'string' && body.error.trim()
+              ? body.error
+              : 'Could not reconcile this external operation. Try again.',
+        });
+        return;
+      }
+      await loadWorkRecords();
+    } catch (err) {
+      setActionError({
+        recordId: record.work_record_id,
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Could not reconcile this external operation. Try again.',
+      });
+    } finally {
+      setBusyRecordId(null);
+    }
+  };
+
+  return (
+    <div className="mx-5 mb-3 space-y-3" data-task-work-records="">
+      {records.map((record) => {
+        const isRecordBusy = busyRecordId === record.work_record_id;
+        const recordError =
+          actionError?.recordId === record.work_record_id ? actionError.message : null;
+        return (
+          <div key={record.work_record_id} className="space-y-1.5">
+            <WorkRecordHandoffPanel
+              record={workRecordHandoffModelFromApi(record)}
+              busy={isRecordBusy}
+              onTakeover={currentUserId ? () => { void handleTakeover(record); } : undefined}
+              onReconcileOp={(opId, state) => { void handleReconcileOp(record, opId, state); }}
+            />
+            {recordError && (
+              <p
+                role="alert"
+                className="rounded-[var(--radius-md)] px-3 py-1.5 text-xs leading-5"
+                style={toneStyle('blocked')}
+              >
+                {recordError}
+              </p>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated, onDuplicate, onDelete, onTaskNavigate }: Props) {
   const { user, org, sessionCacheScope } = useAuth();
   const mentionsEnabled = useNativeMentionsCapability();
@@ -1391,6 +1543,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
         merged.assignee_name = member?.name || agent?.name || null;
         merged.assignee_avatar = member?.avatar_url || agent?.avatar_url || null;
         merged.assignee_kind = agent ? 'agent' : member?.kind ?? null;
+        const noticeMsg = typeof apiResult?.agent_dispatch_notice?.message === 'string'
+          ? apiResult.agent_dispatch_notice.message
+          : null;
+        setAgentHandoffMessage(noticeMsg);
       }
       applyChange(merged);
     }
@@ -2028,6 +2184,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
               </section>
             );
           })()}
+
+          {WORK_RECORD_HANDOFF_UI_ENABLED && (
+            <TaskWorkRecordHandoffSection taskId={task.id} currentUserId={user?.id} />
+          )}
 
           {/* Task 6.1 — tab navigation strip */}
           <div className="border-t border-[var(--ghost-border)] px-4 pt-3">

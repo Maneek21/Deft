@@ -81,6 +81,8 @@ const LABELS: Record<string, string> = {
   expected_version: 'Expected version', visibility: 'Who can read it', scope: 'Who can read it', link_record: 'Links to', link_record_title: 'Links to',
   body_markdown: 'Text', markdown: 'Text', depends_on: 'After', label_name: 'Label', steps: 'Steps', ops: 'Changes', sheetOps: 'Changes',
   content_preview: 'Start of the text', initial_rows: 'First rows', row_count: 'Records', rows: 'Records',
+  external_system: 'External system', external_operation: 'External action', target_ref: 'Target', target_version: 'Target version',
+  audience_hash: 'Audience hash', commit_sha: 'Commit', disclosure: 'Disclosure', expires_at: 'Expires', work_record_id: 'Work record',
 };
 /** The actions whose text is kept as the editor's own markup, and what that text is called there. */
 const RICH_TEXT_ACTIONS = new Set(['create_task', 'task_create', 'task_update', 'update_task', 'comment_on_task', 'add_task_comment', 'workspace_plan_import']);

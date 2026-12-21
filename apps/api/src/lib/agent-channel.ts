@@ -1,8 +1,15 @@
-import { randomBytes } from 'node:crypto';
+import { prepareAgentChannelToken } from './agent-token-material.js';
+import { parsePgTimestampUtc } from './pg-timestamp-utc.js';
 import bcrypt from 'bcryptjs';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db } from './db.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
+import { readAgentAccessPolicy, type AgentAccessPreset } from './agent-access-policy.js';
+import {
+  currentTaskAssignmentEventSql,
+  readTaskAssignmentRevisionId,
+} from './task-assignment-revision.js';
+import { acceptedAutonomousEventSql } from './agent-work-lease.js';
 import {
   agentChannelConnections,
   agentChannelCursors,
@@ -57,7 +64,12 @@ export const AGENT_CHANNEL_MAX_LEASE_MS = 600_000;
 
 async function loadActiveAgentChannelTask(orgId: string, taskId: string) {
   const [task] = await db
-    .select({ project_id: tasks.project_id })
+    .select({
+      project_id: tasks.project_id,
+      assignee_id: tasks.assignee_id,
+      status: tasks.status,
+      metadata: tasks.metadata,
+    })
     .from(tasks)
     .innerJoin(projects, and(
       eq(projects.id, tasks.project_id),
@@ -126,7 +138,9 @@ export async function getActiveAgentChannelRuntimeCorrelation(
   }
   if (rows.length > 1 || !autonomousTaskId) return null;
 
-  const boundTasks = await db.select({ authorized: currentAgentChannelEventAuthoritySql(agentChannelEvents.id) })
+  // Drizzle unqualifies columns in single-table projections. Keep this
+  // correlation explicit so the inner root cannot shadow the outer event.
+  const boundTasks = await db.select({ authorized: currentAgentChannelEventAuthoritySql(sql`agent_channel_events.id`) })
     .from(agentChannelEvents).where(and(
       eq(agentChannelEvents.org_id, orgId), eq(agentChannelEvents.agent_employee_id, employeeId),
       eq(agentChannelEvents.kind, 'task.assigned'), eq(agentChannelEvents.source_id, autonomousTaskId),
@@ -194,6 +208,7 @@ export type AgentChannelEventKind =
   | 'task.assigned'
   | 'task.commented'
   | 'task.status_changed'
+  | 'document.commented'
   | 'approval.resolved'
   | 'certification.challenge'
   | 'heartbeat.tick'
@@ -222,11 +237,13 @@ export type AgentChannelPrincipal = {
   employee_slug: string;
   trust_level: 'conservative' | 'standard' | 'autonomous';
   runtime_kind: string;
+  owner_user_id?: string | null;
+  access_preset?: AgentAccessPreset;
+  allowed_user_count?: number;
 };
 
-const CHANNEL_TOKEN_ROUNDS = 10;
-
 export async function issueAgentChannelToken(params: {
+  prepared?: Awaited<ReturnType<typeof prepareAgentChannelToken>>;
   /** Run on the caller's transaction (lib/agent-management.ts) instead of a new connection. */
   executor?: Pick<typeof db, 'select' | 'insert' | 'update' | 'delete'>;
   orgId: string;
@@ -235,10 +252,9 @@ export async function issueAgentChannelToken(params: {
   createdBy: string;
   deactivateExisting?: boolean;
 }): Promise<{ raw: string; prefix: string; tokenId: string }> {
-  const raw = `deft_ch_${randomBytes(32).toString('base64url')}`;
+  const { raw, hash } = params.prepared ?? await prepareAgentChannelToken();
   const prefix = raw.slice(0, 18);
   const exec = params.executor ?? db;
-  const hash = await bcrypt.hash(raw, CHANNEL_TOKEN_ROUNDS);
 
   if (params.deactivateExisting ?? true) {
     await exec
@@ -270,7 +286,7 @@ export async function issueAgentChannelToken(params: {
 }
 
 export async function resolveAgentChannelBearer(bearer: string): Promise<AgentChannelPrincipal> {
-  if (!bearer || bearer.length < 16) {
+  if (!bearer?.startsWith('deft_ch_') || bearer.length < 18) {
     throw new McpAuthError(401, 'unauthorized', 'Missing or malformed channel bearer token');
   }
 
@@ -292,6 +308,8 @@ export async function resolveAgentChannelBearer(bearer: string): Promise<AgentCh
     .where(
       and(
         eq(agentChannelTokens.is_active, true),
+        eq(agentChannelTokens.org_id, agentEmployees.org_id),
+        eq(agentChannelTokens.token_prefix, bearer.slice(0, 18)),
         isNull(agentChannelTokens.revoked_at),
       ),
     );
@@ -330,6 +348,24 @@ export async function publishAgentChannelEvent(input: PublishAgentChannelEventIn
       employee_id: input.employeeId,
     }, task.project_id))) {
       return { event: null, created: false };
+    }
+    if (input.kind === 'task.assigned') {
+      if (task.status === 'done' || task.status === 'cancelled') {
+        return { event: null, created: false };
+      }
+      const expectedAssigneeUserId = typeof input.payload?.assignee_user_id === 'string'
+        ? input.payload.assignee_user_id.trim()
+        : '';
+      if (expectedAssigneeUserId && task.assignee_id !== expectedAssigneeUserId) {
+        return { event: null, created: false };
+      }
+      const expectedRevisionId = typeof input.payload?.assignment_revision_id === 'string'
+        ? input.payload.assignment_revision_id.trim()
+        : '';
+      const currentRevisionId = readTaskAssignmentRevisionId(task.metadata);
+      if (expectedRevisionId && currentRevisionId && currentRevisionId !== expectedRevisionId) {
+        return { event: null, created: false };
+      }
     }
   }
 
@@ -539,9 +575,12 @@ export async function listPendingChannelEvents(params: {
   workerId: string;
   leaseMs?: number;
   adapterMode?: AgentChannelAdapterMode;
+  onlyKind?: 'certification.challenge';
 }) {
   const limit = Math.min(Math.max(params.limit ?? 25, 1), 100);
-  const workerId = params.workerId.trim().slice(0, 200);
+  // A runtime-supplied name cannot impersonate a manual MCP lease.
+  const requestedWorker = params.workerId.trim();
+  const workerId = (requestedWorker.startsWith('mcp-manual:') ? `channel:${requestedWorker}` : requestedWorker).slice(0, 200);
   if (!workerId) throw new Error('Agent Channel workerId is required');
   const leaseMs = boundedLeaseMs(params.leaseMs);
   let afterCreatedAt: Date | null = null;
@@ -564,6 +603,9 @@ export async function listPendingChannelEvents(params: {
   const claimToken = crypto.randomUUID();
   const cursorFilter = afterCreatedAt
     ? sql`AND ${gt(agentChannelEvents.created_at, afterCreatedAt)}`
+    : sql``;
+  const kindFilter = params.onlyKind === 'certification.challenge'
+    ? sql`AND kind = ${params.onlyKind}`
     : sql``;
   const stateFilter = params.adapterMode === 'autonomous_platform'
     ? sql`AND status IN ('pending', 'delivered')`
@@ -604,7 +646,10 @@ export async function listPendingChannelEvents(params: {
               )
             )
         )
+        AND ${currentTaskAssignmentEventSql('agent_channel_events')}
+        AND NOT ${acceptedAutonomousEventSql('agent_channel_events')}
         ${stateFilter}
+        ${kindFilter}
         AND (claim_token IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= now())
         ${cursorFilter}
       ORDER BY created_at ASC, id ASC
@@ -625,11 +670,24 @@ export async function listPendingChannelEvents(params: {
     RETURNING event.*
   `);
 
-  return resultRows(result)
-    .sort((left, right) => {
-      const createdDelta = new Date(left.created_at).getTime() - new Date(right.created_at).getTime();
-      return createdDelta || String(left.id).localeCompare(String(right.id));
-    }) as Array<typeof agentChannelEvents.$inferSelect>;
+  return resultRows(result).map(decodeChannelEvent).sort((left, right) =>
+    left.created_at.getTime() - right.created_at.getTime() || left.id.localeCompare(right.id));
+}
+
+function decodeChannelEvent(row: Record<string, unknown>): typeof agentChannelEvents.$inferSelect {
+  const created_at = parsePgTimestampUtc(row.created_at);
+  const updated_at = parsePgTimestampUtc(row.updated_at);
+  if (!created_at || !updated_at) throw new Error('Invalid channel event timestamps');
+  return {
+    ...row, created_at, updated_at,
+    delivered_at: parsePgTimestampUtc(row.delivered_at),
+    claimed_at: parsePgTimestampUtc(row.claimed_at),
+    lease_expires_at: parsePgTimestampUtc(row.lease_expires_at),
+    acked_at: parsePgTimestampUtc(row.acked_at),
+    completed_at: parsePgTimestampUtc(row.completed_at),
+    failed_at: parsePgTimestampUtc(row.failed_at),
+    outcome_at: parsePgTimestampUtc(row.outcome_at),
+  } as typeof agentChannelEvents.$inferSelect;
 }
 
 export function hasActiveAgentChannelClaim(
@@ -640,8 +698,7 @@ export function hasActiveAgentChannelClaim(
   return Boolean(
     claimToken
     && event.claim_token === claimToken
-    && event.lease_expires_at
-    && event.lease_expires_at.getTime() > now.getTime(),
+    && (parsePgTimestampUtc(event.lease_expires_at)?.getTime() ?? 0) > now.getTime(),
   );
 }
 
@@ -650,22 +707,30 @@ export async function renewAgentChannelEventLease(params: {
   eventId: string;
   claimToken: string;
   leaseMs?: number;
+  signal?: 'running' | 'approval_pending';
 }) {
   const leaseMs = boundedLeaseMs(params.leaseMs);
+  // Evaluate the monotonic transition on the locked row, including after a concurrent UPDATE.
+  const progress = params.signal ? sql`
+        status = CASE WHEN status = 'approval_pending' THEN status ELSE ${params.signal} END,
+        delivered_at = COALESCE(delivered_at, now()),
+        acked_at = COALESCE(acked_at, now()),` : sql``;
   const result = await db.execute(sql`
     UPDATE agent_channel_events
-    SET lease_expires_at = now() + (${leaseMs} * interval '1 millisecond'),
+    SET lease_expires_at = now() + (${leaseMs} * interval '1 millisecond'),${progress}
         updated_at = now()
     WHERE id = ${params.eventId}
       AND org_id = ${params.principal.org_id}
       AND agent_employee_id = ${params.principal.employee_id}
       AND status IN ('delivered', 'acknowledged', 'running', 'approval_pending')
       AND claim_token = ${params.claimToken}
-      AND lease_expires_at > now()
+      AND lease_expires_at > clock_timestamp()
       AND ${currentAgentChannelEventAuthoritySql(sql`agent_channel_events.id`)}
+      AND ${currentTaskAssignmentEventSql('agent_channel_events')}
     RETURNING *
   `);
-  return (resultRows(result)[0] ?? null) as typeof agentChannelEvents.$inferSelect | null;
+  const [row] = resultRows(result);
+  return row ? decodeChannelEvent(row) : null;
 }
 
 export async function getAgentChannelPrincipal(employeeId: string, orgId: string): Promise<AgentChannelPrincipal | null> {
@@ -677,6 +742,9 @@ export async function getAgentChannelPrincipal(employeeId: string, orgId: string
       slug: agentEmployees.slug,
       trust_level: agentEmployees.trust_level,
       runtime_kind: agentEmployees.runtime_kind,
+      created_by: agentEmployees.created_by,
+      heartbeat_overrides: agentEmployees.heartbeat_overrides,
+      project_ids: agentEmployees.project_ids,
       is_active: agentEmployees.is_active,
       is_deleted: agentEmployees.is_deleted,
     })
@@ -685,6 +753,10 @@ export async function getAgentChannelPrincipal(employeeId: string, orgId: string
     .limit(1);
 
   if (!employee || !employee.is_active || employee.is_deleted) return null;
+  const accessPolicy = readAgentAccessPolicy({
+    heartbeat_overrides: employee.heartbeat_overrides,
+    project_ids: employee.project_ids,
+  });
   return {
     org_id: employee.org_id,
     employee_id: employee.id,
@@ -692,5 +764,8 @@ export async function getAgentChannelPrincipal(employeeId: string, orgId: string
     employee_slug: employee.slug,
     trust_level: employee.trust_level as AgentChannelPrincipal['trust_level'],
     runtime_kind: employee.runtime_kind,
+    owner_user_id: employee.created_by ?? null,
+    access_preset: accessPolicy.preset,
+    allowed_user_count: accessPolicy.allowed_user_ids.length,
   };
 }

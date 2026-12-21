@@ -689,7 +689,7 @@ test('PLAN: a destructive leaf step of an approved plan waits for its own approv
   const taskId = randomUUID();
   await client.query(
     `INSERT INTO tasks (id, org_id, project_id, number, title, status, created_by)
-     VALUES ($1, $2, $3, 1, 'Plan target', 'todo', $4)`,
+     VALUES ($1, $2, $3, 1, 'Plan target', 'in_progress', $4)`,
     [taskId, orgId, projectId, requesterId],
   );
   const { plan_id } = await createPlanRow({
@@ -710,7 +710,7 @@ test('PLAN: a destructive leaf step of an approved plan waits for its own approv
   await handlePlanExecutor({ id: randomUUID(), name: 'plan-executor', data: { planId: plan_id, orgId, userId: requesterId }, attempts: 1 } as any);
 
   const task = await client.query('SELECT status FROM tasks WHERE id = $1', [taskId]);
-  assert.equal(task.rows[0]?.status, 'todo', 'the destructive step must not run under the plan approval alone');
+  assert.equal(task.rows[0]?.status, 'in_progress', 'the destructive step must not run under the plan approval alone');
   const plan = await client.query('SELECT status, error, steps FROM agent_plans WHERE id = $1', [plan_id]);
   assert.equal(plan.rows[0]?.status, 'paused', JSON.stringify(plan.rows[0]));
   assert.equal(plan.rows[0]?.steps[0]?.status, 'waiting_approval');

@@ -223,7 +223,7 @@ test('App Run approve and reject routes stay on the governed approval resolver',
   const resolver = await readFile(join(sourceRoot, 'lib/agent-approval-resolver.ts'), 'utf8');
   assert.match(
     resolver,
-    /return action === 'email_send' \|\| action === 'app_record_mirror_nominate' \|\| action === APP_RUN_APPROVAL_ACTION \|\| action === DOCUMENT_EDIT_ACTION \|\| MCP_ACTION_KINDS\.has\(action\);/,
+    /return action === 'email_send' \|\| action === 'app_record_mirror_nominate' \|\| action === APP_RUN_APPROVAL_ACTION \|\| action === DOCUMENT_EDIT_ACTION \|\| action === EXTERNAL_DECISION_ACTION \|\| MCP_ACTION_KINDS\.has\(action\);/,
   );
   // An agent's document edit suggestion (M6) is routed here and decided by its asker alone: no owner, admin or internal fallback.
   const suggestions = await readFile(join(sourceRoot, 'lib/document-suggestions.ts'), 'utf8');

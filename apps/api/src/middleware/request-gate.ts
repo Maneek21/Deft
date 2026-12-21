@@ -61,6 +61,8 @@ export const SESSION_EXEMPT_ROUTES: ReadonlyArray<{ methods?: readonly string[];
   { path: '/api/app-resource-observations/runtime/*' },
   // Exact routes that share a prefix with session-gated routers.
   { methods: ['POST'], path: '/api/agent-webhooks/:slug' },
+  // Single-use HMAC ticket-authenticated binary staging for MCP Drive uploads.
+  { methods: ['PUT'], path: '/api/mcp-drive-upload/:uploadId' },
   // Incoming channel webhooks: the token in the path is the credential.
   { methods: ['POST'], path: '/api/hooks/:id/:token' },
   { methods: ['GET', 'HEAD'], path: '/api/ics/feed/:token' },

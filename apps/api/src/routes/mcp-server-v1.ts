@@ -1,5 +1,6 @@
 import { nativeMentionAgentToolScopes } from '../lib/native-mention-agent-contract.js';
 import { isPostMessagesOnly, postingOnlyListedTool } from '../lib/agent-posting-only.js';
+import { filterHumanCatalogByProfile, parseMcpToolProfile } from '../lib/mcp-tool-profiles.js';
 import { postingOnlyTargetRefusal } from '../lib/mcp-tools/writes.js';
 /**
  * Phase 3 — MCP streamable-http server mounted at `/api/mcp/v1`.
@@ -762,6 +763,37 @@ async function dispatchHumanTool(
 // sub-path routes below (`/initialize`, `/tools/list`, etc.) remain for
 // callers that happen to target them directly — they're not MCP-spec
 // but harmless.
+// Streamable HTTP transport probes: this stateless endpoint accepts JSON-RPC
+// over POST only. Return spec-compliant 405 Method Not Allowed with Allow: POST
+// for GET (2025 transport permits 405 when no GET SSE stream is offered; 2026
+// transport removes the GET stream) and for DELETE (do not fabricate a 204
+// teardown when there is no server-side session state).
+mcpServerV1Routes.get('/', (c) => {
+  c.header('Allow', 'POST');
+  return c.json(
+    {
+      error: {
+        code: 'method_not_allowed',
+        message: 'Streamable HTTP GET stream is not offered on this stateless MCP endpoint; send JSON-RPC requests via POST with application/json.',
+      },
+    },
+    405,
+  );
+});
+
+mcpServerV1Routes.delete('/', (c) => {
+  c.header('Allow', 'POST');
+  return c.json(
+    {
+      error: {
+        code: 'method_not_allowed',
+        message: 'This stateless MCP endpoint does not manage server-side sessions to terminate via DELETE.',
+      },
+    },
+    405,
+  );
+});
+
 mcpServerV1Routes.post('/', async (c) => {
   const contentType = c.req.header('Content-Type') ?? '';
   if (!/^application\/json(?:\s*;|\s*$)/i.test(contentType)) {
@@ -875,8 +907,13 @@ mcpServerV1Routes.post('/', async (c) => {
       if (!bearer) throw new McpAuthError(401, 'unauthorized', 'Missing bearer token');
       const principal = await resolveMcpPrincipal(bearer, () => clientKey(c));
       if (principal.kind === 'human' || principal.kind === 'oauth') {
+        const profile = parseMcpToolProfile(c.req.query('profile'));
+        const authorizedTools = [
+          ...await humanCatalog(principal.scopes, principal),
+          ...privateMcpCatalog(principal),
+        ];
         return {
-          tools: sortedCatalog([...await humanCatalog(principal.scopes,principal), ...privateMcpCatalog(principal)]),
+          tools: sortedCatalog(filterHumanCatalogByProfile(authorizedTools, profile)),
           ...(requestMetadata.era === 'modern'
             ? { ttlMs: 0, cacheScope: 'private' as const }
             : {}),

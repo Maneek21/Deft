@@ -12,6 +12,7 @@ import {
   spaces,
   spaceMembers,
   agentEmployees,
+  agentChannelConnections,
   agentChannelTokens,
   mcpTokens,
   invites,
@@ -30,7 +31,10 @@ import {
   webSessions,
 } from '@deft/db/schema';
 import { env } from '../lib/env.js';
+import { canUserInvokeAgent, readAgentAccessPolicy } from '../lib/agent-access-policy.js';
+import { readAgentHandleAliases } from '../lib/mention-handle-routing.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
+import { buildTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import { evictActiveHuddleParticipants } from '../socket.js';
@@ -422,7 +426,11 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
 
   const reassignedTasks = await tx
     .update(tasks)
-    .set({ assignee_id: replacementUserId, updated_at: reassignedAt })
+    .set({
+      assignee_id: replacementUserId,
+      updated_at: reassignedAt,
+      metadata: buildTaskAssignmentRevisionMetadataSql(globalThis.crypto.randomUUID()),
+    })
     .where(and(
       eq(tasks.org_id, orgId),
       eq(tasks.assignee_id, memberId),
@@ -870,9 +878,32 @@ memberRoutes.get('/', async (c) => {
       status_text: users.status_text,
       status_expires_at: users.status_expires_at,
       role: orgMembers.role,
+      agent_slug: agentEmployees.slug,
+      agent_wake_mode: agentEmployees.wake_mode,
+      agent_is_active: agentEmployees.is_active,
+      agent_runtime_kind: agentEmployees.runtime_kind,
+      agent_creator: agentEmployees.created_by,
+      agent_heartbeat_overrides: agentEmployees.heartbeat_overrides,
+      agent_channel_status: agentChannelConnections.status,
+      agent_channel_last_seen_at: agentChannelConnections.last_seen_at,
     })
       .from(orgMembers)
       .innerJoin(users, eq(orgMembers.user_id, users.id))
+      .leftJoin(
+        agentEmployees,
+        and(
+          eq(agentEmployees.user_id, users.id),
+          eq(agentEmployees.org_id, user.org_id),
+          eq(agentEmployees.is_deleted, false),
+        ),
+      )
+      .leftJoin(
+        agentChannelConnections,
+        and(
+          eq(agentChannelConnections.agent_employee_id, agentEmployees.id),
+          eq(agentChannelConnections.org_id, user.org_id),
+        ),
+      )
       .where(
         and(
           eq(orgMembers.org_id, user.org_id),
@@ -884,9 +915,38 @@ memberRoutes.get('/', async (c) => {
 
     // Clear expired statuses
     const now = new Date();
-    const result = members.map(member => {
+    const channelConnectedWindowMs = 5 * 60_000;
+    // Evaluate only visible members. Neither the policy nor its audience leaves this route.
+    const policies = members.map(m => readAgentAccessPolicy({ heartbeat_overrides: m.agent_heartbeat_overrides }));
+    const actorTeamIds = policies.some(policy => policy.preset === 'team')
+      ? (await db.select({ id: teamMembers.team_id }).from(teamMembers)
+          .innerJoin(teams, eq(teams.id, teamMembers.team_id))
+          .where(and(eq(teamMembers.org_id, user.org_id), eq(teamMembers.user_id, user.id),
+            eq(teams.org_id, user.org_id), eq(teams.is_archived, false)))).map(team => team.id)
+      : [];
+    const result = members.map(({ agent_creator, agent_heartbeat_overrides, agent_channel_status, agent_channel_last_seen_at, ...member }, index) => {
       // is_defty is read before a guest's view hides the email address.
-      const m = { ...member, email: emailFor(viewer, member.id, member.email), is_defty: member.email === DEFTY_EMAIL };
+      const agentHandleAliases = readAgentHandleAliases(agent_heartbeat_overrides);
+      const isEmployeeAgent = Boolean(member.agent_slug);
+      const lastSeenMs = agent_channel_last_seen_at ? new Date(agent_channel_last_seen_at).getTime() : 0;
+      const agentChannelConnected = isEmployeeAgent
+        ? Boolean(
+            agent_channel_status === 'connected'
+            && Number.isFinite(lastSeenMs)
+            && lastSeenMs > 0
+            && (now.getTime() - lastSeenMs) <= channelConnectedWindowMs,
+          )
+        : undefined;
+      const m = {
+        ...member,
+        email: emailFor(viewer, member.id, member.email),
+        is_defty: member.email === DEFTY_EMAIL,
+        ...(agentHandleAliases.length > 0 ? { agent_handle_aliases: agentHandleAliases } : {}),
+        ...(isEmployeeAgent ? { agent_can_invoke: canUserInvokeAgent({
+          policy: policies[index]!, ownerUserId: agent_creator ?? '', actorUserId: user.id, actorTeamIds,
+        }) } : {}),
+        ...(agentChannelConnected !== undefined ? { agent_channel_connected: agentChannelConnected } : {}),
+      };
       if (m.status_expires_at && new Date(m.status_expires_at) < now) {
         // Auto-clear expired status (fire-and-forget DB update)
         db.update(users).set({ status_emoji: null, status_text: null, status_expires_at: null })

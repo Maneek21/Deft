@@ -6,6 +6,7 @@ import { and, eq } from 'drizzle-orm';
 import { agentChannelEvents, agentEmployees, jobQueue, mcpTokens, messages, nativeReferenceStates, projects, taskActivity, tasks, users } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
 import { db, closeDb } from '../src/lib/db.js';
+import { readTaskAssignmentRevisionId } from '../src/lib/task-assignment-revision.js';
 import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
 import { setupDrivesFixture } from './fixtures/drives-fixture.js';
@@ -86,7 +87,11 @@ test('personal tool guidance matches saved work and assignment jobs', { skip: !s
   const jobs = await db.select({ data: jobQueue.data }).from(jobQueue)
     .where(and(eq(jobQueue.org_id, orgId), eq(jobQueue.name, 'agent-employee-task')));
   assert.equal(jobs.length, 2);
+  const assigned = await db.select({ id: tasks.id, metadata: tasks.metadata }).from(tasks).where(eq(tasks.org_id, orgId));
+  const revisions = new Map(assigned.map(task => [task.id, readTaskAssignmentRevisionId(task.metadata)]));
+  for (const task of [first, second]) assert.ok(revisions.get(task.id));
   assert.deepEqual(new Set(jobs.map(job => job.data)), new Set([first, second].map(task => ({
+    assignmentRevisionId: revisions.get(task.id), occurrenceId: task.id,
     taskId: task.id, orgId, employeeId: employee!.id, assignedBy: people.member,
   }))), 'only new assignments dispatch');
   const due_date = '2031-05-07T12:00:00.000Z';

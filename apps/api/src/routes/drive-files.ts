@@ -41,6 +41,11 @@ import {
   restoreDriveFile, starDriveFile, trashDriveFile, unstarDriveFile, updateDriveFile, type StoredUpload,
 } from '../lib/drive-files.js';
 import { driveFilesEnabled } from '../lib/drive-files-flag.js';
+import {
+  McpDriveUploadError,
+  peekMcpDriveUploadSlotUserId,
+  receiveMcpDriveUpload,
+} from '../lib/mcp-drive-upload.js';
 import { pdfViewerEnabled } from '../lib/pdf-viewer-flag.js';
 import { logRouteFailure } from '../lib/log-metadata.js';
 import { answeringRouteTemplate } from '../lib/telemetry/route-templates.js';
@@ -48,6 +53,12 @@ import { verifyWebAccess } from '../lib/web-sessions.js';
 import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
 
 export const driveFileRoutes = new Hono();
+export const mcpDriveUploadRoutes = new Hono();
+
+mcpDriveUploadRoutes.use('*', async (c, next) => {
+  if (!driveFilesEnabled()) return c.json({ error: 'Drive files are not enabled', code: 'DRIVE_FILES_DISABLED' }, 404);
+  await next();
+});
 
 const READ_SNAPSHOT: PgTransactionConfig = { isolationLevel: 'repeatable read', accessMode: 'read only' };
 /** The largest text preview answered (the processor stores at most this much text). */
@@ -186,8 +197,8 @@ async function receive<T>(c: Context, header: { size: number; name: string; type
 }
 
 /** Runs `work` holding one of the caller's upload slots (429 when they or the server have too many running). */
-async function withUploadSlot(c: Context, work: () => Promise<Response>): Promise<Response> {
-  const release = takeDriveUploadSlot(c.get('user').id);
+async function withUploadSlot(c: Context, work: () => Promise<Response>, userId?: string): Promise<Response> {
+  const release = takeDriveUploadSlot(userId ?? c.get('user').id);
   if (!release) {
     c.header('Retry-After', '5');
     return refuse(c, { status: 429, code: 'TOO_MANY_UPLOADS', message: 'Too many uploads are running. Wait for one to finish.' });
@@ -234,6 +245,59 @@ driveFileRoutes.post('/:id/versions', async (c) => {
     }
   });
 });
+
+// Shared handler for direct out-of-band binary staging of MCP Drive uploads.
+// Mounted pre-auth at `/api/mcp-drive-upload/:uploadId` (so MCP-only clients
+// without a web JWT can upload using the single-use HMAC-SHA256
+// X-Deft-Upload-Token) and at `/api/drive-files/mcp-upload/:uploadId` for
+// backwards compatibility.
+async function handleMcpDriveUploadPut(c: Context) {
+  const uploadId = c.req.param('uploadId') ?? '';
+  const token = c.req.header('X-Deft-Upload-Token')?.trim() || c.req.query('token')?.trim() || '';
+  if (!token) {
+    return c.json({ error: 'X-Deft-Upload-Token header is required', code: 'MISSING_UPLOAD_TOKEN' }, 401);
+  }
+  const rawLength = c.req.header('Content-Length');
+  let declaredLength: number | null = null;
+  if (rawLength !== undefined) {
+    if (!/^\d{1,12}$/.test(rawLength.trim())) {
+      return refuse(c, { status: 411, code: 'LENGTH_REQUIRED', message: 'Send a valid Content-Length header' });
+    }
+    declaredLength = Number(rawLength.trim());
+    if (declaredLength > MAX_ATTACHMENT_BYTES) {
+      return refuse(c, { status: 413, code: 'FILE_TOO_LARGE', message: `A file can be at most ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MB` });
+    }
+  }
+  const authenticatedUser = c.get('user') ?? null;
+  const slotUserId = authenticatedUser?.id ?? peekMcpDriveUploadSlotUserId(uploadId, token);
+  const runReceive = async (): Promise<Response> => {
+    try {
+      const body = c.req.raw.body ?? new ReadableStream<Uint8Array>({ start: (controller) => controller.close() });
+      const staged = await receiveMcpDriveUpload(
+        uploadId,
+        token,
+        body,
+        c.req.header('Content-Type') ?? undefined,
+        {
+          declaredLength,
+          signal: c.req.raw.signal,
+          authenticatedUser,
+        },
+      );
+      return c.json({ upload: staged }, 200);
+    } catch (error) {
+      if (error instanceof McpDriveUploadError) {
+        return c.json({ error: error.message, code: error.code }, error.status);
+      }
+      return failed(c, error, 'stage the MCP upload');
+    }
+  };
+  if (!slotUserId) return runReceive();
+  return withUploadSlot(c, runReceive, slotUserId);
+}
+
+mcpDriveUploadRoutes.put('/:uploadId', handleMcpDriveUploadPut);
+driveFileRoutes.put('/mcp-upload/:uploadId', handleMcpDriveUploadPut);
 
 // ---------------------------------------------------------------------------
 // Reading

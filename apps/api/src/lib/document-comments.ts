@@ -72,6 +72,11 @@ import { canSeePerson } from './people-visibility-sql.js';
 import { deftyUserId } from './legacy-notes.js';
 import { actionReviewerSql } from './agent-action-requester.js';
 import { deliverNotices, enqueueDocumentNoticeInTx, writeNoticeOnce, type CommentNoticeJob } from './document-notices.js';
+import {
+  dispatchMentionedAgentsOnDocumentComment,
+  extractDocumentCommentAnchorMetadata,
+  type DispatchMentionedAgentsOnDocumentCommentParams,
+} from './agent-document-comment-dispatch.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -357,22 +362,55 @@ export async function createComment(userId: string, orgId: string, documentId: s
     return queueCommentNoticesInTx(tx, { orgId, actorId: userId, documentId, commentId: id, replyId: null, text }, `comment:${id}`);
   });
   await tryCommentNotices(notices);
+  if (notices?.mentioned.length) {
+    const anchorMeta = extractDocumentCommentAnchorMetadata(resolvedTarget.blockId, resolvedTarget.anchor);
+    await tryDispatchMentionedAgentsOnDocumentComment({
+      orgId,
+      documentId,
+      commentId: id,
+      replyId: null,
+      actorUserId: userId,
+      text,
+      blockId: resolvedTarget.blockId,
+      anchorQuote: anchorMeta.anchorQuote,
+      anchorPosition: anchorMeta.anchorPosition,
+      mentionedUserIds: notices.mentioned,
+    });
+  }
   return { id };
 }
 
 /** A reply by `userId` (comment or above) in a live thread of the document. */
-export async function replyToComment(userId: string, orgId: string, documentId: string, commentId: string, body: Body): Promise<{ id: string }> {
-  const id = randomUUID();
+export async function replyToComment(
+  userId: string, orgId: string, documentId: string, commentId: string, body: Body, options?: { replyId?: string },
+): Promise<{ id: string }> {
+  const id = options?.replyId ?? randomUUID();
   const text = bodyText(body);
-  const notices = await db.transaction(async (tx) => {
+  const { notices, thread } = await db.transaction(async (tx) => {
     await requireRole(tx, userId, orgId, documentId, 'comment');
-    await threadForWrite(tx, orgId, documentId, commentId);
+    const thread = await threadForWrite(tx, orgId, documentId, commentId);
     await tx.insert(documentCommentReplies).values({
       id, org_id: orgId, comment_id: commentId, body_json: body, body_text: text, author_user_id: userId,
     });
-    return queueCommentNoticesInTx(tx, { orgId, actorId: userId, documentId, commentId, replyId: id, text }, `reply:${id}`);
+    const notices = await queueCommentNoticesInTx(tx, { orgId, actorId: userId, documentId, commentId, replyId: id, text }, `reply:${id}`);
+    return { notices, thread };
   });
   await tryCommentNotices(notices);
+  if (notices?.mentioned.length) {
+    const anchorMeta = extractDocumentCommentAnchorMetadata(thread.block_id, thread.anchor);
+    await tryDispatchMentionedAgentsOnDocumentComment({
+      orgId,
+      documentId,
+      commentId,
+      replyId: id,
+      actorUserId: userId,
+      text,
+      blockId: thread.block_id,
+      anchorQuote: anchorMeta.anchorQuote,
+      anchorPosition: anchorMeta.anchorPosition,
+      mentionedUserIds: notices.mentioned,
+    });
+  }
   return { id };
 }
 
@@ -380,7 +418,7 @@ export async function replyToComment(userId: string, orgId: string, documentId: 
 export async function updateComment(userId: string, orgId: string, documentId: string, commentId: string,
   input: z.infer<typeof updateCommentSchema>): Promise<void> {
   const newText = input.body_json !== undefined ? bodyText(input.body_json) : null;
-  const notices = await db.transaction(async (tx) => {
+  const editResult = await db.transaction(async (tx) => {
     await requireRole(tx, userId, orgId, documentId, 'comment');
     const thread = await threadForWrite(tx, orgId, documentId, commentId);
     if (input.body_json !== undefined && thread.author_user_id !== userId) {
@@ -393,11 +431,27 @@ export async function updateComment(userId: string, orgId: string, documentId: s
       updated_at: new Date(),
     }).where(and(eq(documentComments.id, commentId), eq(documentComments.org_id, orgId)));
     // Fix round 1: an edited body tells the people it newly mentions (document_mention only, as creation does).
-    if (newText === null) return null;
-    return queueCommentNoticesInTx(tx, { orgId, actorId: userId, documentId, commentId, replyId: null, text: newText, previousText: thread.body_text },
+    if (newText === null) return { notices: null, blockId: thread.block_id, anchor: thread.anchor };
+    const notices = await queueCommentNoticesInTx(tx, { orgId, actorId: userId, documentId, commentId, replyId: null, text: newText, previousText: thread.body_text },
       `edit:${commentId}:${randomUUID()}`);
+    return { notices, blockId: thread.block_id, anchor: thread.anchor };
   });
-  await tryCommentNotices(notices);
+  await tryCommentNotices(editResult.notices);
+  if (newText !== null && editResult.notices?.mentioned.length) {
+    const anchorMeta = extractDocumentCommentAnchorMetadata(editResult.blockId, editResult.anchor);
+    await tryDispatchMentionedAgentsOnDocumentComment({
+      orgId,
+      documentId,
+      commentId,
+      replyId: null,
+      actorUserId: userId,
+      text: newText,
+      blockId: editResult.blockId ?? null,
+      anchorQuote: anchorMeta.anchorQuote,
+      anchorPosition: anchorMeta.anchorPosition,
+      mentionedUserIds: editResult.notices.mentioned,
+    });
+  }
 }
 
 /** Soft-deletes a thread: its author (who can still comment) or someone with full access. */
@@ -804,6 +858,17 @@ async function tryCommentNotices(job: CommentNoticeJob | null): Promise<void> {
     await deliverCommentNotices(job);
   } catch {
     console.error('[document-comments] a comment\'s notices are left to their queued job');
+  }
+}
+
+/** After the commit: dispatch Agent Channel events for any active agents mentioned in a human comment/reply. Never throws. */
+async function tryDispatchMentionedAgentsOnDocumentComment(
+  params: DispatchMentionedAgentsOnDocumentCommentParams,
+): Promise<void> {
+  try {
+    await dispatchMentionedAgentsOnDocumentComment(params);
+  } catch {
+    console.error('[document-comments] failed to dispatch mentioned agent channel events');
   }
 }
 

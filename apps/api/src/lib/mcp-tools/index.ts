@@ -48,8 +48,20 @@ import {
   recordActionAttempt,
   requestHumanApproval,
   pollPendingWork,
+  renewWorkLease,
+  cancelWorkLease,
   pingAlive,
 } from './cooperative.js';
+import {
+  upsertWorkRecordTool,
+  getWorkRecordTool,
+  WORK_RECORD_TOOL_SCHEMAS,
+} from '../agent-work-records.js';
+import {
+  requestExternalDecisionTool,
+  reportExternalOutcomeTool,
+  EXTERNAL_DECISION_TOOL_SCHEMAS,
+} from '../external-decisions.js';
 import {
   MODULE_MCP_READ_TOOLS,
   MODULE_MCP_TOOL_SCHEMAS,
@@ -147,6 +159,8 @@ export const READ_ONLY_TOOLS: Record<string, ToolHandler> = {
   // (they query pending work or bump a timestamp) so they live with the
   // always-available reads.
   poll_pending_work: pollPendingWork as ToolHandler,
+  renew_work_lease: renewWorkLease as ToolHandler,
+  cancel_work_lease: cancelWorkLease as ToolHandler,
   ping_alive: pingAlive as ToolHandler,
   fetch_unread: fetchUnread as ToolHandler,
   native_mentions_search: agentNativeMentionsSearch,
@@ -159,6 +173,7 @@ export const READ_ONLY_TOOLS: Record<string, ToolHandler> = {
   document_get: employeeDocumentGet as ToolHandler,
   sheet_read_range: employeeSheetReadRange as ToolHandler,
   drive_list: employeeDriveList as ToolHandler,
+  work_record_get: getWorkRecordTool as ToolHandler,
 };
 
 export const TOOL_ALIASES: Record<string, string> = {
@@ -197,6 +212,10 @@ const unguardedWriteTools: Record<string, ToolHandler> = {
   record_action_attempt: recordActionAttempt as ToolHandler,
   // Request for human approval — queues an agent_actions row.
   request_human_approval: requestHumanApproval as ToolHandler,
+  // Portable work records & voluntary 4-state external decisions.
+  work_record_upsert: upsertWorkRecordTool as ToolHandler,
+  request_external_decision: requestExternalDecisionTool as ToolHandler,
+  report_external_outcome: reportExternalOutcomeTool as ToolHandler,
 };
 
 // Validate before handlers can create pending approval records.
@@ -1239,6 +1258,38 @@ export const toolSchemas: ToolSchema[] = [
     },
   },
   {
+    name: 'renew_work_lease',
+    description:
+      'Extend an active fenced work lease previously claimed via `poll_pending_work` or Agent Channel v2.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...CALLER_SLUG_PROP,
+        event_id: { type: 'string', description: 'Channel event ID returned on the claimed work item.' },
+        claim_token: { type: 'string', description: 'Active claim token returned when the work item was claimed.' },
+        lease_ms: { type: 'number', minimum: 30000, maximum: 600000, description: 'Optional requested lease duration in milliseconds.' },
+      },
+      required: ['caller_employee_slug', 'event_id', 'claim_token'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'cancel_work_lease',
+    description:
+      'Cancel an active fenced work lease and clear its claim columns so no stale worker holds it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...CALLER_SLUG_PROP,
+        event_id: { type: 'string', description: 'Channel event ID returned on the claimed work item.' },
+        claim_token: { type: 'string', description: 'Active claim token returned when the work item was claimed.' },
+        reason: { type: 'string', description: 'Optional cancellation reason.' },
+      },
+      required: ['caller_employee_slug', 'event_id', 'claim_token'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'ping_alive',
     description:
       'Bump your heartbeat timestamp. Call periodically from an autonomous ' +
@@ -1249,6 +1300,8 @@ export const toolSchemas: ToolSchema[] = [
       required: ['caller_employee_slug'],
     },
   },
+  ...WORK_RECORD_TOOL_SCHEMAS,
+  ...EXTERNAL_DECISION_TOOL_SCHEMAS,
   ...APP_ACTION_OPERATION_NAMES.map((name): ToolSchema => {
     const inputSchema = APP_ACTION_OPERATION_JSON_SCHEMAS[name] as {
       type: string;

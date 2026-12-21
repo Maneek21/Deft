@@ -2644,7 +2644,10 @@ export function SpaceChat({
             initialDescription={createTaskMsg.description}
             sourceMessageId={createTaskMsg.messageId}
             onClose={() => setCreateTaskMsg(null)}
-            onCreated={() => { setCreateTaskMsg(null); say('Task created'); }}
+            onCreated={(result) => {
+              setCreateTaskMsg(null);
+              say(result?.agentDispatchNotice?.message || 'Task created');
+            }}
           />
         )}
 

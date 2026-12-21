@@ -1,8 +1,9 @@
-import { createHash } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, sql } from 'drizzle-orm';
-import { db } from '../../db.js';
+import { db, type DbTransaction } from '../../db.js';
 import { oauthAuditEvents } from '@deft/db/schema';
-import { textResult, type ToolResult } from '../types.js';
+import { errorResult, textResult, type ToolResult } from '../types.js';
 import { peopleViewer } from '../../people-visibility.js';
 import { type HumanToolContext } from './shared.js';
 
@@ -145,11 +146,17 @@ function fallbackDedupeSignature(toolName: string, args: Record<string, unknown>
   return createHash('sha256').update(`${toolName}:${stableJson(input)}`).digest('hex');
 }
 
+class ReservationLost extends Error {
+  constructor(readonly completed: ToolResult | null) {
+    super('Idempotency reservation superseded');
+  }
+}
+
 export async function withIdempotency(
   toolName: string,
   args: { idempotency_key?: unknown } & Record<string, unknown>,
   ctx: HumanToolContext,
-  execute: () => Promise<ToolResult>,
+  execute: (saveReceipt: (tx: DbTransaction, result: ToolResult) => Promise<void>) => Promise<ToolResult>,
   options: {
     bind?: string;
     store?: (result: ToolResult) => Promise<boolean>;
@@ -166,45 +173,92 @@ export async function withIdempotency(
   const fallbackSignature = idempotencyKey ? null : fallbackDedupeSignature(toolName, args);
 
   const clientId = ctx.client_id ?? `personal-token:${ctx.token_id ?? 'unknown'}`;
-  if (idempotencyKey || fallbackSignature) {
-    const [existing] = await db
-      .select({ metadata: oauthAuditEvents.metadata })
-      .from(oauthAuditEvents)
-      .where(and(
-        eq(oauthAuditEvents.org_id, ctx.org_id),
-        eq(oauthAuditEvents.user_id, ctx.user_id),
-        eq(oauthAuditEvents.client_id, clientId),
-        eq(oauthAuditEvents.event, 'mcp_idempotency_result'),
-        sql`${oauthAuditEvents.metadata}->>'tool_name' = ${toolName}`,
-        bind === null ? sql`true` : sql`${oauthAuditEvents.metadata}->>'bind' = ${bind}`,
-        idempotencyKey
-          ? sql`${oauthAuditEvents.metadata}->>'idempotency_key' = ${idempotencyKey}`
-          : sql`${oauthAuditEvents.metadata}->>'fallback_signature' = ${fallbackSignature} AND ${oauthAuditEvents.created_at} >= now() - interval '2 minutes'`,
-      ))
-      .orderBy(desc(oauthAuditEvents.created_at))
+  if (!idempotencyKey && !fallbackSignature) return execute(async () => {});
+
+  const principal = { org_id: ctx.org_id, user_id: ctx.user_id, client_id: clientId };
+  const metadata = {
+    tool_name: toolName,
+    idempotency_key: idempotencyKey,
+    fallback_signature: fallbackSignature,
+    fallback_window_seconds: fallbackSignature ? 120 : null,
+    grant_id: ctx.grant_id ?? null,
+    principal_kind: ctx.principal_kind ?? 'human',
+    ...(bind === null ? {} : { bind }),
+  };
+  const lockKey = JSON.stringify([ctx.org_id, ctx.user_id, clientId, toolName, bind, idempotencyKey, fallbackSignature]);
+  const token = randomUUID();
+  const deadline = Date.now() + 5_000;
+  const audit = oauthAuditEvents;
+  // A message transaction may have begun minutes ago. Use wall time both
+  // here and at commit, and retire stale tokens when replacing a reservation.
+  const recent = sql`${audit.created_at} >= clock_timestamp() - interval '2 minutes'`;
+  const sameRequest = and(
+    eq(audit.org_id, ctx.org_id), eq(audit.user_id, ctx.user_id), eq(audit.client_id, clientId),
+    sql`${audit.metadata}->>'tool_name' = ${toolName}`,
+    sql`${audit.metadata}->>'bind' IS NOT DISTINCT FROM ${bind}::text`,
+    idempotencyKey
+      ? sql`${audit.metadata}->>'idempotency_key' = ${idempotencyKey}`
+      : sql`${audit.metadata}->>'fallback_signature' = ${fallbackSignature}`,
+  );
+  async function lockedRequest(tx: DbTransaction) {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
+    const [row] = await tx.select({ id: audit.id, event: audit.event, metadata: audit.metadata, recent })
+      .from(audit)
+      .where(and(sameRequest, sql`(
+        (${audit.event} = 'mcp_idempotency_result' AND ${idempotencyKey ? sql`true` : recent})
+        OR ${audit.event} = 'mcp_idempotency_pending'
+      )`))
+      .orderBy(desc(sql`${audit.event} = 'mcp_idempotency_result'`), desc(audit.created_at))
       .limit(1);
-    const replay = storedToolResult(existing?.metadata?.result);
-    if (replay) return replayForViewer(options.replay ? await options.replay(replay) : replay, ctx);
+    return row;
+  }
+  const retry = () => errorResult('in_progress: Request still running. Retry with the same arguments.');
+  const replay = async (stored: ToolResult) =>
+    replayForViewer(options.replay ? await options.replay(stored) : stored, ctx);
+  for (;;) {
+    const reservation = await db.transaction(async tx => {
+      const existing = await lockedRequest(tx);
+      if (existing?.event === 'mcp_idempotency_result') return storedToolResult(existing.metadata.result) ?? 'pending';
+      if (existing?.recent) return 'pending';
+      if (existing) await tx.delete(audit).where(and(sameRequest, eq(audit.event, 'mcp_idempotency_pending')));
+      await tx.insert(audit).values({ ...principal, id: token, event: 'mcp_idempotency_pending', metadata });
+      return 'reserved';
+    });
+    if (reservation === 'reserved') break;
+    if (reservation !== 'pending') return replay(reservation);
+    if (Date.now() >= deadline) return retry();
+    await delay(50 + Math.random() * 75);
   }
 
-  const result = await execute();
-  if (!result.isError && (idempotencyKey || fallbackSignature) && (await options.store?.(result) ?? true)) {
-    await db.insert(oauthAuditEvents).values({
-      org_id: ctx.org_id,
-      user_id: ctx.user_id,
-      client_id: clientId,
-      event: 'mcp_idempotency_result',
-      metadata: {
-        tool_name: toolName,
-        idempotency_key: idempotencyKey ?? null,
-        fallback_signature: fallbackSignature,
-        fallback_window_seconds: fallbackSignature ? 120 : null,
-        grant_id: ctx.grant_id ?? null,
-        principal_kind: ctx.principal_kind ?? 'human',
-        ...(bind === null ? {} : { bind }),
-        result: options.storedAs ? options.storedAs(result) : result,
-      },
+  let saved = false;
+  const writeReceipt = async (writer: DbTransaction, result: ToolResult) => {
+    const existing = await lockedRequest(writer);
+    if (existing?.event === 'mcp_idempotency_result') {
+      throw new ReservationLost(storedToolResult(existing.metadata.result));
+    }
+    if (existing?.id !== token) throw new ReservationLost(null);
+    await writer.insert(audit).values({
+      ...principal, event: 'mcp_idempotency_result', created_at: sql`clock_timestamp()`,
+      metadata: { ...metadata, result: options.storedAs ? options.storedAs(result) : result },
     });
+    saved = true;
+  };
+  const save = async (writer: DbTransaction | null, result: ToolResult) => {
+    // The settlement check may need a pooled connection of its own.
+    if (saved || result.isError || (options.store && !await options.store(result))) return;
+    if (writer) await writeReceipt(writer, result);
+    else await db.transaction(tx => writeReceipt(tx, result));
+  };
+  try {
+    const result = await execute(save);
+    await save(null, result);
+    return result;
+  } catch (err) {
+    if (!(err instanceof ReservationLost)) throw err;
+    return err.completed ? replay(err.completed) : retry();
+  } finally {
+    await db.delete(audit).where(and(
+      eq(audit.org_id, ctx.org_id), eq(audit.id, token), eq(audit.event, 'mcp_idempotency_pending'),
+    ));
   }
-  return result;
 }

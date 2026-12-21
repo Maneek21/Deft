@@ -16,17 +16,37 @@ import { logId } from './log-metadata.js';
  * Best-effort: errors are logged, never thrown — a failed enqueue must
  * not roll back the task write.
  */
-import { and, eq } from 'drizzle-orm';
+import crypto from 'node:crypto';
+import { and, eq, inArray, ne } from 'drizzle-orm';
+import { extractNativeMentions, NativeMentionLimitError } from '@deft/shared';
 import { db } from './db.js';
-import { agentEmployees, projects, tasks, users } from '@deft/db/schema';
-import { isPostMessagesOnly } from './agent-posting-only.js';
-import { enqueue, QUEUE_NAMES } from './queues.js';
+import { agentEmployees, orgMembers, projects, tasks, users } from '@deft/db/schema';
+import { employeeNotPostingOnlyCondition, isPostMessagesOnly } from './agent-posting-only.js';
+import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
+import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
 import { publishAgentChannelEvent, type AgentChannelEventKind } from './agent-channel.js';
 import { employeeCanAccessProject } from './mcp-tools/employee-project-access.js';
+import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
+import { visibleTaskSql } from './task-visibility.js';
+import { parseMentions } from './mentions.js';
+import { removeLegacyMentionTokens } from './legacy-mention-tokens.js';
+import { normalizePlainAgentMentions } from './agent-mention-normalization.js';
+import { readAgentHandleAliases } from './mention-handle-routing.js';
+import { canActorInvokeEmployee } from './agent-access-policy.js';
+import { persistTaskAssignmentRevision } from './task-assignment-revision.js';
 
 export type AgentTaskDispatchResult =
   | { queued: true; employeeId: string }
-  | { queued: false; reason: 'not_agent' | 'posting_only' | 'project_not_allowed' | 'enqueue_failed' };
+  | {
+      queued: false;
+      reason:
+        | 'not_agent'
+        | 'posting_only'
+        | 'project_not_allowed'
+        | 'invoke_not_allowed'
+        | 'stale_assignee'
+        | 'enqueue_failed';
+    };
 
 export async function dispatchAgentEmployeeTask(params: {
   taskId: string;
@@ -35,8 +55,17 @@ export async function dispatchAgentEmployeeTask(params: {
   assignedBy: string;
   /** Same key, same assignment: a repeated dispatch enqueues nothing new. */
   dedupeKey?: string;
+  /** Distinguishes a new assignment to the same employee from a retry of an existing job. */
+  assignmentRevisionId?: string;
+  /** True when the caller already persisted `assignmentRevisionId` onto `tasks.metadata` in the same DB write. */
+  persistedRevision?: boolean;
+  /** Stable identifier for this task occurrence (defaults to taskId). */
+  occurrenceId?: string;
 }): Promise<AgentTaskDispatchResult> {
   const { taskId, orgId, assigneeUserId, assignedBy } = params;
+  const assignmentRevisionId = params.assignmentRevisionId?.trim()
+    || (params.dedupeKey?.trim() ? `dedupe:${params.dedupeKey.trim()}` : crypto.randomUUID());
+  const occurrenceId = params.occurrenceId?.trim() || taskId;
   try {
     const [assigneeUser] = await db
       .select({
@@ -48,40 +77,150 @@ export async function dispatchAgentEmployeeTask(params: {
       .limit(1);
 
     if (assigneeUser?.is_agent && assigneeUser?.agent_employee_id) {
+      const employeeId = assigneeUser.agent_employee_id;
       // A "Post messages only" employee gets no task work (lib/agent-posting-only.ts).
       const [employee] = await db
-        .select({ disabled_tools: agentEmployees.disabled_tools })
+        .select({
+          disabled_tools: agentEmployees.disabled_tools,
+          created_by: agentEmployees.created_by,
+          heartbeat_overrides: agentEmployees.heartbeat_overrides,
+          project_ids: agentEmployees.project_ids,
+        })
         .from(agentEmployees)
-        .where(and(eq(agentEmployees.id, assigneeUser.agent_employee_id), eq(agentEmployees.org_id, orgId)))
+        .where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgId)))
         .limit(1);
-      if (isPostMessagesOnly(employee?.disabled_tools)) return { queued: false, reason: 'posting_only' };
-      const [task] = await db
-        .select({ project_id: tasks.project_id })
-        .from(tasks)
-        .innerJoin(projects, and(
-          eq(projects.id, tasks.project_id),
-          eq(projects.org_id, tasks.org_id),
-        ))
-        .where(and(
-          eq(tasks.id, taskId),
-          eq(tasks.org_id, orgId),
-          eq(tasks.is_deleted, false),
-          eq(projects.is_deleted, false),
-        ))
-        .limit(1);
-      if (!task || !(await employeeCanAccessProject({
-        org_id: orgId,
-        employee_id: assigneeUser.agent_employee_id,
-      }, task.project_id))) {
-        return { queued: false, reason: 'project_not_allowed' };
+      if (!employee) return { queued: false, reason: 'not_agent' };
+      if (isPostMessagesOnly(employee.disabled_tools)) return { queued: false, reason: 'posting_only' };
+      const actorUserId = assignedBy?.trim();
+      if (!actorUserId || !(await canActorInvokeEmployee(orgId, employee, actorUserId))) {
+        return { queued: false, reason: 'invoke_not_allowed' };
       }
-      await enqueue(QUEUE_NAMES.AGENT_JOBS, 'agent-employee-task', {
+
+      if (params.persistedRevision) {
+        const [task] = await db
+          .select({
+            project_id: tasks.project_id,
+            assignee_id: tasks.assignee_id,
+            status: tasks.status,
+          })
+          .from(tasks)
+          .innerJoin(projects, and(
+            eq(projects.id, tasks.project_id),
+            eq(projects.org_id, tasks.org_id),
+          ))
+          .where(and(
+            eq(tasks.id, taskId),
+            eq(tasks.org_id, orgId),
+            eq(tasks.is_deleted, false),
+            eq(projects.is_deleted, false),
+          ))
+          .limit(1);
+        if (!task || !(await employeeCanAccessProject({
+          org_id: orgId,
+          employee_id: employeeId,
+        }, task.project_id))) {
+          return { queued: false, reason: 'project_not_allowed' };
+        }
+        if (
+          (task.assignee_id !== undefined && task.assignee_id !== assigneeUserId)
+          || task.status === 'done'
+          || task.status === 'cancelled'
+        ) {
+          return { queued: false, reason: 'stale_assignee' };
+        }
+        await enqueue(QUEUE_NAMES.AGENT_JOBS, 'agent-employee-task', {
+          taskId,
+          orgId,
+          employeeId,
+          assignedBy,
+          assignmentRevisionId,
+          occurrenceId,
+        }, params.dedupeKey ? { dedupeKey: params.dedupeKey } : undefined);
+        return { queued: true, employeeId };
+      }
+
+      // Lock the task row, verify it still belongs to `assigneeUserId`, write
+      // the replacement revision, and insert the queue job inside ONE atomic
+      // transaction so:
+      //  - The job and its new revision become visible together (no worker can
+      //    pick up the job and see the previous revision).
+      //  - A failed queue insert rolls back the revision update, preserving
+      //    any prior waiting assignment.
+      //  - An intervening reassignment or completion aborts cleanly without
+      //    overwriting the newer owner's revision.
+      const runTransactionalDispatch = async (
+        tx: Pick<typeof db, 'select' | 'update'> & { execute?: QueueExecutor['execute'] },
+      ): Promise<AgentTaskDispatchResult> => {
+        const taskQuery = tx
+          .select({
+            project_id: tasks.project_id,
+            assignee_id: tasks.assignee_id,
+            status: tasks.status,
+          })
+          .from(tasks)
+          .innerJoin(projects, and(
+            eq(projects.id, tasks.project_id),
+            eq(projects.org_id, tasks.org_id),
+          ))
+          .where(and(
+            eq(tasks.id, taskId),
+            eq(tasks.org_id, orgId),
+            eq(tasks.is_deleted, false),
+            eq(projects.is_deleted, false),
+          ))
+          .limit(1);
+        const [task] = typeof (taskQuery as { for?: unknown }).for === 'function'
+          ? await (taskQuery as { for: (strength: 'update', config?: { of: typeof tasks }) => Promise<Array<{ project_id: string; assignee_id?: string | null; status?: string }>> }).for('update', { of: tasks })
+          : await taskQuery;
+        if (!task || !(await employeeCanAccessProject({
+          org_id: orgId,
+          employee_id: employeeId,
+        }, task.project_id, tx))) {
+          return { queued: false, reason: 'project_not_allowed' };
+        }
+        if (
+          (task.assignee_id !== undefined && task.assignee_id !== assigneeUserId)
+          || task.status === 'done'
+          || task.status === 'cancelled'
+        ) {
+          return { queued: false, reason: 'stale_assignee' };
+        }
+        await persistTaskAssignmentRevision({
+          taskId,
+          orgId,
+          assignmentRevisionId,
+          executor: tx,
+        });
+        await enqueue(QUEUE_NAMES.AGENT_JOBS, 'agent-employee-task', {
+          taskId,
+          orgId,
+          employeeId,
+          assignedBy,
+          assignmentRevisionId,
+          occurrenceId,
+        }, {
+          ...(params.dedupeKey ? { dedupeKey: params.dedupeKey } : {}),
+          ...(typeof tx.execute === 'function' ? { executor: tx as QueueExecutor } : {}),
+        });
+        return { queued: true, employeeId };
+      };
+
+      if (typeof (db as { transaction?: unknown }).transaction === 'function') {
+        return await db.transaction(async (tx) => runTransactionalDispatch(tx));
+      }
+      return await runTransactionalDispatch(db);
+    }
+    // Non-agent assignment called directly without a pre-committed revision:
+    // advance the task revision ONLY if the task is still assigned to this user,
+    // so a delayed creation callback for a human owner can never overwrite a
+    // newer agent assignment's revision.
+    if (!params.persistedRevision) {
+      await persistTaskAssignmentRevision({
         taskId,
         orgId,
-        employeeId: assigneeUser.agent_employee_id,
-        assignedBy,
-      }, params.dedupeKey ? { dedupeKey: params.dedupeKey } : undefined);
-      return { queued: true, employeeId: assigneeUser.agent_employee_id };
+        assignmentRevisionId,
+        expectedAssigneeUserId: assigneeUserId,
+      });
     }
     return { queued: false, reason: 'not_agent' };
   } catch (err) {
@@ -101,6 +240,297 @@ export type AgentChannelTaskSnapshot = {
   assignee_id: string | null;
 };
 
+function containsId(
+  ids: readonly string[] | ReadonlySet<string> | undefined,
+  target: string,
+): boolean {
+  if (!ids) return false;
+  return ids instanceof Set ? ids.has(target) : (ids as readonly string[]).includes(target);
+}
+
+/**
+ * Extract explicitly mentioned user IDs from a task comment across structured
+ * `<@userId|Label>` markers, TipTap mention chips, native mention tokens/atoms,
+ * plain `@slug` / one-token `@name` BYOA handles, and optional caller-resolved IDs.
+ */
+export async function extractMentionedAgentUserIds(params: {
+  orgId: string;
+  content: string;
+  actorUserId?: string | null;
+  extraUserIds?: readonly string[];
+}): Promise<string[]> {
+  const userIds = new Set<string>(params.extraUserIds ?? []);
+  const content = params.content ?? '';
+  if (!content) {
+    if (params.actorUserId) userIds.delete(params.actorUserId);
+    return Array.from(userIds);
+  }
+
+  for (const id of parseMentions(content).userIds) {
+    userIds.add(id);
+  }
+  try {
+    for (const ref of extractNativeMentions(content)) {
+      if (ref.resource_type === 'person') userIds.add(ref.resource_id);
+    }
+  } catch (err) {
+    if (!(err instanceof NativeMentionLimitError)) throw err;
+  }
+
+  const plainMentionScan = removeLegacyMentionTokens(content);
+  if (/(^|[^a-z0-9_])@[a-z0-9_-]/i.test(plainMentionScan)) {
+    try {
+      const agentIdentities = await db
+        .select({
+          userId: agentEmployees.user_id,
+          name: agentEmployees.name,
+          slug: agentEmployees.slug,
+          heartbeatOverrides: agentEmployees.heartbeat_overrides,
+        })
+        .from(agentEmployees)
+        .where(and(
+          eq(agentEmployees.org_id, params.orgId),
+          eq(agentEmployees.is_active, true),
+          eq(agentEmployees.is_deleted, false),
+          ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND),
+          employeeNotPostingOnlyCondition(),
+        ));
+      if (agentIdentities.length > 0) {
+        const humanNames = await db
+          .select({ name: users.name })
+          .from(orgMembers)
+          .innerJoin(users, eq(users.id, orgMembers.user_id))
+          .where(and(
+            eq(orgMembers.org_id, params.orgId),
+            eq(orgMembers.is_active, true),
+            eq(users.kind, 'human'),
+          ));
+        const activeEmployees = agentIdentities.flatMap((agent) => (
+          agent.userId
+            ? [{
+                userId: agent.userId,
+                name: agent.name,
+                slug: agent.slug,
+                handleAliases: readAgentHandleAliases(agent.heartbeatOverrides),
+              }]
+            : []
+        ));
+        const plainResolution = normalizePlainAgentMentions(
+          plainMentionScan,
+          activeEmployees,
+          humanNames.map((human) => human.name),
+        );
+        for (const id of plainResolution.resolvedUserIds) {
+          userIds.add(id);
+        }
+      }
+    } catch (err) {
+      console.error('[dispatch-agent-task] failed to resolve plain agent mentions:');
+    }
+  }
+
+  if (params.actorUserId) userIds.delete(params.actorUserId);
+  if (params.actorUserId && userIds.size > 0) {
+    try {
+      const visible = await visiblePersonIds(await peopleViewer(params.orgId, params.actorUserId));
+      for (const id of Array.from(userIds)) {
+        if (!canSeePerson(visible, id)) userIds.delete(id);
+      }
+    } catch {
+      // Fail closed if actor people-visibility cannot be verified.
+      return [];
+    }
+  }
+  return Array.from(userIds);
+}
+
+export type PublishTaskCommentMentionsParams = {
+  orgId: string;
+  task: AgentChannelTaskSnapshot;
+  commentId: string;
+  content: string;
+  mentionedUserIds: readonly string[];
+  actorUserId: string;
+  projectPrefix?: string | null;
+  extraPayload?: Record<string, unknown>;
+  /** When true, skip `task.assignee_id` (e.g. if assignee notification already ran). */
+  skipAssignee?: boolean;
+};
+
+export type PublishTaskCommentMentionsResult = {
+  publishedEmployeeIds: string[];
+  publishedUserIds: string[];
+};
+
+/**
+ * Publish `task.commented` channel events to explicitly mentioned active,
+ * non-deleted, non-posting-only BYOA agent employees who have both live
+ * project access and task visibility, without mutating `tasks.assignee_id`.
+ *
+ * Uses the same deterministic `task.commented:comment:${commentId}:employee:${employee.id}`
+ * idempotency key family as `publishTaskChannelEventForAssignee` and returns
+ * the notified employee/user IDs so assignee follow-up dispatch never duplicates.
+ */
+export async function publishTaskCommentMentionsForEmployees(
+  params: PublishTaskCommentMentionsParams,
+): Promise<PublishTaskCommentMentionsResult> {
+  const publishedEmployeeIds: string[] = [];
+  const publishedUserIds: string[] = [];
+
+  const candidateUserIds = [...new Set(
+    params.mentionedUserIds
+      .map((id) => id.trim())
+      .filter((id) => (
+        id.length > 0
+        && id !== params.actorUserId
+        && (!params.skipAssignee || id !== params.task.assignee_id)
+      )),
+  )];
+  if (candidateUserIds.length === 0) {
+    return { publishedEmployeeIds, publishedUserIds };
+  }
+
+  let visibleCandidateUserIds: string[];
+  try {
+    const visible = await visiblePersonIds(await peopleViewer(params.orgId, params.actorUserId));
+    visibleCandidateUserIds = candidateUserIds.filter((id) => canSeePerson(visible, id));
+  } catch {
+    // Fail closed if actor people-visibility cannot be verified.
+    return { publishedEmployeeIds, publishedUserIds };
+  }
+  if (visibleCandidateUserIds.length === 0) {
+    return { publishedEmployeeIds, publishedUserIds };
+  }
+
+  try {
+    const [activeTask] = await db
+      .select({ project_prefix: projects.prefix })
+      .from(tasks)
+      .innerJoin(projects, and(
+        eq(projects.id, tasks.project_id),
+        eq(projects.org_id, tasks.org_id),
+      ))
+      .where(and(
+        eq(tasks.id, params.task.id),
+        eq(tasks.org_id, params.orgId),
+        eq(tasks.project_id, params.task.project_id),
+        eq(tasks.is_deleted, false),
+        eq(projects.is_deleted, false),
+      ))
+      .limit(1);
+    if (!activeTask) {
+      return { publishedEmployeeIds, publishedUserIds };
+    }
+
+    const matchedEmployees = await db
+      .select({
+        id: agentEmployees.id,
+        user_id: agentEmployees.user_id,
+        is_active: agentEmployees.is_active,
+        is_deleted: agentEmployees.is_deleted,
+        runtime_kind: agentEmployees.runtime_kind,
+        disabled_tools: agentEmployees.disabled_tools,
+        created_by: agentEmployees.created_by,
+        heartbeat_overrides: agentEmployees.heartbeat_overrides,
+        project_ids: agentEmployees.project_ids,
+      })
+      .from(agentEmployees)
+      .where(and(
+        eq(agentEmployees.org_id, params.orgId),
+        inArray(agentEmployees.user_id, visibleCandidateUserIds),
+        eq(agentEmployees.is_active, true),
+        eq(agentEmployees.is_deleted, false),
+        ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND),
+        employeeNotPostingOnlyCondition(),
+      ));
+
+    const eligibleEmployees = matchedEmployees.filter((employee) => (
+      employee.user_id !== params.actorUserId
+      && employee.is_active !== false
+      && employee.is_deleted !== true
+      && employee.runtime_kind !== DEFTY_SYSTEM_RUNTIME_KIND
+      && !isPostMessagesOnly(employee.disabled_tools)
+      && (!params.skipAssignee || employee.user_id !== params.task.assignee_id)
+    ));
+    if (eligibleEmployees.length === 0) {
+      return { publishedEmployeeIds, publishedUserIds };
+    }
+
+    const prefix = params.projectPrefix === undefined
+      ? activeTask.project_prefix
+      : params.projectPrefix;
+    const [actor] = await db
+      .select({ name: users.name })
+      .from(users)
+      .where(eq(users.id, params.actorUserId))
+      .limit(1);
+
+    for (const employee of eligibleEmployees) {
+      try {
+        if (!(await canActorInvokeEmployee(params.orgId, employee, params.actorUserId))) {
+          continue;
+        }
+        const canAccessProject = await employeeCanAccessProject({
+          org_id: params.orgId,
+          employee_id: employee.id,
+        }, params.task.project_id);
+        if (!canAccessProject) continue;
+
+        const [visibleTask] = await db
+          .select({ id: tasks.id })
+          .from(tasks)
+          .where(and(
+            eq(tasks.id, params.task.id),
+            eq(tasks.org_id, params.orgId),
+            eq(tasks.project_id, params.task.project_id),
+            eq(tasks.is_deleted, false),
+            visibleTaskSql(employee.user_id),
+          ))
+          .limit(1);
+        if (!visibleTask) continue;
+
+        const result = await publishAgentChannelEvent({
+          orgId: params.orgId,
+          employeeId: employee.id,
+          kind: 'task.commented',
+          sourceKind: 'task',
+          sourceId: params.task.id,
+          actorUserId: params.actorUserId,
+          idempotencyKey: `task.commented:comment:${params.commentId}:employee:${employee.id}`,
+          payload: {
+            task_id: params.task.id,
+            task_key: prefix ? `${prefix}-${params.task.number}` : null,
+            project_id: params.task.project_id,
+            title: params.task.title,
+            description: params.task.description ?? null,
+            status: params.task.status,
+            priority: params.task.priority,
+            assignee_user_id: params.task.assignee_id,
+            actor_user_id: params.actorUserId,
+            actor_name: actor?.name ?? null,
+            ...params.extraPayload,
+            comment_id: params.commentId,
+            content: params.content,
+            mentioned_explicitly: true,
+            is_assignee: employee.user_id === params.task.assignee_id,
+            preserve_assignee: true,
+          },
+        });
+        if (result?.event) {
+          publishedEmployeeIds.push(employee.id);
+          publishedUserIds.push(employee.user_id);
+        }
+      } catch (err) {
+        console.error(`[dispatch-agent-task] failed to publish comment mention for ${logId(params.task.id)}:`);
+      }
+    }
+  } catch (err) {
+    console.error(`[dispatch-agent-task] failed to publish comment mentions for ${logId(params.task.id)}:`);
+  }
+
+  return { publishedEmployeeIds, publishedUserIds };
+}
+
 /** Publish follow-up task activity through the same durable channel as REST writes. */
 export async function publishTaskChannelEventForAssignee(params: {
   orgId: string;
@@ -110,8 +540,15 @@ export async function publishTaskChannelEventForAssignee(params: {
   idempotencyKey: string;
   projectPrefix?: string | null;
   payload: Record<string, unknown>;
+  /** Skip publishing if the assignee employee was already notified (e.g. via explicit comment mention). */
+  skipEmployeeIds?: readonly string[] | ReadonlySet<string>;
+  /** Skip publishing if the assignee user was already notified (e.g. via explicit comment mention). */
+  skipUserIds?: readonly string[] | ReadonlySet<string>;
 }): Promise<void> {
-  if (!params.task.assignee_id || params.task.assignee_id === params.actorUserId) return;
+  const actorUserId = params.actorUserId?.trim();
+  if (!actorUserId) return;
+  if (!params.task.assignee_id || params.task.assignee_id === actorUserId) return;
+  if (containsId(params.skipUserIds, params.task.assignee_id)) return;
 
   try {
     const [activeTask] = await db
@@ -132,16 +569,42 @@ export async function publishTaskChannelEventForAssignee(params: {
     if (!activeTask) return;
 
     const [employee] = await db
-      .select({ id: agentEmployees.id, user_id: agentEmployees.user_id })
+      .select({
+        id: agentEmployees.id,
+        user_id: agentEmployees.user_id,
+        is_active: agentEmployees.is_active,
+        is_deleted: agentEmployees.is_deleted,
+        runtime_kind: agentEmployees.runtime_kind,
+        disabled_tools: agentEmployees.disabled_tools,
+        created_by: agentEmployees.created_by,
+        heartbeat_overrides: agentEmployees.heartbeat_overrides,
+        project_ids: agentEmployees.project_ids,
+      })
       .from(agentEmployees)
       .where(and(
         eq(agentEmployees.org_id, params.orgId),
         eq(agentEmployees.user_id, params.task.assignee_id),
         eq(agentEmployees.is_active, true),
         eq(agentEmployees.is_deleted, false),
+        ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND),
+        employeeNotPostingOnlyCondition(),
       ))
       .limit(1);
-    if (!employee || employee.user_id === params.actorUserId) return;
+    if (
+      !employee
+      || employee.user_id === actorUserId
+      || employee.is_active === false
+      || employee.is_deleted === true
+      || employee.runtime_kind === DEFTY_SYSTEM_RUNTIME_KIND
+      || isPostMessagesOnly(employee.disabled_tools)
+      || containsId(params.skipEmployeeIds, employee.id)
+    ) {
+      return;
+    }
+
+    if (!(await canActorInvokeEmployee(params.orgId, employee, actorUserId))) {
+      return;
+    }
 
     const prefix = params.projectPrefix === undefined
       ? activeTask.project_prefix
@@ -149,7 +612,7 @@ export async function publishTaskChannelEventForAssignee(params: {
     const [actor] = await db
       .select({ name: users.name })
       .from(users)
-      .where(eq(users.id, params.actorUserId))
+      .where(eq(users.id, actorUserId))
       .limit(1);
 
     await publishAgentChannelEvent({
@@ -158,7 +621,7 @@ export async function publishTaskChannelEventForAssignee(params: {
       kind: params.kind,
       sourceKind: 'task',
       sourceId: params.task.id,
-      actorUserId: params.actorUserId,
+      actorUserId,
       idempotencyKey: `${params.kind}:${params.idempotencyKey}:employee:${employee.id}`,
       payload: {
         task_id: params.task.id,
@@ -169,7 +632,7 @@ export async function publishTaskChannelEventForAssignee(params: {
         status: params.task.status,
         priority: params.task.priority,
         assignee_user_id: params.task.assignee_id,
-        actor_user_id: params.actorUserId,
+        actor_user_id: actorUserId,
         actor_name: actor?.name ?? null,
         ...params.payload,
       },

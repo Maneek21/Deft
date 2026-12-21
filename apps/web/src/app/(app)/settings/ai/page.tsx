@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { ModelRouteSchema, type ModelRoute } from '@deft/shared';
 import { api } from '@/lib/api';
 import { loadAiConfig } from '@/lib/ai-config-load';
@@ -171,6 +172,21 @@ export default function AISettingsPage() {
             Bring your own provider. Deft can use {cfg.hosted ? 'Anthropic, OpenAI or OpenRouter keys' : 'managed keys or local Ollama'}, and the core workspace keeps
             working when no AI provider is configured. Keys are encrypted at rest and only used for this workspace.
           </p>
+          <div
+            data-defty-ai-scope-callout=""
+            className="deft-soft-card mt-3 p-3.5 text-sm leading-relaxed"
+            style={{ color: 'var(--foreground-secondary)' }}
+          >
+            Settings here configure Defty (<span className="font-mono">@defty</span>) using your workspace provider key. To use your own Claude or ChatGPT subscription with Deft, connect it under{' '}
+            <Link href="/settings/mcp-access" className="underline font-medium" style={{ color: 'var(--accent)' }}>
+              Personal AI connections (MCP)
+            </Link>
+            , or put a real Claude Code / Codex runtime on call under{' '}
+            <Link href="/settings/agent-employees" className="underline font-medium" style={{ color: 'var(--accent)' }}>
+              Connected agents
+            </Link>
+            .
+          </div>
           {!cfg.has_provider && (
             <div
               className="mt-3 rounded-xl bg-[var(--status-review-bg)] p-3 text-sm leading-relaxed text-[var(--on-surface)]"
@@ -218,7 +234,12 @@ export default function AISettingsPage() {
 
         <SettingsSectionNav
           label="AI configuration sections"
-          sections={[{ id: 'providers', label: 'Providers' }, { id: 'models', label: 'Model routing' }, { id: 'search', label: 'Search' }, { id: 'voice', label: 'Voice' }]}
+          sections={[
+            { id: 'providers', label: 'Providers' },
+            { id: 'models', label: 'Model routing' },
+            { id: 'search', label: 'Search' },
+            { id: 'voice', label: 'Voice' },
+          ]}
           value={section}
           onChange={setSection}
         />

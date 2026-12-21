@@ -6,7 +6,7 @@
  *
  * message_post (write) is Phase 4 and gated by trust level.
  */
-import { and, eq, asc, or, desc, sql } from 'drizzle-orm';
+import { and, eq, asc, or, desc, inArray, isNull, ne, notInArray, sql } from 'drizzle-orm';
 import { actionPlanRoomsReadableSql } from '../plan-room-access.js';
 import { db } from '../db.js';
 import { messages, users, spaces, spaceMembers, agentEmployees, agentActions } from '@deft/db/schema';
@@ -16,8 +16,14 @@ import { errorResult, textResult } from './types.js';
 import { manifestsByMessageId } from '../attachment-manifests.js';
 import { boundMentionAttention } from './mention-attention.js';
 import { currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
+import { currentPendingTaskAssignmentActionSql } from '../task-assignment-revision.js';
 import { documentTextParamsForViewer } from '../document-draft-params.js';
 import { roomReadMarker } from '../room-read-marker.js';
+import {
+  filterUnclaimedChannelWork,
+  claimManualPendingActions,
+  loadActiveLeasedWorkRefs,
+} from '../agent-work-lease.js';
 
 /**
  * Phase 12 review fix: before returning any thread content, verify the
@@ -183,9 +189,49 @@ export async function fetchUnread(
     }
 
     const shadowUserId = emp.user_id;
+    const leased = await loadActiveLeasedWorkRefs(ctx.org_id, ctx.employee_id, new Date(), true);
+    const excludedMessageIds = [
+      ...new Set([...leased.messageIds, ...leased.eventIds, ...leased.actionIds]),
+    ];
+
+    const unreadBaseWhere = and(
+      eq(messages.org_id, ctx.org_id),
+      eq(messages.is_deleted, false),
+      ne(messages.user_id, shadowUserId),
+      // A cancelled mention must not come back through the unread message list.
+      sql`NOT EXISTS (
+        SELECT 1 FROM agent_channel_events cancelled
+        WHERE cancelled.org_id = ${messages.org_id} AND cancelled.agent_employee_id = ${ctx.employee_id}
+          AND cancelled.source_kind = 'message' AND cancelled.source_id = ${messages.id}
+          AND cancelled.kind = 'message.created' AND cancelled.status = 'cancelled'
+      )`,
+      // Newer than the read marker, compared in SQL at full precision: a
+      // marker can be the exact time of the message read up to.
+      sql`${messages.created_at} > ${roomReadMarker(shadowUserId)}`,
+      ...(args.space_id ? [eq(messages.space_id, args.space_id)] : []),
+    );
+
+    let sqlSkippedUnreadLeases = 0;
+    if (excludedMessageIds.length > 0) {
+      const [skippedMsgRow] = await db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(messages)
+        .innerJoin(
+          spaceMembers,
+          and(
+            eq(spaceMembers.space_id, messages.space_id),
+            eq(spaceMembers.user_id, shadowUserId),
+          ),
+        )
+        .innerJoin(spaces, eq(spaces.id, messages.space_id))
+        .innerJoin(users, eq(users.id, messages.user_id))
+        .where(and(unreadBaseWhere, inArray(messages.id, excludedMessageIds)));
+      sqlSkippedUnreadLeases = Number(skippedMsgRow?.count ?? 0);
+    }
 
     // Unread chat messages (spaces the shadow user is a member of, newer than
-    // last_read_at, excluding the caller's own posts).
+    // last_read_at, excluding the caller's own posts and actively leased messages
+    // BEFORE pagination limit so older unread work is never hidden).
     const unreadRows = await db
       .select({
         id: messages.id,
@@ -208,25 +254,27 @@ export async function fetchUnread(
       .innerJoin(spaces, eq(spaces.id, messages.space_id))
       .innerJoin(users, eq(users.id, messages.user_id))
       .where(
-        and(
-          eq(messages.org_id, ctx.org_id),
-          eq(messages.is_deleted, false),
-          // Newer than the read marker, compared in SQL at full precision: a
-          // marker can be the exact time of the message read up to.
-          sql`${messages.created_at} > ${roomReadMarker(shadowUserId)}`,
-          ...(args.space_id ? [eq(messages.space_id, args.space_id)] : []),
-        ),
+        excludedMessageIds.length > 0
+          ? and(unreadBaseWhere, notInArray(messages.id, excludedMessageIds))
+          : unreadBaseWhere,
       )
       .orderBy(desc(messages.created_at))
       .limit(limit);
 
-    // Exclude the caller's own shadow-user posts.
+    // Exclude the caller's own shadow-user posts and any messages currently
+    // claimed by an active Agent Channel v2 lease (defense-in-depth).
     const visibleUnreadRows = unreadRows.filter((r) => r.user_id !== shadowUserId);
+    const unclaimedUnreadRows = filterUnclaimedChannelWork(
+      visibleUnreadRows,
+      leased.eventIds,
+      leased.actionIds,
+      leased.messageIds,
+    );
     const attachmentsByMessage = await manifestsByMessageId({
-      messageIds: visibleUnreadRows.map((row) => row.id),
+      messageIds: unclaimedUnreadRows.map((row) => row.id),
       orgId: ctx.org_id,
     });
-    const unreadMessages = visibleUnreadRows.map((r) => ({
+    const unreadMessages = unclaimedUnreadRows.map((r) => ({
         id: r.id,
         space_id: r.space_id,
         user_id: r.user_id,
@@ -239,11 +287,54 @@ export async function fetchUnread(
         attachments: attachmentsByMessage.get(r.id) ?? [],
       }));
 
-    // Pending agent_actions for the calling employee.
+    // Pending agent_actions for the calling employee (excluding actively leased
+    // actions BEFORE pagination limit so older pending work is never hidden).
+    const leasedActionIds = [...leased.actionIds];
+    const leasedEventIds = [...leased.eventIds];
+    const leasedMessageIds = [...leased.messageIds];
+
+    const actionBaseWhere = and(
+      eq(agentActions.org_id, ctx.org_id),
+      eq(agentActions.agent_employee_id, ctx.employee_id),
+      eq(agentActions.approval_status, 'pending'),
+      currentAgentActionSourceAuthoritySql(),
+      currentPendingTaskAssignmentActionSql(),
+      // A step of a plan whose creator lost one of its rooms is not
+      // offered (DFX3), as a person no longer sees it.
+      actionPlanRoomsReadableSql(),
+    );
+
+    const actionLeaseExclusionConditions = [
+      ...(leasedActionIds.length > 0 ? [notInArray(agentActions.id, leasedActionIds)] : []),
+      ...(leasedEventIds.length > 0
+        ? [or(isNull(agentActions.channel_event_id), notInArray(agentActions.channel_event_id, leasedEventIds))]
+        : []),
+      ...(leasedMessageIds.length > 0
+        ? [or(isNull(agentActions.message_id), notInArray(agentActions.message_id, leasedMessageIds))]
+        : []),
+    ];
+
+    const actionLeaseMatchConditions = [
+      ...(leasedActionIds.length > 0 ? [inArray(agentActions.id, leasedActionIds)] : []),
+      ...(leasedEventIds.length > 0 ? [inArray(agentActions.channel_event_id, leasedEventIds)] : []),
+      ...(leasedMessageIds.length > 0 ? [inArray(agentActions.message_id, leasedMessageIds)] : []),
+    ];
+
+    let sqlSkippedActionLeases = 0;
+    if (actionLeaseMatchConditions.length > 0) {
+      const [skippedActionRow] = await db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(agentActions)
+        .where(and(actionBaseWhere, or(...actionLeaseMatchConditions)));
+      sqlSkippedActionLeases = Number(skippedActionRow?.count ?? 0);
+    }
+
     const actionRows = await db
       .select({
         id: agentActions.id,
         user_id: agentActions.user_id,
+        channel_event_id: agentActions.channel_event_id,
+        message_id: agentActions.message_id,
         action: agentActions.action,
         params: agentActions.params,
         approval_tier: agentActions.approval_tier,
@@ -251,29 +342,42 @@ export async function fetchUnread(
       })
       .from(agentActions)
       .where(
-        and(
-          eq(agentActions.org_id, ctx.org_id),
-          eq(agentActions.agent_employee_id, ctx.employee_id),
-          eq(agentActions.approval_status, 'pending'),
-          currentAgentActionSourceAuthoritySql(),
-          // A step of a plan whose creator lost one of its rooms is not
-          // offered (DFX3), as a person no longer sees it.
-          actionPlanRoomsReadableSql(),
-        ),
+        actionLeaseExclusionConditions.length > 0
+          ? and(actionBaseWhere, ...actionLeaseExclusionConditions)
+          : actionBaseWhere,
       )
       .orderBy(desc(agentActions.created_at))
       .limit(25);
 
+    const unclaimedActionRows = filterUnclaimedChannelWork(
+      actionRows,
+      leased.eventIds,
+      leased.actionIds,
+      leased.messageIds,
+    );
+    const { page, skipped, skippedMessages } = await claimManualPendingActions(unclaimedActionRows, ctx, 25);
+    const skippedActiveLeases =
+      skipped + sqlSkippedUnreadLeases
+      + sqlSkippedActionLeases
+      + (visibleUnreadRows.length - unclaimedUnreadRows.length)
+      + (actionRows.length - unclaimedActionRows.length);
+
     return textResult({
-      unread_messages: unreadMessages,
+      unread_messages: unreadMessages.filter(row => !skippedMessages.has(row.id)),
       // M7 fix round 5: a draft's text reaches only its requester. The
       // employee reads as its own user, so it sees the text of its own
       // drafts only; a person's draft is "Document draft, N bytes".
-      pending_actions: actionRows.map((row) => {
-        const { user_id: _requester, ...shown } = documentTextParamsForViewer(row, shadowUserId);
-        return shown;
+      pending_actions: page.map((row) => {
+        const {
+          user_id: _requester,
+          channel_event_id: channelEventId,
+          message_id: _messageId,
+          ...shown
+        } = documentTextParamsForViewer(row, shadowUserId);
+        return row.claim_token && channelEventId ? { ...shown, channel_event_id: channelEventId } : shown;
       }),
       mention_attention: await boundMentionAttention(ctx),
+      skipped_active_leases: skippedActiveLeases,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

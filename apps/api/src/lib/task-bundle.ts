@@ -6,6 +6,10 @@ import { reserveTaskNumberRange } from './task-numbering.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { currentAgentChannelEventAuthoritySql } from './agent-channel-authority.js';
 import { isTaskPriority, taskPriorityError, type TaskPriority } from './task-priority.js';
+import {
+  readTaskAssignmentRevisionId,
+  withTaskAssignmentRevision,
+} from './task-assignment-revision.js';
 
 const MAX_SUBTASKS_PER_DRAFT = 20;
 
@@ -38,6 +42,7 @@ export type CreatedTaskSummary = {
   source_message_id: string | null;
   created_at: Date;
   parent_task_id: string | null;
+  assignment_revision_id?: string | null;
 };
 
 export type TaskBundleCreateParams = {
@@ -217,6 +222,7 @@ export async function createTaskBundle(params: TaskBundleCreateParams): Promise<
       executor: tx as any,
     });
 
+    const parentAssignmentRevisionId = params.assigneeId ? globalThis.crypto.randomUUID() : null;
     const [parent] = await tx
       .insert(tasks)
       .values({
@@ -233,6 +239,9 @@ export async function createTaskBundle(params: TaskBundleCreateParams): Promise<
         start_date: normalizeDate(params.startDate),
         estimation: normalizeOptionalString(params.estimation),
         source_message_id: params.sourceMessageId ?? null,
+        ...(parentAssignmentRevisionId
+          ? { metadata: withTaskAssignmentRevision(null, parentAssignmentRevisionId) }
+          : {}),
       })
       .returning();
 
@@ -241,6 +250,7 @@ export async function createTaskBundle(params: TaskBundleCreateParams): Promise<
     const childRows: Array<typeof tasks.$inferSelect> = [];
     for (let index = 0; index < subtasks.length; index += 1) {
       const subtask = subtasks[index]!;
+      const childAssignmentRevisionId = subtask.assigneeId ? globalThis.crypto.randomUUID() : null;
       const [child] = await tx
         .insert(tasks)
         .values({
@@ -258,6 +268,9 @@ export async function createTaskBundle(params: TaskBundleCreateParams): Promise<
           start_date: subtask.startDate,
           estimation: subtask.estimation,
           source_message_id: params.sourceMessageId ?? null,
+          ...(childAssignmentRevisionId
+            ? { metadata: withTaskAssignmentRevision(null, childAssignmentRevisionId) }
+            : {}),
         })
         .returning();
       if (child) childRows.push(child);
@@ -478,6 +491,9 @@ function toCreatedTaskSummary(task: typeof tasks.$inferSelect, prefix: string): 
     source_message_id: task.source_message_id,
     created_at: task.created_at,
     parent_task_id: task.parent_task_id,
+    ...(readTaskAssignmentRevisionId(task.metadata)
+      ? { assignment_revision_id: readTaskAssignmentRevisionId(task.metadata) }
+      : {}),
   };
 }
 

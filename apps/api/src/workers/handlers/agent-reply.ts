@@ -78,9 +78,10 @@ export async function withAgentWorkingSignal<T>(input: {
 
 export function deftyReplyForProviderError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
-  return /(?:API key not configured|no usable reasoning provider|no.*provider.*configured)/i.test(message)
-    ? 'AI is not configured for this workspace. Ask a workspace admin to configure a provider in Settings → AI.'
-    : 'I could not complete this lookup. Please retry. This failure does not mean the requested records are missing.';
+  if (/(?:API key not configured|no usable reasoning provider|no.*provider.*configured)/i.test(message)) {
+    return 'AI is not configured for this workspace. Ask a workspace admin to configure a provider in Settings → AI.';
+  }
+  return 'I could not complete this lookup. Please retry. This failure does not mean the requested records are missing.';
 }
 
 type AgentReplyDependencies = {
@@ -1868,7 +1869,10 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     }
 
     // Strip the @agent/@deft mention from the content for a cleaner prompt
-    const cleanContent = content.replace(/<@[^|]*\|Defty?>/gi, '').replace(/(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b/giu, '$1').trim();
+    const cleanContent = content
+      .replace(/<@[^|]*\|Defty?>/gi, '')
+      .replace(/(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b/giu, '$1')
+      .trim();
     const roomContext = space.type === 'public' || space.type === 'private' || space.type === 'group_dm'
       ? await buildRoomContextPackWithSources({ orgId, spaceId, threadParentId: parentId ?? null, triggerMessageId: messageId, requesterId: userId, audience })
       : null;
@@ -2127,9 +2131,10 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     } catch (err) {
       runFailed = true;
       if (!wantsDiscussionTask || discussionSourceMessages.length === 0) {
+        const errorReply = deftyReplyForProviderError(err);
         result = {
-          text: deftyReplyForProviderError(err),
-          pendingActions: [], executedActions: [], assistantBlocks: [], model: /Settings → AI/.test(deftyReplyForProviderError(err)) ? 'agent-unconfigured' : 'agent-error',
+          text: errorReply,
+          pendingActions: [], executedActions: [], assistantBlocks: [], model: /Settings → AI/.test(errorReply) ? 'agent-unconfigured' : 'agent-error',
           tokensIn: 0, tokensOut: 0, citations: [],
           metrics: { total_ms: 0, retrieval_ms: 0, reasoning_ms: 0, iterations: 0 },
         };

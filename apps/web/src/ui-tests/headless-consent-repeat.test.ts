@@ -44,7 +44,7 @@ async function mount(t: TestContext, page: string, overrides: Record<string, unk
     'react/jsx-runtime': jsxRuntime,
     'lucide-react': icons,
     './page.module.css': { default: {} },
-    'next/link': { default: 'a' },
+    'next/link': { __esModule: true, default: 'a' },
     '@/lib/oauth-access-preset': presets,
     '@/components/app-header-context': { useSetPageContext() {} },
     '@/components/settings-steps': { SettingsSteps: () => null },

@@ -90,18 +90,19 @@ const isSelfHosted = process.env.NEXT_PUBLIC_DEFT_SELF_HOSTED === 'true';
 
 // Product names, spelled as their makers spell them.
 const RUNTIME_NAMES: Record<string, string> = {
-  codex: 'Codex',
   claude_code: 'Claude Code',
-  claude_desktop: 'Claude Desktop',
+  codex: 'Codex',
   chatgpt: 'ChatGPT',
   cursor: 'Cursor',
   openclaw: 'OpenClaw',
   hermes: 'Hermes',
-  custom_mcp: 'custom MCP',
+  custom_mcp: 'Custom MCP',
 };
 
 function runtimeLabel(value: string | null | undefined): string {
-  return value ? RUNTIME_NAMES[value] ?? value.replace(/_/g, ' ') : 'custom MCP';
+  if (!value) return 'Custom MCP';
+  if (RUNTIME_NAMES[value]) return RUNTIME_NAMES[value];
+  return value.replace(/_/g, ' ').replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
 /** Each state's colours: the same pairs the task statuses use. */
@@ -232,7 +233,7 @@ export default function AgentEmployeesPage() {
             Agent employees
           </h1>
           <p className="mt-1 max-w-[620px] text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
-            See who is working, who needs review, and which runtimes still need setup.
+            Connected agents — put Claude, Codex, or a team agent on call in Deft. Each agent runs on your own runtime and replies as itself.
           </p>
         </div>
         {isSelfHosted ? (
@@ -320,7 +321,11 @@ export default function AgentEmployeesPage() {
       ) : employees.length === 0 ? (
         !error && !loadFailed && (
           <div className="deft-soft-card">
-            <EmptyState icon={<Bot size={18} />} title="No agent employees yet." description="Create your first AI teammate." />
+            <EmptyState
+              icon={<Bot size={18} />}
+              title="No connected agents yet."
+              description="Put Claude, Codex, or a team agent on call in Deft."
+            />
           </div>
         )
       ) : (

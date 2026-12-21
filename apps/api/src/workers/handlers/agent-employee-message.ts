@@ -155,56 +155,64 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
   try {
     const attachmentRecords = await loadMessageAttachmentRecords({ messageId, orgId });
     const attachmentManifests = await manifestsForRecords(attachmentRecords);
-    const [actionRow] = await db.insert(agentActions).values({
-      org_id: orgId,
-      user_id: author!.id,
-      agent_employee_id: employeeId,
-      message_id: messageId,
-      source: 'mention',
-      action: 'chat_mention',
-      params: {
-        message_id: messageId,
-        space_id: spaceId,
-        author_name: author!.name,
-        content: triggerMsg.content,
-        is_dm: isDM,
-        attachments: attachmentManifests,
-      },
-      approval_tier: 'auto',
-      approval_status: 'pending',
-    }).returning({ id: agentActions.id });
+    const candidateActionId = crypto.randomUUID();
+    const queued = await db.transaction(async tx => {
+      const replyThreadId = isDM
+        ? (triggerMsg.parent_id ?? null)
+        : (triggerMsg.parent_id ?? messageId);
 
-    const replyThreadId = isDM
-      ? (triggerMsg.parent_id ?? null)
-      : (triggerMsg.parent_id ?? messageId);
-
-    await publishAgentChannelEvent({
-      orgId,
-      employeeId,
-      kind: 'message.created',
-      sourceKind: 'message',
-      sourceId: messageId,
-      spaceId,
-      threadId: replyThreadId,
-      actorUserId: author!.id,
-      idempotencyKey: `message:${messageId}:employee:${employeeId}`,
-      payload: {
+      const published = await publishAgentChannelEvent({
+        executor: tx,
+        orgId,
+        employeeId,
+        kind: 'message.created',
+        sourceKind: 'message',
+        sourceId: messageId,
+        spaceId,
+        threadId: replyThreadId,
+        actorUserId: author!.id,
+        idempotencyKey: `message:${messageId}:employee:${employeeId}`,
+        payload: {
+          message_id: messageId,
+          space_id: spaceId,
+          parent_id: triggerMsg.parent_id ?? null,
+          reply_thread_id: replyThreadId,
+          author_id: author!.id,
+          author_name: author!.name,
+          author_role: authorMembership?.role ?? null,
+          content: triggerMsg.content,
+          is_dm: isDM,
+          attachments: attachmentManifests,
+          pending_action_id: candidateActionId,
+        },
+      });
+      if (!published.created || !published.event) return false;
+      await tx.insert(agentActions).values({
+        id: candidateActionId,
+        channel_event_id: published.event.id,
+        org_id: orgId,
+        user_id: author!.id,
+        agent_employee_id: employeeId,
         message_id: messageId,
-        space_id: spaceId,
-        parent_id: triggerMsg.parent_id ?? null,
-        reply_thread_id: replyThreadId,
-        author_id: author!.id,
-        author_name: author!.name,
-        author_role: authorMembership?.role ?? null,
-        content: triggerMsg.content,
-        is_dm: isDM,
-        attachments: attachmentManifests,
-        pending_action_id: actionRow?.id ?? null,
-      },
+        source: 'mention',
+        action: 'chat_mention',
+        params: {
+          message_id: messageId,
+          space_id: spaceId,
+          author_name: author!.name,
+          content: triggerMsg.content,
+          is_dm: isDM,
+          attachments: attachmentManifests,
+        },
+        approval_tier: 'auto',
+        approval_status: 'pending',
+      });
+      return true;
     });
+    if (!queued) return;
   } catch (err) {
-    console.error(`[agent-employee-message] failed to queue BYOA mention for ${logId(employeeId)}:`
-    );
+    console.error(`[agent-employee-message] failed to queue BYOA mention for ${logId(employeeId)}`);
+    throw err;
   }
 
   // Post a subtle system note so the human knows the mention landed.

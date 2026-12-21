@@ -435,7 +435,7 @@ export async function runAgentQuery(params: {
   const { content, orgId, userId, orgName, conversationHistory, mode = 'chat_mention', systemPromptOverride, agentEmployeeId } = params;
 
   // BYOK — resolve the org's chosen reasoning provider (anthropic | openai |
-  // openrouter | ollama) with env fallback. Ollama needs no key.
+  // openrouter | ollama) with env fallback.
   const reasonProvider = await resolveReasonProvider(orgId);
   if (!reasonProvider.apiKey.trim() && reasonProvider.provider !== 'ollama') {
     throw new Error(`${reasonProvider.provider} API key not configured (org or env)`);

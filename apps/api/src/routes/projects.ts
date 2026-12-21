@@ -22,6 +22,11 @@ import { reserveNextTaskNumber } from '../lib/task-numbering.js';
 import { resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
 import { dispatchAgentEmployeeTask } from '../lib/dispatch-agent-task.js';
+import {
+  persistTaskDispatchNoticeIfCurrent,
+  readTaskDispatchNotice,
+  withTaskDispatchNotice,
+} from '../lib/task-assignment-revision.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
 
 export const projectRoutes = new Hono();
@@ -720,6 +725,20 @@ projectRoutes.post('/:id/tasks', async (c) => {
       if (!parent) return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
 
+    const initialAssignmentRevisionId = assigneeId ? globalThis.crypto.randomUUID() : null;
+    const rawMetadata = parsed.data.metadata && typeof parsed.data.metadata === 'object' && !Array.isArray(parsed.data.metadata)
+      ? { ...(parsed.data.metadata as Record<string, unknown>) }
+      : undefined;
+    if (rawMetadata && '_agent_assignment_revision_id' in rawMetadata) {
+      delete rawMetadata._agent_assignment_revision_id;
+    }
+    if (rawMetadata && '_agent_dispatch_notice' in rawMetadata) {
+      delete rawMetadata._agent_dispatch_notice;
+    }
+    const createMetadata = initialAssignmentRevisionId
+      ? { ...(rawMetadata ?? {}), _agent_assignment_revision_id: initialAssignmentRevisionId }
+      : rawMetadata;
+
     const { value: task, replayed } = await nativeCreate({
       orgId: user.org_id, userId: user.id, operation: `task:${projectId}`,
       key: nativeCreateKey(c.req.header('Idempotency-Key')), payload: parsed.data,
@@ -745,7 +764,7 @@ projectRoutes.post('/:id/tasks', async (c) => {
         sort_order: parsed.data.sort_order ?? 0,
         source_message_id: parsed.data.source_message_id || undefined,
         parent_task_id: parsed.data.parent_task_id || undefined,
-        metadata: parsed.data.metadata ?? undefined,
+        metadata: createMetadata ?? undefined,
       }).returning();
 
       // Create activity log entry
@@ -764,7 +783,16 @@ projectRoutes.post('/:id/tasks', async (c) => {
 
         return task!;
     } });
-    if (replayed) return c.json({ ...(await withoutHiddenParent(task, user.org_id, user.id)), project_prefix: project.prefix, project_name: project.name }, 201);
+    if (replayed) {
+      const replayedTask = await withoutHiddenParent(task, user.org_id, user.id);
+      const replayedNotice = readTaskDispatchNotice(task?.metadata);
+      return c.json({
+        ...replayedTask,
+        project_prefix: project.prefix,
+        project_name: project.name,
+        ...(replayedNotice ? { agent_dispatch_notice: replayedNotice } : {}),
+      }, 201);
+    }
     const taskNumber = task.number;
 
     // Members reload task content through the audience-checked reads.
@@ -791,15 +819,34 @@ projectRoutes.post('/:id/tasks', async (c) => {
     }
 
     // The primary web task-creation flow uses this project-scoped route.
-    // Keep agent-employee handoff behavior aligned with POST /api/tasks so a
-    // task assigned in the UI wakes the connected runtime immediately.
+    // Keep agent-employee handoff behavior and non-breaking dispatch notices
+    // aligned with POST /api/tasks so callers learn when an agent assignment
+    // was saved without queuing work.
+    let agentDispatchNotice: { queued: false; reason: string; message: string } | null = null;
     if (task!.assignee_id) {
-      await dispatchAgentEmployeeTask({
+      const agentDispatch = await dispatchAgentEmployeeTask({
         taskId: task!.id,
         orgId: user.org_id,
         assigneeUserId: task!.assignee_id,
         assignedBy: user.id,
+        ...(initialAssignmentRevisionId
+          ? { assignmentRevisionId: initialAssignmentRevisionId, persistedRevision: true }
+          : {}),
       });
+      if (agentDispatch && !agentDispatch.queued && agentDispatch.reason !== 'not_agent' && agentDispatch.reason !== 'stale_assignee') {
+        const message = agentDispatch.reason === 'invoke_not_allowed'
+          ? 'Assignment saved, but you do not have permission to invoke this agent.'
+          : agentDispatch.reason === 'project_not_allowed'
+            ? 'Assignment saved, but this agent does not have access to this project.'
+            : agentDispatch.reason === 'posting_only'
+              ? 'Assignment saved, but this agent is configured for posting messages only and cannot accept task work.'
+              : 'Assignment saved, but queuing work for this agent failed. Use Check now or re-assign to retry.';
+        agentDispatchNotice = {
+          queued: false,
+          reason: agentDispatch.reason,
+          message,
+        };
+      }
     }
 
     // Enqueue duplicate detection job
@@ -814,10 +861,32 @@ projectRoutes.post('/:id/tasks', async (c) => {
       console.error('Failed to enqueue duplicate-detect:');
     }
 
+    let finalTask: Record<string, any> = task!;
+    if (agentDispatchNotice && task!.assignee_id && initialAssignmentRevisionId) {
+      try {
+        const persisted = await persistTaskDispatchNoticeIfCurrent({
+          taskId: task!.id,
+          orgId: user.org_id,
+          expectedAssigneeUserId: task!.assignee_id,
+          expectedAssignmentRevisionId: initialAssignmentRevisionId,
+          notice: agentDispatchNotice,
+        });
+        if (persisted) {
+          finalTask = {
+            ...task!,
+            metadata: withTaskDispatchNotice(task!.metadata, agentDispatchNotice),
+          };
+        }
+      } catch {
+        console.error('Failed to persist agent dispatch notice on project task creation.');
+      }
+    }
+
     return c.json({
-      ...task,
+      ...finalTask,
       project_prefix: project.prefix,
       project_name: project.name,
+      ...(agentDispatchNotice ? { agent_dispatch_notice: agentDispatchNotice } : {}),
     }, 201);
   } catch (err) {
     if (err instanceof NativeCreateError) return c.json({ error: err.message, code: err.code }, err.status);

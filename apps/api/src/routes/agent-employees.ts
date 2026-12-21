@@ -1,11 +1,22 @@
+import { prepareAgentChannelToken, prepareEmployeeApiKey } from '../lib/agent-token-material.js';
+import { publicApiBase } from '../lib/public-api-base.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
-import { eq, and, desc, sql, or, isNull, asc, gte, lt, inArray, notInArray } from 'drizzle-orm';
+import { eq, and, desc, sql, or, isNull, isNotNull, asc, gte, lt, inArray, notInArray } from 'drizzle-orm';
 import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
 import { heldDocumentScopesInTx, isDocumentScope, readDocumentAccess, setDocumentAccessInTx } from '../lib/agent-document-access.js';
-import { AgentSetGrew, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, type AgentManagementRefusal } from '../lib/agent-management.js';
+import { AgentSetGrew, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, refuseAgentManagement, type AgentManagementRefusal } from '../lib/agent-management.js';
+import {
+  AGENT_ACCESS_PRESETS,
+  describeAgentOperatorProfile,
+  mergeAccessPolicyIntoHeartbeatOverrides,
+  normalizeAgentAccessPolicy,
+  previewAccessPresetTransition,
+  type AgentAccessPolicy,
+} from '../lib/agent-access-policy.js';
+import { sanitizeHandleAliases } from '../lib/mention-handle-routing.js';
 import { POST_MESSAGES_ONLY_MARKER, isPostMessagesOnly, unknownReservedDisabledTool } from '../lib/agent-posting-only.js';
 import { lockMembership, recordMembershipChange } from '../lib/membership-guard.js';
 import { accessLossInTx, finishAccessLoss } from '../lib/document-access-change.js';
@@ -45,6 +56,7 @@ import {
   agentWebhooks,
   mcpTokens,
   projects,
+  teams,
   mcpConnections,
   moduleInstallations,
   wikiMemorySyncs,
@@ -168,7 +180,11 @@ agentEmployeeRoutes.get('/', async (c) => {
       // Whether the fleet page shows Pause, Resume and Delete to this viewer.
       .then(async (rows) => {
         const ownerOnly = rows.length > 0 ? await ownerOnlyAgentUsers(user.org_id) : new Set<string>();
-        return rows.map((row) => ({ ...employeeForViewer(row, user), management: managementFor(user.role, ownerOnly.has(row.user_id)) }));
+        return rows.map((row) => ({
+          ...employeeForViewer(row, user),
+          management: managementFor(user.role, ownerOnly.has(row.user_id)),
+          access_profile: describeAgentOperatorProfile(row),
+        }));
       });
 
     if (!wantsStats || employees.length === 0) {
@@ -522,10 +538,9 @@ agentEmployeeRoutes.get('/:id/turns/:turn_id/receipt', async (c) => {
       .select({
         id: agentSessionTurns.id,
         employee_id: agentSessionTurns.employee_id,
-        created_at: agentSessionTurns.created_at,
       })
       .from(agentSessionTurns)
-      .where(eq(agentSessionTurns.id, turnId))
+      .where(and(eq(agentSessionTurns.id, turnId), eq(agentSessionTurns.org_id, user.org_id)))
       .limit(1);
     if (!turn || turn.employee_id !== id) {
       return c.json({ error: 'Turn not found', code: 'NOT_FOUND' }, 404);
@@ -538,13 +553,15 @@ agentEmployeeRoutes.get('/:id/turns/:turn_id/receipt', async (c) => {
     const rows = await db.execute(sql`
       SELECT r.*, ${actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id })} AS content_visible
       FROM action_receipts r
-      JOIN agent_actions ON agent_actions.id = r.action_id
+      JOIN agent_actions ON agent_actions.id = r.action_id AND agent_actions.org_id = r.org_id
+      JOIN agent_session_turns turn ON turn.id = ${turn.id} AND turn.org_id = r.org_id
+        AND turn.employee_id = agent_actions.agent_employee_id
       WHERE agent_actions.agent_employee_id = ${id}
         AND agent_actions.org_id = ${user.org_id}
         AND ${visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id })}
         AND ${visibleCaptureActionSql({ id: user.id, org_id: user.org_id })}
-        AND r.created_at BETWEEN ${turn.created_at}::timestamp - interval '5 seconds'
-                             AND ${turn.created_at}::timestamp + interval '30 seconds'
+        AND r.created_at BETWEEN turn.created_at - interval '5 seconds'
+                             AND turn.created_at + interval '30 seconds'
       ORDER BY r.created_at DESC
       LIMIT 1
     `);
@@ -586,7 +603,11 @@ agentEmployeeRoutes.get('/:id', async (c) => {
 
     // Whether the settings page shows management controls to this viewer.
     const management = await agentManagementView({ userId: user.id, orgId: user.org_id, role: user.role }, employee.user_id);
-    return c.json({ ...employeeForViewer(employee, user), management });
+    return c.json({
+      ...employeeForViewer(employee, user),
+      management,
+      access_profile: describeAgentOperatorProfile(employee),
+    });
   } catch (err) {
     console.error('Failed to get agent employee:');
     return c.json({ error: 'Failed to get agent employee', code: 'INTERNAL_ERROR' }, 500);
@@ -648,7 +669,45 @@ const createSchema = z.object({
   // historical App-blind employee credential contract.
   mcp_app_scopes: employeeMcpAppScopesSchema,
   mcp_resource_scopes: employeeMcpResourceScopesSchema,
+  access_preset: z.enum(['private', 'team', 'workspace']).optional(),
+  access_policy: z.object({
+    preset: z.enum(['private', 'team', 'workspace']),
+    allowed_user_ids: z.array(z.string()).optional(),
+    allowed_team_ids: z.array(z.string()).optional(),
+  }).optional(),
+  handle_aliases: z.array(z.string().trim().min(1).max(64)).max(10).optional(),
 });
+
+/**
+ * Build the initial `heartbeat_overrides` JSON written atomically inside the
+ * `POST /api/agent-employees` creation transaction.
+ *
+ * New employees always default explicitly to `preset: 'private'` so a failed
+ * follow-up request or interrupted browser session can never leave a freshly
+ * created agent workspace-invocable. Existing legacy employees without an
+ * explicit `access_policy` remain unaffected.
+ */
+export function buildInitialEmployeeHeartbeatOverrides(input: {
+  access_preset?: 'private' | 'team' | 'workspace';
+  access_policy?: AgentAccessPolicy;
+  handle_aliases?: string[];
+}): Record<string, unknown> {
+  const requestedPolicy: AgentAccessPolicy = input.access_policy ?? {
+    preset: input.access_preset ?? 'private',
+    allowed_user_ids: [],
+    allowed_team_ids: [],
+  };
+  const normalizedPolicy = normalizeAgentAccessPolicy(requestedPolicy);
+  const base = mergeAccessPolicyIntoHeartbeatOverrides(null, normalizedPolicy);
+  const aliases = sanitizeHandleAliases(input.handle_aliases);
+  if (aliases.length > 0) {
+    return {
+      ...base,
+      handle_aliases: aliases,
+    };
+  }
+  return base;
+}
 
 function roleToTitle(role: string): string {
   return role
@@ -685,30 +744,15 @@ async function uniqueEmployeeSlug(
 }
 
 function mcpEndpointUrl(): string {
-  const apiBase =
-    process.env.PUBLIC_API_BASE_URL ??
-    process.env.NEXT_PUBLIC_API_URL ??
-    process.env.API_BASE_URL ??
-    'http://localhost:3001';
-  return `${apiBase.replace(/\/$/, '')}/api/mcp/v1`;
+  return `${publicApiBase()}/api/mcp/v1`;
 }
 
 function hermesMcpEndpointUrl(): string {
-  const apiBase =
-    process.env.PUBLIC_API_BASE_URL ??
-    process.env.NEXT_PUBLIC_API_URL ??
-    process.env.API_BASE_URL ??
-    'http://localhost:3001';
-  return `${apiBase.replace(/\/$/, '')}/api/mcp/hermes/v1`;
+  return `${publicApiBase()}/api/mcp/hermes/v1`;
 }
 
 function agentChannelEndpointUrl(): string {
-  const apiBase =
-    process.env.PUBLIC_API_BASE_URL ??
-    process.env.NEXT_PUBLIC_API_URL ??
-    process.env.API_BASE_URL ??
-    'http://localhost:3001';
-  return `${apiBase.replace(/\/$/, '')}/api/agent-channel/v1`;
+  return `${publicApiBase()}/api/agent-channel/v1`;
 }
 
 export const HERMES_INTEGRATION_VERSION = '0.5.1';
@@ -1298,7 +1342,7 @@ function buildCertificationPrompt(
   return [
     `You are ${employee.name}, a BYOA employee in Deft.`,
     prefixNote,
-    `Use caller_employee_slug exactly as "${employee.slug}" on every Deft MCP tool call.`,
+    `Your employee identity ("${employee.slug}") is bound automatically by Deft from your MCP bearer token.`,
     `Call these tools now: ${toolNames.join(', ')}.`,
     `When ${runtimeToolName(runtimeKind, 'task_query')} returns a task, confirm it includes allowed_next_statuses; do not mutate the task.`,
     `When ${runtimeToolName(runtimeKind, 'module_list')} returns an enabled module, call ${runtimeToolName(runtimeKind, 'module_schema_get')} for it and inspect the exact create/update input schemas and collection examples; do not create or update a record. An empty module list is valid.`,
@@ -1438,6 +1482,58 @@ export function buildRuntimeSetup(
     };
   }
 
+  if (runtimeKind === 'claude_code' || runtimeKind === 'codex') {
+    const isClaude = runtimeKind === 'claude_code';
+    const cliFlag = isClaude ? '--claude-code' : '--codex';
+    const cliName = isClaude ? 'Claude Code CLI' : 'Codex CLI';
+    const subscriptionNote = isClaude
+      ? 'Keep Access set to Private (owner only) when running on a personal Claude Pro/Max subscription. Team-shared or SDK-hosted agents require commercial API keys.'
+      : 'Keep Access set to Private (owner only) when running on a personal ChatGPT Plus/Pro subscription (OpenAI Sign in with ChatGPT owner-only terms).';
+    return {
+      runtime_kind: runtimeKind,
+      tool_server_name: 'deft',
+      channel_protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
+      channel_capabilities: [...AGENT_CHANNEL_CAPABILITIES],
+      integration_version: null,
+      integration_bundle_url: null,
+      integration_bundle_status: null,
+      integration_bundle_detail: null,
+      mcp_endpoint_url: endpoint,
+      channel_endpoint_url: channelEndpoint,
+      tool_name_style: 'bare',
+      tool_call_names: [...CERTIFICATION_REQUIRED_TOOLS],
+      setup_steps: [
+        `Build the bridge from the Deft repo with \`pnpm --filter @deft/agent-bridge build\`, then run \`node packages/agent-bridge/dist/cli.js --probe\` (or \`${cliFlag}\`) with Node 20+.`,
+        `Export DEFT_CHANNEL_URL="${channelEndpoint}", DEFT_CHANNEL_TOKEN, DEFT_MCP_URL="${endpoint}", and DEFT_MCP_TOKEN for this agent (on Windows PowerShell, set $env:DEFT_CHANNEL_URL="..." etc. before running deft-agent-bridge).`,
+        'Verify channel auth and challenge delivery first with `deft-agent-bridge --probe`.',
+        `Start the personal owner-only listener with \`deft-agent-bridge ${cliFlag}\` while your local ${cliName} is signed in.`,
+        subscriptionNote,
+      ],
+      commands: [
+        {
+          label: 'Verify channel delivery (--probe)',
+          command: `DEFT_CHANNEL_URL="${channelEndpoint}" DEFT_CHANNEL_TOKEN="<channel-token>" deft-agent-bridge --probe`,
+          description: 'Confirms Agent Channel v2 credentials and nonce delivery without invoking the CLI.',
+        },
+        {
+          label: `Start personal ${cliName} listener (${cliFlag})`,
+          command: `DEFT_CHANNEL_URL="${channelEndpoint}" DEFT_CHANNEL_TOKEN="<channel-token>" DEFT_MCP_URL="${endpoint}" DEFT_MCP_TOKEN="<mcp-token>" deft-agent-bridge ${cliFlag}`,
+          description: `Polls Deft for your own @${employee.slug} mentions and replies via your local ${cliName} (owner-only guard enabled by default).`,
+        },
+      ],
+      config_snippet: null,
+      bridge_script: null,
+      certification_prompt: certificationPrompt,
+      troubleshooting: [
+        `The personal ${cliName} runner executes prompts over stdin and never passes tokens in command-line arguments.`,
+        `Personal CLI mode fails closed on non-owner triggers. ${subscriptionNote}`,
+        '--probe and personal CLI mode answer certification challenge nonces directly without calling MCP tools. Full MCP tool certification requires setting DEFT_MCP_URL and DEFT_MCP_TOKEN and running the certification prompt from the Developer tab.',
+        `If your local ${cliName} is not signed in or exits non-zero, check auth directly in your terminal before restarting the listener.`,
+        'Use memory_recall for Deft wiki context; wiki_search exists only for compatibility with older/native wording.',
+      ],
+    };
+  }
+
   return {
     runtime_kind: runtimeKind,
     tool_server_name: null,
@@ -1454,7 +1550,7 @@ export function buildRuntimeSetup(
     setup_steps: [
       'Connect the runtime to the Deft MCP endpoint with its bearer token.',
       'Connect the runtime to the Deft Agent Channel endpoint with its channel token for live message/task delivery.',
-      'Pass caller_employee_slug on every Deft MCP tool call.',
+      'Deft binds your employee identity automatically from the employee MCP bearer token.',
       'Use memory_recall for Deft wiki context; wiki_search is accepted as a compatibility alias.',
       'Run certification before assigning real work.',
     ],
@@ -1464,7 +1560,7 @@ export function buildRuntimeSetup(
     certification_prompt: certificationPrompt,
     troubleshooting: [
       'If the MCP endpoint is reachable but certification is pending, check whether the runtime actually called the required tools.',
-      'If every call fails with caller slug errors, verify caller_employee_slug matches the employee slug exactly.',
+      'If calls fail with authentication errors, verify you are using this employee\'s own MCP bearer token.',
       'Use memory_recall for wiki context; wiki_search exists only for compatibility with older/native wording.',
     ],
   };
@@ -1478,7 +1574,7 @@ function certificationInstructions(
   const required = setup.tool_call_names.join(', ');
   return [
     `Connect the runtime to ${mcpEndpointUrl()} with its bearer token.`,
-    `Use caller_employee_slug exactly as "${employee.slug}" on every tool call.`,
+    `Deft automatically binds your employee identity ("${employee.slug}") from this employee's MCP bearer token.`,
     `Run these Deft MCP tools: ${required}.`,
     `Include this exact challenge nonce in record_conversation_turn and record_decision: ${nonce}.`,
     'For task_query, search for any active task or request a small list, and confirm returned tasks expose allowed_next_statuses. Do not mutate task state during certification.',
@@ -1708,6 +1804,7 @@ async function cancelPendingCertification(orgId: string, employeeId: string, rea
 
 async function issueMcpToken({
   executor = db,
+  prepared,
   orgId,
   employeeId,
   employeeName,
@@ -1718,6 +1815,7 @@ async function issueMcpToken({
 }: {
   /** The choke point's transaction (lib/agent-management.ts), or a new connection. */
   executor?: DbExecutor;
+  prepared?: Awaited<ReturnType<typeof prepareEmployeeApiKey>>;
   orgId: string;
   employeeId: string;
   employeeName: string;
@@ -1726,8 +1824,8 @@ async function issueMcpToken({
   resourceScopes?: readonly EmployeeMcpResourceScope[];
   deactivateExisting?: boolean;
 }): Promise<{ raw: string; tokenId: string; scopes: readonly EmployeeMcpScope[] }> {
-  const keyId = crypto.randomBytes(32).toString('hex');
-  const rawApiKey = `deft_${keyId}`;
+  const key = prepared ?? await prepareEmployeeApiKey();
+  const rawApiKey = key.raw;
   const keyPrefix = rawApiKey.slice(0, 12);
 
   const issued = await issueScopedEmployeeMcpToken({
@@ -1736,11 +1834,10 @@ async function issueMcpToken({
     employeeId,
     name: `${employeeName} MCP token`,
     createdBy,
-    rawToken: rawApiKey,
+    prepared: key,
     scopes: appScopes,
     resourceScopes,
     revokeExisting: deactivateExisting,
-    bcryptRounds: 12,
   });
 
   if (deactivateExisting) {
@@ -1863,8 +1960,14 @@ agentEmployeeRoutes.post('/', async (c) => {
             .onConflictDoNothing();
         }
 
-        // 4. Create agent_employees record
+        // 4. Create agent_employees record with explicit initial access_policy
+        // (Private by default) persisted atomically inside the transaction.
         const slug = await uniqueEmployeeSlug(currentUser.org_id, data.name, tx);
+        const initialHeartbeatOverrides = buildInitialEmployeeHeartbeatOverrides({
+          access_preset: data.access_preset,
+          access_policy: data.access_policy,
+          handle_aliases: data.handle_aliases,
+        });
 
         const [employee] = await tx
           .insert(agentEmployees)
@@ -1892,6 +1995,7 @@ agentEmployeeRoutes.post('/', async (c) => {
             heartbeat_enabled: data.heartbeat_enabled,
             heartbeat_interval_min: data.heartbeat_interval_min,
             heartbeat_config: data.heartbeat_config || null,
+            heartbeat_overrides: initialHeartbeatOverrides,
             created_by: currentUser.id,
           })
           .returning();
@@ -1949,6 +2053,7 @@ agentEmployeeRoutes.post('/', async (c) => {
         api_key: issuedMcpToken.raw,
         mcp_token_id: issuedMcpToken.tokenId,
         mcp_scopes: issuedMcpToken.scopes,
+        canonical_mcp_url: mcpEndpointUrl(),
         channel_key: channelToken.raw,
         channel_endpoint_url: agentChannelEndpointUrl(),
       },
@@ -2305,14 +2410,10 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
 
     // Task 8.3 — cadence override. Write both the top-level column (so the
     // heartbeat due-filter SQL picks it up) AND mirror into the overrides
-    // blob (so the prompt builder + scheduler can find it there).
+    // blob (merged inside manageAgent on the locked row so concurrent
+    // heartbeat_overrides updates such as access-preset are never clobbered).
     if (parsed.data.heartbeat_cadence_minutes !== undefined) {
       updates.heartbeat_interval_min = parsed.data.heartbeat_cadence_minutes;
-      const prev = (existing.heartbeat_overrides ?? {}) as Record<string, unknown>;
-      updates.heartbeat_overrides = {
-        ...prev,
-        cadence_minutes: parsed.data.heartbeat_cadence_minutes,
-      };
     }
 
     // Task 8.5 — "mark healthy" clears the circuit breaker. Column names
@@ -2340,11 +2441,27 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
 
     const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
       let row = existing;
-      if (Object.keys(updates).length > 0) {
+      const txUpdates: Record<string, any> = { ...updates };
+      if (parsed.data.heartbeat_cadence_minutes !== undefined) {
+        const [current] = await tx
+          .select({ heartbeat_overrides: agentEmployees.heartbeat_overrides })
+          .from(agentEmployees)
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
+          .limit(1);
+        const currentOverrides =
+          current?.heartbeat_overrides && typeof current.heartbeat_overrides === 'object' && !Array.isArray(current.heartbeat_overrides)
+            ? (current.heartbeat_overrides as Record<string, unknown>)
+            : {};
+        txUpdates.heartbeat_overrides = {
+          ...currentOverrides,
+          cadence_minutes: parsed.data.heartbeat_cadence_minutes,
+        };
+      }
+      if (Object.keys(txUpdates).length > 0) {
         const [changed] = await tx
           .update(agentEmployees)
-          .set(updates)
-          .where(eq(agentEmployees.id, id))
+          .set(txUpdates)
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
           .returning();
         if (changed) row = changed;
       }
@@ -2353,7 +2470,7 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
         const [healthy] = await tx
           .update(agentEmployees)
           .set({ unhealthy: false, unhealthy_reason: null })
-          .where(eq(agentEmployees.id, id))
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
           .returning();
         if (healthy) row = healthy;
       }
@@ -3354,7 +3471,173 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
   }
 });
 
-// ─── Block 3.1 — POST /:id/clone  → duplicates an employee ────────────
+const CHANNEL_TEST_CHALLENGE_TTL_MS = 10 * 60 * 1000;
+const CHANNEL_TEST_ACTIVE_STATUSES = ['pending', 'delivered', 'acknowledged', 'running'] as const;
+const channelTestStartSchema = z.object({
+  force: z.boolean().optional().default(false),
+});
+
+function isReusableChannelTestEvent(
+  candidate: typeof agentChannelEvents.$inferSelect,
+  operatorUserId: string,
+  nowMs: number,
+): { spaceId: string; nonce: string } | null {
+  if (candidate.source_kind !== 'certification' || candidate.kind !== 'certification.challenge') {
+    return null;
+  }
+  if (!CHANNEL_TEST_ACTIVE_STATUSES.includes(candidate.status as (typeof CHANNEL_TEST_ACTIVE_STATUSES)[number])) {
+    return null;
+  }
+  if (typeof candidate.idempotency_key !== 'string' || !candidate.idempotency_key.startsWith('channel-certification:')) {
+    return null;
+  }
+  const payload = candidate.payload && typeof candidate.payload === 'object'
+    ? candidate.payload as Record<string, unknown>
+    : {};
+  const requestedBy =
+    typeof payload.requested_by_user_id === 'string'
+      ? payload.requested_by_user_id
+      : typeof payload.operator_user_id === 'string'
+        ? payload.operator_user_id
+        : typeof candidate.actor_user_id === 'string'
+          ? candidate.actor_user_id
+          : null;
+  if (requestedBy !== operatorUserId) return null;
+
+  const expiresAtMs = payload.expires_at instanceof Date
+    ? payload.expires_at.getTime()
+    : typeof payload.expires_at === 'string'
+      ? Date.parse(payload.expires_at)
+      : Number.NaN;
+  if (Number.isFinite(expiresAtMs)) {
+    if (expiresAtMs <= nowMs) return null;
+  } else {
+    const createdAtMs = candidate.created_at instanceof Date
+      ? candidate.created_at.getTime()
+      : typeof candidate.created_at === 'string'
+        ? Date.parse(candidate.created_at)
+        : Number.NaN;
+    if (!Number.isFinite(createdAtMs) || createdAtMs + CHANNEL_TEST_CHALLENGE_TTL_MS <= nowMs) {
+      return null;
+    }
+  }
+
+  const spaceId = typeof candidate.space_id === 'string' ? candidate.space_id.trim() : '';
+  const nonce =
+    (typeof payload.nonce === 'string' && payload.nonce.trim())
+    || (typeof payload.expected_reply_contains === 'string' && payload.expected_reply_contains.trim())
+    || '';
+  if (!spaceId || !nonce) return null;
+  return { spaceId, nonce };
+}
+
+async function findActiveChannelTestEvent(
+  executor: Pick<typeof db, 'select'>,
+  params: {
+    orgId: string;
+    employeeId: string;
+    operatorUserId: string;
+    agentUserId: string;
+    nowMs: number;
+  },
+) {
+  const candidates = await executor
+    .select()
+    .from(agentChannelEvents)
+    .where(and(
+      eq(agentChannelEvents.org_id, params.orgId),
+      eq(agentChannelEvents.agent_employee_id, params.employeeId),
+      eq(agentChannelEvents.source_kind, 'certification'),
+      eq(agentChannelEvents.kind, 'certification.challenge'),
+      inArray(agentChannelEvents.status, [...CHANNEL_TEST_ACTIVE_STATUSES]),
+      isNotNull(agentChannelEvents.space_id),
+      sql`${agentChannelEvents.idempotency_key} LIKE 'channel-certification:%'`,
+      sql`(
+        ${agentChannelEvents.payload}->>'requested_by_user_id' = ${params.operatorUserId}
+        OR ${agentChannelEvents.payload}->>'operator_user_id' = ${params.operatorUserId}
+        OR (
+          ${agentChannelEvents.payload}->>'requested_by_user_id' IS NULL
+          AND ${agentChannelEvents.payload}->>'operator_user_id' IS NULL
+          AND ${agentChannelEvents.actor_user_id} = ${params.operatorUserId}
+        )
+      )`,
+      sql`EXISTS (
+        SELECT 1 FROM ${spaces} s
+        WHERE s.id = ${agentChannelEvents.space_id}
+          AND s.org_id = ${params.orgId}
+          AND s.type = 'agent_conversation'
+          AND s.is_archived = false
+          AND EXISTS (
+            SELECT 1 FROM ${spaceMembers} sm
+            WHERE sm.space_id = s.id
+              AND sm.user_id = ${params.operatorUserId}
+          )
+          AND EXISTS (
+            SELECT 1 FROM ${spaceMembers} sm
+            WHERE sm.space_id = s.id
+              AND sm.user_id = ${params.agentUserId}
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ${spaceMembers} sm
+            WHERE sm.space_id = s.id
+              AND sm.user_id NOT IN (${params.operatorUserId}, ${params.agentUserId})
+          )
+      )`,
+    ))
+    .orderBy(desc(agentChannelEvents.created_at))
+    .limit(20);
+
+  for (const candidate of candidates) {
+    const reusable = isReusableChannelTestEvent(candidate, params.operatorUserId, params.nowMs);
+    if (reusable) {
+      return { event: candidate, spaceId: reusable.spaceId, nonce: reusable.nonce };
+    }
+  }
+  return null;
+}
+
+async function findExistingPrivateChannelTestSpace(
+  executor: Pick<typeof db, 'select'>,
+  params: {
+    orgId: string;
+    operatorUserId: string;
+    agentUserId: string;
+    title: string;
+  },
+) {
+  const [existing] = await executor
+    .select({ id: spaces.id })
+    .from(spaces)
+    .where(and(
+      eq(spaces.org_id, params.orgId),
+      eq(spaces.type, 'agent_conversation'),
+      eq(spaces.is_archived, false),
+      eq(spaces.created_by, params.operatorUserId),
+      or(
+        eq(spaces.name, params.title),
+        sql`${spaces.name} LIKE '% channel test'`,
+      ),
+      sql`EXISTS (
+        SELECT 1 FROM ${spaceMembers} sm
+        WHERE sm.space_id = ${spaces.id}
+          AND sm.user_id = ${params.operatorUserId}
+      )`,
+      sql`EXISTS (
+        SELECT 1 FROM ${spaceMembers} sm
+        WHERE sm.space_id = ${spaces.id}
+          AND sm.user_id = ${params.agentUserId}
+      )`,
+      sql`NOT EXISTS (
+        SELECT 1 FROM ${spaceMembers} sm
+        WHERE sm.space_id = ${spaces.id}
+          AND sm.user_id NOT IN (${params.operatorUserId}, ${params.agentUserId})
+      )`,
+    ))
+    .orderBy(desc(spaces.created_at))
+    .limit(1);
+  return existing ?? null;
+}
+
 agentEmployeeRoutes.post('/:id/channel-test/start', async (c) => {
   try {
     const authorizationError = await requireOwnerOrAdmin(c);
@@ -3363,6 +3646,13 @@ agentEmployeeRoutes.post('/:id/channel-test/start', async (c) => {
     const user = c.get('user');
     const id = c.req.param('id');
 
+    const rawBody = await c.req.json().catch(() => ({}));
+    const parsedBody = channelTestStartSchema.safeParse(rawBody && typeof rawBody === 'object' ? rawBody : {});
+    if (!parsedBody.success) {
+      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsedBody.error.flatten() }, 400);
+    }
+    const force = parsedBody.data.force;
+
     const [employee] = await db
       .select()
       .from(agentEmployees)
@@ -3370,32 +3660,93 @@ agentEmployeeRoutes.post('/:id/channel-test/start', async (c) => {
       .limit(1);
     if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
 
-    const nonce = `deft-channel-${employee.slug}-${crypto.randomBytes(4).toString('hex')}`;
-    // A test event wakes the agent: the choke point decides.
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id, (tx) => publishAgentChannelEvent({
-      executor: tx,
-      orgId: user.org_id,
-      employeeId: employee.id,
-      kind: 'certification.challenge',
-      sourceKind: 'certification',
-      sourceId: id,
-      actorUserId: user.id,
-      idempotencyKey: `channel-certification:${nonce}`,
-      payload: {
+    const channelTestTitle = `${employee.name} channel test`;
+    // A test event wakes the agent: the choke point decides, and the reply
+    // lands in a reusable private conversation scoped to the initiating
+    // operator and this employee so /api/agent-channel/v1/reply has a real destination.
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id, async (tx) => {
+      const nowMs = Date.now();
+      if (!force) {
+        const existingChallenge = await findActiveChannelTestEvent(tx, {
+          orgId: user.org_id,
+          employeeId: employee.id,
+          operatorUserId: user.id,
+          agentUserId: employee.user_id,
+          nowMs,
+        });
+        if (existingChallenge) {
+          return {
+            event: existingChallenge.event,
+            created: false,
+            reused: true as const,
+            nonce: existingChallenge.nonce,
+            conversationId: existingChallenge.spaceId,
+          };
+        }
+      }
+
+      const existingSpace = await findExistingPrivateChannelTestSpace(tx, {
+        orgId: user.org_id,
+        operatorUserId: user.id,
+        agentUserId: employee.user_id,
+        title: channelTestTitle,
+      });
+      const conversationId = existingSpace?.id ?? crypto.randomUUID();
+      if (!existingSpace) {
+        await ensureAgentConversationSpace({
+          executor: tx,
+          orgId: user.org_id,
+          userId: user.id,
+          agentUserId: employee.user_id,
+          conversationId,
+          title: channelTestTitle,
+        });
+      }
+
+      const nonce = `deft-channel-${employee.slug}-${crypto.randomBytes(4).toString('hex')}`;
+      const expiresAt = new Date(nowMs + CHANNEL_TEST_CHALLENGE_TTL_MS).toISOString();
+      const published = await publishAgentChannelEvent({
+        executor: tx,
+        orgId: user.org_id,
+        employeeId: employee.id,
+        kind: 'certification.challenge',
+        sourceKind: 'certification',
+        sourceId: conversationId,
+        spaceId: conversationId,
+        actorUserId: user.id,
+        idempotencyKey: `channel-certification:${nonce}`,
+        payload: {
+          nonce,
+          employee_slug: employee.slug,
+          is_dm: true,
+          parent_id: null,
+          space_id: conversationId,
+          requested_by_user_id: user.id,
+          expires_at: expiresAt,
+          instruction: 'Acknowledge this event, then reply through /api/agent-channel/v1/reply with the nonce in the message.',
+          expected_reply_contains: nonce,
+        },
+      });
+      return {
+        event: published.event,
+        created: published.created,
+        reused: false as const,
         nonce,
-        employee_slug: employee.slug,
-        instruction: 'Acknowledge this event, then reply through /api/agent-channel/v1/reply with the nonce in the message.',
-        expected_reply_contains: nonce,
-      },
-    }));
+        conversationId,
+      };
+    });
     if (!managed.ok) return managementRefused(c, managed);
-    const { event, created } = managed.value;
+    const { event, created, reused, nonce, conversationId } = managed.value;
 
     return c.json({
       ok: true,
       created,
+      reused,
+      event_id: event?.id ?? null,
       event,
       nonce,
+      conversation_id: conversationId,
+      space_id: conversationId,
       channel_endpoint_url: agentChannelEndpointUrl(),
       instructions: [
         `Connect with Authorization: Bearer <channel-token> at ${agentChannelEndpointUrl()}.`,
@@ -3403,7 +3754,7 @@ agentEmployeeRoutes.post('/:id/channel-test/start', async (c) => {
         `POST /ack with event_id ${event?.id ?? '<event-id>'}.`,
         `POST /reply with the same event_id and content containing ${nonce}.`,
       ],
-    }, 201);
+    }, reused ? 200 : 201);
   } catch (err) {
     console.error('Failed to start channel test:');
     return c.json({ error: 'Failed to start channel test', code: 'INTERNAL_ERROR' }, 500);
@@ -3842,8 +4193,11 @@ agentEmployeeRoutes.post('/:id/regenerate-token', async (c) => {
       .limit(1);
     if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
 
+    // Keep bcrypt off the pool while concurrent rotations wait for the same account locks.
+    const prepared = await prepareEmployeeApiKey();
     const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id, async (tx) => issueMcpToken({
       executor: tx,
+      prepared,
       orgId: user.org_id,
       employeeId: employee.id,
       employeeName: employee.name,
@@ -3913,6 +4267,183 @@ agentEmployeeRoutes.patch('/:id/document-access', async (c) => {
   }
 });
 
+const accessPresetSchema = z.object({
+  preset: z.enum(AGENT_ACCESS_PRESETS),
+  allowed_user_ids: z.array(z.string().min(1)).optional(),
+  allowed_team_ids: z.array(z.string().min(1)).optional(),
+  project_ids: z.array(z.string().min(1)).nullable().optional(),
+  dry_run: z.boolean().optional(),
+});
+
+async function validateAccessPresetReferences(params: {
+  orgId: string;
+  allowedUserIds?: string[];
+  allowedTeamIds?: string[];
+  projectIds?: string[] | null;
+  executor?: Pick<typeof db, 'select'>;
+}): Promise<string | null> {
+  const executor = params.executor ?? db;
+
+  const allowedUserIds = [...new Set(params.allowedUserIds ?? [])];
+  if (allowedUserIds.length > 0) {
+    const rows = await executor
+      .select({ user_id: orgMembers.user_id })
+      .from(orgMembers)
+      .where(and(
+        eq(orgMembers.org_id, params.orgId),
+        eq(orgMembers.is_active, true),
+        inArray(orgMembers.user_id, allowedUserIds),
+      ));
+    if (rows.length !== allowedUserIds.length) {
+      return 'Every allowed_user_id must belong to an active member of this organization';
+    }
+  }
+
+  const allowedTeamIds = [...new Set(params.allowedTeamIds ?? [])];
+  if (allowedTeamIds.length > 0) {
+    const rows = await executor
+      .select({ id: teams.id })
+      .from(teams)
+      .where(and(
+        eq(teams.org_id, params.orgId),
+        eq(teams.is_archived, false),
+        inArray(teams.id, allowedTeamIds),
+      ));
+    if (rows.length !== allowedTeamIds.length) {
+      return 'Every allowed_team_id must reference an active team in this organization';
+    }
+  }
+
+  const projectIds = [...new Set(params.projectIds ?? [])];
+  if (projectIds.length > 0) {
+    const rows = await executor
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(
+        eq(projects.org_id, params.orgId),
+        eq(projects.is_archived, false),
+        eq(projects.is_deleted, false),
+        inArray(projects.id, projectIds),
+      ));
+    if (rows.length !== projectIds.length) {
+      return 'Every project_id must reference an active project in this organization';
+    }
+  }
+
+  return null;
+}
+
+// PUT /api/agent-employees/:id/access-preset — update shared agent invoke preset
+// (private / team / workspace) with optional dry_run diff preview. Preserves
+// existing heartbeat_overrides keys (checklist, cadence_minutes) and never
+// silently widens project_ids or space_ids when omitted.
+agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
+  try {
+    const authorizationError = await requireOwnerOrAdmin(c);
+    if (authorizationError) return authorizationError;
+
+    const user = c.get('user');
+    const id = c.req.param('id');
+    const parsed = accessPresetSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
+    }
+
+    const data = parsed.data;
+    const nextPolicy: AgentAccessPolicy = {
+      preset: data.preset,
+      allowed_user_ids: data.allowed_user_ids,
+      allowed_team_ids: data.allowed_team_ids,
+    };
+
+    if (data.dry_run) {
+      const [existing] = await db
+        .select()
+        .from(agentEmployees)
+        .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.is_deleted, false)))
+        .limit(1);
+      if (!existing) {
+        return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
+      }
+      const invalidReference = await validateAccessPresetReferences({
+        orgId: user.org_id,
+        allowedUserIds: data.allowed_user_ids,
+        allowedTeamIds: data.allowed_team_ids,
+        projectIds: data.project_ids,
+        executor: db,
+      });
+      if (invalidReference) {
+        return c.json({ error: invalidReference, code: 'VALIDATION_ERROR' }, 400);
+      }
+      const preview = previewAccessPresetTransition(existing, nextPolicy, data.project_ids);
+      return c.json({ dry_run: true, preview });
+    }
+
+    let managed: Awaited<ReturnType<typeof manageAgent<{
+      updated: typeof agentEmployees.$inferSelect;
+      preview: ReturnType<typeof previewAccessPresetTransition>;
+    }>>>;
+    try {
+      managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+        const [current] = await tx
+          .select()
+          .from(agentEmployees)
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.is_deleted, false)))
+          .limit(1);
+        if (!current) {
+          refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
+        }
+
+        const invalidReference = await validateAccessPresetReferences({
+          orgId: user.org_id,
+          allowedUserIds: data.allowed_user_ids,
+          allowedTeamIds: data.allowed_team_ids,
+          projectIds: data.project_ids,
+          executor: tx,
+        });
+        if (invalidReference) throw new SettingRefused(invalidReference);
+
+        const preview = previewAccessPresetTransition(current, nextPolicy, data.project_ids);
+        const mergedOverrides = mergeAccessPolicyIntoHeartbeatOverrides(current.heartbeat_overrides, nextPolicy);
+        const updates: Partial<typeof agentEmployees.$inferInsert> = {
+          heartbeat_overrides: mergedOverrides,
+        };
+        if (data.project_ids !== undefined) {
+          updates.project_ids = data.project_ids === null ? null : [...new Set(data.project_ids)];
+        }
+
+        const [updated] = await tx
+          .update(agentEmployees)
+          .set(updates)
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
+          .returning();
+
+        return {
+          updated: updated ?? { ...current, ...updates },
+          preview,
+        };
+      });
+    } catch (err) {
+      if (err instanceof SettingRefused) return c.json({ error: err.message, code: 'VALIDATION_ERROR' }, 400);
+      throw err;
+    }
+
+    if (!managed.ok) return managementRefused(c, managed);
+    if (data.project_ids !== undefined) {
+      invalidatePlatformContextCacheFor(id);
+    }
+
+    return c.json({
+      ok: true,
+      access_profile: describeAgentOperatorProfile(managed.value.updated),
+      preview: managed.value.preview,
+    });
+  } catch (err) {
+    console.error('Failed to update agent access preset:');
+    return c.json({ error: 'Failed to update agent access preset', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
 agentEmployeeRoutes.post('/:id/regenerate-channel-token', async (c) => {
   try {
     const authorizationError = await requireOwnerOrAdmin(c);
@@ -3928,8 +4459,11 @@ agentEmployeeRoutes.post('/:id/regenerate-channel-token', async (c) => {
       .limit(1);
     if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
 
+    // Keep bcrypt off the pool while concurrent rotations wait for the same account locks.
+    const prepared = await prepareAgentChannelToken();
     const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id, (tx) => issueAgentChannelToken({
       executor: tx,
+      prepared,
       orgId: user.org_id,
       employeeId: employee.id,
       employeeName: employee.name,
@@ -4071,6 +4605,7 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
           heartbeat_enabled: live.heartbeat_enabled,
           heartbeat_interval_min: live.heartbeat_interval_min,
           heartbeat_config: live.heartbeat_config,
+          heartbeat_overrides: buildInitialEmployeeHeartbeatOverrides({}),
           daily_budget_cents: live.daily_budget_cents,
           trigger_subscriptions: live.trigger_subscriptions,
           // capability_packs column dropped (PR 4 C); not carried into the clone.

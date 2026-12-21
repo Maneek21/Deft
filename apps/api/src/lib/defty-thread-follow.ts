@@ -6,9 +6,34 @@ import { DEFTY_EMAIL } from './defty-identity.js';
 import { parseMentions } from './mentions.js';
 import { toPlainText } from './plain-text.js';
 import { isAgentSilentNotice } from './message-notice.js';
+import { removeLegacyMentionTokens } from './legacy-mention-tokens.js';
 
 const THREAD_FOLLOW_WINDOW_MS = 30 * 60 * 1000;
 const THREAD_SPACE_TYPES = new Set(['public', 'private', 'group_dm']);
+const DEFTY_HANDLE_TOKENS = new Set(['defty', 'deft', 'agent']);
+
+/**
+ * Returns true when plain chat text (outside fenced/inline code and structured
+ * mention markup) explicitly addresses a `@handle` other than Defty's own
+ * aliases (`@defty`, `@deft`, `@agent`). Used to suppress implicit Defty
+ * thread follow-up when a user addresses an unconnected or other-agent handle
+ * like `@claude` or `@chatgpt`.
+ */
+export function hasExplicitNonDeftyHandleMention(content: string): boolean {
+  const withoutCode = content
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`]*`/g, ' ');
+  const plain = removeLegacyMentionTokens(withoutCode);
+  // Exclude email addresses (prefix char or `.domain` label after handle),
+  // while matching sentence-ending punctuation like "Please check this @claude.".
+  const re = /(^|[^\p{L}\p{M}\p{N}_.-])@([a-z0-9][a-z0-9_-]*)(?![\p{L}\p{M}\p{N}_-])(?!\.[a-z0-9])/giu;
+  for (const match of plain.matchAll(re)) {
+    const token = (match[2] ?? '').toLowerCase();
+    if (!token || DEFTY_HANDLE_TOKENS.has(token)) continue;
+    return true;
+  }
+  return false;
+}
 
 export interface ThreadFollowInput {
   orgId: string;
@@ -26,7 +51,7 @@ export interface ThreadFollowInput {
 export interface ThreadFollowContext {
   deftyUserId: string;
   authorIsHuman: boolean;
-  latest: { userId: string; createdAt: Date } | null;
+  latest: { userId: string; createdAt: Date; metadata?: unknown } | null;
   pending: { requesterId: string; createdAt: Date; resolvedAt: unknown } | null;
   participantFirstNames?: string[];
 }
@@ -50,9 +75,11 @@ export async function shouldFollowThread(
   if (isAgentSilentNotice(input.notice)) return false;
   const context = await (dependencies.loadContext ?? loadThreadFollowContext)(input);
   if (!context || !context.authorIsHuman || context.deftyUserId === input.authorId) return false;
-  // A reply addressed to a different employee, or to @here / @all, belongs to those people.
+  // A reply addressed to a different employee, an unconnected `@handle`,
+  // or to @here / @all belongs to that target rather than implicit Defty follow-up.
   const mentioned = parseMentions(input.content);
   if (mentioned.here || mentioned.all || mentioned.userIds.some(id => id !== context.deftyUserId)) return false;
+  if (hasExplicitNonDeftyHandleMention(input.content)) return false;
   const addressedName = toPlainText(input.content).match(/^([^\s,:]+)\s*[:,]/u)?.[1]?.toLowerCase();
   if (addressedName && context.participantFirstNames?.some(name => name.toLowerCase() === addressedName)) return false;
   const now = (dependencies.now ?? (() => new Date()))();
@@ -92,7 +119,7 @@ export async function loadThreadFollowContext(
     ne(messages.id, input.triggerMessageId),
     or(eq(messages.id, input.parentId), eq(messages.parent_id, input.parentId)));
   const [[latest], [pendingMessage], participants] = await Promise.all([
-    executor.select({ userId: messages.user_id, createdAt: messages.created_at }).from(messages)
+    executor.select({ userId: messages.user_id, createdAt: messages.created_at, metadata: messages.metadata }).from(messages)
       .where(threadScope).orderBy(desc(messages.created_at), desc(messages.id)).limit(1),
     executor.select({ metadata: messages.metadata }).from(messages)
       .where(and(threadScope, eq(messages.user_id, defty.id),
@@ -114,7 +141,14 @@ export async function loadThreadFollowContext(
       resolvedAt: metadata?.defty_pending_resolved_at };
   }
   return { deftyUserId: defty.id, authorIsHuman: trigger.kind === 'human' && !trigger.isAgent,
-    latest: latest ?? null, pending, participantFirstNames: participants.flatMap(({ name }) => {
+    latest: latest
+      ? {
+        userId: latest.userId,
+        createdAt: latest.createdAt,
+        metadata: latest.metadata,
+      }
+      : null,
+    pending, participantFirstNames: participants.flatMap(({ name }) => {
       const firstName = name?.trim().split(/\s+/)[0];
       return firstName ? [firstName] : [];
     }) };
