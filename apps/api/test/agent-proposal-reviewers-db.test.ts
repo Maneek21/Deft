@@ -127,6 +127,20 @@ test('a deleted comment no longer chooses a reviewer even when the document is s
   await check([id], [owner, admin], 'deleted comment', true);
 });
 
+test('a task in a deleted project cannot supply an asker', options, async () => {
+  const task = await ws.task(owner, { assigneeId: robin.userId });
+  const id = await delivery('task.assigned', 'task', task);
+  const proposals = [await propose(null, task), await propose(id)];
+  await check(proposals, [member], 'live project');
+  try {
+    await ws.run(sql`UPDATE projects SET is_deleted = true WHERE org_id = ${ws.orgId}`);
+    const rows = await db.select().from(agentActions).where(inArray(agentActions.id, proposals));
+    for (const people of (await loadActionReviewers(rows)).values()) assert.deepEqual(people.sort(), [owner, admin].sort());
+  } finally {
+    await ws.run(sql`UPDATE projects SET is_deleted = false WHERE org_id = ${ws.orgId}`);
+  }
+});
+
 test('the maker can decide their own document suggestion even after the chat binding expires', options, async () => {
   const room = await ws.room('public', [maker]);
   const message = await ws.say(room, maker);

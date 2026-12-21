@@ -178,6 +178,8 @@ function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL
       AND coalesce(assigned.payload->>'recurrence_source_id', assigned.source_id)
         = (SELECT coalesce(named.recurrence_source_id, named.id) FROM tasks named
           WHERE named.id = ${taskId} AND named.org_id = ${c.org_id} AND named.is_deleted = false
+            AND (SELECT NOT project.is_deleted FROM projects project
+              WHERE project.id = named.project_id AND project.org_id = named.org_id)
             AND named.status NOT IN ('done', 'cancelled')
             AND named.assignee_id = (SELECT recipient.user_id FROM agent_employees recipient
               WHERE recipient.org_id = ${c.org_id} AND recipient.id = ${c.agent_employee_id}))
@@ -194,7 +196,9 @@ function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL
         LIMIT 1)`;
   // `askerNow` has ruled out a guest.
   const seesTask = (taskId: SQL) => sql`(SELECT ${restrictedTaskRuleSql(sql`asked.actor_user_id`, taskAliasColumns('asked_task'))}
-          FROM tasks asked_task WHERE asked_task.id = ${taskId} AND asked_task.org_id = asked.org_id AND asked_task.is_deleted = false)`;
+          FROM tasks asked_task WHERE asked_task.id = ${taskId} AND asked_task.org_id = asked.org_id AND asked_task.is_deleted = false
+            AND (SELECT NOT project.is_deleted FROM projects project
+              WHERE project.id = asked_task.project_id AND project.org_id = asked_task.org_id))`;
   const askedEmployee = (seat: SQL) => sql`(SELECT true FROM agent_employees asked_employee
         WHERE asked_employee.id = ${c.agent_employee_id}
           AND asked_employee.org_id = asked.org_id
