@@ -70,6 +70,21 @@ export function sharedConversationToolUnavailable(toolName: string, usable: read
     + 'Answer with those. If they cannot answer the question, say so and that the person can ask in a direct message.';
 }
 
+/** The lookups that answer about a project's tasks. */
+export const PROJECT_LOOKUPS: ReadonlySet<string> = new Set([
+  'search_tasks', 'list_my_tasks', 'get_task_detail', 'get_task_dependencies', 'get_project_progress', 'list_projects',
+]);
+
+/**
+ * What Defty says when it was asked about a project not every reader can see.
+ * It names the project in the asker's own words, never by its stored name: a
+ * short code is all another reader may have seen of it.
+ */
+export function sharedProjectRefusal(asked: readonly string[]): string {
+  const list = asked.length > 1 ? `${asked.slice(0, -1).join(', ')} and ${asked.at(-1)}` : asked[0];
+  return `I can't look up ${list} here: other people can read this conversation, and not all of them can see ${asked.length > 1 ? 'those projects' : 'that project'}. Ask me in a direct message.`;
+}
+
 /** The line Defty's reply ends with when a check held something back. */
 export const LEFT_OUT_LINE = 'Some items were left out because not everyone here can see them.';
 
@@ -322,6 +337,35 @@ export async function projectVisibleToAudience(audience: DeftyAudience | null | 
     WHERE ${projects.org_id} = ${held.orgId} AND ${projects.id} = ${projectId} AND ${projectVisibleToAudienceSql(held)}
     LIMIT 1`)).rows as Array<{ id: string }>;
   return rows.length > 0;
+}
+
+/**
+ * The projects `text` names, of those its asker can see: by name, or by the
+ * short code its task numbers start with. `asked` is how the text has it, and
+ * `shown` whether every reader can see the project. A name of one word counts
+ * only as it is written, so that a project called "Launch" is not meant by
+ * every "launch".
+ */
+export async function projectsNamedIn(audience: DeftyAudience, text: string): Promise<Array<{ asked: string; shown: boolean }>> {
+  const rows = (await db.execute(sql`SELECT ${projects.name} AS name, ${projects.prefix} AS prefix, ${projectVisibleToAudienceSql(audience)} AS shown
+    FROM ${projects}
+    WHERE ${projects.org_id} = ${audience.orgId} AND ${projects.is_deleted} = false
+      AND (position(lower(${projects.name}) IN lower(${text}::text)) > 0 OR position(${projects.prefix} IN ${text}::text) > 0)
+      AND ${visibleProjectSql(audience.askerId, PROJECT_TABLE_COLUMNS)}`)).rows as Array<{ name: string; prefix: string; shown: boolean }>;
+  const escaped = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const terms = rows.flatMap((row, project) => [
+    { project, words: row.name.trim(), flags: /\s/.test(row.name.trim()) ? 'iu' : 'u' }, { project, words: row.prefix, flags: 'u' },
+  ]).filter((term) => term.words).sort((a, b) => b.words.length - a.words.length);
+  const named = new Map<number, string>();
+  let left = text;
+  // The longest first, and what it matched is taken out: "Launch week" does not also name "Launch".
+  for (const { project, words, flags } of terms) {
+    left = left.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escaped(words)}(?![\\p{L}\\p{N}])`, `g${flags}`), (asked) => {
+      if (!named.has(project)) named.set(project, asked);
+      return ' ';
+    });
+  }
+  return [...named].map(([project, asked]) => ({ asked, shown: rows[project]!.shown === true }));
 }
 
 /** Which of the wiki pages `pageIds` every reader can see. */

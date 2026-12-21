@@ -25,6 +25,7 @@ import { createPlanInputForStorage, retiredPlanToolRefusal } from './agent-plans
 import {
   answersAsDefty, deftyConversationAudience, sharedAudience, SHARED_CONVERSATION_EDIT_REFUSAL, SHARED_CONVERSATION_REFUSAL,
   AUDIENCE_HELD_READS, SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_TOOLS, sharedConversationToolUnavailable,
+  PROJECT_LOOKUPS, projectsNamedIn, sharedProjectRefusal,
   wikiPagesVisibleToAudience, type DeftyAudience,
 } from './defty-audience.js';
 import { isReadOnlyAgentRequest } from './agent-request-policy.js';
@@ -452,6 +453,14 @@ export async function runAgentQuery(params: {
     : null;
   const heldAudience = sharedAudience(audience);
   let withheld = false;
+  // Asked here about a project not everyone here can see: its tasks are left
+  // out of every lookup, so another project's tasks would come back in their
+  // place. Defty says so instead (sharedProjectRefusal).
+  const namedProjects = heldAudience && !noTools ? await projectsNamedIn(heldAudience, content) : [];
+  const heldProjects = namedProjects.filter((project) => !project.shown);
+  const projectRefusal = heldProjects.length > 0 ? sharedProjectRefusal(heldProjects.map((project) => project.asked)) : null;
+  /** The lookups are refused too, unless the question also names a project they can answer about. */
+  const refusesProjectLookups = projectRefusal !== null && heldProjects.length === namedProjects.length;
 
   // Build dynamic tool list (read-only tools only — no write actions in chat mentions)
   let tools: Anthropic.Tool[] = noTools ? [] : [...AGENT_TOOLS, ...CALENDAR_READ_TOOLS];
@@ -872,7 +881,7 @@ export async function runAgentQuery(params: {
         }
         finalText = missingRuntimeDiscovery
           ? 'I could not verify the available App runtime actions or their approval requirements. Runtime discovery was unavailable or incomplete; this does not mean no actions exist.'
-          : 'I could not verify the workspace facts and approval requirements for this reply. Please retry the lookup; this does not mean the records are absent.';
+          : (refusesProjectLookups && projectRefusal) || 'I could not verify the workspace facts and approval requirements for this reply. Please retry the lookup; this does not mean the records are absent.';
         lastResponseContent = [{ type: 'text', text: finalText, citations: null }];
         break;
       }
@@ -1143,16 +1152,19 @@ export async function runAgentQuery(params: {
             ? { ...(tool.input as Record<string, unknown>), query: 'blocked' }
             : tool.input as Record<string, unknown>, content, params.spaceContext, params.conversationId)
           : tool.input as any;
-        const { result: rawResult, citations, withheld: readWithheld, withheldDocuments: readWithheldDocuments, shown, sharedConversationRefused } = await executeToolCall(
-          readToolName,
-          readInput,
-          orgId,
-          userId,
-          params.conversationId,
-          agentEmployeeId,
-          undefined,
-          audience,
-        );
+        const refusedProject = refusesProjectLookups && PROJECT_LOOKUPS.has(readToolName) ? projectRefusal : null;
+        const { result: rawResult, citations, withheld: readWithheld, withheldDocuments: readWithheldDocuments, shown, sharedConversationRefused }: Awaited<ReturnType<typeof executeToolCall>> = refusedProject
+          ? { result: { error: refusedProject, code: SHARED_CONVERSATION_READ_UNAVAILABLE }, citations: [], sharedConversationRefused: true }
+          : await executeToolCall(
+            readToolName,
+            readInput,
+            orgId,
+            userId,
+            params.conversationId,
+            agentEmployeeId,
+            undefined,
+            audience,
+          );
         if (readWithheld) withheld = true;
         if (readWithheldDocuments?.length) withheldDocuments.push(...readWithheldDocuments);
         for (const ref of shown ?? []) shownDocuments.set(`${ref.type}:${ref.id}`, ref);
@@ -1181,7 +1193,7 @@ export async function runAgentQuery(params: {
         if (AUDIENCE_HELD_READS.has(readToolName)) heldReads.add(executedActions[executedActions.length - 1]);
         if (heldAudience && sharedConversationRefused) {
           sharedRefusedReads.add(executedActions[executedActions.length - 1]);
-          sharedRefusalTexts.add(SHARED_CONVERSATION_REFUSAL);
+          sharedRefusalTexts.add(refusedProject ?? SHARED_CONVERSATION_REFUSAL);
           // 169: the refusal goes back to the model as a tool error naming the
           // tools it can use here, and the turn goes on. The refused tool did
           // not run (agent-context.ts executeToolCall refuses it before any
@@ -1191,7 +1203,7 @@ export async function runAgentQuery(params: {
             type: 'tool_result' as const,
             tool_use_id: tool.id,
             content: JSON.stringify({
-              error: sharedConversationToolUnavailable(tool.name, tools.map((offered) => offered.name).filter((name) =>
+              error: refusedProject ? `${refusedProject} Nothing was read. Tell the person this, and don't answer with other projects' tasks.` : sharedConversationToolUnavailable(tool.name, tools.map((offered) => offered.name).filter((name) =>
                 SHARED_CONVERSATION_TOOLS.has(name) && !(requestedSourceGrounding && incidentalWrites.has(name)))),
               code: SHARED_CONVERSATION_READ_UNAVAILABLE,
             }),
@@ -1267,9 +1279,19 @@ export async function runAgentQuery(params: {
     && !executedActions.some((action) => !action.readOnly && action.success)
     && !executedActions.some(genuineReadFailure)) {
     sharedRefusalReply = true;
+    // The project's own words say what the general ones do, and more.
+    if (refusesProjectLookups && projectRefusal && sharedRefusalTexts.has(projectRefusal)) sharedRefusalTexts.delete(SHARED_CONVERSATION_REFUSAL);
     finalText = [...sharedRefusalTexts].join('\n\n');
     allCitations = [];
     lastResponseContent = [{ type: 'text', text: finalText, citations: null }];
+  }
+
+  // An answer from something else (this room's messages, another project it
+  // also asked about) still says what it could not look up here.
+  if (projectRefusal && finalText && finalText !== 'NO_REPLY' && !providerFailed && !sharedRefusalReply && pendingActions.length === 0
+    && !/direct message/i.test(finalText)
+    && executedActions.some((action) => PROJECT_LOOKUPS.has(String(action.action)))) {
+    finalText = `${finalText}\n\n${projectRefusal}`;
   }
 
   // Exhausting the tool loop must not expose an unverified availability preamble.
