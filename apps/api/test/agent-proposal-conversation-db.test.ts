@@ -6,6 +6,8 @@ import { publishAgentChannelEvent } from '../src/lib/agent-channel.js';
 import type { ToolContext } from '../src/lib/mcp-tools/types.js';
 import { requestHumanApproval } from '../src/lib/mcp-tools/cooperative.js';
 import { executeTaskUpdate, taskUpdate } from '../src/lib/mcp-tools/writes.js';
+import { wikiCreate } from '../src/lib/mcp-tools/wiki-create.js';
+import { employeeDocumentCreate } from '../src/lib/mcp-tools/documents.js';
 import { agentRoutes } from '../src/routes/agent.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
@@ -91,4 +93,33 @@ test('a finished reply with another change awaiting approval still needs attenti
   assert.equal(pending.agent_outcome, null);
   await q("UPDATE agent_actions SET approval_status = 'rejected' WHERE channel_event_id = $1", [context.channel_event_id]);
   assert.equal((await read()).agent_outcome.business_outcome, 'completed', 'a different task still has a proposal');
+});
+
+test('Knowledge and document approvals follow the chat request without making it a citation', options, async () => {
+  const root = randomUUID(), question = randomUUID();
+  const { member, member2 } = fx.people;
+  await q(`INSERT INTO messages (id, org_id, space_id, user_id, content, parent_id) VALUES
+    ($1, $3, $4, $5, 'Launch', NULL), ($2, $3, $4, $5, 'Write it up', $1)`, [root, question, fx.orgId, fx.spaces.team, member]);
+  const { event } = await publishAgentChannelEvent({
+    orgId: fx.orgId, employeeId: ctx.employee_id, kind: 'message.created', sourceKind: 'message', sourceId: question,
+    actorUserId: member, spaceId: fx.spaces.team, threadId: root, payload: { author_role: 'member' },
+    idempotencyKey: `message:${question}:employee:${ctx.employee_id}`,
+  });
+  assert.ok(event);
+  const handling = { ...ctx, channel_event_id: event.id, token_id: randomUUID(), scopes: ['write:workspace'] };
+  const page = await wikiCreate({ caller_employee_slug: ctx.employee_slug, title: 'Short plan', content: 'Three points' }, handling);
+  assert.ok(!page.isError, page.content[0]?.text);
+  const document = await employeeDocumentCreate({ title: 'Long plan', markdown: 'All the details' }, handling);
+  assert.ok(!document.isError, document.content[0]?.text);
+  const uncited = await wikiCreate({ caller_employee_slug: ctx.employee_slug, title: 'Unrelated page', content: 'Other work' }, ctx);
+  assert.ok(!uncited.isError, uncited.content[0]?.text);
+  const cards = (as: string, space = fx.spaces.team) => get(as, `/api/agent/actions/pending-by-space?space_id=${space}`);
+  const mine = await cards(member);
+  assert.deepEqual(mine.map((card: { action: string }) => card.action).sort(), ['create_document', 'wiki_create']);
+  assert.ok(mine.every((card: { message_id: string }) => card.message_id === question));
+  assert.deepEqual(await cards(member2), [], 'another room member is not the reviewer');
+  assert.deepEqual(await cards(member, fx.spaces.other), []);
+  assert.equal((await q('SELECT id FROM agent_actions WHERE channel_event_id = $1 AND message_id IS NOT NULL', [event.id])).rowCount, 0);
+  await q('UPDATE messages SET is_deleted = true WHERE id = $1', [question]);
+  assert.deepEqual(await cards(member), [], 'the source is no longer readable');
 });

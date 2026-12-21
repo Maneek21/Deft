@@ -484,7 +484,7 @@ export async function employeeDocumentCreate(args: unknown, ctx: ToolContext): P
     if (prior) return createReplay(prior);
   }
   const outcome = await executeActionDirect(CREATE_DOCUMENT_ACTION, params, ctx.org_id, actor.userId, null, 'quick', {
-    agentEmployeeId: ctx.employee_id, source: 'mcp', ...(requestKey ? { runtimeRequestKey: requestKey } : {}),
+    agentEmployeeId: ctx.employee_id, source: 'mcp', channelEventId: ctx.channel_event_id, ...(requestKey ? { runtimeRequestKey: requestKey } : {}),
     ...(actor.unhealthy ? { forceApproval: true } : {}),
   });
   if (outcome.requiresApproval) {
@@ -517,7 +517,7 @@ export async function employeeDocumentComment(args: unknown, ctx: ToolContext): 
   let outcome: Awaited<ReturnType<typeof executeActionDirect>>;
   try {
     outcome = await executeActionDirect(COMMENT_ON_DOCUMENT_ACTION, params, ctx.org_id, actor.userId, null, 'quick', {
-      agentEmployeeId: ctx.employee_id, source: 'mcp', runtimeRequestKey: key, ...(actor.unhealthy ? { forceApproval: true } : {}),
+      agentEmployeeId: ctx.employee_id, source: 'mcp', channelEventId: ctx.channel_event_id, runtimeRequestKey: key, ...(actor.unhealthy ? { forceApproval: true } : {}),
     });
   } catch (error) {
     // A refusal is fixed text (no access, a missing block), made before any action is written.

@@ -961,9 +961,17 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
     return c.json([], 200);
   }
 
+  // A Knowledge page or document need not cite the chat as a source.
+  // Its delivery still identifies the request for card placement. Keep this
+  // separate from a citation and apply the usual reviewer gate to the action.
   const pendingInRoom = sql`
     FROM agent_actions a
-    JOIN messages msg ON msg.id = a.message_id
+    LEFT JOIN agent_channel_events asked ON a.message_id IS NULL
+      AND a.action IN ('wiki_create', 'wiki_update', 'memory_update', 'create_document', 'edit_document', 'comment_on_document', 'write_sheet_cells')
+      AND asked.id = a.channel_event_id AND asked.org_id = a.org_id
+      AND asked.agent_employee_id = a.agent_employee_id AND asked.space_id = ${spaceId}
+      AND asked.kind = 'message.created' AND asked.source_kind = 'message'
+    JOIN messages msg ON msg.id = coalesce(a.message_id, asked.source_id)
     WHERE msg.space_id = ${spaceId}
       AND msg.org_id = ${user.org_id}
       AND a.org_id = ${user.org_id}
@@ -989,6 +997,7 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
     return tx.execute(sql`
       SELECT
         a.*,
+        msg.id AS placement_message_id,
         -- The action stays listed when its source message was deleted; the text does not.
         CASE WHEN msg.is_deleted THEN NULL ELSE msg.content END AS source_message_content,
         msg.space_id AS source_message_space_id,
@@ -1004,7 +1013,8 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
 
   const normalizedRows = rows.rows.map((raw: any) => {
     // M7 fix round 3: a document draft's text only for the person who asked (a fallback reviewer sees its size).
-    const row = documentTextParamsForViewer(raw, user.id);
+    const { placement_message_id, ...action } = raw;
+    const row = documentTextParamsForViewer(action, user.id);
     const normalizeTimestamp = (value: unknown) => {
       if (value instanceof Date) return value.toISOString();
       if (typeof value !== 'string' || value.length === 0) return value;
@@ -1013,6 +1023,7 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
     };
     return {
       ...row,
+      message_id: placement_message_id,
       params: !isConnectedToolAction(row) && row.params && typeof row.params === 'object' && !Array.isArray(row.params)
         ? {
             ...row.params,
