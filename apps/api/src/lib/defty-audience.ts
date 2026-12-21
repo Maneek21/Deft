@@ -329,16 +329,6 @@ export async function roomReadableByAudience(audience: DeftyAudience | null | un
   return rows[0]?.readable === true;
 }
 
-/** Whether every reader can see the project `projectId`. */
-export async function projectVisibleToAudience(audience: DeftyAudience | null | undefined, projectId: string): Promise<boolean> {
-  const held = sharedAudience(audience);
-  if (!held) return true;
-  const rows = (await db.execute(sql`SELECT ${projects.id} AS id FROM ${projects}
-    WHERE ${projects.org_id} = ${held.orgId} AND ${projects.id} = ${projectId} AND ${projectVisibleToAudienceSql(held)}
-    LIMIT 1`)).rows as Array<{ id: string }>;
-  return rows.length > 0;
-}
-
 /**
  * The projects `text` names, of those its asker can see: by name, or by the
  * short code its task numbers start with. `asked` is how the text has it, and
@@ -366,6 +356,16 @@ export async function projectsNamedIn(audience: DeftyAudience, text: string): Pr
     });
   }
   return [...named].map(([project, asked]) => ({ asked, shown: rows[project]!.shown === true }));
+}
+
+/** Whether every reader can see the project `projectId`. */
+export async function projectVisibleToAudience(audience: DeftyAudience | null | undefined, projectId: string): Promise<boolean> {
+  const held = sharedAudience(audience);
+  if (!held) return true;
+  const rows = (await db.execute(sql`SELECT ${projects.id} AS id FROM ${projects}
+    WHERE ${projects.org_id} = ${held.orgId} AND ${projects.id} = ${projectId} AND ${projectVisibleToAudienceSql(held)}
+    LIMIT 1`)).rows as Array<{ id: string }>;
+  return rows.length > 0;
 }
 
 /** Which of the wiki pages `pageIds` every reader can see. */
