@@ -9,7 +9,7 @@
  * Activity feeds and action history are reads, not review queues: they use
  * the read audience (module-action-visibility.ts), not this predicate.
  */
-import { and, eq, inArray, notInArray, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { agentActions } from '@deft/db/schema';
 import { db } from './db.js';
 import { reviewableActionSql } from './agent-action-review-gate.js';
@@ -31,10 +31,6 @@ export function pendingApprovalSql(viewer: Viewer, teamMembers?: string[]): SQL 
         THEN ${reviewableActionSql(viewer, undefined, requester)} ELSE false END)`,
     )!),
   )!;
-}
-
-export function ordinaryPendingApprovalSql(viewer: Viewer): SQL {
-  return and(pendingApprovalSql(viewer), notInArray(agentActions.action, [...SPECIAL_APPROVAL_ACTIONS]))!;
 }
 
 export async function reviewableApprovalCountsByEmployee(

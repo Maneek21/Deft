@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
-import { and, eq, inArray, notInArray, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { agentActions } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -38,7 +38,6 @@ let routes: Record<string, Hono> = {};
 const labelOf = new Map<string, string>();
 
 const q = (text: string, values: unknown[] = []) => client!.query(text, values);
-const SPECIAL = ['app_run_invoke', 'app_record_mirror_nominate'];
 
 async function json<T>(viewer: Person, mount: string, path: string, org = orgId): Promise<T> {
   const hono = new Hono();
@@ -150,6 +149,9 @@ before(async () => {
   await action('module-agent', { user: agentUserId, employee: employeeId, source: 'mcp', action: 'module_record_create' });
   await action('mirror-member', { user: ids.member, employee: employeeId, source: 'app_record_mirror', action: 'app_record_mirror_nominate', tier: 'full', params: {} });
   await action('mirror-peer', { user: ids.peer, employee: employeeId, source: 'app_record_mirror', action: 'app_record_mirror_nominate', tier: 'full', params: {} });
+  await action('mirror-guest', { user: ids.guest, employee: employeeId, source: 'app_record_mirror', action: 'app_record_mirror_nominate', tier: 'full', params: {} });
+  await action('run-guest', { user: ids.guest, employee: employeeId, source: 'app_run', action: 'app_run_invoke', tier: 'full', params: {} });
+  await action('guest-edit', { user: ids.guest, employee: employeeId, source: 'mcp', action: 'edit_document', tier: 'full', params: {} });
   await action('assign-admin-on-departed', { user: ids.departed, source: 'native', approvers: [[ids.admin]] });
   await action('assign-owner-outside-room', { user: ids.departed, message: m.departedRoom, approvers: [[ids.owner]] });
   await action('assign-peer-on-member', { user: ids.member, source: 'native', approvers: [[ids.peer]] });
@@ -200,12 +202,12 @@ after(async () => {
 type Viewer = { id: string; org_id: string; role: string };
 const viewerOf = (person: Person, org = orgId): Viewer => ({ id: ids[person], org_id: org, role: roleIn(person, org) });
 
-/** Ordinary pending approvals the viewer reviews, by the unchanged full gate. */
-async function referenceOrdinary(viewer: Viewer): Promise<SQL> {
+/** Pending approvals the viewer reviews, by the unchanged full gate. */
+async function referencePending(viewer: Viewer): Promise<SQL> {
   const { reviewableActionSql } = await import('../src/lib/agent-action-review-gate.js');
   return and(
     eq(agentActions.org_id, viewer.org_id), eq(agentActions.approval_status, 'pending'),
-    inArray(agentActions.approval_tier, ['quick', 'full']), notInArray(agentActions.action, SPECIAL),
+    inArray(agentActions.approval_tier, ['quick', 'full']),
     reviewableActionSql(viewer),
   )!;
 }
@@ -215,40 +217,34 @@ const idsWhere = async (where: SQL) => (await db.select({ id: agentActions.id })
 /** Every count path for one viewer, next to the same counts by the unchanged full gate. */
 async function observe(person: Person, org = orgId) {
   const viewer = viewerOf(person, org);
-  const { ordinaryPendingApprovalSql, reviewableApprovalCountsByEmployee } = await import('../src/lib/pending-approval-audience.js');
+  const { pendingApprovalSql, reviewableApprovalCountsByEmployee } = await import('../src/lib/pending-approval-audience.js');
   const { actionRequesterIdSql } = await import('../src/lib/agent-action-requester.js');
-  const reference = await referenceOrdinary(viewer);
-  const ordinary = await idsWhere(ordinaryPendingApprovalSql(viewer));
-  const expectedOrdinary = await idsWhere(reference);
+  const reference = await referencePending(viewer);
+  const actual = await idsWhere(pendingApprovalSql(viewer));
+  const expectedPending = await idsWhere(reference);
   // The Inbox shows captures only on its captures tab.
-  const expectedInboxOrdinary = (await idsWhere(and(reference, sql`${agentActions.source} IS DISTINCT FROM 'defty_capture'`)!)).length;
+  const expectedInbox = (await idsWhere(and(reference, sql`${agentActions.source} IS DISTINCT FROM 'defty_capture'`)!)).length;
   const inbox = await json<{ items: Array<{ approval?: { action: string } }>; unread_count: number }>(person, '/api/inbox', '?limit=100', org);
   const inboxCount = (await json<{ unread_count: number }>(person, '/api/inbox', '?count_only=1', org)).unread_count;
-  const { reviewableActionSql } = await import('../src/lib/agent-action-review-gate.js');
-  const allPending = and(
-    eq(agentActions.org_id, org), eq(agentActions.approval_status, 'pending'),
-    inArray(agentActions.approval_tier, ['quick', 'full']), reviewableActionSql(viewer),
-  )!;
-  const expectedSpecial = (await idsWhere(and(allPending, inArray(agentActions.action, SPECIAL))!)).length;
   const kinds = async (kind: string) => [
     (await json<{ unread_count: number }>(person, '/api/inbox', `?count_only=1&kind=${kind}`, org)).unread_count,
     (await json<{ unread_count: number }>(person, '/api/inbox', `?limit=100&kind=${kind}`, org)).unread_count,
   ];
   const byEmployee = Object.fromEntries((await reviewableApprovalCountsByEmployee(viewer)).entries());
   const expectedByEmployee = Object.fromEntries((await db.select({ e: agentActions.agent_employee_id, n: sql<number>`count(*)::int` })
-    .from(agentActions).where(and(allPending, sql`${agentActions.agent_employee_id} IS NOT NULL`))
+    .from(agentActions).where(and(reference, sql`${agentActions.agent_employee_id} IS NOT NULL`))
     .groupBy(agentActions.agent_employee_id)).map((row) => [row.e!, Number(row.n)]));
   let team: number[] | null = null;
   if (org === orgId && person !== 'guest' && person !== 'departed') {
     const teamMembers = [ids.member, ids.peer, ids.guest, ids.departed];
     const [expected] = await db.select({ n: sql<number>`count(*)::int` }).from(agentActions)
-      .where(and(allPending, inArray(actionRequesterIdSql(), teamMembers)));
+      .where(and(reference, inArray(actionRequesterIdSql(), teamMembers)));
     const got = (await json<{ attention: { pending_agent_actions: number } }>(person, '/api/teams', `/${teamId}/dashboard`)).attention.pending_agent_actions;
     team = [got, Number(expected!.n)];
   }
   return {
-    ordinary: [ordinary, expectedOrdinary],
-    inboxCount: [inboxCount, inbox.unread_count, expectedInboxOrdinary + expectedSpecial],
+    approvals: [actual, expectedPending],
+    inboxCount: [inboxCount, inbox.unread_count, expectedInbox],
     approvalsKind: await kinds('pending_approval'),
     capturesKind: await kinds('work_capture'),
     employees: [byEmployee, expectedByEmployee],
@@ -261,12 +257,16 @@ async function assertEquivalent(stage: string) {
   for (const [person, org] of cases) {
     const o = await observe(person, org);
     const at = `${stage} ${person}${org === otherOrgId ? ' (other workspace)' : ''}`;
-    assert.deepEqual(o.ordinary[0], o.ordinary[1], `${at}: ordinary approvals`);
+    assert.deepEqual(o.approvals[0], o.approvals[1], `${at}: all approvals`);
     assert.equal(o.inboxCount[0], o.inboxCount[2], `${at}: inbox count_only`);
     assert.equal(o.inboxCount[1], o.inboxCount[2], `${at}: inbox list count`);
     assert.equal(o.approvalsKind[0], o.approvalsKind[1], `${at}: approvals tab count`);
     assert.equal(o.capturesKind[0], o.capturesKind[1], `${at}: captures tab count`);
     assert.deepEqual(o.employees[0], o.employees[1], `${at}: employee counts`);
+    if (person === 'guest') {
+      assert.equal(o.inboxCount[0], 0);
+      assert.deepEqual(o.employees[0], {});
+    }
     if (o.team) assert.equal(o.team[0], o.team[1], `${at}: team count`);
   }
 }
@@ -275,10 +275,10 @@ test('COUNT-A: every approval count equals the full review gate for every viewer
   if (unavailable) return t.skip(unavailable);
   await assertEquivalent('initial');
   // Sanity: the matrix is not empty for the viewers that review something.
-  const { ordinaryPendingApprovalSql } = await import('../src/lib/pending-approval-audience.js');
-  assert.deepEqual(await idsWhere(ordinaryPendingApprovalSql(viewerOf('guest'))), []);
+  const { pendingApprovalSql } = await import('../src/lib/pending-approval-audience.js');
+  assert.deepEqual(await idsWhere(pendingApprovalSql(viewerOf('guest'))), []);
   for (const person of ['owner', 'admin', 'member', 'peer'] as const) {
-    assert.ok((await idsWhere(ordinaryPendingApprovalSql(viewerOf(person)))).length > 0, `${person} reviews something`);
+    assert.ok((await idsWhere(pendingApprovalSql(viewerOf(person)))).length > 0, `${person} reviews something`);
   }
   await q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [roomIds.room, ids.member]);
   await assertEquivalent('after leave');
@@ -386,7 +386,7 @@ test('COUNT-B: the counts run the review gate only on the viewer\'s candidate ac
   const { reviewableActionSql } = await import('../src/lib/agent-action-review-gate.js');
   const reference = and(
     eq(agentActions.org_id, orgId), eq(agentActions.approval_status, 'pending'),
-    inArray(agentActions.approval_tier, ['quick', 'full']), notInArray(agentActions.action, SPECIAL),
+    inArray(agentActions.approval_tier, ['quick', 'full']),
     sql`(CASE WHEN length(${agentActions.id}) > 0 THEN ${reviewableActionSql(viewerOf('member'))} ELSE false END)`,
   )!;
   const plain = db.select({ n: sql`count(*)` }).from(agentActions).where(reference).toSQL();
