@@ -394,7 +394,8 @@ export async function roomReadableByAudience(audience: DeftyAudience | null | un
  * The projects `text` names, of those its asker can see: by name, or by the
  * short code its task numbers start with. `asked` is how the text has it, and
  * `shown` whether every reader can see the project. Short codes like PR
- * need a task number or the word "project" next to them.
+ * need a task number or the word "project" next to them. A common word
+ * like Launch needs that context or its exact capitalization mid-sentence.
  */
 export async function projectsNamedIn(audience: DeftyAudience, text: string): Promise<Array<{ asked: string; shown: boolean }>> {
   const rows = (await db.execute(sql`SELECT ${projects.name} AS name, ${projects.prefix} AS prefix, ${projectVisibleToAudienceSql(audience)} AS shown
@@ -410,13 +411,21 @@ export async function projectsNamedIn(audience: DeftyAudience, text: string): Pr
   let left = text;
   // The longest first, and what it matched is taken out: "Launch week" does not also name "Launch".
   for (const { project, words, prefix } of terms) {
-    const term = escaped(words);
-    const match = prefix
-      ? `(?:(?<=\\bproject\\s+)${term}|${term}(?=-\\d+(?![\\p{L}\\p{N}])|\\s+project\\b))`
-      : term;
-    left = left.replace(new RegExp(`(?<![\\p{L}\\p{N}])${match}(?![\\p{L}\\p{N}])`, 'giu'), (asked) => {
+    const plainWord = /^[\p{L}\p{M}]+$/u.test(words);
+    const match = new RegExp(`(?<![\\p{L}\\p{N}])${escaped(words)}(?![\\p{L}\\p{N}])`, 'giu');
+    left = left.replace(match, (asked: string, offset: number) => {
+      const before = text.slice(0, offset);
+      const after = text.slice(offset + asked.length);
+      const besideProject = /\bproject(?:\s+|\s*:\s*)$/iu.test(before) || /^\s+project\b/iu.test(after);
+      if (!besideProject) {
+        if (prefix && !/^-\d+(?![\p{L}\p{N}])/u.test(after)) return asked;
+        if (!prefix && plainWord) {
+          const startsSentence = /(?:^|[.!?\n])[\s“‘"'([{]*$/u.test(before);
+          if (startsSentence || asked !== words || !/\p{Lu}/u.test(words)) return asked;
+        }
+      }
       if (!named.has(project)) named.set(project, asked);
-      return ' ';
+      return ' '.repeat(asked.length);
     });
   }
   return [...named].map(([project, asked]) => ({ asked, shown: rows[project]!.shown === true }));
