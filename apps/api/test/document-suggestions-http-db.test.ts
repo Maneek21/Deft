@@ -16,12 +16,13 @@ import { agentActions } from '@deft/db/schema';
 import { eq } from 'drizzle-orm';
 import * as Y from 'yjs';
 import { ensureBlockIds, jsonToText, yDocToJson } from '@deft/doc-schema';
+import { EMPTY_DOCUMENT_BLOCK_ID } from '../src/collab/persistence.js';
 import { readCurrentDocument } from '../src/collab/server.js';
 import { _setReviewerRecheckHookForTest, viewerReviewAuthority } from '../src/lib/agent-approval-resolver.js';
 import { syncApprovalToAttention, transitionAttentionItem } from '../src/lib/attention.js';
 import { maintainAttentionSystem } from '../src/lib/attention-maintenance.js';
 import { closeDb, db } from '../src/lib/db.js';
-import { applyOpsToJson, type DocumentEditOp } from '../src/lib/document-edit.js';
+import { applyOpsToJson, undoAgentEdit, type DocumentEditOp } from '../src/lib/document-edit.js';
 import {
   expireStaleSuggestions, proposeDocumentEdit, SUGGESTION_ACCESS_LOST_REASON, SUGGESTION_EXPIRED_REASON,
 } from '../src/lib/document-suggestions.js';
@@ -404,6 +405,28 @@ for (const mode of ['all', 'some'] as const) {
     assert.equal(afterApply.seen, beforeApply.seen);
   });
 }
+
+test('accepting only the second paragraph on an empty document inserts one block and can be undone', { skip: !url && SKIP }, async () => {
+  const d = await threeBlocks();
+  const userId = fx!.people.member;
+  await removeBlocks(d.id, userId, [d.a, d.b, d.c]);
+  const s = await suggest(d, { ops: [{ op: 'replace', block_id: EMPTY_DOCUMENT_BLOCK_ID, markdown: 'First\n\nSecond' }] });
+  const [, added] = (await suggestion(s.suggestionId)).changed_block_ids;
+  assert.ok(added);
+  const applied = await call(userId, 'POST', applyPath(d, s), { block_ids: [added], revision: await revision(d.id) });
+  assert.equal(applied.status, 200, JSON.stringify(applied.body));
+  assert.equal(applied.body.status, 'partially_accepted');
+  assert.deepEqual(await blocks(d.id), [[added, 'Second']]);
+  assert.deepEqual(await undoAgentEdit({ orgId: fx!.orgId, actionId: s.actionId, userId }),
+    { restoredBlockIds: [added], conflictedBlockIds: [] });
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, (await readCurrentDocument(d.id, fx!.orgId))!);
+    assert.equal(doc.getXmlFragment('default').length, 0);
+  } finally {
+    doc.destroy();
+  }
+});
 
 test('applying some blocks applies only those, marks the suggestion partially accepted and the action approved', { skip: !url && SKIP }, async () => {
   const d = await threeBlocks();

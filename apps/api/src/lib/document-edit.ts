@@ -19,9 +19,9 @@
 // required role (edit). The operations run on the content the writer hands
 // `mutate`, the document as it is now (pending live edits included), never
 // on content_json, which lags the live state. Only the changed top-level
-// blocks are touched: each is swapped for a copy built with jsonToYDoc, or
-// inserted or deleted, so typing elsewhere in the document survives, and the
-// change reaches everyone connected as one Yjs transaction (one undo step).
+// blocks are touched. A block of the same type keeps its live text so
+// typing in flight can still reach it. The change reaches everyone
+// connected as one Yjs transaction (one undo step).
 // When an id the operations name isn't there, the whole edit is refused
 // (DocumentEditRefused, BLOCK_NOT_FOUND, with the ids) and nothing is written.
 //
@@ -78,8 +78,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import * as Y from 'yjs';
+import { prosemirrorToYDoc } from '@tiptap/y-tiptap';
 import { documents, documentVersions } from '@deft/db/documents';
-import { blockHash, DOCUMENT_FRAGMENT, jsonToYDoc, markdownToJson, topLevelBlocks } from '@deft/doc-schema';
+import { blockHash, DOCUMENT_FRAGMENT, markdownToJson, topLevelBlocks } from '@deft/doc-schema';
 import { deriveContent, type JSONContent } from '../collab/persistence.js';
 import { logAuditEvent } from './audit.js';
 import { db } from './db.js';
@@ -88,6 +89,7 @@ import { documentRoleFor, roleAtLeast } from './document-access.js';
 import { createVersionInTx, isGuest, withAutomaticVersionsPaused } from './document-versions.js';
 import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused, writeDocument } from './document-writer.js';
+import { checkedBlockDocument, EDIT_TOTAL_CELLS, idsIn, planBlock } from './document-edit-text.js';
 import { imageFileIds, replaceImagesExcept } from './document-images.js';
 import { linkToolImagesInTx, toolImages, withInferredImageFileIds } from './note-tool-images.js';
 import { isSheetEditDetails, undoSheetDocumentEdit } from './sheet-edit.js';
@@ -146,19 +148,6 @@ function seededId(seed: string): string {
   const hex = createHash('sha256').update(seed).digest('hex');
   const variant = ((parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-}
-
-/** Every id in the document, at any depth: a new block's id is never one of them. */
-function idsIn(json: JSONContent): Set<string> {
-  const ids = new Set<string>();
-  const stack: JSONContent[] = [json];
-  while (stack.length) {
-    const node = stack.pop()!;
-    const id = idOf(node);
-    if (id !== null) ids.add(id);
-    if (node.content) stack.push(...node.content);
-  }
-  return ids;
 }
 
 /** The top-level blocks the Markdown holds (an empty paragraph for none). */
@@ -353,19 +342,14 @@ function contentOf(doc: Y.Doc): JSONContent {
   }
 }
 
-/** The top-level blocks' hashes, by id. */
-function hashesOf(json: JSONContent): Map<string, string> {
-  return new Map(topLevelBlocks(json).map((block) => [block.id, blockHash(block.node)]));
+/** History only tracks real blocks. An empty fragment reads as a placeholder paragraph. */
+function liveBlocks(doc: Y.Doc) {
+  return doc.getXmlFragment(DOCUMENT_FRAGMENT).length ? topLevelBlocks(contentOf(doc)) : [];
 }
 
-/** The position of the top-level block `id` in the fragment, or -1. */
-function indexById(fragment: Y.XmlFragment, id: string): number {
-  return fragment.toArray().findIndex((child) => child instanceof Y.XmlElement && child.getAttribute('id') === id);
-}
-
-/** A new, unattached element for one top-level block (plan: built in a scratch Y.Doc by jsonToYDoc). */
+/** A new, unattached element for one validated top-level block. */
 function elementFor(node: JSONContent): Y.XmlElement {
-  const scratch = jsonToYDoc({ type: 'doc', content: [node] });
+  const scratch = prosemirrorToYDoc(checkedBlockDocument(node), DOCUMENT_FRAGMENT);
   try {
     return (scratch.getXmlFragment(DOCUMENT_FRAGMENT).get(0) as Y.XmlElement).clone();
   } finally {
@@ -374,37 +358,63 @@ function elementFor(node: JSONContent): Y.XmlElement {
 }
 
 /**
- * Makes the fragment's top-level blocks follow `next` (applyOpsToJson's
- * result on the fragment's content), touching only the changed blocks: a
- * deleted one is removed; a replaced one is swapped in place; an added one
- * goes after the block before it in `next` (first when there is none).
+ * Edits and undo supply the complete next document, with surviving blocks in
+ * their original order. Delete from the end, then additions have their final
+ * indexes. Build every changed node before the transaction can publish a write.
  */
-function applyToFragment(doc: Y.Doc, next: JSONContent, changedBlockIds: string[]): void {
+export function applyToFragment(doc: Y.Doc, next: JSONContent, changedBlockIds: string[]): void {
   const fragment = doc.getXmlFragment(DOCUMENT_FRAGMENT);
   const blocks = next.content ?? [];
-  const kept = new Set(blocks.map(idOf));
   const changed = new Set(changedBlockIds);
-  doc.transact(() => {
-    for (const id of changedBlockIds) {
-      if (kept.has(id)) continue;
-      const at = indexById(fragment, id);
-      if (at >= 0) fragment.delete(at, 1);
-    }
-    let previous: string | null = null;
-    for (const node of blocks) {
-      const id = idOf(node)!;
-      if (changed.has(id)) {
-        const at = indexById(fragment, id);
-        if (at >= 0) {
-          fragment.delete(at, 1);
-          fragment.insert(at, [elementFor(node)]);
-        } else {
-          fragment.insert(previous === null ? 0 : indexById(fragment, previous) + 1, [elementFor(node)]);
-        }
-      }
-      previous = id;
-    }
+  const kept = new Set(blocks.map(idOf));
+  const usedIds = idsIn(next);
+  const current = new Map<string, Y.XmlElement>();
+  const removed: number[] = [];
+  fragment.toArray().forEach((child, at) => {
+    if (!(child instanceof Y.XmlElement)) return;
+    const id = child.getAttribute('id');
+    if (!id) return;
+    if (changed.has(id) && !kept.has(id)) removed.push(at);
+    else current.set(id, child);
   });
+
+  const budget = { cells: EDIT_TOTAL_CELLS };
+  const writes: Array<() => void> = [];
+  let position = 0;
+  for (const node of blocks) {
+    const id = idOf(node);
+    if (!id) continue;
+    const live = current.get(id);
+    // An unchanged placeholder in an empty document occupies no Yjs position.
+    if (!changed.has(id)) {
+      if (live) position++;
+      continue;
+    }
+    const at = position++;
+    if (live && live.nodeName === node.type) {
+      writes.push(planBlock(doc, live, node, budget, usedIds));
+    } else {
+      const added = elementFor(node);
+      writes.push(() => {
+        if (live) fragment.delete(at, 1);
+        fragment.insert(at, [added]);
+      });
+    }
+  }
+  doc.transact(() => {
+    for (let i = removed.length - 1; i >= 0; i--) fragment.delete(removed[i]!, 1);
+    for (const write of writes) write();
+  });
+}
+
+/** Report schema failures through the same refusal as the document writer. */
+function writeBlocks(doc: Y.Doc, next: JSONContent, changedBlockIds: string[]) {
+  try {
+    applyToFragment(doc, next, changedBlockIds);
+  } catch (error) {
+    if (error instanceof RangeError) throw new DocumentWriteRefused('INVALID_CONTENT');
+    throw error;
+  }
 }
 
 function isHighlight(value: unknown): value is AgentHighlight {
@@ -477,9 +487,13 @@ function editInDoc(doc: Y.Doc, i: {
   if (applied.missingBlockIds.length > 0) throw new DocumentEditRefused('BLOCK_NOT_FOUND', applied.missingBlockIds);
   if (applied.changedBlockIds.length === 0 && i.fromProposal) throw new DocumentEditRefused('BLOCK_NOT_FOUND', []);
   const result = i.keepImages ? withEditImages(applied, i.keepImages) : applied;
-  applyToFragment(doc, result.json, result.changedBlockIds);
+  // Replacing the placeholder in an empty fragment creates a block. Undo removes it.
+  if (!doc.getXmlFragment(DOCUMENT_FRAGMENT).length) {
+    for (const id of result.changedBlockIds) result.before[id] = null;
+  }
+  writeBlocks(doc, result.json, result.changedBlockIds);
 
-  const after = hashesOf(contentOf(doc));
+  const after = new Map(liveBlocks(doc).map((block) => [block.id, blockHash(block.node)]));
   const order = (current.content ?? []).map(idOf);
   const details: EditDetails = {
     action_id: i.actionId, agent_user_id: i.agentUserId, asker_user_id: i.askerId, summary: i.summary,
@@ -657,66 +671,69 @@ async function undoneAlready(x: Executor, orgId: string, documentId: string, act
 
 /** Undoes the edit in the live document `doc` (the header). */
 function undoInDoc(doc: Y.Doc, details: EditDetails): { restored: string[]; conflicted: string[] } {
-  const fragment = doc.getXmlFragment(DOCUMENT_FRAGMENT);
-  const now = new Map(topLevelBlocks(contentOf(doc)).map((block) => [block.id, block.node]));
+  const now = new Map(liveBlocks(doc).map((block) => [block.id, block.node]));
   const restored: string[] = [];
   const conflicted: string[] = [];
-  const missing: string[] = [];
-  doc.transact(() => {
-    for (const id of details.changed_block_ids) {
-      const afterHash = own(details.after_hashes, id) ?? null;
-      const was = own(details.before, id) ?? null;
-      const current = now.get(id);
-      const currentHash = current ? blockHash(current) : null;
-      if (was !== null && currentHash === blockHash(was)) continue; // already as it was
-      if (afterHash === null) {
-        // Deleted by the edit.
-        if (was !== null && currentHash === null) missing.push(id);
-        else if (was !== null) conflicted.push(id);
-        continue;
-      }
-      if (currentHash === null && was === null) continue; // added by the edit, and gone already
-      if (currentHash !== afterHash) {
-        conflicted.push(id);
-        continue;
-      }
-      const at = indexById(fragment, id);
-      fragment.delete(at, 1);
-      if (was !== null) fragment.insert(at, [elementFor(withId(was, id))]);
-      restored.push(id);
+  const missing = new Set<string>();
+  for (const id of details.changed_block_ids) {
+    const afterHash = own(details.after_hashes, id) ?? null;
+    const was = own(details.before, id) ?? null;
+    const current = now.get(id);
+    const currentHash = current ? blockHash(current) : null;
+    if (was !== null && currentHash === blockHash(was)) continue; // already as it was
+    if (afterHash === null) {
+      // Deleted by the edit.
+      if (was !== null && currentHash === null) missing.add(id);
+      else if (was !== null) conflicted.push(id);
+      continue;
     }
-    // Deleted blocks go back after their previous sibling, which may be one of them.
-    const putBack = (id: string, at: number) => {
-      fragment.insert(at, [elementFor(withId(own(details.before, id)!, id))]);
-      restored.push(id);
-    };
-    const previousOf = (id: string) => own(details.previous_sibling_ids, id) ?? null;
-    let pending = missing;
-    while (pending.length > 0) {
-      const waiting: string[] = [];
-      for (const id of pending) {
-        const previous = previousOf(id);
-        const at = previous === null ? 0 : indexById(fragment, previous) + 1;
-        if (previous !== null && at === 0) waiting.push(id);
-        else putBack(id, at);
-      }
-      if (waiting.length === pending.length) {
-        // A run whose outside neighbour is gone: its first block goes to the
-        // end (rather than not at all), and the rest follow it in order on
-        // the next pass. Its first block is the one whose previous sibling
-        // isn't itself waiting.
-        const waitingIds = new Set(waiting);
-        const root = waiting.find((id) => !waitingIds.has(previousOf(id)!)) ?? waiting[0]!;
-        putBack(root, fragment.length);
-        waiting.splice(waiting.indexOf(root), 1);
-      }
-      pending = waiting;
+    if (currentHash === null && was === null) continue; // added by the edit, and gone already
+    if (currentHash !== afterHash) {
+      conflicted.push(id);
+      continue;
     }
-    if (restored.length > 0) {
-      const undone = new Set(restored);
+    if (was === null) now.delete(id);
+    else now.set(id, withId(was, id));
+    restored.push(id);
+  }
+
+  // Follow runs of deleted blocks in document order, even when the edit
+  // deleted them in reverse. Older versions can lack sibling information.
+  const following = new Map<string | null, string[]>();
+  for (const id of missing) {
+    const previous = own(details.previous_sibling_ids, id) ?? null;
+    const siblings = following.get(previous);
+    if (siblings) siblings.push(id);
+    else following.set(previous, [id]);
+  }
+  const content: JSONContent[] = [];
+  const putBackAfter = (previous: string | null) => {
+    const pending = following.get(previous) ?? [];
+    while (pending.length) {
+      const id = pending.pop()!;
+      content.push(withId(own(details.before, id)!, id));
+      restored.push(id);
+      const next = following.get(id);
+      if (next) pending.push(...next);
+    }
+  };
+  putBackAfter(null);
+  for (const [id, block] of now) {
+    content.push(block);
+    putBackAfter(id);
+  }
+  // A run whose outside neighbour is gone goes to the end.
+  for (const previous of following.keys()) {
+    if (previous && !now.has(previous) && !missing.has(previous)) putBackAfter(previous);
+  }
+
+  if (restored.length > 0) {
+    const undone = new Set(restored);
+    doc.transact(() => {
+      writeBlocks(doc, { type: 'doc', content }, restored);
       updateHighlights(doc, (list) => list.map((h) => ({ ...h, blockIds: h.blockIds.filter((id) => !undone.has(id)) })));
-    }
-  });
+    });
+  }
   return { restored, conflicted };
 }
 

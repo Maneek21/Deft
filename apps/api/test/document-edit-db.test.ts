@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
 import * as Y from 'yjs';
 import { blockHash, ensureBlockIds, jsonToText, jsonToYDoc, yDocToJson } from '@deft/doc-schema';
+import { EMPTY_DOCUMENT_BLOCK_ID } from '../src/collab/persistence.js';
 import { setCollabLimitsForTest } from '../src/collab/limits.js';
 import { collabTestSeams, readCurrentDocument } from '../src/collab/server.js';
 import { closeDb } from '../src/lib/db.js';
@@ -123,13 +124,13 @@ function elementById(doc: Y.Doc, id: string): Y.XmlElement | undefined {
     .find((child): child is Y.XmlElement => child instanceof Y.XmlElement && child.getAttribute('id') === id);
 }
 
-/** Types `text` at the end of the block `id` in `doc`, as a person's editor does. */
-function typeInto(doc: Y.Doc, id: string, text: string): void {
+/** Types `text` in the block `id` in `doc`, as a person's editor does. */
+function typeInto(doc: Y.Doc, id: string, text: string, at?: number): void {
   const element = elementById(doc, id);
   assert.ok(element, `block ${id} is in the editor`);
   const run = element.toArray().find((child): child is Y.XmlText => child instanceof Y.XmlText);
   assert.ok(run, `block ${id} holds text`);
-  doc.transact(() => run.insert(run.length, text));
+  doc.transact(() => run.insert(at ?? run.length, text));
 }
 
 async function revision(documentId: string): Promise<number> {
@@ -275,34 +276,65 @@ test('applyOpsToJson replaces, inserts after, appends and deletes by block id an
   assert.deepEqual((selected.json.content ?? []).map((node) => jsonToText({ type: 'doc', content: [node] })), ['Alpha two', 'Bravo']);
 });
 
-test('a direct edit changes only the named blocks while a person types in another block of the same live document', { skip: !url && SKIP }, async (t) => {
+test('a direct edit keeps offline typing between two changes and in another live block', { skip: !url && SKIP }, async (t) => {
   const { people } = fx!;
   const doc = await fx!.insertDocument({
     driveId: fx!.workspaceDriveId, title: 'Live',
-    json: canonical(docOf(paragraph('blk-a', 'Alpha'), paragraph('blk-b', 'Bravo'), paragraph('blk-c', 'Charlie'))),
+    json: canonical(docOf(paragraph('blk-a', 'The call is on Thursday.'), paragraph('blk-b', 'Bravo'), paragraph('blk-c', 'Charlie'))),
   });
   const typist = await open(t, doc, people.member);
   const watcher = await open(t, doc, people.member2);
+  const edited = elementById(watcher.ydoc, 'blk-a');
   const untouched = elementById(watcher.ydoc, 'blk-c');
   assert.ok(untouched);
 
   // The person's typing is in flight (their editor is offline) while the edit lands.
   typist.offline();
+  typeInto(typist.ydoc, 'blk-a', ' with Ada', 'The call'.length);
   typeInto(typist.ydoc, 'blk-b', ' and more');
-  const result = await deftyEdit(doc, [{ op: 'replace', block_id: 'blk-a', markdown: 'Alpha rewritten' }], { askerId: people.member2 });
+  const actionId = randomUUID();
+  const ops: DocumentEditOp[] = [{ op: 'replace', block_id: 'blk-a', markdown: 'Our call is on Friday.' }];
+  const result = await deftyEdit(doc, ops, { askerId: people.member2, actionId });
   assert.deepEqual(result.changedBlockIds, ['blk-a']);
 
-  await pollUntil(() => watcher.text().includes('Alpha rewritten'), 'the edit reaches an open editor live');
+  await pollUntil(() => watcher.text().includes('Our call is on Friday.'), 'the edit reaches an open editor live');
+  assert.ok(elementById(watcher.ydoc, 'blk-a') === edited, 'the edited paragraph is still in the editor');
   assert.equal(elementById(watcher.ydoc, 'blk-c'), untouched, 'a block the edit did not name is not rewritten');
 
   typist.online();
   await pollUntil(async () => (await liveBlocks(doc)).some((block) => block.text === 'Bravo and more'), 'the typing reaches the server');
-  await pollUntil(() => typist.text().includes('Alpha rewritten'), 'the typist gets the edit');
+  assert.equal((await liveBlocks(doc))[0]!.text, 'Our call with Ada is on Friday.');
+  await pollUntil(() => typist.text().includes('Our call with Ada is on Friday.'), 'the typist gets the edit and keeps their typing');
   await pollUntil(() => watcher.text().includes('Bravo and more'), 'the watcher gets the typing');
 
+  assert.deepEqual(await deftyEdit(doc, ops, { askerId: people.member2, actionId }), result);
   const blocks = await liveBlocks(doc);
-  assert.deepEqual(blocks.map((block) => [block.id, block.text]), [['blk-a', 'Alpha rewritten'], ['blk-b', 'Bravo and more'], ['blk-c', 'Charlie']]);
+  assert.deepEqual(blocks.map((block) => [block.id, block.text]), [['blk-a', 'Our call with Ada is on Friday.'], ['blk-b', 'Bravo and more'], ['blk-c', 'Charlie']]);
   assert.equal(typist.text(), watcher.text(), 'both editors converge');
+});
+
+test('undo keeps the live paragraph and offline typing between the words it restores', { skip: !url && SKIP }, async (t) => {
+  const { people } = fx!;
+  const doc = await fx!.insertDocument({
+    driveId: fx!.workspaceDriveId, title: 'Undo', json: canonical(docOf(paragraph('blk-a', 'The call is on Thursday.'))),
+  });
+  const actionId = randomUUID();
+  await deftyEdit(doc, [{ op: 'replace', block_id: 'blk-a', markdown: 'Our call is on Friday.' }], { actionId });
+  const typist = await open(t, doc, people.member);
+  const watcher = await open(t, doc, people.member2);
+  const paragraphBefore = elementById(watcher.ydoc, 'blk-a');
+  assert.ok(paragraphBefore);
+  typist.offline();
+  typeInto(typist.ydoc, 'blk-a', ' with Ada', 'Our call'.length);
+
+  const undone = await undoAgentEdit({ orgId: fx!.orgId, actionId, userId: people.member });
+  assert.deepEqual(undone.restoredBlockIds, ['blk-a']);
+  await pollUntil(() => watcher.text().includes('The call is on Thursday.'), 'the watcher sees the undo');
+  assert.ok(elementById(watcher.ydoc, 'blk-a') === paragraphBefore, 'undo keeps the original paragraph');
+  typist.online();
+  const expected = 'The call with Ada is on Thursday.';
+  await pollUntil(() => watcher.text().includes(expected) && typist.text().includes(expected), 'the editors agree after undo');
+  assert.equal((await liveBlocks(doc))[0]!.text, expected);
 });
 
 test('a direct edit creates one agent version credited to the asker and the agent, highlights the blocks and audits the action id', { skip: !url && SKIP }, async () => {
@@ -508,6 +540,74 @@ test('replace keeps the block id, so comments on it stay anchored', { skip: !url
   assert.equal(version!.edit_details.after_hashes['blk-a'], blockHash(blocks[0]!.node));
 });
 
+const emptyId = EMPTY_DOCUMENT_BLOCK_ID;
+for (const { name, ops, expected } of [
+  { name: 'append', ops: [{ op: 'append', markdown: 'First' }], expected: ['First'] },
+  { name: 'insert after the placeholder', ops: [{ op: 'insert_after', block_id: emptyId, markdown: 'First' }], expected: ['First'] },
+  {
+    name: 'mixed batch',
+    ops: [
+      { op: 'append', markdown: 'Last' },
+      { op: 'insert_after', block_id: emptyId, markdown: 'First\n\nSecond' },
+      { op: 'insert_after', block_id: emptyId, markdown: 'Third' },
+    ],
+    expected: ['First', 'Second', 'Third', 'Last'],
+  },
+  {
+    name: 'replace the placeholder and append',
+    ops: [{ op: 'replace', block_id: emptyId, markdown: 'First' }, { op: 'append', markdown: 'Second' }],
+    expected: ['First', 'Second'],
+  },
+] satisfies Array<{ name: string; ops: DocumentEditOp[]; expected: string[] }>) {
+  test('empty fragment supports ' + name + ' and undo', { skip: !url && SKIP }, async () => {
+    const doc = await fx!.insertDocument({
+      driveId: fx!.workspaceDriveId, title: 'Empty', json: canonical(docOf(paragraph('only', 'Original'))),
+    });
+    const clear = randomUUID();
+    const actionId = randomUUID();
+    const undo = (id: string) => undoAgentEdit({ orgId: fx!.orgId, actionId: id, userId: fx!.people.member });
+    const assertEmpty = async () => {
+      const live = await liveDoc(doc);
+      try {
+        assert.equal(live.getXmlFragment('default').length, 0);
+      } finally {
+        live.destroy();
+      }
+    };
+    await deftyEdit(doc, [{ op: 'delete', block_id: 'only' }], { actionId: clear });
+    await assertEmpty();
+    const edit = await deftyEdit(doc, ops, { actionId });
+    assert.deepEqual((await liveBlocks(doc)).map((block) => block.text), expected);
+    const undone = await undo(actionId);
+    assert.deepEqual(undone.conflictedBlockIds, []);
+    assert.deepEqual(undone.restoredBlockIds.sort(), edit.changedBlockIds.sort());
+    await assertEmpty();
+    await undo(clear);
+    assert.deepEqual((await liveBlocks(doc)).map((block) => [block.id, block.text]), [['only', 'Original']]);
+  });
+}
+
+test('undo restores a reversed chain beside a type change and removes additions in one batch', { skip: !url && SKIP }, async () => {
+  const doc = await fx!.insertDocument({
+    driveId: fx!.workspaceDriveId, title: 'Mixed undo',
+    json: canonical(docOf(paragraph('a', 'One'), paragraph('b', 'Two'), paragraph('c', 'Three'), paragraph('d', 'Four'))),
+  });
+  const actionId = randomUUID();
+  await deftyEdit(doc, [
+    { op: 'delete', block_id: 'c' }, { op: 'delete', block_id: 'b' },
+    { op: 'replace', block_id: 'a', markdown: '# New heading\n\nExtra paragraph' },
+    { op: 'append', markdown: 'Extra ending' },
+  ], { actionId });
+  await personInsertsAfter(doc, 'a', 'x', 'Keep this', fx!.people.member2);
+  const undone = await undoAgentEdit({ orgId: fx!.orgId, actionId, userId: fx!.people.member });
+  assert.equal(undone.restoredBlockIds.length, 5);
+  assert.deepEqual(undone.conflictedBlockIds, []);
+  const blocks = await liveBlocks(doc);
+  assert.ok(blocks.every((block) => block.type === 'paragraph'));
+  assert.deepEqual(blocks.map((block) => [block.id, block.text]),
+    [['a', 'One'], ['b', 'Two'], ['c', 'Three'], ['x', 'Keep this'], ['d', 'Four']]);
+});
+
 test('undo puts a deleted block back between the same neighbours', { skip: !url && SKIP }, async () => {
   const { people } = fx!;
   const doc = await fx!.insertDocument({
@@ -531,6 +631,23 @@ test('undo puts a deleted block back between the same neighbours', { skip: !url 
 
 // ---------------------------------------------------------------------------
 // Controller ruling and carry-forwards
+
+test('an invalid proposal returns the invalid content refusal without changing the document or its history', { skip: !url && SKIP }, async () => {
+  const documentId = await fx!.insertDocument({
+    driveId: fx!.workspaceDriveId, title: 'Plan', json: canonical(docOf(paragraph('only', 'Original'))),
+  });
+  const at = await revision(documentId);
+  const versions = await versionRows(documentId);
+  const fromProposal = docOf(paragraph('only', 'Changed'), { type: 'table', attrs: { id: 'bad' }, content: [paragraph('nested', 'Not a row')] });
+  await assert.rejects(applyDocumentEditDirect({
+    orgId: fx!.orgId, documentId, agentUserId: deftyId, askerId: fx!.people.member,
+    actionId: randomUUID(), ops: [], summary: 'Add a table', selectedBlockIds: ['only', 'bad'],
+  }, { reason: 'suggestion', fromProposal }), (error: unknown) =>
+    error instanceof DocumentWriteRefused && error.code === 'INVALID_CONTENT' && error.message === new DocumentWriteRefused('INVALID_CONTENT').message);
+  assert.equal(await revision(documentId), at);
+  assert.deepEqual(await versionRows(documentId), versions);
+  assert.deepEqual((await liveBlocks(documentId)).map((block) => block.text), ['Original']);
+});
 
 test('a direct edit naming a block that is not there refuses the whole edit and writes nothing', { skip: !url && SKIP }, async () => {
   const doc = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Missing', json: canonical(docOf(paragraph('blk-a', 'Alpha'))) });
