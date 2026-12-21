@@ -51,6 +51,7 @@ import {
 import { logAuditEvent } from '../lib/audit.js';
 import {
   approveAction as resolveApproveAction,
+  approvalEmployeeContext,
   APPROVAL_RESOLVER_ACTION_NAMES,
   isApprovalResolverAction,
   rejectAction as resolveRejectAction,
@@ -1716,6 +1717,11 @@ async function approveOrdinaryActionLeased(
   // written and the comment stays pending with its text (lib/document-comments.ts).
   if (current.action === COMMENT_ON_DOCUMENT_ACTION && await commentWaitsForSpreadsheets(user.org_id, actionId)) {
     return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
+  }
+
+  const employee = await approvalEmployeeContext(current);
+  if (employee && 'status' in employee) {
+    return c.json({ error: employee.message, code: employee.code }, employee.code === 'FORBIDDEN' ? 403 : 400);
   }
 
   // The claim itself carries the review check, so a reviewer who loses the
