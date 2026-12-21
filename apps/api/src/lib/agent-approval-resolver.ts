@@ -180,7 +180,7 @@ async function appRunApprovalResolver(): Promise<PostgresAppRunApprovalResolver>
 }
 import { isAgentToolDisabled, stoppedAgentMessage } from './agent-tool-policy.js';
 import { deliveryLine } from './agent-delivery-line.js';
-import { ownerLeftMarker } from './agent-owner-rule.js';
+import { agentOwnerLeftSql } from './agent-management.js';
 import { OWNER_LEFT_MESSAGE } from './agent-access-policy.js';
 import {
   MODULE_OPERATION_DEFINITIONS,
@@ -996,7 +996,7 @@ export async function viewerReviewAuthority(
 }
 
 /** Look up the employee row for a queued action so we can rebuild ctx. */
-async function loadEmployeeForAction(employeeId: string) {
+async function loadEmployeeForAction(employeeId: string, orgId: string) {
   const [row] = await db
     .select({
       id: agentEmployees.id,
@@ -1007,7 +1007,7 @@ async function loadEmployeeForAction(employeeId: string) {
       disabled_tools: agentEmployees.disabled_tools,
       unhealthy: agentEmployees.unhealthy,
       unhealthy_reason: agentEmployees.unhealthy_reason,
-      heartbeat_overrides: agentEmployees.heartbeat_overrides,
+      ownerLeft: agentOwnerLeftSql(orgId),
       is_active: agentEmployees.is_active,
       is_deleted: agentEmployees.is_deleted,
       runtime_kind: agentEmployees.runtime_kind,
@@ -1044,7 +1044,7 @@ export async function approvalEmployeeContext(
   row: typeof agentActions.$inferSelect,
 ): Promise<ToolContext | ApprovalResolverError | null> {
   if (!row.agent_employee_id) return null;
-  const emp = await loadEmployeeForAction(row.agent_employee_id);
+  const emp = await loadEmployeeForAction(row.agent_employee_id, row.org_id);
   if (emp && emp.org_id !== row.org_id) {
     return { status: 'error', code: 'FORBIDDEN', message: 'This agent does not belong to this workspace.' };
   }
@@ -1068,13 +1068,11 @@ export async function approvalEmployeeContext(
   if (!emp || (emp.is_deleted && emp.runtime_kind !== 'defty_system')) {
     return refuse('EMPLOYEE_MISSING', 'This agent was removed. Ask another agent to do this.');
   }
-  if (!emp.is_active) {
-    return refuse('EMPLOYEE_MISSING', ownerLeftMarker(emp.heartbeat_overrides)
-      ? OWNER_LEFT_MESSAGE : deliveryLine(emp.name, 'paused', 'here'));
-  }
+  if (!emp.is_active && emp.ownerLeft) return refuse('EMPLOYEE_MISSING', OWNER_LEFT_MESSAGE);
   if (emp.unhealthy && (isModule || emp.runtime_kind !== 'defty_system')) {
     return refuse('INVALID_STATE', stoppedAgentMessage(emp.unhealthy_reason, emp.name));
   }
+  if (!emp.is_active) return refuse('EMPLOYEE_MISSING', deliveryLine(emp.name, 'paused', 'here'));
   // An external decision is stored under a different name from the tool
   // the employee used to propose it.
   if (isAgentToolDisabled(emp.disabled_tools, row.action)
@@ -2242,7 +2240,7 @@ async function rejectActionOnce(
   }
 
   if (row.agent_employee_id) {
-    const emp = await loadEmployeeForAction(row.agent_employee_id);
+    const emp = await loadEmployeeForAction(row.agent_employee_id, row.org_id);
     if (!emp || emp.org_id !== row.org_id) {
       return {
         status: 'error',

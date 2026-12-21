@@ -9,7 +9,7 @@ const healthy = {
   id: 'employee', org_id: 'org', name: 'Robin', slug: 'robin', trust_level: 'standard',
   is_active: true, is_deleted: false, runtime_kind: 'external', unhealthy: false,
   unhealthy_reason: null as string | null, disabled_tools: [] as string[],
-  heartbeat_overrides: null as { owner_left: boolean } | null,
+  ownerLeft: false,
 };
 let employee: typeof healthy | null;
 let action: {
@@ -78,6 +78,7 @@ for (const kind of ['external_decision', 'app_record_mirror_nominate', 'app_run_
   for (const [state, change, code, message] of [
     ['paused', { is_active: false }, 'EMPLOYEE_MISSING', /Robin is paused.*resume/i],
     ['deleted', { is_active: false, is_deleted: true }, 'EMPLOYEE_MISSING', /removed.*another agent/i],
+    ['stopped and paused', { unhealthy: true, is_active: false }, 'INVALID_STATE', /Robin was stopped.*restart/i],
     ['stopped', { unhealthy: true, unhealthy_reason: 'Repeated errors' }, 'INVALID_STATE', /Robin was stopped.*Repeated errors.*restart/i],
   ] as const) {
     test(kind + ' refuses an employee that is now ' + state + ' before any decision', async () => {
@@ -165,7 +166,7 @@ test('the active system agent can still submit a native task while hidden from t
 });
 
 test('a proposal from an agent paused after its owner left explains how to take it over', async () => {
-  employee = { ...healthy, is_active: false, heartbeat_overrides: { owner_left: true } };
+  employee = { ...healthy, is_active: false, ownerLeft: true };
   const result = await approve();
   assert.equal(result.status, 'error');
   assert.equal(result.code, 'EMPLOYEE_MISSING');

@@ -46,9 +46,17 @@ const inventory: Record<string, Read[]> = {
   'lib/agent-mention-context.ts': [],
   'lib/agent-personal-program.ts': [],
   'lib/agent-program-status.ts': [],
+  'lib/agent-state.ts': [],
+  'lib/agent-daily-limit.ts': [],
+  'lib/agent-delivery-line.ts': [],
+  'lib/agent-approval-resolver.ts': [],
+  'lib/app-run-live-authorization.ts': [],
+  'lib/mcp-tools/human/domains/agents.ts': [],
   'lib/mcp-tools/room-reads.ts': [],
   'lib/mcp-tools/stopped-request-guard.ts': [],
   'routes/agent-channel.ts': [],
+  'routes/agent.ts': [],
+  'routes/mcp-server-v1.ts': [],
   'routes/members.ts': [],
 };
 
