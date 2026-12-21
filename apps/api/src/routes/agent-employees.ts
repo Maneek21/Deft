@@ -12,7 +12,6 @@ import {
   AGENT_ACCESS_PRESETS,
   canActorInvokeEmployee,
   describeAgentOperatorProfile,
-  isOnlyForItsOwner,
   mergeAccessPolicyIntoHeartbeatOverrides,
   normalizeAgentAccessPolicy,
   previewAccessPresetTransition,
@@ -80,8 +79,8 @@ import { terminalizePendingModuleActions } from '../lib/module-action-terminaliz
 import { MODULE_WRITE_ACTION_NAMES } from '../lib/module-action-visibility.js';
 import { summarizeAgentChannelLifecycle, summarizeAgentChannelMetrics } from '../lib/agent-channel-lifecycle.js';
 import { loadAgentActivity, readableEventTextIds, readableRecordIds, sessionTurnContentVisibleSql } from '../lib/agent-activity.js';
-import { describeAgentRuntimeRecovery } from '../lib/agent-runtime-recovery.js';
-import { personalProgramOf } from '../lib/agent-personal-program.js';
+import { describeAgentRuntimeRecovery, isOwnAgent } from '../lib/agent-runtime-recovery.js';
+import { agentProgramStatuses } from '../lib/agent-program-status.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
 import { agentsWhoseOwnerLeft, takeOverAgent } from '../lib/agent-ownership.js';
@@ -264,10 +263,14 @@ agentEmployeeRoutes.get('/', async (c) => {
         status: agentChannelConnections.status,
         last_seen_at: agentChannelConnections.last_seen_at,
         last_error: agentChannelConnections.last_error,
+        metadata: agentChannelConnections.metadata,
       })
       .from(agentChannelConnections)
       .where(eq(agentChannelConnections.org_id, user.org_id));
     const channelMap = new Map(channelRows.map((row) => [row.employee_id, row]));
+    const programs = await agentProgramStatuses(user.org_id, user.id, employees.map((employee) => ({
+      employee, connection: channelMap.get(employee.id), ownerName: employee.access_profile.owner_name,
+    })));
 
     const skillStats = await db.execute(sql`
       SELECT
@@ -304,6 +307,7 @@ agentEmployeeRoutes.get('/', async (c) => {
         avg_latency_ms_24h: turn?.avg_latency ?? null,
         channel_status: channel?.status ?? null,
         channel_last_seen_at: channel?.last_seen_at ?? null,
+        program_status: programs.get(emp.id)?.recovery,
         // W2-FIX-006: the connection error copies a failed event's text and names
         // no source, so nobody receives it; whether one is recorded stays.
         channel_last_error: null,
@@ -3431,13 +3435,12 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
         })
       : null;
 
-    // What the page tells this viewer to do once it works: a person's own agent answers only its owner.
-    const program = await personalProgramOf({ org_id: user.org_id, employee_id: id });
-    const viewerCanUse = await canActorInvokeEmployee(user.org_id, employee, user.id);
-    const [agentOwner] = viewerCanUse || !employee.created_by ? []
-      : await db.select({ name: users.name }).from(users).where(eq(users.id, employee.created_by)).limit(1);
-    const ownerName = agentOwner?.name ?? 'its owner';
-    const viewerNote = viewerCanUse ? null : isOnlyForItsOwner(employee, program !== null) ? `It answers only ${ownerName}.` : `Ask ${ownerName} for access to use it.`;
+    const ownerNames = isOwnAgent(employee.runtime_kind) && employee.created_by && employee.created_by !== user.id
+      ? await agentOwnerNames(await peopleViewer(user.org_id, user.id), user.org_id, [employee]) : null;
+    const program = (await agentProgramStatuses(user.org_id, user.id, [{
+      employee, connection: channelConnection, ownerName: ownerNames?.get(employee.created_by ?? ''),
+    }])).get(id);
+    const viewerCanUse = program?.viewerCanUse ?? await canActorInvokeEmployee(user.org_id, employee, user.id);
 
     return c.json({
       // Whether this tab shows key, certification and delivery controls to this viewer.
@@ -3527,12 +3530,11 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
           cancelled: channelQueue.cancelled ?? 0,
         },
         metrics: summarizeAgentChannelMetrics(recentChannelEvents),
-        recovery: describeAgentRuntimeRecovery({
+        recovery: program?.recovery ?? describeAgentRuntimeRecovery({
           runtimeKind: employee.runtime_kind,
           name: employee.name,
           isActive: employee.is_active,
           unhealthy: employee.unhealthy,
-          viewerNote,
           hasChannelToken: Boolean(activeChannelToken),
           connectionStatus: channelConnection?.status,
           lastSeenAt: channelConnection?.last_seen_at,
