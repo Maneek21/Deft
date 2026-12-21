@@ -30,7 +30,6 @@ export async function roomToolRefusal(tool: string, args: Record<string, unknown
 export async function roomWriteRefusal(tool: string, args: Record<string, unknown>, ctx: ToolContext): Promise<string | null> {
   const room = ctx.room;
   if (!room) return null;
-  if (room.lookups === 'all' && ['document_create', 'document_send', 'message_post', 'send_message'].includes(tool)) return null;
   const { audience } = room;
   const target = fields(args.target);
   const patch = fields(args.patch);
@@ -68,7 +67,7 @@ export async function roomWriteRefusal(tool: string, args: Record<string, unknow
     if (docs.some(doc => !visible.has(doc))) return 'Document not found';
     if (tool === 'document_create') {
       const drive = id(args.drive_id);
-      if (!drive && !id(args.parent_document_id)) {
+      if (room.lookups !== 'all' && !drive && !id(args.parent_document_id)) {
         const choices = (await openDrivesForAgent(audience.askerId, ctx.org_id, audience))
           .filter(row => row.kind !== 'personal' && (row.role === 'edit' || row.role === 'full'));
         if (choices.length === 0) return 'No shared drive is available for this document.';
@@ -79,8 +78,12 @@ export async function roomWriteRefusal(tool: string, args: Record<string, unknow
     }
   }
 
+  const sourceSpace = id(args.source_space_id);
+  if (sourceSpace && !(await roomReadableByAudience(audience, sourceSpace))) return 'Room not found';
+  // In an owner DM only destinations are free. Sources still need to be readable.
+  if (room.lookups === 'all' && ['document_send', 'message_post', 'send_message'].includes(tool)) return null;
   // A message can go to a wider room when everyone here can read it. Approval still applies.
-  for (const space of [target.space_id, args.space_id, args.resolved_space_id, args.source_space_id, patch.space_id].map(id).filter(Boolean)) {
+  for (const space of [target.space_id, args.space_id, args.resolved_space_id, patch.space_id].map(id).filter(Boolean)) {
     if (!(await roomReadableByAudience(audience, space))) return 'Room not found';
   }
   const thread = id(target.thread_id ?? args.thread_id ?? args.parent_id);

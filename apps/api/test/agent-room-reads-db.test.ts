@@ -1102,3 +1102,28 @@ test('unnamed note retries match the same readers only, in either request order'
   assert.equal(repeated.page_id, other.page_id);
   assert.notEqual(repeated.replayed, other.replayed);
 });
+
+test('owner sends still check their source and explicit document locations', options, async () => {
+  await fresh();
+  await request({ room: ownerDm });
+  const { roomWriteRefusal } = await import('../src/lib/mcp-tools/room-writes.js');
+  const { loadRoomReads } = await import('../src/lib/mcp-tools/room-reads.js');
+  const who = { org_id: orgId, employee_id: employeeId, employee_slug: `claude-${run}`, trust_level: 'standard' as const };
+  const ctx = { ...who, room: await loadRoomReads(who) };
+  const source_message_id = await say(samDm, sam, 'Private question');
+  for (const tool of ['message_post', 'send_message', 'document_send']) {
+    assert.equal(await roomWriteRefusal(tool, { source_message_id, space_id: samDm }, ctx), 'Source message not found', tool);
+    assert.equal(await roomWriteRefusal(tool, { source_message_id: record.visible.message, space_id: samDm }, ctx), null);
+  }
+  const drive_id = randomUUID(), parent_document_id = randomUUID();
+  await db.execute(sql`INSERT INTO drives (id, org_id, name, kind, created_by) VALUES (${drive_id}, ${orgId}, 'Sam only', 'private', ${sam})`);
+  for (const user of [sam, agent]) {
+    await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
+      VALUES (${randomUUID()}, ${orgId}, ${drive_id}, 'user', ${user}, 'edit')`);
+  }
+  await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, content_json, created_by)
+    VALUES (${parent_document_id}, ${orgId}, ${drive_id}, 'Private', '{"type":"doc","content":[]}', ${sam})`);
+  assert.equal(await roomWriteRefusal('document_create', { drive_id }, ctx), 'Drive not found');
+  assert.equal(await roomWriteRefusal('document_create', { parent_document_id }, ctx), 'Document not found');
+  assert.equal(await roomWriteRefusal('document_create', { title: 'Draft' }, ctx), null);
+});
