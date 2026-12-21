@@ -124,12 +124,13 @@ type Request = { room?: string; task?: string; kind?: string; key?: boolean; sta
 /** A request being worked on now, as the channel or a polling agent holds it. */
 async function request({ room, task, kind, key = false, state = 'claimed', payload = {} }: Request): Promise<string> {
   const id = randomUUID();
-  const source = task ?? (room ? await say(room, maya, 'a question') : null);
+  const asker = room === samDm ? sam : (task || room ? maya : null);
+  const source = task ?? (room ? await say(room, asker ?? maya, 'a question') : null);
   const claimed = state !== 'accepted';
-  await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, payload, idempotency_key,
+  await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, payload, idempotency_key,
       status, claim_owner, claim_token, claimed_at, lease_expires_at, delivered_at, acked_at)
     VALUES (${id}, ${orgId}, ${employeeId}, ${kind ?? (task ? 'task.assigned' : 'message.created')}, ${task ? 'task' : room ? 'message' : 'heartbeat'},
-      ${source}, ${room ?? null}, ${JSON.stringify(payload)}::jsonb, ${`room-reads-${id}`}, ${claimed ? 'delivered' : 'acknowledged'},
+      ${source}, ${room ?? null}, ${asker}, ${JSON.stringify(payload)}::jsonb, ${`room-reads-${id}`}, ${claimed ? 'delivered' : 'acknowledged'},
       ${claimed ? 'worker' : null}, ${claimed ? randomUUID() : null}, ${claimed ? sql`now()` : null},
       ${claimed ? (state === 'expired' ? sql`now() - interval '1 minute'` : sql`now() + interval '5 minutes'`) : null}, now(), ${claimed ? null : sql`now()`})`);
   if (key) {
@@ -357,8 +358,8 @@ test('an agent that fetches its own work keeps what it has claimed, from every r
   for (const room of [guestRoom, ownerDm]) {
     const message = await say(room, maya, 'a question');
     const event = randomUUID(), action = randomUUID();
-    await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, payload, idempotency_key, status)
-      VALUES (${event}, ${orgId}, ${employeeId}, 'message.created', 'message', ${message}, ${room}, ${JSON.stringify({ pending_action_id: action })}::jsonb, ${`pull-${event}`}, 'pending')`);
+    await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, payload, idempotency_key, status)
+      VALUES (${event}, ${orgId}, ${employeeId}, 'message.created', 'message', ${message}, ${room}, ${maya}, ${JSON.stringify({ pending_action_id: action })}::jsonb, ${`pull-${event}`}, 'pending')`);
     await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, message_id, channel_event_id, action, params, approval_tier, approval_status)
       VALUES (${action}, ${orgId}, ${agent}, ${employeeId}, ${message}, ${event}, 'chat_mention', '{}'::jsonb, 'auto', 'pending')`);
     ids.push(action);
