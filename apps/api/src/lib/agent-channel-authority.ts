@@ -135,6 +135,7 @@ export function currentAgentChannelEventAuthoritySql(eventId: SQLWrapper, reader
               and (action.channel_event_id is null or (chain.authority_depth < 16 and not action.channel_event_id = any(chain.authority_path)
                 and exists (select 1 from agent_channel_events origin where origin.id = action.channel_event_id
                   and origin.org_id = chain.org_id and origin.agent_employee_id = chain.agent_employee_id)))
+            offset 0
           ) else true end)
         ) is not true
       )
@@ -368,6 +369,8 @@ export function currentAgentActionSourceAuthoritySql(actionAlias = 'agent_action
   const field = (name: string) => sql`${sql.identifier(actionAlias)}.${sql.identifier(name)}`;
   // Older task-extraction dispatches stored source identity only in their
   // server-created payload. Apply source authority to those queued rows too.
+  // Keep the event lookup and its approval ancestor lookup correlated.
+  // Planning a hashed alternative for each duplicates their access checks.
   const sourceMessage = sql`coalesce(${field('message_id')}, ${field('params')}->'trigger_payload'->>'message_id')`;
   return sql`(${field('action')} <> 'chat_mention' or ${field('message_id')} is not null)
     and (case when ${field('message_id')} is not null
@@ -383,5 +386,6 @@ export function currentAgentActionSourceAuthoritySql(actionAlias = 'agent_action
         and source_event.org_id = ${field('org_id')} and source_event.agent_employee_id = ${field('agent_employee_id')}
         and (${field('action')} <> 'task_assigned' or (source_event.kind = 'task.assigned' and source_event.source_kind = 'task'))
         and ${currentAgentChannelEventAuthoritySql(sql`source_event.id`, readerUserId)}
+      offset 0
     )`})`;
 }
