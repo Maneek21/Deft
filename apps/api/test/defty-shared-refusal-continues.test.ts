@@ -8,7 +8,7 @@ import { mock, test } from 'node:test';
 // reader. The fixed refusal is the reply only when nothing was read.
 // defty-shared-audience-db.test.ts covers the real gate and posted replies.
 const query: any = new Proxy(() => query, { get: (_target, key) => key === 'then'
-  ? (resolve: any) => resolve([]) : () => query });
+  ? (resolve: any) => resolve([]) : key === 'execute' ? async () => ({ rows: [] }) : () => query });
 const actualDb = await import('../src/lib/db.js');
 mock.module(new URL('../src/lib/db.ts', import.meta.url).href, { namedExports: { ...actualDb, db: query } });
 

@@ -319,6 +319,9 @@ mock.module(new URL('../src/lib/defty-audience.ts', import.meta.url).href, {
     SHARED_CONVERSATION_READ_UNAVAILABLE: '',
     SHARED_CONVERSATION_TOOLS: new Set(),
     sharedConversationToolUnavailable: () => '',
+    PROJECT_LOOKUPS: new Set(),
+    projectsNamedIn: async () => [],
+    sharedProjectRefusal: () => '',
   },
 });
 
