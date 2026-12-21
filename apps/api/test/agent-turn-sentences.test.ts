@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { decideEmployeeThreadFollow, type ThreadPriorMessage } from '../src/lib/employee-thread-follow.js';
-import { isDeftNotice } from '../src/lib/thread-turns.js';
+import { conversationText } from '../src/lib/conversation-text.js';
+import { normalizePlainAgentMentions } from '../src/lib/agent-mention-normalization.js';
+import { plainMentionIds } from '../src/lib/plain-mentions.js';
+import { isDeftNotice, threadMentions } from '../src/lib/thread-turns.js';
 
 const now = new Date('2026-12-21T10:03Z');
 const day = 24 * 60 * 60_000;
@@ -29,6 +32,8 @@ type Sentence = [text: string, expected: 'Ember' | 'Robin' | 'Finch' | null,
   history?: ThreadPriorMessage[], names?: string[], author?: string];
 
 const sentences: Sentence[] = [
+  ['Ben: can you review the Q2 deck?\n\nSpecifically slides 4 and 5.', null, prior, ['Ben']],
+  ['Ember: can you review the Q2 deck?\n\nSpecifically slides 4 and 5.', 'Ember', away],
   ['Kai, can you take Task A?', null],
   ["Sure, I'll take Task A.", null, away, ['Dana'], 'kai'],
   ['Thanks!', null, [...away, kai("Sure, I'll take Task A.")]],
@@ -50,7 +55,7 @@ const sentences: Sentence[] = [
   ['Kai — can you book it?', null],
   ['I think Kai should review Task A.', 'Ember'],
   ["<blockquote><p>Kai: let's ship Friday</p></blockquote><p>Can you summarize this?</p>", 'Ember'],
-  ['Kai: we should postpone the release\n\nCan you summarize his concerns?', 'Ember'],
+  ['Kai: we should postpone the release\n\nCan you summarize his concerns?', null],
   ['> @kai: ship Friday\nCan you summarize what was decided?', 'Ember'],
   ['Please upgrade @types/node in package.json', 'Ember'],
   ['Did the build pass?', 'Ember', [...prior, dana('Please upgrade @types/node in package.json')]],
@@ -107,6 +112,23 @@ const sentences: Sentence[] = [
   ['I think Ember should review.', null, away],
   ['One more?', 'Ember', [...away, ask]],
 ];
+
+test('handles and picked names in the first paragraph keep their recipients', () => {
+  const agents = [ember, robin].map(({ userId, name }) => ({ userId, name, slug: name.toLowerCase() }));
+  for (const [content, expected] of [
+    ['Note: @ember please check the deploy\n\nLogs are attached below.', [ember.userId]],
+    ['Question: <@agent-Ember|Ember> what did we decide?\n\nBen and I are reviewing.', [ember.userId]],
+    ['Update: @ember @robin please review\n\nDetails in the doc.', [ember.userId, robin.userId]],
+    ['FYI: @ember check Q2\n\nThanks!', [ember.userId]],
+    ['<p>Hey @ember</p>', [ember.userId]],
+  ] as const) {
+    const normalized = normalizePlainAgentMentions(content, agents);
+    assert.deepEqual(threadMentions(normalized.content).userIds, expected, content);
+  }
+  for (const content of ['Note: @ben check\n\nDetails', '@types/node @3pm @ben']) {
+    assert.deepEqual(plainMentionIds(conversationText(content), [{ id: 'ben', name: 'Ben', email: null }]), ['ben']);
+  }
+});
 
 test('who hears each follow-up, with native mentions disabled', () => {
   const flag = process.env.DEFT_NATIVE_MENTIONS_ENABLED;

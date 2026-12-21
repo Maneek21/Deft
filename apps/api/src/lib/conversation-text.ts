@@ -10,7 +10,6 @@ export function conversationText(content: string): string {
     .replace(/~~~[\s\S]*?(?:~~~|$)|```[\s\S]*?(?:```|$)|`[^`\n]*`/gu, blank)
     .replace(/^[ \t]*(?:-+[ \t]*)?(?:begin forwarded message:|forwarded message[ \t]*[-:]|original message[ \t]*-)[\s\S]*/gimu, blank)
     .replace(/^[ \t]*(?:>|&gt;)[^\n]*/gmu, blank)
-    .replace(/^[ \t]*[\p{L}\p{M}.'’-]+:[ \t]+[^\n]+\r?\n[ \t]*\r?\n/u, blank)
     .replace(/“[^”\n]*”|"[^"\n]*"/gu, (quote, index: number, text: string) =>
       // Attribute values belong to rich-text mention chips.
       text[index - 1] === '=' ? quote : blank(quote));
