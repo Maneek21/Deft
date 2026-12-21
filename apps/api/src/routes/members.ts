@@ -231,8 +231,9 @@ async function endWorkspaceAccess(
           AND user_id = ${memberId}
       )
   `);
-  // What they asked an agent, before the agents' own rows below: an
-  // acknowledgement takes its event and then the agent's row.
+  // Close stopped agent work first so locks follow the shared order
+  // (agent -> requests -> proposals) before ending their agents, room actions,
+  // and drive access below.
   stoppedWork.push(await closeStoppedAgentWorkInTx(tx, { orgId, askerId: memberId }));
   // The agents they own stop, and so does a removed agent itself
   // (lib/agent-ownership.ts).
@@ -1864,6 +1865,13 @@ memberRoutes.patch('/:id', async (c) => {
       await tx.update(orgMembers)
         .set({ role: parsed.data.role })
         .where(eq(orgMembers.id, targetMembership.id));
+      const roleLowered = (parsed.data.role === 'guest' && targetMembership.role !== 'guest')
+        || (parsed.data.role === 'member' && targetMembership.role === 'admin');
+      if (roleLowered) {
+        // Close stopped agent work first so locks follow the shared order
+        // (agent -> requests -> proposals) before room actions or document suggestions.
+        stoppedWork = await closeStoppedAgentWorkInTx(tx, { orgId: currentUser.org_id, askerId: memberId });
+      }
       // DFX2: a guest reads no public room it has not joined; those pending
       // assistant actions close with the role change.
       closedOnRoleChange = parsed.data.role === 'guest' && targetMembership.role !== 'guest'
@@ -1872,12 +1880,9 @@ memberRoutes.patch('/:id', async (c) => {
       // Drives and documents (rule C3): a guest loses every open drive's
       // default role, and an admin made a member loses full access on open
       // drives. Both run the access-loss path, after the room rule.
-      if ((parsed.data.role === 'guest' && targetMembership.role !== 'guest')
-        || (parsed.data.role === 'member' && targetMembership.role === 'admin')) {
+      if (roleLowered) {
         const change = { orgId: currentUser.org_id, userIds: [memberId] };
         documentLoss = { change, result: await applyAccessLossInTx(tx, change) };
-        // What they asked an agent in a room, task or document they can no longer open.
-        stoppedWork = await closeStoppedAgentWorkInTx(tx, { orgId: currentUser.org_id, askerId: memberId });
       }
       return { previousRole: targetMembership.role, role: parsed.data.role };
     }), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
