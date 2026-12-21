@@ -46,7 +46,8 @@
 // action runs (publishAgentComment): at once when the trust level lets it,
 // else when the person who asked approves it.
 import { createHash, randomUUID } from 'node:crypto';
-import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { THREAD_TURN_LIMIT } from './thread-turns.js';
+import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { agentActions, agentEmployees, notifications, orgMembers, users } from '@deft/db/schema';
 import { documentCommentReplies, documentComments, documents, type DocumentCommentAnchor } from '@deft/db/documents';
@@ -876,12 +877,16 @@ async function agentToFollow(
   orgId: string, actorId: string, thread: typeof documentComments.$inferSelect, replyId: string, text: string,
 ): Promise<string | null> {
   try {
-    const replies = await db.select().from(documentCommentReplies).where(and(
+    const replies = await db.select({
+      agent_user_id: documentCommentReplies.agent_user_id, author_user_id: documentCommentReplies.author_user_id,
+      body_text: documentCommentReplies.body_text,
+    }).from(documentCommentReplies).where(and(
       eq(documentCommentReplies.org_id, orgId), eq(documentCommentReplies.comment_id, thread.id),
       eq(documentCommentReplies.is_deleted, false), ne(documentCommentReplies.id, replyId),
-    )).orderBy(asc(documentCommentReplies.created_at), asc(documentCommentReplies.id));
+    )).orderBy(desc(documentCommentReplies.created_at), desc(documentCommentReplies.id)).limit(THREAD_TURN_LIMIT);
+    if (replies.length < THREAD_TURN_LIMIT) replies.push(thread);
     return await commentFollowUserId({ orgId, actorUserId: actorId, text,
-      earlier: [thread, ...replies].map((comment) => ({ userId: comment.agent_user_id ?? comment.author_user_id, text: comment.body_text })) });
+      earlier: replies.reverse().map((comment) => ({ userId: comment.agent_user_id ?? comment.author_user_id, text: comment.body_text })) });
   } catch {
     console.error('[document-comments] could not tell whether a reply continues with an agent');
     return null;

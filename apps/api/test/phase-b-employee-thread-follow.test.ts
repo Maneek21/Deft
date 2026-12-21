@@ -177,6 +177,7 @@ const mockDb = {
       if (table === spaceMembers) {
         return makeQueryResult(state.spaceMemberIds.map((user_id) => ({ user_id })));
       }
+      if (table === users && fields && 'role' in fields) return makeQueryResult([{ role: 'member' }]);
       if (table === users) {
         return {
           where: (cond: unknown) => {
@@ -219,7 +220,11 @@ const mockDb = {
               // Exclude any bound message id that is not PARENT_ID (when excludeMessageId is used).
               const bound = extractBoundStrings(cond);
               const excludeIds = new Set(bound.filter((v) => v !== ORG_ID && v !== SPACE_ID && v !== PARENT_ID));
-              return makeQueryResult(buildRows(excludeIds));
+              const rows = buildRows(excludeIds);
+              // The bounded query excludes notices before ordering newest first.
+              return bound.includes('system_note')
+                ? makeQueryResult(rows.filter((row) => (row.metadata as { kind?: string } | null)?.kind !== 'system_note').reverse())
+                : makeQueryResult(rows);
             },
           }),
         };
@@ -231,7 +236,7 @@ const mockDb = {
             where: (cond: unknown) => {
               const bound = new Set(extractBoundStrings(cond));
               return makeQueryResult([...state.usersById.values()]
-                .filter((u) => u.kind === 'human' && bound.has(u.name.split(' ')[0]!.toLowerCase()))
+                .filter((u) => u.kind === 'human' && (bound.has(u.id) || bound.has(u.name.split(' ')[0]!.toLowerCase())))
                 .map((u) => ({ name: u.name })));
             },
           }),
@@ -564,11 +569,40 @@ describe('BYOA Single-Employee Thread Follow-Up', () => {
       assert.deepEqual(decide([defty, ask, sentLine]), { followEmployeeId: STUDIO_EMP_ID, reason: 'asked_last' });
     });
 
-    test('two people talking about something else wake nobody', () => {
+    test('the latest answer wins even when a different agent was asked last', () => {
+      assert.equal(decide([ask, { ...more, asked: [activeQa] }, answer]).followEmployeeId, STUDIO_EMP_ID);
+    });
+
+    test('picked people, typed handles and groups redirect the next reply even with native mentions off', () => {
+      const previous = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+      delete process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+      try {
+        for (const content of ['[[deft:person:u-kai]] please review', '@Kai, please review', '@design please review']) {
+          assert.equal(decide([ask, answer], { content }).reason, 'explicit_mention', content);
+          assert.equal(decide([ask, answer, { ...more, content }]).reason, 'directed_away', content);
+          assert.equal(decide([ask, { ...more, content }, answer]).followEmployeeId, STUDIO_EMP_ID);
+        }
+        for (const content of ['Please send to pat@example.com', 'Try `@design`']) {
+          assert.equal(decide([ask, answer, { ...more, content }]).followEmployeeId, STUDIO_EMP_ID);
+        }
+      } finally {
+        if (previous !== undefined) process.env.DEFT_NATIVE_MENTIONS_ENABLED = previous;
+      }
+    });
+
+    test('small words and the active agent’s own name never divert a reply', () => {
+      const employee = { ...activeStudio, name: 'Studio Assistant' };
+      for (const word of ['No', 'Yes', 'So', 'OK', 'Well', 'Wait', 'Sure', 'Thanks', 'Please', 'Studio']) {
+        const result = decide([{ ...answer, employee }], { participantFirstNames: [word], content: word + ', I meant Tuesday.' });
+        assert.equal(result.followEmployeeId, STUDIO_EMP_ID, word);
+      }
+    });
+
+    test('addressing another person by name applies only to that message', () => {
       const names = { participantFirstNames: ['Bob'] };
       const toBob = { userId: HUMAN_ALICE_ID, content: 'Hey Bob, can you book the room?' };
       assert.deepEqual(decide([ask, answer], { ...names, content: 'Hey Bob, can you book the room?' }), { followEmployeeId: null, reason: 'directed_to_participant' });
-      assert.deepEqual(decide([ask, answer, toBob], { ...names, actorUserId: HUMAN_BOB_ID, content: 'Sure, done.' }), { followEmployeeId: null, reason: 'directed_away' });
+      assert.equal(decide([ask, answer, toBob], names).followEmployeeId, STUDIO_EMP_ID);
       assert.deepEqual(decide([ask, answer, toBob, ask, sentLine], names), { followEmployeeId: STUDIO_EMP_ID, reason: 'single_employee_thread' }, 'the agent was asked again');
     });
   });
@@ -634,9 +668,9 @@ describe('BYOA Single-Employee Thread Follow-Up', () => {
       // Defty saying the same words itself did take part.
       state.threadMessages = [question, answer, { ...line('line-1'), metadata: null }];
       assert.deepEqual(await followUp(), { followEmployeeId: null, reason: 'no_employee_in_thread' });
-      // Bob has not written in this thread, and is still a person of the workspace.
+      // Bob has neither written nor been mentioned in this thread.
       state.threadMessages = [question, line('line-1'), answer];
-      assert.deepEqual(await followUp({ content: 'Bob, can you book the room?' }), { followEmployeeId: null, reason: 'directed_to_participant' });
+      assert.equal((await followUp({ content: 'Bob, can you book the room?' })).followEmployeeId, STUDIO_EMP_ID);
     });
 
     test('explicit mention of a second agent wins over implicit follow (only the addressed agent wakes)', async () => {

@@ -1,12 +1,11 @@
-import { and, desc, eq, gte, lte, ne, not, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, lte, ne, not, or } from 'drizzle-orm';
 import { messages, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from './db.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
-import { DEFTY_EMAIL } from './defty-identity.js';
-import { parseMentions } from './mentions.js';
+import { DEFTY_EMAIL, DEFTY_NAME } from './defty-identity.js';
 import { isAgentSilentNotice } from './message-notice.js';
 import { removeLegacyMentionTokens } from './legacy-mention-tokens.js';
-import { isDeftNoticeSql, openingName, peopleNamed } from './thread-turns.js';
+import { isDeftNoticeSql, openingName, participantNames, threadMentions, THREAD_TURN_LIMIT } from './thread-turns.js';
 
 const THREAD_FOLLOW_WINDOW_MS = 30 * 60 * 1000;
 const THREAD_SPACE_TYPES = new Set(['public', 'private', 'group_dm']);
@@ -80,11 +79,11 @@ export async function shouldFollowThread(
   if (!context || !context.authorIsHuman || context.deftyUserId === input.authorId) return false;
   // A reply addressed to a different employee, an unconnected `@handle`,
   // or to @here / @all belongs to that target rather than implicit Defty follow-up.
-  const mentioned = parseMentions(input.content);
+  const mentioned = threadMentions(input.content);
   if (mentioned.here || mentioned.all || mentioned.userIds.some(id => id !== context.deftyUserId)) return false;
   if (hasExplicitNonDeftyHandleMention(input.content)) return false;
   const addressedName = openingName(input.content);
-  if (addressedName && context.participantFirstNames?.some(name => name.toLowerCase() === addressedName)) return false;
+  if (addressedName && addressedName !== DEFTY_NAME.toLowerCase() && context.participantFirstNames?.some(name => name.toLowerCase() === addressedName)) return false;
   const now = (dependencies.now ?? (() => new Date()))();
   if (context.latest?.userId === context.deftyUserId && isRecent(context.latest.createdAt, now)) return true;
   return Boolean(context.pending && !context.pending.resolvedAt
@@ -95,7 +94,7 @@ export async function shouldFollowThread(
  * trigger message (it sees its own uncommitted row). */
 export async function loadThreadFollowContext(
   input: ThreadFollowInput,
-  executor: Pick<CoreDatabaseTransaction, 'select' | 'selectDistinct'> = db,
+  executor: Pick<CoreDatabaseTransaction, 'select'> = db,
 ): Promise<ThreadFollowContext | null> {
   if (!input.parentId) return null;
   // The just-inserted trigger is also the cutoff. Reading a whole thread after
@@ -121,23 +120,16 @@ export async function loadThreadFollowContext(
     eq(messages.is_deleted, false), lte(messages.created_at, trigger.createdAt),
     ne(messages.id, input.triggerMessageId),
     or(eq(messages.id, input.parentId), eq(messages.parent_id, input.parentId)));
-  const [recent, [pendingMessage], participants] = await Promise.all([
-    executor.select({ userId: messages.user_id, createdAt: messages.created_at, metadata: messages.metadata,
-      content: messages.content, kind: users.kind, isAgent: users.is_agent }).from(messages)
-      .innerJoin(users, eq(users.id, messages.user_id))
-      .where(and(threadScope, not(isDeftNoticeSql(messages.metadata)),
-        gte(messages.created_at, new Date(trigger.createdAt.getTime() - THREAD_FOLLOW_WINDOW_MS))))
-      .orderBy(desc(messages.created_at), desc(messages.id)),
-    executor.select({ metadata: messages.metadata }).from(messages)
-      .where(and(threadScope, eq(messages.user_id, defty.id),
-        sql`${messages.metadata}->'defty_pending'->>'kind' = 'action_draft'`))
-      .orderBy(desc(messages.created_at), desc(messages.id)).limit(1),
-    executor.selectDistinct({ name: users.name }).from(messages)
-      .innerJoin(users, eq(messages.user_id, users.id))
-      .where(and(threadScope, ne(users.id, input.authorId), ne(users.id, defty.id))),
-  ]);
-  const named = await peopleNamed(input.orgId, [input.content, ...recent.map((turn) => turn.content)], executor);
-  const names = new Set(named.map((name) => name.toLowerCase()));
+  const recent = await executor.select({
+    userId: messages.user_id, createdAt: messages.created_at, metadata: messages.metadata,
+    content: messages.content, kind: users.kind, isAgent: users.is_agent,
+  }).from(messages)
+    .innerJoin(users, eq(users.id, messages.user_id))
+    .where(and(threadScope, not(isDeftNoticeSql(messages.metadata)),
+      gte(messages.created_at, new Date(trigger.createdAt.getTime() - THREAD_FOLLOW_WINDOW_MS))))
+    .orderBy(desc(messages.created_at), desc(messages.id)).limit(THREAD_TURN_LIMIT);
+  const pendingMessage = recent.find((turn) => turn.userId === defty.id
+    && (turn.metadata as { defty_pending?: { kind?: string } } | null)?.defty_pending?.kind === 'action_draft');
 
   // A question to Defty can still be waiting for its first answer. Another
   // agent's answer or a new addressee ends even a pending Defty turn.
@@ -149,7 +141,7 @@ export async function loadThreadFollowContext(
       if (!otherPersonSpoke) latest = { userId: turn.userId, createdAt: turn.createdAt, metadata: turn.metadata };
       break;
     }
-    const mentions = parseMentions(turn.content);
+    const mentions = threadMentions(turn.content);
     const askedDefty = mentions.userIds.includes(defty.id) || /<@agent\|Defty?>/i.test(turn.content);
     if (turn.isAgent || turn.kind === 'agent' || mentions.here || mentions.all
       || mentions.userIds.some((id) => id !== defty.id && !(askedDefty && id === 'agent'))
@@ -159,10 +151,6 @@ export async function loadThreadFollowContext(
     }
     if (askedDefty) {
       if (!otherPersonSpoke) latest = { userId: defty.id, createdAt: turn.createdAt };
-      break;
-    }
-    if (names.has(openingName(turn.content) ?? '')) {
-      changedRecipient = true;
       break;
     }
     if (turn.userId !== input.authorId) otherPersonSpoke = true;
@@ -179,9 +167,9 @@ export async function loadThreadFollowContext(
       resolvedAt: metadata?.defty_pending_resolved_at };
   }
   return { deftyUserId: defty.id, authorIsHuman: trigger.kind === 'human' && !trigger.isAgent,
-    latest,
-    pending, participantFirstNames: [...named, ...participants.flatMap(({ name }) => {
-      const firstName = name?.trim().split(/\s+/)[0];
-      return firstName ? [firstName] : [];
-    })] };
+    latest, pending,
+    participantFirstNames: (latest || pending) && openingName(input.content)
+      ? await participantNames(input.orgId, input.authorId, input.content,
+        recent.flatMap((turn) => [turn.userId, ...threadMentions(turn.content).userIds]), executor)
+      : [] };
 }
