@@ -20,9 +20,8 @@ import { endDriveAccessOnDepartureInTx } from './drives.js';
 import { lockMembership, recordMembershipChange, recordPrivilege } from './membership-guard.js';
 import { visibleTaskSql } from './task-visibility.js';
 import { db } from './db.js';
-import { eligibleAgentOwner } from './agent-access-policy.js';
 import { buildTaskAssignmentRevisionMetadataSql } from './task-assignment-revision.js';
-import { ownerOnlyAgentUsers, manageAgent, refuseAgentManagement, type AgentManagementResult, type AgentManagementTx, type ManagementActor } from './agent-management.js';
+import { agentOwnerLeftSql, ownerOnlyAgentUsers, manageAgent, refuseAgentManagement, type AgentManagementResult, type AgentManagementTx, type ManagementActor } from './agent-management.js';
 import { logAuditEvent } from './audit.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { accessLossInTx, type PendingAccessLoss } from './document-access-change.js';
@@ -90,6 +89,7 @@ export async function endAgentsOfDepartedInTx(tx: AgentManagementTx, orgId: stri
   if (guest) await tx.update(apiKeys).set({ is_active: false, updated_at: at })
     .where(and(eq(apiKeys.org_id, orgId), eq(apiKeys.created_by, memberId), isNotNull(apiKeys.agent_employee_id), eq(apiKeys.is_active, true)));
   await stopAgentsInTx(tx, orgId, agents.map((agent) => agent.id), at);
+  await rememberDepartedOwnerInTx(tx, orgId, memberId);
   if (accounts.length === 0) return [];
   // A shared account follows the employee it points at. Keep a surviving
   // clone's document access live even before the other agent is taken over.
@@ -142,14 +142,27 @@ export async function previewDepartureOfAgents(orgId: string, memberId: string) 
   };
 }
 
-/** Of these agents, the ones whose owner is no longer an active member. */
-export async function agentsWhoseOwnerLeft(orgId: string, agents: ReadonlyArray<{ id: string; created_by: string; runtime_kind: string }>): Promise<Set<string>> {
-  const owned = agents.filter((agent) => agent.runtime_kind !== DEFTY_SYSTEM_RUNTIME_KIND);
-  if (owned.length === 0) return new Set();
-  const here = new Set((await db.select({ user_id: orgMembers.user_id }).from(orgMembers).where(and(
-    eligibleAgentOwner(orgId), inArray(orgMembers.user_id, [...new Set(owned.map((agent) => agent.created_by))]),
-  ))).map((row) => row.user_id));
-  return new Set(owned.filter((agent) => !here.has(agent.created_by)).map((agent) => agent.id));
+export async function agentsWhoseOwnerLeft(orgId: string, agents: ReadonlyArray<{ id: string }>): Promise<Set<string>> {
+  if (!agents.length) return new Set();
+  const rows = await db.select({ id: agentEmployees.id }).from(agentEmployees).where(and(
+    eq(agentEmployees.org_id, orgId), inArray(agentEmployees.id, agents.map(agent => agent.id)), agentOwnerLeftSql(orgId),
+  ));
+  return new Set(rows.map(row => row.id));
+}
+
+// A return also covers owners who left before departures recorded a marker.
+// Keep the marker separate from editable settings, until takeover commits.
+export async function rememberDepartedOwnerInTx(tx: AgentManagementTx, orgId: string, memberId: string) {
+  const owned = and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.created_by, memberId),
+    ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND), eq(agentEmployees.is_deleted, false),
+    sql`${agentEmployees.heartbeat_overrides}->>'owner_left' is distinct from 'true'`);
+  const accounts = tx.select({ id: agentEmployees.user_id }).from(agentEmployees).where(owned);
+  const locked = await tx.select({ id: users.id }).from(users).where(inArray(users.id, accounts)).orderBy(users.id).for('no key update');
+  if (!locked.length) return;
+  await tx.update(agentEmployees).set({
+    heartbeat_overrides: sql`(case when jsonb_typeof(${agentEmployees.heartbeat_overrides}) = 'object'
+      then ${agentEmployees.heartbeat_overrides} else '{}'::jsonb end) || '{"owner_left":true}'::jsonb`,
+  }).where(and(owned, inArray(agentEmployees.user_id, locked.map(row => row.id))));
 }
 
 /**
@@ -304,6 +317,7 @@ export async function takeOverAgent(actor: ManagementActor, employeeId: string):
     const { userId, left, documentLosses } = await takeOverAccount(tx, actor, agent, managed.protected);
     await tx.update(agentEmployees).set({
       created_by: actor.userId, user_id: userId, updated_at: at,
+      heartbeat_overrides: sql`${agentEmployees.heartbeat_overrides} - 'owner_left'`,
       space_ids: agent.space_ids?.filter(id => !left.includes(id)) ?? null,
     }).where(and(eq(agentEmployees.org_id, actor.orgId), eq(agentEmployees.id, employeeId)));
     await logAuditEvent({

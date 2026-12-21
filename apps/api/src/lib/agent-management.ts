@@ -70,6 +70,13 @@ class Refused extends Error {
   }
 }
 
+export function agentOwnerLeftSql(orgId: string) {
+  return sql<boolean>`${agentEmployees.runtime_kind} <> ${DEFTY_SYSTEM_RUNTIME_KIND} and (
+    coalesce(${agentEmployees.heartbeat_overrides}->>'owner_left' = 'true', false)
+    or not exists (select 1 from ${orgMembers} where ${eligibleAgentOwner(orgId)}
+      and ${orgMembers.user_id} = ${agentEmployees.created_by}))`;
+}
+
 /**
  * Inside an open transaction: lock the agent's account and membership, decide
  * the rule, and return the agent, or throw a refusal that `manageAgent` turns
@@ -96,13 +103,12 @@ export async function authorizeAgentManagement(tx: AgentManagementTx, actor: Man
   // moved to its own account while we waited. Never manage it under stale locks.
   const [current] = await tx.select({
     userId: agentEmployees.user_id, creator: agentEmployees.created_by,
-    ownerLeft: sql<boolean>`${agentEmployees.runtime_kind} <> ${DEFTY_SYSTEM_RUNTIME_KIND} and not exists (
-      select 1 from ${orgMembers} where ${eligibleAgentOwner(actor.orgId)} and ${orgMembers.user_id} = ${agentEmployees.created_by})`,
+    ownerLeft: agentOwnerLeftSql(actor.orgId),
   }).from(agentEmployees).where(and(eq(agentEmployees.org_id, actor.orgId), eq(agentEmployees.id, employeeId))).limit(1);
   if (!current || current.userId !== employee.user_id) throw new Refused({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
   const role = await lockedManagerRole(tx, actor);
   if (isProtected && role !== 'owner') throw new Refused({ status: 403, error: PROTECTED_AGENT_REFUSAL, code: 'FORBIDDEN' });
-  if (role === 'member' && actor.memberAccess === 'creator' && current.creator !== actor.userId) {
+  if (role === 'member' && actor.memberAccess === 'creator' && (current.ownerLeft || current.creator !== actor.userId)) {
     throw new Refused({ status: 403, error: 'Only owners, admins or the person who created this agent can change it', code: 'FORBIDDEN' });
   }
   return { employeeId: employee.id, userId: employee.user_id, protected: isProtected, ownerLeft: current.ownerLeft };

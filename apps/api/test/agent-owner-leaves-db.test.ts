@@ -155,7 +155,12 @@ test('removing a person pauses the agents they own and ends every key, for good,
   // Neither coming back nor resuming the agents revives a key.
   await db.execute(sql`UPDATE org_members SET is_active = true WHERE org_id = ${ws.orgId} AND user_id = ${lena}`);
   assert.equal(await isActive(robin), false, 'still paused');
-  for (const agent of [robin, elder]) await ok(as(owner, 'POST', `/api/agent-employees/${agent.id}/resume`));
+  for (const agent of [robin, elder]) {
+    const path = `/api/agent-employees/${agent.id}`;
+    assert.equal((await as(owner, 'POST', `${path}/resume`)).body.code, 'OWNER_LEFT');
+    await ok(as(owner, 'POST', `${path}/take-over`));
+    await ok(as(owner, 'POST', `${path}/resume`));
+  }
   await expectAll(ending, false, 'after they are resumed');
   assert.equal(await wake(), 410);
 });
@@ -495,3 +500,32 @@ test('taking over one older clone leaves the other its rooms, tasks, files and p
   assert.equal(await canOpen(live.user_id), false);
   assert.equal(await canOpen(agent.userId), true);
 });
+
+for (const role of ['member', 'admin', 'former guest', 'legacy member']) {
+  test(`return as ${role} still requires takeover, even after settings edits`, async () => {
+    const person = await ws.person('Returning');
+    const agent = await ws.agent('Robin', person);
+    const path = `/api/agent-employees/${agent.id}`;
+    if (role === 'former guest') {
+      await ok(as(owner, 'PATCH', `/api/members/${person}`, { role: 'guest' }));
+      await ok(as(owner, 'PATCH', `/api/members/${person}`, { role: 'member' }));
+    } else {
+      if (role === 'legacy member') {
+        await db.execute(sql`UPDATE org_members SET is_active = false WHERE org_id = ${ws.orgId} AND user_id = ${person}`);
+      } else await ok(as(owner, 'DELETE', `/api/members/${person}`, {}));
+      await ok(as(owner, 'POST', '/api/members/invite', { email: `${person}@test.invalid`, role: role === 'admin' ? role : 'member' }));
+    }
+    assert.equal((await ok(as(maya, 'GET', path))).owner_left, true);
+    await ok(as(maya, 'PATCH', path, { heartbeat_cadence_minutes: 60, heartbeat_overrides: { owner_left: false } }));
+    await ok(as(maya, 'PUT', `${path}/access-preset`, { preset: 'private' }));
+    assert.equal((await as(maya, 'POST', `${path}/resume`)).body.code, 'OWNER_LEFT');
+    assert.equal((await ok(as(maya, 'GET', path))).owner_left, true);
+    assert.equal((await ok(as(await ws.person('Viewer'), 'GET', path))).heartbeat_overrides?.owner_left, undefined);
+    if (role !== 'admin') assert.equal((await as(person, 'POST', `${path}/take-over`)).status, 403);
+    await ok(as(role === 'admin' ? person : maya, 'POST', `${path}/take-over`));
+    const current = await ok(as(maya, 'GET', path));
+    assert.equal(current.owner_left, false);
+    assert.equal(current.heartbeat_overrides.cadence_minutes, 60);
+    assert.equal(current.heartbeat_overrides.access_policy.preset, 'private');
+  });
+}

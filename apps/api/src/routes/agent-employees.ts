@@ -110,6 +110,10 @@ type EmployeeRowView<T> = Omit<T, 'mcp_token_hash' | 'system_prompt'> & { system
 function employeeForViewer<T extends object>(row: T, viewer: { id: string; role?: string | null }): EmployeeRowView<T> {
   const visible: Record<string, unknown> = { ...(row as unknown as Record<string, unknown>) };
   delete visible.mcp_token_hash;
+  if (visible.heartbeat_overrides && typeof visible.heartbeat_overrides === 'object' && !Array.isArray(visible.heartbeat_overrides)) {
+    const { owner_left: _internal, ...settings } = visible.heartbeat_overrides as Record<string, unknown>;
+    visible.heartbeat_overrides = settings;
+  }
   if (!canSeeEmployeePrompt(row, viewer)) delete visible.system_prompt;
   return visible as unknown as EmployeeRowView<T>;
 }
