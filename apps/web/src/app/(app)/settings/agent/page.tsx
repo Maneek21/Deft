@@ -29,7 +29,7 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { EmployeeTrustActions } from './employee-trust-actions';
-import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 
 // Phase 10 — mirrors apps/api/src/lib/model-pricing.ts. Kept in sync by hand
 // because the cost column is advisory only.
@@ -86,6 +86,11 @@ type Employee = {
   management?: AgentManagement;
   owner_left?: boolean;
 };
+
+function managementNote({ management }: Employee) {
+  if (management?.can_manage) return undefined;
+  return management?.owner_only ? OWNER_ONLY_AGENT_NOTE : 'Only workspace owners and admins can manage agents.';
+}
 
 type Turn = SessionTurn;
 
@@ -604,8 +609,8 @@ export default function AgentSettingsPage() {
                         <button
                           type="button"
                           onClick={() => handleCloneEmployee(emp)}
-                          disabled={rowActionBusy === emp.id || !canManageAgent(emp.management)}
-                          title={canManageAgent(emp.management) ? undefined : OWNER_ONLY_AGENT_NOTE}
+                          disabled={rowActionBusy === emp.id || !emp.management?.can_manage || emp.owner_left}
+                          title={managementNote(emp) ?? (emp.owner_left ? 'Take over this agent before cloning it.' : undefined)}
                           className="deft-menu-item flex w-full items-center gap-2 px-3 text-left text-[13px] disabled:opacity-50"
                         >
                           <Copy className="size-3.5" />
@@ -617,7 +622,9 @@ export default function AgentSettingsPage() {
                             setSaveTemplateFor(emp);
                             setRowMenuOpen(null);
                           }}
-                          className="deft-menu-item flex w-full items-center gap-2 px-3 text-left text-[13px]"
+                          disabled={!emp.management?.can_manage}
+                          title={managementNote(emp)}
+                          className="deft-menu-item flex w-full items-center gap-2 px-3 text-left text-[13px] disabled:opacity-50"
                         >
                           <FileText className="size-3.5" /> Save as template
                         </button>
@@ -832,15 +839,15 @@ export default function AgentSettingsPage() {
               <div className="flex items-start gap-2 mb-4">
                 <EmployeeTrustActions
                   trustLevel={drawerEmp.trust_level}
-                  canEdit={canEditTrust && canManageAgent(drawerEmp.management)}
+                  canEdit={canEditTrust && !!drawerEmp.management?.can_manage}
                   busy={employeeTrustBusy}
                   onUpgrade={drawerEmp.owner_left ? undefined : () => setConfirmAutonomous(true)}
                   onLower={lowerEmployeeTrust}
                 />
                 <button
                   onClick={() => setConfirmDelete(true)}
-                  disabled={!canManageAgent(drawerEmp.management)}
-                  title={canManageAgent(drawerEmp.management) ? undefined : OWNER_ONLY_AGENT_NOTE}
+                  disabled={!drawerEmp.management?.can_manage}
+                  title={managementNote(drawerEmp)}
                   className="deft-btn deft-btn-danger deft-btn-sm"
                   data-testid="delete-employee-btn"
                 >
