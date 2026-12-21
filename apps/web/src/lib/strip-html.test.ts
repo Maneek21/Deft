@@ -69,3 +69,8 @@ test('stripHtml', async (t) => {
     assert.strictEqual(stripHtml(''), '');
   });
 });
+
+test('previews distinguish type arguments from inline formatting', () => {
+  assert.equal(stripHtml('Review Array<string> and Map<string, Set<number>>'), 'Review Array<string> and Map<string, Set<number>>');
+  assert.equal(stripHtml('<p>Read <strong>Map&lt;number&gt;</strong></p>'), 'Read Map<number>');
+});

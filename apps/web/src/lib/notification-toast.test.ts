@@ -231,3 +231,8 @@ test('on a phone the summary says "messages" only when every arrival is a chat m
   // Messages only past three: still messages.
   assert.equal(phoneNotificationToast(of(message('a'), message('b'), message('c'), message('d')))?.title, '4 new messages');
 });
+
+test('a plain notification preserves the instruction including its type arguments', () => {
+  const body = 'Read Map<number> aloud. Verify 3 < 5. 🎤';
+  assert.equal(notificationToastFor({ ...mention, body }, context())?.body, body);
+});

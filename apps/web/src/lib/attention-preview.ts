@@ -14,7 +14,7 @@ const STAR_EMPHASIS = /(?<![\p{L}\p{N}*)\]/])(\*{1,3})(?=[^\s*./])([^\n]*?[^\s*]
 export function attentionPreview(value: string | null | undefined) {
   const code: string[] = [];
   const keep = (text: string) => `\uE000${code.push(text) - 1}\uE001`;
-  return htmlToText((value ?? '').slice(0, MAX_PREVIEW_SOURCE * 2), { blockSeparator: '\n' })
+  return htmlToText((value ?? '').slice(0, MAX_PREVIEW_SOURCE * 2), { blockSeparator: '\n', keepTypeArguments: true })
     .replace(/[\uE000\uE001]/g, '')
     .slice(0, MAX_PREVIEW_SOURCE)
     .replace(/^ {0,3}(`{3,}|~{3,})[^`~\n]*\n([\s\S]*?)\n {0,3}\1[ \t]*$/gm, (_, _fence, body: string) => keep(body))

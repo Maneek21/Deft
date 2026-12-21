@@ -191,6 +191,16 @@ function findClosingTag(
   return value.length;
 }
 
+/** A type next to its name (Array<string>, Map<K, V>) can look like an
+ * HTML tag to both a preview scanner and a Markdown parser. Editor tags are
+ * lower-case. Do not turn an inline format such as word<strong> into text. */
+export function isTypeArgument(previous: string | undefined, fragment: string): boolean {
+  if (!previous || !/\w/.test(previous)) return false;
+  // The scanner stops at the first '>' even in a nested type like Map<K, Set<V>>.
+  const name = /^<([A-Za-z][\w:]*)(?:[ ,<][\w,: <]*)?>$/.exec(fragment)?.[1];
+  return !!name && !DESCRIPTION_TAGS.has(name) && !OMIT_CONTENT_TAGS.has(name.toLowerCase());
+}
+
 /**
  * Convert HTML-ish rich text to text without using a tag-deletion regex.
  *
@@ -251,9 +261,7 @@ export function htmlToText(value: string, options: HtmlToTextOptions = {}): stri
       continue;
     }
 
-    if (options.keepTypeArguments && tagName && !tag.closing && /\w/.test(value[index - 1] ?? '')
-        && (!DESCRIPTION_TAGS.has(tagName) || /[A-Z]/.test(value[index + 1]!))
-        && /^<[A-Za-z][\w,: ]*>$/.test(value.slice(index, tag.end))) {
+    if (options.keepTypeArguments && isTypeArgument(value[index - 1], value.slice(index, tag.end))) {
       output.push(value.slice(index, tag.end));
       index = tag.end;
       continue;
