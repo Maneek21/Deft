@@ -624,11 +624,13 @@ test('a running agent without an owner can lose access and pause, but cannot gai
     VALUES (${skill}, ${ws.orgId}, 'Welcome', ${skill}, 'org', '{"triggers":["member.joined"]}')`);
   await db.execute(sql`UPDATE org_members SET is_active = false WHERE org_id = ${ws.orgId} AND user_id = ${person}`);
   await ok(as(maya, 'PATCH', `${path}/document-access`, { read: true, write: false }));
-  await ok(as(maya, 'PATCH', path, { name: 'Jay edited' }));
+  await ok(as(maya, 'PATCH', path, { name: 'Jay edited', max_daily_actions: 5, trust_level: 'conservative' }));
   const responses = [];
   for (const [method, suffix, body] of [
     ['PATCH', '/document-access', { read: true, write: true }],
-    ['POST', '/channel-test/start', {}], ['POST', '/certification/start', {}],
+    ['POST', '/channel-test/start', {}], ['POST', '/certification/check', {}], ['POST', '/certification/start', {}],
+    ['PUT', '', { wake_mode: 'polling' }], ['PATCH', '', { trust_level: 'autonomous' }],
+    ['PUT', '', { max_daily_actions: 10 }], ['PATCH', '', { max_daily_actions: 10 }],
     ['POST', `/channel-events/${event}/retry`, {}],
     ['POST', '/reassign-trigger', { trigger_kind: 'member.joined', skill_id: skill }],
     ['PATCH', '', { mark_healthy: true }], ['PATCH', '', { heartbeat_enabled: true }],

@@ -2155,7 +2155,10 @@ agentEmployeeRoutes.put('/:id', async (c) => {
           if (!current) return undefined;
           const adds = (next: string[] | null | undefined, previous: string[] | null) =>
             next?.some(value => !previous?.includes(value));
-          if (data.heartbeat_enabled || adds(data.space_ids, current.space_ids) ||
+          if ((data.heartbeat_enabled && !current.heartbeat_enabled) ||
+            (data.wake_mode !== undefined && data.wake_mode !== 'manual' && data.wake_mode !== current.wake_mode) ||
+            (data.max_daily_actions !== undefined && data.max_daily_actions > current.max_daily_actions) ||
+            adds(data.space_ids, current.space_ids) ||
             adds(data.mcp_connection_ids, current.mcp_connection_ids) ||
             (current.project_ids?.length && data.project_ids !== undefined &&
               (!data.project_ids?.length || adds(data.project_ids, current.project_ids))) ||
@@ -2470,10 +2473,24 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
     if (parsed.data.max_daily_actions !== undefined) updates.max_daily_actions = parsed.data.max_daily_actions;
     if (parsed.data.heartbeat_enabled !== undefined) updates.heartbeat_enabled = parsed.data.heartbeat_enabled;
 
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, memberAccess: adminOnly ? undefined : 'creator', requiresOwner: parsed.data.mark_healthy === true || parsed.data.heartbeat_enabled === true }, id, async (tx) => {
+    const managed = await manageAgent({
+      userId: user.id, orgId: user.org_id, memberAccess: adminOnly ? undefined : 'creator',
+      requiresOwner: parsed.data.mark_healthy === true,
+    }, id, async (tx, agent) => {
       const refused = await agentSettingsRefusal(tx, user, id, { adminOnly, lock: true });
       if (refused) refuseAgentManagement(refused);
       let row = existing;
+      if (agent.ownerLeft) {
+        const [current] = await tx.select().from(agentEmployees)
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)));
+        if (!current) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
+        row = current;
+        const rank = { conservative: 0, standard: 1, autonomous: 2 };
+        const next = parsed.data;
+        if ((next.heartbeat_enabled && !current.heartbeat_enabled) ||
+          (next.trust_level && rank[next.trust_level] > rank[current.trust_level]) ||
+          (next.max_daily_actions !== undefined && next.max_daily_actions > current.max_daily_actions)) requireCurrentOwner(agent);
+      }
       const txUpdates: Record<string, any> = { ...updates };
       if (parsed.data.heartbeat_cadence_minutes !== undefined) {
         const [current] = await tx
@@ -3847,13 +3864,6 @@ agentEmployeeRoutes.post('/:id/certification/start', async (c) => {
     const preflight = runtimeKindOf(employee) === 'hermes'
       ? await loadAgentOnboardingPreflight(user.org_id, employee, preflightInput.data)
       : null;
-    if (preflight && !preflight.ready) {
-      return c.json({
-        error: 'Hermes onboarding preflight failed. Resolve the failed checks before certification.',
-        code: 'ONBOARDING_PREFLIGHT_FAILED',
-        preflight,
-      }, 409);
-    }
     const [currentConnection] = await db.select({ metadata: agentChannelConnections.metadata })
       .from(agentChannelConnections)
       .where(and(eq(agentChannelConnections.agent_employee_id, employee.id), eq(agentChannelConnections.org_id, user.org_id)))
@@ -3868,6 +3878,7 @@ agentEmployeeRoutes.post('/:id/certification/start', async (c) => {
     const nonce = `deft-cert-${employee.slug}-${crypto.randomBytes(6).toString('hex')}`;
     const started = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: true }, employee.id, async (tx, agent) => {
       if (!agent.userId) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
+      if (preflight && !preflight.ready) return null;
       await cancelPendingCertification(user.org_id, employee.id, 'Superseded by a new certification challenge', tx);
       const [challenge] = await tx
         .insert(agentCertificationChallenges)
@@ -3918,6 +3929,13 @@ agentEmployeeRoutes.post('/:id/certification/start', async (c) => {
       return { challenge, channelEvent };
     });
     if (!started.ok) return managementRefused(c, started);
+    if (!started.value) {
+      return c.json({
+        error: 'Hermes onboarding preflight failed. Resolve the failed checks before certification.',
+        code: 'ONBOARDING_PREFLIGHT_FAILED',
+        preflight,
+      }, 409);
+    }
     const { challenge, channelEvent } = started.value;
 
     return c.json({
@@ -4033,6 +4051,8 @@ agentEmployeeRoutes.post('/:id/certification/check', async (c) => {
       .orderBy(desc(agentCertificationChallenges.created_at))
       .limit(1);
     if (!challenge) {
+      const allowed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: true }, id, async () => undefined);
+      if (!allowed.ok) return managementRefused(c, allowed);
       return c.json({ error: 'No certification challenge has been started', code: 'NO_CHALLENGE' }, 404);
     }
 
