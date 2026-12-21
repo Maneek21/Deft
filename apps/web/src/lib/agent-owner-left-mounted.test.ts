@@ -207,17 +207,17 @@ test('removing a person names the agents that stop and counts every key that end
     });
     const people = [member('viewer', 'Viewer', 'owner'), member('leaver', 'Lena Leaver', 'member')];
     const zero = { spaces: 0, teams: 0, groups: 0, primary_open_tasks: 0, secondary_task_assignments: 0, led_projects: 0, led_teams: 0, active_oauth_grants: 0 };
-    let agents = [{ id: 'elder', name: 'Elder' }, { id: 'robin', name: 'Robin' }];
+    let agents = [{ id: 'elder', name: 'Elder', owner_only: true }, { id: 'robin', name: 'Robin', owner_only: false }];
     const keys = { active_mcp_tokens: 3, active_api_keys: 1, active_channel_keys: 2 };
-    for (const [names, text] of [[agents, 'Their agents stop: Elder and Robin. You can take them over from the agents list.'], [agents.slice(1), 'Their agent stops: Robin. You can take it over from the agents list.'], [[], null]] as const) {
+    for (const [names, text] of [[agents, 'Robin will pause. You can take it over from the agents list. Elder will pause. Only the workspace owner can take it over.'], [agents.slice(1), 'Robin will pause. You can take it over from the agents list.'], [[], null]] as const) {
       agents = [...names];
-      const { tab } = await mount(browser, page, 'owner', {}, ({ path: at }) => {
-        if (at === '/api/members/directory') return { members: people, invites: [], summary: { active: 2, pending: 0, inactive: 0, agents: 0 } };
+      const { tab, calls } = await mount(browser, page, 'admin', {}, ({ path: at }) => {
+        if (at === '/api/members/directory') return { members: people, invites: [{ id: 'invite', status: 'pending', user_id: 'leaver', email: 'leaver@example.test', role: 'member' }], summary: { active: 2, pending: 0, inactive: 0, agents: 0 } };
         if (at === '/api/members/seats') return { hosted: false };
         if (at === '/api/members/leaver/offboarding-preview') {
           return {
             personal_drive_with_documents: false, cannot_hold_drive_ids: [],
-            revoke_now: { spaces: [], hidden_spaces: {}, teams: [], groups: [], secondary_task_assignments: 0, agents, ...keys, active_oauth_grants: 0 },
+            revoke_now: { spaces: [], hidden_spaces: {}, teams: [], groups: [], secondary_task_assignments: 0, agents, ...keys, ...(agents.length === 1 ? { active_mcp_tokens: 0, active_channel_keys: 0 } : {}), active_oauth_grants: 0 },
             needs_reassignment: { primary_open_tasks: [], hidden_primary_open_tasks: 0, led_projects: [], led_teams: [] },
             counts: { ...zero, ...keys },
           };
@@ -227,8 +227,21 @@ test('removing a person names the agents that stop and counts every key that end
         return undefined;
       });
       await tab.getByRole('button', { name: /Lena Leaver/ }).first().click();
+      if (agents.length === 2) {
+        await tab.getByRole('button', { name: 'Member', exact: true }).click();
+        await tab.getByRole('button', { name: 'Guest', exact: true }).click();
+        const prompt = tab.getByRole('dialog');
+        await prompt.getByText(/Only the workspace owner can take it over/).waitFor();
+        assert.match(await prompt.textContent(), /Robin/);
+        await prompt.getByRole('button', { name: 'Cancel' }).click();
+        await tab.getByRole('button', { name: 'Revoke', exact: true }).click();
+        await prompt.getByText(/Robin/).waitFor();
+        assert.match(await prompt.textContent(), /Elder/);
+        await prompt.getByRole('button', { name: 'Cancel' }).click();
+        assert.equal(calls.length, 0);
+      }
       await tab.getByRole('button', { name: 'Remove', exact: true }).click();
-      await tab.getByText(/Also revokes 6 key\(s\)/).waitFor();
+      await tab.getByText(agents.length === 1 ? /Also revokes 1 key,/ : /Also revokes 6 keys,/).waitFor();
       const line = tab.getByTestId('offboarding-agents');
       assert.equal(await line.count() > 0 ? (await line.textContent()).trim() : null, text);
       await tab.close();

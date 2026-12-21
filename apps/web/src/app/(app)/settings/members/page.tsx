@@ -1,5 +1,6 @@
 'use client';
 
+import ConfirmDialog from '@/components/confirm-dialog';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -144,7 +145,7 @@ type OffboardingPreview = {
     groups: Array<{ id: string; name: string; handle: string }>;
     secondary_task_assignments: number;
     /** The agents they own, which pause. */
-    agents?: Array<{ id: string; name: string }>;
+    agents?: Array<{ id: string; name: string; owner_only?: boolean }>;
     active_mcp_tokens: number;
     active_api_keys: number;
     active_channel_keys?: number;
@@ -184,11 +185,20 @@ function endingKeyCount({ revoke_now: keys }: OffboardingPreview): number {
   return keys.active_mcp_tokens + keys.active_api_keys + (keys.active_channel_keys ?? 0);
 }
 
-function stoppingAgentsText(agents: Array<{ name: string }>): string {
-  const names = new Intl.ListFormat('en', { type: 'conjunction' }).format(agents.map((agent) => agent.name));
-  return agents.length === 1
-    ? `Their agent stops: ${names}. You can take it over from the agents list.`
-    : `Their agents stop: ${names}. You can take them over from the agents list.`;
+function stoppingAgentsText(agents: Array<{ name: string; owner_only?: boolean }>, workspaceOwner: boolean): string {
+  const list = new Intl.ListFormat('en', { type: 'conjunction' });
+  const message = (ownerOnly: boolean) => {
+    const names = agents.filter(agent => Boolean(!workspaceOwner && agent.owner_only) === ownerOnly).map(agent => agent.name);
+    if (!names.length) return '';
+    const them = names.length === 1 ? 'it' : 'them';
+    const next = ownerOnly ? `Only the workspace owner can take ${them} over.` : `You can take ${them} over from the agents list.`;
+    return `${list.format(names)} will pause. ${next}`;
+  };
+  return [message(false), message(true)].filter(Boolean).join(' ');
+}
+
+function counted(count: number, label: string) {
+  return `${count} ${label}${count === 1 ? '' : 's'}`;
 }
 
 /** Counts of what the viewer cannot open: the preview never names those rooms or tasks. */
@@ -373,6 +383,8 @@ export default function MembersPage() {
   const [shareLink, setShareLink] = useState<ShareLink | null>(null);
   const [copied, setCopied] = useState(false);
   const [roleDropdown, setRoleDropdown] = useState<string | null>(null);
+  const [agentConfirmation, setAgentConfirmation] = useState<{ title: string; message: string; confirm: () => void } | null>(null);
+  const previewNumber = useRef(0);
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   // The loaded preview and the member it is for. Each request has a number
   // (offboardingPreviewRequest); only the latest one writes the preview, the
@@ -416,6 +428,8 @@ export default function MembersPage() {
   };
   const clearDirectory = () => {
     refusals.current++;
+    previewNumber.current++;
+    setAgentConfirmation(null);
     setShareLink(null);
     setMembers([]);
     setInvites([]);
@@ -639,7 +653,28 @@ export default function MembersPage() {
     }
   };
 
-  const handleRoleChange = async (memberId: string, newRole: string) => {
+  // Use the same preview as removal for changes that also pause agents.
+  const confirmAgentPause = async (memberId: string, title: string, confirm: () => void) => {
+    const request = ++previewNumber.current;
+    setRoleError('');
+    try {
+      const res = await api.get(`/api/members/${memberId}/offboarding-preview`);
+      if (!res.ok) throw new Error();
+      const preview = await res.json() as OffboardingPreview;
+      if (request !== previewNumber.current) return;
+      const agents = preview.revoke_now.agents ?? [];
+      if (!agents.length) return confirm();
+      setAgentConfirmation({ title, message: stoppingAgentsText(agents, user?.role === 'owner'), confirm });
+    } catch {
+      if (request === previewNumber.current) setRoleError('Could not check which agents will pause. Try again.');
+    }
+  };
+
+  const handleRoleChange = async (memberId: string, newRole: string, confirmed = false) => {
+    if (newRole === 'guest' && !confirmed && detail?.member.role !== 'guest') {
+      setRoleDropdown(null);
+      return confirmAgentPause(memberId, `Make ${detail?.member.name} a guest?`, () => void handleRoleChange(memberId, newRole, true));
+    }
     setRoleError('');
     setRoleSeatsHref(null);
     const res = await api.patch(`/api/members/${memberId}`, { role: newRole });
@@ -759,7 +794,12 @@ export default function MembersPage() {
     }
   };
 
-  const handleRevokeInvite = async (invite: InviteRow) => {
+  const handleRevokeInvite = async (invite: InviteRow, confirmed = false) => {
+    const invited = members.find(member => invite.user_id ? member.id === invite.user_id : member.email === invite.email);
+    const memberId = invite.user_id ?? invited?.id;
+    if (!confirmed && memberId && invited?.is_active !== false) {
+      return confirmAgentPause(memberId, `Revoke the invite for ${invite.email}?`, () => void handleRevokeInvite(invite, true));
+    }
     setWorkingInviteId(invite.id);
     showInviteError('');
     const res = await api.delete(`/api/members/invites/${invite.id}`);
@@ -785,6 +825,15 @@ export default function MembersPage() {
 
   return (
     <div className="h-full overflow-y-auto">
+      {agentConfirmation && (
+        <ConfirmDialog
+          title={agentConfirmation.title}
+          message={agentConfirmation.message}
+          danger
+          onCancel={() => setAgentConfirmation(null)}
+          onConfirm={() => { setAgentConfirmation(null); agentConfirmation.confirm(); }}
+        />
+      )}
       <div className="mx-auto max-w-[1180px] space-y-4 p-4 sm:p-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0 flex-1">
@@ -1233,11 +1282,11 @@ export default function MembersPage() {
                                   </p>
                                 )}
                                 <div className="rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--card-bg)', color: 'var(--on-surface-variant)' }}>
-                                  Also revokes {endingKeyCount(offboardingPreview)} key(s), {offboardingPreview.counts.active_oauth_grants} app grant(s), and {offboardingPreview.counts.secondary_task_assignments} secondary task assignment(s).
+                                  Also revokes {counted(endingKeyCount(offboardingPreview), 'key')}, {counted(offboardingPreview.counts.active_oauth_grants, 'app grant')}, and {counted(offboardingPreview.counts.secondary_task_assignments, 'secondary task assignment')}.
                                 </div>
                                 {(offboardingPreview.revoke_now.agents ?? []).length > 0 && (
                                   <p data-testid="offboarding-agents" className="rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--status-review-bg)', color: 'var(--status-review-fg)' }}>
-                                    {stoppingAgentsText(offboardingPreview.revoke_now.agents!)}
+                                    {stoppingAgentsText(offboardingPreview.revoke_now.agents!, user?.role === 'owner')}
                                   </p>
                                 )}
                                 {(offboardingHandoffCount > 0 || offboardingHasDrive || offboardingChannelOnly) && (
