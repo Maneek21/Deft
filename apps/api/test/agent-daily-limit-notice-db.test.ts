@@ -16,7 +16,7 @@ import { agentEmployees, messages, notifications } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { AGENT_CHANNEL_PROTOCOL_VERSION, AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, issueAgentChannelToken, publishAgentChannelEvent } from '../src/lib/agent-channel.js';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
-import { returnDailyAction } from '../src/lib/agent-daily-limit.js';
+import { returnDailyAction, tellAdminsOfDailyLimit } from '../src/lib/agent-daily-limit.js';
 import { consumeAgentDailyActionBudget } from '../src/lib/agent-tool-policy.js';
 import { refreshDeliveryLines } from '../src/lib/agent-delivery-line.js';
 import { claimUnifiedWorkLease } from '../src/lib/agent-work-lease.js';
@@ -150,6 +150,29 @@ test('asked when its actions for today are used up: the asker is told that, not 
   assert.equal((await limitNotices()).length, 4, 'and again the next day');
 });
 
+test('UTC midnight divides admin notices and first-day counters in the database session time zone', async () => {
+  // Defaults for created_at are session-local, unlike the explicit UTC reset stamp.
+  const midnight = sql`(date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`;
+  await db.execute(sql`UPDATE agent_employees SET daily_action_count = 5, daily_action_reset_at = NULL,
+    created_at = ${midnight} WHERE org_id = ${org} AND id = ${employeeId}`);
+  await mention(await say('@robin first day'));
+  assert.deepEqual(await notes(), [LIMIT]);
+  assert.equal((await limitNotices()).length, 2);
+  await db.execute(sql`UPDATE notifications SET created_at = ${midnight} WHERE org_id = ${org}`);
+  await tellAdminsOfDailyLimit(org, employeeId);
+  assert.equal((await limitNotices()).length, 2, 'midnight belongs to the new day');
+  await db.execute(sql`UPDATE notifications SET created_at = ${midnight} - interval '1 second' WHERE org_id = ${org}`);
+  await tellAdminsOfDailyLimit(org, employeeId);
+  assert.equal((await limitNotices()).length, 4, 'one second before midnight belongs to yesterday');
+  await handleAgentDailyReset();
+  assert.equal(await used(), 5);
+  await db.execute(sql`UPDATE agent_employees SET created_at = ${midnight} - interval '1 second'
+    WHERE org_id = ${org} AND id = ${employeeId}`);
+  await handleAgentDailyReset();
+  assert.equal(await used(), 0);
+  assert.ok(!(await notes()).includes(LIMIT));
+});
+
 test('the limit is reached while it works: the answer it may not send is replaced by one line, and the work waits', async () => {
   const root = await say('Names for a fruit shop?');
   const ask = await say('@robin three please', root);
@@ -183,7 +206,7 @@ test('scheduler catches up once, preserves same-day usage across boots and sched
   await handleAgentDailyReset({} as never); // A delayed or duplicate worker tick.
   assert.equal(await used(), 1);
   const next = await db.execute(sql`SELECT id FROM job_queue WHERE name = 'agent-daily-reset' AND status = 'pending'
-    AND run_at = date_trunc('day', now() AT TIME ZONE 'UTC') + interval '1 day'`);
+    AND run_at = (date_trunc('day', now() AT TIME ZONE 'UTC') + interval '1 day') AT TIME ZONE 'UTC'`);
   assert.equal(next.rows.length, 1);
 });
 

@@ -3,9 +3,14 @@ import { agentChannelConnections, agentEmployees, notifications, orgMembers } fr
 import { db, type DbTransaction } from './db.js';
 
 const utcDay = sql`date_trunc('day', now() AT TIME ZONE 'UTC')`;
-export const dailyResetDue = sql`coalesce(daily_action_reset_at, created_at) < ${utcDay}`;
+// Explicit reset stamps use UTC. created_at uses the session's wall clock
+// because PostgreSQL casts its default now() into timestamp without time zone.
+const sessionMidnight = sql`(${utcDay} AT TIME ZONE 'UTC')::timestamp`;
+const resetDue = (resetAt: ReturnType<typeof sql>, createdAt: ReturnType<typeof sql>) =>
+  sql`coalesce(${resetAt} < ${utcDay}, ${createdAt} < ${sessionMidnight})`;
+export const dailyResetDue = resetDue(sql`daily_action_reset_at`, sql`created_at`);
 export const atDailyLimit = (agent: ReturnType<typeof sql>) => sql`(${agent}.daily_action_count >= ${agent}.max_daily_actions
-  AND coalesce(${agent}.daily_action_reset_at, ${agent}.created_at) >= ${utcDay})`;
+  AND NOT ${resetDue(sql`${agent}.daily_action_reset_at`, sql`${agent}.created_at`)})`;
 // A charge may reach the row before the midnight worker. Keep it in the new day.
 export const nextDailyCount = sql`CASE WHEN ${dailyResetDue} THEN 1 ELSE daily_action_count + 1 END`;
 export const nextDailyCost = sql`CASE WHEN ${dailyResetDue} THEN 0 ELSE daily_cost_cents END`;
@@ -94,7 +99,7 @@ export async function tellAgentAdmins(orgId: string, employeeId: string, reason:
         sql`NOT EXISTS (SELECT 1 FROM notifications told
           WHERE told.org_id = ${orgId} AND told.user_id = ${orgMembers.user_id} AND told.type = 'system'
             AND told.metadata->>'subtype' = ${subtype} AND told.metadata->>'agent_employee_id' = ${employeeId}
-            AND told.created_at >= ${offline ? sql`now() - interval '24 hours'` : utcDay})`,
+            AND told.created_at >= ${offline ? sql`now() - interval '24 hours'` : sessionMidnight})`,
       ));
     if (admins.length === 0) return;
     await tx.insert(notifications).values(admins.map((admin) => ({
