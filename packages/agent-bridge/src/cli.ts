@@ -457,9 +457,7 @@ async function runCommand(
       const preset = connected.employee?.access_preset;
       const allowedCount = connected.employee?.allowed_user_count ?? 0;
       if ((preset && preset !== 'private') || allowedCount > 0) {
-        safeStderr(
-          'Warning: Personal CLI mode enforces owner-only triggers locally; set Access to Private (owner only) in Deft to avoid non-owner mentions hitting your queue.',
-        );
+        safeStderr(`${agentName()} answers only you: it runs on your own plan. Other people who mention it are told so.`);
       }
       if (!connectedOwnerUserId) {
         safeStderr(

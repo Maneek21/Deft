@@ -4,7 +4,7 @@ import { useState, useEffect, useId } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { AGENT_RUNTIMES, type AgentRuntimeId, getRuntimeById } from '@/lib/agent-runtime-catalog';
-import { ownAgentKind } from '@/lib/agent-bridge-setup';
+import { ownAgentAnswersOnly, ownAgentKind } from '@/lib/agent-bridge-setup';
 import {
   DOCUMENT_ACCESS_LABELS, documentAccessScopes, NO_DOCUMENT_ACCESS, toggleDocumentAccess, type DocumentAccess,
 } from '@/lib/agent-document-access';
@@ -591,10 +591,12 @@ export default function CreateAgentEmployeePage() {
 
         <div className="mt-5 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-3">
           <p className="text-[12px] font-medium text-[var(--on-surface)]">
-            Default sharing: Private
+            {ownAgent ? 'Private' : 'Default sharing: Private'}
           </p>
           <p className="mt-1 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
-            New connected agents start Private so only you can invoke them. You can share with a team or the whole workspace later on the agent&apos;s Access page.
+            {ownAgent
+              ? ownAgentAnswersOnly(ownAgent)
+              : 'New connected agents start Private, so only you can use them. You can share with a team or the whole workspace later on the agent’s Access page.'}
           </p>
         </div>
 

@@ -31,7 +31,7 @@ export const AGENT_RUNTIMES: AgentRuntime[] = [
     setupNotes: [
       'You need a computer with Node.js 20 or newer where Claude Code is signed in.',
       'After you press Create, copy the setup code, run one command on that computer, and paste the code.',
-      'It answers while that window is open. Keep Access set to Private: a personal plan is for you alone.',
+      'It answers while that window is open.',
     ],
     certificationTools: ['platform_context', 'task_query', 'ping_alive', 'record_conversation_turn', 'record_decision'],
     caveats: [
@@ -53,7 +53,7 @@ export const AGENT_RUNTIMES: AgentRuntime[] = [
     setupNotes: [
       'You need a computer with Node.js 20 or newer where Codex is signed in.',
       'After you press Create, copy the setup code, run one command on that computer, and paste the code.',
-      'It answers while that window is open. Keep Access set to Private: a personal plan is for you alone.',
+      'It answers while that window is open.',
     ],
     certificationTools: ['platform_context', 'task_query', 'ping_alive', 'record_conversation_turn', 'record_decision'],
     caveats: [

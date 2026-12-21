@@ -2144,7 +2144,7 @@ test('runCli --claude-code connects, warns when agent is not Private, posts repl
 
   assert.equal(exitCode, 0);
   clearTimeout(safetyTimer);
-  assert.ok(stderrLines.some((line) => line.includes('set Access to Private')));
+  assert.ok(stderrLines.some((line) => line.includes('answers only you')));
   assert.equal(server.postedReplies.length, 1);
   assert.equal(server.postedReplies[0]?.content, 'Status looks healthy.');
   assert.equal([...stdoutLines, ...stderrLines].join('\n').includes(EXPECTED_TOKEN), false);

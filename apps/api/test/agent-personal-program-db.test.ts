@@ -23,6 +23,7 @@ import {
   AGENT_CHANNEL_PROTOCOL_VERSION, AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, issueAgentChannelToken, publishAgentChannelEvent,
 } from '../src/lib/agent-channel.js';
 import { PERSONAL_PROGRAM_CAPABILITY } from '../src/lib/agent-personal-program.js';
+import { resolveAgentEmployeeMessageTargets } from '../src/lib/dispatch-agent-message.js';
 import { PERSONAL_PROGRAM_CAPABILITY as DECLARED, runCli, type FetchLike, type SpawnLike } from '../../../packages/agent-bridge/src/index.js';
 import { agentChannelRoutes } from '../src/routes/agent-channel.js';
 
@@ -185,6 +186,32 @@ test('a clean stop shows at once, and the next start is not told that it still r
   assert.equal((await connection()).status, 'disconnected');
   assert.equal((await program('again').connect()).body.replaced, null);
   assert.equal((await connection()).status, 'connected');
+});
+
+test('a wider setting does not send anyone else\'s question to a person\'s own program', async () => {
+  const other = randomUUID();
+  await db.execute(sql`INSERT INTO users (id, email, name, kind, is_agent, email_verified) VALUES (${other}, ${`${other}@test.invalid`}, 'Noor', 'human', false, true)`);
+  await db.execute(sql`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (${randomUUID()}, ${orgId}, ${other}, 'member', true)`);
+  await db.execute(sql`INSERT INTO space_members (id, space_id, user_id) VALUES (${randomUUID()}, ${room}, ${other})`);
+  await db.execute(sql`UPDATE agent_employees SET heartbeat_overrides = '{"access_policy":{"preset":"workspace"}}'::jsonb WHERE id = ${employeeId}`);
+  const asked = async (actorUserId: string) => (await resolveAgentEmployeeMessageTargets({
+    orgId, spaceId: room, actorUserId, content: '@Claude hello', mentionedUserIds: [agent],
+  })).employeeIds;
+  try {
+    assert.deepEqual(await asked(other), [employeeId], 'before anything has connected, the setting decides');
+    await program('theirs', { personal: false }).connect();
+    assert.deepEqual(await asked(other), [employeeId], 'a company that runs it another way keeps its setting');
+    const window = program('window');
+    await window.connect();
+    assert.deepEqual([await asked(other), await asked(owner)], [[], [employeeId]]);
+    await window.offline();
+    assert.deepEqual(await asked(other), [], 'nor while it is closed: it would be refused after the next start');
+  } finally {
+    await db.execute(sql`UPDATE agent_employees SET heartbeat_overrides = null WHERE id = ${employeeId}`);
+    await db.execute(sql`DELETE FROM space_members WHERE user_id = ${other}`);
+    await db.execute(sql`DELETE FROM org_members WHERE user_id = ${other}`);
+    await db.execute(sql`DELETE FROM users WHERE id = ${other}`);
+  }
 });
 
 test('other runtimes and the connection check are left as they were', async () => {

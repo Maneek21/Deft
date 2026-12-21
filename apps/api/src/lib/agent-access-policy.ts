@@ -1,5 +1,6 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { teamMembers, teams } from '@deft/db/schema';
+import { answersOnlyItsOwner } from './agent-personal-program.js';
 import { db } from './db.js';
 
 export const AGENT_ACCESS_PRESETS = ['private', 'team', 'workspace'] as const;
@@ -395,10 +396,39 @@ export function previewAccessPresetTransition(
 }
 
 /**
- * DB-backed invoke-ACL check for an employee.
- * Loads the actor's active team memberships when `policy.preset === 'team'` and fails closed on error.
+ * Whether nobody but its owner can ever use this agent, so there is no access to ask for: a person's own program
+ * runs it, or it is a person's own Claude or Codex, which runs on their plan, and it was never shared.
+ */
+export function isOnlyForItsOwner(
+  employee: Pick<AgentAccessEmployeeShape, 'runtime_kind' | 'heartbeat_overrides' | 'project_ids'>,
+  runsPersonalProgram: boolean,
+): boolean {
+  if (runsPersonalProgram) return true;
+  if (employee.runtime_kind !== 'claude_code' && employee.runtime_kind !== 'codex') return false;
+  const policy = readAgentAccessPolicy(employee);
+  return policy.preset === 'private' && policy.allowed_user_ids.length === 0;
+}
+
+/**
+ * DB-backed invoke-ACL check for an employee, which fails closed on error: who it is shared with and, while a
+ * person's own program is what runs it, only its owner.
  */
 export async function canActorInvokeEmployee(
+  orgId: string,
+  employee: Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'> & { user_id?: string },
+  actorUserId: string,
+): Promise<boolean> {
+  if (!(await isSharedWithActor(orgId, employee, actorUserId))) return false;
+  if (!employee.user_id || employee.created_by === actorUserId) return true;
+  try {
+    return !(await answersOnlyItsOwner(orgId, employee.user_id));
+  } catch {
+    return false;
+  }
+}
+
+/** Loads the actor's active team memberships when `policy.preset === 'team'` and fails closed on error. */
+async function isSharedWithActor(
   orgId: string,
   employee: Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'>,
   actorUserId: string,

@@ -12,6 +12,7 @@ import {
   AGENT_ACCESS_PRESETS,
   canActorInvokeEmployee,
   describeAgentOperatorProfile,
+  isOnlyForItsOwner,
   mergeAccessPolicyIntoHeartbeatOverrides,
   normalizeAgentAccessPolicy,
   previewAccessPresetTransition,
@@ -1487,9 +1488,7 @@ export function buildRuntimeSetup(
   if (runtimeKind === 'claude_code' || runtimeKind === 'codex') {
     const isClaude = runtimeKind === 'claude_code';
     const program = isClaude ? 'Claude Code' : 'Codex';
-    const subscriptionNote = isClaude
-      ? 'Keep Access set to Private (owner only) when running on a personal Claude Pro/Max subscription. Team-shared or SDK-hosted agents require commercial API keys.'
-      : 'Keep Access set to Private (owner only) when running on a personal ChatGPT Plus/Pro subscription (OpenAI Sign in with ChatGPT owner-only terms).';
+    const subscriptionNote = `${employee.name} runs on its owner's own ${isClaude ? 'Claude' : 'ChatGPT'} plan, so it answers only its owner.`;
     return {
       runtime_kind: runtimeKind,
       tool_server_name: 'deft',
@@ -1519,7 +1518,7 @@ export function buildRuntimeSetup(
         'If Deft no longer accepts the setup code, make a new one on the Developer page, run the command again, and paste it. A new code stops the old one at once.',
         `If ${employee.name} says ${program} is not signed in, open ${program} on that computer and sign in again.`,
         `To remove ${employee.name} and its keys from a computer, run the same command there with --forget ${employee.slug} in place of the options after the address.`,
-        `${employee.name} answers only its owner. ${subscriptionNote}`,
+        subscriptionNote,
       ],
     };
   }
@@ -3359,14 +3358,13 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
         })
       : null;
 
-    // What the page tells this viewer to do once it works: a person's own program answers only its owner.
+    // What the page tells this viewer to do once it works: a person's own agent answers only its owner.
     const program = await personalProgramOf({ org_id: user.org_id, employee_id: id });
-    const viewerCanUse = (!program || employee.created_by === user.id)
-      && await canActorInvokeEmployee(user.org_id, employee, user.id);
+    const viewerCanUse = await canActorInvokeEmployee(user.org_id, employee, user.id);
     const [agentOwner] = viewerCanUse || !employee.created_by ? []
       : await db.select({ name: users.name }).from(users).where(eq(users.id, employee.created_by)).limit(1);
     const ownerName = agentOwner?.name ?? 'its owner';
-    const viewerNote = viewerCanUse ? null : program ? `It answers only ${ownerName}.` : `Ask ${ownerName} for access to use it.`;
+    const viewerNote = viewerCanUse ? null : isOnlyForItsOwner(employee, program !== null) ? `It answers only ${ownerName}.` : `Ask ${ownerName} for access to use it.`;
 
     return c.json({
       // Whether this tab shows key, certification and delivery controls to this viewer.

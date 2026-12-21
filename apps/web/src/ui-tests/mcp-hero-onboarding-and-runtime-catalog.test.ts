@@ -315,12 +315,13 @@ test('Connect an agent defaults to claude_code, puts OpenClaw and Hermes under a
     },
   });
 
-  // Verify default selected runtime is Claude (claude_code) and Default sharing: Private is disclosed
+  // Verify default selected runtime is Claude (claude_code), and that it says why it cannot be shared
   const selectedRuntimeButton = document.querySelector('button[aria-pressed="true"]');
   assert.ok(selectedRuntimeButton);
   assert.match(selectedRuntimeButton.textContent ?? '', /Claude \(Personal Claude Code CLI\)/);
   assert.match(selectedRuntimeButton.textContent ?? '', /Only you can use it/);
-  assert.match(document.body.textContent ?? '', /Default sharing: Private/);
+  assert.match(document.body.textContent ?? '', /Only you can use it, because it runs on your own Claude plan\./);
+  assert.doesNotMatch(document.body.textContent ?? '', /You can share/);
   assert.doesNotMatch(document.body.textContent ?? '', /Claude Desktop/);
   assert.doesNotMatch(document.body.textContent ?? '', /Coming later/);
 

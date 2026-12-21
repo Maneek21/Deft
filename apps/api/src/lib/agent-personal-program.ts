@@ -4,7 +4,7 @@
  * runs in one window: the last start gets the work.
  */
 import { and, eq, sql } from 'drizzle-orm';
-import { agentChannelConnections } from '@deft/db/schema';
+import { agentChannelConnections, agentEmployees } from '@deft/db/schema';
 import { db } from './db.js';
 import type { AgentChannelPrincipal } from './agent-channel.js';
 
@@ -22,6 +22,12 @@ interface PersonalProgram {
   running: boolean;
 }
 
+/** Whether `agent_channel_connections.metadata` is of a person's own program. */
+export function isPersonalProgram(metadata: unknown): boolean {
+  const capabilities = (metadata as { runtime_capabilities?: unknown } | null | undefined)?.runtime_capabilities;
+  return Array.isArray(capabilities) && capabilities.includes(PERSONAL_PROGRAM_CAPABILITY);
+}
+
 /** The program that connected last, when it is a person's own. */
 export async function personalProgramOf(agent: AgentKey): Promise<PersonalProgram | null> {
   const [connection] = await db
@@ -37,14 +43,23 @@ export async function personalProgramOf(agent: AgentKey): Promise<PersonalProgra
     ))
     .limit(1);
   const metadata = (connection?.metadata ?? {}) as Record<string, unknown>;
-  const capabilities = Array.isArray(metadata.runtime_capabilities) ? metadata.runtime_capabilities : [];
-  if (!capabilities.includes(PERSONAL_PROGRAM_CAPABILITY) || typeof metadata.worker_id !== 'string') return null;
+  if (!isPersonalProgram(metadata) || typeof metadata.worker_id !== 'string') return null;
   return {
     worker_id: metadata.worker_id,
     since: typeof metadata.connected_at === 'string' ? metadata.connected_at : null,
     running: connection!.status !== 'disconnected'
       && Date.now() - (connection!.last_seen_at?.getTime() ?? 0) < STILL_RUNNING_MS,
   };
+}
+
+/**
+ * Whether what is connected as this agent is a person's own program, which
+ * refuses everybody but the agent's owner: nobody else's question is sent to it.
+ */
+export async function answersOnlyItsOwner(orgId: string, agentUserId: string): Promise<boolean> {
+  const [agent] = await db.select({ id: agentEmployees.id }).from(agentEmployees)
+    .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.user_id, agentUserId))).limit(1);
+  return agent !== undefined && await personalProgramOf({ org_id: orgId, employee_id: agent.id }) !== null;
 }
 
 /**

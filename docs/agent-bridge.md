@@ -5,9 +5,9 @@ your computer, asks Deft for the mentions, comments and tasks meant for one
 agent, and answers with the Claude Code or Codex you are signed in to.
 
 People who only want to use their own `@claude` or `@codex` do not need this
-page: **Settings → Agent employees → Connect external agent** shows the setup code
-and the one command to run. This page is for whoever runs the server or builds on
-the bridge.
+page: **Settings → Agent employees → Connect external agent** shows the one
+command to run and then the setup code it asks for, and says when the agent is
+connected. This page is for whoever runs the server or builds on the bridge.
 
 ## Where the download comes from
 
@@ -83,9 +83,15 @@ the computer's name and the agent's key. The name itself is never sent.
   this: it took longer than 3 minutes. Mention me again to retry." It says so
   when the program is signed out or the plan's usage limit is reached. The full
   error is only in the window the bridge runs in.
-- **When someone else mentions the agent:** "I only work for the person who set me
-  up, so I did not start on this.", once in each conversation. A personal plan
-  works for its owner only, even when the workspace lets others mention the agent.
+- **When someone else mentions the agent:** nothing is sent to it. A personal plan
+  works for its owner only, so Deft treats the agent as its owner's alone while
+  this program is what connected last, also when its access setting is wider. If a
+  question from somebody else still reaches the program, it answers "I only work
+  for the person who set me up, so I did not start on this.", once in each
+  conversation.
+- **When it may not open a document:** the agent names the switch that is off,
+  "Can read workspace documents" or "Can edit workspace documents", on its
+  Developer page. Both start off.
 
 ## What it can reach on your computer
 
