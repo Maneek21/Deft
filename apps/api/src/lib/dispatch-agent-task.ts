@@ -335,14 +335,12 @@ export type PublishTaskCommentMentionsResult = {
 };
 
 /**
- * The agent a comment without a mention continues with, or null. A task's
- * comments are one list, so only what came since someone else last wrote
- * counts: the agent's own answer, or a question this person has just asked it.
+ * The agent a comment without a mention continues with, or null.
  * An agent the task is assigned to hears every comment already.
  */
 async function agentToFollow(params: PublishTaskCommentMentionsParams): Promise<string | null> {
   try {
-    const newestFirst = await db.select({
+    const recent = await db.select({
       id: taskComments.id, createdAt: taskComments.created_at, userId: taskComments.user_id, text: taskComments.content,
     })
       .from(taskComments)
@@ -353,8 +351,6 @@ async function agentToFollow(params: PublishTaskCommentMentionsParams): Promise<
       ))
       .orderBy(desc(taskComments.created_at), desc(taskComments.id))
       .limit(THREAD_TURN_LIMIT);
-    const other = newestFirst.findIndex((comment) => comment.userId !== params.actorUserId);
-    const recent = newestFirst.slice(0, other < 0 ? undefined : other + 1);
     if (!recent.length) return null;
     // Tasks store a typed handle verbatim. Use its original delivery, never a new
     // interpretation of the handle after an agent was renamed or replaced.
@@ -369,7 +365,7 @@ async function agentToFollow(params: PublishTaskCommentMentionsParams): Promise<
     const earlier = recent.reverse().map((comment) => comment === typed
       ? { ...comment, askedUserIds: asked.map((agent) => agent.userId) } : comment);
     const target = await commentFollowUserId({
-      orgId: params.orgId, actorUserId: params.actorUserId, text: params.content, earlier, participants: newestFirst,
+      orgId: params.orgId, actorUserId: params.actorUserId, text: params.content, earlier,
     });
     return target === params.task.assignee_id ? null : target;
   } catch {

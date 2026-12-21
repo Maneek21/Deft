@@ -1,13 +1,13 @@
-import { and, desc, eq, gte, lte, ne, not, or } from 'drizzle-orm';
+import { and, desc, eq, lte, ne, not, or } from 'drizzle-orm';
 import { messages, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from './db.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { DEFTY_EMAIL, DEFTY_NAME } from './defty-identity.js';
 import { isAgentSilentNotice } from './message-notice.js';
 import { conversationText, plainHandles } from './conversation-text.js';
-import { isDeftNoticeSql, openingName, participantNames, threadMentions, THREAD_TURN_LIMIT } from './thread-turns.js';
+import { GROUP_FOLLOW_MS, isDeftNoticeSql, openingName, participantNames, threadMentions, THREAD_TURN_LIMIT } from './thread-turns.js';
 
-const THREAD_FOLLOW_WINDOW_MS = 30 * 60 * 1000;
+const PENDING_WINDOW_MS = 30 * 60 * 1000;
 const THREAD_SPACE_TYPES = new Set(['public', 'private', 'group_dm']);
 const DEFTY_HANDLE_TOKENS = new Set(['defty', 'deft', 'agent']);
 
@@ -48,6 +48,7 @@ export interface ThreadFollowContext {
   latest: { userId: string; createdAt: Date; metadata?: unknown } | null;
   pending: { requesterId: string; createdAt: Date; resolvedAt: unknown } | null;
   participantFirstNames?: string[];
+  group?: boolean;
 }
 
 interface ThreadFollowDependencies {
@@ -57,7 +58,7 @@ interface ThreadFollowDependencies {
 
 function isRecent(createdAt: Date, now: Date): boolean {
   const age = now.getTime() - createdAt.getTime();
-  return Number.isFinite(age) && age >= 0 && age < THREAD_FOLLOW_WINDOW_MS;
+  return Number.isFinite(age) && age >= 0 && age < PENDING_WINDOW_MS;
 }
 
 /** Continue a human's turn only while Defty is directly engaged or awaiting their answer. */
@@ -77,7 +78,10 @@ export async function shouldFollowThread(
   const addressedName = openingName(input.content);
   if (addressedName && addressedName !== DEFTY_NAME.toLowerCase() && context.participantFirstNames?.some(name => name.toLowerCase() === addressedName)) return false;
   const now = (dependencies.now ?? (() => new Date()))();
-  if (context.latest?.userId === context.deftyUserId && isRecent(context.latest.createdAt, now)) return true;
+  if (context.latest?.userId === context.deftyUserId) {
+    return addressedName === DEFTY_NAME.toLowerCase() || !context.group
+      || now.getTime() - context.latest.createdAt.getTime() <= GROUP_FOLLOW_MS;
+  }
   return Boolean(context.pending && !context.pending.resolvedAt
     && context.pending.requesterId === input.authorId && isRecent(context.pending.createdAt, now));
 }
@@ -117,9 +121,16 @@ export async function loadThreadFollowContext(
     content: messages.content, kind: users.kind, isAgent: users.is_agent,
   }).from(messages)
     .innerJoin(users, eq(users.id, messages.user_id))
-    .where(and(threadScope, not(isDeftNoticeSql(messages.metadata)),
-      gte(messages.created_at, new Date(trigger.createdAt.getTime() - THREAD_FOLLOW_WINDOW_MS))))
+    .where(and(threadScope, not(isDeftNoticeSql(messages.metadata))))
     .orderBy(desc(messages.created_at), desc(messages.id)).limit(THREAD_TURN_LIMIT);
+  const asked = (content: string) => threadMentions(content).userIds.includes(defty.id)
+    || /<@agent\|Defty?>/i.test(conversationText(content));
+  if (!recent.some(turn => turn.userId === defty.id || asked(turn.content))) return null;
+  const participantFirstNames = await participantNames(input.orgId, input.authorId,
+    [input.content, ...recent.map(turn => turn.content)],
+    recent.flatMap(turn => [turn.userId, ...threadMentions(turn.content).userIds]), executor);
+  const group = recent.some(turn => turn.kind === 'human' && !turn.isAgent && turn.userId !== input.authorId);
+  const deftyName = DEFTY_NAME.toLowerCase();
   const pendingMessage = recent.find((turn) => turn.userId === defty.id
     && (turn.metadata as { defty_pending?: { kind?: string } } | null)?.defty_pending?.kind === 'action_draft');
 
@@ -134,14 +145,16 @@ export async function loadThreadFollowContext(
       break;
     }
     const mentions = threadMentions(turn.content);
-    const askedDefty = mentions.userIds.includes(defty.id) || /<@agent\|Defty?>/i.test(conversationText(turn.content));
+    const askedDefty = asked(turn.content);
+    const name = openingName(turn.content);
     if (turn.isAgent || turn.kind === 'agent' || mentions.here || mentions.all
       || mentions.userIds.some((id) => id !== defty.id && !(askedDefty && id === 'agent'))
-      || hasExplicitNonDeftyHandleMention(turn.content)) {
+      || hasExplicitNonDeftyHandleMention(turn.content)
+      || (name && name !== deftyName && participantFirstNames.some(person => person.toLowerCase() === name))) {
       changedRecipient = true;
       break;
     }
-    if (askedDefty) {
+    if (askedDefty || name === deftyName) {
       if (!otherPersonSpoke) latest = { userId: defty.id, createdAt: turn.createdAt };
       break;
     }
@@ -159,9 +172,6 @@ export async function loadThreadFollowContext(
       resolvedAt: metadata?.defty_pending_resolved_at };
   }
   return { deftyUserId: defty.id, authorIsHuman: trigger.kind === 'human' && !trigger.isAgent,
-    latest, pending,
-    participantFirstNames: (latest || pending) && openingName(input.content)
-      ? await participantNames(input.orgId, input.authorId, input.content,
-        recent.flatMap((turn) => [turn.userId, ...threadMentions(turn.content).userIds]), executor)
-      : [] };
+    latest: openingName(input.content) === deftyName ? { userId: defty.id, createdAt: trigger.createdAt } : latest,
+    pending, group, participantFirstNames };
 }

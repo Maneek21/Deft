@@ -74,7 +74,7 @@ export async function resolveAgentEmployeeMessageTargets(params: TargetParams): 
   const isDirect = space.type === 'dm' || space.type === 'agent_conversation';
 
   let accessibleUserIds: Set<string> | null = null;
-  if (space.type !== 'public' && (hasExplicitMention || isDirect || Boolean(params.parentId))) {
+  if (space.type !== 'public' && (hasExplicitMention || isDirect)) {
     const members = await db
       .select({ user_id: spaceMembers.user_id })
       .from(spaceMembers)

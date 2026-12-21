@@ -49,9 +49,11 @@ test('only a person’s name or mention turns a reply away from Defty', async ()
   }
   assert.equal(await follows({ content: '[[deft:person:u-kai]] check this' }, state), false);
 });
-test('reply after the 30-minute window does not dispatch', async () => {
-  assert.equal(await follows({}, context({ latest: { ...deftyMessage, createdAt: new Date('2026-10-22T08:59:59.999Z') } })), false);
-  assert.equal(await follows({}, context({ latest: { ...deftyMessage, createdAt: new Date('2026-10-22T09:00:00.000Z') } })), false);
+test('one person can return any time, several people have a day unless they name Defty', async () => {
+  const latest = { ...deftyMessage, createdAt: new Date(now.getTime() - 24 * 60 * 60_000 - 1) };
+  assert.equal(await follows({}, context({ latest })), true);
+  assert.equal(await follows({}, context({ latest, group: true })), false);
+  assert.equal(await follows({ content: 'Hallo Defty, check this.' }, context({ latest, group: true })), true);
 });
 test('an unresolved Defty question follows its requester after an intervening human reply', async () => {
   const pending: NonNullable<ThreadFollowContext['pending']> = { requesterId: 'human', createdAt: deftyMessage.createdAt, resolvedAt: null };

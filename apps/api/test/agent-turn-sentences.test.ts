@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { decideEmployeeThreadFollow, type ThreadPriorMessage } from '../src/lib/employee-thread-follow.js';
+import { isDeftNotice } from '../src/lib/thread-turns.js';
+
+const now = new Date('2026-12-21T10:03Z');
+const day = 24 * 60 * 60_000;
+const employee = (name: string) => ({
+  id: name, name, userId: 'agent-' + name, isActive: true, isPostingOnly: false, isDeleted: false, hasSpaceAccess: true,
+});
+const ember = employee('Ember');
+const robin = employee('Robin');
+const finch = employee('Finch');
+const dana = (content: string) => ({ userId: 'dana', content });
+const kai = (content: string) => ({ userId: 'kai', content });
+const ask = { ...dana('<@agent-Ember|Ember> what is left?'), asked: [ember] };
+const answer = (agent = ember, age = 60_000) => ({
+  userId: agent.userId, content: 'Tasks A, B, and C.', employee: agent, isAgentUser: true, createdAt: new Date(+now - age),
+});
+const root = kai('Let us plan Q2 launch');
+const prior = [root, ask, answer()];
+const away = [...prior, dana('Kai, can you take Task A?')];
+const other = { userId: 'defty', isAgentUser: true, isDefty: true };
+const sameName = [{ userId: 'human-robin', content: 'I am booking travel' }, answer(robin)];
+const solo = [ask, answer(ember, 7 * day)];
+const old = [root, ...solo];
+
+type Sentence = [text: string, expected: 'Ember' | 'Robin' | 'Finch' | null,
+  history?: ThreadPriorMessage[], names?: string[], author?: string];
+
+const sentences: Sentence[] = [
+  ['Kai, can you take Task A?', null],
+  ["Sure, I'll take Task A.", null, away, ['Dana'], 'kai'],
+  ['Thanks!', null, [...away, kai("Sure, I'll take Task A.")]],
+  ['Yeah finance approved $12k last week.', null, [...prior, kai("Wait, didn't finance say $12k?")]],
+  ['Can you expand on Task B?', 'Ember', prior, ['Dana'], 'kai'],
+  ['On it.', null, [...prior, dana('@kai can you take Task A?')], ['Dana'], 'kai'],
+  ['Can you expand point 2?', 'Ember', [ask, { ...dana('<@agent-Robin|Robin> Q2'), asked: [robin] }, answer()]],
+  ['Any thoughts?', null, [{ ...dana('<@agent-Ember|Ember> <@agent-Robin|Robin> compare'), asked: [ember, robin] }]],
+  ['And Tuesday?', 'Ember', [...prior, { ...other, isNotice: isDeftNotice({ kind: 'defty_reply_failed' }) }]],
+  ['Make it short please.', 'Ember', [other, ask]],
+  // The active agent wins a first-name tie, regardless of the subject.
+  ['Robin, can you check Q2?', 'Robin', sameName, ['Robin']],
+  ['Robin, did you book the flight?', 'Robin', sameName, ['Robin']],
+  ['Robin, check Q2', 'Finch', [answer(finch)], []],
+  ['Can you check this, Kai?', null],
+  ['Kai can you take Task A?', null],
+  ['Hey, Kai, can you check?', null],
+  ['Thanks, Kai, can you check?', null],
+  ['Kai — can you book it?', null],
+  ['I think Kai should review Task A.', 'Ember'],
+  ["<blockquote><p>Kai: let's ship Friday</p></blockquote><p>Can you summarize this?</p>", 'Ember'],
+  ['Kai: we should postpone the release\n\nCan you summarize his concerns?', 'Ember'],
+  ['> @kai: ship Friday\nCan you summarize what was decided?', 'Ember'],
+  ['Please upgrade @types/node in package.json', 'Ember'],
+  ['Did the build pass?', 'Ember', [...prior, dana('Please upgrade @types/node in package.json')]],
+  ['Schedule the sync @3pm tomorrow', 'Ember'],
+  ['Hallo Kai, kannst du das prüfen?', null],
+  ['@müller bitte prüfen', null],
+  ['Hola Kai, ¿puedes revisar esto?', null],
+  ['@josé por favor revisa', null],
+  ['नमस्ते Kai, क्या आप इसे देख सकते हैं?', null],
+  ['@राहुल यह देखो', null],
+  ['राहुल, यह देखो', null, prior, ['राहुल']],
+  ['kai, can you book the room?', null],
+  ['no, i meant tuesday', 'Ember', prior, ['No']],
+  ['👋 Kai, can you check?', null],
+  ['Kai 👋, can you check?', null],
+  ['👍', 'Ember'],
+  ['Can [[deft:person:u-kai]] check?', null],
+  ['Any update on this?', 'Ember', solo, []],
+  ['By Friday please', null, [dana('@ember check Q1')], []],
+
+  ['And next Tuesday?', null, away],
+  ['Hey, Ember, can you help?', 'Ember', away],
+  ['And why?', 'Ember', [...away, dana('Ember, come back')]],
+  ['Another one?', 'Ember', [...away, answer()]],
+  ['By Monday, Ember?', 'Ember', away],
+  ['Can you check that?', null, old],
+  ['Ember: is it done?', 'Ember', old],
+  ['Still there?', 'Ember', [root, answer(ember, day)]],
+  ['Still there after a day?', null, [root, answer(ember, day + 1)]],
+  ['Good morning Kai: thoughts?', null],
+  ['Hi there Kai - please help', null],
+  ['Kai – any concerns?', null],
+  ['👋🏽 Kai: please check', null],
+  ['Tell me what Kai thinks.', 'Ember'],
+  ['Mail me at kai@ember.com.', 'Ember'],
+  ['Contact müller@kai.example', 'Ember'],
+  ['`@kai` is in the sample', 'Ember'],
+  ['```ts\n@kai\n```\nCan you explain?', 'Ember'],
+  ['<pre><code>@kai</code></pre> Can you explain?', 'Ember'],
+  ['<blockquote>[[deft:person:kai]]</blockquote>What changed?', 'Ember'],
+  ['“Kai, please check” is a quote.', 'Ember'],
+  ['What do you think?\n---------- Forwarded message ---------\n@kai', 'Ember'],
+  ['Please ask @李 to look', null],
+  ['@سارة هل يمكنك المساعدة؟', null],
+  ['@design please check', null],
+  ['Are we done?', null, [...prior, dana('@design please check')]],
+  ['And this one?', 'Ember', [...prior, dana('> @design please check\nCan you explain?')]],
+  ['And this one too?', 'Ember', [...prior, dana('Run `@deploy` please')]],
+  ['Please check @types/node and @types/react', 'Ember'],
+  ['Please ask @types.', null],
+  ['Hallo Ember, geht das?', 'Ember', away],
+  ['नमस्ते Ember, क्या आप इसे देख सकते हैं?', 'Ember', away],
+  ['👋 Ember, any news?', 'Ember', away],
+  ['I think Ember should review.', null, away],
+  ['One more?', 'Ember', [...away, ask]],
+];
+
+test('who hears each follow-up, with native mentions disabled', () => {
+  const flag = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+  delete process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+  try {
+    const wrong: string[] = [];
+    for (const [content, expected, priorMessages = prior, participantFirstNames = ['Kai'], actorUserId = 'dana'] of sentences) {
+      const result = decideEmployeeThreadFollow({
+        spaceType: 'public', parentId: 'thread', actorIsAgent: false, actorUserId,
+        content, priorMessages, participantFirstNames, now,
+      });
+      if (result.followEmployeeId !== expected) wrong.push(`${content} → ${result.followEmployeeId} (${result.reason}), wanted ${expected}`);
+    }
+    assert.deepEqual(wrong, []);
+  } finally {
+    if (flag === undefined) delete process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+    else process.env.DEFT_NATIVE_MENTIONS_ENABLED = flag;
+  }
+});

@@ -7,7 +7,7 @@ import { canActorInvokeEmployee, type AgentAccessEmployeeShape } from './agent-a
 import { isAgentThreadFollowEnabled } from './agent-rollout-flags.js';
 import { conversationText, plainHandles } from './conversation-text.js';
 import { isAgentSilentNotice } from './message-notice.js';
-import { isDeftNoticeSql, openingName, participantNames, threadMentions, THREAD_TURN_LIMIT } from './thread-turns.js';
+import { GROUP_FOLLOW_MS, isDeftNoticeSql, openingName, participantNames, threadMentions, THREAD_TURN_LIMIT } from './thread-turns.js';
 
 const THREAD_FOLLOW_SPACE_TYPES = new Set(['public', 'private', 'group_dm']);
 const STRUCTURED_MENTION_RE = /<@[^<>]+>/u;
@@ -22,6 +22,7 @@ export type EmployeeThreadFollowReason =
   | 'explicit_mention'
   | 'directed_to_participant'
   | 'directed_away'
+  | 'expired'
   | 'no_employee_in_thread'
   | 'mixed_agents'
   | 'employee_unavailable'
@@ -64,6 +65,7 @@ type FollowUp = {
   content: string;
   /** Chronological (oldest -> newest) prior messages in the thread (root + prior replies). */
   priorMessages: ThreadPriorMessage[];
+  now?: Date;
   /** Visible participants other than the writer. */
   participantFirstNames?: string[];
 };
@@ -155,7 +157,7 @@ export function decideEmployeeThreadFollow(
  * - Whoever was asked or answered last, even before an answer arrives.
  * - Two agents asked in the same message: nobody until one answers.
  * - Deft's own lines about a request are no turn (thread-turns.ts).
- * - Mentions change who is next. A first name addresses just the current message.
+ * - Naming or mentioning a participant changes who is next.
  * - The agent must be active, may answer, and still see the conversation.
  */
 function decideFollowUp(input: FollowUp): EmployeeThreadFollowDecision {
@@ -168,8 +170,9 @@ function decideFollowUp(input: FollowUp): EmployeeThreadFollowDecision {
   const agent = latest.asked?.[0] ?? latest.employee;
   if (!agent) return { followEmployeeId: null, reason: 'employee_unavailable' };
   const name = openingName(input.content);
-  if (name && name !== agent.name?.trim().split(/\s+/)[0]?.toLowerCase()
-    && input.participantFirstNames?.some((person) => name === person.toLowerCase())) {
+  const agentName = agent.name?.trim().split(/\s+/)[0]?.toLowerCase();
+  const names = new Set(input.participantFirstNames?.map(person => person.toLowerCase()));
+  if (name && name !== agentName && names.has(name)) {
     return { followEmployeeId: null, reason: 'directed_to_participant' };
   }
   if (agent.userId === input.actorUserId) return { followEmployeeId: null, reason: 'bot_origin_suppressed' };
@@ -177,12 +180,25 @@ function decideFollowUp(input: FollowUp): EmployeeThreadFollowDecision {
     return { followEmployeeId: null, reason: 'employee_unavailable' };
   }
 
-  // If a person turned to someone else after the agent was asked or answered,
-  // do not pull the agent back in uninvited.
-  for (const later of newestFirst.slice(0, involved)) {
-    if (!later.content || speakers.has(later.userId)) continue;
-    if (hasExplicitChatMention({ content: later.content })) {
-      return { followEmployeeId: null, reason: 'directed_away' };
+  // Work backwards to the last change of addressee. A second person
+  // answering a human is not a continuation of that human’s question.
+  if (!name || name !== agentName) {
+    let last = latest;
+    for (const turn of newestFirst.slice(0, involved)) {
+      const content = turn.content ?? '';
+      const addressed = openingName(content);
+      if (hasExplicitChatMention({ content }) || turn.userId !== input.actorUserId) {
+        return { followEmployeeId: null, reason: 'directed_away' };
+      }
+      if (addressed && addressed === agentName) {
+        last = turn;
+        break;
+      }
+      if (addressed && names.has(addressed)) return { followEmployeeId: null, reason: 'directed_away' };
+    }
+    const group = newestFirst.some(turn => turn.userId !== input.actorUserId && !speakers.has(turn.userId));
+    if (group && last.createdAt && (input.now?.getTime() ?? Date.now()) - last.createdAt.getTime() > GROUP_FOLLOW_MS) {
+      return { followEmployeeId: null, reason: 'expired' };
     }
   }
 
@@ -264,8 +280,13 @@ export async function resolveEmployeeThreadFollowTarget(
   }
 
   const mentionsOf = new Map(threadRows.map((row) => [row.id, threadMentions(row.content).userIds]));
+  if (!threadRows.some(row => row.userIsAgent || row.userKind === 'agent' || mentionsOf.get(row.id)?.length)) {
+    return { followEmployeeId: null, reason: 'no_employee_in_thread' };
+  }
   const participants = [...threadRows.map((row) => row.userId), ...Array.from(mentionsOf.values()).flat()];
   const { deftyUserIds: deftyEmployeeUserIds, employees } = await loadThreadAgents(params.orgId, participants);
+
+  if (!employees.size) return { followEmployeeId: null, reason: 'no_employee_in_thread' };
 
   let accessibleUserIds = params.accessibleUserIds ?? null;
   if (spaceType !== 'public' && !accessibleUserIds) {
@@ -310,7 +331,8 @@ export async function resolveEmployeeThreadFollowTarget(
     mentionedUserIds: params.mentionedUserIds,
     notice: params.notice,
     priorMessages,
-    participantFirstNames: await participantNames(params.orgId, params.actorUserId, params.content, participants, db),
+    participantFirstNames: await participantNames(params.orgId, params.actorUserId,
+      [params.content, ...threadRows.map(row => row.content)], participants, db),
   });
 }
 
@@ -323,8 +345,7 @@ export async function commentFollowUserId(params: {
   orgId: string;
   actorUserId: string;
   text: string;
-  earlier: ReadonlyArray<{ userId: string; text: string; askedUserIds?: string[] }>;
-  participants?: ReadonlyArray<{ userId: string; text: string }>;
+  earlier: ReadonlyArray<{ userId: string; text: string; createdAt?: Date; askedUserIds?: string[] }>;
 }): Promise<string | null> {
   const { orgId, actorUserId, text, earlier } = params;
   if (!isAgentThreadFollowEnabled() || hasExplicitChatMention({ content: text })) return null;
@@ -337,17 +358,16 @@ export async function commentFollowUserId(params: {
     id: String(index),
     userId: comment.userId,
     content: comment.text,
+    createdAt: comment.createdAt,
     employee: records.get(comment.userId) ?? null,
     isAgentUser: records.has(comment.userId),
     isNotice: deftyUserIds.has(comment.userId),
   }));
   await markLastAsk(orgId, turns, (turn) => mentionsOf[Number(turn.id)]!, employees, records);
-  const participants = params.participants && openingName(text)
-    ? params.participants.flatMap((comment) => [comment.userId, ...threadMentions(comment.text).userIds])
-    : [...earlier.map((comment) => comment.userId), ...mentionsOf.flat()];
+  const participants = [...earlier.map(comment => comment.userId), ...mentionsOf.flat()];
   const { followEmployeeId } = decideFollowUp({
     actorUserId, content: text, priorMessages: turns,
-    participantFirstNames: await participantNames(orgId, actorUserId, text, participants, db),
+    participantFirstNames: await participantNames(orgId, actorUserId, [text, ...earlier.map(comment => comment.text)], participants, db),
   });
   return Array.from(records.values()).find((record) => record.id === followEmployeeId)?.userId ?? null;
 }
