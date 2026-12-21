@@ -120,7 +120,9 @@ export function applyMessageEvent<T extends EventMessage>(list: readonly T[], ev
         const shown = timeOf(message.latest_reply_at);
         const latest = timeOf(event.latest_reply_at);
         if (latest < shown && timeOf(event.removed_reply_at) !== shown) return message;
-        if (latest === shown && event.reply_count < (message.reply_count ?? 0) && !event.removed_reply_at) return message;
+        if (latest === shown && message.reply_count !== undefined) {
+          if (event.removed_reply_at ? event.reply_count > message.reply_count : event.reply_count < message.reply_count) return message;
+        }
         return { ...message, reply_count: event.reply_count, latest_reply_at: event.latest_reply_at };
       });
     default:
