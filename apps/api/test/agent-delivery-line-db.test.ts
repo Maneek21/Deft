@@ -268,8 +268,11 @@ test('deleting the last reply sends a dated removal and an empty thread', async 
   assert.ok(parent.latest_reply_at);
   const response = await app.request(`/messages/${messageId}`, { method: 'DELETE' });
   assert.equal(response.status, 200, await response.text());
-  const thread = live.find(({ event }) => event === 'thread:updated')?.row;
-  assert.equal(thread?.parent_id, root);
+  const emitted = live.find(({ event }) => event === 'thread:updated')?.row;
+  assert.ok(emitted);
+  // Compare the wire value. Socket.IO serializes Date objects before delivery.
+  const thread = JSON.parse(JSON.stringify(emitted));
+  assert.equal(thread.parent_id, root);
   assert.equal(thread?.reply_count, 0);
   assert.equal(thread?.latest_reply_at, null);
   assert.equal(thread.removed_reply_at, parent.latest_reply_at);
