@@ -309,6 +309,7 @@ mock.module(new URL('../src/lib/defty-audience.ts', import.meta.url).href, {
     roomReadableBySql: () => undefined,
     documentVisibleToAudienceSql: () => undefined,
     documentsVisibleToAudience: async () => new Set(),
+    orgAgentMemoryVisibleToAudienceSql: () => undefined,
     wikiPageVisibleToAudienceSql: () => undefined,
     taskVisibleToAudienceSql: () => undefined,
     tasksVisibleToAudience: async () => new Set(),

@@ -2473,13 +2473,13 @@ test('a real CLI timeout also ends the processes that CLI started', async () => 
     const grandchild = path.join(tempRoot, 'grandchild.cjs');
     writeFileSync(
       grandchild,
-      `process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);\n`,
+      "process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(require('node:path').join(__dirname, 'grandchild.pid'), String(process.pid)); setInterval(() => {}, 1000);\n",
       'utf8',
     );
     const script = path.join(tempRoot, 'cli.js');
     writeFileSync(
       script,
-      `#!${process.execPath}\nrequire('node:child_process').spawn(process.execPath, [${JSON.stringify(grandchild)}], { stdio: 'ignore' }); setInterval(() => {}, 1000);\n`,
+      `#!${process.execPath}\nrequire('node:child_process').spawn(process.execPath, [require('node:path').join(__dirname, 'grandchild.cjs')], { stdio: 'ignore' }); setInterval(() => {}, 1000);\n`,
       { encoding: 'utf8', mode: 0o755 },
     );
     const shim = path.join(tempRoot, 'claude.cmd');
