@@ -68,7 +68,10 @@ import { agentMayActOnEventSql, ASKER_LOST_ACCESS_REASON, currentEmployeeMessage
 import { loadAgentEventConversation } from '../lib/agent-channel-conversation.js';
 import {
   PERSONAL_PROGRAM_CAPABILITY,
+  activeChannelKey,
   channelWorkerId,
+  checkProgramQueue,
+  isPersonalProgram,
   earlierProgramIsAnswering,
   lockProgram,
   olderBridge,
@@ -386,6 +389,12 @@ async function resolveChannelPrincipal(c: Context, callerSlug?: string | null): 
   }
 }
 
+async function keyStillActive(tx: DbTransaction, principal: AgentChannelPrincipal) {
+  if (!principal.channel_token_id) return true;
+  const [current] = await tx.select({ id: agentChannelTokens.id }).from(agentChannelTokens).where(activeChannelKey(principal));
+  return !!current;
+}
+
 function isResponse<T>(value: T | Response): value is Response {
   return value instanceof Response;
 }
@@ -620,13 +629,7 @@ agentChannelRoutes.get('/connect', async (c) => {
   const start = await db.transaction(async (tx) => {
     await lockProgram(tx, principal);
     // A setup code may have changed while this request waited to start.
-    if (principal.channel_token_id) {
-      const [current] = await tx.select({ id: agentChannelTokens.id }).from(agentChannelTokens).where(and(
-        eq(agentChannelTokens.org_id, principal.org_id), eq(agentChannelTokens.agent_employee_id, principal.employee_id),
-        eq(agentChannelTokens.id, principal.channel_token_id), eq(agentChannelTokens.is_active, true),
-      ));
-      if (!current) return null;
-    }
+    if (!await keyStillActive(tx, principal)) return null;
     if (olderBridge(compatibility.adapterVersion, compatibility.capabilities) && await warnAboutOlderBridge(tx, principal)) {
       return errorResponse(c, 409, 'AGENT_STARTED_ELSEWHERE', 'Close this older program. A new one is running.');
     }
@@ -697,16 +700,44 @@ agentChannelRoutes.get('/events', async (c) => {
   const onlyKind = rawKind === 'certification.challenge' ? 'certification.challenge' as const : undefined;
   const personal = !onlyKind && compatibility.capabilities.includes(PERSONAL_PROGRAM_CAPABILITY);
   const legacy = !onlyKind && olderBridge(compatibility.adapterVersion, compatibility.capabilities);
+  const replaced = (current: unknown) => c.json({
+    error: 'This agent was started somewhere else.', code: 'AGENT_STARTED_ELSEWHERE', worker_id: current,
+  }, 409);
+  if ((personal || legacy) && principal.channel_token_id) {
+    const queue = await checkProgramQueue(principal, workerId, personal);
+    if (!queue) return errorResponse(c, 401, 'UNAUTHORIZED', 'This key is no longer active.');
+    const current = isPersonalProgram(queue.metadata) ? queue.metadata?.worker_id : undefined;
+    if (personal && current !== workerId) return replaced(current);
+    if (legacy && current && queue.running) {
+      if (queue.metadata?.older_program_running !== true) await warnAboutOlderBridge(db, principal);
+      return errorResponse(c, 409, 'AGENT_STARTED_ELSEWHERE', 'Close this older program. A new one is running.');
+    }
+    if (!queue.available) {
+      if (queue.heartbeat) await touchAgentChannelConnection(principal, { fromWorker: workerId });
+      return c.json({
+        ok: true,
+        protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
+        capabilities: [...AGENT_CHANNEL_CAPABILITIES],
+        adapter_mode: compatibility.adapterMode,
+        cursor: null,
+        events: [],
+        ...(personal && queue.metadata?.older_program_running === true ? { older_program_running: true } : {}),
+      });
+    }
+  }
   const claim = async (tx?: DbTransaction) => {
     let waiting = false;
-    if (tx) await lockProgram(tx, principal);
+    if (tx) {
+      await lockProgram(tx, principal);
+      if (!await keyStillActive(tx, principal)) return errorResponse(c, 401, 'UNAUTHORIZED', 'This key is no longer active.');
+    }
     if (tx && legacy && await warnAboutOlderBridge(tx, principal)) {
       return errorResponse(c, 409, 'AGENT_STARTED_ELSEWHERE', 'Close this older program. A new one is running.');
     }
     if (tx && personal) {
       const latest = await personalProgramOf(principal, tx);
       if (latest?.worker_id !== workerId) {
-        return c.json({ error: 'This agent was started somewhere else.', code: 'AGENT_STARTED_ELSEWHERE', worker_id: latest?.worker_id }, 409);
+        return replaced(latest?.worker_id);
       }
       waiting = await earlierProgramIsAnswering(tx, principal, workerId);
     }

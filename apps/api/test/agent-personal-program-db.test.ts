@@ -16,6 +16,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
+import pg from 'pg';
 import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelConnections, agentChannelEvents } from '@deft/db/schema';
 import { db } from '../src/lib/db.js';
@@ -127,6 +128,46 @@ const heardSecondsAgo = (seconds: number) => db.update(agentChannelConnections)
 
 test('the program and Deft use the same word for it', () => {
   assert.equal(DECLARED, PERSONAL_PROGRAM_CAPABILITY);
+});
+
+test('a warm idle check reads current authority without locking or writing', async (t) => {
+  const window = program('idle');
+  await window.connect();
+  const query = t.mock.method(pg.Client.prototype, 'query');
+  const idle = await window.look();
+  const commands = query.mock.calls.map(call => {
+    const statement = call.arguments[0] as string | { text: string };
+    return typeof statement === 'string' ? statement : statement.text;
+  });
+  query.mock.restore();
+  assert.deepEqual([idle.status, idle.body.events], [200, []]);
+  assert.ok(commands.length > 0 && commands.length <= 3, `${commands.length} statements`);
+  assert.ok(commands.every(statement => /^select\b/i.test(statement.trim()) && !/\bfor (no key )?update\b/i.test(statement)));
+  await heardSecondsAgo(20);
+  assert.equal((await window.look()).status, 200);
+  assert.ok(await connection().then(row => row.last_seen_at!.getTime() > Date.now() - 15_000));
+});
+
+test('a remembered key still has to match the submitted key and the active row', async () => {
+  const window = program('key');
+  await window.connect();
+  const original = bearer;
+  bearer = original.slice(0, -1) + (original.endsWith('a') ? 'b' : 'a');
+  const wrong = program('wrong');
+  bearer = original;
+  assert.equal((await wrong.look()).status, 401);
+  assert.equal((await wrong.look()).status, 401);
+  assert.equal((await window.look()).status, 200);
+  const row = await db.execute(sql`SELECT id, token_hash FROM agent_channel_tokens WHERE agent_employee_id = ${employeeId} AND is_active`);
+  const { id, token_hash } = row.rows[0] as { id: string; token_hash: string };
+  try {
+    await db.execute(sql`UPDATE agent_channel_tokens SET token_hash = 'replaced' WHERE id = ${id}`);
+    assert.equal((await window.look()).status, 401);
+    await db.execute(sql`UPDATE agent_channel_tokens SET token_hash = ${token_hash}, revoked_at = now() WHERE id = ${id}`);
+    assert.equal((await window.look()).status, 401);
+  } finally {
+    await db.execute(sql`UPDATE agent_channel_tokens SET token_hash = ${token_hash}, revoked_at = null WHERE id = ${id}`);
+  }
 });
 
 test('a second start takes over at once, and the first finishes its answer without holding up the next', async () => {
