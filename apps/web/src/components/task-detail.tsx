@@ -4,6 +4,7 @@ import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
 
 import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
 import { appIntegrationTaskSourceHref } from '@/lib/app-integration-task-source';
 import { useRouter } from 'next/navigation';
 import type { TaskReference } from '@/lib/task-references';
@@ -997,6 +998,12 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
     ],
     editorProps: { attributes: { class: 'deft-editor', 'aria-label': 'Add a comment', 'aria-multiline': 'true' } },
   });
+  /** Opens the comments with the cursor in the box within the click, so that the next key is a letter and no shortcut. */
+  const startComment = () => {
+    flushSync(() => handleTabChange('comments'));
+    commentEditor?.view.focus();
+    commentEditor?.view.dom.scrollIntoView({ block: 'nearest' });
+  };
   const [members, setMembers] = useState<{ id: string; name: string; avatar_url: string | null; kind?: string | null }[]>([]);
   /** Also the paused ones: their work keeps their face. Only the active ones are offered (`agentsToChoose`). */
   const [agentEmployees, setAgentEmployees] = useState<AgentEmployee[]>([]);
@@ -2352,8 +2359,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
               </p>
             )}
             {['Description not yet saved', 'Description not saved. Try again before leaving.'].includes(saveNotice) && <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm mt-2" onClick={() => void flushDescription()}>Save description</button>}
-            {/* Fix 4: quick comment entry point always visible on description tab */}
-            <button type="button" onClick={() => handleTabChange('comments')} className="deft-input mt-4 text-left text-[var(--outline)]">
+            <button type="button" onClick={startComment} className="deft-input mt-4 text-left text-[var(--outline)]">
               Add a comment...{comments.length > 0 ? ` (${comments.length})` : ''}
             </button>
           </div>

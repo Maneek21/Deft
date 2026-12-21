@@ -1185,6 +1185,25 @@ test('on a touch tablet the bulk bar\'s label rows keep their taps apart', async
   assert.deepEqual(errors, []);
 });
 
+test('"Add a comment…" puts the cursor in the comment box at once, so no key is taken for a shortcut', async (t) => {
+  const talk = Array.from({ length: 30 }, (_, i) => ({ id: `c${i}`, content: `<p>Comment ${i}</p>`, user_id: 'u-lee', user_name: 'Lee Moreau', user_kind: 'human', created_at: '2026-12-01T09:00:00.000Z' }));
+  for (const width of [1190, 390]) {
+    const { page, errors } = await open(t, { width, at: '/tasks?project=p1&view=board&task=FEST-4', answers: { 'GET /api/tasks/t4/comments': talk } });
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    const button = panelOf(page).getByRole('button', { name: /^Add a comment/ });
+    await button.scrollIntoViewIfNeeded();
+    // In the click itself, before the next key can come.
+    assert.equal(await button.evaluate((el: HTMLElement) => { el.click(); return document.activeElement?.getAttribute('aria-label'); }), 'Add a comment');
+    await page.keyboard.type('cut it to A5');
+    const written = panelOf(page).getByRole('textbox', { name: 'Add a comment' });
+    assert.equal((await written.textContent()).trim(), 'cut it to A5');
+    assert.equal(await page.getByRole('dialog', { name: 'New task' }).count(), 0);
+    const [at, view] = [await box(written), page.viewportSize()];
+    assert.ok(at.y >= 0 && at.y < view.height, 'the box is in view');
+    assert.deepEqual(errors, []);
+  }
+});
+
 // ── Two people in one description ────────────────────────────────────────────
 
 const AT_T4 = '/tasks?project=p1&view=board&task=FEST-4';
