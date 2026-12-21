@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { hasTaskDescription, taskDescriptionHtml, taskDescriptionText } from '@deft/shared/rich-text';
 import { useToast } from '@/components/toast';
-import { api, isSameWebSession, requestAccessToken } from '@/lib/api';
+import { api, isSameWebSession, readStoredAccessToken } from '@/lib/api';
 import { hasUnsavedDescription } from './task-detail-updates';
 import {
   combineDescriptions, DescriptionRefused, dropDescriptionDraft, keepDescriptionDraft, keptDescriptionDraft, sameDescription, saveTaskDescription, settleDescriptionDraft,
@@ -38,7 +38,7 @@ function cancelDescriptionSave(writing: ReturnType<typeof descriptionState>) {
 }
 
 function sameWriter(writing: ReturnType<typeof descriptionState>) {
-  return isSameWebSession(writing.session, api.getAccessToken()) && isSameWebSession(writing.session, requestAccessToken());
+  return isSameWebSession(writing.session, api.getAccessToken()) && isSameWebSession(writing.session, readStoredAccessToken());
 }
 
 type Options = {
