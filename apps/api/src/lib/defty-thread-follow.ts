@@ -1,4 +1,4 @@
-import { and, desc, eq, lte, ne, not, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, lte, ne, not, or, sql } from 'drizzle-orm';
 import { messages, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from './db.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
@@ -121,9 +121,13 @@ export async function loadThreadFollowContext(
     eq(messages.is_deleted, false), lte(messages.created_at, trigger.createdAt),
     ne(messages.id, input.triggerMessageId),
     or(eq(messages.id, input.parentId), eq(messages.parent_id, input.parentId)));
-  const [[latest], [pendingMessage], participants, named] = await Promise.all([
-    executor.select({ userId: messages.user_id, createdAt: messages.created_at, metadata: messages.metadata }).from(messages)
-      .where(and(threadScope, not(isDeftNoticeSql(messages.metadata)))).orderBy(desc(messages.created_at), desc(messages.id)).limit(1),
+  const [recent, [pendingMessage], participants] = await Promise.all([
+    executor.select({ userId: messages.user_id, createdAt: messages.created_at, metadata: messages.metadata,
+      content: messages.content, kind: users.kind, isAgent: users.is_agent }).from(messages)
+      .innerJoin(users, eq(users.id, messages.user_id))
+      .where(and(threadScope, not(isDeftNoticeSql(messages.metadata)),
+        gte(messages.created_at, new Date(trigger.createdAt.getTime() - THREAD_FOLLOW_WINDOW_MS))))
+      .orderBy(desc(messages.created_at), desc(messages.id)),
     executor.select({ metadata: messages.metadata }).from(messages)
       .where(and(threadScope, eq(messages.user_id, defty.id),
         sql`${messages.metadata}->'defty_pending'->>'kind' = 'action_draft'`))
@@ -131,13 +135,43 @@ export async function loadThreadFollowContext(
     executor.selectDistinct({ name: users.name }).from(messages)
       .innerJoin(users, eq(messages.user_id, users.id))
       .where(and(threadScope, ne(users.id, input.authorId), ne(users.id, defty.id))),
-    peopleNamed(input.orgId, [input.content], executor),
   ]);
+  const named = await peopleNamed(input.orgId, [input.content, ...recent.map((turn) => turn.content)], executor);
+  const names = new Set(named.map((name) => name.toLowerCase()));
+
+  // A question to Defty can still be waiting for its first answer. Another
+  // agent's answer or a new addressee ends even a pending Defty turn.
+  let latest: ThreadFollowContext['latest'] = null;
+  let changedRecipient = false;
+  let otherPersonSpoke = false;
+  for (const turn of recent) {
+    if (turn.userId === defty.id) {
+      if (!otherPersonSpoke) latest = { userId: turn.userId, createdAt: turn.createdAt, metadata: turn.metadata };
+      break;
+    }
+    const mentions = parseMentions(turn.content);
+    const askedDefty = mentions.userIds.includes(defty.id) || /<@agent\|Defty?>/i.test(turn.content);
+    if (turn.isAgent || turn.kind === 'agent' || mentions.here || mentions.all
+      || mentions.userIds.some((id) => id !== defty.id && !(askedDefty && id === 'agent'))
+      || hasExplicitNonDeftyHandleMention(turn.content)) {
+      changedRecipient = true;
+      break;
+    }
+    if (askedDefty) {
+      if (!otherPersonSpoke) latest = { userId: defty.id, createdAt: turn.createdAt };
+      break;
+    }
+    if (names.has(openingName(turn.content) ?? '')) {
+      changedRecipient = true;
+      break;
+    }
+    if (turn.userId !== input.authorId) otherPersonSpoke = true;
+  }
 
   const metadata = pendingMessage?.metadata as Record<string, unknown> | undefined;
   const draft = metadata?.defty_pending as Record<string, unknown> | undefined;
   let pending: ThreadFollowContext['pending'] = null;
-  if (draft && typeof draft.request_message_id === 'string' && typeof draft.created_at === 'string') {
+  if (!changedRecipient && draft && typeof draft.request_message_id === 'string' && typeof draft.created_at === 'string') {
     const [request] = await executor.select({ userId: messages.user_id }).from(messages)
       .where(and(eq(messages.id, draft.request_message_id), eq(messages.org_id, input.orgId),
         eq(messages.space_id, input.spaceId), eq(messages.is_deleted, false))).limit(1);
@@ -145,13 +179,7 @@ export async function loadThreadFollowContext(
       resolvedAt: metadata?.defty_pending_resolved_at };
   }
   return { deftyUserId: defty.id, authorIsHuman: trigger.kind === 'human' && !trigger.isAgent,
-    latest: latest
-      ? {
-        userId: latest.userId,
-        createdAt: latest.createdAt,
-        metadata: latest.metadata,
-      }
-      : null,
+    latest,
     pending, participantFirstNames: [...named, ...participants.flatMap(({ name }) => {
       const firstName = name?.trim().split(/\s+/)[0];
       return firstName ? [firstName] : [];

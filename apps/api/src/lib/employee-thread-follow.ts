@@ -169,9 +169,8 @@ export function decideEmployeeThreadFollow(
 /**
  * Whose turn a person's reply without a mention is, in a thread or under a comment.
  *
- * - The agent asked last, answered or not; else the only agent that wrote there.
- * - Two agents that both wrote (Defty and Studio, or Studio and QA), or two asked
- *   in one message: nobody.
+ * - Whoever was asked or answered last, even before an answer arrives.
+ * - Two agents asked in the same message: nobody until one answers.
  * - Deft's own lines about a request are no turn (thread-turns.ts).
  * - Nobody once the conversation turned to someone else, by mention or by name.
  * - The agent must be active, may answer, and still see the conversation.
@@ -183,13 +182,11 @@ function decideFollowUp(input: FollowUp): EmployeeThreadFollowDecision {
 
   const newestFirst = input.priorMessages.filter((message) => !message.isNotice).reverse();
   const speakers = new Set(newestFirst.filter((turn) => turn.isDefty || turn.isAgentUser || turn.employee).map((turn) => turn.userId));
-  const asked = newestFirst.find((turn) => turn.asked?.length)?.asked ?? [];
-  if (speakers.size === 0 && asked.length === 0) return { followEmployeeId: null, reason: 'no_employee_in_thread' };
-  if (speakers.size > 1 || asked.length > 1) return { followEmployeeId: null, reason: 'mixed_agents' };
-
-  const lastSpoken = newestFirst.find((turn) => speakers.has(turn.userId));
-  if (asked.length === 0 && lastSpoken?.isDefty) return { followEmployeeId: null, reason: 'no_employee_in_thread' };
-  const agent = asked[0] ?? lastSpoken?.employee;
+  const involved = newestFirst.findIndex((turn) => turn.asked?.length || speakers.has(turn.userId));
+  const latest = newestFirst[involved];
+  if (!latest || latest.isDefty) return { followEmployeeId: null, reason: 'no_employee_in_thread' };
+  if ((latest.asked?.length ?? 0) > 1) return { followEmployeeId: null, reason: 'mixed_agents' };
+  const agent = latest.asked?.[0] ?? latest.employee;
   if (!agent) return { followEmployeeId: null, reason: 'employee_unavailable' };
   if (agent.userId === input.actorUserId) return { followEmployeeId: null, reason: 'bot_origin_suppressed' };
   if (!agent.isActive || agent.isDeleted || agent.isPostingOnly || !agent.hasSpaceAccess) {
@@ -198,7 +195,6 @@ function decideFollowUp(input: FollowUp): EmployeeThreadFollowDecision {
 
   // If a person turned to someone else after the agent was asked or answered,
   // do not pull the agent back in uninvited.
-  const involved = newestFirst.findIndex((turn) => turn.userId === agent.userId || turn.asked?.some((one) => one.userId === agent.userId));
   for (const later of newestFirst.slice(0, involved)) {
     if (!later.content || speakers.has(later.userId)) continue;
     const mentions = parseMentions(later.content);

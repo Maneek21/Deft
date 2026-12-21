@@ -409,7 +409,7 @@ describe('BYOA Single-Employee Thread Follow-Up', () => {
       }
     });
 
-    test('mixed-agent threads (Studio + QA, or Defty + Studio) wake NOBODY', () => {
+    test('the latest answer wins when several agents spoke', () => {
       const twoEmployees = decideEmployeeThreadFollow({
         spaceType: 'public',
         parentId: PARENT_ID,
@@ -422,7 +422,7 @@ describe('BYOA Single-Employee Thread Follow-Up', () => {
           { userId: QA_USER_ID, content: 'QA view', employee: activeQa, isAgentUser: true },
         ],
       });
-      assert.deepEqual(twoEmployees, { followEmployeeId: null, reason: 'mixed_agents' });
+      assert.deepEqual(twoEmployees, { followEmployeeId: QA_EMP_ID, reason: 'single_employee_thread' });
 
       const deftyAndByoa = decideEmployeeThreadFollow({
         spaceType: 'public',
@@ -436,7 +436,7 @@ describe('BYOA Single-Employee Thread Follow-Up', () => {
           { userId: STUDIO_USER_ID, content: 'Studio reply', employee: activeStudio, isAgentUser: true },
         ],
       });
-      assert.deepEqual(deftyAndByoa, { followEmployeeId: null, reason: 'mixed_agents' });
+      assert.deepEqual(deftyAndByoa, { followEmployeeId: STUDIO_EMP_ID, reason: 'single_employee_thread' });
     });
 
     test('Defty-only thread does not wake any BYOA employee', () => {
@@ -560,7 +560,7 @@ describe('BYOA Single-Employee Thread Follow-Up', () => {
 
     test('Defty that answered something itself does take part', () => {
       const defty = { userId: DEFTY_USER_ID, content: 'Here is the plan.', isDefty: true, isAgentUser: true };
-      assert.deepEqual(decide([ask, answer, defty]), { followEmployeeId: null, reason: 'mixed_agents' });
+      assert.deepEqual(decide([ask, answer, defty]), { followEmployeeId: null, reason: 'no_employee_in_thread' });
       assert.deepEqual(decide([defty, ask, sentLine]), { followEmployeeId: STUDIO_EMP_ID, reason: 'asked_last' });
     });
 
@@ -633,7 +633,7 @@ describe('BYOA Single-Employee Thread Follow-Up', () => {
       assert.deepEqual(await followUp(), { followEmployeeId: STUDIO_EMP_ID, reason: 'asked_last' });
       // Defty saying the same words itself did take part.
       state.threadMessages = [question, answer, { ...line('line-1'), metadata: null }];
-      assert.deepEqual(await followUp(), { followEmployeeId: null, reason: 'mixed_agents' });
+      assert.deepEqual(await followUp(), { followEmployeeId: null, reason: 'no_employee_in_thread' });
       // Bob has not written in this thread, and is still a person of the workspace.
       state.threadMessages = [question, line('line-1'), answer];
       assert.deepEqual(await followUp({ content: 'Bob, can you book the room?' }), { followEmployeeId: null, reason: 'directed_to_participant' });
@@ -709,7 +709,7 @@ describe('BYOA Single-Employee Thread Follow-Up', () => {
       });
     });
 
-    test('mixed-agent thread (Studio + QA, or Defty + Studio) with no explicit mention wakes NOBODY', async () => {
+    test('the latest answer in a mixed thread selects QA or leaves it to Defty', async () => {
       state.threadMessages.push({
         id: 'msg-qa-1',
         userId: QA_USER_ID,
@@ -725,9 +725,9 @@ describe('BYOA Single-Employee Thread Follow-Up', () => {
         parentId: PARENT_ID,
       });
       assert.deepEqual(studioPlusQa, {
-        employeeIds: [],
+        employeeIds: [QA_EMP_ID],
         isDirect: false,
-        followed: false,
+        followed: true,
       });
 
       // Replace QA reply with Defty reply -> Defty + Studio mixed thread

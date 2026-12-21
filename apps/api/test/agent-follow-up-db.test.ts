@@ -151,7 +151,21 @@ test('Defty follows only where Defty itself answered', options, async () => {
   await answers(defty, root, 'I moved the meeting.');
   assert.deepEqual(await heard(await say(dana, 'Thanks. To when?', root)), ['Defty'], 'both took part: the agent is not pulled in');
   assert.deepEqual(await heard(await say(dana, `${at(ember)} and you?`, root)), ['Ember']);
-  assert.deepEqual(await heard(await say(dana, 'Any news?', root)), [], 'where two took part, a person says whom they mean');
+  assert.deepEqual(await heard(await say(dana, 'Any news?', root)), ['Ember'], 'the newest question wins before the answer');
+  await answers(ember, root);
+  assert.deepEqual(await heard(await say(dana, 'What else?', root)), ['Ember']);
+  await answers(defty, root);
+  assert.deepEqual(await heard(await say(dana, 'What time?', root)), ['Defty'], 'a later answer beats an earlier mention');
+});
+
+test('asking Defty most recently also works before the answer and a later agent answer takes over', options, async () => {
+  const root = await say(dana, 'Planning');
+  await answers(ember, root);
+  assert.deepEqual(await heard(await say(dana, '@defty check my calendar', root)), ['Defty']);
+  await q(`UPDATE messages SET created_at = created_at - interval '5 seconds' WHERE id = $1 OR parent_id = $1`, [root]);
+  assert.deepEqual(await heard(await say(dana, 'For Friday', root)), ['Defty']);
+  await answers(ember, root);
+  assert.deepEqual(await heard(await say(dana, 'Any more?', root)), ['Ember']);
 });
 
 test('someone who may not use the agent does not reach it by replying, and Defty does not step in', options, async () => {
