@@ -349,6 +349,11 @@ export const cases: Case[] = [
     ['The [B>call >B]is on Thursday.', 'call', 'ball', 'The ball [B]is on Thursday.', 'meeting '],
     ['The [B>cat >B]sat.', 'cat', 'elephant', 'The elephant [B]sat.', 'dog '],
     ['Due in[B< 2025<B].', '2025', '2026', 'Due in 2026[B].', ' 2027'],
+    ['Pay [B>$19.99>B] today.', '$19.99', '$19.50', 'Pay $19.50[B] today.', '$25'],
+    ['Value [B>3.14>B].', '3.14', '3.25', 'Value 3.25[B].', '4.75'],
+    ['Release [B>v1.2.3>B].', 'v1.2.3', 'v1.2.4', 'Release v1.2.4[B].', 'v2.0.0'],
+    ['Date [B>21.12.2025>B].', '21.12.2025', '21.12.1999', 'Date 21.12.1999[B].', '01.01.2030'],
+    ['Due in [B>2025>B].', '2025', '2030', 'Due in 2030[B].', '2027'],
     ['The [B>call is>B] on Thursday.', 'call', 'ball', 'The ball [B>is>B] on Thursday.', 'meeting was'],
     ['Due [B<in 2025<B].', '2025', '2026', 'Due [B<in<B] 2026.', 'tomorrow'],
     ['Meet [B>Monday at noon>B].', 'Monday', 'Friday', 'Meet Friday [B>at noon>B].', 'Tuesday'],
@@ -370,6 +375,9 @@ export const cases: Case[] = [
   line('a price corrected with two Backspaces', 'Pay [B<$150<B] today.', (ana) => {
     ana.at('p1', 8).backspace(2).type('99');
   }, 'Pay $199[B] today.', '€80'),
+  line('cents corrected with two Backspaces and two keys', 'Pay [B>$19.99>B] today.', (ana) => {
+    ana.at('p1', 10).backspace(2).type('50');
+  }, 'Pay $19.50[B] today.', '$25'),
   line('the first letter corrected with Backspace', 'The [B>call>B] is on Thursday.', (ana) => {
     ana.at('p1', 5).backspace().type('b');
   }, 'The ball[B] is on Thursday.', 'meeting'),
