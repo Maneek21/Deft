@@ -493,6 +493,7 @@ export async function employeeDocumentCreate(args: unknown, ctx: ToolContext): P
   }
   const outcome = await executeActionDirect(CREATE_DOCUMENT_ACTION, params, ctx.org_id, actor.userId, null, 'quick', {
     agentEmployeeId: ctx.employee_id, source: 'mcp', ...(requestKey ? { runtimeRequestKey: requestKey } : {}),
+    ...(ctx.channel_event_id ? { channelEventId: ctx.channel_event_id } : {}),
     ...(actor.unhealthy ? { forceApproval: true } : {}),
   });
   if (outcome.requiresApproval) {
@@ -525,7 +526,9 @@ export async function employeeDocumentComment(args: unknown, ctx: ToolContext): 
   let outcome: Awaited<ReturnType<typeof executeActionDirect>>;
   try {
     outcome = await executeActionDirect(COMMENT_ON_DOCUMENT_ACTION, params, ctx.org_id, actor.userId, null, 'quick', {
-      agentEmployeeId: ctx.employee_id, source: 'mcp', runtimeRequestKey: key, ...(actor.unhealthy ? { forceApproval: true } : {}),
+      agentEmployeeId: ctx.employee_id, source: 'mcp', runtimeRequestKey: key,
+      ...(ctx.channel_event_id ? { channelEventId: ctx.channel_event_id } : {}),
+      ...(actor.unhealthy ? { forceApproval: true } : {}),
     });
   } catch (error) {
     // A refusal is fixed text (no access, a missing block), made before any action is written.
@@ -662,7 +665,7 @@ export async function employeeDocumentEdit(args: unknown, ctx: ToolContext): Pro
   const ceiling: TrustLevel = actor.unhealthy ? 'conservative' : lowerTrustLevel(ctx.trust_level);
   const path: EditPath = employeeEditPath({
     employeeId: ctx.employee_id, employeeUserId: actor.userId, trustCeiling: ceiling,
-    workItem: { id: item.id, messageId: item.messageId, channelEventId: item.channelEventId },
+    workItem: { id: item.id, messageId: item.messageId, channelEventId: item.channelEventId ?? ctx.channel_event_id ?? null },
     stillAuthorized: workItemStillAuthorizes(ctx, item),
   });
   // M8 consult O-F2: an optional idempotency_key names the request too, so the same operations asked for
@@ -691,7 +694,7 @@ export async function employeeSheetWriteCells(args: unknown, ctx: ToolContext): 
   const ceiling: TrustLevel = actor.unhealthy ? 'conservative' : lowerTrustLevel(ctx.trust_level);
   const path: EditPath = employeeEditPath({
     employeeId: ctx.employee_id, employeeUserId: actor.userId, trustCeiling: ceiling,
-    workItem: { id: item.id, messageId: item.messageId, channelEventId: item.channelEventId },
+    workItem: { id: item.id, messageId: item.messageId, channelEventId: item.channelEventId ?? ctx.channel_event_id ?? null },
     stillAuthorized: workItemStillAuthorizes(ctx, item),
   });
   const idempotencyKey = idempotencyKeyOf(args);
