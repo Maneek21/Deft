@@ -743,3 +743,39 @@ test('room approvals check the normalized action and references before queueing'
   const shared = await update(record.visible.task);
   assert.equal(shared.isError, false, shared.text);
 });
+
+test('a public page keeps its private origin out of shared memory results', options, async () => {
+  await fresh();
+  const message = await say(ownerDm, maya, word);
+  await db.execute(sql`UPDATE wiki_pages SET origin_space_id = ${ownerDm}, origin_message_id = ${message}
+    WHERE org_id = ${orgId} AND id = ${record.hidden.page}`);
+  try {
+    await request({ room: samDm });
+    for (const tool of ['platform_context', 'memory_recall']) {
+      const result = await call(tool, tool === 'memory_recall' ? { query: word, limit: 25 } : {});
+      assert.ok(result.text.includes(marker('page', 'hidden')), tool);
+      assert.ok(!result.text.includes(ownerDm) && !result.text.includes(message), tool);
+    }
+  } finally {
+    await db.execute(sql`UPDATE wiki_pages SET origin_space_id = NULL, origin_message_id = NULL WHERE id = ${record.hidden.page}`);
+  }
+});
+
+test('wiki metadata cannot supply or replace an employee note origin', options, async () => {
+  await fresh();
+  const { executeWikiCreate, executeWikiUpdate } = await import('../src/lib/mcp-tools/wiki-create.js');
+  const ctx = { org_id: orgId, employee_id: employeeId, employee_slug: `claude-${run}`, trust_level: 'standard' as const };
+  const title = `Note ${run}`, metadata = { memory_origin: { task_id: record.visible.task }, other: 'kept' };
+  const created = await executeWikiCreate({ caller_employee_slug: ctx.employee_slug, title, scope: 'user', content: 'Details', metadata }, ctx, { skipReceipt: true });
+  assert.ok(!created.isError, created.content[0]?.text);
+  const [page] = (await db.execute(sql`SELECT id, metadata FROM wiki_pages WHERE org_id = ${orgId} AND title = ${title}`)).rows as any[];
+  assert.equal(page.metadata.memory_origin, undefined);
+  assert.equal(page.metadata.other, 'kept');
+  const origin = { task_id: record.hidden.task };
+  await db.execute(sql`UPDATE wiki_pages SET metadata = ${JSON.stringify({ memory_origin: origin })}::jsonb WHERE id = ${page.id}`);
+  const edited = await executeWikiUpdate({ caller_employee_slug: ctx.employee_slug, page_id: page.id, patch: { metadata } }, ctx, { skipReceipt: true });
+  assert.ok(!edited.isError, edited.content[0]?.text);
+  const [stored] = (await db.execute(sql`SELECT metadata FROM wiki_pages WHERE id = ${page.id}`)).rows as any[];
+  assert.deepEqual(stored.metadata.memory_origin, origin);
+  assert.equal(stored.metadata.other, 'kept');
+});
