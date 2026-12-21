@@ -740,8 +740,9 @@ export async function listPendingChannelEvents(params: {
   }
 
   const claimToken = crypto.randomUUID();
+  // Use the column encoder so the timestamp stays in UTC on non-UTC workers.
   const cursorFilter = afterCreatedAt
-    ? sql`AND agent_channel_events.created_at > ${afterCreatedAt}`
+    ? sql`AND ${gt(agentChannelEvents.created_at, afterCreatedAt)}`
     : sql``;
   const kindFilter = params.onlyKind === 'certification.challenge'
     ? sql`AND agent_channel_events.kind = ${params.onlyKind}`
