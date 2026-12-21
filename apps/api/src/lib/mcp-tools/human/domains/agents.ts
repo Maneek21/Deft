@@ -1,10 +1,8 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
-import { accessLossInTx, finishAccessLoss } from '../../../document-access-change.js';
-import { emitDocumentAccessChanged } from '../../../document-access-events.js';
+import { changeAgentState } from '../../../agent-state.js';
 import { agentEmployees } from '@deft/db/schema';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
-import { manageAgent } from '../../../agent-management.js';
 import { peopleViewer, personVisibleSql } from '../../../people-visibility.js';
 import { type HumanToolContext, requireScope, canManageWorkspace, type HumanToolDescriptor } from '../shared.js';
 import { withIdempotency } from '../idempotency.js';
@@ -31,28 +29,12 @@ export async function humanAgentEmployeeUpdateState(args: Record<string, unknown
   if (!canManageWorkspace(ctx)) return errorResult('Only workspace owners and admins can pause, resume, or mark an agent healthy');
   if (typeof args.employee_id !== 'string') return errorResult('employee_id is required');
   return withIdempotency('agent_employee_update_state', args, ctx, async () => {
-    const updates: Record<string, unknown> = {};
-    if (args.state === 'paused') updates.is_active = false;
-    else if (args.state === 'active') updates.is_active = true;
-    else if (args.state === 'healthy') { updates.unhealthy = false; updates.unhealthy_reason = null; }
-    else return errorResult('state must be active, paused, or healthy');
-    // The same choke point as the HTTP routes (lib/agent-management.ts): an
-    // agent that is or was an owner or admin is the owner's to pause or resume.
-    const managed = await manageAgent({ userId: ctx.user_id, orgId: ctx.org_id, requiresOwner: args.state !== 'paused' }, args.employee_id as string, async (tx, agent) => {
-      const rows = await tx.update(agentEmployees).set(updates).where(and(eq(agentEmployees.id, args.employee_id as string), eq(agentEmployees.org_id, ctx.org_id), eq(agentEmployees.is_deleted, false))).returning({ id: agentEmployees.id, name: agentEmployees.name, is_active: agentEmployees.is_active, unhealthy: agentEmployees.unhealthy });
-      // Rule C3: a paused agent holds no drive or document access.
-      const loss = rows.length > 0 && updates.is_active === false && agent.userId
-        ? await accessLossInTx(tx, { orgId: ctx.org_id, userIds: [agent.userId] })
-        : null;
-      return { rows, loss };
-    });
+    const state = args.state;
+    if (state !== 'paused' && state !== 'active' && state !== 'healthy') return errorResult('state must be active, paused, or healthy');
+    const managed = await changeAgentState({ userId: ctx.user_id, orgId: ctx.org_id }, args.employee_id as string, state);
     if (!managed.ok) return errorResult(managed.error);
-    if (managed.value.loss) await finishAccessLoss(managed.value.loss.change, managed.value.loss.result);
-    else if (updates.is_active === true && managed.value.rows.length > 0 && managed.agent.userId) {
-      emitDocumentAccessChanged({ orgId: ctx.org_id, userIds: [managed.agent.userId] });
-    }
-    const [updated] = managed.value.rows;
-    return updated ? textResult({ updated: true, employee: updated, url: `/settings/agent-employees/${updated.id}` }) : errorResult('Agent employee not found');
+    const { id, name, is_active, unhealthy } = managed.value;
+    return textResult({ updated: true, employee: { id, name, is_active, unhealthy }, url: `/settings/agent-employees/${id}` });
   });
 }
 

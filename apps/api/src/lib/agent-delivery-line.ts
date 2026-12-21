@@ -90,7 +90,7 @@ function readState(facts: Facts): { state: DeliveryState | null; again: number |
  * looks again later by itself while that can change unheard. Safe to call at
  * any time and more than once.
  */
-export async function refreshDeliveryLine(eventId: string): Promise<DeliveryState | null> {
+export async function refreshDeliveryLine(eventId: string, options?: { retry?: boolean }): Promise<DeliveryState | null> {
   const id = `agent-line:${eventId}`;
   const [event] = await db.select({ org_id: agentChannelEvents.org_id, employee_id: agentChannelEvents.agent_employee_id }).from(agentChannelEvents)
     .where(and(eq(agentChannelEvents.id, eventId), eq(agentChannelEvents.kind, 'message.created'))).limit(1);
@@ -186,9 +186,11 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
       }).returning();
       return { state, change: { event: 'message:new' as const, line: added! } };
     }
-    if (line.is_deleted || (line.content === content && previous?.delivery_reset_at === resetAt)) return { state, change: null };
-    const [changed] = await tx.update(messages).set({ content, metadata: metadata as never }).where(eq(messages.id, id)).returning();
-    return { state, change: { event: 'message:edited' as const, line: changed! } };
+    // Only an explicit retry may restore the note removed by cancellation.
+    if (line.is_deleted ? !options?.retry : line.content === content && previous?.delivery_reset_at === resetAt) return { state, change: null };
+    const [changed] = await tx.update(messages).set({ content, metadata: metadata as never, is_deleted: false }).where(eq(messages.id, id)).returning();
+    const changeEvent = line.is_deleted ? 'message:new' as const : 'message:edited' as const;
+    return { state, change: { event: changeEvent, line: changed! } };
   });
   if (notice) emitToUser(notice.org_id, notice.user_id, 'notification:new', notice);
   if (change?.event === 'message:deleted') {
@@ -240,7 +242,7 @@ export async function recordManualAnswer(
   } catch { console.warn('[agent-delivery-line] could not match the answer'); }
 }
 
-type RefreshTarget = string | { questionId: string } | { spaceId?: string; userId: string } | { employeeId: string };
+type RefreshTarget = string | { eventIds: string[]; retry?: boolean } | { questionId: string } | { spaceId?: string; userId: string } | { employeeId: string };
 
 /** Routine connection changes only visit active work. A deletion can also remove a failure notice. */
 export async function refreshDeliveryLines(orgId: string, target: RefreshTarget): Promise<void> {
@@ -252,8 +254,10 @@ export async function refreshDeliveryLines(orgId: string, target: RefreshTarget)
           SELECT ev.id, ev.org_id, ev.kind, ev.source_id, ev.created_at FROM agent_channel_events ev WHERE ev.org_id = a.org_id AND ev.agent_employee_id = a.id
             AND ev.idempotency_key = 'message:' || ${target.questionId}::text || ':employee:' || a.id LIMIT 1) e`
       : sql`agent_channel_events e`;
+    const retry = typeof target !== 'string' && 'eventIds' in target && target.retry;
     const filter = typeof target === 'string'
       ? sql`e.agent_employee_id = ${target} AND e.status IN ('pending', 'delivered', 'running', 'acknowledged', 'approval_pending')`
+      : 'eventIds' in target ? sql`e.id = ANY(${sql.param(target.eventIds)}::text[])`
       : 'questionId' in target ? sql`a.org_id = ${orgId} AND e.source_id = ${target.questionId}`
       : 'userId' in target ? sql`${target.spaceId ? sql`e.space_id = ${target.spaceId} AND` : sql``}
           (e.actor_user_id = ${target.userId}
@@ -261,10 +265,10 @@ export async function refreshDeliveryLines(orgId: string, target: RefreshTarget)
       : sql`e.agent_employee_id = ${target.employeeId}`;
     const { rows: open } = await db.execute<{ id: string }>(sql`
       SELECT e.id FROM ${source} JOIN messages line ON line.id = 'agent-line:' || e.id AND line.org_id = e.org_id
-      WHERE e.org_id = ${orgId} AND e.kind = 'message.created' AND NOT line.is_deleted AND ${filter}
+      WHERE e.org_id = ${orgId} AND e.kind = 'message.created' AND ${retry ? sql`true` : sql`NOT line.is_deleted`} AND ${filter}
       ORDER BY e.created_at`);
     // eslint-disable-next-line no-await-in-loop
-    for (const event of open) await refreshDeliveryLine(event.id);
+    for (const event of open) await refreshDeliveryLine(event.id, { retry });
   } catch {
     console.warn('[agent-delivery-line] could not bring the lines up to date');
   }

@@ -1,0 +1,56 @@
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { agentChannelEvents, agentEmployees } from '@deft/db/schema';
+import { manageAgent, refuseAgentManagement, type AgentManagementTx, type ManagedAgent, type ManagementActor } from './agent-management.js';
+import { accessLossInTx, finishAccessLoss } from './document-access-change.js';
+import { emitDocumentAccessChanged } from './document-access-events.js';
+import { refreshDeliveryLines } from './agent-delivery-line.js';
+import { unansweredWorkSql } from './agent-daily-limit.js';
+
+/** The settings page and personal tools change the same employee under the
+ * same locks. A restart can be part of a larger settings edit. */
+export async function changeAgentState(
+  actor: Pick<ManagementActor, 'orgId' | 'userId' | 'memberAccess'>,
+  id: string,
+  state: 'paused' | 'active' | 'healthy' | undefined,
+  settings?: (tx: AgentManagementTx, agent: ManagedAgent) => Promise<Partial<typeof agentEmployees.$inferInsert>>,
+) {
+  const { orgId } = actor;
+  const managed = await manageAgent({ ...actor, requiresOwner: state === 'active' || state === 'healthy' }, id, async (tx, agent) => {
+    const updates: Partial<typeof agentEmployees.$inferInsert> = (await settings?.(tx, agent)) ?? {};
+    const current = and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_deleted, false));
+    let releaseClaims = state === 'paused';
+    if (state === 'healthy') {
+      // An idempotent restart on a healthy agent must not take away live work.
+      const [previous] = await tx.select({ unhealthy: agentEmployees.unhealthy }).from(agentEmployees).where(current).for('no key update');
+      releaseClaims = previous?.unhealthy === true;
+      updates.unhealthy = false;
+      updates.unhealthy_reason = null;
+    }
+    if (state === 'paused' || state === 'active') updates.is_active = state === 'active';
+    const [employee] = Object.keys(updates).length
+      ? await tx.update(agentEmployees).set(updates).where(current).returning()
+      : await tx.select().from(agentEmployees).where(current).limit(1);
+    if (!employee) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
+
+    if (releaseClaims) {
+      // A paused or stopped employee is refused before /reply can release the claim.
+      await tx.update(agentChannelEvents).set({
+        status: 'pending', acked_at: null, claim_owner: null, claim_token: null, claimed_at: null, lease_expires_at: null,
+      }).where(and(eq(agentChannelEvents.org_id, orgId), eq(agentChannelEvents.agent_employee_id, id),
+        inArray(agentChannelEvents.status, ['delivered', 'running', 'approval_pending', 'acknowledged']),
+        sql`kind <> 'certification.challenge'`, unansweredWorkSql(sql`agent_channel_events`)));
+    }
+    let loss = null;
+    if (state === 'paused') {
+      if (!agent.userId) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
+      loss = await accessLossInTx(tx, { orgId, userIds: [agent.userId] });
+    }
+    return { employee, loss, refresh: state !== undefined || updates.name !== undefined || updates.max_daily_actions !== undefined };
+  });
+  if (!managed.ok) return managed;
+  const { employee, loss, refresh } = managed.value;
+  if (refresh) await refreshDeliveryLines(orgId, state === 'paused' || state === 'active' ? id : { employeeId: id });
+  if (loss) await finishAccessLoss(loss.change, loss.result);
+  if (state === 'active' && managed.agent.userId) emitDocumentAccessChanged({ orgId, userIds: [managed.agent.userId] });
+  return { ...managed, value: employee };
+}

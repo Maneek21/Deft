@@ -1934,7 +1934,10 @@ memberRoutes.patch('/:id', async (c) => {
     }
     await finishLostRoomCancellations(currentUser.org_id, closedOnRoleChange);
     const stopped = stoppedWork as StoppedAgentWork | null;
-    if (stopped) await finishStoppedAgentWork(stopped);
+    if (stopped) {
+      await finishStoppedAgentWork(stopped);
+      await refreshDeliveryLines(currentUser.org_id, { userId: memberId });
+    }
     // A lowered role finishes its document access loss; a raised one (guest
     // to member, member to admin) is an access change live editing re-checks.
     const loss = documentLoss as PendingAccessLoss | null;

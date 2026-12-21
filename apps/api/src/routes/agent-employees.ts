@@ -21,8 +21,8 @@ import {
 import { sanitizeHandleAliases } from '../lib/mention-handle-routing.js';
 import { POST_MESSAGES_ONLY_MARKER, isPostMessagesOnly, unknownReservedDisabledTool } from '../lib/agent-posting-only.js';
 import { lockMembership, recordMembershipChange } from '../lib/membership-guard.js';
-import { accessLossInTx, finishAccessLoss } from '../lib/document-access-change.js';
-import { emitDocumentAccessChanged } from '../lib/document-access-events.js';
+import { accessLossInTx } from '../lib/document-access-change.js';
+import { changeAgentState } from '../lib/agent-state.js';
 import { endDriveAccessOnDepartureInTx, finishDriveLosses } from '../lib/drives.js';
 import { reviewableApprovalCountsByEmployee } from '../lib/pending-approval-audience.js';
 import { hermesBundleAvailability, type HermesBundleAvailability } from '../lib/hermes-release.js';
@@ -2498,15 +2498,6 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
       updates.heartbeat_interval_min = parsed.data.heartbeat_cadence_minutes;
     }
 
-    // Task 8.5 — "mark healthy" clears the circuit breaker. Column names
-    // are optional (added in migration 0044) but drizzle's update set
-    // will tolerate writing to them even when not typed, so we use sql
-    // fragments to stay forward-compatible.
-    if (parsed.data.mark_healthy === true) {
-      // The actual column writes happen via raw SQL below so this branch
-      // also lands pre-migration without a typecheck miss.
-    }
-
     // Block 0.3 — identity + behavior fields.
     if (parsed.data.name !== undefined) updates.name = parsed.data.name;
     if (parsed.data.avatar_url !== undefined) updates.avatar_url = parsed.data.avatar_url;
@@ -2515,18 +2506,15 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
     if (parsed.data.max_daily_actions !== undefined) updates.max_daily_actions = parsed.data.max_daily_actions;
     if (parsed.data.heartbeat_enabled !== undefined) updates.heartbeat_enabled = parsed.data.heartbeat_enabled;
 
-    const managed = await manageAgent({
+    const managed = await changeAgentState({
       userId: user.id, orgId: user.org_id, memberAccess: adminOnly ? undefined : 'creator',
-      requiresOwner: parsed.data.mark_healthy === true,
-    }, id, async (tx, agent) => {
+    }, id, parsed.data.mark_healthy ? 'healthy' : undefined, async (tx, agent) => {
       const refused = await agentSettingsRefusal(tx, user, id, { adminOnly, lock: true });
       if (refused) refuseAgentManagement(refused);
-      let row = existing;
       if (agent.ownerLeft) {
         const [current] = await tx.select().from(agentEmployees)
           .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)));
         if (!current) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
-        row = current;
         const rank = { conservative: 0, standard: 1, autonomous: 2 };
         const next = parsed.data;
         if ((next.heartbeat_enabled && !current.heartbeat_enabled) ||
@@ -2550,24 +2538,7 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
           cadence_minutes: parsed.data.heartbeat_cadence_minutes,
         };
       }
-      if (Object.keys(txUpdates).length > 0) {
-        const [changed] = await tx
-          .update(agentEmployees)
-          .set(txUpdates)
-          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
-          .returning();
-        if (changed) row = changed;
-      }
-      if (parsed.data.mark_healthy === true) {
-        // Idempotent — clears the unhealthy flag regardless of current state.
-        const [healthy] = await tx
-          .update(agentEmployees)
-          .set({ unhealthy: false, unhealthy_reason: null })
-          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
-          .returning();
-        if (healthy) row = healthy;
-      }
-      return row;
+      return txUpdates;
     });
     if (!managed.ok) return managementRefused(c, managed);
     const updated = managed.value;
@@ -2583,7 +2554,6 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
         console.warn('[agent-employees] rescheduleHeartbeat failed:');
       }
     }
-    if (parsed.data.name !== undefined || parsed.data.max_daily_actions !== undefined || parsed.data.mark_healthy) await refreshDeliveryLines(user.org_id, { employeeId: id });
 
     return c.json(employeeForViewer(updated, user));
   } catch (err) {
@@ -3027,33 +2997,8 @@ agentEmployeeRoutes.post('/:id/pause', async (c) => {
       return c.json({ error: 'Only owners or admins can pause agent employees', code: 'FORBIDDEN' }, 403);
     }
 
-    const [existing] = await db
-      .select()
-      .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
-      .limit(1);
-
-    if (!existing) {
-      return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
-    }
-
-    // A paused agent holds no drive or document access (lib/document-access.ts
-    // needs an active employee): the access-loss path, rule C3.
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx, agent) => {
-      if (!agent.userId) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
-      await tx.update(agentEmployees).set({ is_active: false }).where(eq(agentEmployees.id, id));
-      // A paused employee is refused before /reply can release its delivery.
-      await tx.update(agentChannelEvents).set({
-        status: 'pending', acked_at: null, claim_owner: null, claim_token: null, claimed_at: null, lease_expires_at: null,
-      }).where(and(eq(agentChannelEvents.org_id, user.org_id), eq(agentChannelEvents.agent_employee_id, id),
-        inArray(agentChannelEvents.status, ['delivered', 'running', 'approval_pending', 'acknowledged']),
-        sql`kind <> 'certification.challenge' AND NOT (payload ? 'manual_answer_id')`));
-      return accessLossInTx(tx, { orgId: user.org_id, userIds: [agent.userId] });
-    });
+    const managed = await changeAgentState({ userId: user.id, orgId: user.org_id }, id, 'paused');
     if (!managed.ok) return managementRefused(c, managed);
-    await refreshDeliveryLines(user.org_id, id);
-    await finishAccessLoss(managed.value.change, managed.value.result);
-
     return c.json({ success: true, is_active: false });
   } catch (err) {
     console.error('Failed to pause agent employee:');
@@ -3073,23 +3018,8 @@ agentEmployeeRoutes.post('/:id/resume', async (c) => {
       return c.json({ error: 'Only owners or admins can resume agent employees', code: 'FORBIDDEN' }, 403);
     }
 
-    const [existing] = await db
-      .select()
-      .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
-      .limit(1);
-
-    if (!existing) {
-      return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
-    }
-
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: true }, id, (tx) =>
-      tx.update(agentEmployees).set({ is_active: true }).where(eq(agentEmployees.id, id)));
+    const managed = await changeAgentState({ userId: user.id, orgId: user.org_id }, id, 'active');
     if (!managed.ok) return managementRefused(c, managed);
-    await refreshDeliveryLines(user.org_id, id);
-    // Resuming takes nothing away: live document connections re-check (rule C3).
-    if (managed.agent.userId) emitDocumentAccessChanged({ orgId: user.org_id, userIds: [managed.agent.userId] });
-
     return c.json({ success: true, is_active: true });
   } catch (err) {
     console.error('Failed to resume agent employee:');
@@ -3113,7 +3043,7 @@ agentEmployeeRoutes.post('/:id/take-over', async (c) => {
     }
     invalidatePlatformContextCacheFor(managed.agent.employeeId);
     await finishStoppedAgentWork(managed.value.stopped);
-    await refreshDeliveryLines(user.org_id, c.req.param('id'));
+    await refreshDeliveryLines(user.org_id, { employeeId: c.req.param('id') });
     await finishDriveLosses(managed.value.documentLosses);
     return c.json({ success: true, is_active: false, rooms_left: managed.value.roomsLeft });
   } catch (err) {
@@ -3205,6 +3135,7 @@ agentEmployeeRoutes.post('/:id/channel-events/:eventId/retry', async (c) => {
   if (!updated) {
     return c.json({ error: 'This request cannot be sent again', code: 'INVALID_STATE' }, 409);
   }
+  if (updated.kind === 'message.created') await refreshDeliveryLines(user.org_id, { eventIds: [eventId], retry: true });
   return c.json({ event: updated });
 });
 
@@ -3253,6 +3184,7 @@ agentEmployeeRoutes.post('/:id/channel-events/:eventId/cancel', async (c) => {
   if (!updated) {
     return c.json({ error: 'Delivery state changed before it could be cancelled', code: 'INVALID_STATE' }, 409);
   }
+  if (updated.kind === 'message.created') await refreshDeliveryLines(user.org_id, { eventIds: [eventId] });
   return c.json({ event: updated });
 });
 
