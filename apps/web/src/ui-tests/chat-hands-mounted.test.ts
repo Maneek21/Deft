@@ -691,3 +691,34 @@ for (const [width, height] of [[390, 844], [820, 1180], [1440, 900]] as const) {
     } finally { await close(); }
   });
 }
+
+test('a slow mention cannot replace a newer task dialog and waiting for projects is visible', async () => {
+  const { page, close } = await open({ says: RICH });
+  try {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/native-mentions/resolve', async (route: any) => {
+      await pending;
+      await route.fulfill({ json: { items: [] }, headers: { 'access-control-allow-origin': '*' } });
+    });
+    await page.evaluate((project: unknown) => {
+      const w = window as any, before = w.__deftApiOverride;
+      w.__deftApiOverride = (method: string, url: string, full: string) => url === '/api/projects'
+        ? new Promise(done => { w.showProjects = () => done({ body: [project] }); }) : before(method, url, full);
+    }, PRESS);
+    for (const id of ['m3', 'm4']) {
+      const message = page.locator('[data-message-id="' + id + '"]');
+      await message.hover();
+      await message.getByRole('button', { name: 'Create task' }).click();
+    }
+    await page.waitForFunction(() => !!(window as any).showProjects);
+    await page.getByText('Loading projects…').waitFor();
+    await page.evaluate(() => (window as any).showProjects());
+    const title = page.getByRole('dialog', { name: 'New task' }).getByRole('textbox', { name: 'Task title' });
+    assert.equal(await title.inputValue(), 'Thanks');
+    await title.fill('Keep my words');
+    release();
+    await page.waitForTimeout(300);
+    assert.equal(await title.inputValue({ timeout: 1500 }), 'Keep my words');
+  } finally { await close(); }
+});
