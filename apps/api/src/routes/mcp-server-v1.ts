@@ -1106,14 +1106,15 @@ mcpServerV1Routes.post('/', async (c) => {
         && isAgentToolDisabled(employee.disabled_tools, toolName, TOOL_ALIASES)) {
         throw new McpAuthError(403, 'forbidden', `Tool '${toolName}' is disabled for this agent employee`);
       }
+      const namedEventId = c.req.header(REQUEST_HEADER);
       const runtimeCorrelation = await getActiveAgentChannelRuntimeCorrelation(
         resolved.org_id,
         employee.employee_id,
         canonicalToolName === 'record_progress' && typeof args.task_id === 'string'
           ? args.task_id
           : undefined,
+        canonicalToolName === 'record_progress' ? namedEventId : undefined,
       );
-      const namedEventId = c.req.header(REQUEST_HEADER);
       const isWriteTool = Boolean(WRITE_TOOLS[canonicalToolName]) || APP_WRITING_TOOLS.has(canonicalToolName);
       const requestGuard = await guardStoppedRequestMcpCall({
         orgId: resolved.org_id,
@@ -1142,6 +1143,7 @@ mcpServerV1Routes.post('/', async (c) => {
         scopes: resolved.scopes ?? [],
         named_event_id: namedEventId,
         ...(resolvedChannelEventId ? { channel_event_id: resolvedChannelEventId } : {}),
+        ...(requestGuard.inferred ? { channel_event_inferred: true } : {}),
         ...(resolvedRuntimeRequestKey ? { runtime_request_key: resolvedRuntimeRequestKey } : {}),
       };
       const knownTool = Boolean(ALL_TOOLS[canonicalToolName]);
@@ -1393,6 +1395,7 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
       canonicalToolName === 'record_progress' && typeof args.task_id === 'string'
         ? args.task_id
         : undefined,
+      canonicalToolName === 'record_progress' ? namedEventId : undefined,
     );
     requestGuard = await guardStoppedRequestMcpCall({
       orgId: resolved.org_id,
@@ -1424,6 +1427,7 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
     scopes: resolved.scopes ?? [],
     named_event_id: namedEventId,
     ...(resolvedChannelEventId ? { channel_event_id: resolvedChannelEventId } : {}),
+    ...(requestGuard.inferred ? { channel_event_inferred: true } : {}),
     ...(resolvedRuntimeRequestKey ? { runtime_request_key: resolvedRuntimeRequestKey } : {}),
   };
 

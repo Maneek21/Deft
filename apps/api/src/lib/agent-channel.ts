@@ -92,7 +92,11 @@ export async function getActiveAgentChannelRuntimeCorrelation(
   orgId: string,
   employeeId: string,
   autonomousTaskId?: string,
+  namedEventId?: string,
 ): Promise<{ channel_event_id: string; runtime_request_key: string } | null> {
+  const trimmedNamedId = typeof namedEventId === 'string' && namedEventId.trim()
+    ? namedEventId.trim()
+    : null;
   const projectAccess = await loadEmployeeProjectAccess({
     org_id: orgId,
     employee_id: employeeId,
@@ -131,7 +135,12 @@ export async function getActiveAgentChannelRuntimeCorrelation(
     throw new McpAuthError(403, 'forbidden', 'The active Agent Channel source is no longer accessible');
   }
   const authorizedRows = rows.filter((row) => row.asker_authority);
-  if (rows.length === 1 && authorizedRows.length === 1 && authorizedRows[0]?.runtime_request_key) {
+  if (
+    rows.length === 1
+    && authorizedRows.length === 1
+    && authorizedRows[0]?.runtime_request_key
+    && (!trimmedNamedId || !autonomousTaskId || authorizedRows[0].channel_event_id === trimmedNamedId)
+  ) {
     if (authorizedRows[0].source_kind === 'task') {
       const task = authorizedRows[0].source_id
         ? await loadActiveAgentChannelTask(orgId, authorizedRows[0].source_id)
@@ -145,7 +154,7 @@ export async function getActiveAgentChannelRuntimeCorrelation(
       runtime_request_key: authorizedRows[0].runtime_request_key,
     };
   }
-  if (rows.length > 1 || !autonomousTaskId) return null;
+  if ((rows.length > 1 && !trimmedNamedId) || !autonomousTaskId) return null;
 
   // Drizzle unqualifies columns in single-table projections. Keep this
   // correlation explicit so the inner root cannot shadow the outer event.
@@ -213,9 +222,17 @@ export async function getActiveAgentChannelRuntimeCorrelation(
       askerAuthoritySql(sql`agent_channel_events.id`),
       ...(projectAccess.unrestricted ? [] : [inArray(tasks.project_id, projectAccess.projectIds)]),
     ))
-    .orderBy(desc(agentChannelEvents.acked_at))
-    .limit(2);
-  if (accepted.length !== 1 || !accepted[0]) return null;
+    .orderBy(
+      ...(trimmedNamedId
+        ? [sql`CASE WHEN ${agentChannelEvents.id} = ${trimmedNamedId} THEN 0 ELSE 1 END ASC`]
+        : []),
+      sql`CASE WHEN ${agentChannelEvents.kind} = 'task.assigned' THEN 0 ELSE 1 END ASC`,
+      desc(agentChannelEvents.acked_at),
+      desc(agentChannelEvents.created_at),
+      desc(agentChannelEvents.id),
+    )
+    .limit(1);
+  if (!accepted[0]) return null;
   return {
     channel_event_id: accepted[0].id,
     runtime_request_key: `autonomous:${accepted[0].id}`,

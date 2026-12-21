@@ -26,6 +26,8 @@ export type ToolContext = {
   /** Exact scopes captured from the first-class credential. */
   scopes?: string[];
   channel_event_id?: string;
+  /** True when channel_event_id was inferred from the write target rather than named or bound to an active run. */
+  channel_event_inferred?: boolean;
   runtime_request_key?: string;
   /** Set by the server only. A stopped caller can read its stored answer but cannot start a write. */
   replayOnly?: string;

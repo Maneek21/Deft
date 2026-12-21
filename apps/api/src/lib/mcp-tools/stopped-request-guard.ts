@@ -17,12 +17,15 @@ import {
   askerAuthorityRowSql,
   askingRequestSql,
 } from '../agent-channel-authority.js';
+import { postingOnlyColumnSql } from '../agent-posting-only.js';
 import { ACTIVE_LEASE_EVENT_STATUSES } from '../agent-work-lease.js';
 import { normalizeMcpApprovalAction } from '../mcp-approval-actions.js';
 
 type PlaceRow = {
   id: string;
   event_source_id: string | null;
+  actor_user_id: string | null;
+  created_at: string | Date;
   space_id: string | null;
   is_dm: boolean;
   thread_id: string | null;
@@ -112,30 +115,77 @@ function targetPrefilterSql(targets: WriteTargets, citedMessageId: string | null
   return sql`(${sql.join(clauses, sql` OR `)})`;
 }
 
-async function loadRequestPlaces(
+type CombinedPlaceRow = PlaceRow & {
+  is_stopped: boolean;
+  is_open: boolean;
+};
+
+async function loadStoppedAndOpenPlaces(
   orgId: string,
   employeeId: string,
-  mode: 'stopped' | 'open',
   targets: WriteTargets,
   citedMessageId: string | null,
-): Promise<PlaceRow[]> {
+  hasCorrelatedEvent: boolean,
+): Promise<{ stopped: PlaceRow[]; open: PlaceRow[] }> {
   const prefilter = targetPrefilterSql(targets, citedMessageId);
-  if (!prefilter) return [];
+  if (!prefilter) return { stopped: [], open: [] };
 
-  const candidatePredicate = mode === 'stopped'
-    ? stoppedTakenEventCandidateSql('e')
-    : openEventCandidateSql('e');
-  const authorityPredicate = mode === 'stopped'
-    ? sql`((e.status = 'cancelled' AND e.error = ${ASKER_LOST_ACCESS_REASON}) OR NOT ${askerAuthorityRowSql('e', undefined, 'agent_ctx')})`
-    : agentMayActOnEventRowWithCteSql('e', 'agent_ctx');
-  const cte = agentPolicyCteSql(
-    sql`${orgId}`,
-    sql`${employeeId}`,
-    mode === 'open' ? { requireActiveNotPostingOnly: true } : undefined,
-  );
+  const hasDocTargets = targets.documentIds.size > 0;
+  const docJoin = hasDocTargets
+    ? sql`LEFT JOIN document_comments doc_comment
+        ON doc_comment.org_id = e.org_id
+       AND doc_comment.id = e.source_id
+       AND (e.kind = 'document.commented' OR e.source_kind = 'document_comment')`
+    : sql``;
+  const docIdSelect = hasDocTargets ? sql`doc_comment.document_id` : sql`NULL::text`;
 
-  const result = await db.execute<PlaceRow>(sql`
+  // Fast pre-check avoids planning the full authority/policy CTEs when the
+  // employee has no stopped or open candidate events touching the write target.
+  const probeResult = await db.execute<{ has_stopped: boolean; has_open: boolean }>(sql`
+    SELECT
+      EXISTS (
+        SELECT 1
+        FROM agent_channel_events e
+        ${docJoin}
+        WHERE e.org_id = ${orgId}
+          AND e.agent_employee_id = ${employeeId}
+          AND ${stoppedTakenEventCandidateSql('e')}
+          AND ${prefilter}
+      ) AS has_stopped,
+      EXISTS (
+        SELECT 1
+        FROM agent_channel_events e
+        ${docJoin}
+        WHERE e.org_id = ${orgId}
+          AND e.agent_employee_id = ${employeeId}
+          AND ${openEventCandidateSql('e')}
+          AND ${prefilter}
+      ) AS has_open
+  `);
+  const probe = probeResult.rows?.[0];
+  const wantStopped = Boolean(probe?.has_stopped);
+  const wantOpen = Boolean(probe?.has_open) && (wantStopped || !hasCorrelatedEvent);
+  if (!wantStopped && !wantOpen) return { stopped: [], open: [] };
+
+  const candidateUnion = wantStopped && wantOpen
+    ? sql`(${stoppedTakenEventCandidateSql('e')} OR ${openEventCandidateSql('e')})`
+    : wantStopped
+      ? stoppedTakenEventCandidateSql('e')
+      : openEventCandidateSql('e');
+  const cte = agentPolicyCteSql(sql`${orgId}`, sql`${employeeId}`);
+
+  const result = await db.execute<CombinedPlaceRow>(sql`
     WITH agent_ctx AS MATERIALIZED (${cte}),
+    agent_open_ok AS MATERIALIZED (
+      SELECT EXISTS (
+        SELECT 1 FROM agent_employees ae
+        WHERE ae.id = ${employeeId}
+          AND ae.org_id = ${orgId}
+          AND ae.is_active = true
+          AND ae.is_deleted = false
+          AND NOT ${postingOnlyColumnSql(sql`ae.disabled_tools`)}
+      ) AS ok
+    ),
     candidates AS MATERIALIZED (
       SELECT
         e.id,
@@ -146,36 +196,44 @@ async function loadRequestPlaces(
         e.source_id,
         e.space_id,
         e.actor_user_id,
+        e.created_at,
         e.status,
         e.error,
         e.payload,
-        doc_comment.document_id AS direct_doc_id
+        ${wantStopped ? stoppedTakenEventCandidateSql('e') : sql`false`} AS is_stopped_candidate,
+        ${wantOpen ? openEventCandidateSql('e') : sql`false`} AS is_open_candidate,
+        ${docIdSelect} AS direct_doc_id
       FROM agent_channel_events e
       JOIN agent_ctx
         ON agent_ctx.id = e.agent_employee_id
        AND agent_ctx.org_id = e.org_id
-      LEFT JOIN document_comments doc_comment
-        ON doc_comment.org_id = e.org_id
-       AND doc_comment.id = e.source_id
-       AND (e.kind = 'document.commented' OR e.source_kind = 'document_comment')
+      ${docJoin}
       WHERE e.org_id = ${orgId}
         AND e.agent_employee_id = ${employeeId}
-        AND ${candidatePredicate}
+        AND ${candidateUnion}
         AND ${prefilter}
     ),
     matched AS (
-      SELECT e.*
+      SELECT
+        e.*,
+        (${wantStopped
+          ? sql`e.is_stopped_candidate AND ((e.status = 'cancelled' AND e.error = ${ASKER_LOST_ACCESS_REASON}) OR NOT ${askerAuthorityRowSql('e', undefined, 'agent_ctx')})`
+          : sql`false`}) AS is_stopped,
+        (${wantOpen
+          ? sql`e.is_open_candidate AND (SELECT ok FROM agent_open_ok) AND ${agentMayActOnEventRowWithCteSql('e', 'agent_ctx')}`
+          : sql`false`}) AS is_open
       FROM candidates e
       JOIN agent_ctx
         ON agent_ctx.id = e.agent_employee_id
        AND agent_ctx.org_id = e.org_id
-      WHERE ${authorityPredicate}
     )
     SELECT
       e.id,
       e.source_id AS event_source_id,
+      CASE WHEN e.kind = 'approval.resolved' THEN root.actor_user_id ELSE e.actor_user_id END AS actor_user_id,
+      e.created_at,
       resolved_space.space_id,
-      COALESCE(sp.type IN ('dm', 'group_dm', 'agent_conversation'), false) AS is_dm,
+      COALESCE(sp.type IN ('dm', 'agent_conversation'), false) AS is_dm,
       CASE
         WHEN (CASE WHEN e.kind = 'approval.resolved' THEN root.kind ELSE e.kind END) = 'message.created'
           OR (e.kind <> 'approval.resolved' AND e.source_kind = 'message')
@@ -194,10 +252,12 @@ async function loadRequestPlaces(
         root_doc_comment.document_id,
         e.direct_doc_id,
         NULLIF(btrim(e.payload->>'document_id'), '')
-      ) AS document_id
+      ) AS document_id,
+      e.is_stopped,
+      e.is_open
     FROM matched e
     LEFT JOIN LATERAL (
-      SELECT r.kind, r.source_id, r.space_id
+      SELECT r.kind, r.source_id, r.space_id, r.actor_user_id
       FROM (SELECT 1 WHERE e.kind = 'approval.resolved') gate
       CROSS JOIN LATERAL ${askingRequestSql(sql`e.id`)} r
     ) root ON true
@@ -223,8 +283,14 @@ async function loadRequestPlaces(
     LEFT JOIN spaces sp
       ON sp.id = resolved_space.space_id
      AND sp.org_id = e.org_id
+    WHERE e.is_stopped OR e.is_open
+    ORDER BY e.created_at DESC, e.id DESC
   `);
-  return result.rows;
+  const rows = result.rows ?? [];
+  return {
+    stopped: rows.filter((row) => row.is_stopped),
+    open: rows.filter((row) => row.is_open),
+  };
 }
 
 async function findExistingDmSpaceId(orgId: string, employeeId: string, otherUserId: string): Promise<string | null> {
@@ -270,16 +336,16 @@ function collectRawTargets(
   if (directMessageId) out.threadMessageIds.add(directMessageId);
 
   if (toolName === 'send_message' || toolName === 'document_send') {
-    const spaceId = nonEmptyString(target?.space_id) ?? (target ? null : nonEmptyString(args.space_id));
-    const threadId = nonEmptyString(target?.thread_id) ?? (target ? null : nonEmptyString(args.thread_id));
-    const userId = nonEmptyString(target?.user_id) ?? (target ? null : nonEmptyString(args.user_id));
-    if (threadId) {
-      out.threadMessageIds.add(threadId);
-      if (spaceId) out.threadSpaceFallbacks.set(threadId, spaceId);
-    } else if (spaceId) {
-      out.spaceIds.add(spaceId);
+    // Collect every named place so multi-target payloads cannot slip past a
+    // blocked room, thread, or DM (send_message also refuses >1 place).
+    for (const source of target ? [target, args] : [args]) {
+      const spaceId = nonEmptyString(source.space_id);
+      const threadId = nonEmptyString(source.thread_id);
+      const userId = nonEmptyString(source.user_id);
+      if (spaceId) out.spaceIds.add(spaceId);
+      if (threadId) out.threadMessageIds.add(threadId);
+      if (userId) out.dmUserIds.add(userId);
     }
-    if (userId) out.dmUserIds.add(userId);
   } else if (toolName === 'message_post') {
     const spaceId = nonEmptyString(args.space_id);
     const parentId = nonEmptyString(args.parent_id);
@@ -431,6 +497,21 @@ function isWriteBlockedByStoppedRequests(
   return false;
 }
 
+function pickUniqueOrSameAskerNewest(rows: readonly PlaceRow[]): string | undefined {
+  if (rows.length === 0) return undefined;
+  if (rows.length === 1) return rows[0]!.id;
+  const asker = nonEmptyString(rows[0]!.actor_user_id);
+  if (!asker) return undefined;
+  if (!rows.every((row) => nonEmptyString(row.actor_user_id) === asker)) return undefined;
+  const newest = [...rows].sort((a, b) => {
+    const ta = new Date(a.created_at).getTime();
+    const tb = new Date(b.created_at).getTime();
+    if (tb !== ta) return tb - ta;
+    return b.id.localeCompare(a.id);
+  })[0];
+  return newest?.id;
+}
+
 function resolveImplicitChannelEventId(
   open: readonly PlaceRow[],
   citedMessageId: string | null,
@@ -439,8 +520,7 @@ function resolveImplicitChannelEventId(
   if (open.length === 0) return undefined;
   if (citedMessageId) {
     const matches = open.filter((row) => row.event_source_id === citedMessageId);
-    if (matches.length === 1) return matches[0]!.id;
-    if (matches.length > 1) return undefined;
+    if (matches.length > 0) return pickUniqueOrSameAskerNewest(matches);
   }
   const matched = open.filter((row) =>
     targets.chats.some((chat) =>
@@ -452,7 +532,7 @@ function resolveImplicitChannelEventId(
     || (row.task_id !== null && targets.taskIds.has(row.task_id))
     || (row.document_id !== null && targets.documentIds.has(row.document_id)),
   );
-  return matched.length === 1 ? matched[0]!.id : undefined;
+  return pickUniqueOrSameAskerNewest(matched);
 }
 
 /**
@@ -480,7 +560,7 @@ export async function guardStoppedRequestMcpCall(params: {
   namedEventId?: string;
   correlatedEventId?: string;
   correlatedRuntimeRequestKey?: string;
-}): Promise<{ channelEventId?: string; runtimeRequestKey?: string; explicitlyNamed?: boolean }> {
+}): Promise<{ channelEventId?: string; runtimeRequestKey?: string; explicitlyNamed?: boolean; inferred?: boolean }> {
   const namedId = nonEmptyString(params.namedEventId);
   if (namedId) {
     const [named] = await db
@@ -546,11 +626,13 @@ export async function guardStoppedRequestMcpCall(params: {
       : {};
   }
 
-  const stopped = await loadRequestPlaces(params.orgId, params.employeeId, 'stopped', targets, citedMessageId);
-  const needOpen = stopped.length > 0 || !params.correlatedEventId;
-  const open = needOpen
-    ? await loadRequestPlaces(params.orgId, params.employeeId, 'open', targets, citedMessageId)
-    : [];
+  const { stopped, open } = await loadStoppedAndOpenPlaces(
+    params.orgId,
+    params.employeeId,
+    targets,
+    citedMessageId,
+    Boolean(params.correlatedEventId),
+  );
 
   if (stopped.length > 0 && hasAnyTarget(targets) && isWriteBlockedByStoppedRequests(targets, stopped, open)) {
     throw new McpAuthError(403, 'forbidden', 'A recent request in this place was stopped because access changed');
@@ -564,5 +646,5 @@ export async function guardStoppedRequestMcpCall(params: {
   }
 
   const implicitEventId = resolveImplicitChannelEventId(open, citedMessageId, targets);
-  return implicitEventId ? { channelEventId: implicitEventId } : {};
+  return implicitEventId ? { channelEventId: implicitEventId, inferred: true } : {};
 }

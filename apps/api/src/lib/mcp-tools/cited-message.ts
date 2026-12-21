@@ -7,11 +7,15 @@ import type { ToolContext } from './types.js';
 export const CITED_MESSAGE_MISMATCH_ERROR = 'cited message is not the delivery being handled';
 export const CITED_MESSAGE_UNAVAILABLE_ERROR = 'source message is unavailable';
 
-/** The message whose delivery the call handles, or null: it handles none, or one that is not a message. */
+/**
+ * The message whose delivery the call explicitly handles (a named request or
+ * active supervised run), or null when it handles none, handles a non-message
+ * delivery, or only inferred channel_event_id from the target place.
+ */
 async function deliveredMessageId(
-  ctx: Pick<ToolContext, 'org_id' | 'employee_id' | 'channel_event_id'>,
+  ctx: Pick<ToolContext, 'org_id' | 'employee_id' | 'channel_event_id' | 'channel_event_inferred'>,
 ): Promise<{ id: string | null } | null> {
-  if (!ctx.channel_event_id) return null;
+  if (!ctx.channel_event_id || ctx.channel_event_inferred) return null;
   const [delivery] = await db
     .select({ kind: agentChannelEvents.kind, source_kind: agentChannelEvents.source_kind, source_id: agentChannelEvents.source_id })
     .from(agentChannelEvents)
@@ -31,7 +35,7 @@ async function deliveredMessageId(
  * or a delivery that is not a message, may cite any message it can read.
  */
 export async function citedMessageRefusal(
-  ctx: Pick<ToolContext, 'org_id' | 'employee_id' | 'channel_event_id'>,
+  ctx: Pick<ToolContext, 'org_id' | 'employee_id' | 'channel_event_id' | 'channel_event_inferred'>,
   messageId: string,
 ): Promise<string | null> {
   const delivered = await deliveredMessageId(ctx);
@@ -69,7 +73,7 @@ export async function employeeCanReadCitedMessage(
  * an action that runs by itself be kept with the message.
  */
 export async function verifiedCitedMessage(
-  ctx: Pick<ToolContext, 'org_id' | 'employee_id' | 'channel_event_id'>,
+  ctx: Pick<ToolContext, 'org_id' | 'employee_id' | 'channel_event_id' | 'channel_event_inferred'>,
   value: unknown,
 ): Promise<{ messageId: string | null; deliveredId: string | null } | { refusal: string }> {
   if (value === undefined || value === null || (typeof value === 'string' && !value.trim())) {
