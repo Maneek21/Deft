@@ -162,9 +162,9 @@ test('calls refused at the same moment tell each admin once, whatever tool asked
 test('when a guest cannot see the agent only the asker gets the delivery notice', async () => {
   const io = setupSocket(createServer());
   const delivered: { target: string; id: string; link: string }[] = [];
-  const stub = mock.method(io, 'to', (target: string) => ({
+  const stub = mock.method(io, 'to', (target: string | string[]) => ({
     emit: (event: string, row: { id: string; link: string }) => {
-      if (event === 'notification:new') delivered.push({ target, id: row.id, link: row.link });
+      if (event === 'notification:new') delivered.push({ target: String(target), id: row.id, link: row.link });
     },
   }) as never);
   await db.execute(sql`UPDATE spaces SET type='public' WHERE id=${room}`);
@@ -186,7 +186,17 @@ test('when a guest cannot see the agent only the asker gets the delivery notice'
     assert.deepEqual(personal.map((row) => row.link).sort(), [limited, stopped].map((id) => `/chat?space=${room}&message=${id}`).sort());
     const sentToAsker = () => delivered.filter(({ target }) => target === `org-user:${org}:${member}`);
     assert.deepEqual(sentToAsker().map((row) => row.id).sort(), personal.map((row) => row.id).sort());
+    assert.deepEqual(sentToAsker().map((row) => row.link).sort(), personal.map((row) => row.link).sort());
 
+    await setAgent({ unhealthy: false, daily_action_count: 0, last_mcp_call_at: new Date() });
+    const healthy = await say('@robin another name');
+    await mention(healthy);
+    assert.deepEqual(await notes(), [], 'the healthy agent is hidden too');
+    const [notice] = await db.select().from(notifications).where(and(
+      eq(notifications.org_id, org), eq(notifications.user_id, member), eq(notifications.link, `/chat?space=${room}&message=${healthy}`),
+    ));
+    assert.match(notice?.body ?? '', /^(Sent to|Queued for) Robin\./);
+    assert.equal(sentToAsker().filter((row) => row.id === notice!.id).length, 1);
     assert.equal((await db.select().from(notifications).where(and(eq(notifications.org_id, org), eq(notifications.user_id, admin)))).length, 0);
   } finally {
     stub.mock.restore();

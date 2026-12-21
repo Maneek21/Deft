@@ -78,7 +78,31 @@ export async function tellAskerOfDailyLimit(asked: AgentQuestion): Promise<void>
   return tellAsker(asked, 'daily-limit');
 }
 
-/** A room note names an agent only when every reader can see it. Otherwise tell just the asker. */
+/** A delivery note names an agent only when every reader can see it. Otherwise tell just the asker. */
+async function notifyPrivatelyIfHidden(
+  asked: AgentQuestion,
+  message: { asker: string; agent: string; agentUser: string },
+  id: string,
+  line: (name: string | null) => string,
+): Promise<boolean> {
+  const { deftyConversationAudience, peopleVisibleToAudience } = await import('../../lib/defty-audience.js');
+  const audience = await deftyConversationAudience(asked.orgId, asked.spaceId, message.asker);
+  // Even a room whose sole reader is the asker needs the guest visibility check.
+  const inRoom = (await peopleVisibleToAudience({ ...audience, shared: true }, [message.agentUser])).has(message.agentUser);
+  if (inRoom) return false;
+  const { peopleViewer, canSeePerson, visiblePersonIds } = await import('../../lib/people-visibility.js');
+  const visible = await visiblePersonIds(await peopleViewer(asked.orgId, message.asker));
+  const [notice] = await db.insert(notifications).values({
+    id: createHash('sha256').update(id).digest('hex'), org_id: asked.orgId,
+    user_id: message.asker, type: 'system', title: 'Your message',
+    body: line(canSeePerson(visible, message.agentUser) ? message.agent : null),
+    link: `/chat?space=${encodeURIComponent(asked.spaceId)}&message=${encodeURIComponent(asked.messageId)}`,
+    metadata: { subtype: 'agent_message_waiting' },
+  }).onConflictDoNothing().returning();
+  if (notice) emitToUser(asked.orgId, message.asker, 'notification:new', notice);
+  return true;
+}
+
 async function tellAsker(asked: AgentQuestion, reason: 'daily-limit' | 'stopped'): Promise<void> {
   const [message] = await db.select({
     parent_id: messages.parent_id, asker: messages.user_id, agent: agentEmployees.name, agentUser: agentEmployees.user_id,
@@ -93,10 +117,6 @@ async function tellAsker(asked: AgentQuestion, reason: 'daily-limit' | 'stopped'
     ))
     .limit(1);
   if (!message) return;
-  const { deftyConversationAudience, peopleVisibleToAudience } = await import('../../lib/defty-audience.js');
-  const audience = await deftyConversationAudience(asked.orgId, asked.spaceId, message.asker);
-  // Even a room whose sole reader is the asker needs the guest visibility check.
-  const inRoom = (await peopleVisibleToAudience({ ...audience, shared: true }, [message.agentUser])).has(message.agentUser);
   const id = `agent-${reason}:${asked.messageId}:${asked.employeeId}`;
   let ownerOnly = false;
   if (reason === 'stopped') {
@@ -106,19 +126,7 @@ async function tellAsker(asked: AgentQuestion, reason: 'daily-limit' | 'stopped'
   const restartBy = ownerOnly ? 'the workspace owner' : 'an owner or admin';
   const line = (name: string) => reason === 'daily-limit' ? dailyLimitLine(name)
     : `${name} was stopped and will not answer until ${restartBy} restarts it.`;
-  if (!inRoom) {
-    const { peopleViewer, canSeePerson, visiblePersonIds } = await import('../../lib/people-visibility.js');
-    const visible = await visiblePersonIds(await peopleViewer(asked.orgId, message.asker));
-    const [notice] = await db.insert(notifications).values({
-      id: createHash('sha256').update(id).digest('hex'), org_id: asked.orgId,
-      user_id: message.asker, type: 'system', title: 'Your message',
-      body: line(canSeePerson(visible, message.agentUser) ? message.agent : 'This agent'),
-      link: `/chat?space=${encodeURIComponent(asked.spaceId)}&message=${encodeURIComponent(asked.messageId)}`,
-      metadata: { subtype: 'agent_message_waiting' },
-    }).onConflictDoNothing().returning();
-    if (notice) emitToUser(asked.orgId, message.asker, 'notification:new', notice);
-    return;
-  }
+  if (await notifyPrivatelyIfHidden(asked, message, id, (name) => line(name ?? 'This agent'))) return;
   const [note] = await db.insert(messages).values({
     id,
     org_id: asked.orgId,
@@ -299,8 +307,6 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
       return;
     }
 
-    const io = getIO();
-    const deftyUserId = await ensureDeftyMembership(orgId);
     const [connection] = await db
       .select({
         id: agentChannelConnections.id,
@@ -313,7 +319,9 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
         eq(agentChannelConnections.agent_employee_id, employeeId),
       ))
       .limit(1);
-    const delivery = describeAgentDelivery(employee.name, connection ?? null, Date.now(), employee.last_mcp_call_at);
+    const now = Date.now();
+    const deliveryFor = (name: string) => describeAgentDelivery(name, connection ?? null, now, employee.last_mcp_call_at);
+    const delivery = deliveryFor(employee.name);
 
     if (delivery.state === 'queued') {
       if (connection?.status === 'connected' && connection.id && connection.last_seen_at) {
@@ -333,6 +341,15 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
       }
     }
 
+    if (await notifyPrivatelyIfHidden(
+      { orgId, employeeId, spaceId, messageId },
+      { asker: triggerMsg.user_id, agent: employee.name, agentUser: employee.user_id },
+      `agent-delivery:${messageId}:${employeeId}`,
+      (name) => deliveryFor(name ?? 'this agent').content,
+    )) return;
+
+    const io = getIO();
+    const deftyUserId = await ensureDeftyMembership(orgId);
     const [sysMsg] = await db
       .insert(messages)
       .values({
