@@ -1081,7 +1081,7 @@ describe('repeat task assignment vs job retry', () => {
         visibleTaskCondition: () => orm.sql.raw('true'),
         currentAgentChannelEventAuthoritySql: () => orm.sql.raw('true'),
         isTaskCommentTooLong: () => false, TASK_COMMENT_TOO_LONG_ERROR: 'too long',
-        parseDueDate: () => null,
+        parseDueDate: () => null, ...proposalBasis,
       }, 'executeTaskUpdate');
       await emp(
         { caller_employee_slug: 'planner', task_id: TASK_ID, patch: { assignee_id: null } },
