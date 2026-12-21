@@ -41,7 +41,7 @@ function describeOwnAgent(input: RecoveryInput, name: string, now: Date): AgentR
   const program = input.runtimeKind === 'claude_code' ? 'Claude Code' : 'Codex';
   const note = (state: AgentRuntimeRecovery['state'], title: string, detail: string): AgentRuntimeRecovery =>
     ({ state, title, detail, action: 'none' });
-  if (input.viewerNote) return note('restricted', `${name} has limited access`, input.viewerNote);
+  if (input.viewerNote) return note('restricted', `Access to ${name}`, input.viewerNote);
   if (input.postingOnly) return note('posting_only', `${name} only posts messages.`, 'It does not answer questions.');
   if (input.dailyLimitReached || input.overBudget) {
     const reset = input.nextReset && input.nextReset > now
