@@ -85,12 +85,16 @@ const aside = `aside${run}`;
 /** Lookups that can't be held to a guest. */
 const REFUSED = ['team_list', 'team_get', 'team_context', 'team_workload', 'events_query', 'module_list', 'mention_attention_list', 'capability_list'];
 
-/** Every lookup shows the visible twin and, only when `hidden`, the other one. */
+/** Guests see no teams. Other lookups show the visible twin and, only when `hidden`, the other one. */
 async function assertReads(label: string, hidden: boolean, over: EntryPoint = 'rpc', headers: Record<string, string> = {}) {
   for (const [name, args, kinds] of LOOKUPS) {
     const answer = await call(name, args, over, headers);
     assert.equal(answer.isError, false, `${label}: ${name} ${answer.text}`);
     for (const kind of kinds) {
+      if (!hidden && kind === 'team') {
+        assert.ok(!answer.text.includes(marker(kind, 'visible')), `${label}: a guest sees no teams`);
+        continue;
+      }
       assert.ok(answer.text.includes(marker(kind, 'visible')), `${label}: ${name} shows the visible ${kind}`);
       assert.equal(answer.text.includes(marker(kind, 'hidden')), hidden, `${label}: ${name} ${hidden ? 'shows' : 'leaves out'} the hidden ${kind}`);
     }
@@ -122,12 +126,12 @@ async function say(spaceId: string, userId: string, content: string, id = random
   return id;
 }
 
-type Request = { room?: string; task?: string; kind?: string; key?: boolean; state?: 'claimed' | 'accepted' | 'expired'; payload?: object };
+type Request = { room?: string; sourceMessage?: string; task?: string; kind?: string; key?: boolean; state?: 'claimed' | 'accepted' | 'expired'; payload?: object };
 /** A request being worked on now, as the channel or a polling agent holds it. */
-async function request({ room, task, kind, key = false, state = 'claimed', payload = {} }: Request): Promise<string> {
+async function request({ room, sourceMessage, task, kind, key = false, state = 'claimed', payload = {} }: Request): Promise<string> {
   const id = randomUUID();
   const asker = room === samDm ? sam : (task || room ? maya : null);
-  const source = task ?? (room ? await say(room, asker ?? maya, 'a question') : null);
+  const source = task ?? sourceMessage ?? (room ? await say(room, asker ?? maya, 'a question') : null);
   const claimed = state !== 'accepted';
   await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, payload, idempotency_key,
       status, claim_owner, claim_token, claimed_at, lease_expires_at, delivered_at, acked_at)
@@ -598,6 +602,20 @@ test('a work item cannot authorize a document edit outside the room', options, a
   assert.ok((await call('work_item_close', { work_item_id: workItem })).isError);
 });
 
+test('send_message explains the accepted target shapes for malformed destinations', options, async () => {
+  await fresh();
+  const expected = 'send_message: target must be an object like { space_id }, { thread_id }, or { user_id }';
+  for (const target of ['a room', null, [], {}]) {
+    for (const destination of [{ space_id: openRoom }, {}]) {
+      const reply = await call('send_message', { target, ...destination, content: 'Hello' });
+      assert.ok(reply.isError, 'an invalid target cannot fall back to a top-level destination');
+      assert.equal(reply.text, expected);
+    }
+  }
+  const flat = await call('send_message', { space_id: openRoom, content: 'Hello' });
+  assert.equal(flat.isError, false, flat.text);
+});
+
 test('a message can go to another room every reader knows or be sent from the owner DM', options, async () => {
   await fresh();
   await request({ room: guestRoom });
@@ -1054,26 +1072,45 @@ test('document send retries follow the current conversation and its readable sou
   const original = JSON.parse(first.text);
   assert.equal(original.preview.idempotency_key, key);
   assert.equal(JSON.parse((await send(source)).text).action_id, original.action_id);
-  const owner = await request({ room: ownerDm });
-  const guest = await request({ room: guestRoom });
+  const owner = await request({ room: ownerDm, sourceMessage: source });
+  const guestSource = await say(guestRoom, maya, 'Write the report');
+  const guest = await request({ room: guestRoom, sourceMessage: guestSource });
   const privateSend = await send(source, owner);
   assert.equal(privateSend.isError, false, privateSend.text);
-  const shared = await send(record.visible.message, guest);
+  const shared = await send(guestSource, guest);
   assert.equal(shared.isError, false, shared.text);
   assert.notEqual(JSON.parse(privateSend.text).action_id, original.action_id);
   assert.notEqual(JSON.parse(privateSend.text).action_id, JSON.parse(shared.text).action_id);
-  const replay = JSON.parse((await send(record.visible.message, guest)).text);
+  const replay = JSON.parse((await send(guestSource, guest)).text);
   assert.equal(replay.action_id, JSON.parse(shared.text).action_id);
   assert.equal(replay.idempotent, true);
   assert.equal(replay.preview.idempotency_key, key);
+  const mismatch = await send(await say(ownerDm, maya, 'Another question'), owner);
+  assert.ok(mismatch.isError);
+  assert.equal(mismatch.text, 'document_send: cited message is not the delivery being handled');
   assert.ok((await send(source, guest)).isError);
 });
 
-test('guest app discovery explains the guest restriction', options, async () => {
+test('guest app discovery explains the guest restriction and team discovery follows the same rule', options, async t => {
   await fresh();
-  await request({ room: guestRoom });
-  const reply = await call('platform_context');
-  assert.equal(JSON.parse(reply.text).module_discovery.message, 'Not available in a conversation with a guest.');
+  const { teams } = await import('@deft/db/schema');
+  const select = t.mock.method(db, 'select');
+  const readTeams = () => select.mock.calls.some(({ arguments: [fields] }) => fields?.id === teams.id);
+  const { REQUEST_HEADER } = await import('../src/lib/mcp-tools/room-reads.js');
+  const context = async (room: string) => {
+    const event = await request({ room });
+    const reply = await call('platform_context', {}, 'rpc', { [REQUEST_HEADER]: event });
+    assert.equal(reply.isError, false, reply.text);
+    return JSON.parse(reply.text);
+  };
+  const members = await context(publicRoom);
+  assert.deepEqual(members.teams.map((team: { id: string }) => team.id), [record.visible.team]);
+  assert.ok(readTeams(), 'the member request reads the teams');
+  select.mock.resetCalls();
+  const guest = await context(guestRoom);
+  assert.equal(guest.module_discovery.message, 'Not available in a conversation with a guest.');
+  assert.deepEqual(guest.teams, []);
+  assert.equal(readTeams(), false, 'the guest request skips the team query');
 });
 
 test('unnamed note retries match the same readers only, in either request order', options, async () => {
