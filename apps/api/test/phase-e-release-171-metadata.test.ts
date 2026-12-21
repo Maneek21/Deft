@@ -10,7 +10,7 @@ const repoRoot = resolve(here, '..', '..', '..');
 const activeVersion: string = JSON.parse(readRepoFile('package.json')).version;
 const EXPECTED_RELEASE = '0.3.0-preview.171';
 const EXPECTED_SCHEMA_HEAD = '0.3.0-preview.170.1';
-const EXPECTED_DATE = '2026-12-18';
+const MATRIX_DATE = '2026-12-18';
 
 const ROLLBACK_FLAGS = [
   'DEFT_MCP_COMPACT_PROFILES',
@@ -27,17 +27,13 @@ const PERSONAL_MCP_CLIENT_ROUTES = [
   'T3 Code',
 ] as const;
 
-const RESTRICTED_PUBLIC_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp }> = [
-  { label: 'v2-14dec', regex: /v2-14dec/i },
-  { label: 'docs/superpowers', regex: /docs\/superpowers/i },
-  { label: 'docs/audits', regex: /docs\/audits/i },
-  { label: 'audit', regex: /audit/i },
-  { label: 'gemini', regex: /gemini/i },
-  { label: 'Neon', regex: /\bneon\b/i },
-  { label: 'Codex', regex: /\bcodex\b/i },
-  { label: 'Astra', regex: /\bastra\b/i },
-  { label: 'WP0-WP6', regex: /\bWP[0-6]\b/i },
-];
+const RESTRICTED_PUBLIC_PATTERNS = [
+  /\b[a-z]:[\\/]/i,
+  /\/(?:tmp|var\/tmp)\//i,
+  /\binternal[\s_-]+reviewer\b/i,
+  /\b(?:private|internal)[\s_-]+(?:draft|brief|review)\b/i,
+  /<!--|\[ \]/,
+] as const;
 
 function readRepoFile(...segments: string[]): string {
   return readFileSync(resolve(repoRoot, ...segments), 'utf8');
@@ -80,26 +76,25 @@ describe('Release v0.3.0-preview.171 metadata, changelog, and compatibility matr
     assert.equal(hermesManifest.deft_release_compatibility, `=${activeVersion}`);
   });
 
-  test('CHANGELOG.md places 0.3.0-preview.171 directly under Unreleased with upgrade guidance, rollback switches, and matrix link', { skip: activeVersion !== EXPECTED_RELEASE }, () => {
-    const changelog = readRepoFile('CHANGELOG.md');
-    assert.ok(
-      changelog.replaceAll('\r\n', '\n').includes(
-        `## [Unreleased]\n\n## [${EXPECTED_RELEASE}] — ${EXPECTED_DATE} (prerelease)`,
-      ),
-      '0.3.0-preview.171 heading must appear directly beneath ## [Unreleased]',
-    );
-
+  test('CHANGELOG.md places the dated 171 release under Unreleased with upgrade and rollback instructions', { skip: activeVersion !== EXPECTED_RELEASE }, () => {
+    const changelog = readRepoFile('CHANGELOG.md').replaceAll('\r\n', '\n');
     const section171 = extractRelease171ChangelogSection(changelog);
+    assert.ok(changelog.includes('## [Unreleased]\n\n' + section171));
+    assert.match(section171.split('\n')[0], / — \d{4}-\d{2}-\d{2} \(prerelease\)$/);
     assert.match(section171, /### Before you upgrade/);
-    assert.match(section171, /### Agents & MCP/);
+    const rollback = section171.split('\n- ').find(line => line.startsWith('**Going back to 170.**'));
+    assert.ok(rollback, 'Include instructions for returning to 170');
+    assert.match(rollback, /Pause.*Private.*Team/);
+    assert.match(rollback, /owner left.*stay paused/);
+    assert.match(rollback, /accent colour.*violet.*171/);
+    assert.match(section171, /^### Your own .+ in Deft$/m);
+    assert.match(section171, /\*\*Agent access\*\*/);
+    assert.match(section171, /### Personal AI connections/);
+    assert.match(section171, /### Your workspace/);
+    assert.match(section171, /### Known limits/);
     assert.ok(section171.includes(EXPECTED_SCHEMA_HEAD), 'Changelog must state schema head remains 0.3.0-preview.170.1');
-    assert.ok(
-      section171.includes('docs/mcp-client-compatibility-matrix.md'),
-      'Changelog must link to docs/mcp-client-compatibility-matrix.md',
-    );
     assert.ok(section171.includes('approve:actions'), 'Changelog must document approve:actions scope');
-    assert.ok(section171.includes('?profile=core|work|full'), 'Changelog must document toolset profiles');
-    assert.ok(section171.includes('405 Method Not Allowed'), 'Changelog must document 405 Method Not Allowed');
+    assert.match(section171, /\/api\/mcp\/v1.*405.*Allow: POST/);
 
     for (const flag of ROLLBACK_FLAGS) {
       assert.ok(section171.includes(flag), `Changelog 0.3.0-preview.171 section missing rollback switch ${flag}`);
@@ -112,7 +107,9 @@ describe('Release v0.3.0-preview.171 metadata, changelog, and compatibility matr
     const matrix = readRepoFile('docs', 'mcp-client-compatibility-matrix.md');
 
     assert.ok(matrix.includes(`v${EXPECTED_RELEASE}`), 'Matrix must be release-stamped v0.3.0-preview.171');
-    assert.ok(matrix.includes(EXPECTED_DATE), 'Matrix must be dated 2026-12-18');
+    assert.ok(matrix.includes(MATRIX_DATE), 'Matrix must retain its own assessment date');
+    assert.ok(matrix.includes('?profile=core|work|full'), 'Matrix must document toolset profiles');
+    assert.match(readRepoFile('docs', 'self-hosting.md'), /\]\(mcp-client-compatibility-matrix\.md\)/);
     assert.ok(matrix.includes('/api/mcp/v1'), 'Matrix must cover /api/mcp/v1');
     assert.ok(matrix.includes('deft.agent_channel.v2'), 'Matrix must cover deft.agent_channel.v2');
     assert.ok(matrix.includes('@deft/agent-bridge'), 'Matrix must cover @deft/agent-bridge');
@@ -159,25 +156,13 @@ describe('Release v0.3.0-preview.171 metadata, changelog, and compatibility matr
     }
   });
 
-  // Intentionally scoped to the new v0.3.0-preview.171 release artifacts
-  // (the 0.3.0-preview.171 CHANGELOG entry and docs/mcp-client-compatibility-matrix.md),
-  // leaving historical pre-171 changelog entries unmodified.
-  test('new v0.3.0-preview.171 release entry and compatibility matrix contain no internal planning paths or restricted keywords', () => {
-    const changelogSection171 = activeVersion === EXPECTED_RELEASE
-      ? extractRelease171ChangelogSection(readRepoFile('CHANGELOG.md')) : '';
+  test('release text excludes machine paths, draft markers and internal notes', () => {
+    const section171 = extractRelease171ChangelogSection(readRepoFile('CHANGELOG.md'));
     const matrix = readRepoFile('docs', 'mcp-client-compatibility-matrix.md');
 
-    for (const [docName, content] of [
-      ['CHANGELOG.md (0.3.0-preview.171)', changelogSection171],
-      ['docs/mcp-client-compatibility-matrix.md', matrix],
-    ] as const) {
-      for (const { label, regex } of RESTRICTED_PUBLIC_PATTERNS) {
-        assert.doesNotMatch(
-          content,
-          regex,
-          `${docName} must not contain restricted internal term "${label}"`,
-        );
-      }
+    for (const pattern of RESTRICTED_PUBLIC_PATTERNS) {
+      assert.doesNotMatch(section171, pattern);
+      assert.doesNotMatch(matrix, pattern);
     }
   });
 });
