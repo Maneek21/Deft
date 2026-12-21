@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 export function authorKitReleaseMetadata({archive,filename,version,host_release,source_commit}) {
   if (!/^0\.1\.0-alpha\.[1-9][0-9]*$/u.test(version)
     || filename !== `deft-app-kit-${version}.tgz`
-    || !/^0\.3\.0-preview\.[1-9][0-9]*$/u.test(host_release)
+    || !/^0\.3\.0-preview\.[1-9][0-9]*(?:\.[1-9][0-9]*)?$/u.test(host_release)
     || !/^[a-f0-9]{40}$/u.test(source_commit) || !Buffer.isBuffer(archive) || archive.length === 0) {
     throw Error('AUTHOR_KIT_RELEASE_IDENTITY_INVALID');
   }

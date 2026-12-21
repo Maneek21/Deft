@@ -524,10 +524,10 @@ export function browserFamily(userAgent: string | undefined | null): string {
 
 /**
  * The release, as sent: a plain version on one of Deft's own release
- * channels ("0.3.0-preview.152", "1.0.0", "1.1.0-rc.2") or "unknown".
+ * channels ("0.3.0-preview.152", "0.3.0-preview.170.2", "1.0.0", "1.1.0-rc.2") or "unknown".
  * DEFT_RELEASE_VERSION is an operator setting; a label put there for a
  * customer ("0.3.0-exampleco.1") never leaves the cell.
  */
 export function releaseLabel(raw: unknown): string {
-  return typeof raw === 'string' && /^\d{1,4}\.\d{1,4}\.\d{1,6}(?:-(?:preview|alpha|beta|rc)\.\d{1,6})?$/.test(raw) ? raw : 'unknown';
+  return typeof raw === 'string' && /^\d{1,4}\.\d{1,4}\.\d{1,6}(?:-(?:preview|alpha|beta|rc)\.\d{1,6}(?:\.\d{1,6})?)?$/.test(raw) ? raw : 'unknown';
 }

@@ -10,6 +10,27 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.170.2] — 2026-12-21 (prerelease)
+
+A small update for people who write together in documents and sheets.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **No database upgrade.** The schema head stays `0.3.0-preview.170.1`.
+- **Reload open documents and sheets after the upgrade.** A page that was open before keeps the old behaviour until it is reloaded.
+
+### Documents
+
+- When two people edit the same paragraph, each person's letters stay where they typed them. Before, a letter could land inside the other person's word, and replacing the same word twice could mix the two.
+- A selection follows the words you chose while someone else edits around it. If they replace the word you selected, your cursor moves behind the new one.
+- Heading and code block shortcuts keep the paragraph, so another person's next edit stays in place.
+
+### Sheets
+
+- Your selection stays on the cells you chose when someone else adds, removes or sorts rows and columns. Before, Delete or typing could change a neighbour's cell.
+- If the cell you chose is deleted, Deft waits for you to choose again before it changes anything.
+
 ## [0.3.0-preview.170] — 2026-12-17 (prerelease)
 
 Deft has a new look from sign-in through Home, Chat, Tasks, Calendar, Drive and Settings.
