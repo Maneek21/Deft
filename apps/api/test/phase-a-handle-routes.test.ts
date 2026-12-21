@@ -130,7 +130,11 @@ const mockDb = {
           }
           if (fields && 'userId' in fields && 'createdAt' in fields) {
             return makeQueryResult([{
+              id: 'msg-defty-reply',
               userId: DEFTY_ID,
+              content: 'Here are two suggestions.',
+              kind: 'agent',
+              isAgent: true,
               createdAt: state.threadFollowLatestDefty.createdAt,
               metadata: state.threadFollowLatestDefty.metadata,
             }]);
