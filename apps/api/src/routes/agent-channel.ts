@@ -2027,7 +2027,7 @@ agentChannelRoutes.post('/reply', async (c) => {
         documentCommentTarget!.documentId!,
         documentCommentTarget!.commentId!,
         bodyJson,
-        { replyId: autonomousReplyEffectId ?? undefined },
+        { replyId: autonomousReplyEffectId ?? undefined, channelEventId: event.id },
       );
       result = {
         isError: false,

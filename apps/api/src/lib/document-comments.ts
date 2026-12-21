@@ -60,6 +60,7 @@ import {
   type SheetCommentCorners,
 } from '@deft/sheet-schema';
 import { agentAccessNotice } from './agent-access-hint.js';
+import { actionAskerAuthoritySql, agentMayActOnEventSql, ASKER_LOST_ACCESS_REASON } from './agent-channel-authority.js';
 import { db } from './db.js';
 import { readCurrentSheet } from './sheets.js';
 import { resolveSheetCommentA1Target } from './sheet-agent-tools.js';
@@ -383,16 +384,28 @@ export async function createComment(userId: string, orgId: string, documentId: s
 
 /** A reply by `userId` (comment or above) in a live thread of the document. */
 export async function replyToComment(
-  userId: string, orgId: string, documentId: string, commentId: string, body: Body, options?: { replyId?: string },
+  userId: string, orgId: string, documentId: string, commentId: string, body: Body,
+  options?: { replyId?: string; channelEventId?: string },
 ): Promise<{ id: string; agent_access_notice?: string }> {
   const id = options?.replyId ?? randomUUID();
   const text = bodyText(body);
   const { notices, thread } = await db.transaction(async (tx) => {
     await requireRole(tx, userId, orgId, documentId, 'comment');
     const thread = await threadForWrite(tx, orgId, documentId, commentId);
-    await tx.insert(documentCommentReplies).values({
-      id, org_id: orgId, comment_id: commentId, body_json: body, body_text: text, author_user_id: userId,
-    });
+    if (options?.channelEventId) {
+      const inserted = await tx.execute<{ id: string }>(sql`
+        INSERT INTO document_comment_replies (id, org_id, comment_id, body_json, body_text, author_user_id)
+        SELECT ${id}, ${orgId}, ${commentId}, ${JSON.stringify(body)}::jsonb, ${text}, ${userId}
+        WHERE ${agentMayActOnEventSql(sql`${options.channelEventId}`)}
+        RETURNING id`);
+      if (inserted.rows.length === 0) {
+        throw new CommentRefusal(403, 'DOCUMENT_ACCESS_REVOKED', ASKER_LOST_ACCESS_REASON);
+      }
+    } else {
+      await tx.insert(documentCommentReplies).values({
+        id, org_id: orgId, comment_id: commentId, body_json: body, body_text: text, author_user_id: userId,
+      });
+    }
     const notices = await queueCommentNoticesInTx(tx, { orgId, actorId: userId, documentId, commentId, replyId: id, text }, `reply:${id}`);
     return { notices, thread };
   });
@@ -770,8 +783,16 @@ export async function publishAgentComment(i: { orgId: string; actionId: string; 
         eq(documents.id, thread.document_id), eq(documents.org_id, i.orgId), eq(documents.is_deleted, false),
       )).limit(1);
       if (!live) throw notFound();
-      await tx.update(documentComments).set({ is_deleted: false, created_at: new Date(), updated_at: new Date() })
-        .where(and(eq(documentComments.id, commentId), eq(documentComments.org_id, i.orgId)));
+      const [shown] = await tx.update(documentComments).set({ is_deleted: false, created_at: new Date(), updated_at: new Date() })
+        .where(and(
+          eq(documentComments.id, commentId),
+          eq(documentComments.org_id, i.orgId),
+          sql`EXISTS (SELECT 1 FROM agent_actions comment_action
+            WHERE comment_action.id = ${i.actionId} AND comment_action.org_id = ${i.orgId}
+              AND ${actionAskerAuthoritySql('comment_action')})`,
+        ))
+        .returning({ id: documentComments.id });
+      if (!shown) throw new CommentRefusal(403, 'DOCUMENT_ACCESS_REVOKED', ASKER_LOST_ACCESS_REASON);
       const result = { document_id: thread.document_id, comment_id: commentId, url: `/d/${thread.document_id}` };
       await tx.update(agentActions).set({ result, after_state: { document_id: thread.document_id, comment_id: commentId }, executed_at: new Date() })
         .where(and(eq(agentActions.id, i.actionId), eq(agentActions.org_id, i.orgId)));
