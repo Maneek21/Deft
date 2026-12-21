@@ -79,8 +79,8 @@ function removeCopied(model: SheetModel, held: HeldCells) {
 }
 
 type FormulaPickDrag = {
-  startRow: number;
-  startCol: number;
+  startRowId: string;
+  startColId: string;
   insertStart: number;
   insertEnd: number;
 };
@@ -168,6 +168,16 @@ export function SheetGrid({
   const activeColId = effectiveSelection ? (snapshot.cols[effectiveSelection.anchorCol] ?? null) : null;
   const activeColMeta: ColumnMeta | null = activeColId ? (snapshot.colMeta[activeColId] ?? null) : null;
   const activeCellDomId = effectiveSelection ? `sheet-cell-${effectiveSelection.anchorRow}-${effectiveSelection.anchorCol}` : null;
+  const editTarget = editTargetRef.current;
+  const editingHere = editing && editTarget?.rowId === activeRowId && editTarget.colId === activeColId;
+
+  // A replacement looks selected, but an in-flight key (including autorepeat) still belongs to
+  // the old cell. A click or keyboard navigation makes a fresh selection.
+  const canWriteSelection = useCallback(() => {
+    if (!selection.replaced) return true;
+    setFlash('That cell is gone. Select a cell to edit it.');
+    return false;
+  }, [selection.replaced]);
 
   const activeCellFormulaOrRaw = useMemo(() => {
     if (!activeRowId || !activeColId) return '';
@@ -183,10 +193,10 @@ export function SheetGrid({
   }, [editing, activeCellFormulaOrRaw]);
 
   useEffect(() => {
-    if (editing && editSourceRef.current === 'inline') {
+    if (editingHere && editSourceRef.current === 'inline') {
       inlineInputRef.current?.focus();
     }
-  }, [editing]);
+  }, [editingHere, activeCellDomId]);
 
   const stopFormulaPick = useCallback(() => {
     formulaPickRef.current = null;
@@ -194,6 +204,17 @@ export function SheetGrid({
     formulaPickCleanupRef.current?.();
     formulaPickCleanupRef.current = null;
   }, []);
+
+  useEffect(() => {
+    if (!editing || editingHere || !editTarget) return;
+    editingRef.current = false;
+    stopFormulaPick();
+    if (draft !== editTarget.text) {
+      model.showNotice(`That cell is no longer visible, so your text was not saved: “${draft}”`);
+    }
+    focusPendingRef.current = true;
+    setEditing(false);
+  }, [editing, editingHere, editTarget, draft, model, stopFormulaPick]);
 
   useEffect(() => () => {
     formulaPickCleanupRef.current?.();
@@ -282,6 +303,15 @@ export function SheetGrid({
     gridRef.current?.focus({ preventScroll: true });
   }, [activeCellDomId]);
 
+  // Moving across a frozen band or outside the virtual window unmounts even a keyed
+  // cell. Remember grid focus before the browser drops it on the document body.
+  const trackActiveCell = useCallback((cell: HTMLDivElement | null) => {
+    if (!cell) return;
+    return () => {
+      if (cell.ownerDocument.activeElement === cell) focusPendingRef.current = true;
+    };
+  }, []);
+
   const beginEdit = useCallback(
     (seed?: string, source: 'inline' | 'bar' = 'inline') => {
       if (!canEdit || !activeRowId || !activeColId) return;
@@ -348,7 +378,7 @@ export function SheetGrid({
     const refText = formatA1Ref(srcRowIdx, colIdx);
     const { nextDraft, insertStart, insertEnd } = insertOrReplaceFormulaRef(current, selStart, selEnd, refText);
     formulaPickCleanupRef.current?.();
-    formulaPickRef.current = { startRow: srcRowIdx, startCol: colIdx, insertStart, insertEnd };
+    formulaPickRef.current = { startRowId: snapshot.rows[srcRowIdx]!, startColId: snapshot.cols[colIdx]!, insertStart, insertEnd };
     setFormulaPicking(true);
     const onMouseUp = () => {
       stopFormulaPick();
@@ -363,16 +393,22 @@ export function SheetGrid({
         el.setSelectionRange(insertEnd, insertEnd);
       }
     });
-  }, [stopFormulaPick]);
+  }, [stopFormulaPick, snapshot.rows, snapshot.cols]);
 
   const extendFormulaPickRange = useCallback((srcRowIdx: number, colIdx: number) => {
     const pick = formulaPickRef.current;
     if (!pick) return;
+    const startRow = model.rowIndexMap.get(pick.startRowId);
+    const startCol = model.colIndexMap.get(pick.startColId);
+    if (startRow === undefined || startCol === undefined) {
+      stopFormulaPick();
+      return;
+    }
     const refText = formatA1Range(
-      Math.min(pick.startRow, srcRowIdx),
-      Math.min(pick.startCol, colIdx),
-      Math.max(pick.startRow, srcRowIdx),
-      Math.max(pick.startCol, colIdx),
+      Math.min(startRow, srcRowIdx),
+      Math.min(startCol, colIdx),
+      Math.max(startRow, srcRowIdx),
+      Math.max(startCol, colIdx),
     );
     const { nextDraft, insertStart, insertEnd } = insertOrReplaceFormulaRef(
       draftRef.current,
@@ -390,14 +426,14 @@ export function SheetGrid({
         el.setSelectionRange(insertEnd, insertEnd);
       }
     });
-  }, []);
+  }, [model.rowIndexMap, model.colIndexMap, stopFormulaPick]);
 
   const selectedCells = useCallback((): HeldCells => {
     const held: HeldCells = [];
     if (!normSel) return held;
-    for (let vr = normSel.minRow; vr <= normSel.maxRow; vr += 1) {
+    for (const vr of normSel.rows) {
       const rowId = snapshot.rows[visibleRowIndices[vr] ?? -1];
-      for (let c = normSel.minCol; c <= normSel.maxCol; c += 1) {
+      for (const c of normSel.cols) {
         const colId = snapshot.cols[c];
         if (rowId && colId) held.push([cellKey(rowId, colId), snapshot.cells[cellKey(rowId, colId)] ?? null]);
       }
@@ -425,21 +461,23 @@ export function SheetGrid({
   const handleCut = useCallback(
     (e: ClipboardEvent<HTMLDivElement>) => {
       if (editing || !canEdit || !effectiveSelection) return;
+      if (!canWriteSelection()) { e.preventDefault(); return; }
       const held = selectedCells();
       handleCopy(e);
       removeCopied(model, held);
     },
-    [editing, canEdit, effectiveSelection, selectedCells, handleCopy, model],
+    [editing, canEdit, effectiveSelection, selectedCells, handleCopy, model, canWriteSelection],
   );
 
   const pasteText = useCallback(
     (text: string, internal: InternalClipboardPayload | null) => {
-      if (!normSel) return;
+      if (!normSel || !canWriteSelection()) return;
       const plan = buildPastePlan({
         snapshot,
         visibleRowIndices,
         targetVisibleRow: normSel.minRow,
         targetCol: normSel.minCol,
+        targetMembers: selection.members,
         text,
         internal,
       });
@@ -447,15 +485,31 @@ export function SheetGrid({
         model.showNotice(plan.message);
         return;
       }
-      model.applyCellBatch(plan.updates);
-      setSelection({
+      if (selection.members && plan.clipped) {
+        model.showNotice('The selection changed. Select where to paste again.');
+        return;
+      }
+      // Browser clipboard reads may finish after a move or deletion. The plan already
+      // names the original cells. Check them in the live document and move the highlight too.
+      const expected = Object.fromEntries(Object.keys(plan.updates).map((key) => [key, snapshot.cells[key] ?? null]));
+      const latest = latestRef.current;
+      if (!latest.applyCellBatchIfUnchanged(plan.updates, expected)) {
+        latest.showNotice('Those cells changed. Nothing was pasted.');
+        return;
+      }
+      const pasted = {
         anchorRow: normSel.minRow,
         anchorCol: normSel.minCol,
         focusRow: plan.endVisibleRow,
         focusCol: plan.endCol,
-      });
+        members: selection.members && {
+          rows: normSel.rows.filter((r) => r <= plan.endVisibleRow),
+          cols: normSel.cols.filter((c) => c <= plan.endCol),
+        },
+      };
+      setSelection(pasted);
     },
-    [snapshot, visibleRowIndices, normSel, model, setSelection],
+    [snapshot, visibleRowIndices, normSel, model, setSelection, selection.members, canWriteSelection],
   );
 
   const handlePaste = useCallback(
@@ -503,13 +557,13 @@ export function SheetGrid({
 
   const cutFromToolbar = useCallback(async () => {
     setRangeMode(false);
-    if (!canEdit || !normSel) return;
+    if (!canEdit || !normSel || !canWriteSelection()) return;
     // The cells as they are now: the choice and the sheet may both move while the clipboard answers.
     const held = selectedCells();
     // Nothing is removed unless it reached the clipboard first.
     if (!await writeSelection()) return;
     removeCopied(latestRef.current, held);
-  }, [canEdit, normSel, selectedCells, writeSelection]);
+  }, [canEdit, normSel, selectedCells, writeSelection, canWriteSelection]);
 
   const pasteFromToolbar = useCallback(async () => {
     setRangeMode(false);
@@ -532,7 +586,7 @@ export function SheetGrid({
 
   const clearFromToolbar = () => {
     setRangeMode(false);
-    model.clearSelectionCells();
+    if (canWriteSelection()) model.clearSelectionCells();
   };
 
   const selectAll = useCallback(() => {
@@ -547,9 +601,9 @@ export function SheetGrid({
     ? (activeValue?.t === 'boolean' ? activeValue.v : activeValue?.d === 'TRUE')
     : null;
   const toggleCheckbox = useCallback(() => {
-    if (!canEdit || !activeRowId || !activeColId || activeChecked === null) return;
+    if (!canEdit || !activeRowId || !activeColId || activeChecked === null || !canWriteSelection()) return;
     model.setCellRaw(activeRowId, activeColId, !activeChecked);
-  }, [canEdit, activeRowId, activeColId, activeChecked, model]);
+  }, [canEdit, activeRowId, activeColId, activeChecked, model, canWriteSelection]);
 
   // A menu can move rows and columns, so what is being typed goes into its own cell first.
   const finishEdit = () => commitEdit(false, false);
@@ -613,7 +667,7 @@ export function SheetGrid({
 
       if (e.key === 'Enter' || e.key === 'F2') {
         e.preventDefault();
-        beginEdit(undefined, 'inline');
+        if (canWriteSelection()) beginEdit(undefined, 'inline');
         return;
       }
       if (e.key === ' ' && activeColMeta?.type === 'checkbox') {
@@ -624,15 +678,15 @@ export function SheetGrid({
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
         setRangeMode(false);
-        model.clearSelectionCells();
+        if (canWriteSelection()) model.clearSelectionCells();
         return;
       }
       if (!mod && !e.altKey && e.key.length === 1) {
         e.preventDefault();
-        beginEdit(e.key, 'inline');
+        if (canWriteSelection()) beginEdit(e.key, 'inline');
       }
     },
-    [editing, canEdit, visibleRowIndices.length, snapshot.cols.length, setSelection, beginEdit, model, activeRowId, activeColId, activeColMeta?.type, selectAll, toggleCheckbox],
+    [editing, canEdit, visibleRowIndices.length, snapshot.cols.length, setSelection, beginEdit, model, activeRowId, activeColId, activeColMeta?.type, selectAll, toggleCheckbox, canWriteSelection],
   );
 
   // Column drag resize
@@ -755,7 +809,7 @@ export function SheetGrid({
     } else if (document.activeElement !== gridRef.current) {
       gridRef.current?.focus({ preventScroll: true });
     }
-  }, [editing, activeCellDomId, virtualRows, virtualCols]);
+  }, [editing, activeCellDomId, activeRowId, activeColId, virtualRows, virtualCols]);
 
   const openColIdx = openColMenuId ? (model.colIndexMap.get(openColMenuId) ?? -1) : -1;
   const openColMeta = openColMenuId ? snapshot.colMeta[openColMenuId] : undefined;
@@ -797,6 +851,7 @@ export function SheetGrid({
     return (
       <div
         key={colId}
+        ref={isAnchor ? trackActiveCell : undefined}
         id={`sheet-cell-${vRowIndex}-${col.index}`}
         role="gridcell"
         tabIndex={isAnchor ? 0 : -1}
@@ -819,7 +874,7 @@ export function SheetGrid({
           // A range choice left on when its bar went (a wider window) is over: tick boxes take presses again.
           if (rangeMode && !barShown) setRangeMode(false);
           if (e.shiftKey || (rangeMode && barShown)) {
-            setSelection((prev) => ({ ...prev, focusRow: vRowIndex, focusCol: col.index }));
+            setSelection(({ anchorRow, anchorCol }) => ({ anchorRow, anchorCol, focusRow: vRowIndex, focusCol: col.index }));
           } else {
             setSelection({ anchorRow: vRowIndex, anchorCol: col.index, focusRow: vRowIndex, focusCol: col.index });
             setDraggingSelection(true);
@@ -833,7 +888,7 @@ export function SheetGrid({
             return;
           }
           if (draggingSelection) {
-            setSelection((prev) => ({ ...prev, focusRow: vRowIndex, focusCol: col.index }));
+            setSelection(({ anchorRow, anchorCol }) => ({ anchorRow, anchorCol, focusRow: vRowIndex, focusCol: col.index }));
           }
         }}
         onDoubleClick={() => beginEdit(undefined, 'inline')}
@@ -858,7 +913,7 @@ export function SheetGrid({
               : undefined,
         }}
       >
-        {isAnchor && editing ? (
+        {isAnchor && editingHere ? (
           meta?.type === 'select' && meta.options && meta.options.length > 0 ? (
             <select
               autoFocus
@@ -955,7 +1010,7 @@ export function SheetGrid({
   const renderDataRow = (vRowIndex: number, styleTop: number | null, isFrozenTop: boolean) => {
     const srcRowIdx = visibleRowIndices[vRowIndex]!;
     const rowId = snapshot.rows[srcRowIdx]!;
-    const isSelectedRow = normSel !== null && vRowIndex >= normSel.minRow && vRowIndex <= normSel.maxRow;
+    const isSelectedRow = normSel?.rows.includes(vRowIndex);
 
     return (
       <div
@@ -1042,8 +1097,8 @@ export function SheetGrid({
 
       <SheetFormulaBar
         selectionLabel={selectionLabel}
-        value={editing ? draft : activeCellFormulaOrRaw}
-        editing={editing}
+        value={editingHere ? draft : activeCellFormulaOrRaw}
+        editing={editingHere}
         canEdit={canEdit && activeRowId !== null && activeColId !== null}
         inputRef={formulaBarInputRef}
         onChange={setDraft}
@@ -1141,7 +1196,7 @@ export function SheetGrid({
                   const meta = snapshot.colMeta[colId] ?? { name: '', type: 'auto' as const, width: SHEET_LIMITS.defaultColWidth };
                   const hasFilter = model.filters.some((f) => f.colId === colId);
                   const isSorted = model.sort?.colId === colId;
-                  const isSelectedCol = normSel !== null && col.index >= normSel.minCol && col.index <= normSel.maxCol;
+                  const isSelectedCol = normSel?.cols.includes(col.index);
                   return (
                     <div
                       key={colId}
@@ -1196,7 +1251,7 @@ export function SheetGrid({
                 const meta = snapshot.colMeta[colId] ?? { name: '', type: 'auto' as const, width: SHEET_LIMITS.defaultColWidth };
                 const hasFilter = model.filters.some((f) => f.colId === colId);
                 const isSorted = model.sort?.colId === colId;
-                const isSelectedCol = normSel !== null && col.index >= normSel.minCol && col.index <= normSel.maxCol;
+                const isSelectedCol = normSel?.cols.includes(col.index);
 
                 return (
                   <div

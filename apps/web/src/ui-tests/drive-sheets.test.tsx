@@ -11,7 +11,11 @@ import { act, createElement, type ComponentProps, type ReactElement } from 'reac
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SWRConfig } from 'swr';
-import { SHEET_YDOC_KEYS, cellKey, createEmptySnapshot, evaluateSheet, generateRowId, snapshotToYDoc, yDocToSnapshot } from '@deft/sheet-schema';
+import * as Y from 'yjs';
+import {
+  SHEET_YDOC_KEYS, cellKey, createEmptySnapshot, defaultColumnMeta, evaluateSheet,
+  generateColId, generateRowId, planRowSort, snapshotToYDoc, yDocToSnapshot,
+} from '@deft/sheet-schema';
 import { DriveMembersPanel } from '@/components/drive/drive-members-panel';
 import { DriveTable } from '@/components/drive/drive-table';
 import { TreeNodes } from '@/components/drive/drive-sidebar';
@@ -21,7 +25,7 @@ import { DriveFileTrashList } from '@/components/drive/drive-file-trash-list';
 import { DriveTrashList } from '@/components/drive/drive-trash-list';
 import { DriveUploadButton } from '@/components/drive/drive-upload';
 import { SheetEditor, SheetReadOnly } from '@/components/sheets/sheet-editor';
-import { applyCellBatchToYDoc, applyCellBatchToYDocIfUnchanged } from '@/components/sheets/use-sheet-model';
+import { applyCellBatchToYDoc, applyCellBatchToYDocIfUnchanged, deleteColsInYDoc, deleteRowsInYDoc } from '@/components/sheets/use-sheet-model';
 import { membersKey } from '@/components/documents/document-keys';
 import { AuthContext } from '@/lib/auth-context';
 import { driveMembersKey } from '@/lib/drive-actions';
@@ -114,7 +118,7 @@ async function mounted(t: TestContext, element: ReactElement, clipboard: Clipboa
   const navigator = {
     clipboard: {
       async writeText(text: string) { if (clipboard.fail) throw new Error('refused'); await clipboard.hold; clipboard.text = text; },
-      async readText() { if (clipboard.fail) throw new Error('refused'); return clipboard.text; },
+      async readText() { if (clipboard.fail) throw new Error('refused'); await clipboard.hold; return clipboard.text; },
     },
   };
   const globals: Record<string, unknown> = {
@@ -744,12 +748,14 @@ test('the row menu stays with its row when another row is inserted above, and cl
     await page.click('[role="menuitem"]', 'Delete row 2');
     assert.equal(teaRow(), false, 'the row the menu was opened on');
     assert.equal(yDocToSnapshot(ydoc).rows.length, 4);
+    // Select the first row explicitly. The earlier insertion moved the selection down with Tea.
+    await page.pick('0:0');
     await page.press('Row menu');
     assert.ok(page.doc.querySelector('[role="menu"]'));
     const first = yDocToSnapshot(ydoc).rows[0]!;
     await theirs(ydoc).deleteRow(0);
     assert.ok(!yDocToSnapshot(ydoc).rows.includes(first));
-    assert.equal(page.doc.querySelector('[role="menu"]'), null, 'no menu for a row that is gone');
+    assert.equal(page.doc.querySelectorAll('[role="menu"]').length, 0, 'no menu for a row that is gone');
   });
   ydoc.destroy();
 });
@@ -867,4 +873,333 @@ test('"Edit cell" is off while a cell is being edited', async (t) => {
     assert.equal(page.action('Edit cell')!.disabled, true);
   });
   ydoc.destroy();
+});
+
+// The other tab has its own Y.Doc. Only changes arriving over the wire reach the mounted grid.
+function sharedSheet(t: TestContext) {
+  const snap = createEmptySnapshot(5, 4);
+  const id = (r: number, c: number) => cellKey(snap.rows[r]!, snap.cols[c]!);
+  snap.rows.forEach((_, r) => snap.cols.forEach((_, c) => { snap.cells[id(r, c)] = `R${r}C${c}`; }));
+  const doc = snapshotToYDoc(snap);
+  const peer = new Y.Doc();
+  t.after(() => { peer.destroy(); doc.destroy(); });
+  const rows = peer.getArray<string>(SHEET_YDOC_KEYS.rows);
+  const cols = peer.getArray<string>(SHEET_YDOC_KEYS.cols);
+  const insert = (axis: Y.Array<string>, index: number) => {
+    const next = axis === rows ? generateRowId() : generateColId();
+    axis.insert(index, [next]);
+    if (axis === cols) peer.getMap(SHEET_YDOC_KEYS.colMeta).set(next, defaultColumnMeta(index));
+    for (const other of (axis === rows ? cols : rows).toArray()) {
+      peer.getMap(SHEET_YDOC_KEYS.cells).set(axis === rows ? cellKey(next, other) : cellKey(other, next), 'New');
+    }
+  };
+  const remove = (axis: Y.Array<string>, index: number) => {
+    const del = axis === rows ? deleteRowsInYDoc : deleteColsInYDoc;
+    assert.ok(del(peer, [axis.get(index)]).ok);
+  };
+  const move = (axis: Y.Array<string>, from: number, to: number) => {
+    const value = axis.get(from);
+    axis.delete(from, 1);
+    axis.insert(to, [value]);
+  };
+  const change = (edit: () => void, beforeDraw?: () => void) => act(async () => {
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc, Y.encodeStateVector(peer)));
+    peer.transact(edit);
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(doc)));
+    beforeDraw?.();
+  });
+  const cells = () => yDocToSnapshot(doc).cells;
+  return { doc, peer, rows, cols, id, cells, change, insert, remove, move };
+}
+
+type SheetPage = Parameters<Parameters<typeof mounted>[3]>[0];
+
+function keys(page: SheetPage) {
+  const grid = page.doc.querySelector<HTMLElement>('[role="grid"]')!;
+  const active = () => grid.querySelector<HTMLElement>('[role="gridcell"][tabindex="0"]')!;
+  const key = (value: string, options: KeyboardEventInit = {}) => act(async () => {
+    const target = grid.querySelector('input[type="text"]') ?? active() ?? grid;
+    target.dispatchEvent(new page.win.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: value, ...options }));
+  });
+  const dispatchClipboard = (type: 'paste' | 'cut' | 'copy', text = '') => {
+    const data = new page.win.DataTransfer();
+    data.setData('text/plain', text);
+    const event = new page.win.Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: data });
+    active().dispatchEvent(event);
+    return data.getData('text/plain');
+  };
+  const clipboard = async (...args: Parameters<typeof dispatchClipboard>) => {
+    let result = '';
+    await act(async () => { result = dispatchClipboard(...args); });
+    return result;
+  };
+  return { key, clipboard, active, dispatchClipboard };
+}
+
+test('shared sheet: Delete and Backspace follow a row through inserts, undo and redo', async (t) => {
+  const { doc, rows, id, cells, change, insert, remove } = sharedSheet(t);
+  await mounted(t, editor(doc), { text: '' }, async (page) => {
+    const { key } = keys(page);
+    await page.pick('2:1');
+    await change(() => insert(rows, 1));
+    const before = cells();
+    await key('Delete');
+    assert.equal(cells()[id(2, 1)], undefined);
+    await change(() => insert(rows, 1));
+    await key('z', { ctrlKey: true });
+    assert.equal(cells()[id(2, 1)], before[id(2, 1)]);
+    await change(() => remove(rows, 1));
+    await key('y', { ctrlKey: true });
+    const expected = { ...before };
+    delete expected[id(2, 1)];
+    assert.deepEqual(cells(), expected);
+    await key('z', { ctrlKey: true });
+    await change(() => remove(rows, 1));
+    await key('Backspace');
+    assert.equal(cells()[id(2, 1)], undefined);
+    assert.equal(cells()[id(3, 1)], 'R3C1');
+
+    // Crossing the frozen header remounts the cell. The next key must still reach the grid.
+    await page.pick('0:1');
+    await change(() => insert(rows, 0));
+    assert.equal(page.doc.activeElement?.getAttribute('data-cell'), '1:1');
+    await act(async () => {
+      page.doc.activeElement!.dispatchEvent(new page.win.KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+    });
+    assert.equal(cells()[id(0, 1)], undefined);
+  });
+});
+
+test('shared sheet: typing and an open editor follow a moved column and a permanent sort', async (t) => {
+  const { doc, peer, rows, cols, id, cells, change, move } = sharedSheet(t);
+  await mounted(t, editor(doc), { text: '' }, async (page) => {
+    const { key, active } = keys(page);
+    await page.pick('1:2');
+    await change(() => move(cols, 2, 1));
+    await key('x');
+    await change(() => {
+      const snapshot = yDocToSnapshot(peer);
+      const plan = planRowSort({ snapshot, values: evaluateSheet(snapshot).values, colId: cols.get(0), direction: 'desc', pinnedCount: 1 });
+      rows.delete(0, rows.length);
+      rows.push(plan.rows);
+    });
+    assert.equal(active().dataset.cell, '4:1');
+    assert.equal(active().querySelector('input')?.value, 'x');
+    const before = cells();
+    await key('Enter');
+    assert.deepEqual(cells(), { ...before, [id(1, 2)]: 'x' });
+  });
+});
+
+test('shared sheet: copy, cut and paste use the original cells after a column insertion and deletion', async (t) => {
+  const { doc, cols, id, cells, change, insert, remove } = sharedSheet(t);
+  await mounted(t, editor(doc), { text: '' }, async (page) => {
+    const { clipboard } = keys(page);
+    await page.pick('2:2');
+    await change(() => insert(cols, 1));
+    assert.equal(await clipboard('copy'), 'R2C2');
+    assert.equal(await clipboard('cut'), 'R2C2');
+    assert.equal(cells()[id(2, 2)], undefined);
+    await page.pick('3:2');
+    await change(() => remove(cols, 1));
+    const before = cells();
+    await clipboard('paste', 'pasted');
+    assert.deepEqual(cells(), { ...before, [id(3, 1)]: 'pasted' });
+    await change(() => insert(cols, 1), () => keys(page).dispatchClipboard('paste', 'before draw'));
+    assert.equal(page.selection(), 'C4');
+    assert.equal(cells()[id(3, 1)], 'before draw');
+  });
+});
+
+test('shared sheet: a backwards range keeps its anchor and skips new rows and columns inside it', async (t) => {
+  const { doc, rows, cols, id, cells, change, insert } = sharedSheet(t);
+  await mounted(t, editor(doc), { text: '' }, async (page) => {
+    const { key, active, clipboard } = keys(page);
+    await page.pick('3:2');
+    await key('ArrowUp', { shiftKey: true });
+    await key('ArrowLeft', { shiftKey: true });
+    await change(() => { insert(rows, 3); insert(cols, 2); });
+    assert.equal(active().dataset.cell, '4:3');
+    assert.equal(page.doc.querySelector('[data-cell="3:2"]')?.getAttribute('aria-selected'), 'false');
+    assert.equal(await clipboard('copy'), 'R2C1\tR2C2\nR3C1\tR3C2');
+    const before = cells();
+    await clipboard('paste', 'aa\tab\nba\tbb');
+    assert.deepEqual(cells(), { ...before, [id(2, 1)]: 'aa', [id(2, 2)]: 'ab', [id(3, 1)]: 'ba', [id(3, 2)]: 'bb' });
+    const expected = { ...before };
+    for (const r of [2, 3]) for (const c of [1, 2]) delete expected[id(r, c)];
+    await key('Delete');
+    assert.deepEqual(cells(), expected);
+  });
+});
+
+test('shared sheet: whole rows, columns and Select all exclude cells moved or inserted into them', async (t) => {
+  const { doc, rows, cols, cells, change, insert, move } = sharedSheet(t);
+  await mounted(t, editor(doc), { text: '' }, async (page) => {
+    const { key, clipboard } = keys(page);
+    await page.pick('2:0');
+    await key('End', { shiftKey: true });
+    await change(() => move(rows, 2, 3));
+    assert.equal(await clipboard('copy'), 'R2C0\tR2C1\tR2C2\tR2C3');
+    await page.pick('0:2');
+    await key('PageDown', { shiftKey: true });
+    await change(() => move(cols, 2, 3));
+    assert.equal(await clipboard('copy'), 'R0C2\nR1C2\nR3C2\nR2C2\nR4C2');
+    await key('a', { ctrlKey: true });
+    await change(() => { insert(rows, 2); insert(cols, 1); });
+    await key('Backspace');
+    assert.deepEqual(Object.values(cells()), Array(10).fill('New'));
+  });
+});
+
+test('shared sheet: a locally filtered and sorted view follows a peer changing the sort values', async (t) => {
+  const { doc, peer, id, cells, change } = sharedSheet(t);
+  await mounted(t, editor(doc), { text: '' }, async (page) => {
+    await page.press('Column menu');
+    const value = page.doc.querySelector<HTMLInputElement>('[role="dialog"] input[placeholder="Value…"]')!;
+    await act(async () => reactProps(value).onChange!({ target: { value: 'R' } }));
+    await page.click('[role="dialog"] button', 'Apply filter');
+    await page.press('Column menu');
+    await page.click('[role="dialog"] button', 'Z → A');
+    await page.pick('3:1'); // R2
+    await change(() => { applyCellBatchToYDoc(peer, { [id(4, 0)]: null, [id(2, 0)]: 'ZR' }); });
+    assert.equal(page.doc.querySelector('[role="grid"]')?.getAttribute('aria-rowcount'), '5');
+    const before = cells();
+    await keys(page).key('Delete');
+    delete before[id(2, 1)];
+    assert.deepEqual(cells(), before);
+  });
+});
+
+test('shared sheet: a range keeps only its surviving members when a peer moves the middle and deletes an endpoint', async (t) => {
+  const { doc, rows, id, cells, change, move, remove } = sharedSheet(t);
+  await mounted(t, editor(doc), { text: '' }, async (page) => {
+    const { key, clipboard } = keys(page);
+    await page.pick('1:1');
+    await key('ArrowDown', { shiftKey: true });
+    await key('ArrowDown', { shiftKey: true });
+    await change(() => { move(rows, 2, 4); remove(rows, 2); });
+    const expected = cells();
+    assert.equal(await clipboard('cut'), 'R1C1\nR2C1');
+    delete expected[id(1, 1)];
+    delete expected[id(2, 1)];
+    assert.deepEqual(cells(), expected);
+
+    await page.pick('1:0');
+    await key('ArrowDown', { shiftKey: true });
+    await change(() => remove(rows, 2));
+    const remaining = cells();
+    await clipboard('paste', 'one\ntwo');
+    assert.deepEqual(cells(), remaining, 'a two-row paste no longer fits the surviving selection');
+  });
+});
+
+test('shared sheet: deleting the active row or column selects its replacement without writing into it', async (t) => {
+  for (const action of ['Delete', 'Backspace', 'x', 'paste', 'cut']) {
+    const { doc, rows, cols, cells, change, remove } = sharedSheet(t);
+    await mounted(t, editor(doc), { text: '' }, async (page) => {
+      const { key, clipboard } = keys(page);
+      await page.pick('2:1');
+      const rowGone = action === 'Delete' || action === 'cut';
+      await change(() => remove(rowGone ? rows : cols, rowGone ? 2 : 1));
+      assert.equal(page.selection(), 'B3');
+      const before = cells();
+      if (action === 'paste' || action === 'cut') await clipboard(action, 'new');
+      else await key(action);
+      if (action === 'x') await key('Enter');
+      assert.deepEqual(cells(), before, action);
+      await page.pick('2:1');
+      await key('Delete');
+      assert.equal(Object.keys(cells()).length, Object.keys(before).length - 1, `an explicit choice after ${action} works`);
+    });
+  }
+
+  const { doc, peer, cols, change, remove, id } = sharedSheet(t);
+  await mounted(t, editor(doc), { text: '' }, async (page) => {
+    await change(() => {
+      peer.getMap(SHEET_YDOC_KEYS.colMeta).set(cols.get(1), { ...defaultColumnMeta(1), type: 'checkbox' });
+    });
+    await page.pick('2:1');
+    await change(() => remove(cols, 1), () => {
+      keys(page).active().dispatchEvent(new page.win.KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    });
+    assert.equal(doc.getMap(SHEET_YDOC_KEYS.cells).has(id(2, 1)), false, 'Space cannot restore a deleted checkbox');
+  });
+});
+
+test('shared sheet: a delayed toolbar paste cannot revive a deleted cell or select the wrong row', async (t) => {
+  const { doc, rows, id, cells, change, insert, remove } = sharedSheet(t);
+  let release = () => {};
+  const clipboard = { text: 'test', hold: new Promise<void>((resolve) => { release = resolve; }) };
+  await mounted(t, editor(doc), clipboard, async (page) => {
+    await page.pick('2:1');
+    await page.press('Paste');
+    await change(() => insert(rows, 1));
+    await act(async () => release());
+    assert.equal(cells()[id(2, 1)], 'test');
+    assert.equal(page.selection(), 'B4');
+    clipboard.hold = new Promise<void>((resolve) => { release = resolve; });
+    await page.press('Paste');
+    await change(() => remove(rows, 3));
+    await act(async () => release());
+    assert.equal(doc.getMap(SHEET_YDOC_KEYS.cells).has(id(2, 1)), false);
+  });
+});
+
+test('shared sheet: a draft is never shown or committed on a deleted cell’s successor', async (t) => {
+  const { doc, rows, cells, change, remove } = sharedSheet(t);
+  await mounted(t, editor(doc), { text: '' }, async (page) => {
+    await page.pick('2:1');
+    await keys(page).key('x');
+    await change(() => remove(rows, 2));
+    assert.equal(page.selection(), 'B3');
+    assert.equal(page.doc.querySelectorAll('[role="gridcell"] input').length, 0);
+    assert.match(page.doc.querySelector('[role="alert"]')?.textContent ?? '', /was not saved.*x/);
+    assert.ok(!Object.values(cells()).includes('x'));
+  });
+});
+
+test('shared sheet: dragging a formula reference follows the first cell across a row insertion', async (t) => {
+  const { doc, rows, change, insert } = sharedSheet(t);
+  await mounted(t, editor(doc), { text: '' }, async (page) => {
+    await page.pick('3:3');
+    await page.type('=');
+    const point = (cell: string, event: string) => act(async () => {
+      page.doc.querySelector(`[data-cell="${cell}"]`)!.dispatchEvent(new page.win.MouseEvent(event, { bubbles: true }));
+    });
+    await point('1:1', 'mousedown');
+    await change(() => insert(rows, 1));
+    await point('4:2', 'mouseover');
+    assert.equal(page.doc.querySelector<HTMLInputElement>('[data-sheet-formula-input]')?.value, '=B3:C5');
+  });
+});
+
+test('shared sheet: seeded row and column changes leave one key aimed only at the cell shown', async (t) => {
+  let seed = 0x5eed;
+  const random = (n: number) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return Math.floor(seed / 2 ** 32 * n);
+  };
+  const { doc, rows, cols, cells, change, insert, remove, move } = sharedSheet(t);
+  await mounted(t, editor(doc), { text: '' }, async (page) => {
+    for (let i = 0; i < 32; i++) {
+      const { rows: rs, cols: cs } = yDocToSnapshot(doc);
+      const r = random(rs.length);
+      const c = random(cs.length);
+      const seen = cellKey(rs[r]!, cs[c]!);
+      await page.pick(`${r}:${c}`);
+      await change(() => {
+        const axis = random(2) ? rows : cols;
+        const at = random(axis.length);
+        const op = random(3);
+        if (op === 0 && axis.length < 7) insert(axis, at);
+        else if (op === 1 && axis.length > 2) remove(axis, at);
+        else move(axis, at, random(axis.length));
+      });
+      const expected = cells();
+      delete expected[seen];
+      await keys(page).key(random(2) ? 'Delete' : 'Backspace');
+      assert.deepEqual(cells(), expected, `trial ${i}, picked ${r}:${c}`);
+    }
+  });
 });

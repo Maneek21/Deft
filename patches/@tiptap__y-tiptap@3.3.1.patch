@@ -1,0 +1,630 @@
+Keep text cursors and selections with the edited paragraph.
+
+In @tiptap/y-tiptap 3.3.1 a change in text triggers the moved-block lookup.
+Restoring the previous character count after each remote key can interleave
+two people's words. Use the surviving Yjs characters in a uniquely identified
+block, even across a change of block type. A replaced selection can collapse
+to a cursor so the next key preserves the replacement.
+
+Undo, whole-block rewrites and inline nodes can recreate text. Matching it
+is approximate. Compare common ends first, then match whole tokens by
+length within a shared budget of 16,384 cells per block. Protect word and
+grapheme boundaries when possible. Use the existing lookup for ambiguous
+blocks or if recovery fails.
+
+Only text selection recovery changes in these two distribution files.
+Recheck apps/web/src/ui-tests/shared-paragraph-typing-mounted.test.ts
+without this patch when upgrading the library.
+
+diff --git a/dist/index.cjs b/dist/index.cjs
+index c0c4c65..c9f714a 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -594,13 +594,256 @@ const isMisresolvedAfterStructuralChange = (oldDoc, newDoc, oldAbs, resolvedAbs)
+ };
+ //#endregion
+ //#region src/lib/utils/positions/restoreRelativeSelection.ts
++/** Require a unique block. Defer possible moves to the original lookup. */
++const findSameBlock = (oldDoc, newDoc, block) => {
++	if (!block.isTextblock || !hasDistinctiveAttrs(block)) return null;
++	const text = block.textContent;
++	const isSame = (node) => block.attrs.id == null ? node.type === block.type && attrsEqual(node.attrs, block.attrs) : node.attrs.id === block.attrs.id;
++	const lookIn = (doc) => {
++		const starts = [];
++		let othersWithText = 0;
++		doc.descendants((node, pos) => {
++			if (!node.isTextblock) return true;
++			if (isSame(node)) starts.push(pos + 1);
++			else if (text !== "" && node.textContent === text) othersWithText++;
++			return false;
++		});
++		return { starts, othersWithText };
++	};
++	const before = lookIn(oldDoc);
++	const after = lookIn(newDoc);
++	return before.starts.length === 1 && after.starts.length === 1 && after.othersWithText <= before.othersWithText ? after.starts[0] : null;
++};
++/** Stands for an inline node that is not text, so that every offset in a block is an offset in its text. */
++const inlineNodeText = "\ufffc";
++const getBlockText = (block) => block.textBetween(0, block.content.size, null, inlineNodeText);
++/** Matching runs as [old offset, new offset, length]. */
++const addStretch = (runs, a, b, length) => {
++	if (!length) return;
++	const last = runs[runs.length - 1];
++	if (last && last[0] + last[2] === a && last[1] + last[2] === b) last[2] += length;
++	else runs.push([a, b, length]);
++};
++const getLength = (runs) => runs.reduce((n, run) => n + run[2], 0);
++/** Strip common ends before spending the block's shared budget on whole-token matches. */
++const compareText = (before, after, budget) => {
++	let { index, remove, insert } = (0, lib0_diff.simpleDiff)(before, after);
++	// Leave a repeated word in the table so ties there use its first occurrence.
++	const suffix = before.slice(index + remove).match(/^\s+\S+/)?.[0];
++	if (suffix && before.slice(index, index + remove).endsWith(suffix)) {
++		remove += suffix.length;
++		insert += suffix;
++	}
++	const runs = [];
++	addStretch(runs, 0, 0, index);
++	if (remove && insert && budget.left) {
++		const words = /[\p{L}\p{N}\p{M}_]+|[^]/gu;
++		const x = before.slice(index, index + remove).match(words);
++		const y = insert.match(words);
++		const width = y.length + 1, cells = (x.length + 1) * width;
++		if (cells <= budget.left) {
++			budget.left -= cells;
++			const scores = new Uint32Array(cells), middle = [];
++			const at = (i, j) => i * width + j;
++			for (let i = x.length - 1; i >= 0; i--) for (let j = y.length - 1; j >= 0; j--) {
++				scores[at(i, j)] = x[i] === y[j] ? scores[at(i + 1, j + 1)] + x[i].length : Math.max(scores[at(i + 1, j)], scores[at(i, j + 1)]);
++			}
++			for (let i = 0, j = 0, a = index, b = index; i < x.length && j < y.length;) {
++				if (x[i] === y[j]) {
++					addStretch(middle, a, b, x[i].length);
++					a += x[i++].length;
++					b += y[j++].length;
++				} else if (scores[at(i + 1, j)] >= scores[at(i, j + 1)]) a += x[i++].length;
++				else b += y[j++].length;
++			}
++			for (const [a, b, size] of middle) if (/\S/.test(before.slice(a, a + size))) addStretch(runs, a, b, size);
++		}
++	}
++	addStretch(runs, index + remove, index + insert.length, before.length - index - remove);
++	return runs;
++};
++/** Lists the stretches of a block's text that Yjs kept in a transaction, or null if the block did not have the text `before`. */
++const getKeptStretches = (blockType, transaction, before) => {
++	const stretches = [];
++	let oldText = "";
++	let newOffset = 0;
++	const read = (type, wasThere, isThere) => {
++		for (let item = type._start; item !== null; item = item.right) {
++			const { content, id, length } = item;
++			const wasShown = wasThere && id.clock < (transaction.beforeState.get(id.client) || 0) && (!item.deleted || yjs.isDeleted(transaction.deleteSet, id));
++			const isShown = isThere && !item.deleted;
++			if (content instanceof yjs.ContentType && content.type instanceof yjs.XmlText) read(content.type, wasShown, isShown);
++			else if (item.countable) {
++				if (wasShown && isShown) addStretch(stretches, oldText.length, newOffset, length);
++				if (wasShown) oldText += content instanceof yjs.ContentString ? content.str : inlineNodeText.repeat(length);
++				if (isShown) newOffset += length;
++			}
++		}
++	};
++	read(blockType, true, true);
++	return oldText === before ? stretches : null;
++};
++/** Only repeated separators can be realigned. A retained letter always belongs to the original. */
++const alignSeparators = (kept, before, after, edge) => {
++	for (let k = kept.length - 2; k >= 0; k--) {
++		const [a, b, size] = kept[k];
++		const [i, j] = kept[k + 1];
++		if (!/[\s\p{P}]/u.test(before[i - 1])) continue;
++		const added = b > (k ? kept[k - 1][1] + kept[k - 1][2] : 0);
++		const removed = a > (k ? kept[k - 1][0] + kept[k - 1][2] : 0);
++		if (size === 1 && added && !removed && i > a + 1 && before[i - 1] === before[a]) kept[k][0] = i - 1;
++		if ((size === 1 && removed || i - 1 === edge && j === b + size + 1) && i === a + size && j > b + size && before[i - 1] === after[j - 1]) {
++			kept[k][2]--;
++			kept[k + 1] = [i - 1, j - 1, kept[k + 1][2] + 1];
++		}
++	}
++};
++const getStretches = (binding, transaction, block, before, after, cursor, edge) => {
++	let kept = null;
++	binding.mapping.forEach((node, type) => {
++		if (node === block) kept = getKeptStretches(type, transaction, before);
++	});
++	const budget = { left: 16384 };
++	const runs = kept === null ? compareText(before, after, budget) : [];
++	if (kept) {
++		alignSeparators(kept, before, after, edge);
++		let a = 0, b = 0;
++		kept.push([before.length, after.length, 0]);
++		for (const [i, j, length] of kept) {
++			if (i > a && j > b) {
++				// Undo can recreate deleted text. Avoid selecting a new phrase on sparse matches.
++				const old = before.slice(a, i), text = after.slice(b, j);
++				const common = compareText(old, text, budget);
++				if (3 * getLength(common) > old.length + text.length) {
++					for (const [x, y, size] of common) addStretch(runs, a + x, b + y, size);
++				}
++			}
++			addStretch(runs, i, j, length);
++			a = i + length;
++			b = j + length;
++		}
++	}
++	// A moved inline node can cause the surrounding text to be recreated.
++	if (!before.includes(inlineNodeText) && !after.includes(inlineNodeText)) return runs;
++	const [a, b] = [before, after].map((text) => Array.from(text.matchAll(/[^\ufffc]/g), (match) => match.index));
++	const plain = compareText(before.replaceAll(inlineNodeText, ""), after.replaceAll(inlineNodeText, ""), budget);
++	const score = getLength(plain), keptScore = getLength(runs);
++	if (score < keptScore || (cursor ? score === keptScore : score < b.length && score <= keptScore + 1)) return runs;
++	if (2 * score < a.length) return cursor && !/[\ud800-\udfff]/.test(after) ? null : runs;
++	const mapped = [];
++	// Treat the block end as a final match so it keeps trailing inline nodes too.
++	plain.push([a.length, b.length, 1]);
++	for (const [i, j, size] of plain) for (let n = 0; n < size; n++) {
++		const x = a[i + n] ?? before.length, y = b[j + n] ?? after.length;
++		let same = 0;
++		while (before[x - same - 1] === inlineNodeText && after[y - same - 1] === inlineNodeText) same++;
++		addStretch(mapped, x - same, y - same, same + (x < before.length ? 1 : 0));
++	}
++	return mapped;
++};
++/** Nearest remaining characters on either side as [old offset, new offset]. */
++const neighbours = (block, offset) => {
++	let left = [0, 0];
++	for (const [a, b, length] of block.runs) {
++		if (a < offset) left = [Math.min(a + length, offset), b + Math.min(length, offset - a)];
++		if (a + length > offset) return [left, [Math.max(a, offset), b + Math.max(0, offset - a)]];
++	}
++	return [left, [block.before.length, block.after.length]];
++};
++/** Return the word or grapheme that would be cut by an edge, or null at a boundary. */
++let graphemes;
++const cutAt = (text, at) => {
++	if (at <= 0 || at >= text.length) return null;
++	const cut = (pattern) => {
++		for (const { index, 0: part } of text.matchAll(pattern)) {
++			if (index >= at) break;
++			if (index + part.length > at) return [index, index + part.length];
++		}
++		return null;
++	};
++	const word = cut(/[\p{L}\p{M}\p{N}\p{Sc}_]+(?:[-:,.]\p{N}+)*/gu);
++	if (word) return word;
++	if (typeof Intl === "undefined" || !Intl.Segmenter) return cut(/\p{Regional_Indicator}{2}|.(?:\p{Emoji_Modifier}|\p{M}|\u200d\p{Extended_Pictographic}?)*/gu);
++	graphemes ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
++	const part = graphemes.segment(text).containing(at);
++	return part.index < at ? [part.index, part.index + part.segment.length] : null;
++};
++/** A cursor follows the right neighbour while a replacement is typed. Selection ends face inwards. */
++const recoverTextSelection = (newDoc, oldDoc, relSel, anchor, head, binding, transaction) => {
++	const { absAnchor, absHead } = relSel;
++	if (absAnchor == null || absHead == null) return { anchor, head };
++	const from = Math.min(absAnchor, absHead);
++	const cursor = absAnchor === absHead;
++	const wasLeaning = cursor && binding.leaning?.doc === oldDoc && binding.leaning.pos === from;
++	binding.leaning = null;
++	const blocks = new Map();
++	const getBlock = ($old) => {
++		const start = findSameBlock(oldDoc, newDoc, $old.parent);
++		if (start === null) return null;
++		const block = newDoc.resolve(start).parent;
++		const before = getBlockText($old.parent), after = getBlockText(block);
++		if (before.length !== $old.parent.content.size || after.length !== block.content.size) return null;
++		const runs = before === after ? [[0, 0, before.length]] : getStretches(binding, transaction, block, before, after, cursor, !cursor || wasLeaning ? from - $old.start() : -1);
++		return runs && { start, before, after, runs };
++	};
++	const recover = (oldAbs, resolved, side) => {
++		const $old = oldDoc.resolve(oldAbs);
++		const $new = resolved === null ? null : newDoc.resolve(resolved);
++		if ($new && $old.parentOffset === $new.parentOffset && $old.parent.eq($new.parent)) return resolved;
++		if (!blocks.has($old.parent)) blocks.set($old.parent, getBlock($old));
++		const block = blocks.get($old.parent);
++		if (!block) return recoverSelectionEndpoint(newDoc, oldDoc, oldAbs, resolved);
++		const offset = $old.parentOffset;
++		const [left, right] = neighbours(block, offset);
++		const leans = side === 0 && right[0] === offset && (left[0] !== offset || wasLeaning && block.runs.length <= 2);
++		let place = (side > 0 || leans ? right : left)[1];
++		if (side === 0 && left[0] < offset && offset < right[0]) {
++			const gap = block.after.slice(left[1], right[1]);
++			if (/[\s\ufffc]/.test(gap) && !/[\ud800-\udfff]/.test(gap) && !/\p{M}/u.test(gap)) place = Math.min(right[1], Math.max(left[1], offset));
++		}
++		const pos = block.start + place;
++		if (leans) binding.leaning = { doc: newDoc, pos };
++		return pos;
++	};
++	if (!cursor) {
++		const way = absAnchor < absHead ? 1 : -1;
++		const a = recover(absAnchor, anchor, way), b = recover(absHead, head, -way);
++		const $from = oldDoc.resolve(from), $to = oldDoc.resolve(Math.max(absAnchor, absHead));
++		const block = blocks.get($from.parent);
++		if (block && $from.sameParent($to)) {
++			const { before, after, start } = block;
++			const lo = $from.parentOffset, hi = $to.parentOffset;
++			let left = (way > 0 ? a : b) - start, right = (way > 0 ? b : a) - start;
++			// On every update, including the key after Backspace, preserve whole-word boundaries.
++			if (left < right && !cutAt(before, lo) && !cutAt(before, hi)) {
++				const first = cutAt(after, left), last = cutAt(after, right);
++				if (first || last) {
++					if (!/\s/.test(before.slice(lo, hi).trim())) left = right = Math.max(right, (last || first)[1]);
++					else {
++						if (first) left = first[1] + (after[first[1]] === " " ? 1 : 0);
++						if (last) right = last[0] - (after[last[0] - 1] === " " ? 1 : 0);
++					}
++				}
++			}
++			if (left >= right) {
++				const pos = start + left;
++				binding.leaning = { doc: newDoc, pos };
++				return { anchor: pos, head: pos };
++			}
++			return { anchor: start + (way > 0 ? left : right), head: start + (way > 0 ? right : left) };
++		}
++		if (a === null || b === null || (b - a) * way > 0) return { anchor: a, head: b };
++	}
++	const pos = recover(from, absAnchor < absHead ? anchor : head, 0);
++	return { anchor: pos, head: pos };
++};
+ const recoverSelectionEndpoint = (newDoc, oldDoc, oldAbs, resolved) => {
+ 	if (oldAbs == null || oldAbs < 0 || oldAbs > oldDoc.content.size) return resolved;
+ 	if (!(resolved === null || oldAbs > 1 && resolved <= 1 || isMisresolvedAfterStructuralChange(oldDoc, newDoc, oldAbs, resolved))) return resolved;
+ 	const recovered = findAbsolutePositionAfterStructuralChange(oldDoc, newDoc, oldAbs);
+ 	return recovered !== null ? recovered : resolved;
+ };
+-const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
++const restoreRelativeSelection = (tr, relSel, binding, oldDoc, transaction) => {
+ 	if (relSel !== null && relSel.anchor !== null && relSel.head !== null) {
+ 		if (relSel.type === "all") tr.setSelection(new prosemirror_state.AllSelection(tr.doc));
+ 		else if (relSel.type === "node") {
+@@ -614,10 +857,14 @@ const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
+ 		} else {
+ 			let anchor = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.anchor, binding.mapping);
+ 			let head = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.head, binding.mapping);
+-			if (oldDoc != null) {
++			if (oldDoc != null) try {
++				({anchor, head} = recoverTextSelection(tr.doc, oldDoc, relSel, anchor, head, binding, transaction));
++			} catch {
++				// A failed lookup must not prevent dispatch of the incoming document.
++				binding.leaning = null;
+-				anchor = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absAnchor, anchor);
+-				head = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absHead, head);
+-			}
++				anchor = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absAnchor, anchor);
++				head = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absHead, head);
++			}
+ 			if (anchor === null) anchor = head;
+ 			if (head === null) head = anchor;
+ 			if (anchor !== null && head !== null) tr.setSelection(prosemirror_state.TextSelection.between(tr.doc.resolve(anchor), tr.doc.resolve(head)));
+@@ -1246,6 +1493,7 @@ var ProsemirrorBinding = class {
+ 		this.mux = (0, lib0_mutex.createMutex)();
+ 		this.isOMark = /* @__PURE__ */ new Map();
+ 		this.beforeTransactionSelection = null;
++		this.leaning = null;
+ 		this._domSelectionInView = null;
+ 		this._invalidContentError = null;
+ 		this.projectionError = null;
+@@ -1462,7 +1710,7 @@ var ProsemirrorBinding = class {
+ 			transaction.changedParentTypes.forEach(delType);
+ 			let tr = replaceChangedChildren(this._tr, this.createDocumentContent());
+ 			newError = this.updateInvalidContentError();
+-			if (this._invalidContentError === null) restoreRelativeSelection(tr, selection, this, oldDoc);
++			if (this._invalidContentError === null) restoreRelativeSelection(tr, selection, this, oldDoc, transaction);
+ 			tr = tr.setMeta(ySyncPluginKey, {
+ 				isChangeOrigin: true,
+ 				isUndoRedoOperation
+@@ -1549,6 +1797,7 @@ const ySyncPlugin = (yXmlFragment, { colors = defaultColors, colorMapping = /* @
+ 			apply: (tr, pluginState) => {
+ 				const change = tr.getMeta(ySyncPluginKey);
+ 				if (change !== void 0) pluginState = Object.assign({}, pluginState, change);
++				if (tr.selectionSet && !change?.isChangeOrigin) binding.leaning = null;
+ 				if (tr.docChanged) pluginState.addToHistory = tr.getMeta("addToHistory") !== false;
+ 				pluginState.isChangeOrigin = change !== void 0 && !!change.isChangeOrigin;
+ 				pluginState.isUndoRedoOperation = change !== void 0 && !!change.isChangeOrigin && !!change.isUndoRedoOperation;
+diff --git a/dist/index.js b/dist/index.js
+index 186b363..b014678 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -561,13 +561,256 @@ const isMisresolvedAfterStructuralChange = (oldDoc, newDoc, oldAbs, resolvedAbs)
+ };
+ //#endregion
+ //#region src/lib/utils/positions/restoreRelativeSelection.ts
++/** Require a unique block. Defer possible moves to the original lookup. */
++const findSameBlock = (oldDoc, newDoc, block) => {
++	if (!block.isTextblock || !hasDistinctiveAttrs(block)) return null;
++	const text = block.textContent;
++	const isSame = (node) => block.attrs.id == null ? node.type === block.type && attrsEqual(node.attrs, block.attrs) : node.attrs.id === block.attrs.id;
++	const lookIn = (doc) => {
++		const starts = [];
++		let othersWithText = 0;
++		doc.descendants((node, pos) => {
++			if (!node.isTextblock) return true;
++			if (isSame(node)) starts.push(pos + 1);
++			else if (text !== "" && node.textContent === text) othersWithText++;
++			return false;
++		});
++		return { starts, othersWithText };
++	};
++	const before = lookIn(oldDoc);
++	const after = lookIn(newDoc);
++	return before.starts.length === 1 && after.starts.length === 1 && after.othersWithText <= before.othersWithText ? after.starts[0] : null;
++};
++/** Stands for an inline node that is not text, so that every offset in a block is an offset in its text. */
++const inlineNodeText = "\ufffc";
++const getBlockText = (block) => block.textBetween(0, block.content.size, null, inlineNodeText);
++/** Matching runs as [old offset, new offset, length]. */
++const addStretch = (runs, a, b, length) => {
++	if (!length) return;
++	const last = runs[runs.length - 1];
++	if (last && last[0] + last[2] === a && last[1] + last[2] === b) last[2] += length;
++	else runs.push([a, b, length]);
++};
++const getLength = (runs) => runs.reduce((n, run) => n + run[2], 0);
++/** Strip common ends before spending the block's shared budget on whole-token matches. */
++const compareText = (before, after, budget) => {
++	let { index, remove, insert } = simpleDiff(before, after);
++	// Leave a repeated word in the table so ties there use its first occurrence.
++	const suffix = before.slice(index + remove).match(/^\s+\S+/)?.[0];
++	if (suffix && before.slice(index, index + remove).endsWith(suffix)) {
++		remove += suffix.length;
++		insert += suffix;
++	}
++	const runs = [];
++	addStretch(runs, 0, 0, index);
++	if (remove && insert && budget.left) {
++		const words = /[\p{L}\p{N}\p{M}_]+|[^]/gu;
++		const x = before.slice(index, index + remove).match(words);
++		const y = insert.match(words);
++		const width = y.length + 1, cells = (x.length + 1) * width;
++		if (cells <= budget.left) {
++			budget.left -= cells;
++			const scores = new Uint32Array(cells), middle = [];
++			const at = (i, j) => i * width + j;
++			for (let i = x.length - 1; i >= 0; i--) for (let j = y.length - 1; j >= 0; j--) {
++				scores[at(i, j)] = x[i] === y[j] ? scores[at(i + 1, j + 1)] + x[i].length : Math.max(scores[at(i + 1, j)], scores[at(i, j + 1)]);
++			}
++			for (let i = 0, j = 0, a = index, b = index; i < x.length && j < y.length;) {
++				if (x[i] === y[j]) {
++					addStretch(middle, a, b, x[i].length);
++					a += x[i++].length;
++					b += y[j++].length;
++				} else if (scores[at(i + 1, j)] >= scores[at(i, j + 1)]) a += x[i++].length;
++				else b += y[j++].length;
++			}
++			for (const [a, b, size] of middle) if (/\S/.test(before.slice(a, a + size))) addStretch(runs, a, b, size);
++		}
++	}
++	addStretch(runs, index + remove, index + insert.length, before.length - index - remove);
++	return runs;
++};
++/** Lists the stretches of a block's text that Yjs kept in a transaction, or null if the block did not have the text `before`. */
++const getKeptStretches = (blockType, transaction, before) => {
++	const stretches = [];
++	let oldText = "";
++	let newOffset = 0;
++	const read = (type, wasThere, isThere) => {
++		for (let item = type._start; item !== null; item = item.right) {
++			const { content, id, length } = item;
++			const wasShown = wasThere && id.clock < (transaction.beforeState.get(id.client) || 0) && (!item.deleted || Y.isDeleted(transaction.deleteSet, id));
++			const isShown = isThere && !item.deleted;
++			if (content instanceof Y.ContentType && content.type instanceof Y.XmlText) read(content.type, wasShown, isShown);
++			else if (item.countable) {
++				if (wasShown && isShown) addStretch(stretches, oldText.length, newOffset, length);
++				if (wasShown) oldText += content instanceof Y.ContentString ? content.str : inlineNodeText.repeat(length);
++				if (isShown) newOffset += length;
++			}
++		}
++	};
++	read(blockType, true, true);
++	return oldText === before ? stretches : null;
++};
++/** Only repeated separators can be realigned. A retained letter always belongs to the original. */
++const alignSeparators = (kept, before, after, edge) => {
++	for (let k = kept.length - 2; k >= 0; k--) {
++		const [a, b, size] = kept[k];
++		const [i, j] = kept[k + 1];
++		if (!/[\s\p{P}]/u.test(before[i - 1])) continue;
++		const added = b > (k ? kept[k - 1][1] + kept[k - 1][2] : 0);
++		const removed = a > (k ? kept[k - 1][0] + kept[k - 1][2] : 0);
++		if (size === 1 && added && !removed && i > a + 1 && before[i - 1] === before[a]) kept[k][0] = i - 1;
++		if ((size === 1 && removed || i - 1 === edge && j === b + size + 1) && i === a + size && j > b + size && before[i - 1] === after[j - 1]) {
++			kept[k][2]--;
++			kept[k + 1] = [i - 1, j - 1, kept[k + 1][2] + 1];
++		}
++	}
++};
++const getStretches = (binding, transaction, block, before, after, cursor, edge) => {
++	let kept = null;
++	binding.mapping.forEach((node, type) => {
++		if (node === block) kept = getKeptStretches(type, transaction, before);
++	});
++	const budget = { left: 16384 };
++	const runs = kept === null ? compareText(before, after, budget) : [];
++	if (kept) {
++		alignSeparators(kept, before, after, edge);
++		let a = 0, b = 0;
++		kept.push([before.length, after.length, 0]);
++		for (const [i, j, length] of kept) {
++			if (i > a && j > b) {
++				// Undo can recreate deleted text. Avoid selecting a new phrase on sparse matches.
++				const old = before.slice(a, i), text = after.slice(b, j);
++				const common = compareText(old, text, budget);
++				if (3 * getLength(common) > old.length + text.length) {
++					for (const [x, y, size] of common) addStretch(runs, a + x, b + y, size);
++				}
++			}
++			addStretch(runs, i, j, length);
++			a = i + length;
++			b = j + length;
++		}
++	}
++	// A moved inline node can cause the surrounding text to be recreated.
++	if (!before.includes(inlineNodeText) && !after.includes(inlineNodeText)) return runs;
++	const [a, b] = [before, after].map((text) => Array.from(text.matchAll(/[^\ufffc]/g), (match) => match.index));
++	const plain = compareText(before.replaceAll(inlineNodeText, ""), after.replaceAll(inlineNodeText, ""), budget);
++	const score = getLength(plain), keptScore = getLength(runs);
++	if (score < keptScore || (cursor ? score === keptScore : score < b.length && score <= keptScore + 1)) return runs;
++	if (2 * score < a.length) return cursor && !/[\ud800-\udfff]/.test(after) ? null : runs;
++	const mapped = [];
++	// Treat the block end as a final match so it keeps trailing inline nodes too.
++	plain.push([a.length, b.length, 1]);
++	for (const [i, j, size] of plain) for (let n = 0; n < size; n++) {
++		const x = a[i + n] ?? before.length, y = b[j + n] ?? after.length;
++		let same = 0;
++		while (before[x - same - 1] === inlineNodeText && after[y - same - 1] === inlineNodeText) same++;
++		addStretch(mapped, x - same, y - same, same + (x < before.length ? 1 : 0));
++	}
++	return mapped;
++};
++/** Nearest remaining characters on either side as [old offset, new offset]. */
++const neighbours = (block, offset) => {
++	let left = [0, 0];
++	for (const [a, b, length] of block.runs) {
++		if (a < offset) left = [Math.min(a + length, offset), b + Math.min(length, offset - a)];
++		if (a + length > offset) return [left, [Math.max(a, offset), b + Math.max(0, offset - a)]];
++	}
++	return [left, [block.before.length, block.after.length]];
++};
++/** Return the word or grapheme that would be cut by an edge, or null at a boundary. */
++let graphemes;
++const cutAt = (text, at) => {
++	if (at <= 0 || at >= text.length) return null;
++	const cut = (pattern) => {
++		for (const { index, 0: part } of text.matchAll(pattern)) {
++			if (index >= at) break;
++			if (index + part.length > at) return [index, index + part.length];
++		}
++		return null;
++	};
++	const word = cut(/[\p{L}\p{M}\p{N}\p{Sc}_]+(?:[-:,.]\p{N}+)*/gu);
++	if (word) return word;
++	if (typeof Intl === "undefined" || !Intl.Segmenter) return cut(/\p{Regional_Indicator}{2}|.(?:\p{Emoji_Modifier}|\p{M}|\u200d\p{Extended_Pictographic}?)*/gu);
++	graphemes ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
++	const part = graphemes.segment(text).containing(at);
++	return part.index < at ? [part.index, part.index + part.segment.length] : null;
++};
++/** A cursor follows the right neighbour while a replacement is typed. Selection ends face inwards. */
++const recoverTextSelection = (newDoc, oldDoc, relSel, anchor, head, binding, transaction) => {
++	const { absAnchor, absHead } = relSel;
++	if (absAnchor == null || absHead == null) return { anchor, head };
++	const from = Math.min(absAnchor, absHead);
++	const cursor = absAnchor === absHead;
++	const wasLeaning = cursor && binding.leaning?.doc === oldDoc && binding.leaning.pos === from;
++	binding.leaning = null;
++	const blocks = new Map();
++	const getBlock = ($old) => {
++		const start = findSameBlock(oldDoc, newDoc, $old.parent);
++		if (start === null) return null;
++		const block = newDoc.resolve(start).parent;
++		const before = getBlockText($old.parent), after = getBlockText(block);
++		if (before.length !== $old.parent.content.size || after.length !== block.content.size) return null;
++		const runs = before === after ? [[0, 0, before.length]] : getStretches(binding, transaction, block, before, after, cursor, !cursor || wasLeaning ? from - $old.start() : -1);
++		return runs && { start, before, after, runs };
++	};
++	const recover = (oldAbs, resolved, side) => {
++		const $old = oldDoc.resolve(oldAbs);
++		const $new = resolved === null ? null : newDoc.resolve(resolved);
++		if ($new && $old.parentOffset === $new.parentOffset && $old.parent.eq($new.parent)) return resolved;
++		if (!blocks.has($old.parent)) blocks.set($old.parent, getBlock($old));
++		const block = blocks.get($old.parent);
++		if (!block) return recoverSelectionEndpoint(newDoc, oldDoc, oldAbs, resolved);
++		const offset = $old.parentOffset;
++		const [left, right] = neighbours(block, offset);
++		const leans = side === 0 && right[0] === offset && (left[0] !== offset || wasLeaning && block.runs.length <= 2);
++		let place = (side > 0 || leans ? right : left)[1];
++		if (side === 0 && left[0] < offset && offset < right[0]) {
++			const gap = block.after.slice(left[1], right[1]);
++			if (/[\s\ufffc]/.test(gap) && !/[\ud800-\udfff]/.test(gap) && !/\p{M}/u.test(gap)) place = Math.min(right[1], Math.max(left[1], offset));
++		}
++		const pos = block.start + place;
++		if (leans) binding.leaning = { doc: newDoc, pos };
++		return pos;
++	};
++	if (!cursor) {
++		const way = absAnchor < absHead ? 1 : -1;
++		const a = recover(absAnchor, anchor, way), b = recover(absHead, head, -way);
++		const $from = oldDoc.resolve(from), $to = oldDoc.resolve(Math.max(absAnchor, absHead));
++		const block = blocks.get($from.parent);
++		if (block && $from.sameParent($to)) {
++			const { before, after, start } = block;
++			const lo = $from.parentOffset, hi = $to.parentOffset;
++			let left = (way > 0 ? a : b) - start, right = (way > 0 ? b : a) - start;
++			// On every update, including the key after Backspace, preserve whole-word boundaries.
++			if (left < right && !cutAt(before, lo) && !cutAt(before, hi)) {
++				const first = cutAt(after, left), last = cutAt(after, right);
++				if (first || last) {
++					if (!/\s/.test(before.slice(lo, hi).trim())) left = right = Math.max(right, (last || first)[1]);
++					else {
++						if (first) left = first[1] + (after[first[1]] === " " ? 1 : 0);
++						if (last) right = last[0] - (after[last[0] - 1] === " " ? 1 : 0);
++					}
++				}
++			}
++			if (left >= right) {
++				const pos = start + left;
++				binding.leaning = { doc: newDoc, pos };
++				return { anchor: pos, head: pos };
++			}
++			return { anchor: start + (way > 0 ? left : right), head: start + (way > 0 ? right : left) };
++		}
++		if (a === null || b === null || (b - a) * way > 0) return { anchor: a, head: b };
++	}
++	const pos = recover(from, absAnchor < absHead ? anchor : head, 0);
++	return { anchor: pos, head: pos };
++};
+ const recoverSelectionEndpoint = (newDoc, oldDoc, oldAbs, resolved) => {
+ 	if (oldAbs == null || oldAbs < 0 || oldAbs > oldDoc.content.size) return resolved;
+ 	if (!(resolved === null || oldAbs > 1 && resolved <= 1 || isMisresolvedAfterStructuralChange(oldDoc, newDoc, oldAbs, resolved))) return resolved;
+ 	const recovered = findAbsolutePositionAfterStructuralChange(oldDoc, newDoc, oldAbs);
+ 	return recovered !== null ? recovered : resolved;
+ };
+-const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
++const restoreRelativeSelection = (tr, relSel, binding, oldDoc, transaction) => {
+ 	if (relSel !== null && relSel.anchor !== null && relSel.head !== null) {
+ 		if (relSel.type === "all") tr.setSelection(new AllSelection(tr.doc));
+ 		else if (relSel.type === "node") {
+@@ -581,10 +824,14 @@ const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
+ 		} else {
+ 			let anchor = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.anchor, binding.mapping);
+ 			let head = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.head, binding.mapping);
+-			if (oldDoc != null) {
++			if (oldDoc != null) try {
++				({anchor, head} = recoverTextSelection(tr.doc, oldDoc, relSel, anchor, head, binding, transaction));
++			} catch {
++				// A failed lookup must not prevent dispatch of the incoming document.
++				binding.leaning = null;
+-				anchor = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absAnchor, anchor);
+-				head = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absHead, head);
+-			}
++				anchor = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absAnchor, anchor);
++				head = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absHead, head);
++			}
+ 			if (anchor === null) anchor = head;
+ 			if (head === null) head = anchor;
+ 			if (anchor !== null && head !== null) tr.setSelection(TextSelection.between(tr.doc.resolve(anchor), tr.doc.resolve(head)));
+@@ -1213,6 +1460,7 @@ var ProsemirrorBinding = class {
+ 		this.mux = createMutex();
+ 		this.isOMark = /* @__PURE__ */ new Map();
+ 		this.beforeTransactionSelection = null;
++		this.leaning = null;
+ 		this._domSelectionInView = null;
+ 		this._invalidContentError = null;
+ 		this.projectionError = null;
+@@ -1429,7 +1677,7 @@ var ProsemirrorBinding = class {
+ 			transaction.changedParentTypes.forEach(delType);
+ 			let tr = replaceChangedChildren(this._tr, this.createDocumentContent());
+ 			newError = this.updateInvalidContentError();
+-			if (this._invalidContentError === null) restoreRelativeSelection(tr, selection, this, oldDoc);
++			if (this._invalidContentError === null) restoreRelativeSelection(tr, selection, this, oldDoc, transaction);
+ 			tr = tr.setMeta(ySyncPluginKey, {
+ 				isChangeOrigin: true,
+ 				isUndoRedoOperation
+@@ -1516,6 +1764,7 @@ const ySyncPlugin = (yXmlFragment, { colors = defaultColors, colorMapping = /* @
+ 			apply: (tr, pluginState) => {
+ 				const change = tr.getMeta(ySyncPluginKey);
+ 				if (change !== void 0) pluginState = Object.assign({}, pluginState, change);
++				if (tr.selectionSet && !change?.isChangeOrigin) binding.leaning = null;
+ 				if (tr.docChanged) pluginState.addToHistory = tr.getMeta("addToHistory") !== false;
+ 				pluginState.isChangeOrigin = change !== void 0 && !!change.isChangeOrigin;
+ 				pluginState.isUndoRedoOperation = change !== void 0 && !!change.isChangeOrigin && !!change.isUndoRedoOperation;

@@ -205,8 +205,8 @@ test('bundle paths: only real folders, decoded, with chunk names and hashes repl
 
 test('a release label outside Deft\'s channels is unknown', async () => {
   const { releaseLabel } = await import('../src/lib/telemetry/scrub.js');
-  for (const ok of ['0.3.0-preview.152', '1.0.0', '1.1.0-rc.2', '2.0.0-beta.1']) assert.equal(releaseLabel(ok), ok);
-  for (const bad of ['0.3.0-exampleco.1', '0.3.0-acme.2', 'v1.0.0', '1.0']) assert.equal(releaseLabel(bad), 'unknown', bad);
+  for (const ok of ['0.3.0-preview.152', '0.3.0-preview.170.2', '1.0.0', '1.1.0-rc.2', '2.0.0-beta.1']) assert.equal(releaseLabel(ok), ok);
+  for (const bad of ['0.3.0-exampleco.1', '0.3.0-acme.2', '0.3.0-preview.170.acme', '0.3.0-preview.1.2.3', 'v1.0.0', '1.0']) assert.equal(releaseLabel(bad), 'unknown', bad);
 });
 
 test('the 60-second floor counts from the send, even when preparing a batch is slow', async () => {
