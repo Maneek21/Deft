@@ -2,9 +2,9 @@
  * Approval lists and counts presented to a viewer for action hold the
  * approvals that viewer can review: an ordinary action goes to its requester
  * when an active human member, otherwise to the owners/admins who pass the
- * room check. App Run releases and record-mirror nominations keep each
- * surface's own rule. Activity feeds and history stay readable by the read
- * audience and say whether the viewer can review each row.
+ * room check. Record-mirror nominations use that same reviewer rule.
+ * Activity feeds and history stay readable by the read audience and say
+ * whether the viewer can review each row.
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -95,7 +95,7 @@ before(async () => {
   const deftyUserId = (await q('SELECT user_id FROM agent_employees WHERE id=$1', [deftyEmployeeId])).rows[0].user_id as string;
   await insert(a.fallback, orgId, deftyUserId, deftyEmployeeId, 'create_task', 'quick', 'defty_capture',
     { title: 'FALLBACK', source_user_id: ids.departed, source_space_id: room }, 3);
-  // App Run releases share this branch (same action list); a record-mirror nomination stands for both.
+  // The nomination has an active human requester. Even an owner cannot decide it for them.
   await insert(a.mirror, orgId, ids.requester, employeeId, 'app_record_mirror_nominate', 'full', 'app_record_mirror', {}, 1);
   await insert(a.full, orgId, ids.requester, employeeId, 'create_task', 'full', 'mention', { title: 'FULL' }, 4.5);
   await insert(a.decided, orgId, ids.requester, employeeId, 'create_task', 'quick', 'mention', { title: 'DECIDED' }, 4.2, 'approved');
@@ -153,8 +153,8 @@ async function inboxApprovals(viewer: string, limit = 100) {
 
 const expected: Record<(typeof viewers)[number], string[]> = {
   requester: [a.ord, a.full, a.mirror],
-  owner: [a.mirror],
-  admin: [a.fallback, a.mirror],
+  owner: [],
+  admin: [a.fallback],
   peer: [],
   guest: [],
 };
@@ -186,7 +186,7 @@ test('AL2-2: Inbox approvals page through the cursor to the last one, with the f
 
 test('AL2-3: employee and task pending counts hold the approvals the viewer can review', async (t) => {
   if (unavailable) return t.skip(unavailable);
-  const want = { requester: 3, owner: 1, admin: 1, peer: 1, guest: 1 } as const;
+  const want = { requester: 3, owner: 0, admin: 0, peer: 0, guest: 0 } as const;
   const wantDefty = { requester: 0, owner: 0, admin: 1, peer: 0, guest: 0 } as const;
   const { reviewableApprovalCountsByEmployee } = await import('../src/lib/pending-approval-audience.js');
   for (const viewer of viewers) {
@@ -200,7 +200,7 @@ test('AL2-3: employee and task pending counts hold the approvals the viewer can 
 
 test('AL2-4: the team Approvals count holds team members\' approvals the viewer can review', async (t) => {
   if (unavailable) return t.skip(unavailable);
-  const want = { requester: 3, owner: 1, admin: 2, peer: 1 } as const;
+  const want = { requester: 3, owner: 0, admin: 1, peer: 0 } as const;
   for (const viewer of ['requester', 'owner', 'admin', 'peer'] as const) {
     const body = await json<{ attention: { pending_agent_actions: number } }>(ids[viewer], '/api/teams', `/${teamId}/dashboard`);
     assert.equal(body.attention.pending_agent_actions, want[viewer], `${viewer} team approvals`);
