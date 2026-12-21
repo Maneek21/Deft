@@ -175,6 +175,24 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
   return state;
 }
 
+/** Older posting tools have no event ID. Match a cited question, otherwise the oldest manual claim in that conversation. */
+export async function recordManualAnswer(orgId: string, employeeId: string, messageId: unknown, source?: unknown) {
+  if (typeof messageId !== 'string') return;
+  try {
+    const { rows } = await db.execute<{ id: string }>(sql`UPDATE agent_channel_events SET
+      payload = payload || jsonb_build_object('manual_answer_id', ${messageId}::text)
+      WHERE id = (SELECT e.id FROM agent_channel_events e
+        JOIN messages answer ON answer.id = ${messageId} AND answer.org_id = e.org_id AND answer.space_id = e.space_id
+          AND answer.parent_id IS NOT DISTINCT FROM e.thread_id AND answer.created_at >= e.claimed_at
+        JOIN messages line ON line.id = 'agent-line:' || e.id AND NOT line.is_deleted
+        WHERE e.org_id = ${orgId} AND e.agent_employee_id = ${employeeId} AND e.kind = 'message.created'
+          AND e.claim_owner LIKE 'mcp-manual:%' AND NOT (e.payload ? 'manual_answer_id')
+          ${typeof source === 'string' ? sql`AND e.source_id = ${source}` : sql``}
+        ORDER BY e.created_at, e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED) RETURNING id`);
+    if (rows[0]) await refreshDeliveryLine(rows[0].id);
+  } catch { console.warn('[agent-delivery-line] could not match the answer'); }
+}
+
 /** Looks again at every open question of an agent: its program started or took one of them, or its limit changed. Never throws. */
 export async function refreshDeliveryLines(orgId: string, target: string | { questionId: string }): Promise<void> {
   try {

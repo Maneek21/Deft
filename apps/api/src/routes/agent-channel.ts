@@ -684,7 +684,9 @@ agentChannelRoutes.get('/events', async (c) => {
       connectionId: connection?.id ?? null,
       lastDeliveredEventId: lastEventId,
     });
-    for (const event of events) if (event.kind === 'message.created') await sayWhereItStands(event.id);
+    for (const event of events) {
+      if (event.kind === 'message.created' && event.payload?.pending_action_id) await sayWhereItStands(event.id);
+    }
   }
 
   const delivered = [];

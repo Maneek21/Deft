@@ -550,6 +550,35 @@ test('the stop does not reach Defty', async () => {
   }
 });
 
+test('each manual post clears just one delivery line, including legacy posts', async () => {
+  const { claimUnifiedWorkLease } = await import('../src/lib/agent-work-lease.js');
+  const { refreshDeliveryLine } = await import('../src/lib/agent-delivery-line.js');
+  const employeeId = employees.autonomous.id;
+  const lineIds: string[] = [];
+  for (let i = 0; i < 2; ++i) {
+    const [source] = await db.insert(messages).values({
+      org_id: orgId, space_id: publicSpaceId, user_id: ownerId, content: `Question ${i}`,
+    }).returning();
+    const { event } = await publishAgentChannelEvent({
+      orgId, employeeId, kind: 'message.created', sourceKind: 'message', sourceId: source!.id, spaceId: publicSpaceId,
+      actorUserId: ownerId, idempotencyKey: randomUUID(),
+    });
+    const eventId = event!.id;
+    assert.ok((await claimUnifiedWorkLease({ orgId, employeeId, eventId, workerId: `mcp-manual:${employeeId}` })).ok);
+    await refreshDeliveryLine(eventId);
+    lineIds.push(`agent-line:${eventId}`);
+  }
+  const open = async () => (await db.select().from(messages).where(inArray(messages.id, lineIds)))
+    .filter((row) => !row.is_deleted).map((row) => row.id);
+  assert.equal((await open()).length, 2);
+  const first = await mcpCall('autonomous', 'message_post', { space_id: publicSpaceId, content: 'First reply' });
+  assert.notEqual(first.body.isError, true, first.text);
+  assert.deepEqual(await open(), [lineIds[1]]);
+  const last = await legacyCall('autonomous', { space_id: publicSpaceId, content: 'Next reply' });
+  assert.equal(last.body.status, 'ok');
+  assert.deepEqual(await open(), []);
+});
+
 test('refused task writes return their daily action', async () => {
   const before = await dailyCount('autonomous');
   const refused = await mcpCall('autonomous', 'task_update', { task_id: randomUUID(), patch: { comment: 'hello' } });

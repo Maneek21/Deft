@@ -1,3 +1,4 @@
+import { recordManualAnswer } from '../lib/agent-delivery-line.js';
 import { runChargedTool } from '../lib/agent-daily-limit.js';
 import { Hono } from 'hono';
 import { eq, and, inArray, or, sql } from 'drizzle-orm';
@@ -238,6 +239,7 @@ async function legacyEmployeePostMessage(
   if (parsed.status === 'queued_for_approval' && typeof parsed.approval_id === 'string') {
     return { pending: parsed.approval_id };
   }
+  await recordManualAnswer(orgId, employeeId, parsed.id);
   return {
     result: {
       success: true,
