@@ -2039,7 +2039,7 @@ agentChannelRoutes.post('/reply', async (c) => {
       caller_employee_slug: principal.employee_slug,
       task_id: event.source_id!,
       patch: { comment: executionContent },
-    }, toolContext, { commentId: effectId });
+    }, toolContext, { commentId: effectId }).catch(() => ({ isError: true }));
   } else if (documentCommentReply) {
     try {
       const bodyJson = markdownToJson(executionContent) as Parameters<typeof replyToComment>[4];
@@ -2097,7 +2097,7 @@ agentChannelRoutes.post('/reply', async (c) => {
       parentId: executionThreadId,
       ctx: toolContext,
       messageId: effectId,
-    });
+    }).catch(() => ({ isError: true }));
   }
 
   const text = result.content?.[0]?.text ?? '{}';
@@ -2149,16 +2149,22 @@ agentChannelRoutes.post('/reply', async (c) => {
       eq(agentChannelDeliveryAttempts.status, 'started'),
       attemptGenerationMatches(claim),
     ))
-    .returning({ chargedAt: sql<string | null>`request_json->>'daily_action_charged_at'` });
+    .returning({
+      chargedAt: sql<string | null>`request_json->>'daily_action_charged_at'`,
+      atLimit: sql<boolean>`EXISTS (SELECT 1 FROM agent_employees WHERE id = ${principal.employee_id}
+        AND org_id = ${principal.org_id} AND daily_action_count >= max_daily_actions)`,
+    });
   const finalizedAttempt = await db.transaction(async (tx) => {
     const [attempt] = await finalize(tx);
     if (!attempt) return null;
-    return { freed: refund && attempt.chargedAt && await returnDailyAction(principal.org_id, principal.employee_id, attempt.chargedAt, tx) };
+    const refresh = refund ? attempt.chargedAt && await returnDailyAction(principal.org_id, principal.employee_id, attempt.chargedAt, tx)
+      : attempt.atLimit && attempt.chargedAt;
+    return { refresh };
   });
   if (!finalizedAttempt) {
     return errorResponse(c, 409, 'REPLY_ATTEMPT_RECLAIMED', 'The reply attempt was reclaimed before this handler could finalize it');
   }
-  if (finalizedAttempt.freed) await refreshDeliveryLines(principal.org_id, principal.employee_id);
+  if (finalizedAttempt.refresh) await refreshDeliveryLines(principal.org_id, principal.employee_id);
   if (lostAccess) return errorResponse(c, 404, 'NOT_FOUND', 'Channel event not found');
   if (durableAutonomousReplyError) {
     return errorResponse(c, 409, 'AUTONOMOUS_REPLY_RECONCILIATION_CONFLICT', durableAutonomousReplyError);

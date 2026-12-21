@@ -685,7 +685,7 @@ async function dispatchTool(
         return { isError: true, content: [{ type: 'text', text: refusal }] } satisfies ToolResult;
       }
     }
-    let chargedAt: string | undefined;
+    let charge;
     // Module proposals do not consume an execution slot. The module handler
     // charges direct writes; queued writes are charged once by the canonical
     // approval executor after a human approves them.
@@ -709,9 +709,9 @@ async function dispatchTool(
         });
         return result;
       }
-      chargedAt = budget.chargedAt;
+      charge = budget;
     }
-    const output = await runChargedTool(ctx.org_id, ctx.employee_id, chargedAt, () => handler(args, ctx));
+    const output = await runChargedTool(ctx.org_id, ctx.employee_id, charge, () => handler(args, ctx));
     const result = clientSafeToolResult(output, toolName);
     const success = !result.isError;
     if (success && !ctx.channel_event_id && (canonicalToolName === 'message_post' || canonicalToolName === 'send_message')) {

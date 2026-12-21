@@ -39,7 +39,7 @@ export async function returnDailyAction(orgId: string, employeeId: string, charg
 
 /** Settle the charge at the tool boundary, before response formatting or auditing can fail. */
 export async function runChargedTool<T extends { isError?: boolean }>(
-  orgId: string, employeeId: string, chargedAt: string | undefined, run: () => Promise<T>,
+  orgId: string, employeeId: string, charge: { chargedAt: string; count: number; limit: number } | undefined, run: () => Promise<T>,
 ) {
   let completed = false;
   try {
@@ -47,7 +47,7 @@ export async function runChargedTool<T extends { isError?: boolean }>(
     completed = !result.isError;
     return result;
   } finally {
-    if (chargedAt && !completed && await returnDailyAction(orgId, employeeId, chargedAt)) {
+    if (charge && (completed ? charge.count === charge.limit : await returnDailyAction(orgId, employeeId, charge.chargedAt))) {
       const { refreshDeliveryLines } = await import('./agent-delivery-line.js');
       await refreshDeliveryLines(orgId, employeeId);
     }

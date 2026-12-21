@@ -223,7 +223,7 @@ test('a thrown tool gives its action back and wakes work held at the limit', asy
   await mention(await say('@robin hello'));
   assert.deepEqual(await notes(), [LIMIT]);
   const { runChargedTool } = await import('../src/lib/agent-daily-limit.js');
-  await assert.rejects(runChargedTool(org, employeeId, charged.chargedAt, async () => { throw new Error('refused'); }), /refused/);
+  await assert.rejects(runChargedTool(org, employeeId, charged, async () => { throw new Error('refused'); }), /refused/);
   assert.equal(await used(), 4);
   assert.ok(!(await notes()).includes(LIMIT));
 });
@@ -244,6 +244,16 @@ test('a pair of pollers can take only as much work as the agent has left', async
   const batches = await Promise.all([taken(), taken()]);
   assert.equal(batches.flat().length, 1);
   assert.deepEqual(await taken(), [], 'the last action is still in use');
+});
+
+test('using the last action immediately explains why the next question is waiting', async () => {
+  await setAgent({ daily_action_count: 4 });
+  const first = await say('@robin first');
+  await mention(first);
+  await mention(await say('@robin second'));
+  assert.equal((await answer(await claim(first), 'Mango')).status, 200);
+  assert.equal(await used(), 5);
+  assert.equal((await notes())[1], LIMIT);
 });
 
 test('all lines beyond the first fifty recover at midnight', async () => {

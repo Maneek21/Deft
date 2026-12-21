@@ -224,7 +224,7 @@ async function legacyEmployeePostMessage(
     employee_slug: guard.poster.slug,
     trust_level: trustLevel,
   };
-  const toolResult = await runChargedTool(orgId, employeeId, charge.chargedAt, () => messagePost(
+  const toolResult = await runChargedTool(orgId, employeeId, charge, () => messagePost(
     { caller_employee_slug: guard.poster.slug, space_id: resolved.space.id, content },
     ctx,
   ));

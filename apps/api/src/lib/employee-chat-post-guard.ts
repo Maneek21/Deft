@@ -141,9 +141,9 @@ function stoppedPosterRefusal(poster: EmployeeChatPoster): EmployeeChatPostRefus
 export async function chargeEmployeeChatPost(
   orgId: string,
   employeeId: string,
-): Promise<{ ok: true; chargedAt: string } | EmployeeChatPostRefusal> {
+): Promise<{ ok: true; chargedAt: string; count: number; limit: number } | EmployeeChatPostRefusal> {
   const budget = await consumeAgentDailyActionBudget(orgId, employeeId);
-  if (budget.allowed) return { ok: true, chargedAt: budget.chargedAt };
+  if (budget.allowed) return { ok: true, ...budget };
   if (budget.code === 'inactive') return { ok: false, code: 'EMPLOYEE_INACTIVE', message: budget.error, status: 403 };
   return { ok: false, code: budget.code === 'stopped' ? 'EMPLOYEE_UNHEALTHY' : 'DAILY_ACTION_LIMIT', message: budget.error, status: 409 };
 }
