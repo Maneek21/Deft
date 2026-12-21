@@ -148,6 +148,11 @@ function webSessionIdentity(token: string | null): string | null {
   }
 }
 
+// The request reads this again on each send because a different tab may have signed out.
+export function requestAccessToken(): string | null {
+  return typeof window === 'undefined' ? null : localStorage.getItem('deft-access-token');
+}
+
 export function isSameWebSession(first: string | null, second: string | null): boolean {
   const firstIdentity = webSessionIdentity(first);
   return firstIdentity !== null && firstIdentity === webSessionIdentity(second);
@@ -259,7 +264,7 @@ class ApiClient {
   constructor() {
     if (typeof window !== 'undefined') {
       try {
-        this.accessToken = localStorage.getItem('deft-access-token');
+        this.accessToken = requestAccessToken();
         this.refreshToken = localStorage.getItem('deft-refresh-token');
       } catch {
         // Storage is refused: the app still starts, signed out.
@@ -317,7 +322,7 @@ class ApiClient {
   async fetch(path: string, requestOptions: RequestInit & { requestTimeoutMs?: number } = {}): Promise<Response> {
     const { requestTimeoutMs, ...options } = requestOptions;
     if (typeof window !== 'undefined') {
-      this.accessToken = localStorage.getItem('deft-access-token');
+      this.accessToken = requestAccessToken();
       this.refreshToken = localStorage.getItem('deft-refresh-token');
     }
     const headers = new Headers(options.headers);
@@ -416,7 +421,7 @@ class ApiClient {
 
   async upload(path: string, file: File): Promise<Response> {
     if (typeof window !== 'undefined') {
-      this.accessToken = localStorage.getItem('deft-access-token');
+      this.accessToken = requestAccessToken();
       this.refreshToken = localStorage.getItem('deft-refresh-token');
     }
     const headers = new Headers();

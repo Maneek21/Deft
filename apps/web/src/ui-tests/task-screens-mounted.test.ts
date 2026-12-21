@@ -1602,3 +1602,11 @@ test('a refused tag change leaves the task tags alone and explains why', async (
   await notice.first().waitFor();
   assert.equal(await panel.getByRole('button', { name: 'Remove ends' }).count(), 0);
 });
+
+test('a description cannot be sent after another tab changes the signed-in person', async (t) => {
+  const { page } = await open(t, { at: AT_T4 });
+  await typeAtEnd(page, ' Private change.');
+  await page.evaluate(() => localStorage.removeItem('deft-access-token'));
+  await page.waitForTimeout(1050);
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
+});
