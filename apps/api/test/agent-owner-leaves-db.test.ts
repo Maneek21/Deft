@@ -19,6 +19,7 @@ import { documentRoleFor, driveRoleFor } from '../src/lib/document-access.js';
 import { ensurePersonalDrive } from '../src/lib/drives.js';
 import { visibleTaskSql } from '../src/lib/task-visibility.js';
 import { resolveAssignee } from '../src/lib/resolve-assignee.js';
+import { handleEmployeeTrigger } from '../src/workers/handlers/employee-trigger.js';
 import { fetchUnread } from '../src/lib/mcp-tools/messages.js';
 import { db } from '../src/lib/db.js';
 import { sweepStoppedAgentWork } from '../src/lib/agent-stopped-work.js';
@@ -840,4 +841,24 @@ test('a waiting connected app approval expires together with its run on takeover
     await db.execute(sql`DELETE FROM app_runs WHERE id = ${run}`);
     await db.execute(sql`DELETE FROM capability_provider_snapshots WHERE id = ${snapshot}`);
   }
+});
+
+test('webhooks waiting in the worker queue cannot appear again after takeover', async () => {
+  const person = await ws.person('Former'), agent = await ws.agent('Gale', person);
+  const { webhook, hmac_key } = await ok(as(maya, 'POST', '/api/agent-webhooks', { agent_employee_id: agent.id }));
+  const fired = await outside.request(`/hooks/${webhook.slug}`, {
+    method: 'POST', body: '{}', headers: { 'x-deft-webhook-signature': `sha256=${createHmac('sha256', hmac_key).update('{}').digest('hex')}` },
+  });
+  assert.equal(fired.status, 202);
+  const lease = randomUUID();
+  const job = await one<{ id: string; data: Record<string, unknown> }>(sql`UPDATE job_queue SET status = 'running', lock_token = ${lease}
+    WHERE org_id = ${ws.orgId} AND name = 'employee-trigger' AND data->>'employee_id' = ${agent.id} RETURNING id, data`);
+  const other = randomUUID();
+  await db.execute(sql`INSERT INTO job_queue (id, org_id, queue, name, data)
+    VALUES (${other}, ${ws.orgId}, 'agent-jobs', 'employee-trigger', ${JSON.stringify(job.data)}::jsonb)`);
+  await takeOverAndResume(person, agent);
+  const statuses = await rowsOf(sql`SELECT status, lock_token FROM job_queue WHERE id IN (${job.id}, ${other})`);
+  assert.deepEqual(statuses, Array(2).fill({ status: 'completed', lock_token: null }));
+  await handleEmployeeTrigger({ ...job, attempts: 1, name: 'employee-trigger', orgId: ws.orgId, lockToken: lease });
+  assert.deepEqual(await rowsOf(sql`SELECT id FROM agent_actions WHERE agent_employee_id = ${agent.id} AND approval_status = 'pending'`), []);
 });

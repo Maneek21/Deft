@@ -6,6 +6,7 @@ import { emitCurrentMessageToSpaceViewers } from '../../lib/agent-message-run-de
 // events for live runtimes and also keeps a pending `agent_actions` fallback
 // so pull-only MCP clients can discover the work through `fetch_unread`.
 import type { JobData } from '../types.js';
+import { deliveryStillOpen } from '../employee-delivery.js';
 import { db } from '../../lib/db.js';
 import {
   agentActions,
@@ -191,6 +192,7 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
     const attachmentManifests = await manifestsForRecords(attachmentRecords);
     const candidateActionId = crypto.randomUUID();
     const queued = await db.transaction(async tx => {
+      if (!await deliveryStillOpen(tx, job, orgId, employee.user_id)) return false;
       const replyThreadId = isDM
         ? (triggerMsg.parent_id ?? null)
         : (triggerMsg.parent_id ?? messageId);

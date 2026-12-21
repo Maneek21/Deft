@@ -14,6 +14,7 @@ import { logId } from '../../lib/log-metadata.js';
 import { eq, and, sql } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import type { JobData } from '../types.js';
+import { deliveryStillOpen } from '../employee-delivery.js';
 import { jobOrgId } from '../job-org.js';
 import { db } from '../../lib/db.js';
 import { agentActions, agentEmployees, messages, spaces, tasks } from '@deft/db/schema';
@@ -124,24 +125,28 @@ export async function handleEmployeeTrigger(job: JobData): Promise<void> {
   // via `poll_pending_work`. Triggers don't need approval — they're
   // invitations to do work, so tier='auto'.
   try {
-    await db.insert(agentActions).values({
-      org_id: employee.org_id,
-      // Triggers fire without a human in the loop; attribute to the
-      // employee's shadow user so the action shows up under the agent
-      // in the audit log.
-      user_id: employee.user_id,
-      agent_employee_id: employee.id,
-      message_id: messageId,
-      source: 'trigger',
-      action: 'trigger_dispatch',
-      params: {
-        trigger_kind,
-        trigger_payload: payload,
-        goal,
-        target_space_id: target_space_id ?? null,
-      },
-      approval_tier: 'auto',
-      approval_status: 'pending',
+    await db.transaction(async tx => {
+      if (!await deliveryStillOpen(tx, job, orgId, employee.user_id)) return false;
+      await tx.insert(agentActions).values({
+        org_id: employee.org_id,
+        // Triggers fire without a human in the loop; attribute to the
+        // employee's shadow user so the action shows up under the agent
+        // in the audit log.
+        user_id: employee.user_id,
+        agent_employee_id: employee.id,
+        message_id: messageId,
+        source: 'trigger',
+        action: 'trigger_dispatch',
+        params: {
+          trigger_kind,
+          trigger_payload: payload,
+          goal,
+          target_space_id: target_space_id ?? null,
+        },
+        approval_tier: 'auto',
+        approval_status: 'pending',
+      });
+      return true;
     });
   } catch (err) {
     console.error("[employee-trigger] failed to queue <redacted> for <redacted>:"
