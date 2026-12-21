@@ -280,9 +280,11 @@ for (const guest of [false, true]) {
 test('a new agent for another program is created, not connected: nothing has signed in with its key yet', async (t) => {
   const { document } = await mountCompiled(t, createAgentCompiled, {
     'next/navigation': { useRouter: () => ({ push() {} }) },
+    '@/lib/auth-context': { useAuth: () => ({ user: { id: 'admin-1', role: 'admin' } }) },
     '@/lib/agent-runtime-catalog': runtimeCatalog,
     '@/lib/agent-bridge-setup': bridgeSetup,
     '@/components/agent-bridge-setup': { AgentBridgeSetup: () => null },
+    '@/components/agent-connection-note': { AgentConnectionNote: () => null },
     '@/lib/agent-document-access': documentAccess,
     '@/lib/agent-posting-only': postingOnly,
     '@/components/agent-employee-access-form': { PostingChannelList: () => null },

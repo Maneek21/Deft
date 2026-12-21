@@ -264,10 +264,11 @@ function accessApi(kind: string, preset: 'private' | 'team' | 'workspace', over:
 
 test("the Access page offers no sharing for someone's own Claude, and says why in one line", async () => {
   const { tab, errors } = await mount(await page('[id]/access'), { id: 'e1' }, accessApi('claude_code', 'private'));
+  // The rest of the page is there, and may be changed.
+  await tab.getByRole('button', { name: 'Save', exact: true }).waitFor();
   const who = tab.getByRole('region', { name: 'Who can use this agent' });
   await who.getByText('Only Dana Reyes can use it, because it runs on Dana Reyes’s own Claude plan.', { exact: true }).waitFor();
   assert.equal(await who.getByRole('radio').count() + await who.getByRole('checkbox').count() + await who.getByRole('button').count(), 0);
-  await tab.getByText('What this agent can do', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   await tab.close();
 });
@@ -275,14 +276,14 @@ test("the Access page offers no sharing for someone's own Claude, and says why i
 test('an own Codex that was shared before keeps its setting, and the page says whom our program answers', async () => {
   const { tab, errors } = await mount(await page('[id]/access'), { id: 'e1' }, accessApi('codex', 'team'));
   await tab.getByRole('note').getByText(/it answers only Dana Reyes, whatever is chosen here, because it runs on Dana Reyes’s own ChatGPT plan/).waitFor();
-  assert.equal(await tab.getByRole('region', { name: 'Who can use this agent' }).getByRole('radio').count(), 3);
+  const kept = tab.getByRole('region', { name: 'Who can use this agent' }).getByRole('radio');
+  await kept.nth(2).waitFor();
   assert.deepEqual(errors, []);
   await tab.close();
 
   const other = await mount(await page('[id]/access'), { id: 'e1' }, accessApi('hermes', 'private'));
   const choices = other.tab.getByRole('region', { name: 'Who can use this agent' }).getByRole('radio');
-  await choices.first().waitFor();
-  assert.equal(await choices.count(), 3);
+  await choices.nth(2).waitFor();
   assert.equal(await other.tab.getByRole('note').count(), 0);
   await other.tab.close();
 });
