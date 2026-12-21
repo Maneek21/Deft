@@ -1,10 +1,13 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useState, useRef, useCallback, type CSSProperties } from 'react';
-import Link from 'next/link';
+import { AgentMentionHelp } from './agent-mention-help';
 import { api, isSameWebSession } from '@/lib/api';
 import { askForAccess } from '@/lib/agent-access';
-import { broadcastMentionOptions, matchingMentionGroups, type MentionGroup, type MentionSelection } from '@/lib/mention-suggestions';
+import {
+  broadcastMentionOptions, findUnboundAiHandle, matchingMentionGroups, normalizedMemberAliases,
+  type AiHandle, type MentionGroup, type MentionSelection,
+} from '@/lib/mention-suggestions';
 import { AtSign, Users } from 'lucide-react';
 import { PersonAvatar } from './person-avatar';
 import { AIBadge } from './ai-badge';
@@ -15,6 +18,7 @@ export type MentionMember = {
   name: string;
   avatar_url: string | null;
   kind?: 'human' | 'agent' | 'system';
+  role?: string;
   agent_slug?: string | null;
   handle_aliases?: string[] | null;
   agent_wake_mode?: string | null;
@@ -33,34 +37,19 @@ type ApiMember = Omit<Member, 'avatar_url'> & {
   agent_handle_aliases?: string[] | null;
 };
 
-const COMMON_UNBOUND_AI_HANDLES = ['claude', 'chatgpt'] as const;
-
-function normalizeHandleToken(raw: string | null | undefined): string {
-  return typeof raw === 'string' ? raw.trim().replace(/^@+/, '').toLowerCase() : '';
-}
-
-function normalizedMemberAliases(member: MentionMember): string[] {
-  if (!Array.isArray(member.handle_aliases)) return [];
-  return member.handle_aliases
-    .map((alias) => normalizeHandleToken(alias))
-    .filter((alias) => alias.length > 0);
-}
-
 export type MentionPickerModel = {
   humans: MentionMember[];
   agents: MentionMember[];
   unavailableAgents: MentionMember[];
   matchingGroups: MentionGroup[];
   specialOptions: Array<{ id: 'here' | 'all'; name: 'here' | 'all' }>;
-  unboundAiHandle: (typeof COMMON_UNBOUND_AI_HANDLES)[number] | null;
+  unboundAiHandle: AiHandle | null;
   allOptions: MentionSelection[];
 };
 
 /**
  * Pure option-builder for the mention picker. Matches people and connected
- * agents (by name, slug, and handle_aliases) and shows honest setup guidance
- * when typing `@claude` or `@chatgpt` without a matching member or connected
- * agent employee.
+ * agents by name, slug and aliases. Setup help is never a selectable option.
  */
 export function buildMentionPickerModel(params: {
   query: string;
@@ -86,18 +75,7 @@ export function buildMentionPickerModel(params: {
 
   const matchingGroups = peopleOnly ? [] : matchingMentionGroups(params.groups ?? [], params.query);
 
-  const unboundAiHandle = !peopleOnly && lowerQuery.length >= 3
-    ? COMMON_UNBOUND_AI_HANDLES.find(
-      (handle) =>
-        handle.startsWith(lowerQuery)
-        && !params.members.some(
-          (m) =>
-            normalizeHandleToken(m.name) === handle
-            || normalizeHandleToken(m.agent_slug) === handle
-            || normalizedMemberAliases(m).includes(handle),
-        ),
-    ) ?? null
-    : null;
+  const unboundAiHandle = peopleOnly ? null : findUnboundAiHandle(lowerQuery, params.members);
 
   const specialOptions = peopleOnly
     ? []
@@ -210,6 +188,7 @@ function normalizeMembers(list: ApiMember[]): Member[] {
     name: member.name,
     avatar_url: member.avatar_url ?? member.avatar ?? null,
     kind: member.kind,
+    role: member.role,
     agent_slug: member.agent_slug ?? null,
     handle_aliases: Array.isArray(member.handle_aliases)
       ? member.handle_aliases
@@ -244,7 +223,7 @@ export function MentionAutocomplete({
   initialGroups,
 }: Props) {
   const deftyUserId = useDeftyUserId();
-  const [members, setMembers] = useState<Member[]>(() => initialMembers ?? []);
+  const [members, setMembers] = useState<Member[] | undefined>(initialMembers);
   const [groups, setGroups] = useState<MentionGroup[]>(() => (peopleOnly ? [] : (initialGroups ?? [])));
   const sessionRef = useRef(api.getAccessToken());
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -296,15 +275,16 @@ export function MentionAutocomplete({
     unavailableAgents,
     matchingGroups,
     specialOptions,
-    unboundAiHandle,
+    unboundAiHandle: suggestedHandle,
     allOptions,
   } = buildMentionPickerModel({
     query,
-    members,
+    members: members ?? [],
     groups,
     peopleOnly,
     noBroadcast,
   });
+  const unboundAiHandle = members ? suggestedHandle : null;
   const select = useCallback((selection: MentionSelection) => {
     if (isSameWebSession(sessionRef.current, api.getAccessToken())) onSelect(selection);
     else onClose();
@@ -322,6 +302,7 @@ export function MentionAutocomplete({
         onClose();
         return;
       }
+      if (!allOptions.length) return;
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         setSelectedIndex((prev) => Math.max(0, Math.min(prev + 1, allOptions.length - 1)));
@@ -461,45 +442,7 @@ export function MentionAutocomplete({
           {askForAccess(agent)}
         </div>
       ))}
-      {unboundAiHandle && (
-        <div
-          data-unbound-ai-guidance={unboundAiHandle}
-          className="mx-1 my-1 rounded-md p-2 text-[12px] leading-snug space-y-1.5"
-          style={{ background: 'var(--surface-container)', color: 'var(--on-surface-variant)' }}
-        >
-          <p className="font-medium" style={{ color: 'var(--on-surface)' }}>
-            @{unboundAiHandle} isn&apos;t connected as a workspace agent yet.
-          </p>
-          <div className="space-y-1">
-            <Link
-              href="/settings/mcp-access"
-              onClick={onClose}
-              className="block rounded-md px-2 py-1.5 no-underline transition-colors hover:bg-[var(--surface-container-high)]"
-              style={{ border: '1px solid var(--ghost-border)' }}
-            >
-              <span className="block text-[12px] font-medium" style={{ color: 'var(--primary)' }}>
-                Use Deft inside Claude / ChatGPT (Personal MCP)
-              </span>
-              <span className="block text-[11px] leading-4" style={{ color: 'var(--on-surface-variant)' }}>
-                Uses your own subscription; prompt from inside the Claude/ChatGPT app
-              </span>
-            </Link>
-            <Link
-              href="/settings/agent-employees/create"
-              onClick={onClose}
-              className="block rounded-md px-2 py-1.5 no-underline transition-colors hover:bg-[var(--surface-container-high)]"
-              style={{ border: '1px solid var(--ghost-border)' }}
-            >
-              <span className="block text-[12px] font-medium" style={{ color: 'var(--primary)' }}>
-                Put Claude / ChatGPT on call here (Connected Agent)
-              </span>
-              <span className="block text-[11px] leading-4" style={{ color: 'var(--on-surface-variant)' }}>
-                Connect a Claude Code, Codex, or bridge runtime so it replies in channels &amp; tasks
-              </span>
-            </Link>
-          </div>
-        </div>
-      )}
+      {unboundAiHandle && members && <AgentMentionHelp handle={unboundAiHandle} members={members} onClose={onClose} />}
       {matchingGroups.map((group, i) => {
         const idx = humans.length + agents.length + i;
         return (
