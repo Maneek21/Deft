@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, before, test } from 'node:test';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { agentActions } from '@deft/db/schema';
+import { closeDb, db } from '../src/lib/db.js';
+import { actionReviewerSql, loadActionReviewers } from '../src/lib/agent-action-requester.js';
+import { currentRoleReviewableActionSql } from '../src/lib/agent-action-review-gate.js';
+import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+const options = { skip: !safeTestDatabaseUrl() };
+let ws: Awaited<ReturnType<typeof createAgentAccessWorkspace>>;
+let owner: string, admin: string, member: string, maker: string;
+let robin: Awaited<ReturnType<typeof ws.agent>>;
+
+before(async () => {
+  if (options.skip) return;
+  ws = await createAgentAccessWorkspace('Proposal reviewers');
+  owner = await ws.person('Dana', 'owner');
+  admin = await ws.person('Kai', 'admin');
+  member = await ws.person('Petra');
+  maker = await ws.person('Omar');
+  robin = await ws.agent('Robin', maker);
+});
+
+after(async () => {
+  if (ws) await ws.drop();
+  await closeDb();
+});
+
+async function delivery(kind: string, source: string, sourceId: string, spaceId: string | null = null, employee = robin) {
+  const id = randomUUID();
+  await ws.run(sql`INSERT INTO agent_channel_events
+    (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, idempotency_key, payload)
+    VALUES (${id}, ${ws.orgId}, ${employee.id}, ${kind}, ${source}, ${sourceId}, ${spaceId}, ${member},
+      ${kind === 'message.created' ? `message:${sourceId}:employee:${employee.id}` : id}, '{"author_role":"member"}')`);
+  return id;
+}
+
+async function propose(event: string | null, task?: string, legacy = false) {
+  const id = randomUUID();
+  const params = { task_id: task, ...(legacy ? { requested_by_agent: 'robin' } : {}) };
+  await ws.run(sql`INSERT INTO agent_actions
+    (id, org_id, user_id, agent_employee_id, source, action, params, channel_event_id, approval_tier, approval_status)
+    VALUES (${id}, ${ws.orgId}, ${legacy ? maker : robin.userId}, ${robin.id},
+      'mcp', 'task_update',
+      ${JSON.stringify(params)}::jsonb, ${event}, 'full', 'pending')`);
+  return id;
+}
+
+// Even when the source is gone and the action is awaiting cancellation, it must
+// have reviewers. For live sources also check the Inbox gate, including access.
+async function check(ids: string[], expected: string[], label: string, sourceGone = false) {
+  const where = and(eq(agentActions.org_id, ws.orgId), inArray(agentActions.id, ids));
+  const reviewers = await loadActionReviewers(await db.select().from(agentActions).where(where));
+  for (const id of ids) assert.deepEqual(reviewers.get(id)?.sort(), [...expected].sort(), label);
+  const viewer = sql`person.user_id`;
+  const rule = sourceGone ? actionReviewerSql(viewer) : currentRoleReviewableActionSql(viewer);
+  const rows = await ws.run(sql`SELECT agent_actions.id, person.user_id FROM agent_actions
+    JOIN org_members person ON person.org_id = agent_actions.org_id
+    WHERE ${where} AND ${rule}`);
+  for (const id of ids) {
+    assert.deepEqual(rows.rows.filter(row => row.id === id).map(row => row.user_id).sort(), [...expected].sort(), label);
+  }
+}
+
+test('every request keeps a reviewer when the asker leaves, becomes a guest or loses the source', options, async () => {
+  const room = await ws.room('private', [member, robin.userId, owner, admin]);
+  const message = await ws.say(room, member);
+  const task = await ws.task(owner, { assigneeId: robin.userId });
+  const doc = await ws.commentedDocument(member, [member, owner, admin, robin.userId]);
+  const chat = await propose(await delivery('message.created', 'message', message, room));
+  const comment = await propose(await delivery('document.commented', 'document_comment', doc.commentId));
+  const tasks = [
+    await propose(await delivery('task.assigned', 'task', task)),
+    await propose(await delivery('task.commented', 'task', task)),
+    await propose(await delivery('task.status_changed', 'task', task)),
+    await propose(null, task),
+  ];
+  const all = [chat, comment, ...tasks];
+  await check(all, [member], 'original request');
+  const membership = sql`org_id = ${ws.orgId} AND user_id = ${member}`;
+  try {
+    await ws.run(sql`UPDATE org_members SET role = 'guest' WHERE ${membership}`);
+    await check(all, [owner, admin], 'guest');
+    await ws.run(sql`UPDATE org_members SET role = 'member', is_active = false WHERE ${membership}`);
+    await check(all, [owner, admin], 'left');
+  } finally {
+    await ws.run(sql`UPDATE org_members SET role = 'member', is_active = true WHERE ${membership}`);
+  }
+  await ws.run(sql`DELETE FROM space_members WHERE space_id = ${room} AND user_id = ${member}`);
+  await ws.run(sql`UPDATE tasks SET metadata = ${JSON.stringify({ visibility: 'restricted', visible_user_ids: [admin] })}::jsonb
+    WHERE id = ${task} AND org_id = ${ws.orgId}`);
+  await ws.run(sql`DELETE FROM drive_members WHERE drive_id = ${doc.driveId} AND principal_id = ${member}`);
+  await check(all, [owner, admin], 'lost access');
+  await ws.run(sql`UPDATE messages SET is_deleted = true WHERE org_id = ${ws.orgId} AND id = ${message}`);
+  await ws.run(sql`UPDATE tasks SET is_deleted = true WHERE org_id = ${ws.orgId} AND id = ${task}`);
+  await ws.run(sql`UPDATE documents SET is_deleted = true WHERE org_id = ${ws.orgId} AND id = ${doc.documentId}`);
+  await check(all, [owner, admin], 'deleted sources', true);
+});
+
+test('the requester must still be allowed to ask the agent', options, async () => {
+  const task = await ws.task(owner, { assigneeId: robin.userId });
+  const doc = await ws.commentedDocument(member, [member, owner, admin, robin.userId]);
+  const room = await ws.room('private', [member, owner, admin, robin.userId]);
+  const ids = [
+    await propose(await delivery('message.created', 'message', await ws.say(room, member), room)),
+    await propose(await delivery('task.assigned', 'task', task)),
+    await propose(await delivery('task.commented', 'task', task)),
+    await propose(await delivery('document.commented', 'document_comment', doc.commentId)),
+    await propose(null, task),
+  ];
+  try {
+    await ws.run(sql`UPDATE agent_employees SET heartbeat_overrides = '{"access_policy":{"preset":"private"}}'
+      WHERE org_id = ${ws.orgId} AND id = ${robin.id}`);
+    await check(ids, [owner, admin], 'lost agent access');
+  } finally {
+    await ws.run(sql`UPDATE agent_employees SET heartbeat_overrides = NULL WHERE org_id = ${ws.orgId} AND id = ${robin.id}`);
+  }
+});
+
+test('a deleted comment no longer chooses a reviewer even when the document is still shared', options, async () => {
+  const doc = await ws.commentedDocument(member, [member, owner, admin, robin.userId]);
+  const id = await propose(await delivery('document.commented', 'document_comment', doc.commentId));
+  await ws.run(sql`UPDATE document_comments SET is_deleted = true WHERE org_id = ${ws.orgId} AND id = ${doc.commentId}`);
+  await check([id], [owner, admin], 'deleted comment', true);
+});

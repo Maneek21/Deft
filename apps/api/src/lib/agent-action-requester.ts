@@ -21,6 +21,8 @@ import { agentActionApprovers, agentActions, orgMembers, users } from '@deft/db/
 import { db } from './db.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { assigneeRoomSql } from './agent-action-review-gate.js';
+import { agentAccessAllowsSql } from './agent-channel-authority.js';
+import { visibleDocumentIdSql } from './document-access-sql.js';
 import { restrictedTaskRuleSql, taskAliasColumns } from './task-visibility.js';
 
 /** The only action source whose params name the requester. */
@@ -150,7 +152,8 @@ const sqlList = (values: readonly string[]) => sql.join(values.map((value) => sq
  *    proposal names no other message or room and was made within
  *    MESSAGE_BINDING_WINDOW, the message is not deleted, its room is not
  *    archived, they can read it, and the employee (not Defty) is in it;
- *  - for a task, they can still see it.
+ *  - for a task, they can still see it;
+ *  - for a document comment, the thread still exists and they can open its document.
  */
 function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL {
   const taskNamed = (row: Pick<typeof c, 'action' | 'params'>) => sql`(CASE
@@ -182,6 +185,10 @@ function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL
   const askedEmployee = (seat: SQL) => sql`(SELECT true FROM agent_employees asked_employee
         WHERE asked_employee.id = ${c.agent_employee_id}
           AND asked_employee.org_id = asked.org_id
+          AND ${agentAccessAllowsSql({
+            orgId: sql`asked_employee.org_id`, ownerId: sql`asked_employee.created_by`,
+            overrides: sql`asked_employee.heartbeat_overrides`,
+          }, sql`asked.actor_user_id`)}
           AND NOT (asked_employee.runtime_kind = ${DEFTY_SYSTEM_RUNTIME_KIND} AND asked_employee.slug = ${DEFTY_SYSTEM_EMPLOYEE_SLUG})${seat}
         LIMIT 1)`;
   if (sourceless) {
@@ -241,7 +248,10 @@ function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL
                 WHERE asked_reader.space_id = asked_space.id AND asked_reader.user_id = asked.actor_user_id LIMIT 1))
             LIMIT 1)
         WHEN asked.source_kind = 'task' THEN ${seesTask}
-        ELSE asked.source_kind = 'document_comment'
+        ELSE asked.kind = 'document.commented' AND asked.source_kind = 'document_comment'
+          AND (SELECT ${visibleDocumentIdSql(sql`asked.actor_user_id`, sql`asked.org_id`, sql`thread.document_id`)}
+            FROM document_comments thread
+            WHERE thread.id = asked.source_id AND thread.org_id = asked.org_id AND thread.is_deleted = false)
       END)
     LIMIT 1)`;
 }
