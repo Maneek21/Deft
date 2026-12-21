@@ -537,6 +537,10 @@ test('taking over one older clone leaves the other its rooms, tasks, files and p
   const personal = await ensurePersonalDrive(ws.orgId, agent.userId);
   await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
     VALUES (${randomUUID()}, ${ws.orgId}, ${personal.id}, 'user', ${maya}, 'full')`);
+  const linked = await ws.room('public', [agent.userId]), folder = randomUUID();
+  await db.execute(sql`INSERT INTO doc_folders (id, org_id, drive_id, name) VALUES (${folder}, ${ws.orgId}, ${personal.id}, 'Folder')`);
+  await db.execute(sql`INSERT INTO doc_folder_links (id, org_id, drive_id, folder_id, principal_type, principal_id, role)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${personal.id}, ${folder}, 'space', ${linked}, 'view')`);
   const task = await ws.task(owner, { visibleTo: [agent.userId] });
   await ok(as(maya, 'DELETE', `/api/members/${departing}`, {}));
   assert.ok(await documentRoleFor(agent.userId, ws.orgId, doc.documentId), 'the sibling also keeps access while waiting');
@@ -549,9 +553,9 @@ test('taking over one older clone leaves the other its rooms, tasks, files and p
     assert.deepEqual(await one(sql`SELECT is_deleted FROM wiki_pages WHERE org_id = ${ws.orgId} AND id = ${page.id}`),
       { is_deleted: page.employeeId === agent.id });
   }
-  const rooms = (id: string) => rowsOf(sql`SELECT space_id FROM space_members WHERE user_id = ${id} AND space_id IN (${hidden}, ${shared})`);
+  const rooms = (id: string) => rowsOf(sql`SELECT space_id FROM space_members WHERE user_id = ${id} AND space_id IN (${hidden}, ${shared}, ${linked})`);
   assert.deepEqual(await rooms(live.user_id), [{ space_id: shared }]);
-  assert.equal((await rooms(agent.userId)).length, 2);
+  assert.equal((await rooms(agent.userId)).length, 3);
   assert.equal(await documentRoleFor(live.user_id, ws.orgId, doc.documentId), null);
   assert.ok(await documentRoleFor(agent.userId, ws.orgId, doc.documentId));
   assert.ok(await driveRoleFor(agent.userId, ws.orgId, personal.id));
@@ -843,7 +847,16 @@ for (const role of ['view', 'edit', 'full']) test(`a personal drive with ${role}
   const drive = await ensurePersonalDrive(ws.orgId, agent.userId);
   await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
     VALUES (${randomUUID()}, ${ws.orgId}, ${drive.id}, 'user', ${maya}, ${role})`);
+  const room = await ws.room('public', [agent.userId]), doc = randomUUID();
+  await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, content_json, created_by)
+    VALUES (${doc}, ${ws.orgId}, ${drive.id}, 'Private', '{"type":"doc","content":[{"type":"paragraph"}]}', ${agent.userId})`);
+  await db.execute(sql`INSERT INTO document_shares (id, org_id, document_id, principal_type, principal_id, role) VALUES
+    (${randomUUID()}, ${ws.orgId}, ${doc}, 'user', ${agent.userId}, 'view'),
+    (${randomUUID()}, ${ws.orgId}, ${doc}, 'space', ${room}, 'view')`);
   const live = await takeOverAndResume(person, agent);
+  assert.equal(await documentRoleFor(live, ws.orgId, doc), role === 'full' ? 'full' : null);
+  assert.equal((await rowsOf(sql`SELECT space_id FROM space_members WHERE space_id = ${room} AND user_id = ${live}`)).length,
+    role === 'full' ? 1 : 0);
   assert.deepEqual(await one(sql`SELECT frozen_at IS NOT NULL AS frozen, owner_user_id FROM drives WHERE id = ${drive.id}`),
     { frozen: role !== 'full', owner_user_id: role === 'full' ? live : agent.userId });
   assert.equal(await driveRoleFor(live, ws.orgId, drive.id), role === 'full' ? 'full' : null);
