@@ -12,6 +12,7 @@ import type { JobData } from '../types.js';
 import { deliveryStillOpen } from '../employee-delivery.js';
 import { jobOrgId } from '../job-org.js';
 import { db } from '../../lib/db.js';
+import { currentDailyUsage } from '../../lib/agent-daily-limit.js';
 import { triggers, agentEmployees, agentActions } from '@deft/db/schema';
 import { eq, and, sql } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
@@ -45,7 +46,10 @@ export async function handleAgentEmployeeTrigger(job: JobData): Promise<void> {
   }
 
   // 2. Load agent employee and verify it's active
-  const [employee] = await db.select()
+  const [employee] = await db.select({
+      id: agentEmployees.id, org_id: agentEmployees.org_id, user_id: agentEmployees.user_id,
+      daily_action_count: currentDailyUsage.daily_action_count, max_daily_actions: agentEmployees.max_daily_actions,
+    })
     .from(agentEmployees)
     .where(and(
       eq(agentEmployees.id, trigger.agent_employee_id),

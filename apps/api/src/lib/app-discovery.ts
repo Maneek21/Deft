@@ -20,6 +20,7 @@ import {
 import { CapabilityProviderDiscoverySnapshotSchema } from '@deft/shared';
 import type { ModuleActor, ModuleSummary } from '@deft/shared/modules';
 import { db } from './db.js';
+import { currentDailyUsage } from './agent-daily-limit.js';
 import { canonicalMcpToolName, isMcpToolEnabled } from './mcp-tool-identity.js';
 import { isAgentToolDisabled } from './agent-tool-policy.js';
 
@@ -450,7 +451,7 @@ export async function loadAuthorizedAppDiscovery(
         is_active: agentEmployees.is_active,
         is_deleted: agentEmployees.is_deleted,
         unhealthy: agentEmployees.unhealthy,
-        daily_action_count: agentEmployees.daily_action_count,
+        daily_action_count: currentDailyUsage.daily_action_count,
         max_daily_actions: agentEmployees.max_daily_actions,
         mcp_connection_ids: agentEmployees.mcp_connection_ids,
         disabled_tools: agentEmployees.disabled_tools,

@@ -2591,7 +2591,7 @@ agentEmployeeRoutes.post('/:id/action-budget/reset', async (c) => {
     const managedReset = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: true }, employeeId, async (tx) => {
       const [employee] = await tx.select({
         id: agentEmployees.id,
-        daily_action_count: agentEmployees.daily_action_count,
+        daily_action_count: currentDailyUsage.daily_action_count,
         max_daily_actions: agentEmployees.max_daily_actions,
       }).from(agentEmployees).where(and(
         eq(agentEmployees.id, employeeId),

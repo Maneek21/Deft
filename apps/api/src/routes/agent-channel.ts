@@ -84,7 +84,7 @@ import {
 } from '../lib/agent-personal-program.js';
 import { buildAgentChannelLifecyclePatch } from '../lib/agent-channel-lifecycle.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
-import { returnDailyAction } from '../lib/agent-daily-limit.js';
+import { atDailyLimit, returnDailyAction } from '../lib/agent-daily-limit.js';
 import { refreshDeliveryLine, refreshDeliveryLines, RUNNING_MS } from '../lib/agent-delivery-line.js';
 
 export const agentChannelRoutes = new Hono();
@@ -2318,7 +2318,7 @@ agentChannelRoutes.post('/reply', async (c) => {
     .returning({
       chargedAt: sql<string | null>`request_json->>'daily_action_charged_at'`,
       atLimit: sql<boolean>`EXISTS (SELECT 1 FROM agent_employees WHERE id = ${principal.employee_id}
-        AND org_id = ${principal.org_id} AND daily_action_count >= max_daily_actions)`,
+        AND org_id = ${principal.org_id} AND ${atDailyLimit(sql`agent_employees`)})`,
     });
   const finalizedAttempt = await db.transaction(async (tx) => {
     const [attempt] = await finalize(tx);
