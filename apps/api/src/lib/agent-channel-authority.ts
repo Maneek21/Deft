@@ -69,8 +69,13 @@ function taskVisibleToSql(userId: SQLWrapper): SQL {
 }
 
 export function currentAgentChannelEventAuthoritySql(
-  eventId: SQLWrapper, readerUserId?: SQLWrapper, purpose: SourcePurpose = 'work',
+  eventId: SQLWrapper, readerUserId?: SQLWrapper, purpose: SourcePurpose = 'work', completedDecision?: SQL,
 ): SQL {
+  // Deletion revokes the employee's drive membership. For a decision that
+  // cannot execute again, still require the reader's own current grant.
+  const skipFormerEmployee = purpose === 'review' && readerUserId && completedDecision
+    ? sql`viewer.is_employee AND doc_employee.is_deleted AND (${completedDecision})`
+    : sql`false`;
   const documentVisible = purpose === 'review' && readerUserId
     ? visibleDocumentProposalSourceSql(sql`viewer.user_id`, sql`chain.org_id`, sql`comment_source.document_id`, sql`doc_employee.id`)
     : visibleDocumentIdSql(sql`viewer.user_id`, sql`chain.org_id`, sql`comment_source.document_id`);
@@ -102,8 +107,8 @@ export function currentAgentChannelEventAuthoritySql(
             where comment_source.id = chain.source_id and comment_source.org_id = chain.org_id
               and comment_source.is_deleted = false
               and not exists (
-                select 1 from (values (doc_employee.user_id)${readerUserId ? sql`, (${readerUserId}::text)` : sql``}) viewer(user_id)
-                where ${documentVisible} is not true
+                select 1 from (values (doc_employee.user_id, true)${readerUserId ? sql`, (${readerUserId}::text, false)` : sql``}) viewer(user_id, is_employee)
+                where (${skipFormerEmployee}) is not true and ${documentVisible} is not true
               )
           )) is not true
       )
@@ -579,7 +584,8 @@ export function currentAgentActionSourceAuthoritySql(
       select 1 from agent_channel_events source_event where source_event.id = ${field('channel_event_id')}
         and source_event.org_id = ${field('org_id')} and source_event.agent_employee_id = ${field('agent_employee_id')}
         and (${field('action')} <> 'task_assigned' or (source_event.kind = 'task.assigned' and source_event.source_kind = 'task'))
-        and ${currentAgentChannelEventAuthoritySql(sql`source_event.id`, readerUserId, purpose)}
+        and ${currentAgentChannelEventAuthoritySql(sql`source_event.id`, readerUserId, purpose,
+          sql`${field('approval_status')} = 'rejected' OR (${field('approval_status')} = 'approved' AND ${field('executed_at')} IS NOT NULL)`)}
       offset 0
     )`})`;
 }

@@ -442,3 +442,50 @@ test('a private agent stopped in a public room is visible only to its reviewer',
   assert.ok((await list('pending')).find(row => row.id === id)?.viewer_can_reject);
   await decide(id, 'reject', 200);
 });
+
+test('removal preserves completed document decisions and closes outstanding suggestions', options, async () => {
+  const { agentEmployeeRoutes } = await import('../src/routes/agent-employees.js');
+  const { proposeDocumentEdit, applySuggestion, rejectSuggestion } = await import('../src/lib/document-suggestions.js');
+  const agent = await robin();
+  const doc = await ws.commentedDocument(owner, [owner, sam, agent.userId]);
+  await ws.run(sql`UPDATE documents SET content_json = '{"type":"doc","content":[{"type":"paragraph","attrs":{"id":"b1"}}]}'
+    WHERE id = ${doc.documentId}`);
+  const from = await origin(agent, 'document.commented', 'document_comment', doc.commentId);
+  const completed = await propose(agent, from);
+  await decide(completed, 'approve', 200);
+  const suggest = async (source?: Origin) => {
+    const actionId = await propose(agent, source, 'edit_document', { document_id: doc.documentId });
+    const { suggestionId } = await db.transaction(tx => proposeDocumentEdit(tx, {
+      orgId: ws.orgId, documentId: doc.documentId, actionId, askerId: sam, agentUserId: agent.userId,
+      ops: [{ op: 'append', markdown: 'New paragraph' }],
+    }));
+    return { orgId: ws.orgId, actionId, suggestionId, userId: sam, documentId: doc.documentId };
+  };
+  const suggestions = [await suggest(from), await suggest()];
+  const manage = new Hono<{ Variables: { user: { id: string; org_id: string; role: 'owner'; sid: string } } }>();
+  manage.use('*', async (c, next) => {
+    c.set('user', { id: owner, org_id: ws.orgId, role: 'owner', sid: owner });
+    await next();
+  });
+  manage.route('/api/agent-employees', agentEmployeeRoutes);
+  const removed = await manage.request('/api/agent-employees/' + agent.id, { method: 'DELETE' });
+  assert.equal(removed.status, 200, await removed.text());
+  assert.ok((await list('recent?limit=50')).some(card => card.id === completed));
+  await decide(completed, 'approve', 200);
+  assert.equal((await ws.run(sql`SELECT count(*)::int AS n FROM tasks WHERE org_id = ${ws.orgId} AND title = ${completed}`)).rows[0]?.n, 1);
+  for (const item of suggestions) {
+    const row = (await ws.run(sql`SELECT s.status, a.approval_status FROM document_suggestions s
+      JOIN agent_actions a ON a.id = s.action_id WHERE s.id = ${item.suggestionId}`)).rows[0];
+    assert.deepEqual(row, { status: 'cancelled', approval_status: 'expired' });
+    for (const status of ['cancelled', 'pending']) {
+      // An older expiry can still be waiting for the repair job.
+      if (status === 'pending') await ws.run(sql`UPDATE document_suggestions SET status = 'pending' WHERE id = ${item.suggestionId}`);
+      const settled = { status: 409, code: 'SUGGESTION_ALREADY_RESOLVING' };
+      await assert.rejects(applySuggestion({ ...item, blockIds: 'all' }), settled);
+      await assert.rejects(rejectSuggestion(item), settled);
+    }
+  }
+  await ws.run(sql`DELETE FROM drive_members WHERE drive_id = ${doc.driveId} AND principal_id = ${sam}`);
+  assert.equal((await app.request('/api/agent/actions/' + completed)).status, 404);
+  await decide(completed, 'approve', 404);
+});

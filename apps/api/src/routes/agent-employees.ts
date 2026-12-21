@@ -94,6 +94,7 @@ import { closeStoppedAgentWorkInTx, countRequestsStoppedBy, finishStoppedAgentWo
 import { ASKER_LOST_ACCESS_REASON, askerAuthoritySql } from '../lib/agent-channel-authority.js';
 import { generateReceipt } from '../lib/receipts.js';
 import { invalidatePlatformContextCacheFor } from '../lib/mcp-tools/context.js';
+import { DOCUMENT_EDIT_ACTION, syncSuggestionsWithActions } from '../lib/document-suggestions.js';
 import { isDraftTextAction, receiptForViewer, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from '../lib/document-draft-params.js';
 import { PROGRESS_STATUSES } from '../lib/mcp-tools/cooperative.js';
 import {
@@ -2984,6 +2985,7 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
           ),
         )
         .returning({ id: agentActions.id, action: agentActions.action, params: agentActions.params });
+      await syncSuggestionsWithActions(tx, rows.filter(row => row.action === DOCUMENT_EDIT_ACTION).map(row => row.id), 'cancelled');
       // M7 fix round 3 (I3): an expired document draft's approval items name nothing, in this commit.
       await scrubDocumentDraftItems(tx, rows.filter((row) => isDraftTextAction(row.action)).map((row) => row.id));
       return rows.map(({ id: actionId, params }) => ({ id: actionId, params }));
