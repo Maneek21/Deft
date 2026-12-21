@@ -322,7 +322,10 @@ test('a stopped agent: the list says Needs attention and why, and Restart on its
 
     let current: Record<string, unknown> = stopped(false);
     const sent: unknown[] = [];
+    const refusal = 'Its owner has left. Take it over first.';
+    let usageReads = 0;
     const api = (p: string) => {
+      if (p.startsWith('/api/agent-employees/repeater')) usageReads++;
       if (p === '/api/agent-employees/repeater/heartbeats') return { turns: [turn], cost_summary_24h: null };
       if (p === '/api/agent-employees/repeater') return current;
       return undefined;
@@ -331,6 +334,7 @@ test('a stopped agent: the list says Needs attention and why, and Restart on its
     await tab.route('**/api/agent-employees/repeater', (route: any) => {
       if (route.request().method() !== 'PATCH') return route.fallback();
       sent.push(route.request().postDataJSON());
+      if (sent.length === 1) return route.fulfill({ status: 409, json: { error: refusal, code: 'OWNER_LEFT' } });
       current = { ...current, unhealthy: false, unhealthy_reason: null };
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify(current) });
     });
@@ -341,9 +345,21 @@ test('a stopped agent: the list says Needs attention and why, and Restart on its
     await tab.getByText('Every 30 min').waitFor();
     await tab.getByText(/Instructions version/).waitFor();
     assert.doesNotMatch(await tab.locator('body').innerText(), /heartbeat tick|idempotent|prompt_sha|circuit breaker/i);
-    await tab.getByRole('button', { name: 'Restart' }).click();
-    await notice.waitFor({ state: 'detached' });
+    const restart = tab.getByRole('button', { name: 'Restart', exact: true });
+    const readsBeforeRestart = usageReads;
+    await restart.click();
+    const alert = tab.getByRole('alert');
+    await alert.waitFor();
+    assert.equal(await alert.textContent(), refusal);
+    assert.equal(usageReads, readsBeforeRestart, 'a refused restart must not reload usage');
+    assert.equal(await notice.isVisible(), true);
+    assert.equal(await tab.getByText('Every 30 min').isVisible(), true, 'the expanded check stays open');
+    assert.equal(await restart.isEnabled(), true);
     assert.deepEqual(sent, [{ mark_healthy: true }]);
+    await restart.click();
+    await notice.waitFor({ state: 'detached' });
+    assert.equal(await alert.count(), 0);
+    assert.deepEqual(sent, [{ mark_healthy: true }, { mark_healthy: true }]);
     assert.equal(await tab.getByRole('button', { name: 'Restart' }).count(), 0, 'a healthy agent has nothing to clear');
     await tab.close();
 
