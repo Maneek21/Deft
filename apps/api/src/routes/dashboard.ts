@@ -15,6 +15,7 @@ import { messagePreviewTexts } from '../lib/message-preview-text.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
 import { calendarDayInZone, dueDaySql, eventOnDaysSql, getDayBoundaries, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
 import { visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
+import { projectOrder } from '../lib/project-order.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { nativeNotificationAccessSql } from '../lib/native-mention-visibility.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
@@ -364,7 +365,8 @@ dashboardRoutes.get('/', async (c) => {
             eq(projects.is_deleted, false),
             // A guest sees only connected projects (lib/project-visibility.ts).
             visibleProjectSql(user.id),
-          ));
+          ))
+          .orderBy(...projectOrder);
         if (myProjects.length > 0) widen();
 
         // One statement for all of them. Total and done count the tasks this person may see; mine counts their own.

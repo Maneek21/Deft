@@ -212,37 +212,37 @@ function pluralize(count: number, singular: string, plural: string): string {
 function summarizeInvokeAccess(policy: ResolvedAgentAccessPolicy): string {
   if (policy.preset === 'private') {
     if (policy.allowed_user_ids.length > 0) {
-      return `Owner and ${pluralize(policy.allowed_user_ids.length, 'allowed person', 'allowed people')} only`;
+      return `Only the owner and ${pluralize(policy.allowed_user_ids.length, 'other person', 'other people')}`;
     }
-    return 'Owner only (private)';
+    return 'Only the owner';
   }
   if (policy.preset === 'team') {
     const teamCount = policy.allowed_team_ids.length;
     const userCount = policy.allowed_user_ids.length;
     if (teamCount > 0 && userCount > 0) {
-      return `Owner, ${pluralize(teamCount, 'team', 'teams')}, and ${pluralize(userCount, 'allowed person', 'allowed people')}`;
+      return `The owner, ${pluralize(teamCount, 'team', 'teams')} and ${pluralize(userCount, 'other person', 'other people')}`;
     }
     if (teamCount > 0) {
-      return `Owner and ${pluralize(teamCount, 'team', 'teams')}`;
+      return `The owner and ${pluralize(teamCount, 'team', 'teams')}`;
     }
     if (userCount > 0) {
-      return `Owner and ${pluralize(userCount, 'allowed person', 'allowed people')}`;
+      return `The owner and ${pluralize(userCount, 'other person', 'other people')}`;
     }
-    return 'Owner only (no teams assigned)';
+    return 'Only the owner';
   }
-  return 'Any active workspace member';
+  return 'Everyone in the workspace';
 }
 
 function summarizeResourceAccess(employee: Pick<AgentAccessEmployeeShape, 'project_ids' | 'space_ids'>): string {
   const projectIds = employee.project_ids ?? null;
   const spaceIds = employee.space_ids ?? null;
   const projectSummary = hasBroadProjectAccess(projectIds)
-    ? 'All workspace projects (legacy broad access)'
-    : `${pluralize(projectIds!.length, 'scoped project', 'scoped projects')}`;
+    ? 'All projects'
+    : pluralize(projectIds!.length, 'project', 'projects');
   const spaceSummary = !spaceIds || spaceIds.length === 0
-    ? 'joined spaces only'
-    : `${pluralize(spaceIds.length, 'listed space', 'listed spaces')}`;
-  return `${projectSummary}; ${spaceSummary}`;
+    ? 'the chats it has joined'
+    : pluralize(spaceIds.length, 'chat', 'chats');
+  return `${projectSummary} and ${spaceSummary}`;
 }
 
 /**
@@ -343,25 +343,21 @@ export function previewAccessPresetTransition(
   const warnings: string[] = [];
 
   if (!currentBroad && proposedBroad) {
-    warnings.push('Clearing project_ids will widen project access to all workspace projects.');
-  } else if (currentBroad && proposedBroad && normalizedNext.preset !== 'private') {
-    warnings.push('Agent has legacy broad project access (no project_ids scope); pass explicit project_ids to narrow project access.');
+    warnings.push('The agent will be able to work in every project.');
   }
 
-  if (currentPolicy.preset === 'private' && normalizedNext.preset === 'workspace') {
-    warnings.push('Switching from private to workspace allows any active workspace member to invoke this agent.');
-  } else if (currentPolicy.preset === 'private' && normalizedNext.preset === 'team') {
-    warnings.push('Switching from private to team allows members of the selected teams to invoke this agent.');
-  } else if (currentPolicy.preset === 'team' && normalizedNext.preset === 'workspace') {
-    warnings.push('Switching from team to workspace allows any active workspace member to invoke this agent.');
+  if (currentPolicy.preset !== 'workspace' && normalizedNext.preset === 'workspace') {
+    warnings.push('Everyone in the workspace will be able to use this agent.');
+  } else if (currentPolicy.preset === 'private' && normalizedNext.preset === 'team' && normalizedNext.allowed_team_ids.length > 0) {
+    warnings.push('Everyone in the teams you chose will be able to use this agent.');
   }
 
   if (normalizedNext.preset === 'team' && normalizedNext.allowed_team_ids.length === 0 && normalizedNext.allowed_user_ids.length === 0) {
-    warnings.push('Team preset has no allowed teams or users; only the owner will be able to invoke this agent.');
+    warnings.push('No team or person is chosen, so only the owner will be able to use this agent.');
   }
 
   if (currentPolicy.preset === 'team' && normalizedNext.preset === 'private' && currentPolicy.allowed_team_ids.length > 0) {
-    warnings.push('Switching from team to private removes team-based invocation access.');
+    warnings.push('People who could use this agent through a team no longer will.');
   }
 
   if (

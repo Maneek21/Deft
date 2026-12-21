@@ -3,7 +3,7 @@ import { publicApiBase } from '../lib/public-api-base.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { eq, and, desc, sql, or, isNull, isNotNull, asc, gte, lt, inArray, notInArray } from 'drizzle-orm';
-import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
+import { peopleViewer, personVisibleSql, type PeopleViewer } from '../lib/people-visibility.js';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
 import { heldDocumentScopesInTx, isDocumentScope, readDocumentAccess, setDocumentAccessInTx } from '../lib/agent-document-access.js';
@@ -155,6 +155,23 @@ agentEmployeeRoutes.get('/templates', async (c) => {
   return c.json(mapped);
 });
 
+/** Names of the people who own these agents: active members this viewer may see. */
+async function agentOwnerNames(viewer: PeopleViewer, orgId: string, employees: Array<{ created_by: string | null }>): Promise<Map<string, string>> {
+  const ownerIds = [...new Set(employees.flatMap((employee) => employee.created_by ?? []))];
+  if (ownerIds.length === 0) return new Map();
+  const owners = await db
+    .select({ id: users.id, name: users.name })
+    .from(orgMembers)
+    .innerJoin(users, eq(users.id, orgMembers.user_id))
+    .where(and(
+      eq(orgMembers.org_id, orgId),
+      eq(orgMembers.is_active, true),
+      inArray(orgMembers.user_id, ownerIds),
+      personVisibleSql(viewer, orgMembers.user_id),
+    ));
+  return new Map(owners.map((owner) => [owner.id, owner.name]));
+}
+
 // GET / — list org's agent employees
 // Phase 6.5 — supports `?expand=stats` to enrich each row with pending
 // action counts, 24h session turn counts, last turn timestamp, and 24h
@@ -183,10 +200,11 @@ agentEmployeeRoutes.get('/', async (c) => {
       // Whether the fleet page shows Pause, Resume and Delete to this viewer.
       .then(async (rows) => {
         const ownerOnly = rows.length > 0 ? await ownerOnlyAgentUsers(user.org_id) : new Set<string>();
+        const ownerNames = await agentOwnerNames(viewer, user.org_id, rows);
         return rows.map((row) => ({
           ...employeeForViewer(row, user),
           management: managementFor(user.role, ownerOnly.has(row.user_id)),
-          access_profile: describeAgentOperatorProfile(row),
+          access_profile: { ...describeAgentOperatorProfile(row), owner_name: ownerNames.get(row.created_by ?? '') ?? null },
         }));
       });
 
@@ -606,10 +624,11 @@ agentEmployeeRoutes.get('/:id', async (c) => {
 
     // Whether the settings page shows management controls to this viewer.
     const management = await agentManagementView({ userId: user.id, orgId: user.org_id, role: user.role }, employee.user_id);
+    const ownerNames = await agentOwnerNames(viewer, user.org_id, [employee]);
     return c.json({
       ...employeeForViewer(employee, user),
       management,
-      access_profile: describeAgentOperatorProfile(employee),
+      access_profile: { ...describeAgentOperatorProfile(employee), owner_name: ownerNames.get(employee.created_by ?? '') ?? null },
     });
   } catch (err) {
     console.error('Failed to get agent employee:');

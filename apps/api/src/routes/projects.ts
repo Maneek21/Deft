@@ -11,6 +11,7 @@ import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js';
 import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { noticeSenderName, peopleViewer } from '../lib/people-visibility.js';
+import { projectOrder } from '../lib/project-order.js';
 import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/project-lead.js';
 import { projectLifecycleRefusal, projectLifecycleWriteCondition } from '../lib/project-lifecycle.js';
@@ -87,7 +88,8 @@ projectRoutes.get('/', async (c) => {
       )` } : {}),
     })
       .from(projects)
-      .where(and(...conditions));
+      .where(and(...conditions))
+      .orderBy(...projectOrder);
 
     return c.json(result);
   } catch (err) {

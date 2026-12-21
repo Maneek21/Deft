@@ -564,6 +564,24 @@ test('a guest cannot assign a hidden person, or start a conversation with a hidd
   assert.ok(agentsForMember.includes(hiddenAgentEmployee));
 });
 
+test('an agent comes with the name of the person who owns it, for whoever may see that person', async () => {
+  const ownerSeenBy = async (viewer: string, path: string) => {
+    const { body } = await get(viewer, path);
+    return (Array.isArray(body) ? body.find((row: any) => row.id === agentEmployee) : body).access_profile.owner_name;
+  };
+  for (const path of ['/api/agent-employees', '/api/agent-employees?expand=stats', `/api/agent-employees/${agentEmployee}`]) {
+    assert.equal(await ownerSeenBy(sharer, path), nameOf(owner), `${path}: a member`);
+    assert.equal(await ownerSeenBy(guest, path), null, `${path}: a guest who shares no room with the owner`);
+  }
+  // Somebody who has left the workspace is not named as the owner.
+  await c.query('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [org, owner]);
+  try {
+    assert.equal(await ownerSeenBy(sharer, `/api/agent-employees/${agentEmployee}`), null);
+  } finally {
+    await c.query('UPDATE org_members SET is_active = true WHERE org_id = $1 AND user_id = $2', [org, owner]);
+  }
+});
+
 test('an agent an owner made a guest cannot message a hidden person: answered like an unknown id', async () => {
   const ctx = { org_id: org, employee_id: agentEmployee, employee_slug: `gpv-agent-${run}`, trust_level: 'standard' } as never;
   const hidden = await sendMessage({ content: 'hi', target: { user_id: stranger } } as never, ctx);

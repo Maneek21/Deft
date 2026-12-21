@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import {
   AccessPresetSection,
   buildAccessPresetRequest,
-  hasLegacyBroadAccess,
+  sharingNeverChosen,
   summarizeAccessPresetPreview,
   type AccessPresetTransitionPreview,
   type AgentAccessProfile,
@@ -49,8 +49,8 @@ const LEGACY_PROFILE: AgentAccessProfile = {
   pickup_mode: 'listener',
   legacy_broad_project_access: true,
   last_verified_at: '2026-12-18T10:00:00Z',
-  invoke_summary: 'Any active workspace member',
-  resource_summary: 'All workspace projects (legacy broad access); joined spaces only',
+  invoke_summary: 'Everyone in the workspace',
+  resource_summary: 'All projects and the chats it has joined',
 };
 
 const SCOPED_PRIVATE_PROFILE: AgentAccessProfile = {
@@ -61,8 +61,8 @@ const SCOPED_PRIVATE_PROFILE: AgentAccessProfile = {
   pickup_mode: 'manual_pickup',
   legacy_broad_project_access: false,
   last_verified_at: '2026-12-18T10:00:00Z',
-  invoke_summary: 'Owner only (private)',
-  resource_summary: '2 scoped projects; 1 listed space',
+  invoke_summary: 'Only the owner',
+  resource_summary: '2 projects and 1 chat',
 };
 
 test('buildAccessPresetRequest constructs exact payloads for private, team, and workspace presets with dry_run true and false', () => {
@@ -142,30 +142,11 @@ test('buildAccessPresetRequest constructs exact payloads for private, team, and 
   });
 });
 
-test('hasLegacyBroadAccess distinguishes legacy default workspace and broad project access from explicit scoped policies', () => {
-  assert.deepEqual(hasLegacyBroadAccess(LEGACY_PROFILE, null), {
-    legacyDefaultWorkspace: true,
-    legacyBroadProjectAccess: true,
-    hasAnyLegacyBroadAccess: true,
-  });
-
-  assert.deepEqual(
-    hasLegacyBroadAccess(LEGACY_PROFILE, { access_policy: { preset: 'workspace', allowed_team_ids: [], allowed_user_ids: [] } }),
-    {
-      legacyDefaultWorkspace: false,
-      legacyBroadProjectAccess: true,
-      hasAnyLegacyBroadAccess: true,
-    },
-  );
-
-  assert.deepEqual(
-    hasLegacyBroadAccess(SCOPED_PRIVATE_PROFILE, { access_policy: { preset: 'private', allowed_team_ids: [], allowed_user_ids: [] } }),
-    {
-      legacyDefaultWorkspace: false,
-      legacyBroadProjectAccess: false,
-      hasAnyLegacyBroadAccess: false,
-    },
-  );
+test('sharingNeverChosen picks out only an older agent with no saved choice', () => {
+  assert.equal(sharingNeverChosen(LEGACY_PROFILE, null), true);
+  // Chosen, even when the choice is everyone, and whatever projects it works in.
+  assert.equal(sharingNeverChosen(LEGACY_PROFILE, { access_policy: { preset: 'workspace', allowed_team_ids: [], allowed_user_ids: [] } }), false);
+  assert.equal(sharingNeverChosen(SCOPED_PRIVATE_PROFILE, { access_policy: { preset: 'private', allowed_team_ids: [], allowed_user_ids: [] } }), false);
 });
 
 test('summarizeAccessPresetPreview identifies widening vs narrowing transitions accurately', () => {
@@ -186,7 +167,7 @@ test('summarizeAccessPresetPreview identifies widening vs narrowing transitions 
       space_ids: ['space-1'],
       legacy_broad_project_access: false,
     },
-    warnings: ['Switching from private to workspace allows any active workspace member to invoke this agent.'],
+    warnings: ['Everyone in the workspace will be able to use this agent.'],
     changes_broad_project_access: false,
   };
   const wideningSummary = summarizeAccessPresetPreview(wideningPreview);
@@ -211,9 +192,7 @@ test('summarizeAccessPresetPreview identifies widening vs narrowing transitions 
       space_ids: null,
       legacy_broad_project_access: true,
     },
-    warnings: [
-      'Agent has legacy broad project access (no project_ids scope); pass explicit project_ids to narrow project access.',
-    ],
+    warnings: [],
     changes_broad_project_access: false,
   };
   const mixed = summarizeAccessPresetPreview({
@@ -232,7 +211,7 @@ test('summarizeAccessPresetPreview identifies widening vs narrowing transitions 
   assert.deepEqual(narrowingSummary.addedUserIds, ['user-ben']);
 });
 
-test('AccessPresetSection SSR renders all three presets, team audience pickers, legacy broad-access warning, and widening dry-run diff preview', () => {
+test('AccessPresetSection SSR renders all three presets, team audience pickers, the notice on an agent nobody chose for, and what will change', () => {
   const wideningPreview: AccessPresetTransitionPreview = {
     current: {
       preset: 'private',
@@ -250,7 +229,7 @@ test('AccessPresetSection SSR renders all three presets, team audience pickers, 
       space_ids: ['space-1'],
       legacy_broad_project_access: false,
     },
-    warnings: ['Switching from private to team allows members of the selected teams to invoke this agent.'],
+    warnings: ['Everyone in the teams you chose will be able to use this agent.'],
     changes_broad_project_access: false,
   };
 
@@ -259,7 +238,7 @@ test('AccessPresetSection SSR renders all three presets, team audience pickers, 
       employeeName: 'Ops Helper',
       canManage: true,
       accessProfile: LEGACY_PROFILE,
-      legacyDefaultWorkspace: true,
+      neverChosen: true,
       preset: 'team',
       selectedTeamIds: new Set(['team-eng']),
       selectedUserIds: new Set(['user-ben']),
@@ -272,7 +251,7 @@ test('AccessPresetSection SSR renders all three presets, team audience pickers, 
   // Three preset choices
   assert.match(teamHtml, /Who can use this agent/);
   assert.match(teamHtml, /data-preset-option="private"/);
-  assert.match(teamHtml, /Only the owner and individually selected people can invoke this agent\./);
+  assert.match(teamHtml, /Only the owner and the people you choose can use this agent\./);
   assert.match(teamHtml, /data-preset-option="team"/);
   assert.match(teamHtml, /Team \(selected teams &amp; people\)/);
   assert.match(teamHtml, /data-preset-option="workspace"/);
@@ -286,22 +265,23 @@ test('AccessPresetSection SSR renders all three presets, team audience pickers, 
   assert.match(teamHtml, /Ben Park/);
   assert.doesNotMatch(teamHtml, /Release Bot/);
 
-  // Legacy broad-access warning notice
-  assert.match(teamHtml, /data-legacy-broad-access-warning="true"/);
-  assert.match(teamHtml, /Legacy broad workspace access is active/);
+  // An older agent nobody chose for
+  assert.match(teamHtml, /data-sharing-not-chosen="true"/);
+  assert.match(teamHtml, /Nobody has chosen who can use this agent, so everyone in the workspace can\./);
 
-  // Dry-run diff preview with widening warning & resolved names
+  // What will change, with its warning & resolved names
   assert.match(teamHtml, /data-access-preset-preview="true"/);
   assert.match(teamHtml, /data-widens-access="true"/);
-  assert.match(teamHtml, /Widens access/);
-  assert.match(teamHtml, /Dry-run access diff preview/);
+  assert.match(teamHtml, /More people can use it/);
+  assert.match(teamHtml, /What will change/);
   assert.match(teamHtml, /Teams added:.*Engineering/);
   assert.match(teamHtml, /People added:.*Ben Park/);
-  assert.match(teamHtml, /Switching from private to team allows members of the selected teams to invoke this agent\./);
+  assert.match(teamHtml, /Everyone in the teams you chose will be able to use this agent\./);
+  assert.doesNotMatch(teamHtml.replace(/<[^>]*>/g, ' '), /invok|scope|preset|dry-run|legacy/i);
 
   // Action buttons
   assert.match(teamHtml, /Preview changes/);
-  assert.match(teamHtml, /Save sharing preset/);
+  assert.match(teamHtml, /Save sharing/);
 
   // Editable Private agent exposes individually allowed people so existing grants are never silently stripped
   const privateEditableHtml = renderToStaticMarkup(
@@ -309,7 +289,7 @@ test('AccessPresetSection SSR renders all three presets, team audience pickers, 
       employeeName: 'Personal Assistant',
       canManage: true,
       accessProfile: { ...SCOPED_PRIVATE_PROFILE, allowed_user_ids: ['user-ben'] },
-      legacyDefaultWorkspace: false,
+      neverChosen: false,
       preset: 'private',
       selectedTeamIds: new Set<string>(),
       selectedUserIds: new Set<string>(['user-ben']),
@@ -319,16 +299,16 @@ test('AccessPresetSection SSR renders all three presets, team audience pickers, 
     }),
   );
   assert.match(privateEditableHtml, /data-private-audience-picker="true"/);
-  assert.match(privateEditableHtml, /Individually allowed people \(1\)/);
+  assert.match(privateEditableHtml.replace(/<!-- -->/g, ''), /People \(1\)/);
   assert.match(privateEditableHtml, /Ben Park/);
 
-  // Scoped private agent without legacy broad access omits the legacy warning and renders read-only for non-managers
+  // A private agent has no notice and is read-only for someone who may not manage it
   const readOnlyScopedHtml = renderToStaticMarkup(
     createElement(AccessPresetSection, {
       employeeName: 'Personal Assistant',
       canManage: false,
       accessProfile: SCOPED_PRIVATE_PROFILE,
-      legacyDefaultWorkspace: false,
+      neverChosen: false,
       preset: 'private',
       selectedTeamIds: new Set<string>(),
       selectedUserIds: new Set<string>(),
@@ -337,8 +317,8 @@ test('AccessPresetSection SSR renders all three presets, team audience pickers, 
       preview: null,
     }),
   );
-  assert.doesNotMatch(readOnlyScopedHtml, /data-legacy-broad-access-warning="true"/);
-  assert.doesNotMatch(readOnlyScopedHtml, /Save sharing preset/);
+  assert.doesNotMatch(readOnlyScopedHtml, /data-sharing-not-chosen="true"/);
+  assert.doesNotMatch(readOnlyScopedHtml, /Save sharing/);
   assert.match(readOnlyScopedHtml, /Only workspace owners and admins can change who can use this agent\./);
 });
 

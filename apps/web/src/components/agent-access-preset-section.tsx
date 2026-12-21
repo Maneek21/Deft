@@ -1,6 +1,6 @@
 /**
- * "Who can use this agent" sharing preset picker, legacy broad-access warning,
- * and before/after dry-run access diff preview.
+ * "Who can use this agent": Private, Team or Workspace, with what will change
+ * shown before it is saved.
  */
 'use client';
 import {
@@ -61,6 +61,8 @@ export type AgentAccessPreset = 'private' | 'team' | 'workspace';
 export type AgentAccessProfile = {
   preset: AgentAccessPreset;
   owner_user_id: string | null;
+  /** Null when the owner has left, or this viewer may not see them. */
+  owner_name?: string | null;
   allowed_user_ids: string[];
   allowed_team_ids: string[];
   pickup_mode: 'paused' | 'manual_pickup' | 'listener';
@@ -118,8 +120,6 @@ export type AccessPresetPreviewSummary = {
   removedUserIds: string[];
   currentInvokeSummary: string;
   proposedInvokeSummary: string;
-  currentResourceSummary: string;
-  proposedResourceSummary: string;
 };
 
 export type AccessPresetOption = {
@@ -134,19 +134,19 @@ export const AGENT_ACCESS_PRESET_OPTIONS: readonly AccessPresetOption[] = [
     value: 'private',
     label: 'Private',
     shortLabel: 'Private',
-    description: 'Only the owner and individually selected people can invoke this agent.',
+    description: 'Only the owner and the people you choose can use this agent.',
   },
   {
     value: 'team',
     label: 'Team (selected teams & people)',
     shortLabel: 'Team',
-    description: 'The owner plus members of the selected teams and people can invoke this agent.',
+    description: 'The owner and the teams and people you choose can use this agent.',
   },
   {
     value: 'workspace',
     label: 'Workspace (everyone)',
     shortLabel: 'Workspace',
-    description: 'Any active workspace member can invoke this agent.',
+    description: 'Everyone in the workspace can use this agent.',
   },
 ] as const;
 
@@ -220,19 +220,13 @@ export function buildAccessPresetRequest(params: {
 }
 
 /**
- * Checks whether an employee currently relies on legacy broad workspace access:
- * - `legacyDefaultWorkspace`: no explicit `access_policy` stored in `heartbeat_overrides`
- *   (so it falls back to workspace-wide invocation).
- * - `legacyBroadProjectAccess`: `project_ids` is unset/empty (reaches all workspace projects).
+ * Nobody ever chose who can use this agent, so everyone in the workspace can. Only older agents: a new one is
+ * saved as Private when it is made (`access_policy` in `heartbeat_overrides`).
  */
-export function hasLegacyBroadAccess(
+export function sharingNeverChosen(
   profile: AgentAccessProfile | null | undefined,
   heartbeatOverrides?: Record<string, unknown> | null,
-): {
-  legacyDefaultWorkspace: boolean;
-  legacyBroadProjectAccess: boolean;
-  hasAnyLegacyBroadAccess: boolean;
-} {
+): boolean {
   const hasExplicitPolicy =
     heartbeatOverrides !== undefined &&
     heartbeatOverrides !== null &&
@@ -241,49 +235,31 @@ export function hasLegacyBroadAccess(
     typeof (heartbeatOverrides as { access_policy?: unknown }).access_policy === 'object' &&
     (heartbeatOverrides as { access_policy?: unknown }).access_policy !== null;
 
-  const legacyDefaultWorkspace =
-    heartbeatOverrides !== undefined && !hasExplicitPolicy && (profile?.preset ?? 'workspace') === 'workspace';
-  const legacyBroadProjectAccess = Boolean(profile?.legacy_broad_project_access);
-
-  return {
-    legacyDefaultWorkspace,
-    legacyBroadProjectAccess,
-    hasAnyLegacyBroadAccess: legacyDefaultWorkspace || legacyBroadProjectAccess,
-  };
+  return heartbeatOverrides !== undefined && !hasExplicitPolicy && (profile?.preset ?? 'workspace') === 'workspace';
 }
 
 function summarizeSnapshotInvoke(snapshot: AccessPresetSnapshot): string {
   if (snapshot.preset === 'private') {
     if (snapshot.allowed_user_ids.length > 0) {
-      return `Owner and ${pluralize(snapshot.allowed_user_ids.length, 'allowed person', 'allowed people')} only`;
+      return `Only the owner and ${pluralize(snapshot.allowed_user_ids.length, 'other person', 'other people')}`;
     }
-    return 'Owner only (private)';
+    return 'Only the owner';
   }
   if (snapshot.preset === 'team') {
     const teamCount = snapshot.allowed_team_ids.length;
     const userCount = snapshot.allowed_user_ids.length;
     if (teamCount > 0 && userCount > 0) {
-      return `Owner, ${pluralize(teamCount, 'team', 'teams')}, and ${pluralize(userCount, 'allowed person', 'allowed people')}`;
+      return `The owner, ${pluralize(teamCount, 'team', 'teams')} and ${pluralize(userCount, 'other person', 'other people')}`;
     }
     if (teamCount > 0) {
-      return `Owner and ${pluralize(teamCount, 'team', 'teams')}`;
+      return `The owner and ${pluralize(teamCount, 'team', 'teams')}`;
     }
     if (userCount > 0) {
-      return `Owner and ${pluralize(userCount, 'allowed person', 'allowed people')}`;
+      return `The owner and ${pluralize(userCount, 'other person', 'other people')}`;
     }
-    return 'Owner only (no teams or people selected)';
+    return 'Only the owner';
   }
-  return 'Any active workspace member';
-}
-
-function summarizeSnapshotResources(snapshot: AccessPresetSnapshot): string {
-  const projectSummary = snapshot.legacy_broad_project_access || !snapshot.project_ids || snapshot.project_ids.length === 0
-    ? 'All workspace projects (legacy broad access)'
-    : pluralize(snapshot.project_ids.length, 'scoped project', 'scoped projects');
-  const spaceSummary = !snapshot.space_ids || snapshot.space_ids.length === 0
-    ? 'joined channels only'
-    : pluralize(snapshot.space_ids.length, 'listed channel', 'listed channels');
-  return `${projectSummary}; ${spaceSummary}`;
+  return 'Everyone in the workspace';
 }
 
 function sortedIdsEqual(a: readonly string[] | null, b: readonly string[] | null): boolean {
@@ -343,8 +319,6 @@ export function summarizeAccessPresetPreview(preview: AccessPresetTransitionPrev
     removedUserIds,
     currentInvokeSummary: summarizeSnapshotInvoke(preview.current),
     proposedInvokeSummary: summarizeSnapshotInvoke(preview.proposed),
-    currentResourceSummary: summarizeSnapshotResources(preview.current),
-    proposedResourceSummary: summarizeSnapshotResources(preview.proposed),
   };
 }
 
@@ -353,7 +327,8 @@ export type AccessPresetSectionProps = {
   canManage: boolean;
   readOnlyNote?: string;
   accessProfile: AgentAccessProfile | null;
-  legacyDefaultWorkspace?: boolean;
+  /** See sharingNeverChosen. */
+  neverChosen?: boolean;
   preset: AgentAccessPreset;
   selectedTeamIds: ReadonlySet<string>;
   selectedUserIds: ReadonlySet<string>;
@@ -378,17 +353,14 @@ function presetIcon(preset: AgentAccessPreset) {
   return <Globe className="mt-0.5 size-4 shrink-0" aria-hidden />;
 }
 
-/**
- * "Who can use this agent" sharing preset picker, legacy broad-access notice,
- * and before/after dry-run access diff preview.
- */
+/** "Who can use this agent": the choice, the teams and people, and what will change before it is saved. */
 export function AccessPresetSection(props: AccessPresetSectionProps) {
   const {
     employeeName,
     canManage,
     readOnlyNote,
     accessProfile,
-    legacyDefaultWorkspace = false,
+    neverChosen = false,
     preset,
     selectedTeamIds,
     selectedUserIds,
@@ -408,8 +380,6 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
   } = props;
 
   const currentPreset: AgentAccessPreset = accessProfile?.preset ?? 'workspace';
-  const legacyBroadProjectAccess = Boolean(accessProfile?.legacy_broad_project_access);
-  const showLegacyWarning = legacyDefaultWorkspace || legacyBroadProjectAccess;
   const previewSummary = preview ? summarizeAccessPresetPreview(preview) : null;
 
   const teamNamesById = new Map(teams.map((team) => [team.id, team.name]));
@@ -428,9 +398,11 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <h2 className="text-base font-semibold text-[var(--on-surface)]">Who can use this agent</h2>
-          <p className="mt-0.5 text-xs" style={MUTED}>
-            Control who in your workspace can invoke {employeeName}.
-          </p>
+          {canManage && (
+            <p className="mt-0.5 text-xs" style={MUTED}>
+              Choose who in your workspace can use {employeeName}.
+            </p>
+          )}
         </div>
         <span
           className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium"
@@ -449,31 +421,21 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
           <div className="text-[var(--on-surface)]">
             <span className="font-medium">Current access:</span> {accessProfile.invoke_summary}
           </div>
-          <div className="mt-0.5" style={MUTED}>
-            <span className="font-medium text-[var(--on-surface-variant)]">Reachable scope:</span>{' '}
-            {accessProfile.resource_summary}
-          </div>
         </div>
       )}
 
-      {showLegacyWarning && (
+      {neverChosen && (
         <div
           role="status"
-          data-legacy-broad-access-warning="true"
+          data-sharing-not-chosen="true"
           className="mt-3 flex items-start gap-2.5 rounded-xl p-3 text-xs"
           style={WARN_BOX}
         >
           <AlertTriangle className="mt-0.5 size-4 shrink-0" style={{ color: 'var(--warning)' }} aria-hidden />
-          <div className="min-w-0 space-y-1">
-            <div className="font-medium text-[var(--on-surface)]">Legacy broad workspace access is active</div>
-            <p className="text-[var(--on-surface-variant)]">
-              {legacyDefaultWorkspace && legacyBroadProjectAccess
-                ? 'This agent currently falls back to workspace-wide invocation and has broad access to all workspace projects. Choosing Private or Team locks down who can invoke it without silently widening project or channel access.'
-                : legacyBroadProjectAccess
-                  ? 'This agent currently has legacy broad project access across all workspace projects. Switching to an explicit sharing preset locks down who can invoke it while preserving its existing project and channel scope.'
-                  : 'This agent has no explicit sharing preset saved yet and currently defaults to workspace-wide access. Save an explicit Private, Team, or Workspace preset to lock in who can invoke it.'}
-            </p>
-          </div>
+          <p className="min-w-0 text-[var(--on-surface-variant)]">
+            Nobody has chosen who can use this agent, so everyone in the workspace can.
+            {canManage && ' Choose Private, Team or Workspace and save.'}
+          </p>
         </div>
       )}
 
@@ -486,7 +448,7 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
 
       {saved && (
         <div role="status" className="mt-3 rounded-lg px-3 py-2 text-xs" style={SAVED_BOX}>
-          Sharing preset saved.
+          Sharing saved.
         </div>
       )}
 
@@ -498,7 +460,7 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
       ) : (
         <div className="mt-4">
           <fieldset className="space-y-2.5">
-            <legend className="sr-only">Sharing preset</legend>
+            <legend className="sr-only">Who can use this agent</legend>
             {AGENT_ACCESS_PRESET_OPTIONS.map((option) => {
               const checked = preset === option.value;
               return (
@@ -545,7 +507,7 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
                 {preset === 'team' && (
                   <div className="min-w-0">
                     <div className="mb-1.5 text-xs font-medium text-[var(--on-surface)]">
-                      Allowed teams ({selectedTeamIds.size})
+                      Teams ({selectedTeamIds.size})
                     </div>
                     {teams.length === 0 ? (
                       <p className="text-xs" style={MUTED}>No active teams in this workspace.</p>
@@ -575,13 +537,11 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
 
                 <div className="min-w-0">
                   <div className="mb-1.5 text-xs font-medium text-[var(--on-surface)]">
-                    {preset === 'private'
-                      ? `Individually allowed people (${selectedUserIds.size})`
-                      : `Allowed people (${selectedUserIds.size})`}
+                    People ({selectedUserIds.size})
                   </div>
                   {preset === 'private' && (
                     <p className="mb-2 text-xs" style={MUTED}>
-                      Private grants access to the owner only unless specific people remain checked below.
+                      The owner can always use it. Tick anyone else who should.
                     </p>
                   )}
                   {humanMembers.length === 0 ? (
@@ -596,12 +556,15 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
                               checked={selectedUserIds.has(member.id)}
                               onChange={() => onToggleUser?.(member.id)}
                             />
-                            <span className="min-w-0 flex-1 truncate text-[var(--on-surface)]">{member.name}</span>
-                            {member.email && (
-                              <span className="max-w-[10rem] shrink-0 truncate text-xs" style={MUTED}>
-                                {member.email}
-                              </span>
-                            )}
+                            {/* The name keeps its space; the email takes what is left. */}
+                            <span className="flex min-w-0 flex-1 items-center gap-2">
+                              <span className="max-w-full shrink-0 truncate text-[var(--on-surface)]">{member.name}</span>
+                              {member.email && (
+                                <span className="min-w-0 flex-1 truncate text-right text-xs" style={MUTED}>
+                                  {member.email}
+                                </span>
+                              )}
+                            </span>
                           </label>
                         </li>
                       ))}
@@ -612,7 +575,7 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
 
               {preset === 'team' && selectedTeamIds.size === 0 && selectedUserIds.size === 0 && (
                 <p className="mt-2.5 text-xs" style={MUTED}>
-                  With no teams or people selected, only the agent owner can invoke it.
+                  With no team or person chosen, only the owner can use it.
                 </p>
               )}
             </div>
@@ -626,17 +589,17 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
               data-widens-access={previewSummary.widensAccess ? 'true' : 'false'}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="font-medium text-[var(--on-surface)]">Dry-run access diff preview</div>
+                <div className="font-medium text-[var(--on-surface)]">What will change</div>
                 <span
                   className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium"
                   style={previewSummary.widensAccess ? BADGE_WARN : BADGE_NEUTRAL}
                 >
                   {previewSummary.widensAccess
-                    ? 'Widens access'
+                    ? 'More people can use it'
                     : previewSummary.narrowsAccess
-                      ? 'Narrows access'
+                      ? 'Fewer people can use it'
                       : previewSummary.hasChanges
-                        ? 'Updates access'
+                        ? 'Changed'
                         : 'No changes'}
                 </span>
               </div>
@@ -652,9 +615,6 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
                   </div>
                   <div className="mt-0.5 text-[var(--on-surface-variant)]">
                     {previewSummary.currentInvokeSummary}
-                  </div>
-                  <div className="mt-1" style={MUTED}>
-                    Scope: {previewSummary.currentResourceSummary}
                   </div>
                 </div>
 
@@ -673,9 +633,6 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
                   </div>
                   <div className="mt-0.5 text-[var(--on-surface-variant)]">
                     {previewSummary.proposedInvokeSummary}
-                  </div>
-                  <div className="mt-1" style={MUTED}>
-                    Scope: {previewSummary.proposedResourceSummary}
                   </div>
                 </div>
               </div>
@@ -745,7 +702,7 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
               className="deft-btn deft-btn-primary inline-flex items-center gap-1.5"
             >
               {saving && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
-              <span>{saving ? 'Saving…' : 'Save sharing preset'}</span>
+              <span>{saving ? 'Saving…' : 'Save sharing'}</span>
             </button>
           </div>
         </div>

@@ -402,14 +402,19 @@ function buildMockExecutor(isTx = false) {
           };
         }
         if (table === orgMembers) {
+          const matching = (cond: unknown) => {
+            const bound = new Set(extractBoundStrings(cond));
+            return state.orgMembers.filter(
+              (m) => m.is_active && bound.has(m.org_id) && bound.has(m.user_id),
+            );
+          };
           return {
-            where: (cond: unknown) => {
-              const bound = new Set(extractBoundStrings(cond));
-              const matched = state.orgMembers.filter(
-                (m) => m.is_active && bound.has(m.org_id) && bound.has(m.user_id),
-              );
-              return makeQueryResult(matched);
-            },
+            innerJoin: () => ({
+              where: (cond: unknown) => makeQueryResult(
+                matching(cond).map((m) => ({ id: m.user_id, name: state.usersById.get(m.user_id)?.name })),
+              ),
+            }),
+            where: (cond: unknown) => makeQueryResult(matching(cond)),
           };
         }
         if (table === teams) {
@@ -810,14 +815,14 @@ describe('Shared Agent Access Presets, Invoke-ACL & Unified Operator Profile', (
       assert.equal(preview.current.legacy_broad_project_access, false);
       assert.equal(preview.proposed.legacy_broad_project_access, false);
       assert.equal(preview.changes_broad_project_access, false);
-      assert.ok(preview.warnings.some((w) => w.includes('private to workspace')));
+      assert.ok(preview.warnings.includes('Everyone in the workspace will be able to use this agent.'));
 
       // Explicitly clearing project_ids flags changes_broad_project_access and emits warning
       const widenPreview = previewAccessPresetTransition(employee, { preset: 'workspace' }, null);
       assert.equal(widenPreview.proposed.project_ids, null);
       assert.equal(widenPreview.proposed.legacy_broad_project_access, true);
       assert.equal(widenPreview.changes_broad_project_access, true);
-      assert.ok(widenPreview.warnings.some((w) => w.includes('widen project access')));
+      assert.ok(widenPreview.warnings.includes('The agent will be able to work in every project.'));
 
       // Widening a personal Claude Code or Codex CLI agent beyond owner warns clearly
       const cliEmployee = {
@@ -870,7 +875,7 @@ describe('Shared Agent Access Presets, Invoke-ACL & Unified Operator Profile', (
       assert.equal(paused.preset, 'private');
       assert.equal(paused.owner_user_id, OWNER_ALICE_ID);
       assert.equal(paused.legacy_broad_project_access, false);
-      assert.match(paused.invoke_summary, /Owner only/i);
+      assert.equal(paused.invoke_summary, 'Only the owner');
 
       const manual = describeAgentOperatorProfile({
         created_by: OWNER_ALICE_ID,
@@ -885,7 +890,8 @@ describe('Shared Agent Access Presets, Invoke-ACL & Unified Operator Profile', (
       assert.equal(manual.preset, 'workspace');
       assert.equal(manual.legacy_broad_project_access, true);
       assert.ok(manual.last_verified_at instanceof Date);
-      assert.match(manual.resource_summary, /legacy broad access/i);
+      assert.equal(manual.invoke_summary, 'Everyone in the workspace');
+      assert.equal(manual.resource_summary, 'All projects and the chats it has joined');
 
       const listener = describeAgentOperatorProfile({
         created_by: OWNER_ALICE_ID,
@@ -898,8 +904,8 @@ describe('Shared Agent Access Presets, Invoke-ACL & Unified Operator Profile', (
       });
       assert.equal(listener.pickup_mode, 'listener');
       assert.equal(listener.preset, 'team');
-      assert.match(listener.invoke_summary, /1 team/i);
-      assert.match(listener.resource_summary, /2 scoped projects/i);
+      assert.equal(listener.invoke_summary, 'The owner and 1 team');
+      assert.equal(listener.resource_summary, '2 projects and 1 chat');
     });
   });
 
@@ -1039,18 +1045,20 @@ describe('Shared Agent Access Presets, Invoke-ACL & Unified Operator Profile', (
 
       const listRes = await app.request('/api/agent-employees');
       assert.equal(listRes.status, 200);
-      const listBody = (await listRes.json()) as Array<{ id: string; access_profile: { preset: string; pickup_mode: string } }>;
+      const listBody = (await listRes.json()) as Array<{ id: string; access_profile: { preset: string; pickup_mode: string; owner_name: string | null } }>;
       assert.equal(listBody.length, 3);
       const priv = listBody.find((e) => e.id === PRIVATE_EMP_ID)!;
       assert.equal(priv.access_profile.preset, 'private');
       assert.equal(priv.access_profile.pickup_mode, 'manual_pickup');
+      assert.equal(priv.access_profile.owner_name, state.usersById.get(OWNER_ALICE_ID)!.name);
 
       const detailRes = await app.request(`/api/agent-employees/${TEAM_EMP_ID}`);
       assert.equal(detailRes.status, 200);
-      const detailBody = (await detailRes.json()) as { id: string; access_profile: { preset: string; pickup_mode: string; owner_user_id: string } };
+      const detailBody = (await detailRes.json()) as { id: string; access_profile: { preset: string; pickup_mode: string; owner_user_id: string; owner_name: string | null } };
       assert.equal(detailBody.access_profile.preset, 'team');
       assert.equal(detailBody.access_profile.pickup_mode, 'listener');
       assert.equal(detailBody.access_profile.owner_user_id, OWNER_ALICE_ID);
+      assert.equal(detailBody.access_profile.owner_name, state.usersById.get(OWNER_ALICE_ID)!.name);
     });
 
     test('PUT /:id/access-preset with dry_run: true returns preview without writing', async () => {

@@ -25,8 +25,8 @@ function token(claims: Record<string, string>): string {
   return `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
 }
 
-type Viewer = 'admin' | 'owner';
-const management = (viewer: Viewer, ownerOnly: boolean) => ({ owner_only: ownerOnly, can_manage: viewer === 'owner' || !ownerOnly });
+type Viewer = 'member' | 'admin' | 'owner';
+const management = (viewer: Viewer, ownerOnly: boolean) => ({ owner_only: ownerOnly, can_manage: viewer === 'owner' || (viewer === 'admin' && !ownerOnly) });
 
 function employee(id: string, name: string, ownerOnly: boolean, viewer: Viewer) {
   return {
@@ -192,6 +192,37 @@ test('agent settings pages: an agent that is or was an admin is the owner’s to
         assert.equal(await hookTab.getByRole('button', { name: 'Revoke webhook Hook' }).isDisabled(), locked, `${viewer}/${id}: revoke webhook`);
         await hookTab.close();
       }
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('agents list: whose agent it is and who can use it; no switch or bin for someone who may not use them', async () => {
+  const fleet = await bundle('src/app/(app)/settings/agent-employees/page.tsx');
+  const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  const shared = (name: string, preset: string, owner_name: string | null, viewer: Viewer) =>
+    ({ ...employee(name.toLowerCase().replace(' ', '-'), name, false, viewer), access_profile: { preset, owner_user_id: 'someone', owner_name } });
+  try {
+    for (const viewer of ['member', 'admin'] as const) {
+      const tab = await mount(browser, fleet, viewer, {}, (p) => (p === '/api/agent-employees' ? [
+        shared('Release Notes', 'private', 'Maya Chen', viewer),
+        shared('Design Review', 'team', 'Omar Haddad', viewer),
+        shared('Standup Bot', 'workspace', null, viewer),
+      ] : undefined));
+      const row = (name: string) => tab.getByRole('link', { name: new RegExp(name) }).filter({ hasText: 'Custom' });
+      await row('Release Notes').waitFor();
+      for (const [name, owner, sharing] of [['Release Notes', 'Maya Chen', 'Private'], ['Design Review', 'Omar Haddad', 'Team']] as const) {
+        await row(name).getByText(`Owner: ${owner}`, { exact: true }).waitFor();
+        await row(name).getByText(sharing, { exact: true }).waitFor();
+      }
+      // Nobody is named when the owner is unknown to this person.
+      await row('Standup Bot').getByText('Workspace', { exact: true }).waitFor();
+      assert.equal(await row('Standup Bot').getByText(/Owner/).count(), 0);
+      const controls = tab.getByRole('button', { name: /^(Pause|Resume|Delete) / });
+      assert.equal(await controls.count(), viewer === 'admin' ? 6 : 0, `${viewer}: switches and bins`);
+      assert.equal(await tab.getByRole('link', { name: /^Usage for / }).count(), viewer === 'admin' ? 3 : 0, `${viewer}: usage links`);
+      await tab.close();
     }
   } finally {
     await browser.close();
