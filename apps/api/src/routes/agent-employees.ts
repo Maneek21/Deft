@@ -85,6 +85,7 @@ import { agentProgramStatuses } from '../lib/agent-program-status.js';
 import { personalProgramOf, resetPersonalProgram, takeOverFromEarlierProgram } from '../lib/agent-personal-program.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
+import { currentAgentOwnerId, currentEmployeeOwnerSql } from '../lib/agent-owner-rule.js';
 import { agentsWhoseOwnerLeft, takeOverAgent } from '../lib/agent-ownership.js';
 import { closeStoppedAgentWorkInTx, countRequestsStoppedBy, finishStoppedAgentWork, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { ASKER_LOST_ACCESS_REASON, askerAuthoritySql } from '../lib/agent-channel-authority.js';
@@ -125,8 +126,7 @@ function employeeForViewer<T extends object>(row: T, viewer: { id: string; role?
 
 /** Owners, admins and the person who created the employee may see (or copy) its system prompt. */
 function canSeeEmployeePrompt(row: object, viewer: { id: string; role?: string | null }, ownerLeft: boolean): boolean {
-  const createdBy = (row as { created_by?: unknown }).created_by;
-  return viewer.role === 'owner' || viewer.role === 'admin' || (!ownerLeft && !isGuestRole(viewer.role) && typeof createdBy === 'string' && createdBy === viewer.id);
+  return viewer.role === 'owner' || viewer.role === 'admin' || (!isGuestRole(viewer.role) && currentAgentOwnerId(row, ownerLeft) === viewer.id);
 }
 
 // ═══ TEMPLATES ═══
@@ -2315,11 +2315,11 @@ async function agentSettingsRefusal(
   const [member] = await (lock ? membership.for('share') : membership);
   if (member?.role === 'owner' || member?.role === 'admin') return null;
   const viewer = { orgId: person.org_id, userId: person.id, guest: isGuestRole(member?.role) };
-  const [agent] = await reader.select({ created_by: agentEmployees.created_by }).from(agentEmployees).where(and(
+  const [agent] = await reader.select({ ownerId: currentEmployeeOwnerSql(person.org_id) }).from(agentEmployees).where(and(
     eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, person.org_id), personVisibleSql(viewer, agentEmployees.user_id),
   )).limit(1);
   if (!agent) return { status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' };
-  if (!adminOnly && !viewer.guest && agent.created_by === person.id) return null;
+  if (!adminOnly && !viewer.guest && agent.ownerId === person.id) return null;
   return {
     status: 403, code: 'FORBIDDEN',
     error: adminOnly ? 'Only owners and admins can change this setting' : 'Only owners, admins or the person who created this agent can change it',

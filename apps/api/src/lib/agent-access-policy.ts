@@ -1,8 +1,8 @@
 import { and, eq, inArray } from 'drizzle-orm';
-import { orgMembers, teamMembers, teams } from '@deft/db/schema';
+import { teamMembers, teams } from '@deft/db/schema';
 import { answersOnlyItsOwner } from './agent-personal-program.js';
 import { db } from './db.js';
-import { eligibleAgentOwner, ownerLeftMarker } from './agent-owner-rule.js';
+import { actorIsCurrentAgentOwner, ownerLeftMarker } from './agent-owner-rule.js';
 
 export const OWNER_LEFT_MESSAGE = 'Its owner has left. Take it over first.';
 
@@ -423,9 +423,9 @@ export async function canActorInvokeEmployee(
 ): Promise<boolean> {
   const actorUserId = actorId?.trim();
   if (!orgId || !actorUserId) return false;
-  if (!(await isSharedWithActor(orgId, employee, actorUserId))) return false;
-  if (employee.created_by?.trim() === actorUserId) return true;
   try {
+    if (await actorIsCurrentAgentOwner(db, orgId, employee, actorUserId)) return true;
+    if (!(await isSharedWithActor(orgId, employee, actorUserId))) return false;
     return !(await answersOnlyItsOwner(orgId, employee.id));
   } catch {
     return false;
@@ -439,25 +439,9 @@ async function isSharedWithActor(
   actorUserId: string,
 ): Promise<boolean> {
   const policy = readAgentAccessPolicy(employee);
-  let ownerUserId = employee.created_by?.trim() ?? '';
-  if (policy.preset !== 'workspace' && !policy.owner_left && ownerUserId === actorUserId) {
-    try {
-      const [owner] = await db.select({ id: orgMembers.user_id }).from(orgMembers)
-        .where(and(eligibleAgentOwner(orgId), eq(orgMembers.user_id, actorUserId))).limit(1);
-      if (!owner) ownerUserId = '';
-    } catch {
-      return false;
-    }
-  }
-
-  if (policy.preset === 'workspace' || policy.preset === 'private') {
-    return canUserInvokeAgent({ policy, ownerUserId, actorUserId });
-  }
-
-  // The owner and explicitly allowed users need no team query.
-  if (canUserInvokeAgent({ policy, ownerUserId, actorUserId })) {
-    return true;
-  }
+  // The owner has already been checked. Only ordinary sharing can grant access here.
+  const ownerUserId = '';
+  if (canUserInvokeAgent({ policy, ownerUserId, actorUserId })) return true;
 
   if (policy.allowed_team_ids.length === 0) {
     return false;

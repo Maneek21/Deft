@@ -14,7 +14,8 @@ import bcrypt from 'bcryptjs';
 import { Hono } from 'hono';
 import { sql, type SQL } from 'drizzle-orm';
 import { canActorInvokeEmployee, canUserInvokeAgent, readAgentAccessPolicy } from '../src/lib/agent-access-policy.js';
-import { agentAccessAllowsSql, agentPolicyCteAllowsSql, agentPolicyCteSql, ASKER_LOST_ACCESS_REASON } from '../src/lib/agent-channel-authority.js';
+import { agentAccessAllowsSql, agentPolicyCteAllowsSql, agentPolicyCteSql, askerAuthorityRowSql, askerAuthoritySql, ASKER_LOST_ACCESS_REASON } from '../src/lib/agent-channel-authority.js';
+import { getAgentChannelPrincipal } from '../src/lib/agent-channel.js';
 import { agentAccessNotice, taskDispatchNotice } from '../src/lib/agent-access-hint.js';
 import { resolveAgentEmployeeMessageTargets } from '../src/lib/dispatch-agent-message.js';
 import { dispatchAgentEmployeeTask } from '../src/lib/dispatch-agent-task.js';
@@ -636,6 +637,37 @@ for (const preset of ['private', 'team'] as const) {
     await check(false, false);
   });
 }
+
+test('personal programs require a current owner for dispatch, pending requests and claims', async () => {
+  const person = await ws.person('Creator'), agent = await ws.agent('Iris', person, { preset: 'workspace' });
+  const room = await ws.room('private', [person, agent.userId]);
+  const event = randomUUID(), message = await ws.say(room, person);
+  await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, idempotency_key)
+    VALUES (${event}, ${ws.orgId}, ${agent.id}, 'message.created', 'message', ${message}, ${room}, ${person}, ${event})`);
+  await db.execute(sql`INSERT INTO agent_channel_connections (id, org_id, agent_employee_id, runtime_kind, protocol_version, status, last_seen_at, metadata)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${agent.id}, 'codex', '2', 'connected', now(), '{"runtime_capabilities":["personal_program_v1"]}')`);
+  for (const state of ['current', 'returned', 'guest', 'inactive', 'listed']) {
+    const allowed = state === 'current';
+    const overrides = {
+      owner_left: state === 'returned' || state === 'listed',
+      access_policy: state === 'listed' ? { preset: 'private', allowed_user_ids: [person] } : { preset: 'workspace' },
+    };
+    await db.execute(sql`UPDATE org_members SET role = ${state === 'guest' ? 'guest' : 'member'}, is_active = ${state !== 'inactive'}
+      WHERE org_id = ${ws.orgId} AND user_id = ${person}`);
+    await db.execute(sql`UPDATE agent_employees SET heartbeat_overrides = ${JSON.stringify(overrides)}::jsonb WHERE id = ${agent.id}`);
+    const employee = { id: agent.id, created_by: person, heartbeat_overrides: overrides };
+    const sqlAccess = await one(sql`WITH agent_ctx AS MATERIALIZED (${agentPolicyCteSql(sql`${ws.orgId}`, sql`${agent.id}`)})
+      SELECT ${askerAuthoritySql(sql`ev.id`)} AS request, ${askerAuthorityRowSql('ev')} AS sweep,
+        ${askerAuthorityRowSql('ev', undefined, 'agent_ctx')} AS claim
+      FROM agent_channel_events ev JOIN agent_ctx ON agent_ctx.id = ev.agent_employee_id WHERE ev.id = ${event}`);
+    assert.deepEqual({
+      sqlAccess, dispatch: await canActorInvokeEmployee(ws.orgId, employee, ` ${person} `),
+      owner: (await getAgentChannelPrincipal(agent.id, ws.orgId))?.owner_user_id,
+    }, { sqlAccess: { request: allowed, sweep: allowed, claim: allowed }, dispatch: allowed, owner: allowed ? person : null }, state);
+  }
+  await ok(as(maya, 'PUT', `/api/agent-employees/${agent.id}/access-preset`, { preset: 'private' }));
+  assert.deepEqual(await one(sql`SELECT status FROM agent_channel_events WHERE id = ${event}`), { status: 'cancelled' });
+});
 
 test('a paused agent answers the sender and assigner with a notice and queues no work', async () => {
   const person = await ws.person('Former'), agent = await ws.agent('Finch', person, { preset: 'workspace' });

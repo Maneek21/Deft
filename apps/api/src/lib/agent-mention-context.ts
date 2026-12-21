@@ -1,6 +1,7 @@
 import { and, eq, ne } from 'drizzle-orm';
 import { agentEmployees, orgMembers, users } from '@deft/db/schema';
 import { db } from './db.js';
+import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
 import { canActorInvokeEmployee } from './agent-access-policy.js';
 import { aliasesForAgent, type AgentMentionIdentity } from './agent-mention-normalization.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
@@ -19,7 +20,7 @@ export async function loadOrgMentionCollisionContext(orgId: string, actorUserId:
         id: agentEmployees.id,
         userId: agentEmployees.user_id,
         isActive: agentEmployees.is_active,
-        createdBy: agentEmployees.created_by,
+        ownerId: currentEmployeeOwnerSql(orgId),
         name: agentEmployees.name,
         slug: agentEmployees.slug,
         heartbeatOverrides: agentEmployees.heartbeat_overrides,
@@ -57,11 +58,11 @@ export async function loadOrgMentionCollisionContext(orgId: string, actorUserId:
       name: agent.name,
       slug: agent.slug,
       handleAliases: readAgentHandleAliases(agent.heartbeatOverrides),
-      ownedBySender: agent.createdBy === actorUserId,
+      ownedBySender: agent.ownerId === actorUserId,
     };
     if (!aliasesForAgent(identity).some((alias) => tokens.has(alias))) continue;
     const mayUse = await canActorInvokeEmployee(orgId, {
-      id: agent.id, created_by: agent.createdBy, heartbeat_overrides: agent.heartbeatOverrides,
+      id: agent.id, created_by: agent.ownerId, heartbeat_overrides: agent.heartbeatOverrides,
     }, actorUserId);
     // A paused agent still answers to its handle for everyone allowed to
     // use it. Delivery can then explain why it cannot answer right now.

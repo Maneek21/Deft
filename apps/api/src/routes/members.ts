@@ -31,7 +31,7 @@ import {
   webSessions,
 } from '@deft/db/schema';
 import { env } from '../lib/env.js';
-import { currentAgentOwnerSql } from '../lib/agent-owner-rule.js';
+import { currentEmployeeOwnerSql } from '../lib/agent-owner-rule.js';
 import { canUserInvokeAgent, isOnlyForItsOwner, readAgentAccessPolicy } from '../lib/agent-access-policy.js';
 import { answersOnly, askForAccess } from '../lib/agent-access-hint.js';
 import { isPersonalProgram } from '../lib/agent-personal-program.js';
@@ -887,7 +887,7 @@ memberRoutes.get('/', async (c) => {
       agent_wake_mode: agentEmployees.wake_mode,
       agent_is_active: agentEmployees.is_active,
       agent_runtime_kind: agentEmployees.runtime_kind,
-      agent_creator: currentAgentOwnerSql({ orgId: user.org_id, ownerId: agentEmployees.created_by, overrides: agentEmployees.heartbeat_overrides }),
+      agent_creator: currentEmployeeOwnerSql(user.org_id),
       agent_heartbeat_overrides: agentEmployees.heartbeat_overrides,
       agent_channel_status: agentChannelConnections.status,
       agent_channel_last_seen_at: agentChannelConnections.last_seen_at,

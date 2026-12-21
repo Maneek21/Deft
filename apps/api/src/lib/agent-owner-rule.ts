@@ -1,5 +1,6 @@
 import { and, eq, ne, sql, type SQLWrapper } from 'drizzle-orm';
-import { orgMembers } from '@deft/db/schema';
+import { agentEmployees, orgMembers } from '@deft/db/schema';
+import type { db } from './db.js';
 
 /** A guest may use an agent shared with them, but cannot own one. */
 export function eligibleAgentOwner(orgId: string | SQLWrapper) {
@@ -15,4 +16,28 @@ export function currentAgentOwnerSql(agent: { orgId: string | SQLWrapper; ownerI
 
 export function ownerLeftMarker(overrides: unknown): boolean {
   return !!overrides && typeof overrides === 'object' && 'owner_left' in overrides && String(overrides.owner_left) === 'true';
+}
+
+/** For queries on agent_employees without a SQL alias. */
+export function currentEmployeeOwnerSql(orgId: string | SQLWrapper) {
+  return currentAgentOwnerSql({ orgId, ownerId: agentEmployees.created_by, overrides: agentEmployees.heartbeat_overrides });
+}
+
+/** For a loaded row, ownerLeft includes the membership check from agentOwnerLeftSql.
+ * Also honor the marker on rows returned directly by a settings write. */
+export function currentAgentOwnerId(employee: { created_by?: unknown; heartbeat_overrides?: unknown }, ownerLeft: boolean) {
+  return ownerLeft || ownerLeftMarker(employee.heartbeat_overrides) || typeof employee.created_by !== 'string'
+    ? null : employee.created_by.trim() || null;
+}
+
+/** A loaded employee may predate the departure marker. Check the membership
+ * even on a workspace agent before letting a personal program answer. */
+export async function actorIsCurrentAgentOwner(
+  reader: Pick<typeof db, 'select'>, orgId: string,
+  employee: { created_by?: string | null; heartbeat_overrides?: unknown }, actorId: string,
+): Promise<boolean> {
+  if (ownerLeftMarker(employee.heartbeat_overrides) || employee.created_by?.trim() !== actorId) return false;
+  const [owner] = await reader.select({ id: orgMembers.user_id }).from(orgMembers)
+    .where(and(eligibleAgentOwner(orgId), eq(orgMembers.user_id, actorId))).limit(1);
+  return Boolean(owner);
 }

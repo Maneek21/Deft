@@ -6,6 +6,7 @@ import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, or, sql, typ
 import { db, type DbTransaction } from './db.js';
 import { channelWorkerId, PERSONAL_PROGRAM_CAPABILITY, STILL_RUNNING_MS } from './agent-personal-program.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
+import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
 import { readAgentAccessPolicy, type AgentAccessPreset } from './agent-access-policy.js';
 import {
   currentTaskAssignmentEventSql,
@@ -870,7 +871,7 @@ export async function getAgentChannelPrincipal(employeeId: string, orgId: string
       slug: agentEmployees.slug,
       trust_level: agentEmployees.trust_level,
       runtime_kind: agentEmployees.runtime_kind,
-      created_by: agentEmployees.created_by,
+      ownerId: currentEmployeeOwnerSql(orgId),
       heartbeat_overrides: agentEmployees.heartbeat_overrides,
       project_ids: agentEmployees.project_ids,
       is_active: agentEmployees.is_active,
@@ -892,7 +893,7 @@ export async function getAgentChannelPrincipal(employeeId: string, orgId: string
     employee_slug: employee.slug,
     trust_level: employee.trust_level as AgentChannelPrincipal['trust_level'],
     runtime_kind: employee.runtime_kind,
-    owner_user_id: employee.created_by ?? null,
+    owner_user_id: employee.ownerId,
     access_preset: accessPolicy.preset,
     allowed_user_count: accessPolicy.allowed_user_ids.length,
   };

@@ -12,7 +12,7 @@ import { agentChannelConnections, agentEmployees, orgMembers, users } from '@def
 import { canActorInvokeEmployee, isOnlyForItsOwner, type AgentAccessEmployeeShape } from './agent-access-policy.js';
 import { isPersonalProgram } from './agent-personal-program.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
-import { currentAgentOwnerSql, eligibleAgentOwner, ownerLeftMarker } from './agent-owner-rule.js';
+import { currentEmployeeOwnerSql, eligibleAgentOwner, ownerLeftMarker } from './agent-owner-rule.js';
 import { db } from './db.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import type { AgentTaskDispatchResult } from './dispatch-agent-task.js';
@@ -34,7 +34,7 @@ async function onlyForTheirOwners(orgId: string, employeeIds: string[]): Promise
   }).from(agentEmployees)
     .leftJoin(agentChannelConnections, and(eq(agentChannelConnections.agent_employee_id, agentEmployees.id), eq(agentChannelConnections.org_id, orgId)))
     .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_deleted, false), inArray(agentEmployees.id, employeeIds),
-      sql`${currentAgentOwnerSql({ orgId, ownerId: agentEmployees.created_by, overrides: agentEmployees.heartbeat_overrides })} is not null`));
+      sql`${currentEmployeeOwnerSql(orgId)} is not null`));
   return new Set(rows.flatMap((row) => isOnlyForItsOwner(row, isPersonalProgram(row.connected_as)) ? [row.id] : []));
 }
 

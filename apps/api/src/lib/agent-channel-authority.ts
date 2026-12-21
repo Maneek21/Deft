@@ -154,7 +154,9 @@ const JS_WHITESPACE = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u20
  * malformed one means its owner only. Change both together:
  * test/agent-asker-authority-db.test.ts runs every case through both.
  */
-export function agentAccessAllowsSql(agent: { orgId: SQLWrapper; ownerId: SQLWrapper; overrides: SQLWrapper }, actorId: SQLWrapper): SQL {
+export function agentAccessAllowsSql(agent: {
+  orgId: SQLWrapper; ownerId: SQLWrapper; overrides: SQLWrapper; employeeId?: SQLWrapper;
+}, actorId: SQLWrapper): SQL {
   const trimmed = (value: SQLWrapper) => sql`btrim(${value}, ${JS_WHITESPACE})`;
   const policy = sql`(${agent.overrides} -> 'access_policy')`;
   const trimmedListArray = (key: 'allowed_user_ids' | 'allowed_team_ids') => {
@@ -170,9 +172,10 @@ export function agentAccessAllowsSql(agent: { orgId: SQLWrapper; ownerId: SQLWra
   };
   return sql`(case
     when coalesce(${trimmed(actorId)}, '') = '' then false
+    when ${trimmed(currentAgentOwnerSql(agent))} = ${trimmed(actorId)} then true
+    when ${agent.employeeId ? personalProgramSql(agent.orgId, agent.employeeId) : sql`false`} then false
     when coalesce(jsonb_typeof(${agent.overrides}), 'null') = 'null' then true
     when jsonb_typeof(${agent.overrides}) = 'object' and ${policy} is null then true
-    when ${trimmed(agent.ownerId)} = ${trimmed(actorId)} and ${currentAgentOwnerSql(agent)} is not null then true
     when jsonb_typeof(${agent.overrides}) <> 'object' or jsonb_typeof(${policy}) <> 'object'
       or jsonb_typeof(${policy} -> 'preset') is distinct from 'string' then false
     when ${policy} ->> 'preset' = 'workspace' then true
@@ -207,7 +210,6 @@ export function agentPolicyCteSql(
     ae.id,
     ae.org_id,
     ae.user_id,
-    ae.created_by,
     ae.project_ids,
     ae.disabled_tools,
     ae.space_ids,
@@ -216,7 +218,7 @@ export function agentPolicyCteSql(
     ae.daily_action_reset_at,
     ae.created_at,
     ae.max_daily_actions,
-    ${personalProgramSql('ae')} as personal_program,
+    ${personalProgramSql(sql`ae.org_id`, sql`ae.id`)} as personal_program,
     ${trimmed(currentAgentOwnerSql({ orgId: sql`ae.org_id`, ownerId: sql`ae.created_by`, overrides: ov }))} as owner_trimmed,
     case
       when coalesce(jsonb_typeof(${ov}), 'null') = 'null' then 'all'
@@ -264,9 +266,9 @@ export function agentPolicyCteAllowsSql(cteAlias: string, actorId: SQLWrapper): 
   const trimmed = sql`btrim(${actorId}, ${JS_WHITESPACE})`;
   return sql`(case
     when coalesce(${trimmed}, '') = '' then false
-    when ${cte}.personal_program and ${cte}.created_by is distinct from ${actorId} then false
-    when ${cte}.policy_mode = 'all' then true
     when ${cte}.owner_trimmed = ${trimmed} then true
+    when ${cte}.personal_program then false
+    when ${cte}.policy_mode = 'all' then true
     when ${cte}.policy_mode <> 'restricted' then false
     when ${trimmed} = any(${cte}.allowed_users) then true
     when ${actorId} = any(${cte}.allowed_team_users) then true
@@ -315,11 +317,19 @@ export function askerKeepsSourceSql(event: AskedEvent): SQL {
       end)`;
 }
 
-function personalProgramSql(alias: 'ae' | 'asked_agent'): SQL {
-  const employee = sql.identifier(alias);
+function personalProgramSql(orgId: SQLWrapper, employeeId: SQLWrapper): SQL {
   return sql`exists (select 1 from agent_channel_connections connection
-    where connection.org_id = ${employee}.org_id and connection.agent_employee_id = ${employee}.id
+    where connection.org_id = ${orgId} and connection.agent_employee_id = ${employeeId}
       and connection.metadata -> 'runtime_capabilities' @> ${JSON.stringify([PERSONAL_PROGRAM_CAPABILITY])}::jsonb)`;
+}
+
+function askedAgentAllowsSql(event: AskedEvent, proposed?: ProposedAccess): SQL {
+  return sql`exists (select 1 from agent_employees asked_agent
+    where asked_agent.id = ${event.employeeId} and asked_agent.org_id = ${event.orgId}
+      and ${agentAccessAllowsSql({
+        orgId: sql`asked_agent.org_id`, employeeId: sql`asked_agent.id`, ownerId: sql`asked_agent.created_by`,
+        overrides: proposed?.overrides ?? sql`asked_agent.heartbeat_overrides`,
+      }, event.actorId)})`;
 }
 
 /**
@@ -331,14 +341,7 @@ function askerKeepsAccessSql(event: AskedEvent, proposed?: ProposedAccess): SQL 
   return sql`(${event.actorId} is not null
     and exists (select 1 from org_members asker_membership
       where asker_membership.org_id = ${event.orgId} and asker_membership.user_id = ${event.actorId} and asker_membership.is_active = true)
-    and exists (select 1 from agent_employees asked_agent
-      where asked_agent.id = ${event.employeeId} and asked_agent.org_id = ${event.orgId}
-        and (asked_agent.created_by = ${event.actorId} or not ${personalProgramSql('asked_agent')})
-        and ${agentAccessAllowsSql({
-          orgId: sql`asked_agent.org_id`,
-          ownerId: sql`asked_agent.created_by`,
-          overrides: proposed?.overrides ?? sql`asked_agent.heartbeat_overrides`,
-        }, event.actorId)})
+    and ${askedAgentAllowsSql(event, proposed)}
     and ${askerKeepsSourceSql(event)})`;
 }
 
@@ -438,14 +441,7 @@ export function askerAuthorityRowSql(eventAlias = 'agent_channel_events', propos
   };
   const policyCheck = precomputedCteAlias
     ? agentPolicyCteAllowsSql(precomputedCteAlias, event.actorId)
-    : sql`exists (select 1 from agent_employees asked_agent
-        where asked_agent.id = ${event.employeeId} and asked_agent.org_id = ${event.orgId}
-          and (asked_agent.created_by = ${event.actorId} or not ${personalProgramSql('asked_agent')})
-          and ${agentAccessAllowsSql({
-            orgId: sql`asked_agent.org_id`,
-            ownerId: sql`asked_agent.created_by`,
-            overrides: proposed?.overrides ?? sql`asked_agent.heartbeat_overrides`,
-          }, event.actorId)})`;
+    : askedAgentAllowsSql(event, proposed);
   return sql`(case
     when ${ev}.kind = 'approval.resolved' then ${askerAuthoritySql(sql`${ev}.id`, proposed)}
     when coalesce(${ev}.status = 'cancelled' and ${ev}.error = ${ASKER_LOST_ACCESS_REASON}, false) then false
