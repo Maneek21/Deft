@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { and, eq, inArray } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { agentChannelConnections, agentChannelEvents, agentEmployees, orgMembers, orgs, users } from '@deft/db/schema';
+import { agentChannelConnections, agentChannelEvents, agentEmployees, messages, orgMembers, orgs, projects, spaceMembers, spaces, tasks, users } from '@deft/db/schema';
 import { db, closeDb } from '../src/lib/db.js';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
 import { issueAgentChannelToken } from '../src/lib/agent-channel.js';
@@ -20,6 +20,11 @@ const key = { org_id: orgId, agent_employee_id: employeeId };
 const employee = and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employeeId));
 const connection = and(eq(agentChannelConnections.org_id, orgId), eq(agentChannelConnections.agent_employee_id, employeeId));
 const personal = { runtime_capabilities: [PERSONAL_PROGRAM_CAPABILITY], worker_id: 'worker' };
+const room = randomUUID(), question = randomUUID(), project = randomUUID(), task = randomUUID();
+const pendingQuestion = () => db.insert(agentChannelEvents).values({
+  ...key, kind: 'message.created', source_kind: 'message', source_id: question,
+  space_id: room, actor_user_id: owner, idempotency_key: randomUUID(),
+});
 const root = '/api/agent-employees';
 
 before(async () => {
@@ -37,15 +42,29 @@ before(async () => {
     last_heartbeat_at: new Date(), last_mcp_call_at: new Date(),
   });
   await issueAgentChannelToken({ orgId, employeeId, createdBy: owner, employeeName: 'Casey Rivera' });
+  await db.insert(spaces).values({ id: room, org_id: orgId, type: 'private', name: 'Questions', created_by: owner });
+  await db.insert(spaceMembers).values([owner, agent].map((user_id) => ({ space_id: room, user_id })));
+  await db.insert(messages).values({ id: question, org_id: orgId, space_id: room, user_id: owner, content: 'Can you help?' });
+  await db.insert(projects).values({ id: project, org_id: orgId, name: 'Tasks', prefix: 'TASK' });
+  await db.insert(tasks).values({ id: task, org_id: orgId, project_id: project, number: 1, title: 'Check the result', assignee_id: agent, created_by: owner });
 });
 
 beforeEach(async () => {
   await db.delete(agentChannelEvents).where(eq(agentChannelEvents.org_id, orgId));
   await db.delete(agentChannelConnections).where(connection);
+  await db.update(agentEmployees).set({
+    is_active: true, unhealthy: false, disabled_tools: [], heartbeat_overrides: {},
+    daily_action_count: 0, max_daily_actions: 50, daily_budget_cents: 100, daily_cost_cents: 0,
+  }).where(employee);
 });
 
 after(async () => {
   await db.delete(agentEmployees).where(employee);
+  await db.delete(tasks).where(eq(tasks.org_id, orgId));
+  await db.delete(projects).where(eq(projects.org_id, orgId));
+  await db.delete(messages).where(eq(messages.org_id, orgId));
+  await db.delete(spaceMembers).where(eq(spaceMembers.space_id, room));
+  await db.delete(spaces).where(eq(spaces.org_id, orgId));
   await db.delete(orgMembers).where(eq(orgMembers.org_id, orgId));
   await db.delete(users).where(inArray(users.id, [owner, admin, agent]));
   await db.delete(orgs).where(eq(orgs.id, orgId));
@@ -75,6 +94,7 @@ async function check(state: string, viewer: string = owner, detail?: RegExp) {
   const [row] = await list.json();
   assert.deepEqual(row.program_status, channel.recovery);
   assert.equal(JSON.stringify(row).includes('worker_id'), false);
+  return { row, channel };
 }
 
 test('only program contact or an unexpired program claim counts on both pages', async () => {
@@ -103,7 +123,7 @@ test('both pages read the program, access, limits and waiting questions for this
     await db.update(agentChannelConnections).set({ metadata: { ...personal, program_state }, last_seen_at: new Date() }).where(connection);
     await check(program_state);
   }
-  await db.insert(agentChannelEvents).values({ ...key, kind: 'message.created', idempotency_key: randomUUID() });
+  await pendingQuestion();
   await check('backlogged');
   await db.update(agentEmployees).set({ daily_budget_cents: 20, daily_cost_cents: 20 }).where(employee);
   await check('over_budget');
@@ -111,6 +131,29 @@ test('both pages read the program, access, limits and waiting questions for this
   await check('daily_limit');
   await db.update(agentEmployees).set({ disabled_tools: [POST_MESSAGES_ONLY_MARKER] }).where(employee);
   await check('posting_only');
+});
+
+test('the waiting count follows message, room and assignment eligibility without consuming work', async () => {
+  await db.insert(agentChannelConnections).values({ ...key, status: 'connected', last_seen_at: new Date(), metadata: personal });
+  await pendingQuestion();
+  await check('backlogged');
+  const source = and(eq(messages.org_id, orgId), eq(messages.id, question));
+  await db.update(messages).set({ is_deleted: true }).where(source);
+  assert.equal((await check('ready')).channel.queue.pending, 0);
+  await db.update(messages).set({ is_deleted: false }).where(source);
+  await db.update(spaces).set({ is_archived: true }).where(eq(spaces.org_id, orgId));
+  await check('ready');
+  await db.update(spaces).set({ is_archived: false }).where(eq(spaces.org_id, orgId));
+  await db.delete(spaceMembers).where(and(eq(spaceMembers.space_id, room), eq(spaceMembers.user_id, agent)));
+  await check('ready');
+  await db.insert(agentChannelEvents).values({
+    ...key, kind: 'task.assigned', source_kind: 'task', source_id: task, actor_user_id: owner, idempotency_key: randomUUID(),
+  });
+  assert.equal((await check('backlogged')).channel.queue.pending, 1);
+  await db.update(tasks).set({ status: 'done' }).where(eq(tasks.org_id, orgId));
+  await check('ready');
+  await db.update(tasks).set({ status: 'todo', assignee_id: owner }).where(eq(tasks.org_id, orgId));
+  await check('ready');
 });
 
 test('document access reports removal to the open Developer page', async () => {

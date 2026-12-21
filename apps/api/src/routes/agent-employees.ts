@@ -3520,7 +3520,7 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
         connection: channelConnection ? { ...channelConnection, last_error: null, has_error: Boolean(channelConnection.last_error) } : null,
         token: activeChannelToken ?? null,
         queue: {
-          pending: channelQueue.pending ?? 0,
+          pending: program?.pending ?? channelQueue.pending ?? 0,
           delivered: channelQueue.delivered ?? 0,
           acknowledged: channelQueue.acknowledged ?? 0,
           running: channelQueue.running ?? 0,

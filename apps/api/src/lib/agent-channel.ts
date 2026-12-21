@@ -613,6 +613,45 @@ export async function updateAgentChannelCursor(params: {
   return cursor ?? null;
 }
 
+/** A waiting event must be available to the worker under the same rules as a claim. */
+export function claimableChannelEventSql(): SQL {
+  return sql`(
+    ${agentMayActOnEventSql(sql`agent_channel_events.id`)}
+    AND EXISTS (
+      SELECT 1
+      FROM agent_employees AS scoped_employee
+      WHERE scoped_employee.id = agent_channel_events.agent_employee_id
+        AND scoped_employee.org_id = agent_channel_events.org_id
+        AND scoped_employee.is_active = true
+        AND scoped_employee.is_deleted = false
+        AND (
+          agent_channel_events.source_kind IS DISTINCT FROM 'task'
+          OR EXISTS (
+            SELECT 1
+            FROM tasks AS scoped_task
+            WHERE scoped_task.id = agent_channel_events.source_id
+              AND scoped_task.org_id = agent_channel_events.org_id
+              AND scoped_task.is_deleted = false
+              AND EXISTS (
+                SELECT 1
+                FROM projects AS scoped_project
+                WHERE scoped_project.id = scoped_task.project_id
+                  AND scoped_project.org_id = scoped_task.org_id
+                  AND scoped_project.is_deleted = false
+              )
+              AND (
+                cardinality(COALESCE(scoped_employee.project_ids, ARRAY[]::text[])) = 0
+                OR scoped_task.project_id = ANY(scoped_employee.project_ids)
+              )
+          )
+        )
+    )
+    AND ${currentTaskAssignmentEventSql('agent_channel_events')}
+    AND NOT ${acceptedAutonomousEventSql('agent_channel_events')}
+    AND (claim_token IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= now())
+  )`;
+}
+
 export async function listPendingChannelEvents(params: {
   principal: AgentChannelPrincipal;
   limit?: number;
@@ -661,41 +700,9 @@ export async function listPendingChannelEvents(params: {
       FROM agent_channel_events
       WHERE org_id = ${params.principal.org_id}
         AND agent_employee_id = ${params.principal.employee_id}
-        AND ${agentMayActOnEventSql(sql`agent_channel_events.id`)}
-        AND EXISTS (
-          SELECT 1
-          FROM agent_employees AS scoped_employee
-          WHERE scoped_employee.id = agent_channel_events.agent_employee_id
-            AND scoped_employee.org_id = agent_channel_events.org_id
-            AND scoped_employee.is_active = true
-            AND scoped_employee.is_deleted = false
-            AND (
-              agent_channel_events.source_kind IS DISTINCT FROM 'task'
-              OR EXISTS (
-                SELECT 1
-                FROM tasks AS scoped_task
-                WHERE scoped_task.id = agent_channel_events.source_id
-                  AND scoped_task.org_id = agent_channel_events.org_id
-                  AND scoped_task.is_deleted = false
-                  AND EXISTS (
-                    SELECT 1
-                    FROM projects AS scoped_project
-                    WHERE scoped_project.id = scoped_task.project_id
-                      AND scoped_project.org_id = scoped_task.org_id
-                      AND scoped_project.is_deleted = false
-                  )
-                  AND (
-                    cardinality(COALESCE(scoped_employee.project_ids, ARRAY[]::text[])) = 0
-                    OR scoped_task.project_id = ANY(scoped_employee.project_ids)
-                  )
-              )
-            )
-        )
-        AND ${currentTaskAssignmentEventSql('agent_channel_events')}
-        AND NOT ${acceptedAutonomousEventSql('agent_channel_events')}
+        AND ${claimableChannelEventSql()}
         ${stateFilter}
         ${kindFilter}
-        AND (claim_token IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= now())
         ${cursorFilter}
       ORDER BY created_at ASC, id ASC
       LIMIT ${limit}
