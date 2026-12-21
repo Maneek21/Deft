@@ -683,7 +683,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     intent.acknowledgeSuccess(intentKey);
     const accessLine = agentAccessNotice(createdReply);
     if (accessLine) toast({ message: accessLine, tone: 'error' });
-    void sayAgentsNotInRoom(createdReply, spaceId, toast, { text, members: orgMembers });
+    void sayAgentsNotInRoom(createdReply, spaceId, toast, { text, html, members: orgMembers });
     if (activeMessageIdRef.current !== requestMessageId) return;
     const sentFileIds = new Set(pendingFilesToSend.map((file) => file.id));
     setPendingFiles((current) => current.filter((file) => !sentFileIds.has(file.id)));

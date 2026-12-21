@@ -1,4 +1,5 @@
 import type { ToastInput } from '@/components/toast';
+import { htmlToText } from '@deft/shared/rich-text';
 import { api } from './api';
 import { getActiveSessionCacheScope } from './session-cache';
 import { findUnboundAiHandle, type MentionIdentity } from './mention-suggestions';
@@ -32,9 +33,28 @@ export function agentsNotInRoom(answer: unknown): AgentNotInRoom[] {
 
 const ADD_AGENT_EVENT = 'deft-add-agent-to-room';
 
+// getText() alone includes quoted examples, link labels, code and picked names.
+function typedMessage(text: string, html?: string) {
+  if (!text.includes('@')) return '';
+  if (html) {
+    const body = document.createElement('template');
+    body.innerHTML = html;
+    for (const part of body.content.querySelectorAll('pre, code, blockquote, a, [data-mention-uuid], [data-deft-ref-kind]')) {
+      part.replaceWith(' ');
+    }
+    text = htmlToText(body.innerHTML, { blockSeparator: '\n' });
+  }
+  // Pasted Markdown can still be literal text in the composer.
+  return /`|^\s*>|\]\(/m.test(text) ? '' : text;
+}
+
+function couldBePerson(handle: string, members: readonly MentionIdentity[]) {
+  return members.some(member => member.kind !== 'agent' && member.name?.toLowerCase().split(/\s+/).includes(handle));
+}
+
 /** Tells the sender about those agents; "Add to room" opens the room's own question about adding an agent. */
 export async function sayAgentsNotInRoom(answer: unknown, spaceId: string, toast: (toast: ToastInput) => void,
-  sent?: { text: string; members: readonly MentionIdentity[] }): Promise<void> {
+  sent?: { text: string; html?: string; members: readonly MentionIdentity[] }): Promise<void> {
   const absent = agentsNotInRoom(answer);
   for (const agent of absent) {
     toast({
@@ -45,9 +65,10 @@ export async function sayAgentsNotInRoom(answer: unknown, spaceId: string, toast
     });
   }
   if (absent.length || agentAccessNotice(answer) || !sent?.members.length) return;
-  for (const [, name] of sent.text.toLowerCase().matchAll(/(?:^|\s)@([\w-]+)(?=$|\s|[,!?:;]|\.(?=$|\s))/g)) {
+  const text = typedMessage(sent.text, sent.html);
+  for (const [, name] of text.toLowerCase().matchAll(/(?:^|\s)@([\w-]+)(?=$|\s|[,!?:;]|\.(?=$|\s))/g)) {
     const handle = findUnboundAiHandle(name, sent.members);
-    if (handle && handle === name) {
+    if (handle && handle === name && !couldBePerson(handle, sent.members)) {
       // The sender may have just connected this agent, or another admin may have done so.
       // Only a fresh answer for this session can confirm the name is still unbound.
       const scope = getActiveSessionCacheScope();
@@ -57,7 +78,7 @@ export async function sayAgentsNotInRoom(answer: unknown, spaceId: string, toast
         if (!response.ok) return;
         const members = await response.json();
         if (!Array.isArray(members) || !members.length || scope !== getActiveSessionCacheScope()
-          || !findUnboundAiHandle(handle, members)) return;
+          || !findUnboundAiHandle(handle, members) || couldBePerson(handle, members)) return;
       } catch { return; }
       toast({ message: `@${handle} isn't connected, so it won't reply.`, tone: 'error' });
       break;

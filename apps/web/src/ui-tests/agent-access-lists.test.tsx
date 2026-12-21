@@ -194,6 +194,46 @@ test('an agent that is not in the room is marked in the list, and can still be p
   });
 });
 
+test('the sender gets no setup notice for a person named Claude, including one newly added', async t => {
+  const { sayAgentsNotInRoom } = await import('@/lib/agent-access');
+  const { api } = await import('@/lib/api');
+  const { setActiveSessionCacheScope } = await import('@/lib/session-cache');
+  setActiveSessionCacheScope('chat-session');
+  t.after(() => setActiveSessionCacheScope(null));
+  const people = [{ name: 'Dana', kind: 'human' }, { name: 'Claude', kind: 'human' }];
+  t.mock.method(api, 'get', async () => Response.json(people));
+  const said: string[] = [];
+  for (const members of [people, people.slice(0, 1)]) {
+    await sayAgentsNotInRoom({}, 'room', notice => said.push(notice.message), { text: '@CLAUDE help', members });
+  }
+  assert.deepEqual(said, []);
+});
+
+test('the sender notice ignores code, quotes, links and chosen mentions, even beside a plain handle', async t => {
+  const { sayAgentsNotInRoom } = await import('@/lib/agent-access');
+  const { api } = await import('@/lib/api');
+  const { setActiveSessionCacheScope } = await import('@/lib/session-cache');
+  setActiveSessionCacheScope('chat-session');
+  t.after(() => setActiveSessionCacheScope(null));
+  const members = [{ name: 'Dana', kind: 'human' }];
+  const read = t.mock.method(api, 'get', async () => Response.json(members));
+  const said: string[] = [];
+  const send = (html: string, text = 'Try @chatgpt here') => sayAgentsNotInRoom({}, 'room', notice => said.push(notice.message), { text, html, members });
+  for (const html of [
+    '<p>Try <code>@chatgpt</code> here</p>', '<pre><code>Try @chatgpt here</code></pre>',
+    '<blockquote><p>Try <strong>@chatgpt</strong> here</p></blockquote>',
+    '<p>Try <a href="https://example.org/">@chatgpt</a> here</p>',
+    '<p>Try <span data-mention-uuid="human">@chatgpt</span> here</p>',
+    '<p>Try <span data-deft-ref-kind="person" data-deft-ref-id="human">@chatgpt</span> here</p>',
+    '<p>Try `ask @chatgpt here` instead.</p>', '<p>```</p><p>@chatgpt help</p><p>```</p>',
+    '<p>&gt; Try @chatgpt here</p>', '<p>[Try @chatgpt here](https://example.org)</p>',
+  ]) await send(html);
+  assert.deepEqual([...said], []);
+  assert.equal(read.mock.callCount(), 0);
+  await send('<p>Try <code>@chatgpt</code> here</p><p>@codex help</p>', 'Try @chatgpt here\n@codex help');
+  assert.deepEqual(said, ["@codex isn't connected, so it won't reply."]);
+});
+
 test('the sender reads that an agent is not in the room, with "Add to room" only where they may add it', async () => {
   const { sayAgentsNotInRoom, onAddAgentToRoom } = await import('@/lib/agent-access');
   const said: Array<{ message: string; action?: { label: string; run: () => Promise<void> } }> = [];
