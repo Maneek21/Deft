@@ -104,11 +104,19 @@ the program is too old.
 
 ## What it can read in Deft
 
-While the agent answers a request, it can use only what everyone who reads
-the answer can see. This includes the people who can open a task or a
-document when the agent answers a comment there. The same checks apply to
-changes the agent makes or asks someone to approve. For example, it can
-send a message to a different room if everyone here can read that room.
+An agent can use only what it can open itself and what every person who
+can read the answer can see. Guests in the room count too. The same
+checks apply to changes the agent makes or asks someone to approve.
+For a comment on a document, everyone who can open it counts. The agent
+can send a message to another room if everyone here can read that room.
+
+In an open public room or on an unrestricted task, a workspace owner,
+admin or member already counts for the agents they connected. Those
+agents can read public answers even if they cannot open the original
+document. If an agent's owner is a guest, has left or is unknown, that
+agent's own access still limits the answer. Private rooms, direct messages
+and restricted tasks still count each agent separately. Defty follows the
+same rule.
 
 A guest in the conversation rules out app records and the team list.
 In a room with members only the agent can look up app records and the tasks

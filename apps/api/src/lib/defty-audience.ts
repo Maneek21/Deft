@@ -8,10 +8,10 @@
 // - The readers of a conversation are everyone who can read it now: its
 //   members, and for a public room that is not archived also every active
 //   member of the workspace who is not a human guest (space-visibility.ts).
-//   Only active members of the workspace count, people and agents alike; an
-//   agent counts while its employee is active (it reads through the
-//   employee's MCP tools, public rooms included), with the employee's
-//   project scope. Defty's own user never counts. The asker counts.
+//   In open public rooms and on unrestricted tasks, a full human member
+//   already counts for their connected agents. Elsewhere, active agents
+//   count with their own project limits. Defty's own user never counts.
+//   Each tool still checks the caller's own access.
 // - A conversation is shared when it has a reader other than the asker. A
 //   1:1 DM with Defty is not shared, and nothing changes there. A
 //   conversation id that is no conversation of the workspace is shared with
@@ -111,7 +111,7 @@ export type DeftyAudience = Readonly<{
   askerId: string;
   /** True when someone other than the asker can read the conversation. */
   shared: boolean;
-  /** Everyone who can read the conversation, the asker included; sorted. */
+  /** The readers whose access limits the answer, sorted. */
   readerIds: readonly string[];
   /** Readers whose view is narrower than an owner's, admin's or member's: guests and agents. */
   narrowReaderIds: readonly string[];
@@ -141,6 +141,21 @@ const READER_JOINS = sql.raw(`LEFT JOIN users reader_user ON reader_user.id = re
     LEFT JOIN org_members reader_member ON reader_member.org_id = conv.org_id
       AND reader_member.user_id = reader.user_id AND reader_member.is_active = true`);
 
+// Apply this after collecting all the readers. Several active employees
+// can share one user. Keep it unless every one of their owners is a person
+// already counted here. A missing employee or membership proves nothing.
+const COUNTS_IN_OPEN_PLACE = sql`(reader_user.kind IS DISTINCT FROM 'agent' OR (
+  SELECT bool_and(owner_user.id IS NOT NULL)
+  FROM agent_employees connected
+  LEFT JOIN org_members owner_member ON owner_member.org_id = connected.org_id
+    AND owner_member.user_id = connected.created_by AND owner_member.is_active
+    AND owner_member.role IN ('owner', 'admin', 'member')
+  LEFT JOIN users owner_user ON owner_user.id = owner_member.user_id
+    AND owner_user.kind = 'human' AND NOT owner_user.is_agent AND owner_user.email <> ${DEFTY_EMAIL}
+  WHERE connected.org_id = conv.org_id AND connected.user_id = reader.user_id
+    AND connected.is_active AND NOT connected.is_deleted
+) IS NOT TRUE)`;
+
 /** The statement deftyConversationAudience runs. Exported for its test. */
 export function conversationReadersQuery(orgId: string, conversationId: string): SQL {
   return sql`SELECT conv.id AS space_id, ${READER_FIELDS}
@@ -162,7 +177,8 @@ export function conversationReadersQuery(orgId: string, conversationId: string):
           AND workspace_employee.is_active = true AND workspace_employee.is_deleted = false
     ) reader ON true
     ${READER_JOINS}
-    WHERE conv.id = ${conversationId} AND conv.org_id = ${orgId}`;
+    WHERE conv.id = ${conversationId} AND conv.org_id = ${orgId}
+      AND (conv.type IS DISTINCT FROM 'public' OR conv.is_archived IS NOT FALSE OR ${COUNTS_IN_OPEN_PLACE})`;
 }
 
 /** Who reads Defty's answer in `conversationId` (a conversation of `orgId`) asked by `askerId`. */
@@ -202,6 +218,7 @@ export async function taskAudience(orgId: string, taskId: string, askerId: strin
     ) reader ON true
     ${READER_JOINS}
     WHERE conv.id = ${taskId} AND conv.org_id = ${orgId} AND conv.is_deleted = false
+      AND (conv.metadata->>'visibility' = 'restricted' OR ${COUNTS_IN_OPEN_PLACE})
       AND ${visibleTaskSql(sql.raw('reader.user_id'), taskAliasColumns('conv'))}
       -- An employee limited to other projects does not see the task.
       AND NOT EXISTS (SELECT 1 FROM agent_employees other_projects WHERE other_projects.user_id = reader.user_id AND other_projects.org_id = conv.org_id

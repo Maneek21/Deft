@@ -21,7 +21,7 @@ import { runAgentQuery } from '../src/lib/agent-runner.js';
 import { ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
 import { handleAgentReply, resolvePendingActionTargets } from '../src/workers/handlers/agent-reply.js';
 import { compileDeftyActionDraft } from '../src/lib/agent-action-proposals.js';
-import { deftyConversationAudience, SHARED_CONVERSATION_REFUSAL } from '../src/lib/defty-audience.js';
+import { deftyConversationAudience, taskAudience, SHARED_CONVERSATION_REFUSAL } from '../src/lib/defty-audience.js';
 import { messageRoutes } from '../src/routes/messages.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -340,7 +340,7 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     assert.ok(!replies[0].content.includes(LEFT_OUT), 'nothing is left out in a private DM');
   });
 
-  test('an agent member counts as a reader, with its own project scope', async (t) => {
+  test('a member-owned agent keeps its project limit in private rooms', async (t) => {
     if (!ready) { t.skip(unavailable); return; }
     const unscoped = await tool('search_tasks', { query: `zq${run}` }, agentRoom);
     assert.ok(!leaksRestricted(text(unscoped)), 'the restricted task is held back from the agent');
@@ -350,9 +350,11 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     try {
       const scoped = await tool('search_tasks', { query: `zq${run}` }, agentRoom);
       assert.ok(!text(scoped).includes(openTitle), 'a task outside the agent\'s project scope is held back');
-      // An agent reads any active public room through its MCP tools, so it is a reader there too.
+      // Its owner already reads the public room, even when the agent has joined it.
+      await q('INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)', [publicRoom, agentUser]);
       const publicScoped = await tool('search_tasks', { query: `zq${run}` }, publicRoom);
-      assert.ok(!text(publicScoped).includes(openTitle), 'the agent is a reader of a public room it has not joined');
+      assert.ok(text(publicScoped).includes(openTitle), 'the project limit belongs to the agent');
+      assert.ok(!leaksRestricted(text(publicScoped)), 'the people in the room still count');
       // A paused employee reads nothing now: its agent is not a reader, and
       // with only the asker reading, the room answers as a private DM does.
       await q('UPDATE agent_employees SET is_active = false WHERE id = $1', [employee]);
@@ -362,6 +364,7 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
       const alone = await tool('search_tasks', { query: `zq${run}` }, agentRoom);
       assert.ok(text(alone).includes(restrictedTitle), 'with the agent paused, the asker is the only reader');
     } finally {
+      await q('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [publicRoom, agentUser]);
       await q('UPDATE agent_employees SET project_ids = $2::text[], is_active = true WHERE id = $1', [employee, []]);
     }
   });
@@ -463,7 +466,7 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     assert.ok(!dm.replies[0]?.content.includes(LEFT_OUT), 'nothing is left out in a private DM');
   });
 
-  test('review: an active agent with no membership row still reads a public room', async (t) => {
+  test('a second agent without a membership row is covered only while its owner reads the public room', async (t) => {
     if (!ready) { t.skip(unavailable); return; }
     const bo = randomUUID(), boEmployee = randomUUID();
     await q(`INSERT INTO users (id, email, name, kind, is_agent) VALUES ($1, $2, 'Bo Agent', 'agent', true)`, [bo, `bo-${run}@audience.test`]);
@@ -473,10 +476,50 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     [boEmployee, org, bo, `bo-${run}`, owner, [otherProject]]);
     try {
       const search = await tool('search_tasks', { query: `zq${run}` }, publicRoom);
-      assert.ok(!text(search).includes(openTitle), "the agent's project scope narrows the public room's answer");
+      assert.ok(text(search).includes(openTitle));
+      await q('UPDATE agent_employees SET created_by = $2 WHERE id = $1', [boEmployee, gus]);
+      assert.ok(!text(await tool('search_tasks', { query: `zq${run}` }, publicRoom)).includes(openTitle),
+        'an agent owned by a guest still counts, even when the guest is in this room');
     } finally {
       await q('DELETE FROM agent_employees WHERE id = $1', [boEmployee]);
       await q('DELETE FROM users WHERE id = $1', [bo]);
+    }
+  });
+
+  test('open places count an agent when any active employee lacks a full human owner', async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const clone = randomUUID();
+    const check = async (counts: boolean) => {
+      const room = await deftyConversationAudience(org, publicRoom, owner);
+      const task = await taskAudience(org, openTask, owner);
+      for (const audience of [room, task]) {
+        assert.equal(audience.readerIds.includes(agentUser), counts);
+        assert.ok(audience.readerIds.includes(gus), 'the guest with access still counts');
+      }
+    };
+    try {
+      await check(false);
+      await q(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, created_by)
+        VALUES ($1, $2, $3, 'Clone', $4, 'custom', 'test', $5)`, [clone, org, agentUser, `clone-${run}`, gus]);
+      await check(true);
+      await q('UPDATE agent_employees SET created_by = $2 WHERE id = $1', [clone, mia]);
+      await check(false);
+      await q('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [org, mia]);
+      await check(true);
+    } finally {
+      await q('UPDATE org_members SET is_active = true WHERE org_id = $1 AND user_id = $2', [org, mia]);
+      await q('DELETE FROM agent_employees WHERE id = $1', [clone]);
+    }
+  });
+
+  test('an agent assigned a restricted task still counts there', async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    await q('UPDATE tasks SET assignee_id = $2 WHERE id = $1', [restrictedTask, agentUser]);
+    try {
+      const audience = await taskAudience(org, restrictedTask, owner);
+      assert.deepEqual(audience.readerIds, [owner, agentUser].sort());
+    } finally {
+      await q('UPDATE tasks SET assignee_id = NULL WHERE id = $1', [restrictedTask]);
     }
   });
 
