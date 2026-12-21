@@ -302,23 +302,14 @@ async function executeWikiIngest(
       const updateValues = {
         content: updatedContent,
         previous_content: existing.content,
-        origin_space_id: existing.origin_space_id ?? spaceId ?? null,
-        origin_message_id: existing.origin_message_id ?? messageId,
-        origin_user_id: existing.origin_user_id ?? userId,
+        // origin_space_id, origin_message_id and origin_user_id are left as
+        // they are: where a page came from is set once, when it is made, and
+        // this message is added as a citation below. A company page's origin
+        // room decides which guests read it, so it never moves to a later room.
         created_via: existing.created_via ?? 'memory_extract',
         version: existing.version + 1,
       };
-      try {
-        await db.update(wikiPages).set(updateValues).where(eq(wikiPages.id, existing.id));
-      } catch (err) {
-        if (!isForeignKeyViolation(err)) throw err;
-        await db.update(wikiPages).set({
-          ...updateValues,
-          origin_space_id: existing.origin_space_id ?? null,
-          origin_message_id: existing.origin_message_id ?? null,
-          origin_user_id: existing.origin_user_id ?? null,
-        }).where(eq(wikiPages.id, existing.id));
-      }
+      await db.update(wikiPages).set(updateValues).where(eq(wikiPages.id, existing.id));
 
       // Add citation
       await insertCitationWithProvenanceFallback({

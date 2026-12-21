@@ -20,6 +20,9 @@ import { emitVisibleNotifications } from './notification-delivery.js';
 import { documentRoleFor, roleAtLeast, visibleDocumentCondition } from './document-access.js';
 import { documentLinkedIn } from './document-links.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
+import {
+  documentsVisibleToAudience, peopleVisibleToAudience, tasksVisibleToAudience, wikiPagesVisibleToAudience, type DeftyAudience,
+} from './defty-audience.js';
 import { upsertAttentionItem } from './attention.js';
 import { markDeliveredMentionSeenIfRead } from './chat-mention-seen.js';
 import { storedMessagePreview } from './preview-cut.js';
@@ -29,7 +32,11 @@ import { canSeePerson, isGuestRole, noticeSenderName, peopleViewer, personVisibl
 const canonicalDeftySql = sql`(ae.runtime_kind = ${DEFTY_SYSTEM_RUNTIME_KIND} AND ae.slug = ${DEFTY_SYSTEM_EMPLOYEE_SLUG} AND ae.is_byoa = false)`;
 
 export const nativeMentionsEnabled = () => process.env.DEFT_NATIVE_MENTIONS_ENABLED === 'true';
-export type NativeMentionContext = { orgId: string; userId: string; employeeId?: string };
+export type NativeMentionContext = {
+  orgId: string; userId: string; employeeId?: string;
+  /** Everyone who reads the answer: what not all of them can see is unavailable (defty-audience.ts). */
+  audience?: DeftyAudience;
+};
 type Executor = Pick<typeof db, 'execute'>;
 type NativeSourceRow = Record<string, unknown> & {
   id: string; content: string; label: string; owner_user_id: string | null;
@@ -399,7 +406,7 @@ export async function publishNativeMentions(
     }
     // A guest's mention tells a person only when both checks below hold: the guest can see them (canSeePerson, the
     // people rule) and they can open the source (loadNativeSource as them). A guest never writes team-wide pages.
-    if (actor.role === 'guest' && source.kind === 'wiki_page' && rows(await tx.execute(sql`SELECT 1 FROM wiki_pages w
+    if (isGuestRole(actor.role) && source.kind === 'wiki_page' && rows(await tx.execute(sql`SELECT 1 FROM wiki_pages w
       WHERE w.id = ${source.id} AND w.org_id = ${ctx.orgId} AND w.scope = 'org'`)).length > 0) {
       throw new NativeMentionError('FORBIDDEN', 'Mention publication is not available for this source', 403);
     }
@@ -645,6 +652,13 @@ export async function resolveNativeMentions(ctx: NativeMentionContext, refs: Nat
       .filter(row => actorAllows(ctx, actor, { project_id: null, space_id: row.space_id }))
       .map(({ id, label, href }) => ({ id, label, href })));
   }
+  if (ctx.audience) {
+    const visibleTo = { person: peopleVisibleToAudience, task: tasksVisibleToAudience, document: documentsVisibleToAudience, wiki_page: wikiPagesVisibleToAudience };
+    for (const kind of ['person', 'task', 'document', 'wiki_page'] as const) {
+      const visible = await visibleTo[kind](ctx.audience, idsOf(kind));
+      for (const id of idsOf(kind)) if (!visible.has(id)) found.delete(`${kind}:${id}`);
+    }
+  }
   return refs.map(ref => {
     const row = found.get(`${ref.resource_type}:${ref.resource_id}`);
     if (!row) return { ref, state: 'unavailable' as const };
@@ -681,10 +695,12 @@ export async function searchNativeMentions(ctx: NativeMentionContext, query: str
       AND ${nativeTaskAccessSql(ctx.userId)}
       AND (t.title ILIKE ${pattern} OR (p.prefix || '-' || t.number) ILIKE ${pattern})
     ORDER BY t.updated_at DESC LIMIT 8`));
-  const wiki = rows<{ id: string }>(await db.execute(sql`SELECT w.id FROM wiki_pages w
-    WHERE w.org_id = ${ctx.orgId} AND w.is_deleted = false AND w.title ILIKE ${pattern}
-      AND ${nativeSourceAccessSql(ctx.userId, sql`'wiki_page'`, sql`w.id`, sql`w.org_id`)}
-    ORDER BY w.updated_at DESC LIMIT 8`));
+  // The page is `mention_wiki`, not `w`: nativeSourceAccessSql's own lookup is aliased `w`, and an outer `w` would
+  // compare that lookup's page to itself, so pages the caller cannot open would fill the 8 places (as in resolve above).
+  const wiki = rows<{ id: string }>(await db.execute(sql`SELECT mention_wiki.id FROM wiki_pages mention_wiki
+    WHERE mention_wiki.org_id = ${ctx.orgId} AND mention_wiki.is_deleted = false AND mention_wiki.title ILIKE ${pattern}
+      AND ${nativeSourceAccessSql(ctx.userId, sql`'wiki_page'`, sql`mention_wiki.id`, sql`mention_wiki.org_id`)}
+    ORDER BY mention_wiki.updated_at DESC LIMIT 8`));
   const docs = nativeMentionsEnabled() ? await documentMentionSearchQuery(ctx.userId, ctx.orgId, pattern) : [];
   return (await resolveNativeMentions(ctx, [
     ...people.map(row => nativeMentionRef('person', row.id)),

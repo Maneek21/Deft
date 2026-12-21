@@ -77,7 +77,7 @@ function assertPredecessor(){
  assert.equal(current.Config.Labels['deft.test_fixture'],'email-mailbox-predecessor');
  assert.equal(current.Config.Labels['deft.test_run'],process.env.GITHUB_RUN_ID);
  assert.equal(current.Config.Labels['deft.test_attempt'],process.env.GITHUB_RUN_ATTEMPT);
- assert.equal(current.Config.Image,'pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b');
+ assert.ok(['pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b','mirror.gcr.io/pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b'].includes(current.Config.Image),current.Config.Image);
  assert.equal(current.HostConfig.NetworkMode,'host');
  assert.deepEqual(current.Config.Cmd,['postgres','-c','listen_addresses=127.0.0.1','-p','55435']);
  const query=(database,sql)=>docker(['exec',container,'psql','-h','127.0.0.1','-p','55435','-U','gate_g_test',

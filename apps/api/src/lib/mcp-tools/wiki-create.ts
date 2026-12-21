@@ -872,6 +872,28 @@ export async function executeWikiUpdate(
         if (spaceId !== (existingPage.space_id ?? null)) {
           update.space_id = spaceId;
           changedFields.push('space_id');
+          // A page leaving its room keeps that room as where it came from
+          // (as memory_update's promotion does). When a page moves into a
+          // different room, clear any prior room's origin and source message
+          // so the old room's guests cannot later inherit the new room's
+          // content; a source message never fills an empty origin (below).
+          if (spaceId === null && existingPage.space_id && !existingPage.origin_space_id) {
+            update.origin_space_id = existingPage.space_id;
+            changedFields.push('origin_space_id');
+          } else if (spaceId !== null) {
+            if (existingPage.origin_space_id && existingPage.origin_space_id !== spaceId) {
+              update.origin_space_id = null;
+              changedFields.push('origin_space_id');
+            }
+            if (
+              existingPage.origin_message_id
+              && ((existingPage.space_id && existingPage.space_id !== spaceId)
+                || (existingPage.origin_space_id && existingPage.origin_space_id !== spaceId))
+            ) {
+              update.origin_message_id = null;
+              changedFields.push('origin_message_id');
+            }
+          }
         }
       }
       if (typeof patch.confidence === 'number') {
@@ -937,18 +959,9 @@ export async function executeWikiUpdate(
       }
       sourceUserId = sourceUserId ?? shadowUserId;
 
-      if (!existingPage.origin_space_id && sourceSpaceId) {
-        update.origin_space_id = sourceSpaceId;
-        changedFields.push('origin_space_id');
-      }
-      if (!existingPage.origin_message_id && args.source_message_id) {
-        update.origin_message_id = args.source_message_id;
-        changedFields.push('origin_message_id');
-      }
-      if (!existingPage.origin_user_id && sourceUserId) {
-        update.origin_user_id = sourceUserId;
-        changedFields.push('origin_user_id');
-      }
+      // Where a page came from is set once, when it is made; an update only
+      // adds a citation (below). A company page's origin room decides which
+      // guests read it, so a later source message never fills an empty origin.
 
       const nextVersion = (existingPage.version ?? 1) + 1;
       await tx.insert(wikiPageVersions).values({

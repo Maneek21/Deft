@@ -1910,7 +1910,7 @@ test('createPersonalCliHandler (claude-code): passes prompt via stdin, keeps sec
   assert.ok(rec.args.includes('--print'));
   assert.ok(rec.args.includes('--no-session-persistence'));
   assert.ok(rec.args.includes('--model') && rec.args.includes('sonnet'));
-  assert.equal(rec.args[rec.args.indexOf('--permission-mode') + 1], 'default');
+  assert.equal(rec.args.includes('--permission-mode'), false);
   assert.ok(rec.args.includes('--strict-mcp-config'));
   assert.equal(rec.args.join(' ').includes(mcpSecret), false, 'MCP token must never appear in argv');
   assert.equal(rec.args.join(' ').includes('injection'), false, 'Untrusted message must never appear in argv');

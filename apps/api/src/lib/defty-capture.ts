@@ -8,7 +8,7 @@ import { ensureDeftyEmployee } from './ensure-defty-membership.js';
 import { toPlainText, truncatePlainText } from './plain-text.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { visibleTaskCondition } from './task-visibility.js';
-import { visibleProjectSql } from './project-visibility.js';
+import { canAddTasksToProjectSql } from './project-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { wikiCreateProposalTarget, wikiUpdateProposalTarget } from './mcp-tools/wiki-create.js';
 import { captureEvidenceIds, lockCaptureEvidence } from './capture-evidence.js';
@@ -82,8 +82,8 @@ async function resolveProjectForCapture(
   sourceUserId: string,
 ): Promise<ResolvedProject | null> {
   // The capture card names the project to its source user: a guest is offered
-  // only projects connected to what they can see (project-visibility.ts).
-  const visible = visibleProjectSql(sourceUserId);
+  // only projects they may add a task to (project-visibility.ts).
+  const visible = canAddTasksToProjectSql(sourceUserId);
   const normalizedProjectName = projectName?.trim();
   if (normalizedProjectName) {
     const [proj] = await db

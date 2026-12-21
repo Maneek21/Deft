@@ -63,6 +63,63 @@ page makes two new keys, and the old ones stop working at once.
   up, so I did not start on this.", once in each conversation. A personal plan
   works for its owner only, even when the workspace lets others mention the agent.
 
+## What it can reach on your computer
+
+People write the threads, tasks and documents it reads, and some of that text may
+try to misuse it. So it starts with the Deft tools and nothing else. Each run
+gets its own empty folder, which is removed afterwards. It does not load your
+settings, hooks, plugins, skills or other tool servers, and it has no tool that
+opens files or runs commands. Your sign-in keeps working.
+
+To let it work with your files, choose one folder:
+
+```text
+--folder ~/projects/site
+```
+
+| With a folder | Claude Code | Codex |
+| --- | --- | --- |
+| Read files in it | Yes | Yes |
+| Change files in it | Only with `DEFT_CLAUDE_PERMISSION_MODE=acceptEdits` | Only with `DEFT_CODEX_SANDBOX=workspace-write` |
+| Read your other files | No | **Yes, any file you can read** |
+| Run commands | No | Yes, in its sandbox, without internet access |
+
+Codex opens files by running commands, and its sandbox limits what those can
+change, not what they can read. With a folder, a message in Deft could make Codex
+put the text of another file into its answer. Choose a folder for Codex only when
+that is acceptable, or use Claude Code for it. On Windows, Codex needs the
+sandbox it sets up the first time you use it.
+
+What stays, with or without a folder:
+
+- Settings that your company manages on your computer still apply.
+- Codex still reads your personal `AGENTS.md` in its home folder. Keep nothing
+  secret there.
+- The Deft tools work without a question on your computer. What the agent may
+  read, and what waits for approval, is set in Deft.
+
+This was tested with Claude Code 2.1.346 and Codex 0.177.4. An older version that
+lacks one of these limits is not started without it: the answer in Deft says that
+the program is too old.
+
+## What it can read in Deft
+
+An answer is read by everyone who can read the place it is written in. So while
+the agent works on a request, Deft shows it only what all of those people can
+see: in a room with a guest, nothing from private rooms, no projects the guest is
+not part of, and no email addresses. A few lookups that can't be limited that way
+are refused there, with a note to ask in a direct message. For a task, it is
+everyone who can see the task.
+
+In your own direct message with the agent it uses everything you both can see.
+When it works on two requests at once and does not say which one a lookup is for,
+both limits apply.
+
+This limits what Deft hands out, not what the agent says. An agent can repeat
+something it learned earlier in another conversation, from your files, or from
+you, and Deft can't stop that. Don't add an agent to a room if it has been told
+things that room must not know.
+
 ## Automation: environment variables
 
 Set these instead of using a setup code, for example in a service. When either

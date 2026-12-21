@@ -1,5 +1,5 @@
 /**
- * thread_fetch MCP tool — Phase 3 read-only conversation history fetch.
+ * thread_fetch MCP tool â€” Phase 3 read-only conversation history fetch.
  *
  * Given a parent message id, returns the parent + its replies in chronological
  * order. The employee uses this to get context before replying in a thread.
@@ -11,11 +11,13 @@ import { actionPlanRoomsReadableSql } from '../plan-room-access.js';
 import { db } from '../db.js';
 import { messages, users, spaces, spaceMembers, agentEmployees, agentActions } from '@deft/db/schema';
 import { messageAuthorForAgents } from '../message-author-for-agents.js';
+import { roomReadableByAudience, roomReadableByAudienceSql } from '../defty-audience.js';
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { manifestsByMessageId } from '../attachment-manifests.js';
 import { boundMentionAttention } from './mention-attention.js';
 import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
+import { workForRoomSql } from './room-reads.js';
 import { currentPendingTaskAssignmentActionSql } from '../task-assignment-revision.js';
 import { documentTextParamsForViewer } from '../document-draft-params.js';
 import { roomReadMarker } from '../room-read-marker.js';
@@ -93,7 +95,8 @@ export async function threadFetch(
         `thread_fetch: parent message ${args.parent_message_id} not found in caller's org`,
       );
     }
-    if (!(await canEmployeeSeeSpace(parent.space_id, ctx.org_id, ctx.employee_id))) {
+    if (!(await canEmployeeSeeSpace(parent.space_id, ctx.org_id, ctx.employee_id))
+      || !(await roomReadableByAudience(ctx.room?.audience, parent.space_id))) {
       return errorResult(
         `thread_fetch: employee not a member of space ${parent.space_id}`,
       );
@@ -149,7 +152,7 @@ export async function threadFetch(
   }
 }
 
-// ─── fetch_unread ────────────────────────────────────────────────────────────
+// â”€â”€â”€ fetch_unread â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export type FetchUnreadArgs = {
   caller_employee_slug: string;
@@ -158,7 +161,7 @@ export type FetchUnreadArgs = {
 };
 
 /**
- * Phase 3 of agent-chat unification — unified inbox tool.
+ * Phase 3 of agent-chat unification â€” unified inbox tool.
  *
  * Returns:
  *   unread_messages: messages newer than caller's last_read_at in spaces they
@@ -185,7 +188,7 @@ export async function fetchUnread(
       .limit(1);
 
     if (!emp?.user_id) {
-      return errorResult('fetch_unread: employee has no shadow user — cannot resolve space membership');
+      return errorResult('fetch_unread: employee has no shadow user â€” cannot resolve space membership');
     }
 
     const shadowUserId = emp.user_id;
@@ -209,6 +212,7 @@ export async function fetchUnread(
       // marker can be the exact time of the message read up to.
       sql`${messages.created_at} > ${roomReadMarker(shadowUserId)}`,
       ...(args.space_id ? [eq(messages.space_id, args.space_id)] : []),
+      roomReadableByAudienceSql(ctx.room?.audience, messages.space_id, messages.org_id),
     );
 
     let sqlSkippedUnreadLeases = 0;
@@ -303,6 +307,7 @@ export async function fetchUnread(
       // A step of a plan whose creator lost one of its rooms is not
       // offered (DFX3), as a person no longer sees it.
       actionPlanRoomsReadableSql(),
+      workForRoomSql(ctx),
     );
 
     const actionLeaseExclusionConditions = [
@@ -377,7 +382,7 @@ export async function fetchUnread(
         } = documentTextParamsForViewer(row, shadowUserId);
         return row.claim_token && channelEventId ? { ...shown, channel_event_id: channelEventId } : shown;
       }),
-      mention_attention: await boundMentionAttention(ctx),
+      mention_attention: ctx.room && ctx.room.lookups !== 'all' ? [] : await boundMentionAttention(ctx),
       skipped_active_leases: skippedActiveLeases,
     });
   } catch (err) {

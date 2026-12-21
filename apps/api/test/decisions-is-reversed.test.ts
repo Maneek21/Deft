@@ -25,6 +25,8 @@ const USER_ID = '329fe0f6-39b3-4f66-8e6d-539ad7f4906a'; // Alex PM
 
 let testApp: Hono | null = null;
 let wikiPageId: string | null = null;
+let seededUser = false;
+let seededMemberId: string | null = null;
 
 async function withClient<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
   const c = new pg.Client({ connectionString: DATABASE_URL });
@@ -37,8 +39,27 @@ async function withClient<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
 }
 
 before(async () => {
-  // Seed a wiki_pages row with type='decision', confidence=0.9, tags=[]
+  // Seed an active org member (role='member') so fail-closed org-memory writes pass,
+  // plus a wiki_pages row with type='decision', confidence=0.9, tags=[].
   wikiPageId = await withClient(async (c) => {
+    const userRes = await c.query(
+      `INSERT INTO users (id, email, name)
+       VALUES ($1, $2, 'Alex PM')
+       ON CONFLICT (id) DO NOTHING
+       RETURNING id`,
+      [USER_ID, `decisions-reversed-${USER_ID}@test.local`],
+    );
+    seededUser = userRes.rowCount === 1;
+
+    const memberRes = await c.query(
+      `INSERT INTO org_members (id, org_id, user_id, role, is_active)
+       VALUES (gen_random_uuid()::text, $1, $2, 'member', true)
+       ON CONFLICT (org_id, user_id) DO NOTHING
+       RETURNING id`,
+      [ORG_ID, USER_ID],
+    );
+    seededMemberId = memberRes.rows[0]?.id ?? null;
+
     const r = await c.query(
       `INSERT INTO wiki_pages
         (id, org_id, type, title, slug, content, confidence, tags, is_deleted, version)
@@ -60,6 +81,7 @@ before(async () => {
       id: USER_ID,
       email: 'maneek@test.com',
       org_id: ORG_ID,
+      role: 'member',
     } as any);
     await next();
   });
@@ -67,11 +89,17 @@ before(async () => {
 });
 
 after(async () => {
-  if (wikiPageId) {
-    await withClient(async (c) => {
+  await withClient(async (c) => {
+    if (wikiPageId) {
       await c.query(`DELETE FROM wiki_pages WHERE id = $1`, [wikiPageId]);
-    });
-  }
+    }
+    if (seededMemberId) {
+      await c.query(`DELETE FROM org_members WHERE id = $1`, [seededMemberId]);
+    }
+    if (seededUser) {
+      await c.query(`DELETE FROM users WHERE id = $1`, [USER_ID]);
+    }
+  });
 });
 
 function app(): Hono {

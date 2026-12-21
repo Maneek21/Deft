@@ -36,7 +36,7 @@ import {
 import { getMCPToolsForAgent, parseMCPToolName } from './mcp-tools.js';
 import { isDestructiveAction } from './agent-approval.js';
 import { resolveVisibleWikiSlugs, visibleWikiPageCondition } from './wiki-visibility.js';
-import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember } from './guest-org-memory.js';
+import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember, orgAgentMemoryReadableSql } from './guest-org-memory.js';
 import { logDeprecatedNoteTool, readCanvasDocument, readNoteDocument, searchNoteDocuments, WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
 import { runDocumentReadTool } from './agent-document-tools.js';
 import { readSheetRangeForAgent } from './sheet-agent-tools.js';
@@ -138,7 +138,9 @@ export async function buildModuleReadActor(
  * a tool outside SHARED_CONVERSATION_TOOLS is refused, and a held read
  * returns only what every reader can see, with `withheld` set when that left
  * something out. `audience` is the turn's readers, worked out once by the
- * caller; without it they are worked out here.
+ * caller; without it they are worked out here. For an employee's MCP read
+ * (no conversation) it is who reads the answer of the request the employee
+ * works on (mcp-tools/room-reads.ts), and the same checks hold the read.
  */
 export async function executeToolCall(
   toolName: string,
@@ -163,6 +165,9 @@ export async function executeToolCall(
   // lands here and is answered before anything is read, the room and its
   // readers included, in every conversation.
   if (toolName === 'write_canvas') return { result: { error: WRITE_CANVAS_RETIRED_ERROR, code: 'TOOL_RETIRED' }, citations: [] };
+  if (agentEmployeeId && !conversationId && sharedAudience(audience)) {
+    return executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, audience!, audience!);
+  }
   const turnAudience = conversationId && await answersAsDefty(orgId, agentEmployeeId)
     ? (audience && audience.orgId === orgId && audience.conversationId === conversationId && audience.askerId === _userId
       ? audience
@@ -1298,7 +1303,8 @@ async function executeToolCallFor(
         .where(and(
           eq(agentMemory.org_id, orgId),
           eq(agentMemory.scope, scope),
-          ...(scope === 'org' ? [] : [eq(agentMemory.user_id, _userId)]),
+          // A guest (or unknown role) recalls no team-wide memory.
+          ...(scope === 'org' ? [orgAgentMemoryReadableSql(_userId, orgId)] : [eq(agentMemory.user_id, _userId)]),
           scope === 'user' ? inArray(agentMemory.id, latestPersonalMemoryIds(db, orgId, _userId, params.key || undefined)) : undefined,
           ...(scope === 'conversation' ? [eq(agentMemory.conversation_id, conversationId!)] : []),
           ...keyCondition,

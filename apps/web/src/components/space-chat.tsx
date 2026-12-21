@@ -1007,8 +1007,8 @@ export function SpaceChat({
     async function loadProject() {
       const res = await api.get('/api/projects');
       if (res.ok) {
-        const data = await res.json();
-        if (data.length > 0) setDefaultProjectId(data[0].id);
+        const project = (await res.json()).find((row: { can_add_tasks?: boolean }) => row.can_add_tasks !== false);
+        if (project) setDefaultProjectId(project.id);
       }
     }
     loadProject();

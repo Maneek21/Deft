@@ -42,7 +42,7 @@ export function fullWorkspaceViewSql(userId: string | SQLWrapper, orgId: SQLWrap
 }
 
 /** The ids of everyone who shares a space with the viewer, the viewer included (when they are in any space). */
-export function sharedSpacePeopleSql(viewer: PeopleViewer): SQL {
+export function sharedSpacePeopleSql(viewer: Readonly<{ orgId: string; userId: string | SQLWrapper }>): SQL {
   return sql`SELECT DISTINCT shared_person.user_id
     FROM ${spaceMembers} viewer_membership
     JOIN ${spaces} shared_space ON shared_space.id = viewer_membership.space_id

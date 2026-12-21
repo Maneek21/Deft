@@ -1,9 +1,9 @@
 // Who may archive, unarchive, delete or restore a project: an active owner
 // or admin of its workspace, or the active member who is its current lead.
 // Never a guest, even one who leads it (owner decision, 5 Dec 2026).
-// Renaming and other ordinary edits are not covered: they stay open to
-// whoever can see the project. The role is read from org_members, never
-// from a session or token claim.
+// Its details (name, description, icon, colour) stay open to every member who
+// can see the project, never to a guest (GUEST_PROJECT_EDIT_REFUSAL). The role
+// is read from org_members, never from a session or token claim.
 //
 // REST (routes/projects.ts: PATCH is_archived, DELETE, POST /restore) and
 // MCP (project_archive) check `projectLifecycleRefusal` first, for a clear
@@ -15,6 +15,9 @@ import { db } from './db.js';
 import { isGuestRole } from './people-visibility-sql.js';
 
 export type ProjectLifecycleRefusal = { error: string; code: 'FORBIDDEN' };
+
+/** What a guest who edits a project's details is told, even one who leads it. */
+export const GUEST_PROJECT_EDIT_REFUSAL: ProjectLifecycleRefusal = { error: "Guests can't change a project's details; ask a member of the workspace", code: 'FORBIDDEN' };
 
 /** The rule, for a person with active workspace role `role` (null when not an active member). */
 export function canManageProjectLifecycle(role: string | null, userId: string, projectLeadId: string | null): boolean {

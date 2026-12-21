@@ -11,9 +11,10 @@ import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js';
 import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { noticeSenderName, peopleViewer } from '../lib/people-visibility.js';
-import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
+import { canAddTasksToProjectSql, projectAliasColumns, projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
+import { taskAddRefusal } from '../lib/resolve-project-target.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/project-lead.js';
-import { projectLifecycleRefusal, projectLifecycleWriteCondition } from '../lib/project-lifecycle.js';
+import { GUEST_PROJECT_EDIT_REFUSAL, projectLifecycleRefusal, projectLifecycleWriteCondition } from '../lib/project-lifecycle.js';
 import { withoutHiddenParent } from '../lib/task-parent-projection.js';
 import {
   getProjectResolvedConfig,
@@ -62,6 +63,7 @@ projectRoutes.get('/', async (c) => {
       icon: projects.icon,
       color: projects.color,
       lead_id: projects.lead_id,
+      can_add_tasks: canAddTasksToProjectSql(user.id, projectAliasColumns('projects')),
       task_counter: guest ? sql<number | null>`NULL::int` : projects.task_counter,
       total_tasks: sql<number>`(
         select count(*)::int from "tasks"
@@ -387,6 +389,8 @@ projectRoutes.patch('/:id', async (c) => {
     if (Object.keys(updates).length === 0) {
       return c.json(guestEditor ? { ...existing, task_counter: null } : existing);
     }
+    // A guest who gets here is changing the project's details.
+    if (guestEditor) return c.json(GUEST_PROJECT_EDIT_REFUSAL, 403);
 
     const [updated] = await db.update(projects)
       .set(updates)
@@ -403,7 +407,7 @@ projectRoutes.patch('/:id', async (c) => {
       return c.json({ error: leadChanging ? 'The project lead changed meanwhile; reload and try again' : 'The project changed meanwhile; reload and try again', code: 'CONFLICT' }, 409);
     }
 
-    return c.json(guestEditor ? { ...updated, task_counter: null } : updated);
+    return c.json(updated);
   } catch (err) {
     console.error('Failed to update project:');
     return c.json({ error: 'Failed to update project', code: 'INTERNAL_ERROR' }, 500);
@@ -703,6 +707,8 @@ projectRoutes.post('/:id/tasks', async (c) => {
     if (!project) {
       return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);
     }
+    const refusal = await taskAddRefusal(user.org_id, user.id, projectId);
+    if (refusal) return c.json(refusal, 403);
 
     const assigneeId = await validateAssignableAssigneeId(parsed.data.assignee_id, user.org_id, user.id);
     if (parsed.data.assignee_id !== undefined && assigneeId === undefined) {

@@ -325,7 +325,7 @@ function BoardVariant({
             width={180}
             ariaLabel="Task actions"
             items={[
-              { label: 'Duplicate', icon: <Copy size={14} />, onSelect: () => onDuplicate?.(task.id) },
+              ...(onDuplicate ? [{ label: 'Duplicate', icon: <Copy size={14} />, onSelect: () => onDuplicate(task.id) }] : []),
               { label: 'Copy link', icon: <Link2 size={14} />, onSelect: copyLink },
               { label: 'Delete', icon: <Trash2 size={14} />, danger: true, onSelect: () => onDelete?.(task.id) },
             ]}

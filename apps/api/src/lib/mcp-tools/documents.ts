@@ -79,7 +79,8 @@ import { noteContentJson } from '../legacy-notes.js';
 import { executeAction, executeActionDirect } from '../agent-actions.js';
 import { loadActionRequesterId, MESSAGE_BINDING_WINDOW, requesterActionColumns } from '../agent-action-requester.js';
 import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
-import { storableRef } from '../document-audience.js';
+import { holdDocumentToolResponse, storableRef } from '../document-audience.js';
+import type { DeftyAudience } from '../defty-audience.js';
 import { sheetEditOpsJsonSchema } from '../sheet-edit.js';
 import {
   COMMENT_ON_DOCUMENT_ACTION, commentAsPerson, commentByRequestKey, CommentRefusal, commentRequestKey, isCommentRequestConflict,
@@ -132,13 +133,20 @@ function failure(payload: Record<string, unknown>): ToolResult {
 const scopeError = (scope: string) => errorResult(`Missing MCP scope: ${scope}`);
 
 /** The read tool's answer for `readerId` (M3's tools, the one access check): its result, or its refusal as a tool error. */
-async function readFor(tool: DocumentReadToolName, args: unknown, orgId: string, readerId: string): Promise<ToolResult> {
+async function readFor(
+  tool: DocumentReadToolName, args: unknown, orgId: string, readerId: string,
+  /** An employee's readers (ctx.room): what not all of them can open comes back as `{ id, withheld: true }`. */
+  audience?: DeftyAudience,
+): Promise<ToolResult> {
   const params = isRecord(args) ? args : {};
+  const held = async (toolName: string, response: { result: any; citations: Array<{ type: string; id: string }> }) => (audience
+    ? (await holdDocumentToolResponse({ orgId, askerId: audience.askerId, conversationId: audience.conversationId, toolName, response, audience })).result
+    : response.result);
   if (tool === 'sheet_read_range') {
     const { result } = await readSheetRangeForAgent(orgId, readerId, params);
-    return 'error' in result ? failure(result) : textResult(result);
+    return 'error' in result ? failure(result) : textResult(await held('read_sheet_range', { result, citations: [] }));
   }
-  const { result } = await runDocumentReadTool(READ_TOOL[tool], params, orgId, readerId);
+  const result = await held(READ_TOOL[tool], await runDocumentReadTool(READ_TOOL[tool], params, orgId, readerId));
   return isRecord(result) && typeof result.error === 'string' ? failure(result) : textResult(result);
 }
 
@@ -351,7 +359,7 @@ export async function editNoteContentAsPerson(ctx: HumanToolContext, documentId:
   try {
     markdown = jsonToMarkdown(noteContentJson(content));
   } catch {
-    return { ok: false, error: 'The note content isn’t valid', code: 'VALIDATION_ERROR' };
+    return { ok: false, error: 'The note content isnâ€™t valid', code: 'VALIDATION_ERROR' };
   }
   const [first, ...rest] = blockIds;
   const ops = first
@@ -362,7 +370,7 @@ export async function editNoteContentAsPerson(ctx: HumanToolContext, documentId:
   const request = idempotencyKey
     ?? `state:${createHash('sha256').update(`${state.revision}\u0000${state.contentHash}\u0000${content}`).digest('hex')}`;
   const key = mcpDocumentEditRequestKey(ctx.org_id, ['note_update', ctx.user_id, clientOf(ctx), request], input);
-  if (!key) return { ok: false, error: 'The note content isn’t valid', code: 'VALIDATION_ERROR' };
+  if (!key) return { ok: false, error: 'The note content isnâ€™t valid', code: 'VALIDATION_ERROR' };
   const outcome = await runMcpDocumentEditCall({
     orgId: ctx.org_id, askerId: ctx.user_id, input, askerMessageText: null, key, path: personEditPath(),
     executeDirect: executeActionDirect, executeExisting: executeAction,
@@ -448,7 +456,7 @@ function employeeRead(tool: DocumentReadToolName) {
   return async function employeeDocumentRead(args: unknown, ctx: ToolContext): Promise<ToolResult> {
     const actor = await employeeActor(ctx, DOCUMENT_TOOL_SCOPES[tool]);
     if (!isActor(actor)) return actor;
-    return readFor(tool, args, ctx.org_id, actor.userId);
+    return readFor(tool, args, ctx.org_id, actor.userId, ctx.room?.audience);
   };
 }
 

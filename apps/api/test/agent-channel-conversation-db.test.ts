@@ -149,6 +149,15 @@ test('a first mention in a room has nothing before it, and a direct message has 
   assert.deepEqual((await claim(ask))?.earlier.map((item) => item.text), ['Name a fruit', 'Mango']);
 });
 
+test('only the room the question came from is read, whatever another room\'s message points at', async () => {
+  const root = await say(room, maya, 'Which name?');
+  // The agent reads this one too, but not everyone in the room does.
+  await say(dm, maya, 'the budget is 90k', { parent: root });
+  const ask = await say(room, maya, '@claude which one?', { parent: root });
+  await handleAgentEmployeeMessage({ data: { messageId: ask, spaceId: room, orgId, employeeId, isDM: false } } as never);
+  assert.deepEqual((await claim(ask))?.earlier.map((item) => item.text), ['Which name?']);
+});
+
 test('nothing earlier is read once the agent has lost the room', async () => {
   const root = await say(room, maya, 'private plans');
   const ask = await say(room, maya, '@claude thoughts?', { parent: root });

@@ -422,9 +422,9 @@ test('a guest cannot make themselves a project lead to read its tasks; an admin 
   const { rows } = await c.query(`SELECT lead_id FROM projects WHERE id = $1`, [pOut]);
   assert.equal(rows[0].lead_id, null, 'the lead is unchanged');
   assert.equal((await get(guest, `/api/tasks/${taskIds.outOrg}`)).status, 404, 'the task stays hidden');
-  // A guest may still rename a project, as before; only the lead is refused.
-  const renamed = await call(guest, `/api/projects/${pOut}`, { method: 'PATCH', body: { color: '#123456' } });
-  assert.equal(renamed.status, 200);
+  // Nor any other detail (project-lifecycle-roles-db.test.ts).
+  const recoloured = await call(guest, `/api/projects/${pOut}`, { method: 'PATCH', body: { color: '#123456' } });
+  assert.equal(recoloured.status, 403);
   // Since release 153 only an owner, an admin or the current lead changes a
   // lead (lib/project-lead.ts, project-lead-change-db.test.ts).
   const byMember = await call(member, `/api/projects/${pOut}`, { method: 'PATCH', body: { lead_id: member } });

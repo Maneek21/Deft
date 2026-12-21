@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNull, ne, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { spaceMembers, spaces, wikiPages } from '@deft/db/schema';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { fullWorkspaceViewSql } from './people-visibility-sql.js';
 
 /**
  * True when a page whose `created_via` is `createdVia` (a column) was not
@@ -24,10 +25,30 @@ function readThroughRoom() {
   );
 }
 
+/**
+ * A company (scope 'org') page `userId` may read. Owners, admins, members and
+ * agents read every one (fullWorkspaceViewSql, from org_members, never the
+ * session). Anyone else, a guest or an unknown role, reads one only when it
+ * came out of one of their own rooms: its space_id or origin_space_id is a
+ * space they are a member of. A citation from their room is not enough.
+ */
+export function orgWikiPageReadableSql(userId: string | SQLWrapper, orgId?: string): SQL {
+  const pageOrg = orgId ? sql`${orgId}` : wikiPages.org_id;
+  return sql`(${fullWorkspaceViewSql(userId, pageOrg)} OR EXISTS (
+    SELECT 1 FROM ${spaceMembers} guest_page_member
+    JOIN ${spaces} guest_page_space ON guest_page_space.id = guest_page_member.space_id
+    WHERE guest_page_member.user_id = ${userId}
+      AND guest_page_space.org_id = ${wikiPages.org_id}
+      AND (guest_page_space.id = ${wikiPages.space_id} OR guest_page_space.id = ${wikiPages.origin_space_id})
+      AND EXISTS (SELECT 1 FROM org_members guest_page_om WHERE guest_page_om.org_id = ${wikiPages.org_id}
+        AND guest_page_om.user_id = ${userId} AND guest_page_om.is_active = true)
+  ))`;
+}
+
 /** `userId` may be a column, for a check over several people (defty-audience.ts). */
 export function visibleWikiPageCondition(userId: string | SQLWrapper, orgId?: string) {
   const ordinary = or(
-    eq(wikiPages.scope, 'org'),
+    and(eq(wikiPages.scope, 'org'), orgWikiPageReadableSql(userId, orgId)),
     // The author's own pages. A space page belongs to its space: its author reads
     // it as a member of that space, like anyone else, and not after leaving it.
     // A space page with no space has no members to go by, so it stays the author's.
@@ -96,15 +117,14 @@ export async function resolveVisibleWikiSlugs(executor: Pick<NodePgDatabase, 'se
 }
 
 /**
- * True for a wiki page every member of its workspace can read, whoever they
- * are: visibleWikiPageCondition for a reader who is no one in particular (no
- * user id, no space membership, no workspace membership), which leaves the
- * org pages that are not routed to a destination audience. For data built
- * once and shared with the whole workspace (the People Graph), as
- * unrestrictedTaskCondition is for tasks.
+ * True for a wiki page every full member (owner, admin or member) of its
+ * workspace can read, whoever they are: the org pages that are not routed to
+ * a destination audience. For data built once and shared with the workspace's
+ * full members (the People Graph), as unrestrictedTaskCondition is for tasks.
+ * A guest does not read every such page (orgWikiPageReadableSql).
  */
 export function workspaceWikiPageCondition() {
-  return visibleWikiPageCondition(sql`NULL::text`);
+  return and(wikiPageNotRoutedSql(wikiPages.created_via), eq(wikiPages.scope, 'org'));
 }
 
 export function wikiPageRelevantToSpaceCondition(

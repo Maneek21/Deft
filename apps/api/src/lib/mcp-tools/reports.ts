@@ -116,6 +116,8 @@ export async function taskDetail(args: {
     access.userId,
     undefined,
     ctx.employee_id,
+    undefined,
+    ctx.room?.audience,
   );
   return serialize(result);
 }
@@ -142,6 +144,8 @@ export async function messagesSearch(args: {
     access.userId,
     undefined,
     ctx.employee_id,
+    undefined,
+    ctx.room?.audience,
   );
   return serialize(result);
 }
@@ -163,6 +167,8 @@ export async function projectProgress(args: {
     access.userId,
     undefined,
     ctx.employee_id,
+    undefined,
+    ctx.room?.audience,
   );
   return serialize(result);
 }
@@ -183,6 +189,8 @@ export async function teamWorkload(args: {
     access.userId,
     undefined,
     ctx.employee_id,
+    undefined,
+    ctx.room?.audience,
   );
   return serialize(result);
 }

@@ -97,6 +97,26 @@ async function run(argv: string[], options: {
   return { exitCode, output, asked, seen: server.seen };
 }
 
+test('the start says what a message in Deft can reach, and a folder is a choice', async (t) => {
+  const homeDir = home(t);
+  saveAgent(homeDir, readSetupCode(code()));
+  saveAgent(homeDir, readSetupCode(code({ name: 'Codex', agent: 'codex', kind: 'codex' })));
+  const other = home(t);
+  const plain = await run(['--claude-code'], { homeDir });
+  assert.match(plain.output, /It has only the Deft tools: it cannot open files on this computer or run commands\./);
+  const chosen = await run(['--claude-code', '--folder', homeDir], { homeDir, env: { DEFT_CLI_CWD: other } });
+  assert.ok(chosen.output.includes(`It can read the files in ${homeDir}, and no other files.`), chosen.output);
+  const changing = await run(['--claude-code'], { homeDir, env: { DEFT_CLI_CWD: other, DEFT_CLAUDE_PERMISSION_MODE: 'acceptEdits' } });
+  assert.ok(changing.output.includes(`It can read and change the files in ${other}, and no other files.`), changing.output);
+  const codex = await run(['--codex', '--folder', homeDir], { homeDir });
+  assert.match(codex.output, /Warning: Codex also runs commands and can read your other files/);
+
+  const missing = await run(['--claude-code', '--folder', path.join(homeDir, 'gone')], { homeDir });
+  assert.equal(missing.exitCode, 2);
+  assert.match(missing.output, /^There is no folder at .*gone\.$/);
+  assert.equal(missing.seen.length, 0, 'it stops before it connects');
+});
+
 test('the first start asks for the code, keeps it for this person, and the second starts without asking', async (t) => {
   const homeDir = home(t);
   const first = await run(['--claude-code'], { homeDir, answers: [`  ${code()}\r\n`] });
