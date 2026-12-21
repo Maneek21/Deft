@@ -1,0 +1,181 @@
+A cursor stays with the text it is in while someone else edits the same block.
+
+@tiptap/y-tiptap 3.3.1 takes any change to a block's text as "the block was
+moved": it looks the block up again and puts the cursor back at its old
+character count. In documents whose blocks have unique ids this happens on every
+remote keystroke, so two people typing in one paragraph scramble each other's
+words, and the document is saved that way.
+
+This patch (dist/index.js and dist/index.cjs, the same change in both) adds one
+rule before that lookup. When the block can still be told apart by its type and
+attributes, the cursor stays in it:
+- at the position Yjs gives, which already follows the text;
+- when the text there was deleted and written again (an agent replaced the
+  block, or a line break or mention went in before the cursor), at its old place
+  mapped around the part of the block that changed.
+Blocks that cannot be told apart are looked up as before. Only the cursor is
+affected: nothing changes in how documents are read or written back.
+
+Remove it when moving to 3.3.3 or later, which has the first rule (18 Dec 2026),
+but only once apps/web/src/ui-tests/shared-paragraph-typing-mounted.test.ts
+passes without it: 3.3.3 lacks the second rule, and eight of the test's cases
+fail with it, among them an agent's edit, a mention and a line break before the
+cursor. 3.3.2 and 3.3.3 also change how documents are written back, so that move
+needs its own tests.
+
+diff --git a/dist/index.cjs b/dist/index.cjs
+index c0c4c65..2980439 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -594,8 +594,61 @@ const isMisresolvedAfterStructuralChange = (oldDoc, newDoc, oldAbs, resolvedAbs)
+ };
+ //#endregion
+ //#region src/lib/utils/positions/restoreRelativeSelection.ts
+-const recoverSelectionEndpoint = (newDoc, oldDoc, oldAbs, resolved) => {
++/**
++* Finds where the content of a textblock starts in the new document, if its type and attrs (a unique id) tell it apart
++* from every other block. Returns null if they don't, or if another block has its old text now: then the blocks moved
++* and the attrs stayed with the place.
++*/
++const findSameBlock = (oldDoc, newDoc, block) => {
++	if (!block.isTextblock || !hasDistinctiveAttrs(block)) return null;
++	const text = block.textContent;
++	const lookIn = (doc) => {
++		const starts = [];
++		let othersWithText = 0;
++		doc.descendants((node, pos) => {
++			if (node.type === block.type && attrsEqual(node.attrs, block.attrs)) starts.push(pos + 1);
++			else if (node.isTextblock && node.textContent === text) othersWithText++;
++		});
++		return {
++			starts,
++			othersWithText
++		};
++	};
++	const before = lookIn(oldDoc);
++	const after = lookIn(newDoc);
++	return before.starts.length === 1 && after.starts.length === 1 && after.othersWithText <= before.othersWithText ? after.starts[0] : null;
++};
++/** Maps an offset in a block to the block's new content, around the part of it that changed. */
++const mapOffsetAroundChange = (oldBlock, newBlock, offset) => {
++	const start = oldBlock.content.findDiffStart(newBlock.content);
++	if (start === null || offset <= start) return offset;
++	const end = oldBlock.content.findDiffEnd(newBlock.content);
++	const overlap = Math.max(0, start - Math.min(end.a, end.b));
++	return offset >= end.a + overlap ? offset + end.b - end.a : Math.min(offset, end.b + overlap);
++};
++/** Reports whether the text at a relative position was deleted and written again, so the position lost its place. */
++const isTextRewritten = (y, relPos, oldBlock, newBlock) => {
++	const isDeleted = (id) => id !== null && yjs.getItem(y.store, id).deleted;
++	const countInlineNodes = (block) => {
++		let count = 0;
++		block.forEach((node) => {
++			if (!node.isText) count++;
++		});
++		return count;
++	};
++	return isDeleted(relPos.type) || isDeleted(relPos.item) && countInlineNodes(oldBlock) !== countInlineNodes(newBlock);
++};
++const recoverSelectionEndpoint = (newDoc, oldDoc, oldAbs, resolved, y, relPos) => {
+ 	if (oldAbs == null || oldAbs < 0 || oldAbs > oldDoc.content.size) return resolved;
++	const $old = oldDoc.resolve(oldAbs);
++	const $new = resolved === null ? null : newDoc.resolve(resolved);
++	if ($new !== null && $old.parentOffset !== 0 && $old.parentOffset === $new.parentOffset && $old.parent.eq($new.parent)) return resolved;
++	const start = findSameBlock(oldDoc, newDoc, $old.parent);
++	if (start !== null) {
++		const block = newDoc.resolve(start).parent;
++		if ($new !== null && $new.parent === block && !isTextRewritten(y, relPos, $old.parent, block)) return resolved;
++		return start + mapOffsetAroundChange($old.parent, block, $old.parentOffset);
++	}
+ 	if (!(resolved === null || oldAbs > 1 && resolved <= 1 || isMisresolvedAfterStructuralChange(oldDoc, newDoc, oldAbs, resolved))) return resolved;
+ 	const recovered = findAbsolutePositionAfterStructuralChange(oldDoc, newDoc, oldAbs);
+ 	return recovered !== null ? recovered : resolved;
+@@ -615,8 +668,8 @@ const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
+ 			let anchor = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.anchor, binding.mapping);
+ 			let head = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.head, binding.mapping);
+ 			if (oldDoc != null) {
+-				anchor = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absAnchor, anchor);
+-				head = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absHead, head);
++				anchor = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absAnchor, anchor, binding.doc, relSel.anchor);
++				head = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absHead, head, binding.doc, relSel.head);
+ 			}
+ 			if (anchor === null) anchor = head;
+ 			if (head === null) head = anchor;
+diff --git a/dist/index.js b/dist/index.js
+index 186b363..cc1c800 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -561,8 +561,61 @@ const isMisresolvedAfterStructuralChange = (oldDoc, newDoc, oldAbs, resolvedAbs)
+ };
+ //#endregion
+ //#region src/lib/utils/positions/restoreRelativeSelection.ts
+-const recoverSelectionEndpoint = (newDoc, oldDoc, oldAbs, resolved) => {
++/**
++* Finds where the content of a textblock starts in the new document, if its type and attrs (a unique id) tell it apart
++* from every other block. Returns null if they don't, or if another block has its old text now: then the blocks moved
++* and the attrs stayed with the place.
++*/
++const findSameBlock = (oldDoc, newDoc, block) => {
++	if (!block.isTextblock || !hasDistinctiveAttrs(block)) return null;
++	const text = block.textContent;
++	const lookIn = (doc) => {
++		const starts = [];
++		let othersWithText = 0;
++		doc.descendants((node, pos) => {
++			if (node.type === block.type && attrsEqual(node.attrs, block.attrs)) starts.push(pos + 1);
++			else if (node.isTextblock && node.textContent === text) othersWithText++;
++		});
++		return {
++			starts,
++			othersWithText
++		};
++	};
++	const before = lookIn(oldDoc);
++	const after = lookIn(newDoc);
++	return before.starts.length === 1 && after.starts.length === 1 && after.othersWithText <= before.othersWithText ? after.starts[0] : null;
++};
++/** Maps an offset in a block to the block's new content, around the part of it that changed. */
++const mapOffsetAroundChange = (oldBlock, newBlock, offset) => {
++	const start = oldBlock.content.findDiffStart(newBlock.content);
++	if (start === null || offset <= start) return offset;
++	const end = oldBlock.content.findDiffEnd(newBlock.content);
++	const overlap = Math.max(0, start - Math.min(end.a, end.b));
++	return offset >= end.a + overlap ? offset + end.b - end.a : Math.min(offset, end.b + overlap);
++};
++/** Reports whether the text at a relative position was deleted and written again, so the position lost its place. */
++const isTextRewritten = (y, relPos, oldBlock, newBlock) => {
++	const isDeleted = (id) => id !== null && Y.getItem(y.store, id).deleted;
++	const countInlineNodes = (block) => {
++		let count = 0;
++		block.forEach((node) => {
++			if (!node.isText) count++;
++		});
++		return count;
++	};
++	return isDeleted(relPos.type) || isDeleted(relPos.item) && countInlineNodes(oldBlock) !== countInlineNodes(newBlock);
++};
++const recoverSelectionEndpoint = (newDoc, oldDoc, oldAbs, resolved, y, relPos) => {
+ 	if (oldAbs == null || oldAbs < 0 || oldAbs > oldDoc.content.size) return resolved;
++	const $old = oldDoc.resolve(oldAbs);
++	const $new = resolved === null ? null : newDoc.resolve(resolved);
++	if ($new !== null && $old.parentOffset !== 0 && $old.parentOffset === $new.parentOffset && $old.parent.eq($new.parent)) return resolved;
++	const start = findSameBlock(oldDoc, newDoc, $old.parent);
++	if (start !== null) {
++		const block = newDoc.resolve(start).parent;
++		if ($new !== null && $new.parent === block && !isTextRewritten(y, relPos, $old.parent, block)) return resolved;
++		return start + mapOffsetAroundChange($old.parent, block, $old.parentOffset);
++	}
+ 	if (!(resolved === null || oldAbs > 1 && resolved <= 1 || isMisresolvedAfterStructuralChange(oldDoc, newDoc, oldAbs, resolved))) return resolved;
+ 	const recovered = findAbsolutePositionAfterStructuralChange(oldDoc, newDoc, oldAbs);
+ 	return recovered !== null ? recovered : resolved;
+@@ -582,8 +635,8 @@ const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
+ 			let anchor = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.anchor, binding.mapping);
+ 			let head = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.head, binding.mapping);
+ 			if (oldDoc != null) {
+-				anchor = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absAnchor, anchor);
+-				head = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absHead, head);
++				anchor = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absAnchor, anchor, binding.doc, relSel.anchor);
++				head = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absHead, head, binding.doc, relSel.head);
+ 			}
+ 			if (anchor === null) anchor = head;
+ 			if (head === null) head = anchor;
