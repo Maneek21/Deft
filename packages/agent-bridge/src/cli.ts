@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { realpathSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
+import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
@@ -71,7 +72,7 @@ function extractEchoContent(event: AgentChannelEvent): string {
 }
 
 const USAGE = [
-  'Usage: deft-agent-bridge --claude-code | --codex  [--agent <name>]',
+  'Usage: deft-agent-bridge --claude-code | --codex  [--agent <name>] [--folder <path>]',
   '       deft-agent-bridge --forget <name>',
   '       deft-agent-bridge --probe | --echo',
   '',
@@ -79,6 +80,7 @@ const USAGE = [
   '  --claude-code    Answer your mentions in Deft with your signed-in Claude Code.',
   '  --codex          Answer your mentions in Deft with your signed-in Codex.',
   '  --agent <name>   Start this agent, such as claude or claude@deft.example.com. If it is not saved here yet, set it up.',
+  '  --folder <path>  Let it work with the files in this folder. Without it, it has only the Deft tools.',
   '  --forget <name>  Remove a saved agent and its keys from this computer.',
   '',
   'The first time, it asks for the setup code from the agent\'s page in Deft and saves it for you in ~/.deft/agents.',
@@ -100,13 +102,13 @@ const USAGE = [
   '  DEFT_MCP_TOKEN                Optional employee MCP bearer token (never logged or passed in argv)',
   '  DEFT_OWNER_USER_ID            Owner user id override when server /connect omits owner_user_id',
   '  DEFT_CLI_MODEL                Optional model override for --claude-code / --codex',
-  '  DEFT_CLI_CWD                  Optional working directory for --claude-code / --codex',
+  '  DEFT_CLI_CWD                  The same as --folder',
   '  DEFT_CLI_TIMEOUT_MS           Per-event CLI timeout in ms (default: 180000)',
   '  DEFT_CLAUDE_BIN               Optional explicit path to the Claude Code executable',
-  '  DEFT_CLAUDE_PERMISSION_MODE   default | plan | acceptEdits (default: default)',
+  '  DEFT_CLAUDE_PERMISSION_MODE   default | plan | acceptEdits (default: default); acceptEdits may change files in --folder',
   '  DEFT_CLAUDE_ALLOWED_TOOLS     MCP tool allowlist for Claude Code (default: mcp__deft__*)',
   '  DEFT_CODEX_BIN                Optional explicit path to the Codex executable',
-  '  DEFT_CODEX_SANDBOX            read-only | workspace-write (default: read-only)',
+  '  DEFT_CODEX_SANDBOX            read-only | workspace-write (default: read-only); workspace-write may change files in --folder',
 ].join('\n');
 
 /** The four settings a run uses, from the environment or from a saved agent. */
@@ -134,6 +136,7 @@ function readArguments(argv: readonly string[]) {
         'claude-code': { type: 'boolean' },
         codex: { type: 'boolean' },
         agent: { type: 'string' },
+        folder: { type: 'string' },
         forget: { type: 'string' },
       },
     }).values;
@@ -141,6 +144,14 @@ function readArguments(argv: readonly string[]) {
     // Its message would repeat what was typed, which could be a pasted code.
     return null;
   }
+}
+
+/** One line at the start, so nobody has to guess what a message from Deft can reach on this computer. */
+function describeReach(kind: PersonalCliKind, folder: string | undefined, mayChange: boolean): string {
+  if (!folder) return 'It has only the Deft tools: it cannot open files on this computer or run commands.';
+  const files = `It can read ${mayChange ? 'and change ' : ''}the files in ${path.resolve(folder)}`;
+  if (kind === 'claude-code') return `${files}, and no other files.`;
+  return `${files}. Warning: Codex also runs commands and can read your other files, so a message in Deft could make it show them.`;
 }
 
 const listAgents = (agents: readonly SavedAgent[]) => agents.map((saved) => `  ${agentAddress(saved)}`).join('\n');
@@ -208,6 +219,12 @@ export async function runCli(
   if (!args || args.help || args.forget !== undefined || selectedModes !== 1) {
     (args?.help ? safeStdout : safeStderr)(USAGE);
     return args?.help ? 0 : 2;
+  }
+
+  const folder = (args.folder ?? env.DEFT_CLI_CWD)?.trim() || undefined;
+  if (cliKind && folder && !statSync(folder, { throwIfNoEntry: false })?.isDirectory()) {
+    safeStderr(`There is no folder at ${folder}.`);
+    return 2;
   }
 
   let connection: Connection;
@@ -347,7 +364,7 @@ export async function runCli(
         getEmployeeIdentity: () => connectedIdentity,
         executable: cliKind === 'claude-code' ? env.DEFT_CLAUDE_BIN : env.DEFT_CODEX_BIN,
         model: env.DEFT_CLI_MODEL,
-        cwd: env.DEFT_CLI_CWD,
+        cwd: folder,
         timeoutMs: cliTimeoutMs,
         mcpUrl: connection.mcpUrl,
         mcpToken: connection.mcpToken,
@@ -414,8 +431,11 @@ export async function runCli(
     }
   }
 
+  const mayChange = cliKind === 'codex'
+    ? env.DEFT_CODEX_SANDBOX?.trim() === 'workspace-write'
+    : env.DEFT_CLAUDE_PERMISSION_MODE?.trim() === 'acceptEdits';
   safeStdout(cliKind
-    ? `${connection.saved?.name ?? 'Your agent'} is running. Mention ${connectedIdentity.slug ? `@${connectedIdentity.slug}` : 'it'} in Deft and it answers from this computer.\nKeep this window open. To stop, close it or press Ctrl+C.`
+    ? `${connection.saved?.name ?? 'Your agent'} is running. Mention ${connectedIdentity.slug ? `@${connectedIdentity.slug}` : 'it'} in Deft and it answers from this computer.\n${describeReach(cliKind, folder, mayChange)}\nKeep this window open. To stop, close it or press Ctrl+C.`
     : `Starting @deft/agent-bridge echo worker (${client.workerId}) against ${client.channelUrl}`);
   try {
     await worker.start();

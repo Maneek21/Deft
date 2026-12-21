@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessByStdio, type SpawnOptions } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
@@ -34,6 +34,31 @@ const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 export const OWNER_ONLY_REPLY = 'I only work for the person who set me up, so I did not start on this.';
 const SIGNED_OUT_RE = /not logged in|please run \/login|codex login|sign(?:ing)? in again|log(?:ging)? in again|authentication_error|token (?:has )?expired|status 401/i;
 const PLAN_LIMIT_RE = /usage limit|hit your [\w ]{0,20}limit/i;
+/** A program without one of the limits below stops with this, and is never started without them. */
+const TOO_OLD_RE = /unknown option|unexpected argument|unknown feature flag|unknown configuration field/i;
+/**
+ * Threads, documents and tasks can hold hostile text. So a run has only the
+ * Deft tools: not this person's settings, hooks, plugins or other tool servers.
+ */
+const CLAUDE_LIMITS = ['--restricted', '--setting-sources', '', '--disable-slash-commands', '--no-chrome', '--strict-mcp-config'];
+const CODEX_LIMITS = [
+  '--ignore-user-config',
+  '--ignore-rules',
+  ...[
+    'hooks', 'plugins', 'remote_plugin', 'apps', 'browser_use', 'browser_use_external', 'computer_use', 'in_app_browser',
+    'view_image', 'image_generation', 'multi_agent', 'goals', 'skill_mcp_dependency_install', 'tool_suggest', 'workspace_dependencies',
+  ].flatMap((feature) => ['--disable', feature]),
+  ...[
+    "approval_policy='never'",
+    'skills.include_instructions=false',
+    'project_doc_max_bytes=0',
+    "web_search='disabled'",
+    'agents.enabled=false',
+    "shell_environment_policy.inherit='core'",
+  ].flatMap((setting) => ['-c', setting]),
+];
+/** Codex reads files through its shell, so these go only when no folder was chosen. */
+const CODEX_NO_COMMANDS = ['--disable', 'shell_tool', '--disable', 'unified_exec'];
 const TERMINAL_TASK_STATUSES = new Set(['cancelled', 'done', 'completed']);
 const SECRET_ENV_KEYS = new Set([
   'DEFT_CHANNEL_TOKEN',
@@ -55,6 +80,7 @@ export interface PersonalCliRunnerOptions {
   employeeSlug?: string | null;
   executable?: string;
   model?: string;
+  /** The folder it may work in. Without one, a run starts in its own empty folder and has no file or command tools. */
   cwd?: string;
   timeoutMs?: number;
   closeGraceMs?: number;
@@ -799,7 +825,7 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
   const timeoutMs = Math.max(1_000, options.timeoutMs ?? DEFAULT_CLI_TIMEOUT_MS);
   const closeGraceMs = Math.max(50, options.closeGraceMs ?? DEFAULT_CLOSE_GRACE_MS);
   const model = options.model?.trim() ? validateSafeCliToken(options.model, 'DEFT_CLI_MODEL') : undefined;
-  const cwd = resolveAbsoluteCwd(options.cwd);
+  const folder = resolveAbsoluteCwd(options.cwd);
   const codexSandbox = validateCodexSandbox(options.codexSandbox);
   const claudePermissionMode = validateClaudePermissionMode(options.claudePermissionMode);
   const claudeAllowedTools = validateAllowedTools(options.claudeAllowedTools);
@@ -902,6 +928,9 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
 
     let tempDir: string | null = null;
     try {
+      tempDir = await mkdtemp(path.join(os.tmpdir(), 'deft-agent-run-'));
+      const cwd = folder ?? path.join(tempDir, 'empty');
+      if (!folder) await mkdir(cwd);
       const args: string[] = [];
       const extraEnv: Record<string, string> = {};
       let codexOutputPath: string | null = null;
@@ -912,12 +941,13 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
           '--output-format',
           'text',
           '--no-session-persistence',
-          '--permission-mode',
-          claudePermissionMode,
+          ...CLAUDE_LIMITS,
+          '--tools',
+          !folder ? '' : claudePermissionMode === 'acceptEdits' ? 'Read,Glob,Grep,Edit,Write' : 'Read,Glob,Grep',
         );
+        if (claudePermissionMode !== 'default') args.push('--permission-mode', claudePermissionMode);
         if (model) args.push('--model', model);
         if (mcpUrl && mcpToken) {
-          tempDir = await mkdtemp(path.join(os.tmpdir(), 'deft-claude-mcp-'));
           const mcpConfigPath = path.join(tempDir, 'mcp.json');
           const mcpConfig = {
             mcpServers: {
@@ -929,14 +959,15 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
             },
           };
           await writeFile(mcpConfigPath, JSON.stringify(mcpConfig), { mode: 0o600, encoding: 'utf8' });
-          args.push('--strict-mcp-config', '--mcp-config', mcpConfigPath, '--allowedTools', claudeAllowedTools);
+          args.push('--mcp-config', mcpConfigPath, '--allowedTools', claudeAllowedTools);
         }
       } else {
-        tempDir = await mkdtemp(path.join(os.tmpdir(), 'deft-codex-out-'));
         codexOutputPath = path.join(tempDir, 'last-message.txt');
-        args.push('exec', '--ephemeral', '--skip-git-repo-check', '--color', 'never', '--sandbox', codexSandbox, '-o', codexOutputPath);
+        args.push('exec', '--ephemeral', '--skip-git-repo-check', '--color', 'never', '--sandbox', folder ? codexSandbox : 'read-only', '-o', codexOutputPath);
+        args.push(...CODEX_LIMITS, ...(folder ? [] : CODEX_NO_COMMANDS), '-C', cwd);
+        // Without this Codex refuses every command on Windows; its other Windows sandbox leaves the internet open.
+        if (folder && platform === 'win32') args.push('-c', "windows.sandbox='elevated'");
         if (model) args.push('-m', model);
-        if (cwd) args.push('-C', cwd);
         if (mcpUrl && mcpToken) {
           const mcpUrlToml = mcpUrl.includes("'")
             ? `mcp_servers.deft.url=${JSON.stringify(mcpUrl)}`
@@ -944,6 +975,8 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
           args.push(
             '-c', mcpUrlToml,
             '-c', "mcp_servers.deft.bearer_token_env_var='DEFT_MCP_BEARER_TOKEN'",
+            // Nobody can press Approve here. Deft applies the agent's own access and approvals.
+            '-c', "mcp_servers.deft.default_tools_approval_mode='approve'",
           );
           extraEnv.DEFT_MCP_BEARER_TOKEN = mcpToken;
         }
@@ -997,6 +1030,9 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
         if (PLAN_LIMIT_RE.test(output)) {
           return fail(event, rawDetail, `my owner's ${program} plan has reached its usage limit.`, 'Mention me again later.');
         }
+        if (TOO_OLD_RE.test(output)) {
+          return fail(event, rawDetail, `${program} is too old on the computer I run on.`, 'Update it there, then mention me again.');
+        }
         return fail(event, rawDetail, `${program} stopped with an error.`);
       }
 
@@ -1023,7 +1059,7 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
       return fail(event, `${label} runner error: ${message}`, `${program} could not run on the computer I run on.`);
     } finally {
       if (tempDir) {
-        await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+        await rm(tempDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
       }
     }
   };
