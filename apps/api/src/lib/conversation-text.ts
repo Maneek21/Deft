@@ -18,7 +18,14 @@ export function conversationText(content: string): string {
 // A whole handle, including combining marks. A package scope, time, email
 // address or part of a longer handle is never an addressee.
 export const HANDLE_TOKEN = /^[\p{L}\p{M}\p{N}_-]+$/u;
-const HANDLE = /(?<![\p{L}\p{M}\p{N}_@.+<-])@([\p{L}_][\p{L}\p{M}\p{N}_-]*)(?![\p{L}\p{M}\p{N}_@/-]|\.[\p{L}\p{M}\p{N}])/gu;
+
+// Accept <@name> and the second handle in @one-@two without treating
+// a marker ID (<@id|label>) or an email ending in -@name as a handle.
+const ordinaryStart = /(?<![\p{L}\p{M}\p{N}_@.+<-])@/u;
+const bracketedStart = /(?<=<)@(?=[\p{L}\p{M}\p{N}_-]+>)/u;
+const adjacentStart = /@(?<=@[\p{L}\p{M}\p{N}_-]+-@)/u;
+const handleName = /([\p{L}_][\p{L}\p{M}\p{N}_-]*)(?![\p{L}\p{M}\p{N}_@/-]|\.[\p{L}\p{M}\p{N}])/u;
+const HANDLE = new RegExp(`(?:${ordinaryStart.source}|${bracketedStart.source}|${adjacentStart.source})${handleName.source}`, 'gu');
 
 export function plainHandles(content: string): string[] {
   if (!content.includes('@')) return [];
