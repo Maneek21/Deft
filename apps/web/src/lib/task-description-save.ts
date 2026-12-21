@@ -44,7 +44,7 @@ export async function saveTaskDescription(
     if (!sameDescription(current.description, base?.description)) return { kind: 'changed', other: { description: current.description, updated_at: current.updated_at } };
     version = current.updated_at;
   }
-  throw new Error('Description could not be saved. Retry before notifying.');
+  throw new Error('Description could not be saved. Try again.');
 }
 
 /**

@@ -1481,6 +1481,7 @@ test('description refused on a deleted project stays available without reopening
   const { page } = await open(t, { at: AT_T4, refused: { 'PATCH /api/tasks/t4': { status: 409, body: { code: 'PROJECT_DELETED', error } } } });
   await typeAtEnd(page, ' Unsent.');
   await panelOf(page).getByText(error).waitFor();
+  await page.waitForFunction(() => document.querySelector('[aria-label="Task description"]')?.getAttribute('aria-readonly') === 'true');
   await page.evaluate(() => { (window as any).__deftTestData.tasks[0].project_deleted = true; });
   await panelOf(page).getByRole('button', { name: 'Close task' }).click();
   assert.equal(await page.getByText(/Open the task again to finish/).count(), 0);

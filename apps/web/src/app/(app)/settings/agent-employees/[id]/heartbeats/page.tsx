@@ -41,12 +41,12 @@ type EmployeeSummary = {
 
 const OUTCOME_LABELS: Record<string, { label: string; tone: string }> = {
   queued: { label: 'Queued', tone: 'text-[var(--status-neutral-fg)] bg-[var(--status-neutral-bg)] border-transparent' },
-  dispatched: { label: 'Dispatched', tone: 'text-[var(--status-done-fg)] bg-[var(--status-done-bg)] border-transparent' },
-  no_op: { label: 'No-op', tone: 'text-[var(--status-neutral-fg)] bg-[var(--status-neutral-bg)] border-transparent' },
-  skipped_budget: { label: 'Skipped (budget)', tone: 'text-[var(--status-review-fg)] bg-[var(--status-review-bg)] border-transparent' },
-  skipped_idempotent: { label: 'Skipped (idempotent)', tone: 'text-[var(--status-neutral-fg)] bg-[var(--status-neutral-bg)] border-transparent' },
-  skipped_unhealthy: { label: 'Skipped (unhealthy)', tone: 'text-[var(--status-blocked-fg)] bg-[var(--status-blocked-bg)] border-transparent' },
-  skipped_disconnected: { label: 'Skipped (disconnected)', tone: 'text-[var(--status-blocked-fg)] bg-[var(--status-blocked-bg)] border-transparent' },
+  dispatched: { label: 'Sent', tone: 'text-[var(--status-done-fg)] bg-[var(--status-done-bg)] border-transparent' },
+  no_op: { label: 'No action needed', tone: 'text-[var(--status-neutral-fg)] bg-[var(--status-neutral-bg)] border-transparent' },
+  skipped_budget: { label: 'Spending limit reached', tone: 'text-[var(--status-review-fg)] bg-[var(--status-review-bg)] border-transparent' },
+  skipped_idempotent: { label: 'Already handled', tone: 'text-[var(--status-neutral-fg)] bg-[var(--status-neutral-bg)] border-transparent' },
+  skipped_unhealthy: { label: 'Agent stopped', tone: 'text-[var(--status-blocked-fg)] bg-[var(--status-blocked-bg)] border-transparent' },
+  skipped_disconnected: { label: 'Not connected', tone: 'text-[var(--status-blocked-fg)] bg-[var(--status-blocked-bg)] border-transparent' },
   error: { label: 'Error', tone: 'text-[var(--status-blocked-fg)] bg-[var(--status-blocked-bg)] border-transparent' },
 };
 
@@ -202,7 +202,7 @@ export default function HeartbeatsPage() {
             {employee ? `Usage for ${employee.name}` : 'Usage'}
           </h1>
           <p className="text-sm text-[var(--on-surface-variant)] mt-1">
-            Autonomous wake-ups — one row per scheduled heartbeat tick.
+            Each row shows what happened at a scheduled check.
           </p>
         </div>
         <select
@@ -213,9 +213,9 @@ export default function HeartbeatsPage() {
         >
           <option value="all">All outcomes</option>
           <option value="queued">Queued</option>
-          <option value="skipped_budget">Skipped (budget)</option>
-          <option value="skipped_idempotent">Skipped (idempotent)</option>
-          <option value="skipped_unhealthy">Skipped (unhealthy)</option>
+          <option value="skipped_budget">Spending limit reached</option>
+          <option value="skipped_idempotent">Already handled</option>
+          <option value="skipped_unhealthy">Agent stopped</option>
           <option value="error">Error</option>
         </select>
       </div>
@@ -270,8 +270,8 @@ export default function HeartbeatsPage() {
           </div>
           {employee.unhealthy && (
             <div className="mb-3 text-xs rounded-[10px] bg-[var(--danger-subtle)] px-3 py-2 text-[var(--on-surface)] [overflow-wrap:anywhere]">
-              Circuit breaker tripped
-              {employee.unhealthy_reason ? `: ${employee.unhealthy_reason}` : '.'}
+              This agent stopped.
+              {employee.unhealthy_reason && ` ${employee.unhealthy_reason}`}
             </div>
           )}
           <div className="grid grid-cols-1 gap-3">
@@ -287,7 +287,7 @@ export default function HeartbeatsPage() {
 
       {summary && <HeartbeatSummaryTiles summary={summary} />}
 
-      {loading && <div className="text-sm text-[var(--outline)]">Loading heartbeats...</div>}
+      {loading && <div className="text-sm text-[var(--outline)]">Loading usage…</div>}
       {error && (
         <div role="alert" className="rounded-xl bg-[var(--danger-subtle)] p-3 text-sm text-[var(--on-surface)]">
           {error}
@@ -296,7 +296,7 @@ export default function HeartbeatsPage() {
 
       {!loading && !error && turns.length === 0 && (
         <div className="border border-dashed border-[var(--outline-variant)] rounded-2xl p-12 text-center text-sm text-[var(--outline)]">
-          No heartbeat turns yet. They will appear here after the next scheduled tick.
+          No checks yet. The next scheduled check will appear here.
         </div>
       )}
 
@@ -329,18 +329,18 @@ export default function HeartbeatsPage() {
                   </span>
                 </div>
                 <div className="flex items-center gap-4 text-xs text-[var(--outline)]">
-                  <span>cadence: {t.cadence_minutes}m</span>
+                  <span>Every {t.cadence_minutes} min</span>
                   <span>{fmtCost(t.cost_cents)}</span>
                 </div>
               </button>
               {isOpen && (
                 <div className="border-t border-[var(--outline-variant)] px-4 py-3 bg-[var(--surface-container-low)] space-y-2">
                   <div className="text-xs text-[var(--outline)]">
-                    prompt_sha: <span className="font-mono">{t.prompt_sha}</span>
+                    Instructions version <span className="font-mono">{t.prompt_sha}</span>
                   </div>
                   {t.outcome_reason && (
                     <div className="text-xs text-[var(--on-surface-variant)]">
-                      <span className="text-[var(--outline)]">reason:</span> {t.outcome_reason}
+                      <span className="text-[var(--outline)]">Reason</span> {t.outcome_reason}
                     </div>
                   )}
                   {t.summary_hidden && !t.summary && (
@@ -348,7 +348,7 @@ export default function HeartbeatsPage() {
                   )}
                   {t.summary && (
                     <div className="text-xs">
-                      <div className="text-[var(--outline)] mb-1">summary:</div>
+                      <div className="text-[var(--outline)] mb-1">Summary</div>
                       <pre className="whitespace-pre-wrap text-[var(--on-surface)] text-xs bg-[var(--surface)] border border-[var(--outline-variant)] rounded p-2 overflow-x-auto">
                         {t.summary}
                       </pre>

@@ -109,6 +109,7 @@ async function mount(browser: any, script: string, viewer: Viewer, params: Recor
     }
     const body = api(url.pathname);
     if (body === undefined) return route.abort();
+    if (body instanceof Response) return route.fulfill({ status: body.status, contentType: 'application/json', body: await body.text() });
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
   });
   await tab.goto('http://127.0.0.1/page');
@@ -325,9 +326,13 @@ test('a stopped agent: the list says Needs attention and why, and Mark healthy o
       current = { ...current, unhealthy: false, unhealthy_reason: null };
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify(current) });
     });
-    const notice = tab.getByText(`Circuit breaker tripped: ${REASON}`, { exact: true });
+    const notice = tab.getByText(`This agent stopped. ${REASON}`, { exact: true });
     await notice.waitFor();
-    await tab.getByRole('button', { name: /Skipped [(]unhealthy[)]/ }).waitFor();
+    const check = tab.getByRole('button', { name: /Agent stopped/ });
+    await check.click();
+    await tab.getByText('Every 30 min').waitFor();
+    await tab.getByText(/Instructions version/).waitFor();
+    assert.doesNotMatch(await tab.locator('body').innerText(), /heartbeat tick|idempotent|prompt_sha|circuit breaker/i);
     await tab.getByRole('button', { name: 'Mark healthy' }).click();
     await notice.waitFor({ state: 'detached' });
     assert.deepEqual(sent, [{ mark_healthy: true }]);
@@ -337,16 +342,22 @@ test('a stopped agent: the list says Needs attention and why, and Mark healthy o
     // An agent that is or was an admin: the reason is shown, and clearing it is the owner's.
     current = stopped(true);
     const locked = await mount(browser, heartbeats, 'admin', { id: 'repeater' }, api);
-    await locked.getByText(`Circuit breaker tripped: ${REASON}`, { exact: true }).waitFor();
+    await locked.getByText(`This agent stopped. ${REASON}`, { exact: true }).waitFor();
     await locked.getByText('Owner only').waitFor();
     assert.equal(await locked.getByRole('button', { name: 'Mark healthy' }).count(), 0, 'an admin who is not the owner cannot clear it');
     await locked.close();
 
     current = { ...stopped(false), daily_action_count: 1, management: management('member', false) };
     const member = await mount(browser, heartbeats, 'member', { id: 'repeater' }, api);
-    await member.getByText(`Circuit breaker tripped: ${REASON}`, { exact: true }).waitFor();
+    await member.getByText(`This agent stopped. ${REASON}`, { exact: true }).waitFor();
     assert.equal(await member.getByRole('button', { name: /Mark healthy|Reset action count/ }).count(), 0);
     await member.close();
+    const denied = await mount(browser, heartbeats, 'member', { id: 'repeater' }, p =>
+      p.endsWith('/heartbeats') ? Response.json({ error: 'Only managers can see usage.' }, { status: 403 }) : api(p));
+    await denied.getByText('Only managers can see usage.').waitFor();
+    assert.equal(await denied.getByRole('button', { name: /Mark healthy|Reset action count/ }).count(), 0);
+    assert.equal(await denied.getByText(REASON).count(), 0);
+    await denied.close();
   } finally {
     await browser.close();
   }
