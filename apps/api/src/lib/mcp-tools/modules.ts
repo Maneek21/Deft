@@ -39,7 +39,7 @@ import {
   consumeAgentDailyActionBudget,
 } from '../agent-tool-policy.js';
 import { errorResult, textResult, type ToolContext, type ToolResult } from './types.js';
-import { verifiedCitedMessage } from './cited-message.js';
+import { citedMessageError, verifiedCitedMessage } from './cited-message.js';
 import {
   agentModuleActionClaimKey,
   agentModuleExecutionLockKey,
@@ -944,7 +944,7 @@ async function employeeModuleOperation(
       return errorResult(`${operation} requires idempotency_key for retry-safe MCP writes`);
     }
     const cited = isWrite ? await verifiedCitedMessage(ctx, citation) : { messageId: null };
-    if ('refusal' in cited) return errorResult(`${operation}: ${cited.refusal}`);
+    if ('refusal' in cited) return citedMessageError(cited.refusal, operation);
     const messageOption = cited.messageId ? { messageId: cited.messageId } : {};
     const actor = employeeModuleActor({
       orgId: ctx.org_id,

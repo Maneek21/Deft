@@ -7,7 +7,7 @@ import {
   sanitizeDocumentSendParams,
 } from '../document-send.js';
 import { conversationRetry } from './room-reads.js';
-import { citedMessageRefusal } from './cited-message.js';
+import { citedMessageError, citedMessageRefusal } from './cited-message.js';
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
@@ -40,7 +40,7 @@ export async function documentSend(args: DocumentSendArgs, ctx: ToolContext): Pr
     if (!employee) return errorResult('document_send: employee is inactive or unavailable');
     if (typeof args.source_message_id === 'string' && args.source_message_id.trim()) {
       const refusal = await citedMessageRefusal(ctx, args.source_message_id.trim());
-      if (refusal) return errorResult(`document_send: ${refusal}`);
+      if (refusal) return citedMessageError(refusal, 'document_send');
     }
 
     const prepared = await prepareDocumentSend({

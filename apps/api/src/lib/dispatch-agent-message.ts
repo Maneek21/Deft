@@ -1,5 +1,5 @@
-import { and, eq, inArray, ne } from 'drizzle-orm';
-import { agentEmployees, spaceMembers, spaces } from '@deft/db/schema';
+import { and, eq, inArray, ne, notExists, sql } from 'drizzle-orm';
+import { agentChannelEvents, agentEmployees, jobQueue, spaceMembers, spaces } from '@deft/db/schema';
 import { canActorInvokeEmployee } from './agent-access-policy.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { db } from './db.js';
@@ -175,6 +175,39 @@ export async function resolveAgentEmployeeMessageTargets(params: TargetParams): 
   return { employeeIds: [], isDirect: false, followed: false };
 }
 
+function employeeMessageJobKey(messageId: string, employeeId: string): string {
+  return `agent-employee-message:${messageId}:${employeeId}`;
+}
+
+export const MESSAGE_DELIVERY_PENDING = 'This message is still being delivered. Collect your work first, then try again.';
+
+/**
+ * A proposal made before delivery cannot bind its asker, even after delivery.
+ * The job can only delay a citation, never prove who asked. Check both records
+ * together because the worker commits the event before it finishes the job.
+ */
+export async function pendingMessageDeliveryRefusal(
+  orgId: string, employeeId: string, messageId: string,
+): Promise<string | null> {
+  const [pending] = await db.select({ id: jobQueue.id }).from(jobQueue).where(and(
+    // The dedupe index uses org_id on upgrades and coalesce(org_id, '') on fresh installs.
+    eq(jobQueue.org_id, orgId),
+    sql`coalesce(${jobQueue.org_id}, '') = ${orgId}`,
+    eq(jobQueue.name, 'agent-employee-message'),
+    eq(jobQueue.dedupe_key, employeeMessageJobKey(messageId, employeeId)),
+    inArray(jobQueue.status, ['pending', 'running']),
+    notExists(db.select({ id: agentChannelEvents.id }).from(agentChannelEvents).where(and(
+      eq(agentChannelEvents.org_id, orgId),
+      eq(agentChannelEvents.agent_employee_id, employeeId),
+      eq(agentChannelEvents.idempotency_key, `message:${messageId}:employee:${employeeId}`),
+      eq(agentChannelEvents.kind, 'message.created'),
+      eq(agentChannelEvents.source_kind, 'message'),
+      eq(agentChannelEvents.source_id, messageId),
+    ))),
+  )).limit(1);
+  return pending ? MESSAGE_DELIVERY_PENDING : null;
+}
+
 /**
  * Insert one `agent-employee-message` job per resolved employee. The dedupe key
  * is derived from (message, employee), so a retried or replayed enqueue is
@@ -197,7 +230,7 @@ export async function enqueueAgentEmployeeMessageJobs(
       ...(targets.followed ? { followed: true } : {}),
     }, {
       orgId: params.orgId,
-      dedupeKey: `agent-employee-message:${params.messageId}:${employeeId}`,
+      dedupeKey: employeeMessageJobKey(params.messageId, employeeId),
       ...(executor ? { executor } : {}),
     });
   }

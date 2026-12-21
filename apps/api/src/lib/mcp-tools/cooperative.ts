@@ -45,7 +45,7 @@ import {
 } from '@deft/db/schema';
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
-import { citedMessageRefusal, employeeCanReadCitedMessage } from './cited-message.js';
+import { citedMessageError, citedMessageRefusal, employeeCanReadCitedMessage } from './cited-message.js';
 import { canReadTask } from './attachments.js';
 import { roomToolRefusal } from './room-writes.js';
 import { workForRoomSql } from './room-reads.js';
@@ -534,7 +534,7 @@ export async function requestHumanApproval(
   let sourceMessageId: string | null = null;
   if (requestedSourceMessageId) {
     const refusal = await citedMessageRefusal(ctx, requestedSourceMessageId);
-    if (refusal) return errorResult(refusal);
+    if (refusal) return citedMessageError(refusal);
     sourceMessageId = await employeeCanReadCitedMessage(ctx.org_id, emp.user_id, requestedSourceMessageId)
       ? requestedSourceMessageId
       : null;

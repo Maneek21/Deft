@@ -581,6 +581,7 @@ export type InsertExternalDecisionResult = {
 export interface ExternalDecisionStore {
   /** The agent employee's own user: who a card with no known asker is stored under. */
   resolveEmployeeUserId(orgId: string, employeeId: string): Promise<string | null>;
+  pendingMessageDeliveryRefusal(orgId: string, employeeId: string, messageId: string): Promise<string | null>;
   findByRuntimeRequestKey(
     orgId: string,
     employeeId: string,
@@ -650,6 +651,11 @@ let cachedDefaultStore: ExternalDecisionStore | null = null;
 
 function createPostgresExternalDecisionStore(): ExternalDecisionStore {
   return {
+    async pendingMessageDeliveryRefusal(orgId, employeeId, messageId) {
+      const { pendingMessageDeliveryRefusal } = await import('./dispatch-agent-message.js');
+      return pendingMessageDeliveryRefusal(orgId, employeeId, messageId);
+    },
+
     async resolveEmployeeUserId(orgId, employeeId) {
       const [{ db }, { agentEmployees }, { and, eq }] = await Promise.all([
         import('./db.js'),
@@ -708,8 +714,8 @@ function createPostgresExternalDecisionStore(): ExternalDecisionStore {
           result: input.result,
           approval_tier: 'full',
           approval_status: 'pending',
-          created_at: input.now,
-          updated_at: input.now,
+          // Use the database defaults so the card and its delivery share a clock.
+          // An application clock behind Postgres can otherwise reverse their order.
         })
         .onConflictDoNothing({ target: agentActions.id })
         .returning();
@@ -901,6 +907,9 @@ export function createInMemoryExternalDecisionStore(options?: {
 
   return {
     rows,
+    async pendingMessageDeliveryRefusal() {
+      return null;
+    },
     async resolveEmployeeUserId(_orgId, employeeId) {
       return employeeUsers.get(employeeId) ?? `user_of_${employeeId}`;
     },
@@ -1125,6 +1134,7 @@ export type CreateExternalDecisionResult =
         | 'DECISION_EXPIRED'
         | 'INVALID_EXPIRY'
         | 'AGENT_STOPPED'
+        | 'MESSAGE_DELIVERY_PENDING'
         | 'EMPLOYEE_NOT_FOUND'
         | 'FEATURE_DISABLED';
       error: string;
@@ -1184,6 +1194,11 @@ export async function createExternalDecisionProposal(
   }
 
   if (input.replayOnly) return { ok: false, code: 'AGENT_STOPPED', error: input.replayOnly };
+
+  if (data.message_id) {
+    const refusal = await store.pendingMessageDeliveryRefusal(input.orgId, input.employeeId, data.message_id);
+    if (refusal) return { ok: false, code: 'MESSAGE_DELIVERY_PENDING', error: refusal };
+  }
 
   const now = deps?.now?.() ?? new Date();
   const expiresDate = parseIsoTimestamp(data.expires_at);
@@ -2342,14 +2357,11 @@ export async function requestExternalDecisionTool(
   );
 
   if (!outcome.ok) {
-    return textResult(
-      {
-        ok: false,
-        code: outcome.code,
-        error: outcome.error,
-      },
-      true,
-    );
+    const result = textResult({ ok: false, code: outcome.code, error: outcome.error }, true);
+    if (outcome.code === 'MESSAGE_DELIVERY_PENDING') {
+      result.structuredContent = { code: outcome.code, retryable: true };
+    }
+    return result;
   }
 
   const payload = {

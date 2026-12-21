@@ -25,7 +25,7 @@ import {
 } from '../agent-approval.js';
 import { invalidatePlatformContextCacheFor } from './context.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
-import { verifiedCitedMessage } from './cited-message.js';
+import { citedMessageError, verifiedCitedMessage } from './cited-message.js';
 import { generateReceipt } from '../receipts.js';
 import { enqueue, QUEUE_NAMES } from '../queues.js';
 import { toPlainText } from '../plain-text.js';
@@ -552,7 +552,7 @@ export async function wikiCreate(args: WikiCreateArgs, ctx: ToolContext): Promis
   // Before anything is queued, so nobody is asked to approve a page that cannot be saved.
   if (isKnowledgePageTooLong(args.content.trim())) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
-  if ('refusal' in cited) return errorResult(`wiki_create: ${cited.refusal}`);
+  if ('refusal' in cited) return citedMessageError(cited.refusal, 'wiki_create');
 
   if (!shouldAutoExecute('wiki_create', ctx.trust_level, args)) {
     const frozen = await wikiCreateProposalTarget(args, ctx.org_id, ctx.employee_id);
@@ -1093,7 +1093,7 @@ export async function wikiUpdate(args: WikiUpdateArgs, ctx: ToolContext): Promis
     return errorResult('wiki_update requires a non-empty patch');
   }
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
-  if ('refusal' in cited) return errorResult(`wiki_update: ${cited.refusal}`);
+  if ('refusal' in cited) return citedMessageError(cited.refusal, 'wiki_update');
 
   if (!shouldAutoExecute('wiki_update', ctx.trust_level, args)) {
     const frozen = await wikiUpdateProposalTarget(args, ctx.org_id, ctx.employee_id);
