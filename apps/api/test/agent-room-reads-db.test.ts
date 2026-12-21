@@ -205,7 +205,7 @@ after(async () => {
   if (!url) return;
   await settle();
   for (const table of [
-    'notifications', 'attention_items', 'job_queue', 'agent_mcp_call_audit', 'mcp_tokens', 'space_memory', 'wiki_pages', 'documents', 'drive_members', 'drives',
+    'notifications', 'attention_items', 'job_queue', 'agent_mcp_call_audit', 'mcp_tokens', 'space_memory', 'wiki_citations', 'wiki_memory_syncs', 'wiki_pages', 'documents', 'drive_members', 'drives',
     'team_members', 'teams', 'task_activity', 'tasks', 'messages',
   ]) await db.execute(sql`DELETE FROM ${sql.raw(table)} WHERE org_id = ${orgId}`);
   await db.execute(sql`DELETE FROM project_spaces WHERE project_id IN (SELECT id FROM projects WHERE org_id = ${orgId})`);
@@ -519,4 +519,32 @@ test('a shared task names the people on it, to the agent and to the guest: the n
     await db.execute(sql`DELETE FROM task_comments WHERE task_id = ${id}`);
     await db.execute(sql`DELETE FROM tasks WHERE id = ${id}`);
   }
+});
+
+test('an agent note follows the readers of its origin on every lookup', options, async () => {
+  await fresh();
+  const save = async (label: string) => {
+    const answer = await call('memory_write', { title: label, body: label, type: 'fact', idempotency_key: randomUUID() });
+    assert.equal(answer.isError, false, answer.text);
+  };
+  const unknown = `unknown${run}`, personal = `personal${run}`, shared = `shared${run}`;
+  await save(unknown);
+  await request({ room: ownerDm });
+  await save(personal);
+  await fresh();
+  await request({ room: openRoom });
+  await save(shared);
+  await fresh();
+  await request({ room: guestRoom });
+  for (const tool of ['memory_list', 'platform_context', 'memory_recall']) {
+    for (const label of [shared, personal, unknown]) {
+      const answer = await call(tool, tool === 'memory_recall' ? { query: label } : {});
+      assert.equal(answer.isError, false, answer.text);
+      assert.equal(answer.text.includes(label), label === shared, `${tool} for ${label}`);
+    }
+  }
+  await fresh();
+  await request({ room: ownerDm });
+  const answer = await call('memory_list');
+  assert.ok(answer.text.includes(unknown) && answer.text.includes(personal), answer.text);
 });

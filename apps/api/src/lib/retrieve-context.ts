@@ -32,7 +32,8 @@ import {
   type ModuleReadDiagnostic,
 } from './resource-search-service.js';
 import { isAgentToolDisabled } from './agent-tool-policy.js';
-import { orgAgentMemoryVisibleToAudienceSql, sharedAudience, wikiPageVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
+import { taskAliasColumns } from './task-visibility.js';
+import { documentVisibleToAudienceSql, roomReadableByAudienceSql, taskVisibleToAudienceSql, orgAgentMemoryVisibleToAudienceSql, sharedAudience, wikiPageVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { orgAgentMemoryReadableSql } from './guest-org-memory.js';
 import { emailKnowledgeAudienceCondition, EMAIL_KNOWLEDGE_ORIGIN } from './email-knowledge-visibility.js';
 
@@ -197,6 +198,27 @@ export function orgPageEveryReaderSeesCondition(readers: DeftyAudience | null | 
   return sql`(${wikiPages.scope} IS DISTINCT FROM 'org' OR ${wikiPageVisibleToAudienceSql(readers)})`;
 }
 
+/** Employee notes travel only where their original conversation can be read.
+ * Older notes and unbound saves have no known origin. Only the owner and the
+ * employee itself can be readers then. The origin is recorded by the server. */
+export function agentNoteVisibleSql(readers: DeftyAudience | null | undefined): SQL | undefined {
+  const held = sharedAudience(readers);
+  if (!held) return undefined;
+  const task = sql`${wikiPages.metadata}->'memory_origin'->>'task_id'`;
+  const document = sql`${wikiPages.metadata}->'memory_origin'->>'document_id'`;
+  return sql`(${wikiPages.scope} IS DISTINCT FROM 'user' OR ${wikiPages.agent_employee_id} IS NULL OR CASE
+    WHEN ${wikiPages.origin_space_id} IS NOT NULL THEN ${roomReadableByAudienceSql(held, wikiPages.origin_space_id, wikiPages.org_id)}
+    WHEN ${document} IS NOT NULL THEN ${documentVisibleToAudienceSql(held, document)}
+    WHEN ${task} IS NOT NULL THEN EXISTS (SELECT 1 FROM tasks memory_task
+      WHERE memory_task.org_id = ${held.orgId} AND memory_task.id = ${task} AND NOT memory_task.is_deleted
+        AND ${taskVisibleToAudienceSql(held, taskAliasColumns('memory_task'))})
+    ELSE EXISTS (SELECT 1 FROM agent_employees note_owner
+      WHERE note_owner.org_id = ${held.orgId} AND note_owner.id = ${wikiPages.agent_employee_id}
+        AND ${held.readerIds.length > 0}
+        AND ${sql.param(held.readerIds)}::text[] <@ ARRAY[note_owner.user_id, note_owner.created_by]::text[])
+    END)`;
+}
+
 /**
  * Holds room (scope 'space') pages to those everyone who can read the
  * conversation can see, the employee's own included; every other page passes.
@@ -205,7 +227,8 @@ export function orgPageEveryReaderSeesCondition(readers: DeftyAudience | null | 
  */
 export function roomPageEveryReaderSeesCondition(readers: DeftyAudience | null | undefined): SQL | undefined {
   if (!sharedAudience(readers)) return undefined;
-  return sql`(${wikiPages.scope} IS DISTINCT FROM 'space' OR ${wikiPageVisibleToAudienceSql(readers)})`;
+  return and(agentNoteVisibleSql(readers),
+    sql`(${wikiPages.scope} IS DISTINCT FROM 'space' OR ${wikiPageVisibleToAudienceSql(readers)})`);
 }
 
 /** A room's Knowledge page that everyone who can read the conversation can open. */
@@ -1363,7 +1386,7 @@ export async function retrieveContextWithDiagnostics(
     permitted: new Set<string>(),
     // A company page or decision comes back only when everyone who reads the
     // answer can see it: in a room with a guest, only those from the guest's rooms.
-    companyPageHold: orgPageEveryReaderSeesCondition(org_readers),
+    companyPageHold: and(orgPageEveryReaderSeesCondition(org_readers), agentNoteVisibleSql(org_readers)),
   };
 
   // 4. The branches that do not rank by vector start now, while the
