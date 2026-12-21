@@ -66,7 +66,7 @@ import {
 } from './legacy-notes.js';
 import { DOCUMENT_EDIT_ACTION, executeDocumentEditAction } from './document-suggestions.js';
 import type { DirectDocumentEdit } from './document-suggestions.js';
-import { CREATE_DOCUMENT_ACTION, createAgentDocument, documentEditActionParams } from './agent-document-write-tools.js';
+import { CREATE_DOCUMENT_ACTION, createAgentDocument, documentEditActionParams, DocumentWriteStopped } from './agent-document-write-tools.js';
 import {
   agentCommentActionParams, COMMENT_ON_DOCUMENT_ACTION, preparePendingComment, publishAgentComment,
   storePendingCommentInTx, type PendingAgentComment,
@@ -4002,12 +4002,19 @@ async function executeActionDirectLocked(
     actionRecord = claimed.action;
     reusedModuleBulkCreateAction = claimed.reused;
     retryModuleBulkCreateAction = claimed.retry === true;
-  } else if (pendingComment) {
+  } else if (pendingComment || (action === CREATE_DOCUMENT_ACTION && options?.agentEmployeeId)) {
     const comment = pendingComment;
     actionRecord = await db.transaction(async (tx) => {
+      if (options?.agentEmployeeId) {
+        // A stop that committed while preparing the document leaves no approval or hidden comment.
+        const [agent] = await tx.select({ stopped: agentEmployees.unhealthy, reason: agentEmployees.unhealthy_reason,
+          runtime: agentEmployees.runtime_kind }).from(agentEmployees)
+          .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, options.agentEmployeeId))).limit(1).for('share');
+        if (agent?.stopped && agent.runtime !== 'defty_system') throw new DocumentWriteStopped(stoppedAgentMessage(agent.reason));
+      }
       const [inserted] = await tx.insert(agentActions).values(actionValues).returning();
       if (!inserted) throw new Error('Failed to create action log');
-      await storePendingCommentInTx(tx, orgId, inserted.id, comment);
+      if (comment) await storePendingCommentInTx(tx, orgId, inserted.id, comment);
       return inserted;
     });
   } else {

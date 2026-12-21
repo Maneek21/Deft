@@ -62,7 +62,7 @@ import { deriveContent, type JSONContent } from '../collab/persistence.js';
 import { readCurrentDocument } from '../collab/server.js';
 import type { executeAction as ExecuteActionFn, executeActionDirect as ExecuteActionDirectFn } from './agent-actions.js';
 import { isDestructiveAction, type TrustLevel } from './agent-approval.js';
-import { getActiveAgentToolPolicy } from './agent-tool-policy.js';
+import { getActiveAgentToolPolicy, stoppedAgentMessage } from './agent-tool-policy.js';
 import { logAuditEvent } from './audit.js';
 import { db } from './db.js';
 import {
@@ -99,6 +99,9 @@ export const EDIT_REFUSAL_COPY = {
   /** M8: an agent employee that can open the document but not edit it, with its own access. */
   agent_cannot_edit: 'You can only comment on this document',
 } as const;
+
+/** A stopped employee cannot queue a creation or a comment, even for human review. */
+export class DocumentWriteStopped extends Error {}
 
 /** An agent employee's edit_document call on Defty's chat path (fix round 2): its edits go through its own connection. */
 export const EMPLOYEE_EDIT_REFUSAL = 'This agent edits documents through its own connection, not on someone\'s behalf.';
@@ -553,7 +556,7 @@ export async function chatEditLandingInTx(tx: Tx, i: {
   trustCeiling?: TrustLevel | null;
   /** M8: the employee's work item still authorizes the edit (read in this transaction); false refuses as unprompted. */
   stillAuthorized?: ((tx: Tx) => Promise<boolean>) | null;
-}): Promise<ChatEditLanding> {
+}): Promise<ChatEditLanding | { landing: 'refuse'; reason: 'stopped'; error: string }> {
   if (recheckHookForTest) await recheckHookForTest(i.documentId);
   if (i.stillAuthorized && !(await i.stillAuthorized(tx))) return { landing: 'refuse', reason: 'unprompted' };
   if (i.agentUserId && !roleAtLeast(await documentRoleFor(i.agentUserId, i.orgId, i.documentId, tx), 'edit')) {
@@ -567,12 +570,14 @@ export async function chatEditLandingInTx(tx: Tx, i: {
   const [org] = await tx.select({ trust_level: orgs.trust_level }).from(orgs).where(eq(orgs.id, i.orgId)).limit(1);
   let trustLevel = lowerTrustLevel(org?.trust_level);
   if (i.agentEmployeeId) {
-    // M8 consult S-F3: the employee's health read now with its trust: a breaker tripped since the call
-    // started (the entry ceiling read it then) caps this landing at Conservative.
-    const [employee] = await tx.select({ trust_level: agentEmployees.trust_level, unhealthy: agentEmployees.unhealthy }).from(agentEmployees).where(and(
+    const [employee] = await tx.select({
+      trust_level: agentEmployees.trust_level, unhealthy: agentEmployees.unhealthy, reason: agentEmployees.unhealthy_reason,
+    }).from(agentEmployees).where(and(
       eq(agentEmployees.id, i.agentEmployeeId), eq(agentEmployees.org_id, i.orgId), eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false),
-    )).limit(1);
-    trustLevel = employee && employee.unhealthy !== true ? lowerTrustLevel(trustLevel, employee.trust_level) : 'conservative';
+    )).limit(1).for('share');
+    if (!employee) return { landing: 'refuse', reason: 'agent_cannot_edit' };
+    if (employee.unhealthy) return { landing: 'refuse', reason: 'stopped', error: stoppedAgentMessage(employee.reason) };
+    trustLevel = lowerTrustLevel(trustLevel, employee.trust_level);
   }
   if (i.trustCeiling) trustLevel = lowerTrustLevel(trustLevel, i.trustCeiling);
   return chatEditLanding({
@@ -654,7 +659,7 @@ export type EditPath = {
   agentEmployeeId: string | null;
   /** An employee's own user: it must open and edit the document itself, before and inside the write. */
   agentUserId: string | null;
-  /** Lowers every trust read (an employee's credential, or Conservative when it is unhealthy). */
+  /** Lowers every trust read (an employee's credential). */
   trustCeiling: TrustLevel | null;
   /** A stopped employee can only read a previous result. */
   replayOnly?: string;
@@ -1142,7 +1147,7 @@ async function decideAndRunEdit(i: EditCall, key: string | null, found: EditRequ
   });
 
   // Consult O-F2: inside the write too, a request that has ended writes nothing.
-  const recheck = async (tx: Tx): Promise<ChatEditLanding | { landing: 'refuse'; reason: 'cancelled' }> => (i.abortSignal?.aborted
+  const recheck = async (tx: Tx): Promise<Awaited<ReturnType<typeof chatEditLandingInTx>> | { landing: 'refuse'; reason: 'cancelled' }> => (i.abortSignal?.aborted
     ? { landing: 'refuse', reason: 'cancelled' }
     : chatEditLandingInTx(tx, {
       orgId: i.orgId, askerId: i.askerId, agentEmployeeId: path.agentEmployeeId, documentId: decision.call.documentId, params: i.input,

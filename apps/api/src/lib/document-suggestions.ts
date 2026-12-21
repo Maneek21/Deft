@@ -834,7 +834,7 @@ async function editingAgentUserId(orgId: string, agentEmployeeId: string | null)
 }
 
 /** Where a direct edit lands when it is decided again inside the write (M7's chatEditLandingInTx). */
-export type DirectEditLanding = { landing: 'direct' | 'suggest' | 'refuse'; reason: string };
+export type DirectEditLanding = { landing: 'direct' | 'suggest' | 'refuse'; reason: string; error?: string };
 
 /** The chat exception's direct edit, as the runner hands it to the executor (never stored). */
 export type DirectDocumentEdit = {
@@ -868,6 +868,7 @@ export const DIRECT_EDIT_CANCELLED = 'Cancelled: the request ended before this e
 /** The error a landing decided again inside the write gives when it refuses. */
 function recheckRefusal(landing: DirectEditLanding): string {
   if (landing.reason === 'cancelled') return DIRECT_EDIT_CANCELLED;
+  if (landing.reason === 'stopped' && landing.error) return landing.error;
   return landing.reason === 'unprompted' ? 'Nobody asked for this edit, so I can only comment' : 'You can only comment on this document';
 }
 

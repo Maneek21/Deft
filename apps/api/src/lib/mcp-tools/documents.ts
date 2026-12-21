@@ -13,7 +13,7 @@
 // person comments now, as themselves, with comment access or above; an
 // employee comments as its own user through its own grants, as a governed
 // write (comment_on_document through executeActionDirect: its trust decides
-// whether it waits for approval; it always waits while it is unhealthy).
+// whether it waits for approval). A stopped employee can only replay.
 // Both need an idempotency_key (fix round 1): one request is the caller, the
 // key, the document and the comment (commentRequestKey, stored on the
 // thread), and a retry answers with the first call's outcome by references.
@@ -54,7 +54,7 @@
 //   asker is the work item's requester (loadActionRequesterId); the asker's
 //   own words are its source message only; the employee and the asker both
 //   need edit; the trust is the lower of the workspace's, the employee's own
-//   and its credential's (Conservative while the employee is unhealthy).
+//   and its credential's. A stop refuses even a suggestion.
 //   The action records the work item (params.work_item_id, and its message
 //   or channel event), and the work item is checked again inside the write.
 //   M8 consult O-F1: a work item authorizes for 24 hours (a task assignment
@@ -66,12 +66,13 @@ import { createHash } from 'node:crypto';
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { agentActions, agentEmployees, messages } from '@deft/db/schema';
 import { db } from '../db.js';
+import { stoppedAgentMessage } from '../agent-tool-policy.js';
 import { ASKER_INACTIVE_ERROR, runDocumentReadTool, searchDocumentsForAgent } from '../agent-document-tools.js';
 import { readSheetRangeForAgent, visibleDocumentSummaryForAgent } from '../sheet-agent-tools.js';
 import { canHoldDocumentAccess } from '../document-access.js';
 import { jsonToMarkdown } from '@deft/doc-schema';
 import {
-  CREATE_DOCUMENT_ACTION, createDocumentFromParams, editLeavesContent, employeeEditPath, liveDocumentState, mcpDocumentEditRequestKey,
+  CREATE_DOCUMENT_ACTION, DocumentWriteStopped, createDocumentFromParams, editLeavesContent, employeeEditPath, liveDocumentState, mcpDocumentEditRequestKey,
   mcpSheetEditRequestKey, parseEditDocumentInput, parseWriteSheetCellsInput, personEditPath, runMcpDocumentEditCall, runMcpSheetEditCall,
   lowerTrustLevel, type DocumentEditOutcome, type EditPath,
 } from '../agent-document-write-tools.js';
@@ -163,11 +164,11 @@ function createParams(args: unknown): Record<string, unknown> {
 }
 
 /** An edit's outcome as the MCP answer: a suggestion names its action (only its asker reviews it). */
-async function editAnswer(orgId: string, outcome: DocumentEditOutcome): Promise<ToolResult> {
+async function editAnswer(orgId: string, outcome: DocumentEditOutcome, replayOnly = false): Promise<ToolResult> {
   if (outcome.failed) return failure(outcome.reply);
   const actionId = outcome.pending?.existingActionId;
   if (outcome.pending && !actionId) return failure({ error: 'The edit could not be queued', code: 'EDIT_FAILED' });
-  if (actionId && outcome.reply.reason !== 'already_suggested') await surfaceSuggestion(orgId, actionId);
+  if (actionId && !replayOnly) await surfaceSuggestion(orgId, actionId);
   return textResult({ ...outcome.reply, ...(actionId ? { action_id: actionId } : {}) });
 }
 
@@ -427,7 +428,7 @@ const invalidEdit = () => failure({
 // ---------------------------------------------------------------------------
 // Agent employees
 
-type EmployeeActor = { userId: string; unhealthy: boolean };
+type EmployeeActor = { userId: string; stopped?: string };
 
 /**
  * The calling employee's own user, when it may use document tools with
@@ -438,7 +439,7 @@ type EmployeeActor = { userId: string; unhealthy: boolean };
 async function employeeActor(ctx: ToolContext, scope: string): Promise<EmployeeActor | ToolResult> {
   if (!ctx.token_id) return errorResult('Document tools require a first-class employee MCP token');
   if (!(ctx.scopes ?? []).includes(scope)) return scopeError(scope);
-  const [employee] = await db.select({ user_id: agentEmployees.user_id, unhealthy: agentEmployees.unhealthy }).from(agentEmployees).where(and(
+  const [employee] = await db.select({ user_id: agentEmployees.user_id, unhealthy: agentEmployees.unhealthy, reason: agentEmployees.unhealthy_reason }).from(agentEmployees).where(and(
     eq(agentEmployees.id, ctx.employee_id), eq(agentEmployees.org_id, ctx.org_id), eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false),
   )).limit(1);
   if (!employee?.user_id) return errorResult('Agent employee is inactive or unavailable');
@@ -447,7 +448,7 @@ async function employeeActor(ctx: ToolContext, scope: string): Promise<EmployeeA
     eq(agentEmployees.is_deleted, false),
   )).limit(1);
   if (sibling) return failure({ error: SHARED_AGENT_ACCOUNT_COPY, code: 'SHARED_AGENT_ACCOUNT' });
-  return { userId: employee.user_id, unhealthy: employee.unhealthy === true };
+  return { userId: employee.user_id, stopped: ctx.replayOnly ?? (employee.unhealthy ? stoppedAgentMessage(employee.reason) : undefined) };
 }
 
 const isActor = (value: EmployeeActor | ToolResult): value is EmployeeActor => typeof (value as EmployeeActor).userId === 'string';
@@ -468,7 +469,7 @@ export const employeeDriveList = employeeRead('drive_list');
 /**
  * document_create for an employee: create_document as an ordinary governed
  * write as its own user (executeActionDirect: its own trust decides whether
- * it waits for approval; an unhealthy employee always waits). An
+ * it waits for approval). An
  * idempotency_key makes a retry answer the first call's action.
  */
 export async function employeeDocumentCreate(args: unknown, ctx: ToolContext): Promise<ToolResult> {
@@ -491,11 +492,16 @@ export async function employeeDocumentCreate(args: unknown, ctx: ToolContext): P
     )).limit(1);
     if (prior) return createReplay(prior);
   }
-  if (ctx.replayOnly) return errorResult(ctx.replayOnly);
-  const outcome = await executeActionDirect(CREATE_DOCUMENT_ACTION, params, ctx.org_id, actor.userId, null, 'quick', {
-    agentEmployeeId: ctx.employee_id, source: 'mcp', ...(requestKey ? { runtimeRequestKey: requestKey } : {}),
-    ...(actor.unhealthy ? { forceApproval: true } : {}),
-  });
+  if (actor.stopped) return errorResult(actor.stopped);
+  let outcome: Awaited<ReturnType<typeof executeActionDirect>>;
+  try {
+    outcome = await executeActionDirect(CREATE_DOCUMENT_ACTION, params, ctx.org_id, actor.userId, null, 'quick', {
+      agentEmployeeId: ctx.employee_id, source: 'mcp', ...(requestKey ? { runtimeRequestKey: requestKey } : {}),
+    });
+  } catch (error) {
+    if (error instanceof DocumentWriteStopped) return errorResult(error.message);
+    throw error;
+  }
   if (outcome.requiresApproval) {
     return textResult({ status: 'queued_for_approval', approval_id: outcome.actionId, message: 'The document will be created once a person approves it.' });
   }
@@ -523,13 +529,14 @@ export async function employeeDocumentComment(args: unknown, ctx: ToolContext): 
   if (!key) return failure({ error: INVALID_COMMENT_COPY, code: 'VALIDATION_ERROR' });
   const prior = await employeeCommentReplay(ctx.org_id, key);
   if (prior) return prior;
-  if (ctx.replayOnly) return errorResult(ctx.replayOnly);
+  if (actor.stopped) return errorResult(actor.stopped);
   let outcome: Awaited<ReturnType<typeof executeActionDirect>>;
   try {
     outcome = await executeActionDirect(COMMENT_ON_DOCUMENT_ACTION, params, ctx.org_id, actor.userId, null, 'quick', {
-      agentEmployeeId: ctx.employee_id, source: 'mcp', runtimeRequestKey: key, ...(actor.unhealthy ? { forceApproval: true } : {}),
+      agentEmployeeId: ctx.employee_id, source: 'mcp', runtimeRequestKey: key,
     });
   } catch (error) {
+    if (error instanceof DocumentWriteStopped) return errorResult(error.message);
     // A refusal is fixed text (no access, a missing block), made before any action is written.
     if (error instanceof CommentRefusal) return failure({ error: error.message, code: error.code });
     // Two calls of one request raced: the other one's thread and action answer this one.
@@ -661,13 +668,13 @@ export async function employeeDocumentEdit(args: unknown, ctx: ToolContext): Pro
   const item = await authorizingWorkItem(ctx, workItemId);
   // A completed, cancelled or unreadable work item authorizes nothing (consult change, binding).
   if (!item) return failure({ landing: 'refuse', reason: 'unprompted', error: UNPROMPTED_EDIT_COPY, code: 'WORK_ITEM_UNAVAILABLE' });
-  const ceiling: TrustLevel = actor.unhealthy ? 'conservative' : lowerTrustLevel(ctx.trust_level);
+  const ceiling: TrustLevel = lowerTrustLevel(ctx.trust_level);
   const path: EditPath = employeeEditPath({
     employeeId: ctx.employee_id, employeeUserId: actor.userId, trustCeiling: ceiling,
     workItem: { id: item.id, messageId: item.messageId, channelEventId: item.channelEventId },
     stillAuthorized: workItemStillAuthorizes(ctx, item),
   });
-  path.replayOnly = ctx.replayOnly;
+  path.replayOnly = actor.stopped;
   // M8 consult O-F2: an optional idempotency_key names the request too, so the same operations asked for
   // again under one work item (X, Y, then X) are a new edit. Without one, a request is the work item, the
   // document and the operations (that repeat then replays: a nit, bounded by the work item's 24 hours).
@@ -678,7 +685,7 @@ export async function employeeDocumentEdit(args: unknown, ctx: ToolContext): Pro
     orgId: ctx.org_id, askerId: item.askerId, input: args, askerMessageText: item.askerMessageText, key, path,
     executeDirect: executeActionDirect, executeExisting: executeAction,
   });
-  return editAnswer(ctx.org_id, outcome);
+  return editAnswer(ctx.org_id, outcome, Boolean(path.replayOnly));
 }
 
 /** sheet_write_cells for an employee: identical work_item_id, trust ceiling, and Undo/Suggest rules as document_edit. */
@@ -691,13 +698,13 @@ export async function employeeSheetWriteCells(args: unknown, ctx: ToolContext): 
   if (!workItemId) return failure({ landing: 'refuse', reason: 'unprompted', error: UNPROMPTED_EDIT_COPY, code: 'UNPROMPTED' });
   const item = await authorizingWorkItem(ctx, workItemId);
   if (!item) return failure({ landing: 'refuse', reason: 'unprompted', error: UNPROMPTED_EDIT_COPY, code: 'WORK_ITEM_UNAVAILABLE' });
-  const ceiling: TrustLevel = actor.unhealthy ? 'conservative' : lowerTrustLevel(ctx.trust_level);
+  const ceiling: TrustLevel = lowerTrustLevel(ctx.trust_level);
   const path: EditPath = employeeEditPath({
     employeeId: ctx.employee_id, employeeUserId: actor.userId, trustCeiling: ceiling,
     workItem: { id: item.id, messageId: item.messageId, channelEventId: item.channelEventId },
     stillAuthorized: workItemStillAuthorizes(ctx, item),
   });
-  path.replayOnly = ctx.replayOnly;
+  path.replayOnly = actor.stopped;
   const idempotencyKey = idempotencyKeyOf(args);
   const key = mcpSheetEditRequestKey(ctx.org_id, ['employee', ctx.employee_id, item.id, ...(idempotencyKey ? [`key:${idempotencyKey}`] : [])], args);
   if (!key) return invalidSheetEdit();
@@ -705,7 +712,7 @@ export async function employeeSheetWriteCells(args: unknown, ctx: ToolContext): 
     orgId: ctx.org_id, askerId: item.askerId, input: args, askerMessageText: item.askerMessageText, key, path,
     executeDirect: executeActionDirect, executeExisting: executeAction,
   });
-  return editAnswer(ctx.org_id, outcome);
+  return editAnswer(ctx.org_id, outcome, Boolean(path.replayOnly));
 }
 
 /** M8 consult O-F1 (c): what work_item_close answers for an id that isn't one of the calling employee's work items. */
