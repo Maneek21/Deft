@@ -82,7 +82,8 @@ export function describeAgentRuntimeRecovery(input: RecoveryInput): AgentRuntime
     detail: '',
     action: 'none',
   };
-  if (input.unhealthy) return {
+  // A viewer who cannot ask this agent may see a pause, but not its program's health.
+  if (input.unhealthy && !(own && input.viewerNote)) return {
     state: 'stopped',
     title: `${name} is stopped`,
     detail: input.isActive === false

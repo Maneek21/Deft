@@ -116,12 +116,19 @@ test('sign-in and installation come before offline, and missing program state st
 });
 
 test('a private answer hides activity and spending from someone who cannot ask', () => {
-  for (const facts of [{ pendingDeliveries: 2 }, { busy: true }, { dailyLimitReached: true }, { overBudget: true }, { connectionStatus: 'disconnected' }]) {
+  for (const facts of [
+    { pendingDeliveries: 2 }, { busy: true }, { unhealthy: true },
+    { dailyLimitReached: true }, { overBudget: true }, { connectionStatus: 'disconnected' },
+  ]) {
     const status = describeAgentRuntimeRecovery({ ...own, ...facts, viewerNote: 'It answers only Dana.' });
     assert.equal(status.state, 'restricted');
     assert.equal(status.detail, 'It answers only Dana.');
     assert.equal(status.title, 'Access to Casey');
   }
+  const paused = { ...own, isActive: false, viewerNote: 'It answers only Dana.' };
+  const pausedStatus = describeAgentRuntimeRecovery(paused);
+  assert.equal(pausedStatus.state, 'paused');
+  assert.deepEqual(describeAgentRuntimeRecovery({ ...paused, unhealthy: true }), pausedStatus);
 });
 
 test('a new key comes before old sign-in details, and a silent program needs starting again', () => {
