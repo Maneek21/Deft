@@ -3,22 +3,33 @@ import { wikiPages } from '@deft/db/schema';
 import { db } from '../db.js';
 import { resolveTaskIdentifier } from '../agent-actions.js';
 import { documentsVisibleToAudience, roomReadableByAudience, wikiPageVisibleToAudienceSql } from '../defty-audience.js';
+import { openDrivesForAgent } from '../agent-document-tools.js';
 import { drivesVisibleToAll } from '../document-audience.js';
 import { resolveAssigneeWithMatches } from '../resolve-assignee.js';
 import { agentNoteVisibleSql } from '../retrieve-context.js';
 import { canReadMessage, canReadTask } from './attachments.js';
-import { WRITE_TOOL_PLACES } from './room-reads.js';
+import { employeeMentionWriteError } from './native-mention-write-guard.js';
+import { roomLookupRefusal, WRITE_TOOL_PLACES } from './room-reads.js';
 import type { ToolContext } from './types.js';
 
 const id = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 const fields = (value: unknown) => value && typeof value === 'object' ? value as Record<string, unknown> : {};
+
+// An approval is another way to propose the same action. Use the canonical
+// action and normalized parameters here before examining a target or queueing.
+export async function roomToolRefusal(tool: string, args: Record<string, unknown>, ctx: ToolContext): Promise<string | null> {
+  if (!ctx.room) return null;
+  const refusal = roomLookupRefusal(tool, ctx.room);
+  if (refusal || !WRITE_TOOL_PLACES[tool] || WRITE_TOOL_PLACES[tool] === 'work') return refusal;
+  return await roomWriteRefusal(tool, args, ctx) ?? await employeeMentionWriteError(tool, args, ctx);
+}
 
 /** Check references before a write can disclose its target, create a DM or
  * queue a proposal. Resolved targets (e.g. default projects and work records)
  * are checked where the handler resolves them. */
 export async function roomWriteRefusal(tool: string, args: Record<string, unknown>, ctx: ToolContext): Promise<string | null> {
   const room = ctx.room;
-  if (!room || !WRITE_TOOL_PLACES[tool] || WRITE_TOOL_PLACES[tool] === 'work') return null;
+  if (!room) return null;
   const { audience } = room;
   const target = fields(args.target);
   const patch = fields(args.patch);
@@ -36,13 +47,16 @@ export async function roomWriteRefusal(tool: string, args: Record<string, unknow
     if (!page) return 'Page not found';
   }
 
+  if ((tool === 'task_update' || (tool === 'record_progress' && args.task_id)) && !(await canReadTask(id(args.task_id), ctx))) return 'Task not found';
   if (tool === 'task_create' || tool === 'task_update') {
     const subtasks = Array.isArray(args.subtasks) ? args.subtasks : [];
     for (const row of [args, patch, ...subtasks.map(fields)]) {
       const assignee = id(row.assignee_id) || id(row.assignee_name);
-      if (assignee && !(await resolveAssigneeWithMatches(assignee, ctx.org_id, { visibleTo: audience.askerId, audience })).ok) {
-        return 'Assignee not found or ambiguous';
-      }
+      if (!assignee) continue;
+      const resolved = await resolveAssigneeWithMatches(assignee, ctx.org_id, { visibleTo: audience.askerId, audience });
+      if (!resolved.ok) return resolved.ambiguous
+        ? `Who should I assign this to? ${resolved.matches.map(match => match.name).join(', ')}`
+        : 'Assignee not found';
     }
   }
   if (tool === 'module_record_task_link' || tool === 'module_record_task_unlink') {
@@ -55,13 +69,23 @@ export async function roomWriteRefusal(tool: string, args: Record<string, unknow
     if (docs.some(doc => !visible.has(doc))) return 'Document not found';
     if (tool === 'document_create') {
       const drive = id(args.drive_id);
-      if (!drive && !id(args.parent_document_id)) return 'Choose a drive everyone in this conversation can open.';
+      if (room.lookups !== 'all' && !drive && !id(args.parent_document_id)) {
+        const choices = (await openDrivesForAgent(audience.askerId, ctx.org_id, audience))
+          .filter(row => row.kind !== 'personal' && (row.role === 'edit' || row.role === 'full'));
+        if (choices.length === 0) return 'Give me edit access to a shared drive everyone in this conversation can open.';
+        if (choices.length !== 1) return `Choose a shared drive from ${choices.map(row => row.name).join(', ')}.`;
+        args.drive_id = choices[0]!.id;
+      }
       if (drive && !(await drivesVisibleToAll(ctx.org_id, [drive], [...audience.readerIds])).has(drive)) return 'Drive not found';
     }
   }
 
-  if (tool === 'send_message' && room.lookups === 'all') return null;
-  for (const space of [target.space_id, args.space_id, args.source_space_id, patch.space_id].map(id).filter(Boolean)) {
+  const sourceSpace = id(args.source_space_id);
+  if (sourceSpace && !(await roomReadableByAudience(audience, sourceSpace))) return 'Room not found';
+  // In an owner DM only destinations are free. Sources still need to be readable.
+  if (room.lookups === 'all' && ['document_send', 'message_post', 'send_message'].includes(tool)) return null;
+  // A message can go to a wider room when everyone here can read it. Approval still applies.
+  for (const space of [target.space_id, args.space_id, args.resolved_space_id, patch.space_id].map(id).filter(Boolean)) {
     if (!(await roomReadableByAudience(audience, space))) return 'Room not found';
   }
   const thread = id(target.thread_id ?? args.thread_id ?? args.parent_id);
@@ -69,7 +93,7 @@ export async function roomWriteRefusal(tool: string, args: Record<string, unknow
   const recipient = id(target.user_id ?? args.user_id);
   if (recipient && (tool === 'send_message' || tool === 'document_send')
     && (!audience.readerIds.length || audience.readerIds.some(reader => reader !== recipient && reader !== audience.askerId))) {
-    return 'Room not found';
+    return 'I can reply here or write to them from a direct message with my owner.';
   }
   return null;
 }

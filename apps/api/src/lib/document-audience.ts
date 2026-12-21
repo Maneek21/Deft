@@ -8,14 +8,9 @@
 // - The audience of a conversation is its readers as #629 works them out
 //   (defty-audience.ts deftyConversationAudience), the one source for every
 //   Defty read: its members; for a public room that is not archived, also
-//   every active member of the workspace who is not a human guest, and every
-//   agent whose employee is active (agents read public rooms over MCP); an
-//   agent counts while its employee is active. Defty's own user never counts,
-//   nor does a member who left or a system user. The asker counts. (Before
-//   the #629 merge this module counted only the chat's members who could hold
-//   document access; the readers above include all of them, so a document is
-//   now shown to fewer conversations, never more.) A reader who can't hold
-//   document access opens nothing, so everything that reader reads is held.
+//   every full workspace member. In open public rooms a full human member
+//   already counts for their connected agents. Private rooms and archived
+//   rooms count their active agents separately. Defty never counts.
 // - A conversation is shared when that audience has anyone but the asker. A
 //   DM with only the asker and Defty is private. No conversation (a run with
 //   no chat) is private: the answer goes back to the asker alone. A

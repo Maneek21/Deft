@@ -1119,6 +1119,7 @@ async function dispatchAction(
     actionName,
     params,
     ctx.employee_slug,
+    'stored',
   );
   if (!normalized.ok) {
     return {

@@ -47,10 +47,16 @@ type NormalizedApprovalAction =
 
 export function normalizeMcpApprovalAction(
   rawAction: string,
-  rawParams: Record<string, unknown>,
+  input: Record<string, unknown>,
   employeeSlug: string,
+  source: 'proposal' | 'stored' = 'proposal',
 ): NormalizedApprovalAction {
   const action = rawAction.trim();
+  // The send tool resolves a thread or DM before queueing. Generic proposals
+  // (including older ones marked requested_by_agent) never choose those fields.
+  const rawParams = source === 'stored' && !input.requested_by_agent
+    ? input
+    : Object.fromEntries(Object.entries(input).filter(([key]) => !key.startsWith('resolved_')));
 
   if (action === 'add_task_comment') {
     const taskId =

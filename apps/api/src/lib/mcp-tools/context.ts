@@ -41,7 +41,7 @@ import { personVisibleToAudienceSql, projectVisibleToAudienceSql, type DeftyAudi
 import { listTeamSummaries, teamAccessForEmployee } from './team-context.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
 import { audienceForRead, resolveChannelEventSpaceId } from './cited-message.js';
-import { ROOM_LOOKUP_REFUSAL } from './room-reads.js';
+import { ROOM_GUEST_REFUSAL } from './room-reads.js';
 import { readEmployeeModuleDiscovery } from '../module-discovery.js';
 import { loadEmployeeProjectAccess } from './employee-project-access.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-visibility.js';
@@ -393,14 +393,15 @@ async function filterCachedWikiSnippets(
   const visibleRows = await db
     .select({
       slug: wikiPages.slug,
-      space_id: guardedSpaceIdSql(employeeUserId, wikiPages.space_id, ctx.org_id),
-      origin_space_id: guardedSpaceIdSql(employeeUserId, wikiPages.origin_space_id, ctx.org_id),
+      space_id: guardedSpaceIdSql(employeeUserId, wikiPages.space_id, ctx.org_id, roomAudience),
+      origin_space_id: guardedSpaceIdSql(employeeUserId, wikiPages.origin_space_id, ctx.org_id, roomAudience),
       origin_message_id: guardedOriginMessageIdSql(
         employeeUserId,
         wikiPages.origin_message_id,
         wikiPages.origin_space_id,
         wikiPages.space_id,
         ctx.org_id,
+        roomAudience,
       ),
     })
     .from(wikiPages)
@@ -724,14 +725,15 @@ export async function platformContext(
             type: wikiPages.type,
             confidence: wikiPages.confidence,
             scope: wikiPages.scope,
-            space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.space_id, ctx.org_id),
-            origin_space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.origin_space_id, ctx.org_id),
+            space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.space_id, ctx.org_id, roomAudience),
+            origin_space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.origin_space_id, ctx.org_id, roomAudience),
             origin_message_id: guardedOriginMessageIdSql(
               projectAccess.userId,
               wikiPages.origin_message_id,
               wikiPages.origin_space_id,
               wikiPages.space_id,
               ctx.org_id,
+              roomAudience,
             ),
             created_via: wikiPages.created_via,
             matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, effectiveSpaceId),
@@ -827,14 +829,15 @@ export async function platformContext(
             type: wikiPages.type,
             confidence: wikiPages.confidence,
             scope: wikiPages.scope,
-            space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.space_id, ctx.org_id),
-            origin_space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.origin_space_id, ctx.org_id),
+            space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.space_id, ctx.org_id, roomAudience),
+            origin_space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.origin_space_id, ctx.org_id, roomAudience),
             origin_message_id: guardedOriginMessageIdSql(
               projectAccess.userId,
               wikiPages.origin_message_id,
               wikiPages.origin_space_id,
               wikiPages.space_id,
               ctx.org_id,
+              roomAudience,
             ),
             created_via: wikiPages.created_via,
             matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, effectiveSpaceId),
@@ -924,7 +927,7 @@ export async function platformContext(
 
     // A guest reads no app, not even its name (module-access-policy.ts).
     const moduleDiscovery = guestReads
-      ? { installed_modules: [], installed_apps: [], module_discovery: { status: 'unavailable' as const, message: ROOM_LOOKUP_REFUSAL } }
+      ? { installed_modules: [], installed_apps: [], module_discovery: { status: 'unavailable' as const, message: ROOM_GUEST_REFUSAL } }
       : await readEmployeeModuleDiscovery(ctx);
 
     const now = new Date();

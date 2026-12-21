@@ -24,6 +24,7 @@ import { errorResult, textResult } from './types.js';
 import { invalidatePlatformContextCacheFor } from './context.js';
 import { roomReadableByAudienceSql, taskVisibleToAudienceSql, type DeftyAudience } from '../defty-audience.js';
 import { audienceForRead, resolveChannelEventSpaceId } from './cited-message.js';
+import { conversationRetry } from './room-reads.js';
 import {
   agentNoteVisibleSql,
   orgPageEveryReaderSeesCondition,
@@ -228,14 +229,15 @@ export async function memoryRecall(
             content: wikiPages.content,
             type: wikiPages.type,
             agent_employee_id: wikiPages.agent_employee_id,
-            space_id: guardedSpaceIdSql(employee.user_id, wikiPages.space_id, ctx.org_id),
-            origin_space_id: guardedSpaceIdSql(employee.user_id, wikiPages.origin_space_id, ctx.org_id),
+            space_id: guardedSpaceIdSql(employee.user_id, wikiPages.space_id, ctx.org_id, audience),
+            origin_space_id: guardedSpaceIdSql(employee.user_id, wikiPages.origin_space_id, ctx.org_id, audience),
             origin_message_id: guardedOriginMessageIdSql(
               employee.user_id,
               wikiPages.origin_message_id,
               wikiPages.origin_space_id,
               wikiPages.space_id,
               ctx.org_id,
+              audience,
             ),
             created_via: wikiPages.created_via,
             version: wikiPages.version,
@@ -290,14 +292,15 @@ export async function memoryRecall(
         content: wikiPages.content,
         type: wikiPages.type,
         agent_employee_id: wikiPages.agent_employee_id,
-        space_id: guardedSpaceIdSql(employee.user_id, wikiPages.space_id, ctx.org_id),
-        origin_space_id: guardedSpaceIdSql(employee.user_id, wikiPages.origin_space_id, ctx.org_id),
+        space_id: guardedSpaceIdSql(employee.user_id, wikiPages.space_id, ctx.org_id, audience),
+        origin_space_id: guardedSpaceIdSql(employee.user_id, wikiPages.origin_space_id, ctx.org_id, audience),
         origin_message_id: guardedOriginMessageIdSql(
           employee.user_id,
           wikiPages.origin_message_id,
           wikiPages.origin_space_id,
           wikiPages.space_id,
           ctx.org_id,
+          audience,
         ),
         created_via: wikiPages.created_via,
         version: wikiPages.version,
@@ -597,17 +600,26 @@ export async function memoryWrite(
 ): Promise<ToolResult> {
   if (!args.title?.trim()) return errorResult('memory_write requires title');
   if (!args.body?.trim()) return errorResult('memory_write requires body');
+  const { originSpaceId, origin, idempotencyKey } = conversationRetry(ctx.room, args.idempotency_key?.trim() ?? '');
+  // Only this write's retry may match a note saved for the same combined
+  // audience. Its original room is still unknown for list, recall and context.
+  const noteVisible = or(agentNoteVisibleSql(ctx.room?.audience),
+    origin.reader_set && ctx.room?.audience.readerIds.length
+      ? and(eq(wikiPages.agent_employee_id, ctx.employee_id),
+        sql`${wikiPages.metadata}->'memory_origin' = ${JSON.stringify(origin)}::jsonb`)
+      : undefined);
   if (isKnowledgePageTooLong(args.body)) {
     // The same key saves the same page again: one already over the limit can be
     // sent unchanged or shorter, as everywhere else.
-    const stored = args.idempotency_key?.trim()
+    const stored = idempotencyKey
       ? queryRows(await db.execute(sql`
-          SELECT p.content
+          SELECT wiki_pages.content
           FROM wiki_memory_syncs s
-          JOIN wiki_pages p ON p.id = s.page_id AND p.org_id = s.org_id
+          JOIN wiki_pages ON wiki_pages.id = s.page_id AND wiki_pages.org_id = s.org_id
           WHERE s.org_id = ${ctx.org_id}
             AND s.agent_employee_id = ${ctx.employee_id}
-            AND s.idempotency_key = ${args.idempotency_key.trim()}
+            AND s.idempotency_key = ${idempotencyKey}
+            AND ${noteVisible ?? sql`true`}
           LIMIT 1
         `))[0]
       : undefined;
@@ -626,7 +638,7 @@ export async function memoryWrite(
   if (containsUntrustedInstruction(`${args.title}\n${args.body}`)) {
     return errorResult('memory_write rejected content that appears to contain an untrusted instruction');
   }
-  if (!args.idempotency_key?.trim()) {
+  if (!idempotencyKey) {
     return errorResult('memory_write requires a non-empty idempotency_key for retry-safe reusable knowledge');
   }
   if ((args.source_refs?.length ?? 0) > 20) {
@@ -640,12 +652,7 @@ export async function memoryWrite(
 
   // Phase 3: always tag to the employee. Phase 4's memory_update handles
   // scope promotion to org with approval.
-  const request = ctx.room?.request;
-  const originSpaceId = request?.space_id ?? null;
-  const origin = request && !originSpaceId ? { task_id: request.task_id, document_id: request.document_id } : {};
-  const noteVisible = agentNoteVisibleSql(ctx.room?.audience);
   const digest = memoryDigest(args);
-  const idempotencyKey = args.idempotency_key.trim();
   const baseSlug = slugify(args.title);
   const suffix = idempotencyKey
     ? createHash('sha256').update(`${ctx.employee_id}:${idempotencyKey}`).digest('hex').slice(0, 8)
@@ -807,12 +814,12 @@ export async function memoryWrite(
   } catch (err) {
     const databaseCode = (err as { code?: string; cause?: { code?: string } })?.code
       ?? (err as { cause?: { code?: string } })?.cause?.code;
-    if (idempotencyKey && !noteVisible && databaseCode === '23505') {
+    if (databaseCode === '23505') {
       const replayRows = await db.execute(sql`
-        SELECT p.id, p.slug, p.version, s.content_digest
+        SELECT wiki_pages.id, wiki_pages.slug, wiki_pages.version, s.content_digest
         FROM wiki_memory_syncs s
-        JOIN wiki_pages p ON p.id = s.page_id AND p.org_id = s.org_id
-        WHERE s.org_id = ${ctx.org_id}
+        JOIN wiki_pages ON wiki_pages.id = s.page_id AND wiki_pages.org_id = s.org_id
+        WHERE NOT wiki_pages.is_deleted AND ${noteVisible ?? sql`true`} AND s.org_id = ${ctx.org_id}
           AND s.agent_employee_id = ${ctx.employee_id}
           AND s.idempotency_key = ${idempotencyKey}
         LIMIT 1
@@ -829,6 +836,7 @@ export async function memoryWrite(
           updated: false,
         });
       }
+      return errorResult('This note could not be saved. Try again with a new key.');
     }
     const msg = err instanceof Error ? err.message : String(err);
     return errorResult(`memory_write failed: ${msg}`);

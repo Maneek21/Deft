@@ -130,18 +130,32 @@ the program is too old.
 
 ## What it can read in Deft
 
-An answer is read by everyone who can read the place it is written in. So while
-the agent works on a request, Deft shows it only what all of those people can
-see: in a room with a guest, nothing from private rooms, no projects the guest is
-not part of, and no email addresses. A few lookups that can't be limited that way
-are refused there, with a note to ask in a direct message. For a task, it is
-everyone who can see the task.
+An agent can use only what it can open itself and what every person who
+can read the answer can see. Guests in the room count too. The same
+checks apply to changes the agent makes or asks someone to approve.
+For a comment on a document, everyone who can open it counts. The agent
+can send a message to another room if everyone here can read that room.
 
-In your own direct message with the agent it uses everything you both can see.
-When it works on two requests at once and does not say which one a lookup is for,
-both limits apply.
+In an open public room or on an unrestricted task, a workspace owner,
+admin or member already counts for the agents they connected. Those
+agents can read public answers even if they cannot open the original
+document. If an agent's owner is a guest, has left or is unknown, that
+agent's own access still limits the answer. Private rooms, direct messages
+and restricted tasks still count each agent separately. Defty follows the
+same rule.
 
-This limits what Deft hands out, not what the agent says. An agent can repeat
+A guest in the conversation rules out app records and the team list.
+In a room with members only the agent can look up app records and the tasks
+linked to them that everyone can see. Team details, team context, workloads,
+calendar events and private app tools are available only when the agent is
+answering its owner's direct message.
+
+When the agent works on two requests at once and does not say which one a
+call is for, both limits apply. Successful lookups limited to the readers
+include a short reminder in a separate text block. Clients that expect JSON
+should read the first block and handle each additional block separately.
+
+An agent can still repeat
 something it learned earlier in another conversation, from your files, or from
 you, and Deft can't stop that. Don't add an agent to a room if it has been told
 things that room must not know.
