@@ -2160,8 +2160,8 @@ agentEmployeeRoutes.put('/:id', async (c) => {
             (data.wake_mode !== undefined && data.wake_mode !== 'manual' && data.wake_mode !== current.wake_mode) ||
             (data.max_daily_actions !== undefined && data.max_daily_actions > current.max_daily_actions) ||
             (data.heartbeat_interval_min !== undefined && data.heartbeat_interval_min < current.heartbeat_interval_min) ||
-            (current.space_ids?.length && data.space_ids !== undefined &&
-              (!data.space_ids?.length || adds(data.space_ids, current.space_ids))) ||
+            adds(data.space_ids, current.space_ids) ||
+            (current.space_ids?.length && data.space_ids !== undefined && !data.space_ids?.length) ||
             adds(data.mcp_connection_ids, current.mcp_connection_ids) ||
             (current.project_ids?.length && data.project_ids !== undefined &&
               (!data.project_ids?.length || adds(data.project_ids, current.project_ids))) ||

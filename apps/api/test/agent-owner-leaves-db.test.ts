@@ -739,6 +739,8 @@ test('a takeover is required to reset limits, clone, widen a key or change insta
     assert.equal(result.status, 409, `${method} ${url}`);
     assert.deepEqual(result.body, { error: 'Its owner has left. Take it over first.', code: 'OWNER_LEFT' });
   }
+  await db.execute(sql`UPDATE agent_employees SET space_ids = NULL WHERE id = ${agent.id}`);
+  assert.equal((await as(maya, 'PUT', path, { space_ids: [room] })).body.code, 'OWNER_LEFT');
   await ok(as(maya, 'PUT', keyPath, { rate_limit_per_minute: 5, rate_limit_per_day: 50, expires_at: '2089-01-01', permissions: ['read:tasks'] }));
   await ok(as(maya, 'PUT', keyPath, { is_active: false }));
   await ok(as(maya, 'PATCH', path, { heartbeat_cadence_minutes: 60 }));
