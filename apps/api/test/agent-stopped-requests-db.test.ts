@@ -413,8 +413,12 @@ test('4. Approved document edit (beforeWrite) and document comment reply re-chec
     ops: [{ op: 'replace', block_id: blockId, markdown: 'Changed after loss' }],
   });
   assert.equal(editRes.status, 200, editRes.text);
-  const editBody = JSON.parse(editRes.json!.content[0].text) as { landing: string; suggestion_id: string };
+  const editBody = JSON.parse(editRes.json!.content[0].text) as { landing: string };
   assert.equal(editBody.landing, 'suggest', editRes.text);
+  // The review id belongs to the asker's document, not the employee's tool response.
+  const suggestions = await rowsOf<{ id: string }>(sql`SELECT id FROM document_suggestions
+    WHERE org_id = ${ws.orgId} AND document_id = ${docId} AND asker_user_id = ${sam} AND status = 'pending'`);
+  assert.equal(suggestions.length, 1, 'Sam has one pending suggestion for this document');
 
   let hooked = 0;
   _setSuggestionApplyInWriteHookForTest(async () => {
@@ -424,12 +428,12 @@ test('4. Approved document edit (beforeWrite) and document comment reply re-chec
   });
 
   await assert.rejects(
-    applySuggestion({ orgId: ws.orgId, suggestionId: editBody.suggestion_id, userId: sam, blockIds: 'all' }),
+    applySuggestion({ orgId: ws.orgId, suggestionId: suggestions[0]!.id, userId: sam, blockIds: 'all' }),
     (err: any) => err?.status === 409,
   );
   _setSuggestionApplyInWriteHookForTest(null);
   assert.equal(hooked, 1, 'beforeWrite hook ran');
-  const [docAfter] = await rowsOf<{ content_json: any; revision: number }>(sql`SELECT content_json, revision FROM documents WHERE id = ${docId}`);
+  const [docAfter] = await rowsOf<{ content_json: any; revision: number }>(sql`SELECT content_json, revision::int AS revision FROM documents WHERE org_id = ${ws.orgId} AND id = ${docId}`);
   assert.equal(docAfter!.revision, 1, 'document revision must remain unchanged');
   assert.ok(JSON.stringify(docAfter!.content_json).includes('Keep this original'));
   assert.ok(!JSON.stringify(docAfter!.content_json).includes('Changed after loss'));

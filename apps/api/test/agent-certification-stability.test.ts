@@ -67,8 +67,8 @@ before(async () => {
           runtime_kind, certification_status, last_verified_at, last_mcp_call_at,
           is_byoa, is_active, created_by)
        VALUES ($1, $2, $3, 'Certification Runtime', $4, 'project_manager', 'test', 'standard',
-         'hermes', 'verified', now(), now(), true, true, $3)`,
-      [EMPLOYEE_ID, ORG_ID, SHADOW_USER_ID, EMPLOYEE_SLUG],
+         'hermes', 'verified', now(), now(), true, true, $5)`,
+      [EMPLOYEE_ID, ORG_ID, SHADOW_USER_ID, EMPLOYEE_SLUG, ADMIN_USER_ID],
     );
     await client.query(
       `INSERT INTO agent_employees

@@ -12,7 +12,7 @@
  *
  * Test names carry the brief's item ids (S1-a … S1-c).
  */
-import { test, before, after, mock } from 'node:test';
+import { test, before, after, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
@@ -242,6 +242,17 @@ function compatibilityQuery(workerId: string) {
   }).toString();
 }
 
+// A refused reply can leave a request in hand. Its room must not become the
+// audience of an unrelated MCP call in a later test.
+const claimedIds: string[] = [];
+afterEach(async () => {
+  if (!claimedIds.length) return;
+  await db.update(agentChannelEvents)
+    .set({ status: 'cancelled', completed_at: new Date(), claim_token: null, claim_owner: null, claimed_at: null, lease_expires_at: null })
+    .where(and(eq(agentChannelEvents.org_id, orgId), inArray(agentChannelEvents.id, claimedIds.splice(0)),
+      inArray(agentChannelEvents.status, ['pending', 'delivered', 'running', 'acknowledged'])));
+});
+
 /** Publish a fresh message event for the employee and claim it. */
 async function claimedMessageEvent(trust: Trust, opts: { spaceId?: string; threadId?: string | null } = {}) {
   const spaceId = opts.spaceId ?? publicSpaceId;
@@ -262,6 +273,7 @@ async function claimedMessageEvent(trust: Trust, opts: { spaceId?: string; threa
     payload: { message_id: source!.id, content: source!.content, reply_thread_id: threadId },
   });
   assert.ok(event, 'event published');
+  claimedIds.push(event.id);
   const workerId = `s1-worker-${randomUUID()}`;
   const res = await app.request(`/api/agent-channel/v1/events?limit=100&lease_ms=120000&${compatibilityQuery(workerId)}`, {
     headers: { authorization: `Bearer ${employees[trust].channelBearer}` },
@@ -378,14 +390,14 @@ for (const [path, post] of [
 // ─── S1-a: Agent Channel reply guard rails ────────────────────────────────
 
 for (const trust of TRUSTS) {
-  test(`S1-a: an unhealthy ${trust} employee's Agent Channel reply is refused with EMPLOYEE_UNHEALTHY`, async () => {
+  test(`S1-a: an unhealthy ${trust} employee's Agent Channel reply is refused with AGENT_UNHEALTHY`, async () => {
     const { event } = await claimedMessageEvent(trust);
     const content = `s1 channel unhealthy ${trust} ${randomUUID()}`;
     const before = await dailyCount(trust);
     const res = await withEmployee(trust, UNHEALTHY, HEALTHY, () => channelReply(trust, event, content));
-    assert.equal(res.status, 409, JSON.stringify(res.body));
-    assert.equal(res.body.code, 'EMPLOYEE_UNHEALTHY');
-    assert.match(res.body.error, STOPPED);
+    assert.equal(res.status, 403, JSON.stringify(res.body));
+    assert.equal(res.body.code, 'AGENT_UNHEALTHY');
+    assert.equal(res.body.error, `Deft stopped S1 ${trust} after repeated errors. An owner or admin can restart it on its Usage page.`);
     assert.equal((await messagesWithContent(content)).length, 0, 'nothing was posted');
     assert.equal(await dailyCount(trust), before, 'a refused reply does not consume a slot');
     const attempts = await db.select().from(agentChannelDeliveryAttempts)
@@ -459,9 +471,9 @@ test('S1-a: a deactivated or deleted employee cannot reply through the Agent Cha
   const { event } = await claimedMessageEvent('standard');
   const content = `s1 channel inactive ${randomUUID()}`;
   const paused = await withEmployee('standard', { is_active: false }, { is_active: true }, () => channelReply('standard', event, content));
-  assert.equal(paused.status, 403, JSON.stringify(paused.body));
+  assert.deepEqual([paused.status, paused.body.code], [403, 'AGENT_PAUSED'], JSON.stringify(paused.body));
   const deleted = await withEmployee('standard', { is_deleted: true }, { is_deleted: false }, () => channelReply('standard', event, content));
-  assert.equal(deleted.status, 403, JSON.stringify(deleted.body));
+  assert.deepEqual([deleted.status, deleted.body.code], [401, 'AGENT_REMOVED'], JSON.stringify(deleted.body));
   assert.equal((await messagesWithContent(content)).length, 0);
 });
 

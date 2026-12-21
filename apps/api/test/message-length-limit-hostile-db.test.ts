@@ -73,7 +73,8 @@ before(async () => {
 after(async () => {
   socketServer.close();
   try {
-    await db.delete(actionReceipts).where(eq(actionReceipts.employee_id, employeeId));
+    // A refusal can also leave a receipt for an action without an employee.
+    await db.delete(actionReceipts).where(eq(actionReceipts.org_id, orgId));
     await db.delete(agentActions).where(eq(agentActions.org_id, orgId));
     await db.delete(jobQueue).where(eq(jobQueue.org_id, orgId));
     await db.delete(notifications).where(eq(notifications.org_id, orgId));

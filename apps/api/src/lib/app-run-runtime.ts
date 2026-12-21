@@ -1,5 +1,5 @@
 import { AppRunAttemptRunner } from './app-run-attempt-runner.js';
-import { PostgresAppRunApprovalResolver, postgresAppRunApprovalAdapter } from './app-run-approval-adapter.js';
+import { PostgresAppRunApprovalResolver, postgresAppRunApprovalAdapter, postgresAppRunApprovalResolver } from './app-run-approval-adapter.js';
 import { PostgresAppRunAttentionProjector } from './app-run-attention.js';
 import { PostgresAppRunAuthorizer } from './app-run-authorization.js';
 import { AppRunError } from './app-run-errors.js';
@@ -154,6 +154,11 @@ async function createAppRunRuntime(): Promise<AppRunRuntime> {
     receiptReader,
     operations,
   });
+}
+
+/** Pending approvals still need to be closed after runs have been switched off. */
+export async function getAppRunApprovalResolver(): Promise<PostgresAppRunApprovalResolver> {
+  return APP_RUNS_ENABLED ? (await getAppRunRuntime()).approvalResolver : postgresAppRunApprovalResolver;
 }
 
 /** One process-wide composition root. The exact flag is checked again at the

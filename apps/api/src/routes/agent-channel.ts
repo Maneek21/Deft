@@ -321,6 +321,8 @@ function replyIdsOnly(stored: unknown): unknown {
 }
 
 function errorResponse(c: Context, status: 400 | 401 | 403 | 404 | 409 | 426 | 500, code: string, message: string) {
+  // A stop between authentication and the final write has the same wire code as a stop at authentication.
+  if (code === 'EMPLOYEE_UNHEALTHY') return c.json({ error: message, code: 'AGENT_UNHEALTHY' }, 403);
   return c.json({ error: message, code }, status);
 }
 
@@ -374,14 +376,18 @@ function channelCompatibility(c: Context): {
   return { adapterVersion, capabilities, adapterMode };
 }
 
-async function resolveChannelPrincipal(c: Context, callerSlug?: string | null): Promise<AgentChannelPrincipal | Response> {
+async function resolveChannelPrincipal(
+  c: Context,
+  callerSlug?: string | null,
+  onUnhealthy?: Parameters<typeof resolveAgentChannelBearer>[1],
+): Promise<AgentChannelPrincipal | Response> {
   const bearer = extractBearer(c.req.header('Authorization'));
   if (!bearer) {
     return errorResponse(c, 401, 'UNAUTHORIZED', 'Missing bearer token');
   }
 
   try {
-    const resolved = await resolveAgentChannelBearer(bearer);
+    const resolved = await resolveAgentChannelBearer(bearer, onUnhealthy);
     if (callerSlug && resolved.employee_slug !== callerSlug) {
       return errorResponse(c, 403, 'FORBIDDEN', `Declared caller_employee_slug "${callerSlug}" is not registered for this channel token`);
     }
@@ -1131,7 +1137,22 @@ agentChannelRoutes.post('/reply', async (c) => {
     return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
   }
 
-  const principal = await resolveChannelPrincipal(c, parsed.data.caller_employee_slug);
+  // A refused reply returns this delivery only. A newer worker keeps its claim.
+  const returnDelivery = (
+    tx: DbTransaction,
+    agent: Pick<AgentChannelPrincipal, 'org_id' | 'employee_id'>,
+    acceptedDelivery?: number,
+  ) => tx.update(agentChannelEvents).set({
+    status: 'pending', acked_at: null, claim_owner: null, claim_token: null, claimed_at: null, lease_expires_at: null,
+  }).where(and(eq(agentChannelEvents.id, parsed.data.event_id), eq(agentChannelEvents.org_id, agent.org_id),
+    eq(agentChannelEvents.agent_employee_id, agent.employee_id),
+    acceptedDelivery !== undefined
+      ? sql`status = 'acknowledged' AND claim_token IS NULL AND delivery_count = ${acceptedDelivery}`
+      : and(eq(agentChannelEvents.claim_token, parsed.data.claim_token!), sql`status IN ('delivered', 'running', 'acknowledged')`)));
+  const principal = await resolveChannelPrincipal(c, parsed.data.caller_employee_slug, async (agent) => {
+    if (!parsed.data.claim_token || (parsed.data.caller_employee_slug && parsed.data.caller_employee_slug !== agent.employee_slug)) return;
+    await db.transaction((tx) => returnDelivery(tx, agent));
+  });
   if (isResponse(principal)) return principal;
   replyResponseAuthority.set(c, principal);
   // A "Post messages only" employee posts through send_message only; it has
@@ -1784,13 +1805,7 @@ agentChannelRoutes.post('/reply', async (c) => {
   const effectiveThreadId = existingAttempt && autonomousReply && attemptCanReconcile(existingAttempt)
     ? executionThreadOf(attemptRequestOf(existingAttempt))
     : parentId;
-  // A refused reply returns this delivery only. A newer worker keeps its claim.
-  const releaseLease = (tx: DbTransaction) => tx.update(agentChannelEvents).set({
-    status: 'pending', acked_at: null, claim_owner: null, claim_token: null, claimed_at: null, lease_expires_at: null,
-  }).where(and(eq(agentChannelEvents.id, event.id), eq(agentChannelEvents.org_id, principal.org_id),
-    eq(agentChannelEvents.agent_employee_id, principal.employee_id),
-    autonomousReply ? sql`status = 'acknowledged' AND claim_token IS NULL AND delivery_count = ${event.delivery_count}`
-      : eq(agentChannelEvents.claim_token, parsed.data.claim_token!)));
+  const releaseLease = (tx: DbTransaction) => returnDelivery(tx, principal, autonomousReply ? event.delivery_count : undefined);
   if (chatReply && replyWillExecute) {
     if (!(await employeeCanAccessSpace(principal.employee_id, principal.org_id, event.space_id!))) {
       return errorResponse(c, 403, 'FORBIDDEN', 'This agent employee cannot post in the channel event space');

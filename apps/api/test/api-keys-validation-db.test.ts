@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { Hono } from 'hono';
 import { eq } from 'drizzle-orm';
-import { db, apiKeys, orgs, users } from '@deft/db';
+import { db, apiKeys, orgMembers, orgs, users } from '@deft/db';
 import { apiKeyRoutes } from '../src/routes/api-keys.js';
 
 // A malformed body to the API key routes is a 400 with the usual validation
@@ -12,8 +12,7 @@ import { apiKeyRoutes } from '../src/routes/api-keys.js';
 const orgId = crypto.randomUUID();
 const adminId = crypto.randomUUID();
 
-// Only the method handlers: the router's `use('*')` reads org_members, and
-// the handlers' own admin check reads the role set here.
+// Exercise the method handlers directly. Writes also check the live membership.
 function adminApp() {
   const app = new Hono();
   app.use('*', async (c, next) => {
@@ -30,10 +29,12 @@ function adminApp() {
 before(async () => {
   await db.insert(orgs).values({ id: orgId, name: 'api-key-validation', slug: `api-key-validation-${orgId.slice(0, 8)}` });
   await db.insert(users).values({ id: adminId, email: `api-key-validation-${adminId}@t.local`, name: 'Key Admin' });
+  await db.insert(orgMembers).values({ org_id: orgId, user_id: adminId, role: 'admin' });
 });
 
 after(async () => {
   await db.delete(apiKeys).where(eq(apiKeys.org_id, orgId));
+  await db.delete(orgMembers).where(eq(orgMembers.org_id, orgId));
   await db.delete(users).where(eq(users.id, adminId));
   await db.delete(orgs).where(eq(orgs.id, orgId));
 });

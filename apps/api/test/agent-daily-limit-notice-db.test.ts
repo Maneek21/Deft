@@ -439,7 +439,7 @@ for (const state of ['paused', 'stopped']) {
     await change(true);
     const refused = await answer(first, 'Not sent');
     await change(false);
-    assert.equal(refused.status, state === 'stopped' ? 409 : 403);
+    assert.deepEqual([refused.status, refused.body.code], [403, state === 'stopped' ? 'AGENT_UNHEALTHY' : 'AGENT_PAUSED']);
     const fresh = await claim(asked);
     assert.notEqual(fresh.claim_token, first.claim_token);
     assert.equal((await answer(first, 'Old reply')).status, 409);

@@ -487,7 +487,16 @@ test('H2-8: on the legacy /mcp route a posting-only key lists no tools and its c
 test('H2-9: no channel events reach a posting-only employee, including one queued before the switch, and /reply is refused', async () => {
   const { event: controlEvent } = await publishMessageEvent(docs);
   assert.ok(controlEvent, 'control event published');
-  assert.ok((await pollEvents(docs)).some((e) => e.id === controlEvent!.id), 'control receives its event');
+  const delivery = (await pollEvents(docs)).find((e) => e.id === controlEvent.id);
+  assert.ok(delivery, 'control receives its event');
+  // Finish the control request. While it is in hand, the public room's
+  // readers also limit where Docs Bot can write in the later settings test.
+  const done = await app.request('/api/agent-channel/v1/ack', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${docs.channelBearer}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ event_id: controlEvent.id, claim_token: delivery.claim_token, state: 'completed' }),
+  });
+  assert.equal(done.status, 200, await done.text());
 
   const { event: early } = await publishMessageEvent(build);
   assert.ok(early, 'event queued before the switch');
@@ -584,7 +593,9 @@ test('H2-11: only owners and admins save it; the PUT joins newly listed channels
     const joined = await db.select().from(spaceMembers).where(and(eq(spaceMembers.space_id, payroll), eq(spaceMembers.user_id, docs.userId)));
     assert.equal(joined.length, 1, 'joined the newly listed private channel');
     const content = tag('docs posting-only');
-    assert.equal((await call(docs, 'send_message', { target: { space_id: payroll }, content })).isError, false);
+    const sent = await call(docs, 'send_message', { target: { space_id: payroll }, content });
+    assert.equal(sent.isError, false, sent.text);
+    assert.equal((await postedIn(payroll, content)).length, 1);
 
     // Switching back removes the marker and keeps the list and memberships.
     const back = await adminApp(nadia).request(`/api/agent-employees/${docs.id}`, {

@@ -606,10 +606,9 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
   test('asked in a room about a project not everyone there can see: Defty says so and offers a direct message', async (t) => {
     if (!ready) { t.skip(unavailable); return; }
     const otherTitle = `Rename the direct message zqother${run}`;
-    // An agent reads every public room. This one may see only the other project,
-    // so that project's tasks are all a lookup in the room could bring back.
-    await q('UPDATE agent_employees SET project_ids = $2::text[] WHERE id = $1', [employee, [otherProject]]);
-    await q('INSERT INTO project_spaces (id, project_id, space_id) VALUES (gen_random_uuid()::text, $1, $2)', [otherProject, publicRoom]);
+    // Gus is a guest in this room. Link only the other project so it is the
+    // only one whose tasks a lookup here could bring back for everyone.
+    await q('UPDATE project_spaces SET project_id = $1 WHERE project_id = $2 AND space_id = $3', [otherProject, project, publicRoom]);
     await q(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, assignee_id, status, priority)
       VALUES (gen_random_uuid()::text, $1, $2, 1, $3, $4, $4, 'todo', 'p2')`, [org, otherProject, otherTitle, owner]);
     const refusal = 'I can only use what everyone here can see. For more, ask me in a direct message.';
@@ -641,9 +640,8 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
       assert.ok(alone.replies[0].content.includes(openTitle), alone.replies[0].content);
       assert.ok(!alone.replies[0].content.includes("I can only use what everyone here can see."), alone.replies[0].content);
     } finally {
-      await q('UPDATE agent_employees SET project_ids = $2::text[] WHERE id = $1', [employee, []]);
+      await q('UPDATE project_spaces SET project_id = $1 WHERE project_id = $2 AND space_id = $3', [project, otherProject, publicRoom]);
       await q('DELETE FROM tasks WHERE project_id = $1', [otherProject]);
-      await q('DELETE FROM project_spaces WHERE project_id = $1', [otherProject]);
     }
   });
 

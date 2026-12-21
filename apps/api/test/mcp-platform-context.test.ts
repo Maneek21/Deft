@@ -135,13 +135,13 @@ before(async () => {
     seededIds.push({ table: 'messages', id: msgId });
     triggeringMessageId = msgId;
 
-    // Employee-tagged wiki page matching the query term.
+    // Employee memory from this room is visible to everyone reading the answer.
     const empPageId = `mcp-ctx-emp-page-${Date.now()}`;
     await c.query(
       `INSERT INTO wiki_pages
          (id, org_id, type, scope, title, slug, summary, content, confidence,
-          agent_employee_id, is_deleted, created_at, updated_at)
-       VALUES ($1, $2, 'fact', 'user', $3, $4, $5, $6, 0.9, $7, false, NOW(), NOW())`,
+          agent_employee_id, origin_space_id, is_deleted, created_at, updated_at)
+       VALUES ($1, $2, 'fact', 'user', $3, $4, $5, $6, 0.9, $7, $8, false, NOW(), NOW())`,
       [
         empPageId,
         ORG_ID,
@@ -150,6 +150,7 @@ before(async () => {
         `Summary about ${QUERY_TERM} from employee memory.`,
         `The ${QUERY_TERM} fact is stored in employee scope.`,
         AGENT_EMPLOYEE_ID,
+        spaceId,
       ],
     );
     await c.query(
@@ -161,6 +162,19 @@ before(async () => {
       [empPageId],
     );
     seededIds.push({ table: 'wiki_pages', id: empPageId });
+
+    // Same owner, query and ranking, but no source the room's readers can open.
+    const privatePageId = empPageId + '-private';
+    await c.query(
+      `INSERT INTO wiki_pages
+         (id, org_id, type, scope, title, slug, summary, content, confidence,
+          agent_employee_id, is_deleted, created_at, updated_at, search_vector)
+       SELECT $2, org_id, type, scope, 'Private ' || title, slug || '-private', summary, content,
+              confidence, agent_employee_id, is_deleted, created_at, updated_at, search_vector
+       FROM wiki_pages WHERE id = $1 AND org_id = $3`,
+      [empPageId, privatePageId, ORG_ID],
+    );
+    seededIds.push({ table: 'wiki_pages', id: privatePageId });
 
     // Org-wide wiki page matching the query term.
     const orgPageId = `mcp-ctx-org-page-${Date.now()}`;
@@ -317,7 +331,7 @@ describe('platformContext', () => {
     }
   });
 
-  test('3. employee-tagged pages appear when employee_id matches', async () => {
+  test('3. employee-tagged pages from the current room appear for the matching employee', async () => {
     _clearPlatformContextCache();
     const result = await platformContext(
       {
@@ -331,8 +345,8 @@ describe('platformContext', () => {
 
     const parsed = JSON.parse(result.content[0].text) as Record<string, unknown>;
     const snippets = parsed.relevant_wiki_snippets as Array<Record<string, unknown>>;
-    const employeePage = snippets.find((s) => String(s.title).includes('Employee'));
-    assert.ok(employeePage !== undefined, 'Employee-tagged wiki page should appear in snippets');
+    assert.deepEqual(snippets.filter((s) => String(s.title).includes('Employee')).map((s) => s.title),
+      [`Employee ${QUERY_TERM} Fact`], 'only the memory with a readable source appears in snippets');
   });
 
   test('3b. context_packets separate company, channel, and employee memory', async () => {
@@ -375,6 +389,7 @@ describe('platformContext', () => {
     const companyItems = company.items as Array<Record<string, unknown>>;
     const channelItems = channel.items as Array<Record<string, unknown>>;
     const employeeItems = employee.items as Array<Record<string, unknown>>;
+    assert.ok(!JSON.stringify(packets).includes('Private Employee'), 'no packet contains the unbound memory');
 
     assert.ok(
       companyItems.some((item) => String(item.title).includes('Org')),

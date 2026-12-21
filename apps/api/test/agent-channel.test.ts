@@ -3741,7 +3741,7 @@ test('task and document channel replies refuse disabled, unhealthy and over-budg
         .where(eq(agentEmployees.id, employeeId));
       let claim = await claimUnifiedWorkLease({ orgId, employeeId, eventId: event.id, workerId: 'guard-test' });
       assert.ok(claim.ok);
-      for (const code of ['TOOL_DISABLED', 'EMPLOYEE_UNHEALTHY', 'DAILY_ACTION_LIMIT']) {
+      for (const code of ['TOOL_DISABLED', 'AGENT_UNHEALTHY', 'DAILY_ACTION_LIMIT']) {
         if (code === 'DAILY_ACTION_LIMIT') {
           await db.update(agentEmployees).set({ unhealthy: false }).where(eq(agentEmployees.id, employeeId));
           claim = await claimUnifiedWorkLease({ orgId, employeeId, eventId: event.id, workerId: 'after-restart' });
@@ -3749,13 +3749,20 @@ test('task and document channel replies refuse disabled, unhealthy and over-budg
         }
         const count = code === 'DAILY_ACTION_LIMIT' ? 1 : 0;
         await db.update(agentEmployees).set({ disabled_tools: code === 'TOOL_DISABLED' ? [tool] : [],
-          unhealthy: code === 'EMPLOYEE_UNHEALTHY', daily_action_count: count, max_daily_actions: 1 })
+          unhealthy: code === 'AGENT_UNHEALTHY', daily_action_count: count, max_daily_actions: 1 })
           .where(eq(agentEmployees.id, employeeId));
+        if (code === 'AGENT_UNHEALTHY') {
+          const stale = await authorityPost('reply', { event_id: event.id, claim_token: crypto.randomUUID(),
+            content: 'Old reply', idempotency_key: 'stale-' + event.id, outcome: 'completed' });
+          assert.equal(stale.status, 403);
+          const [held] = await db.select().from(agentChannelEvents).where(eq(agentChannelEvents.id, event.id));
+          assert.equal(held?.claim_token, claim.claimToken, 'a stale reply cannot release this delivery');
+        }
         const response = await authorityPost('reply', { event_id: event.id, claim_token: claim.claimToken,
           content: 'Refused reply', idempotency_key: 'refused-' + event.id, outcome: 'completed' });
         const body = await response.json() as any;
         assert.equal(body.code, code, JSON.stringify(body));
-        assert.equal(response.status, code === 'TOOL_DISABLED' ? 403 : 409);
+        assert.equal(response.status, code === 'DAILY_ACTION_LIMIT' ? 409 : 403);
         assert.equal((await db.select().from(agentChannelDeliveryAttempts)
           .where(eq(agentChannelDeliveryAttempts.event_id, event.id))).length, 0);
         assert.equal((await db.select().from(agentEmployees).where(eq(agentEmployees.id, employeeId)))[0]!.daily_action_count, count);

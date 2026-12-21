@@ -164,11 +164,11 @@ const SOURCE_TYPE_ACCESS: Partial<Record<AttentionSourceType,
 
 function approvalItemSql(userId: SQL, scope: ReviewGateScope): SQL {
   return sql`COALESCE((
-    SELECT ${currentRoleReviewableActionSql(userId, scope)}
-    FROM ${agentActions}
-    WHERE ${agentActions.id} = ${attentionItems.source_id}
-      AND ${agentActions.org_id} = ${attentionItems.org_id}
-  ), false)`;
+        SELECT ${currentRoleReviewableActionSql(userId, scope)}
+        FROM ${agentActions}
+        WHERE ${agentActions.id} = ${attentionItems.source_id}
+          AND ${agentActions.org_id} = ${attentionItems.org_id}
+      ), false)`;
 }
 
 /** Only a read on the same snapshot can supply the items their owners may review. */

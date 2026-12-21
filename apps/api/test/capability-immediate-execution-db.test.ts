@@ -132,6 +132,7 @@ after(async () => {
   await client.query('DELETE FROM mcp_tool_overrides WHERE mcp_connection_id = $1', [CONNECTION_ID]);
   await client.query('DELETE FROM agent_employees WHERE id = $1', [EMPLOYEE_ID]);
   await client.query('DELETE FROM mcp_connections WHERE id = $1', [CONNECTION_ID]);
+  await client.query('DELETE FROM notifications WHERE org_id = $1', [ORG_ID]);
   await client.query('DELETE FROM org_members WHERE org_id = $1', [ORG_ID]);
   await client.query('DELETE FROM users WHERE id = ANY($1::text[])', [[USER_ID, APPROVER_USER_ID]]);
   await client.query('DELETE FROM orgs WHERE id = $1', [ORG_ID]);

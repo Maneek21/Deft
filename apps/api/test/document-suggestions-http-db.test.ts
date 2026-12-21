@@ -504,8 +504,19 @@ test('G2: a guest asker reviews only the current document: a block changed or de
   assert.equal((shown.get(d.c) as { conflict: boolean }).conflict, true);
   assert.ok(!text(review.body).includes('Gamma"'), 'the deleted text is nowhere in the answer');
 
-  // Settled, the proposal is history too: the guest sees only the document as it is.
+  // A guest can inspect the current blocks but cannot decide, even with edit access.
+  const denied = { status: 403, body: { code: 'FORBIDDEN', error: 'You can no longer act on this suggestion' } };
+  assert.deepEqual(await call(guest, 'POST', applyPath(d, s), { block_ids: [d.b], revision: await revision(d.id) }), denied);
+  assert.deepEqual(await call(guest, 'POST', rejectPath(d, s)), denied);
+  assert.equal((await suggestion(s.suggestionId)).status, 'pending');
+  assert.equal((await action(s.actionId)).approval_status, 'pending');
+
+  // Let the asker decide as a member, then verify that losing the role hides the history again.
+  const setRole = (role: 'guest' | 'member') => fx!.client.query(
+    'UPDATE org_members SET role = $3 WHERE org_id = $1 AND user_id = $2', [fx!.orgId, guest, role]);
+  await setRole('member');
   assert.deepEqual(await call(guest, 'POST', rejectPath(d, s)), { status: 200, body: { status: 'rejected' } });
+  await setRole('guest');
   const settled = await call(guest, 'GET', reviewPath(d, s));
   assert.equal(settled.status, 200);
   assert.ok(!text(settled.body.suggestion.blocks).includes('tightened'), 'no proposed text once settled');
