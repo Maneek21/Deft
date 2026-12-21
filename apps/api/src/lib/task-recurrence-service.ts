@@ -1,9 +1,6 @@
-import { randomUUID } from 'node:crypto';
 import { and, desc, eq, lt, or, sql } from 'drizzle-orm';
 import { taskAssignees, taskLabels, taskWatchers, tasks } from '@deft/db/schema';
 import { db } from './db.js';
-import { dispatchAgentEmployeeTask } from './dispatch-agent-task.js';
-import { withTaskAssignmentRevision } from './task-assignment-revision.js';
 import { computeNextRecurrenceDate } from './task-recurrence.js';
 import { reserveNextTaskNumber } from './task-numbering.js';
 import { taskRestrictionMetadata, visibleTaskSql } from './task-visibility.js';
@@ -54,6 +51,9 @@ export type SpawnNextRecurringTaskResult = {
  * Shared recurring-task generator used across REST, MCP (human + employee),
  * reviewed agent writes, and bulk updates so closing a recurring task creates
  * exactly one next occurrence regardless of which surface closed it.
+ *
+ * An agent assigned to it is not told: told now, it would start work that is
+ * due later, and one that closes its own task would run through the series.
  */
 export async function spawnNextRecurringTaskIfNeeded(
   params: SpawnNextRecurringTaskParams,
@@ -65,9 +65,8 @@ export async function spawnNextRecurringTaskIfNeeded(
   const taskId = params.task.id;
   // A restricted task's next occurrence is hidden from the same people.
   const restriction = await restrictionForCopy(params.task);
-  const assignmentRevisionId = randomUUID();
 
-  const next = await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     // The updated task, locked: closing it twice at once, or closing it,
     // reopening it and closing it again, makes one next occurrence. Never
     // generate a next occurrence from a soft-deleted source task.
@@ -76,7 +75,9 @@ export async function spawnNextRecurringTaskIfNeeded(
       .from(tasks)
       .where(and(eq(tasks.id, taskId), eq(tasks.is_deleted, false)))
       .for('no key update');
-    if (!recurringTask || recurringTask.is_deleted || !recurringTask.recurrence) return null;
+    if (!recurringTask || recurringTask.is_deleted || !recurringTask.recurrence) {
+      return { created: false, nextTaskId: null };
+    }
 
     const seriesId = recurringTask.recurrence_source_id || recurringTask.id;
     const series = and(
@@ -89,7 +90,7 @@ export async function spawnNextRecurringTaskIfNeeded(
     const [later] = await tx.select({ id: tasks.id }).from(tasks)
       .where(and(series, sql`${tasks.created_at} > ${madeAt}`, eq(tasks.is_deleted, false)))
       .limit(1);
-    if (later) return null;
+    if (later) return { created: false, nextTaskId: null };
 
     const baseDue = recurringTask.due_date || new Date();
     const [previous] = await tx.select({ due_date: tasks.due_date }).from(tasks)
@@ -118,7 +119,7 @@ export async function spawnNextRecurringTaskIfNeeded(
       recurrence: recurringTask.recurrence,
       recurrence_source_id: seriesId,
       created_by: params.actorUserId,
-      metadata: recurringTask.assignee_id ? withTaskAssignmentRevision(restriction, assignmentRevisionId) : restriction,
+      metadata: restriction,
     }).returning({ id: tasks.id });
 
     if (clone) {
@@ -130,25 +131,9 @@ export async function spawnNextRecurringTaskIfNeeded(
           .values(sourceLabels.map((l) => ({ task_id: clone.id, label_id: l.label_id })))
           .onConflictDoNothing();
       }
-      return { id: clone.id, orgId: recurringTask.org_id, assigneeId: recurringTask.assignee_id };
+      return { created: true, nextTaskId: clone.id };
     }
 
-    return null;
+    return { created: false, nextTaskId: null };
   });
-  if (!next) return { created: false, nextTaskId: null };
-
-  // The next task is a new assignment, so its agent hears about it as about any
-  // other. Not when the agent closed this one itself: it would start the next at
-  // once, close it, and run through the whole series.
-  if (next.assigneeId && next.assigneeId !== params.actorUserId) {
-    await dispatchAgentEmployeeTask({
-      taskId: next.id,
-      orgId: next.orgId,
-      assigneeUserId: next.assigneeId,
-      assignedBy: params.actorUserId,
-      assignmentRevisionId,
-      persistedRevision: true,
-    });
-  }
-  return { created: true, nextTaskId: next.id };
 }

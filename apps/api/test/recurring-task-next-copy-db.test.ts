@@ -13,7 +13,6 @@ import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
 import { spawnNextRecurringTaskIfNeeded } from '../src/lib/task-recurrence-service.js';
 import { taskRoutes } from '../src/routes/tasks.js';
-import { handleAgentEmployeeTask } from '../src/workers/handlers/agent-employee-task.js';
 
 const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
 const org = randomUUID(), owner = randomUUID(), project = randomUUID(), label = randomUUID();
@@ -173,23 +172,19 @@ test('closing a task twice at the same moment makes one next copy', async () => 
 /** The jobs that tell an agent about a task, as the worker reads them. */
 const handoffs = async (taskId: string) => (await c.query(
   `SELECT data FROM job_queue WHERE name='agent-employee-task' AND data->>'taskId'=$1`, [taskId],
-)).rows.map((row) => row.data as { taskId: string; employeeId: string; assignedBy: string });
+)).rows.length;
 
-test('an agent that has a repeating task hears about the next one, once', async () => {
+test('an agent does not start the next repeating task early when a person closes this one', async () => {
   const source = await repeating('2027-01-05', 'weekly');
   await c.query('UPDATE tasks SET assignee_id=$2 WHERE id=$1', [source, agent]);
   await patch(source, { status: 'done' });
   await patch(source, { status: 'in_progress' });
   await patch(source, { status: 'done' });
-  const [next] = await copies(source);
-  const jobs = await handoffs(next!.id);
-  assert.equal(jobs.length, 1);
-  assert.deepEqual([jobs[0]!.employeeId, jobs[0]!.assignedBy], [employee, owner], 'from the person who closed the last one');
-  assert.equal((await handoffs(source)).length, 0, 'the closed task is not handed over again');
-
-  for (let run = 0; run < 2; run += 1) await handleAgentEmployeeTask({ data: jobs[0] } as never);
-  const { rows } = await c.query('SELECT source_id, payload FROM agent_channel_events WHERE org_id=$1 AND kind=\'task.assigned\'', [org]);
-  assert.deepEqual(rows.map((row) => [row.source_id, row.payload.recurrence_source_id]), [[next!.id, source]]);
+  const made = await copies(source);
+  assert.deepEqual(made.map((row) => row.due), ['2027-01-12']);
+  const { rows: [next] } = await c.query('SELECT assignee_id FROM tasks WHERE id=$1', [made[0]!.id]);
+  assert.equal(next.assignee_id, agent, 'it is still the agent\'s task');
+  assert.equal(await handoffs(made[0]!.id), 0);
 });
 
 test('an agent that closes its own repeating task does not start the next one at once', async () => {
@@ -199,7 +194,7 @@ test('an agent that closes its own repeating task does not start the next one at
   await c.query(`UPDATE agent_employees SET heartbeat_overrides='{"access_policy":{"preset":"workspace"}}' WHERE id=$1`, [employee]);
   const made = await spawnNextRecurringTaskIfNeeded({ task, nextStatus: 'done', actorUserId: agent });
   assert.equal(made.created, true);
-  assert.equal((await handoffs(made.nextTaskId!)).length, 0);
+  assert.equal(await handoffs(made.nextTaskId!), 0);
 });
 
 test('when the next copy was deleted, closing the task again makes a new one', async () => {
