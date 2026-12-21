@@ -147,8 +147,12 @@ test('sent, being worked on, gone with the answer: one line, changed in place on
 
   const claimed = (await poll()).find((event) => event.id === eventId)!;
   assert.deepEqual(await lines(), [WORKING]);
+  await db.insert(messages).values({
+    id: randomUUID(), org_id: org, space_id: room, user_id: defty, content: 'Another delivery notice',
+    parent_id: root, metadata: { kind: 'system_note' } as never,
+  });
   await answer(claimed, 'Mango, Papaya, Fig');
-  assert.deepEqual(await lines(), []);
+  assert.deepEqual(await lines(), ['Another delivery notice']);
   assert.deepEqual(lineEvents(), ['message:new', 'message:edited', 'message:deleted']);
   assert.equal(live.findLast(({ event }) => event === 'thread:updated')?.row.reply_count, 2, 'the question and the answer');
 });

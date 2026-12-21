@@ -6,6 +6,7 @@
  * gone once the agent has answered. It is Deft's own notice, under Defty's name
  * (thread-turns.ts), changed in place with the events every message has.
  */
+import { isConversationMessageSql } from './thread-turns.js';
 import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelEvents, messages, users } from '@deft/db/schema';
 import { acceptedAutonomousEventSql } from './agent-work-lease.js';
@@ -161,7 +162,7 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
       const [replies] = await db.select({
         reply_count: sql<number>`count(*)::int`,
         latest_reply_at: sql<string | null>`to_char(max(${messages.created_at}), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
-      }).from(messages).where(and(eq(messages.parent_id, parent_id), eq(messages.is_deleted, false)));
+      }).from(messages).where(and(eq(messages.parent_id, parent_id), eq(messages.is_deleted, false), isConversationMessageSql(messages.metadata)));
       room?.emit('thread:updated', { parent_id, ...replies });
     }
   } else if (change) {

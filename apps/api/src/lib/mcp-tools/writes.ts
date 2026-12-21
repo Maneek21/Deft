@@ -1,3 +1,4 @@
+import { isConversationMessageSql } from '../thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../agent-message-run-details.js';
 /**
  * Phase 4 — task_create, task_update, message_post MCP tools.
@@ -1525,7 +1526,7 @@ export async function executeSendMessage(opts: {
               latest: sql<string>`to_char(max(${messages.created_at}), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
             })
             .from(messages)
-            .where(and(eq(messages.parent_id, parentId), eq(messages.is_deleted, false)));
+            .where(and(eq(messages.parent_id, parentId), eq(messages.is_deleted, false), isConversationMessageSql(messages.metadata)));
           io.to(`space:${spaceId}`).emit('thread:updated', {
             parent_id: parentId,
             reply_count: replyStats?.count ?? 1,

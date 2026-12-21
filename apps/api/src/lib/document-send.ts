@@ -1,3 +1,4 @@
+import { isConversationMessageSql } from './thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js';
 import { createHash } from 'node:crypto';
 import { extname } from 'node:path';
@@ -660,7 +661,7 @@ export async function executeDocumentSend(params: {
           const [stats] = await db.select({
             count: sql<number>`count(*)::int`,
             latest: sql<string>`to_char(max(${messages.created_at}), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
-          }).from(messages).where(and(eq(messages.parent_id, result.parent_id), eq(messages.is_deleted, false)));
+          }).from(messages).where(and(eq(messages.parent_id, result.parent_id), eq(messages.is_deleted, false), isConversationMessageSql(messages.metadata)));
           io.to(`space:${result.space_id}`).emit('thread:updated', {
             parent_id: result.parent_id,
             reply_count: stats?.count ?? 1,
