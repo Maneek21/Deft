@@ -27,6 +27,7 @@ import {
   type TrustViewPatch,
 } from '@/components/trust-level-control';
 import { useAuth } from '@/lib/auth-context';
+import { useChatContext } from '@/lib/chat-context';
 import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { EmployeeTrustActions } from './employee-trust-actions';
 import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
@@ -113,6 +114,7 @@ function formatRelative(iso: string | null | undefined): string {
 export default function AgentSettingsPage() {
   const [actions, setActions] = useState<Action[]>([]);
   const { user } = useAuth();
+  const { refreshOrgMembers } = useChatContext();
   const canEditTrust = canEditTrustLevel(user?.role);
   // null = not yet confirmed by the server (loading or failed load).
   const [trustLevel, setTrustLevel] = useState<TrustLevel | null>(null);
@@ -172,6 +174,7 @@ export default function AgentSettingsPage() {
         throw new Error(err.error ?? `HTTP ${res.status}`);
       }
       await res.json();
+      refreshOrgMembers?.();
       // Refetch list so the new row appears
       const listRes = await api.get('/api/agent-employees');
       if (listRes.ok) setEmployees(await listRes.json());
@@ -182,7 +185,7 @@ export default function AgentSettingsPage() {
       setRowActionBusy(null);
       setRowMenuOpen(null);
     }
-  }, []);
+  }, [refreshOrgMembers]);
 
   const [drawerEmp, setDrawerEmp] = useState<Employee | null>(null);
   const [drawerTurns, setDrawerTurns] = useState<Turn[]>([]);
@@ -342,10 +345,11 @@ export default function AgentSettingsPage() {
       const body = await res.json().catch(() => ({} as any));
       throw new Error(body.error || 'Failed to delete employee');
     }
+    refreshOrgMembers?.();
     setEmployees((prev) => prev.filter((e) => e.id !== drawerEmp.id));
     flash('info', `${drawerEmp.name} deleted`);
     setDrawerEmp(null);
-  }, [drawerEmp, flash]);
+  }, [drawerEmp, flash, refreshOrgMembers]);
 
   const labels: Record<string, string> = {
     create_task: 'Create task',

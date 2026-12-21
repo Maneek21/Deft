@@ -24,11 +24,16 @@ const ENTRY = `import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { SWRConfig } from 'swr';
 import { setActiveSessionCacheScope } from '@/lib/session-cache';
+import { useChatContext } from '@/lib/chat-context';
 import AppLayout from ${JSON.stringify(path.join(web, 'src/app/(app)/layout.tsx'))};
 import Home from ${JSON.stringify(path.join(web, 'src/app/(app)/dashboard/page.tsx'))};
 setActiveSessionCacheScope('mounted-session');
 localStorage.setItem('deft-access-token', 'mounted-test-token');
-createRoot(document.getElementById('root')).render(createElement(SWRConfig, { value: { dedupingInterval: 0 } }, createElement(AppLayout, null, createElement(Home))));`;
+function Page() {
+  window.chat = useChatContext();
+  return createElement(Home);
+}
+createRoot(document.getElementById('root')).render(createElement(SWRConfig, { value: { dedupingInterval: 0 } }, createElement(AppLayout, null, createElement(Page))));`;
 
 const task = (n: number) => ({ id: `task-${n}`, title: `Write the notes for week ${n}`, status: 'todo', priority: 'p2', project_prefix: 'DEF', project_name: 'Deft', number: n, due_date: null });
 const HOME = {
@@ -114,6 +119,20 @@ async function open(t: any, width: number, height: number, { saved = '', down = 
   await page.getByText(ready).first().waitFor();
   return { page, errors };
 }
+test('chat learns about a newly connected agent, a changed alias and removal without a reload', async t => {
+  const owner = { id: 'u-priya', kind: 'human', name: 'Priya', role: 'owner' };
+  const agent = { id: 'agent', kind: 'agent', name: 'Coding Buddy', agent_slug: 'claude' };
+  const { page, errors } = await open(t, 1190, 820, { answers: { '/api/members': [owner] } });
+  await page.waitForFunction(() => (window as any).chat.orgMembers.length === 1);
+  for (const members of [[owner, agent], [owner, { ...agent, agent_slug: 'helper', agent_handle_aliases: ['codex'] }], [owner]]) {
+    await page.evaluate((rows: unknown[]) => {
+      (window as any).__deftHome['/api/members'] = rows;
+      (window as any).chat.refreshOrgMembers();
+    }, members);
+    await page.waitForFunction((rows: unknown[]) => JSON.stringify((window as any).chat.orgMembers) === JSON.stringify(rows), members);
+  }
+  assert.deepEqual(errors, []);
+});
 const box = async (locator: any) => { const b = await locator.boundingBox(); assert.ok(b, 'it is on screen'); return b as { x: number; y: number; width: number; height: number }; };
 const near = (actual: number, wanted: number, what: string) => assert.ok(Math.abs(actual - wanted) <= 2, `${what}: ${actual}, wanted ${wanted}`);
 const card = (page: any, title: string) => page.locator('.widget-shell').filter({ has: page.getByRole('heading', { name: title, exact: true }) });

@@ -1,4 +1,6 @@
 import type { ToastInput } from '@/components/toast';
+import { api } from './api';
+import { getActiveSessionCacheScope } from './session-cache';
 import { findUnboundAiHandle, type MentionIdentity } from './mention-suggestions';
 
 /**
@@ -31,8 +33,8 @@ export function agentsNotInRoom(answer: unknown): AgentNotInRoom[] {
 const ADD_AGENT_EVENT = 'deft-add-agent-to-room';
 
 /** Tells the sender about those agents; "Add to room" opens the room's own question about adding an agent. */
-export function sayAgentsNotInRoom(answer: unknown, spaceId: string, toast: (toast: ToastInput) => void,
-  sent?: { text: string; members: readonly MentionIdentity[] }): void {
+export async function sayAgentsNotInRoom(answer: unknown, spaceId: string, toast: (toast: ToastInput) => void,
+  sent?: { text: string; members: readonly MentionIdentity[] }): Promise<void> {
   const absent = agentsNotInRoom(answer);
   for (const agent of absent) {
     toast({
@@ -46,6 +48,17 @@ export function sayAgentsNotInRoom(answer: unknown, spaceId: string, toast: (toa
   for (const [, name] of sent.text.toLowerCase().matchAll(/(?:^|\s)@([\w-]+)(?=$|\s|[,!?:;]|\.(?=$|\s))/g)) {
     const handle = findUnboundAiHandle(name, sent.members);
     if (handle && handle === name) {
+      // The sender may have just connected this agent, or another admin may have done so.
+      // Only a fresh answer for this session can confirm the name is still unbound.
+      const scope = getActiveSessionCacheScope();
+      if (!scope) return;
+      try {
+        const response = await api.get('/api/members');
+        if (!response.ok) return;
+        const members = await response.json();
+        if (!Array.isArray(members) || !members.length || scope !== getActiveSessionCacheScope()
+          || !findUnboundAiHandle(handle, members)) return;
+      } catch { return; }
       toast({ message: `@${handle} isn't connected, so it won't reply.`, tone: 'error' });
       break;
     }

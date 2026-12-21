@@ -4,6 +4,7 @@ import { useCallback, useState, useMemo, type ReactNode } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { useChatContext } from '@/lib/chat-context';
 import { useAgentListPoll } from '@/hooks/use-agent-status-poll';
 import { runtimeLabel } from '@/lib/agent-runtime-catalog';
 import type { LucideIcon } from 'lucide-react';
@@ -152,6 +153,7 @@ function listAdvice(emp: AgentEmployee, canOpen: boolean, detail: string) {
 
 export default function AgentEmployeesPage() {
   const { user } = useAuth();
+  const { refreshOrgMembers } = useChatContext();
   const canOpenDeveloper = user?.role === 'owner' || user?.role === 'admin';
   const [employees, setEmployees] = useState<AgentEmployee[]>([]);
   const [loading, setLoading] = useState(true);
@@ -201,6 +203,7 @@ export default function AgentEmployeesPage() {
         : `/api/agent-employees/${emp.id}/resume`;
       const res = await api.post(endpoint);
       if (!res.ok) throw new Error(`Could not ${emp.is_active ? 'pause' : 'resume'} ${emp.name} (${res.status})`);
+      refreshOrgMembers?.();
       if (emp.program_status) await fetchEmployees();
       else setEmployees((prev) => prev.map((e) => (e.id === emp.id ? { ...e, is_active: !e.is_active } : e)));
     } catch (err) {
@@ -215,6 +218,7 @@ export default function AgentEmployeesPage() {
     try {
       const res = await api.delete(`/api/agent-employees/${id}`);
       if (!res.ok) throw new Error(`Could not delete the agent (${res.status})`);
+      refreshOrgMembers?.();
       setEmployees((prev) => prev.filter((e) => e.id !== id));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not delete the agent.');

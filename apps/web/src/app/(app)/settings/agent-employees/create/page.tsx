@@ -4,6 +4,7 @@ import { useState, useEffect, useId, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { useChatContext } from '@/lib/chat-context';
 import { AGENT_RUNTIMES, type AgentRuntimeId, getRuntimeById } from '@/lib/agent-runtime-catalog';
 import { ownAgentAnswersOnly, ownAgentKind } from '@/lib/agent-bridge-setup';
 import {
@@ -58,6 +59,7 @@ type Template = {
 
 export default function CreateAgentEmployeePage() {
   const { user } = useAuth();
+  const { refreshOrgMembers } = useChatContext();
   return user?.role === 'owner' || user?.role === 'admin' ? <CreateAgentForm /> : <WhomToAsk />;
 }
 
@@ -216,6 +218,7 @@ function CreateAgentForm() {
         throw new Error(data.error || 'Failed to create agent employee');
       }
 
+      refreshOrgMembers?.();
       const data = await res.json();
 
       if (data.api_key) {
