@@ -177,6 +177,71 @@ test('seeded edits and typing keep every letter where it was typed on both sides
   }
 });
 
+type Block = Parameters<typeof jsonToYDoc>[0];
+
+function nestedDocument(type: string, lines: string[], ids = false): Block {
+  const content = lines.map((line, i) => ({
+    type: 'paragraph', attrs: ids ? { id: 'p' + i } : {}, content: [{ type: 'text', text: line }],
+  }));
+  let outer: Block = { type, content };
+  if (type === 'detailsContent') outer = { type: 'details', content: [{ type: 'detailsSummary' }, outer] };
+  if (type === 'listItem') outer = { type: 'bulletList', content: [outer] };
+  if (type === 'tableCell') outer = { type: 'table', content: [{ type: 'tableRow', content: [outer] }] };
+  return { type: 'doc', content: [{ ...outer, attrs: { id: 'intro' } }] };
+}
+
+function paragraphs(doc: Y.Doc) {
+  let node = fragment(doc).get(0) as Y.XmlElement;
+  if (node.nodeName === 'details') node = node.get(1) as Y.XmlElement;
+  if (node.nodeName === 'table') node = (node.get(0) as Y.XmlElement).get(0) as Y.XmlElement;
+  if (node.nodeName === 'bulletList') node = node.get(0) as Y.XmlElement;
+  return node.toArray() as Y.XmlElement[];
+}
+
+for (const type of ['blockquote', 'callout', 'detailsContent', 'tableCell', 'listItem']) {
+  const first = 'First note';
+  const second = 'Second note';
+  for (const [operation, lines] of [
+    ['remove first', [second]],
+    ['prepend', ['New line', first, second]],
+    ['remove first and append', [second, 'New line']],
+  ] as const) {
+    test(type + ' keeps paragraphs, ids, anchors and typing on ' + operation, () => {
+      const agent = jsonToYDoc(nestedDocument(type, [first, second], true));
+      const person = new Y.Doc();
+      try {
+        Y.applyUpdate(person, Y.encodeStateAsUpdate(agent));
+        const base = Y.encodeStateVector(agent);
+        const before = paragraphs(agent);
+        const kept = lines[0] === 'New line' ? 0 : 1;
+        const run = before[kept]!.get(0) as Y.XmlText;
+        const start = run.length - 'note'.length;
+        const anchors = [start, run.length].map((at) => Y.createRelativePositionFromTypeIndex(run, at, -1));
+        (paragraphs(person)[kept]!.get(0) as Y.XmlText).insert(start + 2, 'XYZ');
+        applyToFragment(agent, nestedDocument(type, [...lines]), ['intro']);
+        const after = paragraphs(agent);
+        lines.forEach((line, index) => {
+          const original = [first, second].indexOf(line);
+          if (original === -1) return;
+          assert.ok(after[index] === before[original], line + ' stays attached');
+          assert.equal(after[index]!.getAttribute('id'), 'p' + original);
+        });
+        const range = anchors.map((a) => Y.createAbsolutePositionFromRelativePosition(a, agent));
+        assert.ok(range.every((pos) => pos?.type === run));
+        assert.equal(run.toString().slice(range[0]!.index, range[1]!.index), 'note');
+        Y.applyUpdate(person, Y.encodeStateAsUpdate(agent, base));
+        Y.applyUpdate(agent, Y.encodeStateAsUpdate(person, base));
+        assert.deepEqual(yDocToJson(agent), yDocToJson(person));
+        assert.deepEqual(paragraphs(agent).map((p) => p.get(0)!.toString()),
+          lines.map((line) => line === [first, second][kept] ? line.replace('note', 'noXYZte') : line));
+      } finally {
+        person.destroy();
+        agent.destroy();
+      }
+    });
+  }
+}
+
 for (const [oldWords, newWords] of [
   ['budget', 'updated'], ['discount', 'surcharge'], ['budget report', 'hiring forecast'], ['draft report', 'final summary'],
 ] as const) {
@@ -202,6 +267,22 @@ for (const [oldWords, newWords] of [
     }
   });
 }
+
+test('an edited paragraph follows a new sibling when the next paragraph is unchanged', () => {
+  const doc = jsonToYDoc(nestedDocument('blockquote', ['Keep this line', 'Second line'], true));
+  try {
+    const [first, second] = paragraphs(doc);
+    const cursor = Y.createRelativePositionFromTypeIndex(first!.get(0) as Y.XmlText, 5, -1);
+    applyToFragment(doc, nestedDocument('blockquote', ['Brand new alert', 'Keep this note', 'Second line']), ['intro']);
+    const after = paragraphs(doc);
+    assert.ok(after[1] === first && after[2] === second);
+    const position = Y.createAbsolutePositionFromRelativePosition(cursor, doc);
+    assert.ok(position && position.type === first!.get(0));
+    assert.equal(position.index, 5);
+  } finally {
+    doc.destroy();
+  }
+});
 
 test('one comparison uses at most 65,536 pairs and a batch at most a million', () => {
   const budget = { cells: 1_000_000 };

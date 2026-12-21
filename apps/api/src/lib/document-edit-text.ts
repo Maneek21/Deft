@@ -2,7 +2,7 @@ import * as Y from 'yjs';
 import { updateYFragment, yXmlFragmentToProsemirrorJSON } from '@tiptap/y-tiptap';
 import { BLOCK_ID_TYPES, getDocumentSchema, jsonToText, withoutFileImageSources } from '@deft/doc-schema';
 import type { JSONContent } from '../collab/persistence.js';
-import { matchingRanges } from './document-sequence.js';
+import { matchingRanges, type Match } from './document-sequence.js';
 
 type Budget = { cells: number };
 type Delta = Array<{ retain: number } | { delete: number } | { insert: string }>;
@@ -84,76 +84,136 @@ function runs(node: JSONContent) {
   return children;
 }
 
-/** When a mention or break splits one text run, keep the side with the most matching text. */
-function similarity(live: Y.XmlElement | Y.XmlText | Y.XmlHook, child: string | JSONContent): number {
-  if (typeof child !== 'string') {
-    if (!(live instanceof Y.XmlElement) || live.nodeName !== child.type) return 0;
-    if (child.type === 'nativeMention') return live.getAttribute('id') === child.attrs?.id ? 2 : 1;
-    if (!child.content?.length) return 1;
-    // Distinguish e.g. two list items when a third goes between them.
-    const prior = yXmlFragmentToProsemirrorJSON(live) as JSONContent;
-    return jsonToText({ ...prior, type: child.type }) === jsonToText(child) ? 2 : 1;
-  }
-  if (!(live instanceof Y.XmlText)) return 0;
-  const before = plain(live);
-  const limit = Math.min(before.length, child.length);
+/** Number of matching characters at both ends, for a split run or an edited neighbour. */
+function similarity(before: string, after: string) {
+  const limit = Math.min(before.length, after.length);
   let head = 0;
   let tail = 0;
-  while (head < limit && before[head] === child[head]) head++;
-  while (tail < limit - head && before.at(-1 - tail) === child.at(-1 - tail)) tail++;
+  while (head < limit && before[head] === after[head]) head++;
+  while (tail < limit - head && before.at(-1 - tail) === after.at(-1 - tail)) tail++;
   return head + tail + 1;
 }
 
-/** Choose the gap that leaves the most text on its original runs. Each pair is compared at most twice. */
-function alignChildren(element: Y.XmlElement, next: ReturnType<typeof runs>) {
-  const old = element.toArray();
-  const removed = Math.max(0, old.length - next.length);
-  const added = Math.max(0, next.length - old.length);
-  let score = 0;
+/** Choose which side to keep when a mention or break splits a run, or a new sibling adjoins an edit. */
+function bestGap(n: number, m: number, score: (i: number, j: number) => number): Match[] {
+  if (n === m) return [{ a: 0, b: 0, length: n }];
+  const removed = Math.max(0, n - m);
+  const added = Math.max(0, m - n);
+  let total = 0;
   let best = 0;
   let at = 0;
-  for (let i = 0; i < Math.min(old.length, next.length); i++) {
-    // Moving the gap past this child exchanges a match from the end for one from the start.
-    score += similarity(old[i]!, next[i]!) - similarity(old[i + removed]!, next[i + added]!);
-    if (score >= best) {
-      best = score;
+  const length = Math.min(n, m);
+  for (let i = 0; i < length; i++) {
+    total += score(i, i) - score(i + removed, i + added);
+    if (total >= best) {
+      best = total;
       at = i + 1;
     }
   }
-  if (removed) element.delete(at, removed);
-  else element.insert(at, next.slice(at, at + added).map((child) =>
-    typeof child === 'string' ? new Y.XmlText() : new Y.XmlElement(child.type)));
+  return [{ a: 0, b: 0, length: at }, { a: at + removed, b: at + added, length: length - at }];
 }
 
-/**
- * The binding writes a single middle replacement per text run. First put the
- * text in place with smaller changes, leaving marks and attributes to the binding.
- */
-function prepare(element: Y.XmlElement, node: JSONContent, budget: Budget) {
-  const next = runs(node);
-  if (element.length && next.length && element.length !== next.length) alignChildren(element, next);
-  const current = element.toArray();
-  next.forEach((child, index) => {
-    const live = current[index];
-    if (typeof child === 'string' && live instanceof Y.XmlText) {
-      const before = plain(live);
-      if (before !== child) {
-        const delta: Delta = [];
-        changes(before, child, delta, budget);
-        live.applyDelta(delta);
+/** Match type and text first, then pair edited children by type only within the remaining gaps. */
+function blockMatches(before: JSONContent[], after: JSONContent[], budget: Budget) {
+  const key = (child: JSONContent) => child.type + ':' + jsonToText(child);
+  const a = before.map(key);
+  const b = after.map(key);
+  const result: Match[] = [];
+  let i = 0;
+  let j = 0;
+  for (const match of matches(a, b, budget)) {
+    if (i < match.a && j < match.b) {
+      const left = before.slice(i, match.a).map((child) => child.type!);
+      const right = after.slice(j, match.b).map((child) => child.type!);
+      const sameType = left.every((type) => type === left[0]) && right.every((type) => type === left[0]);
+      const gaps = sameType
+        ? bestGap(left.length, right.length, (x, y) => similarity(a[i + x]!, b[j + y]!))
+        : matches(left, right, budget);
+      for (const gap of gaps) {
+        if (gap.length) result.push({ a: gap.a + i, b: gap.b + j, length: gap.length });
       }
-    } else if (typeof child !== 'string' && live instanceof Y.XmlElement && live.nodeName === child.type) {
-      const id = live.getAttribute('id');
-      if (id && blockTypes.has(live.nodeName) && !child.attrs?.id) child.attrs = { ...child.attrs, id };
-      prepare(live, child, budget);
     }
-  });
+    result.push(match);
+    i = match.a + match.length;
+    j = match.b + match.length;
+  }
+  return result;
+}
+
+type Write = () => void;
+
+/** Plan small text changes and child insertions without touching the live block. */
+function prepare(element: Y.XmlElement, node: JSONContent, budget: Budget, writes: Write[], prior?: JSONContent) {
+  if (!element.length || !node.content?.length) return;
+  const old = element.toArray();
+  const inline = getDocumentSchema().nodes[element.nodeName]?.isTextblock;
+  const next = inline ? runs(node) : node.content;
+  let ranges: Match[];
+  let previous: JSONContent[] | undefined;
+  if (old.length === 1 && next.length === 1) {
+    ranges = [{ a: 0, b: 0, length: 1 }];
+    previous = prior?.content;
+  } else if (inline) {
+    ranges = bestGap(old.length, next.length, (i, j) => {
+      const live = old[i]!;
+      const child = next[j]!;
+      if (typeof child === 'string') return live instanceof Y.XmlText ? similarity(plain(live), child) : 0;
+      if (!(live instanceof Y.XmlElement) || live.nodeName !== child.type) return 0;
+      return child.type === 'nativeMention' && live.getAttribute('id') === child.attrs?.id ? 2 : 1;
+    });
+    ranges.push({ a: old.length, b: next.length, length: 0 });
+  } else {
+    // Serialize the parent once. The binding flattens marked text inside its children.
+    previous = prior?.content ?? yXmlFragmentToProsemirrorJSON(element).content as JSONContent[];
+    ranges = blockMatches(previous, node.content, budget);
+  }
+
+  let i = 0;
+  let j = 0;
+  for (const match of ranges) {
+    const at = j;
+    const removed = match.a - i;
+    if (removed) writes.push(() => element.delete(at, removed));
+    if (match.b > at) {
+      const added = next.slice(at, match.b).map((child) =>
+        typeof child === 'string' ? new Y.XmlText() : new Y.XmlElement(child.type));
+      writes.push(() => element.insert(at, added));
+    }
+    i = match.a;
+    j = match.b;
+    for (let k = 0; k < match.length; k++, i++, j++) {
+      const live = old[i];
+      const child = next[j]!;
+      if (typeof child === 'string' && live instanceof Y.XmlText) {
+        const before = plain(live);
+        if (before !== child) {
+          const delta: Delta = [];
+          changes(before, child, delta, budget);
+          writes.push(() => live.applyDelta(delta));
+        }
+      } else if (typeof child !== 'string' && live instanceof Y.XmlElement && live.nodeName === child.type) {
+        const id = live.getAttribute('id');
+        if (id && blockTypes.has(live.nodeName) && !child.attrs?.id) child.attrs = { ...child.attrs, id };
+        prepare(live, child, budget, writes, previous?.[i]);
+      }
+    }
+  }
+}
+
+/** Yjs does not roll back a failed transaction. Build the schema node before applying any writes. */
+export function planBlock(doc: Y.Doc, element: Y.XmlElement, block: JSONContent, budget: Budget): Write {
+  if (element.nodeName !== block.type) throw new RangeError('Block type mismatch');
+  const next = structuredClone(withoutFileImageSources(block));
+  const writes: Write[] = [];
+  budget.cells = Math.min(EDIT_TOTAL_CELLS, budget.cells);
+  prepare(element, next, budget, writes);
+  const node = getDocumentSchema().nodeFromJSON(next);
+  return () => {
+    for (const write of writes) write();
+    updateYFragment(doc, element, node, { mapping: new Map(), isOMark: new Map() });
+  };
 }
 
 export function updateBlock(doc: Y.Doc, element: Y.XmlElement, block: JSONContent, budget: Budget) {
-  const next = structuredClone(withoutFileImageSources(block));
-  budget.cells = Math.min(EDIT_TOTAL_CELLS, budget.cells);
-  prepare(element, next, budget);
-  const node = getDocumentSchema().nodeFromJSON(next);
-  updateYFragment(doc, element, node, { mapping: new Map(), isOMark: new Map() });
+  doc.transact(planBlock(doc, element, block, budget));
 }
