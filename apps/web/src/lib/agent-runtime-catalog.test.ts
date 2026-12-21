@@ -33,7 +33,7 @@ test('Connected Agents runtime catalog orders Claude, Codex, and Custom first, d
   assert.equal(claude.advanced, undefined);
 
   const codex = getRuntimeById('codex');
-  assert.equal(codex.defaultName, 'ChatGPT');
+  assert.equal(codex.defaultName, 'Codex');
   assert.equal(codex.defaultRole, 'custom');
   assert.equal(codex.defaultJobTitle, 'Codex Runtime Agent');
   assert.equal(codex.defaultWakeMode, 'polling');

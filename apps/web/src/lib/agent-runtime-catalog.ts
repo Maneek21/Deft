@@ -43,8 +43,8 @@ export const AGENT_RUNTIMES: AgentRuntime[] = [
   {
     id: 'codex',
     name: 'ChatGPT / Codex (Personal Codex CLI)',
-    description: 'Your own @chatgpt or @codex: it answers from your computer with the Codex you are signed in to. Only you can use it.',
-    defaultName: 'ChatGPT',
+    description: 'Your own @codex: it answers from your computer with the Codex you are signed in to. Only you can use it.',
+    defaultName: 'Codex',
     defaultRole: 'custom',
     defaultJobTitle: 'Codex Runtime Agent',
     defaultExpertise: 'Personal repo-aware task execution, channel replies, and workflow follow-through via your local Codex CLI',
