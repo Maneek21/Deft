@@ -147,8 +147,23 @@ export async function getActiveAgentChannelRuntimeCorrelation(
   // Drizzle unqualifies columns in single-table projections. Keep this
   // correlation explicit so the inner root cannot shadow the outer event.
   // An accepted assignment that was closed stays refused for one hour unless
-  // another open request exists on that task.
-  const boundTasks = await db.select({ authorized: agentMayActOnEventSql(sql`agent_channel_events.id`) })
+  // another open authorized request exists on that task.
+  const otherOpenTaskRequestSql = sql`exists (select 1 from agent_channel_events open_task_req
+    where open_task_req.org_id = ${orgId}
+      and open_task_req.agent_employee_id = ${employeeId}
+      and open_task_req.completed_at is null
+      and open_task_req.status in ('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')
+      and (
+        (open_task_req.source_kind = 'task' and open_task_req.source_id = ${autonomousTaskId})
+        or open_task_req.payload->>'task_id' = ${autonomousTaskId}
+      )
+      and ${agentMayActOnEventSql(sql`open_task_req.id`)})`;
+  const boundTasks = await db.select({
+    status: agentChannelEvents.status,
+    current_authority: currentAgentChannelEventAuthoritySql(sql`agent_channel_events.id`),
+    asker_authority: askerAuthoritySql(sql`agent_channel_events.id`),
+    has_other_open: otherOpenTaskRequestSql,
+  })
     .from(agentChannelEvents).where(and(
       eq(agentChannelEvents.org_id, orgId), eq(agentChannelEvents.agent_employee_id, employeeId),
       eq(agentChannelEvents.kind, 'task.assigned'), eq(agentChannelEvents.source_id, autonomousTaskId),
@@ -157,14 +172,11 @@ export async function getActiveAgentChannelRuntimeCorrelation(
         and(
           eq(agentChannelEvents.status, 'cancelled'), eq(agentChannelEvents.error, ASKER_LOST_ACCESS_REASON), isNotNull(agentChannelEvents.acked_at),
           sql`${agentChannelEvents.outcome_at} > now() - interval '1 hour'`,
-          sql`not exists (select 1 from agent_channel_events later_assignment
-            where later_assignment.org_id = ${orgId} and later_assignment.agent_employee_id = ${employeeId}
-              and later_assignment.kind = 'task.assigned' and later_assignment.source_id = ${autonomousTaskId}
-              and later_assignment.created_at > agent_channel_events.created_at)`,
+          sql`not ${otherOpenTaskRequestSql}`,
         ),
       ),
     )).limit(2);
-  if (boundTasks.some((row) => !row.authorized)) {
+  if (boundTasks.some((row) => (row.status === 'acknowledged' && !row.current_authority) || (!row.asker_authority && !row.has_other_open))) {
     throw new McpAuthError(403, 'forbidden', 'The accepted Agent Channel source is no longer accessible');
   }
 
@@ -195,6 +207,7 @@ export async function getActiveAgentChannelRuntimeCorrelation(
       eq(tasks.is_deleted, false),
       eq(projects.is_deleted, false),
       notInArray(tasks.status, ['done', 'cancelled']),
+      askerAuthoritySql(sql`agent_channel_events.id`),
       ...(projectAccess.unrestricted ? [] : [inArray(tasks.project_id, projectAccess.projectIds)]),
     ))
     .orderBy(desc(agentChannelEvents.acked_at))
