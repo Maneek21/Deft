@@ -149,9 +149,19 @@ test('sharing while the personal program runs is refused and does not change acc
   await personal(id);
   const response = await change(owner, id, 'access-preset', { preset: 'workspace' });
   assert.equal(response.status, 409);
-  assert.match((await response.json() as { error: string }).error, /close.*program/i);
+  assert.equal((await response.json() as { error: string }).error, 'Close the program running this agent before sharing it.');
   const { rows } = await ws.run(sql`SELECT heartbeat_overrides->'access_policy'->>'preset' AS preset FROM agent_employees WHERE id = ${id}`);
   assert.equal(rows[0]?.preset, 'private');
+});
+
+test('sharing clears a missing program reported before the first connection', async () => {
+  const { id } = await ws.agent('Robin', owner, { preset: 'private' });
+  await ws.run(sql`INSERT INTO agent_channel_connections (id, org_id, agent_employee_id, status, metadata)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${id}, 'disconnected', '{"program_state":"not_installed"}'::jsonb)`);
+  const changed = await change(owner, id, 'access-preset', { preset: 'workspace' });
+  assert.equal(changed.status, 200);
+  const { rows } = await ws.run(sql`SELECT metadata->>'program_state' AS state FROM agent_channel_connections WHERE agent_employee_id = ${id}`);
+  assert.deepEqual(rows, [{ state: null }]);
 });
 
 for (const setting of ['access-preset', 'regenerate-channel-token']) {

@@ -1,5 +1,6 @@
 import { prepareAgentChannelToken } from './agent-token-material.js';
 import { parsePgTimestampUtc } from './pg-timestamp-utc.js';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db, type DbTransaction } from './db.js';
@@ -318,6 +319,26 @@ export async function issueAgentChannelToken(params: {
   return { raw, prefix, tokenId: row.id };
 }
 
+// Only the expensive comparison is reusable. Read the active row and agent
+// every time. Changing either the presented key or its stored hash is a miss.
+const verifiedKeys = new Map<string, { digest: Buffer; until: number }>();
+const MAX_VERIFIED_KEYS = 512;
+const VERIFIED_KEY_MS = 60_000;
+
+async function matchesChannelKey(bearer: string, row: { token_id: string; token_hash: string }) {
+  const digest = createHash('sha256').update(row.token_hash).update('\0').update(bearer).digest();
+  const recent = verifiedKeys.get(row.token_id);
+  if (recent && recent.until > performance.now() && timingSafeEqual(recent.digest, digest)) return true;
+  if (!await bcrypt.compare(bearer, row.token_hash)) return false;
+  verifiedKeys.delete(row.token_id);
+  if (verifiedKeys.size >= MAX_VERIFIED_KEYS) {
+    const oldest = verifiedKeys.keys().next().value;
+    if (oldest !== undefined) verifiedKeys.delete(oldest);
+  }
+  verifiedKeys.set(row.token_id, { digest, until: performance.now() + VERIFIED_KEY_MS });
+  return true;
+}
+
 export async function resolveAgentChannelBearer(bearer: string): Promise<AgentChannelPrincipal> {
   if (!bearer?.startsWith('deft_ch_') || bearer.length < 18) {
     throw new McpAuthError(401, 'unauthorized', 'Missing or malformed channel bearer token');
@@ -326,6 +347,7 @@ export async function resolveAgentChannelBearer(bearer: string): Promise<AgentCh
   const candidates = await db
     .select({
       token_id: agentChannelTokens.id,
+      record_use: sql<boolean>`${agentChannelTokens.last_used_at} IS NULL OR ${agentChannelTokens.last_used_at} < clock_timestamp() - interval '15 seconds'`,
       token_hash: agentChannelTokens.token_hash,
       employee_id: agentEmployees.id,
       employee_user_id: agentEmployees.user_id,
@@ -351,18 +373,19 @@ export async function resolveAgentChannelBearer(bearer: string): Promise<AgentCh
 
   for (const row of candidates) {
     // eslint-disable-next-line no-await-in-loop
-    const ok = await bcrypt.compare(bearer, row.token_hash);
+    const ok = await matchesChannelKey(bearer, row);
     if (!ok) continue;
     if (row.is_deleted) throw agentRemovedError();
     if (row.unhealthy) {
       throw new McpAuthError(403, 'agent_unhealthy',
-        `Deft stopped ${row.name} after repeated errors. An owner or admin can restart it on its Developer page.`);
+        `Deft stopped ${row.name} after repeated errors. An owner or admin can restart it on its Usage page.`);
     }
     if (!row.is_active) throw new McpAuthError(403, 'agent_paused', 'This agent is paused in Deft.');
-    await db
-      .update(agentChannelTokens)
-      .set({ last_used_at: new Date() })
-      .where(eq(agentChannelTokens.id, row.token_id));
+    if (row.record_use) {
+      await db.update(agentChannelTokens)
+        .set({ last_used_at: sql`clock_timestamp()` })
+        .where(and(eq(agentChannelTokens.org_id, row.org_id), eq(agentChannelTokens.id, row.token_id)));
+    }
     return {
       org_id: row.org_id,
       employee_id: row.employee_id,
@@ -514,7 +537,7 @@ export async function touchAgentChannelConnection(
     ...(opts?.workerId ? { worker_id: opts.workerId, restart_count: 0 } : {}),
   };
   const mergedMetadata = opts?.workerId
-    ? sql`coalesce(${agentChannelConnections.metadata}, '{}'::jsonb)
+    ? sql`(coalesce(${agentChannelConnections.metadata}, '{}'::jsonb) - 'program_reset')
         || ${JSON.stringify(opts.metadata ?? {})}::jsonb
         || jsonb_build_object(
           'worker_id', cast(${opts.workerId} as text),
@@ -557,8 +580,9 @@ export async function touchAgentChannelConnection(
         : opts.metadata?.program_state === 'not_installed' && opts.status === 'disconnected'
           ? sql`${agentChannelConnections.status} = 'disconnected' OR ${agentChannelConnections.last_seen_at} IS NULL
               OR ${agentChannelConnections.last_seen_at} <= clock_timestamp() - (${STILL_RUNNING_MS} * interval '1 millisecond')`
-          : sql`(${agentChannelConnections.metadata}->'runtime_capabilities' ? ${PERSONAL_PROGRAM_CAPABILITY}) IS NOT TRUE
-              OR ${agentChannelConnections.metadata}->>'worker_id' = ${opts.fromWorker}`,
+          : sql`NOT (${agentChannelConnections.metadata} ? 'program_reset') AND (
+              (${agentChannelConnections.metadata}->'runtime_capabilities' ? ${PERSONAL_PROGRAM_CAPABILITY}) IS NOT TRUE
+              OR ${agentChannelConnections.metadata}->>'worker_id' = ${opts.fromWorker})`,
       set: {
         runtime_kind: principal.runtime_kind,
         status: opts?.status ?? 'connected',

@@ -51,7 +51,7 @@ function workspace() {
     seen: [] as Array<{ path: string; worker: string | null; body: Record<string, unknown> | null }>,
   };
   const refused: Record<string, [number, string, string]> = {
-    unhealthy: [403, 'AGENT_UNHEALTHY', 'Deft stopped Claude after repeated errors. An owner or admin can restart it on its Developer page.'],
+    unhealthy: [403, 'AGENT_UNHEALTHY', 'Deft stopped Claude after repeated errors. An owner or admin can restart it on its Usage page.'],
     paused: [403, 'AGENT_PAUSED', 'This agent is paused in Deft.'],
     removed: [401, 'AGENT_REMOVED', 'This agent was removed from Deft.'],
     'new code': [401, 'UNAUTHORIZED', 'Invalid channel bearer token'],
@@ -103,7 +103,7 @@ function workspace() {
 
 /** Claude Code that answers when it is told to. */
 function program() {
-  const waiting: Array<() => void> = [];
+  const waiting: Array<(signedOut?: boolean) => void> = [];
   let started = 0;
   const spawnImpl: SpawnLike = () => {
     started += 1;
@@ -111,13 +111,14 @@ function program() {
       stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null as number | null, signalCode: null,
       kill: () => { setImmediate(() => child.emit('close', null)); return true; },
     });
-    waiting.push(() => {
-      child.stdout.end('The answer.');
-      setImmediate(() => { child.exitCode = 0; child.emit('close', 0); });
+    waiting.push((signedOut) => {
+      if (signedOut) child.stderr.end('Not logged in');
+      else child.stdout.end('The answer.');
+      setImmediate(() => { child.exitCode = signedOut ? 1 : 0; child.emit('close', child.exitCode); });
     });
     return child as unknown as ReturnType<SpawnLike>;
   };
-  return { spawnImpl, answer: () => waiting.splice(0).forEach((done) => done()), get started() { return started; } };
+  return { spawnImpl, signOut: () => waiting.shift()!(true), answer: () => waiting.splice(0).forEach((done) => done()), get started() { return started; } };
 }
 
 /** One open window. */
@@ -336,12 +337,94 @@ test('the window tells Deft when the program is missing, signed out and ready ag
   assert.equal(await window.done, 0);
 });
 
+test('an Access change stops a waking window without saying another one started', async (t) => {
+  const { fetchImpl } = workspace();
+  const window = open(t, home(t), async (input, init) => {
+    if (String(input).includes('/events?')) {
+      return Response.json({ error: 'Access changed', code: 'AGENT_ACCESS_CHANGED' }, { status: 409 });
+    }
+    return fetchImpl(input, init);
+  });
+  await until('change explained', () => window.exitCode !== null || window.text.includes('poll:'));
+  assert.equal(window.exitCode, 0);
+  assert.match(window.text, /Access to Claude changed in Deft/);
+  assert.doesNotMatch(window.text, /started somewhere/);
+});
+
+test('a laptop three minutes ahead of Deft can still answer', async (t) => {
+  const { deft, fetchImpl } = workspace();
+  const cli = program();
+  deft.events.push({ id: 'clock', content: 'hello' });
+  const window = open(t, home(t), async (input, init) => {
+    const response = await fetchImpl(input, init);
+    if (!/\/(ack|status)$/.test(String(input))) return response;
+    // The handler reports progress before launching the program, renewing its lease.
+    const body = await response.json() as { event: Record<string, unknown> };
+    const expiry = new Date(Date.now() - 60_000).toISOString();
+    body.event.lease_expires_at = expiry;
+    return Response.json({ ...body, lease_expires_at: expiry, lease_ms: 120_000 });
+  }, { spawnImpl: cli.spawnImpl });
+  await until('handler starts', () => cli.started === 1 || window.text.includes('lease_expired'));
+  await new Promise(resolve => setTimeout(resolve, 25));
+  cli.answer();
+  await until('clock result', () => deft.replies.length === 1 || window.text.includes('lease_expired'));
+  assert.equal(deft.replies.length, 1);
+  window.stop();
+  assert.equal(await window.done, 0);
+});
+
+test('signing out during a run pauses new questions until sign-in and reports both changes', async (t) => {
+  const { deft, fetchImpl } = workspace();
+  const cli = program();
+  let state: ProgramState = 'ready';
+  deft.events.push({ id: 'q1', content: 'one' }, { id: 'q2', content: 'two' });
+  const window = open(t, home(t), fetchImpl, { spawnImpl: cli.spawnImpl, checkProgram: async () => state });
+  await until('first question starts', () => cli.started === 1);
+  state = 'signed-out';
+  cli.signOut();
+  await until('two sign-out reports', () => deft.seen.filter(call => call.body?.program_state === 'signed_out').length >= 2);
+  assert.equal(cli.started, 1);
+  assert.equal(deft.seen.filter(call => call.path === '/events').length, 1);
+  assert.equal(window.lines.filter(line => line.includes('Work is paused')).length, 1);
+  state = 'ready';
+  await until('next question starts', () => cli.started === 2);
+  assert.ok(deft.seen.some(call => call.body?.program_state === 'ready'));
+  assert.equal(window.lines.filter(line => line.includes('Keep this window open')).length, 2);
+  cli.answer();
+  await until('second reply', () => deft.replies.some(reply => reply.event === 'q2'));
+  window.stop();
+  assert.equal(await window.done, 0);
+});
+
+test('a server with the older status format refuses the new field just once and work resumes', async (t) => {
+  const { deft, fetchImpl } = workspace();
+  let rejected = 0;
+  let accepted = 0;
+  let state: ProgramState = 'signed-out';
+  const window = open(t, home(t), async (input, init) => {
+    if (String(input).endsWith('/status')) {
+      if ('program_state' in JSON.parse(String(init!.body))) {
+        rejected++;
+        return Response.json({ error: 'Unknown field', code: 'VALIDATION_ERROR' }, { status: 400 });
+      }
+      accepted++;
+    }
+    return fetchImpl(input, init);
+  }, { checkProgram: async () => state });
+  await until('older server accepts status', () => accepted > 0);
+  state = 'ready';
+  await until('ready and polling', () => accepted > 1 && deft.seen.some(call => call.path === '/events'));
+  assert.equal(rejected, 1);
+  window.stop();
+  assert.equal(await window.done, 0);
+});
+
 test('when Deft stops the agent the window explains, waits and resumes', async (t) => {
   const { deft, fetchImpl } = workspace();
   deft.state = 'unhealthy';
   const window = open(t, home(t), fetchImpl);
   await until('stopped by Deft', () => window.lines.length > 0);
-  const explanation = 'Deft stopped Claude after repeated errors. An owner or admin can restart it on its Developer page.';
+  const explanation = 'Deft stopped Claude after repeated errors. An owner or admin can restart it on its Usage page.';
   assert.deepEqual(window.lines, [explanation]);
   assert.equal(window.exitCode, null);
   deft.state = 'active';

@@ -16,15 +16,17 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
+import pg from 'pg';
 import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelConnections, agentChannelEvents } from '@deft/db/schema';
 import { db } from '../src/lib/db.js';
 import {
   AGENT_CHANNEL_PROTOCOL_VERSION, AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, issueAgentChannelToken, publishAgentChannelEvent,
 } from '../src/lib/agent-channel.js';
-import { PERSONAL_PROGRAM_CAPABILITY } from '../src/lib/agent-personal-program.js';
+import { PERSONAL_PROGRAM_CAPABILITY, resetPersonalProgram } from '../src/lib/agent-personal-program.js';
 import { resolveAgentEmployeeMessageTargets } from '../src/lib/dispatch-agent-message.js';
 import { PERSONAL_PROGRAM_CAPABILITY as DECLARED, runCli, type FetchLike, type SpawnLike } from '../../../packages/agent-bridge/src/index.js';
+import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
 import { agentChannelRoutes } from '../src/routes/agent-channel.js';
 
 const orgId = randomUUID(), owner = randomUUID(), agent = randomUUID(), employeeId = randomUUID(), room = randomUUID();
@@ -49,7 +51,7 @@ before(async () => {
 
 beforeEach(async () => {
   await db.execute(sql`UPDATE agent_employees SET is_active = true, is_deleted = false, unhealthy = false WHERE id = ${employeeId}`);
-  await db.execute(sql`UPDATE agent_channel_tokens SET is_active = true, revoked_at = null WHERE agent_employee_id = ${employeeId}`);
+  await db.execute(sql`UPDATE agent_channel_tokens SET is_active = true, revoked_at = null WHERE agent_employee_id = ${employeeId} AND token_prefix = ${bearer.slice(0, 18)}`);
   await db.execute(sql`DELETE FROM agent_channel_delivery_attempts WHERE org_id = ${orgId}`);
   await db.execute(sql`DELETE FROM agent_channel_cursors WHERE org_id = ${orgId}`);
   await db.execute(sql`DELETE FROM agent_channel_events WHERE org_id = ${orgId}`);
@@ -84,6 +86,7 @@ async function ask(content: string): Promise<string> {
 
 /** One program, spoken to the way the bridge does. */
 function program(workerId: string, options: { personal?: boolean } = {}) {
+  const key = bearer;
   const query = (extra: Record<string, string> = {}) => new URLSearchParams({
     protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION, adapter_version: 'one-window-test', worker_id: workerId,
     capabilities: [...AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, ...(options.personal === false ? [] : [PERSONAL_PROGRAM_CAPABILITY])].join(','),
@@ -92,7 +95,7 @@ function program(workerId: string, options: { personal?: boolean } = {}) {
   const call = async (route: string, body?: Record<string, unknown>) => {
     const response = await app.request(`/channel${route}`, {
       method: body ? 'POST' : 'GET',
-      headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     return { status: response.status, body: await response.json() as Record<string, any> };
@@ -121,10 +124,50 @@ const leaseLeft = async (eventId: string) => {
   return Number(row!.left);
 };
 const heardSecondsAgo = (seconds: number) => db.update(agentChannelConnections)
-  .set({ last_seen_at: new Date(Date.now() - seconds * 1_000) }).where(eq(agentChannelConnections.org_id, orgId));
+  .set({ last_seen_at: sql`clock_timestamp() - (${seconds} * interval '1 second')` }).where(eq(agentChannelConnections.org_id, orgId));
 
 test('the program and Deft use the same word for it', () => {
   assert.equal(DECLARED, PERSONAL_PROGRAM_CAPABILITY);
+});
+
+test('a warm idle check reads current authority without locking or writing', async (t) => {
+  const window = program('idle');
+  await window.connect();
+  const query = t.mock.method(pg.Client.prototype, 'query');
+  const idle = await window.look();
+  const commands = query.mock.calls.map(call => {
+    const statement = call.arguments[0] as string | { text: string };
+    return typeof statement === 'string' ? statement : statement.text;
+  });
+  query.mock.restore();
+  assert.deepEqual([idle.status, idle.body.events], [200, []]);
+  assert.ok(commands.length > 0 && commands.length <= 3, `${commands.length} statements`);
+  assert.ok(commands.every(statement => /^select\b/i.test(statement.trim()) && !/\bfor (no key )?update\b/i.test(statement)));
+  await heardSecondsAgo(20);
+  assert.equal((await window.look()).status, 200);
+  assert.ok(await connection().then(row => row.last_seen_at!.getTime() > Date.now() - 15_000));
+});
+
+test('a remembered key still has to match the submitted key and the active row', async () => {
+  const window = program('key');
+  await window.connect();
+  const original = bearer;
+  bearer = original.slice(0, -1) + (original.endsWith('a') ? 'b' : 'a');
+  const wrong = program('wrong');
+  bearer = original;
+  assert.equal((await wrong.look()).status, 401);
+  assert.equal((await wrong.look()).status, 401);
+  assert.equal((await window.look()).status, 200);
+  const row = await db.execute(sql`SELECT id, token_hash FROM agent_channel_tokens WHERE agent_employee_id = ${employeeId} AND is_active`);
+  const { id, token_hash } = row.rows[0] as { id: string; token_hash: string };
+  try {
+    await db.execute(sql`UPDATE agent_channel_tokens SET token_hash = 'replaced' WHERE id = ${id}`);
+    assert.equal((await window.look()).status, 401);
+    await db.execute(sql`UPDATE agent_channel_tokens SET token_hash = ${token_hash}, revoked_at = now() WHERE id = ${id}`);
+    assert.equal((await window.look()).status, 401);
+  } finally {
+    await db.execute(sql`UPDATE agent_channel_tokens SET token_hash = ${token_hash}, revoked_at = null WHERE id = ${id}`);
+  }
 });
 
 test('a second start takes over at once, and the first finishes its answer without holding up the next', async () => {
@@ -144,7 +187,9 @@ test('a second start takes over at once, and the first finishes its answer witho
   // The first is still at work: the next question waits for it, and is not taken and then refused for two minutes.
   const waiting = await second.look();
   assert.deepEqual([waiting.status, waiting.body.events], [200, []]);
-  assert.equal((await first.renew(claimed)).status, 200);
+  const renewed = await first.renew(claimed);
+  assert.equal(renewed.status, 200);
+  assert.ok(renewed.body.lease_ms > 0 && renewed.body.lease_ms <= 45_001);
   const left = await leaseLeft(one);
   assert.ok(left > 0 && left <= 45, `a replaced window renewed for ${left} seconds`);
   assert.equal((await connection()).metadata!.worker_id, 'second', 'and does not take the connection back');
@@ -158,6 +203,42 @@ test('a second start takes over at once, and the first finishes its answer witho
   await first.offline();
   assert.equal((await connection()).status, 'connected', 'the one that was replaced does not report the agent as gone');
 });
+
+for (const transition of ['new key', 'older program']) {
+  test(`${transition} releases the unfinished question immediately and only the new window can answer`, async () => {
+    const rotating = transition === 'new key';
+    const first = program('first', { personal: rotating });
+    const version = rotating ? 'one-window-test' : '@deft/agent-bridge/0.1.0';
+    await first.connect(version);
+    const id = await ask('one');
+    const claimed = (await first.look({ adapter_version: version, lease_ms: '600000' })).body.events[0];
+    assert.equal((await first.start(claimed)).status, 200);
+    assert.ok(await leaseLeft(id) > 100);
+    if (rotating) {
+      const settings = new Hono();
+      settings.use('*', async (c, next) => {
+        c.set('user', { id: owner, org_id: orgId, role: 'owner' } as any);
+        await next();
+      });
+      settings.route('/agents', agentEmployeeRoutes);
+      const changed = await settings.request(`/agents/${employeeId}/regenerate-channel-token`, { method: 'POST' });
+      assert.equal(changed.status, 200);
+      bearer = (await changed.json() as { channel_key: string }).channel_key;
+      assert.ok(await leaseLeft(id) <= 0);
+    }
+    const next = program('next');
+    assert.equal((await next.connect()).status, 200);
+    const q2 = await ask('two');
+    const again = (await next.look()).body.events[0];
+    assert.equal(again?.id, id);
+    assert.notEqual(again.claim_token, claimed.claim_token);
+    assert.equal((await first.renew(claimed)).status, rotating ? 401 : 409);
+    assert.equal((await first.reply(claimed, 'Late.')).status, rotating ? 401 : 409);
+    assert.equal((await next.start(again)).status, 200);
+    assert.equal((await next.reply(again, 'Once.')).status, 200);
+    assert.equal((await next.look()).body.events[0]?.id, q2);
+  });
+}
 
 test('after a crash the next start waits less than a minute, and not at all once the crash is a minute old', async () => {
   const crashed = program('crashed');
@@ -186,7 +267,9 @@ test('late acknowledgements and answers neither revive a stopped window nor hold
   const claimed = (await first.look()).body.events[0];
   await next.connect();
   await next.offline();
-  assert.equal((await first.start(claimed)).status, 200);
+  const received = await first.start(claimed);
+  assert.equal(received.status, 200);
+  assert.equal(received.body.lease_ms, 45_000);
   assert.equal((await connection()).status, 'disconnected');
   assert.ok(await leaseLeft(id) <= 45);
   assert.equal((await first.renew(claimed)).status, 200);
@@ -201,10 +284,14 @@ test('a third window also bounds a lease held by the first', async () => {
   const id = await ask('a question');
   await first.start((await first.look()).body.events[0]);
   await program('two').connect();
-  // A long renewal left by an earlier release.
-  await db.update(agentChannelEvents).set({ lease_expires_at: sql`now() + interval '5 minutes'` }).where(eq(agentChannelEvents.id, id));
+  // A long renewal written by an earlier release with its clock ahead.
+  await db.update(agentChannelEvents).set({
+    lease_expires_at: sql`now() + interval '5 minutes'`,
+    updated_at: sql`now() + interval '3 minutes'`,
+  }).where(eq(agentChannelEvents.id, id));
   await program('three').connect();
-  assert.ok(await leaseLeft(id) <= 45);
+  const left = await leaseLeft(id);
+  assert.ok(left > 0 && left <= 45, `seconds left: ${left}`);
 });
 
 test('the database clock decides how long a crashed window still holds a question', async (t) => {
@@ -273,6 +360,9 @@ test('a channel worker keeps a distinct name and never takes over a manual lease
   assert.equal((await connection()).status, 'disconnected');
   await program('next').connect();
   assert.ok(await leaseLeft(id) > 60);
+  const second = await ask('a different question');
+  assert.equal((await program('next').look()).body.events[0]?.id, second);
+  assert.ok(await leaseLeft(id) > 60);
 });
 
 test('the current program reports sign-in and installation changes with its heartbeat', async () => {
@@ -289,8 +379,27 @@ test('the current program reports sign-in and installation changes with its hear
   }
   assert.equal((await window.state('unexpected')).status, 400);
   await program('two').connect();
-  await window.state('signed_out');
+  const replaced = await window.state('signed_out');
+  assert.deepEqual([replaced.status, replaced.body.code, replaced.body.worker_id], [409, 'AGENT_STARTED_ELSEWHERE', 'two']);
   assert.notEqual((await connection()).metadata!.program_state, 'signed_out');
+});
+
+test('a window waking after an Access reset cannot announce itself or look like an older bridge', async () => {
+  const window = program('sleeping');
+  await window.connect('@deft/agent-bridge/0.2.0');
+  await heardSecondsAgo(60);
+  await db.transaction(tx => resetPersonalProgram(tx, { org_id: orgId, employee_id: employeeId }));
+  for (const wake of [await window.look(), await window.state('signed_out')]) {
+    assert.deepEqual([wake.status, wake.body.code], [409, 'AGENT_ACCESS_CHANGED']);
+  }
+  const stopped = await connection();
+  assert.equal(stopped.status, 'disconnected');
+  assert.equal(stopped.metadata.adapter_version, undefined);
+  assert.equal(stopped.metadata.older_program_running, undefined);
+  const started = await program('new').connect();
+  assert.equal(started.status, 200);
+  assert.equal(started.body.older_program_running, undefined);
+  assert.equal((await program('new').look()).status, 200);
 });
 
 test('a stop after repeated errors takes precedence over a pause', async () => {
@@ -300,9 +409,21 @@ test('a stop after repeated errors takes precedence over a pause', async () => {
     await db.execute(sql`UPDATE agent_employees SET is_active = ${active} WHERE id = ${employeeId}`);
     for (const answer of [await window.connect(), await window.look()]) {
       assert.deepEqual([answer.status, answer.body.code], [403, 'AGENT_UNHEALTHY']);
-      assert.equal(answer.body.error, 'Deft stopped Claude after repeated errors. An owner or admin can restart it on its Developer page.');
+      assert.equal(answer.body.error, 'Deft stopped Claude after repeated errors. An owner or admin can restart it on its Usage page.');
     }
   }
+});
+
+test('an older program polling after a new start warns the new window and gets no work', async () => {
+  const current = program('current');
+  await current.connect();
+  assert.equal((await current.look()).body.older_program_running, undefined);
+  const id = await ask('one');
+  const old = program('old', { personal: false });
+  assert.equal((await old.look({ adapter_version: '@deft/agent-bridge/0.1.0' })).status, 409);
+  const polled = await current.look();
+  assert.equal(polled.body.older_program_running, true);
+  assert.equal(polled.body.events[0]?.id, id);
 });
 
 test('a recent connection from an older bridge is reported to the new one', async () => {
@@ -382,7 +503,7 @@ test('paused, removed and a key that never was one are three different answers',
   }
   const held = bearer;
   bearer = `${held.slice(0, 18)}${'x'.repeat(held.length - 18)}`;
-  const guess = await window.look();
+  const guess = await program('window').look();
   bearer = held;
   assert.deepEqual([guess.status, guess.body.code], [401, 'UNAUTHORIZED'], 'a guess learns nothing');
 

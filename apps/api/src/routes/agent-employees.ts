@@ -82,7 +82,7 @@ import { summarizeAgentChannelLifecycle, summarizeAgentChannelMetrics } from '..
 import { loadAgentActivity, readableEventTextIds, readableRecordIds, sessionTurnContentVisibleSql } from '../lib/agent-activity.js';
 import { describeAgentRuntimeRecovery, isOwnAgent } from '../lib/agent-runtime-recovery.js';
 import { agentProgramStatuses } from '../lib/agent-program-status.js';
-import { personalProgramOf, resetPersonalProgram } from '../lib/agent-personal-program.js';
+import { personalProgramOf, resetPersonalProgram, takeOverFromEarlierProgram } from '../lib/agent-personal-program.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
 import { agentsWhoseOwnerLeft, takeOverAgent } from '../lib/agent-ownership.js';
@@ -4569,7 +4569,7 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
           const agent = { org_id: user.org_id, employee_id: id };
           const program = await personalProgramOf(agent, tx);
           if (program?.running) throw new PersonalProgramRunning();
-          if (program) await resetPersonalProgram(tx, agent);
+          await resetPersonalProgram(tx, agent);
         }
 
         const preview = previewAccessPresetTransition(current, nextPolicy, data.project_ids);
@@ -4604,7 +4604,7 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
       });
     } catch (err) {
       if (err instanceof PersonalProgramRunning) {
-        return c.json({ error: 'Close the program running this agent on your computer before sharing it.', code: 'PERSONAL_PROGRAM_RUNNING' }, 409);
+        return c.json({ error: 'Close the program running this agent before sharing it.', code: 'PERSONAL_PROGRAM_RUNNING' }, 409);
       }
       if (err instanceof SettingRefused) return c.json({ error: err.message, code: 'VALIDATION_ERROR' }, 400);
       throw err;
@@ -4649,7 +4649,9 @@ agentEmployeeRoutes.post('/:id/regenerate-channel-token', async (c) => {
         createdBy: user.id,
         deactivateExisting: true,
       });
-      await resetPersonalProgram(tx, { org_id: user.org_id, employee_id: id });
+      const agent = { org_id: user.org_id, employee_id: id };
+      await takeOverFromEarlierProgram(tx, agent, null);
+      await resetPersonalProgram(tx, agent);
       return { employee, channelToken };
     });
     if (!managed.ok) return managementRefused(c, managed);

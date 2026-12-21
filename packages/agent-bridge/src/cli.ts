@@ -11,7 +11,6 @@ import {
   AGENT_PAUSED,
   AGENT_UNHEALTHY,
   AGENT_REMOVED,
-  AGENT_STARTED_ELSEWHERE,
   DeftAgentBridgeClient,
   DeftAgentBridgeError,
   PERSONAL_PROGRAM_CAPABILITY,
@@ -494,6 +493,21 @@ async function runCommand(
     }
   }
 
+  const mayChange = env.DEFT_CLAUDE_PERMISSION_MODE?.trim() === 'acceptEdits';
+  const announceRunning = () => safeStdout(cliKind
+    ? `${agentName()} is running. Mention ${connectedIdentity.slug ? `@${connectedIdentity.slug}` : 'it'} in Deft and it answers from this computer.\n${describeReach(folder, mayChange)}\nKeep this window open. To stop, close it or press Ctrl+C.`
+    : `Starting @deft/agent-bridge echo worker (${client.workerId}) against ${client.channelUrl}`);
+
+  let signOutPending = false;
+  let nextCheck = performance.now() + 60_000;
+  const pauseForSignIn = () => {
+    if (!cliKind || localState === 'signed-out') return;
+    localState = 'signed-out';
+    signOutPending = true;
+    const { name, signIn } = PROGRAM[cliKind];
+    safeStderr(`${name} is signed out. Work is paused. In another window, run: ${signIn}`);
+  };
+
   let handler;
   if (cliKind) {
     try {
@@ -514,6 +528,7 @@ async function runCommand(
         claudeAllowedTools: env.DEFT_CLAUDE_ALLOWED_TOOLS,
         env,
         spawnImpl: io.spawnImpl,
+        onSignedOut: pauseForSignIn,
         onNotice: (line) => safeStderr(`[deft-agent-bridge] ${line}`),
       });
     } catch (error) {
@@ -552,15 +567,26 @@ async function runCommand(
     pausedPollIntervalMs,
     handler,
     onOlderProgram: warnAboutOlderProgram,
-    readyToPoll: localState !== 'signed-out' ? undefined : async (signal) => {
-      if (localState === 'ready') return true;
+    readyToPoll: !cliKind ? undefined : async (signal) => {
+      if (localState !== 'signed-out') {
+        if (!io.checkProgram || performance.now() < nextCheck) return true;
+        nextCheck = performance.now() + 60_000;
+        if (await checkProgram(false) !== 'signed-out') return true;
+        pauseForSignIn();
+      }
+      if (signOutPending) {
+        await client.reportStatus({ state: 'idle', programState: 'signed_out', signal });
+        signOutPending = false;
+        return false;
+      }
       // A failed or inconclusive check never clears a known sign-out.
       const next = await checkProgram(false);
       const programState = next === 'ready' ? 'ready' : next === 'missing' ? 'not_installed' : 'signed_out';
       await client.reportStatus({ state: 'idle', programState, signal });
       if (next !== 'ready') return false;
       localState = next;
-      safeStdout(`${agentName()} is running. You can ask it a question in Deft.`);
+      nextCheck = performance.now() + 60_000;
+      announceRunning();
       return true;
     },
     onStateChange: (state, error) => {
@@ -578,10 +604,7 @@ async function runCommand(
     },
   });
 
-  const mayChange = env.DEFT_CLAUDE_PERMISSION_MODE?.trim() === 'acceptEdits';
-  if (localState !== 'signed-out') safeStdout(cliKind
-    ? `${agentName()} is running. Mention ${connectedIdentity.slug ? `@${connectedIdentity.slug}` : 'it'} in Deft and it answers from this computer.\n${describeReach(folder, mayChange)}\nKeep this window open. To stop, close it or press Ctrl+C.`
-    : `Starting @deft/agent-bridge echo worker (${client.workerId}) against ${client.channelUrl}`);
+  if (localState !== 'signed-out') announceRunning();
   const stopWorker = () => { void worker.stop(); };
   const running = worker.start();
   if (stopped.aborted) stopWorker();
@@ -590,6 +613,10 @@ async function runCommand(
   stopped.removeEventListener('abort', stopWorker);
 
   if (ended.state === 'removed') return endRemoved();
+  if (ended.state === 'access_changed') {
+    safeStdout(`Access to ${agentName()} changed in Deft, so this window has stopped.`);
+    return 0;
+  }
   if (ended.state === 'replaced') {
     const other = ended.error instanceof DeftAgentBridgeError
       ? (ended.error.body as { worker_id?: unknown } | null)?.worker_id

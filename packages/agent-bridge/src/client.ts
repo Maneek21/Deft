@@ -136,6 +136,7 @@ export interface AckEventOptions {
 
 export interface AckEventResponse {
   ok: boolean;
+  lease_ms?: number;
   event: AgentChannelEvent;
 }
 
@@ -186,6 +187,7 @@ export interface ReportStatusOptions {
 
 export interface ReportStatusResponse {
   ok: boolean;
+  lease_ms?: number;
   state: AgentChannelStatusState;
   detail: string | null;
   connection?: Record<string, unknown> | null;
@@ -314,6 +316,7 @@ export const AGENT_UNHEALTHY = 'AGENT_UNHEALTHY';
 export const AGENT_REMOVED = 'AGENT_REMOVED';
 /** A program that started later has taken over. */
 export const AGENT_STARTED_ELSEWHERE = 'AGENT_STARTED_ELSEWHERE';
+export const AGENT_ACCESS_CHANGED = 'AGENT_ACCESS_CHANGED';
 
 export function hasErrorCode(error: unknown, code: string): error is DeftAgentBridgeError {
   return error instanceof DeftAgentBridgeError && error.code === code;
@@ -378,6 +381,7 @@ export class DeftAgentBridgeClient {
   readonly adapterVersion: string;
   readonly capabilities: readonly string[];
   readonly callerEmployeeSlug?: string;
+  #supportsProgramState = true;
   readonly #channelToken: string;
   readonly #fetchImpl: FetchLike;
 
@@ -563,10 +567,10 @@ export class DeftAgentBridgeClient {
       lease_ms: options.leaseMs,
       detail: options.detail,
       worker_id: options.workerId ?? this.workerId,
-      program_state: options.programState,
+      program_state: this.#supportsProgramState ? options.programState : undefined,
       caller_employee_slug: this.callerEmployeeSlug,
     });
-    return this.#requestJson<ReportStatusResponse>(
+    const send = () => this.#requestJson<ReportStatusResponse>(
       'POST',
       '/status',
       body,
@@ -578,6 +582,15 @@ export class DeftAgentBridgeClient {
         return null;
       },
     );
+    try {
+      return await send();
+    } catch (error) {
+      // Older servers reject unknown status fields before applying the update.
+      if (!body.program_state || !hasErrorCode(error, 'VALIDATION_ERROR') || error.status !== 400) throw error;
+      this.#supportsProgramState = false;
+      delete body.program_state;
+      return send();
+    }
   }
 
   async reconcile(options: ReconcileRuntimeAttemptOptions): Promise<ReconcileRuntimeAttemptResponse> {

@@ -93,6 +93,7 @@ export interface PersonalCliRunnerOptions {
   spawnImpl?: SpawnLike;
   killProcessTreeImpl?: (pid: number, platform: NodeJS.Platform) => void;
   onNotice?: (line: string) => void;
+  onSignedOut?: () => void;
   platform?: NodeJS.Platform;
   /** Optional dynamic getter so connect() metadata updates the guard after worker startup. */
   getOwnerUserId?: () => string | null | undefined;
@@ -1063,6 +1064,7 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
         const errSnippet = clampText(redact((proc.stderr || proc.stdout || '').trim()), 600);
         const rawDetail = `${label} exited with code ${proc.exitCode ?? 'unknown'}${errSnippet ? `: ${errSnippet}` : ''}`;
         if (SIGNED_OUT_RE.test(output)) {
+          options.onSignedOut?.();
           return fail(event, rawDetail, `${program} is signed out on the computer I run on.`, 'Sign in again there, then mention me again.');
         }
         if (PLAN_LIMIT_RE.test(output)) {

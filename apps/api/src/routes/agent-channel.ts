@@ -10,7 +10,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, isNotNull, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from '../lib/db.js';
 import { closeExpiredRequests } from '../lib/agent-work-lease.js';
 import { logId } from '../lib/log-metadata.js';
@@ -69,7 +69,10 @@ import { agentMayActOnEventSql, ASKER_LOST_ACCESS_REASON, currentEmployeeMessage
 import { loadAgentEventConversation } from '../lib/agent-channel-conversation.js';
 import {
   PERSONAL_PROGRAM_CAPABILITY,
+  activeChannelKey,
   channelWorkerId,
+  checkProgramQueue,
+  isPersonalProgram,
   earlierProgramIsAnswering,
   lockProgram,
   olderBridge,
@@ -321,6 +324,13 @@ function errorResponse(c: Context, status: 400 | 401 | 403 | 404 | 409 | 426 | 5
   return c.json({ error: message, code }, status);
 }
 
+function programChanged(c: Context, workerId: unknown) {
+  if (!workerId) return errorResponse(c, 409, 'AGENT_ACCESS_CHANGED', 'Access to this agent changed in Deft.');
+  return c.json({
+    error: 'This agent was started somewhere else.', code: 'AGENT_STARTED_ELSEWHERE', worker_id: workerId,
+  }, 409);
+}
+
 function channelCompatibility(c: Context): {
   adapterVersion: string;
   capabilities: string[];
@@ -389,13 +399,22 @@ async function resolveChannelPrincipal(c: Context, callerSlug?: string | null): 
   }
 }
 
+async function keyStillActive(tx: DbTransaction, principal: AgentChannelPrincipal) {
+  if (!principal.channel_token_id) return true;
+  const [current] = await tx.select({ id: agentChannelTokens.id }).from(agentChannelTokens).where(activeChannelKey(principal));
+  return !!current;
+}
+
 function isResponse<T>(value: T | Response): value is Response {
   return value instanceof Response;
 }
 
 async function getEventForPrincipal(eventId: string, principal: AgentChannelPrincipal, context?: Context) {
   const [event] = await db
-    .select()
+    .select({
+      ...getTableColumns(agentChannelEvents),
+      server_time_ms: sql<number>`(extract(epoch from clock_timestamp()) * 1000)::float8`,
+    })
     .from(agentChannelEvents)
     .where(
       and(
@@ -641,13 +660,7 @@ agentChannelRoutes.get('/connect', async (c) => {
   const start = await db.transaction(async (tx) => {
     await lockProgram(tx, principal);
     // A setup code may have changed while this request waited to start.
-    if (principal.channel_token_id) {
-      const [current] = await tx.select({ id: agentChannelTokens.id }).from(agentChannelTokens).where(and(
-        eq(agentChannelTokens.org_id, principal.org_id), eq(agentChannelTokens.agent_employee_id, principal.employee_id),
-        eq(agentChannelTokens.id, principal.channel_token_id), eq(agentChannelTokens.is_active, true),
-      ));
-      if (!current) return null;
-    }
+    if (!await keyStillActive(tx, principal)) return null;
     if (olderBridge(compatibility.adapterVersion, compatibility.capabilities) && await warnAboutOlderBridge(tx, principal)) {
       return errorResponse(c, 409, 'AGENT_STARTED_ELSEWHERE', 'Close this older program. A new one is running.');
     }
@@ -717,16 +730,41 @@ agentChannelRoutes.get('/events', async (c) => {
   const onlyKind = rawKind === 'certification.challenge' ? 'certification.challenge' as const : undefined;
   const personal = !onlyKind && compatibility.capabilities.includes(PERSONAL_PROGRAM_CAPABILITY);
   const legacy = !onlyKind && olderBridge(compatibility.adapterVersion, compatibility.capabilities);
+  if ((personal || legacy) && principal.channel_token_id) {
+    const queue = await checkProgramQueue(principal, workerId, personal);
+    if (!queue) return errorResponse(c, 401, 'UNAUTHORIZED', 'This key is no longer active.');
+    const current = isPersonalProgram(queue.metadata) ? queue.metadata?.worker_id : undefined;
+    if (personal && current !== workerId) return programChanged(c, current);
+    if (legacy && current && queue.running) {
+      if (queue.metadata?.older_program_running !== true) await warnAboutOlderBridge(db, principal);
+      return errorResponse(c, 409, 'AGENT_STARTED_ELSEWHERE', 'Close this older program. A new one is running.');
+    }
+    if (!queue.available) {
+      if (queue.heartbeat) await touchAgentChannelConnection(principal, { fromWorker: workerId });
+      return c.json({
+        ok: true,
+        protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
+        capabilities: [...AGENT_CHANNEL_CAPABILITIES],
+        adapter_mode: compatibility.adapterMode,
+        cursor: null,
+        events: [],
+        ...(personal && queue.metadata?.older_program_running === true ? { older_program_running: true } : {}),
+      });
+    }
+  }
   const claim = async (tx?: DbTransaction) => {
     let waiting = false;
-    if (tx) await lockProgram(tx, principal);
+    if (tx) {
+      await lockProgram(tx, principal);
+      if (!await keyStillActive(tx, principal)) return errorResponse(c, 401, 'UNAUTHORIZED', 'This key is no longer active.');
+    }
     if (tx && legacy && await warnAboutOlderBridge(tx, principal)) {
       return errorResponse(c, 409, 'AGENT_STARTED_ELSEWHERE', 'Close this older program. A new one is running.');
     }
     if (tx && personal) {
       const latest = await personalProgramOf(principal, tx);
       if (latest?.worker_id !== workerId) {
-        return c.json({ error: 'This agent was started somewhere else.', code: 'AGENT_STARTED_ELSEWHERE', worker_id: latest?.worker_id }, 409);
+        return programChanged(c, latest?.worker_id);
       }
       waiting = await earlierProgramIsAnswering(tx, principal, workerId);
     }
@@ -833,7 +871,7 @@ agentChannelRoutes.post('/accept', async (c) => {
       event,
     });
   }
-  if (!hasActiveAgentChannelClaim(event, parsed.data.claim_token)) {
+  if (!hasActiveAgentChannelClaim(event, parsed.data.claim_token, new Date(event.server_time_ms ?? Date.now()))) {
     return errorResponse(c, 409, 'STALE_CLAIM', 'The Agent Channel claim is missing, expired, or owned by another worker');
   }
 
@@ -892,7 +930,7 @@ agentChannelRoutes.post('/reconcile', async (c) => {
   if (isResponse(principal)) return principal;
   const event = await getEventForPrincipal(parsed.data.event_id, principal, c);
   if (!event) return errorResponse(c, 404, 'NOT_FOUND', 'Channel event not found');
-  if (!hasActiveAgentChannelClaim(event, parsed.data.claim_token)) {
+  if (!hasActiveAgentChannelClaim(event, parsed.data.claim_token, new Date(event.server_time_ms ?? Date.now()))) {
     return errorResponse(c, 409, 'STALE_CLAIM', 'The Agent Channel claim is missing, expired, or owned by another worker');
   }
 
@@ -922,7 +960,7 @@ agentChannelRoutes.post('/ack', async (c) => {
   if (!event) {
     return errorResponse(c, 404, 'NOT_FOUND', 'Channel event not found');
   }
-  if (!hasActiveAgentChannelClaim(event, parsed.data.claim_token)) {
+  if (!hasActiveAgentChannelClaim(event, parsed.data.claim_token, new Date(event.server_time_ms ?? Date.now()))) {
     return errorResponse(c, 409, 'STALE_CLAIM', 'The Agent Channel claim is missing, expired, or owned by another worker');
   }
 
@@ -990,8 +1028,8 @@ agentChannelRoutes.post('/ack', async (c) => {
         runtime_session_key: parsed.data.runtime_session_key ?? event.runtime_session_key,
       };
 
+  let duration = leaseMs;
   const updated = await db.transaction(async tx => {
-    let duration = leaseMs;
     if (reportedOutcome) {
       // Lock the agent before its channel event to match the shared lock order
       // (agent -> events -> proposals) used by access changes and removals.
@@ -1012,6 +1050,7 @@ agentChannelRoutes.post('/ack', async (c) => {
       .set({
         ...patch,
         ...claimPatch,
+        updated_at: sql`clock_timestamp()`,
         // A delayed received ack must not undo progress made while it was in flight.
         ...(reportedOutcome ? {} : {
           lease_expires_at: sql`clock_timestamp() + (${duration} * interval '1 millisecond')`,
@@ -1072,7 +1111,7 @@ agentChannelRoutes.post('/ack', async (c) => {
   });
   await updateAgentChannelCursor({ principal, lastAckedEventId: event.id });
 
-  return c.json({ ok: true, event: updated });
+  return c.json({ ok: true, event: updated, ...(!reportedOutcome ? { lease_ms: duration } : {}) });
 });
 
 agentChannelRoutes.post('/reply', async (c) => {
@@ -1704,7 +1743,7 @@ agentChannelRoutes.post('/reply', async (c) => {
     }
     return c.json({ ok: true, idempotent: true, reply_target: replyTarget, result: existingAttempt.response_json, event });
   }
-  if (!autonomousReply && (!parsed.data.claim_token || !hasActiveAgentChannelClaim(event, parsed.data.claim_token))) {
+  if (!autonomousReply && (!parsed.data.claim_token || !hasActiveAgentChannelClaim(event, parsed.data.claim_token, new Date(event.server_time_ms ?? Date.now())))) {
     return errorResponse(c, 409, 'STALE_CLAIM', 'The Agent Channel claim is missing, expired, or owned by another worker');
   }
   // A chat reply posts a message as the employee: the same guard rails as
@@ -2424,6 +2463,7 @@ agentChannelRoutes.post('/status', async (c) => {
       : 'connected';
 
   let renewedLeaseExpiresAt: Date | null = null;
+  let renewedLeaseMs: number | undefined;
   let workerId = parsed.data.worker_id ? channelWorkerId(parsed.data.worker_id) : undefined;
   if (parsed.data.event_id) {
     const event = await getEventForPrincipal(parsed.data.event_id, principal, c);
@@ -2441,6 +2481,7 @@ agentChannelRoutes.post('/status', async (c) => {
       const claimToken = parsed.data.claim_token;
       const renewed = await db.transaction(async (tx) => {
         await lockProgram(tx, principal);
+        if (!await keyStillActive(tx, principal)) return errorResponse(c, 401, 'UNAUTHORIZED', 'This key is no longer active.');
         const latest = await personalProgramOf(principal, tx);
         const replaced = latest && latest.worker_id !== event.claim_owner;
         return renewAgentChannelEventLease({
@@ -2452,17 +2493,22 @@ agentChannelRoutes.post('/status', async (c) => {
           leaseMs: replaced ? Math.min(parsed.data.lease_ms ?? STILL_RUNNING_MS, STILL_RUNNING_MS) : parsed.data.lease_ms,
         });
       });
+      if (isResponse(renewed)) return renewed;
       if (!renewed) {
         return errorResponse(c, 409, 'STALE_CLAIM', 'The Agent Channel claim is missing, expired, or owned by another worker');
       }
       renewedLeaseExpiresAt = renewed.lease_expires_at ?? null;
+      if (renewedLeaseExpiresAt && renewed.updated_at) {
+        renewedLeaseMs = Math.max(0, renewedLeaseExpiresAt.getTime() - renewed.updated_at.getTime());
+      }
       if (parsed.data.detail) {
         emitTaskProgress(renewed, principal.employee_id, renewed.status);
       }
     }
   }
 
-  const connection = await touchAgentChannelConnection(principal, {
+  const report = (executor?: DbTransaction) => touchAgentChannelConnection(principal, {
+    executor,
     status: connectionStatus,
     workerId,
     fromWorker: workerId ?? null,
@@ -2475,14 +2521,22 @@ agentChannelRoutes.post('/status', async (c) => {
       ...(parsed.data.program_state ? { program_state: parsed.data.program_state } : {}),
     },
   });
-  if (!connection && parsed.data.program_state) {
-    return errorResponse(c, 409, 'AGENT_STARTED_ELSEWHERE', 'This agent was started somewhere else.');
-  }
+  // A progress report already checked the key under the account lock.
+  // A sign-in heartbeat or shutdown may race a reset just like a new start.
+  const connection = renewedLeaseExpiresAt || !principal.channel_token_id ? await report() : await db.transaction(async tx => {
+    await lockProgram(tx, principal);
+    if (!await keyStillActive(tx, principal)) return errorResponse(c, 401, 'UNAUTHORIZED', 'This key is no longer active.');
+    const current = await report(tx);
+    if (!current && parsed.data.program_state) return programChanged(c, (await personalProgramOf(principal, tx))?.worker_id);
+    return current;
+  });
+  if (isResponse(connection)) return connection;
 
   return c.json({
     ok: true,
     state: parsed.data.state,
     detail: parsed.data.detail ?? null,
+    lease_ms: renewedLeaseMs,
     lease_expires_at: renewedLeaseExpiresAt ? renewedLeaseExpiresAt.toISOString() : null,
     connection,
   });
