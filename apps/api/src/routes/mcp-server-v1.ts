@@ -35,6 +35,7 @@ import {
   resolveAuthenticatedEmployee,
   McpAuthError,
   type ResolvedGateway,
+  type ResolvedMcpPrincipal,
   type GatewayEmployee,
 } from '../lib/mcp-token.js';
 import { OWNER_LEFT_MESSAGE } from '../lib/agent-access-policy.js';
@@ -645,6 +646,25 @@ const REPLAYABLE_WRITES = new Set([
   'record_action_attempt', 'request_external_decision', 'report_external_outcome',
 ]);
 
+// Private App reads have their own authority and audit, but an employee
+// still needs permission to work on the request named by the caller.
+async function dispatchPrivateRead(
+  c: Context,
+  principal: ResolvedMcpPrincipal,
+  name: Parameters<typeof dispatchPrivateMcpTool>[1],
+  args: Record<string, unknown>,
+): Promise<ToolResult> {
+  const namedEventId = c.req.header(REQUEST_HEADER);
+  if (principal.kind === 'agent') {
+    const employee = resolveAuthenticatedEmployee(principal);
+    await guardStoppedRequestMcpCall({
+      orgId: principal.org_id, employeeId: employee.employee_id,
+      canonicalToolName: name, isWriteTool: false, args, namedEventId,
+    });
+  }
+  return dispatchPrivateMcpTool(principal, name, args, c.req.raw.signal, namedEventId);
+}
+
 async function dispatchTool(
   toolName: string,
   args: Record<string, unknown>,
@@ -1015,7 +1035,7 @@ mcpServerV1Routes.post('/', async (c) => {
       const args = (params.arguments ?? {}) as Record<string, unknown>;
       const canonicalToolName = TOOL_ALIASES[toolName] ?? toolName;
       if (isPrivateMcpTool(canonicalToolName)) {
-        return dispatchPrivateMcpTool(principal, canonicalToolName, args, c.req.raw.signal, c.req.header(REQUEST_HEADER));
+        return dispatchPrivateRead(c, principal, canonicalToolName, args);
       }
       if (principal.kind === 'human' || principal.kind === 'oauth') {
         if (principal.kind === 'oauth' && !humanToolHasRequiredScope(principal.scopes, canonicalToolName)) {
@@ -1286,7 +1306,12 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
 
   const privateToolName = TOOL_ALIASES[toolName] ?? toolName;
   if (isPrivateMcpTool(privateToolName)) {
-    return c.json(await dispatchPrivateMcpTool(principal, privateToolName, args, c.req.raw.signal, c.req.header(REQUEST_HEADER)));
+    try {
+      return c.json(await dispatchPrivateRead(c, principal, privateToolName, args));
+    } catch (error) {
+      if (error instanceof McpAuthError) return errorResponse(c, error.status, error.code, error.message);
+      throw error;
+    }
   }
 
   if (principal.kind === 'human' || principal.kind === 'oauth') {

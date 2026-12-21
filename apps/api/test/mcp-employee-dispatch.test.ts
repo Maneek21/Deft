@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
 import { errorResult, textResult, type RoomReads, type ToolContext, type ToolResult } from '../src/lib/mcp-tools/types.js';
 import type { ResolvedMcpPrincipal } from '../src/lib/mcp-token.js';
+import type { guardStoppedRequestMcpCall } from '../src/lib/mcp-tools/stopped-request-guard.js';
 
 const agent: ResolvedMcpPrincipal = {
   kind: 'agent', org_id: 'org', token_id: 'token', scopes: [],
@@ -11,12 +12,18 @@ const agent: ResolvedMcpPrincipal = {
   }],
 };
 const stoppedMessage = 'This agent was stopped.';
+let principal: ResolvedMcpPrincipal;
 let stopped: string | null;
+const privateCalls: string[] = [];
+const checks: Array<Parameters<typeof guardStoppedRequestMcpCall>[0]> = [];
 let room: RoomReads;
 let charges: number;
 const calls: ToolContext[] = [];
 
 beforeEach(() => {
+  principal = agent;
+  privateCalls.length = 0;
+  checks.length = 0;
   stopped = null;
   charges = 0;
   calls.length = 0;
@@ -38,7 +45,8 @@ replace('db', {
   ...await import('../src/lib/db.js'),
   db: { insert: () => ({ values: async () => {} }), execute: async () => ({ rows: [] }) },
 });
-replace('mcp-token', { ...await import('../src/lib/mcp-token.js'), resolveMcpPrincipal: async () => agent });
+const token = await import('../src/lib/mcp-token.js');
+replace('mcp-token', { ...token, resolveMcpPrincipal: async () => principal });
 replace('defty-audience', {
   ...await import('../src/lib/defty-audience.js'),
   documentsVisibleToAudience: async () => new Set(),
@@ -54,7 +62,22 @@ replace('agent-channel', {
   ...await import('../src/lib/agent-channel.js'),
   getActiveAgentChannelRuntimeCorrelation: async () => null,
 });
-replace('mcp-tools/stopped-request-guard', { guardStoppedRequestMcpCall: async () => ({}) });
+replace('mcp-tools/stopped-request-guard', {
+  guardStoppedRequestMcpCall: async (input: typeof checks[number]) => {
+    checks.push(input);
+    if (input.namedEventId === 'stopped') {
+      throw new token.McpAuthError(403, 'forbidden', 'The named request was stopped because access changed');
+    }
+    return {};
+  },
+});
+replace('app-private-mcp-dispatch', {
+  ...await import('../src/lib/app-private-mcp-dispatch.js'),
+  dispatchPrivateMcpTool: async (_principal: ResolvedMcpPrincipal, name: string) => {
+    privateCalls.push(name);
+    return textResult('Read allowed');
+  },
+});
 const { ALL_TOOLS } = await import('../src/lib/mcp-tools/index.js');
 const { ROOM_LOOKUP_REFUSAL, ROOM_GUEST_REFUSAL } = await import('../src/lib/mcp-tools/room-reads.js');
 const { mcpServerV1Routes } = await import('../src/routes/mcp-server-v1.js');
@@ -66,11 +89,20 @@ for (const name of ['request_external_decision', 'module_record_create', 'docume
   });
 }
 
-async function call(name: string, args: Record<string, unknown>) {
-  const response = await mcpServerV1Routes.request('/', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer fixture' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+function request(path: '/' | '/tools/call', name: string, args: Record<string, unknown>, event?: string) {
+  const params = { name, arguments: args };
+  return mcpServerV1Routes.request(path, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json', Authorization: 'Bearer fixture',
+      ...(event ? { 'X-Deft-Channel-Event': event } : {}),
+    },
+    body: JSON.stringify(path === '/' ? { jsonrpc: '2.0', id: 1, method: 'tools/call', params } : params),
   });
+}
+
+async function call(name: string, args: Record<string, unknown>) {
+  const response = await request('/', name, args);
   const body = await response.json() as { result: ToolResult };
   assert.equal(response.status, 200, JSON.stringify(body));
   return body.result;
@@ -111,3 +143,31 @@ test('a stopped employee can only read an existing result in an allowed room, wi
   }
   assert.equal(charges, 0);
 });
+
+for (const path of ['/', '/tools/call'] as const) {
+  for (const name of ['app_private_resource_read', 'app_private_resource_search', 'app_private_resource_cite']) {
+    test(path + ' checks a named employee request before ' + name, async () => {
+      const args = { grant_id: 'grant' };
+      const response = await request(path, name, args, 'stopped');
+      assert.equal(response.status, 403);
+      const { error } = await response.json() as { error: { code: number | string; message: string } };
+      assert.equal(error.code, path === '/' ? -32002 : 'forbidden');
+      assert.equal(error.message, 'The named request was stopped because access changed');
+      assert.equal(privateCalls.length, 0);
+      assert.deepEqual(checks, [{
+        orgId: 'org', employeeId: 'employee', canonicalToolName: name, isWriteTool: false,
+        args, namedEventId: 'stopped',
+      }]);
+      assert.equal((await request(path, name, args, 'open')).status, 200);
+      assert.deepEqual(privateCalls, [name]);
+    });
+  }
+
+  test(path + ' personal private App reads do not use employee request checks', async () => {
+    principal = { kind: 'human', user_id: 'person', org_id: 'org', role: 'member', token_id: 'token', scopes: [] };
+    const name = 'app_private_resource_read';
+    assert.equal((await request(path, name, {}, 'stopped')).status, 200);
+    assert.deepEqual(privateCalls, [name]);
+    assert.equal(checks.length, 0);
+  });
+}
