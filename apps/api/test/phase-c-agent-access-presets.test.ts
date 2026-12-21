@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
 import { sql } from 'drizzle-orm';
 import {
+  agentChannelConnections,
   agentEmployees,
   messages,
   orgMembers,
@@ -111,6 +112,7 @@ type MockState = {
   usersById: Map<string, MockUserRow>;
   employees: MockEmployee[];
   threadMessages: MockMessageRow[];
+  personalProgram: boolean;
   throwOnOwnerLookup: boolean;
   throwOnTeamLookup: boolean;
   enqueuedJobs: Array<{ queue: string; name: string; data: unknown; opts: unknown }>;
@@ -133,6 +135,7 @@ const state: MockState = {
   usersById: new Map(),
   employees: [],
   threadMessages: [],
+  personalProgram: false,
   throwOnOwnerLookup: false,
   throwOnTeamLookup: false,
   enqueuedJobs: [],
@@ -280,6 +283,7 @@ function resetState() {
     },
   ];
   state.threadMessages = [];
+  state.personalProgram = false;
   state.throwOnOwnerLookup = false;
   state.throwOnTeamLookup = false;
   state.enqueuedJobs = [];
@@ -407,6 +411,9 @@ function buildMockExecutor(isTx = false) {
               },
             }),
           };
+        }
+        if (table === agentChannelConnections) {
+          return makeQueryResult(state.personalProgram ? [{ metadata: { runtime_capabilities: ['personal_program_v1'] } }] : []);
         }
         if (table === orgMembers) {
           const matching = (cond: unknown) => {
@@ -931,6 +938,13 @@ describe('Shared Agent Access Presets, Invoke-ACL & Unified Operator Profile', (
       state.throwOnOwnerLookup = true;
       assert.equal(await canActorInvokeEmployee(ORG_ID, privateEmp, ` ${OWNER_ALICE_ID} `), false);
       assert.equal(await canActorInvokeEmployee(ORG_ID, privateEmp, OWNER_ALICE_ID), false);
+    });
+
+    test('a personal program recognizes its owner with the same trimming as the access policy', async () => {
+      state.personalProgram = true;
+      const employee = state.employees.find((e) => e.id === WORKSPACE_EMP_ID)!;
+      assert.equal(await canActorInvokeEmployee(ORG_ID, employee, ` ${MEMBER_BOB_ID} `), false);
+      assert.equal(await canActorInvokeEmployee(ORG_ID, employee, ` ${OWNER_ALICE_ID} `), true);
     });
 
     test('fails closed when team membership lookup throws', async () => {

@@ -419,10 +419,12 @@ export function isOnlyForItsOwner(
 export async function canActorInvokeEmployee(
   orgId: string,
   employee: Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'> & { id: string },
-  actorUserId: string,
+  actorId: string,
 ): Promise<boolean> {
+  const actorUserId = actorId?.trim();
+  if (!orgId || !actorUserId) return false;
   if (!(await isSharedWithActor(orgId, employee, actorUserId))) return false;
-  if (employee.created_by === actorUserId) return true;
+  if (employee.created_by?.trim() === actorUserId) return true;
   try {
     return !(await answersOnlyItsOwner(orgId, employee.id));
   } catch {
@@ -434,11 +436,8 @@ export async function canActorInvokeEmployee(
 async function isSharedWithActor(
   orgId: string,
   employee: Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'>,
-  actorId: string,
+  actorUserId: string,
 ): Promise<boolean> {
-  const actorUserId = actorId?.trim();
-  if (!orgId || !actorUserId) return false;
-
   const policy = readAgentAccessPolicy(employee);
   let ownerUserId = employee.created_by?.trim() ?? '';
   if (policy.preset !== 'workspace' && !policy.owner_left && ownerUserId === actorUserId) {
