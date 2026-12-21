@@ -628,7 +628,7 @@ export async function resolveNativeMentions(ctx: NativeMentionContext, refs: Nat
     const people = rows<Person>(await db.execute(sql`SELECT u.id, u.name AS label, u.avatar_url, u.kind, u.title AS description,
         (SELECT jsonb_build_object('created_by', asked_agent.created_by, 'heartbeat_overrides', asked_agent.heartbeat_overrides, 'project_ids', asked_agent.project_ids)
           FROM agent_employees asked_agent WHERE u.kind = 'agent' AND asked_agent.user_id = u.id AND asked_agent.org_id = om.org_id
-            AND asked_agent.is_deleted = false LIMIT 1) AS agent
+            AND asked_agent.is_active = true AND asked_agent.is_deleted = false LIMIT 1) AS agent
       FROM users u JOIN org_members om ON om.user_id = u.id
       WHERE om.org_id = ${ctx.orgId} AND om.is_active = true AND u.id = ANY(${sql.param(personIds)}::text[])
         AND ${personVisibleSql(viewer, sql`u.id`)}

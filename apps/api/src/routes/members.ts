@@ -920,7 +920,9 @@ memberRoutes.get('/', async (c) => {
             eq(teams.org_id, user.org_id), eq(teams.is_archived, false)))).map(team => team.id)
       : [];
     // Whom to ask about an agent this person may not use: its owner, when they are in this very list.
-    const peopleNames = new Map(members.filter((member) => member.kind === 'human').map((member) => [member.id, member.name]));
+    const peopleNames = new Map(members
+      .filter((member) => member.kind === 'human' && ['owner', 'admin', 'member'].includes(member.role))
+      .map((member) => [member.id, member.name]));
     const result = members.map(({ agent_creator, agent_heartbeat_overrides, agent_channel_status, agent_channel_last_seen_at, ...member }, index) => {
       // is_defty is read before a guest's view hides the email address.
       const agentHandleAliases = readAgentHandleAliases(agent_heartbeat_overrides);

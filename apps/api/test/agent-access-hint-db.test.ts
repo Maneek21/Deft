@@ -107,6 +107,35 @@ test('the list of people and the mention search say whom to ask, only for an age
   assert.deepEqual(await hints(fx.people.owner), { [robin]: undefined, [scout]: undefined, [open]: undefined }, 'a person allowed by name');
 });
 
+test('a guest or inactive creator is never named as someone who can grant access', options, async () => {
+  try {
+    for (const [role, active] of [['guest', true], ['member', false]]) {
+      await q('UPDATE org_members SET role = $3, is_active = $4 WHERE org_id = $1 AND user_id = $2', [fx.orgId, dana, role, active]);
+      const members = (await call(omar, 'GET', '/api/members')).json;
+      const found = (await call(omar, 'GET', '/api/native-mentions/search?q=Robin')).json.items;
+      assert.equal(members.find((item: { id: string }) => item.id === robin)?.agent_ask_for_access, 'Ask an admin for access');
+      assert.equal(found[0]?.ask_for_access, 'Ask an admin for access');
+    }
+  } finally {
+    await q("UPDATE org_members SET role = 'member', is_active = true WHERE org_id = $1 AND user_id = $2", [fx.orgId, dana]);
+  }
+});
+
+test('a mention uses the active agent when an older, inactive agent shares the account', options, async () => {
+  const current = randomUUID();
+  await q('UPDATE agent_employees SET is_active = false WHERE org_id = $1 AND id = $2', [fx.orgId, robinEmployee]);
+  try {
+    await q(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, is_active, created_by)
+      VALUES ($1, $2, $3, 'New Robin', 'new-robin', 'custom', 'Test', true, $4)`, [current, fx.orgId, robin, dana]);
+    const found = (await call(omar, 'POST', '/api/native-mentions/resolve', { refs: [nativeMentionRef('person', robin)] })).json.items[0];
+    assert.equal(found.state, 'available');
+    assert.equal(found.ask_for_access, undefined);
+  } finally {
+    await q('DELETE FROM agent_employees WHERE org_id = $1 AND id = $2', [fx.orgId, current]);
+    await q('UPDATE agent_employees SET is_active = true WHERE org_id = $1 AND id = $2', [fx.orgId, robinEmployee]);
+  }
+});
+
 test('a mention already written says it for its reader, so nobody is offered to request work from it', options, async () => {
   const resolve = async (as: string) => (await call(as, 'POST', '/api/native-mentions/resolve', { refs: [nativeMentionRef('person', robin)] })).json.items[0];
   assert.equal((await resolve(omar)).ask_for_access, 'Ask Dana for access');
