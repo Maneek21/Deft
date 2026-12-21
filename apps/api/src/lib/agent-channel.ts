@@ -197,7 +197,7 @@ export async function getActiveAgentChannelRuntimeCorrelation(
     .where(and(
       eq(agentChannelEvents.org_id, orgId),
       eq(agentChannelEvents.agent_employee_id, employeeId),
-      eq(agentChannelEvents.kind, 'task.assigned'),
+      inArray(agentChannelEvents.kind, ['task.assigned', 'task.commented', 'task.status_changed']),
       eq(agentChannelEvents.source_kind, 'task'),
       eq(agentChannelEvents.source_id, autonomousTaskId),
       eq(agentChannelEvents.status, 'acknowledged'),
