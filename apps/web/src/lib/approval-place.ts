@@ -56,9 +56,14 @@ export function isAgentEmployeeAction(action: object): boolean {
 export type PlacedAction<A> = { sourceId: string; action: A };
 
 /** A row the chat draws: not a tool result, not hidden (space-chat.tsx renders with this, so placement uses it too). */
-export function isDrawnChatMessage(message: { metadata?: unknown }): boolean {
+export function isDrawnChatMessage(message: { metadata?: unknown; is_deleted?: boolean | null }): boolean {
   const meta = (message.metadata && typeof message.metadata === 'object' ? message.metadata : {}) as Record<string, unknown>;
-  return meta.kind !== 'tool_result' && meta.hidden !== true;
+  return meta.kind !== 'tool_result' && meta.hidden !== true && !isGoneNotice(message);
+}
+
+/** A line Deft wrote about a request and took away again. It leaves no "message deleted" behind. */
+export function isGoneNotice(message: { metadata?: unknown; is_deleted?: boolean | null }): boolean {
+  return message.is_deleted === true && isTrustedSystemMessage(message.metadata);
 }
 
 /** Changes exactly when a card, receipt or kept failure moves to another message (for useSteadyReading). */

@@ -34,6 +34,7 @@ import { db } from '../db.js';
 import { currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
 import { currentPendingTaskAssignmentActionSql } from '../task-assignment-revision.js';
 import { documentTextParamsForViewer } from '../document-draft-params.js';
+import { refreshDeliveryLines } from '../agent-delivery-line.js';
 import {
   agentActions,
   agentChannelEvents,
@@ -639,6 +640,7 @@ export async function pollPendingWork(
   const jsSkippedActiveLeases = pending.length - unclaimedPending.length;
 
   const { page, skipped: raceSkippedActiveLeases } = await claimManualPendingActions(unclaimedPending, ctx, limit);
+  if (page.length > 0) await refreshDeliveryLines(ctx.org_id, ctx.employee_id);
   const skippedActiveLeases =
     sqlSkippedActiveLeases + jsSkippedActiveLeases + raceSkippedActiveLeases;
 
@@ -733,6 +735,7 @@ export async function cancelWorkLease(
   if (!result.ok) {
     return errorResult(`work lease cancellation rejected: ${result.reason}`);
   }
+  await refreshDeliveryLines(ctx.org_id, ctx.employee_id);
   return textResult({
     ok: true,
     event_id: result.eventId,

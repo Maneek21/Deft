@@ -26,6 +26,7 @@ import { saveAgentMentions, type AgentMentionResult } from '../native-mentions.j
 import { employeeMentionWriteError } from './native-mention-write-guard.js';
 import { agentMentionWriteRefs } from '../native-mention-agent-writes.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../task-assignment-revision.js';
+import { refreshDeliveryLines } from '../agent-delivery-line.js';
 import {
   tasks,
   taskComments,
@@ -1406,7 +1407,10 @@ export async function sendMessage(
     );
   }
 
-  return executeSendMessage({ orgId: ctx.org_id, spaceId, content, parentId, ctx }, { citedMessageId: cited.deliveredId });
+  const sent = await executeSendMessage({ orgId: ctx.org_id, spaceId, content, parentId, ctx }, { citedMessageId: cited.deliveredId });
+  // It may be the answer to a question this agent fetched by hand.
+  await refreshDeliveryLines(ctx.org_id, ctx.employee_id);
+  return sent;
 }
 
 export async function executeSendMessage(opts: {

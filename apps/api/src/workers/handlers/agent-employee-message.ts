@@ -1,5 +1,4 @@
 import { logId } from '../../lib/log-metadata.js';
-import { emitCurrentMessageToSpaceViewers } from '../../lib/agent-message-run-details.js';
 // Handler: agent-employee-message — processes DMs and @mentions directed at agent employees.
 //
 // Every agent_employees row is BYOA. Deft publishes durable Agent Channel
@@ -16,12 +15,11 @@ import {
   orgMembers,
   users,
 } from '@deft/db/schema';
-import { eq, and, lte, sql } from 'drizzle-orm';
+import { eq, and, sql } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
-import { getIO } from '../../socket.js';
-import { ensureDeftyMembership } from '../../lib/ensure-defty-membership.js';
 import { publishAgentChannelEvent } from '../../lib/agent-channel.js';
-import { dailyLimitLine, tellAdminsOfDailyLimit } from '../../lib/agent-daily-limit.js';
+import { tellAdminsOfDailyLimit } from '../../lib/agent-daily-limit.js';
+import { refreshDeliveryLine, RUNNING_MS } from '../../lib/agent-delivery-line.js';
 import { employeeCanAccessSpace } from '../../lib/mcp-tools/employee-space-access.js';
 import {
   loadMessageAttachmentRecords,
@@ -36,70 +34,6 @@ interface AgentEmployeeMessageData {
   isDM: boolean;
   /** Woken by a reply in a thread it answered in before, not by a mention. */
   followed?: boolean;
-}
-
-type AgentChannelState = {
-  id?: string;
-  status: string;
-  last_seen_at: Date | null;
-} | null;
-
-export function describeAgentDelivery(
-  employeeName: string,
-  connection: AgentChannelState,
-  now = Date.now(),
-  lastMcpCallAt: Date | null = null,
-) {
-  // Pull-only clients may have no channel. An explicit disconnect still takes precedence.
-  const lastSeenAt = Math.max(connection?.last_seen_at?.getTime() ?? 0, lastMcpCallAt?.getTime() ?? 0);
-  const isLive = (!connection || connection.status === 'connected') && lastSeenAt > 0 && now - lastSeenAt < 5 * 60_000;
-  if (isLive) {
-    return {
-      state: 'sent' as const,
-      content: `Sent to ${employeeName}. They will reply here when they pick it up.`,
-    };
-  }
-  if (lastSeenAt) {
-    return {
-      state: 'queued' as const,
-      content: `Queued for ${employeeName}. Their runtime is offline; Deft will deliver this when it reconnects.`,
-    };
-  }
-  return {
-    state: 'queued' as const,
-    content: `Queued for ${employeeName}. Connect their runtime to deliver it.`,
-  };
-}
-
-/** Says, where `messageId` was written and once, that the agent answers it after its daily limit. */
-export async function tellAskerOfDailyLimit(asked: { orgId: string; employeeId: string; spaceId: string; messageId: string }): Promise<void> {
-  const [message] = await db.select({ parent_id: messages.parent_id, agent: agentEmployees.name })
-    .from(messages)
-    .innerJoin(agentEmployees, and(eq(agentEmployees.id, asked.employeeId), eq(agentEmployees.org_id, messages.org_id)))
-    .where(and(
-      eq(messages.id, asked.messageId),
-      eq(messages.org_id, asked.orgId),
-      eq(messages.space_id, asked.spaceId),
-      eq(messages.is_deleted, false),
-    ))
-    .limit(1);
-  if (!message) return;
-  const [note] = await db.insert(messages).values({
-    // One note per message, whichever refusal comes first.
-    id: `agent-daily-limit:${asked.messageId}:${asked.employeeId}`,
-    org_id: asked.orgId,
-    space_id: asked.spaceId,
-    user_id: await ensureDeftyMembership(asked.orgId),
-    content: dailyLimitLine(message.agent),
-    parent_id: message.parent_id,
-    metadata: {
-      kind: 'system_note',
-      subtype: 'byoa_mention_received',
-      agent_employee_id: asked.employeeId,
-      delivery_state: 'queued',
-    } as never,
-  }).onConflictDoNothing().returning();
-  if (note) await emitCurrentMessageToSpaceViewers(getIO(), asked.spaceId, 'message:new', note);
 }
 
 async function notifyAdminsOfQueuedRuntime(orgId: string, employeeId: string, employeeName: string) {
@@ -186,6 +120,7 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
   // Queue a pull fallback and publish the same work to the durable live
   // channel. A runtime may consume either path; terminal channel handling
   // closes the linked fallback row so Inbox does not retain phantom work.
+  let eventId: string;
   try {
     const attachmentRecords = await loadMessageAttachmentRecords({ messageId, orgId });
     const attachmentManifests = await manifestsForRecords(attachmentRecords);
@@ -221,7 +156,7 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
           pending_action_id: candidateActionId,
         },
       });
-      if (!published.created || !published.event) return false;
+      if (!published.created || !published.event) return null;
       await tx.insert(agentActions).values({
         id: candidateActionId,
         channel_event_id: published.event.id,
@@ -242,86 +177,31 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
         approval_tier: 'auto',
         approval_status: 'pending',
       });
-      return true;
+      return published.event.id;
     });
     if (!queued) return;
+    eventId = queued;
   } catch (err) {
     console.error(`[agent-employee-message] failed to queue BYOA mention for ${logId(employeeId)}`);
     throw err;
   }
 
-  // Post a subtle system note so the human knows the mention landed.
-  // Authored by the Defty system user, not the BYOA agent itself —
-  // this is a platform notice rendered as a centered pill via
-  // `metadata.kind === 'system_note'` (no avatar, no author block).
+  // The line under the question, and whom to tell when nobody takes it now.
   try {
-    const io = getIO();
-    const deftyUserId = await ensureDeftyMembership(orgId);
-    const [connection] = await db
-      .select({
-        id: agentChannelConnections.id,
-        status: agentChannelConnections.status,
-        last_seen_at: agentChannelConnections.last_seen_at,
-      })
-      .from(agentChannelConnections)
+    const state = await refreshDeliveryLine(eventId);
+    if (state === 'limit') await tellAdminsOfDailyLimit(orgId, employeeId);
+    if (state !== 'off') return;
+    await db.update(agentChannelConnections)
+      .set({ status: 'disconnected', last_error: 'Runtime contact timed out', updated_at: new Date() })
       .where(and(
         eq(agentChannelConnections.org_id, orgId),
         eq(agentChannelConnections.agent_employee_id, employeeId),
-      ))
-      .limit(1);
-    const delivery = describeAgentDelivery(employee.name, connection ?? null, Date.now(), employee.last_mcp_call_at);
-
-    if (delivery.state === 'queued') {
-      if (connection?.status === 'connected' && connection.id && connection.last_seen_at) {
-        await db.update(agentChannelConnections)
-          .set({ status: 'disconnected', last_error: 'Runtime contact timed out', updated_at: new Date() })
-          .where(and(
-            eq(agentChannelConnections.id, connection.id),
-            eq(agentChannelConnections.status, 'connected'),
-            lte(agentChannelConnections.last_seen_at, connection.last_seen_at),
-          ));
-      }
-      try {
-        await notifyAdminsOfQueuedRuntime(orgId, employeeId, employee.name);
-      } catch (alertError) {
-        console.warn('[agent-employee-message] offline runtime alert failed:'
-        );
-      }
-    }
-
-    // Connected or not, it answers nothing more today.
-    if (!employee.unhealthy && employee.daily_action_count >= employee.max_daily_actions) {
-      await tellAdminsOfDailyLimit(orgId, employeeId);
-      await tellAskerOfDailyLimit({ orgId, employeeId, spaceId, messageId });
-      return;
-    }
-
-    const [sysMsg] = await db
-      .insert(messages)
-      .values({
-        org_id: orgId,
-        space_id: spaceId,
-        user_id: deftyUserId,
-        content: employee.unhealthy ? `${employee.name} was stopped and will not answer until an admin restarts it.` : delivery.content,
-        parent_id: triggerMsg.parent_id ?? null,
-        metadata: {
-          kind: 'system_note',
-          subtype: 'byoa_mention_received',
-          agent_employee_id: employeeId,
-          wake_mode: employee.wake_mode,
-          delivery_state: employee.unhealthy ? 'queued' : delivery.state,
-          channel_status: connection?.status ?? 'never_connected',
-          channel_last_seen_at: connection?.last_seen_at ?? null,
-          last_mcp_call_at: employee.last_mcp_call_at,
-          last_heartbeat_at: employee.last_heartbeat_at,
-        } as never,
-      })
-      .returning();
-    if (sysMsg && io) {
-      await emitCurrentMessageToSpaceViewers(io, spaceId, 'message:new', sysMsg);
-    }
-  } catch (err) {
-    console.warn(`[agent-employee-message] BYOA system-note post failed:`
-    );
+        eq(agentChannelConnections.status, 'connected'),
+        // Not when it has just come back.
+        sql`${agentChannelConnections.last_seen_at} < now() - ${RUNNING_MS} * interval '1 millisecond'`,
+      ));
+    await notifyAdminsOfQueuedRuntime(orgId, employeeId, employee.name);
+  } catch {
+    console.warn('[agent-employee-message] could not say where the question went');
   }
 }

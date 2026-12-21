@@ -6,8 +6,9 @@ import { isTrustedSystemMessage } from './message-presentation';
  *
  * When a person writes to a connected agent, the server posts a note in the
  * conversation (`metadata.kind = 'system_note'`, `subtype =
- * 'byoa_mention_received'`) and never updates it. Hours after the agent
- * replied, the note still said the agent was offline. The screen now shows
+ * 'byoa_mention_received'`). Until 171 it never updated it (it now does, and
+ * takes it away once the agent has answered): hours after the agent replied,
+ * the note still said the agent was offline. For those the screen shows
  * such a note as delivered once the agent's own later message, file or
  * approval request is in the same conversation and thread: that proves the
  * agent picked the work up.
@@ -89,6 +90,8 @@ export function agentNoteEmployeeId(message: { user_id?: string; metadata?: unkn
   if (!deftyUserId || message.user_id !== deftyUserId) return null;
   const metadata = metadataOf(message);
   if (!metadata || metadata.subtype !== AGENT_NOTE_SUBTYPE) return null;
+  // Only the notes nobody updates: a newer one says itself what is true now.
+  if (metadata.delivery_state !== undefined && metadata.delivery_state !== 'sent' && metadata.delivery_state !== 'queued') return null;
   return typeof metadata.agent_employee_id === 'string' && metadata.agent_employee_id ? metadata.agent_employee_id : null;
 }
 
