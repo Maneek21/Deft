@@ -23,6 +23,8 @@ import { normalizeMcpApprovalAction } from '../mcp-approval-actions.js';
 type PlaceRow = {
   id: string;
   event_source_id: string | null;
+  actor_user_id: string | null;
+  created_at: string | Date;
   space_id: string | null;
   is_dm: boolean;
   thread_id: string | null;
@@ -146,6 +148,7 @@ async function loadRequestPlaces(
         e.source_id,
         e.space_id,
         e.actor_user_id,
+        e.created_at,
         e.status,
         e.error,
         e.payload,
@@ -174,6 +177,8 @@ async function loadRequestPlaces(
     SELECT
       e.id,
       e.source_id AS event_source_id,
+      CASE WHEN e.kind = 'approval.resolved' THEN root.actor_user_id ELSE e.actor_user_id END AS actor_user_id,
+      e.created_at,
       resolved_space.space_id,
       COALESCE(sp.type IN ('dm', 'group_dm', 'agent_conversation'), false) AS is_dm,
       CASE
@@ -197,7 +202,7 @@ async function loadRequestPlaces(
       ) AS document_id
     FROM matched e
     LEFT JOIN LATERAL (
-      SELECT r.kind, r.source_id, r.space_id
+      SELECT r.kind, r.source_id, r.space_id, r.actor_user_id
       FROM (SELECT 1 WHERE e.kind = 'approval.resolved') gate
       CROSS JOIN LATERAL ${askingRequestSql(sql`e.id`)} r
     ) root ON true
@@ -223,6 +228,7 @@ async function loadRequestPlaces(
     LEFT JOIN spaces sp
       ON sp.id = resolved_space.space_id
      AND sp.org_id = e.org_id
+    ORDER BY e.created_at DESC, e.id DESC
   `);
   return ((result as { rows?: PlaceRow[] }).rows ?? []) as PlaceRow[];
 }
@@ -431,6 +437,21 @@ function isWriteBlockedByStoppedRequests(
   return false;
 }
 
+function pickUniqueOrSameAskerNewest(rows: readonly PlaceRow[]): string | undefined {
+  if (rows.length === 0) return undefined;
+  if (rows.length === 1) return rows[0]!.id;
+  const asker = nonEmptyString(rows[0]!.actor_user_id);
+  if (!asker) return undefined;
+  if (!rows.every((row) => nonEmptyString(row.actor_user_id) === asker)) return undefined;
+  const newest = [...rows].sort((a, b) => {
+    const ta = new Date(a.created_at).getTime();
+    const tb = new Date(b.created_at).getTime();
+    if (tb !== ta) return tb - ta;
+    return b.id.localeCompare(a.id);
+  })[0];
+  return newest?.id;
+}
+
 function resolveImplicitChannelEventId(
   open: readonly PlaceRow[],
   citedMessageId: string | null,
@@ -439,8 +460,7 @@ function resolveImplicitChannelEventId(
   if (open.length === 0) return undefined;
   if (citedMessageId) {
     const matches = open.filter((row) => row.event_source_id === citedMessageId);
-    if (matches.length === 1) return matches[0]!.id;
-    if (matches.length > 1) return undefined;
+    if (matches.length > 0) return pickUniqueOrSameAskerNewest(matches);
   }
   const matched = open.filter((row) =>
     targets.chats.some((chat) =>
@@ -452,7 +472,7 @@ function resolveImplicitChannelEventId(
     || (row.task_id !== null && targets.taskIds.has(row.task_id))
     || (row.document_id !== null && targets.documentIds.has(row.document_id)),
   );
-  return matched.length === 1 ? matched[0]!.id : undefined;
+  return pickUniqueOrSameAskerNewest(matched);
 }
 
 /**
