@@ -7,6 +7,8 @@ export type NativeProjection = {
   ref: NativeMentionRef; state: 'available' | 'unavailable'; label?: string; href?: string;
   group?: 'People' | 'Agents' | 'Tasks' | 'Wikis' | 'Documents' | 'Channel'; avatar_url?: string | null; description?: string | null;
   broadcast?: 'here' | 'all';
+  /** An agent this person may not use: whom to ask. It is shown, and cannot be picked. */
+  ask_for_access?: string;
 };
 export function nativeMentionSessionKey() {
   if (typeof window === 'undefined') return '';

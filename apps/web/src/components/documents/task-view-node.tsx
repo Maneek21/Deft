@@ -40,6 +40,7 @@ import {
   type TaskViewRow,
 } from '@deft/shared';
 import { api } from '@/lib/api';
+import { askForAccess } from '@/lib/agent-access';
 import { useAuth } from '@/lib/auth-context';
 import { sessionSWRKey } from '@/lib/session-cache';
 import { getSocket } from '@/lib/socket';
@@ -58,7 +59,7 @@ import { fetchScopedJson, membersKey, type SessionScope } from './document-keys'
 
 type Column = DocumentTaskViewConfig['columns'][number];
 type Status = (typeof TASK_VIEW_STATUSES)[number];
-type Member = { id: string; name: string | null };
+type Member = { id: string; name: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null };
 type Project = { id: string; name: string };
 type Label = { id: string; name: string };
 
@@ -215,7 +216,7 @@ function TaskViewRowItem({ row, columns, members, readOnly, onStatus, onAssignee
     .filter((status, at, all) => all.indexOf(status) === at)
     .map((status) => ({ value: status, label: statusLabel(status) }));
   const assigneeOptions: MenuSelectOption<string>[] = [{ value: UNASSIGNED, label: 'Unassigned' },
-    ...members.filter((member) => member.name).map((member) => ({ value: member.id, label: member.name! }))];
+    ...members.filter((member) => member.name).map((member) => ({ value: member.id, label: member.name!, disabled: Boolean(askForAccess(member)), description: askForAccess(member) }))];
   if (row.assignee && !members.some((member) => member.id === row.assignee!.id)) {
     assigneeOptions.push({ value: row.assignee.id, label: row.assignee.name });
   }
@@ -332,6 +333,9 @@ function TaskViewNodeView({ node, editor, updateAttributes }: NodeViewProps) {
       } else if (!res.ok) {
         const refusal = await res.json().catch(() => null) as { error?: unknown } | null;
         setProblem(typeof refusal?.error === 'string' && refusal.error.trim() ? refusal.error : failure);
+      } else {
+        const saved = await res.json().catch(() => null) as { agent_dispatch_notice?: { message?: unknown } | null } | null;
+        if (typeof saved?.agent_dispatch_notice?.message === 'string') setProblem(saved.agent_dispatch_notice.message);
       }
     } catch {
       setProblem('Could not reach the server. Check your connection and try again.');

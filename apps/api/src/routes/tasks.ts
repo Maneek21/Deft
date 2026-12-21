@@ -9,6 +9,7 @@ import { loadMessageForMember, readableSpaceSql } from '../lib/space-membership.
 import { db } from '../lib/db.js';
 import { reviewableApprovalCountsByEmployee } from '../lib/pending-approval-audience.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
+import { agentAccessNotice, taskDispatchNotice, type TaskDispatchNotice } from '../lib/agent-access-hint.js';
 import { projects, tasks, taskComments, taskActivity, taskLabels, labels, users, projectSpaces, messages, taskRelationships, files, taskAttachments, savedViews, taskWatchers, taskAssignees, taskReactions, wikiPages, wikiCitations, orgMembers, workflowRules, agentEmployees, agentActions, agentChannelDeliveryAttempts, agentChannelEvents, agentCooperativeLog, spaces } from '@deft/db/schema';
 import { getIO, emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
@@ -1580,11 +1581,14 @@ taskRoutes.post('/:id/comments', async (c) => {
       },
     });
 
+    // Only the person who wrote it reads this.
+    const accessNotice = await agentAccessNotice(user.org_id, user.id, mentionedAgentUserIds);
     return c.json({
       ...comment,
       user_name: userData?.name ?? null,
       user_avatar: userData?.avatar_url ?? null,
       user_kind: userData?.kind ?? null,
+      ...(accessNotice ? { agent_access_notice: accessNotice } : {}),
     }, 201);
   } catch (err) {
     if (err instanceof NativeMentionLimitError) return c.json({ error: err.message, code: 'NATIVE_MENTION_LIMIT' }, 400);
@@ -1883,38 +1887,6 @@ taskRoutes.get('/project/:projectId', async (c) => {
  */
 const INVALID_SOURCE_MESSAGE = { error: 'source_message_id must reference a visible message', code: 'VALIDATION_ERROR' } as const;
 
-function formatAgentDispatchNotice(
-  result: Awaited<ReturnType<typeof dispatchAgentEmployeeTask>> | null | undefined,
-): { queued: false; reason: string; message: string } | null {
-  if (!result || result.queued || result.reason === 'not_agent' || result.reason === 'stale_assignee') return null;
-  switch (result.reason) {
-    case 'invoke_not_allowed':
-      return {
-        queued: false,
-        reason: result.reason,
-        message: 'Assignment saved, but this agent is private or restricted for your account so no work was queued.',
-      };
-    case 'project_not_allowed':
-      return {
-        queued: false,
-        reason: result.reason,
-        message: 'Assignment saved, but this agent does not have access to this project so no work was queued.',
-      };
-    case 'posting_only':
-      return {
-        queued: false,
-        reason: result.reason,
-        message: 'Assignment saved, but this agent is configured for posting messages only and cannot accept task work.',
-      };
-    default:
-      return {
-        queued: false,
-        reason: result.reason,
-        message: 'Assignment saved, but queuing work for this agent failed. Use Check now or re-assign to retry.',
-      };
-  }
-}
-
 async function createTaskForProject(
   data: z.infer<typeof createTaskSchema>,
   projectId: string,
@@ -1924,7 +1896,7 @@ async function createTaskForProject(
 ): Promise<{
   task: Record<string, any>;
   project: { prefix: string; name: string };
-  agentDispatchNotice?: ReturnType<typeof formatAgentDispatchNotice>;
+  agentDispatchNotice?: TaskDispatchNotice | null;
 }> {
   // Verify project belongs to org
   const [project] = await db.select()
@@ -2032,7 +2004,7 @@ async function createTaskForProject(
     }
   }
 
-  const agentDispatchNotice = formatAgentDispatchNotice(agentDispatch);
+  const agentDispatchNotice = await taskDispatchNotice(agentDispatch, { orgId, assignedBy: userId, assigneeUserId: task!.assignee_id });
   let finalTask: Record<string, any> = task!;
   if (agentDispatchNotice && task!.assignee_id && initialAssignmentRevisionId) {
     try {
@@ -2747,7 +2719,7 @@ taskRoutes.patch('/:id', async (c) => {
       }
     }
 
-    const agentDispatchNoticeOnUpdate = formatAgentDispatchNotice(agentDispatchOnUpdate);
+    const agentDispatchNoticeOnUpdate = await taskDispatchNotice(agentDispatchOnUpdate, { orgId: user.org_id, assignedBy: user.id, assigneeUserId: updatedTask.assignee_id });
     return c.json({
       ...(await withoutHiddenParent(updatedTask, user.org_id, user.id)),
       project_prefix: project?.prefix ?? null,

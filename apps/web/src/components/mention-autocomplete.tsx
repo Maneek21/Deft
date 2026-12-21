@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useState, useRef, useCallback, type CSSProperties } from 'react';
 import Link from 'next/link';
 import { api, isSameWebSession } from '@/lib/api';
+import { askForAccess } from '@/lib/agent-access';
 import { broadcastMentionOptions, matchingMentionGroups, type MentionGroup, type MentionSelection } from '@/lib/mention-suggestions';
 import { AtSign, Users } from 'lucide-react';
 import { PersonAvatar } from './person-avatar';
@@ -20,6 +21,7 @@ export type MentionMember = {
   agent_is_active?: boolean | null;
   agent_runtime_kind?: string | null;
   agent_can_invoke?: boolean;
+  agent_ask_for_access?: string | null;
   agent_channel_connected?: boolean | null;
 };
 
@@ -218,6 +220,7 @@ function normalizeMembers(list: ApiMember[]): Member[] {
     agent_is_active: member.agent_is_active ?? null,
     agent_runtime_kind: member.agent_runtime_kind ?? null,
     agent_can_invoke: member.agent_can_invoke,
+    agent_ask_for_access: member.agent_ask_for_access ?? null,
     agent_channel_connected:
       typeof member.agent_channel_connected === 'boolean'
         ? member.agent_channel_connected
@@ -455,7 +458,7 @@ export function MentionAutocomplete({
       {unavailableAgents.map((agent) => (
         <div key={agent.id} aria-disabled="true" className="px-2 py-1.5 text-xs text-[var(--on-surface-variant)]">
           <span className="block truncate font-medium">{agent.name}</span>
-          Ask the agent owner for access before mentioning this agent.
+          {askForAccess(agent)}
         </div>
       ))}
       {unboundAiHandle && (

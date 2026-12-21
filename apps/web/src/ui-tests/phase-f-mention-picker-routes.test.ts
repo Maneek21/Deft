@@ -290,6 +290,6 @@ test('restricted agents explain access without being selectable by keyboard or p
   const html = renderToStaticMarkup(createElement(MentionAutocomplete, {
     query: 'research', initialMembers: members, onSelect() {}, onClose() {},
   }));
-  assert.match(html, /Ask the agent owner for access/);
+  assert.match(html, /Ask an admin for access/);
   assert.doesNotMatch(html, /<button/);
 });

@@ -11,6 +11,8 @@ export type TaskFieldOption = {
   after?: ReactNode;
   checked: boolean;
   onSelect: () => void;
+  /** Why it cannot be chosen, such as an agent this person may not use. It is greyed out and says so. */
+  unavailable?: string;
   /** Starts a named group of options, with a line above it. */
   heading?: string;
 };
@@ -57,15 +59,15 @@ function Options({ items, onDone }: { items: TaskFieldOption[]; onDone: () => vo
   // The menu is drawn at the end of the page, so the keyboard is taken there when it opens.
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
-      const choices = list.current?.querySelectorAll<HTMLElement>('button');
-      (list.current?.querySelector<HTMLElement>('[aria-pressed="true"]') ?? choices?.[0])?.focus();
+      const choices = list.current?.querySelectorAll<HTMLElement>('button:not(:disabled)');
+      (list.current?.querySelector<HTMLElement>('[aria-pressed="true"]:not(:disabled)') ?? choices?.[0])?.focus();
     });
     return () => cancelAnimationFrame(frame);
   }, []);
   const move = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
-    const choices = [...event.currentTarget.querySelectorAll<HTMLElement>('button')];
+    const choices = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled)')];
     const at = choices.indexOf(document.activeElement as HTMLElement);
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? choices.length - 1
       : (at + (event.key === 'ArrowUp' ? -1 : 1) + choices.length) % choices.length;
@@ -79,11 +81,15 @@ function Options({ items, onDone }: { items: TaskFieldOption[]; onDone: () => vo
           <button
             type="button"
             aria-pressed={item.checked}
+            disabled={Boolean(item.unavailable)}
             onClick={() => { onDone(); item.onSelect(); }}
             className={`deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-2.5 py-1.5 text-left text-[13px] ${item.checked ? 'font-semibold text-[var(--on-surface)]' : ''}`}
           >
             {item.icon}
-            <span className="min-w-0 truncate">{item.label}</span>
+            <span className="min-w-0">
+              <span className="block truncate">{item.label}</span>
+              {item.unavailable && <span className="block truncate text-[12px] font-normal leading-4">{item.unavailable}</span>}
+            </span>
             {item.after}
             {item.checked && <Check size={14} aria-hidden="true" className="ml-auto flex-shrink-0 text-[var(--primary)]" />}
           </button>

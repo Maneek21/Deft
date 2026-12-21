@@ -18,6 +18,7 @@ import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canReadSpace, requireSpaceMembership, unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
 import { enqueueChatObservation } from '../lib/chat-observation.js';
 import { createNotificationIfAllowed, createNotificationsIfAllowed } from '../lib/notification-policy.js';
+import { agentAccessNotice } from '../lib/agent-access-hint.js';
 import { enqueueAgentEmployeeMessageJobs, resolveAgentEmployeeMessageTargets } from '../lib/dispatch-agent-message.js';
 import { enqueueDeftyWake, finishDeftyWake, type DeftyWakeOutcome, normalizeChatMentions, planDeftyWake, resolveMentionedUserIds } from '../lib/defty-wake.js';
 import { emitMessageToSpaceViewers, projectMessagesForViewer } from '../lib/agent-message-run-details.js';
@@ -619,7 +620,11 @@ messageRoutes.post('/:spaceId', async (c) => {
       files: messageAttachments,
     };
 
-    if (replayed) return c.json(messageWithUser, 201);
+    // Only the sender reads this: it is in the answer to them, never in the message or its live event.
+    const accessNotice = await agentAccessNotice(user.org_id, user.id, employeeWakeTargets.refusedUserIds ?? []);
+    const answer = accessNotice ? { ...messageWithUser, agent_access_notice: accessNotice } : messageWithUser;
+
+    if (replayed) return c.json(answer, 201);
 
     // Broadcast via Socket.io
     const io = getIO();
@@ -844,7 +849,7 @@ messageRoutes.post('/:spaceId', async (c) => {
     }
 
         // Blocked detection — enqueue alert if someone is blocked
-    return c.json(messageWithUser, 201);
+    return c.json(answer, 201);
   } catch (err) {
     if (err instanceof AttachmentClaimError) {
       return c.json({ error: err.message, code: 'ATTACHMENT_NOT_FOUND' }, 404);

@@ -1,0 +1,170 @@
+/**
+ * An agent someone may not use. The lists that offer agents say whom to ask,
+ * and so does one line to the sender alone after a message, a comment or an
+ * assignment the agent will not act on: the same words everywhere, naming the
+ * agent's owner only to someone who may see them, and nobody else who may use
+ * the agent.
+ *
+ *   pnpm --filter @deft/api test test/agent-access-hint-db.test.ts
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, before, test } from 'node:test';
+import { nativeMentionRef, nativeMentionToken } from '@deft/shared';
+import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+const options = { skip: !safeTestDatabaseUrl() };
+const flagBefore = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
+
+let fx: DrivesFixture;
+let closeDb: () => Promise<void>;
+let dana = '';
+let omar = '';
+let gus = '';
+/** Dana's private agent. */
+let robin = '';
+/** The admin's private agent. Gus shares a room with it and none with the admin. */
+let scout = '';
+/** Everyone may use it. */
+let open = '';
+let robinEmployee = '';
+let project = '';
+let dm = '';
+const ROBIN = 'Robin won’t respond. Ask Dana for access.';
+
+const q = (text: string, values: unknown[] = []) => fx.client.query(text, values);
+const call = async (as: string, method: string, path: string, body?: unknown) => {
+  const response = await fx.request(as, method, path, body);
+  return { status: response.status, json: await response.json() as any };
+};
+const at = (id: string) => nativeMentionToken(nativeMentionRef('person', id));
+const events = async () => Number((await q('SELECT count(*) AS n FROM agent_channel_events WHERE org_id = $1', [fx.orgId])).rows[0].n)
+  + Number((await q(`SELECT count(*) AS n FROM job_queue WHERE org_id = $1 AND name LIKE 'agent-employee-%'`, [fx.orgId])).rows[0].n);
+
+before(async () => {
+  if (options.skip) return;
+  const [{ messageRoutes }, { taskRoutes }, { projectRoutes }, { memberRoutes }, { nativeMentionRoutes }, { documentCommentRoutes }] = await Promise.all([
+    import('../src/routes/messages.js'), import('../src/routes/tasks.js'), import('../src/routes/projects.js'),
+    import('../src/routes/members.js'), import('../src/routes/native-mentions.js'), import('../src/routes/document-comments.js'),
+  ]);
+  ({ closeDb } = await import('../src/lib/db.js'));
+  fx = await setupDrivesFixture('access-hint', { routes: [
+    { path: '/api/messages', app: messageRoutes }, { path: '/api/tasks', app: taskRoutes }, { path: '/api/projects', app: projectRoutes },
+    { path: '/api/members', app: memberRoutes }, { path: '/api/native-mentions', app: nativeMentionRoutes },
+    { path: '/api/documents/:id/comments', app: documentCommentRoutes },
+  ] });
+  ({ member: dana, member2: omar, guest: gus, agentUser: open } = fx.people);
+  for (const [id, name] of [[dana, 'Dana'], [omar, 'Omar'], [gus, 'Gus'], [fx.people.admin, 'Alex'], [open, 'Ember']]) {
+    await q('UPDATE users SET name = $2 WHERE id = $1', [id, name]);
+  }
+  await q(`UPDATE agent_employees SET name = 'Ember', slug = 'ember' WHERE user_id = $1`, [open]);
+  const agent = async (name: string, owner: string) => {
+    const employee = randomUUID();
+    const user = await fx.addPerson({ kind: 'agent', agentEmployeeId: employee });
+    await q('UPDATE users SET name = $2 WHERE id = $1', [user, name]);
+    await q('UPDATE agent_employees SET name = $2, slug = $3, created_by = $4, heartbeat_overrides = $5 WHERE id = $1',
+      [employee, name, name.toLowerCase(), owner, JSON.stringify({ access_policy: { preset: 'private', allowed_user_ids: [fx.people.owner], allowed_team_ids: [] } })]);
+    await q('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), fx.spaces.team, user]);
+    return { user, employee };
+  };
+  ({ user: robin, employee: robinEmployee } = await agent('Robin', dana));
+  ({ user: scout } = await agent('Scout', fx.people.admin));
+  dm = randomUUID();
+  await q(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'dm', 'dm', $3)`, [dm, fx.orgId, omar]);
+  for (const user of [omar, robin]) await q('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), dm, user]);
+  project = randomUUID();
+  await q(`INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, 'Launch', 'LCH', $3)`, [project, fx.orgId, dana]);
+});
+
+after(async () => {
+  if (flagBefore === undefined) delete process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+  else process.env.DEFT_NATIVE_MENTIONS_ENABLED = flagBefore;
+  if (!fx) return;
+  for (const table of ['agent_channel_events', 'agent_actions', 'document_comment_replies', 'document_comments', 'attention_events', 'attention_items',
+    'notifications', 'job_queue', 'native_reference_states', 'task_activity', 'task_comments', 'tasks', 'projects', 'messages']) {
+    await q(`DELETE FROM ${table} WHERE org_id = $1`, [fx.orgId]).catch(() => undefined);
+  }
+  await fx.teardown();
+  await closeDb();
+});
+
+test('the list of people and the mention search say whom to ask, only for an agent this person may not use', options, async () => {
+  const hints = async (as: string) => {
+    const members = (await call(as, 'GET', '/api/members')).json as Array<Record<string, any>>;
+    const found = (await call(as, 'GET', '/api/native-mentions/search?q=')).json.items as Array<Record<string, any>>;
+    const listed = Object.fromEntries([robin, scout, open].map((id) => [id, members.find((member) => member.id === id)?.agent_ask_for_access]));
+    const searched = Object.fromEntries([robin, scout, open].map((id) => [id, found.find((item) => item.ref.resource_id === id)?.ask_for_access]));
+    assert.deepEqual(searched, listed, 'both lists say the same');
+    assert.doesNotMatch(JSON.stringify([members, found]), /access_policy|allowed_user_ids/, 'who may use it is not told');
+    return listed;
+  };
+  assert.deepEqual(await hints(omar), { [robin]: 'Ask Dana for access', [scout]: 'Ask Alex for access', [open]: undefined });
+  assert.deepEqual(await hints(dana), { [robin]: undefined, [scout]: 'Ask Alex for access', [open]: undefined });
+  assert.deepEqual(await hints(gus), { [robin]: 'Ask Dana for access', [scout]: 'Ask an admin for access', [open]: undefined },
+    'a guest who shares no room with the owner is not given their name');
+  assert.deepEqual(await hints(fx.people.owner), { [robin]: undefined, [scout]: undefined, [open]: undefined }, 'a person allowed by name');
+});
+
+test('a mention already written says it for its reader, so nobody is offered to request work from it', options, async () => {
+  const resolve = async (as: string) => (await call(as, 'POST', '/api/native-mentions/resolve', { refs: [nativeMentionRef('person', robin)] })).json.items[0];
+  assert.equal((await resolve(omar)).ask_for_access, 'Ask Dana for access');
+  assert.equal('ask_for_access' in await resolve(dana), false);
+});
+
+test('a message in a room or a direct message: the sender is told, nobody else, and the agent hears nothing', options, async () => {
+  const before = await events();
+  const inRoom = await call(omar, 'POST', `/api/messages/${fx.spaces.team}`, { content: `${at(robin)} can you check this?` });
+  assert.equal(inRoom.status, 201, JSON.stringify(inRoom.json));
+  assert.equal(inRoom.json.agent_access_notice, ROBIN);
+  const direct = await call(omar, 'POST', `/api/messages/${dm}`, { content: 'Are you there?' });
+  assert.equal(direct.json.agent_access_notice, ROBIN);
+  const typed = await call(omar, 'POST', `/api/messages/${fx.spaces.team}`, { content: '@robin please' });
+  assert.equal(typed.json.agent_access_notice, ROBIN, 'typed, not picked');
+  assert.equal(await events(), before, 'the agent was not told');
+  const read = await call(dana, 'GET', `/api/messages/${fx.spaces.team}`);
+  assert.doesNotMatch(JSON.stringify(read.json), /won’t respond|agent_access_notice/, 'nobody else reads the line');
+
+  const both = await call(gus, 'POST', `/api/messages/${fx.spaces.team}`, { content: `${at(robin)} ${at(scout)} hello` });
+  assert.deepEqual(both.json.agent_access_notice.split(/(?<=access\.) /).sort(), [ROBIN, 'Scout won’t respond. Ask an admin for access.']);
+
+  const allowed = await call(omar, 'POST', `/api/messages/${fx.spaces.team}`, { content: `${at(open)} can you check this?` });
+  assert.equal('agent_access_notice' in allowed.json, false, 'nothing to say about an agent they may use');
+  assert.equal(await events(), before + 1);
+});
+
+test('a task comment and a document comment say the same line', options, async () => {
+  const task = (await call(omar, 'POST', '/api/tasks', { title: 'Book the room', project_id: project })).json;
+  const before = await events();
+  const comment = await call(omar, 'POST', `/api/tasks/${task.id}/comments`, { content: `${at(robin)} what do you think?` });
+  assert.equal(comment.status, 201, JSON.stringify(comment.json));
+  assert.equal(comment.json.agent_access_notice, ROBIN);
+  assert.equal('agent_access_notice' in (await call(omar, 'POST', `/api/tasks/${task.id}/comments`, { content: 'No agent here.' })).json, false);
+
+  const document = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Plan', json: {
+    type: 'doc', content: [{ type: 'paragraph', attrs: { id: 'hint-a' }, content: [{ type: 'text', text: 'One.' }] }],
+  } });
+  const body = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'See ' }, { type: 'nativeMention', attrs: { kind: 'person', id: robin } }] }] };
+  const thread = await call(omar, 'POST', `/api/documents/${document}/comments`, { block_id: 'hint-a', body_json: body });
+  assert.equal(thread.status, 201, JSON.stringify(thread.json));
+  assert.equal(thread.json.agent_access_notice, ROBIN);
+  const reply = await call(omar, 'POST', `/api/documents/${document}/comments/${thread.json.id}/replies`, { body_json: body });
+  assert.equal(reply.json.agent_access_notice, ROBIN);
+  assert.equal(await events(), before);
+  assert.doesNotMatch(JSON.stringify((await call(dana, 'GET', `/api/documents/${document}/comments`)).json), /won’t respond/);
+});
+
+test('an assignment says the same line however it is made', options, async () => {
+  const made = await call(omar, 'POST', '/api/tasks', { title: 'Make it', project_id: project, assignee_id: robin });
+  assert.equal(made.status, 201, JSON.stringify(made.json));
+  assert.deepEqual(made.json.agent_dispatch_notice, { queued: false, reason: 'invoke_not_allowed', message: ROBIN });
+  const inProject = await call(omar, 'POST', `/api/projects/${project}/tasks`, { title: 'Make it too', assignee_id: robin });
+  assert.equal(inProject.json.agent_dispatch_notice?.message, ROBIN);
+  const plain = (await call(omar, 'POST', '/api/tasks', { title: 'Nobody’s yet', project_id: project })).json;
+  const moved = await call(omar, 'PATCH', `/api/tasks/${plain.id}`, { assignee_id: robin });
+  assert.equal(moved.json.agent_dispatch_notice?.message, ROBIN);
+  const free = (await call(omar, 'POST', '/api/tasks', { title: 'Free', project_id: project })).json;
+  const bulk = await call(omar, 'PATCH', '/api/tasks/bulk', { task_ids: [free.id], updates: { assignee_id: robin } });
+  assert.deepEqual(bulk.json.agent_dispatch_notices?.map((notice: any) => notice.message), [ROBIN], JSON.stringify(bulk.json));
+});
