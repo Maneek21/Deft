@@ -295,6 +295,12 @@ test('under a document comment, a reply reaches the agent that answered there', 
   assert.deepEqual(await handed(await reply(kai, mine, 'Why?')), [], 'Kai may not use Robin');
 });
 
+test('an agent’s document reply cannot start another agent’s turn', options, async () => {
+  const { thread, reply } = await documentThread();
+  assert.deepEqual(await handed(await reply(robin, thread, ' please check', ember)), []);
+  assert.deepEqual(await handed(await reply(dana, thread, ' please check', ember)), ['Ember']);
+});
+
 test('a picked person redirects a document conversation with native mentions disabled', options, async () => {
   const { thread, reply } = await documentThread();
   await reply(ember, thread, 'Yes.');
@@ -335,7 +341,9 @@ test('under a task comment, a reply reaches the agent that answered it, once', o
   assert.deepEqual(await handed(await comment(kai, task, 'Monday is a holiday.')), [], 'Kai answers Dana, who wrote last');
   assert.deepEqual(await handed(await comment(dana, task, 'Right, thanks.')), [], 'and Dana answers Kai');
 
+  assert.deepEqual(await handed(await comment(robin, task, `${at(ember)} please check`)), [], 'an agent cannot wake a mentioned agent');
   const assigned = await newTask(ember);
+  assert.deepEqual(await handed(await comment(robin, assigned, 'Please check')), [], 'an agent cannot wake the assignee');
   await agentComment(robin, assigned);
   assert.deepEqual((await handed(await comment(dana, assigned, 'And Monday?'))).sort(), ['Ember', 'Robin (follow-up)']);
   await agentComment(ember, assigned);

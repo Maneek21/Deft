@@ -479,8 +479,9 @@ export async function publishTaskCommentMentionsForEmployees(
     const [actor] = await db
       .select({ name: users.name })
       .from(users)
-      .where(eq(users.id, params.actorUserId))
+      .where(and(eq(users.id, params.actorUserId), eq(users.kind, 'human'), eq(users.is_agent, false)))
       .limit(1);
+    if (!actor) return { publishedEmployeeIds, publishedUserIds };
 
     for (const employee of eligibleEmployees) {
       try {
@@ -630,8 +631,10 @@ export async function publishTaskChannelEventForAssignee(params: {
     const [actor] = await db
       .select({ name: users.name })
       .from(users)
-      .where(eq(users.id, actorUserId))
+      .where(and(eq(users.id, actorUserId), params.kind === 'task.commented'
+        ? and(eq(users.kind, 'human'), eq(users.is_agent, false)) : undefined))
       .limit(1);
+    if (params.kind === 'task.commented' && !actor) return;
 
     await publishAgentChannelEvent({
       orgId: params.orgId,

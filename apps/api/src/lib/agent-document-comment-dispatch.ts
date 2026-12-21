@@ -1,5 +1,5 @@
 import { and, eq, inArray, ne } from 'drizzle-orm';
-import { agentEmployees } from '@deft/db/schema';
+import { agentEmployees, users } from '@deft/db/schema';
 import { documentComments, type DocumentCommentAnchor } from '@deft/db/documents';
 import { db } from './db.js';
 import {
@@ -101,6 +101,7 @@ export type DispatchMentionedAgentsOnDocumentCommentResult = {
 export type DispatchMentionedAgentsOnDocumentCommentDeps = {
   loadCandidateEmployees?: (
     orgId: string,
+    actorUserId: string,
     userIds: readonly string[],
     executor?: Pick<typeof db, 'select'>,
   ) => Promise<CandidateDocumentCommentEmployee[]>;
@@ -246,6 +247,7 @@ export function extractDocumentCommentAnchorMetadata(
 
 async function loadCandidateEmployeesFromDb(
   orgId: string,
+  actorUserId: string,
   userIds: readonly string[],
   executor: Pick<typeof db, 'select'> = db,
 ): Promise<CandidateDocumentCommentEmployee[]> {
@@ -264,6 +266,8 @@ async function loadCandidateEmployeesFromDb(
       project_ids: agentEmployees.project_ids,
     })
     .from(agentEmployees)
+    // An agent may write a comment, but cannot start another agent’s turn.
+    .innerJoin(users, and(eq(users.id, actorUserId), eq(users.kind, 'human'), eq(users.is_agent, false)))
     .where(and(
       eq(agentEmployees.org_id, orgId),
       inArray(agentEmployees.user_id, [...userIds]),
@@ -325,7 +329,7 @@ export async function dispatchMentionedAgentsOnDocumentComment(
   const publishEvent = deps.publishChannelEvent ?? publishAgentChannelEvent;
   const checkInvoke = deps.canInvokeEmployee ?? canActorInvokeEmployee;
 
-  const candidates = await loadCandidates(params.orgId, targetUserIds, params.executor);
+  const candidates = await loadCandidates(params.orgId, params.actorUserId, targetUserIds, params.executor);
   const dispatched: DispatchedDocumentCommentAgent[] = [];
   const skipped: SkippedDocumentCommentAgent[] = [];
 
