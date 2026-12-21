@@ -24,6 +24,7 @@ import { errorResult, textResult } from './types.js';
 import { invalidatePlatformContextCacheFor } from './context.js';
 import { roomReadableByAudienceSql, taskVisibleToAudienceSql, type DeftyAudience } from '../defty-audience.js';
 import { audienceForRead, resolveChannelEventSpaceId } from './cited-message.js';
+import { conversationRetry } from './room-reads.js';
 import {
   agentNoteVisibleSql,
   orgPageEveryReaderSeesCondition,
@@ -599,16 +600,14 @@ export async function memoryWrite(
 ): Promise<ToolResult> {
   if (!args.title?.trim()) return errorResult('memory_write requires title');
   if (!args.body?.trim()) return errorResult('memory_write requires body');
-  const request = ctx.room?.request;
-  const originSpaceId = request?.space_id ?? null;
-  const origin = request && !originSpaceId ? { task_id: request.task_id, document_id: request.document_id } : {};
-  const noteVisible = agentNoteVisibleSql(ctx.room?.audience);
-  // Reusing a key in another conversation must not reveal or overwrite a
-  // private note. Keep the original key outside a request.
-  const key = args.idempotency_key?.trim();
-  const idempotencyKey = key && ctx.room
-    ? createHash('sha256').update(JSON.stringify([originSpaceId, origin, key])).digest('hex')
-    : key;
+  const { originSpaceId, origin, idempotencyKey } = conversationRetry(ctx.room, args.idempotency_key?.trim() ?? '');
+  // Only this write's retry may match a note saved for the same combined
+  // audience. Its original room is still unknown for list, recall and context.
+  const noteVisible = or(agentNoteVisibleSql(ctx.room?.audience),
+    origin.reader_set && ctx.room?.audience.readerIds.length
+      ? and(eq(wikiPages.agent_employee_id, ctx.employee_id),
+        sql`${wikiPages.metadata}->'memory_origin' = ${JSON.stringify(origin)}::jsonb`)
+      : undefined);
   if (isKnowledgePageTooLong(args.body)) {
     // The same key saves the same page again: one already over the limit can be
     // sent unchanged or shorter, as everywhere else.

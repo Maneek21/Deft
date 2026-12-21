@@ -1072,3 +1072,33 @@ test('guest app discovery explains the guest restriction', options, async () => 
   const reply = await call('platform_context');
   assert.equal(JSON.parse(reply.text).module_discovery.message, 'Not available in a conversation with a guest.');
 });
+
+test('unnamed note retries match the same readers only, in either request order', options, async () => {
+  const key = randomUUID();
+  const save = async () => {
+    const result = await call('memory_write', { title: 'Shared summary', type: 'fact', body: 'Record the meeting', idempotency_key: key });
+    assert.equal(result.isError, false, result.text);
+    return JSON.parse(result.text);
+  };
+  await fresh();
+  await request({ room: ownerDm });
+  await request({ room: guestRoom });
+  const first = await save();
+  assert.equal(first.replayed, false);
+  await fresh();
+  await request({ room: guestRoom });
+  await request({ room: ownerDm });
+  const retry = await save();
+  assert.equal(retry.replayed, true);
+  assert.equal(retry.page_id, first.page_id);
+  // An exact retry is allowed even though an unknown origin still excludes
+  // the note from ordinary shared lookups.
+  assert.ok(!(await call('memory_list')).text.includes(first.page_id));
+  await fresh();
+  await request({ room: samDm });
+  await request({ room: membersRoom });
+  const [other, repeated] = await Promise.all([save(), save()]);
+  assert.notEqual(other.page_id, first.page_id);
+  assert.equal(repeated.page_id, other.page_id);
+  assert.notEqual(repeated.replayed, other.replayed);
+});
