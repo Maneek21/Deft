@@ -760,6 +760,8 @@ agentChannelRoutes.post('/accept', async (c) => {
       ...lifecyclePatch,
       delivered_at: event.delivered_at ?? sql`now()`,
       acked_at: event.acked_at ?? sql`now()`,
+      // Acceptance releases the delivery token, but its original lease still signals work in progress.
+      payload: sql`${agentChannelEvents.payload} || jsonb_build_object('accepted_until', ${agentChannelEvents.lease_expires_at})`,
       updated_at: sql`now()`,
       claim_owner: null,
       claim_token: null,

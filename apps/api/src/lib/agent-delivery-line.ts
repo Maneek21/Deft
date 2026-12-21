@@ -173,7 +173,7 @@ export async function refreshDeliveryLines(orgId: string, employeeId: string): P
       inArray(agentChannelEvents.status, ['pending', 'delivered', 'acknowledged', 'running', 'approval_pending']),
       // Accepted work that is done stays acknowledged; its line has gone.
       sql`EXISTS (SELECT 1 FROM messages line WHERE line.id = 'agent-line:' || ${agentChannelEvents.id} AND line.is_deleted = false)`,
-    )).orderBy(agentChannelEvents.created_at).limit(50);
+    )).orderBy(agentChannelEvents.created_at);
     // eslint-disable-next-line no-await-in-loop
     for (const event of open) await refreshDeliveryLine(event.id);
   } catch {

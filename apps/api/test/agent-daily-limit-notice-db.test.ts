@@ -14,7 +14,9 @@ import { Hono } from 'hono';
 import { and, eq, sql } from 'drizzle-orm';
 import { agentEmployees, messages, notifications } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
-import { AGENT_CHANNEL_PROTOCOL_VERSION, AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, issueAgentChannelToken } from '../src/lib/agent-channel.js';
+import { AGENT_CHANNEL_PROTOCOL_VERSION, AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, issueAgentChannelToken, publishAgentChannelEvent } from '../src/lib/agent-channel.js';
+import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
+import { returnDailyAction } from '../src/lib/agent-daily-limit.js';
 import { consumeAgentDailyActionBudget } from '../src/lib/agent-tool-policy.js';
 import { refreshDeliveryLines } from '../src/lib/agent-delivery-line.js';
 import { claimUnifiedWorkLease } from '../src/lib/agent-work-lease.js';
@@ -29,6 +31,19 @@ const LIMIT = "Robin has reached today's limit and will continue tomorrow, or wh
 let bearer = '', defty = '';
 const app = new Hono();
 app.route('/channel', agentChannelRoutes);
+app.use('/employees/*', async (c, next) => {
+  c.set('user', { id: owner, org_id: org, email: `${owner}@test.invalid` });
+  await next();
+});
+app.route('/employees', agentEmployeeRoutes);
+
+async function changeBudget(raise = false) {
+  const result = await app.request(`/employees/${employeeId}${raise ? '' : '/action-budget/reset'}`, {
+    method: raise ? 'PATCH' : 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(raise ? { max_daily_actions: 50 } : {}),
+  });
+  assert.equal(result.status, 200, await result.text());
+}
 
 async function say(content: string, parent: string | null = null) {
   const id = randomUUID();
@@ -138,19 +153,17 @@ test('the limit is reached while it works: the answer it may not send is replace
   await mention(ask);
   const event = await claim(ask);
   await setAgent({ daily_action_count: 5 });
-  for (let turn = 0; turn < 2; turn += 1) {
-    const refused = await answer(event, 'Mango');
-    assert.deepEqual([refused.status, refused.body.code], [409, 'DAILY_ACTION_LIMIT']);
-  }
+  const refused = await answer(event, 'Mango');
+  assert.deepEqual([refused.status, refused.body.code], [409, 'DAILY_ACTION_LIMIT']);
+  assert.equal((await db.execute(sql`SELECT claim_token FROM agent_channel_events WHERE id = ${event.id}`)).rows[0]?.claim_token, null);
   assert.deepEqual(await notes(root), [LIMIT], 'said once, in the thread it was asked in');
   assert.equal((await limitNotices()).length, 2);
 
-  // Its claim ends; without the limit the program would take the question again now, and every two minutes.
-  await db.execute(sql`UPDATE agent_channel_events SET lease_expires_at = now() - interval '1 second' WHERE id = ${event.id}`);
   assert.deepEqual(await taken(), [], 'held, so that the program does not run it again');
   assert.deepEqual(await notes(root), [LIMIT]);
 
-  await setAgent({ max_daily_actions: 50 });
+  await changeBudget(true);
+  assert.ok((await notes(root))[0]?.startsWith('Sent to Robin.'));
   const again = await claim(ask);
   assert.equal((await answer(again, 'Mango')).status, 200);
   assert.deepEqual(await taken(), [], 'it goes out once');
@@ -179,15 +192,66 @@ test('an agent that fetches its work by hand gets none either while it is over i
   assert.equal((await fetch()).ok, true);
 });
 
-test('an answer that only says that the run failed does not use up an action', async () => {
+test('a visible answer counts even when the program reports failure', async () => {
   const asked = await say('@robin are you there?');
   await mention(asked);
   assert.equal((await answer(await claim(asked), 'I could not finish this: Claude is signed out.', 'failed')).status, 200);
-  assert.equal(await used(), 0);
+  assert.equal(await used(), 1);
   const next = await say('@robin and now?');
   await mention(next);
   assert.equal((await answer(await claim(next), 'Yes.')).status, 200);
+  assert.equal(await used(), 2);
+});
+
+test('an older refund cannot touch the first action after a settings reset', async () => {
+  await setAgent({ daily_action_count: 4 });
+  const charged = await consumeAgentDailyActionBudget(org, employeeId);
+  assert.ok(charged.allowed);
+  await mention(await say('@robin one more'));
+  assert.deepEqual(await notes(), [LIMIT]);
+  await changeBudget();
+  assert.ok(!(await notes()).includes(LIMIT));
+  assert.ok((await consumeAgentDailyActionBudget(org, employeeId)).allowed);
+  await returnDailyAction(org, employeeId, charged.chargedAt);
   assert.equal(await used(), 1);
+});
+
+test('a thrown tool gives its action back and wakes work held at the limit', async () => {
+  await setAgent({ daily_action_count: 4 });
+  const charged = await consumeAgentDailyActionBudget(org, employeeId);
+  assert.ok(charged.allowed);
+  await mention(await say('@robin hello'));
+  assert.deepEqual(await notes(), [LIMIT]);
+  const { runChargedTool } = await import('../src/lib/agent-daily-limit.js');
+  await assert.rejects(runChargedTool(org, employeeId, charged.chargedAt, async () => { throw new Error('refused'); }), /refused/);
+  assert.equal(await used(), 4);
+  assert.ok(!(await notes()).includes(LIMIT));
+});
+
+test('testing the connection is free even at the limit', async () => {
+  await setAgent({ daily_action_count: 5 });
+  const sourceId = await say('Connection check');
+  await publishAgentChannelEvent({ orgId: org, employeeId, kind: 'certification.challenge',
+    sourceKind: 'certification', sourceId, spaceId: room, threadId: sourceId,
+    actorUserId: member, idempotencyKey: randomUUID() });
+  assert.equal((await answer(await claim(sourceId), 'Connected')).status, 200);
+  assert.equal(await used(), 5);
+});
+
+test('a pair of pollers can take only as much work as the agent has left', async () => {
+  await setAgent({ daily_action_count: 4 });
+  for (let n = 0; n < 4; n++) await mention(await say('@robin another'));
+  const batches = await Promise.all([taken(), taken()]);
+  assert.equal(batches.flat().length, 1);
+  assert.deepEqual(await taken(), [], 'the last action is still in use');
+});
+
+test('all lines beyond the first fifty recover at midnight', async () => {
+  await setAgent({ daily_action_count: 5 });
+  for (let n = 0; n < 51; n++) await mention(await say('@robin still waiting'));
+  assert.equal((await notes()).filter((line) => line === LIMIT).length, 51);
+  await handleAgentDailyReset({} as never);
+  assert.ok(!(await notes()).includes(LIMIT));
 });
 
 test('calls refused at the same moment tell each admin once, whatever tool asked', async () => {

@@ -13,6 +13,19 @@ export const dailyLimitLine = (agentName: string) =>
 export const canTakeWorkSql = (event: ReturnType<typeof sql>, employee: ReturnType<typeof sql>) =>
   sql`(${event}.kind = 'certification.challenge' OR (NOT ${employee}.unhealthy AND ${employee}.daily_action_count < ${employee}.max_daily_actions))`;
 
+/** Serialise pollers on the employee, then count claims in the fresh statement snapshot. */
+export async function remainingWorkSlots(tx: DbTransaction, orgId: string, employeeId: string) {
+  const [agent] = await tx.select({ used: agentEmployees.daily_action_count, limit: agentEmployees.max_daily_actions })
+    .from(agentEmployees).where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgId))).for('no key update');
+  if (!agent || agent.limit <= agent.used) return 0;
+  const { rows } = await tx.execute<{ busy: number }>(sql`SELECT count(*)::int AS busy FROM agent_channel_events
+    WHERE org_id = ${orgId} AND agent_employee_id = ${employeeId} AND kind <> 'certification.challenge'
+      AND status IN ('delivered','running','approval_pending','acknowledged')
+      AND (lease_expires_at > now() OR (status = 'acknowledged' AND claim_token IS NULL
+        AND (payload->>'accepted_until')::timestamp > now()))`);
+  return Math.max(0, agent.limit - agent.used - rows[0]!.busy);
+}
+
 /** Refund only this count, returning whether held questions can now go out. */
 export async function returnDailyAction(orgId: string, employeeId: string, chargedAt: string, writer: DbTransaction | typeof db = db) {
   const [row] = await writer.update(agentEmployees)
