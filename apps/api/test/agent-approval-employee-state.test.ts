@@ -227,6 +227,7 @@ for (const [state, fields, code, reason] of [
       assert.equal(result.status, 'error', kind);
       assert.equal(result.code, code, kind);
       assert.match(result.message, reason, kind);
+      assert.ok('employeeRefusal' in result && result.employeeRefusal, kind);
       await pending(id);
     }
   });
@@ -341,6 +342,7 @@ for (const [state, fields] of [
     const result = await approveAction(id, sam);
     assert.equal(result.status, 'error');
     assert.equal(result.message, 'Its owner has left. Take it over first.');
+    assert.ok('employeeRefusal' in result && result.employeeRefusal);
     assert.equal(result.code, 'EMPLOYEE_MISSING');
     await pending(id);
   });
