@@ -316,6 +316,7 @@ export const AGENT_UNHEALTHY = 'AGENT_UNHEALTHY';
 export const AGENT_REMOVED = 'AGENT_REMOVED';
 /** A program that started later has taken over. */
 export const AGENT_STARTED_ELSEWHERE = 'AGENT_STARTED_ELSEWHERE';
+export const AGENT_ACCESS_CHANGED = 'AGENT_ACCESS_CHANGED';
 
 export function hasErrorCode(error: unknown, code: string): error is DeftAgentBridgeError {
   return error instanceof DeftAgentBridgeError && error.code === code;

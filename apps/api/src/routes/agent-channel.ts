@@ -321,6 +321,13 @@ function errorResponse(c: Context, status: 400 | 401 | 403 | 404 | 409 | 426 | 5
   return c.json({ error: message, code }, status);
 }
 
+function programChanged(c: Context, workerId: unknown) {
+  if (!workerId) return errorResponse(c, 409, 'AGENT_ACCESS_CHANGED', 'Access to this agent changed in Deft.');
+  return c.json({
+    error: 'This agent was started somewhere else.', code: 'AGENT_STARTED_ELSEWHERE', worker_id: workerId,
+  }, 409);
+}
+
 function channelCompatibility(c: Context): {
   adapterVersion: string;
   capabilities: string[];
@@ -703,14 +710,11 @@ agentChannelRoutes.get('/events', async (c) => {
   const onlyKind = rawKind === 'certification.challenge' ? 'certification.challenge' as const : undefined;
   const personal = !onlyKind && compatibility.capabilities.includes(PERSONAL_PROGRAM_CAPABILITY);
   const legacy = !onlyKind && olderBridge(compatibility.adapterVersion, compatibility.capabilities);
-  const replaced = (current: unknown) => c.json({
-    error: 'This agent was started somewhere else.', code: 'AGENT_STARTED_ELSEWHERE', worker_id: current,
-  }, 409);
   if ((personal || legacy) && principal.channel_token_id) {
     const queue = await checkProgramQueue(principal, workerId, personal);
     if (!queue) return errorResponse(c, 401, 'UNAUTHORIZED', 'This key is no longer active.');
     const current = isPersonalProgram(queue.metadata) ? queue.metadata?.worker_id : undefined;
-    if (personal && current !== workerId) return replaced(current);
+    if (personal && current !== workerId) return programChanged(c, current);
     if (legacy && current && queue.running) {
       if (queue.metadata?.older_program_running !== true) await warnAboutOlderBridge(db, principal);
       return errorResponse(c, 409, 'AGENT_STARTED_ELSEWHERE', 'Close this older program. A new one is running.');
@@ -740,7 +744,7 @@ agentChannelRoutes.get('/events', async (c) => {
     if (tx && personal) {
       const latest = await personalProgramOf(principal, tx);
       if (latest?.worker_id !== workerId) {
-        return replaced(latest?.worker_id);
+        return programChanged(c, latest?.worker_id);
       }
       waiting = await earlierProgramIsAnswering(tx, principal, workerId);
     }
@@ -2403,6 +2407,7 @@ agentChannelRoutes.post('/status', async (c) => {
       const claimToken = parsed.data.claim_token;
       const renewed = await db.transaction(async (tx) => {
         await lockProgram(tx, principal);
+        if (!await keyStillActive(tx, principal)) return errorResponse(c, 401, 'UNAUTHORIZED', 'This key is no longer active.');
         const latest = await personalProgramOf(principal, tx);
         const replaced = latest && latest.worker_id !== event.claim_owner;
         return renewAgentChannelEventLease({
@@ -2414,6 +2419,7 @@ agentChannelRoutes.post('/status', async (c) => {
           leaseMs: replaced ? Math.min(parsed.data.lease_ms ?? STILL_RUNNING_MS, STILL_RUNNING_MS) : parsed.data.lease_ms,
         });
       });
+      if (isResponse(renewed)) return renewed;
       if (!renewed) {
         return errorResponse(c, 409, 'STALE_CLAIM', 'The Agent Channel claim is missing, expired, or owned by another worker');
       }
@@ -2427,7 +2433,8 @@ agentChannelRoutes.post('/status', async (c) => {
     }
   }
 
-  const connection = await touchAgentChannelConnection(principal, {
+  const report = (executor?: DbTransaction) => touchAgentChannelConnection(principal, {
+    executor,
     status: connectionStatus,
     workerId,
     fromWorker: workerId ?? null,
@@ -2440,9 +2447,16 @@ agentChannelRoutes.post('/status', async (c) => {
       ...(parsed.data.program_state ? { program_state: parsed.data.program_state } : {}),
     },
   });
-  if (!connection && parsed.data.program_state) {
-    return errorResponse(c, 409, 'AGENT_STARTED_ELSEWHERE', 'This agent was started somewhere else.');
-  }
+  // A progress report already checked the key under the account lock.
+  // A sign-in heartbeat or shutdown may race a reset just like a new start.
+  const connection = renewedLeaseExpiresAt || !principal.channel_token_id ? await report() : await db.transaction(async tx => {
+    await lockProgram(tx, principal);
+    if (!await keyStillActive(tx, principal)) return errorResponse(c, 401, 'UNAUTHORIZED', 'This key is no longer active.');
+    const current = await report(tx);
+    if (!current && parsed.data.program_state) return programChanged(c, (await personalProgramOf(principal, tx))?.worker_id);
+    return current;
+  });
+  if (isResponse(connection)) return connection;
 
   return c.json({
     ok: true,

@@ -525,7 +525,7 @@ export async function touchAgentChannelConnection(
     ...(opts?.workerId ? { worker_id: opts.workerId, restart_count: 0 } : {}),
   };
   const mergedMetadata = opts?.workerId
-    ? sql`coalesce(${agentChannelConnections.metadata}, '{}'::jsonb)
+    ? sql`(coalesce(${agentChannelConnections.metadata}, '{}'::jsonb) - 'program_reset')
         || ${JSON.stringify(opts.metadata ?? {})}::jsonb
         || jsonb_build_object(
           'worker_id', cast(${opts.workerId} as text),
@@ -568,8 +568,9 @@ export async function touchAgentChannelConnection(
         : opts.metadata?.program_state === 'not_installed' && opts.status === 'disconnected'
           ? sql`${agentChannelConnections.status} = 'disconnected' OR ${agentChannelConnections.last_seen_at} IS NULL
               OR ${agentChannelConnections.last_seen_at} <= clock_timestamp() - (${STILL_RUNNING_MS} * interval '1 millisecond')`
-          : sql`(${agentChannelConnections.metadata}->'runtime_capabilities' ? ${PERSONAL_PROGRAM_CAPABILITY}) IS NOT TRUE
-              OR ${agentChannelConnections.metadata}->>'worker_id' = ${opts.fromWorker}`,
+          : sql`NOT (${agentChannelConnections.metadata} ? 'program_reset') AND (
+              (${agentChannelConnections.metadata}->'runtime_capabilities' ? ${PERSONAL_PROGRAM_CAPABILITY}) IS NOT TRUE
+              OR ${agentChannelConnections.metadata}->>'worker_id' = ${opts.fromWorker})`,
       set: {
         runtime_kind: principal.runtime_kind,
         status: opts?.status ?? 'connected',

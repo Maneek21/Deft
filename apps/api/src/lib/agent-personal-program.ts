@@ -99,12 +99,14 @@ export async function personalProgramOf(agent: AgentKey, reader: Pick<typeof db,
 export async function resetPersonalProgram(tx: DbTransaction, agent: AgentKey) {
   await tx.update(agentChannelConnections).set({
     status: 'disconnected',
-    metadata: sql`${agentChannelConnections.metadata} - 'runtime_capabilities' - 'worker_id' - 'connected_at' - 'program_state'`,
+    metadata: sql`(${agentChannelConnections.metadata} - 'runtime_capabilities' - 'worker_id' - 'connected_at'
+        - 'program_state' - 'adapter_version' - 'older_program_running') || '{"program_reset":true}'::jsonb`,
     updated_at: sql`now()`,
   }).where(and(
     eq(agentChannelConnections.org_id, agent.org_id),
     eq(agentChannelConnections.agent_employee_id, agent.employee_id),
     sql`(${agentChannelConnections.metadata}->'runtime_capabilities' ? ${PERSONAL_PROGRAM_CAPABILITY}
+      OR ${agentChannelConnections.metadata}->>'adapter_version' LIKE '@deft/agent-bridge/%'
       OR ${agentChannelConnections.metadata}->>'program_state' IS NOT NULL)`,
   ));
 }

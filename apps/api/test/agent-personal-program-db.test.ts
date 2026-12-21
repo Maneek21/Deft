@@ -23,7 +23,7 @@ import { db } from '../src/lib/db.js';
 import {
   AGENT_CHANNEL_PROTOCOL_VERSION, AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, issueAgentChannelToken, publishAgentChannelEvent,
 } from '../src/lib/agent-channel.js';
-import { PERSONAL_PROGRAM_CAPABILITY } from '../src/lib/agent-personal-program.js';
+import { PERSONAL_PROGRAM_CAPABILITY, resetPersonalProgram } from '../src/lib/agent-personal-program.js';
 import { resolveAgentEmployeeMessageTargets } from '../src/lib/dispatch-agent-message.js';
 import { PERSONAL_PROGRAM_CAPABILITY as DECLARED, runCli, type FetchLike, type SpawnLike } from '../../../packages/agent-bridge/src/index.js';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
@@ -375,8 +375,27 @@ test('the current program reports sign-in and installation changes with its hear
   }
   assert.equal((await window.state('unexpected')).status, 400);
   await program('two').connect();
-  await window.state('signed_out');
+  const replaced = await window.state('signed_out');
+  assert.deepEqual([replaced.status, replaced.body.code, replaced.body.worker_id], [409, 'AGENT_STARTED_ELSEWHERE', 'two']);
   assert.notEqual((await connection()).metadata!.program_state, 'signed_out');
+});
+
+test('a window waking after an Access reset cannot announce itself or look like an older bridge', async () => {
+  const window = program('sleeping');
+  await window.connect('@deft/agent-bridge/0.2.0');
+  await heardSecondsAgo(60);
+  await db.transaction(tx => resetPersonalProgram(tx, { org_id: orgId, employee_id: employeeId }));
+  for (const wake of [await window.look(), await window.state('signed_out')]) {
+    assert.deepEqual([wake.status, wake.body.code], [409, 'AGENT_ACCESS_CHANGED']);
+  }
+  const stopped = await connection();
+  assert.equal(stopped.status, 'disconnected');
+  assert.equal(stopped.metadata.adapter_version, undefined);
+  assert.equal(stopped.metadata.older_program_running, undefined);
+  const started = await program('new').connect();
+  assert.equal(started.status, 200);
+  assert.equal(started.body.older_program_running, undefined);
+  assert.equal((await program('new').look()).status, 200);
 });
 
 test('a stop after repeated errors takes precedence over a pause', async () => {

@@ -4496,7 +4496,7 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
           const agent = { org_id: user.org_id, employee_id: id };
           const program = await personalProgramOf(agent, tx);
           if (program?.running) throw new PersonalProgramRunning();
-          if (program) await resetPersonalProgram(tx, agent);
+          await resetPersonalProgram(tx, agent);
         }
 
         const preview = previewAccessPresetTransition(current, nextPolicy, data.project_ids);

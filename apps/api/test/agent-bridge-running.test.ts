@@ -337,6 +337,20 @@ test('the window tells Deft when the program is missing, signed out and ready ag
   assert.equal(await window.done, 0);
 });
 
+test('an Access change stops a waking window without saying another one started', async (t) => {
+  const { fetchImpl } = workspace();
+  const window = open(t, home(t), async (input, init) => {
+    if (String(input).includes('/events?')) {
+      return Response.json({ error: 'Access changed', code: 'AGENT_ACCESS_CHANGED' }, { status: 409 });
+    }
+    return fetchImpl(input, init);
+  });
+  await until('change explained', () => window.exitCode !== null || window.text.includes('poll:'));
+  assert.equal(window.exitCode, 0);
+  assert.match(window.text, /Access to Claude changed in Deft/);
+  assert.doesNotMatch(window.text, /started somewhere/);
+});
+
 test('a laptop three minutes ahead of Deft can still answer', async (t) => {
   const { deft, fetchImpl } = workspace();
   const cli = program();

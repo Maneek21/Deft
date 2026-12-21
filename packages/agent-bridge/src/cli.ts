@@ -11,7 +11,6 @@ import {
   AGENT_PAUSED,
   AGENT_UNHEALTHY,
   AGENT_REMOVED,
-  AGENT_STARTED_ELSEWHERE,
   DeftAgentBridgeClient,
   DeftAgentBridgeError,
   PERSONAL_PROGRAM_CAPABILITY,
@@ -614,6 +613,10 @@ async function runCommand(
   stopped.removeEventListener('abort', stopWorker);
 
   if (ended.state === 'removed') return endRemoved();
+  if (ended.state === 'access_changed') {
+    safeStdout(`Access to ${agentName()} changed in Deft, so this window has stopped.`);
+    return 0;
+  }
   if (ended.state === 'replaced') {
     const other = ended.error instanceof DeftAgentBridgeError
       ? (ended.error.body as { worker_id?: unknown } | null)?.worker_id

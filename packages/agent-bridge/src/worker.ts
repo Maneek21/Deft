@@ -5,6 +5,7 @@ import {
   AGENT_UNHEALTHY,
   AGENT_REMOVED,
   AGENT_STARTED_ELSEWHERE,
+  AGENT_ACCESS_CHANGED,
   DeftAgentBridgeClient,
   DeftAgentBridgeError,
   hasErrorCode,
@@ -64,11 +65,12 @@ export type DeftAgentBridgeWorkerState =
   | 'reconnect_required'
   /** Ended: the agent was started somewhere else. */
   | 'replaced'
+  | 'access_changed'
   /** Ended: the agent was removed from Deft. */
   | 'removed'
   | 'stopped';
 
-type EndState = 'reconnect_required' | 'replaced' | 'removed';
+type EndState = 'reconnect_required' | 'replaced' | 'access_changed' | 'removed';
 
 export interface DeftAgentBridgeWorkerOptions {
   client: DeftAgentBridgeClient;
@@ -142,6 +144,7 @@ export function isAuthRefusalError(error: unknown): error is DeftAgentBridgeErro
 /** The refusals that end the loop; a pause does not. */
 function endStateFor(error: unknown): EndState | null {
   if (hasErrorCode(error, AGENT_PAUSED) || hasErrorCode(error, AGENT_UNHEALTHY)) return null;
+  if (hasErrorCode(error, AGENT_ACCESS_CHANGED)) return 'access_changed';
   if (hasErrorCode(error, AGENT_STARTED_ELSEWHERE)) return 'replaced';
   if (hasErrorCode(error, AGENT_REMOVED)) return 'removed';
   return isAuthRefusalError(error) ? 'reconnect_required' : null;
@@ -963,7 +966,7 @@ export class DeftAgentBridgeWorker {
       }
     } finally {
       this.#running = false;
-      if (this.#state !== 'reconnect_required' && this.#state !== 'replaced' && this.#state !== 'removed') {
+      if (this.#state !== 'reconnect_required' && this.#state !== 'replaced' && this.#state !== 'access_changed' && this.#state !== 'removed') {
         this.#setState('stopped');
       }
     }
