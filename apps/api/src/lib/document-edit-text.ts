@@ -69,6 +69,19 @@ function changes(before: string, after: string, delta: Delta, budget: Budget, le
   }
 }
 
+/** Reserve explicit ids at every depth before generating or carrying over block ids. */
+export function idsIn(json: JSONContent): Set<string> {
+  const ids = new Set<string>();
+  const stack: JSONContent[] = [json];
+  while (stack.length) {
+    const node = stack.pop()!;
+    const id = node.attrs?.id;
+    if (typeof id === 'string') ids.add(id);
+    if (node.content) stack.push(...node.content);
+  }
+  return ids;
+}
+
 const blockTypes = new Set<string>(BLOCK_ID_TYPES);
 const plain = (run: Y.XmlText): string => run.toDelta().map((part: { insert: string }) => part.insert).join('');
 
@@ -143,7 +156,7 @@ function blockMatches(before: JSONContent[], after: JSONContent[], budget: Budge
 type Write = () => void;
 
 /** Plan small text changes and child insertions without touching the live block. */
-function prepare(element: Y.XmlElement, node: JSONContent, budget: Budget, writes: Write[], prior?: JSONContent) {
+function prepare(element: Y.XmlElement, node: JSONContent, budget: Budget, writes: Write[], usedIds: Set<string>, prior?: JSONContent) {
   if (!element.length || !node.content?.length) return;
   const old = element.toArray();
   const inline = getDocumentSchema().nodes[element.nodeName]?.isTextblock;
@@ -193,8 +206,11 @@ function prepare(element: Y.XmlElement, node: JSONContent, budget: Budget, write
         }
       } else if (typeof child !== 'string' && live instanceof Y.XmlElement && live.nodeName === child.type) {
         const id = live.getAttribute('id');
-        if (id && blockTypes.has(live.nodeName) && !child.attrs?.id) child.attrs = { ...child.attrs, id };
-        prepare(live, child, budget, writes, previous?.[i]);
+        if (id && blockTypes.has(live.nodeName) && !child.attrs?.id && !usedIds.has(id)) {
+          child.attrs = { ...child.attrs, id };
+          usedIds.add(id);
+        }
+        prepare(live, child, budget, writes, usedIds, previous?.[i]);
       }
     }
   }
@@ -208,12 +224,12 @@ export function checkedBlockDocument(block: JSONContent) {
 }
 
 /** Yjs does not roll back a failed transaction. Build the schema node before applying any writes. */
-export function planBlock(doc: Y.Doc, element: Y.XmlElement, block: JSONContent, budget: Budget): Write {
+export function planBlock(doc: Y.Doc, element: Y.XmlElement, block: JSONContent, budget: Budget, usedIds = idsIn(block)): Write {
   if (element.nodeName !== block.type) throw new RangeError('Block type mismatch');
   const next = structuredClone(block);
   const writes: Write[] = [];
   budget.cells = Math.min(EDIT_TOTAL_CELLS, budget.cells);
-  prepare(element, next, budget, writes);
+  prepare(element, next, budget, writes, usedIds);
   const node = checkedBlockDocument(next).child(0);
   return () => {
     for (const write of writes) write();

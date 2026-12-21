@@ -351,6 +351,33 @@ test('invalid content neither changes the live document nor sends updates, even 
   }
 });
 
+test('a nested id reserved for another paragraph stays on its explicit owner', () => {
+  for (const mode of ['update block', 'same container', 'different container']) {
+    const doc = jsonToYDoc(nestedDocument('blockquote', ['Keep'], true));
+    try {
+      const next = nestedDocument('blockquote', ['Keep']);
+      const owner = { type: 'paragraph', attrs: { id: 'p0' }, content: [{ type: 'text', text: 'Owner' }] };
+      const first = next.content![0]!;
+      if (mode === 'different container') {
+        next.content!.push({ type: 'callout', attrs: { id: 'other' }, content: [owner] });
+      } else {
+        first.content!.push(owner);
+      }
+      if (mode === 'update block') updateBlock(doc, fragment(doc).get(0) as Y.XmlElement, first, { cells: 1_000_000 });
+      else applyToFragment(doc, next, next.content!.map((node) => String(node.attrs!.id)));
+
+      const children = () => yDocToJson(doc).content!.flatMap((block) => block.content!);
+      assert.notEqual(children()[0]!.attrs?.id, 'p0', mode);
+      assert.equal(children()[1]!.attrs?.id, 'p0', mode);
+      deriveContent(doc);
+      assert.equal(children()[1]!.attrs?.id, 'p0', mode);
+      assert.equal(first.content![0]!.attrs?.id, undefined, 'the proposal stays unchanged');
+    } finally {
+      doc.destroy();
+    }
+  }
+});
+
 test('an edited paragraph follows a new sibling when the next paragraph is unchanged', () => {
   const doc = jsonToYDoc(nestedDocument('blockquote', ['Keep this line', 'Second line'], true));
   try {

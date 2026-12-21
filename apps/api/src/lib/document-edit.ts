@@ -89,7 +89,7 @@ import { documentRoleFor, roleAtLeast } from './document-access.js';
 import { createVersionInTx, isGuest, withAutomaticVersionsPaused } from './document-versions.js';
 import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused, writeDocument } from './document-writer.js';
-import { checkedBlockDocument, EDIT_TOTAL_CELLS, planBlock } from './document-edit-text.js';
+import { checkedBlockDocument, EDIT_TOTAL_CELLS, idsIn, planBlock } from './document-edit-text.js';
 import { imageFileIds, replaceImagesExcept } from './document-images.js';
 import { linkToolImagesInTx, toolImages, withInferredImageFileIds } from './note-tool-images.js';
 import { isSheetEditDetails, undoSheetDocumentEdit } from './sheet-edit.js';
@@ -148,19 +148,6 @@ function seededId(seed: string): string {
   const hex = createHash('sha256').update(seed).digest('hex');
   const variant = ((parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-}
-
-/** Every id in the document, at any depth: a new block's id is never one of them. */
-function idsIn(json: JSONContent): Set<string> {
-  const ids = new Set<string>();
-  const stack: JSONContent[] = [json];
-  while (stack.length) {
-    const node = stack.pop()!;
-    const id = idOf(node);
-    if (id !== null) ids.add(id);
-    if (node.content) stack.push(...node.content);
-  }
-  return ids;
 }
 
 /** The top-level blocks the Markdown holds (an empty paragraph for none). */
@@ -380,6 +367,7 @@ export function applyToFragment(doc: Y.Doc, next: JSONContent, changedBlockIds: 
   const blocks = next.content ?? [];
   const changed = new Set(changedBlockIds);
   const kept = new Set(blocks.map(idOf));
+  const usedIds = idsIn(next);
   const current = new Map<string, Y.XmlElement>();
   const removed: number[] = [];
   fragment.toArray().forEach((child, at) => {
@@ -404,7 +392,7 @@ export function applyToFragment(doc: Y.Doc, next: JSONContent, changedBlockIds: 
     }
     const at = position++;
     if (live && live.nodeName === node.type) {
-      writes.push(planBlock(doc, live, node, budget));
+      writes.push(planBlock(doc, live, node, budget, usedIds));
     } else {
       const added = elementFor(node);
       writes.push(() => {
