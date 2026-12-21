@@ -148,10 +148,10 @@ test('agent-daily-reset handler resets both action count + cost cents', async ()
          (id, org_id, user_id, name, slug, role, system_prompt, trust_level,
           is_byoa, is_active, heartbeat_enabled,
           heartbeat_interval_min, max_daily_actions, daily_action_count,
-          daily_budget_cents, daily_cost_cents, unhealthy, created_by)
+          daily_budget_cents, daily_cost_cents, daily_action_reset_at, unhealthy, created_by)
        VALUES
          ($1, $2, $3, 'P8 Reset', $4, 'project_manager', 'test', 'standard',
-          true, true, true, 30, 50, 7, 10000, 123, false, $3)`,
+          true, true, true, 30, 50, 7, 10000, 123, now() - interval '1 day', false, $3)`,
       [employeeId, orgId, userId, `slug-${employeeId}`],
     );
   });

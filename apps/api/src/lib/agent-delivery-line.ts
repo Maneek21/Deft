@@ -9,7 +9,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelEvents, messages, users } from '@deft/db/schema';
 import { acceptedAutonomousEventSql } from './agent-work-lease.js';
-import { dailyLimitLine, tellAgentAdmins } from './agent-daily-limit.js';
+import { atDailyLimit, dailyLimitLine, tellAgentAdmins } from './agent-daily-limit.js';
 import { db } from './db.js';
 import { ensureDeftyMembership } from './ensure-defty-membership.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
@@ -100,7 +100,7 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
       SELECT event.org_id, event.space_id, event.status, event.thread_id AS answer_thread, question.parent_id AS asked_in_thread,
         coalesce(NOT question.is_deleted, false) AND NOT agent.is_deleted AS asked,
         agent.id AS employee_id, agent.name AS agent, NOT agent.is_active AS paused, agent.unhealthy,
-        agent.daily_action_count >= agent.max_daily_actions AS at_limit,
+        ${atDailyLimit(sql`agent`)} AS at_limit,
         CASE WHEN event.claim_token IS NOT NULL AND event.lease_expires_at > now() THEN ${ms(sql`now()`, sql`event.lease_expires_at`)} END AS lease_ms,
         ${acceptedAutonomousEventSql('event')} AS accepted,
         EXISTS (SELECT 1 FROM agent_actions work WHERE work.id = event.payload->>'pending_action_id'

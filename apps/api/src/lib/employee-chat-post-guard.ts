@@ -29,7 +29,7 @@ import {
 } from './defty-identity.js';
 import { threadRootId } from './thread-root.js';
 import { checkReplyStorm, STORM_THRESHOLD } from './storm-detector.js';
-import { tellAdminsOfDailyLimit } from './agent-daily-limit.js';
+import { nextDailyCount, nextDailyCost, nextResetAt, tellAdminsOfDailyLimit } from './agent-daily-limit.js';
 import { consumeAgentDailyActionBudget, stoppedAgentMessage } from './agent-tool-policy.js';
 
 export type EmployeeChatPoster = {
@@ -187,10 +187,10 @@ export async function chargeEmployeeChatPostOncePerAttempt(opts: {
       returning id
     ), charge as (
       update agent_employees
-         set daily_action_count = daily_action_count + 1
+         set daily_action_count = ${nextDailyCount}, daily_cost_cents = ${nextDailyCost}, daily_action_reset_at = ${nextResetAt}
        where id = ${opts.employeeId} and org_id = ${opts.orgId} and is_active = true
          and ((is_deleted = false and unhealthy = false) or ${canonicalDeftyEmployeeCondition()})
-         and daily_action_count < max_daily_actions
+         and ${nextDailyCount} <= max_daily_actions
          and exists (select 1 from mark)
       returning id
     )
@@ -200,7 +200,7 @@ export async function chargeEmployeeChatPostOncePerAttempt(opts: {
       if (counts.marked > 0 && counts.charged === 0) throw new UnpaidMarkerRollback();
       // The increment holds the employee lock. Keep database precision across reclaims and resets.
       if (counts.charged) await tx.execute(sql`update agent_channel_delivery_attempts
-        set request_json = request_json || jsonb_build_object('daily_action_charged_at', clock_timestamp()::timestamp)
+        set request_json = request_json || jsonb_build_object('daily_action_charged_at', (clock_timestamp() AT TIME ZONE 'UTC'))
         where ${ownsClaim}`);
     });
   } catch (err) {

@@ -2540,7 +2540,7 @@ agentEmployeeRoutes.post('/:id/action-budget/reset', async (c) => {
 
       await tx.update(agentEmployees).set({
         daily_action_count: 0,
-        daily_action_reset_at: sql`clock_timestamp()`,
+        daily_action_reset_at: sql`clock_timestamp() AT TIME ZONE 'UTC'`,
         updated_at: now,
       }).where(and(
         eq(agentEmployees.id, employeeId),

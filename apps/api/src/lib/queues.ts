@@ -471,9 +471,9 @@ export async function ensureCronJob(
   jobName: string,
   cronKey: string,
   data?: Record<string, unknown>,
-  delay?: number,
+  delay?: number | Date,
 ): Promise<void> {
-  const delayMs = Math.max(0, delay ?? 0);
+  const runAt = delay instanceof Date ? sql`${delay.toISOString()}::timestamptz` : sql`now() + (${Math.max(0, delay ?? 0)} * interval '1 millisecond')`;
   await db.execute(sql`
     WITH registered AS (
     INSERT INTO job_queue (
@@ -485,7 +485,7 @@ export async function ensureCronJob(
       ${JSON.stringify(data ?? {})}::jsonb,
       'pending',
       2,
-      now() + (${delayMs} * interval '1 millisecond'),
+      ${runAt},
       ${cronKey}
     )
     ON CONFLICT DO NOTHING
