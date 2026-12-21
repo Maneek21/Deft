@@ -286,7 +286,11 @@ test('replying directly to an agent resumes its turn without changing the thread
     const root = await say(kai, 'Schedule');
     await answers(agent, root);
     const answer = (await q('SELECT id FROM messages WHERE parent_id = $1 AND user_id = $2', [root, agent])).rows[0].id;
-    assert.deepEqual(await heard(await say(dana, 'Kai, can you take this?', root)), []);
+    assert.deepEqual(await heard(await say(dana, 'Thanks!', root)), []);
+    const mine = await say(dana, 'And also check Q3?', root);
+    assert.deepEqual(await heard(mine), [name]);
+    assert.deepEqual(await heard(await say(dana, 'And also Q4?', mine)), [name]);
+    assert.deepEqual(await heard(await say(dana, 'Kai, can you take this?', answer)), []);
     assert.deepEqual(await heard(await say(kai, 'Yes', root)), []);
     const direct = await say(dana, 'When?', answer);
     assert.deepEqual(await heard(direct), [name]);

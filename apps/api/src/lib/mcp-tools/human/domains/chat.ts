@@ -106,7 +106,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
         .limit(1);
       if (!parent || parent.space_id !== spaceId) return errorResult('message_post: parent message not found in target space');
       parentId = await threadRootId(parent.id, ctx.org_id);
-      reply = directReply(parent, parentId, rawContent);
+      reply = directReply(parent, parentId, rawContent, ctx.user_id);
     }
     // Same mention normalisation as the web route, before storage and the wake decision.
     const content = await normalizeChatMentions(ctx.org_id, rawContent, ctx.user_id);
@@ -198,7 +198,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       spaceId = parent.space_id;
       spaceName = space?.name ?? null;
       parentId = await threadRootId(parent.id, ctx.org_id);
-      reply = directReply(parent, parentId, rawContent);
+      reply = directReply(parent, parentId, rawContent, ctx.user_id);
       targetKind = 'thread';
     } else if (directSpace.space_id || directSpace.space_name) {
       const spaceResult = await resolveVisibleSpace(ctx, directSpace);

@@ -4,7 +4,7 @@ import { decideEmployeeThreadFollow, type ThreadPriorMessage } from '../src/lib/
 import { conversationText } from '../src/lib/conversation-text.js';
 import { normalizePlainAgentMentions } from '../src/lib/agent-mention-normalization.js';
 import { plainMentionIds } from '../src/lib/plain-mentions.js';
-import { isDeftNotice, threadMentions } from '../src/lib/thread-turns.js';
+import { directReply, isDeftNotice, threadMentions } from '../src/lib/thread-turns.js';
 
 const now = new Date('2026-12-21T10:03Z');
 const day = 24 * 60 * 60_000;
@@ -37,6 +37,13 @@ const toBen = [...withBen, dana('Ben, take Task A?')];
 
 const mixed = [...withBen, answer(robin)];
 const sentences: Sentence[] = [
+  ['Thanks!', null, withBen, ben],
+  ['Thanks!', null, [...toBen, { userId: 'ben', content: 'Sure, on it.' }], ben],
+  ['Thanks! Can you check again?', 'Ember', withBen, ben],
+  ['Include Q3 too?', 'Ember', [ask], ['Dana'], 'ben'],
+  ['And keep it short', 'Ember', [ask, { userId: 'ben', content: 'Include Q3 too?' }], ben],
+  ['Still good?', 'Ember', solo, []],
+  ['Still good?', null, old, ben],
   ['Ember, can you double check Robin’s numbers?', 'Ember', mixed, ben],
   ['Defty, can you check that?', null, [other, ...withBen], ben],
   ['Ember, can you verify that?', 'Ember', [...withBen, other], ben],
@@ -140,6 +147,16 @@ const sentences: Sentence[] = [
   ['I think Ember should review.', null, away],
   ['One more?', 'Ember', [...away, ask]],
 ];
+
+test('self-replies and an opening name leave the choice to the thread', () => {
+  for (const [user_id, content, expected] of [
+    ['dana', 'And also check Q3?', null],
+    [ember.userId, 'Ben, what do you think of this?', null],
+    [ember.userId, 'And also check Q3?', ember.userId],
+  ] as const) {
+    assert.equal(directReply({ id: 'reply', user_id, metadata: null }, 'root', content, 'dana')?.userId ?? null, expected);
+  }
+});
 
 test('handles and picked names in the first paragraph keep their recipients', () => {
   const agents = [ember, robin].map(({ userId, name }) => ({ userId, name, slug: name.toLowerCase() }));

@@ -477,7 +477,7 @@ messageRoutes.post('/:spaceId', async (c) => {
         return c.json({ error: 'Parent message not found', code: 'NOT_FOUND' }, 404);
       }
       parsed.data.parent_id = await threadRootId(parentMsg.id, user.org_id);
-      reply = directReply(parentMsg, parsed.data.parent_id, parsed.data.content);
+      reply = directReply(parentMsg, parsed.data.parent_id, parsed.data.content, user.id);
     }
 
     // Normalize plain @defty / @deft / @agent and plain agent-employee aliases

@@ -9,7 +9,7 @@ import { conversationText, plainHandles } from './conversation-text.js';
 import { peopleViewer } from './people-visibility.js';
 import { personVisibleSql } from './people-visibility-sql.js';
 import { isAgentSilentNotice } from './message-notice.js';
-import { GROUP_FOLLOW_MS, isDeftNoticeSql, openingName, participantNames, threadMentions, threadRecipients, THREAD_TURN_LIMIT } from './thread-turns.js';
+import { GROUP_FOLLOW_MS, isDeftNoticeSql, isSimpleThanks, openingName, participantNames, threadMentions, threadRecipients, THREAD_TURN_LIMIT } from './thread-turns.js';
 
 const THREAD_FOLLOW_SPACE_TYPES = new Set(['public', 'private', 'group_dm']);
 const STRUCTURED_MENTION_RE = /<@[^<>]+>/u;
@@ -25,6 +25,7 @@ export type EmployeeThreadFollowReason =
   | 'directed_to_participant'
   | 'directed_away'
   | 'expired'
+  | 'acknowledgement'
   | 'no_employee_in_thread'
   | 'mixed_agents'
   | 'employee_unavailable'
@@ -166,6 +167,7 @@ export function decideEmployeeThreadFollow(
  * - The agent must be active, may answer, and still see the conversation.
  */
 function decideFollowUp(input: FollowUp): EmployeeThreadFollowDecision {
+  if (isSimpleThanks(input.content)) return { followEmployeeId: null, reason: 'acknowledgement' };
   const newestFirst = input.priorMessages.filter((message) => !message.isNotice).reverse();
   const speakers = new Set(newestFirst.filter((turn) => turn.isDefty || turn.isAgentUser || turn.employee).map((turn) => turn.userId));
   // Recognize every participating agent by its current name, including a
@@ -213,10 +215,12 @@ function decideFollowUp(input: FollowUp): EmployeeThreadFollowDecision {
   // Work backwards to the last change of addressee. A second person
   // answering a human is not a continuation of that human’s question.
   if (!name || name !== agentName) {
+    // The original asker may still add detail while an answer is pending.
+    const awaitingReply = latest.asked?.length && latest.userId === input.actorUserId;
     for (const turn of newestFirst.slice(0, involved)) {
       const content = turn.content ?? '';
       const addressed = openingName(content);
-      if (turn.directed || hasExplicitChatMention({ content }) || turn.userId !== input.actorUserId) {
+      if (turn.directed || hasExplicitChatMention({ content }) || (turn.userId !== input.actorUserId && !awaitingReply)) {
         return { followEmployeeId: null, reason: 'directed_away' };
       }
       if (addressed && names.has(addressed)) return { followEmployeeId: null, reason: 'directed_away' };

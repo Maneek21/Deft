@@ -48,8 +48,10 @@ export function threadMentions(content: string) {
 
 /** The root is how every thread post is stored. Only choosing a particular
  * reply gives an addressee, and an explicit mention wins over that choice. */
-export function directReply(parent: { id: string; user_id: string; metadata: unknown }, rootId: string, content: string) {
-  if (parent.id === rootId || isDeftNotice(parent.metadata)) return null;
+export function directReply(parent: { id: string; user_id: string; metadata: unknown }, rootId: string, content: string, actorId: string) {
+  if (parent.id === rootId || parent.user_id === actorId || isDeftNotice(parent.metadata)) return null;
+  // Let the thread resolve a leading name against the participating writers.
+  if (openingName(content) || isSimpleThanks(content)) return null;
   const mentions = threadMentions(content);
   if (mentions.userIds.length || mentions.here || mentions.all || plainHandles(content).length) return null;
   return { userId: parent.user_id, metadata: { reply_to_message_id: parent.id } };
@@ -62,7 +64,7 @@ export function threadRecipients(turns: readonly { id: string; userId: string; m
     const mentions = threadMentions(turn.content);
     const replyId = (turn.metadata as { reply_to_message_id?: string } | null)?.reply_to_message_id;
     const to = replyId && authors.get(replyId);
-    if (to) mentions.userIds.push(to);
+    if (to && to !== turn.userId) mentions.userIds.push(to);
     return [turn.id, mentions] as const;
   }));
 }
@@ -75,6 +77,10 @@ export function openingName(content: string): string | null {
   const text = toPlainText(conversationText(content));
   const name = text.match(/^([\p{L}\p{M}\p{N}_'’-]+)\s*[:,]/u)?.[1]?.toLowerCase();
   return name && !OPENERS.has(name) ? name : null;
+}
+
+export function isSimpleThanks(content: string): boolean {
+  return /^(?:thanks|thank you)[!.]*$/iu.test(toPlainText(content));
 }
 
 export const GROUP_FOLLOW_MS = 24 * 60 * 60 * 1000;
