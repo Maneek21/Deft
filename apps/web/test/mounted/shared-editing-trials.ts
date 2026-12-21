@@ -19,18 +19,18 @@ const letters = (text: string) => [...text].filter((letter) => letter !== ' ');
 function wrong(was: string[], now: string[]): string | null {
   const [before, inside, behind] = was.map((text) => letters(text).filter((letter) => now.join('').includes(letter)));
   if (before!.some((letter) => !now[0]!.includes(letter)) || behind!.some((letter) => !now[2]!.includes(letter))) return 'it moved over text that is still there';
+  if (inside!.some((letter) => !now[1]!.includes(letter))) return 'it lost text that is still there';
   const whole = (!was[0] || was[0].endsWith(' ')) && (!was[2] || was[2].startsWith(' '));
-  const lost = inside!.filter((letter) => !now[1]!.includes(letter));
-  if (lost.length) {
-    // A word at either edge can join new letters. Only that word may leave a whole-word selection.
-    const words = now.join('').split(' ');
-    const joined = words.filter((word) => letters(word).some((letter) => !was[1]!.includes(letter)));
-    if (!whole || lost.some((letter) => !joined.some((word) => word.includes(letter)))) return 'it lost text that is still there';
-  }
   if (whole && now[1] && [now[0]!.at(-1), now[2]![0]].some((letter, i) =>
     letter && letter !== ' ' && now[1]!.at(i === 0 ? 0 : -1) !== ' ')) return 'it selected part of a word';
-  const ends = letters(now[1]!.slice(0, 1) + now[1]!.slice(-1));
-  return ends.every((letter) => was[1]!.includes(letter)) ? null : 'it took in what somebody else wrote';
+  // Replacement letters belong to the selection. At a surviving edge only the rest of that word may join it.
+  for (const end of [0, -1]) {
+    const edge = was[1]!.at(end);
+    if (!edge || edge === ' ' || !now[1]!.includes(edge)) continue;
+    const word = now[1]!.split(' ').at(end)!;
+    if (whole ? !word.includes(edge) : now[1]!.at(end) !== edge) return 'it took in text beside the selection';
+  }
+  return null;
 }
 
 /** Does `count` trials: Ana's changes reach Ben up to six at a time, then he types. Returns what went wrong. */
