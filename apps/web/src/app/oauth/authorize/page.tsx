@@ -162,7 +162,12 @@ function OAuthAuthorizeContent() {
   const canWriteCalendar = selectedScopes.includes('write:calendar');
   const canWriteModules = selectedScopes.includes('write:modules');
   const canWriteWorkspace = selectedScopes.includes('write:workspace');
-  const canApproveActions = selectedScopes.includes('approve:actions');
+  // Keep the independent choice for when write is turned off. Only the
+  // selected scopes go to the server, which already accepts write for decisions.
+  const checkedScopes = canWriteWorkspace && availableScopes.includes('approve:actions') && !selectedScopes.includes('approve:actions')
+    ? [...selectedScopes, 'approve:actions']
+    : selectedScopes;
+  const canApproveActions = checkedScopes.includes('approve:actions');
   const guest = user?.role === 'guest';
   const apps = appAccess(selectedScopes, guest, availableScopes);
   const scopeLabel = (scope: string) => (guest ? guestAppLabel(scope) : undefined) ?? SCOPE_LABELS[scope] ?? scope;
@@ -172,7 +177,7 @@ function OAuthAuthorizeContent() {
   const hasWriteAccess = apps.effective.some(isActionScope);
   const inactiveOnly = hasResourceScope && !apps.effective.some(scope => scope !== 'offline_access');
   const accessLabel = inactiveOnly && guest ? 'Unavailable for guests' : hasWriteAccess || inactiveOnly ? 'Workspace helper access' : hasResourceScope ? 'Knowledge access' : 'No access chosen';
-  const preset = accessPreset(selectedScopes, availableScopes);
+  const preset = accessPreset(checkedScopes, availableScopes);
   const choices = narrowerChoices(selectedScopes);
 
   return (
@@ -219,7 +224,7 @@ function OAuthAuthorizeContent() {
             <section className="rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-4">
               <h2 className="deft-section-title text-[var(--on-surface)]">Choose access</h2>
               <p className="mt-1 text-[12px] leading-4 text-[var(--on-surface-variant)]">Turn off anything this connection does not need. You can revoke it later from Settings → Personal AI connections.</p>
-              <p className="mt-2 text-[12px] leading-4 text-[var(--on-surface)]">{selectedScopes.length} of {availableScopes.length} {availableScopes.length === 1 ? 'permission' : 'permissions'} on</p>
+              <p className="mt-2 text-[12px] leading-4 text-[var(--on-surface)]">{checkedScopes.length} of {availableScopes.length} {availableScopes.length === 1 ? 'permission' : 'permissions'} on</p>
               {/* Two equal columns: neither choice moves when one is marked, though its words get heavier. */}
               <div className="mt-2 grid w-full grid-cols-2 gap-2 sm:w-80">
                 <button type="button" onClick={() => setSelectedScopes(readOnlyScopes(availableScopes))} className="deft-pill" data-active={preset.readOnly} aria-pressed={preset.readOnly}>Read only</button>
@@ -259,7 +264,8 @@ function OAuthAuthorizeContent() {
                   {groups.actions.length > 0 ? (
                     <div className="mt-2 space-y-2">
                       {groups.actions.map((scope) => (
-                        <ScopeBox key={scope} title={scope} body={scopeLabel(scope)} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
+                        <ScopeBox key={scope} title={scope} body={scopeLabel(scope)} checked={checkedScopes.includes(scope)}
+                          included={scope === 'approve:actions' && canWriteWorkspace} onChange={() => toggleScope(scope)} />
                       ))}
                     </div>
                   ) : (
@@ -343,7 +349,7 @@ function OAuthAuthorizeContent() {
             </section>
 
             <div className="flex flex-wrap gap-1.5">
-              {selectedScopes.map((scope) => (
+              {checkedScopes.map((scope) => (
                 <span key={scope} className="deft-chip">
                   {scope}
                 </span>
@@ -369,13 +375,19 @@ function OAuthAuthorizeContent() {
 }
 
 /** One permission with its tick box: the whole row ticks it. */
-function ScopeBox({ title, body, checked, onChange }: { title: string; body: string; checked: boolean; onChange: () => void }) {
+function ScopeBox({ title, body, checked, included, onChange }: {
+  title: string; body: string; checked: boolean; included?: boolean; onChange: () => void;
+}) {
   return (
     <Checkbox
       checked={checked}
+      disabled={included}
       onChange={onChange}
-      className="min-h-11 w-full items-start! justify-start! rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-2.5 text-left"
-      label={<span className="min-w-0 text-[12px] leading-relaxed text-[var(--on-surface-variant)] [overflow-wrap:anywhere]"><strong className="text-[var(--on-surface)]">{title}</strong><br />{body}</span>}
+      className="min-h-11 w-full items-start! justify-start! rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-2.5 text-left opacity-100!"
+      label={<span className="min-w-0 text-[12px] leading-relaxed text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
+        <strong className="text-[var(--on-surface)]">{title}</strong><br />{body}
+        {included && <span className="mt-1 block font-medium text-[var(--on-surface)]">Included with workspace write. Turn off workspace write to choose approvals separately.</span>}
+      </span>}
     />
   );
 }
