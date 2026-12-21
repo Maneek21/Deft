@@ -4523,7 +4523,7 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
       });
     } catch (err) {
       if (err instanceof PersonalProgramRunning) {
-        return c.json({ error: 'Close the program running this agent on your computer before sharing it.', code: 'PERSONAL_PROGRAM_RUNNING' }, 409);
+        return c.json({ error: 'Close the program running this agent before sharing it.', code: 'PERSONAL_PROGRAM_RUNNING' }, 409);
       }
       if (err instanceof SettingRefused) return c.json({ error: err.message, code: 'VALIDATION_ERROR' }, 400);
       throw err;

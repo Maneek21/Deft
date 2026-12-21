@@ -51,7 +51,7 @@ function workspace() {
     seen: [] as Array<{ path: string; worker: string | null; body: Record<string, unknown> | null }>,
   };
   const refused: Record<string, [number, string, string]> = {
-    unhealthy: [403, 'AGENT_UNHEALTHY', 'Deft stopped Claude after repeated errors. An owner or admin can restart it on its Developer page.'],
+    unhealthy: [403, 'AGENT_UNHEALTHY', 'Deft stopped Claude after repeated errors. An owner or admin can restart it on its Usage page.'],
     paused: [403, 'AGENT_PAUSED', 'This agent is paused in Deft.'],
     removed: [401, 'AGENT_REMOVED', 'This agent was removed from Deft.'],
     'new code': [401, 'UNAUTHORIZED', 'Invalid channel bearer token'],
@@ -422,7 +422,7 @@ test('when Deft stops the agent the window explains, waits and resumes', async (
   deft.state = 'unhealthy';
   const window = open(t, home(t), fetchImpl);
   await until('stopped by Deft', () => window.lines.length > 0);
-  const explanation = 'Deft stopped Claude after repeated errors. An owner or admin can restart it on its Developer page.';
+  const explanation = 'Deft stopped Claude after repeated errors. An owner or admin can restart it on its Usage page.';
   assert.deepEqual(window.lines, [explanation]);
   assert.equal(window.exitCode, null);
   deft.state = 'active';

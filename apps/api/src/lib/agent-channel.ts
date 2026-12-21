@@ -366,7 +366,7 @@ export async function resolveAgentChannelBearer(bearer: string): Promise<AgentCh
     if (row.is_deleted) throw agentRemovedError();
     if (row.unhealthy) {
       throw new McpAuthError(403, 'agent_unhealthy',
-        `Deft stopped ${row.name} after repeated errors. An owner or admin can restart it on its Developer page.`);
+        `Deft stopped ${row.name} after repeated errors. An owner or admin can restart it on its Usage page.`);
     }
     if (!row.is_active) throw new McpAuthError(403, 'agent_paused', 'This agent is paused in Deft.');
     if (row.record_use) {

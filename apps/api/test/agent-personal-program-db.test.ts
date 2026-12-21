@@ -405,7 +405,7 @@ test('a stop after repeated errors takes precedence over a pause', async () => {
     await db.execute(sql`UPDATE agent_employees SET is_active = ${active} WHERE id = ${employeeId}`);
     for (const answer of [await window.connect(), await window.look()]) {
       assert.deepEqual([answer.status, answer.body.code], [403, 'AGENT_UNHEALTHY']);
-      assert.equal(answer.body.error, 'Deft stopped Claude after repeated errors. An owner or admin can restart it on its Developer page.');
+      assert.equal(answer.body.error, 'Deft stopped Claude after repeated errors. An owner or admin can restart it on its Usage page.');
     }
   }
 });
