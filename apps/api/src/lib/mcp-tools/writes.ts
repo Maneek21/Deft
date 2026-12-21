@@ -738,8 +738,6 @@ export async function executeTaskUpdate(
     const editedAlready = await refuseIfEdited(existingTask);
     if (editedAlready) return editedAlready;
 
-    if (typeof patch.title === 'string') update.title = patch.title;
-    if (typeof patch.description === 'string') update.description = patch.description;
     if (patch.status !== undefined && !isTaskStatus(patch.status)) {
       const resolvedConfig = await getProjectResolvedConfig(existingTask.project_id);
       return errorResult(JSON.stringify({
@@ -822,6 +820,7 @@ export async function executeTaskUpdate(
       }
     }
     if (typeof patch.title === 'string' && patch.title !== existingTask.title) {
+      update.title = patch.title;
       activityEntries.push({
         action: 'title_changed',
         field: 'title',
@@ -833,6 +832,7 @@ export async function executeTaskUpdate(
       typeof patch.description === 'string' &&
       patch.description !== (existingTask.description ?? '')
     ) {
+      update.description = patch.description;
       activityEntries.push({
         action: 'description_changed',
         field: 'description',
@@ -843,7 +843,9 @@ export async function executeTaskUpdate(
 
     if (Object.keys(update).length === 0) {
       const comment = typeof patch.comment === 'string' ? patch.comment.trim() : '';
-      if (!comment && patch.assignee_id === undefined) {
+      const validField = typeof patch.title === 'string' || typeof patch.description === 'string'
+        || patch.status !== undefined || patch.priority !== undefined || patch.due_date !== undefined || patch.assignee_id !== undefined;
+      if (!comment && !validField) {
         return errorResult('task_update: no valid fields in patch');
       }
     }
@@ -894,6 +896,21 @@ export async function executeTaskUpdate(
             committedNextStatus = requestedStatus;
             const statusEntry = activityEntries.find((entry) => entry.action === 'status_changed' && entry.field === 'status');
             if (statusEntry) statusEntry.old_value = before.status;
+          }
+        }
+        // A teammate may have made the same edit while this write waited for the row.
+        for (const field of ['title', 'description', 'priority', 'due_date'] as const) {
+          if (!(field in update)) continue;
+          const previous = before[field];
+          const oldValue = previous instanceof Date ? previous.toISOString() : previous;
+          const next = update[field];
+          const newValue = next instanceof Date ? next.toISOString() : next;
+          const entry = activityEntries.find((item) => item.field === field);
+          if ((oldValue ?? '') === (newValue ?? '')) {
+            delete update[field];
+            if (entry) activityEntries.splice(activityEntries.indexOf(entry), 1);
+          } else if (entry) {
+            entry.old_value = oldValue;
           }
         }
         if ('assignee_id' in update) {

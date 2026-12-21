@@ -252,6 +252,26 @@ test('an edit to another field, or to the same value, does not stand in the way'
   assert.equal(await comments(comment), 1);
 });
 
+test('a proposal already applied by a person succeeds without writing the task, activity or notices', options, async () => {
+  const patches: Patch[] = [
+    { priority: 'p0' }, { status: 'done' }, { due_date: '2027-01-08' }, { due_date: null },
+    { title: 'Ready', description: 'Reviewed', priority: 'p0', status: 'done', due_date: '2027-01-08' },
+  ];
+  for (const patch of patches) {
+    const id = await newTask();
+    const proposal = await propose(id, patch);
+    await edit(id, patch);
+    const state = async () => (await f.client.query(`SELECT xmin::text AS revision,
+      (SELECT count(*) FROM task_activity WHERE org_id=$1 AND task_id=$2) AS activity,
+      (SELECT count(*) FROM notifications WHERE org_id=$1 AND metadata->>'task_id'=$2) AS notices
+      FROM tasks WHERE org_id=$1 AND id=$2`, [f.orgId, id])).rows[0];
+    const before = await state();
+    const approved = await approve(proposal);
+    assert.equal(approved.body.status, 'approved', JSON.stringify({ patch, answer: approved.body }));
+    assert.deepEqual(await state(), before, JSON.stringify(patch));
+  }
+});
+
 test('a proposal from before this rule is applied as before', options, async () => {
   const id = await newTask();
   const proposal = await propose(id, { priority: 'p0' });
