@@ -2239,7 +2239,7 @@ agentEmployeeRoutes.put('/:id', async (c) => {
       invalidatePlatformContextCacheFor(id);
     }
     // What waited for a higher limit goes out now, and the lines under those questions say so.
-    if (data.max_daily_actions !== undefined) await refreshDeliveryLines(user.org_id, id);
+    if (data.name !== undefined || data.max_daily_actions !== undefined) await refreshDeliveryLines(user.org_id, { employeeId: id });
     return c.json(employeeForViewer(managed.value!, user));
   } catch (err) {
     console.error('Failed to update agent employee:');
@@ -2577,7 +2577,7 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
         console.warn('[agent-employees] rescheduleHeartbeat failed:');
       }
     }
-    if (parsed.data.max_daily_actions !== undefined || parsed.data.mark_healthy) await refreshDeliveryLines(user.org_id, id);
+    if (parsed.data.name !== undefined || parsed.data.max_daily_actions !== undefined || parsed.data.mark_healthy) await refreshDeliveryLines(user.org_id, { employeeId: id });
 
     return c.json(employeeForViewer(updated, user));
   } catch (err) {
@@ -2611,7 +2611,7 @@ agentEmployeeRoutes.post('/:id/action-budget/reset', async (c) => {
 
       await tx.update(agentEmployees).set({
         daily_action_count: 0,
-        daily_action_reset_at: sql`clock_timestamp()`,
+        daily_action_reset_at: sql`clock_timestamp() AT TIME ZONE 'UTC'`,
         updated_at: now,
       }).where(and(
         eq(agentEmployees.id, employeeId),
@@ -2960,7 +2960,7 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
       return endDriveAccessOnDepartureInTx(tx, user.org_id, agent.userId);
     });
     if (!managed.ok) return managementRefused(c, managed);
-    await refreshDeliveryLines(user.org_id, id);
+    await refreshDeliveryLines(user.org_id, { employeeId: id });
     await finishDriveLosses(managed.value);
 
     // Module proposals temporarily contain record values for review. Close
@@ -3036,6 +3036,12 @@ agentEmployeeRoutes.post('/:id/pause', async (c) => {
     const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx, agent) => {
       if (!agent.userId) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
       await tx.update(agentEmployees).set({ is_active: false }).where(eq(agentEmployees.id, id));
+      // A paused employee is refused before /reply can release its delivery.
+      await tx.update(agentChannelEvents).set({
+        status: 'pending', acked_at: null, claim_owner: null, claim_token: null, claimed_at: null, lease_expires_at: null,
+      }).where(and(eq(agentChannelEvents.org_id, user.org_id), eq(agentChannelEvents.agent_employee_id, id),
+        inArray(agentChannelEvents.status, ['delivered', 'running', 'approval_pending', 'acknowledged']),
+        sql`kind <> 'certification.challenge' AND NOT (payload ? 'manual_answer_id')`));
       return accessLossInTx(tx, { orgId: user.org_id, userIds: [agent.userId] });
     });
     if (!managed.ok) return managementRefused(c, managed);

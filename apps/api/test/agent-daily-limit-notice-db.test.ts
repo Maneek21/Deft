@@ -29,7 +29,7 @@ import { handleAgentEmployeeMessage } from '../src/workers/handlers/agent-employ
 
 const org = randomUUID(), owner = randomUUID(), admin = randomUUID(), member = randomUUID();
 const agent = randomUUID(), employeeId = randomUUID(), room = randomUUID();
-const LIMIT = "Robin has reached today's limit and will continue tomorrow, or when an admin raises it.";
+const LIMIT = "Robin has reached today's limit and will continue after the daily reset, or when an owner or admin raises it.";
 let bearer = '', defty = '';
 const app = new Hono();
 app.route('/channel', agentChannelRoutes);
@@ -111,7 +111,10 @@ beforeEach(async () => {
   // Nothing is heard of its program until a test lets it call.
   await db.execute(sql`DELETE FROM agent_channel_cursors WHERE org_id = ${org}`);
   await db.execute(sql`DELETE FROM agent_channel_connections WHERE org_id = ${org}`);
-  await setAgent({ daily_action_count: 0, max_daily_actions: 5, unhealthy: false, unhealthy_reason: null, last_mcp_call_at: null });
+  // The charge and its reset fence must use the same clock, even when the DB is on a different host.
+  await db.execute(sql`UPDATE agent_employees SET daily_action_count = 0, max_daily_actions = 5,
+    daily_action_reset_at = clock_timestamp() AT TIME ZONE 'UTC', unhealthy = false, unhealthy_reason = NULL,
+    last_mcp_call_at = NULL WHERE id = ${employeeId} AND org_id = ${org}`);
 });
 
 after(async () => {
@@ -183,12 +186,35 @@ test('the limit is reached while it works: the answer it may not send is replace
   assert.equal(await used(), 6);
 });
 
+test('scheduler catches up once, preserves same-day usage across boots and schedules midnight UTC', async () => {
+  const { initScheduler } = await import('../src/lib/job-scheduler.js');
+  await setAgent({ daily_action_count: 4, daily_action_reset_at: new Date(Date.now() - 86_400_000) });
+  await initScheduler();
+  assert.equal(await used(), 0);
+  assert.ok((await consumeAgentDailyActionBudget(org, employeeId)).allowed);
+  await initScheduler();
+  await handleAgentDailyReset({} as never); // A delayed or duplicate worker tick.
+  assert.equal(await used(), 1);
+  const next = await db.execute(sql`SELECT id FROM job_queue WHERE name = 'agent-daily-reset' AND status = 'pending'
+    AND run_at = date_trunc('day', now() AT TIME ZONE 'UTC') + interval '1 day'`);
+  assert.equal(next.rows.length, 1);
+});
+
+test('a charge before the midnight worker reaches the row belongs to the new day', async () => {
+  await setAgent({ daily_action_count: 5, daily_action_reset_at: new Date(Date.now() - 86_400_000) });
+  const charged = await consumeAgentDailyActionBudget(org, employeeId);
+  assert.ok(charged.allowed);
+  await handleAgentDailyReset({} as never);
+  assert.equal(await used(), 1);
+});
+
 test('questions held overnight go out after the daily reset, and their lines say so', async () => {
   await setAgent({ daily_action_count: 5 });
   const asked = await say('@robin good evening');
   await mention(asked);
   assert.deepEqual(await taken(), []);
   assert.deepEqual(await notes(), [LIMIT]);
+  await setAgent({ daily_action_reset_at: new Date(Date.now() - 86_400_000) });
   await handleAgentDailyReset({} as never);
   assert.ok(!(await notes()).includes(LIMIT), 'the line changes without a word from the program');
   assert.deepEqual(await taken(), [asked]);
@@ -273,11 +299,17 @@ test('all lines beyond the first fifty recover at midnight', async () => {
   await setAgent({ daily_action_count: 5 });
   for (let n = 0; n < 51; n++) await mention(await say('@robin still waiting'));
   assert.equal((await notes()).filter((line) => line === LIMIT).length, 51);
+  await setAgent({ daily_action_reset_at: new Date(Date.now() - 86_400_000) });
   await handleAgentDailyReset({} as never);
   assert.ok(!(await notes()).includes(LIMIT));
 });
 
 test('calls refused at the same moment tell each admin once, whatever tool asked', async () => {
+  await setAgent({ daily_action_count: 5 });
+  assert.equal((await consumeAgentDailyActionBudget(org, employeeId)).allowed, false);
+  assert.equal((await limitNotices()).length, 0, 'no question is waiting');
+  await setAgent({ daily_action_count: 4 });
+  await mention(await say('@robin hello'));
   await setAgent({ daily_action_count: 5 });
   const refused = await Promise.all(Array.from({ length: 8 }, () => consumeAgentDailyActionBudget(org, employeeId)));
   assert.ok(refused.every((budget) => !budget.allowed));
@@ -352,6 +384,31 @@ test('an agent under its limit, and one that was stopped, are not said to be at 
   await consumeAgentDailyActionBudget(org, employeeId);
   assert.equal((await limitNotices()).length, 0);
 });
+
+for (const state of ['paused', 'stopped']) {
+  test(`a refused reply from a ${state} agent returns the question before its lease expires`, async () => {
+    const asked = await say('@robin ready?');
+    await mention(asked);
+    const first = await claim(asked);
+    const change = async (hold: boolean) => {
+      if (state === 'stopped') {
+        await setAgent({ unhealthy: hold });
+      } else {
+        const res = await app.request(`/employees/${employeeId}/${hold ? 'pause' : 'resume'}`, { method: 'POST' });
+        assert.equal(res.status, 200, await res.text());
+      }
+    };
+    await change(true);
+    const refused = await answer(first, 'Not sent');
+    await change(false);
+    assert.equal(refused.status, state === 'stopped' ? 409 : 403);
+    const fresh = await claim(asked);
+    assert.notEqual(fresh.claim_token, first.claim_token);
+    assert.equal((await answer(first, 'Old reply')).status, 409);
+    assert.equal((await answer(fresh, 'Yes.')).status, 200);
+    assert.equal(await used(), 1);
+  });
+}
 
 test('a stopped agent receives a waiting question once after restart', async () => {
   await setAgent({ unhealthy: true, unhealthy_reason: 'repeated answers' });

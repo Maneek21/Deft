@@ -11,10 +11,11 @@ import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelEvents, messages, notifications, users } from '@deft/db/schema';
 import { STILL_RUNNING_MS } from './agent-personal-program.js';
 import { acceptedAutonomousEventSql } from './agent-work-lease.js';
-import { dailyLimitLine, tellAgentAdmins } from './agent-daily-limit.js';
+import { atDailyLimit, dailyLimitLine, tellAgentAdmins } from './agent-daily-limit.js';
 import { db } from './db.js';
 import { ensureDeftyMembership } from './ensure-defty-membership.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
+import { readableSpaceSql } from './space-visibility.js';
 import { emitToUser, getIO } from '../socket.js';
 
 export type DeliveryState = 'waiting' | 'checks_in' | 'working' | 'off' | 'limit' | 'paused' | 'stopped' | 'failed';
@@ -100,10 +101,12 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
     const ms = (from: ReturnType<typeof sql>, to: ReturnType<typeof sql>) => sql`(EXTRACT(EPOCH FROM (${to} - ${from})) * 1000)::float8`;
     const result = await tx.execute(sql`
       SELECT event.org_id, event.space_id, event.status, event.thread_id AS answer_thread, question.parent_id AS asked_in_thread,
-        coalesce(NOT question.is_deleted, false) AND NOT agent.is_deleted AS asked,
+        coalesce(NOT question.is_deleted, false) AND NOT agent.is_deleted AND question.space_id = event.space_id
+          AND ${readableSpaceSql(sql`agent.user_id`, sql`event.space_id`, sql`event.org_id`)}
+          AND ${readableSpaceSql(sql`question.user_id`, sql`event.space_id`, sql`event.org_id`)} AS asked,
         question.id AS question_id, question.user_id AS asker, agent.user_id AS agent_user,
         agent.id AS employee_id, agent.name AS agent, NOT agent.is_active AS paused, agent.unhealthy,
-        agent.daily_action_count >= agent.max_daily_actions AS at_limit,
+        ${atDailyLimit(sql`agent`)} AS at_limit,
         CASE WHEN event.claim_token IS NOT NULL AND event.lease_expires_at > now() THEN ${ms(sql`now()`, sql`event.lease_expires_at`)} END AS lease_ms,
         ${acceptedAutonomousEventSql('event')} AS accepted,
         EXISTS (SELECT 1 FROM agent_actions work WHERE work.id = event.payload->>'pending_action_id'
@@ -112,7 +115,7 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
         reply.status = 'failed' AS failed,
         ${ms(sql`coalesce(greatest(channel.last_seen_at, agent.last_mcp_call_at), event.created_at)`, sql`now()`)} AS silence_ms,
         EXISTS (SELECT 1 FROM agent_channel_events other WHERE other.agent_employee_id = agent.id AND other.org_id = event.org_id
-          AND other.status NOT IN ('completed', 'failed', 'cancelled')
+          AND other.status IN ('pending', 'delivered', 'running', 'acknowledged', 'approval_pending')
           AND ((other.claim_owner NOT LIKE 'mcp-manual:%' AND other.lease_expires_at > now())
             OR (${acceptedAutonomousEventSql('other')} AND (other.payload->>'accepted_until')::timestamp > now()))) AS busy,
         channel.status AS channel, ${ms(sql`channel.last_seen_at`, sql`now()`)} AS channel_ms, ${ms(sql`agent.last_mcp_call_at`, sql`now()`)} AS call_ms
@@ -171,7 +174,10 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
     }
     const place = facts.answer_thread === null ? 'here' : facts.asked_in_thread ? 'thread' : 'room';
     const content = deliveryLine(facts.agent, state, place, ownerOnly);
-    const metadata = { kind: 'system_note', subtype: 'byoa_mention_received', agent_employee_id: facts.employee_id, delivery_state: state };
+    // Serialized by the line lock. A status change is not a user edit.
+    const previous = line?.metadata as { delivery_revision?: number } | null;
+    const metadata = { kind: 'system_note', subtype: 'byoa_mention_received', agent_employee_id: facts.employee_id,
+      delivery_state: state, delivery_revision: (previous?.delivery_revision ?? 0) + 1 };
     if (!line) {
       const [added] = await tx.insert(messages).values({
         id, org_id: facts.org_id, space_id: facts.space_id, user_id: deftyId, content, parent_id: facts.asked_in_thread, metadata: metadata as never,
@@ -205,7 +211,7 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
   return state;
 }
 
-/** Older posting tools have no event ID. Match a cited question, otherwise the oldest manual claim in that conversation. */
+/** Older posting tools have no event ID. Prefer a manual claim, then the oldest waiting question in this conversation. */
 export async function recordManualAnswer(orgId: string, employeeId: string, messageId: unknown, source?: unknown) {
   if (typeof messageId !== 'string') return;
   try {
@@ -213,24 +219,43 @@ export async function recordManualAnswer(orgId: string, employeeId: string, mess
       payload = payload || jsonb_build_object('manual_answer_id', ${messageId}::text)
       WHERE id = (SELECT e.id FROM agent_channel_events e
         JOIN messages answer ON answer.id = ${messageId} AND answer.org_id = e.org_id AND answer.space_id = e.space_id
-          AND answer.parent_id IS NOT DISTINCT FROM e.thread_id AND answer.created_at >= e.claimed_at
+          AND answer.parent_id IS NOT DISTINCT FROM e.thread_id AND NOT answer.is_deleted
+        JOIN agent_employees author ON author.id = e.agent_employee_id AND author.org_id = e.org_id AND author.user_id = answer.user_id
+        JOIN messages question ON question.id = e.source_id AND question.org_id = e.org_id AND question.space_id = e.space_id
+          AND NOT question.is_deleted AND answer.created_at > question.created_at
         JOIN messages line ON line.id = 'agent-line:' || e.id AND NOT line.is_deleted
         WHERE e.org_id = ${orgId} AND e.agent_employee_id = ${employeeId} AND e.kind = 'message.created'
-          AND e.claim_owner LIKE 'mcp-manual:%' AND NOT (e.payload ? 'manual_answer_id')
+          AND e.status IN ('pending', 'delivered', 'running', 'acknowledged', 'approval_pending')
+          AND NOT (e.payload ? 'manual_answer_id') AND NOT ${acceptedAutonomousEventSql('e')}
+          AND (e.claim_owner LIKE 'mcp-manual:%' OR e.claim_token IS NULL OR e.lease_expires_at <= now())
           ${typeof source === 'string' ? sql`AND e.source_id = ${source}` : sql``}
-        ORDER BY e.created_at, e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED) RETURNING id`);
+        ORDER BY (e.claim_owner LIKE 'mcp-manual:%') DESC NULLS LAST, e.created_at, e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED) RETURNING id`);
     if (rows[0]) await refreshDeliveryLine(rows[0].id);
   } catch { console.warn('[agent-delivery-line] could not match the answer'); }
 }
 
-/** Looks again at every open question of an agent: its program started or took one of them, or its limit changed. Never throws. */
-export async function refreshDeliveryLines(orgId: string, target: string | { questionId: string }): Promise<void> {
+type RefreshTarget = string | { questionId: string } | { spaceId: string; userId: string } | { employeeId: string };
+
+/** Routine connection changes only visit active work. A deletion can also remove a failure notice. */
+export async function refreshDeliveryLines(orgId: string, target: RefreshTarget): Promise<void> {
   try {
-    const open = await db.select({ id: agentChannelEvents.id }).from(agentChannelEvents).where(and(
-      eq(agentChannelEvents.org_id, orgId), eq(agentChannelEvents.kind, 'message.created'),
-      typeof target === 'string' ? eq(agentChannelEvents.agent_employee_id, target) : eq(agentChannelEvents.source_id, target.questionId),
-      sql`EXISTS (SELECT 1 FROM messages line WHERE line.id = 'agent-line:' || ${agentChannelEvents.id} AND line.is_deleted = false)`,
-    )).orderBy(agentChannelEvents.created_at);
+    // For a deleted question, probe the unique key used by the message worker
+    // once per employee in this workspace. source_id alone has no index.
+    const source = typeof target !== 'string' && 'questionId' in target
+      ? sql`agent_employees a CROSS JOIN LATERAL (
+          SELECT ev.id, ev.org_id, ev.kind, ev.source_id, ev.created_at FROM agent_channel_events ev WHERE ev.org_id = a.org_id AND ev.agent_employee_id = a.id
+            AND ev.idempotency_key = 'message:' || ${target.questionId}::text || ':employee:' || a.id LIMIT 1) e`
+      : sql`agent_channel_events e`;
+    const filter = typeof target === 'string'
+      ? sql`e.agent_employee_id = ${target} AND e.status IN ('pending', 'delivered', 'running', 'acknowledged', 'approval_pending')`
+      : 'questionId' in target ? sql`a.org_id = ${orgId} AND e.source_id = ${target.questionId}`
+      : 'spaceId' in target ? sql`e.space_id = ${target.spaceId} AND (e.actor_user_id = ${target.userId}
+          OR e.agent_employee_id IN (SELECT id FROM agent_employees WHERE org_id = ${orgId} AND user_id = ${target.userId}))`
+      : sql`e.agent_employee_id = ${target.employeeId}`;
+    const { rows: open } = await db.execute<{ id: string }>(sql`
+      SELECT e.id FROM ${source} JOIN messages line ON line.id = 'agent-line:' || e.id AND line.org_id = e.org_id
+      WHERE e.org_id = ${orgId} AND e.kind = 'message.created' AND NOT line.is_deleted AND ${filter}
+      ORDER BY e.created_at`);
     // eslint-disable-next-line no-await-in-loop
     for (const event of open) await refreshDeliveryLine(event.id);
   } catch {

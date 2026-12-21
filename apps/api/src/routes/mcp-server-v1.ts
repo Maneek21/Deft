@@ -1,4 +1,3 @@
-import { recordManualAnswer } from '../lib/agent-delivery-line.js';
 import { runChargedTool } from '../lib/agent-daily-limit.js';
 import { nativeMentionAgentToolScopes } from '../lib/native-mention-agent-contract.js';
 import { isPostMessagesOnly, postingOnlyListedTool } from '../lib/agent-posting-only.js';
@@ -747,10 +746,6 @@ async function dispatchTool(
     const output = await runChargedTool(ctx.org_id, ctx.employee_id, charge, () => handler(args, { ...ctx, room }));
     const result = clientSafeToolResult(output, toolName);
     const success = !result.isError;
-    if (success && !ctx.channel_event_id && (canonicalToolName === 'message_post' || canonicalToolName === 'send_message')) {
-      const post = JSON.parse(output.content[0]?.text ?? '{}');
-      await recordManualAnswer(ctx.org_id, ctx.employee_id, post.message_id ?? post.id, args.source_message_id);
-    }
     let resultAuditMetadata: Record<string, unknown> = {};
     if (success && canonicalToolName === 'memory_write') {
       const resultText = result.content?.find((item) => item.type === 'text')?.text;

@@ -43,7 +43,7 @@ export type TargetParams = {
 };
 
 /**
- * Resolve which active BYOA employees a post wakes:
+ * Resolve which BYOA employees receive a post. Direct questions wait through a pause:
  *  1) Explicit mentions ALWAYS win (if any user, agent, broadcast, or unbound
  *     `@handle` is explicitly mentioned, neither DM fan-out nor implicit
  *     thread-follow may wake a different agent).
@@ -101,7 +101,6 @@ export async function resolveAgentEmployeeMessageTargets(params: TargetParams): 
       .from(agentEmployees)
       .where(and(
         eq(agentEmployees.org_id, params.orgId),
-        eq(agentEmployees.is_active, true),
         eq(agentEmployees.is_deleted, false),
         ne(agentEmployees.runtime_kind, 'defty_system'),
         employeeNotPostingOnlyCondition(),

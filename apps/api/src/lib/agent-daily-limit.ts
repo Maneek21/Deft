@@ -2,24 +2,33 @@ import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelConnections, agentEmployees, notifications, orgMembers } from '@deft/db/schema';
 import { db, type DbTransaction } from './db.js';
 
+const utcDay = sql`date_trunc('day', now() AT TIME ZONE 'UTC')`;
+export const dailyResetDue = sql`coalesce(daily_action_reset_at, created_at) < ${utcDay}`;
+export const atDailyLimit = (agent: ReturnType<typeof sql>) => sql`(${agent}.daily_action_count >= ${agent}.max_daily_actions
+  AND coalesce(${agent}.daily_action_reset_at, ${agent}.created_at) >= ${utcDay})`;
+// A charge may reach the row before the midnight worker. Keep it in the new day.
+export const nextDailyCount = sql`CASE WHEN ${dailyResetDue} THEN 1 ELSE daily_action_count + 1 END`;
+export const nextDailyCost = sql`CASE WHEN ${dailyResetDue} THEN 0 ELSE daily_cost_cents END`;
+export const nextResetAt = sql`CASE WHEN ${dailyResetDue} THEN ${utcDay} ELSE daily_action_reset_at END`;
+
 /** What the person who asked is told. The agent is not offline: the work waits for the daily reset, or for an admin. */
 export const dailyLimitLine = (agentName: string) =>
-  `${agentName} has reached today's limit and will continue tomorrow, or when an admin raises it.`;
+  `${agentName} has reached today's limit and will continue after the daily reset, or when an owner or admin raises it.`;
 
 /**
  * Hold work while an agent is stopped or at its daily limit. Otherwise its
  * program would keep taking work it cannot answer. Connection checks pass.
  */
 export const canTakeWorkSql = (event: ReturnType<typeof sql>, employee: ReturnType<typeof sql>) =>
-  sql`(${event}.kind = 'certification.challenge' OR (NOT ${employee}.unhealthy AND ${employee}.daily_action_count < ${employee}.max_daily_actions))`;
+  sql`(${event}.kind = 'certification.challenge' OR (NOT (${event}.payload ? 'manual_answer_id') AND NOT ${employee}.unhealthy AND NOT ${atDailyLimit(employee)}))`;
 
 /** Serialise pollers on the employee, then count claims in the fresh statement snapshot. */
 export async function remainingWorkSlots(tx: DbTransaction, orgId: string, employeeId: string) {
-  const [agent] = await tx.select({ used: agentEmployees.daily_action_count, limit: agentEmployees.max_daily_actions })
+  const [agent] = await tx.select({ used: sql<number>`CASE WHEN ${dailyResetDue} THEN 0 ELSE daily_action_count END`, limit: agentEmployees.max_daily_actions })
     .from(agentEmployees).where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgId))).for('no key update');
   if (!agent || agent.limit <= agent.used) return 0;
   const { rows } = await tx.execute<{ busy: number }>(sql`SELECT count(*)::int AS busy FROM agent_channel_events
-    WHERE org_id = ${orgId} AND agent_employee_id = ${employeeId} AND kind <> 'certification.challenge'
+    WHERE org_id = ${orgId} AND agent_employee_id = ${employeeId} AND kind <> 'certification.challenge' AND NOT (payload ? 'manual_answer_id')
       AND status IN ('delivered','running','approval_pending','acknowledged')
       AND (lease_expires_at > now() OR (status = 'acknowledged' AND claim_token IS NULL
         AND (payload->>'accepted_until')::timestamp > now()))`);
@@ -74,11 +83,18 @@ export async function tellAgentAdmins(orgId: string, employeeId: string, reason:
         eq(orgMembers.is_active, true),
         sql`${orgMembers.role} IN ('owner', 'admin')`,
         offline ? sql`NOT EXISTS (SELECT 1 FROM agent_channel_connections live WHERE live.org_id = ${orgId}
-          AND live.agent_employee_id = ${employeeId} AND live.last_seen_at > now() - interval '3 minutes')` : undefined,
+          AND live.agent_employee_id = ${employeeId} AND live.last_seen_at > now() - interval '3 minutes')` : and(
+          atDailyLimit(sql`${agentEmployees}`),
+          sql`EXISTS (SELECT 1 FROM agent_channel_events waiting
+            JOIN messages line ON line.id = 'agent-line:' || waiting.id AND line.org_id = waiting.org_id AND NOT line.is_deleted
+            WHERE waiting.org_id = ${orgId} AND waiting.agent_employee_id = ${employeeId}
+              AND waiting.status IN ('pending','delivered','running','approval_pending','acknowledged')
+              AND NOT (waiting.payload ? 'manual_answer_id'))`,
+        ),
         sql`NOT EXISTS (SELECT 1 FROM notifications told
           WHERE told.org_id = ${orgId} AND told.user_id = ${orgMembers.user_id} AND told.type = 'system'
             AND told.metadata->>'subtype' = ${subtype} AND told.metadata->>'agent_employee_id' = ${employeeId}
-            AND told.created_at >= ${offline ? sql`now() - interval '24 hours'` : sql`date_trunc('day', now())`})`,
+            AND told.created_at >= ${offline ? sql`now() - interval '24 hours'` : utcDay})`,
       ));
     if (admins.length === 0) return;
     await tx.insert(notifications).values(admins.map((admin) => ({
@@ -86,7 +102,7 @@ export async function tellAgentAdmins(orgId: string, employeeId: string, reason:
       user_id: admin.id,
       type: 'system' as const,
       title: offline ? `${admin.agent} is offline` : `${admin.agent} has reached today's limit`,
-      body: offline ? 'New work will be delivered when its program reconnects.' : 'It continues tomorrow. Raise its daily limit to let it continue now.',
+      body: offline ? 'New work will be delivered when the agent checks in.' : 'It continues after the daily reset. Raise its daily limit to let it continue now.',
       link: `/settings/agent-employees/${employeeId}/${offline ? 'developer' : 'heartbeats'}`,
       metadata: { subtype, agent_employee_id: employeeId },
     })));

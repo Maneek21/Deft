@@ -86,6 +86,7 @@ before(async () => {
     c.set('user', { id, org_id: org, email: `${id}@test.invalid` });
     await next();
   });
+  app.route('/spaces', (await import('../src/routes/spaces.js')).spaceRoutes);
   app.route('/messages', (await import('../src/routes/messages.js')).messageRoutes);
   app.route('/employees', (await import('../src/routes/agent-employees.js')).agentEmployeeRoutes);
   deliver = handleAgentEmployeeMessage as never;
@@ -147,6 +148,9 @@ test('sent, being worked on, gone with the answer: one line, changed in place on
 
   const claimed = (await poll()).find((event) => event.id === eventId)!;
   assert.deepEqual(await lines(), [WORKING]);
+  const edit = live.find(({ event }) => event === 'message:edited')!.row;
+  assert.ok(edit.metadata.delivery_revision > shown.metadata.delivery_revision);
+  assert.equal(edit.edited_at, null);
   await db.insert(messages).values({
     id: randomUUID(), org_id: org, space_id: room, user_id: defty, content: 'Another delivery notice',
     parent_id: root, metadata: { kind: 'system_note' } as never,
@@ -155,6 +159,16 @@ test('sent, being worked on, gone with the answer: one line, changed in place on
   assert.deepEqual(await lines(), ['Another delivery notice']);
   assert.deepEqual(lineEvents(), ['message:new', 'message:edited', 'message:deleted']);
   assert.equal(live.findLast(({ event }) => event === 'thread:updated')?.row.reply_count, 2, 'the question and the answer');
+});
+
+test('workspace export includes the question and leaves its live delivery line out', async () => {
+  const { MESSAGES_AND_TASKS } = await import('../src/lib/workspace-export/datasets-content.js');
+  const { messageId, eventId } = await ask();
+  assert.deepEqual(await lines(), [OFF]);
+  const dataset = MESSAGES_AND_TASKS.find((item) => item.path === 'data/messages.jsonl')!;
+  const { rows } = await db.execute(dataset.query({ orgId: org, scope: { kind: 'workspace' } }));
+  assert.ok(rows.some((row) => row.id === messageId));
+  assert.ok(!rows.some((row) => row.id === `agent-line:${eventId}`));
 });
 
 test('asked in the room, the line says that the answer comes in a thread', async () => {
@@ -245,6 +259,18 @@ test('an answer to the first question cannot hide the second failure in a thread
   assert.deepEqual(await lines(), []);
 });
 
+test('deleting the last reply sends a dated removal and an empty thread', async () => {
+  const root = await say('Are we ready?');
+  const messageId = await say('Almost.', root);
+  const response = await app.request(`/messages/${messageId}`, { method: 'DELETE' });
+  assert.equal(response.status, 200, await response.text());
+  const thread = live.find(({ event }) => event === 'thread:updated')?.row;
+  assert.equal(thread?.parent_id, root);
+  assert.equal(thread?.reply_count, 0);
+  assert.equal(thread?.latest_reply_at, null);
+  assert.ok(thread?.removed_reply_at);
+});
+
 test('deleting an offline question removes its line at once', async () => {
   const question = await ask();
   const deleted = await app.request('/messages/' + question.messageId, { method: 'DELETE' });
@@ -259,6 +285,21 @@ test('an approved tool in the middle of the run is not an answer', async () => {
     VALUES (${randomUUID()}, ${org}, ${member}, ${employeeId}, ${eventId}, 'mention', 'task_update', '{}', 'approved', 'auto')`);
   await refresh(eventId);
   assert.deepEqual(await lines(), [WORKING]);
+});
+
+test('a direct mention of an already paused agent gets a paused line and waits for resume', async () => {
+  const { resolveAgentEmployeeMessageTargets } = await import('../src/lib/dispatch-agent-message.js');
+  const paused = await app.request(`/employees/${employeeId}/pause`, { method: 'POST' });
+  assert.equal(paused.status, 200, await paused.text());
+  const content = `<@${agent}|Robin> are you there?`;
+  const targets = await resolveAgentEmployeeMessageTargets({ orgId: org, spaceId: room, actorUserId: owner, content, mentionedUserIds: [agent] });
+  assert.deepEqual(targets.employeeIds, [employeeId]);
+  const messageId = await say(content, null, owner);
+  await deliver({ data: { messageId, spaceId: room, orgId: org, employeeId, isDM: false } } as never);
+  assert.deepEqual(await lines(), ['Robin is paused. An owner or admin can resume it.']);
+  const resumed = await app.request(`/employees/${employeeId}/resume`, { method: 'POST' });
+  assert.equal(resumed.status, 200, await resumed.text());
+  assert.equal((await poll()).length, 1);
 });
 
 test('pausing and resuming an agent change an offline line without a poll', async () => {
@@ -368,6 +409,34 @@ test('two workers starting before a line exists create it only once', async () =
   await Promise.all([refresh(eventId), refresh(eventId)]);
   assert.equal((await lines()).length, 1);
   assert.equal(lineEvents().length, 1);
+});
+
+for (const [who, user] of [['agent', agent], ['asker', member]] as const) {
+  test(`removing the ${who} from the private room clears the line immediately`, async () => {
+    const { eventId } = await ask();
+    assert.deepEqual(await lines(), [OFF]);
+    try {
+      const response = await app.request(`/spaces/${room}/members/${user}`, { method: 'DELETE' });
+      assert.equal(response.status, 200, await response.text());
+      assert.deepEqual(await lines(), []);
+      await refresh(eventId);
+      assert.deepEqual(await lines(), []);
+    } finally {
+      await db.execute(sql`INSERT INTO space_members (id, space_id, user_id) VALUES (${randomUUID()}, ${room}, ${user}) ON CONFLICT DO NOTHING`);
+    }
+  });
+}
+
+test('renaming the agent changes a line already on screen', async () => {
+  await ask();
+  try {
+    const response = await app.request(`/employees/${employeeId}`, { method: 'PATCH',
+      headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Finch' }) });
+    assert.equal(response.status, 200, await response.text());
+    assert.deepEqual(await lines(), [OFF.replace('Robin', 'Finch')]);
+  } finally {
+    await db.execute(sql`UPDATE agent_employees SET name = 'Robin' WHERE id = ${employeeId}`);
+  }
 });
 
 test('deleting an employee removes outstanding lines', async () => {

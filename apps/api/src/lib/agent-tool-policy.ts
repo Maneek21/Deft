@@ -2,7 +2,7 @@ import { and, eq, or, sql } from 'drizzle-orm';
 import { agentEmployees } from '@deft/db/schema';
 import { db } from './db.js';
 import { canonicalDeftyEmployeeCondition, isCanonicalDeftyEmployee } from './defty-identity.js';
-import { tellAdminsOfDailyLimit } from './agent-daily-limit.js';
+import { nextDailyCount, nextDailyCost, nextResetAt, tellAdminsOfDailyLimit } from './agent-daily-limit.js';
 import { canonicalMcpToolName } from './mcp-tool-identity.js';
 import { isPostMessagesOnly, postingOnlyCallableTool } from './agent-posting-only.js';
 
@@ -138,7 +138,7 @@ export async function consumeAgentDailyActionBudget(
   const [updated] = await db
     .update(agentEmployees)
     .set({
-      daily_action_count: sql`${agentEmployees.daily_action_count} + 1`,
+      daily_action_count: nextDailyCount, daily_cost_cents: nextDailyCost, daily_action_reset_at: nextResetAt,
     })
     .where(and(
       eq(agentEmployees.id, agentEmployeeId),
@@ -151,12 +151,12 @@ export async function consumeAgentDailyActionBudget(
       options.requireHealthy
         ? eq(agentEmployees.unhealthy, false)
         : or(eq(agentEmployees.unhealthy, false), canonicalDeftyEmployeeCondition()),
-      sql`${agentEmployees.daily_action_count} < ${agentEmployees.max_daily_actions}`,
+      sql`${nextDailyCount} <= ${agentEmployees.max_daily_actions}`,
     ))
     .returning({
       count: agentEmployees.daily_action_count,
       limit: agentEmployees.max_daily_actions,
-      chargedAt: sql<string>`clock_timestamp()::timestamp::text`,
+      chargedAt: sql<string>`(clock_timestamp() AT TIME ZONE 'UTC')::text`,
     });
   if (updated) return { allowed: true, ...updated };
 
