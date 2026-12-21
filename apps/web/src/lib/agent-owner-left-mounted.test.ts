@@ -106,6 +106,7 @@ test('the agents list says that an agent’s owner has left, with Take over and 
     await notice('robin').waitFor();
     assert.equal(await tab.getByText('Its owner has left').count(), 2);
     assert.equal(await notice('wren').count(), 0);
+    assert.match(await notice('robin').textContent(), /can?t resume until someone takes it over/);
     assert.equal(await tab.getByRole('button', { name: 'Pause Robin now' }).count(), 1);
     assert.equal(await tab.getByRole('button', { name: 'Pause Elder now' }).count(), 0, 'already paused');
 
@@ -182,12 +183,29 @@ test('a developer or webhook page offers takeover in place of new keys and webho
       const page = await bundle(`src/app/(app)/settings/agent-employees/[id]/${section}/page.tsx`);
       const employee = agent('robin', 'Robin', { owner_left: true, is_active: false });
       const { tab } = await mount(browser, page, 'admin', { id: 'robin' }, ({ path: at }) => {
-        if (at.endsWith('/developer')) return { employee, management: employee.management, channel: { recovery: {} } };
+        if (at.endsWith('/developer')) return {
+          employee, management: employee.management,
+          mcp_endpoint_url: 'http://127.0.0.1/mcp', channel_endpoint_url: 'http://127.0.0.1/channel',
+          channel: { recovery: { action: 'send_channel_test' }, queue: { pending: 0, failed: 1 }, metrics: { sample_count: 0, delivery: {}, completion: {} } },
+          runtime_setup: { tool_call_names: [], setup_steps: [], commands: [], troubleshooting: [] },
+          document_access: { token: true, read: true, write: false },
+          diagnostics: {
+            activity: [], recent_mcp_calls: [], recent_cooperative_log: [],
+            recent_channel_events: [{ id: 'event', kind: 'mention', status: 'failed', delivery_count: 1, created_at: '2026-11-01T00:00:00Z' }],
+          },
+        };
         if (at.endsWith('/robin')) return employee;
         return { webhooks: [] };
       });
       await tab.getByRole('button', { name: 'Take over Robin' }).waitFor();
-      assert.equal(await tab.getByRole('button', { name: /key|generate|create webhook/i }).count(), 0);
+      assert.equal(await tab.getByRole('button', { name: /key|generate|create webhook|send test event|retry|start certification/i }).count(), 0);
+      if (section === 'developer') {
+        await tab.getByText('Recent MCP calls', { exact: true }).waitFor();
+        await tab.getByText('Channel endpoint URL', { exact: true }).waitFor();
+        assert.match(await tab.locator('body').textContent(), /failed mention/);
+        assert.equal(await tab.getByRole('checkbox').first().isDisabled(), false);
+        assert.equal(await tab.getByRole('checkbox').last().isDisabled(), true);
+      }
       await tab.close();
     }
   } finally {
@@ -267,6 +285,21 @@ test('removing a person names the agents that stop and counts every key that end
       assert.equal(await line.count() > 0 ? (await line.textContent()).trim() : null, text);
       await tab.close();
     }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('agent settings explain why a protected agent has no takeover button', async () => {
+  const page = await bundle('src/app/(app)/settings/agent/page.tsx');
+  const browser = await launch();
+  try {
+    const protectedAgent = agent('elder', 'Elder', { owner_left: true, management: { owner_only: true, can_manage: false } });
+    const { tab } = await mount(browser, page, 'admin', {}, ({ path: at }) =>
+      at === '/api/agent-employees' ? [protectedAgent, agent('robin', 'Robin', { owner_left: true })] : []);
+    await tab.getByRole('button', { name: 'Take over Robin' }).waitFor();
+    assert.equal(await tab.getByRole('button', { name: 'Take over Elder' }).count(), 0);
+    assert.match(await tab.locator('[data-owner-left="elder"]').textContent(), /Only the workspace owner can take it over\./);
   } finally {
     await browser.close();
   }

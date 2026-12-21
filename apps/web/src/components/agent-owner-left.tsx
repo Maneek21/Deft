@@ -64,6 +64,12 @@ export function AgentOwnerLeft({ agent, onChanged, className = '' }: {
           </span>
         )}
       </div>
+      {agent.management?.owner_only && !agent.management.can_manage && (
+        <p className="mt-1">Only the workspace owner can take it over.</p>
+      )}
+      {agent.management?.can_manage && agent.is_active && !asking && (
+        <p className="mt-1">If you pause {agent.name}, it can?t resume until someone takes it over.</p>
+      )}
       {asking && (
         <div role="group" aria-label={`Take over ${agent.name}?`} className="mt-1.5">
           <p>

@@ -262,7 +262,16 @@ export default function DeveloperPage() {
         }
         throw new Error(`HTTP ${res.status}`);
       }
-      setData(await res.json());
+      const next = await res.json();
+      if (next.employee.owner_left) {
+        setNewToken(null);
+        setNewTokenId(null);
+        setNewChannelToken(null);
+        setConfirmKey(null);
+        setDocumentDraft(null);
+        setIssued(new Set());
+      }
+      setData(next);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -488,16 +497,7 @@ export default function DeveloperPage() {
     return <div className="mx-auto max-w-4xl p-6 text-sm text-[var(--danger)]">{error}</div>;
   }
   if (!data) return null;
-  if (data.employee.owner_left) {
-    return (
-      <div className="mx-auto max-w-4xl p-6">
-        <button type="button" onClick={() => router.push('/settings/agent-employees')} className="deft-btn deft-btn-ghost deft-btn-sm">← Back to agents</button>
-        <h1 className="deft-page-title mb-4 mt-2">{data.employee.name || data.employee.slug}</h1>
-        <AgentOwnerLeft agent={{ ...data.employee, name: data.employee.name || data.employee.slug, management: data.management }} onChanged={load} />
-        {error && <p role="alert">{error}</p>}
-      </div>
-    );
-  }
+  const needsOwner = data.employee.owner_left === true;
   // An agent that is or was an owner or admin: the owner alone may use these controls.
   const locked = !canManageAgent(data.management);
 
@@ -586,7 +586,8 @@ export default function DeveloperPage() {
         </p>
       </div>
 
-      {locked && (
+      <AgentOwnerLeft agent={{ ...data.employee, name: agentName, management: data.management }} onChanged={load} className="mb-3" />
+      {locked && !needsOwner && (
         <div role="note" className="mb-3 rounded-xl border border-[var(--ghost-border)] px-3 py-2 text-xs">{OWNER_ONLY_AGENT_NOTE}</div>
       )}
       {copyHint && (
@@ -600,15 +601,15 @@ export default function DeveloperPage() {
       <div className={`mb-4 rounded-xl px-3 py-2 text-xs text-[var(--on-surface)] ${data.channel.recovery.state === 'ready' ? 'bg-[var(--status-done-bg)]' : 'bg-[var(--status-review-bg)]'}`}>
         <div className="font-medium">{data.channel.recovery.title}</div>
         <div className="mt-0.5 text-[var(--on-surface-variant)]">{data.channel.recovery.detail}</div>
-        {data.channel.recovery.action === 'regenerate_channel_token' && (
+        {!needsOwner && data.channel.recovery.action === 'regenerate_channel_token' && (
           <button type="button" onClick={(event) => askForKey('channel', event.currentTarget)} disabled={locked || regeneratingChannel} className="deft-btn deft-btn-secondary deft-btn-sm mt-2">Generate token</button>
         )}
-        {data.channel.recovery.action === 'send_channel_test' && (
+        {!needsOwner && data.channel.recovery.action === 'send_channel_test' && (
           <button type="button" onClick={startChannelTest} disabled={locked} className="deft-btn deft-btn-secondary deft-btn-sm mt-2">Send test event</button>
         )}
       </div>
 
-      {ownAgent && (
+      {!needsOwner && ownAgent && (
         <section className="deft-soft-card mb-6 p-5">
           <h2 className="deft-section-title mb-4 text-[var(--on-surface)] [overflow-wrap:anywhere]">Start {agentName} on your computer</h2>
           <AgentBridgeSetup
@@ -674,7 +675,7 @@ export default function DeveloperPage() {
           label="Bearer token"
           value={newToken ?? (data.mcp_token_masked ?? '(no token yet)')}
           mono
-          trailing={(
+          trailing={!needsOwner && (
             <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
@@ -713,7 +714,7 @@ export default function DeveloperPage() {
                   <input
                     type="checkbox"
                     checked={shown[box]}
-                    disabled={disabled}
+                    disabled={disabled || (needsOwner && !saved[box])}
                     onChange={(e) => setDocumentDraft(toggleDocumentAccess(shown, box, e.target.checked))}
                   />
                   {DOCUMENT_ACCESS_LABELS[box]}
@@ -732,7 +733,7 @@ export default function DeveloperPage() {
                 <span className="text-xs text-[var(--on-surface-variant)]">
                   {data.document_access.token
                     ? 'Applies to the current token right away. The agent still sees only documents its own account can open.'
-                    : 'Generate a token first.'}
+                    : needsOwner ? 'Take over the agent before making a new key.' : 'Generate a token first.'}
                 </span>
               </div>
             </fieldset>
@@ -748,7 +749,7 @@ export default function DeveloperPage() {
           label="Channel token"
           value={newChannelToken ?? (data.channel_token_masked ?? '(no channel token yet)')}
           mono
-          trailing={(
+          trailing={!needsOwner && (
             <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
@@ -781,20 +782,22 @@ export default function DeveloperPage() {
           label="Channel latency"
           value={`${data.channel.metrics.sample_count} samples - deliver ${formatMs(data.channel.metrics.delivery.p50_ms)}/${formatMs(data.channel.metrics.delivery.p95_ms)} p50/p95 - complete ${formatMs(data.channel.metrics.completion.p50_ms)}/${formatMs(data.channel.metrics.completion.p95_ms)}`}
         />
-        <div className="grid grid-cols-12 gap-2 items-center">
-          <div className="col-span-3 text-xs text-[var(--on-surface-variant)]">Channel test</div>
-          <div className="col-span-9">
-            <button
-              type="button"
-              onClick={startChannelTest}
-              disabled={locked || channelTestBusy}
-              className="deft-btn deft-btn-secondary deft-btn-sm"
-            >
-              {channelTestBusy ? <Loader2 className="size-3 animate-spin" /> : <Play className="size-3" />}
-              Send test event
-            </button>
+        {!needsOwner && (
+          <div className="grid grid-cols-12 gap-2 items-center">
+            <div className="col-span-3 text-xs text-[var(--on-surface-variant)]">Channel test</div>
+            <div className="col-span-9">
+              <button
+                type="button"
+                onClick={startChannelTest}
+                disabled={locked || channelTestBusy}
+                className="deft-btn deft-btn-secondary deft-btn-sm"
+              >
+                {channelTestBusy ? <Loader2 className="size-3 animate-spin" /> : <Play className="size-3" />}
+                Send test event
+              </button>
+            </div>
           </div>
-        </div>
+        )}
       </section>
 
       {data.onboarding_preflight && (
@@ -828,35 +831,37 @@ export default function DeveloperPage() {
           <div className="text-xs font-medium text-[var(--on-surface-variant)]">
             Certification
           </div>
-          <div className="flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() => certificationAction('start')}
-              disabled={locked || certBusy}
-              className="deft-btn deft-btn-secondary deft-btn-sm"
-            >
-              {certBusy ? <Loader2 className="size-3 animate-spin" /> : <Play className="size-3" />}
-              Start
-            </button>
-            <button
-              type="button"
-              onClick={() => certificationAction('check')}
-              disabled={locked || certBusy}
-              className="deft-btn deft-btn-secondary deft-btn-sm"
-            >
-              <Check className="size-3" />
-              Check
-            </button>
-            <button
-              type="button"
-              onClick={() => certificationAction('reset')}
-              disabled={locked || certBusy}
-              className="deft-btn deft-btn-secondary deft-btn-sm"
-            >
-              <RotateCcw className="size-3" />
-              Reset
-            </button>
-          </div>
+          {!needsOwner && (
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => certificationAction('start')}
+                disabled={locked || certBusy}
+                className="deft-btn deft-btn-secondary deft-btn-sm"
+              >
+                {certBusy ? <Loader2 className="size-3 animate-spin" /> : <Play className="size-3" />}
+                Start
+              </button>
+              <button
+                type="button"
+                onClick={() => certificationAction('check')}
+                disabled={locked || certBusy}
+                className="deft-btn deft-btn-secondary deft-btn-sm"
+              >
+                <Check className="size-3" />
+                Check
+              </button>
+              <button
+                type="button"
+                onClick={() => certificationAction('reset')}
+                disabled={locked || certBusy}
+                className="deft-btn deft-btn-secondary deft-btn-sm"
+              >
+                <RotateCcw className="size-3" />
+                Reset
+              </button>
+            </div>
+          )}
         </div>
         {data.certification ? (
           <>
@@ -1024,7 +1029,7 @@ export default function DeveloperPage() {
             id: row.id,
             main: `${row.status}${row.work_outcome ? ` / ${row.work_outcome}` : ''} ${row.kind}`,
             sub: `${new Date(row.created_at).toLocaleString()} - delivery count ${row.delivery_count}${row.outcome_detail ? ` - ${row.outcome_detail}` : ''}${row.error ? ` - ${row.error}` : ''}${row.details_hidden ? ` - ${HIDDEN_DETAILS_TEXT}` : ''}`,
-            actions: row.status === 'failed' || row.status === 'cancelled' ? (
+            actions: !needsOwner && (row.status === 'failed' || row.status === 'cancelled') ? (
               <button type="button" onClick={() => controlDelivery(row.id, 'retry')} disabled={locked || queueBusy === row.id} className="deft-btn deft-btn-secondary deft-btn-sm">
                 <RotateCcw className="size-3" /> Retry
               </button>
