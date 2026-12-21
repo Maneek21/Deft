@@ -558,7 +558,7 @@ messageRoutes.post('/:spaceId', async (c) => {
         if (!insertedMessage) throw new Error('Message insert returned no row');
         await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
           { kind: 'message', id: insertedMessage.id }, normalizedContent);
-        deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: insertedMessage.id });
+        deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: insertedMessage.id, followedByAgent: employeeWakeTargets.followed });
         await enqueueAgentEmployeeMessageJobs(employeeWakeTargets, {
           messageId: insertedMessage.id, spaceId, orgId: user.org_id,
         }, tx);

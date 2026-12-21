@@ -46,8 +46,8 @@ export type TargetParams = {
  *     `@handle` is explicitly mentioned, neither DM fan-out nor implicit
  *     thread-follow may wake a different agent).
  *  2) Unaddressed direct DM / `agent_conversation` wakes every non-author employee member.
- *  3) Otherwise, for thread replies (`parentId` set), implicit single-employee
- *     thread follow-up wakes the sole active BYOA employee in the thread.
+ *  3) Otherwise, for thread replies (`parentId` set), the BYOA employee whose
+ *     turn it is (employee-thread-follow.ts), if the writer may use it.
  *
  * A notice (`/note`'s card) wakes nobody. Throws on database errors.
  */
@@ -199,11 +199,13 @@ export async function enqueueAgentEmployeeMessageJobs(
  */
 export async function dispatchAgentEmployeeMessage(params: TargetParams & {
   messageId: string;
+  /** Resolved before the insert, when the caller needed them there. */
+  targets?: AgentEmployeeMessageTargets;
   executor?: QueueExecutor;
   throwOnFailure?: boolean;
 }): Promise<AgentMessageDispatchResult> {
   try {
-    const targets = await resolveAgentEmployeeMessageTargets(params);
+    const targets = params.targets ?? await resolveAgentEmployeeMessageTargets(params);
     await enqueueAgentEmployeeMessageJobs(targets, params, params.executor);
     return {
       queuedEmployeeIds: targets.employeeIds,

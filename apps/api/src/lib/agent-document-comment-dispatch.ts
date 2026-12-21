@@ -62,6 +62,8 @@ export type DispatchMentionedAgentsOnDocumentCommentParams = {
   anchorQuote?: string | null;
   anchorPosition?: DocumentCommentAnchorPosition | Record<string, unknown> | null;
   mentionedUserIds: readonly string[];
+  /** Nobody was mentioned: `mentionedUserIds` is the agent the thread continues with. */
+  followed?: boolean;
   executor?: DocumentCommentDispatchExecutor;
 };
 
@@ -404,6 +406,7 @@ export async function dispatchMentionedAgentsOnDocumentComment(
         can_edit: canEdit,
         text: params.text,
         actor_user_id: params.actorUserId,
+        ...(params.followed ? { followed: true } : {}),
       },
       ...(params.executor ? { executor: params.executor } : {}),
     });

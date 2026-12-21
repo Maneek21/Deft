@@ -363,7 +363,7 @@ export type DeftyWakeOutcome = {
 export async function enqueueDeftyWake(
   tx: WakeTransaction,
   plan: DeftyWakePlan,
-  input: DeftyWakeInput & { messageId: string },
+  input: DeftyWakeInput & { messageId: string; /** The reply goes to a connected agent instead (dispatch-agent-message.ts). */ followedByAgent?: boolean },
 ): Promise<DeftyWakeOutcome> {
   if (plan.explicit) {
     if (plan.providerReady) {
@@ -397,6 +397,7 @@ export async function enqueueDeftyWake(
         orgId: input.orgId, spaceId: input.spaceId, triggerMessageId: input.messageId,
         spaceType, parentId,
         authorId: input.userId, content: input.content, mentionsHuman: humanMentions.length > 0, notice: input.notice ?? null,
+        followedByAgent: input.followedByAgent,
       }, {
         loadContext: (value) => loadThreadFollowContext(value, savepoint),
       });

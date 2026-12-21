@@ -1,13 +1,15 @@
 import { and, asc, eq, inArray, ne, or } from 'drizzle-orm';
 import { agentEmployees, messages, spaceMembers, spaces, userGroups, users } from '@deft/db/schema';
+import { leadingNativeMentions } from '@deft/shared';
 import { db } from './db.js';
 import { DEFTY_EMAIL, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { isPostMessagesOnly } from './agent-posting-only.js';
+import { canActorInvokeEmployee, type AgentAccessEmployeeShape } from './agent-access-policy.js';
 import { isAgentThreadFollowEnabled } from './agent-rollout-flags.js';
 import { BROADCAST_HANDLES, parseMentions } from './mentions.js';
 import { hasExplicitNonDeftyHandleMention } from './defty-thread-follow.js';
 import { isAgentSilentNotice } from './message-notice.js';
-import { toPlainText } from './plain-text.js';
+import { isDeftNotice, openingName, peopleNamed } from './thread-turns.js';
 
 const THREAD_FOLLOW_SPACE_TYPES = new Set(['public', 'private', 'group_dm']);
 const LEGACY_DEFTY_MENTION_RE =
@@ -17,6 +19,7 @@ const GROUP_HANDLE_RE = /(^|[\s(>])@([a-z0-9][a-z0-9-]*[a-z0-9]|[a-z0-9])\b/gi;
 
 export type EmployeeThreadFollowReason =
   | 'single_employee_thread'
+  | 'asked_last'
   | 'not_a_thread'
   | 'unsupported_space_type'
   | 'silent_notice'
@@ -54,21 +57,28 @@ export type ThreadPriorMessage = {
   isAgentUser?: boolean;
   /** Matching non-Defty employee row when the speaker is a BYOA employee. */
   employee?: ThreadEmployeeRecord | null;
+  /** A line Deft wrote about a request (thread-turns.ts): with it, nobody took part. */
+  isNotice?: boolean;
+  /** The agents a person asked here by mention, of those that person may use. */
+  asked?: ThreadEmployeeRecord[];
 };
 
-export type DecideEmployeeThreadFollowInput = {
+type FollowUp = {
+  actorUserId: string;
+  content: string;
+  /** Chronological (oldest -> newest) prior messages in the thread (root + prior replies). */
+  priorMessages: ThreadPriorMessage[];
+  /** First names of the people in the conversation (never of an agent). */
+  participantFirstNames?: string[];
+};
+
+export type DecideEmployeeThreadFollowInput = FollowUp & {
   spaceType: string;
   parentId: string | null | undefined;
-  actorUserId: string;
   actorIsAgent: boolean;
-  content: string;
   mentionedUserIds?: string[];
   hasExplicitGroupMention?: boolean;
   notice?: string | null;
-  /** Chronological (oldest -> newest) prior messages in the thread (root + prior replies). */
-  priorMessages: ThreadPriorMessage[];
-  /** First names of other human participants in the thread (excluding the actor and any agents). */
-  participantFirstNames?: string[];
 };
 
 export type ResolveEmployeeThreadFollowParams = {
@@ -124,10 +134,7 @@ function extractCandidateGroupHandles(content: string): string[] {
  * - Applies only to human replies in non-DM threads (`public`, `private`, `group_dm`)
  *   that are not silent notices and carry zero explicit mentions.
  * - Strict bot-origin loop suppression: agent-authored messages never trigger follow-up.
- * - Mixed-agent threads (e.g. Defty + Studio, or Studio + QA) NEVER implicitly fan out.
- * - Wakes a BYOA employee only when it is the sole agent speaker in the thread, is
- *   active, non-deleted, non-posting-only, currently has space access, and no later
- *   message explicitly directed the thread elsewhere.
+ * - Then `decideFollowUp`.
  */
 export function decideEmployeeThreadFollow(
   input: DecideEmployeeThreadFollowInput,
@@ -156,78 +163,57 @@ export function decideEmployeeThreadFollow(
   ) {
     return { followEmployeeId: null, reason: 'explicit_mention' };
   }
-  if (input.participantFirstNames && input.participantFirstNames.length > 0) {
-    const addressedName = toPlainText(input.content).match(/^([^\s,:]+)\s*[:,]/u)?.[1]?.toLowerCase();
+  return decideFollowUp(input);
+}
+
+/**
+ * Whose turn a person's reply without a mention is, in a thread or under a comment.
+ *
+ * - The agent asked last, answered or not; else the only agent that wrote there.
+ * - Two agents that both wrote (Defty and Studio, or Studio and QA), or two asked
+ *   in one message: nobody.
+ * - Deft's own lines about a request are no turn (thread-turns.ts).
+ * - Nobody once the conversation turned to someone else, by mention or by name.
+ * - The agent must be active, may answer, and still see the conversation.
+ */
+function decideFollowUp(input: FollowUp): EmployeeThreadFollowDecision {
+  const people = new Set((input.participantFirstNames ?? []).map((name) => name.toLowerCase()));
+  const namesAPerson = (content: string) => people.has(openingName(content) ?? '');
+  if (namesAPerson(input.content)) return { followEmployeeId: null, reason: 'directed_to_participant' };
+
+  const newestFirst = input.priorMessages.filter((message) => !message.isNotice).reverse();
+  const speakers = new Set(newestFirst.filter((turn) => turn.isDefty || turn.isAgentUser || turn.employee).map((turn) => turn.userId));
+  const asked = newestFirst.find((turn) => turn.asked?.length)?.asked ?? [];
+  if (speakers.size === 0 && asked.length === 0) return { followEmployeeId: null, reason: 'no_employee_in_thread' };
+  if (speakers.size > 1 || asked.length > 1) return { followEmployeeId: null, reason: 'mixed_agents' };
+
+  const lastSpoken = newestFirst.find((turn) => speakers.has(turn.userId));
+  if (asked.length === 0 && lastSpoken?.isDefty) return { followEmployeeId: null, reason: 'no_employee_in_thread' };
+  const agent = asked[0] ?? lastSpoken?.employee;
+  if (!agent) return { followEmployeeId: null, reason: 'employee_unavailable' };
+  if (agent.userId === input.actorUserId) return { followEmployeeId: null, reason: 'bot_origin_suppressed' };
+  if (!agent.isActive || agent.isDeleted || agent.isPostingOnly || !agent.hasSpaceAccess) {
+    return { followEmployeeId: null, reason: 'employee_unavailable' };
+  }
+
+  // If a person turned to someone else after the agent was asked or answered,
+  // do not pull the agent back in uninvited.
+  const involved = newestFirst.findIndex((turn) => turn.userId === agent.userId || turn.asked?.some((one) => one.userId === agent.userId));
+  for (const later of newestFirst.slice(0, involved)) {
+    if (!later.content || speakers.has(later.userId)) continue;
+    const mentions = parseMentions(later.content);
     if (
-      addressedName
-      && input.participantFirstNames.some((name) => name.toLowerCase() === addressedName)
+      mentions.here
+      || mentions.all
+      || mentions.userIds.some((id) => id !== agent.userId)
+      || LEGACY_DEFTY_MENTION_RE.test(later.content)
+      || namesAPerson(later.content)
     ) {
-      return { followEmployeeId: null, reason: 'directed_to_participant' };
-    }
-  }
-
-  const distinctAgentUserIds = new Set<string>();
-  const employeeByUserId = new Map<string, ThreadEmployeeRecord>();
-  let deftySpoke = false;
-  let latestAgentIndex = -1;
-  let latestAgentUserId: string | null = null;
-
-  for (let i = 0; i < input.priorMessages.length; i++) {
-    const msg = input.priorMessages[i]!;
-    const isDefty = Boolean(msg.isDefty);
-    const isAgent = isDefty || Boolean(msg.isAgentUser) || Boolean(msg.employee);
-    if (!isAgent) continue;
-
-    distinctAgentUserIds.add(msg.userId);
-    if (isDefty) deftySpoke = true;
-    if (msg.employee) employeeByUserId.set(msg.userId, msg.employee);
-    latestAgentIndex = i;
-    latestAgentUserId = msg.userId;
-  }
-
-  if (distinctAgentUserIds.size === 0) {
-    return { followEmployeeId: null, reason: 'no_employee_in_thread' };
-  }
-  if (distinctAgentUserIds.size > 1) {
-    return { followEmployeeId: null, reason: 'mixed_agents' };
-  }
-  if (deftySpoke || !latestAgentUserId) {
-    return { followEmployeeId: null, reason: 'no_employee_in_thread' };
-  }
-
-  const soleEmployee = employeeByUserId.get(latestAgentUserId) ?? null;
-  if (!soleEmployee) {
-    return { followEmployeeId: null, reason: 'employee_unavailable' };
-  }
-  if (soleEmployee.userId === input.actorUserId) {
-    return { followEmployeeId: null, reason: 'bot_origin_suppressed' };
-  }
-  if (
-    !soleEmployee.isActive
-    || soleEmployee.isDeleted
-    || soleEmployee.isPostingOnly
-    || !soleEmployee.hasSpaceAccess
-  ) {
-    return { followEmployeeId: null, reason: 'employee_unavailable' };
-  }
-
-  // If a human explicitly redirected the thread to someone else after the employee's
-  // last reply, do not pull the employee back in uninvited.
-  for (let i = latestAgentIndex + 1; i < input.priorMessages.length; i++) {
-    const later = input.priorMessages[i]!;
-    if (!later.content) continue;
-    const parsedLater = parseMentions(later.content);
-    const directedElsewhere =
-      parsedLater.here
-      || parsedLater.all
-      || parsedLater.userIds.some((id) => id !== soleEmployee.userId)
-      || LEGACY_DEFTY_MENTION_RE.test(later.content);
-    if (directedElsewhere) {
       return { followEmployeeId: null, reason: 'directed_away' };
     }
   }
 
-  return { followEmployeeId: soleEmployee.id, reason: 'single_employee_thread' };
+  return { followEmployeeId: agent.id, reason: speakers.has(agent.userId) ? 'single_employee_thread' : 'asked_last' };
 }
 
 /**
@@ -273,18 +259,7 @@ export async function resolveEmployeeThreadFollowTarget(
     return { followEmployeeId: null, reason: 'unsupported_space_type' };
   }
 
-  let actorIsAgent: boolean;
-  if (params.actorIsAgent === undefined) {
-    const [actor] = await db
-      .select({ kind: users.kind, is_agent: users.is_agent })
-      .from(users)
-      .where(eq(users.id, params.actorUserId))
-      .limit(1);
-    actorIsAgent = !actor || actor.kind !== 'human' || actor.is_agent === true;
-  } else {
-    actorIsAgent = params.actorIsAgent;
-  }
-  if (actorIsAgent) {
+  if (params.actorIsAgent === undefined && !(await isPerson(params.actorUserId))) {
     return { followEmployeeId: null, reason: 'bot_origin_suppressed' };
   }
 
@@ -314,6 +289,7 @@ export async function resolveEmployeeThreadFollowTarget(
       userEmail: users.email,
       userKind: users.kind,
       userIsAgent: users.is_agent,
+      metadata: messages.metadata,
     })
     .from(messages)
     .innerJoin(users, eq(messages.user_id, users.id))
@@ -330,22 +306,9 @@ export async function resolveEmployeeThreadFollowTarget(
     return { followEmployeeId: null, reason: 'no_employee_in_thread' };
   }
 
-  const distinctSpeakerUserIds = Array.from(new Set(threadRows.map((row) => row.userId)));
-
-  const employeeRows = await db
-    .select({
-      id: agentEmployees.id,
-      user_id: agentEmployees.user_id,
-      is_active: agentEmployees.is_active,
-      is_deleted: agentEmployees.is_deleted,
-      runtime_kind: agentEmployees.runtime_kind,
-      disabled_tools: agentEmployees.disabled_tools,
-    })
-    .from(agentEmployees)
-    .where(and(
-      eq(agentEmployees.org_id, params.orgId),
-      inArray(agentEmployees.user_id, distinctSpeakerUserIds),
-    ));
+  const mentionsOf = new Map(threadRows.map((row) => [row.id, parseMentions(row.content).userIds]));
+  const { deftyUserIds: deftyEmployeeUserIds, employees } = await loadThreadAgents(params.orgId,
+    [...threadRows.map((row) => row.userId), ...Array.from(mentionsOf.values()).flat()]);
 
   let accessibleUserIds = params.accessibleUserIds ?? null;
   if (spaceType !== 'public' && !accessibleUserIds) {
@@ -356,27 +319,10 @@ export async function resolveEmployeeThreadFollowTarget(
     accessibleUserIds = new Set(members.map((member) => member.user_id));
   }
 
-  const deftyEmployeeUserIds = new Set<string>();
-  const employeeByUserId = new Map<string, ThreadEmployeeRecord>();
-  for (const emp of employeeRows) {
-    if (!emp.user_id) continue;
-    if (emp.runtime_kind === DEFTY_SYSTEM_RUNTIME_KIND) {
-      deftyEmployeeUserIds.add(emp.user_id);
-      continue;
-    }
-    const record: ThreadEmployeeRecord = {
-      id: emp.id,
-      userId: emp.user_id,
-      isActive: emp.is_active === true,
-      isDeleted: emp.is_deleted === true,
-      isPostingOnly: isPostMessagesOnly(emp.disabled_tools),
-      hasSpaceAccess: spaceType === 'public' ? true : Boolean(accessibleUserIds?.has(emp.user_id)),
-    };
-    const existing = employeeByUserId.get(emp.user_id);
-    if (!existing || (record.isActive && !record.isDeleted)) {
-      employeeByUserId.set(emp.user_id, record);
-    }
-  }
+  const employeeByUserId = new Map(Array.from(employees.values(), (employee) => [employee.record.userId, {
+    ...employee.record,
+    hasSpaceAccess: spaceType === 'public' || Boolean(accessibleUserIds?.has(employee.record.userId)),
+  }]));
 
   const participantFirstNamesSet = new Set<string>();
   const priorMessages: ThreadPriorMessage[] = threadRows.map((row) => {
@@ -401,8 +347,13 @@ export async function resolveEmployeeThreadFollowTarget(
       isDefty,
       isAgentUser,
       employee,
+      isNotice: isDeftNotice(row.metadata),
     };
   });
+  await markLastAsk(params.orgId, priorMessages, (message) => mentionsOf.get(message.id!) ?? [], employees, employeeByUserId);
+  for (const name of await peopleNamed(params.orgId, [params.content, ...threadRows.map((row) => row.content)], db)) {
+    participantFirstNamesSet.add(name);
+  }
 
   return decideEmployeeThreadFollow({
     spaceType,
@@ -415,4 +366,118 @@ export async function resolveEmployeeThreadFollowTarget(
     priorMessages,
     participantFirstNames: Array.from(participantFirstNamesSet),
   });
+}
+
+/**
+ * Whom a comment without a mention continues with, by user id: the same rule as
+ * in a thread, for the comments before it, oldest first. Defty does not answer
+ * in comments, so what is there under its name is no turn.
+ */
+export async function commentFollowUserId(params: {
+  orgId: string;
+  actorUserId: string;
+  text: string;
+  earlier: ReadonlyArray<{ userId: string; text: string }>;
+}): Promise<string | null> {
+  const { orgId, actorUserId, text, earlier } = params;
+  const mentionsOf = earlier.map((comment) => mentionedUserIds(comment.text));
+  if (!isAgentThreadFollowEnabled() || hasExplicitChatMention({ content: text, mentionedUserIds: mentionedUserIds(text) })) return null;
+  if (!(await isPerson(actorUserId))) return null;
+  const { deftyUserIds, employees } = await loadThreadAgents(orgId, [...earlier.map((comment) => comment.userId), ...mentionsOf.flat()]);
+  if (employees.size === 0) return null;
+  const records = new Map(Array.from(employees, ([userId, agent]) => [userId, agent.record]));
+  const turns = earlier.map((comment, index): ThreadPriorMessage => ({
+    id: String(index),
+    userId: comment.userId,
+    content: comment.text,
+    employee: records.get(comment.userId) ?? null,
+    isAgentUser: records.has(comment.userId),
+    isNotice: deftyUserIds.has(comment.userId),
+  }));
+  await markLastAsk(orgId, turns, (turn) => mentionsOf[Number(turn.id)]!, employees, records);
+  const { followEmployeeId } = decideFollowUp({
+    actorUserId, content: text, priorMessages: turns,
+    participantFirstNames: await peopleNamed(orgId, [text, ...earlier.map((comment) => comment.text)], db),
+  });
+  return Array.from(records.values()).find((record) => record.id === followEmployeeId)?.userId ?? null;
+}
+
+/** The people and agents mentioned in a comment, which keeps mentions as the editor writes them. */
+function mentionedUserIds(text: string): string[] {
+  const ids = new Set(parseMentions(text).userIds);
+  for (const ref of leadingNativeMentions(text)) if (ref.resource_type === 'person') ids.add(ref.resource_id);
+  return [...ids];
+}
+
+async function isPerson(userId: string): Promise<boolean> {
+  const [user] = await db
+    .select({ kind: users.kind, is_agent: users.is_agent })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  return user?.kind === 'human' && user.is_agent !== true;
+}
+
+type ThreadAgent = { record: ThreadEmployeeRecord; access: Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'> };
+
+/** The agents among `userIds`: Defty's users apart, the rest by user id. Whether each sees the conversation is the caller's to say. */
+async function loadThreadAgents(orgId: string, userIds: readonly string[]): Promise<{ deftyUserIds: Set<string>; employees: Map<string, ThreadAgent> }> {
+  const deftyUserIds = new Set<string>();
+  const employees = new Map<string, ThreadAgent>();
+  const rows = userIds.length === 0 ? [] : await db
+    .select({
+      id: agentEmployees.id,
+      user_id: agentEmployees.user_id,
+      is_active: agentEmployees.is_active,
+      is_deleted: agentEmployees.is_deleted,
+      runtime_kind: agentEmployees.runtime_kind,
+      disabled_tools: agentEmployees.disabled_tools,
+      created_by: agentEmployees.created_by,
+      heartbeat_overrides: agentEmployees.heartbeat_overrides,
+      project_ids: agentEmployees.project_ids,
+    })
+    .from(agentEmployees)
+    .where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployees.user_id, [...new Set(userIds)])));
+  for (const row of rows) {
+    if (!row.user_id) continue;
+    if (row.runtime_kind === DEFTY_SYSTEM_RUNTIME_KIND) {
+      deftyUserIds.add(row.user_id);
+      continue;
+    }
+    const record: ThreadEmployeeRecord = {
+      id: row.id,
+      userId: row.user_id,
+      isActive: row.is_active === true,
+      isDeleted: row.is_deleted === true,
+      isPostingOnly: isPostMessagesOnly(row.disabled_tools),
+      hasSpaceAccess: true,
+    };
+    if (!employees.has(row.user_id) || (record.isActive && !record.isDeleted)) employees.set(row.user_id, { record, access: row });
+  }
+  return { deftyUserIds, employees };
+}
+
+/**
+ * Marks the newest message in which a person asked an agent. Only an agent its
+ * writer may use was asked: another one never heard of it.
+ */
+async function markLastAsk(
+  orgId: string,
+  messages: ThreadPriorMessage[],
+  mentionsOf: (message: ThreadPriorMessage) => readonly string[],
+  agents: ReadonlyMap<string, ThreadAgent>,
+  records: ReadonlyMap<string, ThreadEmployeeRecord>,
+): Promise<void> {
+  for (const message of [...messages].reverse()) {
+    if (message.isDefty || message.isAgentUser) continue;
+    const asked: ThreadEmployeeRecord[] = [];
+    for (const userId of new Set(mentionsOf(message))) {
+      const agent = agents.get(userId);
+      // eslint-disable-next-line no-await-in-loop
+      if (agent && await canActorInvokeEmployee(orgId, agent.access, message.userId)) asked.push(records.get(userId)!);
+    }
+    if (asked.length === 0) continue;
+    message.asked = asked;
+    return;
+  }
 }

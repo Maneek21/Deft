@@ -1,0 +1,230 @@
+/**
+ * Who hears a reply that mentions nobody: the agent asked last in that thread,
+ * before and after it answered, or Defty where Defty itself answered. The lines
+ * Deft writes about a question are nobody's turn. The same under a document
+ * comment and a task comment.
+ *
+ *   pnpm --filter @deft/api test test/agent-follow-up-db.test.ts
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, before, test } from 'node:test';
+import { nativeMentionRef, nativeMentionToken } from '@deft/shared';
+import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+const options = { skip: !safeTestDatabaseUrl() };
+const flagBefore = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
+
+let fx: DrivesFixture;
+let closeDb: () => Promise<void>;
+let deliver: (job: { data: unknown }) => Promise<void>;
+let dana = '';
+let kai = '';
+/** Everyone may use it. */
+let ember = '';
+/** Only Dana may use it. */
+let robin = '';
+let defty = '';
+let project = '';
+
+const q = (text: string, values: unknown[] = []) => fx.client.query(text, values);
+const call = async (as: string, method: string, path: string, body?: unknown) => {
+  const response = await fx.request(as, method, path, body);
+  const json = await response.json() as any;
+  assert.ok(response.ok, `${method} ${path}: ${response.status} ${JSON.stringify(json)}`);
+  return json;
+};
+const at = (id: string) => nativeMentionToken(nativeMentionRef('person', id));
+
+/** Writes in the room, or in the thread under `thread`, through the web route. */
+const say = async (as: string, content: string, thread?: string): Promise<string> =>
+  (await call(as, 'POST', `/api/messages/${fx.spaces.team}`, { content, ...(thread ? { parent_id: thread } : {}) })).id;
+/** An agent's own message in a thread, as it posts one. */
+const answers = async (agent: string, thread: string, content = 'Here you are.') => {
+  await q('INSERT INTO messages (id, org_id, space_id, user_id, content, parent_id) VALUES ($1, $2, $3, $4, $5, $6)',
+    [randomUUID(), fx.orgId, fx.spaces.team, agent, content, thread]);
+  // The database's clock may be a little ahead of this process's: nobody replies to an answer from the future.
+  await q(`UPDATE messages SET created_at = created_at - interval '5 seconds' WHERE id = $1 OR parent_id = $1`, [thread]);
+};
+/** Who was woken by a message; each agent's delivery is carried out, so its line stands in the room. */
+async function heard(messageId: string): Promise<string[]> {
+  const { rows } = await q(`SELECT job.name, job.data, employee.name AS agent FROM job_queue job
+    LEFT JOIN agent_employees employee ON employee.id = job.data->>'employeeId'
+    WHERE job.org_id = $1 AND job.data->>'messageId' = $2 AND job.name IN ('agent-reply', 'agent-employee-message')`, [fx.orgId, messageId]);
+  for (const row of rows) if (row.agent) await deliver({ data: row.data });
+  return rows.map((row) => row.agent ?? 'Defty').sort();
+}
+/** Which agents were handed a comment, and whether as a follow-up. */
+const handed = async (commentId: string) => (await q(`SELECT employee.name, event.payload->>'followed' AS followed
+  FROM agent_channel_events event JOIN agent_employees employee ON employee.id = event.agent_employee_id
+  WHERE event.org_id = $1 AND $2 IN (event.payload->>'comment_id', event.payload->>'reply_id')`, [fx.orgId, commentId]))
+  .rows.map((row) => `${row.name}${row.followed === 'true' ? ' (follow-up)' : ''}`);
+
+before(async () => {
+  if (options.skip) return;
+  const [{ messageRoutes }, { taskRoutes }, { documentCommentRoutes }, { handleAgentEmployeeMessage }, { ensureDeftyMembership }, { setOrgAPIKey }] = await Promise.all([
+    import('../src/routes/messages.js'), import('../src/routes/tasks.js'), import('../src/routes/document-comments.js'),
+    import('../src/workers/handlers/agent-employee-message.js'), import('../src/lib/ensure-defty-membership.js'), import('../src/lib/org-ai-config.js'),
+  ]);
+  ({ closeDb } = await import('../src/lib/db.js'));
+  deliver = (job) => handleAgentEmployeeMessage(job as never);
+  fx = await setupDrivesFixture('follow-up', { routes: [
+    { path: '/api/messages', app: messageRoutes }, { path: '/api/tasks', app: taskRoutes },
+    { path: '/api/documents/:id/comments', app: documentCommentRoutes },
+  ] });
+  ({ member: dana, member2: kai, agentUser: ember } = fx.people);
+  for (const [id, name] of [[dana, 'Dana Roy'], [kai, 'Kai Lund'], [ember, 'Ember']]) await q('UPDATE users SET name = $2 WHERE id = $1', [id, name]);
+  await q(`UPDATE agent_employees SET name = 'Ember', slug = 'ember' WHERE user_id = $1`, [ember]);
+  const employee = randomUUID();
+  robin = await fx.addPerson({ kind: 'agent', agentEmployeeId: employee });
+  await q(`UPDATE users SET name = 'Robin' WHERE id = $1`, [robin]);
+  await q(`UPDATE agent_employees SET name = 'Robin', slug = 'robin', created_by = $2, heartbeat_overrides = $3 WHERE id = $1`,
+    [employee, dana, JSON.stringify({ access_policy: { preset: 'private', allowed_user_ids: [], allowed_team_ids: [] } })]);
+  await q('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), fx.spaces.team, robin]);
+  // No request is made with this key: it makes Defty able to answer, so a wrong wake shows.
+  await setOrgAPIKey(fx.orgId, 'anthropic', 'sk-ant-follow-up-test-not-real');
+  defty = await ensureDeftyMembership(fx.orgId);
+  project = randomUUID();
+  await q(`INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, 'Launch', 'LCH', $3)`, [project, fx.orgId, dana]);
+});
+
+after(async () => {
+  if (flagBefore === undefined) delete process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+  else process.env.DEFT_NATIVE_MENTIONS_ENABLED = flagBefore;
+  if (!fx) return;
+  for (const table of ['agent_actions', 'agent_channel_connections', 'agent_channel_events', 'document_comment_replies', 'document_comments',
+    'attention_events', 'attention_items', 'notifications', 'job_queue', 'native_reference_states', 'native_create_requests',
+    'task_activity', 'task_comments', 'tasks', 'projects']) {
+    await q(`DELETE FROM ${table} WHERE org_id = $1`, [fx.orgId]).catch(() => undefined);
+  }
+  await q('DELETE FROM messages WHERE org_id = $1 AND parent_id IS NOT NULL', [fx.orgId]);
+  await q('DELETE FROM messages WHERE org_id = $1', [fx.orgId]);
+  await fx.teardown();
+  await closeDb();
+});
+
+for (const online of [false, true]) {
+  test(`every follow-up reaches the agent asked last, before and after it answers (${online ? 'its program runs' : 'its program is off'})`, options, async () => {
+    if (online) {
+      await q(`INSERT INTO agent_channel_connections (id, org_id, agent_employee_id, runtime_kind, status, protocol_version, last_seen_at)
+        SELECT $1, org_id, id, runtime_kind, 'connected', 'test', now() FROM agent_employees WHERE user_id = $2`, [randomUUID(), ember]);
+    }
+    for (const askedIn of ['the room', 'a thread']) {
+      const root = await say(dana, askedIn === 'the room' ? `${at(ember)} three names for the shop?` : 'Names for the shop');
+      if (askedIn === 'the room') assert.deepEqual(await heard(root), ['Ember']);
+      else assert.deepEqual(await heard(await say(dana, `${at(ember)} three ideas?`, root)), ['Ember']);
+
+      assert.deepEqual(await heard(await say(dana, 'Short ones please', root)), ['Ember'], `asked in ${askedIn}, before the answer`);
+      await answers(ember, root);
+      for (let turn = 1; turn <= 5; turn += 1) {
+        assert.deepEqual(await heard(await say(dana, `And another, number ${turn}`, root)), ['Ember'], `asked in ${askedIn}, follow-up ${turn}`);
+        if (turn !== 2) await answers(ember, root);
+      }
+    }
+  });
+}
+
+test('a follow-up from a person’s own app reaches the agent too, and not Defty', options, async () => {
+  const { humanSendMessage, humanMessagePost } = await import('../src/lib/mcp-tools/human.js');
+  const ctx = { org_id: fx.orgId, user_id: dana, role: 'member', principal_kind: 'human', scopes: ['read:workspace', 'read:messages', 'write:messages'] } as any;
+  const root = await say(dana, `${at(ember)} what is left?`);
+  await heard(root);
+  for (const result of [
+    await humanSendMessage({ thread_id: root, content: 'And next week?' } as any, ctx),
+    await humanMessagePost({ space_id: fx.spaces.team, parent_id: root, content: 'And after that?' } as any, ctx),
+  ]) {
+    assert.ok(!result.isError, JSON.stringify(result));
+    assert.deepEqual(await heard(JSON.parse((result.content[0] as { text: string }).text).id), ['Ember']);
+  }
+});
+
+test('Defty follows only where Defty itself answered', options, async () => {
+  const own = await say(dana, 'What is on today?');
+  await answers(defty, own, 'Two meetings.');
+  assert.deepEqual(await heard(await say(dana, 'And tomorrow?', own)), ['Defty']);
+
+  const root = await say(dana, `${at(ember)} what is left?`);
+  await heard(root);
+  await answers(ember, root);
+  await answers(defty, root, 'I moved the meeting.');
+  assert.deepEqual(await heard(await say(dana, 'Thanks. To when?', root)), ['Defty'], 'both took part: the agent is not pulled in');
+  assert.deepEqual(await heard(await say(dana, `${at(ember)} and you?`, root)), ['Ember']);
+  assert.deepEqual(await heard(await say(dana, 'Any news?', root)), [], 'where two took part, a person says whom they mean');
+});
+
+test('someone who may not use the agent does not reach it by replying, and Defty does not step in', options, async () => {
+  const root = await say(dana, `${at(robin)} what is left?`);
+  assert.deepEqual(await heard(root), ['Robin']);
+  assert.deepEqual(await heard(await say(kai, 'What about the budget?', root)), []);
+  await answers(robin, root);
+  assert.deepEqual(await heard(await say(kai, 'And the budget?', root)), []);
+  assert.deepEqual(await heard(await say(dana, 'And the budget?', root)), ['Robin']);
+
+  const refused = await say(kai, `${at(robin)} hello?`);
+  assert.deepEqual(await heard(refused), []);
+  assert.deepEqual(await heard(await say(dana, 'I can ask it.', refused)), [], 'it never heard the first question');
+});
+
+test('people talking to each other in the thread wake nobody, until the agent is asked again', options, async () => {
+  const root = await say(dana, `${at(ember)} what is left?`);
+  await heard(root);
+  await answers(ember, root);
+  assert.deepEqual(await heard(await say(dana, 'Kai, can you book the room?', root)), []);
+  assert.deepEqual(await heard(await say(kai, 'Sure, done.', root)), []);
+  assert.deepEqual(await heard(await say(dana, 'Thanks!', root)), []);
+  assert.deepEqual(await heard(await say(dana, `${at(ember)} anything else?`, root)), ['Ember']);
+  assert.deepEqual(await heard(await say(dana, 'By Friday I mean', root)), ['Ember']);
+});
+
+test('under a document comment, a reply reaches the agent that answered there', options, async () => {
+  // An agent opens only what is shared with it.
+  for (const agent of [ember, robin]) await fx.addDriveMember(fx.workspaceDriveId, { user: agent }, 'comment');
+  const document = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Plan', json: {
+    type: 'doc', content: [{ type: 'paragraph', attrs: { id: 'follow-a' }, content: [{ type: 'text', text: 'One.' }] }],
+  } });
+  const body = (text: string, mention?: string) => ({ body_json: { type: 'doc', content: [{ type: 'paragraph', content: [
+    ...(mention ? [{ type: 'nativeMention', attrs: { kind: 'person', id: mention } }] : []), { type: 'text', text },
+  ] }] } });
+  const comments = `/api/documents/${document}/comments`;
+  const reply = async (as: string, thread: string, text: string, mention?: string): Promise<string> =>
+    (await call(as, 'POST', `${comments}/${thread}/replies`, body(text, mention))).id;
+
+  const thread = (await call(dana, 'POST', comments, { block_id: 'follow-a', ...body(' is this right?', ember) })).id;
+  assert.deepEqual(await handed(thread), ['Ember']);
+  assert.deepEqual(await handed(await reply(dana, thread, 'The first line, I mean.')), ['Ember (follow-up)'], 'before it answered');
+  assert.deepEqual(await handed(await reply(ember, thread, 'Yes.')), []);
+  assert.deepEqual(await handed(await reply(dana, thread, 'And the second?')), ['Ember (follow-up)']);
+  assert.deepEqual(await handed(await reply(dana, thread, 'Kai, can you check it too?')), []);
+  assert.deepEqual(await handed(await reply(kai, thread, 'Will do.')), []);
+
+  const people = (await call(dana, 'POST', comments, { block_id: 'follow-a', ...body('Too long?') })).id;
+  assert.deepEqual(await handed(await reply(kai, people, 'I think so.')), []);
+
+  const mine = (await call(dana, 'POST', comments, { block_id: 'follow-a', ...body(' and this?', robin) })).id;
+  await reply(robin, mine, 'Fine.');
+  assert.deepEqual(await handed(await reply(kai, mine, 'Why?')), [], 'Kai may not use Robin');
+});
+
+test('under a task comment, a reply reaches the agent that answered it, once', options, async () => {
+  const newTask = async (assignee?: string): Promise<string> =>
+    (await call(dana, 'POST', '/api/tasks', { title: 'Book the room', project_id: project, ...(assignee ? { assignee_id: assignee } : {}) })).id;
+  const comment = async (as: string, task: string, content: string): Promise<string> =>
+    (await call(as, 'POST', `/api/tasks/${task}/comments`, { content })).id;
+  const agentComment = (agent: string, task: string) => q('INSERT INTO task_comments (id, org_id, task_id, user_id, content) VALUES ($1, $2, $3, $4, $5)',
+    [randomUUID(), fx.orgId, task, agent, 'Booked.']);
+
+  const task = await newTask();
+  assert.deepEqual(await handed(await comment(dana, task, 'Who takes this?')), []);
+  assert.deepEqual(await handed(await comment(dana, task, `${at(ember)} can you?`)), ['Ember']);
+  assert.deepEqual(await handed(await comment(dana, task, 'For Friday.')), ['Ember (follow-up)'], 'before it answered');
+  await agentComment(ember, task);
+  assert.deepEqual(await handed(await comment(dana, task, 'And for Monday?')), ['Ember (follow-up)']);
+  assert.deepEqual(await handed(await comment(kai, task, 'Monday is a holiday.')), [], 'Kai answers Dana, who wrote last');
+  assert.deepEqual(await handed(await comment(dana, task, 'Right, thanks.')), [], 'and Dana answers Kai');
+
+  const assigned = await newTask(ember);
+  await agentComment(ember, assigned);
+  assert.deepEqual(await handed(await comment(dana, assigned, 'And for Monday?')), ['Ember'], 'whose task it is hears every comment, once');
+});

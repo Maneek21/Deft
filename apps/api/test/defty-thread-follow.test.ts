@@ -38,6 +38,10 @@ test('reply addressing another thread participant by first name does not dispatc
   assert.equal(await follows({ content: '<p>rahul: can you pair with me?</p>' }, state), false);
   assert.equal(await follows({ content: 'Deft v1; Rahul can take it' }, state), true);
 });
+test('a reply that already goes to a connected agent, or opens with a greeting and a name, does not dispatch', async () => {
+  assert.equal(await follows({ followedByAgent: true }), false);
+  assert.equal(await follows({ content: 'Hi Rahul, can you pair with me?' }, context({ participantFirstNames: ['Rahul'] })), false);
+});
 test('reply after the 30-minute window does not dispatch', async () => {
   assert.equal(await follows({}, context({ latest: { ...deftyMessage, createdAt: new Date('2026-10-22T08:59:59.999Z') } })), false);
   assert.equal(await follows({}, context({ latest: { ...deftyMessage, createdAt: new Date('2026-10-22T09:00:00.000Z') } })), false);

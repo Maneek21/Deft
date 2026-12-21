@@ -17,12 +17,12 @@ import { logId } from './log-metadata.js';
  * not roll back the task write.
  */
 import crypto from 'node:crypto';
-import { and, eq, inArray, ne } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne } from 'drizzle-orm';
 import { extractNativeMentions, NativeMentionLimitError } from '@deft/shared';
 import { db } from './db.js';
-import { agentEmployees, orgMembers, projects, tasks, users } from '@deft/db/schema';
+import { agentEmployees, orgMembers, projects, taskComments, tasks, users } from '@deft/db/schema';
 import { employeeNotPostingOnlyCondition, isPostMessagesOnly } from './agent-posting-only.js';
-import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
+import { DEFTY_EMAIL, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
 import { publishAgentChannelEvent, type AgentChannelEventKind } from './agent-channel.js';
 import { employeeCanAccessProject } from './mcp-tools/employee-project-access.js';
@@ -33,6 +33,7 @@ import { removeLegacyMentionTokens } from './legacy-mention-tokens.js';
 import { normalizePlainAgentMentions } from './agent-mention-normalization.js';
 import { readAgentHandleAliases } from './mention-handle-routing.js';
 import { canActorInvokeEmployee } from './agent-access-policy.js';
+import { commentFollowUserId } from './employee-thread-follow.js';
 import { persistTaskAssignmentRevision } from './task-assignment-revision.js';
 
 export type AgentTaskDispatchResult =
@@ -363,6 +364,38 @@ export type PublishTaskCommentMentionsResult = {
 };
 
 /**
+ * The agent a comment without a mention continues with, or null. A task's
+ * comments are one list, so only what came since someone else last wrote
+ * counts: the agent's own answer, or a question this person has just asked it.
+ * An agent the task is assigned to hears every comment already.
+ */
+async function agentToFollow(params: PublishTaskCommentMentionsParams): Promise<string | null> {
+  try {
+    const newestFirst = await db.select({ userId: taskComments.user_id, text: taskComments.content, email: users.email })
+      .from(taskComments)
+      .innerJoin(users, eq(users.id, taskComments.user_id))
+      .where(and(
+        eq(taskComments.org_id, params.orgId), eq(taskComments.task_id, params.task.id),
+        eq(taskComments.is_deleted, false), ne(taskComments.id, params.commentId),
+      ))
+      .orderBy(desc(taskComments.created_at), desc(taskComments.id))
+      .limit(50);
+    // Reminders and notes under Defty's name (nudge-check.ts, github-sync.ts) are nobody's turn.
+    const turns = newestFirst.filter((comment) => comment.email !== DEFTY_EMAIL);
+    const other = turns.findIndex((comment) => comment.userId !== params.actorUserId);
+    const earlier = (other < 0 ? turns : turns.slice(0, other + 1)).reverse();
+    if (earlier.length === 0) return null;
+    const [assignee] = !params.task.assignee_id ? [] : await db.select({ kind: users.kind }).from(users)
+      .where(eq(users.id, params.task.assignee_id)).limit(1);
+    if (assignee?.kind === 'agent') return null;
+    return await commentFollowUserId({ orgId: params.orgId, actorUserId: params.actorUserId, text: params.content, earlier });
+  } catch {
+    console.error('[dispatch-agent-task] could not tell whether a comment continues with an agent');
+    return null;
+  }
+}
+
+/**
  * Publish `task.commented` channel events to explicitly mentioned active,
  * non-deleted, non-posting-only BYOA agent employees who have both live
  * project access and task visibility, without mutating `tasks.assignee_id`.
@@ -370,6 +403,7 @@ export type PublishTaskCommentMentionsResult = {
  * Uses the same deterministic `task.commented:comment:${commentId}:employee:${employee.id}`
  * idempotency key family as `publishTaskChannelEventForAssignee` and returns
  * the notified employee/user IDs so assignee follow-up dispatch never duplicates.
+ * A comment that mentions nobody goes to the agent it continues with, if any.
  */
 export async function publishTaskCommentMentionsForEmployees(
   params: PublishTaskCommentMentionsParams,
@@ -377,8 +411,9 @@ export async function publishTaskCommentMentionsForEmployees(
   const publishedEmployeeIds: string[] = [];
   const publishedUserIds: string[] = [];
 
+  const followed = params.mentionedUserIds.length === 0 ? await agentToFollow(params) : null;
   const candidateUserIds = [...new Set(
-    params.mentionedUserIds
+    (followed ? [followed] : params.mentionedUserIds)
       .map((id) => id.trim())
       .filter((id) => (
         id.length > 0
@@ -511,7 +546,8 @@ export async function publishTaskCommentMentionsForEmployees(
             ...params.extraPayload,
             comment_id: params.commentId,
             content: params.content,
-            mentioned_explicitly: true,
+            mentioned_explicitly: followed === null,
+            ...(followed ? { followed: true } : {}),
             is_assignee: employee.user_id === params.task.assignee_id,
             preserve_assignee: true,
           },
