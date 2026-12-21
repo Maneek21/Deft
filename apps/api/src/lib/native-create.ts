@@ -9,7 +9,7 @@ type Transaction = CoreDatabaseTransaction;
 const keySchema = z.string().min(1).max(128).regex(/^[A-Za-z0-9._:-]+$/);
 
 export class NativeCreateError extends Error {
-  constructor(message: string, public code: string, public status: 400 | 404 | 409) { super(message); }
+  constructor(message: string, public code: string, public status: 400 | 403 | 404 | 409) { super(message); }
 }
 
 export function nativeCreateKey(value: string | undefined): string | undefined {

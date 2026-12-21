@@ -4,7 +4,7 @@
 // (lib/project-visibility.ts). Every other project is unknown to them on
 // every path that names, counts or resolves projects, and a read by id
 // answers exactly like a missing project. A guest cannot create a project,
-// nor a task in a project they cannot see. Owners, admins, members and
+// nor a task in a project they cannot see or see only through a task. Owners, admins, members and
 // agents are unchanged.
 //
 // The guest's session and MCP token both claim role 'member': only the
@@ -35,6 +35,7 @@ import { clipRoutes } from '../src/routes/clips.js';
 import { notificationRoutes } from '../src/routes/notifications.js';
 import { inboxRoutes } from '../src/routes/inbox.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
+import { executeActionDirect } from '../src/lib/agent-actions.js';
 import {
   humanListMyTasks,
   humanPlatformContext,
@@ -84,7 +85,7 @@ const CONNECTED = [P.linked, P.tasked, P.led];
 const UNCONNECTED = [P.secret, P.secretEmpty, P.secretArchived, P.secretDeleted];
 const nameOf = (p: ProjectRow) => `${CONNECTED.includes(p as never) ? SEEN : SECRET} ${p.key}`;
 const guestTask = randomUUID(), hiddenTaskInTasked = randomUUID(), secretTask = randomUUID();
-const templateId = randomUUID();
+const templateId = randomUUID(), chatMessage = randomUUID();
 // The guest's only tie to secretEmpty: an assigned task, since deleted.
 const deletedGuestTask = randomUUID();
 const teamId = randomUUID(), clipId = randomUUID(), staleNotice = randomUUID(), liveNotice = randomUUID();
@@ -492,6 +493,73 @@ test('Defty project tools: a guest asker sees only connected projects; a member 
   keep('resolveProjectTarget', JSON.stringify(resolution));
   assert.notEqual(resolution.status, 'resolved');
   assert.equal((await resolveProjectTarget(org, { projectName: `${SECRET} secret`, requesterId: member })).status, 'resolved');
+});
+
+// ── Adding tasks ──────────────────────────────────────────────────────────
+
+test('a guest adds tasks only in a project shared with one of their rooms or one they lead, never through a task alone', async () => {
+  const title = `gpd-${run} added`;
+  const added = async () => (await c.query(`SELECT project_id, count(*)::int AS n FROM tasks WHERE org_id = $1 AND (title LIKE $2 OR title LIKE $3 OR title LIKE $4)
+    GROUP BY project_id`, [org, `${title}%`, `gpd-${run} templated%`, `gpd-${run} guest task (copy)%`])).rows as Array<{ project_id: string; n: number }>;
+  const counter = async () => (await c.query(`SELECT task_counter FROM projects WHERE id = $1`, [P.tasked.id])).rows[0].task_counter as number;
+  await c.query(`INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, 'please do this')`, [chatMessage, org, guestRoom, member]);
+  const post = (path: string, body: object, user = guest) => call(user, path, { method: 'POST', body });
+  const ways = (project: string): Array<[string, () => Promise<{ status: number; text: string }>]> => [
+    ['a task', () => post(`/api/projects/${project}/tasks`, { title })],
+    ['a task by the other route', () => post('/api/tasks', { project_id: project, title })],
+    ['the older route', () => post(`/api/tasks/project/${project}`, { title })],
+    ['a task from a message', () => post('/api/tasks', { project_id: project, title, source_message_id: chatMessage })],
+    ['a template', () => post(`/api/projects/${project}/apply-template`, { template_id: templateId })],
+  ];
+  try {
+    const before = await counter();
+    const closed = [...ways(P.tasked.id),
+      ['a subtask', () => post(`/api/projects/${P.tasked.id}/tasks`, { title, parent_task_id: guestTask })],
+      ['a copy', () => post(`/api/tasks/${guestTask}/duplicate`, {})]] as ReturnType<typeof ways>;
+    for (const [way, run] of closed) {
+      const refused = await run();
+      assert.equal(refused.status, 403, `${way}: ${refused.text}`);
+      assert.match(JSON.parse(refused.text).error, /^Guests can add tasks only in a project shared with one of their rooms\./, way);
+    }
+    const viaMcp = await humanTaskCreate({ title, project_id: P.tasked.id } as never, mcp(guest, true));
+    assert.equal(viaMcp.isError, true);
+    assert.match(text(viaMcp), /Guests can add tasks only in a project shared with one of their rooms/);
+    const viaDefty = await executeActionDirect('create_task', { title, resolved_project_id: P.tasked.id }, org, guest, null, 'full');
+    assert.equal(viaDefty.success, false);
+    assert.match(String(viaDefty.error), /Guests can add tasks only/);
+    assert.notEqual((await resolveProjectTarget(org, { projectName: nameOf(P.tasked), requesterId: guest })).status, 'resolved', 'Defty does not offer it');
+    // A project no task could go to answers like one that is not there.
+    for (const [way, run] of ways(P.secret.id)) assert.equal((await run()).status, 404, way);
+    assert.deepEqual(await added(), []);
+    assert.equal(await counter(), before, 'no task number was taken');
+
+    // Naming no project picks one they may add to, never the one they only see.
+    const picked = await humanTaskCreate({ title } as never, mcp(guest, true));
+    assert.notEqual(picked.isError, true, text(picked));
+    assert.ok((await added()).every((row) => row.project_id !== P.tasked.id));
+    for (const project of [P.linked.id, P.led.id]) {
+      for (const [way, run] of ways(project)) assert.equal((await run()).status, 201, `${way} where the guest may`);
+      assert.notEqual((await humanTaskCreate({ title, project_id: project } as never, mcp(guest, true))).isError, true);
+      assert.equal((await executeActionDirect('create_task', { title, resolved_project_id: project }, org, guest, null, 'full')).success, true);
+    }
+    // Members are unchanged.
+    assert.equal((await post(`/api/projects/${P.tasked.id}/tasks`, { title }, member)).status, 201);
+    assert.equal((await call(member, `/api/tasks/${guestTask}/duplicate`, { method: 'POST', body: {} })).status, 201);
+
+    // The app hides its add buttons by this.
+    const listed = async (user: string) => new Map((JSON.parse((await call(user, '/api/projects')).text) as Array<{ id: string; can_add_tasks: boolean }>)
+      .map((row) => [row.id, row.can_add_tasks]));
+    const forGuest = await listed(guest), forMember = await listed(member);
+    assert.deepEqual([P.linked, P.led, P.tasked].map((p) => forGuest.get(p.id)), [true, true, false]);
+    assert.ok([...forMember.values()].every((value) => value === true));
+  } finally {
+    await c.query(`DELETE FROM task_activity WHERE org_id = $1 AND task_id IN (SELECT id FROM tasks WHERE org_id = $1 AND (title LIKE $2 OR title LIKE $3 OR title LIKE $4))`,
+      [org, `${title}%`, `gpd-${run} templated%`, `gpd-${run} guest task (copy)%`]);
+    await c.query(`DELETE FROM tasks WHERE org_id = $1 AND (title LIKE $2 OR title LIKE $3 OR title LIKE $4)`, [org, `${title}%`, `gpd-${run} templated%`, `gpd-${run} guest task (copy)%`]);
+    await c.query(`DELETE FROM action_receipts WHERE org_id = $1`, [org]);
+    await c.query(`DELETE FROM agent_actions WHERE org_id = $1`, [org]);
+    await c.query(`DELETE FROM messages WHERE id = $1`, [chatMessage]);
+  }
 });
 
 // ── Export ────────────────────────────────────────────────────────────────

@@ -14,7 +14,7 @@ import { bulkUpdateTasks, BulkTaskUpdateError, bulkTaskUpdateSchema } from '../.
 import { isTaskStatus, taskPriorityError, type TaskStatus } from '../../../task-priority.js';
 import { queryCompactTasks, type CompactTaskQuery } from '../../../task-compact-query.js';
 import { readableSpaceSql } from '../../../space-membership.js';
-import { resolveProjectTargetFromRows } from '../../../resolve-project-target.js';
+import { resolveProjectTargetFromRows, taskAddRefusal } from '../../../resolve-project-target.js';
 import {
   dispatchAgentEmployeeTask,
   extractMentionedAgentUserIds,
@@ -320,6 +320,8 @@ export async function humanTaskCreate(args: HumanTaskCreateArgs, ctx: HumanToolC
     if (projectResult.error) return projectResult.error;
     const project = projectResult.project;
     if (!project) return errorResult('task_create: no project available');
+    const refusal = await taskAddRefusal(ctx.org_id, ctx.user_id, project.id);
+    if (refusal) return textResult({ error: `task_create: ${refusal.error}`, code: refusal.code }, true);
 
     const assigneeResult = await resolveActiveMember(ctx, {
       user_id: args.assignee_id,
