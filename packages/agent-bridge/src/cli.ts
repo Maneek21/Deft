@@ -1,13 +1,20 @@
 #!/usr/bin/env node
+import { createHmac, randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
   AGENT_CHANNEL_DEFAULT_LEASE_MS,
+  AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES,
+  AGENT_PAUSED,
+  AGENT_REMOVED,
+  AGENT_STARTED_ELSEWHERE,
   DeftAgentBridgeClient,
   DeftAgentBridgeError,
+  PERSONAL_PROGRAM_CAPABILITY,
+  hasErrorCode,
   redactMultipleSecrets,
   type AgentChannelEvent,
   type ConnectResponse,
@@ -19,6 +26,7 @@ import {
   DEFAULT_CLI_TIMEOUT_MS,
   type ClaudePermissionMode,
   type PersonalCliKind,
+  type ProgramState,
   type SpawnLike,
 } from './runners.js';
 import {
@@ -32,7 +40,7 @@ import {
   saveAgent,
   type SavedAgent,
 } from './setup.js';
-import { DeftAgentBridgeWorker } from './worker.js';
+import { DeftAgentBridgeWorker, type DeftAgentBridgeWorkerState } from './worker.js';
 
 export interface CliIo {
   stdout: (line: string) => void;
@@ -152,6 +160,39 @@ function describeReach(folder: string | undefined, mayChange: boolean): string {
   return `It can read ${mayChange ? 'and change ' : ''}the files in ${path.resolve(folder)}, and no other files.`;
 }
 
+const PAUSED_LINE = 'This agent is paused in Deft. Leave this window open: it carries on by itself after Resume.';
+const OFFLINE_REPORT_TIMEOUT_MS = 2_000;
+
+/** Tells this computer from another one without sending its name: only a holder of the agent's key could check a guess. */
+function computerMark(channelToken: string, homeDir: string): string {
+  return `deft-bridge-${createHmac('sha256', channelToken).update(`${hostname()}\0${homeDir}`).digest('hex').slice(0, 8)}-`;
+}
+
+function placeOf(workerId: unknown, here: string): string {
+  if (typeof workerId !== 'string' || !/^deft-bridge-[0-9a-f]{8}-/.test(workerId)) return 'somewhere else';
+  return workerId.startsWith(here) ? 'in another window on this computer' : 'on another computer';
+}
+
+function sinceText(since: string | null): string {
+  const start = new Date(since ?? Number.NaN);
+  if (Number.isNaN(start.getTime())) return '';
+  const today = start.toDateString() === new Date().toDateString();
+  return ` (since ${start.toLocaleString([], today ? { timeStyle: 'short' } : { dateStyle: 'medium', timeStyle: 'short' })})`;
+}
+
+function waitUnlessStopped(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    if (signal.aborted) done();
+    else signal.addEventListener('abort', done, { once: true });
+  });
+}
+
 const listAgents = (agents: readonly SavedAgent[]) => agents.map((saved) => `  ${agentAddress(saved)}`).join('\n');
 
 /** Asks for a setup code until it is one for this command. Null when the person stops or there is no terminal. */
@@ -190,6 +231,27 @@ export async function runCli(
     stderr: (line) => process.stderr.write(`${line}\n`),
     askSecret: process.stdin.isTTY ? (question) => askHidden(question) : undefined,
   },
+): Promise<number> {
+  const stop = new AbortController();
+  const shutDown = () => stop.abort(new Error('Stopped'));
+  // Closing the window counts as a stop too: Windows gives a program a few seconds for it.
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+  for (const name of signals) process.once(name, shutDown);
+  if (io.signal?.aborted) shutDown();
+  io.signal?.addEventListener('abort', shutDown, { once: true });
+  try {
+    return await runCommand(argv, env, io, stop.signal);
+  } finally {
+    for (const name of signals) process.removeListener(name, shutDown);
+    io.signal?.removeEventListener('abort', shutDown);
+  }
+}
+
+async function runCommand(
+  argv: readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
+  io: CliIo,
+  stopped: AbortSignal,
 ): Promise<number> {
   const secrets = [env.DEFT_CHANNEL_TOKEN?.trim(), env.DEFT_MCP_TOKEN?.trim()];
   const safeStdout = (line: string) => io.stdout(redactMultipleSecrets(line, secrets));
@@ -268,7 +330,8 @@ export async function runCli(
   const clientFor = ({ channelUrl, channelToken }: Connection) => new DeftAgentBridgeClient({
     channelUrl,
     channelToken,
-    workerId: env.DEFT_WORKER_ID,
+    workerId: env.DEFT_WORKER_ID?.trim() || (cliKind ? `${computerMark(channelToken, homeDir)}${randomUUID()}` : undefined),
+    capabilities: cliKind ? [...AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, PERSONAL_PROGRAM_CAPABILITY] : undefined,
     fetchImpl: io.fetchImpl,
   });
   let client = clientFor(connection);
@@ -279,7 +342,7 @@ export async function runCli(
         timeoutMs: probeTimeoutMs,
         pollIntervalMs: Math.min(pollIntervalMs, 250),
         leaseMs,
-        signal: io.signal,
+        signal: stopped,
       });
       safeStdout(JSON.stringify(result));
       return 0;
@@ -292,14 +355,37 @@ export async function runCli(
 
   let connectedOwnerUserId: string | null = env.DEFT_OWNER_USER_ID?.trim() || null;
   let connectedIdentity: { name?: string | null; slug?: string | null } = {};
+  const agentName = () => connection.saved?.name ?? 'Your agent';
+  const pausedPollIntervalMs = pollIntervalMs * 10;
+  const endRemoved = () => {
+    let gone = '';
+    if (connection.saved) {
+      forgetAgent(homeDir, connection.saved);
+      gone = ' Its keys are gone from this computer too.';
+    }
+    safeStderr(`${agentName()} was removed from Deft, so this has stopped.${gone}`);
+    return 1;
+  };
 
   if (cliKind) {
     try {
       let connected: ConnectResponse | null = null;
+      let saidPaused = false;
       while (!connected) {
         try {
-          connected = await client.connect({ signal: io.signal });
+          connected = await client.connect({ signal: stopped });
         } catch (error) {
+          if (stopped.aborted) {
+            safeStdout(`${agentName()} has stopped.`);
+            return 0;
+          }
+          if (hasErrorCode(error, AGENT_REMOVED)) return endRemoved();
+          if (hasErrorCode(error, AGENT_PAUSED)) {
+            if (!saidPaused) safeStderr(PAUSED_LINE);
+            saidPaused = true;
+            await waitUnlessStopped(pausedPollIntervalMs, stopped);
+            continue;
+          }
           if (!connection.saved || !(error instanceof DeftAgentBridgeError) || error.status !== 401) throw error;
           safeStderr(`Deft does not accept this setup code for ${connection.saved.name} any more. Make a new one on its Developer page in Deft.`);
           const renewed = await askForAgent(cliKind, agentAddress(connection.saved), io.askSecret, safeStderr);
@@ -317,6 +403,11 @@ export async function runCli(
         } catch {
           safeStderr('This could not be saved in your home folder, so next time it asks for the code again.');
         }
+      }
+      if (connected.replaced) {
+        const { worker_id: other, since } = connected.replaced;
+        const place = placeOf(other, computerMark(connection.channelToken, homeDir));
+        safeStdout(`${agentName()} was already running ${place}${sinceText(since)}. This window takes over and that one stops.`);
       }
       const serverOwnerUserId = connected.employee?.owner_user_id?.trim() || null;
       const envOwnerOverride = env.DEFT_OWNER_USER_ID?.trim() || null;
@@ -405,50 +496,59 @@ export async function runCli(
     };
   }
 
+  let ended: { state: DeftAgentBridgeWorkerState; error?: unknown } = { state: 'idle' };
   const worker = new DeftAgentBridgeWorker({
     client,
     leaseMs,
     pollIntervalMs,
+    pausedPollIntervalMs,
     handler,
+    onStateChange: (state, error) => {
+      if (state === 'paused') safeStderr(PAUSED_LINE);
+      if (state === 'running' && ended.state === 'paused') safeStdout('This agent is running again.');
+      ended = { state, error };
+    },
     onError: (error, context) => {
+      // A pause, a removal and a refused key each have their own plain line.
+      if (hasErrorCode(error, AGENT_PAUSED) || hasErrorCode(error, AGENT_REMOVED)) return;
+      if (context.phase === 'poll' && error instanceof DeftAgentBridgeError && error.status === 401) return;
       const message = error instanceof Error ? error.message : String(error);
       safeStderr(`[deft-agent-bridge] ${context.phase}${context.eventId ? ` (${context.eventId})` : ''}: ${message}`);
     },
   });
 
-  const handleShutdown = () => {
-    void worker.stop();
-  };
-  process.once('SIGINT', handleShutdown);
-  process.once('SIGTERM', handleShutdown);
-  if (process.platform !== 'win32') {
-    process.once('SIGHUP', handleShutdown);
-  }
-  if (io.signal) {
-    if (io.signal.aborted) {
-      handleShutdown();
-    } else {
-      io.signal.addEventListener('abort', handleShutdown, { once: true });
-    }
-  }
-
   const mayChange = env.DEFT_CLAUDE_PERMISSION_MODE?.trim() === 'acceptEdits';
   safeStdout(cliKind
-    ? `${connection.saved?.name ?? 'Your agent'} is running. Mention ${connectedIdentity.slug ? `@${connectedIdentity.slug}` : 'it'} in Deft and it answers from this computer.\n${describeReach(folder, mayChange)}\nKeep this window open. To stop, close it or press Ctrl+C.`
+    ? `${agentName()} is running. Mention ${connectedIdentity.slug ? `@${connectedIdentity.slug}` : 'it'} in Deft and it answers from this computer.\n${describeReach(folder, mayChange)}\nKeep this window open. To stop, close it or press Ctrl+C.`
     : `Starting @deft/agent-bridge echo worker (${client.workerId}) against ${client.channelUrl}`);
-  try {
-    await worker.start();
-    if (!worker.isReconnectRequired) return 0;
-    safeStderr('Deft stopped accepting this agent\'s keys. Start it again with a new setup code from its Developer page in Deft.');
-    return 1;
-  } finally {
-    process.removeListener('SIGINT', handleShutdown);
-    process.removeListener('SIGTERM', handleShutdown);
-    if (process.platform !== 'win32') {
-      process.removeListener('SIGHUP', handleShutdown);
-    }
-    io.signal?.removeEventListener('abort', handleShutdown);
+  const stopWorker = () => { void worker.stop(); };
+  const running = worker.start();
+  if (stopped.aborted) stopWorker();
+  else stopped.addEventListener('abort', stopWorker, { once: true });
+  await running;
+  stopped.removeEventListener('abort', stopWorker);
+
+  if (ended.state === 'removed') return endRemoved();
+  if (ended.state === 'replaced') {
+    const other = ended.error instanceof DeftAgentBridgeError
+      ? (ended.error.body as { worker_id?: unknown } | null)?.worker_id
+      : undefined;
+    safeStdout(`${agentName()} was started ${placeOf(other, computerMark(connection.channelToken, homeDir))}, so this one has stopped.`);
+    return 0;
   }
+  if (ended.state === 'reconnect_required') {
+    safeStderr('Deft does not accept these keys any more. Start it again and paste a new setup code from the agent\'s Developer page in Deft.');
+    return 1;
+  }
+  if (cliKind) {
+    // So Deft shows it as not running at once. It is not worth waiting for.
+    const enough = new AbortController();
+    const timer = setTimeout(() => enough.abort(new Error('Deft did not answer')), OFFLINE_REPORT_TIMEOUT_MS);
+    await client.reportStatus({ state: 'offline', signal: enough.signal }).catch(() => {});
+    clearTimeout(timer);
+    safeStdout(`${agentName()} has stopped.`);
+  }
+  return 0;
 }
 
 function isMainModule(): boolean {

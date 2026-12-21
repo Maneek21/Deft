@@ -1,8 +1,12 @@
 import { createHash } from 'node:crypto';
 import {
   AGENT_CHANNEL_DEFAULT_LEASE_MS,
+  AGENT_PAUSED,
+  AGENT_REMOVED,
+  AGENT_STARTED_ELSEWHERE,
   DeftAgentBridgeClient,
   DeftAgentBridgeError,
+  hasErrorCode,
   isClaimOrAuthCutoffError,
   isTransientBridgeError,
   type AgentChannelEvent,
@@ -52,14 +56,25 @@ export type DeftAgentBridgeWorkerState =
   | 'idle'
   | 'connecting'
   | 'running'
+  /** Paused in Deft: it keeps asking, and runs again by itself after Resume. */
+  | 'paused'
+  /** Ended: Deft does not accept the key. */
   | 'reconnect_required'
+  /** Ended: the agent was started somewhere else. */
+  | 'replaced'
+  /** Ended: the agent was removed from Deft. */
+  | 'removed'
   | 'stopped';
+
+type EndState = 'reconnect_required' | 'replaced' | 'removed';
 
 export interface DeftAgentBridgeWorkerOptions {
   client: DeftAgentBridgeClient;
   handler: AgentBridgeEventHandler;
   leaseMs?: number;
   pollIntervalMs?: number;
+  /** How often to ask while the agent is paused in Deft (default: ten times the poll interval). */
+  pausedPollIntervalMs?: number;
   maxPollBackoffMs?: number;
   connectRetryBaseDelayMs?: number;
   maxConnectBackoffMs?: number;
@@ -119,6 +134,18 @@ export function isAuthRefusalError(error: unknown): error is DeftAgentBridgeErro
   return error instanceof DeftAgentBridgeError && (error.status === 401 || error.status === 403);
 }
 
+/** The refusals that end the loop; a pause does not. */
+function endStateFor(error: unknown): EndState | null {
+  if (hasErrorCode(error, AGENT_PAUSED)) return null;
+  if (hasErrorCode(error, AGENT_STARTED_ELSEWHERE)) return 'replaced';
+  if (hasErrorCode(error, AGENT_REMOVED)) return 'removed';
+  return isAuthRefusalError(error) ? 'reconnect_required' : null;
+}
+
+/** Often enough that Deft can tell a program that crashed from one that is busy. */
+const MAX_RENEW_INTERVAL_MS = 20_000;
+const renewIntervalFor = (leaseMs: number) => Math.max(10, Math.min(MAX_RENEW_INTERVAL_MS, Math.floor(leaseMs / 2)));
+
 function computeExponentialBackoffMs(baseDelayMs: number, maxBackoffMs: number, attempt: number): number {
   if (baseDelayMs <= 0 || maxBackoffMs <= 0) {
     return 0;
@@ -139,6 +166,7 @@ export class DeftAgentBridgeWorker {
   readonly #handler: AgentBridgeEventHandler;
   readonly #leaseMs: number;
   readonly #pollIntervalMs: number;
+  readonly #pausedPollIntervalMs: number;
   readonly #maxPollBackoffMs: number;
   readonly #connectRetryBaseDelayMs: number;
   readonly #maxConnectBackoffMs: number;
@@ -168,6 +196,7 @@ export class DeftAgentBridgeWorker {
       Math.min(options.leaseMs ?? AGENT_CHANNEL_DEFAULT_LEASE_MS, AGENT_CHANNEL_MAX_LEASE_MS),
     );
     this.#pollIntervalMs = Math.max(0, options.pollIntervalMs ?? 1_000);
+    this.#pausedPollIntervalMs = Math.max(0, options.pausedPollIntervalMs ?? this.#pollIntervalMs * 10);
     this.#maxPollBackoffMs = Math.max(0, options.maxPollBackoffMs ?? 30_000);
     this.#connectRetryBaseDelayMs = Math.max(0, options.connectRetryBaseDelayMs ?? this.#pollIntervalMs);
     this.#maxConnectBackoffMs = Math.max(0, options.maxConnectBackoffMs ?? this.#maxPollBackoffMs);
@@ -250,14 +279,17 @@ export class DeftAgentBridgeWorker {
     this.#onStateChange?.(next, error);
   }
 
-  #enterReconnectRequired(error: DeftAgentBridgeError, phase: 'connect' | 'poll'): void {
-    if (this.#state === 'reconnect_required') {
-      return;
-    }
+  /** True when `error` ends the loop for good. */
+  #endOn(error: unknown, phase: 'connect' | 'poll'): boolean {
+    const end = endStateFor(error);
+    if (!end) return false;
     this.#running = false;
-    this.#reconnectRequiredError = error;
-    this.#setState('reconnect_required', error);
-    this.#onError?.(error, { phase });
+    if (end === 'reconnect_required') {
+      this.#reconnectRequiredError = error as DeftAgentBridgeError;
+    }
+    this.#setState(end, error);
+    if (end === 'reconnect_required') this.#onError?.(error, { phase });
+    return true;
   }
 
   async runOnce(signal?: AbortSignal): Promise<number> {
@@ -266,6 +298,7 @@ export class DeftAgentBridgeWorker {
       leaseMs: this.#leaseMs,
       signal,
     });
+    if (this.#state === 'paused') this.#setState('running');
     if (polled.events.length <= 1) {
       for (const event of polled.events) {
         if (signal?.aborted) break;
@@ -309,7 +342,7 @@ export class DeftAgentBridgeWorker {
 
   #startQueuedEventLeaseKeeper(event: AgentChannelEvent, outerSignal?: AbortSignal): QueuedEventKeeper {
     const claimToken = event.claim_token!;
-    const renewIntervalMs = Math.max(10, Math.floor(this.#leaseMs / 2));
+    const renewIntervalMs = renewIntervalFor(this.#leaseMs);
     const keeperAbort = new AbortController();
     let active = true;
     let cutOff = false;
@@ -446,7 +479,7 @@ export class DeftAgentBridgeWorker {
       }
     }
 
-    const renewIntervalMs = Math.max(10, Math.floor(this.#leaseMs / 2));
+    const renewIntervalMs = renewIntervalFor(this.#leaseMs);
     let leaseTimer: ReturnType<typeof setTimeout> | null = null;
     let expiryTimer: ReturnType<typeof setTimeout> | null = null;
     let leaseLoopActive = true;
@@ -868,9 +901,11 @@ export class DeftAgentBridgeWorker {
             if (!this.#running || signal.aborted) {
               return;
             }
-            if (isAuthRefusalError(error)) {
-              this.#enterReconnectRequired(error, 'connect');
-              return;
+            if (this.#endOn(error, 'connect')) return;
+            if (hasErrorCode(error, AGENT_PAUSED)) {
+              this.#setState('paused', error);
+              await delayWithSignal(this.#pausedPollIntervalMs, signal);
+              continue;
             }
             this.#onError?.(error, { phase: 'connect' });
             const backoffMs = computeExponentialBackoffMs(
@@ -902,9 +937,12 @@ export class DeftAgentBridgeWorker {
           if (!this.#running || signal.aborted) {
             break;
           }
-          if (isAuthRefusalError(error)) {
-            this.#enterReconnectRequired(error, 'poll');
-            return;
+          if (this.#endOn(error, 'poll')) return;
+          if (hasErrorCode(error, AGENT_PAUSED)) {
+            consecutiveErrors = 0;
+            this.#setState('paused', error);
+            await delayWithSignal(this.#pausedPollIntervalMs, signal);
+            continue;
           }
           this.#onError?.(error, { phase: 'poll' });
           const backoffMs = computeExponentialBackoffMs(
@@ -918,7 +956,7 @@ export class DeftAgentBridgeWorker {
       }
     } finally {
       this.#running = false;
-      if (this.#state !== 'reconnect_required') {
+      if (this.#state !== 'reconnect_required' && this.#state !== 'replaced' && this.#state !== 'removed') {
         this.#setState('stopped');
       }
     }

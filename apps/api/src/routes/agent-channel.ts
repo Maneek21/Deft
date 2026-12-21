@@ -65,6 +65,12 @@ import { getActiveAgentToolPolicy, isAgentToolDisabled } from '../lib/agent-tool
 import { chargeEmployeeChatPostOncePerAttempt, checkEmployeeChatPost } from '../lib/employee-chat-post-guard.js';
 import { currentAgentChannelEventAuthoritySql, currentEmployeeMessageAuthoritySql } from '../lib/agent-channel-authority.js';
 import { loadAgentEventConversation } from '../lib/agent-channel-conversation.js';
+import {
+  PERSONAL_PROGRAM_CAPABILITY,
+  earlierProgramIsAnswering,
+  personalProgramOf,
+  takeOverFromEarlierProgram,
+} from '../lib/agent-personal-program.js';
 import { buildAgentChannelLifecyclePatch } from '../lib/agent-channel-lifecycle.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 
@@ -359,7 +365,7 @@ async function resolveChannelPrincipal(c: Context, callerSlug?: string | null): 
     }
     const principal = await getAgentChannelPrincipal(resolved.employee_id, resolved.org_id);
     if (!principal) {
-      return errorResponse(c, 403, 'FORBIDDEN', 'Agent employee is inactive, deleted, or missing');
+      return errorResponse(c, 403, 'AGENT_PAUSED', 'This agent is paused in Deft.');
     }
     return principal;
   } catch (err) {
@@ -595,9 +601,12 @@ agentChannelRoutes.get('/connect', async (c) => {
     return compatibility;
   }
 
+  const personal = compatibility.capabilities.includes(PERSONAL_PROGRAM_CAPABILITY);
+  const replaced = personal ? await takeOverFromEarlierProgram(principal, workerId) : null;
   const connection = await touchAgentChannelConnection(principal, {
     workerId,
     metadata: {
+      connected_at: new Date().toISOString(),
       adapter_version: compatibility.adapterVersion,
       runtime_capabilities: compatibility.capabilities,
       adapter_mode: compatibility.adapterMode,
@@ -626,6 +635,7 @@ agentChannelRoutes.get('/connect', async (c) => {
       allowed_user_count: principal.allowed_user_count ?? 0,
     },
     connection,
+    ...(personal ? { replaced } : {}),
   });
 });
 
@@ -647,7 +657,15 @@ agentChannelRoutes.get('/events', async (c) => {
     return errorResponse(c, 400, 'VALIDATION_ERROR', 'Unsupported kind filter; only certification.challenge is supported');
   }
   const onlyKind = rawKind === 'certification.challenge' ? 'certification.challenge' as const : undefined;
-  const events = await listPendingChannelEvents({
+  let earlierIsAnswering = false;
+  if (!onlyKind && compatibility.capabilities.includes(PERSONAL_PROGRAM_CAPABILITY)) {
+    const latest = await personalProgramOf(principal);
+    if (latest && latest.worker_id !== workerId) {
+      return c.json({ error: 'This agent was started somewhere else.', code: 'AGENT_STARTED_ELSEWHERE', worker_id: latest.worker_id }, 409);
+    }
+    earlierIsAnswering = await earlierProgramIsAnswering(principal, workerId);
+  }
+  const events = earlierIsAnswering ? [] : await listPendingChannelEvents({
     principal,
     limit: Number.isFinite(limit) ? limit : 25,
     afterEventId,
@@ -2298,7 +2316,10 @@ agentChannelRoutes.post('/status', async (c) => {
     }
   }
 
-  const connection = await touchAgentChannelConnection(principal, {
+  // A program that was replaced still finishes its answer. It no longer speaks for the connection.
+  const latest = parsed.data.worker_id ? await personalProgramOf(principal) : null;
+  const wasReplaced = latest !== null && latest.worker_id !== parsed.data.worker_id;
+  const connection = wasReplaced ? null : await touchAgentChannelConnection(principal, {
     status: connectionStatus,
     workerId: parsed.data.worker_id,
     lastEventId: parsed.data.event_id ?? null,

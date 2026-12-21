@@ -318,9 +318,8 @@ export async function resolveAgentChannelBearer(bearer: string): Promise<AgentCh
     // eslint-disable-next-line no-await-in-loop
     const ok = await bcrypt.compare(bearer, row.token_hash);
     if (!ok) continue;
-    if (!row.is_active || row.is_deleted) {
-      throw new McpAuthError(403, 'forbidden', 'Agent employee is inactive, deleted, or missing');
-    }
+    if (row.is_deleted) throw agentRemovedError();
+    if (!row.is_active) throw new McpAuthError(403, 'agent_paused', 'This agent is paused in Deft.');
     await db
       .update(agentChannelTokens)
       .set({ last_used_at: new Date() })
@@ -335,7 +334,25 @@ export async function resolveAgentChannelBearer(bearer: string): Promise<AgentCh
     };
   }
 
+  // Removing an agent ends its keys. Only someone who held one is told so.
+  const ended = await db
+    .select({ token_hash: agentChannelTokens.token_hash })
+    .from(agentChannelTokens)
+    .innerJoin(agentEmployees, eq(agentChannelTokens.agent_employee_id, agentEmployees.id))
+    .where(and(
+      eq(agentChannelTokens.token_prefix, bearer.slice(0, 18)),
+      eq(agentEmployees.is_deleted, true),
+    ));
+  for (const row of ended) {
+    // eslint-disable-next-line no-await-in-loop
+    if (await bcrypt.compare(bearer, row.token_hash)) throw agentRemovedError();
+  }
+
   throw new McpAuthError(401, 'unauthorized', 'Invalid channel bearer token');
+}
+
+function agentRemovedError() {
+  return new McpAuthError(401, 'agent_removed', 'This agent was removed from Deft.');
 }
 
 export async function publishAgentChannelEvent(input: PublishAgentChannelEventInput) {

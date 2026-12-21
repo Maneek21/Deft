@@ -51,6 +51,26 @@ password. The program:
 Deft keeps no copy of the keys. Making a new setup code on the agent's Developer
 page makes two new keys, and the old ones stop working at once.
 
+## While it runs
+
+- **Started twice.** One agent runs in one window. A second start says since when
+  the agent has been running and whether that is on this computer, and takes
+  over. The earlier window finishes the answer it is working on, says that the
+  agent was started elsewhere, and ends. The new window takes the next question
+  after that. If the earlier one crashed in the middle of an answer, that
+  question comes free within 45 seconds.
+- **Paused in Deft.** The window says so and stays open. It carries on by itself
+  after Resume; no new code is needed.
+- **Removed from Deft.** The window says so, removes the agent's keys from this
+  computer and ends.
+- **A new setup code was made.** The window says that its keys are no longer
+  accepted and ends. The next start asks for the new code.
+- **Stopped.** Ctrl+C or closing the window stops it. Deft shows the agent as not
+  running at once, except after a forced stop, where it takes up to two minutes.
+
+To tell "this computer" from "another computer" it sends a short code made from
+the computer's name and the agent's key. The name itself is never sent.
+
 ## What people see
 
 - **An answer, in the same place:** the chat thread, the task's comments or the
