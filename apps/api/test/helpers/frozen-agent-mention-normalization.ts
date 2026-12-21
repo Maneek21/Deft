@@ -29,14 +29,42 @@ function plainHandleAt(text: string, offset: number, length: number): boolean {
   return !/[\p{L}\p{M}\p{N}_@.+]$/u.test(before);
 }
 
+// Walk delimiters and lines independently of conversationText. Each character
+// position must still refer to the original UTF-16 offset of a possible handle.
 function unquotedText(text: string): string {
-  const blank = (s: string) => ' '.repeat(s.length);
-  return text
-    .replace(/<(blockquote|pre|code|q)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/giu, blank)
-    .replace(/(~~~|```)[\s\S]*?(?:\1|$)|`[^`\n]*`/gu, blank)
-    .replace(/^[ \t]*(?:-+[ \t]*)?(?:begin forwarded message:|forwarded message[ \t]*[-:]|original message[ \t]*-)[\s\S]*/gimu, blank)
-    .replace(/^[ \t]*(?:>|&gt;)[^\n]*/gmu, blank)
-    .replace(/“[^”\n]*”|"[^"\n]*"/gu, (part, at: number, line: string) => line[at - 1] === '=' ? part : blank(part));
+  const chars = text.split('');
+  const tags = /<(blockquote|pre|code|q)\b[^>]*>/gi;
+  for (let tag; (tag = tags.exec(text));) {
+    const close = new RegExp('</' + tag[1] + '\\s*>', 'gi');
+    close.lastIndex = tags.lastIndex;
+    tags.lastIndex = close.test(text) ? close.lastIndex : text.length;
+    chars.fill(' ', tag.index, tags.lastIndex);
+  }
+  const prose = chars.join('');
+  const ticks = /```|~~~|`/g;
+  for (let tick; (tick = ticks.exec(prose));) {
+    const end = prose.indexOf(tick[0], ticks.lastIndex);
+    if (tick[0] === '`' && (end < 0 || prose.slice(ticks.lastIndex, end).includes('\n'))) continue;
+    ticks.lastIndex = end < 0 ? prose.length : end + tick[0].length;
+    chars.fill(' ', tick.index, ticks.lastIndex);
+  }
+  let forwarded = false;
+  return chars.join('').split('\n').map(line => {
+    const start = line.trimStart();
+    const heading = start.replace(/^-+/, '').trimStart().toLowerCase();
+    forwarded ||= heading.startsWith('begin forwarded message:') || /^forwarded message\s*[-:]/.test(heading)
+      || /^original message\s*-/.test(heading);
+    if (forwarded || start.startsWith('>') || start.startsWith('&gt;')) return ' '.repeat(line.length);
+    const visible = line.split('');
+    for (let i = 0; i < line.length; i++) {
+      if (line[i] !== '"' && line[i] !== '“') continue;
+      const end = line.indexOf(line[i] === '"' ? '"' : '”', i + 1);
+      if (end < 0) continue;
+      if (line[i - 1] !== '=') visible.fill(' ', i, end + 1);
+      i = end;
+    }
+    return visible.join('');
+  }).join('\n');
 }
 
 /** The exact handles an agent answers to: its slug, and its display name

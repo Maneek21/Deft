@@ -227,11 +227,37 @@ test('the sender notice ignores code, quotes, links and chosen mentions, even be
     '<p>Try <span data-deft-ref-kind="person" data-deft-ref-id="human">@chatgpt</span> here</p>',
     '<p>Try `ask @chatgpt here` instead.</p>', '<p>```</p><p>@chatgpt help</p><p>```</p>',
     '<p>&gt; Try @chatgpt here</p>', '<p>[Try @chatgpt here](https://example.org)</p>',
+    '<p>Try <q>ask @chatgpt here</q></p>', '<p>Try ``ask @chatgpt here``</p>',
+    '<p>~~~</p><p>Try @chatgpt here</p><p>~~~</p>',
   ]) await send(html);
   assert.deepEqual([...said], []);
   assert.equal(read.mock.callCount(), 0);
   await send('<p>Try <code>@chatgpt</code> here</p><p>@codex help</p>', 'Try @chatgpt here\n@codex help');
   assert.deepEqual(said, ["@codex isn't connected, so it won't reply."]);
+});
+
+test('a typed handle outside pasted Markdown still gets a notice', async t => {
+  const { sayAgentsNotInRoom } = await import('@/lib/agent-access');
+  const { api } = await import('@/lib/api');
+  const { setActiveSessionCacheScope } = await import('@/lib/session-cache');
+  setActiveSessionCacheScope('chat-session');
+  t.after(() => setActiveSessionCacheScope(null));
+  const members = [{ name: 'Member', kind: 'human' }];
+  t.mock.method(api, 'get', async () => Response.json(members));
+  for (const text of [
+    'Run `npm test` then ask @codex',
+    'See [docs](https://example.com) and ask @codex',
+    '> quoted @chatgpt here\n@codex help',
+    '[ask @chatgpt here](https://example.com) then @codex',
+    '```\n@chatgpt help\n```\n@codex help',
+    '~~~\n@chatgpt help\n~~~\n@codex help',
+    '@codex what does a lone ` mean?',
+  ]) {
+    const said: string[] = [];
+    const html = '<p>' + text.replaceAll('>', '&gt;').replaceAll('\n', '</p><p>') + '</p>';
+    await sayAgentsNotInRoom({}, 'room', notice => said.push(notice.message), { text, html, members });
+    assert.deepEqual(said, ["@codex isn't connected, so it won't reply."], text);
+  }
 });
 
 test('the sender reads that an agent is not in the room, with "Add to room" only where they may add it', async () => {

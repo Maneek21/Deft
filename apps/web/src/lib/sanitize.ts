@@ -256,16 +256,17 @@ function normalizeColwidth(element: Element): void {
  * is available (for example during a server render). `domWindow` lets
  * tests supply a window.
  */
-export function sanitizeHtml(dirty: string, domWindow?: SanitizeWindowLike): string {
+export function sanitizeHtml(dirty: string, domWindow?: SanitizeWindowLike, mode?: 'task-description'): string {
   if (typeof dirty !== 'string') return '';
   const win: SanitizeWindowLike | undefined = domWindow ?? (typeof window !== 'undefined' ? window : undefined);
   if (!win) return '';
   const purifier = purifierFor(win);
   if (!purifier.isSupported) return '';
 
+  const task = mode === 'task-description';
   const fragment = purifier.sanitize(dirty, {
-    ALLOWED_TAGS,
-    ALLOWED_ATTR,
+    ALLOWED_TAGS: task ? [...ALLOWED_TAGS, 'details', 'summary', 'figure', 'figcaption', 'kbd', 's', 'u'] : ALLOWED_TAGS,
+    ALLOWED_ATTR: task ? [...ALLOWED_ATTR, 'open', 'data-callout', 'data-emoji', 'loading', 'decoding'] : ALLOWED_ATTR,
     ALLOW_DATA_ATTR: false,
     RETURN_DOM_FRAGMENT: true,
   });

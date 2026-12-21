@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { hasTaskDescription, taskDescriptionHtml, taskDescriptionText } from '@deft/shared/rich-text';
+import { hasTaskDescription, taskDescriptionBlocks, taskDescriptionHtml, taskDescriptionText } from '@deft/shared/rich-text';
 import { useToast } from '@/components/toast';
 import { api, isSameWebSession, readStoredAccessToken } from '@/lib/api';
 import { hasUnsavedDescription } from './task-detail-updates';
@@ -328,11 +328,24 @@ export function useTaskDescription(options: Options) {
     setSaveNotice(writing.refusal);
   };
 
+  // Keep both includes every server block, in order, even after the draft is
+  // reopened. A flattened draft from an older editor cannot pass this check.
+  const canRetryProtectedDescription = () => {
+    if (!writing.dirty || !writing.base?.description) return false;
+    const saved = taskDescriptionBlocks(writing.base.description);
+    let next = 0;
+    for (const block of taskDescriptionBlocks(writing.html)) {
+      if (block === saved[next]) next++;
+    }
+    return saved.length > 0 && next === saved.length;
+  };
   const flushDescription = async (explicit = false) => {
-    if (writing.preview || !writing.dirty || writing.other || writing.refusal || (writing.saving && !writing.pending)) return;
+    if (!writing.dirty || writing.other || writing.refusal || (writing.saving && !writing.pending)) return;
+    if (writing.preview && (!explicit || !canRetryProtectedDescription())) return;
     if (writing.recovery) {
       if (!explicit) return;
       writing.recovery = null;
+      if (writing.preview !== null) showDescription(writing.html);
       keepDescriptionDraft(descriptionDraftKey, writing.html, writing.base);
     }
     const save = writing.pending;
@@ -378,5 +391,5 @@ export function useTaskDescription(options: Options) {
   };
   const unsavedDescription = () => writing.dirty && hasTaskDescription(writing.html) ? writing.html : '';
   return { writing, descValue, editDescription, flushDescription, discardDescription, otherDescription, chooseDescription,
-    receiveDescription, unsavedDescription, keepForCopy };
+    receiveDescription, unsavedDescription, keepForCopy, canRetryProtectedDescription };
 }

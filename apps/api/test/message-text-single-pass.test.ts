@@ -58,6 +58,25 @@ test('an existing mention keeps its recipient and label even when both match age
   });
 });
 
+test('only the request outside quotes, examples and forwarded mail addresses the agent', () => {
+  const ask = '@Rory';
+  const marker = '<@rory-agent|Rory>';
+  for (const [before, after] of [
+    ['<BLOCKQUOTE cite="x">@Rory</BLOCKQUOTE> <q>@Rory</q> ', ' <pre>@Rory</pre>'],
+    ['`@Rory` “@Rory” "@Rory" ', ' <code>@Rory'],
+    ['```text\n@Rory\n``` ', ' ~~~\n@Rory'],
+    ['  > @Rory\n &gt; @Rory\n', '\nBegin forwarded message:\n@Rory'],
+    ['~~~\n@Rory\n~~~ ', '\n--- Forwarded message ---\n@Rory'],
+    ['<span title="quote">Example</span> ', '\n-----Original Message-----\n@Rory'],
+  ] as const) {
+    const input = before + ask + after;
+    const expected = { content: before + marker + after, resolvedUserIds: ['rory-agent'], ambiguousAliases: [] };
+    for (const normalize of [normalizePlainAgentMentions, frozenNormalizePlainAgentMentions]) {
+      assert.deepEqual(normalize(input, agents), expected, input);
+    }
+  }
+});
+
 test('agent-name normalization matches the frozen reference on 10,000 generated chat inputs', () => {
   let sample = 0;
   for (const input of [...chatTextExamples, ...generatedChatText(), longChatText(100_000)]) {

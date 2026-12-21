@@ -354,6 +354,17 @@ test('sanitizeInlineStyle drops unsupported declarations', () => {
 
 // ── Environment ─────────────────────────────────────────────────────────
 
+test('only task previews allow callout and toggle markup, still without arbitrary attributes or controls', () => {
+  const html = '<div data-callout="" data-emoji="💡" data-extra="x" onclick="bad()">Note</div>'
+    + '<details open ontoggle="bad()"><summary>More</summary><kbd>Ctrl</kbd><input type="checkbox"></details>';
+  const task = parse(sanitizeHtml(html, win, 'task-description'));
+  assert.equal(task.querySelector('[data-callout]')?.getAttribute('data-emoji'), '💡');
+  assert.equal(task.querySelector('details[open] summary')?.textContent, 'More');
+  assert.equal(task.querySelector('kbd')?.textContent, 'Ctrl');
+  assert.equal(task.querySelectorAll('[data-extra], [onclick], [ontoggle], input').length, 0);
+  assert.equal(parse(sanitizeHtml(html, win)).querySelectorAll('details, summary, [data-callout], [data-emoji]').length, 0);
+});
+
 test('without a window the sanitizer returns an empty string', () => {
   assert.equal(typeof (globalThis as { window?: unknown }).window, 'undefined');
   assert.equal(sanitizeHtml('<p>hello</p>'), '');
