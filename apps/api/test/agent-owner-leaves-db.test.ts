@@ -13,6 +13,7 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { Hono } from 'hono';
 import { sql, type SQL } from 'drizzle-orm';
+import { manageAgent } from '../src/lib/agent-management.js';
 import { db } from '../src/lib/db.js';
 import { sweepStoppedAgentWork } from '../src/lib/agent-stopped-work.js';
 import { agentChannelRoutes } from '../src/routes/agent-channel.js';
@@ -101,6 +102,7 @@ before(async () => {
 });
 after(async () => {
   await db.execute(sql`DELETE FROM invites WHERE org_id = ${ws.orgId}`);
+  await db.execute(sql`DELETE FROM agent_employee_templates WHERE org_id = ${ws.orgId}`);
   await ws.drop();
 });
 
@@ -246,4 +248,18 @@ test('taking over opens none of the former owner’s direct messages or private 
   // What the agent was asked there stays private in its activity too.
   const activity = JSON.stringify(await ok(as(maya, 'GET', `/api/agent-employees/${robin.id}/activity`)));
   for (const room of [dm, hers]) assert.ok(!activity.includes(said[room]!));
+});
+
+test('management checks the live role, with the creator exception limited to settings and templates', async () => {
+  const creator = await ws.person('Creator');
+  const agent = await ws.agent('Blue', creator);
+  const actor = { userId: creator, orgId: ws.orgId };
+  const managed = await manageAgent(actor, agent.id, async () => 'should not run');
+  assert.equal(managed.ok, false);
+  const unknown = `/api/agent-employees/${randomUUID()}`;
+  assert.equal((await as(creator, 'DELETE', unknown)).status, 403);
+  assert.equal((await as(creator, 'POST', `${unknown}/reassign-trigger`, { trigger_kind: 'member.joined', skill_id: randomUUID() })).status, 403);
+  const path = `/api/agent-employees/${agent.id}`;
+  await ok(as(creator, 'PATCH', path, { name: 'Bluebird' }));
+  await ok(as(creator, 'POST', `${path}/save-as-template`, { slug: randomUUID(), name: 'Bluebird', description: 'Test' }));
 });

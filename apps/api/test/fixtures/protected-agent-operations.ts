@@ -30,6 +30,7 @@ export const PROTECTED_AGENT_ROUTES: Operation[] = [
   { route: `POST ${A}/:id/action-budget/reset`, run: (t, call) => call('POST', `${A}/${t.employeeId}/action-budget/reset`, {}) },
   { route: `POST ${A}/:id/reassign-trigger`, run: (t, call) => call('POST', `${A}/${t.employeeId}/reassign-trigger`, { trigger_kind: 'member.joined', skill_id: t.skillId }) },
   { route: `POST ${A}/:id/pause`, run: (t, call) => call('POST', `${A}/${t.employeeId}/pause`, {}) },
+  { route: `POST ${A}/:id/save-as-template`, run: (t, call) => call('POST', `${A}/${t.employeeId}/save-as-template`, { slug: `saved-${t.employeeId}`, name: 'Template', description: 'Test' }) },
   { route: `POST ${A}/:id/take-over`, run: (t, call) => call('POST', `${A}/${t.employeeId}/take-over`, {}) },
   { route: `POST ${A}/:id/resume`, run: (t, call) => call('POST', `${A}/${t.employeeId}/resume`, {}) },
   { route: `POST ${A}/:id/channel-events/:eventId/retry`, run: (t, call) => call('POST', `${A}/${t.employeeId}/channel-events/${t.failedEventId}/retry`, {}) },
@@ -59,5 +60,4 @@ export const PROTECTED_AGENT_ROUTES: Operation[] = [
 export const ROUTES_NOT_MANAGING_AN_AGENT: Record<string, string> = {
   [`POST ${A}`]: 'creates a new agent, which is member-level',
   [`POST ${A}/:id/onboarding-preflight`]: 'evaluates readiness and writes nothing',
-  [`POST ${A}/:id/save-as-template`]: 'copies settings into an org template; no credential, no role, and agents made from it are new member-level agents',
 };

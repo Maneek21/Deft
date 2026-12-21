@@ -1,6 +1,13 @@
-import { and, eq, inArray } from 'drizzle-orm';
-import { teamMembers, teams } from '@deft/db/schema';
+import { and, eq, inArray, ne } from 'drizzle-orm';
+import { orgMembers, teamMembers, teams } from '@deft/db/schema';
 import { db } from './db.js';
+
+export const OWNER_LEFT_MESSAGE = 'Its owner has left. Take it over first.';
+
+/** Guests may use an agent shared with them, but cannot own one. */
+export function eligibleAgentOwner(orgId: string) {
+  return and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), ne(orgMembers.role, 'guest'));
+}
 
 export const AGENT_ACCESS_PRESETS = ['private', 'team', 'workspace'] as const;
 export type AgentAccessPreset = (typeof AGENT_ACCESS_PRESETS)[number];

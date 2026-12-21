@@ -2451,11 +2451,7 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
     if (parsed.data.max_daily_actions !== undefined) updates.max_daily_actions = parsed.data.max_daily_actions;
     if (parsed.data.heartbeat_enabled !== undefined) updates.heartbeat_enabled = parsed.data.heartbeat_enabled;
 
-    if (Object.keys(updates).length === 0 && !parsed.data.mark_healthy) {
-      return c.json(employeeForViewer(existing, user));
-    }
-
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, memberAccess: adminOnly ? undefined : 'creator' }, id, async (tx) => {
       const refused = await agentSettingsRefusal(tx, user, id, { adminOnly, lock: true });
       if (refused) refuseAgentManagement(refused);
       let row = existing;
@@ -2646,7 +2642,16 @@ agentEmployeeRoutes.post('/:id/reassign-trigger', async (c) => {
 
     const { trigger_kind, skill_id } = parsed.data;
 
-    // 1. Load + org-scope the target employee.
+    // 1. Admin/owner gate — reassignment rewrites another agent's claims.
+    const role = await getOrgRole(user.id, user.org_id);
+    if (role !== 'owner' && role !== 'admin') {
+      return c.json(
+        { error: 'Only owners or admins can reassign triggers', code: 'FORBIDDEN' },
+        403,
+      );
+    }
+
+    // 2. Load + org-scope the target employee.
     const [target] = await db
       .select()
       .from(agentEmployees)
@@ -2656,15 +2661,6 @@ agentEmployeeRoutes.post('/:id/reassign-trigger', async (c) => {
       .limit(1);
     if (!target) {
       return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
-    }
-
-    // 2. Admin/owner gate — reassignment rewrites another agent's claims.
-    const role = await getOrgRole(user.id, user.org_id);
-    if (role !== 'owner' && role !== 'admin') {
-      return c.json(
-        { error: 'Only owners or admins can reassign triggers', code: 'FORBIDDEN' },
-        403,
-      );
     }
 
     // 3. Load the skill being installed.
@@ -2800,16 +2796,6 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
     const user = c.get('user');
     const id = c.req.param('id');
 
-    const [existing] = await db
-      .select()
-      .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
-      .limit(1);
-
-    if (!existing) {
-      return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
-    }
-
     // Phase 10 — Settings page gates this behind ConfirmDangerous (user
     // types the slug). owner/admin only on the destructive path.
     const role = await getOrgRole(user.id, user.org_id);
@@ -2818,6 +2804,16 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
         { error: 'Only owners or admins can delete an employee', code: 'FORBIDDEN' },
         403,
       );
+    }
+
+    const [existing] = await db
+      .select()
+      .from(agentEmployees)
+      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
+      .limit(1);
+
+    if (!existing) {
+      return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
     }
 
     // Soft-delete: is_deleted=true + deleted_at. List endpoints filter
@@ -4711,55 +4707,58 @@ agentEmployeeRoutes.post('/:id/save-as-template', async (c) => {
       return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
     }
 
-    const [source] = await db
-      .select()
-      .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
-      .limit(1);
-    if (!source) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
     // The template copies the system prompt, so only someone who may see it can save one.
     const refusal = await agentSettingsRefusal(db, user, id, { adminOnly: false });
     if (refusal) return managementRefused(c, refusal);
 
-    // Pull linked skills for defaults
-    const joined = await db
-      .select({ slug: skills.slug })
-      .from(agentEmployeeSkills)
-      .innerJoin(skills, eq(skills.id, agentEmployeeSkills.skill_id))
-      .where(eq(agentEmployeeSkills.agent_employee_id, id));
-
-    const templateId = crypto.randomUUID();
     try {
-      const [inserted] = await db
-        .insert(agentEmployeeTemplates)
-        .values({
-          id: templateId,
-          org_id: user.org_id,
-          slug: parsed.data.slug,
-          name: parsed.data.name,
-          description: parsed.data.description,
-          version: parsed.data.version,
-          role: source.role,
-          // Bootstrap markdown: minimal stubs so the wizard can instantiate.
-          soul_md: `# ${parsed.data.name}\n\n${source.system_prompt ?? ''}`,
-          agents_md: '# AGENTS\nCall platform_context first.',
-          user_md_template: `# USER\nOrg: {{org_name}}`,
-          tools_md: '# TOOLS',
-          default_tools: [],
-          // capability_packs column dropped (PR 4 C); templates start with no
-          // pre-set packs — the wizard lets the user configure them post-save.
-          default_capability_packs: [],
-          default_trust_level: source.trust_level,
-          default_trigger_subscriptions: source.trigger_subscriptions ?? [],
-          model_recommendation: 'anthropic/claude-sonnet-4-6',
-          source: 'user',
-          source_attribution: `Saved by ${user.email ?? user.id} from employee ${source.slug}`,
-          is_public: false,
-          created_by: user.id,
-        })
-        .returning();
+      const managed = await manageAgent({ userId: user.id, orgId: user.org_id, memberAccess: 'creator' }, id, async (tx) => {
+        const [source] = await tx
+          .select()
+          .from(agentEmployees)
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
+          .limit(1);
+        if (!source) refuseAgentManagement({ error: 'Agent employee not found', code: 'NOT_FOUND', status: 404 });
+        // Pull linked skills for defaults
+        const joined = await tx
+          .select({ slug: skills.slug })
+          .from(agentEmployeeSkills)
+          .innerJoin(skills, eq(skills.id, agentEmployeeSkills.skill_id))
+          .where(eq(agentEmployeeSkills.agent_employee_id, id));
 
-      return c.json({ template: inserted, source_employee_id: id, linked_skill_slugs: joined.map((j) => j.slug) }, 201);
+        const [inserted] = await tx
+          .insert(agentEmployeeTemplates)
+          .values({
+            id: crypto.randomUUID(),
+            org_id: user.org_id,
+            slug: parsed.data.slug,
+            name: parsed.data.name,
+            description: parsed.data.description,
+            version: parsed.data.version,
+            role: source.role,
+            // Bootstrap markdown: minimal stubs so the wizard can instantiate.
+            soul_md: `# ${parsed.data.name}\n\n${source.system_prompt ?? ''}`,
+            agents_md: '# AGENTS\nCall platform_context first.',
+            user_md_template: `# USER\nOrg: {{org_name}}`,
+            tools_md: '# TOOLS',
+            default_tools: [],
+            // capability_packs column dropped (PR 4 C); templates start with no
+            // pre-set packs — the wizard lets the user configure them post-save.
+            default_capability_packs: [],
+            default_trust_level: source.trust_level,
+            default_trigger_subscriptions: source.trigger_subscriptions ?? [],
+            model_recommendation: 'anthropic/claude-sonnet-4-6',
+            source: 'user',
+            source_attribution: `Saved by ${user.email ?? user.id} from employee ${source.slug}`,
+            is_public: false,
+            created_by: user.id,
+          })
+          .returning();
+
+        return { template: inserted, source_employee_id: id, linked_skill_slugs: joined.map((j) => j.slug) };
+      });
+      if (!managed.ok) return managementRefused(c, managed);
+      return c.json(managed.value, 201);
     } catch (err) {
       const pgCode = (err as any)?.code ?? (err as any)?.cause?.code;
       if (pgCode === '23505') {
