@@ -7,6 +7,7 @@ import {
 import {
   DOCUMENT_FRAGMENT, getDocumentSchema, jsonToText, jsonToYDoc, markdownToJson, yDocToJson,
 } from '@deft/doc-schema';
+import { deriveContent, EMPTY_DOCUMENT_BLOCK_ID } from '../src/collab/persistence.js';
 import { applyOpsToJson, applyProposalToJson, applyToFragment } from '../src/lib/document-edit.js';
 import { updateBlock } from '../src/lib/document-edit-text.js';
 
@@ -50,6 +51,25 @@ function cross(before: string, after: string, at: number, letters: string, expec
     agent.destroy();
   }
 }
+
+test('a partial suggestion skips the empty placeholder, but a real paragraph with its id occupies a position', () => {
+  const doc = new Y.Doc();
+  try {
+    const current = deriveContent(doc).json;
+    const proposal = applyOpsToJson(current, [{ op: 'replace', block_id: EMPTY_DOCUMENT_BLOCK_ID, markdown: 'First\n\nSecond' }]);
+    const part = applyProposalToJson(current, proposal.json, [proposal.changedBlockIds[1]!]);
+    applyToFragment(doc, part.json, part.changedBlockIds);
+    assert.equal(fragment(doc).length, 1);
+    assert.equal(text(doc), 'Second');
+
+    applyToFragment(doc, proposal.json, proposal.changedBlockIds);
+    const insert = applyOpsToJson(deriveContent(doc).json, [{ op: 'insert_after', block_id: EMPTY_DOCUMENT_BLOCK_ID, markdown: 'Middle' }]);
+    applyToFragment(doc, insert.json, insert.changedBlockIds);
+    assert.deepEqual(fragment(doc).toArray().map((block) => (block as Y.XmlElement).get(0)!.toString()), ['First', 'Middle', 'Second']);
+  } finally {
+    doc.destroy();
+  }
+});
 
 test('typing reaches the edited paragraph even when the agent changes both ends', () => {
   cross('The call is on Thursday.', 'Our call is on Friday.', 8, ' with Ada', 'Our call with Ada is on Friday.');

@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
 import * as Y from 'yjs';
 import { blockHash, ensureBlockIds, jsonToText, jsonToYDoc, yDocToJson } from '@deft/doc-schema';
+import { EMPTY_DOCUMENT_BLOCK_ID } from '../src/collab/persistence.js';
 import { setCollabLimitsForTest } from '../src/collab/limits.js';
 import { collabTestSeams, readCurrentDocument } from '../src/collab/server.js';
 import { closeDb } from '../src/lib/db.js';
@@ -538,6 +539,53 @@ test('replace keeps the block id, so comments on it stay anchored', { skip: !url
   const [version] = (await versionRows(doc)).filter((row) => row.kind === 'agent');
   assert.equal(version!.edit_details.after_hashes['blk-a'], blockHash(blocks[0]!.node));
 });
+
+const emptyId = EMPTY_DOCUMENT_BLOCK_ID;
+for (const { name, ops, expected } of [
+  { name: 'append', ops: [{ op: 'append', markdown: 'First' }], expected: ['First'] },
+  { name: 'insert after the placeholder', ops: [{ op: 'insert_after', block_id: emptyId, markdown: 'First' }], expected: ['First'] },
+  {
+    name: 'mixed batch',
+    ops: [
+      { op: 'append', markdown: 'Last' },
+      { op: 'insert_after', block_id: emptyId, markdown: 'First\n\nSecond' },
+      { op: 'insert_after', block_id: emptyId, markdown: 'Third' },
+    ],
+    expected: ['First', 'Second', 'Third', 'Last'],
+  },
+  {
+    name: 'replace the placeholder and append',
+    ops: [{ op: 'replace', block_id: emptyId, markdown: 'First' }, { op: 'append', markdown: 'Second' }],
+    expected: ['First', 'Second'],
+  },
+] satisfies Array<{ name: string; ops: DocumentEditOp[]; expected: string[] }>) {
+  test('empty fragment supports ' + name + ' and undo', { skip: !url && SKIP }, async () => {
+    const doc = await fx!.insertDocument({
+      driveId: fx!.workspaceDriveId, title: 'Empty', json: canonical(docOf(paragraph('only', 'Original'))),
+    });
+    const clear = randomUUID();
+    const actionId = randomUUID();
+    const undo = (id: string) => undoAgentEdit({ orgId: fx!.orgId, actionId: id, userId: fx!.people.member });
+    const assertEmpty = async () => {
+      const live = await liveDoc(doc);
+      try {
+        assert.equal(live.getXmlFragment('default').length, 0);
+      } finally {
+        live.destroy();
+      }
+    };
+    await deftyEdit(doc, [{ op: 'delete', block_id: 'only' }], { actionId: clear });
+    await assertEmpty();
+    const edit = await deftyEdit(doc, ops, { actionId });
+    assert.deepEqual((await liveBlocks(doc)).map((block) => block.text), expected);
+    const undone = await undo(actionId);
+    assert.deepEqual(undone.conflictedBlockIds, []);
+    assert.deepEqual(undone.restoredBlockIds.sort(), edit.changedBlockIds.sort());
+    await assertEmpty();
+    await undo(clear);
+    assert.deepEqual((await liveBlocks(doc)).map((block) => [block.id, block.text]), [['only', 'Original']]);
+  });
+}
 
 test('undo puts a deleted block back between the same neighbours', { skip: !url && SKIP }, async () => {
   const { people } = fx!;

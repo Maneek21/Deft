@@ -354,9 +354,9 @@ function contentOf(doc: Y.Doc): JSONContent {
   }
 }
 
-/** The top-level blocks' hashes, by id. */
-function hashesOf(json: JSONContent): Map<string, string> {
-  return new Map(topLevelBlocks(json).map((block) => [block.id, blockHash(block.node)]));
+/** History only tracks real blocks. An empty fragment reads as a placeholder paragraph. */
+function liveBlocks(doc: Y.Doc) {
+  return doc.getXmlFragment(DOCUMENT_FRAGMENT).length ? topLevelBlocks(contentOf(doc)) : [];
 }
 
 /** The position of the top-level block `id` in the fragment, or -1. */
@@ -401,17 +401,24 @@ export function applyToFragment(doc: Y.Doc, next: JSONContent, changedBlockIds: 
   fragment.toArray().forEach((child, at) => {
     if (!(child instanceof Y.XmlElement)) return;
     const id = child.getAttribute('id');
-    if (!id || !changed.has(id)) return;
-    if (kept.has(id)) current.set(id, child);
-    else removed.push(at);
+    if (!id) return;
+    if (changed.has(id) && !kept.has(id)) removed.push(at);
+    else current.set(id, child);
   });
 
   const budget = { cells: EDIT_TOTAL_CELLS };
   const writes: Array<() => void> = [];
-  blocks.forEach((node, at) => {
+  let position = 0;
+  for (const node of blocks) {
     const id = idOf(node);
-    if (!id || !changed.has(id)) return;
+    if (!id) continue;
     const live = current.get(id);
+    // An unchanged placeholder in an empty document occupies no Yjs position.
+    if (!changed.has(id)) {
+      if (live) position++;
+      continue;
+    }
+    const at = position++;
     if (live && live.nodeName === node.type) {
       writes.push(planBlock(doc, live, node, budget));
     } else {
@@ -421,7 +428,7 @@ export function applyToFragment(doc: Y.Doc, next: JSONContent, changedBlockIds: 
         fragment.insert(at, [added]);
       });
     }
-  });
+  }
   doc.transact(() => {
     for (let i = removed.length - 1; i >= 0; i--) fragment.delete(removed[i]!, 1);
     for (const write of writes) write();
@@ -498,9 +505,13 @@ function editInDoc(doc: Y.Doc, i: {
   if (applied.missingBlockIds.length > 0) throw new DocumentEditRefused('BLOCK_NOT_FOUND', applied.missingBlockIds);
   if (applied.changedBlockIds.length === 0 && i.fromProposal) throw new DocumentEditRefused('BLOCK_NOT_FOUND', []);
   const result = i.keepImages ? withEditImages(applied, i.keepImages) : applied;
+  // Replacing the placeholder in an empty fragment creates a block. Undo removes it.
+  if (!doc.getXmlFragment(DOCUMENT_FRAGMENT).length) {
+    for (const id of result.changedBlockIds) result.before[id] = null;
+  }
   applyToFragment(doc, result.json, result.changedBlockIds);
 
-  const after = hashesOf(contentOf(doc));
+  const after = new Map(liveBlocks(doc).map((block) => [block.id, blockHash(block.node)]));
   const order = (current.content ?? []).map(idOf);
   const details: EditDetails = {
     action_id: i.actionId, agent_user_id: i.agentUserId, asker_user_id: i.askerId, summary: i.summary,
