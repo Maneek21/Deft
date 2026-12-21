@@ -310,3 +310,30 @@ test('a task file cannot be discarded like a staged upload after project deletio
   assert.equal((await call('DELETE', `/files/${file}`)).status, 404);
   assert.equal((await c.query('SELECT id FROM files WHERE id=$1', [file])).rowCount, 1);
 });
+
+test('a child can lose or replace a hidden or deleted parent without naming it', async () => {
+  const child = randomUUID(), other = randomUUID(), hidden = randomUUID();
+  await c.query(`INSERT INTO tasks(id,org_id,project_id,number,title,created_by)
+    VALUES($1,$4,$5,80,'Visible child',$6),($2,$4,$5,81,'New parent',$6),($3,$4,$5,82,'Old parent',$7)`,
+    [child, other, hidden, org, live, guest, owner]);
+  for (const deleted of [false, true]) {
+    await c.query('UPDATE tasks SET is_deleted=$1 WHERE id=$2', [deleted, hidden]);
+    const as = deleted ? undefined : guest;
+    for (const parent of [null, other]) {
+      await c.query('UPDATE tasks SET parent_task_id=$1 WHERE id=$2', [hidden, child]);
+      const result = await call('PATCH', `/tasks/${child}`, { parent_task_id: parent }, { as });
+      assert.equal(result.status, 200);
+      assert.equal(result.body.parent_task_id, parent);
+      assert.equal(JSON.stringify(result.body).includes(hidden), false);
+    }
+    assert.equal((await call('PATCH', `/tasks/${child}`, { parent_task_id: hidden }, { as })).status, 404);
+    const link = randomUUID();
+    await c.query("INSERT INTO task_relationships(id,source_task_id,target_task_id,type) VALUES($1,$2,$3,'blocks')", [link, child, hidden]);
+    assert.equal((await call('DELETE', `/tasks/${child}/dependencies/${link}`, undefined, { as })).status, 200);
+    assert.equal((await c.query('SELECT 1 FROM task_relationships WHERE id=$1', [link])).rowCount, 0);
+  }
+  await c.query('UPDATE tasks SET parent_task_id=$1 WHERE id=$2', [goneTask, child]);
+  assert.deepEqual(await call('PATCH', `/tasks/${child}`, { parent_task_id: null }), refused);
+  assert.equal((await call('PATCH', `/tasks/${child}`, { parent_task_id: null }, { as: guest })).status, 200);
+  assert.equal((await call('PATCH', `/tasks/${child}`, { parent_task_id: null }, { as: guest })).status, 200);
+});
