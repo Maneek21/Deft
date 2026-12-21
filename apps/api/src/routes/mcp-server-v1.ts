@@ -50,7 +50,7 @@ import {
   type ToolHandler,
 } from '../lib/mcp-tools/index.js';
 import { errorResult, type ToolContext, type ToolResult } from '../lib/mcp-tools/types.js';
-import { loadRoomReads, roomLookupRefusal } from '../lib/mcp-tools/room-reads.js';
+import { loadRoomReads, REQUEST_HEADER, roomLookupRefusal } from '../lib/mcp-tools/room-reads.js';
 import { discoverPersonalInstalledTools, executePersonalInstalledTool } from '../lib/mcp-tools/installed-apps.js';
 import {
   HUMAN_TOOLS,
@@ -1066,6 +1066,7 @@ mcpServerV1Routes.post('/', async (c) => {
         trust_level: employee.trust_level,
         token_id: resolved.token_id,
         scopes: resolved.scopes ?? [],
+        named_event_id: c.req.header(REQUEST_HEADER),
         ...(runtimeCorrelation ?? {}),
       };
       const knownTool = Boolean(ALL_TOOLS[canonicalToolName]);
@@ -1326,6 +1327,7 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
     trust_level: employee.trust_level,
     token_id: resolved.token_id,
     scopes: resolved.scopes ?? [],
+    named_event_id: c.req.header(REQUEST_HEADER),
     ...(runtimeCorrelation ?? {}),
   };
 

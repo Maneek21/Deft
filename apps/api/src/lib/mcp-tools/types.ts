@@ -27,6 +27,8 @@ export type ToolContext = {
   scopes?: string[];
   channel_event_id?: string;
   runtime_request_key?: string;
+  /** The request the connection says the call is for (room-reads.ts REQUEST_HEADER). */
+  named_event_id?: string;
   /** Who reads the answer of the request being worked on (room-reads.ts). Absent outside any request. */
   room?: RoomReads;
 };

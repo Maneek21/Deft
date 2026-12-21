@@ -281,3 +281,105 @@ test('a member\'s direct message holds the agent to what that member may see', o
   assert.ok(!(await call('document_search', { query: word })).text.includes(marker('document', 'hidden')), 'Sam can\'t open the document');
   assert.ok(!(await call('messages_search', { query: aside, limit: 50 })).text.includes('from the client'), 'nor read the client room');
 });
+
+for (const over of ['rpc', 'legacy'] as const) {
+  test(`two requests at once, one of them the owner's: held to the guest whichever came first (${over})`, options, async () => {
+    for (const [first, second] of [[ownerDm, guestRoom], [guestRoom, ownerDm]] as const) {
+      await fresh();
+      // Only one request at a time has a run on record, so the second one's calls carry the first one's key.
+      await request({ room: first, key: true });
+      await request({ room: second });
+      await assertGuestSafe('two requests', over);
+    }
+  });
+
+  test(`a request without a key: after a restart, or accepted by a runtime that answers later (${over})`, options, async () => {
+    await fresh();
+    await request({ room: guestRoom });
+    await assertGuestSafe('no key', over);
+
+    await fresh();
+    await request({ room: guestRoom, key: true });
+    await db.execute(sql`UPDATE agent_channel_delivery_attempts SET status = 'failed' WHERE org_id = ${orgId}`);
+    await assertGuestSafe('restarted', over);
+
+    await fresh();
+    await request({ room: guestRoom, state: 'accepted' });
+    await assertGuestSafe('accepted', over);
+  });
+
+  test(`a call that says which request it is for is held to that one (${over})`, options, async () => {
+    const { REQUEST_HEADER } = await import('../src/lib/mcp-tools/room-reads.js');
+    await fresh();
+    const fromOwner = await request({ room: ownerDm, key: true });
+    const fromGuestRoom = await request({ room: guestRoom });
+    await assertReads('for the owner', true, over, { [REQUEST_HEADER]: fromOwner });
+    await assertGuestSafe('for the guest room', over, { [REQUEST_HEADER]: fromGuestRoom });
+    // A name that is not one of its requests in hand switches nothing off.
+    await assertGuestSafe('unknown', over, { [REQUEST_HEADER]: randomUUID() });
+    await db.execute(sql`UPDATE agent_channel_events SET status = 'completed', completed_at = now(), claim_token = NULL, claim_owner = NULL, claimed_at = NULL, lease_expires_at = NULL WHERE id = ${fromOwner}`);
+    await assertGuestSafe('finished', over, { [REQUEST_HEADER]: fromOwner });
+  });
+}
+
+test('a request that is over no longer holds the agent', options, async () => {
+  await fresh();
+  await request({ room: guestRoom, state: 'expired' });
+  await assertReads('lease over', true);
+});
+
+test('checking for work: check-ins and work everyone in the room can see come at once, the rest once the request is done', options, async () => {
+  const queue = async (action: string, room: string | null, params: object = {}) => {
+    const id = randomUUID();
+    const message = room ? await say(room, maya, `work ${id}`) : null;
+    await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, message_id, channel_event_id, action, params, approval_tier, approval_status)
+      VALUES (${id}, ${orgId}, ${agent}, ${employeeId}, ${message}, NULL, ${action}, ${JSON.stringify(params)}::jsonb, 'auto', 'pending')`);
+    return id;
+  };
+  for (const tool of ['fetch_unread', 'poll_pending_work']) {
+    await fresh();
+    const checkIn = await queue('heartbeat_tick', null);
+    const here = await queue('chat_mention', guestRoom), elsewhere = await queue('chat_mention', membersRoom);
+    const all = await call(tool);
+    for (const id of [checkIn, here, elsewhere]) assert.ok(all.text.includes(id), `${tool} with nothing in hand: ${all.text}`);
+    const held = await request({ room: guestRoom });
+    const some = await call(tool);
+    assert.ok(some.text.includes(checkIn) && some.text.includes(here), `${tool}: ${some.text}`);
+    assert.ok(!some.text.includes(elsewhere) && !some.text.includes(marker('message', 'hidden')), `${tool}: ${some.text}`);
+    await db.execute(sql`UPDATE agent_channel_events SET status = 'completed', completed_at = now() WHERE id = ${held}`);
+    assert.ok((await call(tool)).text.includes(elsewhere), `${tool}: offered again`);
+  }
+});
+
+test('an agent that fetches its own work keeps what it has claimed, from every room', options, async () => {
+  await fresh();
+  const ids: string[] = [];
+  for (const room of [guestRoom, ownerDm]) {
+    const message = await say(room, maya, 'a question');
+    const event = randomUUID(), action = randomUUID();
+    await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, payload, idempotency_key, status)
+      VALUES (${event}, ${orgId}, ${employeeId}, 'message.created', 'message', ${message}, ${room}, ${JSON.stringify({ pending_action_id: action })}::jsonb, ${`pull-${event}`}, 'pending')`);
+    await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, message_id, channel_event_id, action, params, approval_tier, approval_status)
+      VALUES (${action}, ${orgId}, ${agent}, ${employeeId}, ${message}, ${event}, 'chat_mention', '{}'::jsonb, 'auto', 'pending')`);
+    ids.push(action);
+  }
+  for (const time of ['first', 'second']) {
+    const answer = JSON.parse((await call('fetch_unread')).text);
+    assert.deepEqual(answer.pending_actions.map((row: { id: string }) => row.id).sort(), [...ids].sort(), `the ${time} time`);
+    assert.ok(answer.pending_actions.every((row: { claim_token?: string }) => row.claim_token), 'each one claimed');
+  }
+  await assertGuestSafe('both in hand');
+  const [row] = JSON.parse((await call('fetch_unread')).text).pending_actions;
+  const renewed = await call('renew_work_lease', { event_id: row.channel_event_id, claim_token: row.claim_token });
+  assert.equal(renewed.isError, false, renewed.text);
+});
+
+test('answering, and asking for an approval, work as before while others read', options, async () => {
+  await fresh();
+  await request({ room: guestRoom, key: true });
+  const sent = await call('send_message', { target: { space_id: guestRoom }, content: 'Here you go' });
+  assert.equal(sent.isError, false, sent.text);
+  const proposed = await call('task_create', { title: 'Follow up', project_id: record.visible.project });
+  assert.equal(proposed.isError, false, proposed.text);
+  assert.equal((await call('ping_alive')).isError, false);
+});

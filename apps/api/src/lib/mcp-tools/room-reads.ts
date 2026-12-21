@@ -16,9 +16,10 @@
  * agent says. An agent can repeat something it learned earlier in another
  * room (docs/agent-bridge.md tells the owner so).
  */
-import { and, eq, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { agentActions, agentChannelEvents, agentEmployees } from '@deft/db/schema';
 import { db } from '../db.js';
+import { ACTIVE_LEASE_EVENT_STATUSES, acceptedAutonomousEventSql } from '../agent-work-lease.js';
 import { fullWorkspaceViewForAudienceSql, roomReadableByAudienceSql, sharedAudience, taskVisibleToAudienceSql } from '../defty-audience.js';
 import { taskAliasColumns } from '../task-visibility.js';
 import { roomAudienceForSpaces } from './cited-message.js';
@@ -101,12 +102,35 @@ export function roomLookupRefusal(toolName: string, room: RoomReads | undefined)
   return place === 'held' || place === 'work' || (place === 'members' && room.lookups === 'members') ? null : ROOM_LOOKUP_REFUSAL;
 }
 
-type Caller = Pick<ToolContext, 'org_id' | 'employee_id' | 'channel_event_id'>;
+/** The header a connection sends to say which request its calls are for. The model does not set it. */
+export const REQUEST_HEADER = 'x-deft-channel-event';
 
-/** Who reads the answer of the request this call works on, now; undefined when it works on none. */
+/**
+ * True for a request an agent has in hand, on agent_channel_events under
+ * `alias`: claimed with the lease still running (after a restart too), or
+ * accepted by a runtime that answers later, which holds no lease. Nothing
+ * ends an accepted request that never gets an answer, so it counts for six hours.
+ */
+function requestInHandSql(alias: string): SQL {
+  const event = sql.identifier(alias);
+  return sql`(${event}.completed_at IS NULL AND ${event}.status IN (${sql.join(ACTIVE_LEASE_EVENT_STATUSES.map((status) => sql`${status}`), sql`, `)})
+    AND ((${event}.claim_token IS NOT NULL AND ${event}.lease_expires_at > now())
+      OR (${acceptedAutonomousEventSql(alias)} AND ${event}.acked_at > now() - interval '6 hours')))`;
+}
+
+type Caller = Pick<ToolContext, 'org_id' | 'employee_id' | 'channel_event_id' | 'named_event_id'>;
+
+/**
+ * Who reads the answer of the request this call works on, now; undefined when
+ * it works on none. A call that names one of the agent's requests in hand is
+ * for that one. Any other call may be for any of them, so it is held to
+ * everyone who reads any of their answers.
+ */
 export async function loadRoomReads(ctx: Caller): Promise<RoomReads | undefined> {
-  if (!ctx.channel_event_id) return undefined;
-  const requests = await db.select({
+  const ids = [ctx.channel_event_id, ctx.named_event_id].filter((id): id is string => Boolean(id));
+  const inHand = await db.select({
+    id: agentChannelEvents.id,
+    in_hand: sql<boolean>`${requestInHandSql('agent_channel_events')}`,
     agent_user_id: agentEmployees.user_id,
     owner_id: agentEmployees.created_by,
     // A blank column never hides the room the payload names.
@@ -114,12 +138,14 @@ export async function loadRoomReads(ctx: Caller): Promise<RoomReads | undefined>
   }).from(agentChannelEvents)
     .innerJoin(agentEmployees, and(eq(agentEmployees.id, agentChannelEvents.agent_employee_id), eq(agentEmployees.org_id, agentChannelEvents.org_id)))
     .where(and(
-      eq(agentChannelEvents.id, ctx.channel_event_id),
       eq(agentChannelEvents.org_id, ctx.org_id),
       eq(agentChannelEvents.agent_employee_id, ctx.employee_id),
+      or(requestInHandSql('agent_channel_events'), ids.length > 0 ? inArray(agentChannelEvents.id, ids) : undefined),
     ));
-  if (!requests[0]) return undefined;
-  const { agent_user_id: agentUserId, owner_id: ownerId } = requests[0];
+  if (!inHand[0]) return undefined;
+  const { agent_user_id: agentUserId, owner_id: ownerId } = inHand[0];
+  const named = inHand.filter((request) => request.id === ctx.named_event_id && request.in_hand);
+  const requests = named.length > 0 ? named : inHand;
   const audience = await roomAudienceForSpaces(ctx.org_id, requests.map((request) => request.space_id), agentUserId);
   if (!audience) return undefined;
   const [view] = (await db.execute(sql`SELECT ${fullWorkspaceViewForAudienceSql(audience)} AS full`)).rows as Array<{ full: boolean }>;
@@ -129,13 +155,18 @@ export async function loadRoomReads(ctx: Caller): Promise<RoomReads | undefined>
 
 /**
  * Which of the agent's waiting work it is offered while it works on a
- * request: work from a room, or on a task, every reader can see, and its
- * check-ins. The rest is not claimed and comes back once the request is done.
+ * request: what it has in hand already, work from a room, or on a task, every
+ * reader can see, and its check-ins. The rest is not claimed and comes back
+ * once the request is done.
  */
 export function workForRoomSql(ctx: Pick<ToolContext, 'room'>): SQL {
   const audience = sharedAudience(ctx.room?.audience);
   if (!audience) return sql`true`;
   return sql`(${agentActions.action} = 'heartbeat_tick'
+    OR EXISTS (SELECT 1 FROM agent_channel_events own_work
+      WHERE own_work.org_id = ${agentActions.org_id} AND own_work.agent_employee_id = ${agentActions.agent_employee_id} AND ${requestInHandSql('own_work')}
+        AND (own_work.id = ${agentActions.channel_event_id} OR own_work.payload->>'pending_action_id' = ${agentActions.id}
+          OR (own_work.source_kind = 'message' AND own_work.source_id = ${agentActions.message_id})))
     OR EXISTS (SELECT 1 FROM messages work_message WHERE work_message.id = ${agentActions.message_id} AND work_message.org_id = ${agentActions.org_id}
       AND ${roomReadableByAudienceSql(audience, sql.raw('work_message.space_id'), sql.raw('work_message.org_id'))})
     OR EXISTS (SELECT 1 FROM tasks work_task WHERE work_task.id = ${agentActions.params}->>'task_id' AND work_task.org_id = ${agentActions.org_id}
