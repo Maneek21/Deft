@@ -391,6 +391,24 @@ const listed = {
   access_profile: { preset: 'workspace', owner_name: 'Dana' },
 };
 
+test('access stays accurate for a team and a paused personal program, without private usage', async () => {
+  const rows = [
+    { ...listed, viewer_can_use: false, program_access: 'team', access_profile: { preset: 'team' },
+      program_status: { state: 'restricted', title: 'Casey', detail: 'Ask Dana for access.' } },
+    { ...listed, id: 'e2', name: 'Sam', is_active: false, program_access: 'private', viewer_can_use: false,
+      program_status: { state: 'paused', title: 'Sam is paused', detail: 'It takes no new work.' } },
+  ];
+  const { tab } = await mount(await page('list'), {}, () => ({ body: rows }));
+  await tab.getByText('Casey', { exact: true }).waitFor();
+  const team = tab.locator('a[href$="/e1/developer"]');
+  assert.match(await team.innerText(), /Team/);
+  assert.match(await team.innerText(), /Ask Dana for access/);
+  assert.doesNotMatch(await team.innerText(), /Private|32 of 50/);
+  const personal = await tab.locator('a[href$="/e2/developer"]').innerText();
+  assert.match(personal, /Private/);
+  assert.doesNotMatch(personal, /Workspace|32 of 50/);
+});
+
 test('a burst of disconnects refreshes the server status once, and none while hidden', async () => {
   let reads = 0;
   const offline = { state: 'offline', title: 'Casey is not running', detail: 'Start it again.' };

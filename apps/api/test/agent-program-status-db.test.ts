@@ -176,6 +176,13 @@ test('private activity and usage are absent from every status response for other
   assert.equal((await check('paused', admin)).row.program_access, 'private');
 });
 
+test('an agent shared with a team keeps the team label for outsiders', async () => {
+  await db.update(agentEmployees).set({ heartbeat_overrides: { access_policy: { preset: 'team', allowed_user_ids: [agent] } } }).where(employee);
+  await db.insert(agentChannelConnections).values({ ...key, status: 'connected', last_seen_at: new Date(), metadata: {} });
+  const { row } = await check('restricted', admin, /Ask Dana for access/);
+  assert.equal(row.program_access, 'team');
+});
+
 test('document access reports removal to the open Developer page', async () => {
   await db.update(agentEmployees).set({ is_deleted: true }).where(employee);
   const res = await appFor(owner).request(`${root}/${employeeId}/document-access`, {

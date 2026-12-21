@@ -15,6 +15,7 @@ export type AgentEmployeeHealth = {
   channel_status?: string | null;
   required_workspace_skill_installed?: boolean;
   program_status?: { state: string; title: string; detail: string };
+  program_access?: 'private' | 'team' | 'workspace';
 };
 
 export type AgentEmployeeLifecycle = {
@@ -68,10 +69,11 @@ const PROGRAM_LABELS = {
   restricted: ['Private', 'gray'],
   working: ['Working', 'blue'],
   ready: ['Online', 'green'],
-} as const satisfies Record<string, [string, AgentEmployeeLifecycle['tone']]>;
+} as const satisfies Record<string, readonly [string, AgentEmployeeLifecycle['tone']]>;
 
-export function programDisplay(agent: Pick<AgentEmployeeHealth, 'program_status'>) {
+export function programDisplay(agent: Pick<AgentEmployeeHealth, 'program_status' | 'program_access'>) {
   const state = agent.program_status?.state;
+  if (state === 'restricted' && agent.program_access === 'team') return ['Team', 'gray'] as const;
   return state && Object.hasOwn(PROGRAM_LABELS, state) ? PROGRAM_LABELS[state as keyof typeof PROGRAM_LABELS] : null;
 }
 

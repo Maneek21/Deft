@@ -2,7 +2,7 @@ import { programDisplay, type AgentEmployeeHealth } from './agent-employee-statu
 
 export type AgentStateLabel = NonNullable<ReturnType<typeof programDisplay>>[0];
 
-export type AgentStateFacts = Pick<AgentEmployeeHealth, 'program_status'> & {
+export type AgentStateFacts = Pick<AgentEmployeeHealth, 'program_status' | 'program_access'> & {
   /** False while someone has paused the agent. */
   is_active?: boolean | null;
   /** True once Deft has stopped the agent after repeated errors. */

@@ -96,7 +96,7 @@ test('Claude Code and Codex use the status Deft read for this viewer, even with 
 
 test('chat and the sidebar use the same label as the list when several reasons apply', async () => {
   const { agentStatesByUser } = await import('./agent-state');
-  for (const [state, expected] of [['stopped', 'Stopped'], ['posting_only', 'Post messages only'], ['daily_limit', 'Daily limit reached']] as const) {
+  for (const [state, expected] of [['stopped', 'Stopped'], ['posting_only', 'Post messages only'], ['daily_limit', 'Daily limit reached'], ['restricted', 'Team']] as const) {
     const employee = {
       user_id: 'agent', runtime_kind: 'codex', is_active: state !== 'stopped', unhealthy: state === 'stopped',
       daily_budget_cents: 1, daily_cost_cents: 1, program_access: 'team' as const,

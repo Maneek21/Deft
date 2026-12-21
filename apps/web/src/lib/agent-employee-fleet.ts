@@ -37,6 +37,7 @@ const SORT_RANK: Record<string, number> = {
   Working: 6,
   Online: 7,
   Private: 7,
+  Team: 7,
   'Post messages only': 7,
   Idle: 8,
   Offline: 9,
@@ -49,7 +50,7 @@ export function agentEmployeeFleetBucket(
 ): AgentEmployeeFleetBucket {
   const lifecycle = agentEmployeeLifecycle(employee, now);
   if (['stopped', 'daily_limit', 'over_budget', 'signed_out', 'not_installed', 'backlogged'].includes(employee.program_status?.state ?? '')) return 'attention';
-  if (lifecycle.label === 'Private' || lifecycle.label === 'Post messages only') return 'active';
+  if (employee.program_status?.state === 'restricted' || lifecycle.label === 'Post messages only') return 'active';
   if (lifecycle.label === 'Needs attention' || lifecycle.label === 'Approval waiting') return 'attention';
   if (lifecycle.label === 'Working' || lifecycle.label === 'Online' || lifecycle.label === 'Idle') return 'active';
   if (lifecycle.label === 'Offline') return 'offline';

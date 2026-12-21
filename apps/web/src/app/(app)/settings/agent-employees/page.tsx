@@ -66,6 +66,7 @@ type AgentEmployee = {
   channel_last_seen_at?: string | null;
   channel_status?: string | null;
   program_status?: AgentEmployeeHealth['program_status'];
+  program_access?: AgentEmployeeHealth['program_access'];
   viewer_can_use?: boolean;
   installed_skill_count?: number;
   required_workspace_skill_installed?: boolean;
@@ -358,7 +359,7 @@ export default function AgentEmployeesPage() {
                         style={STATUS_TONES.gray}
                         title="Who can use this agent"
                       >
-                        {presetShortLabel(emp.access_profile.preset)}
+                        {presetShortLabel(emp.program_access ?? emp.access_profile.preset)}
                       </span>
                     )}
                     <span className="text-[11px] font-medium" style={{ color: 'var(--on-surface-variant)' }}>
