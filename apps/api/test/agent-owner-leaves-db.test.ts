@@ -851,7 +851,8 @@ test('webhooks waiting in the worker queue cannot appear again after takeover', 
   const fired = await outside.request(`/hooks/${webhook.slug}`, {
     method: 'POST', body: '{}', headers: { 'x-deft-webhook-signature': `sha256=${createHmac('sha256', hmac_key).update('{}').digest('hex')}` },
   });
-  assert.equal(fired.status, 202);
+  assert.equal(fired.status, 200);
+  assert.equal((await fired.json() as { accepted: boolean }).accepted, true);
   const lease = randomUUID();
   const job = await one<{ id: string; data: Record<string, unknown> }>(sql`UPDATE job_queue SET status = 'running', lock_token = ${lease}
     WHERE org_id = ${ws.orgId} AND name = 'employee-trigger' AND data->>'employee_id' = ${agent.id} RETURNING id, data`);
