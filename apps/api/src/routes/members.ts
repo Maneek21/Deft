@@ -48,6 +48,7 @@ import { userTwoStep } from '@deft/db/two-step';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
 import { lockRoomAccessChange } from '../lib/room-access-lock.js';
 import { closeStoppedAgentWorkInTx, finishStoppedAgentWork, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
+import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
 import { agentsWhoseOwnerLeft, endAgentsOfDepartedInTx, previewDepartureOfAgents } from '../lib/agent-ownership.js';
 import { accessLossInTx, applyAccessLossInTx, finishAccessLoss, type PendingAccessLoss } from '../lib/document-access-change.js';
 import { emitDocumentAccessChanged } from '../lib/document-access-events.js';
@@ -143,6 +144,8 @@ async function getCurrentMembership(orgId: string, userId: string) {
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
+type DepartureWork = { stopped: StoppedAgentWork; pausedEmployeeIds: string[] };
+
 /**
  * Everything that ends a person's access to the workspace: sessions, spaces,
  * teams, groups, task assignments, personal and API keys, connected apps,
@@ -155,11 +158,11 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  */
 async function endWorkspaceAccess(
   tx: Tx, orgId: string, memberId: string, revokedAt: Date, closedActions: string[] = [], documentLosses: PendingAccessLoss[] = [],
-  stoppedWork: StoppedAgentWork[] = [],
+  stoppedWork: DepartureWork[] = [],
 ): Promise<string[]> {
   // Lock their agents before closing requests and then proposals. The
   // access settings route takes the same locks in this order.
-  const pausedAccounts = await endAgentsOfDepartedInTx(tx, orgId, memberId, revokedAt);
+  const { pausedAccounts, pausedEmployeeIds } = await endAgentsOfDepartedInTx(tx, orgId, memberId, revokedAt);
   const sessions = await tx.select({ id: webSessions.id })
     .from(webSessions)
     .where(and(eq(webSessions.org_id, orgId), eq(webSessions.user_id, memberId), sql`${webSessions.revoked_at} IS NULL`))
@@ -236,7 +239,7 @@ async function endWorkspaceAccess(
           AND user_id = ${memberId}
       )
   `);
-  stoppedWork.push(await closeStoppedAgentWorkInTx(tx, { orgId, askerId: memberId }));
+  stoppedWork.push({ stopped: await closeStoppedAgentWorkInTx(tx, { orgId, askerId: memberId }), pausedEmployeeIds });
   // DFX2: every room went with the workspace; their pending assistant
   // actions from rooms close with a reason, committed with the removal.
   for (const id of await closeLostRoomActionsInTx(tx, { orgId, requesterId: memberId })) closedActions.push(id);
@@ -271,7 +274,7 @@ async function afterCommitStep(step: () => unknown): Promise<boolean> {
  */
 async function afterWorkspaceAccessEnded(
   orgId: string, memberId: string, sessionIds: string[], closedActions: string[], documentLosses: PendingAccessLoss[] = [],
-  handovers: DriveHandover[] = [], stoppedWork: StoppedAgentWork[] = [],
+  handovers: DriveHandover[] = [], stoppedWork: DepartureWork[] = [],
 ) {
   if (!(await afterCommitStep(() => finishDriveLosses(documentLosses)))) {
     console.error('[members] finishing document access after a removal failed');
@@ -286,7 +289,10 @@ async function afterWorkspaceAccessEnded(
   if (!(await afterCommitStep(() => finishLostRoomCancellations(orgId, closedActions)))) {
     console.error('[members] finishing closed room actions after a removal failed');
   }
-  for (const work of stoppedWork) await finishStoppedAgentWork(work);
+  for (const { stopped, pausedEmployeeIds } of stoppedWork) {
+    for (const id of pausedEmployeeIds) await refreshDeliveryLines(orgId, id);
+    await finishStoppedAgentWork(stopped);
+  }
   const huddlesEnded = await afterCommitStep(async () => {
     const [still] = await db.select({ is_active: orgMembers.is_active }).from(orgMembers)
       .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, memberId))).limit(1);
@@ -338,7 +344,7 @@ async function revokeMemberWorkspaceAccess(
     let reassigned: Reassigned = { replacement_user_id: replacementUserId, primary_open_tasks: 0, led_projects: 0, led_teams: 0 };
     const closedActions: string[] = [];
     const documentLosses: PendingAccessLoss[] = [];
-    const stoppedWork: StoppedAgentWork[] = [];
+    const stoppedWork: DepartureWork[] = [];
     const handovers: DriveHandover[] = [];
     let revokedSessionIds: string[];
     try {
@@ -1720,7 +1726,7 @@ memberRoutes.delete('/invites/:id', async (c) => {
       const revokedSessionIds: string[] = [];
       const closedActions: string[] = [];
       const documentLosses: PendingAccessLoss[] = [];
-      const stoppedWork: StoppedAgentWork[] = [];
+      const stoppedWork: DepartureWork[] = [];
       let deactivatedUserId: string | null = null;
       if (userId && locked) {
         const user = locked.account;
@@ -1880,9 +1886,9 @@ memberRoutes.patch('/:id', async (c) => {
         .set({ role: parsed.data.role })
         .where(eq(orgMembers.id, targetMembership.id));
       const becomingGuest = parsed.data.role === 'guest' && targetMembership.role !== 'guest';
-      const pausedAccounts = becomingGuest
+      const { pausedAccounts, pausedEmployeeIds } = becomingGuest
         ? await endAgentsOfDepartedInTx(tx, currentUser.org_id, memberId, new Date(), true)
-        : [];
+        : { pausedAccounts: [], pausedEmployeeIds: [] };
       // As on removal, lock agents before requests, then proposals. A guest
       // loses unjoined public rooms and open drives. An admin made a member
       // loses full access on open drives.
@@ -1894,7 +1900,7 @@ memberRoutes.patch('/:id', async (c) => {
         const change = { orgId: currentUser.org_id, userIds: [memberId, ...pausedAccounts] };
         documentLoss = { change, result: await applyAccessLossInTx(tx, change) };
       }
-      return { previousRole: targetMembership.role, role: parsed.data.role };
+      return { previousRole: targetMembership.role, role: parsed.data.role, pausedEmployeeIds };
     }), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
 
     if ('failure' in changed) {
@@ -1912,6 +1918,7 @@ memberRoutes.patch('/:id', async (c) => {
     if ('seatRefusal' in changed && changed.seatRefusal) {
       return seatRefused(c, changed.seatRefusal, callerRole);
     }
+    for (const id of changed.pausedEmployeeIds) await refreshDeliveryLines(currentUser.org_id, id);
     if (changed.role !== changed.previousRole) {
       await evictActiveHuddleParticipants({
         orgId: currentUser.org_id,

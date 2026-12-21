@@ -64,10 +64,10 @@ async function stopAgentsInTx(tx: AgentManagementTx, orgId: string, employeeIds:
 
 /**
  * Part of ending a person's access (`endWorkspaceAccess`, routes/members.ts),
- * in its transaction. Returns the accounts whose document access must be
- * rechecked after the requests and proposals have been locked.
+ * in its transaction. Recheck account access in the transaction and
+ * refresh the paused employees' waiting questions after commit.
  */
-export async function endAgentsOfDepartedInTx(tx: AgentManagementTx, orgId: string, memberId: string, at: Date, guest = false): Promise<string[]> {
+export async function endAgentsOfDepartedInTx(tx: AgentManagementTx, orgId: string, memberId: string, at: Date, guest = false) {
   const agents = await tx.select({ id: agentEmployees.id, user_id: agentEmployees.user_id }).from(agentEmployees)
     .where(and(agentsEndingWith(orgId, memberId), guest ? ne(agentEmployees.user_id, memberId) : undefined)).orderBy(agentEmployees.user_id, agentEmployees.id);
   // The locks `manageAgent` takes, in its order, so a key being made or an
@@ -89,20 +89,20 @@ export async function endAgentsOfDepartedInTx(tx: AgentManagementTx, orgId: stri
   // On removal all their API keys end. A guest loses only their agent keys.
   if (guest) await tx.update(apiKeys).set({ is_active: false, updated_at: at })
     .where(and(eq(apiKeys.org_id, orgId), eq(apiKeys.created_by, memberId), isNotNull(apiKeys.agent_employee_id), eq(apiKeys.is_active, true)));
-  await stopAgentsInTx(tx, orgId, agents.map((agent) => agent.id), at);
-  if (accounts.length === 0) return [];
+  const pausedEmployeeIds = agents.map(agent => agent.id);
+  await stopAgentsInTx(tx, orgId, pausedEmployeeIds, at);
+  if (accounts.length === 0) return { pausedAccounts: [], pausedEmployeeIds };
   // A shared account follows the employee it points at. Keep a surviving
   // clone's document access live even before the other agent is taken over.
   const siblings = await tx.select({ userId: agentEmployees.user_id, id: agentEmployees.id }).from(agentEmployees)
     .where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployees.user_id, accounts),
       eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false)))
     .orderBy(agentEmployees.created_at, agentEmployees.id);
-  const stopping = agents.map(agent => agent.id);
   for (const sibling of siblings) {
     await tx.update(users).set({ agent_employee_id: sibling.id })
-      .where(and(eq(users.id, sibling.userId), inArray(users.agent_employee_id, stopping)));
+      .where(and(eq(users.id, sibling.userId), inArray(users.agent_employee_id, pausedEmployeeIds)));
   }
-  return accounts.filter(id => !siblings.some(sibling => sibling.userId === id));
+  return { pausedAccounts: accounts.filter(id => !siblings.some(sibling => sibling.userId === id)), pausedEmployeeIds };
 }
 
 /**

@@ -3044,6 +3044,7 @@ agentEmployeeRoutes.post('/:id/take-over', async (c) => {
     if (!managed.value.taken) {
       return c.json({ error: 'Its owner is still in this workspace', code: 'OWNER_ACTIVE' }, 409);
     }
+    await refreshDeliveryLines(user.org_id, c.req.param('id'));
     await finishDriveLosses(managed.value.documentLosses);
     return c.json({ success: true, is_active: false, rooms_left: managed.value.roomsLeft });
   } catch (err) {

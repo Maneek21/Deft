@@ -187,6 +187,27 @@ test('a key made at the very moment its maker is removed does not outlive them',
   }
 });
 
+test('removing an owner or making them a guest refreshes a waiting question after the pause', async () => {
+  const { refreshDeliveryLine } = await import('../src/lib/agent-delivery-line.js');
+  for (const role of ['removed', 'guest']) {
+    const departing = await ws.person('Leaver');
+    const agent = await ws.agent('Jay', departing, { preset: 'workspace' });
+    const room = await ws.room('private', [agent.userId, maya]);
+    const question = await ws.say(room, maya);
+    const event = randomUUID();
+    await db.execute(sql`INSERT INTO agent_channel_events
+      (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, idempotency_key, status)
+      VALUES (${event}, ${ws.orgId}, ${agent.id}, 'message.created', 'message', ${question}, ${room}, ${maya}, ${event}, 'pending')`);
+    const state = async () => (await one<{ state: string }>(sql`
+      SELECT metadata->>'delivery_state' AS state FROM messages WHERE id = ${'agent-line:' + event} AND NOT is_deleted`)).state;
+    await refreshDeliveryLine(event);
+    assert.notEqual(await state(), 'paused');
+    if (role === 'guest') await ok(as(maya, 'PATCH', `/api/members/${departing}`, { role }));
+    else await ok(as(maya, 'DELETE', `/api/members/${departing}`, {}));
+    assert.equal(await state(), 'paused', role);
+  }
+});
+
 test('removal waits for the agent before locking a request or its proposal', async () => {
   const departing = await ws.person('Leaver');
   const agent = await ws.agent('Jay', departing, { preset: 'workspace' });
