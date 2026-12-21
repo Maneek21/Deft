@@ -3291,6 +3291,10 @@ test('room authority: revoked queued event cannot starve an authorized public ev
     const denied = await authorityEvent(roomId, messageId);
     await revokeAuthorityRoom(roomId);
     const allowed = await publishMessageEvent(crypto.randomUUID());
+    // Key rotation releases older claims in this shared queue. Put this pair
+    // first, revoked before public, so a limit of one tests the authority filter.
+    await db.update(agentChannelEvents).set({ created_at: new Date(0) }).where(eq(agentChannelEvents.id, denied.id));
+    await db.update(agentChannelEvents).set({ created_at: new Date(1_000) }).where(eq(agentChannelEvents.id, allowed.id));
     const response = await app.request(`/api/agent-channel/v1/events?limit=1&${channelCompatibilityQuery()}`, { headers: { authorization: `Bearer ${bearer}` } });
     const body = await response.json() as any;
     assert.equal(response.status, 200, JSON.stringify(body));
