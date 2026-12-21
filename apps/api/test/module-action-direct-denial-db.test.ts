@@ -345,6 +345,7 @@ before(async () => {
 
 after(async () => {
   if (client) {
+    await client.query('DELETE FROM notifications WHERE org_id = $1', [ORG_ID]);
     await client.query('DELETE FROM attention_items WHERE org_id = $1', [ORG_ID]);
     await client.query('DELETE FROM action_receipts WHERE org_id = $1', [ORG_ID]);
     await client.query('DELETE FROM module_mutation_receipts WHERE org_id = $1', [ORG_ID]);

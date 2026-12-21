@@ -1967,6 +1967,11 @@ agentChannelRoutes.post('/reply', async (c) => {
     }
     if (!charge.ok) {
       await releaseClaim();
+      if (chatReply && charge.code === 'DAILY_ACTION_LIMIT' && event.source_kind === 'message' && event.source_id) {
+        const asked = { orgId: principal.org_id, employeeId: principal.employee_id, spaceId: event.space_id!, messageId: event.source_id };
+        await import('../workers/handlers/agent-employee-message.js').then((handler) => handler.tellAskerOfDailyLimit(asked))
+          .catch(() => console.warn('[agent-channel] could not post the daily limit note'));
+      }
       return errorResponse(c, charge.status, charge.code, charge.message);
     }
   }
