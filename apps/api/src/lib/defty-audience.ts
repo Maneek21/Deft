@@ -35,14 +35,14 @@
 // - The readers are worked out once per turn. Someone who joins after the
 //   answer can read it, the same as a person's message quoting a record.
 import { and, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
-import { agentEmployees, tasks, projects, wikiPages } from '@deft/db/schema';
+import { agentEmployees, tasks, projects, teams, wikiPages } from '@deft/db/schema';
 import { db } from './db.js';
 import { DEFTY_EMAIL, isCanonicalDeftyEmployee } from './defty-identity.js';
-import { visibleTaskSql, type TaskVisibilityColumns } from './task-visibility.js';
+import { taskAliasColumns, visibleTaskSql, type TaskVisibilityColumns } from './task-visibility.js';
 import { visibleDocumentIdSql } from './document-access-sql.js';
 import { visibleProjectSql, type ProjectVisibilityColumns } from './project-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
-import { fullWorkspaceViewSql } from './people-visibility-sql.js';
+import { fullWorkspaceViewSql, sharedSpacePeopleSql } from './people-visibility-sql.js';
 
 export const SHARED_CONVERSATION_READ_UNAVAILABLE = 'SHARED_CONVERSATION_READ_UNAVAILABLE';
 /**
@@ -125,15 +125,25 @@ const textArray = (values: readonly string[]) => sql`${sql.param([...values])}::
 const READER = sql.raw('audience_reader.user_id');
 const PROJECT_TABLE_COLUMNS: ProjectVisibilityColumns = { id: projects.id, orgId: projects.org_id, leadId: projects.lead_id };
 
-/** The statement deftyConversationAudience runs. Exported for its test. */
-export function conversationReadersQuery(orgId: string, conversationId: string): SQL {
-  return sql`SELECT conv.id AS space_id, reader.user_id, reader_user.kind, reader_user.email, reader_member.role,
+type ReaderRow = {
+  user_id: string | null; kind: string | null; email: string | null; role: string | null;
+  project_scopes: unknown; active_employee: boolean | null;
+};
+/** What is read about each `reader.user_id` of a place `conv`, and the joins it needs. */
+const READER_FIELDS = sql.raw(`reader.user_id, reader_user.kind, reader_user.email, reader_member.role,
       (SELECT coalesce(json_agg(reader_employee.project_ids), '[]'::json) FROM agent_employees reader_employee
         WHERE reader_employee.user_id = reader.user_id AND reader_employee.org_id = conv.org_id
           AND reader_employee.is_active = true AND reader_employee.is_deleted = false) AS project_scopes,
       EXISTS (SELECT 1 FROM agent_employees reader_employee
         WHERE reader_employee.user_id = reader.user_id AND reader_employee.org_id = conv.org_id
-          AND reader_employee.is_active = true AND reader_employee.is_deleted = false) AS active_employee
+          AND reader_employee.is_active = true AND reader_employee.is_deleted = false) AS active_employee`);
+const READER_JOINS = sql.raw(`LEFT JOIN users reader_user ON reader_user.id = reader.user_id
+    LEFT JOIN org_members reader_member ON reader_member.org_id = conv.org_id
+      AND reader_member.user_id = reader.user_id AND reader_member.is_active = true`);
+
+/** The statement deftyConversationAudience runs. Exported for its test. */
+export function conversationReadersQuery(orgId: string, conversationId: string): SQL {
+  return sql`SELECT conv.id AS space_id, ${READER_FIELDS}
     FROM spaces conv
     LEFT JOIN LATERAL (
       SELECT conv_member.user_id FROM space_members conv_member WHERE conv_member.space_id = conv.id
@@ -151,9 +161,7 @@ export function conversationReadersQuery(orgId: string, conversationId: string):
           AND workspace_employee.org_id = conv.org_id
           AND workspace_employee.is_active = true AND workspace_employee.is_deleted = false
     ) reader ON true
-    LEFT JOIN users reader_user ON reader_user.id = reader.user_id
-    LEFT JOIN org_members reader_member ON reader_member.org_id = conv.org_id
-      AND reader_member.user_id = reader.user_id AND reader_member.is_active = true
+    ${READER_JOINS}
     WHERE conv.id = ${conversationId} AND conv.org_id = ${orgId}`;
 }
 
@@ -161,12 +169,36 @@ export function conversationReadersQuery(orgId: string, conversationId: string):
 export async function deftyConversationAudience(
   orgId: string, conversationId: string, askerId: string, executor: Executor = db,
 ): Promise<DeftyAudience> {
-  const rows = (await executor.execute(conversationReadersQuery(orgId, conversationId))).rows as Array<{
-    space_id: string; user_id: string | null; kind: string | null; email: string | null; role: string | null;
-    project_scopes: unknown; active_employee: boolean | null;
-  }>;
+  const rows = (await executor.execute(conversationReadersQuery(orgId, conversationId))).rows as unknown as ReaderRow[];
+  return audienceFromReaders(orgId, conversationId, askerId, rows);
+}
+
+/** The conversation id of an audience that is not one room's. It is no room's id, so no single room passes as "this one". */
+export const NOT_ONE_ROOM = '*';
+
+/** Who reads an answer given on the task `taskId`: everyone who can see the task (task-visibility.ts). */
+export async function taskAudience(orgId: string, taskId: string, askerId: string): Promise<DeftyAudience> {
+  const rows = (await db.execute(sql`SELECT ${READER_FIELDS}
+    FROM tasks conv
+    JOIN LATERAL (
+      SELECT task_member.user_id FROM org_members task_member WHERE task_member.org_id = conv.org_id AND task_member.is_active = true
+      UNION
+      SELECT task_employee.user_id FROM agent_employees task_employee WHERE task_employee.org_id = conv.org_id
+        AND task_employee.is_active = true AND task_employee.is_deleted = false
+    ) reader ON true
+    ${READER_JOINS}
+    WHERE conv.id = ${taskId} AND conv.org_id = ${orgId} AND conv.is_deleted = false
+      AND ${visibleTaskSql(sql.raw('reader.user_id'), taskAliasColumns('conv'))}
+      -- An employee limited to other projects does not see the task.
+      AND NOT EXISTS (SELECT 1 FROM agent_employees other_projects WHERE other_projects.user_id = reader.user_id AND other_projects.org_id = conv.org_id
+        AND other_projects.is_active = true AND other_projects.is_deleted = false
+        AND cardinality(other_projects.project_ids) > 0 AND NOT conv.project_id = ANY(other_projects.project_ids))`)).rows as unknown as ReaderRow[];
+  return audienceFromReaders(orgId, NOT_ONE_ROOM, askerId, rows);
+}
+
+function audienceFromReaders(orgId: string, conversationId: string, askerId: string, rows: readonly ReaderRow[]): DeftyAudience {
   if (rows.length === 0) {
-    // No conversation of this workspace: shared with nobody known, so nothing is shown.
+    // Nothing of this workspace: shared with nobody known, so nothing is shown.
     return { orgId, conversationId, askerId, shared: true, readerIds: [], narrowReaderIds: [], agentProjectScopes: [] };
   }
   // A person reads while an active member of the workspace. An agent reads
@@ -307,12 +339,38 @@ export function wikiPageVisibleToAudienceSql(audience: DeftyAudience | null | un
   return everyReader(held.readerIds, visibleWikiPageCondition(READER, held.orgId) ?? sql`false`);
 }
 
-/** True when every reader may read the workspace's legacy org-scope agent_memory (no guest reads it). */
-export function orgAgentMemoryVisibleToAudienceSql(audience: DeftyAudience | null | undefined): SQL {
+/** True when every reader sees the workspace as an owner, admin or member does (no guest reads). */
+export function fullWorkspaceViewForAudienceSql(audience: DeftyAudience | null | undefined): SQL {
   const held = sharedAudience(audience);
   if (!held) return sql`true`;
   if (held.readerIds.length === 0) return sql`false`;
   return everyReader(held.readerIds, fullWorkspaceViewSql(READER, sql`${held.orgId}`));
+}
+
+/** True when every reader may read the workspace's legacy org-scope agent_memory (no guest reads it). */
+export function orgAgentMemoryVisibleToAudienceSql(audience: DeftyAudience | null | undefined): SQL {
+  return fullWorkspaceViewForAudienceSql(audience);
+}
+
+/** True for a person every reader may see (people-visibility-sql.ts: a guest sees who shares a space with them). */
+export function personVisibleToAudienceSql(audience: DeftyAudience | null | undefined, personId: SQLWrapper): SQL {
+  const held = sharedAudience(audience);
+  if (!held) return sql`true`;
+  if (held.readerIds.length === 0) return sql`false`;
+  return everyReader(held.narrowReaderIds, sql`${personId} = ${READER} OR ${fullWorkspaceViewSql(READER, sql`${held.orgId}`)}
+    OR ${personId} IN (${sharedSpacePeopleSql({ orgId: held.orgId, userId: READER })})`);
+}
+
+/** True for a team every reader can see: an org-visible one, or one they lead, belong to or administer. */
+export function teamVisibleToAudienceSql(audience: DeftyAudience | null | undefined): SQL {
+  const held = sharedAudience(audience);
+  if (!held) return sql`true`;
+  if (held.readerIds.length === 0) return sql`false`;
+  return sql`(${teams.visibility} = 'org' OR ${everyReader(held.readerIds, sql`${teams.lead_user_id} = ${READER}
+    OR EXISTS (SELECT 1 FROM team_members audience_team_member
+      WHERE audience_team_member.team_id = ${teams.id} AND audience_team_member.user_id = ${READER})
+    OR EXISTS (SELECT 1 FROM org_members audience_team_admin WHERE audience_team_admin.org_id = ${held.orgId}
+      AND audience_team_admin.user_id = ${READER} AND audience_team_admin.is_active = true AND audience_team_admin.role IN ('owner', 'admin'))`)})`;
 }
 
 /** Whether every reader can read the room `spaceId`. */
@@ -331,6 +389,17 @@ export async function projectVisibleToAudience(audience: DeftyAudience | null | 
     WHERE ${projects.org_id} = ${held.orgId} AND ${projects.id} = ${projectId} AND ${projectVisibleToAudienceSql(held)}
     LIMIT 1`)).rows as Array<{ id: string }>;
   return rows.length > 0;
+}
+
+/** Which of the people `personIds` every reader may see. */
+export async function peopleVisibleToAudience(audience: DeftyAudience | null | undefined, personIds: readonly string[]): Promise<Set<string>> {
+  const ids = [...new Set(personIds)];
+  const held = sharedAudience(audience);
+  if (!held) return new Set(ids);
+  if (ids.length === 0) return new Set();
+  const rows = (await db.execute(sql`SELECT audience_person.id FROM unnest(${textArray(ids)}) audience_person(id)
+    WHERE ${personVisibleToAudienceSql(held, sql.raw('audience_person.id'))}`)).rows as Array<{ id: string }>;
+  return new Set(rows.map((row) => row.id));
 }
 
 /** Which of the wiki pages `pageIds` every reader can see. */

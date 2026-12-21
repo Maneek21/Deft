@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -21,17 +21,20 @@ async function run(options: Partial<PersonalCliRunnerOptions>, code = 'console.l
   let args: string[] = [];
   let cwd = '';
   let filesAtStart: string[] = [];
+  let mcpConfig: { mcpServers: { deft: { headers: Record<string, string> } } } | null = null;
   const spawnImpl = ((_command, started, spawnOptions) => {
     args = [...started];
     cwd = String(spawnOptions.cwd);
     filesAtStart = readdirSync(cwd);
+    const config = args[args.indexOf('--mcp-config') + 1];
+    mcpConfig = args.includes('--mcp-config') ? JSON.parse(readFileSync(config!, 'utf8')) : null;
     return spawn(process.execPath, ['-e', code], spawnOptions);
   }) as SpawnLike;
   const result = await createPersonalCliHandler({
     kind: 'claude-code', ownerUserId: 'owner', platform: 'linux', mcpUrl: 'https://deft.example.test/api/mcp/v1', mcpToken: 'deft_mcp_key', spawnImpl, ...options,
   })(event, { signal: new AbortController().signal, runtimeRequestKey: 'request', reportProgress: async () => {} });
   const after = (flag: string) => args.flatMap((arg, index) => (args[index - 1] === flag ? [arg] : []));
-  return { result, args, cwd, filesAtStart, after };
+  return { result, args, cwd, filesAtStart, after, mcpConfig };
 }
 
 test('without a folder, Claude Code starts in an empty one with only the Deft tools', async () => {
@@ -57,6 +60,13 @@ test('without a folder, Codex cannot run commands, read files or load what its o
   assert.ok(after('-c').includes("mcp_servers.deft.default_tools_approval_mode='approve'"), 'the Deft tools keep working');
   assert.deepEqual(filesAtStart, []);
   assert.ok(!existsSync(cwd));
+});
+
+test('each run tells Deft which request its calls are for', async () => {
+  const codex = await run({ kind: 'codex' });
+  assert.ok(codex.after('-c').includes(`mcp_servers.deft.http_headers.X-Deft-Channel-Event='${event.id}'`));
+  const claude = await run({});
+  assert.equal(claude.mcpConfig?.mcpServers.deft.headers['X-Deft-Channel-Event'], event.id);
 });
 
 test('the limits do not depend on the Deft tools being connected', async () => {

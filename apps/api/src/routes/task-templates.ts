@@ -20,6 +20,7 @@ import { emitOrgTaskEvent } from '../socket.js';
 import { ProjectDeletedError } from '../lib/deleted-project.js';
 import { reserveTaskNumberRange } from '../lib/task-numbering.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
+import { taskAddRefusal } from '../lib/resolve-project-target.js';
 
 export const taskTemplateRoutes = new Hono();
 
@@ -100,6 +101,8 @@ taskTemplateRoutes.post('/:id/apply-template', async (c) => {
     if (!project) {
       return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);
     }
+    const refusal = await taskAddRefusal(user.org_id, user.id, projectId);
+    if (refusal) return c.json(refusal, 403);
 
     // Fetch template from task_templates table (org-scoped).
     const [template] = await db

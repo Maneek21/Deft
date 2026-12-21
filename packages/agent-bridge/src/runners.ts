@@ -924,6 +924,8 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
       const args: string[] = [];
       const extraEnv: Record<string, string> = {};
       let codexOutputPath: string | null = null;
+      // Tells Deft which request this run's calls are for, so what it reads is held to the people who read this answer.
+      const requestId = /^[\w-]+$/.test(event.id) ? event.id : null;
 
       if (options.kind === 'claude-code') {
         args.push(
@@ -944,7 +946,7 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
               deft: {
                 type: 'http',
                 url: mcpUrl,
-                headers: { Authorization: `Bearer ${mcpToken}` },
+                headers: { Authorization: `Bearer ${mcpToken}`, ...(requestId ? { 'X-Deft-Channel-Event': requestId } : {}) },
               },
             },
           };
@@ -965,6 +967,7 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
             '-c', "mcp_servers.deft.bearer_token_env_var='DEFT_MCP_BEARER_TOKEN'",
             // Nobody can press Approve here. Deft applies the agent's own access and approvals.
             '-c', "mcp_servers.deft.default_tools_approval_mode='approve'",
+            ...(requestId ? ['-c', `mcp_servers.deft.http_headers.X-Deft-Channel-Event='${requestId}'`] : []),
           );
           extraEnv.DEFT_MCP_BEARER_TOKEN = mcpToken;
         }

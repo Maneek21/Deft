@@ -7,7 +7,7 @@ import { errorResult, textResult, type ToolContext } from './types.js';
 async function caller(ctx: ToolContext) {
   if (ctx.token_id && !ctx.scopes?.includes('read:workspace')) return null;
   const access = await loadEmployeeProjectAccess(ctx);
-  return access.resolved ? { orgId: ctx.org_id, userId: access.userId, employeeId: ctx.employee_id } : null;
+  return access.resolved ? { orgId: ctx.org_id, userId: access.userId, employeeId: ctx.employee_id, audience: ctx.room?.audience } : null;
 }
 export async function agentNativeMentionsSearch(args: unknown, ctx: ToolContext) {
   const parsed = NativeMentionSearchArgsSchema.safeParse(args);

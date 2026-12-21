@@ -3,6 +3,7 @@ import { labels, projects, taskAssignees, taskLabels, tasks, users } from '@deft
 import { db } from './db.js';
 import { calendarDayInZone, dueDaySql, overdueSql, resolveViewerTimezone } from './task-dates.js';
 import { visibleTaskCondition } from './task-visibility.js';
+import { taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { allowedNextStatuses, ENGINEERING_DEFAULTS } from './task-status-machine.js';
 
 const STATUSES = new Set(['backlog', 'todo', 'in_progress', 'in_review', 'done', 'cancelled']);
@@ -46,7 +47,7 @@ function orderExpression(field: string): SQL {
 
 export async function queryCompactTasks(
   input: CompactTaskQuery,
-  actor: { orgId: string; userId: string; projectIds?: string[] | null },
+  actor: { orgId: string; userId: string; projectIds?: string[] | null; /** Only tasks every one of these readers can see. */ audience?: DeftyAudience },
 ) {
   const statuses = [...new Set(input.statuses ?? [])];
   const priorities = [...new Set(input.priorities ?? [])];
@@ -64,6 +65,7 @@ export async function queryCompactTasks(
   ];
   const visibility = visibleTaskCondition(actor.userId);
   if (visibility) conditions.push(visibility);
+  if (actor.audience) conditions.push(taskVisibleToAudienceSql(actor.audience));
   const scopedProjectIds = [...new Set(actor.projectIds ?? [])];
   if (scopedProjectIds.length) conditions.push(inArray(tasks.project_id, scopedProjectIds));
   if (input.project_id) conditions.push(eq(tasks.project_id, input.project_id));

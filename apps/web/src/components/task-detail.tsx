@@ -283,6 +283,8 @@ type Props = {
   onClose: () => void;
   onUpdated: (task: Task) => void;
   onDuplicate?: (taskId: string) => void;
+  /** False when they may not add a task to this one's project: no copy and no subtask. */
+  canAddTasks?: boolean;
   onDelete?: (taskId: string) => void;
   onTaskNavigate?: (taskId: string) => void;
 };
@@ -905,7 +907,7 @@ function TaskWorkRecordHandoffSection({
   );
 }
 
-export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated, onDuplicate, onDelete, onTaskNavigate }: Props) {
+export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated, onDuplicate, canAddTasks = true, onDelete, onTaskNavigate }: Props) {
   const { user, org, sessionCacheScope } = useAuth();
   const mentionsEnabled = useNativeMentionsCapability();
   const router = useRouter();
@@ -1860,7 +1862,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
               width={176}
               ariaLabel="Task options"
               items={[
-                { label: 'Duplicate', icon: <Copy size={14} aria-hidden="true" />, onSelect: () => onDuplicate?.(taskId) },
+                ...(canAddTasks ? [{ label: 'Duplicate', icon: <Copy size={14} aria-hidden="true" />, onSelect: () => onDuplicate?.(taskId) }] : []),
                 {
                   label: 'Copy link',
                   icon: <Link2 size={14} aria-hidden="true" />,
@@ -2458,10 +2460,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                     </span>
                   )}
                 </h3>
-                <button type="button" onClick={() => setAddingSubtask(true)} className="deft-btn deft-btn-ghost deft-btn-sm">
+                {canAddTasks && <button type="button" onClick={() => setAddingSubtask(true)} className="deft-btn deft-btn-ghost deft-btn-sm">
                   <Plus size={14} aria-hidden="true" />
                   Add
-                </button>
+                </button>}
               </div>
 
               {/* Subtask progress bar */}

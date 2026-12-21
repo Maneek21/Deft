@@ -15,6 +15,7 @@ import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canChangeTaskAudience, canDeleteTask, taskAudienceChanged } from '../lib/task-permissions.js';
 import { taskAliasColumns, taskRestrictionMetadata, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
+import { taskAddRefusal } from '../lib/resolve-project-target.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../lib/saved-view-visibility.js';
 import { assignedToUserSql, liveProjectSql } from '../lib/my-tasks.js';
 import { calendarDayInZone, dueDaySql, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
@@ -1955,6 +1956,8 @@ async function createTaskForProject(
   if (!project) {
     throw Object.assign(new Error('Project not found'), { code: 'NOT_FOUND' });
   }
+  const refusal = await taskAddRefusal(orgId, userId, projectId);
+  if (refusal) throw new NativeCreateError(refusal.error, refusal.code, 403);
 
   const assigneeId = await validateAssignableAssigneeId(data.assignee_id, orgId, userId);
   if (data.assignee_id !== undefined && assigneeId === undefined) {
@@ -2828,6 +2831,9 @@ taskRoutes.post('/:id/duplicate', async (c) => {
     if (!original) {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
+
+    const refusal = await taskAddRefusal(user.org_id, user.id, original.project_id);
+    if (refusal) return c.json(refusal, 403);
 
     const taskNumber = await reserveNextTaskNumber({
       projectId: original.project_id,

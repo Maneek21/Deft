@@ -271,12 +271,15 @@ test('retrieval and Defty recall: no company pages from elsewhere and no org mem
   assert.ok(keysIn(memberHits).has('org-plain'), 'member retrieval');
   assert.ok(JSON.stringify(memberHits).includes(orgMemoryMarker), 'member retrieval reads org memory');
 
-  // An answer a guest will also read holds back org memory for the member who asked.
-  const shared = await ask(member, { readers: {
+  // An answer a guest will also read holds back org memory, and company pages and decisions from outside the
+  // guest's rooms, for the member who asked.
+  const shared = await ask(member, { space_id: guestRoom, readers: {
     orgId: org, conversationId: guestRoom, askerId: member, shared: true,
     readerIds: [guest, member].sort(), narrowReaderIds: [guest], agentProjectScopes: [],
   } });
   assert.ok(!JSON.stringify(shared).includes(orgMemoryMarker), 'shared answer reads no org memory');
+  assertOnly(keysIn(shared), guestSees, 'shared answer', ['org-from-room', 'org-in-room', 'decision-room']);
+  assert.ok(keysIn(await ask(member, { space_id: guestRoom })).has('org-plain'), 'the member alone in the room keeps company pages');
 
   for (const scope of ['org', undefined]) {
     const guestRecall = await executeToolCall('recall', scope ? { scope } : {}, org, guest);
@@ -295,6 +298,29 @@ test('mention access follows the same rule', async (t) => {
     assert.equal(await canOpen(guest, s.key), guestSees.has(s.key), `guest mention ${s.key}`);
   }
   assert.equal(await canOpen(member, 'org-plain'), true, 'member mention');
+});
+
+test('mention search: newer company pages a guest cannot open do not crowd out one they can', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { searchNativeMentions } = await import('../src/lib/native-mentions.js');
+  const word = `mentionfill${run}`;
+  const reachable = randomUUID();
+  await db.execute(sql`INSERT INTO wiki_pages (id, org_id, title, slug, content, type, scope, origin_space_id, created_via, updated_at)
+    VALUES (${reachable}, ${org}, ${`${word} from the room`}, ${`${word}-room`}, 'x', 'fact', 'org', ${guestRoom}, 'manual', NOW() - interval '1 day')`);
+  const hidden: string[] = [];
+  for (let i = 0; i < 9; i++) {
+    const id = randomUUID();
+    hidden.push(id);
+    await db.execute(sql`INSERT INTO wiki_pages (id, org_id, title, slug, content, type, scope, created_via, updated_at)
+      VALUES (${id}, ${org}, ${`${word} elsewhere ${i}`}, ${`${word}-elsewhere-${i}`}, 'x', 'fact', 'org', 'manual', NOW() + ${`${i} minutes`}::interval)`);
+  }
+  const ids = async (user: string) => (await searchNativeMentions({ orgId: org, userId: user }, word))
+    .filter((item) => item.ref.resource_type === 'wiki_page').map((item) => item.ref.resource_id);
+  const forGuest = await ids(guest);
+  assert.deepEqual(forGuest, [reachable], 'the guest finds the page from their room, and no other');
+  const forMember = await ids(member);
+  assert.equal(forMember.length, 8, 'a member gets the 8 newest');
+  assert.ok(forMember.every((id) => hidden.includes(id)), 'the newest are the pages from elsewhere');
 });
 
 test('leaving the room takes the company pages from it away', async (t) => {

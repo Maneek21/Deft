@@ -1156,22 +1156,19 @@ test('1g. approving Defty wiki_update updates page with version history and ops 
   assert.equal(result.status, 'approved', `expected approved: ${JSON.stringify(result)}`);
   // @ts-expect-error narrow
   assert.equal(result.result?.page_id, pageId);
+  // The page's origin is set only when it is made: the source message is a citation, never a new origin.
   // @ts-expect-error narrow
-  assert.deepEqual(result.result?.changed_fields, [
-    'content',
-    'summary',
-    'origin_space_id',
-    'origin_message_id',
-    'origin_user_id',
-  ]);
+  assert.deepEqual(result.result?.changed_fields, ['content', 'summary']);
 
   await withClient(async (c) => {
     const page = await c.query(
-      `SELECT content, summary, version, previous_content
+      `SELECT content, summary, version, previous_content, origin_space_id, origin_message_id, origin_user_id
        FROM wiki_pages
        WHERE id = $1`,
       [pageId],
     );
+    assert.deepEqual([page.rows[0].origin_space_id, page.rows[0].origin_message_id, page.rows[0].origin_user_id], [null, null, null],
+      'an update never fills an empty origin');
     assert.match(page.rows[0].content, /Monday QA check/);
     assert.equal(page.rows[0].summary, 'Chef sample boxes ship after Monday QA.');
     assert.equal(page.rows[0].version, 2);
@@ -1193,13 +1190,7 @@ test('1g. approving Defty wiki_update updates page with version history and ops 
       [pageId],
     );
     assert.equal(op.rows.length, 1, 'wiki update should have an ops log row');
-    assert.deepEqual(op.rows[0].details.changed_fields, [
-      'content',
-      'summary',
-      'origin_space_id',
-      'origin_message_id',
-      'origin_user_id',
-    ]);
+    assert.deepEqual(op.rows[0].details.changed_fields, ['content', 'summary']);
     assert.equal(op.rows[0].performed_by, DEFTY_USER_ID);
 
     const citation = await c.query(

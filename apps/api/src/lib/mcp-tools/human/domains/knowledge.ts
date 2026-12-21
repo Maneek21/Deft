@@ -594,9 +594,13 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
             scope: scope as any,
             space_id: scope === 'space' ? spaceId : null,
             user_id: scope === 'user' ? ctx.user_id : null,
-            origin_space_id: sourceMessage?.space_id ?? existing.origin_space_id ?? null,
-            origin_message_id: sourceMessage?.id ?? existing.origin_message_id ?? null,
-            origin_user_id: sourceMessage?.user_id ?? existing.origin_user_id ?? null,
+            // Where a page came from is set once, when it is made. A later
+            // citation (wiki_citations below) never moves it: a company page's
+            // origin room decides which guests read it, so citing a message
+            // from a guest's room must not open an existing page to them.
+            origin_space_id: existing.origin_space_id ?? null,
+            origin_message_id: existing.origin_message_id ?? null,
+            origin_user_id: existing.origin_user_id ?? null,
             created_via: existing.created_via ?? 'human_mcp_upsert',
             previous_content: String(existing.content ?? ''),
             metadata: { ...(existing.metadata ?? {}), ...nowMetadata } as any,

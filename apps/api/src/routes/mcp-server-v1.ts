@@ -49,7 +49,8 @@ import {
   toolSchemas,
   type ToolHandler,
 } from '../lib/mcp-tools/index.js';
-import type { ToolContext, ToolResult } from '../lib/mcp-tools/types.js';
+import { errorResult, type ToolContext, type ToolResult } from '../lib/mcp-tools/types.js';
+import { loadRoomReads, REQUEST_HEADER, roomLookupRefusal } from '../lib/mcp-tools/room-reads.js';
 import { discoverPersonalInstalledTools, executePersonalInstalledTool } from '../lib/mcp-tools/installed-apps.js';
 import {
   HUMAN_TOOLS,
@@ -692,7 +693,15 @@ async function dispatchTool(
         return result;
       }
     }
-    const result = clientSafeToolResult(await handler(args, ctx), toolName);
+    // While the agent works on a request, what it reads is held to everyone
+    // who reads the answer (lib/mcp-tools/room-reads.ts).
+    const room = await loadRoomReads(ctx);
+    const refusal = READ_ONLY_TOOLS[canonicalToolName] ? roomLookupRefusal(canonicalToolName, room) : null;
+    if (refusal) {
+      await auditMcpCall({ ctx, toolName, success: false, error: refusal, metadata: { ...auditMetadata, room_readers_refused: true } });
+      return errorResult(refusal);
+    }
+    const result = clientSafeToolResult(await handler(args, { ...ctx, room }), toolName);
     const success = !result.isError;
     let resultAuditMetadata: Record<string, unknown> = {};
     if (success && canonicalToolName === 'memory_write') {
@@ -1057,6 +1066,7 @@ mcpServerV1Routes.post('/', async (c) => {
         trust_level: employee.trust_level,
         token_id: resolved.token_id,
         scopes: resolved.scopes ?? [],
+        named_event_id: c.req.header(REQUEST_HEADER),
         ...(runtimeCorrelation ?? {}),
       };
       const knownTool = Boolean(ALL_TOOLS[canonicalToolName]);
@@ -1317,6 +1327,7 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
     trust_level: employee.trust_level,
     token_id: resolved.token_id,
     scopes: resolved.scopes ?? [],
+    named_event_id: c.req.header(REQUEST_HEADER),
     ...(runtimeCorrelation ?? {}),
   };
 

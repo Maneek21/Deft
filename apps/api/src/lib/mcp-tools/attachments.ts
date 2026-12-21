@@ -20,6 +20,7 @@ import {
 } from '../attachment-manifests.js';
 import { answerImageAttachmentQuestion } from '../attachment-vision.js';
 import { visibleTaskCondition } from '../task-visibility.js';
+import { roomReadableByAudience, taskVisibleToAudienceSql } from '../defty-audience.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
 import {
   employeeProjectAccessAllows,
@@ -52,7 +53,8 @@ async function canReadMessage(messageId: string, ctx: ToolContext): Promise<bool
       eq(messages.is_deleted, false),
     ))
     .limit(1);
-  return Boolean(message && await employeeCanAccessSpace(ctx.employee_id, ctx.org_id, message.space_id));
+  return Boolean(message && await employeeCanAccessSpace(ctx.employee_id, ctx.org_id, message.space_id)
+    && await roomReadableByAudience(ctx.room?.audience, message.space_id));
 }
 
 async function canReadTask(taskId: string, ctx: ToolContext): Promise<boolean> {
@@ -70,6 +72,7 @@ async function canReadTask(taskId: string, ctx: ToolContext): Promise<boolean> {
       eq(tasks.is_deleted, false),
       eq(projects.is_deleted, false),
       visibleTaskCondition(access.userId),
+      taskVisibleToAudienceSql(ctx.room?.audience),
     ))
     .limit(1);
   return Boolean(task && employeeProjectAccessAllows(access, task.project_id));

@@ -350,13 +350,18 @@ test('native task, comment and Knowledge tags hide a sender the guest cannot see
   const content = `Over to ${tag(galeId)}`;
   await describe(f.ownerId, taskId, content);
   const comment = await commentAs(f.ownerId, taskId, content);
+  // A guest reads a company page only when it came out of one of their rooms: this one came out of the guest room
+  // (as Save to Knowledge from that chat records it). The other came out of no room the guest is in.
   const page = await send(f.ownerId, 'POST', '/api/wiki', { title: `Handover ${randomUUID()}`, type: 'procedure', content });
+  await db.update(wikiPages).set({ origin_space_id: guestRoomId }).where(eq(wikiPages.id, page.id));
+  const unrelated = await send(f.ownerId, 'POST', '/api/wiki', { title: `Handover elsewhere ${randomUUID()}`, type: 'procedure', content });
   await settle();
   for (const id of [taskId, comment.id, page.id]) {
     const titles = await toldAbout(id, galeId);
     assert.equal(titles.length, 1, id);
     assert.match(titles[0]!, /^A collaborator mentioned you in /);
   }
+  assert.deepEqual(await toldAbout(unrelated.id, galeId), [], 'a company page from outside the guest\'s rooms tells the guest nothing');
 });
 
 test("a task notice names its sender only to someone who can see them", { skip }, async () => {

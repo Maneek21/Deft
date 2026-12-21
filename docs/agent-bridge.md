@@ -96,6 +96,24 @@ This was tested with Claude Code 2.1.346 and Codex 0.177.4. An older version tha
 lacks one of these limits is not started without it: the answer in Deft says that
 the program is too old.
 
+## What it can read in Deft
+
+An answer is read by everyone who can read the place it is written in. So while
+the agent works on a request, Deft shows it only what all of those people can
+see: in a room with a guest, nothing from private rooms, no projects the guest is
+not part of, and no email addresses. A few lookups that can't be limited that way
+are refused there, with a note to ask in a direct message. For a task, it is
+everyone who can see the task.
+
+In your own direct message with the agent it uses everything you both can see.
+When it works on two requests at once and does not say which one a lookup is for,
+both limits apply.
+
+This limits what Deft hands out, not what the agent says. An agent can repeat
+something it learned earlier in another conversation, from your files, or from
+you, and Deft can't stop that. Don't add an agent to a room if it has been told
+things that room must not know.
+
 ## Automation: environment variables
 
 Set these instead of using a setup code, for example in a service. When either

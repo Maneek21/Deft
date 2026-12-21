@@ -44,6 +44,7 @@ import {
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { citedMessageRefusal, employeeCanReadCitedMessage } from './cited-message.js';
+import { workForRoomSql } from './room-reads.js';
 import { normalizeMcpApprovalAction } from '../mcp-approval-actions.js';
 import { citedWikiSourceRefusal, wikiCreateProposalTarget, wikiTargetUnavailableResult, wikiUpdateProposalTarget } from './wiki-create.js';
 import { projectForNewTask } from './writes.js';
@@ -580,6 +581,7 @@ export async function pollPendingWork(
     // A step of a plan whose creator lost one of its rooms is not
     // offered (DFX3), as a person no longer sees it.
     actionPlanRoomsReadableSql(),
+    workForRoomSql(ctx),
   );
 
   const leaseExclusionConditions = [

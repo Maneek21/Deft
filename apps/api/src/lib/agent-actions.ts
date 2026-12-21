@@ -110,6 +110,7 @@ import { getActiveOrgMembership, requireActiveOrgMembership } from './org-member
 import { generateReceipt } from './receipts.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { visibleProjectSql } from './project-visibility.js';
+import { taskAddRefusal } from './resolve-project-target.js';
 import { escapeSearchLike } from './search-like.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { resolveReadableRoom } from './retrieve-context.js';
@@ -2054,6 +2055,8 @@ export async function executeAction(
           .where(and(eq(projects.org_id, orgId), eq(projects.id, params.resolved_project_id.trim()), visibleProjectSql(userId)))
           .limit(1);
         if (!project) return { success: false, result: null, error: 'Project not found' };
+        const refusal = recovered ? null : await taskAddRefusal(orgId, userId, project.id);
+        if (refusal) return { success: false, result: null, error: refusal.error };
 
         if (project.is_archived || project.is_deleted) {
           recovered ??= await loadCommittedTaskBundleRows(db, orgId, actionId);

@@ -101,6 +101,8 @@ type Project = {
   task_counter: number;
   total_tasks: number;
   done_tasks: number;
+  /** False where a guest sees the project only through a task (the API refuses a new one). */
+  can_add_tasks?: boolean;
 };
 
 type TaskPatch = Partial<Pick<Task, 'title' | 'status' | 'priority' | 'assignee_id' | 'due_date' | 'start_date' | 'estimation' | 'sort_order'>> & {
@@ -1125,6 +1127,8 @@ export default function TasksPage() {
   const note = noProject ? '' : taskLoad === 'error' ? 'Tasks could not load'
     : taskLoad === 'loading' ? 'Loading tasks'
       : `${taskCountNote(filteredTasks, total)}${filtered ? ', filtered' : ''}`;
+  const canAddTo = (project: Project | null | undefined) => project?.can_add_tasks !== false;
+  const canAddTasks = canAddTo(selectedProject);
   const openQuickCreate = () => {
     setQuickCreateStatus(undefined);
     setQuickCreateDueDate(undefined);
@@ -1197,7 +1201,7 @@ export default function TasksPage() {
 
           {!isMyTasksView && (
             <div className="flex flex-shrink-0 items-center gap-2 pt-0.5">
-              {selectedProject && (resolvedConfig?.task_templates?.length ?? 0) > 0 && (
+              {selectedProject && canAddTasks && (resolvedConfig?.task_templates?.length ?? 0) > 0 && (
                 <>
                   <button ref={templatesButtonRef} type="button" aria-haspopup="menu" aria-expanded={templatesDropdownOpen} onClick={() => setTemplatesDropdownOpen((open) => !open)} className="deft-btn deft-btn-secondary max-md:hidden">
                     Templates
@@ -1222,11 +1226,11 @@ export default function TasksPage() {
                   />
                 </>
               )}
-              <button type="button" disabled={noProject} onClick={() => setPasteCreateOpen(true)} className="deft-btn deft-btn-secondary max-md:hidden">Paste tasks</button>
-              <button type="button" disabled={noProject} onClick={openQuickCreate} className="deft-btn deft-btn-primary">
+              {canAddTasks && <button type="button" disabled={noProject} onClick={() => setPasteCreateOpen(true)} className="deft-btn deft-btn-secondary max-md:hidden">Paste tasks</button>}
+              {canAddTasks && <button type="button" disabled={noProject} onClick={openQuickCreate} className="deft-btn deft-btn-primary">
                 <Plus size={15} aria-hidden="true" />
                 New task
-              </button>
+              </button>}
             </div>
           )}
         </header>
@@ -1366,7 +1370,7 @@ export default function TasksPage() {
                       onTaskClick={handleTaskClick}
                       onMove={handleTaskPatch}
                       selectedTaskId={selectedTask?.id || null}
-                      onDuplicate={handleDuplicate}
+                      onDuplicate={canAddTo(projects.find((project) => project.prefix === group.prefix)) ? handleDuplicate : undefined}
                       onDelete={handleDeleteTask}
                       selectionMode={selectionMode}
                       selectedTaskIds={selectedTaskIds}
@@ -1402,9 +1406,9 @@ export default function TasksPage() {
                 projectPrefix={selectedProject?.prefix || ''}
                 onTaskClick={handleTaskClick}
                 onMove={handleTaskPatch}
-                onColumnAdd={handleColumnAdd}
+                onColumnAdd={canAddTasks ? handleColumnAdd : undefined}
                 selectedTaskId={selectedTask?.id || null}
-                onDuplicate={handleDuplicate}
+                onDuplicate={canAddTasks ? handleDuplicate : undefined}
                 onDelete={handleDeleteTask}
                 selectionMode={selectionMode}
                 selectedTaskIds={selectedTaskIds}
@@ -1430,7 +1434,7 @@ export default function TasksPage() {
                 priorityVocab={resolvedConfig?.priority_vocab}
                 viewConfig={currentViewConfig}
                 onViewConfigChange={setLayoutConfig}
-                onInlineCreate={handleInlineCreate}
+                onInlineCreate={canAddTasks ? handleInlineCreate : undefined}
                 pagination={tablePage.serverBacked ? {
                   page: tablePage.previousCursors.length + 1,
                   total: tablePage.total,
@@ -1449,11 +1453,11 @@ export default function TasksPage() {
                 projectPrefix={selectedProject?.prefix || ''}
                 hidePrefixIds={resolvedConfig?.hide_prefix_ids}
                 onTaskClick={handleTaskClick}
-                onAddOnDate={(iso) => {
+                onAddOnDate={canAddTasks ? (iso) => {
                   setQuickCreateStatus(undefined);
                   setQuickCreateDueDate(iso);
                   setQuickCreateOpen(true);
-                }}
+                } : undefined}
                 onTaskReschedule={(taskId, dueDate) => handleTaskPatch(taskId, { due_date: dueDate })}
               />
             ) : (
@@ -1486,6 +1490,7 @@ export default function TasksPage() {
           onClose={closeTaskDetail}
           onUpdated={handleTaskUpdated}
           onDuplicate={handleDuplicate}
+          canAddTasks={canAddTo(projects.find((project) => project.id === selectedTask.project_id))}
           onDelete={handleDeleteTask}
           onTaskNavigate={async (navTaskId: string) => {
             // Navigate to another task in the detail panel (subtask, parent, dependency)
@@ -1502,7 +1507,7 @@ export default function TasksPage() {
       )}
 
       {/* Quick create modal */}
-      {quickCreateOpen && selectedProject && !isMyTasksView && (
+      {quickCreateOpen && selectedProject && canAddTasks && !isMyTasksView && (
         <TaskQuickCreate
           projectId={selectedProject.id}
           defaultStatus={quickCreateStatus}
