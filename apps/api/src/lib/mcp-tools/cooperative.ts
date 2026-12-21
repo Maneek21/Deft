@@ -272,6 +272,7 @@ export async function recordProgress(args: ProgressArgs, ctx: ToolContext): Prom
       } as const;
     }
 
+    if (ctx.replayOnly) return { error: ctx.replayOnly } as const;
     const [log] = await tx.insert(agentCooperativeLog).values({
       org_id: ctx.org_id,
       employee_id: ctx.employee_id,
@@ -308,7 +309,7 @@ export async function recordProgress(args: ProgressArgs, ctx: ToolContext): Prom
   });
 
   if ('error' in recorded && typeof recorded.error === 'string') return errorResult(recorded.error);
-  if (recorded.assistance_draft) {
+  if (!ctx.replayOnly && recorded.assistance_draft) {
     try {
       await upsertAttentionItem(recorded.assistance_draft);
     } catch (error) {
@@ -369,6 +370,7 @@ async function appendLog(
   if (idempotencyKey.length > 300) {
     return errorResult('idempotency_key must be at most 300 characters');
   }
+  if (!idempotencyKey && ctx.replayOnly) return errorResult(ctx.replayOnly);
   if (!idempotencyKey) {
     const [row] = await db
       .insert(agentCooperativeLog)
@@ -408,6 +410,7 @@ async function appendLog(
       sql`${agentCooperativeLog.metadata}->>'idempotency_digest' = ${digest}`,
     )).limit(1);
     if (existing) return { ...existing, replayed: true };
+    if (ctx.replayOnly) return null;
 
     const [row] = await tx.insert(agentCooperativeLog).values({
       org_id: ctx.org_id,
@@ -419,6 +422,7 @@ async function appendLog(
     }).returning({ id: agentCooperativeLog.id, created_at: agentCooperativeLog.created_at });
     return { ...row!, replayed: false };
   });
+  if (!recorded) return errorResult(ctx.replayOnly!);
   return textResult({
     ok: true,
     id: recorded.id,

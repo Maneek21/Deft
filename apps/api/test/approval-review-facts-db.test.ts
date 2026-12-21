@@ -205,6 +205,8 @@ test('a decision outside Deft says who may confirm it: an owner, an admin, or th
 test('a stopped agent’s external decision and record nomination both stay pending', skip, async () => {
   const { approveAction } = await import('../src/lib/agent-approval-resolver.js');
   const { createExternalDecisionProposal } = await import('../src/lib/external-decisions.js');
+  const enabled = process.env.DEFT_EXTERNAL_DECISION_CARDS;
+  process.env.DEFT_EXTERNAL_DECISION_CARDS = 'true';
   const created = await createExternalDecisionProposal({
     orgId, employeeId: helper, employeeSlug: 'helper',
     proposal: {
@@ -212,6 +214,8 @@ test('a stopped agent’s external decision and record nomination both stay pend
       target_ref: 'event-1', pin_target_ref_only: true, expires_at: new Date(Date.now() + 3_600_000).toISOString(),
     },
   });
+  if (enabled === undefined) delete process.env.DEFT_EXTERNAL_DECISION_CARDS;
+  else process.env.DEFT_EXTERNAL_DECISION_CARDS = enabled;
   assert.ok(created.ok, JSON.stringify(created));
   const nomination = await action('app_record_mirror_nominate', {}, { employee: helper, source: 'app_record_mirror', user: admin });
   await q("UPDATE agent_employees SET unhealthy=true, unhealthy_reason='Paused for review' WHERE id=$1", [helper]);

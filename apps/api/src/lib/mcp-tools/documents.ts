@@ -167,7 +167,7 @@ async function editAnswer(orgId: string, outcome: DocumentEditOutcome): Promise<
   if (outcome.failed) return failure(outcome.reply);
   const actionId = outcome.pending?.existingActionId;
   if (outcome.pending && !actionId) return failure({ error: 'The edit could not be queued', code: 'EDIT_FAILED' });
-  if (actionId) await surfaceSuggestion(orgId, actionId);
+  if (actionId && outcome.reply.reason !== 'already_suggested') await surfaceSuggestion(orgId, actionId);
   return textResult({ ...outcome.reply, ...(actionId ? { action_id: actionId } : {}) });
 }
 
@@ -491,6 +491,7 @@ export async function employeeDocumentCreate(args: unknown, ctx: ToolContext): P
     )).limit(1);
     if (prior) return createReplay(prior);
   }
+  if (ctx.replayOnly) return errorResult(ctx.replayOnly);
   const outcome = await executeActionDirect(CREATE_DOCUMENT_ACTION, params, ctx.org_id, actor.userId, null, 'quick', {
     agentEmployeeId: ctx.employee_id, source: 'mcp', ...(requestKey ? { runtimeRequestKey: requestKey } : {}),
     ...(actor.unhealthy ? { forceApproval: true } : {}),
@@ -522,6 +523,7 @@ export async function employeeDocumentComment(args: unknown, ctx: ToolContext): 
   if (!key) return failure({ error: INVALID_COMMENT_COPY, code: 'VALIDATION_ERROR' });
   const prior = await employeeCommentReplay(ctx.org_id, key);
   if (prior) return prior;
+  if (ctx.replayOnly) return errorResult(ctx.replayOnly);
   let outcome: Awaited<ReturnType<typeof executeActionDirect>>;
   try {
     outcome = await executeActionDirect(COMMENT_ON_DOCUMENT_ACTION, params, ctx.org_id, actor.userId, null, 'quick', {
@@ -665,6 +667,7 @@ export async function employeeDocumentEdit(args: unknown, ctx: ToolContext): Pro
     workItem: { id: item.id, messageId: item.messageId, channelEventId: item.channelEventId },
     stillAuthorized: workItemStillAuthorizes(ctx, item),
   });
+  path.replayOnly = ctx.replayOnly;
   // M8 consult O-F2: an optional idempotency_key names the request too, so the same operations asked for
   // again under one work item (X, Y, then X) are a new edit. Without one, a request is the work item, the
   // document and the operations (that repeat then replays: a nit, bounded by the work item's 24 hours).
@@ -694,6 +697,7 @@ export async function employeeSheetWriteCells(args: unknown, ctx: ToolContext): 
     workItem: { id: item.id, messageId: item.messageId, channelEventId: item.channelEventId },
     stillAuthorized: workItemStillAuthorizes(ctx, item),
   });
+  path.replayOnly = ctx.replayOnly;
   const idempotencyKey = idempotencyKeyOf(args);
   const key = mcpSheetEditRequestKey(ctx.org_id, ['employee', ctx.employee_id, item.id, ...(idempotencyKey ? [`key:${idempotencyKey}`] : [])], args);
   if (!key) return invalidSheetEdit();

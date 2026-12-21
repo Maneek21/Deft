@@ -18,6 +18,7 @@ import {
   spaces,
   tasks,
   wikiPages,
+  wikiMemorySyncs,
 } from '@deft/db/schema';
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
@@ -634,6 +635,17 @@ export async function memoryWrite(
   // scope promotion to org with approval.
   const digest = memoryDigest(args);
   const idempotencyKey = args.idempotency_key.trim();
+  if (ctx.replayOnly) {
+    // Reusing a sync key with different content would update the page.
+    const [page] = await db.select({ page_id: wikiPages.id, slug: wikiPages.slug, version: wikiPages.version })
+      .from(wikiMemorySyncs).innerJoin(wikiPages, and(
+        eq(wikiPages.id, wikiMemorySyncs.page_id), eq(wikiPages.org_id, ctx.org_id), eq(wikiPages.is_deleted, false),
+      )).where(and(
+        eq(wikiMemorySyncs.org_id, ctx.org_id), eq(wikiMemorySyncs.agent_employee_id, ctx.employee_id),
+        eq(wikiMemorySyncs.idempotency_key, idempotencyKey), eq(wikiMemorySyncs.content_digest, digest),
+      )).limit(1);
+    return page ? textResult({ ...page, content_digest: digest, replayed: true, updated: false }) : errorResult(ctx.replayOnly);
+  }
   const baseSlug = slugify(args.title);
   const suffix = idempotencyKey
     ? createHash('sha256').update(`${ctx.employee_id}:${idempotencyKey}`).digest('hex').slice(0, 8)

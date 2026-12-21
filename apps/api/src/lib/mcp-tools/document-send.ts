@@ -73,6 +73,7 @@ export async function documentSend(args: DocumentSendArgs, ctx: ToolContext): Pr
         return { ...existing, idempotent: true };
       }
 
+      if (ctx.replayOnly) return null;
       const [created] = await tx.insert(agentActions).values({
         org_id: ctx.org_id,
         user_id: employee.user_id,
@@ -97,7 +98,8 @@ export async function documentSend(args: DocumentSendArgs, ctx: ToolContext): Pr
       return { ...created, idempotent: false };
     });
 
-    await raiseApprovalAttention(ctx.org_id, queued.id);
+    if (!queued) return errorResult(ctx.replayOnly!);
+    if (!ctx.replayOnly) await raiseApprovalAttention(ctx.org_id, queued.id);
     return textResult({
       status: queued.approval_status,
       action_id: queued.id,

@@ -656,6 +656,8 @@ export type EditPath = {
   agentUserId: string | null;
   /** Lowers every trust read (an employee's credential, or Conservative when it is unhealthy). */
   trustCeiling: TrustLevel | null;
+  /** A stopped employee can only read a previous result. */
+  replayOnly?: string;
   /** A person's own call: their mode is read by personRequestOverrideOf. */
   personOwnCall: boolean;
   /** What the claim row is bound to: the work item's message and channel event, and its id (params.work_item_id). */
@@ -846,6 +848,16 @@ export async function runSheetEditCall(i: Parameters<typeof runDocumentEditCall>
   return decideAndRunEdit(call, key, await claimEditRequest(call, key));
 }
 
+async function runMcpEdit(call: EditCall, key: string): Promise<DocumentEditOutcome> {
+  const path = pathOf(call);
+  if (path.replayOnly) {
+    const prior = await priorDocumentEdit(call.orgId, path.agentEmployeeId, key, db, path.source);
+    if (prior && !takeable(prior) && !retakeable(prior)) return replayPriorEdit(call, prior);
+    return { reply: { landing: 'refuse', reason: 'stopped', error: path.replayOnly }, failed: true };
+  }
+  return decideAndRunEdit(call, key, await claimEditRequest(call, key));
+}
+
 export async function runMcpSheetEditCall(i: {
   orgId: string; askerId: string; input: unknown; askerMessageText: string | null; key: string; path: EditPath;
   executeDirect: typeof ExecuteActionDirectFn; executeExisting: typeof ExecuteActionFn;
@@ -855,7 +867,7 @@ export async function runMcpSheetEditCall(i: {
     input: i.input, askerMessageText: i.askerMessageText, conversationId: null, toolUseId: `mcp:${randomUUID()}`,
     executeDirect: i.executeDirect, executeExisting: i.executeExisting, path: i.path, sheetMode: true,
   };
-  return decideAndRunEdit(call, i.key, await claimEditRequest(call, i.key));
+  return runMcpEdit(call, i.key);
 }
 
 /**
@@ -877,7 +889,7 @@ export async function runMcpDocumentEditCall(i: {
     input: i.input, askerMessageText: i.askerMessageText, conversationId: null, toolUseId: `mcp:${randomUUID()}`,
     executeDirect: i.executeDirect, executeExisting: i.executeExisting, path: i.path,
   };
-  return decideAndRunEdit(call, i.key, await claimEditRequest(call, i.key));
+  return runMcpEdit(call, i.key);
 }
 
 const cancelledEdit = (): DocumentEditOutcome => ({ reply: { ...EDIT_CANCELLED }, failed: true, executed: { actionId: null, success: false } });
