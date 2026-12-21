@@ -409,7 +409,7 @@ test('checking for work: check-ins and work everyone in the room can see come at
   }
 });
 
-test('an agent that fetches its own work keeps what it has claimed, from every room', options, async () => {
+test('unnamed concurrent claims include only work shared by both conversations', options, async () => {
   await fresh();
   const ids: string[] = [];
   for (const room of [guestRoom, ownerDm]) {
@@ -423,8 +423,13 @@ test('an agent that fetches its own work keeps what it has claimed, from every r
   }
   for (const time of ['first', 'second']) {
     const answer = JSON.parse((await call('fetch_unread')).text);
-    assert.deepEqual(answer.pending_actions.map((row: { id: string }) => row.id).sort(), [...ids].sort(), `the ${time} time`);
+    const expected = time === 'first' ? [...ids].sort() : [ids[0]];
+    assert.deepEqual(answer.pending_actions.map((row: { id: string }) => row.id).sort(), expected, `the ${time} time`);
     assert.ok(answer.pending_actions.every((row: { claim_token?: string }) => row.claim_token), 'each one claimed');
+  }
+  for (const tool of ['fetch_unread', 'poll_pending_work']) {
+    const result = await call(tool, {}, 'rpc', { 'X-Deft-Channel-Event': randomUUID() });
+    assert.ok(result.text.includes(ids[0]!) && !result.text.includes(ids[1]!), tool);
   }
   await assertGuestSafe('both in hand');
   const [row] = JSON.parse((await call('fetch_unread')).text).pending_actions;
@@ -778,4 +783,22 @@ test('wiki metadata cannot supply or replace an employee note origin', options, 
   const [stored] = (await db.execute(sql`SELECT metadata FROM wiki_pages WHERE id = ${page.id}`)).rows as any[];
   assert.deepEqual(stored.metadata.memory_origin, origin);
   assert.equal(stored.metadata.other, 'kept');
+});
+
+test('deleted tasks do not authorize waiting work', options, async () => {
+  await fresh();
+  const { loadRoomReads, workSourceVisibleSql } = await import('../src/lib/mcp-tools/room-reads.js');
+  await request({ room: guestRoom });
+  const room = await loadRoomReads({ org_id: orgId, employee_id: employeeId });
+  const id = randomUUID();
+  await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, action, params, approval_tier, approval_status)
+    VALUES (${id}, ${orgId}, ${agent}, ${employeeId}, 'task_assigned', ${JSON.stringify({ task_id: record.visible.task })}::jsonb, 'auto', 'pending')`);
+  const visible = async () => (await db.execute(sql`SELECT id FROM agent_actions WHERE id = ${id} AND ${workSourceVisibleSql({ room })}`)).rows.length;
+  assert.equal(await visible(), 1);
+  try {
+    await db.execute(sql`UPDATE tasks SET is_deleted = true WHERE id = ${record.visible.task}`);
+    assert.equal(await visible(), 0);
+  } finally {
+    await db.execute(sql`UPDATE tasks SET is_deleted = false WHERE id = ${record.visible.task}`);
+  }
 });

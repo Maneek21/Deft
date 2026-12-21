@@ -191,7 +191,7 @@ export async function loadRoomReads(ctx: Caller): Promise<RoomReads | undefined>
 
 /**
  * Which of the agent's waiting work it is offered while it works on a
- * request: what it has in hand already, work from a room, or on a task, every
+ * request: its single identified claim, work from a room or on a task every
  * reader can see, and its check-ins. The rest is not claimed and comes back
  * once the request is done.
  */
@@ -199,11 +199,11 @@ export function workForRoomSql(ctx: Pick<ToolContext, 'room'>): SQL {
   const audience = sharedAudience(ctx.room?.audience);
   if (!audience) return sql`true`;
   return sql`(${agentActions.action} = 'heartbeat_tick'
-    OR EXISTS (SELECT 1 FROM agent_channel_events own_work
+    OR ${ctx.room?.request ? sql`EXISTS (SELECT 1 FROM agent_channel_events own_work
       WHERE own_work.org_id = ${agentActions.org_id} AND own_work.agent_employee_id = ${agentActions.agent_employee_id} AND ${requestInHandSql('own_work')}
-        AND ${ctx.room?.request ? sql`own_work.id = ${ctx.room.request.id}` : sql`true`}
+        AND own_work.id = ${ctx.room.request.id}
         AND (own_work.id = ${agentActions.channel_event_id} OR own_work.payload->>'pending_action_id' = ${agentActions.id}
-          OR (own_work.source_kind = 'message' AND own_work.source_id = ${agentActions.message_id})))
+          OR (own_work.source_kind = 'message' AND own_work.source_id = ${agentActions.message_id})))` : sql`false`}
     OR ${workSourceVisibleSql(ctx)})`;
 }
 
@@ -212,7 +212,7 @@ export function workSourceVisibleSql(ctx: Pick<ToolContext, 'room'>): SQL {
   const audience = sharedAudience(ctx.room?.audience);
   if (!audience) return sql`true`;
   return sql`(EXISTS (SELECT 1 FROM messages work_message WHERE work_message.id = ${agentActions.message_id} AND work_message.org_id = ${agentActions.org_id}
-      AND ${roomReadableByAudienceSql(audience, sql.raw('work_message.space_id'), sql.raw('work_message.org_id'))})
+      AND NOT work_message.is_deleted AND ${roomReadableByAudienceSql(audience, sql.raw('work_message.space_id'), sql.raw('work_message.org_id'))})
     OR (${agentActions.message_id} IS NULL AND EXISTS (SELECT 1 FROM tasks work_task WHERE work_task.id = ${agentActions.params}->>'task_id' AND work_task.org_id = ${agentActions.org_id}
-      AND ${taskVisibleToAudienceSql(audience, taskAliasColumns('work_task'))})))`;
+      AND NOT work_task.is_deleted AND ${taskVisibleToAudienceSql(audience, taskAliasColumns('work_task'))})))`;
 }
