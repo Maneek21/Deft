@@ -13,6 +13,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { AlertCircle, Loader2, ShieldCheck } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { useChatContext } from '@/lib/chat-context';
 import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { accessModeOf, accessSaveBody, fetchChannelChoices, type AccessMode, type ChannelChoice } from '@/lib/agent-posting-only';
 import {
@@ -63,6 +64,7 @@ export default function EmployeeAccessPage() {
   const params = useParams();
   const router = useRouter();
   const { user } = useAuth();
+  const { refreshOrgMembers } = useChatContext();
   const employeeId = String(params?.id ?? '');
   const isAdmin = user?.role === 'owner' || user?.role === 'admin';
   const [employee, setEmployee] = useState<Employee | null>(null);
@@ -248,6 +250,7 @@ export default function EmployeeAccessPage() {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error ?? 'Could not save who can use this agent.');
       }
+      refreshOrgMembers?.();
       const body = (await res.json()) as {
         ok: true;
         access_profile: AgentAccessProfile;
@@ -292,6 +295,7 @@ export default function EmployeeAccessPage() {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error ?? `HTTP ${res.status}`);
       }
+      refreshOrgMembers?.();
       setSaved(true);
       await load();
     } catch (e) {

@@ -1,5 +1,6 @@
 import { and, eq, or, sql } from 'drizzle-orm';
 import { agentEmployees } from '@deft/db/schema';
+import { documents } from '@deft/db/documents';
 import { db } from './db.js';
 import { canonicalDeftyEmployeeCondition, isCanonicalDeftyEmployee } from './defty-identity.js';
 import { nextDailyCount, nextDailyCost, nextResetAt, tellAdminsOfDailyLimit } from './agent-daily-limit.js';
@@ -16,9 +17,9 @@ export interface ActiveAgentToolPolicy {
 }
 
 /** What a stopped agent, or a person approving its work, is told. */
-export function stoppedAgentMessage(reason: string | null | undefined, name = 'This agent'): string {
+export function stoppedAgentMessage(reason: string | null | undefined, name = 'This agent', ownerOnly = false): string {
   const why = reason?.trim().replace(/\.+$/, '');
-  return `${name} was stopped${why ? `: ${why}` : ''}. It can read but not change anything until an owner or admin restarts it.`;
+  return `${name} was stopped${why ? `: ${why}` : ''}. It can read but not change anything until ${ownerOnly ? 'the workspace owner' : 'an owner or admin'} restarts it.`;
 }
 
 /** Writes a stopped employee is refused whoever asks, Defty included. Every other write is refused to all but Defty. */
@@ -81,6 +82,39 @@ export function isAgentToolDisabled(
     const canonicalConfigured = aliases[configuredName] ?? canonicalMcpToolName(configuredName);
     return configuredName === toolName || canonicalConfigured === canonicalRequested;
   });
+}
+
+// Most MCP writes keep the tool's name. These are the exceptions, including
+// both kinds of edit stored as edit_document.
+const proposalTools = new Map([
+  ['external_decision', ['request_external_decision']],
+  ['create_document', ['document_create']],
+  ['comment_on_document', ['document_comment']],
+  ['edit_document', ['document_edit', 'sheet_write_cells']],
+]);
+
+export async function isAgentActionDisabled(
+  disabledTools: readonly string[] | null | undefined,
+  orgId: string,
+  action: string,
+  params: unknown,
+): Promise<boolean> {
+  if (isAgentToolDisabled(disabledTools, action)) return true;
+  if (!disabledTools?.length) return false;
+  const input = params && typeof params === 'object' ? params as Record<string, unknown> : {};
+  if (input.requested_by_agent && isAgentToolDisabled(disabledTools, 'request_human_approval')) return true;
+  const tools = proposalTools.get(action);
+  if (!tools) return false;
+  const disabled = tools.filter(name => isAgentToolDisabled(disabledTools, name));
+  if (!disabled.length) return false;
+  if (disabled.length === tools.length) return true;
+
+  // Only mixed edit permissions need a lookup. The proposal stores the
+  // document id, not the operations, and callers cannot choose its kind.
+  if (typeof input.document_id !== 'string') return true;
+  const [doc] = await db.select({ kind: documents.kind }).from(documents)
+    .where(and(eq(documents.org_id, orgId), eq(documents.id, input.document_id))).limit(1);
+  return !doc || disabled.includes(doc.kind === 'spreadsheet' ? 'sheet_write_cells' : 'document_edit');
 }
 
 export async function getActiveAgentToolPolicy(
@@ -174,7 +208,7 @@ export async function agentToolPolicyError(
   agentEmployeeId: string | null | undefined,
   toolName: string,
   /** `write`: the call changes something, so a stopped employee is refused it. */
-  options: { write?: boolean } = {},
+  options: { write?: boolean; params?: unknown } = {},
 ): Promise<string | null> {
   if (!agentEmployeeId) return null;
   const policy = await getActiveAgentToolPolicy(orgId, agentEmployeeId);
@@ -182,7 +216,9 @@ export async function agentToolPolicyError(
   if (policy.unhealthy && (HEALTH_GATED_TOOLS.has(canonicalMcpToolName(toolName)) || (options.write && !policy.isDefty))) {
     return stoppedAgentMessage(policy.unhealthyReason);
   }
-  if (isAgentToolDisabled(policy.disabledTools, toolName)) {
+  if (options.write
+    ? await isAgentActionDisabled(policy.disabledTools, orgId, toolName, options.params)
+    : isAgentToolDisabled(policy.disabledTools, toolName)) {
     return `Tool '${toolName}' is disabled for this agent employee`;
   }
   return null;

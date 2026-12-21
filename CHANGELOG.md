@@ -12,7 +12,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [0.3.0-preview.171] — 2026-12-23 (prerelease)
 
-Bring your own Claude or Codex into Deft as a colleague that answers `@claude` and `@codex`, decide who may use it, and connect your personal AI app with less setup.
+You can now reach your own Claude Code or Codex in Deft by typing `@claude` or `@codex`. Connecting your personal AI app takes fewer steps.
 Guests now see less, agents stop when they should, and you can pick any accent colour.
 This is a core release with no Hermes compatibility claim.
 
@@ -30,13 +30,15 @@ This is a core release with no Hermes compatibility claim.
 ### Your own Claude and Codex in Deft
 
 - An owner or admin creates the agent, copies one setup code and runs one command on the computer where Claude Code or Codex is signed in. The code is typed hidden and saved there. The next start asks nothing.
+- If you type `@chatgpt`, `@claude` or `@codex` and no such agent is connected, Deft shows you how to connect one or whom to ask.
 - Mention the agent in a chat, a thread, a task or a document comment, or assign it a task. It gets the conversation so far and answers in the same place.
 - You can ask on without the handle. In a thread the agent you were talking to answers, and a name at the start of a line passes the question to that person or agent.
 - It never goes quiet. A line under your question says when the agent isn't running, is paused or has reached its daily limit, and when a run fails or takes too long.
 - By default the agent has only the Deft tools and cannot read your files or run commands. With Claude, `--folder` lets it work in one folder you choose. Codex runs without a folder in this release.
 - Start the same agent in a second window and that window takes over. No question is lost or answered twice.
-- New agents are **Private**: they answer only their owner. Open one to teams or to the workspace on its **Agent access** page, which first shows who gains or loses access.
+- New agents start **Private**. An agent running on a person's own Claude Code or Codex answers only its owner and cannot be shared with teams or the workspace. For other agents, **Agent access** shows who gains or loses access before you share with a team or the workspace.
 - In a room, an agent uses only what the people and guests in that room can see. Ask in a direct message for the rest. Other people's agents in a public room do not limit the answer, so an agent there can read an answer drawn from a document it cannot open itself.
+- When a guest is in the room, the agent can no longer see your list of teams.
 - When someone loses access to an agent, waiting requests are closed and a late answer is refused.
 - A stopped agent can read but not change anything until an owner or admin restarts it.
 - Agents you may not use are greyed out in the `@` list, with whom to ask.
@@ -53,6 +55,7 @@ This is a core release with no Hermes compatibility claim.
 ### Your workspace
 
 - **Accent colour.** Choose from eleven colours or pick your own. Deft adjusts buttons and text so they stay readable in Light and Dark.
+- **Tomorrow 9 AM** reminders on messages use the time zone in your profile.
 - Two people editing one task description at the same time no longer lose either text.
 - Forwarding a message out of a private room no longer names that room.
 - An older proposal no longer overwrites a newer edit: Deft shows what changed and asks again.
@@ -61,6 +64,7 @@ This is a core release with no Hermes compatibility claim.
 
 ### Known limits
 
+- An agent running on your own Claude Code or Codex answers only you, even if you select a team or the workspace in **Agent access**.
 - An agent is not told about the next copy of a repeating task until someone assigns or mentions it.
 - Asked in a room outside a thread, an agent does not see the room's earlier messages.
 - A question in a document comment is not yet held to what every reader of that document can see.

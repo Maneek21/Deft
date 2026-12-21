@@ -15,7 +15,7 @@ if (!url || process.env.DATABASE_URL !== url || !/(test|ci|acceptance)/i.test(ne
   throw new Error('Use a disposable test database');
 }
 
-const orgId = randomUUID(), employeeId = randomUUID(), owner = randomUUID(), admin = randomUUID(), agent = randomUUID();
+const orgId = randomUUID(), employeeId = randomUUID(), owner = randomUUID(), admin = randomUUID(), member = randomUUID(), agent = randomUUID();
 const key = { org_id: orgId, agent_employee_id: employeeId };
 const employee = and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employeeId));
 const connection = and(eq(agentChannelConnections.org_id, orgId), eq(agentChannelConnections.agent_employee_id, employeeId));
@@ -29,12 +29,12 @@ const root = '/api/agent-employees';
 
 before(async () => {
   await db.insert(orgs).values({ id: orgId, name: 'Agent status', slug: `status-${orgId}` });
-  await db.insert(users).values([owner, admin, agent].map((id) => ({
+  await db.insert(users).values([owner, admin, member, agent].map((id) => ({
     id, email: `${id}@example.test`, name: id === owner ? 'Dana' : id === admin ? 'Lee' : 'Casey', is_agent: id === agent,
   })));
   await db.insert(orgMembers).values([
     { org_id: orgId, user_id: owner, role: 'owner' }, { org_id: orgId, user_id: admin, role: 'admin' },
-    { org_id: orgId, user_id: agent, role: 'member' },
+    { org_id: orgId, user_id: member, role: 'member' }, { org_id: orgId, user_id: agent, role: 'member' },
   ]);
   await db.insert(agentEmployees).values({
     id: employeeId, org_id: orgId, user_id: agent, name: 'Casey Rivera', slug: 'casey', runtime_kind: 'claude_code',
@@ -66,7 +66,7 @@ after(async () => {
   await db.delete(spaceMembers).where(eq(spaceMembers.space_id, room));
   await db.delete(spaces).where(eq(spaces.org_id, orgId));
   await db.delete(orgMembers).where(eq(orgMembers.org_id, orgId));
-  await db.delete(users).where(inArray(users.id, [owner, admin, agent]));
+  await db.delete(users).where(inArray(users.id, [owner, admin, member, agent]));
   await db.delete(orgs).where(eq(orgs.id, orgId));
   await closeDb();
 });
@@ -74,7 +74,7 @@ after(async () => {
 function appFor(id: string) {
   const app = new Hono();
   app.use('*', async (c, next) => {
-    c.set('user', { id, org_id: orgId, role: id === owner ? 'owner' : 'admin', email: `${id}@example.test` } as any);
+    c.set('user', { id, org_id: orgId, role: id === owner ? 'owner' : id === admin ? 'admin' : 'member', email: `${id}@example.test` } as any);
     await next();
   });
   app.route(root, agentEmployeeRoutes);
@@ -182,6 +182,52 @@ test('an agent shared with a team keeps the team label for outsiders', async () 
   const { row } = await check('restricted', admin, /Ask Dana for access/);
   assert.equal(row.program_access, 'team');
 });
+
+for (const runtime of ['claude_code', 'codex', 'hermes', 'custom_mcp', 'openclaw']) {
+  test(runtime + ' diagnostics follow the same access rule in chat, settings and personal apps', async () => {
+    const { humanAgentEmployeeGet, humanAgentEmployeeList } = await import('../src/lib/mcp-tools/human/domains/agents.js');
+    const ctx = { org_id: orgId, user_id: member, role: 'member' as const, scopes: ['read:workspace'] };
+    async function read() {
+      const app = appFor(member);
+      const [chat] = await (await app.request(root)).json();
+      const [stats] = await (await app.request(root + '?expand=stats')).json();
+      const detail = await (await app.request(root + '/' + employeeId)).json();
+      const [list] = JSON.parse((await humanAgentEmployeeList({}, ctx)).content[0]!.text);
+      const get = JSON.parse((await humanAgentEmployeeGet({ employee_id: employeeId }, ctx)).content[0]!.text);
+      return { chat, stats, detail, list, get };
+    }
+
+    await db.update(agentEmployees).set({
+      runtime_kind: runtime, unhealthy: true, unhealthy_reason: 'Stopped during a private task',
+      daily_action_count: 7, daily_cost_cents: 13, heartbeat_overrides: { access_policy: { preset: 'private' } },
+    }).where(employee);
+    const restricted = await read();
+    for (const [surface, row] of Object.entries(restricted)) {
+      assert.equal(row.id, employeeId);
+      for (const field of ['canUse', 'unhealthy', 'unhealthy_reason', 'certification_status', 'last_mcp_call_at',
+        'last_work_outcome_at', 'last_heartbeat_at', 'trust_level', 'last_verified_at', 'max_daily_actions',
+        'daily_action_count', 'daily_action_reset_at', 'daily_cost_cents', 'daily_budget_cents',
+        'recent_turn_count_24h', 'last_turn_at', 'avg_latency_ms_24h', 'channel_status', 'channel_has_error']) {
+        assert.ok(!(field in row), surface + ' exposed ' + field);
+      }
+    }
+    for (const manager of [owner, admin]) {
+      const detail = await (await appFor(manager).request(root + '/' + employeeId)).json();
+      assert.equal(detail.daily_action_count, 7);
+    }
+    await db.update(agentEmployees).set({
+      heartbeat_overrides: { access_policy: { preset: 'private', allowed_user_ids: [member] } },
+    }).where(employee);
+    const allowed = await read();
+    for (const row of Object.values(allowed)) {
+      assert.equal(row.unhealthy_reason, 'Stopped during a private task');
+      assert.ok(!('canUse' in row));
+    }
+    for (const row of [allowed.chat, allowed.stats, allowed.detail, allowed.get]) assert.equal(row.daily_action_count, 7);
+    assert.equal(allowed.stats.daily_cost_cents, 13);
+    assert.equal(allowed.stats.recent_turn_count_24h, 0);
+  });
+}
 
 test('document access reports removal to the open Developer page', async () => {
   await db.update(agentEmployees).set({ is_deleted: true }).where(employee);

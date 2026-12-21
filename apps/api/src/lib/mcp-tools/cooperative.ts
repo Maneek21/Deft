@@ -31,6 +31,7 @@ import { createHash } from 'node:crypto';
 import { and, desc, eq, inArray, isNull, notInArray, or, sql } from 'drizzle-orm';
 import { actionPlanRoomsReadableSql } from '../plan-room-access.js';
 import { db } from '../db.js';
+import { currentEmployeeOwnerSql } from '../agent-owner-rule.js';
 import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
 import { currentPendingTaskAssignmentActionSql } from '../task-assignment-revision.js';
 import { documentTextParamsForViewer } from '../document-draft-params.js';
@@ -225,7 +226,7 @@ export async function recordProgress(args: ProgressArgs, ctx: ToolContext): Prom
       status: agentChannelEvents.status,
       actor_user_id: agentChannelEvents.actor_user_id,
       employee_name: agentEmployees.name,
-      employee_created_by: agentEmployees.created_by,
+      employee_owner_id: currentEmployeeOwnerSql(ctx.org_id),
     }).from(agentChannelEvents).innerJoin(
       agentEmployees,
       and(
@@ -247,7 +248,7 @@ export async function recordProgress(args: ProgressArgs, ctx: ToolContext): Prom
     }
     const assistanceDraft = progressAssistanceDraft({
       orgId: ctx.org_id,
-      userId: event.actor_user_id ?? event.employee_created_by,
+      userId: event.actor_user_id ?? event.employee_owner_id,
       employeeId: ctx.employee_id,
       employeeName: event.employee_name,
       eventId,

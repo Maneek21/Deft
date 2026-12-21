@@ -12,6 +12,7 @@ import { taskDescriptionText } from '@deft/shared/rich-text';
 
 import { eq, and, or, sql, inArray, ilike, isNotNull, type SQL } from 'drizzle-orm';
 import { db } from './db.js';
+import { currentAgentOwnerSql } from './agent-owner-rule.js';
 import { latestPersonalMemoryIds } from './personal-memory.js';
 import { wikiPages, agentMemory, tasks, spaceMembers, spaces, projects, agentEmployees, orgMembers } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
@@ -216,7 +217,9 @@ export function agentNoteVisibleSql(readers: DeftyAudience | null | undefined): 
     ELSE EXISTS (SELECT 1 FROM agent_employees note_owner
       WHERE note_owner.org_id = ${held.orgId} AND note_owner.id = ${wikiPages.agent_employee_id}
         AND ${held.readerIds.length > 0}
-        AND ${sql.param(held.readerIds)}::text[] <@ ARRAY[note_owner.user_id, note_owner.created_by]::text[])
+        AND ${sql.param(held.readerIds)}::text[] <@ ARRAY[note_owner.user_id, ${currentAgentOwnerSql({
+            orgId: sql`note_owner.org_id`, ownerId: sql`note_owner.created_by`, overrides: sql`note_owner.heartbeat_overrides`,
+          })}]::text[])
     END)`;
 }
 

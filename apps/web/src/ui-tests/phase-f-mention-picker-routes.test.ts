@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { createElement, type ContextType } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AuthContext } from '@/lib/auth-context';
+import { api } from '@/lib/api';
+import { setActiveSessionCacheScope } from '@/lib/session-cache';
 import { sayAgentsNotInRoom } from '@/lib/agent-access';
 import {
   MentionAutocomplete,
@@ -180,15 +182,38 @@ for (const role of ['member', 'guest']) {
   });
 }
 
-test('a plain typed handle gets one sender notice, with no false notice for aliases, partial names or picked references', () => {
+test('a stale list or a failed check cannot tell the sender that a connected agent is missing', async t => {
+  setActiveSessionCacheScope('room-session');
+  t.after(() => setActiveSessionCacheScope(null));
+  const notices: string[] = [];
+  const send = () => sayAgentsNotInRoom({}, 'room', toast => notices.push(toast.message), { text: '@claude help', members: MEMBERS });
+  const read = t.mock.method(api, 'get', async () => Response.json([...MEMBERS, { name: 'Coding Buddy', kind: 'agent', agent_slug: 'claude' }]));
+  await send();
+  assert.deepEqual([...notices], []);
+  read.mock.mockImplementation(async () => Response.json([], { status: 503 }));
+  await send();
+  read.mock.mockImplementation(async () => { throw new Error('offline'); });
+  await send();
+  read.mock.mockImplementation(async () => Response.json([]));
+  await send();
+  assert.deepEqual(notices, []);
+});
+
+test('a plain typed handle gets one sender notice, with no false notice for aliases, partial names or picked references', async t => {
   const members = [...MEMBERS, { kind: 'agent', name: 'Helper', agent_slug: 'codex', agent_handle_aliases: ['Claude'] }];
+  setActiveSessionCacheScope('room-session');
+  t.after(() => setActiveSessionCacheScope(null));
+  const read = t.mock.method(api, 'get', async (_path: string) => Response.json(members));
   const notices: string[] = [];
   const send = (text: string) => sayAgentsNotInRoom({}, 'room', toast => notices.push(toast.message), { text, members });
-  for (const text of ['@claude', '@CODEX', 'a@chatgpt.com', '@chatgpt-bot', '@chat', '<@user|ChatGPT>', '[[deft:person:chatgpt]]']) send(text);
-  assert.deepEqual(notices, []);
-  sayAgentsNotInRoom({ agent_access_notice: 'Ask Dana' }, 'room', toast => notices.push(toast.message), { text: '@chatgpt', members });
-  assert.deepEqual(notices, [], 'leave a server notice alone');
-  send('Hello @ChatGPT, are you there? @chatgpt');
+  for (const text of ['@claude', '@CODEX', 'a@chatgpt.com', '@chatgpt-bot', '@chat', '<@user|ChatGPT>', '[[deft:person:chatgpt]]']) await send(text);
+  assert.deepEqual([...notices], []);
+  await sayAgentsNotInRoom({ agent_access_notice: 'Ask Dana' }, 'room', toast => notices.push(toast.message), { text: '@chatgpt', members });
+  assert.deepEqual([...notices], [], 'leave a server notice alone');
+  assert.equal(read.mock.callCount(), 0);
+  await send('Hello @ChatGPT, are you there? @chatgpt');
+  assert.equal(read.mock.callCount(), 1);
+  assert.equal(read.mock.calls[0]!.arguments[0], '/api/members');
   assert.deepEqual(notices, ["@chatgpt isn't connected, so it won't reply."]);
 });
 

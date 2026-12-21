@@ -5,6 +5,7 @@ import { hasTaskDescription, taskDescriptionHtml, taskDescriptionText } from '@d
 import { useToast } from '@/components/toast';
 import { api, isSameWebSession, readStoredAccessToken } from '@/lib/api';
 import { hasUnsavedDescription } from './task-detail-updates';
+import { taskDescriptionPreview } from './editor/task-description';
 import {
   combineDescriptions, DescriptionRefused, dropDescriptionDraft, keepDescriptionDraft, keptDescriptionDraft, sameDescription, saveTaskDescription, settleDescriptionDraft,
   type DescriptionSaveResult, type SavedDescription,
@@ -49,6 +50,7 @@ function descriptionState(session: string | null) {
     base: undefined as SavedDescription | undefined,
     other: null as SavedDescription | null,
     recovery: null as SavedDescription | null,
+    preview: null as string | null,
     debounce: undefined as ReturnType<typeof setTimeout> | undefined,
     pending: null as (() => Promise<void>) | null,
     queue: Promise.resolve(), saving: 0, readAgain: false,
@@ -92,6 +94,11 @@ export function useTaskDescription(options: Options) {
     const pending = descriptionDraftKey && pendingWrites.get(descriptionDraftKey);
     return pending && sameWriter(pending) ? pending : descriptionState(api.getAccessToken());
   }, [taskId, descriptionDraftKey, sessionCacheScope]);
+  // Only check incoming content. Edits already came through this editor's schema.
+  const showDescription = (html: string, preview = taskDescriptionPreview(html)) => {
+    writing.preview = preview;
+    setDescValue(html);
+  };
   const [otherDescription, setOtherDescription] = useState<SavedDescription | null>(null);
   const offerOtherDescription = (other: SavedDescription | null) => { writing.other = other; setOtherDescription(other); };
 
@@ -105,7 +112,7 @@ export function useTaskDescription(options: Options) {
     writing.view = view;
     setSaveNotice(writing.saving ? 'Saving description…' : '');
     setOtherDescription(writing.other);
-    setDescValue(writing.html);
+    showDescription(writing.html);
     return () => {
       if (writing.view !== view) return;
       writing.view = null;
@@ -225,7 +232,7 @@ export function useTaskDescription(options: Options) {
     // read may replace the version the person is deciding whether to keep.
     if (writing.other && compareVersions(saved.updated_at, writing.other.updated_at) <= 0) return;
     if (known && compareVersions(saved.updated_at, known.updated_at) < 0) {
-      if (!writing.dirty) setDescValue(taskDescriptionHtml(known.description));
+      if (!writing.dirty) showDescription(taskDescriptionHtml(known.description));
       return;
     }
     if (writing.saving) { writing.readAgain = true; return; }
@@ -239,19 +246,27 @@ export function useTaskDescription(options: Options) {
           writing.refusal = saved.project_deleted ? 'This project has been deleted.' : '';
           setSaveNotice(writing.refusal);
         }
-        setDescValue(taskDescriptionHtml(saved.description));
+        showDescription(taskDescriptionHtml(saved.description));
         return;
       }
       writing.dirty = true;
       ++writing.revision;
       writing.html = draft.html;
-      setDescValue(draft.html);
       writing.base = draft.base;
+      const sameBase = sameDescription(draft.base.description, saved.description);
+      // An older editor may already have flattened its draft. Keep it for copying, but
+      // never replay that draft over the picture, table or checklist on the server.
+      const savedPreview = sameBase ? taskDescriptionPreview(taskDescriptionHtml(saved.description)) : null;
+      if (savedPreview !== null) {
+        showDescription(draft.html, savedPreview);
+        return recoverDescription(saved);
+      }
+      showDescription(draft.html);
       if (draft.refusal || saved.project_deleted) {
         writing.refusal = draft.refusal ?? '';
         return recoverDescription(saved);
       }
-      if (sameDescription(draft.base.description, saved.description)) {
+      if (sameBase) {
         writing.base = saved;
         // A restored draft follows the same delay as typing. The panel can finish opening
         // and a new edit, a live change or a refusal can still cancel the pending write.
@@ -261,6 +276,7 @@ export function useTaskDescription(options: Options) {
     }
     if (sameDescription(writing.html, saved.description)) {
       cancelDescriptionSave(writing);
+      if (writing.recovery) showDescription(taskDescriptionHtml(saved.description));
       writing.base = saved;
       writing.dirty = false;
       writing.refusal = '';
@@ -289,14 +305,14 @@ export function useTaskDescription(options: Options) {
     if (choice === 'other') {
       writing.dirty = false;
       dropDescriptionDraft(descriptionDraftKey);
-      setDescValue(taskDescriptionHtml(other.description));
+      showDescription(taskDescriptionHtml(other.description));
       return;
     }
     const text = choice === 'both' ? combineDescriptions(base, descValue, other.description ?? '') : descValue;
     writing.dirty = true;
     writing.html = text;
     keepDescriptionDraft(descriptionDraftKey, text, other);
-    setDescValue(text);
+    showDescription(text);
     void saveDescription(text).catch(() => {});
   };
   const discardDescription = () => {
@@ -308,12 +324,12 @@ export function useTaskDescription(options: Options) {
     writing.dirty = false;
     writing.recovery = null;
     dropDescriptionDraft(descriptionDraftKey);
-    setDescValue(taskDescriptionHtml(latest.description));
+    showDescription(taskDescriptionHtml(latest.description));
     setSaveNotice(writing.refusal);
   };
 
   const flushDescription = async (explicit = false) => {
-    if (!writing.dirty || writing.other || writing.refusal || (writing.saving && !writing.pending)) return;
+    if (writing.preview || !writing.dirty || writing.other || writing.refusal || (writing.saving && !writing.pending)) return;
     if (writing.recovery) {
       if (!explicit) return;
       writing.recovery = null;
@@ -334,7 +350,7 @@ export function useTaskDescription(options: Options) {
   }, [writing]);
 
   const editDescription = (html: string) => {
-    if (writing.refusal) return;
+    if (writing.preview || writing.refusal) return;
     writing.recovery = null;
     writing.dirty = true;
     ++writing.revision;
@@ -357,7 +373,7 @@ export function useTaskDescription(options: Options) {
       writing.html = draft.html;
       writing.dirty = true;
       writing.base = draft.base;
-      setDescValue(draft.html);
+      showDescription(draft.html);
     }
   };
   const unsavedDescription = () => writing.dirty && hasTaskDescription(writing.html) ? writing.html : '';

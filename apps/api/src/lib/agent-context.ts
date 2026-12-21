@@ -7,6 +7,7 @@ import { executeModuleReadOperation, isModuleReadOperation } from './module-read
 import { executeRuntimeWorkflowTool, isRuntimeWorkflowTool } from './app-runtime-workflow-tools.js';
 import { loadAuthorizedAppDiscovery } from './app-discovery.js';
 import { db } from './db.js';
+import { currentDailyUsage } from './agent-daily-limit.js';
 import { latestPersonalMemoryIds, savePersonalMemory } from './personal-memory.js';
 import {
   messages,
@@ -361,7 +362,9 @@ async function executeToolCallFor(
 
   // Check daily action limit for agent employees
   if (agentEmployeeId) {
-    const [emp] = await db.select().from(agentEmployees)
+    const [emp] = await db.select({
+      daily_action_count: currentDailyUsage.daily_action_count, max_daily_actions: agentEmployees.max_daily_actions,
+    }).from(agentEmployees)
       .where(and(
         eq(agentEmployees.id, agentEmployeeId),
         eq(agentEmployees.org_id, orgId),
@@ -2561,7 +2564,7 @@ async function executeToolCallFor(
           role: agentEmployees.role,
           is_active: agentEmployees.is_active,
           trust_level: agentEmployees.trust_level,
-          daily_action_count: agentEmployees.daily_action_count,
+          daily_action_count: currentDailyUsage.daily_action_count,
           max_daily_actions: agentEmployees.max_daily_actions,
           is_byoa: agentEmployees.is_byoa,
           created_at: agentEmployees.created_at,
@@ -2688,13 +2691,13 @@ async function executeToolCallFor(
           name: agentEmployees.name,
           role: agentEmployees.role,
           is_active: agentEmployees.is_active,
-          daily_action_count: agentEmployees.daily_action_count,
+          daily_action_count: currentDailyUsage.daily_action_count,
           max_daily_actions: agentEmployees.max_daily_actions,
           is_byoa: agentEmployees.is_byoa,
         })
         .from(agentEmployees)
         .where(eq(agentEmployees.org_id, orgId))
-        .orderBy(desc(agentEmployees.daily_action_count));
+        .orderBy(desc(currentDailyUsage.daily_action_count));
 
       return {
         result: {

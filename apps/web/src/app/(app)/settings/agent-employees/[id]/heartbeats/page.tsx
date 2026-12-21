@@ -5,6 +5,7 @@ import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { api } from '@/lib/api';
+import { send } from '@/lib/settings-request';
 import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { atDailyLimit, DAILY_LIMIT_REACHED, resetCountQuestion } from '@/lib/agent-daily-limit';
@@ -73,6 +74,7 @@ export default function HeartbeatsPage() {
   const [filterOutcome, setFilterOutcome] = useState<string>('all');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [markHealing, setMarkHealing] = useState(false);
+  const [restartError, setRestartError] = useState<string | null>(null);
   const [resettingBudget, setResettingBudget] = useState(false);
   // The reset asks first; Cancel sends nothing.
   const [confirmReset, setConfirmReset] = useState(false);
@@ -83,6 +85,7 @@ export default function HeartbeatsPage() {
     if (!id) return;
     setLoading(true);
     setError(null);
+    setRestartError(null);
     try {
       const qs = new URLSearchParams({ limit: '100' });
       if (filterOutcome !== 'all') qs.set('outcome', filterOutcome);
@@ -259,10 +262,15 @@ export default function HeartbeatsPage() {
                   onClick={async () => {
                     if (!id) return;
                     setMarkHealing(true);
+                    setRestartError(null);
                     try {
-                      await api.patch(`/api/agent-employees/${id}`, {
+                      const result = await send(api.patch(`/api/agent-employees/${id}`, {
                         mark_healthy: true,
-                      });
+                      }));
+                      if (!result.ok) {
+                        setRestartError(result.reason);
+                        return;
+                      }
                       await load();
                     } finally {
                       setMarkHealing(false);
@@ -275,6 +283,11 @@ export default function HeartbeatsPage() {
               )}
             </div>
           </div>
+          {restartError && (
+            <div role="alert" className="mb-3 text-sm text-[var(--danger)] [overflow-wrap:anywhere]">
+              {restartError}
+            </div>
+          )}
           {employee.unhealthy && (
             <div className="mb-3 text-xs rounded-[10px] bg-[var(--danger-subtle)] px-3 py-2 text-[var(--on-surface)] [overflow-wrap:anywhere]">
               {`Stopped${employee.unhealthy_reason ? `: ${employee.unhealthy_reason}` : ''}. It can read but not change anything until an owner or admin restarts it.`}

@@ -17,6 +17,7 @@ import type { JobData } from '../types.js';
 import { deliveryStillOpen } from '../employee-delivery.js';
 import { jobOrgId } from '../job-org.js';
 import { db } from '../../lib/db.js';
+import { currentDailyUsage } from '../../lib/agent-daily-limit.js';
 import { agentActions, agentEmployees, messages, spaces, tasks } from '@deft/db/schema';
 import { unrestrictedTaskCondition, visibleTaskSql } from '../../lib/task-visibility.js';
 import { currentEmployeeMessageAuthoritySql } from '../../lib/agent-channel-authority.js';
@@ -57,7 +58,10 @@ export async function handleEmployeeTrigger(job: JobData): Promise<void> {
 
   // 1. Load the employee from the job's org and verify it is active.
   const [employee] = await db
-    .select()
+    .select({
+      id: agentEmployees.id, org_id: agentEmployees.org_id, user_id: agentEmployees.user_id,
+      daily_action_count: currentDailyUsage.daily_action_count, max_daily_actions: agentEmployees.max_daily_actions,
+    })
     .from(agentEmployees)
     .where(and(
       eq(agentEmployees.id, employee_id),

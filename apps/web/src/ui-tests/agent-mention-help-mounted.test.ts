@@ -36,15 +36,17 @@ before(async () => {
       api.post = async () => Response.json({ items: window.items });
       window.addEventListener('deft-native-mention-capability', () => { window.ready = nativeMentionsAvailable(); });
       const orgMembers = [{ kind: 'human', role: 'owner', name: 'Dana' }, ...window.members];
-      createRoot(document.getElementById('root')).render(
+      const root = createRoot(document.getElementById('root'));
+      window.showMembers = (orgMembersLoaded) => root.render(
         <AuthContext.Provider value={{user: {role: window.role}}}>
-          <ChatContext.Provider value={{orgMembers}}>
+          <ChatContext.Provider value={{orgMembers: orgMembersLoaded ? orgMembers : [], orgMembersLoaded}}>
             <div style={{paddingTop: 320}}>
               <RichComposer spaceId="room" placeholder="Message #general" draftKey={null}
                 pendingFiles={[]} onSend={async (_, text) => { window.sent = text; }} />
             </div>
           </ChatContext.Provider>
-        </AuthContext.Provider>);` },
+        </AuthContext.Provider>);
+      window.showMembers(window.loaded);` },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
     banner: { js: 'var process = { env: {} };' }, define: { 'process.env.NODE_ENV': '"test"' },
     alias: { '@': path.join(web, 'src'), 'lucide-react': require.resolve('lucide-react') },
@@ -54,13 +56,13 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function open(t: TestContext, role: string, query: string, items: object[] = [], members: object[] = []) {
+async function open(t: TestContext, role: string, query: string, items: object[] = [], members: object[] = [], loaded = true) {
   const page = await browser.newPage({ viewport: { width: 820, height: 480 } });
   t.after(() => page.close());
   page.setDefaultTimeout(6000);
   await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) }));
   await page.goto('http://picker.test/chat');
-  await page.evaluate(data => { Object.assign(window, data); }, { role, items, members });
+  await page.evaluate(data => { Object.assign(window, data); }, { role, items, members, loaded });
   await page.addScriptTag({ content: bundle });
   await page.waitForFunction(() => (window as any).ready);
   await page.locator('.deft-editor').click();
@@ -74,6 +76,21 @@ async function open(t: TestContext, role: string, query: string, items: object[]
   await list.getByText('Searching…').waitFor({ state: 'hidden' });
   return { page, list, help };
 }
+
+test('native setup help waits for members even when search finishes first', async t => {
+  const { page, list, help } = await open(t, 'member', 'chatgpt', [], [], false);
+  assert.equal(await help.count(), 0);
+  assert.doesNotMatch(await list.innerText(), /isn't connected|Ask a workspace/);
+  await page.evaluate(() => (window as any).showMembers(true));
+  await help.getByText(/Ask Dana/).waitFor();
+  const connected = await open(t, 'owner', 'claude', [
+    { ref: { resource_type: 'person', resource_id: 'helper' }, group: 'Agents', state: 'available', label: 'Coding Buddy' },
+  ], [{ name: 'Coding Buddy', kind: 'agent', agent_slug: 'claude' }], false);
+  assert.equal(await connected.help.count(), 0);
+  await connected.page.evaluate(() => (window as any).showMembers(true));
+  await connected.list.getByRole('option').getByText('Coding Buddy').waitFor();
+  assert.equal(await connected.help.count(), 0);
+});
 
 test('native chat shows setup links for an unbound handle and leaves Enter to send', async t => {
   const { page, list, help } = await open(t, 'admin', 'chat');

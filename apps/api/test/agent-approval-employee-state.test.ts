@@ -93,14 +93,14 @@ async function appRun(agent: Employee) {
   return action;
 }
 
-async function propose(agent: Employee, from?: Origin, action = 'create_task') {
+async function propose(agent: Employee, from?: Origin, action = 'create_task', params?: Record<string, unknown>) {
   const id = randomUUID();
   if (action === 'app_run_invoke') return appRun(agent);
   const mcp = action === 'task_create' && from;
   await ws.run(sql`INSERT INTO agent_actions
     (id, org_id, user_id, agent_employee_id, message_id, channel_event_id, source, action, params, approval_tier, approval_status)
     VALUES (${id}, ${ws.orgId}, ${mcp ? agent.userId : sam}, ${agent.id}, ${from?.message ?? null}, ${from?.event ?? null},
-      ${mcp ? 'mcp' : 'agent'}, ${action}, ${JSON.stringify({ title: id, resolved_project_id: project, project_id: project })}::jsonb, 'quick', 'pending')`);
+      ${mcp ? 'mcp' : 'agent'}, ${action}, ${JSON.stringify(params ?? { title: id, resolved_project_id: project, project_id: project })}::jsonb, 'quick', 'pending')`);
   return id;
 }
 
@@ -251,6 +251,52 @@ test('personal MCP shows a paused proposal to its asker and still accepts a reje
   assert.equal(card.employee_state, 'paused');
 });
 
+for (const stopped of [false, true]) {
+  test('only the workspace owner can ' + (stopped ? 'restart' : 'resume') + ' a protected agent', options, async () => {
+    const agent = await robin();
+    const id = await propose(agent, await inRoom(agent), 'task_create');
+    await ws.run(sql`UPDATE org_members SET role = 'admin' WHERE org_id = ${ws.orgId} AND user_id = ${agent.userId}`);
+    await change(agent, sql`is_active = false, unhealthy = ${stopped}, unhealthy_reason = 'Repeated errors'`);
+    const result = await approveAction(id, sam);
+    assert.equal(result.status, 'error');
+    assert.equal(result.code, stopped ? 'INVALID_STATE' : 'EMPLOYEE_MISSING');
+    assert.match(result.message, stopped ? /Repeated errors.*the workspace owner restarts it/i : /the workspace owner can resume it/i);
+    assert.doesNotMatch(result.message, /admin/i);
+    await pending(id);
+  });
+}
+
+for (const [stored, tool, kind] of [
+  ['create_document', 'document_create', 'document'],
+  ['comment_on_document', 'document_comment', 'document'],
+  ['edit_document', 'document_edit', 'document'],
+  ['edit_document', 'sheet_write_cells', 'spreadsheet'],
+  ['task_create', 'request_human_approval', 'document'],
+] as const) {
+  test('approval checks the proposing tool ' + tool + ' for ' + stored, options, async () => {
+    const agent = await robin();
+    const doc = await ws.commentedDocument(sam, [sam, agent.userId]);
+    const documentId = kind === 'spreadsheet' ? randomUUID() : doc.documentId;
+    if (kind === 'spreadsheet') {
+      await ws.run(sql`INSERT INTO documents (id, org_id, drive_id, kind, title, content_json, created_by)
+        VALUES (${documentId}, ${ws.orgId}, ${doc.driveId}, 'spreadsheet', 'Budget', '{}', ${sam})`);
+    }
+    const params = tool === 'request_human_approval' ? { requested_by_agent: 'robin' } : { document_id: documentId };
+    const row = await pending(await propose(agent, undefined, stored, params));
+    if (stored === 'edit_document') {
+      const otherTool = kind === 'document' ? 'sheet_write_cells' : 'document_edit';
+      await change(agent, sql`disabled_tools = ARRAY[${otherTool}]::text[]`);
+      const allowed = await approvalEmployeeContext(row);
+      assert.ok(allowed && 'employee_id' in allowed);
+    }
+    await change(agent, sql`disabled_tools = ARRAY[${tool}]::text[]`);
+    assert.deepEqual(await approvalEmployeeContext(row), {
+      status: 'error', code: 'FORBIDDEN', message: 'This tool is disabled for Robin. Ask an owner or admin to turn it on.',
+    });
+    await pending(row.id);
+  });
+}
+
 test('both disabled names prevent authorizing an outstanding external decision', options, async () => {
   const agent = await robin();
   const id = await propose(agent, undefined, 'external_decision');
@@ -272,8 +318,7 @@ test('an absent or foreign employee cannot authorize a decision', options, async
   assert.ok(foreign && 'status' in foreign && foreign.code === 'FORBIDDEN');
 });
 
-test('external authorization stays readable after a pause and is never repeated', options, async () => {
-  const agent = await robin();
+async function externalProposal(agent: Employee) {
   const from = await inRoom(agent);
   const made = await createExternalDecisionProposal({
     orgId: ws.orgId, employeeId: agent.id, employeeSlug: 'robin', channelEventId: from.event,
@@ -281,7 +326,38 @@ test('external authorization stays readable after a pause and is never repeated'
       target_ref: 'event-1', pin_target_ref_only: true, expires_at: new Date(Date.now() + 3_600_000).toISOString() },
   });
   assert.ok(made.ok, JSON.stringify(made));
-  const id = made.decision.decision_id;
+  return made.decision.decision_id;
+}
+
+for (const [state, fields] of [
+  ['paused', sql`is_active = false`],
+  ['active but stopped', sql`is_active = true, unhealthy = true`],
+] as const) {
+  test('approval explains takeover when the owner left and the agent is ' + state, options, async () => {
+    const agent = await robin();
+    const id = await externalProposal(agent);
+    await change(agent, sql`${fields}, heartbeat_overrides = heartbeat_overrides || '{"owner_left":true}'::jsonb`);
+    const result = await approveAction(id, sam);
+    assert.equal(result.status, 'error');
+    assert.equal(result.message, 'Its owner has left. Take it over first.');
+    assert.equal(result.code, 'EMPLOYEE_MISSING');
+    await pending(id);
+  });
+}
+
+test('a running legacy agent can still receive approval after its owner left', options, async () => {
+  const agent = await robin();
+  const id = await externalProposal(agent);
+  await change(agent, sql`heartbeat_overrides = heartbeat_overrides || '{"owner_left":true}'::jsonb`);
+  assert.equal((await approveAction(id, sam)).status, 'approved');
+  const [row] = await db.select().from(agentActions).where(eq(agentActions.id, id));
+  assert.equal(row?.approval_status, 'approved');
+  assert.equal(row.approved_by_user_id, sam);
+});
+
+test('external authorization stays readable after a pause and is never repeated', options, async () => {
+  const agent = await robin();
+  const id = await externalProposal(agent);
   const first = await approveAction(id, sam);
   assert.equal(first.status, 'approved', JSON.stringify(first));
   await change(agent, sql`is_active = false`);

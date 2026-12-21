@@ -278,7 +278,9 @@ for (const guest of [false, true]) {
 }
 
 test('a new agent for another program is created, not connected: nothing has signed in with its key yet', async (t) => {
+  const refreshOrgMembers = t.mock.fn();
   const { document } = await mountCompiled(t, createAgentCompiled, {
+    '@/lib/chat-context': { useChatContext: () => ({ refreshOrgMembers }) },
     'next/navigation': { useRouter: () => ({ push() {} }) },
     '@/lib/auth-context': { useAuth: () => ({ user: { id: 'admin-1', role: 'admin' } }) },
     '@/lib/agent-runtime-catalog': runtimeCatalog,
@@ -307,13 +309,16 @@ test('a new agent for another program is created, not connected: nothing has sig
   };
   await press(/^Custom Agent/);
   await press(/^Create/);
+  assert.equal(refreshOrgMembers.mock.callCount(), 1);
   assert.equal(document.querySelector('[role="dialog"] h2')?.textContent, 'Agent created');
 });
 
 test('Connect an agent defaults to claude_code, puts OpenClaw and Hermes under advanced, and sets new agents to Private preset on creation', async (t) => {
   const calls: Array<{ method: string; path: string; body?: unknown }> = [];
   const setups: Array<Record<string, unknown>> = [];
+  const refreshOrgMembers = t.mock.fn();
   const { document } = await mountCompiled(t, createAgentCompiled, {
+    '@/lib/chat-context': { useChatContext: () => ({ refreshOrgMembers }) },
     'next/navigation': { useRouter: () => ({ push() {} }) },
     '@/lib/agent-runtime-catalog': runtimeCatalog,
     '@/lib/auth-context': { useAuth: () => ({ user: { id: 'admin-1', role: 'admin' } }) },
@@ -366,6 +371,7 @@ test('Connect an agent defaults to claude_code, puts OpenClaw and Hermes under a
   );
   assert.ok(createBtn && !createBtn.disabled);
   await act(async () => createBtn.click());
+  assert.equal(refreshOrgMembers.mock.callCount(), 1);
 
   const postCall = calls.find((c) => c.method === 'POST' && c.path === '/api/agent-employees');
   assert.ok(postCall, 'Expected POST /api/agent-employees');

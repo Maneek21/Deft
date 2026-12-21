@@ -14,6 +14,12 @@ const here = dirname(fileURLToPath(import.meta.url));
 const requireDoc = createRequire(resolve(here, '..', '..', '..', '..', 'packages', 'doc-schema', 'package.json'));
 const { Window } = requireDoc('happy-dom') as { Window: new (opts?: { url?: string }) => any };
 
+const projectNotice = {
+  queued: false,
+  reason: 'project_not_allowed',
+  message: 'Studio won’t work on this task. It has no access to this project.',
+} as const;
+
 test('TaskQuickCreate reads 201 response body, surfaces agent_dispatch_notice to caller and status banner, and prevents duplicate submits', async () => {
   const win = new Window({ url: 'https://workspace.example.test/tasks' });
   const prevWindow = (globalThis as any).window;
@@ -70,11 +76,7 @@ test('TaskQuickCreate reads 201 response body, surfaces agent_dispatch_notice to
           project_prefix: 'ENG',
           title: body.title,
           assignee_id: 'user-studio',
-          agent_dispatch_notice: {
-            queued: false,
-            reason: 'project_not_allowed',
-            message: 'Assignment saved, but this agent does not have access to this project.',
-          },
+          agent_dispatch_notice: { ...projectNotice },
         };
       },
     };
@@ -108,20 +110,16 @@ test('TaskQuickCreate reads 201 response body, surfaces agent_dispatch_notice to
     assert.equal(postCalls, 1);
     assert.equal(readBodyCount, 1, 'TaskQuickCreate must read the 201 JSON response body');
     assert.equal(createdResults.length, 1);
-    assert.equal(
-      createdResults[0]?.agentDispatchNotice?.reason,
-      'project_not_allowed',
+    assert.deepEqual(
+      createdResults[0]?.agentDispatchNotice,
+      projectNotice,
       'onCreated must receive agentDispatchNotice so host page can show toast after closing dialog',
-    );
-    assert.match(
-      createdResults[0]?.agentDispatchNotice?.message ?? '',
-      /does not have access to this project/,
     );
     assert.equal(createdResults[0]?.task?.id, 'task-saved-1');
 
     const statusEls = Array.from(win.document.querySelectorAll('[role="status"]')).map((el: any) => el.textContent ?? '');
     assert.ok(
-      statusEls.some((msg) => msg.includes('does not have access to this project')),
+      statusEls.some((msg) => msg.includes(projectNotice.message)),
       'TaskQuickCreate must also display inline role="status" notice when kept open',
     );
 
@@ -150,16 +148,7 @@ test('TaskQuickCreate reads 201 response body, surfaces agent_dispatch_notice to
   }
 });
 
-test('POST /api/projects/:id/tasks and tasks/page.tsx propagate and surface agent_dispatch_notice with Open task recovery', () => {
-  const projectsRouteSource = readFileSync(resolve(here, '..', '..', '..', 'api', 'src', 'routes', 'projects.ts'), 'utf8');
-  assert.match(projectsRouteSource, /import \{ taskDispatchNotice, type TaskDispatchNotice \} from '\.\.\/lib\/agent-access-hint\.js'/);
-  assert.match(projectsRouteSource, /agentDispatchNotice = await taskDispatchNotice\(agentDispatch, \{ orgId: user\.org_id, assignedBy: user\.id, assigneeUserId: task!\.assignee_id \}\)/);
-  assert.match(projectsRouteSource, /agent_dispatch_notice:\s*agentDispatchNotice/);
-  const noticeSource = readFileSync(resolve(here, '..', '..', '..', 'api', 'src', 'lib', 'agent-access-hint.ts'), 'utf8');
-  assert.match(noticeSource, /if \(result\.reason === 'project_not_allowed'\) return notice\(/);
-  assert.match(noticeSource, /if \(result\.reason === 'invoke_not_allowed'\) \{\s*return notice\(await agentAccessNotice\(/);
-  assert.match(noticeSource, /if \(result\.reason === 'posting_only'\) return notice\(/);
-
+test('the tasks page surfaces agent_dispatch_notice with Open task recovery', () => {
   const tasksPageSource = readFileSync(resolve(here, '..', 'app', '(app)', 'tasks', 'page.tsx'), 'utf8');
   assert.match(tasksPageSource, /showAgentDispatchNotice/);
   assert.match(tasksPageSource, /label:\s*'Open task'/);

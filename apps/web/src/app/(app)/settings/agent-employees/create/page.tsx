@@ -4,6 +4,7 @@ import { useState, useEffect, useId, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { useChatContext } from '@/lib/chat-context';
 import { AGENT_RUNTIMES, type AgentRuntimeId, getRuntimeById } from '@/lib/agent-runtime-catalog';
 import { ownAgentAnswersOnly, ownAgentKind } from '@/lib/agent-bridge-setup';
 import {
@@ -86,6 +87,7 @@ function WhomToAsk() {
 
 function CreateAgentForm() {
   const router = useRouter();
+  const { refreshOrgMembers } = useChatContext();
 
   // Single-step BYOA wizard. We collect identity + trust level on one page,
   // POST to /api/agent-employees, then surface the API key + endpoint URL.
@@ -216,6 +218,7 @@ function CreateAgentForm() {
         throw new Error(data.error || 'Failed to create agent employee');
       }
 
+      refreshOrgMembers?.();
       const data = await res.json();
 
       if (data.api_key) {

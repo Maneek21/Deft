@@ -178,9 +178,9 @@ async function reviewerRecheckPoint(point: ReviewerRecheckPoint, actionId: strin
 async function appRunApprovalResolver(): Promise<PostgresAppRunApprovalResolver> {
   return appRunApprovalResolverForTest ?? (await getAppRunRuntime()).approvalResolver;
 }
-import { isAgentToolDisabled, stoppedAgentMessage } from './agent-tool-policy.js';
+import { isAgentActionDisabled, stoppedAgentMessage } from './agent-tool-policy.js';
 import { deliveryLine } from './agent-delivery-line.js';
-import { agentOwnerLeftSql } from './agent-management.js';
+import { agentManagementView, agentOwnerLeftSql } from './agent-management.js';
 import { OWNER_LEFT_MESSAGE } from './agent-access-policy.js';
 import {
   MODULE_OPERATION_DEFINITIONS,
@@ -1006,6 +1006,7 @@ async function loadEmployeeForAction(employeeId: string, orgId: string) {
     .select({
       id: agentEmployees.id,
       org_id: agentEmployees.org_id,
+      user_id: agentEmployees.user_id,
       name: agentEmployees.name,
       slug: agentEmployees.slug,
       trust_level: agentEmployees.trust_level,
@@ -1073,15 +1074,15 @@ export async function approvalEmployeeContext(
   if (!emp || (emp.is_deleted && emp.runtime_kind !== 'defty_system')) {
     return refuse('EMPLOYEE_MISSING', 'This agent was removed. Ask another agent to do this.');
   }
-  if (!emp.is_active && emp.ownerLeft) return refuse('EMPLOYEE_MISSING', OWNER_LEFT_MESSAGE);
-  if (emp.unhealthy && (isModule || emp.runtime_kind !== 'defty_system')) {
-    return refuse('INVALID_STATE', stoppedAgentMessage(emp.unhealthy_reason, emp.name));
+  const stopped = emp.unhealthy && (isModule || emp.runtime_kind !== 'defty_system');
+  if (stopped || !emp.is_active) {
+    // Both restart and resume require a current owner, even on older active agents.
+    if (emp.ownerLeft) return refuse('EMPLOYEE_MISSING', OWNER_LEFT_MESSAGE);
+    const { owner_only } = await agentManagementView({ orgId: row.org_id, userId: row.user_id, role: null }, emp.user_id);
+    if (stopped) return refuse('INVALID_STATE', stoppedAgentMessage(emp.unhealthy_reason, emp.name, owner_only));
+    return refuse('EMPLOYEE_MISSING', deliveryLine(emp.name, 'paused', 'here', owner_only));
   }
-  if (!emp.is_active) return refuse('EMPLOYEE_MISSING', deliveryLine(emp.name, 'paused', 'here'));
-  // An external decision is stored under a different name from the tool
-  // the employee used to propose it.
-  if (isAgentToolDisabled(emp.disabled_tools, row.action)
-    || (row.action === EXTERNAL_DECISION_ACTION && isAgentToolDisabled(emp.disabled_tools, 'request_external_decision'))) {
+  if (await isAgentActionDisabled(emp.disabled_tools, row.org_id, row.action, row.params)) {
     return refuse('FORBIDDEN', `This tool is disabled for ${emp.name}. Ask an owner or admin to turn it on.`);
   }
   return ctx;

@@ -12,6 +12,7 @@ import { logNumber } from '../../lib/log-metadata.js';
 // UI.
 import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
+import { currentDailyUsage } from '../../lib/agent-daily-limit.js';
 import {
   agentActions,
   agentEmployees,
@@ -205,7 +206,13 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
   // enabled and a due window is a candidate. The handler re-derives the
   // per-employee due set from `last_heartbeat_at + heartbeat_interval_min`.
   const dueEmployees = await db
-    .select()
+    .select({
+      id: agentEmployees.id, org_id: agentEmployees.org_id, user_id: agentEmployees.user_id,
+      heartbeat_interval_min: agentEmployees.heartbeat_interval_min,
+      unhealthy: agentEmployees.unhealthy, unhealthy_reason: agentEmployees.unhealthy_reason,
+      max_daily_actions: agentEmployees.max_daily_actions, daily_budget_cents: agentEmployees.daily_budget_cents,
+      ...currentDailyUsage,
+    })
     .from(agentEmployees)
     .where(
       and(

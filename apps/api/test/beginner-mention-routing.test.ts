@@ -1,19 +1,13 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { normalizePlainAgentMentions } from '../src/lib/agent-mention-normalization.js';
 import {
   formatProviderUnavailableReply,
   resolveMentionHandleDestination,
 } from '../src/lib/mention-handle-routing.js';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const pickerSource = readFileSync(
-  resolve(here, '..', '..', 'web', 'src', 'components', 'mention-autocomplete.tsx'),
-  'utf8',
-);
+const webSource = (path: string) => readFileSync(new URL(`../../web/src/${path}`, import.meta.url), 'utf8');
 
 const DEFTY_ID = 'user-defty';
 
@@ -148,14 +142,30 @@ describe('everyday @defty / @claude / @chatgpt mention routing', () => {
     assert.match(ollamaReply, /Ollama endpoint/);
   });
 
-  test('mention picker matches agent slugs, shows pickup status, and offers honest two-path unbound @claude/@chatgpt guidance', () => {
+  test('mention pickers match agent slugs and share setup guidance for unbound @claude, @chatgpt and @codex', () => {
+    const pickerSource = webSource('components/mention-autocomplete.tsx');
+    const native = webSource('components/editor/native-mention-popup.tsx');
+    const suggestions = webSource('lib/mention-suggestions.ts');
+    const help = webSource('components/agent-mention-help.tsx');
     assert.match(pickerSource, /agent_slug/);
     assert.match(pickerSource, /Manual pickup/);
-    assert.match(pickerSource, /COMMON_UNBOUND_AI_HANDLES/);
-    assert.match(pickerSource, /\/settings\/mcp-access/);
-    assert.match(pickerSource, /\/settings\/agent-employees\/create/);
-    assert.match(pickerSource, /Connected Agent/);
-    assert.doesNotMatch(pickerSource, /handle_routes/);
+    for (const picker of [pickerSource, native]) {
+      assert.match(picker, /findUnboundAiHandle\(/);
+      assert.match(picker, /<AgentMentionHelp\b/);
+    }
+    for (const app of ['Claude', 'ChatGPT', 'Codex']) {
+      assert.match(suggestions, new RegExp(`${app.toLowerCase()}: '${app}'`));
+    }
+    assert.match(suggestions, /Object\.keys\(AI_APPS\)/);
+    assert.match(suggestions, /member\.agent_slug/);
+    assert.match(help, /isn&apos;t connected as a workspace agent yet/);
+    assert.match(help, /href="\/settings\/mcp-access"/);
+    assert.match(help, /Use Deft inside \{AI_APPS\[handle\]\}/);
+    assert.match(help, /role === 'owner' \|\| role === 'admin'/);
+    assert.match(help, /canCreate \? \(\s*<Link href="\/settings\/agent-employees\/create"/);
+    assert.match(help, /Connect a workspace agent/);
+    assert.match(help, /Ask \{whomToAsk\(members\)\}/);
+    assert.doesNotMatch([pickerSource, native, suggestions, help].join('\n'), /handle_routes/);
   });
 });
 

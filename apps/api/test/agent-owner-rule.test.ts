@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 /**
@@ -31,8 +33,9 @@ const inventory: Record<string, Read[]> = {
   'lib/agent-action-requester.ts': [
     ['ownerId: sql`asked_employee.created_by`,', 'Input to agentAccessAllowsSql for proposals.'],
   ],
+  'lib/retrieve-context.ts': [['ownerId: sql`note_owner.created_by`,', 'Input to currentAgentOwnerSql for unbound notes.']],
+  'lib/defty-audience.ts': [['ownerId: sql`connected.created_by`,', 'Input to currentAgentOwnerSql for open rooms.']],
   'lib/agent-management.ts': [[projection, 'Loaded alongside ownerLeft for currentAgentOwnerId under lock.']],
-  'lib/agent-access-policy.ts': [],
   'lib/agent-access-hint.ts': [[projection, dispatch]],
   'routes/agent-employees.ts': [
     ['employee.created_by ?? []', 'Collect candidate names for the visible membership query.'],
@@ -43,21 +46,21 @@ const inventory: Record<string, Read[]> = {
   'lib/employee-thread-follow.ts': [[projection, dispatch]],
   'lib/agent-work-records.ts': [[projection, dispatch], ['createdBy: row.created_by,', dispatch], ['created_by: employee.createdBy,', dispatch, 2]],
   'lib/agent-channel.ts': [['created_by: params.createdBy,', 'The person issuing the channel key.']],
-  'lib/agent-mention-context.ts': [],
-  'lib/agent-personal-program.ts': [],
-  'lib/agent-program-status.ts': [],
-  'lib/agent-state.ts': [],
-  'lib/agent-daily-limit.ts': [],
-  'lib/agent-delivery-line.ts': [],
-  'lib/agent-approval-resolver.ts': [],
-  'lib/app-run-live-authorization.ts': [],
-  'lib/mcp-tools/human/domains/agents.ts': [],
-  'lib/mcp-tools/room-reads.ts': [],
-  'lib/mcp-tools/stopped-request-guard.ts': [],
-  'routes/agent-channel.ts': [],
-  'routes/agent.ts': [],
-  'routes/mcp-server-v1.ts': [],
-  'routes/members.ts': [],
+  'routes/tasks.ts': [[projection, 'Access hints pass the creator and overrides to the invocation check.'], ['t.created_by', 'Task author display.', 2]],
+  'lib/native-mentions.ts': [
+    ["'created_by', asked_agent.created_by,", 'Access hints also receive the overrides.'],
+    ['t.created_by', 'Task mention author.'], ['d.created_by', 'Document mention author.'],
+  ],
+  // Ambiguous aliases in unrelated queries. Keep these exceptions local.
+  'routes/spaces.ts': [['existing.created_by', 'Space creator.'], ['space.created_by === user.id', 'Space visibility.'], ['created_by === user.id', 'Room management.', 2]],
+  'routes/projects.ts': [['t.created_by', 'Task author display.', 2]],
+  'lib/drive-files.ts': [['row.created_by', 'File and version authors.', 2]],
+  'lib/drives-move/placement.ts': [['created_by = ${authorId}', 'Folder creator.'], ['d.createdBy', 'Document author.'], ['v.createdBy', 'Version author.']],
+  'lib/app-integration-destination-runtime.ts': [['row.created_by', 'Document move actor.']],
+  'lib/app-private-defty-service.ts': [['s.created_by', 'Conversation creator.']],
+  'lib/native-mention-visibility.ts': [['t.created_by', 'Task creator.']],
+  'lib/mcp-tools/human/domains/tasks.ts': [['t.created_by', 'Task creator.']],
+  'workers/handlers/duplicate-detect.ts': [['existing.created_by', 'Task creator.']],
 };
 
 function unlisted(source: string, allowed: Read[]) {
@@ -68,15 +71,47 @@ function unlisted(source: string, allowed: Read[]) {
       text = text.replace(expression, ' ');
     }
   }
-  // Credentials and rooms have their own creators, unrelated to employee ownership.
-  text = text.replace(/\b(?:apiKeys|spaces|mcpTokens|agentChannelTokens|agentWebhooks)\.created_by\b/g, ' ');
+  // The named tables below are records with their own authors. An alias of
+  // agent_employees always counts, even if it resembles another table name.
+  const aliases = new Set([...text.matchAll(/\b(?:from|join)\s+agent_employees\s+(?:as\s+)?(\w+)/gi)].map(m => m[1]));
+  text = text.replace(/\b(\w+)\??\.(created_by|createdBy)\b/g, (read, name) => {
+    if (aliases.has(name)) return read;
+    return /^(apiKeys|mcpTokens|agentChannelTokens|agentWebhooks|keyRecord|channelHooks|spaces?|chat|room|placeable_chat|teams?|tasks?|newTask|crossReferences|userGroups|rule|clips?|documents?|documentVersions|version|driveFiles|driveFileVersions|ask_creator|export_(version|space|task|document|file|drive|folder))$/.test(name)
+      || /^(params|input|i)\.createdBy$/.test(read) ? ' ' : read;
+  });
   return text.match(/\b\w+\??\.\s*(?:created_by|createdBy|creator)\b|\[\s*['"]created_by['"]\s*\]|\b(?:created_by|createdBy)\s*(?:[!=<>]=?|is distinct from)|(?:[!=<>]=?=?)\s*(?:created_by|createdBy)\b/gi) ?? [];
 }
 
 test('agent access, status and lookups use the current owner', () => {
-  for (const [file, allowed] of Object.entries(inventory)) {
-    const source = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8');
-    assert.deepEqual(unlisted(source, allowed), [], `Review raw creator reads in ${file}`);
+  const root = fileURLToPath(new URL('../src/', import.meta.url));
+  const remaining = new Set(Object.keys(inventory));
+  const violations: string[] = [];
+  for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || !/\.[cm]?[jt]sx?$/.test(entry.name)) continue;
+    const path = join(entry.parentPath, entry.name);
+    const file = relative(root, path).split(sep).join('/');
+    remaining.delete(file);
+    const reads = unlisted(readFileSync(path, 'utf8'), inventory[file] ?? []);
+    if (reads.length) violations.push(file + ' ' + reads.join(', '));
+  }
+  assert.deepEqual([...remaining, ...violations], []);
+});
+
+test('unbound memory and open rooms require an active, eligible owner who has not left', async () => {
+  const { PgDialect } = await import('drizzle-orm/pg-core');
+  const { agentNoteVisibleSql } = await import('../src/lib/retrieve-context.js');
+  const { conversationReadersQuery } = await import('../src/lib/defty-audience.js');
+  const notes = agentNoteVisibleSql({
+    orgId: 'org', conversationId: 'room', askerId: 'reader', shared: true,
+    readerIds: ['reader', 'agent'], narrowReaderIds: [], agentProjectScopes: [],
+  });
+  assert.ok(notes);
+  const dialect = new PgDialect();
+  for (const [alias, query] of [['note_owner', notes], ['connected', conversationReadersQuery('org', 'room')]] as const) {
+    const { sql, params } = dialect.sqlToQuery(query);
+    assert.ok(sql.includes(alias + ".heartbeat_overrides ->> 'owner_left'"));
+    assert.match(sql, /"org_members"\."is_active"/);
+    assert.ok(params.includes('guest'));
   }
 });
 
@@ -85,6 +120,7 @@ test('the inventory catches direct, reversed, projected and SQL owner checks', (
   for (const read of [
     'employee.created_by?.trim() === actorId', 'user.id !==\n agent.created_by', 'owner_id: agentEmployees.created_by',
     "agent['created_by'] === user", 'eq(agentEmployees.created_by, user)', 'asked_agent.created_by = actor_id',
+    'select task.created_by from agent_employees task', 'note_owner.created_by', 'connected.created_by',
     'btrim(ae.created_by) as owner_trimmed', 'created_by is distinct from actor_id',
   ]) assert.ok(unlisted(read, []).length, read);
 });
