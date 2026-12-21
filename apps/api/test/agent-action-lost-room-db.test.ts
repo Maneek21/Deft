@@ -192,7 +192,7 @@ before(async () => {
 after(async () => {
   try {
     if (seeded && client) {
-      for (const table of ['api_keys', 'agent_action_approvers', 'agent_actions', 'messages']) {
+      for (const table of ['api_keys', 'notifications', 'attention_items', 'agent_action_approvers', 'agent_actions', 'messages']) {
         await client.query(`DELETE FROM ${table} WHERE org_id=$1`, [orgId]);
       }
       await client.query('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id=$1)', [orgId]);
@@ -215,7 +215,11 @@ test('a lost room takes its assistant actions out of every list, count and detai
 
   // While a member of every room, the requester sees each room's actions.
   for (const room of Object.values(rooms)) assert.deepEqual(await views(ids.mia, room), everything, roomNames[room]);
-  assert.deepEqual(await views(ids.gus, rooms.removed), { list: 1, recent: 1, pending: 1, inbox: 1 });
+  // Gus can read his own request as a guest. Adam can decide it, while Mia decides her own.
+  assert.deepEqual(await views(ids.gus, rooms.removed), { list: 1, recent: 1, pending: 0, inbox: 0 });
+  const adminInbox = await inboxApprovalIds(ids.adam);
+  assert.ok(adminInbox.has(actions[rooms.removed]!.guest));
+  assert.ok(!adminInbox.has(actions[rooms.removed]!.pending));
   assert.equal(await receiptError(ids.mia, actions[rooms.removed]!.approved), 'no receipt for action');
   assert.equal(await mcpStatus(actions[rooms.removed]!.approved), 200);
   assert.equal(await approvalCount(ids.mia), 20, 'four pending approvals in each of five rooms');
