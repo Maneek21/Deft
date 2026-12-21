@@ -59,7 +59,6 @@ type Template = {
 
 export default function CreateAgentEmployeePage() {
   const { user } = useAuth();
-  const { refreshOrgMembers } = useChatContext();
   return user?.role === 'owner' || user?.role === 'admin' ? <CreateAgentForm /> : <WhomToAsk />;
 }
 
@@ -88,6 +87,7 @@ function WhomToAsk() {
 
 function CreateAgentForm() {
   const router = useRouter();
+  const { refreshOrgMembers } = useChatContext();
 
   // Single-step BYOA wizard. We collect identity + trust level on one page,
   // POST to /api/agent-employees, then surface the API key + endpoint URL.
