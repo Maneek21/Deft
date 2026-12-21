@@ -51,6 +51,31 @@ test('R4: an edit older than the shown row is ignored; a count older than the sh
   assert.equal(applyMessageEvent(base, { type: 'thread_updated', parent_id: 'a', reply_count: 4, latest_reply_at: '2026-11-10T11:00:00.000Z' }), base);
 });
 
+test('a buffered delivery update cannot overwrite a newer line, even without an edit time', () => {
+  const id = 'agent-line:question';
+  const base = [row(id, 1, { content: 'Offline', edited_at: null, metadata: { delivery_revision: 3 } })];
+  const stale: MessageEvent = { type: 'edited', id, content: 'Working', edited_at: null, metadata: { delivery_revision: 2 } };
+  assert.equal(replayMessageEvents(base, [stale, { ...stale, metadata: undefined }]), base);
+  const next = applyMessageEvent(base, { ...stale, metadata: { delivery_revision: 4 } });
+  assert.equal(next[0]?.content, 'Working');
+  assert.equal(next[0]?.edited_at, null);
+});
+
+test('only a matching reply removal moves the latest time backwards or clears the thread', () => {
+  const first = '2026-11-10T10:01:00.000Z', second = '2026-11-10T10:05:00.000Z';
+  const base = [row('a', 1, { reply_count: 2, latest_reply_at: second })];
+  const older: MessageEvent = { type: 'thread_updated', parent_id: 'a', reply_count: 1, latest_reply_at: first };
+  const empty = { ...older, reply_count: 0, latest_reply_at: null };
+  assert.equal(replayMessageEvents(base, [older, empty, { ...empty, removed_reply_at: first }]), base);
+  const removal = { ...older, removed_reply_at: second };
+  const next = replayMessageEvents(base, [removal, removal]);
+  assert.equal(next[0]?.reply_count, 1);
+  assert.equal(next[0]?.latest_reply_at, first);
+  const cleared = applyMessageEvent(next, { ...empty, removed_reply_at: first });
+  assert.equal(cleared[0]?.reply_count, 0);
+  assert.equal(cleared[0]?.latest_reply_at, null);
+});
+
 test('R4 finding 2: Alice reacted during the outage (fetched), Bob reacts live during the read: both stay', () => {
   const reads = new ConversationReads<MessageEvent>();
   const ticket = reads.begin();

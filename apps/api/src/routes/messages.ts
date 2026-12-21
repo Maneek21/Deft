@@ -941,6 +941,13 @@ messageRoutes.delete('/:id', async (c) => {
   const io = getIO();
   if (io) {
     io.to(`space:${existing.space_id}`).emit('message:deleted', { id: messageId, space_id: existing.space_id });
+    if (deleted?.parent_id) {
+      const stats = (await getReplyStats([deleted.parent_id])).get(deleted.parent_id);
+      io.to(`space:${existing.space_id}`).emit('thread:updated', {
+        parent_id: deleted.parent_id, removed_reply_at: deleted.created_at,
+        reply_count: stats?.reply_count ?? 0, latest_reply_at: stats?.latest_reply_at ?? null,
+      });
+    }
   }
 
   return c.json({ success: true });

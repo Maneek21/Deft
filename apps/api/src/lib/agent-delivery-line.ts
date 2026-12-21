@@ -145,7 +145,10 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
     }
     const place = facts.answer_thread === null ? 'here' : facts.asked_in_thread ? 'thread' : 'room';
     const content = deliveryLine(facts.agent, state, place);
-    const metadata = { kind: 'system_note', subtype: 'byoa_mention_received', agent_employee_id: facts.employee_id, delivery_state: state };
+    // Serialized by the line lock. A status change is not a user edit.
+    const previous = line?.metadata as { delivery_revision?: number } | null;
+    const metadata = { kind: 'system_note', subtype: 'byoa_mention_received', agent_employee_id: facts.employee_id,
+      delivery_state: state, delivery_revision: (previous?.delivery_revision ?? 0) + 1 };
     if (!line) {
       const [added] = await tx.insert(messages).values({
         id, org_id: facts.org_id, space_id: facts.space_id, user_id: deftyId, content, parent_id: facts.asked_in_thread, metadata: metadata as never,

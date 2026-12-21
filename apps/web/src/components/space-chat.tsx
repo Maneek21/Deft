@@ -1269,8 +1269,8 @@ export function SpaceChat({
       }
       onNew(msg);
     };
-    const onThreadUpdated = (data: { parent_id: string; reply_count: number; latest_reply_at: string }) => {
-      live({ type: 'thread_updated', parent_id: data.parent_id, reply_count: data.reply_count, latest_reply_at: data.latest_reply_at });
+    const onThreadUpdated = (data: { parent_id: string; reply_count: number; latest_reply_at: string | null; removed_reply_at?: string }) => {
+      live({ type: 'thread_updated', parent_id: data.parent_id, reply_count: data.reply_count, latest_reply_at: data.latest_reply_at, removed_reply_at: data.removed_reply_at });
     };
     const onEdited = (msg: { id: string; content: string; edited_at: string | null; metadata?: unknown }) => {
       live({ type: 'edited', id: msg.id, content: msg.content, edited_at: msg.edited_at, metadata: msg.metadata });

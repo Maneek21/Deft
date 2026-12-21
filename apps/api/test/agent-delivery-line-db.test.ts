@@ -148,6 +148,9 @@ test('sent, being worked on, gone with the answer: one line, changed in place on
 
   const claimed = (await poll()).find((event) => event.id === eventId)!;
   assert.deepEqual(await lines(), [WORKING]);
+  const edit = live.find(({ event }) => event === 'message:edited')!.row;
+  assert.ok(edit.metadata.delivery_revision > shown.metadata.delivery_revision);
+  assert.equal(edit.edited_at, null);
   await answer(claimed, 'Mango, Papaya, Fig');
   assert.deepEqual(await lines(), []);
   assert.deepEqual(lineEvents(), ['message:new', 'message:edited', 'message:deleted']);
@@ -250,6 +253,18 @@ test('an answer to the first question cannot hide the second failure in a thread
   const deleted = await app.request('/messages/' + second.messageId, { method: 'DELETE' });
   assert.equal(deleted.status, 200, await deleted.text());
   assert.deepEqual(await lines(), []);
+});
+
+test('deleting the last reply sends a dated removal and an empty thread', async () => {
+  const root = await say('Are we ready?');
+  const messageId = await say('Almost.', root);
+  const response = await app.request(`/messages/${messageId}`, { method: 'DELETE' });
+  assert.equal(response.status, 200, await response.text());
+  const thread = live.find(({ event }) => event === 'thread:updated')?.row;
+  assert.equal(thread?.parent_id, root);
+  assert.equal(thread?.reply_count, 0);
+  assert.equal(thread?.latest_reply_at, null);
+  assert.ok(thread?.removed_reply_at);
 });
 
 test('deleting an offline question removes its line at once', async () => {
