@@ -442,8 +442,9 @@ https://your-domain.com/api/mcp/v1
 ```
 
 Use `POST`. Other methods return `405 Method Not Allowed` with `Allow: POST`.
-New connections start with `?profile=core`. Use `?profile=work` or
-`?profile=full` for more tools. Profiles never grant permissions. The
+Quick setup uses `?profile=full` so the client can see all tools you allow.
+For a shorter list, choose `?profile=core` or `?profile=work` in connection
+details. Both shorter lists omit wiki edits and App records. Profiles never grant permissions. The
 [client compatibility matrix](mcp-client-compatibility-matrix.md) separates
 server checks from tests with each live client.
 

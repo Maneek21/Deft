@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
 import { REMOTE_MCP_READ_SCOPES, REMOTE_MCP_WRITE_SCOPES, REMOTE_MCP_SCOPES } from '../src/lib/oauth-mcp.js';
 
 const broad = [...REMOTE_MCP_READ_SCOPES, ...REMOTE_MCP_WRITE_SCOPES];
@@ -20,7 +23,7 @@ function fingerprint(text: string) {
 
 // Keep the HTTP handler, schema transforms, sorting and serialization real.
 // Supply only fixture identities, private availability and in-memory event sinks.
-test('personal and employee catalogs retain their wire order and capabilities', async t => {
+async function catalogRoutes(t: TestContext) {
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       const route = context.parentURL?.endsWith('/routes/mcp-server-v1.ts');
@@ -45,6 +48,59 @@ test('personal and employee catalogs retain their wire order and capabilities', 
   });
   t.after(() => { hooks.deregister(); Reflect.deleteProperty(globalThis, 'catalogPrincipal'); });
   const { mcpServerV1Routes } = await import('../src/routes/mcp-server-v1.js');
+  return mcpServerV1Routes;
+}
+
+test('each setup choice exposes its promised tools through the suggested URL', async t => {
+  const routes = await catalogRoutes(t);
+  // Evaluate the guide's actual choices and URL selection without loading React or a browser.
+  const page = readFileSync(new URL('../../web/src/app/(app)/settings/mcp-access/page.tsx', import.meta.url), 'utf8');
+  const between = (start: string, end: string) => page.slice(page.indexOf(start), page.indexOf(end, page.indexOf(start)));
+  const source = [
+    between('const READ_SCOPES', 'type ClientId'),
+    between('const PRESETS:', 'const CONTEXT_PACKET_CARDS'),
+    'PRESETS.map(({ id: accessPreset, scopes: customScopes }) => {',
+    between('const selectedScopes =', 'const load ='),
+    between('const endpointForConfig =', 'const tokenForConfig ='),
+    'return { id: accessPreset, scopes: selectedScopes, url: setupEndpointForConfig }; })',
+  ].join('\n');
+  const choices: { id: string; scopes: string[]; url: string }[] = runInNewContext(
+    ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText,
+    { diagnostics: null, endpoint: 'https://example.test/api/mcp/v1', useMemo: (fn: () => unknown) => fn() },
+  );
+  const reads = ['document_get', 'memory_recall', 'wiki_search', 'task_get', 'messages_recent',
+    'calendar_list', 'module_record_get', 'module_record_query'];
+  const tasks = ['task_create', 'task_update', 'task_bulk_update', 'comment_on_task'];
+  const records = ['module_record_create', 'module_record_update', 'module_record_bulk_create'];
+  const collaborate = [...reads, ...tasks, ...records, 'send_message', 'wiki_upsert', 'memory_write'];
+  const promised: Record<string, string[]> = {
+    read: reads,
+    work: collaborate,
+    apps: ['task_get', ...tasks, ...records, 'module_record_get', 'module_record_archive',
+      'capability_list', 'app_binding_invoke', 'app_run_get'],
+    operate: [...collaborate, 'document_create', 'document_edit', 'note_archive', 'calendar_event_create',
+      'calendar_event_update', 'calendar_event_cancel', 'inbox_mark_read', 'approval_approve', 'approval_reject',
+      'project_create', 'project_update', 'agent_employee_update_state'],
+    custom: reads,
+  };
+  assert.deepEqual(Array.from(choices, choice => choice.id).sort(), Object.keys(promised).sort());
+  const missing: string[] = [];
+  for (const { id, scopes, url } of choices) {
+    Object.assign(globalThis, { catalogPrincipal: { org_id: 'org', user_id: 'user', role: 'admin', kind: 'oauth', scopes } });
+    const response = await routes.request('/' + new URL(url).search, {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer fixture' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    const { result } = await response.json() as { result: { tools: { name: string }[] } };
+    const names = new Set(result.tools.map(tool => tool.name));
+    for (const tool of promised[id]!) if (!names.has(tool)) missing.push(id + ': ' + tool);
+    if (id === 'read' || id === 'custom') assert.equal(names.has('wiki_upsert'), false);
+  }
+  assert.deepEqual(missing, []);
+});
+
+test('personal and employee catalogs retain their wire order and capabilities', async t => {
+  const mcpServerV1Routes = await catalogRoutes(t);
   const human = await import('../src/lib/mcp-tools/human.js');
   const { toolSchemas } = await import('../src/lib/mcp-tools/index.js');
   const employee = JSON.stringify(toolSchemas);

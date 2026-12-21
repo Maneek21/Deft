@@ -146,7 +146,7 @@ function connectionsPage(t: TestContext, guest = false) {
   });
 }
 
-test('Personal AI connections groups clients into 4 primary categories, highlights Claude + ChatGPT, defaults quick setup to ?profile=core, and preserves diagnostics', async (t) => {
+test('Personal AI connections keeps all granted tools in quick setup and compact profiles in diagnostics', async (t) => {
   const { document } = await connectionsPage(t);
 
   assert.match(document.body.textContent!, /runs on your own AI plan and can see and do only what you can/);
@@ -174,12 +174,12 @@ test('Personal AI connections groups clients into 4 primary categories, highligh
   assert.ok(selectedButton, 'A default client must be selected');
   assert.match(selectedButton.textContent ?? '', /^Claude Code/);
 
-  // Step through Claude Code -> quick setup snippet defaults to ?profile=core
+  // The recommended collaboration choice includes wiki edits and App records.
   await clickExact('Review access');
   await clickExact('Continue to connect');
   const claudeCodePre = document.querySelector('pre[aria-label="Claude Code CLI"]');
   assert.ok(claudeCodePre, 'Claude Code CLI snippet rendered');
-  assert.match(claudeCodePre.textContent ?? '', /\?profile=core/);
+  assert.match(claudeCodePre.textContent ?? '', /\?profile=full/);
   // Quick setup keeps Full profile URL and detailed scope bullets tucked inside diagnostics
   assert.equal(
     document.querySelector('button[aria-label="Copy Full profile URL"]'),
@@ -187,7 +187,7 @@ test('Personal AI connections groups clients into 4 primary categories, highligh
     'Full profile URL copy control should stay hidden inside diagnostics during quick setup',
   );
 
-  // Step 1 -> Installed Apps preset automatically switches quick setup URL to ?profile=full so CRM/Apps tools match Step 3's verification prompt
+  // The installed Apps choice must also include App tools.
   await clickExact('Back');
   const setAccessLevelSelect = async (value: 'work' | 'apps') => {
     const select = document.querySelector('select') as HTMLSelectElement | null;
@@ -215,7 +215,7 @@ test('Personal AI connections groups clients into 4 primary categories, highligh
   await clickExact('Back');
   await setAccessLevelSelect('work');
 
-  // Back to Step 0 and pick Claude Desktop -> OAuth connector URL defaults to ?profile=core
+  // OAuth may grant additional permissions after the URL is copied.
   await clickExact('Back');
   const claudeDesktopBtn = Array.from(document.querySelectorAll('button')).find((b) =>
     b.textContent?.startsWith('Claude Desktop'),
@@ -226,7 +226,7 @@ test('Personal AI connections groups clients into 4 primary categories, highligh
   await clickExact('Continue to connect');
   assert.match(
     document.body.textContent!,
-    /https:\/\/workspace\.example\.test\/api\/mcp\/v1\?profile=core/,
+    /https:\/\/workspace\.example\.test\/api\/mcp\/v1\?profile=full/,
   );
 
   // Open Details -> verify Copy for support, profile URLs, and RFC 9728 metadata
