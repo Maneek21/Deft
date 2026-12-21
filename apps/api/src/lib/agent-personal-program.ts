@@ -12,7 +12,7 @@ import type { AgentChannelPrincipal } from './agent-channel.js';
 export const PERSONAL_PROGRAM_CAPABILITY = 'personal_program_v1';
 
 /** A running program is heard at least every 20 seconds; after this it has gone. */
-const STILL_RUNNING_MS = 45_000;
+export const STILL_RUNNING_MS = 45_000;
 
 type AgentKey = Pick<AgentChannelPrincipal, 'org_id' | 'employee_id'>;
 
