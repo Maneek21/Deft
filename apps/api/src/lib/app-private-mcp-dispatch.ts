@@ -34,7 +34,7 @@ export function privateMcpCatalog(principal: ResolvedMcpPrincipal) {
 
 /** Private branch returns after its own in-transaction audit/final authority.
  * Generic dispatch must not add an audit await after this result. */
-export async function dispatchPrivateMcpTool(principal: ResolvedMcpPrincipal, name: typeof PRIVATE_MCP_TOOL_NAMES[number], raw: unknown, signal: AbortSignal): Promise<ToolResult> {
+export async function dispatchPrivateMcpTool(principal: ResolvedMcpPrincipal, name: typeof PRIVATE_MCP_TOOL_NAMES[number], raw: unknown, signal: AbortSignal, namedEventId?: string): Promise<ToolResult> {
   // The same rule as privateMcpCatalog, before any grant, checkpoint or cursor
   // is read, so a disabled tool says nothing about the App's state.
   if (principal.kind === 'agent' && principal.gateway_employees.some(employee =>
@@ -44,7 +44,7 @@ export async function dispatchPrivateMcpTool(principal: ResolvedMcpPrincipal, na
   // Approved for this credential, not for whoever reads the room it is working in.
   if (principal.kind === 'agent') {
     for (const employee of principal.gateway_employees) {
-      const refusal = roomLookupRefusal(name, await loadRoomReads({ org_id: principal.org_id, employee_id: employee.employee_id }));
+      const refusal = roomLookupRefusal(name, await loadRoomReads({ org_id: principal.org_id, employee_id: employee.employee_id, named_event_id: namedEventId }));
       if (refusal) return { isError: true, content: [{ type: 'text', text: refusal }] };
     }
   }

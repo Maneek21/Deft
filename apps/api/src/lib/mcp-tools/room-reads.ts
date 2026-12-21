@@ -16,17 +16,18 @@
  * agent says. An agent can repeat something it learned earlier in another
  * room (docs/agent-bridge.md tells the owner so).
  */
-import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { agentActions, agentChannelEvents, agentEmployees } from '@deft/db/schema';
 import { db } from '../db.js';
-import { ACTIVE_LEASE_EVENT_STATUSES, acceptedAutonomousEventSql } from '../agent-work-lease.js';
-import { fullWorkspaceViewForAudienceSql, roomReadableByAudienceSql, sharedAudience, taskAudience, taskVisibleToAudienceSql } from '../defty-audience.js';
+import { ACTIVE_LEASE_EVENT_STATUSES, acceptedAutonomousEventSql, closeExpiredRequests, expiredAcceptedEventSql } from '../agent-work-lease.js';
+import { documentCommentAudience, fullWorkspaceViewForAudienceSql, roomReadableByAudienceSql, sharedAudience, taskAudience, taskVisibleToAudienceSql } from '../defty-audience.js';
 import { taskAliasColumns } from '../task-visibility.js';
 import { combineAudiences, roomAudienceForSpaces } from './cited-message.js';
 import type { RoomReads, ToolContext } from './types.js';
 
 /** What a refused lookup answers while others read the request being worked on. */
-export const ROOM_LOOKUP_REFUSAL = 'This lookup is not available here, because not everyone who can read this conversation may be allowed to see what it shows; your owner can ask you for it in a direct message instead.';
+export const ROOM_LOOKUP_REFUSAL = "This lookup works only when you're answering your owner's direct message and nothing else.";
+export const ROOM_READ_NOTICE = 'This answer uses only what everyone in this conversation can see.';
 
 /**
  * Where each read tool stands while an agent works on a request:
@@ -71,34 +72,52 @@ export const READ_TOOL_PLACES: Readonly<Record<string, 'held' | 'members' | 'dir
   module_record_get: 'members',
   module_record_incoming: 'members',
   module_record_latest_related: 'members',
-  // Names tasks, which can be restricted.
-  module_record_task_links: 'direct',
+  // Linked tasks are limited to the readers before pagination.
+  module_record_task_links: 'members',
   team_get: 'direct',
   team_context: 'direct',
   team_workload: 'direct',
   events_query: 'direct',
   mention_attention_list: 'direct',
   work_record_get: 'direct',
-  capability_list: 'direct',
-  capability_get: 'direct',
+  capability_list: 'members',
+  capability_get: 'members',
   app_binding_invoke: 'direct',
   app_run_get: 'direct',
   app_runtime_action_list: 'direct',
   app_runtime_action_get: 'direct',
   // Proposals for a person to review, and their state.
-  app_action_batch_propose: 'work',
-  app_action_batch_get: 'work',
-  app_action_batch_cancel: 'work',
+  app_action_batch_propose: 'direct',
+  app_action_batch_get: 'direct',
+  app_action_batch_cancel: 'direct',
   renew_work_lease: 'work',
   cancel_work_lease: 'work',
   ping_alive: 'work',
   mention_attention_acknowledge: 'work',
 };
 
+/** Writes can return the old value or a proposed change. Check the target
+ * before processing the write, including before asking for approval. */
+export const WRITE_TOOL_PLACES: typeof READ_TOOL_PLACES = {
+  task_create: 'held', task_update: 'held',
+  message_post: 'held', send_message: 'held', space_memory_set: 'held',
+  memory_write: 'held', memory_update: 'held', wiki_create: 'held', wiki_update: 'held',
+  workspace_plan_import: 'held', work_record_upsert: 'held',
+  document_send: 'held', document_create: 'held', document_comment: 'held',
+  document_edit: 'held', sheet_write_cells: 'held', work_item_close: 'held',
+  module_record_create: 'members', module_record_bulk_create: 'members',
+  module_record_update: 'members', module_record_archive: 'members',
+  module_record_task_link: 'members', module_record_task_unlink: 'members',
+  delegation_self_report: 'work', record_conversation_turn: 'work',
+  record_decision: 'work', record_outcome: 'work', record_progress: 'work',
+  record_reasoning_step: 'work', record_action_attempt: 'work', request_human_approval: 'work',
+  request_external_decision: 'direct', report_external_outcome: 'direct',
+};
+
 /** The refusal for the read tool `toolName` with these readers, or null when it runs. */
 export function roomLookupRefusal(toolName: string, room: RoomReads | undefined): string | null {
   if (!room || room.lookups === 'all') return null;
-  const place = READ_TOOL_PLACES[toolName] ?? 'direct';
+  const place = READ_TOOL_PLACES[toolName] ?? WRITE_TOOL_PLACES[toolName] ?? 'direct';
   return place === 'held' || place === 'work' || (place === 'members' && room.lookups === 'members') ? null : ROOM_LOOKUP_REFUSAL;
 }
 
@@ -107,15 +126,14 @@ export const REQUEST_HEADER = 'x-deft-channel-event';
 
 /**
  * True for a request an agent has in hand, on agent_channel_events under
- * `alias`: claimed with the lease still running (after a restart too), or
- * accepted by a runtime that answers later, which holds no lease. Nothing
- * ends an accepted request that never gets an answer, so it counts for six hours.
+ * `alias`: a fetched request counts for an hour after the lease ends.
+ * Accepted requests count until closed, at most six hours after acceptance.
  */
-function requestInHandSql(alias: string): SQL {
+function requestInHandSql(alias: string, includeExpired = false): SQL {
   const event = sql.identifier(alias);
   return sql`(${event}.completed_at IS NULL AND ${event}.status IN (${sql.join(ACTIVE_LEASE_EVENT_STATUSES.map((status) => sql`${status}`), sql`, `)})
-    AND ((${event}.claim_token IS NOT NULL AND ${event}.lease_expires_at > now())
-      OR (${acceptedAutonomousEventSql(alias)} AND ${event}.acked_at > now() - interval '6 hours')))`;
+    AND ((${event}.claim_token IS NOT NULL AND ${event}.lease_expires_at > now() - interval '1 hour')
+      OR (${acceptedAutonomousEventSql(alias)} ${includeExpired ? sql`` : sql`AND NOT ${expiredAcceptedEventSql(alias)}`})))`;
 }
 
 type Caller = Pick<ToolContext, 'org_id' | 'employee_id' | 'channel_event_id' | 'named_event_id'>;
@@ -127,10 +145,14 @@ type Caller = Pick<ToolContext, 'org_id' | 'employee_id' | 'channel_event_id' | 
  * everyone who reads any of their answers.
  */
 export async function loadRoomReads(ctx: Caller): Promise<RoomReads | undefined> {
-  const ids = [ctx.channel_event_id, ctx.named_event_id].filter((id): id is string => Boolean(id));
-  const inHand = await db.select({
+  const candidates = await db.select({
+    expired: expiredAcceptedEventSql(),
     id: agentChannelEvents.id,
-    in_hand: sql<boolean>`${requestInHandSql('agent_channel_events')}`,
+    actor_user_id: sql<string | null>`coalesce(${agentChannelEvents.actor_user_id}, (
+      SELECT source.user_id FROM messages source WHERE source.org_id = ${agentChannelEvents.org_id}
+        AND ${agentChannelEvents.source_kind} = 'message' AND source.id = ${agentChannelEvents.source_id}))`,
+    message_id: sql<string | null>`CASE WHEN ${agentChannelEvents.source_kind} = 'message' THEN ${agentChannelEvents.source_id} END`,
+    document_id: sql<string | null>`CASE WHEN ${agentChannelEvents.source_kind} = 'document_comment' THEN coalesce(${agentChannelEvents.payload}->>'document_id', '') END`,
     agent_user_id: agentEmployees.user_id,
     owner_id: agentEmployees.created_by,
     // A blank column never hides the room the payload names.
@@ -141,22 +163,30 @@ export async function loadRoomReads(ctx: Caller): Promise<RoomReads | undefined>
     .where(and(
       eq(agentChannelEvents.org_id, ctx.org_id),
       eq(agentChannelEvents.agent_employee_id, ctx.employee_id),
-      or(requestInHandSql('agent_channel_events'), ids.length > 0 ? inArray(agentChannelEvents.id, ids) : undefined),
+      requestInHandSql('agent_channel_events', true),
     ));
+  const inHand = candidates.filter(r => !r.expired);
+  if (candidates.length !== inHand.length) await closeExpiredRequests(ctx.org_id, ctx.employee_id);
   if (!inHand[0]) return undefined;
   const { agent_user_id: agentUserId, owner_id: ownerId } = inHand[0];
-  const named = inHand.filter((request) => request.id === ctx.named_event_id && request.in_hand);
+  const named = inHand.filter((request) => request.id === ctx.named_event_id);
   const requests = named.length > 0 ? named : inHand;
   // A request that came from no room but from a task is answered on the task.
   const taskIds = new Set(requests.flatMap((request) => !request.space_id && request.task_id ? [request.task_id] : []));
+  const documentIds = new Set(requests.flatMap((r) => r.document_id === null ? [] : [r.document_id]));
   const audience = combineAudiences([
+    ...await Promise.all([...documentIds].map((id) => documentCommentAudience(ctx.org_id, id, agentUserId))),
     await roomAudienceForSpaces(ctx.org_id, requests.map((request) => request.space_id), agentUserId),
     ...await Promise.all([...taskIds].map((taskId) => taskAudience(ctx.org_id, taskId, agentUserId))),
   ]);
   if (!audience) return undefined;
-  const [view] = (await db.execute(sql`SELECT ${fullWorkspaceViewForAudienceSql(audience)} AS full`)).rows as Array<{ full: boolean }>;
-  if (view?.full !== true) return { audience, lookups: 'none' };
-  return { audience, lookups: audience.readerIds.every((id) => id === agentUserId || id === ownerId) ? 'all' : 'members' };
+  const [view] = (await db.execute(sql`SELECT ${fullWorkspaceViewForAudienceSql(audience)} AS full,
+    EXISTS (SELECT 1 FROM spaces dm WHERE dm.org_id = ${ctx.org_id} AND dm.id = ${audience.conversationId}
+      AND dm.type = 'dm') AS direct`)).rows as Array<{ full: boolean; direct: boolean }>;
+  const lookups = view?.full !== true ? 'none'
+    : view.direct && ownerId && audience.readerIds.includes(ownerId) && audience.readerIds.every((id) => id === agentUserId || id === ownerId) ? 'all' : 'members';
+  const requesterIds = [...new Set(requests.flatMap(r => r.actor_user_id ? [r.actor_user_id] : []))];
+  return { audience, lookups, requesterIds, request: requests.length === 1 ? requests[0] : undefined };
 }
 
 /**
@@ -171,10 +201,18 @@ export function workForRoomSql(ctx: Pick<ToolContext, 'room'>): SQL {
   return sql`(${agentActions.action} = 'heartbeat_tick'
     OR EXISTS (SELECT 1 FROM agent_channel_events own_work
       WHERE own_work.org_id = ${agentActions.org_id} AND own_work.agent_employee_id = ${agentActions.agent_employee_id} AND ${requestInHandSql('own_work')}
+        AND ${ctx.room?.request ? sql`own_work.id = ${ctx.room.request.id}` : sql`true`}
         AND (own_work.id = ${agentActions.channel_event_id} OR own_work.payload->>'pending_action_id' = ${agentActions.id}
           OR (own_work.source_kind = 'message' AND own_work.source_id = ${agentActions.message_id})))
-    OR EXISTS (SELECT 1 FROM messages work_message WHERE work_message.id = ${agentActions.message_id} AND work_message.org_id = ${agentActions.org_id}
+    OR ${workSourceVisibleSql(ctx)})`;
+}
+
+/** Having claimed a work item is not enough to use it to edit a document. */
+export function workSourceVisibleSql(ctx: Pick<ToolContext, 'room'>): SQL {
+  const audience = sharedAudience(ctx.room?.audience);
+  if (!audience) return sql`true`;
+  return sql`(EXISTS (SELECT 1 FROM messages work_message WHERE work_message.id = ${agentActions.message_id} AND work_message.org_id = ${agentActions.org_id}
       AND ${roomReadableByAudienceSql(audience, sql.raw('work_message.space_id'), sql.raw('work_message.org_id'))})
-    OR EXISTS (SELECT 1 FROM tasks work_task WHERE work_task.id = ${agentActions.params}->>'task_id' AND work_task.org_id = ${agentActions.org_id}
-      AND ${taskVisibleToAudienceSql(audience, taskAliasColumns('work_task'))}))`;
+    OR (${agentActions.message_id} IS NULL AND EXISTS (SELECT 1 FROM tasks work_task WHERE work_task.id = ${agentActions.params}->>'task_id' AND work_task.org_id = ${agentActions.org_id}
+      AND ${taskVisibleToAudienceSql(audience, taskAliasColumns('work_task'))})))`;
 }

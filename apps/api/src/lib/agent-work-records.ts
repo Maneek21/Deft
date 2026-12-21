@@ -11,6 +11,9 @@ import {
   tasks,
   users,
 } from '@deft/db/schema';
+import { documentsVisibleToAudience, roomReadableByAudience, tasksVisibleToAudience } from './defty-audience.js';
+import { canReadMessage } from './mcp-tools/attachments.js';
+import { visibleDriveFileIdSql } from './document-access-sql.js';
 import { db } from './db.js';
 import { boundedTextIdSchema } from './input-text.js';
 import { visibleTaskSql } from './task-visibility.js';
@@ -1756,6 +1759,22 @@ const getToolArgsSchema = z.object({
   work_record_id: boundedTextIdSchema,
 });
 
+async function sharedWorkSource(ctx: ToolContext, kind: WorkRecordAnchorKind | WorkRecordSourceKind, id: string) {
+  const audience = ctx.room?.audience;
+  if (!audience) return true;
+  switch (kind) {
+    case 'space': return roomReadableByAudience(audience, id);
+    case 'thread': return canReadMessage(id, ctx);
+    case 'task': return (await tasksVisibleToAudience(audience, [id])).has(id);
+    case 'document': return (await documentsVisibleToAudience(audience, [id])).has(id);
+    case 'drive_file': {
+      const result = await db.execute(sql`SELECT 1 FROM unnest(${sql.param([...audience.readerIds])}::text[]) r(id)
+        WHERE NOT ${visibleDriveFileIdSql(sql.raw('r.id'), ctx.org_id, sql`${id}`)} LIMIT 1`);
+      return audience.readerIds.length > 0 && !result.rows.length;
+    }
+  }
+}
+
 export async function upsertWorkRecordTool(
   args: Record<string, unknown>,
   ctx: ToolContext,
@@ -1771,6 +1790,9 @@ export async function upsertWorkRecordTool(
     let existing: StoredWorkRecordRow | null = null;
     if (parsed.data.work_record_id) {
       existing = await d.findRecordRow(ctx.org_id, parsed.data.work_record_id);
+      if (existing && ctx.room && !(await sharedWorkSource(ctx, existing.record.anchor_kind, existing.record.anchor_id))) {
+        return errorResult('Work record not found');
+      }
       if (
         existing
         && (existing.record.owner_kind !== 'employee' || existing.record.owner_id !== ctx.employee_id)
@@ -1784,6 +1806,12 @@ export async function upsertWorkRecordTool(
       existing?.record.permitted_sources ?? [],
       parsed.data.permitted_sources,
     );
+    if (ctx.room) {
+      if (!(await sharedWorkSource(ctx, parsed.data.anchor_kind, parsed.data.anchor_id))) return errorResult('Work record not found');
+      for (const source of candidateSources) {
+        if (!(await sharedWorkSource(ctx, source.kind, source.id))) return errorResult('Work record not found');
+      }
+    }
     const { permittedSources: verifiedSources } = await verifyWorkRecordSourceAccess(
       ctx.org_id,
       'employee',
@@ -1816,6 +1844,8 @@ export async function upsertWorkRecordTool(
       d,
     );
 
+    // Earlier output and external operations have no individual audience.
+    if (ctx.room && ctx.room.lookups !== 'all') return textResult({ work_record_id: result.record.work_record_id, version: result.record.version });
     const projectedRecord = await projectWorkRecordForViewer(
       ctx.org_id,
       'employee',

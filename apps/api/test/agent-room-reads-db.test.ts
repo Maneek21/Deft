@@ -21,6 +21,7 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 const url = safeTestDatabaseUrl();
 const options = { skip: !url };
 process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
+process.env.DEFT_SHEETS_ENABLED = 'true';
 
 const run = randomUUID().replace(/-/g, '').slice(0, 8);
 const word = `budget${run}`;
@@ -41,7 +42,7 @@ let bearer = '';
 let db: typeof import('../src/lib/db.js')['db'];
 let rpcId = 0;
 
-type Answer = { isError: boolean; text: string };
+type Answer = { isError: boolean; text: string; extra: string[] };
 type EntryPoint = 'rpc' | 'legacy';
 
 async function call(name: string, args: Record<string, unknown> = {}, over: EntryPoint = 'rpc', headers: Record<string, string> = {}): Promise<Answer> {
@@ -55,7 +56,7 @@ async function call(name: string, args: Record<string, unknown> = {}, over: Entr
   const body = await response.json() as any;
   const result = over === 'rpc' ? body.result : body;
   assert.ok(result?.content, `${name} over ${over}: ${response.status} ${JSON.stringify(body)}`);
-  return { isError: result.isError === true, text: result.content.map((item: { text: string }) => item.text).join('\n') };
+  return { isError: result.isError === true, text: result.content[0].text, extra: result.content.slice(1).map((item: { text: string }) => item.text) };
 }
 
 /** The lookups that list or search, and the kinds of record each one shows. */
@@ -197,7 +198,7 @@ before(async () => {
   }
   await say(guestRoom, maya, `${aside} from the client`);
   bearer = (await issueScopedEmployeeMcpToken({
-    orgId, employeeId, createdBy: maya, bcryptRounds: 4, resourceScopes: ['read:workspace', 'read:tasks', 'read:wiki'], scopes: ['read:apps'],
+    orgId, employeeId, createdBy: maya, bcryptRounds: 4, resourceScopes: ['read:workspace', 'read:tasks', 'read:wiki', 'write:tasks', 'write:workspace'], scopes: ['read:apps'],
   })).raw;
 });
 
@@ -205,7 +206,7 @@ after(async () => {
   if (!url) return;
   await settle();
   for (const table of [
-    'notifications', 'attention_items', 'job_queue', 'agent_mcp_call_audit', 'mcp_tokens', 'space_memory', 'wiki_pages', 'documents', 'drive_members', 'drives',
+    'attachment_derivatives', 'message_attachments', 'files', 'notifications', 'attention_items', 'job_queue', 'agent_cooperative_log', 'agent_mcp_call_audit', 'mcp_tokens', 'space_memory', 'wiki_citations', 'wiki_memory_syncs', 'wiki_pages', 'documents', 'drive_members', 'drives',
     'team_members', 'teams', 'task_activity', 'tasks', 'messages',
   ]) await db.execute(sql`DELETE FROM ${sql.raw(table)} WHERE org_id = ${orgId}`);
   await db.execute(sql`DELETE FROM project_spaces WHERE project_id IN (SELECT id FROM projects WHERE org_id = ${orgId})`);
@@ -322,11 +323,68 @@ for (const over of ['rpc', 'legacy'] as const) {
   });
 }
 
-test('a request that is over no longer holds the agent', options, async () => {
+test('private app tools honor a verified request header on both entry points', options, async () => {
   await fresh();
-  await request({ room: guestRoom, state: 'expired' });
-  await assertReads('lease over', true);
+  const owner = await request({ room: ownerDm });
+  const guest = await request({ room: guestRoom });
+  const { ROOM_LOOKUP_REFUSAL } = await import('../src/lib/mcp-tools/room-reads.js');
+  for (const over of ['rpc', 'legacy'] as const) {
+    const read = async (id: string) => (await call('app_private_resource_read', {}, over, { 'X-Deft-Channel-Event': id })).text;
+    assert.equal(await read(guest), ROOM_LOOKUP_REFUSAL);
+    assert.equal(await read(randomUUID()), ROOM_LOOKUP_REFUSAL);
+    assert.notEqual(await read(owner), ROOM_LOOKUP_REFUSAL, 'the normal private tool checks run for the owner');
+  }
 });
+
+test('a fetched request still counts for one hour after its lease ends', options, async () => {
+  await fresh();
+  const event = await request({ room: guestRoom, state: 'expired' });
+  assert.equal((await call('team_list')).isError, true, 'still held after one minute');
+  await db.execute(sql`UPDATE agent_channel_events SET lease_expires_at = now() - interval '61 minutes' WHERE id = ${event}`);
+  assert.equal((await call('team_list')).isError, false);
+});
+
+test('an unanswered accepted request closes after six hours', options, async () => {
+  await fresh();
+  const event = await request({ room: guestRoom, state: 'accepted' });
+  await db.execute(sql`UPDATE agent_channel_events SET acked_at = now() - interval '6 hours' WHERE id = ${event}`);
+  assert.equal((await call('team_list')).isError, false);
+  const { rows } = await db.execute(sql`SELECT status, completed_at FROM agent_channel_events WHERE id = ${event}`);
+  assert.equal(rows[0]?.status, 'cancelled');
+  assert.ok(rows[0]?.completed_at);
+});
+
+test('a document comment answers to everyone who can open the document', options, async () => {
+  await fresh();
+  const event = await request({ kind: 'document.commented', payload: { document_id: record.visible.document } });
+  await db.execute(sql`UPDATE agent_channel_events SET source_kind = 'document_comment', source_id = ${randomUUID()} WHERE id = ${event}`);
+  assert.equal((await call('team_list')).isError, true, 'the guest can read the document');
+  await db.execute(sql`DELETE FROM drive_members WHERE drive_id = ${record.visible.drive} AND principal_id = ${gail}`);
+  try {
+    assert.equal((await call('team_list')).isError, false);
+    assert.equal((await call('team_workload')).isError, true, 'Sam can still read the document');
+  } finally {
+    await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
+      VALUES (${randomUUID()}, ${orgId}, ${record.visible.drive}, 'user', ${gail}, 'view')`);
+  }
+});
+
+for (const tool of ['fetch_unread', 'poll_pending_work']) {
+  test(`${tool} holds both claimed work and skipped counts to the named request`, options, async () => {
+    await fresh();
+    const header = { 'X-Deft-Channel-Event': await request({ room: guestRoom }) };
+    const other = await request({ room: membersRoom });
+    const action = randomUUID();
+    await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, message_id, channel_event_id, action, params, approval_tier, approval_status)
+      SELECT ${action}, org_id, ${agent}, agent_employee_id, source_id, id, 'chat_mention', '{}', 'auto', 'pending' FROM agent_channel_events WHERE id = ${other}`);
+    const get = async () => JSON.parse((await call(tool, {}, 'rpc', header)).text);
+    const before = await get();
+    await db.execute(sql`UPDATE agent_channel_events SET claim_owner = ${`mcp-manual:${employeeId}`} WHERE id = ${other}`);
+    const after = await get();
+    assert.ok(!JSON.stringify(after).includes(action), 'only the named request and readable work');
+    assert.equal(before.skipped_active_leases, after.skipped_active_leases, 'no count of other rooms');
+  });
+}
 
 test('checking for work: check-ins and work everyone in the room can see come at once, the rest once the request is done', options, async () => {
   const queue = async (action: string, room: string | null, params: object = {}) => {
@@ -462,4 +520,202 @@ test('a shared task names the people on it, to the agent and to the guest: the n
     await db.execute(sql`DELETE FROM task_comments WHERE task_id = ${id}`);
     await db.execute(sql`DELETE FROM tasks WHERE id = ${id}`);
   }
+});
+
+test('an agent note follows the readers of its origin on every lookup', options, async () => {
+  await fresh();
+  const save = async (label: string) => {
+    const answer = await call('memory_write', { title: label, body: label, type: 'fact', idempotency_key: randomUUID() });
+    assert.equal(answer.isError, false, answer.text);
+  };
+  const unknown = `unknown${run}`, personal = `personal${run}`, shared = `shared${run}`;
+  await save(unknown);
+  await request({ room: ownerDm });
+  await save(personal);
+  await fresh();
+  await request({ room: openRoom });
+  await save(shared);
+  await fresh();
+  await request({ room: guestRoom });
+  for (const tool of ['memory_list', 'platform_context', 'memory_recall']) {
+    for (const label of [shared, personal, unknown]) {
+      const answer = await call(tool, tool === 'memory_recall' ? { query: label } : {});
+      assert.equal(answer.isError, false, answer.text);
+      assert.equal(answer.text.includes(label), label === shared, `${tool} for ${label}`);
+    }
+  }
+  await fresh();
+  await request({ room: ownerDm });
+  const answer = await call('memory_list');
+  assert.ok(answer.text.includes(unknown) && answer.text.includes(personal), answer.text);
+});
+
+for (const [tool, args] of [
+  ['task_update', { task_id: record.hidden.task, patch: { status: 'in_progress' } }],
+  ['task_create', { project_id: record.hidden.project, title: 'Follow up' }],
+  ['wiki_update', { page_id: record.hidden.page, patch: { confidence: 0.8 } }],
+  ['memory_update', { slug: `hidden-page-${run}`, patch: { confidence: 0.8 } }],
+  ['task_create', { project_id: record.visible.project, title: 'Follow up', assignee_id: omar }],
+  ['task_create', { project_id: record.visible.project, title: 'Follow up', subtasks: [{ title: 'First', assignee_id: omar }] }],
+  ['send_message', { target: { space_id: membersRoom }, content: 'Other room' }],
+  ['send_message', { target: { thread_id: record.hidden.message }, content: 'Other thread' }],
+  ['workspace_plan_import', { message_id: record.hidden.message }],
+  ['document_send', { source_message_id: record.visible.message, target: { space_id: membersRoom }, filename: 'note.txt', mime_type: 'text/plain', content: 'Other room' }],
+  ['space_memory_set', { space_id: membersRoom, key: 'note', value: 'Changed' }],
+  ['work_record_upsert', { anchor_kind: 'space', anchor_id: membersRoom, goal: 'Other room' }],
+] as const) {
+  test(`${tool} cannot act on a target outside the readers' view (${('target' in args ? Object.keys(args.target) : Object.keys(args)).join(', ')})`, options, async () => {
+    await fresh();
+    await request({ room: guestRoom });
+    const answer = await call(tool, args);
+    assert.ok(answer.isError, `${tool} must refuse before a write or proposal`);
+    assert.equal((await db.execute(sql`SELECT id FROM agent_actions WHERE org_id = ${orgId}`)).rows.length, 0);
+  });
+}
+
+test('a work item cannot authorize a document edit outside the room', options, async () => {
+  await fresh();
+  const event = await request({ room: guestRoom });
+  const workItem = randomUUID();
+  await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, message_id, channel_event_id, action, params, approval_tier, approval_status)
+    SELECT ${workItem}, org_id, ${maya}, agent_employee_id, source_id, id, 'chat_mention', '{}', 'auto', 'pending' FROM agent_channel_events WHERE id = ${event}`);
+  for (const tool of ['document_edit', 'sheet_write_cells']) {
+    const edit = (document_id: string) => call(tool, {
+      work_item_id: workItem, document_id, summary: 'Add a note', ops: [{ op: 'append', markdown: 'New note' }],
+    });
+    const hidden = await edit(record.hidden.document);
+    assert.ok(hidden.isError && !hidden.text.includes(marker('document', 'hidden')), tool);
+    assert.deepEqual(hidden, await edit(randomUUID()));
+  }
+  await db.execute(sql`UPDATE agent_actions SET message_id = ${record.hidden.message}, channel_event_id = NULL WHERE id = ${workItem}`);
+  assert.ok((await call('work_item_close', { work_item_id: workItem })).isError);
+});
+
+test('a message can go to another room every reader knows or be sent from the owner DM', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  assert.equal((await call('send_message', { target: { space_id: openRoom }, content: 'Public reply' })).isError, false);
+  await fresh();
+  await request({ room: ownerDm });
+  assert.equal((await call('send_message', { target: { space_id: membersRoom }, content: 'Team reply' })).isError, false);
+});
+
+test('an agent helping a guest needs a shared project, even when the guest has a task there', options, async () => {
+  await fresh();
+  const event = await request({ room: guestRoom });
+  await db.execute(sql`UPDATE agent_channel_events SET actor_user_id = ${gail} WHERE id = ${event}`);
+  await db.execute(sql`UPDATE tasks SET assignee_id = ${gail} WHERE id = ${record.hidden.task}`);
+  try {
+    const add = (project_id: string) => call('task_create', { title: 'Another task', project_id });
+    assert.equal((await add(record.hidden.project)).isError, true);
+    assert.equal((await add(record.visible.project)).isError, false);
+  } finally {
+    await db.execute(sql`UPDATE tasks SET assignee_id = NULL WHERE id = ${record.hidden.task}`);
+  }
+});
+
+test('uploading a plan checks project sharing at preview and again at approval', options, async () => {
+  await fresh();
+  const { compileMessageWorkspacePlanImport, executeWorkspacePlanImport } = await import('../src/lib/workspace-plan-import.js');
+  const messageId = await say(guestRoom, gail, 'Import this project plan');
+  const fileId = randomUUID();
+  const csv = `Project,Task\n${word} ${marker('project', 'visible')},Plan task\n`;
+  await db.execute(sql`INSERT INTO files (id,org_id,uploaded_by,filename,mime_type,detected_mime_type,size_bytes,
+    storage_key,attachment_kind,processing_status,content_sha256,processed_at)
+    VALUES (${fileId},${orgId},${gail},'tasks.csv','text/csv','text/csv',${csv.length},${randomUUID()},'spreadsheet','ready',${`sha256:${'d'.repeat(64)}`},now())`);
+  await db.execute(sql`INSERT INTO message_attachments (org_id,message_id,file_id,position) VALUES (${orgId},${messageId},${fileId},0)`);
+  await db.execute(sql`INSERT INTO attachment_derivatives (org_id,file_id,kind,mime_type,content,size_bytes)
+    VALUES (${orgId},${fileId},'text','text/plain',${csv},${csv.length})`);
+  const preview = () => compileMessageWorkspacePlanImport({ orgId, actorUserId: gail, messageId, promptContent: 'Import this project plan', force: true });
+  const draft = await preview();
+  assert.ok(draft?.actions[0], draft?.clarification);
+  const actionParams = draft.actions[0].params, actionId = randomUUID();
+  await db.execute(sql`INSERT INTO agent_actions (id,org_id,user_id,message_id,action,params,approval_tier,approval_status)
+    VALUES (${actionId},${orgId},${gail},${messageId},'workspace_plan_import',${JSON.stringify(actionParams)}::jsonb,'full','approved')`);
+  await db.execute(sql`UPDATE tasks SET assignee_id = ${gail} WHERE id = ${record.visible.task}`);
+  await db.execute(sql`DELETE FROM project_spaces WHERE project_id = ${record.visible.project}`);
+  try {
+    const after = await preview();
+    const viaAgent = await compileMessageWorkspacePlanImport({
+      orgId, actorUserId: agent, employeeId, messageId, promptContent: 'Import this project plan', force: true,
+    });
+    assert.equal(viaAgent?.actions.length, 0);
+    await assert.rejects(executeWorkspacePlanImport({
+      orgId, userId: agent, agentEmployeeId: employeeId, actionParams, actionId,
+    }), /no longer matches/);
+    await assert.rejects(executeWorkspacePlanImport({ orgId, userId: gail, actionParams, actionId }), /no longer matches/);
+    assert.equal(after?.actions.length, 0);
+  } finally {
+    await db.execute(sql`UPDATE tasks SET assignee_id = NULL WHERE id = ${record.visible.task}`);
+    await db.execute(sql`INSERT INTO project_spaces (id, project_id, space_id) VALUES (${randomUUID()}, ${record.visible.project}, ${guestRoom})`);
+  }
+});
+
+for (const [tool, field, hidden] of [
+  ['document_get', 'document_id', record.hidden.document],
+  ['sheet_read_range', 'document_id', record.hidden.document],
+  ['drive_list', 'drive_id', record.hidden.drive],
+  ['project_progress', 'project_id', record.hidden.project],
+  ['thread_fetch', 'parent_message_id', record.hidden.message],
+  ['messages_search', 'author_name', omar],
+] as const) {
+  test(`${tool} answers alike for a missing and a hidden target`, options, async () => {
+    await fresh();
+    await request({ room: guestRoom });
+    const ask = (value: string) => call(tool, { [field]: value, ...(tool === 'messages_search' ? { query: word } : {}) });
+    const missing = await ask(randomUUID());
+    assert.deepEqual(await ask(hidden), missing);
+    if (tool === 'sheet_read_range') assert.deepEqual(await ask(record.visible.document), missing);
+  });
+}
+
+test('a visible message does not name an author the readers cannot see', options, async () => {
+  await fresh();
+  const query = `former${run}`;
+  await say(openRoom, omar, query);
+  await request({ room: guestRoom });
+  const found = await call('messages_search', { query });
+  assert.ok(found.text.includes(query) && !found.text.includes(marker('person', 'hidden')), found.text);
+});
+
+test('a document search omits hidden hits from both the page and the count', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  const result = await call('document_search', { query: word });
+  assert.equal(result.isError, false, result.text);
+  const hits = JSON.parse(result.text);
+  assert.deepEqual(hits.documents.map((row: { id: string }) => row.id), [record.visible.document]);
+  assert.equal(hits.count, 1);
+  assert.ok(!result.text.includes('withheld'));
+});
+
+test('a trigger supplied by the agent has to match the request it is answering', options, async () => {
+  await fresh();
+  const event = await request({ room: guestRoom });
+  for (const otherRoom of [membersRoom, randomUUID()]) {
+    const headers = { 'X-Deft-Channel-Event': event };
+    for (const tool of ['platform_context', 'memory_list', 'memory_recall']) {
+      const args = tool === 'platform_context'
+        ? { trigger: { kind: 'mention', space_id: otherRoom, triggering_message_id: record.hidden.message } }
+        : { space_id: otherRoom, query: word };
+      const answer = await call(tool, args, 'rpc', headers);
+      assert.ok(answer.isError && !answer.text.includes(otherRoom), tool);
+    }
+  }
+  const different = await say(guestRoom, maya, 'Another question');
+  assert.ok((await call('platform_context', { trigger: { kind: 'mention', triggering_message_id: different } })).isError);
+});
+
+test('the same plain notice accompanies every held lookup, even with no results', options, async () => {
+  await fresh();
+  assert.deepEqual((await call('member_list')).extra, []);
+  await request({ room: guestRoom });
+  for (const query of [word, randomUUID()]) {
+    const result = await call('document_search', { query });
+    assert.ok(Array.isArray(JSON.parse(result.text).documents));
+    assert.deepEqual(result.extra, ['This answer uses only what everyone in this conversation can see.']);
+  }
+  await fresh();
+  await request({ room: ownerDm });
+  assert.deepEqual((await call('member_list')).extra, []);
 });

@@ -53,6 +53,38 @@ export function acceptedAutonomousEventSql(alias = 'agent_channel_events') {
   return sql<boolean>`(${event}.status = 'acknowledged' AND ${event}.acked_at IS NOT NULL AND ${event}.claim_token IS NULL)`;
 }
 
+function acceptedUntil(alias: string) {
+  return sql`${sql.identifier(alias)}.acked_at + interval '6 hours'`;
+}
+
+export function expiredAcceptedEventSql(alias = 'agent_channel_events') {
+  return sql<boolean>`(${acceptedAutonomousEventSql(alias)} AND ${acceptedUntil(alias)} <= now())`;
+}
+
+/** An accepted delivery has no lease. Close it and its fallback work together
+ * on the first lookup or reply after its deadline. Never undo a final reply. */
+export async function closeExpiredRequests(orgId: string, employeeId: string, eventId?: string): Promise<boolean> {
+  const deadline = acceptedUntil('agent_channel_events');
+  const closed = await db.execute(sql`
+    WITH expired AS (
+      UPDATE agent_channel_events
+      SET status = 'cancelled', work_outcome = 'cancelled', completed_at = ${deadline},
+          outcome_at = ${deadline}, updated_at = now()
+      WHERE org_id = ${orgId} AND agent_employee_id = ${employeeId}
+        AND ${eventId ? sql`id = ${eventId}` : sql`true`}
+        AND completed_at IS NULL AND ${expiredAcceptedEventSql()}
+      RETURNING id, source_kind, source_id, payload
+    ), rejected AS (
+      UPDATE agent_actions a SET approval_status = 'rejected', updated_at = now()
+      FROM expired e
+      WHERE a.org_id = ${orgId} AND a.agent_employee_id = ${employeeId} AND a.approval_status = 'pending'
+        AND a.action IN ('chat_mention', 'task_assigned')
+        AND (a.channel_event_id = e.id OR (a.channel_event_id IS NULL AND (
+          a.id = e.payload->>'pending_action_id' OR (e.source_kind = 'message' AND a.message_id = e.source_id))))
+    ) SELECT id FROM expired`);
+  return closed.rows.length > 0;
+}
+
 export type ChannelLeaseLike = {
   status?: string | null;
   claim_token?: string | null;

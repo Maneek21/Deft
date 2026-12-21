@@ -191,6 +191,22 @@ export async function deftyConversationAudience(
 /** The conversation id of an audience that is not one room's. It is no room's id, so no single room passes as "this one". */
 export const NOT_ONE_ROOM = '*';
 
+/** Comment replies are visible to everyone with view access, including through
+ * a drive, folder or chat share. Reuse the document access check for each reader. */
+export async function documentCommentAudience(orgId: string, documentId: string, askerId: string): Promise<DeftyAudience> {
+  const rows = (await db.execute(sql`SELECT ${READER_FIELDS}
+    FROM documents conv
+    JOIN LATERAL (
+      SELECT m.user_id FROM org_members m WHERE m.org_id = conv.org_id AND m.is_active
+      UNION
+      SELECT e.user_id FROM agent_employees e WHERE e.org_id = conv.org_id AND e.is_active AND NOT e.is_deleted
+    ) reader ON true
+    ${READER_JOINS}
+    WHERE conv.id = ${documentId} AND conv.org_id = ${orgId} AND NOT conv.is_deleted
+      AND ${visibleDocumentIdSql(sql.raw('reader.user_id'), orgId, sql.raw('conv.id'))}`)).rows as unknown as ReaderRow[];
+  return audienceFromReaders(orgId, NOT_ONE_ROOM, askerId, rows);
+}
+
 /** Who reads an answer given on the task `taskId`: everyone who can see the task (task-visibility.ts). */
 export async function taskAudience(orgId: string, taskId: string, askerId: string): Promise<DeftyAudience> {
   const rows = (await db.execute(sql`SELECT ${READER_FIELDS}

@@ -481,6 +481,10 @@ export async function platformContext(
     return errorResult('The requested space is invalid.');
   }
   const triggerSpaceId = typeof trigger?.space_id === 'string' ? trigger.space_id.trim() : undefined;
+  if (ctx.room && ((triggerSpaceId && triggerSpaceId !== ctx.room.request?.space_id)
+    || (trigger?.triggering_message_id && trigger.triggering_message_id !== ctx.room.request?.message_id))) {
+    return errorResult('This is not the request you are answering.');
+  }
   let triggerMessageContent = '';
   let triggerMessageSpaceId: string | null = null;
   let channelEventSpaceId: string | null = null;
@@ -522,7 +526,7 @@ export async function platformContext(
 
     // The room of the delivery being handled binds the answer to its
     // readers, whatever room the call names or leaves out.
-    channelEventSpaceId = await resolveChannelEventSpaceId(ctx);
+    channelEventSpaceId = ctx.room ? ctx.room.request?.space_id ?? null : await resolveChannelEventSpaceId(ctx);
     if (
       channelEventSpaceId
       && ((triggerSpaceId && triggerSpaceId !== channelEventSpaceId)

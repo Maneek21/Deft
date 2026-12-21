@@ -38,6 +38,7 @@ export async function workspacePlanImport(
   const draft = await compileMessageWorkspacePlanImport({
     orgId: ctx.org_id,
     actorUserId: employee.user_id,
+    audience: ctx.room?.audience,
     messageId: args.message_id.trim(),
     promptContent: 'Import this attached workspace plan into projects and tasks.',
     attachmentId: args.attachment_id?.trim() || undefined,

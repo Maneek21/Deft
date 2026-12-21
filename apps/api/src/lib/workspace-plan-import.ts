@@ -26,7 +26,8 @@ import { parseCsv, type ParsedCsv } from './module-csv-import.js';
 import { reserveTaskNumberRange } from './task-numbering.js';
 import { taskPrioritySchema } from './task-priority.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
-import { visibleProjectSql } from './project-visibility.js';
+import { projectVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
+import { canAddTasksToProjectSql } from './project-visibility.js';
 import { peopleViewer } from './people-visibility.js';
 import { fullWorkspaceViewSql } from './people-visibility-sql.js';
 import {
@@ -365,7 +366,18 @@ async function readPlanAttachment(params: {
   return { file, table: await parseWorkspacePlanXlsx(bytes) };
 }
 
+// When an employee imports a chat attachment, the author of the message
+// still needs permission to add tasks. Read that identity again at approval.
+async function planAuthor(orgId: string, messageId: string, executor: Pick<typeof db, 'select'> = db) {
+  const [message] = await executor.select({ author: messages.user_id }).from(messages).where(and(
+    eq(messages.org_id, orgId), eq(messages.id, messageId), eq(messages.is_deleted, false),
+  )).limit(1);
+  if (!message?.author) throw new Error('Source message is not visible');
+  return message.author;
+}
+
 async function resolveWorkspacePlan(params: {
+  audience?: DeftyAudience;
   orgId: string;
   employeeId?: string;
   /** The person importing: a guest's plan names only people who share a space with them. */
@@ -380,9 +392,8 @@ async function resolveWorkspacePlan(params: {
     prefix: projects.prefix,
     is_archived: projects.is_archived,
     is_deleted: projects.is_deleted,
-    // A guest importer matches only the projects connected to what they can
-    // see (project-visibility.ts), and cannot create one.
-    visible: sql<boolean>`${visibleProjectSql(params.actorUserId)}`,
+    // Seeing a task in a project does not let a guest add more tasks.
+    visible: sql<boolean>`${canAddTasksToProjectSql(params.actorUserId)} AND ${projectVisibleToAudienceSql(params.audience)}`,
   }).from(projects).where(eq(projects.org_id, params.orgId));
   const guestImporter = (await peopleViewer(params.orgId, params.actorUserId)).guest;
   const access = params.employeeId
@@ -392,7 +403,7 @@ async function resolveWorkspacePlan(params: {
 
   const assignees = new Map<string, { id: string; name: string }>();
   for (const name of [...new Set(params.table.rows.map((row) => row.assigneeName).filter((name): name is string => Boolean(name)))]) {
-    const resolved = await resolveAssigneeWithMatches(name, params.orgId, { visibleTo: params.actorUserId });
+    const resolved = await resolveAssigneeWithMatches(name, params.orgId, { visibleTo: params.actorUserId, audience: params.audience });
     if (!resolved.ok) {
       throw new Error(resolved.ambiguous
         ? `Assignee '${name}' is ambiguous: ${resolved.matches.map((match) => match.name).join(', ')}`
@@ -497,6 +508,7 @@ function clarificationDraft(question: string): CompiledActionDraft {
 }
 
 export async function compileMessageWorkspacePlanImport(params: {
+  audience?: DeftyAudience;
   orgId: string;
   actorUserId: string;
   messageId: string;
@@ -516,9 +528,10 @@ export async function compileMessageWorkspacePlanImport(params: {
     });
     const sourceSeed = `${params.orgId}:${params.messageId}:${file.id}:${file.content_sha256}`;
     const planProjects = await resolveWorkspacePlan({
+      audience: params.audience,
       orgId: params.orgId,
       employeeId: params.employeeId,
-      actorUserId: params.actorUserId,
+      actorUserId: params.employeeId ? await planAuthor(params.orgId, params.messageId) : params.actorUserId,
       sourceSeed,
       table,
     });
@@ -647,12 +660,14 @@ export async function executeWorkspacePlanImport(params: {
     // The importer's project access is checked again here, under the lock and
     // before any replay or write, not only at preview: a guest (perhaps
     // demoted since) creates no project and writes only into projects still
-    // connected to what they can see (project-visibility.ts). The refusal
+    // shared with them (project-visibility.ts). The refusal
     // names only the importer's own reviewed rows.
-    const [viewer] = (await tx.execute(sql`SELECT ${fullWorkspaceViewSql(params.userId, sql`${params.orgId}`)} AS full_view,
+    const importer = params.agentEmployeeId
+      ? await planAuthor(params.orgId, input.source_message_id, tx) : params.userId;
+    const [viewer] = (await tx.execute(sql`SELECT ${fullWorkspaceViewSql(importer, sql`${params.orgId}`)} AS full_view,
       (SELECT importer_member.is_active FROM org_members importer_member
-        WHERE importer_member.org_id = ${params.orgId} AND importer_member.user_id = ${params.userId}) AS active_member,
-      (SELECT importer_user.kind FROM users importer_user WHERE importer_user.id = ${params.userId}) AS kind`) as any).rows ?? [];
+        WHERE importer_member.org_id = ${params.orgId} AND importer_member.user_id = ${importer}) AS active_member,
+      (SELECT importer_user.kind FROM users importer_user WHERE importer_user.id = ${importer}) AS kind`) as any).rows ?? [];
     // A person removed from the workspace (perhaps while this waited on the
     // lock) imports nothing, not even into a project where they still have tasks.
     if (viewer?.full_view !== true && viewer?.kind !== 'agent' && viewer?.active_member !== true) {
@@ -661,7 +676,7 @@ export async function executeWorkspacePlanImport(params: {
     if (viewer?.full_view !== true) {
       const existingIds = input.projects.filter((project) => !project.create_project).map((project) => project.id);
       const visibleIds = new Set(existingIds.length === 0 ? [] : (await tx.select({ id: projects.id }).from(projects)
-        .where(and(eq(projects.org_id, params.orgId), inArray(projects.id, existingIds), visibleProjectSql(params.userId))))
+        .where(and(eq(projects.org_id, params.orgId), inArray(projects.id, existingIds), canAddTasksToProjectSql(importer))))
         .map((project) => project.id));
       for (const project of input.projects) {
         if (project.create_project) throw new Error(`Project '${project.name}' was not found. Guests can't create projects; ask a member`);

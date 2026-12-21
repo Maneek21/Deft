@@ -87,7 +87,7 @@ import { deftyMessageCitation, deftyMessageSourceLabel } from './defty-message-s
 import { documentTextParamsForViewer } from './document-draft-params.js';
 import {
   AUDIENCE_HELD_READS, DOCUMENT_HELD_READS, SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_REFUSAL, SHARED_CONVERSATION_TOOLS,
-  answersAsDefty, deftyConversationAudience, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql,
+  answersAsDefty, deftyConversationAudience, personVisibleToAudienceSql, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql,
   sharedAudience, taskVisibleToAudienceSql, type DeftyAudience,
 } from './defty-audience.js';
 
@@ -546,7 +546,7 @@ async function executeToolCallFor(
         conditions.push(eq(messages.space_id, matches[0]!.id));
       }
       if (params.author_name) {
-        const author = await resolveAssigneeWithMatches(String(params.author_name), orgId, { visibleTo: _userId });
+        const author = await resolveAssigneeWithMatches(String(params.author_name), orgId, { visibleTo: _userId, audience: audience ?? undefined });
         // People the asker can see are not always people every reader can: a shared conversation lists none.
         if (!author.ok) return { result: { error: 'Message author is missing or ambiguous.', code: author.ambiguous ? 'MEMBER_AMBIGUOUS' : 'MEMBER_NOT_FOUND', ...(audience ? {} : { matches: author.matches.slice(0, 20) }) }, citations: [] };
         conditions.push(eq(messages.user_id, author.value.id));
@@ -556,7 +556,9 @@ async function executeToolCallFor(
         .select({
           id: messages.id,
           content: messages.content,
-          user_name: messageAuthorForAgents,
+          user_name: audience
+            ? sql<string>`CASE WHEN ${personVisibleToAudienceSql(audience, users.id)} THEN ${messageAuthorForAgents} ELSE 'Someone' END`
+            : messageAuthorForAgents,
           space_id: messages.space_id,
           created_at: messages.created_at,
         })
@@ -1148,7 +1150,7 @@ async function executeToolCallFor(
         .limit(1);
 
       if (!project) {
-        return { result: { error: `Project "${params.project_name}" not found` }, citations: [] };
+        return { result: { error: 'Project not found' }, citations: [] };
       }
 
       const tasksByStatus = await db

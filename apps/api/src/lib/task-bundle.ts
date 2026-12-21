@@ -1,3 +1,4 @@
+import type { DeftyAudience } from './defty-audience.js';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { db } from './db.js';
 import { saveAgentMentions, type AgentMentionResult } from './native-mentions.js';
@@ -47,6 +48,7 @@ export type CreatedTaskSummary = {
 };
 
 export type TaskBundleCreateParams = {
+  audience?: DeftyAudience;
   orgId: string;
   projectId: string;
   projectPrefix: string;
@@ -194,7 +196,7 @@ export async function createTaskBundle(params: TaskBundleCreateParams): Promise<
     .limit(1);
   if (!project) throw new Error('task_create: project not found');
 
-  const subtasks = await normalizeSubtasksForOrg(params.subtasks, params.orgId, params.priority, params.createdBy);
+  const subtasks = await normalizeSubtasksForOrg(params.subtasks, params.orgId, params.priority, params.createdBy, params.audience);
   const count = 1 + subtasks.length;
   const created = await db.transaction(async (tx) => {
     // One agent action creates at most one bundle. A retry of an action
@@ -420,6 +422,7 @@ async function normalizeSubtasksForOrg(
   inheritedPriority?: string | null,
   /** The creator: a guest names only people who share a space with them. */
   createdBy?: string,
+  audience?: DeftyAudience,
 ): Promise<NormalizedSubtask[]> {
   const normalized = normalizeSubtaskInputs(subtasks);
   const result: NormalizedSubtask[] = [];
@@ -427,7 +430,7 @@ async function normalizeSubtasksForOrg(
     let assigneeId: string | null = null;
     const assigneeLookup = normalizeOptionalString(subtask.assignee_id) ?? normalizeOptionalString(subtask.assignee_name);
     if (assigneeLookup) {
-      const resolved = await resolveAssigneeWithMatches(assigneeLookup, orgId, { visibleTo: createdBy });
+      const resolved = await resolveAssigneeWithMatches(assigneeLookup, orgId, { visibleTo: createdBy, audience });
       if (!resolved.ok) {
         if (resolved.ambiguous) {
           throw new Error(

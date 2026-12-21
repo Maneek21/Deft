@@ -51,7 +51,8 @@ import {
   type ToolHandler,
 } from '../lib/mcp-tools/index.js';
 import { errorResult, type ToolContext, type ToolResult } from '../lib/mcp-tools/types.js';
-import { loadRoomReads, REQUEST_HEADER, roomLookupRefusal } from '../lib/mcp-tools/room-reads.js';
+import { roomWriteRefusal } from '../lib/mcp-tools/room-writes.js';
+import { loadRoomReads, READ_TOOL_PLACES, REQUEST_HEADER, ROOM_READ_NOTICE, roomLookupRefusal } from '../lib/mcp-tools/room-reads.js';
 import { guardStoppedRequestMcpCall } from '../lib/mcp-tools/stopped-request-guard.js';
 import { discoverPersonalInstalledTools, executePersonalInstalledTool } from '../lib/mcp-tools/installed-apps.js';
 import {
@@ -676,6 +677,15 @@ async function dispatchTool(
   }
 
   try {
+    // While the agent works on a request, what it reads is held to everyone
+    // who reads the answer (lib/mcp-tools/room-reads.ts).
+    const room = await loadRoomReads(ctx);
+    const refusal = roomLookupRefusal(canonicalToolName, room)
+      ?? await roomWriteRefusal(canonicalToolName, args, { ...ctx, room });
+    if (refusal) {
+      await auditMcpCall({ ctx, toolName, success: false, error: refusal, metadata: { ...auditMetadata, room_readers_refused: true } });
+      return errorResult(refusal);
+    }
     // A "Post messages only" employee's target is checked before the daily
     // cap is charged, so a refused post never uses a slot. The executor checks
     // again at the insert, on the live employee row.
@@ -710,14 +720,6 @@ async function dispatchTool(
         return result;
       }
     }
-    // While the agent works on a request, what it reads is held to everyone
-    // who reads the answer (lib/mcp-tools/room-reads.ts).
-    const room = await loadRoomReads(ctx);
-    const refusal = READ_ONLY_TOOLS[canonicalToolName] ? roomLookupRefusal(canonicalToolName, room) : null;
-    if (refusal) {
-      await auditMcpCall({ ctx, toolName, success: false, error: refusal, metadata: { ...auditMetadata, room_readers_refused: true } });
-      return errorResult(refusal);
-    }
     const result = clientSafeToolResult(await handler(args, { ...ctx, room }), toolName);
     const success = !result.isError;
     let resultAuditMetadata: Record<string, unknown> = {};
@@ -741,6 +743,12 @@ async function dispatchTool(
       error: success ? null : result.content?.map((c) => c.text).join('\n') || 'Tool returned an MCP error',
       metadata: { ...auditMetadata, ...resultAuditMetadata },
     });
+    // Keep the primary block machine-readable. Use identical wording for
+    // empty, complete and filtered lookups, including a missing target.
+    const place = READ_TOOL_PLACES[canonicalToolName];
+    if (room && room.lookups !== 'all' && (place === 'held' || place === 'members')) {
+      return { ...result, content: [...result.content, { type: 'text', text: ROOM_READ_NOTICE }] };
+    }
     return result;
   } catch (err) {
     // A database error's text (SQL, table names, bound values) never reaches the client.
@@ -987,7 +995,7 @@ mcpServerV1Routes.post('/', async (c) => {
       const args = (params.arguments ?? {}) as Record<string, unknown>;
       const canonicalToolName = TOOL_ALIASES[toolName] ?? toolName;
       if (isPrivateMcpTool(canonicalToolName)) {
-        return dispatchPrivateMcpTool(principal, canonicalToolName, args, c.req.raw.signal);
+        return dispatchPrivateMcpTool(principal, canonicalToolName, args, c.req.raw.signal, c.req.header(REQUEST_HEADER));
       }
       if (principal.kind === 'human' || principal.kind === 'oauth') {
         if (principal.kind === 'oauth' && !humanToolHasRequiredScope(principal.scopes, canonicalToolName)) {
@@ -1250,7 +1258,7 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
 
   const privateToolName = TOOL_ALIASES[toolName] ?? toolName;
   if (isPrivateMcpTool(privateToolName)) {
-    return c.json(await dispatchPrivateMcpTool(principal, privateToolName, args, c.req.raw.signal));
+    return c.json(await dispatchPrivateMcpTool(principal, privateToolName, args, c.req.raw.signal, c.req.header(REQUEST_HEADER)));
   }
 
   if (principal.kind === 'human' || principal.kind === 'oauth') {

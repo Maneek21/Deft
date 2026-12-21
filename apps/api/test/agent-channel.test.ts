@@ -1559,6 +1559,23 @@ test('deleting the source or the reply at any await point of a replay never retu
     .where(eq(agentEmployees.id, employeeId));
 });
 
+test('an autonomous reply after six hours closes the request without posting', async () => {
+  const event = await publishMessageEvent(`late-chat-${crypto.randomUUID()}`);
+  await acceptAutonomousEvent(event.id);
+  await db.update(agentChannelEvents).set({ acked_at: new Date(Date.now() - 7 * 3600_000) })
+    .where(eq(agentChannelEvents.id, event.id));
+  const response = await app.request('/api/agent-channel/v1/reply', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ event_id: event.id, content: 'Too late', thread_id: sourceMessageId,
+      idempotency_key: `autonomous-reply:${event.id}:final`, adapter_mode: 'autonomous_platform' }),
+  });
+  assert.equal(response.status, 409);
+  const [closed] = await db.select().from(agentChannelEvents).where(eq(agentChannelEvents.id, event.id));
+  assert.equal(closed?.status, 'cancelled');
+  assert.ok(closed?.completed_at);
+});
+
 test('autonomous failed chat reply retries once when no durable effect exists', async () => {
   const event = await publishMessageEvent(`autonomous-chat-no-effect-${crypto.randomUUID()}`);
   await acceptAutonomousEvent(event.id);

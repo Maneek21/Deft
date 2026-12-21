@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { READ_ONLY_TOOLS } from '../src/lib/mcp-tools/index.js';
+import { READ_ONLY_TOOLS, WRITE_TOOLS } from '../src/lib/mcp-tools/index.js';
 import { READ_TOOL_PLACES, REQUEST_HEADER, ROOM_LOOKUP_REFUSAL, roomLookupRefusal } from '../src/lib/mcp-tools/room-reads.js';
 import type { RoomReads } from '../src/lib/mcp-tools/types.js';
 
@@ -14,15 +14,26 @@ test('a read tool nobody placed fails here: decide what it shows in a room, then
   assert.deepEqual(Object.keys(READ_TOOL_PLACES).sort(), Object.keys(READ_ONLY_TOOLS).sort());
 });
 
+test('every write tool has a place before it may return details to a room', async () => {
+  const rules = await import('../src/lib/mcp-tools/room-reads.js');
+  assert.deepEqual(Object.keys(rules.WRITE_TOOL_PLACES ?? {}).sort(), Object.keys(WRITE_TOOLS).sort());
+});
+
 test('a lookup that can\'t be held is refused while others read', () => {
   const answers = (tool: string) => (['all', 'members', 'none'] as const).map((lookups) => roomLookupRefusal(tool, room(lookups)) === null);
   assert.deepEqual(answers('task_query'), [true, true, true]);
   assert.deepEqual(answers('ping_alive'), [true, true, true]);
   assert.deepEqual(answers('module_record_get'), [true, true, false]);
+  for (const tool of ['capability_list', 'capability_get', 'module_record_task_links']) {
+    assert.deepEqual(answers(tool), [true, true, false], tool);
+  }
+  for (const tool of ['app_action_batch_propose', 'app_action_batch_get', 'app_action_batch_cancel', 'app_binding_invoke', 'app_run_get']) {
+    assert.deepEqual(answers(tool), [true, false, false], tool);
+  }
   assert.deepEqual(answers('team_workload'), [true, false, false]);
   assert.deepEqual(answers('a_tool_added_later'), [true, false, false], 'one without a place is refused');
   assert.equal(roomLookupRefusal('team_workload', undefined), null, 'outside any request nothing is refused');
-  assert.match(ROOM_LOOKUP_REFUSAL, /^[^.]*direct message instead\.$/, 'one plain sentence');
+  assert.match(ROOM_LOOKUP_REFUSAL, /only when you're answering your owner's direct message and nothing else\.$/);
 });
 
 test('the header the bridge sends is the one the server reads', () => {

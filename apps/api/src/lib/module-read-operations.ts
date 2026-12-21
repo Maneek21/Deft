@@ -1,3 +1,4 @@
+import type { DeftyAudience } from './defty-audience.js';
 import {
   MODULE_OPERATION_DEFINITIONS, MODULE_OPERATION_NAMES, MODULE_OPERATION_REQUEST_SCHEMAS as requests,
   MODULE_OPERATION_RESULT_SCHEMAS as results, projectModuleRecordSearch,
@@ -16,7 +17,7 @@ const readNames = new Set<string>(MODULE_OPERATION_NAMES.filter((name) => MODULE
 export function isModuleReadOperation(name: string): name is ModuleOperationName { return readNames.has(name); }
 
 /** Same authorized reads and destinations for native Defty, employee MCP and personal MCP. */
-export async function executeModuleReadOperation(actor: ModuleActor, operation: ModuleOperationName, input: unknown): Promise<{ result: unknown; citations: ModuleReadSource[] }> {
+export async function executeModuleReadOperation(actor: ModuleActor, operation: ModuleOperationName, input: unknown, audience?: DeftyAudience): Promise<{ result: unknown; citations: ModuleReadSource[] }> {
   const installations = new Map<string, ModuleInstallationView>();
   const installationFor = async (moduleId: string) => {
     let installation = installations.get(moduleId);
@@ -96,7 +97,7 @@ export async function executeModuleReadOperation(actor: ModuleActor, operation: 
       }] : []) };
     }
     case 'module_record_task_links': {
-      const result = await readModuleTaskLinks(actor, input);
+      const result = await readModuleTaskLinks(actor, input, audience);
       return { result, citations: result.tasks.map((task) => ({ type: 'task', id: task.task_id,
         title: task.identifier ? `${task.identifier}: ${task.title}` : task.title, url: task.url,
         ref: { schema_version: RESOURCE_CONTRACT_VERSIONS.ref, provider: { kind: 'core', provider_instance_id: 'tasks' }, resource_type: 'task', resource_id: task.task_id },

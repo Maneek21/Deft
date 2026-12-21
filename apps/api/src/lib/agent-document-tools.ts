@@ -15,6 +15,7 @@
 import { and, asc, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { docFolders, documents, drives, type DocumentKind } from '@deft/db/documents';
 import { ensureBlockIds, jsonToMarkdown, jsonToText, topLevelBlocks } from '@deft/doc-schema';
+import { documentVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { db } from './db.js';
 import { sheetsEnabled, visibleDocumentKindCondition } from './sheets-flag.js';
 import {
@@ -136,6 +137,7 @@ export async function readDocumentForAgent(orgId: string, askerId: string, docum
 }
 
 export type DocumentSearch = {
+  audience?: DeftyAudience;
   orgId: string; askerId: string; query: string; driveId?: string | null; limit: number;
   /**
    * M8 fix round 2 (I4 b): the internal no-query mode, "recent documents the
@@ -171,6 +173,7 @@ export function searchDocumentsQuery(input: DocumentSearch): SQL {
         ts_rank(${documents.search_vector}, ${tsQuery}) AS rank, ${documents.updated_at} AS updated_at
       FROM ${documents}
       WHERE ${visibleDocumentCondition(input.askerId, input.orgId)}
+        ${input.audience ? sql`AND ${documentVisibleToAudienceSql(input.audience, documents.id)}` : sql``}
         ${kindFilter}
         AND ${documents.search_vector} @@ ${tsQuery}
         ${input.driveId ? sql`AND ${documents.drive_id} = ${input.driveId}` : sql``}
@@ -309,7 +312,7 @@ export const ASKER_INACTIVE_ERROR: ToolError = { error: 'Not an active member of
  * `{ type: 'document', id, title, url }`.
  */
 export async function runDocumentReadTool(toolName: 'search_documents' | 'read_document' | 'list_drive', params: Record<string, any>,
-  orgId: string, askerId: string): Promise<{ result: unknown; citations: Citation[] }> {
+  orgId: string, askerId: string, audience?: DeftyAudience): Promise<{ result: unknown; citations: Citation[] }> {
   if (!(await canHoldDocumentAccess(askerId, orgId))) return { result: ASKER_INACTIVE_ERROR, citations: [] };
   if (toolName === 'read_document') {
     const documentId = typeof params.document_id === 'string' ? params.document_id.trim() : '';
@@ -331,7 +334,7 @@ export async function runDocumentReadTool(toolName: 'search_documents' | 'read_d
     const asked = Number(params.limit);
     const limit = Number.isFinite(asked) ? Math.min(Math.max(Math.trunc(asked), 1), SEARCH_MAX_LIMIT) : SEARCH_DEFAULT_LIMIT;
     const driveId = typeof params.drive_id === 'string' && params.drive_id.trim() ? params.drive_id.trim() : null;
-    const hits = await searchDocumentsForAgent({ orgId, askerId, query, driveId, limit });
+    const hits = await searchDocumentsForAgent({ orgId, askerId, query, driveId, limit, audience });
     return { result: { documents: hits, count: hits.length }, citations: hits.map(citationOf) };
   }
   const driveId = typeof params.drive_id === 'string' && params.drive_id.trim() ? params.drive_id.trim() : null;

@@ -16,6 +16,7 @@ import { logId } from './log-metadata.js';
  *
  * Returns null if no match found or match is ambiguous.
  */
+import { personVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { db } from './db.js';
 import { canSeePerson, peopleViewer, personVisibleSql, visiblePersonIds } from './people-visibility.js';
 import { users, orgMembers, agentEmployees } from '@deft/db/schema';
@@ -99,7 +100,7 @@ export async function resolveAssigneeWithMatches(
    * share a space with them are candidates, before any matching, so a hidden
    * person is never matched, ranked or named (lib/people-visibility.ts).
    */
-  options: { visibleTo?: string } = {},
+  options: { visibleTo?: string; audience?: DeftyAudience } = {},
 ): Promise<
   | { ok: true; value: ResolvedAssignee }
   | { ok: false; ambiguous: boolean; matches: ResolvedAssignee[] }
@@ -124,6 +125,7 @@ export async function resolveAssigneeWithMatches(
         sql`EXISTS (SELECT 1 FROM ${agentEmployees} WHERE ${agentEmployees.user_id} = ${users.id} AND ${agentEmployees.org_id} = ${orgId} AND ${agentEmployees.is_active} = true AND ${agentEmployees.is_deleted} = false AND ${agentEmployees.unhealthy} = false)`,
       ),
       viewer ? personVisibleSql(viewer, users.id) : undefined,
+      options.audience ? personVisibleToAudienceSql(options.audience, users.id) : undefined,
     ));
 
   if (candidates.length === 0) {
