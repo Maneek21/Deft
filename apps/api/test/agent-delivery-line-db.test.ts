@@ -153,6 +153,16 @@ test('sent, being worked on, gone with the answer: one line, changed in place on
   assert.equal(live.findLast(({ event }) => event === 'thread:updated')?.row.reply_count, 2, 'the question and the answer');
 });
 
+test('workspace export includes the question and leaves its live delivery line out', async () => {
+  const { MESSAGES_AND_TASKS } = await import('../src/lib/workspace-export/datasets-content.js');
+  const { messageId, eventId } = await ask();
+  assert.deepEqual(await lines(), [OFF]);
+  const dataset = MESSAGES_AND_TASKS.find((item) => item.path === 'data/messages.jsonl')!;
+  const { rows } = await db.execute(dataset.query({ orgId: org, scope: { kind: 'workspace' } }));
+  assert.ok(rows.some((row) => row.id === messageId));
+  assert.ok(!rows.some((row) => row.id === `agent-line:${eventId}`));
+});
+
 test('asked in the room, the line says that the answer comes in a thread', async () => {
   await heard(1);
   await ask();

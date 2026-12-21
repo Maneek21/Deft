@@ -18,7 +18,7 @@ export function exportableMessage(ctx: ExportContext, ref: SQL): SQL {
   const userId = memberId(ctx);
   return sql`EXISTS (SELECT 1 FROM messages JOIN spaces ON spaces.id = messages.space_id AND spaces.org_id = ${ctx.orgId}
     WHERE messages.id = ${ref} AND messages.org_id = ${ctx.orgId} AND messages.is_deleted = false
-      AND coalesce(messages.metadata->>'kind', '') <> 'tool_result'
+      AND coalesce(messages.metadata->>'kind', '') NOT IN ('tool_result', 'system_note')
       AND coalesce(messages.metadata->>'hidden', '') <> 'true'
       AND ${userId ? readableSpaceSql(userId, sql`messages.space_id`, sql`messages.org_id`) : sql`true`})`;
 }
