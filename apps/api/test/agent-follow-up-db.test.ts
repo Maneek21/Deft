@@ -158,6 +158,16 @@ test('Defty follows only where Defty itself answered', options, async () => {
   assert.deepEqual(await heard(await say(dana, 'What time?', root)), ['Defty'], 'a later answer beats an earlier mention');
 });
 
+test('a leading name can switch agents in either direction and only one answers', options, async () => {
+  for (const [first, second, name] of [[ember, robin, 'Ember'], [ember, defty, 'Ember'], [defty, ember, 'Defty']] as const) {
+    const root = await say(dana, 'Review');
+    await answers(first, root);
+    await answers(second, root);
+    assert.deepEqual(await heard(await say(dana, `${name}, can you verify that, please?`, root)), [name]);
+    assert.deepEqual(await heard(await say(dana, 'And tomorrow?', root)), [name]);
+  }
+});
+
 test('asking Defty most recently also works before the answer and a later agent answer takes over', options, async () => {
   const root = await say(dana, 'Planning');
   await answers(ember, root);
@@ -211,6 +221,18 @@ test('the old user name of a renamed agent cannot redirect a reply', options, as
   }
 });
 
+test('a member can address a paused workspace agent by handle, but not a private one', options, async () => {
+  const { normalizeChatMentions } = await import('../src/lib/defty-wake.js');
+  await q('UPDATE agent_employees SET is_active = false WHERE user_id IN ($1, $2)', [ember, robin]);
+  try {
+    assert.deepEqual(await heard(await say(kai, '@ember review this')), ['Ember'], 'the delivery worker receives the question');
+    assert.equal(await normalizeChatMentions(fx.orgId, '@robin review this', kai), '@robin review this');
+    assert.equal(await normalizeChatMentions(fx.orgId, '@robin review this', dana), `<@${robin}|Robin> review this`);
+  } finally {
+    await q('UPDATE agent_employees SET is_active = true WHERE user_id IN ($1, $2)', [ember, robin]);
+  }
+});
+
 test('a guest’s typed handle reveals neither an unseen agent nor a competing human', options, async () => {
   const hidden = await fx.addPerson({ kind: 'agent', agentEmployeeId: randomUUID() });
   await q("UPDATE agent_employees SET name = 'Hidden Assistant', slug = 'unseen' WHERE user_id = $1", [hidden]);
@@ -220,6 +242,9 @@ test('a guest’s typed handle reveals neither an unseen agent nor a competing h
   assert.equal(JSON.stringify(posted).includes(hidden), false);
   assert.equal(JSON.stringify(posted).includes('Hidden Assistant'), false);
   assert.deepEqual(await heard(posted.id), []);
+  const root = await say(dana, `${at(hidden)} schedule`);
+  await answers(ember, root);
+  assert.deepEqual(await heard(await say(fx.people.guest, 'Hidden, can you check?', root)), ['Ember']);
   const { normalizeChatMentions } = await import('../src/lib/defty-wake.js');
   await q("UPDATE users SET name = 'Ember' WHERE id = $1", [fx.people.owner]);
   assert.equal(await normalizeChatMentions(fx.orgId, '@ember help', fx.people.guest), `<@${ember}|Ember> help`);
@@ -251,7 +276,7 @@ test('an old answer stays open for one person, but a group needs to name the age
       await answers(agent, root);
       await q("UPDATE messages SET created_at = created_at - interval '1 week' WHERE id = $1 OR parent_id = $1", [root]);
       assert.deepEqual(await heard(await say(dana, 'When?', root)), group ? [] : [name]);
-      assert.deepEqual(await heard(await say(dana, `Hallo ${name}, any news?`, root)), [name]);
+      assert.deepEqual(await heard(await say(dana, `${name}, any news?`, root)), [name]);
     }
   }
 });
@@ -261,7 +286,11 @@ test('replying directly to an agent resumes its turn without changing the thread
     const root = await say(kai, 'Schedule');
     await answers(agent, root);
     const answer = (await q('SELECT id FROM messages WHERE parent_id = $1 AND user_id = $2', [root, agent])).rows[0].id;
-    assert.deepEqual(await heard(await say(dana, 'Kai, can you take this?', root)), []);
+    assert.deepEqual(await heard(await say(dana, 'Thanks!', root)), []);
+    const mine = await say(dana, 'And also check Q3?', root);
+    assert.deepEqual(await heard(mine), [name]);
+    assert.deepEqual(await heard(await say(dana, 'And also Q4?', mine)), [name]);
+    assert.deepEqual(await heard(await say(dana, 'Kai, can you take this?', answer)), []);
     assert.deepEqual(await heard(await say(kai, 'Yes', root)), []);
     const direct = await say(dana, 'When?', answer);
     assert.deepEqual(await heard(direct), [name]);
@@ -428,7 +457,7 @@ test('a shared handle goes to my agent, or the only one I can ask, in chat, my o
       assert.deepEqual(await heard(JSON.parse((result.content[0] as { text: string }).text).id), ['Robin']);
     }
     await q('UPDATE agent_employees SET is_active = false WHERE user_id = $1', [robin]);
-    assert.deepEqual(await heard(await say(dana, '@claude help')), [], 'no substitute while mine is paused');
+    assert.deepEqual(await heard(await say(dana, '@claude help')), ['Robin'], 'no substitute while mine is paused');
     assert.deepEqual(await comment(dana), []);
     await q('UPDATE agent_employees SET is_active = true WHERE user_id = $1', [robin]);
     await q("UPDATE users SET name = 'Claude' WHERE id = $1", [kai]);

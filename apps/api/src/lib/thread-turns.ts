@@ -5,7 +5,7 @@
  */
 import { and, eq, inArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { leadingNativeMentions } from '@deft/shared';
-import { orgMembers, users } from '@deft/db/schema';
+import { agentEmployees, orgMembers, users } from '@deft/db/schema';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { peopleViewer } from './people-visibility.js';
 import { personVisibleSql } from './people-visibility-sql.js';
@@ -48,8 +48,10 @@ export function threadMentions(content: string) {
 
 /** The root is how every thread post is stored. Only choosing a particular
  * reply gives an addressee, and an explicit mention wins over that choice. */
-export function directReply(parent: { id: string; user_id: string; metadata: unknown }, rootId: string, content: string) {
-  if (parent.id === rootId || isDeftNotice(parent.metadata)) return null;
+export function directReply(parent: { id: string; user_id: string; metadata: unknown }, rootId: string, content: string, actorId: string) {
+  if (parent.id === rootId || parent.user_id === actorId || isDeftNotice(parent.metadata)) return null;
+  // Let the thread resolve a leading name against the participating writers.
+  if (openingName(content) || isSimpleThanks(content)) return null;
   const mentions = threadMentions(content);
   if (mentions.userIds.length || mentions.here || mentions.all || plainHandles(content).length) return null;
   return { userId: parent.user_id, metadata: { reply_to_message_id: parent.id } };
@@ -62,21 +64,23 @@ export function threadRecipients(turns: readonly { id: string; userId: string; m
     const mentions = threadMentions(turn.content);
     const replyId = (turn.metadata as { reply_to_message_id?: string } | null)?.reply_to_message_id;
     const to = replyId && authors.get(replyId);
-    if (to) mentions.userIds.push(to);
+    if (to && to !== turn.userId) mentions.userIds.push(to);
     return [turn.id, mentions] as const;
   }));
 }
 
 const OPENERS = new Set(['no', 'yes', 'so', 'ok', 'okay', 'well', 'wait', 'sure', 'thanks', 'please', 'hey', 'hi', 'hello']);
 
-/** A vocative at either end. Allow a short greeting in any language. */
+/** Only a name at the start can change the addressee. Later names and
+ * closing courtesies are ordinary prose. */
 export function openingName(content: string): string | null {
-  const text = toPlainText(conversationText(content))
-    .replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D]+/gu, ' ').trim();
-  const name = (text.match(/,\s*([\p{L}\p{M}'’-]+)[?!.。！？]*$/u)?.[1]
-    ?? text.match(/^(?:[\p{L}\p{M}'’-]+,?\s+){0,2}([\p{L}\p{M}'’-]+?)\s*[:,—–-](?:\s|$)/u)?.[1]
-    ?? text.match(/^([\p{L}\p{M}'’-]+)\s+(?:can|could|will|would)\s+you\b/iu)?.[1])?.toLowerCase();
+  const text = toPlainText(conversationText(content));
+  const name = text.match(/^([\p{L}\p{M}\p{N}_'’-]+)\s*[:,]/u)?.[1]?.toLowerCase();
   return name && !OPENERS.has(name) ? name : null;
+}
+
+export function isSimpleThanks(content: string): boolean {
+  return /^(?:thanks|thank you)[!.]*$/iu.test(toPlainText(content));
 }
 
 export const GROUP_FOLLOW_MS = 24 * 60 * 60 * 1000;
@@ -84,7 +88,7 @@ export const GROUP_FOLLOW_MS = 24 * 60 * 60 * 1000;
 /** Only a visible writer or mention in this conversation can be addressed by first name. */
 export async function participantNames(
   orgId: string, actorId: string, contents: readonly string[], participantIds: readonly string[],
-  executor: Pick<CoreDatabaseTransaction, 'select'>,
+  executor: Pick<CoreDatabaseTransaction, 'select'>, includeAgents = false,
 ): Promise<string[]> {
   if (!contents.some(openingName)) return [];
   const ids = [...new Set(participantIds)].filter((id) => id !== actorId);
@@ -94,5 +98,13 @@ export async function participantNames(
     .innerJoin(users, eq(users.id, orgMembers.user_id))
     .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true),
       eq(users.kind, 'human'), eq(users.is_agent, false), inArray(orgMembers.user_id, ids), personVisibleSql(viewer, users.id)));
+  if (includeAgents) {
+    // Defty must also yield to a named employee, even if that employee
+    // cannot answer. Its users.name may predate a rename.
+    const agents = await executor.select({ name: agentEmployees.name }).from(agentEmployees)
+      .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_deleted, false),
+        inArray(agentEmployees.user_id, ids), personVisibleSql(viewer, agentEmployees.user_id)));
+    people.push(...agents);
+  }
   return people.flatMap((person) => person.name?.trim().split(/\s+/)[0] || []);
 }

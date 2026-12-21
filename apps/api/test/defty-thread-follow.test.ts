@@ -38,9 +38,9 @@ test('reply addressing another thread participant by first name does not dispatc
   assert.equal(await follows({ content: '<p>rahul: can you pair with me?</p>' }, state), false);
   assert.equal(await follows({ content: 'Deft v1; Rahul can take it' }, state), true);
 });
-test('a reply that already goes to a connected agent, or opens with a greeting and a name, does not dispatch', async () => {
+test('a connected agent takes precedence and a greeting alone does not redirect', async () => {
   assert.equal(await follows({ followedByAgent: true }), false);
-  assert.equal(await follows({ content: 'Hi Rahul, can you pair with me?' }, context({ participantFirstNames: ['Rahul'] })), false);
+  assert.equal(await follows({ content: 'Hi Rahul, can you pair with me?' }, context({ participantFirstNames: ['Rahul'] })), true);
 });
 test('only a person’s name or mention turns a reply away from Defty', async () => {
   const state = context({ participantFirstNames: ['No', 'Please', 'Defty'] });
@@ -53,7 +53,7 @@ test('one person can return any time, several people have a day unless they name
   const latest = { ...deftyMessage, createdAt: new Date(now.getTime() - 24 * 60 * 60_000 - 1) };
   assert.equal(await follows({}, context({ latest })), true);
   assert.equal(await follows({}, context({ latest, group: true })), false);
-  assert.equal(await follows({ content: 'Hallo Defty, check this.' }, context({ latest, group: true })), true);
+  assert.equal(await follows({ content: 'Defty, check this.' }, context({ latest, group: true })), true);
 });
 test('an unresolved Defty question follows its requester after an intervening human reply', async () => {
   const pending: NonNullable<ThreadFollowContext['pending']> = { requesterId: 'human', createdAt: deftyMessage.createdAt, resolvedAt: null };
