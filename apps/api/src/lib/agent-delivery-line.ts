@@ -8,7 +8,7 @@
  */
 import { isConversationMessageSql } from './thread-turns.js';
 import { and, eq, sql } from 'drizzle-orm';
-import { agentChannelEvents, messages, users } from '@deft/db/schema';
+import { agentChannelEvents, messages, notifications, users } from '@deft/db/schema';
 import { acceptedAutonomousEventSql } from './agent-work-lease.js';
 import { dailyLimitLine, tellAgentAdmins } from './agent-daily-limit.js';
 import { db } from './db.js';
@@ -20,15 +20,15 @@ export type DeliveryState = 'waiting' | 'checks_in' | 'working' | 'off' | 'limit
 /** Where the answer comes: right here (a direct message), in this thread, or in the thread under a question asked in the room. */
 export type AnswerPlace = 'here' | 'thread' | 'room';
 
-export function deliveryLine(agent: string, state: DeliveryState, place: AnswerPlace): string {
+export function deliveryLine(agent: string, state: DeliveryState, place: AnswerPlace, ownerOnly = false): string {
   switch (state) {
     case 'waiting': return `Sent to ${agent}.${place === 'here' ? '' : place === 'thread' ? ' The answer comes in this thread.' : ' The answer comes in a thread under the question.'}`;
     case 'checks_in': return `Sent to ${agent}. It answers the next time it checks for messages.`;
     case 'working': return `${agent} is working on it.`;
     case 'off': return `${agent} isn't running right now. It will answer when it's back.`;
     case 'limit': return dailyLimitLine(agent);
-    case 'stopped': return `${agent} is stopped. An owner or admin can restart it.`;
-    case 'paused': return `${agent} is paused. An owner or admin can resume it.`;
+    case 'stopped': return ownerOnly ? `${agent} is stopped. The workspace owner can restart it.` : `${agent} is stopped. An owner or admin can restart it.`;
+    case 'paused': return ownerOnly ? `${agent} is paused. The workspace owner can resume it.` : `${agent} is paused. An owner or admin can resume it.`;
     case 'failed': return `${agent} couldn't finish this answer. Ask again.`;
   }
 }
@@ -60,7 +60,7 @@ export function programState(heard: {
 
 type Facts = {
   org_id: string; space_id: string; status: string; answer_thread: string | null;
-  asked_in_thread: string | null; asked: boolean; employee_id: string; agent: string; paused: boolean; unhealthy: boolean; at_limit: boolean;
+  asker: string; agent_user: string; asked_in_thread: string | null; asked: boolean; employee_id: string; agent: string; paused: boolean; unhealthy: boolean; at_limit: boolean;
   lease_ms: number | null; accepted: boolean; closed: boolean; silence_ms: number; answered: boolean; failed: boolean;
   busy: boolean; channel: string | null; channel_ms: number | null; call_ms: number | null;
 };
@@ -100,6 +100,7 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
     const result = await tx.execute(sql`
       SELECT event.org_id, event.space_id, event.status, event.thread_id AS answer_thread, question.parent_id AS asked_in_thread,
         coalesce(NOT question.is_deleted, false) AND NOT agent.is_deleted AS asked,
+        question.user_id AS asker, agent.user_id AS agent_user,
         agent.id AS employee_id, agent.name AS agent, NOT agent.is_active AS paused, agent.unhealthy,
         agent.daily_action_count >= agent.max_daily_actions AS at_limit,
         CASE WHEN event.claim_token IS NOT NULL AND event.lease_expires_at > now() THEN ${ms(sql`now()`, sql`event.lease_expires_at`)} END AS lease_ms,
@@ -135,14 +136,38 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
         { orgId: facts.org_id, delay: again, dedupeKey: `${id}:${at}`, executor: tx });
     }
 
+    // A guest can read a public room without sharing any space with this agent.
+    // Check every reader again before adding or editing a line with its name.
+    let inRoom = false;
+    let ownerOnly = false;
+    if (state) {
+      const { deftyConversationAudience, personVisibleToAudienceSql } = await import('./defty-audience.js');
+      const audience = await deftyConversationAudience(facts.org_id, facts.space_id, facts.asker, tx);
+      const visible = personVisibleToAudienceSql({ ...audience, shared: true }, sql`${facts.agent_user}::text`);
+      inRoom = (await tx.execute<{ allowed: boolean }>(sql`select ${visible} as allowed`)).rows[0]?.allowed === true;
+      if (state === 'paused' || state === 'stopped') {
+        const { agentManagementView } = await import('./agent-management.js');
+        ownerOnly = (await agentManagementView({ orgId: facts.org_id, userId: facts.asker, role: null }, facts.agent_user, tx)).owner_only;
+      }
+      if (!inRoom && audience.readerIds.includes(facts.asker) && (state === 'limit' || state === 'stopped' || state === 'paused' || state === 'failed')) {
+        const { peopleViewer, canSeePerson, visiblePersonIds } = await import('./people-visibility.js');
+        const people = await visiblePersonIds(await peopleViewer(facts.org_id, facts.asker, tx), tx);
+        const agent = canSeePerson(people, facts.agent_user) ? facts.agent : 'This agent';
+        await tx.insert(notifications).values({
+          id: `${id}:${state}`, org_id: facts.org_id, user_id: facts.asker, type: 'system', title: 'Your message',
+          body: deliveryLine(agent, state, 'here', ownerOnly), metadata: { subtype: 'agent_message_waiting' },
+        }).onConflictDoNothing();
+      }
+    }
+
     const [line] = await tx.select().from(messages).where(eq(messages.id, id)).limit(1);
-    if (!state) {
+    if (!state || !inRoom) {
       if (!line || line.is_deleted) return { state, change: null };
       await tx.update(messages).set({ is_deleted: true }).where(eq(messages.id, id));
       return { state, change: { event: 'message:deleted' as const, line } };
     }
     const place = facts.answer_thread === null ? 'here' : facts.asked_in_thread ? 'thread' : 'room';
-    const content = deliveryLine(facts.agent, state, place);
+    const content = deliveryLine(facts.agent, state, place, ownerOnly);
     const metadata = { kind: 'system_note', subtype: 'byoa_mention_received', agent_employee_id: facts.employee_id, delivery_state: state };
     if (!line) {
       const [added] = await tx.insert(messages).values({
@@ -172,7 +197,7 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
     const { emitCurrentMessageToSpaceViewers } = await import('./agent-message-run-details.js');
     await emitCurrentMessageToSpaceViewers(getIO(), change.line.space_id, change.event, { ...change.line, ...defty });
   }
-  if (warnOffline || (state === 'limit' && change)) await tellAgentAdmins(event.org_id, event.employee_id, warnOffline ? 'offline' : 'limit');
+  if (warnOffline || state === 'limit') await tellAgentAdmins(event.org_id, event.employee_id, warnOffline ? 'offline' : 'limit');
   return state;
 }
 

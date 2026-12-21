@@ -295,7 +295,7 @@ test('when a guest cannot see the agent only the asker gets the delivery notice'
     const personal = await db.select().from(notifications).where(and(eq(notifications.org_id, org), eq(notifications.user_id, member)));
     assert.equal(personal.length, 2);
     assert.ok(personal.some((row) => row.body === LIMIT));
-    assert.ok(personal.some((row) => row.body?.includes('Robin was stopped')));
+    assert.ok(personal.some((row) => row.body?.includes('Robin is stopped')));
     assert.equal((await db.select().from(notifications).where(and(eq(notifications.org_id, org), eq(notifications.user_id, admin)))).length, 0);
   } finally {
     await db.execute(sql`UPDATE space_members SET user_id=${agent} WHERE space_id=${room} AND user_id=${admin}`);
@@ -309,7 +309,7 @@ test('a protected agent can only be restarted by the workspace owner', async () 
   await db.execute(sql`UPDATE org_members SET role='admin' WHERE org_id=${org} AND user_id=${agent}`);
   try {
     await mention(await say('@robin help'));
-    assert.deepEqual(await notes(), ['Robin was stopped and will not answer until the workspace owner restarts it.']);
+    assert.deepEqual(await notes(), ['Robin is stopped. The workspace owner can restart it.']);
   } finally {
     await db.execute(sql`UPDATE org_members SET role='member' WHERE org_id=${org} AND user_id=${agent}`);
   }

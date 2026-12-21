@@ -218,12 +218,13 @@ export function refuseAgentManagement(refusal: AgentManagementRefusal): never {
 export async function agentManagementView(
   actor: ManagementActor & { role: string | null | undefined },
   agentUserId: string | null,
+  reader: Pick<AgentManagementTx, 'select'> = db,
 ): Promise<{ owner_only: boolean; can_manage: boolean }> {
   let ownerOnly = false;
   if (agentUserId) {
-    const [membership] = await db.select({ role: orgMembers.role }).from(orgMembers)
+    const [membership] = await reader.select({ role: orgMembers.role }).from(orgMembers)
       .where(and(eq(orgMembers.org_id, actor.orgId), eq(orgMembers.user_id, agentUserId))).limit(1);
-    ownerOnly = Boolean(membership && await isProtectedMembership(db, actor.orgId, agentUserId, membership.role));
+    ownerOnly = Boolean(membership && await isProtectedMembership(reader, actor.orgId, agentUserId, membership.role));
   }
   return managementFor(actor.role, ownerOnly);
 }
