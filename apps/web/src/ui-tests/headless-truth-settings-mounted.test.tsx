@@ -110,8 +110,8 @@ test('first connection, access choices and hosted connector instructions', async
         }
         await click('Back');
         for (const [client, firstStep] of [
-          ['Claude Desktop (Remote custom connector)', /In Claude, open Settings/],
-          ['ChatGPT web (Hosted connector)', /In ChatGPT web, open Plugins/],
+          ['Claude Desktop', /In Claude, open Settings/],
+          ['ChatGPT web', /In ChatGPT web, open Plugins/],
         ] as const) {
           const option = page.getByRole('button').filter({ hasText: client });
           if (!before) assert.match(await option.innerText(), /account/i);
