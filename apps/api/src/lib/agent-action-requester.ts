@@ -224,7 +224,9 @@ function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL
     SELECT asked.actor_user_id
     FROM (SELECT * FROM request ORDER BY step DESC LIMIT 1) request
     LEFT JOIN agent_channel_events handled ON handled.id = request.event_id
+      AND handled.org_id = ${c.org_id} AND handled.agent_employee_id = ${c.agent_employee_id}
     JOIN agent_channel_events asked ON asked.id = (CASE
+      WHEN request.event_id IS NOT NULL AND handled.id IS NULL THEN NULL
       WHEN handled.kind IN (${sqlList(ASKING_EVENT_KINDS)}) THEN handled.id
       ELSE coalesce(
         (SELECT cited.id FROM agent_channel_events cited

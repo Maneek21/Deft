@@ -136,3 +136,11 @@ test('older approval requests belong to their asker or to owners and admins, eve
   await ws.run(sql`UPDATE org_members SET role = 'guest' WHERE org_id = ${ws.orgId} AND user_id = ${maker}`);
   await check([id], [owner, admin], 'maker became a guest');
 });
+
+test('a delivery for a different agent cannot supply the task behind a status change', options, async () => {
+  const task = await ws.task(owner, { assigneeId: robin.userId });
+  await delivery('task.assigned', 'task', task);
+  const other = await ws.agent('Wren', owner);
+  const event = await delivery('task.status_changed', 'task', task, null, other);
+  await check([await propose(event)], [owner, admin], 'unrelated delivery', true);
+});
