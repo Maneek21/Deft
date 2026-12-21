@@ -41,9 +41,14 @@ window.disconnect = () => {
     receive({ employee_id: 'e1', status: 'disconnected', last_seen_at: new Date().toISOString() });
   }
 };
+window.memberRefreshes = 0;
 function Chat({ children }) {
   const chat = useContext(ChatContext);
-  return createElement(ChatContext.Provider, { value: { ...chat, openDmWith: async (id, name) => { window.__dm = [id, name]; return true; } } }, children);
+  return createElement(ChatContext.Provider, { value: {
+    ...chat,
+    refreshOrgMembers: () => { window.memberRefreshes++; },
+    openDmWith: async (id, name) => { window.__dm = [id, name]; return true; },
+  } }, children);
 }
 const Page = [${pages.map((_, i) => 'Page' + i).join(', ')}][window.__page];
 createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Chat, null, createElement(Page))));`,
@@ -207,6 +212,28 @@ function createApi(connection: () => unknown) {
     return undefined;
   };
 }
+
+test('only a successful Create refreshes chat members and opens setup after a retry', async () => {
+  const create = createApi(() => developer(WAITING));
+  let refused = true;
+  const { tab, errors } = await mount(await page('create'), {}, (method, path) => {
+    if (refused && method === 'POST' && path === '/api/agent-employees') {
+      return { status: 409, body: { error: 'Please try again.' } };
+    }
+    return create(method, path);
+  });
+  const button = tab.getByRole('button', { name: 'Create', exact: true });
+  const setup = tab.getByRole('dialog', { name: 'Start Casey' });
+  await button.click();
+  await tab.getByRole('alert').filter({ hasText: 'Please try again.' }).waitFor();
+  assert.equal(await setup.count(), 0);
+  assert.equal(await tab.evaluate(() => (window as any).memberRefreshes), 0);
+  refused = false;
+  await button.click();
+  await setup.waitFor();
+  assert.equal(await tab.evaluate(() => (window as any).memberRefreshes), 1);
+  assert.deepEqual(errors, []);
+});
 
 test('the setup window says it works while it is still open', async () => {
   let recovery = WAITING;
