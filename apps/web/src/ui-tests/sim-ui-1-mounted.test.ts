@@ -251,7 +251,7 @@ test('U1: a refused new key leaves focus on its button, with the reason said', a
   const regenerate = tab.getByRole('button', { name: 'Regenerate', exact: true }).first();
   await regenerate.click();
   await tab.getByRole('dialog').getByRole('button', { name: 'Make new key' }).click();
-  await tab.getByRole('alert').filter({ hasText: 'Only org owners or admins can regenerate this token.' }).waitFor();
+  await tab.getByRole('alert').filter({ hasText: 'Only workspace owners and admins can replace this key.' }).waitFor();
   assert.deepEqual(sent.map((s) => s.path), ['/api/agent-employees/e1/regenerate-token']);
   await tab.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Regenerate');
   assert.equal(await regenerate.evaluate((element: Element) => element === document.activeElement), true, 'focus is on the button that was pressed');
@@ -400,7 +400,7 @@ test('H: a second new key that is refused puts focus on the button that asked, n
   // The first key's Copy is still there; the second is refused.
   await regenerate.click();
   await tab.getByRole('dialog').getByRole('button', { name: 'Make new key' }).click();
-  await tab.getByRole('alert').filter({ hasText: 'Only org owners or admins can regenerate this token.' }).waitFor();
+  await tab.getByRole('alert').filter({ hasText: 'Only workspace owners and admins can replace this key.' }).waitFor();
   await tab.waitForFunction(() => document.activeElement !== document.body && !document.activeElement?.closest('[role="dialog"]'));
   await tab.waitForTimeout(200);
   const focused = await tab.evaluate(() => document.activeElement!.textContent!.trim());

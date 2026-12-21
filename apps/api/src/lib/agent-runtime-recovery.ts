@@ -62,7 +62,7 @@ function describeOwnAgent(input: RecoveryInput, name: string, now: Date): AgentR
     `Install ${program} on that computer, then start ${name} again.`);
   if (!input.lastSeenAt && !input.busy) return setup();
   if (!running) return note('offline', `${name} is not running`,
-    'Start it again with the command on its Developer page. Keep that window open.');
+    'Start it again with the command below. Keep that window open.');
   const count = input.pendingDeliveries;
   if (count > 0) return note('backlogged', `${count} ${count === 1 ? 'question is' : 'questions are'} waiting for ${name}`,
     'It answers one question at a time.');

@@ -1,8 +1,9 @@
 'use client';
 
-import { useCallback, useState, useMemo } from 'react';
+import { useCallback, useState, useMemo, type ReactNode } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
 import { useAgentListPoll } from '@/hooks/use-agent-status-poll';
 import { runtimeLabel } from '@/lib/agent-runtime-catalog';
 import type { LucideIcon } from 'lucide-react';
@@ -129,7 +130,29 @@ function FleetMetric({ icon: Icon, label, value, tone = 'default' }: {
   );
 }
 
+function AgentDetails({ href, children }: { href: string | null; children: ReactNode }) {
+  const className = 'flex min-w-0 flex-1 items-start gap-2.5';
+  return href ? <Link href={href} className={className}>{children}</Link> : <div className={className}>{children}</div>;
+}
+
+function listAdvice(emp: AgentEmployee, canOpen: boolean, detail: string) {
+  const state = emp.program_status?.state;
+  if (!state) return detail;
+  if (!canOpen) {
+    const person = emp.access_profile?.owner_name || 'a workspace owner or admin';
+    if (state === 'stopped' && !emp.is_active) return `It is also paused. Ask ${person} to have it restarted, then resumed.`;
+    if (['paused', 'stopped', 'signed_out', 'not_installed', 'setup_required', 'offline'].includes(state)) {
+      return `Ask ${person} for help starting ${emp.name}.`;
+    }
+  }
+  if (state === 'setup_required') return 'Open the Developer page for setup instructions.';
+  if (state === 'offline') return 'Open the Developer page for the command to start it again.';
+  return detail;
+}
+
 export default function AgentEmployeesPage() {
+  const { user } = useAuth();
+  const canOpenDeveloper = user?.role === 'owner' || user?.role === 'admin';
   const [employees, setEmployees] = useState<AgentEmployee[]>([]);
   const [loading, setLoading] = useState(true);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
@@ -322,10 +345,7 @@ export default function AgentEmployeesPage() {
               className="deft-soft-card flex flex-col gap-2 px-3 py-2.5 md:flex-row md:flex-wrap md:items-center md:gap-3"
             >
               {/* Clickable area: avatar + name/role + secondary metadata */}
-              <Link
-                href={`/settings/agent-employees/${emp.id}/developer`}
-                className="flex min-w-0 flex-1 items-start gap-2.5"
-              >
+              <AgentDetails href={canOpenDeveloper || !emp.program_status ? `/settings/agent-employees/${emp.id}/developer` : null}>
                 <PersonAvatar name={emp.name} avatarUrl={emp.avatar_url} kind="agent" size={36} />
 
                 {/* Name, role, and secondary metadata stacked */}
@@ -344,7 +364,7 @@ export default function AgentEmployeesPage() {
                       {lifecycle.label}
                     </span>
                     <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
-                      {lifecycle.detail}
+                      {listAdvice(emp, canOpenDeveloper, lifecycle.detail)}
                     </span>
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -394,7 +414,7 @@ export default function AgentEmployeesPage() {
                     )}
                   </div>
                 </div>
-              </Link>
+              </AgentDetails>
 
               {/* Controls stay aligned on desktop and wrap below the identity on mobile. Only someone who may manage
                   this agent has them. An agent that is or was an owner or admin is the owner's to pause or delete. */}

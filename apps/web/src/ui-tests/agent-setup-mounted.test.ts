@@ -352,7 +352,8 @@ test('the list shows just the answer for this viewer, even beside a recent heart
   for (const [i, [state, label, , detail]] of cases.entries()) {
     const row = tab.locator(`a[href="/settings/agent-employees/agent-${i}/developer"]`);
     assert.equal(await row.getByText(label, { exact: true }).count(), 1, state);
-    assert.ok((await row.innerText()).includes(detail), state);
+    if (state === 'setup_required' || state === 'offline') assert.match(await row.innerText(), /Open the Developer page/);
+    else assert.ok((await row.innerText()).includes(detail), state);
     assert.doesNotMatch(await row.innerText(), /Connected|Never connected|Online|say hello|polling/);
   }
   assert.deepEqual(errors, []);
@@ -407,6 +408,18 @@ test('access stays accurate for a team and a paused personal program, without pr
   const personal = await tab.locator('a[href$="/e2/developer"]').innerText();
   assert.match(personal, /Private/);
   assert.doesNotMatch(personal, /Workspace|32 of 50/);
+});
+
+test('a member sees who to ask for help with an offline agent', async () => {
+  const row = { ...listed, management: { can_manage: false }, program_status: {
+    state: 'offline', title: 'Casey is not running', detail: 'Start it again with the command on its Developer page.',
+  } };
+  const { tab } = await mount(await page('list'), {}, () => ({ body: [row] }), 'member');
+  await tab.getByText('Casey', { exact: true }).waitFor();
+  const words = await tab.locator('#root').innerText();
+  assert.match(words, /Ask Dana/);
+  assert.doesNotMatch(words, /Developer page/);
+  assert.equal(await tab.locator('a[href$="/e1/developer"]').count(), 0);
 });
 
 test('a burst of disconnects refreshes the server status once, and none while hidden', async () => {

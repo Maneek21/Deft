@@ -308,7 +308,7 @@ export default function DeveloperPage() {
       // A new token keeps the agent's document access as the server holds it now (VID-Q5), never what this page
       // loaded: the server reads it under the issuance lock, so a change made elsewhere since is not undone.
       const res = await api.post(`/api/agent-employees/${employeeId}/regenerate-token`, { keep_document_access: true });
-      if (!res.ok) throw new Error(await refusal(res, 'Only org owners or admins can regenerate this token.'));
+      if (!res.ok) throw new Error(await refusal(res, 'Only workspace owners and admins can replace this key.'));
       const payload = (await res.json()) as RegeneratePayload;
       setIssued((now) => new Set(now).add('mcp'));
       setNewToken(payload.api_key);
