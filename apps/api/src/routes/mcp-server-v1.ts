@@ -673,28 +673,18 @@ async function dispatchTool(
     return { isError: true, content: [{ type: 'text', text: MESSAGE_TOO_LONG_ERROR }] } satisfies ToolResult;
   }
 
-  // A stopped employee reads but does not write, and its refused writes use no
-  // daily action. Module writes check for a prior result before enforcing
-  // employee health under their own lock. Unkeyed calls cannot be retries.
-  if (WRITE_TOOLS[canonicalToolName] || APP_WRITING_TOOLS.has(canonicalToolName)) {
-    const stopped = await stoppedAgentRefusal(ctx.org_id, ctx.employee_id);
-    if (stopped) {
-      const mayReplay = MODULE_MCP_WRITE_TOOLS[canonicalToolName] || REPLAYABLE_WRITES.has(canonicalToolName);
-      if (mayReplay && typeof args.idempotency_key === 'string' && args.idempotency_key.trim()) {
-        try {
-          const room = await loadRoomReads(ctx);
-          const replay = clientSafeToolResult(await handler(args, { ...ctx, room, replayOnly: stopped }), toolName);
-          if (!replay.isError) {
-            await auditMcpCall({ ctx, toolName, success: true, error: null, metadata: { ...auditMetadata, replayed: true } });
-            return replay;
-          }
-        } catch {
-          // No readable result. The write remains refused.
-        }
-      }
-      await auditMcpCall({ ctx, toolName, success: false, error: stopped, metadata: { ...auditMetadata, stopped: true } });
-      return { isError: true, content: [{ type: 'text', text: stopped }] } satisfies ToolResult;
-    }
+  // Only a keyed retry can return a saved result for a stopped employee.
+  // It still has to pass the same room and target checks as a new call.
+  const stopped = WRITE_TOOLS[canonicalToolName] || APP_WRITING_TOOLS.has(canonicalToolName)
+    ? await stoppedAgentRefusal(ctx.org_id, ctx.employee_id)
+    : null;
+  const refuseStopped = async (reason: string) => {
+    await auditMcpCall({ ctx, toolName, success: false, error: reason, metadata: { ...auditMetadata, stopped: true } });
+    return errorResult(reason);
+  };
+  if (stopped) {
+    const mayReplay = MODULE_MCP_WRITE_TOOLS[canonicalToolName] || REPLAYABLE_WRITES.has(canonicalToolName);
+    if (!mayReplay || typeof args.idempotency_key !== 'string' || !args.idempotency_key.trim()) return refuseStopped(stopped);
   }
 
   try {
@@ -716,6 +706,12 @@ async function dispatchTool(
         await auditMcpCall({ ctx, toolName, success: false, error: refusal, metadata: { ...auditMetadata, posting_only_refused: true } });
         return { isError: true, content: [{ type: 'text', text: refusal }] } satisfies ToolResult;
       }
+    }
+    if (stopped) {
+      const replay = clientSafeToolResult(await handler(args, { ...ctx, room, replayOnly: stopped }), toolName);
+      if (replay.isError) return refuseStopped(stopped);
+      await auditMcpCall({ ctx, toolName, success: true, error: null, metadata: { ...auditMetadata, replayed: true } });
+      return replay;
     }
     let charge;
     // Module proposals do not consume an execution slot. The module handler
@@ -774,6 +770,7 @@ async function dispatchTool(
     }
     return result;
   } catch (err) {
+    if (stopped) return refuseStopped(stopped);
     // A database error's text (SQL, table names, bound values) never reaches the client.
     const msg = clientSafeErrorMessage(err, `mcp tool ${toolName}`);
     await auditMcpCall({ ctx, toolName, success: false, error: msg, metadata: auditMetadata });
