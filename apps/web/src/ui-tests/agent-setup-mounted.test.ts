@@ -181,6 +181,7 @@ test('someone the agent does not answer is told so, and is offered no direct mes
   const { tab, errors } = await mount(await page('[id]/developer'), { id: 'e1' }, () => ({ body: developer(only, { viewer_can_use: false }) }));
   await tab.getByText('It answers only Dana Reyes.', { exact: true }).waitFor();
   assert.doesNotMatch(await tab.getByRole('status').filter({ hasText: 'Dana' }).getAttribute('class'), /status-done-bg/);
+  assert.doesNotMatch(await tab.locator('#root').innerText(), /Questions\s+\d+ waiting|Channel latency/);
   assert.equal(await tab.getByRole('button', { name: 'Say hello' }).count(), 0);
   assert.deepEqual(errors, []);
   await tab.close();

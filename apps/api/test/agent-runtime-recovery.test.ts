@@ -122,3 +122,12 @@ test('runtime recovery distinguishes incompatible and degraded from offline and 
   assert.equal(describeAgentRuntimeRecovery({ ...base, connectionStatus: 'degraded' }).state, 'degraded');
   assert.equal(describeAgentRuntimeRecovery(base).state, 'ready');
 });
+
+test('a private answer hides activity and spending from someone who cannot ask', () => {
+  for (const facts of [{ pendingDeliveries: 2 }, { busy: true }, { dailyLimitReached: true }, { overBudget: true }, { connectionStatus: 'disconnected' }]) {
+    const status = describeAgentRuntimeRecovery({ ...own, ...facts, viewerNote: 'It answers only Dana.' });
+    assert.equal(status.state, 'restricted');
+    assert.equal(status.detail, 'It answers only Dana.');
+    assert.doesNotMatch(status.title, /connected|waiting|working|limit|budget/i);
+  }
+});

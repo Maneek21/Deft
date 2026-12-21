@@ -67,6 +67,7 @@ type AgentEmployee = {
   channel_last_seen_at?: string | null;
   channel_status?: string | null;
   program_status?: AgentEmployeeHealth['program_status'];
+  viewer_can_use?: boolean;
   installed_skill_count?: number;
   required_workspace_skill_installed?: boolean;
   management?: AgentManagement;
@@ -393,9 +394,9 @@ export default function AgentEmployeesPage() {
                         </span>
                       )}
                     </div>
-                    <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
+                    {emp.viewer_can_use !== false && <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {dailyActionsText(emp.daily_action_count, emp.max_daily_actions)}
-                    </span>
+                    </span>}
                     {limitReached && (
                       <span data-daily-limit="" className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium" style={STATUS_TONES.amber}>
                         {DAILY_LIMIT_REACHED}

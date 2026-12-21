@@ -41,6 +41,7 @@ function describeOwnAgent(input: RecoveryInput, name: string, now: Date): AgentR
   const program = input.runtimeKind === 'claude_code' ? 'Claude Code' : 'Codex';
   const note = (state: AgentRuntimeRecovery['state'], title: string, detail: string): AgentRuntimeRecovery =>
     ({ state, title, detail, action: 'none' });
+  if (input.viewerNote) return note('restricted', `${name} has limited access`, input.viewerNote);
   if (input.postingOnly) return note('posting_only', `${name} only posts messages.`, 'It does not answer questions.');
   if (input.dailyLimitReached || input.overBudget) {
     const reset = input.nextReset && input.nextReset > now
@@ -62,7 +63,6 @@ function describeOwnAgent(input: RecoveryInput, name: string, now: Date): AgentR
   const count = input.pendingDeliveries;
   if (count > 0) return note('backlogged', `${count} ${count === 1 ? 'question is' : 'questions are'} waiting for ${name}`,
     'It answers one question at a time.');
-  if (input.viewerNote) return note('restricted', `${name} is connected`, input.viewerNote);
   if (input.busy) return note('working', `${name} is working`, 'It will take the next question when it finishes.');
   return note('ready', `${name} is connected`, input.slug
     ? `Mention @${input.slug} in a room it is in, or say hello in a direct message.`

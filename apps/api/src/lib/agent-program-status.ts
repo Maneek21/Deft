@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { agentChannelConnections, agentChannelEvents, agentChannelTokens, agentEmployees, jobQueue, teamMembers, teams } from '@deft/db/schema';
-import { canUserInvokeAgent, isOnlyForItsOwner, readAgentAccessPolicy } from './agent-access-policy.js';
+import { canUserInvokeAgent, isOnlyForItsOwner, readAgentAccessPolicy, type AgentAccessPreset } from './agent-access-policy.js';
 import { claimableChannelEventSql } from './agent-channel.js';
 import { isPersonalProgram } from './agent-personal-program.js';
 import { isPostMessagesOnly } from './agent-posting-only.js';
@@ -13,7 +13,7 @@ type Employee = Pick<typeof agentEmployees.$inferSelect,
   | 'created_by' | 'heartbeat_overrides' | 'project_ids'>;
 type Connection = Pick<typeof agentChannelConnections.$inferSelect, 'status' | 'last_seen_at' | 'metadata'>;
 type Program = { employee: Employee; connection?: Connection; ownerName?: string | null };
-type Status = { recovery: AgentRuntimeRecovery; viewerCanUse: boolean; pending: number };
+type Status = { recovery: AgentRuntimeRecovery; viewerCanUse: boolean; access: AgentAccessPreset; pending: number };
 
 const atLimit = (e: Employee) => e.daily_action_count >= e.max_daily_actions;
 const overBudget = (e: Employee) => e.daily_budget_cents !== null && e.daily_cost_cents >= e.daily_budget_cents;
@@ -65,7 +65,7 @@ export async function agentProgramStatuses(orgId: string, viewerId: string, rows
     const owner = ownerName?.trim() || 'its owner';
     const others = policy.allowed_user_ids.filter((id) => id !== employee.created_by).length;
     const onlyOwner = isOnlyForItsOwner(employee, isPersonalProgram(connection?.metadata))
-      || (policy.preset !== 'workspace' && others === 0 && policy.allowed_team_ids.length === 0);
+      || (policy.preset === 'private' && others === 0);
     const viewerCanUse = onlyOwner ? employee.created_by === viewerId : canUserInvokeAgent({
       policy, actorUserId: viewerId, actorTeamIds, ownerUserId: employee.created_by ?? '',
     });
@@ -83,7 +83,7 @@ export async function agentProgramStatuses(orgId: string, viewerId: string, rows
       connectionStatus: connection?.status, lastSeenAt: connection?.last_seen_at,
       busy: current?.busy, pendingDeliveries: current?.pending ?? 0, failedDeliveries: 0, now,
     });
-    result.set(employee.id, { recovery, viewerCanUse, pending: current?.pending ?? 0 });
+    result.set(employee.id, { recovery, viewerCanUse, access: onlyOwner ? 'private' : policy.preset, pending: current?.pending ?? 0 });
   }
   return result;
 }

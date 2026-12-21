@@ -179,14 +179,14 @@ type DeveloperPayload = {
       last_used_at?: string | null;
       created_at: string;
     } | null;
-    queue: {
+    queue?: {
       pending: number;
       delivered: number;
       completed: number;
       failed: number;
       cancelled: number;
     };
-    metrics: {
+    metrics?: {
       sample_count: number;
       delivery: { p50_ms: number | null; p95_ms: number | null };
       acknowledgement: { p50_ms: number | null; p95_ms: number | null };
@@ -785,15 +785,15 @@ export default function DeveloperPage() {
             </div>
           )}
         />
-        <Field
+        {data.channel.queue && (!ownAgent || data.viewer_can_use !== false) && <Field
           label={ownAgent ? 'Questions' : 'Channel transport'}
           value={ownAgent ? `${data.channel.queue.pending} waiting, ${data.channel.queue.failed} failed`
             : `${channelConnectionLabel} - pending ${data.channel.queue.pending} - failed ${data.channel.queue.failed}`}
-        />
-        <Field
+        />}
+        {data.channel.metrics && (!ownAgent || data.viewer_can_use !== false) && <Field
           label="Channel latency"
           value={`${data.channel.metrics.sample_count} samples - deliver ${formatMs(data.channel.metrics.delivery.p50_ms)}/${formatMs(data.channel.metrics.delivery.p95_ms)} p50/p95 - complete ${formatMs(data.channel.metrics.completion.p50_ms)}/${formatMs(data.channel.metrics.completion.p95_ms)}`}
-        />
+        />}
         {!ownAgent && <div className="grid grid-cols-12 gap-2 items-center">
           <div className="col-span-3 text-xs text-[var(--on-surface-variant)]">Channel test</div>
           <div className="col-span-9">

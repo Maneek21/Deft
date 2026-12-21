@@ -176,8 +176,7 @@ async function agentOwnerNames(viewer: PeopleViewer, orgId: string, employees: A
 // GET / — list org's agent employees
 // Phase 6.5 — supports `?expand=stats` to enrich each row with pending
 // action counts, 24h session turn counts, last turn timestamp, and 24h
-// avg latency. Existing callers (UI + tests) that don't pass the query
-// continue to get the bare row shape.
+// avg latency. Chat reads the same program status without the extra stats.
 agentEmployeeRoutes.get('/', async (c) => {
   try {
     const user = c.get('user');
@@ -187,7 +186,7 @@ agentEmployeeRoutes.get('/', async (c) => {
     // a space with (lib/people-visibility.ts).
     const viewer = await peopleViewer(user.org_id, user.id);
 
-    const employees = await db
+    const rows = await db
       .select()
       .from(agentEmployees)
       .where(
@@ -211,9 +210,37 @@ agentEmployeeRoutes.get('/', async (c) => {
         }));
       });
 
-    if (!wantsStats || employees.length === 0) {
-      return c.json(employees);
-    }
+    if (!rows.length || (!wantsStats && !rows.some(row => isOwnAgent(row.runtime_kind)))) return c.json(rows);
+
+    const channelRows = await db
+      .select({
+        employee_id: agentChannelConnections.agent_employee_id,
+        status: agentChannelConnections.status,
+        last_seen_at: agentChannelConnections.last_seen_at,
+        last_error: agentChannelConnections.last_error,
+        metadata: agentChannelConnections.metadata,
+      })
+      .from(agentChannelConnections)
+      .where(eq(agentChannelConnections.org_id, user.org_id));
+    const channelMap = new Map(channelRows.map((row) => [row.employee_id, row]));
+    const programs = await agentProgramStatuses(user.org_id, user.id, rows.map((employee) => ({
+      employee, connection: channelMap.get(employee.id), ownerName: employee.access_profile.owner_name,
+    })));
+    const employees = rows.map(row => {
+      const program = programs.get(row.id);
+      if (!program) return row;
+      return {
+        ...row,
+        program_status: program.recovery,
+        program_access: program.access,
+        viewer_can_use: program.viewerCanUse,
+        ...(!program.viewerCanUse && {
+          daily_action_count: undefined, max_daily_actions: undefined,
+          daily_cost_cents: undefined, daily_budget_cents: undefined,
+        }),
+      };
+    });
+    if (!wantsStats) return c.json(employees);
 
     // Pending approvals of each employee that this viewer can review.
     const pendingMap = await reviewableApprovalCountsByEmployee(user);
@@ -257,21 +284,6 @@ agentEmployeeRoutes.get('/', async (c) => {
       if (r.employee_id) lastTurnMap.set(r.employee_id, r.last_turn_at ?? null);
     }
 
-    const channelRows = await db
-      .select({
-        employee_id: agentChannelConnections.agent_employee_id,
-        status: agentChannelConnections.status,
-        last_seen_at: agentChannelConnections.last_seen_at,
-        last_error: agentChannelConnections.last_error,
-        metadata: agentChannelConnections.metadata,
-      })
-      .from(agentChannelConnections)
-      .where(eq(agentChannelConnections.org_id, user.org_id));
-    const channelMap = new Map(channelRows.map((row) => [row.employee_id, row]));
-    const programs = await agentProgramStatuses(user.org_id, user.id, employees.map((employee) => ({
-      employee, connection: channelMap.get(employee.id), ownerName: employee.access_profile.owner_name,
-    })));
-
     const skillStats = await db.execute(sql`
       SELECT
         aes.agent_employee_id AS employee_id,
@@ -307,7 +319,6 @@ agentEmployeeRoutes.get('/', async (c) => {
         avg_latency_ms_24h: turn?.avg_latency ?? null,
         channel_status: channel?.status ?? null,
         channel_last_seen_at: channel?.last_seen_at ?? null,
-        program_status: programs.get(emp.id)?.recovery,
         // W2-FIX-006: the connection error copies a failed event's text and names
         // no source, so nobody receives it; whether one is recorded stays.
         channel_last_error: null,
@@ -3519,7 +3530,7 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
         protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
         connection: channelConnection ? { ...channelConnection, last_error: null, has_error: Boolean(channelConnection.last_error) } : null,
         token: activeChannelToken ?? null,
-        queue: {
+        queue: program && !viewerCanUse ? undefined : {
           pending: program?.pending ?? channelQueue.pending ?? 0,
           delivered: channelQueue.delivered ?? 0,
           acknowledged: channelQueue.acknowledged ?? 0,
@@ -3529,7 +3540,7 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
           failed: channelQueue.failed ?? 0,
           cancelled: channelQueue.cancelled ?? 0,
         },
-        metrics: summarizeAgentChannelMetrics(recentChannelEvents),
+        metrics: program && !viewerCanUse ? undefined : summarizeAgentChannelMetrics(recentChannelEvents),
         recovery: program?.recovery ?? describeAgentRuntimeRecovery({
           runtimeKind: employee.runtime_kind,
           name: employee.name,

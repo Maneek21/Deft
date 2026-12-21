@@ -156,6 +156,26 @@ test('the waiting count follows message, room and assignment eligibility without
   await check('ready');
 });
 
+test('private activity and usage are absent from every status response for other viewers', async () => {
+  await db.insert(agentChannelConnections).values({ ...key, status: 'connected', last_seen_at: new Date(), metadata: personal });
+  await pendingQuestion();
+  await db.update(agentEmployees).set({ daily_action_count: 50, daily_cost_cents: 100 }).where(employee);
+  const { row, channel } = await check('restricted', admin, /answers only Dana/);
+  assert.equal(channel.queue, undefined);
+  assert.equal(channel.metrics, undefined);
+  const [chat] = await (await appFor(admin).request(root)).json();
+  assert.deepEqual(chat.program_status, row.program_status);
+  for (const other of [row, chat]) {
+    assert.equal(other.viewer_can_use, false);
+    assert.equal(other.program_access, 'private');
+    for (const field of ['daily_action_count', 'max_daily_actions', 'daily_cost_cents', 'daily_budget_cents']) {
+      assert.equal(other[field], undefined);
+    }
+  }
+  await db.update(agentEmployees).set({ is_active: false }).where(employee);
+  assert.equal((await check('paused', admin)).row.program_access, 'private');
+});
+
 test('document access reports removal to the open Developer page', async () => {
   await db.update(agentEmployees).set({ is_deleted: true }).where(employee);
   const res = await appFor(owner).request(`${root}/${employeeId}/document-access`, {
