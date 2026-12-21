@@ -64,8 +64,11 @@ import {
   claimManualPendingActions,
   filterUnclaimedChannelWork,
   loadActiveLeasedWorkRefs,
+  ownNamedEventActionMatchSql,
   renewUnifiedWorkLease,
+  resolveOwnNamedChannelEvent,
 } from '../agent-work-lease.js';
+import { ownEventWorkItemForUnread } from './documents.js';
 
 // ─── Cooperative knowledge ────────────────────────────────────────────────
 
@@ -585,7 +588,8 @@ export async function pollPendingWork(
 
   // Load active leases FIRST so SQL exclusion runs before pagination limit
   // and newer leased items never hide older available work.
-  const leased = await loadActiveLeasedWorkRefs(ctx.org_id, ctx.employee_id, new Date(), true);
+  const ownEvent = await resolveOwnNamedChannelEvent(ctx);
+  const leased = await loadActiveLeasedWorkRefs(ctx.org_id, ctx.employee_id, new Date(), true, ownEvent?.id);
   const leasedActionIds = [...leased.actionIds];
   const leasedEventIds = [...leased.eventIds];
   const leasedMessageIds = [...leased.messageIds];
@@ -629,6 +633,12 @@ export async function pollPendingWork(
   }
 
   const fetchLimit = Math.min(limit + 10, 100);
+  const pendingQueryWhere = ownEvent
+    ? and(baseWhere, ownNamedEventActionMatchSql(ownEvent), ...leaseExclusionConditions)
+    : leaseExclusionConditions.length > 0
+      ? and(baseWhere, ...leaseExclusionConditions)
+      : baseWhere;
+
   const pending = await db
     .select({
       id: agentActions.id,
@@ -641,11 +651,7 @@ export async function pollPendingWork(
       created_at: agentActions.created_at,
     })
     .from(agentActions)
-    .where(
-      leaseExclusionConditions.length > 0
-        ? and(baseWhere, ...leaseExclusionConditions)
-        : baseWhere,
-    )
+    .where(pendingQueryWhere)
     .orderBy(desc(agentActions.created_at))
     .limit(fetchLimit);
 
@@ -657,8 +663,8 @@ export async function pollPendingWork(
   );
   const jsSkippedActiveLeases = pending.length - unclaimedPending.length;
 
-  const { page, skipped: raceSkippedActiveLeases } = await claimManualPendingActions(unclaimedPending, ctx, limit);
-  if (page.length > 0) await refreshDeliveryLines(ctx.org_id, ctx.employee_id);
+  const { page, skipped: raceSkippedActiveLeases } = await claimManualPendingActions(unclaimedPending, ctx, limit, ownEvent?.id);
+  if (page.length > 0 && !ownEvent) await refreshDeliveryLines(ctx.org_id, ctx.employee_id);
   const skippedActiveLeases =
     sqlSkippedActiveLeases + jsSkippedActiveLeases + raceSkippedActiveLeases;
 
@@ -672,18 +678,29 @@ export async function pollPendingWork(
     .limit(1);
   const reader = employee?.user_id ?? '';
 
+  let pendingActions: Array<Record<string, unknown>> = page.map((row) => {
+    const {
+      user_id: _requester,
+      channel_event_id: channelEventId,
+      message_id: _messageId,
+      ...shown
+    } = documentTextParamsForViewer(row, reader);
+    return (row.claim_token || (ownEvent && channelEventId === ownEvent.id)) && channelEventId
+      ? { ...shown, channel_event_id: channelEventId }
+      : shown;
+  });
+  if (pendingActions.length === 0 && ownEvent) {
+    const eventWork = await ownEventWorkItemForUnread(ctx, ownEvent.id);
+    if (eventWork) {
+      pendingActions = [{
+        ...eventWork,
+        status: 'pending',
+      }];
+    }
+  }
+
   return textResult({
-    pending_actions: page.map((row) => {
-      const {
-        user_id: _requester,
-        channel_event_id: channelEventId,
-        message_id: _messageId,
-        ...shown
-      } = documentTextParamsForViewer(row, reader);
-      return row.claim_token && channelEventId
-        ? { ...shown, channel_event_id: channelEventId }
-        : shown;
-    }),
+    pending_actions: pendingActions,
     skipped_active_leases: skippedActiveLeases,
   });
 }

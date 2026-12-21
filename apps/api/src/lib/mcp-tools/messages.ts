@@ -27,7 +27,10 @@ import {
   filterUnclaimedChannelWork,
   claimManualPendingActions,
   loadActiveLeasedWorkRefs,
+  ownNamedEventActionMatchSql,
+  resolveOwnNamedChannelEvent,
 } from '../agent-work-lease.js';
+import { ownEventWorkItemForUnread } from './documents.js';
 
 /**
  * Phase 12 review fix: before returning any thread content, verify the
@@ -190,7 +193,8 @@ export async function fetchUnread(
     }
 
     const shadowUserId = emp.user_id;
-    const leased = await loadActiveLeasedWorkRefs(ctx.org_id, ctx.employee_id, new Date(), true);
+    const ownEvent = await resolveOwnNamedChannelEvent(ctx);
+    const leased = await loadActiveLeasedWorkRefs(ctx.org_id, ctx.employee_id, new Date(), true, ownEvent?.id);
     const excludedMessageIds = [
       ...new Set([...leased.messageIds, ...leased.eventIds, ...leased.actionIds]),
     ];
@@ -342,6 +346,12 @@ export async function fetchUnread(
       sqlSkippedActionLeases = Number(skippedActionRow?.count ?? 0);
     }
 
+    const actionQueryWhere = ownEvent
+      ? and(actionBaseWhere, ownNamedEventActionMatchSql(ownEvent), ...actionLeaseExclusionConditions)
+      : actionLeaseExclusionConditions.length > 0
+        ? and(actionBaseWhere, ...actionLeaseExclusionConditions)
+        : actionBaseWhere;
+
     const actionRows = await db
       .select({
         id: agentActions.id,
@@ -354,11 +364,7 @@ export async function fetchUnread(
         created_at: agentActions.created_at,
       })
       .from(agentActions)
-      .where(
-        actionLeaseExclusionConditions.length > 0
-          ? and(actionBaseWhere, ...actionLeaseExclusionConditions)
-          : actionBaseWhere,
-      )
+      .where(actionQueryWhere)
       .orderBy(desc(agentActions.created_at))
       .limit(25);
 
@@ -368,28 +374,41 @@ export async function fetchUnread(
       leased.actionIds,
       leased.messageIds,
     );
-    const { page, skipped, skippedMessages } = await claimManualPendingActions(unclaimedActionRows, ctx, 25);
-    if (page.length > 0) await refreshDeliveryLines(ctx.org_id, ctx.employee_id);
+    const { page, skipped, skippedMessages } = await claimManualPendingActions(unclaimedActionRows, ctx, 25, ownEvent?.id);
+    if (page.length > 0 && !ownEvent) await refreshDeliveryLines(ctx.org_id, ctx.employee_id);
     const skippedActiveLeases =
       skipped + sqlSkippedUnreadLeases
       + sqlSkippedActionLeases
       + (visibleUnreadRows.length - unclaimedUnreadRows.length)
       + (actionRows.length - unclaimedActionRows.length);
 
+    let pendingActions: Array<Record<string, unknown>> = page.map((row) => {
+      const {
+        user_id: _requester,
+        channel_event_id: channelEventId,
+        message_id: _messageId,
+        ...shown
+      } = documentTextParamsForViewer(row, shadowUserId);
+      return (row.claim_token || (ownEvent && channelEventId === ownEvent.id)) && channelEventId
+        ? { ...shown, channel_event_id: channelEventId }
+        : shown;
+    });
+    if (pendingActions.length === 0 && ownEvent) {
+      const eventWork = await ownEventWorkItemForUnread(ctx, ownEvent.id);
+      if (eventWork) {
+        pendingActions = [{
+          ...eventWork,
+          approval_tier: 'auto',
+        }];
+      }
+    }
+
     return textResult({
       unread_messages: unreadMessages.filter(row => !skippedMessages.has(row.id)),
       // M7 fix round 5: a draft's text reaches only its requester. The
       // employee reads as its own user, so it sees the text of its own
       // drafts only; a person's draft is "Document draft, N bytes".
-      pending_actions: page.map((row) => {
-        const {
-          user_id: _requester,
-          channel_event_id: channelEventId,
-          message_id: _messageId,
-          ...shown
-        } = documentTextParamsForViewer(row, shadowUserId);
-        return row.claim_token && channelEventId ? { ...shown, channel_event_id: channelEventId } : shown;
-      }),
+      pending_actions: pendingActions,
       mention_attention: ctx.room && ctx.room.lookups !== 'all' ? [] : await boundMentionAttention(ctx),
       skipped_active_leases: skippedActiveLeases,
     });

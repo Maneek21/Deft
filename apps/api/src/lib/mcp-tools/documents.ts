@@ -65,7 +65,8 @@
 import { conversationRetry, workSourceVisibleSql } from './room-reads.js';
 import { createHash } from 'node:crypto';
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
-import { agentActions, agentEmployees, messages } from '@deft/db/schema';
+import { agentActions, agentChannelEvents, agentEmployees, messages, taskComments } from '@deft/db/schema';
+import { documentCommentReplies, documentComments } from '@deft/db/documents';
 import { db } from '../db.js';
 import { stoppedAgentMessage } from '../agent-tool-policy.js';
 import { ASKER_INACTIVE_ERROR, runDocumentReadTool, searchDocumentsForAgent } from '../agent-document-tools.js';
@@ -80,9 +81,12 @@ import {
 import { noteContentJson } from '../legacy-notes.js';
 import { executeAction, executeActionDirect } from '../agent-actions.js';
 import { loadActionRequesterId, MESSAGE_BINDING_WINDOW, requesterActionColumns } from '../agent-action-requester.js';
-import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
+import { actionAskerAuthoritySql, agentMayActOnEventSql, currentAgentActionSourceAuthoritySql, currentAgentChannelEventAuthoritySql } from '../agent-channel-authority.js';
+import { visibleDocumentIdSql } from '../document-access-sql.js';
 import { drivesVisibleToAll, holdDocumentToolResponse, storableRef } from '../document-audience.js';
-import { documentsVisibleToAudience, type DeftyAudience } from '../defty-audience.js';
+import { documentsVisibleToAudience, roomReadableByAudienceSql, sharedAudience, taskVisibleToAudienceSql, type DeftyAudience } from '../defty-audience.js';
+import { taskAliasColumns } from '../task-visibility.js';
+import { ACTIVE_LEASE_EVENT_STATUSES } from '../agent-work-lease.js';
 import { sheetEditOpsJsonSchema } from '../sheet-edit.js';
 import {
   COMMENT_ON_DOCUMENT_ACTION, commentAsPerson, commentByRequestKey, CommentRefusal, commentRequestKey, isCommentRequestConflict,
@@ -123,6 +127,10 @@ export const SHARED_AGENT_ACCOUNT_COPY = 'This agent shares its user account wit
 
 /** The action kinds that are an employee's work item. */
 const WORK_ITEM_ACTIONS = ['chat_mention', 'task_assigned'] as const;
+
+/** Asking Agent Channel event kinds that authorize a document edit when open. */
+const EVENT_WORK_ITEM_KINDS = ['message.created', 'task.assigned', 'task.commented', 'document.commented'] as const;
+const OPEN_EVENT_WORK_STATUSES = ['pending', ...ACTIVE_LEASE_EVENT_STATUSES] as const;
 
 const ID_SHAPE = /^[A-Za-z0-9_.:-]{1,128}$/;
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -636,7 +644,42 @@ async function createReplay(
 }
 
 /** The work item an employee's edit answers, when it still authorizes one (the header). */
-type WorkItem = { id: string; askerId: string; askerMessageText: string | null; messageId: string | null; channelEventId: string | null };
+type WorkItem = {
+  kind: 'action' | 'event';
+  id: string;
+  askerId: string;
+  askerMessageText: string | null;
+  messageId: string | null;
+  channelEventId: string | null;
+};
+
+function namedEventIdOf(ctx: Pick<ToolContext, 'named_event_id'>): string | null {
+  return typeof ctx.named_event_id === 'string' && ctx.named_event_id.trim() ? ctx.named_event_id.trim() : null;
+}
+
+/** True when `eventAlias` holds an active lease owned by another run rather than this call or a manual MCP pull. */
+function activeLeaseBlocksCallerSql(ctx: Pick<ToolContext, 'employee_id' | 'named_event_id'>, eventAlias: string) {
+  const ev = sql.identifier(eventAlias);
+  const namedId = namedEventIdOf(ctx);
+  return sql`(${ev}.status IN (${sql.join(ACTIVE_LEASE_EVENT_STATUSES.map((s) => sql`${s}`), sql`, `)})
+    AND ${ev}.claim_token IS NOT NULL
+    AND ${ev}.lease_expires_at > now()
+    AND ${ev}.claim_owner IS DISTINCT FROM ${`mcp-manual:${ctx.employee_id}`}
+    AND ${namedId ? sql`${ev}.id <> ${namedId}` : sql`true`})`;
+}
+
+/** True when the pending `agent_actions` row belongs to the open channel event named by `X-Deft-Channel-Event`. */
+function actionBelongsToNamedEventSql(namedEventId: string) {
+  return sql`EXISTS (SELECT 1 FROM agent_channel_events named_event
+    WHERE named_event.id = ${namedEventId}
+      AND named_event.org_id = ${agentActions.org_id}
+      AND named_event.agent_employee_id = ${agentActions.agent_employee_id}
+      AND named_event.completed_at IS NULL
+      AND named_event.status IN (${sql.join(OPEN_EVENT_WORK_STATUSES.map((s) => sql`${s}`), sql`, `)})
+      AND (named_event.id = ${agentActions.channel_event_id}
+        OR named_event.payload->>'pending_action_id' = ${agentActions.id}
+        OR (named_event.source_kind = 'message' AND ${agentActions.action} = 'chat_mention' AND named_event.source_id = ${agentActions.message_id})))`;
+}
 
 /**
  * The conditions under which work item `workItemId` authorizes an edit by
@@ -655,11 +698,13 @@ type WorkItem = { id: string; askerId: string; askerMessageText: string | null; 
  * authority (I1).
  */
 function workItemAuthorizesSql(ctx: ToolContext, workItemId: string, readerId?: string) {
+  const namedId = namedEventIdOf(ctx);
   return and(
     workSourceVisibleSql(ctx),
     eq(agentActions.id, workItemId), eq(agentActions.org_id, ctx.org_id), eq(agentActions.agent_employee_id, ctx.employee_id),
     inArray(agentActions.action, [...WORK_ITEM_ACTIONS]), eq(agentActions.approval_status, 'pending'), isNull(agentActions.executed_at),
     sql`${agentActions.created_at} > now() - ${MESSAGE_BINDING_WINDOW}::interval`,
+    ...(namedId ? [actionBelongsToNamedEventSql(namedId)] : []),
     sql`(${agentActions.action} <> 'task_assigned' OR EXISTS (SELECT 1 FROM tasks work_task
       JOIN agent_employees work_employee ON work_employee.id = ${agentActions.agent_employee_id} AND work_employee.org_id = ${agentActions.org_id}
       WHERE work_task.id = ${agentActions.params}->>'task_id' AND work_task.org_id = ${agentActions.org_id}
@@ -671,13 +716,184 @@ function workItemAuthorizesSql(ctx: ToolContext, workItemId: string, readerId?: 
     actionAskerAuthoritySql(),
     sql`NOT EXISTS (SELECT 1 FROM agent_channel_events work_event
       WHERE work_event.org_id = ${agentActions.org_id} AND work_event.agent_employee_id = ${agentActions.agent_employee_id}
-        AND (work_event.id = ${agentActions.channel_event_id} OR work_event.payload->>'pending_action_id' = ${agentActions.id})
-        AND work_event.status IN ('completed', 'failed', 'cancelled'))`,
+        AND (work_event.id = ${agentActions.channel_event_id}
+          OR work_event.payload->>'pending_action_id' = ${agentActions.id}
+          OR (work_event.source_kind = 'message' AND ${agentActions.action} = 'chat_mention' AND work_event.source_id = ${agentActions.message_id}))
+        AND (work_event.status IN ('completed', 'failed', 'cancelled') OR ${activeLeaseBlocksCallerSql(ctx, 'work_event')}))`,
   );
 }
 
-/** The work item, when it authorizes the employee's edit now, with its asker and the asker's own words. */
-async function authorizingWorkItem(ctx: ToolContext, workItemId: string): Promise<WorkItem | null> {
+/** Room-reads audience guard for event-backed requests (parity with workSourceVisibleSql). */
+function eventSourceVisibleSql(ctx: Pick<ToolContext, 'room'>) {
+  const audience = sharedAudience(ctx.room?.audience);
+  if (!audience) return sql`true`;
+  const readerIds = [...audience.readerIds];
+  if (readerIds.length === 0) return sql`false`;
+  return sql`(
+    (${agentChannelEvents.kind} = 'message.created' AND EXISTS (
+      SELECT 1 FROM messages work_message
+      WHERE work_message.id = ${agentChannelEvents.source_id} AND work_message.org_id = ${agentChannelEvents.org_id}
+        AND NOT work_message.is_deleted
+        AND ${roomReadableByAudienceSql(audience, sql.raw('work_message.space_id'), sql.raw('work_message.org_id'))}
+    ))
+    OR (${agentChannelEvents.kind} IN ('task.assigned', 'task.commented') AND EXISTS (
+      SELECT 1 FROM tasks work_task
+      WHERE work_task.id = ${agentChannelEvents.source_id} AND work_task.org_id = ${agentChannelEvents.org_id}
+        AND NOT work_task.is_deleted
+        AND ${taskVisibleToAudienceSql(audience, taskAliasColumns('work_task'))}
+    ))
+    OR (${agentChannelEvents.kind} = 'document.commented' AND EXISTS (
+      SELECT 1 FROM document_comments work_comment
+      WHERE work_comment.id = ${agentChannelEvents.source_id} AND work_comment.org_id = ${agentChannelEvents.org_id}
+        AND NOT work_comment.is_deleted
+        AND NOT EXISTS (
+          SELECT 1 FROM unnest(${sql.param(readerIds)}::text[]) reader(user_id)
+          WHERE ${visibleDocumentIdSql(sql`reader.user_id`, sql`work_comment.org_id`, sql`work_comment.document_id`, 'view')} IS NOT TRUE
+        )
+    ))
+  )`;
+}
+
+/**
+ * Authorization predicate for an asking Agent Channel event (document.commented,
+ * task.commented, or a message.created / task.assigned event without a closed
+ * linked agent_actions work item).
+ */
+function eventWorkItemAuthorizesSql(ctx: ToolContext, eventId: string, readerId?: string) {
+  const namedId = namedEventIdOf(ctx);
+  return and(
+    eventSourceVisibleSql(ctx),
+    eq(agentChannelEvents.id, eventId),
+    eq(agentChannelEvents.org_id, ctx.org_id),
+    eq(agentChannelEvents.agent_employee_id, ctx.employee_id),
+    inArray(agentChannelEvents.kind, [...EVENT_WORK_ITEM_KINDS]),
+    isNull(agentChannelEvents.completed_at),
+    inArray(agentChannelEvents.status, [...OPEN_EVENT_WORK_STATUSES]),
+    sql`${agentChannelEvents.created_at} > now() - ${MESSAGE_BINDING_WINDOW}::interval`,
+    sql`NOT ${activeLeaseBlocksCallerSql(ctx, 'agent_channel_events')}`,
+    ...(namedId ? [eq(agentChannelEvents.id, namedId)] : []),
+    // A linked chat_mention or task_assigned work item that was closed/rejected/expired cannot be bypassed via the event id.
+    sql`NOT EXISTS (SELECT 1 FROM agent_actions linked_work
+      WHERE linked_work.org_id = ${agentChannelEvents.org_id}
+        AND linked_work.agent_employee_id = ${agentChannelEvents.agent_employee_id}
+        AND linked_work.action IN ('chat_mention', 'task_assigned')
+        AND (linked_work.id = ${agentChannelEvents.payload}->>'pending_action_id'
+          OR linked_work.channel_event_id = ${agentChannelEvents.id}
+          OR (${agentChannelEvents.source_kind} = 'message' AND linked_work.action = 'chat_mention' AND linked_work.message_id = ${agentChannelEvents.source_id}))
+        AND (linked_work.approval_status <> 'pending' OR linked_work.executed_at IS NOT NULL))`,
+    sql`(${agentChannelEvents.kind} <> 'message.created' OR ${agentChannelEvents.payload}->>'author_role' IN ('owner', 'admin', 'member'))`,
+    sql`(${agentChannelEvents.kind} <> 'task.assigned' OR EXISTS (SELECT 1 FROM tasks work_task
+      JOIN agent_employees work_employee ON work_employee.id = ${agentChannelEvents.agent_employee_id} AND work_employee.org_id = ${agentChannelEvents.org_id}
+      WHERE work_task.id = ${agentChannelEvents.source_id} AND work_task.org_id = ${agentChannelEvents.org_id}
+        AND work_task.is_deleted = false AND work_task.status NOT IN ('done', 'cancelled')
+        AND (work_task.assignee_id = work_employee.user_id
+          OR EXISTS (SELECT 1 FROM task_assignees work_assignee
+            WHERE work_assignee.task_id = work_task.id AND work_assignee.user_id = work_employee.user_id))))`,
+    sql`(${agentChannelEvents.kind} <> 'task.commented' OR (
+      EXISTS (SELECT 1 FROM tasks work_task
+        WHERE work_task.id = ${agentChannelEvents.source_id} AND work_task.org_id = ${agentChannelEvents.org_id}
+          AND work_task.is_deleted = false AND work_task.status NOT IN ('done', 'cancelled'))
+      AND (NULLIF(btrim(coalesce(${agentChannelEvents.payload}->>'comment_id', '')), '') IS NULL
+        OR EXISTS (SELECT 1 FROM task_comments work_comment
+          WHERE work_comment.id = ${agentChannelEvents.payload}->>'comment_id'
+            AND work_comment.org_id = ${agentChannelEvents.org_id}
+            AND work_comment.task_id = ${agentChannelEvents.source_id}
+            AND work_comment.is_deleted = false))))`,
+    sql`(${agentChannelEvents.kind} <> 'document.commented' OR (
+      NULLIF(btrim(coalesce(${agentChannelEvents.payload}->>'reply_id', '')), '') IS NULL
+      OR EXISTS (SELECT 1 FROM document_comment_replies work_reply
+        WHERE work_reply.id = ${agentChannelEvents.payload}->>'reply_id'
+          AND work_reply.org_id = ${agentChannelEvents.org_id}
+          AND work_reply.comment_id = ${agentChannelEvents.source_id}
+          AND work_reply.is_deleted = false)))`,
+    sql`${agentChannelEvents.actor_user_id} IS NOT NULL
+      AND EXISTS (SELECT 1 FROM users asker
+        WHERE asker.id = ${agentChannelEvents.actor_user_id} AND asker.kind = 'human' AND asker.is_agent = false)
+      AND EXISTS (SELECT 1 FROM org_members asker_m
+        WHERE asker_m.org_id = ${agentChannelEvents.org_id} AND asker_m.user_id = ${agentChannelEvents.actor_user_id}
+          AND asker_m.is_active = true AND asker_m.role IN ('owner', 'admin', 'member'))`,
+    currentAgentChannelEventAuthoritySql(agentChannelEvents.id, readerId ? sql`${readerId}` : undefined),
+    agentMayActOnEventSql(agentChannelEvents.id),
+  );
+}
+
+/** Non-secret reference fields for surfacing an event-backed request in fetch_unread / poll_pending_work. */
+function safeEventWorkItemParams(row: {
+  kind: string;
+  source_id: string | null;
+  space_id: string | null;
+  payload: unknown;
+}): Record<string, unknown> {
+  const payload = isRecord(row.payload) ? row.payload : {};
+  if (row.kind === 'document.commented') {
+    const docId = typeof payload.document_id === 'string' && payload.document_id.trim() ? payload.document_id.trim() : undefined;
+    const replyId = typeof payload.reply_id === 'string' && payload.reply_id.trim() ? payload.reply_id.trim() : undefined;
+    return {
+      ...(docId ? { document_id: docId } : {}),
+      ...(row.source_id ? { comment_id: row.source_id } : {}),
+      ...(replyId ? { reply_id: replyId } : {}),
+    };
+  }
+  if (row.kind === 'task.commented' || row.kind === 'task.assigned') {
+    const commentId = typeof payload.comment_id === 'string' && payload.comment_id.trim() ? payload.comment_id.trim() : undefined;
+    return {
+      ...(row.source_id ? { task_id: row.source_id } : {}),
+      ...(commentId ? { comment_id: commentId } : {}),
+    };
+  }
+  return {
+    ...(row.source_id ? { message_id: row.source_id } : {}),
+    ...(row.space_id ? { space_id: row.space_id } : {}),
+  };
+}
+
+/**
+ * Surfaces an open asking channel event (such as `document.commented` or
+ * `task.commented`, which have no pending `agent_actions` row) as the current
+ * work item for `fetch_unread` / `poll_pending_work` when named by header.
+ */
+export async function ownEventWorkItemForUnread(
+  ctx: ToolContext,
+  eventId: string,
+): Promise<{
+  id: string;
+  action: string;
+  channel_event_id: string;
+  params: Record<string, unknown>;
+  created_at: Date;
+} | null> {
+  if (!ID_SHAPE.test(eventId)) return null;
+  const [row] = await db
+    .select({
+      id: agentChannelEvents.id,
+      kind: agentChannelEvents.kind,
+      source_id: agentChannelEvents.source_id,
+      space_id: agentChannelEvents.space_id,
+      actor_user_id: agentChannelEvents.actor_user_id,
+      payload: agentChannelEvents.payload,
+      created_at: agentChannelEvents.created_at,
+    })
+    .from(agentChannelEvents)
+    .where(eventWorkItemAuthorizesSql(ctx, eventId))
+    .limit(1);
+  if (!row || !row.actor_user_id) return null;
+  const [readable] = await db
+    .select({ id: agentChannelEvents.id })
+    .from(agentChannelEvents)
+    .where(eventWorkItemAuthorizesSql(ctx, eventId, row.actor_user_id))
+    .limit(1);
+  if (!readable) return null;
+  return {
+    id: row.id,
+    action: row.kind,
+    channel_event_id: row.id,
+    params: safeEventWorkItemParams(row),
+    created_at: row.created_at,
+  };
+}
+
+/** The action-backed work item, when it authorizes the employee's edit now, with its asker and the asker's own words. */
+async function authorizingActionWorkItem(ctx: ToolContext, workItemId: string): Promise<WorkItem | null> {
   if (!ID_SHAPE.test(workItemId)) return null;
   const [row] = await db.select({ ...requesterActionColumns, action: agentActions.action }).from(agentActions)
     .where(workItemAuthorizesSql(ctx, workItemId)).limit(1);
@@ -695,11 +911,115 @@ async function authorizingWorkItem(ctx: ToolContext, workItemId: string): Promis
     )).limit(1);
     askerMessageText = typeof message?.content === 'string' ? message.content : null;
   }
-  return { id: row.id, askerId, askerMessageText, messageId: row.message_id, channelEventId: row.channel_event_id };
+  return { kind: 'action', id: row.id, askerId, askerMessageText, messageId: row.message_id, channelEventId: row.channel_event_id };
+}
+
+/** Finds a pending action-backed work item linked to `namedEventId`, if one exists. */
+async function authorizingActionWorkItemForEvent(ctx: ToolContext, namedEventId: string): Promise<WorkItem | null> {
+  if (!ID_SHAPE.test(namedEventId)) return null;
+  const [linked] = await db.select({ id: agentActions.id }).from(agentActions).where(and(
+    eq(agentActions.org_id, ctx.org_id),
+    eq(agentActions.agent_employee_id, ctx.employee_id),
+    inArray(agentActions.action, [...WORK_ITEM_ACTIONS]),
+    eq(agentActions.approval_status, 'pending'),
+    isNull(agentActions.executed_at),
+    actionBelongsToNamedEventSql(namedEventId),
+  )).limit(1);
+  if (!linked) return null;
+  return authorizingActionWorkItem(ctx, linked.id);
+}
+
+/** The event-backed work item (document.commented, task.commented, etc.), with canonical asker words from DB. */
+async function authorizingEventWorkItem(ctx: ToolContext, eventId: string): Promise<WorkItem | null> {
+  if (!ID_SHAPE.test(eventId)) return null;
+  const [row] = await db.select({
+    id: agentChannelEvents.id,
+    kind: agentChannelEvents.kind,
+    source_id: agentChannelEvents.source_id,
+    actor_user_id: agentChannelEvents.actor_user_id,
+    payload: agentChannelEvents.payload,
+  }).from(agentChannelEvents).where(eventWorkItemAuthorizesSql(ctx, eventId)).limit(1);
+  if (!row || !row.actor_user_id) return null;
+  const askerId = row.actor_user_id;
+  const [readable] = await db.select({ id: agentChannelEvents.id }).from(agentChannelEvents)
+    .where(eventWorkItemAuthorizesSql(ctx, eventId, askerId)).limit(1);
+  if (!readable) return null;
+
+  const payload = isRecord(row.payload) ? row.payload : {};
+  let askerMessageText: string | null = null;
+  if (row.kind === 'message.created' && row.source_id) {
+    const [message] = await db.select({ content: messages.content }).from(messages).where(and(
+      eq(messages.id, row.source_id), eq(messages.org_id, ctx.org_id), eq(messages.user_id, askerId), eq(messages.is_deleted, false),
+      sql`${messages.created_at} > now() - ${MESSAGE_BINDING_WINDOW}::interval`,
+    )).limit(1);
+    askerMessageText = typeof message?.content === 'string' ? message.content : null;
+  } else if (row.kind === 'task.commented' && row.source_id) {
+    const commentId = typeof payload.comment_id === 'string' ? payload.comment_id.trim() : '';
+    if (commentId) {
+      const [comment] = await db.select({ content: taskComments.content }).from(taskComments).where(and(
+        eq(taskComments.id, commentId), eq(taskComments.org_id, ctx.org_id), eq(taskComments.task_id, row.source_id),
+        eq(taskComments.user_id, askerId), eq(taskComments.is_deleted, false),
+        sql`${taskComments.created_at} > now() - ${MESSAGE_BINDING_WINDOW}::interval`,
+      )).limit(1);
+      askerMessageText = typeof comment?.content === 'string' ? comment.content : null;
+    }
+  } else if (row.kind === 'document.commented' && row.source_id) {
+    const replyId = typeof payload.reply_id === 'string' ? payload.reply_id.trim() : '';
+    if (replyId) {
+      const [reply] = await db.select({ body_text: documentCommentReplies.body_text }).from(documentCommentReplies).where(and(
+        eq(documentCommentReplies.id, replyId), eq(documentCommentReplies.org_id, ctx.org_id), eq(documentCommentReplies.comment_id, row.source_id),
+        eq(documentCommentReplies.author_user_id, askerId), eq(documentCommentReplies.is_deleted, false),
+        sql`${documentCommentReplies.created_at} > now() - ${MESSAGE_BINDING_WINDOW}::interval`,
+      )).limit(1);
+      askerMessageText = typeof reply?.body_text === 'string' ? reply.body_text : null;
+    } else {
+      const [comment] = await db.select({ body_text: documentComments.body_text }).from(documentComments).where(and(
+        eq(documentComments.id, row.source_id), eq(documentComments.org_id, ctx.org_id),
+        eq(documentComments.author_user_id, askerId), eq(documentComments.is_deleted, false),
+        sql`${documentComments.created_at} > now() - ${MESSAGE_BINDING_WINDOW}::interval`,
+      )).limit(1);
+      askerMessageText = typeof comment?.body_text === 'string' ? comment.body_text : null;
+    }
+  }
+  return {
+    kind: 'event',
+    id: row.id,
+    askerId,
+    askerMessageText,
+    messageId: row.kind === 'message.created' ? row.source_id : null,
+    channelEventId: row.id,
+  };
+}
+
+/** Resolves the authorizing work item from `work_item_id` and/or the explicitly named Agent Channel request. */
+async function resolveAuthorizingWorkItem(ctx: ToolContext, rawWorkItemId: unknown): Promise<WorkItem | 'unprompted' | null> {
+  const explicitId = typeof rawWorkItemId === 'string' ? rawWorkItemId.trim() : '';
+  const namedId = namedEventIdOf(ctx);
+  if (!explicitId && !namedId) return 'unprompted';
+  if (explicitId) {
+    if (!ID_SHAPE.test(explicitId)) return null;
+    if (namedId) {
+      if (!ID_SHAPE.test(namedId)) return null;
+      if (explicitId === namedId) {
+        return (await authorizingActionWorkItemForEvent(ctx, namedId)) ?? (await authorizingEventWorkItem(ctx, namedId));
+      }
+      return authorizingActionWorkItem(ctx, explicitId);
+    }
+    return (await authorizingActionWorkItem(ctx, explicitId)) ?? (await authorizingEventWorkItem(ctx, explicitId));
+  }
+  if (!namedId || !ID_SHAPE.test(namedId)) return null;
+  return (await authorizingActionWorkItemForEvent(ctx, namedId)) ?? (await authorizingEventWorkItem(ctx, namedId));
 }
 
 /** The work item still authorizes the edit, read in the write's transaction, its row held FOR SHARE until the write commits. */
 function workItemStillAuthorizes(ctx: ToolContext, item: WorkItem): (tx: Tx) => Promise<boolean> {
+  if (item.kind === 'event') {
+    return async (tx) => {
+      const rows = await tx.select({ id: agentChannelEvents.id }).from(agentChannelEvents)
+        .where(eventWorkItemAuthorizesSql(ctx, item.id, item.askerId)).limit(1).for('share');
+      return rows.length > 0;
+    };
+  }
   return async (tx) => {
     const rows = await tx.select({ id: agentActions.id }).from(agentActions)
       .where(workItemAuthorizesSql(ctx, item.id, item.askerId)).limit(1).for('share');
@@ -713,9 +1033,8 @@ export async function employeeDocumentEdit(args: unknown, ctx: ToolContext): Pro
   if (!isActor(actor)) return actor;
   if (!parseEditDocumentInput(args)) return invalidEdit();
   const record = isRecord(args) ? args : {};
-  const workItemId = typeof record.work_item_id === 'string' ? record.work_item_id.trim() : '';
-  if (!workItemId) return failure({ landing: 'refuse', reason: 'unprompted', error: UNPROMPTED_EDIT_COPY, code: 'UNPROMPTED' });
-  const item = await authorizingWorkItem(ctx, workItemId);
+  const item = await resolveAuthorizingWorkItem(ctx, record.work_item_id);
+  if (item === 'unprompted') return failure({ landing: 'refuse', reason: 'unprompted', error: UNPROMPTED_EDIT_COPY, code: 'UNPROMPTED' });
   // A completed, cancelled or unreadable work item authorizes nothing (consult change, binding).
   if (!item) return failure({ landing: 'refuse', reason: 'unprompted', error: UNPROMPTED_EDIT_COPY, code: 'WORK_ITEM_UNAVAILABLE' });
   const ceiling: TrustLevel = lowerTrustLevel(ctx.trust_level);
@@ -744,9 +1063,8 @@ export async function employeeSheetWriteCells(args: unknown, ctx: ToolContext): 
   if (!isActor(actor)) return actor;
   if (!parseWriteSheetCellsInput(args)) return invalidSheetEdit();
   const record = isRecord(args) ? args : {};
-  const workItemId = typeof record.work_item_id === 'string' ? record.work_item_id.trim() : '';
-  if (!workItemId) return failure({ landing: 'refuse', reason: 'unprompted', error: UNPROMPTED_EDIT_COPY, code: 'UNPROMPTED' });
-  const item = await authorizingWorkItem(ctx, workItemId);
+  const item = await resolveAuthorizingWorkItem(ctx, record.work_item_id);
+  if (item === 'unprompted') return failure({ landing: 'refuse', reason: 'unprompted', error: UNPROMPTED_EDIT_COPY, code: 'UNPROMPTED' });
   if (!item) return failure({ landing: 'refuse', reason: 'unprompted', error: UNPROMPTED_EDIT_COPY, code: 'WORK_ITEM_UNAVAILABLE' });
   const ceiling: TrustLevel = lowerTrustLevel(ctx.trust_level);
   const path: EditPath = employeeEditPath({
@@ -782,10 +1100,12 @@ export async function employeeWorkItemClose(args: unknown, ctx: ToolContext): Pr
   const workItemId = typeof record.work_item_id === 'string' ? record.work_item_id.trim() : '';
   if (!workItemId) return failure({ error: 'work_item_id is required', code: 'VALIDATION_ERROR' });
   if (!ID_SHAPE.test(workItemId)) return failure(WORK_ITEM_NOT_FOUND);
+  const namedId = namedEventIdOf(ctx);
   const own = and(
     workSourceVisibleSql(ctx),
     eq(agentActions.id, workItemId), eq(agentActions.org_id, ctx.org_id), eq(agentActions.agent_employee_id, ctx.employee_id),
     inArray(agentActions.action, [...WORK_ITEM_ACTIONS]),
+    ...(namedId ? [actionBelongsToNamedEventSql(namedId)] : []),
   );
   const now = new Date();
   const [closed] = await db.update(agentActions).set({
@@ -907,7 +1227,7 @@ export function documentToolSchemas(callerSlug: Record<string, unknown>): Array<
     },
     {
       name: 'document_edit',
-      description: 'Edit a Deft document by its blocks, for the person who asked you: document_get first and use the <!-- block:<id> --> ids it shows. Each op is replace (block_id, markdown), insert_after (block_id, markdown), append (markdown) or delete (block_id). Pass work_item_id: the id of the pending chat mention or task assignment (from fetch_unread) you are answering. It authorizes edits for 24 hours, a task assignment only while the task is still assigned to you and open, and none once you close it with work_item_close. Without one the edit is refused as unprompted, and you can only comment. You and that person both need edit on the document. Depending on the workspace and your trust level, the drive, the person\'s setting and their own words, the edit goes straight in (landing "direct", with an undo action id) or waits as a suggestion only they review (landing "suggest").',
+      description: 'Edit a Deft document by its blocks, for the person who asked you: document_get first and use the <!-- block:<id> --> ids it shows. Each op is replace (block_id, markdown), insert_after (block_id, markdown), append (markdown) or delete (block_id). Pass work_item_id: the id of the pending chat mention, task assignment, task comment or document comment (from your request or fetch_unread) you are answering, or omit it when handling an active request. It authorizes edits for 24 hours, a task assignment only while the task is still assigned to you and open, and none once you close it with work_item_close. Without one the edit is refused as unprompted, and you can only comment. You and that person both need edit on the document. Depending on the workspace and your trust level, the drive, the person\'s setting and their own words, the edit goes straight in (landing "direct", with an undo action id) or waits as a suggestion only they review (landing "suggest").',
       inputSchema: {
         type: 'object',
         properties: {
@@ -920,7 +1240,7 @@ export function documentToolSchemas(callerSlug: Record<string, unknown>): Array<
             enum: ['direct', 'suggest'],
             description: 'Optional: "suggest" when the person asked to review the edit first. Mode can only lower where an edit lands.',
           },
-          work_item_id: { type: 'string', description: 'The pending chat mention or task assignment (agent action id) this edit answers.' },
+          work_item_id: { type: 'string', description: 'The pending chat mention, task assignment, task comment or document comment id this edit answers.' },
           idempotency_key: {
             type: 'string', maxLength: 300,
             description: 'Optional: a stable key for this edit. Reuse it only to retry the same edit; a new key makes the same operations a new edit.',
@@ -931,7 +1251,7 @@ export function documentToolSchemas(callerSlug: Record<string, unknown>): Array<
     },
     {
       name: 'sheet_write_cells',
-      description: 'Edit a Deft spreadsheet using structured operations (set_cells, insert_rows, delete_rows, insert_cols, delete_cols, set_column) for the person who asked you: sheet_read_range first. The `ops` schema gives the fields of each operation and a worked example. Pass work_item_id: the id of the pending chat mention or task assignment you are answering. Depending on workspace/employee trust, drive policy, and the person\'s setting, the edit lands directly (with one-click undo) or waits as a suggestion only they review.',
+      description: 'Edit a Deft spreadsheet using structured operations (set_cells, insert_rows, delete_rows, insert_cols, delete_cols, set_column) for the person who asked you: sheet_read_range first. The `ops` schema gives the fields of each operation and a worked example. Pass work_item_id: the id of the pending chat mention, task assignment, task comment or document comment you are answering, or omit it when handling an active request. Depending on workspace/employee trust, drive policy, and the person\'s setting, the edit lands directly (with one-click undo) or waits as a suggestion only they review.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -945,7 +1265,7 @@ export function documentToolSchemas(callerSlug: Record<string, unknown>): Array<
             enum: ['direct', 'suggest'],
             description: 'Optional: "suggest" to force a reviewable suggestion. Mode can only lower where an edit lands.',
           },
-          work_item_id: { type: 'string', description: 'The pending chat mention or task assignment (agent action id) this edit answers.' },
+          work_item_id: { type: 'string', description: 'The pending chat mention, task assignment, task comment or document comment id this edit answers.' },
           idempotency_key: {
             type: 'string', maxLength: 300,
             description: 'Optional: a stable key for this edit. Reuse it only to retry the same edit.',
