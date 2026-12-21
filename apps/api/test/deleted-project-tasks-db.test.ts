@@ -24,6 +24,7 @@ import { taskTemplateRoutes } from '../src/routes/task-templates.js';
 import { fileServingRoutes, uploadRoutes } from '../src/routes/upload.js';
 import {
   humanCommentOnTask,
+  humanListMyTasks,
   humanTaskBulkUpdate,
   humanTaskCreate,
   humanTaskTransition,
@@ -336,4 +337,14 @@ test('a child can lose or replace a hidden or deleted parent without naming it',
   assert.deepEqual(await call('PATCH', `/tasks/${child}`, { parent_task_id: null }), refused);
   assert.equal((await call('PATCH', `/tasks/${child}`, { parent_task_id: null }, { as: guest })).status, 200);
   assert.equal((await call('PATCH', `/tasks/${child}`, { parent_task_id: null }, { as: guest })).status, 200);
+});
+
+test('my assigned tasks exclude deleted projects before limiting and show plain descriptions', async () => {
+  const ids = [randomUUID(), randomUUID()];
+  await c.query(`INSERT INTO tasks(id,org_id,project_id,number,title,created_by,assignee_id,description,updated_at)
+    VALUES($1,$3,$4,91,'Live',$6,$6,'<p>Use Array&lt;string&gt;<br>today</p>',now()),
+          ($2,$3,$5,92,'Deleted',$6,$6,'Hidden',now() + interval '1 minute')`, [...ids, org, live, gone, owner]);
+  const result = await humanListMyTasks({ limit: 1 }, { ...ctx, scopes: ['read:tasks'] } as HumanToolContext);
+  const rows = JSON.parse(result.content[0]!.text!);
+  assert.deepEqual(rows.map((row: { id: string; description: string }) => [row.id, row.description]), [[ids[0], 'Use Array<string>\ntoday']]);
 });

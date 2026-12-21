@@ -1581,3 +1581,24 @@ test('a board drop in the left gap ignores a column scrolled completely out of v
   assert.equal(hidden, true);
   assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
 });
+
+test('a refused tag change leaves the task tags alone and explains why', async (t) => {
+  const error = 'This project has been deleted.';
+  const gone = { status: 409, body: { error, code: 'PROJECT_DELETED' } };
+  const applied = { id: 'start', name: 'starts', color: '#111111' };
+  const next = { id: 'next', name: 'ends', color: '#111111' };
+  const { page } = await open(t, { at: AT_T4, answers: {
+    'GET /api/tags/entity/task/t4': [applied], 'GET /api/tags': [applied, next],
+  }, refused: { 'POST /api/tags/next/apply': gone, 'DELETE /api/tags/start/apply': gone } });
+  const panel = panelOf(page);
+  const remove = panel.getByRole('button', { name: 'Remove starts' });
+  await remove.click();
+  const notice = page.getByRole('region', { name: 'Messages' }).getByText(error);
+  await notice.first().waitFor();
+  await remove.waitFor();
+  await page.locator('[data-toast-close]').first().click();
+  await panel.getByRole('button', { name: 'Tag', exact: true }).click();
+  await page.getByRole('button', { name: '#ends' }).click();
+  await notice.first().waitFor();
+  assert.equal(await panel.getByRole('button', { name: 'Remove ends' }).count(), 0);
+});
