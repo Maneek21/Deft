@@ -281,7 +281,8 @@ test('COUNT-A: every approval count equals the full review gate for every viewer
   await assertEquivalent('initial');
   // Sanity: the matrix is not empty for the viewers that review something.
   const { ordinaryPendingApprovalSql } = await import('../src/lib/pending-approval-audience.js');
-  for (const person of ['owner', 'admin', 'member', 'peer', 'guest'] as const) {
+  assert.deepEqual(await idsWhere(ordinaryPendingApprovalSql(viewerOf('guest'))), []);
+  for (const person of ['owner', 'admin', 'member', 'peer'] as const) {
     assert.ok((await idsWhere(ordinaryPendingApprovalSql(viewerOf(person)))).length > 0, `${person} reviews something`);
   }
   await q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [roomIds.room, ids.member]);
@@ -368,7 +369,7 @@ test('COUNT-B: the counts run the review gate only on the viewer\'s candidate ac
         AND action NOT IN ('app_run_invoke', 'app_record_mirror_nominate')
         AND (${actionRequesterIdSql()} = ${viewer.id} OR (${person === 'owner'} AND ${actionRequesterIdSql()} NOT IN (
           SELECT u.id FROM users u JOIN org_members om ON om.user_id = u.id
-          WHERE om.org_id = ${orgId} AND om.is_active AND u.kind = 'human' AND NOT u.is_agent)))`)).rows[0] as { count: string }).count);
+          WHERE om.org_id = ${orgId} AND om.is_active AND om.role IN ('owner','admin','member') AND u.kind = 'human' AND NOT u.is_agent)))`)).rows[0] as { count: string }).count);
     assert.ok(candidates > 0 && candidates < pending / 4, `${person}: ${candidates} candidates of ${pending} pending`);
     const inboxCount = (await statementsOf(() => json(person, '/api/inbox', '?count_only=1')))
       .filter((row) => row.text.includes('"agent_actions"') && row.text.includes('approval_tier'));

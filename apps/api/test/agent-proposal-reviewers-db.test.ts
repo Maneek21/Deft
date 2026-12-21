@@ -126,3 +126,13 @@ test('a deleted comment no longer chooses a reviewer even when the document is s
   await ws.run(sql`UPDATE document_comments SET is_deleted = true WHERE org_id = ${ws.orgId} AND id = ${doc.commentId}`);
   await check([id], [owner, admin], 'deleted comment', true);
 });
+
+test('older approval requests belong to their asker or to owners and admins, even after the maker becomes a guest', options, async () => {
+  const id = await propose(null, undefined, true);
+  const task = await ws.task(owner);
+  const asked = await propose(await delivery('task.commented', 'task', task), task, true);
+  await check([asked], [member], 'asked');
+  await check([id], [owner, admin], 'unasked');
+  await ws.run(sql`UPDATE org_members SET role = 'guest' WHERE org_id = ${ws.orgId} AND user_id = ${maker}`);
+  await check([id], [owner, admin], 'maker became a guest');
+});

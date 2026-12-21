@@ -402,7 +402,7 @@ test('an employee\'s call citing a message other than the delivery it handles is
   await assertBoundTo(JSON.parse(polled.content[0]!.text).action_id as string, alice, 'poll-mode approval request');
 });
 
-test('the batch loader and the SQL rule agree for every action here, and the employee\'s creator keeps uncited requests', { skip: !canRun, timeout: 300_000 }, async () => {
+test('the batch loader and the SQL rule agree for every action here, and admins review uncited requests', { skip: !canRun, timeout: 300_000 }, async () => {
   const { db } = await import('../src/lib/db.js');
   const { sql } = await import('drizzle-orm');
   const { actionRequesterIdSql, loadActionRequesterIds } = await import('../src/lib/agent-action-requester.js');
@@ -413,11 +413,14 @@ test('the batch loader and the SQL rule agree for every action here, and the emp
   assert.ok(inSql.length > 10);
   for (const row of inSql) assert.equal(loaded.get(row.id), row.requester, row.id);
 
-  // An approval request citing no message stays with the employee's creator.
+  // An uncited request has no human asker.
   const { requestHumanApproval } = await import('../src/lib/mcp-tools/cooperative.js');
   const uncited = await requestHumanApproval({
     action: 'task_create', summary: 'Track it', params: { title: 'R4 uncited', project_id: f.projectId },
   } as any, { org_id: f.orgId, employee_id: employeeE, employee_slug: 'r4-e', trust_level: 'conservative' } as any);
   assert.equal(uncited.isError, false, uncited.content[0]?.text);
-  assert.equal(await requesterOf(JSON.parse(uncited.content[0]!.text).action_id as string), f.adminId);
+  const id = JSON.parse(uncited.content[0]!.text).action_id as string;
+  assert.equal((await loadAction(id)).user_id, shadowE);
+  assert.equal(await requesterOf(id), shadowE);
+  assert.deepEqual((await reviewersOf(id)).sort(), [outsideAdmin, inRoomAdmin].sort());
 });

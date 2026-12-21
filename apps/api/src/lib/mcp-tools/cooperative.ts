@@ -494,7 +494,6 @@ export async function requestHumanApproval(
 
   const [emp] = await db
     .select({
-      created_by: agentEmployees.created_by,
       user_id: agentEmployees.user_id,
     })
     .from(agentEmployees)
@@ -527,7 +526,7 @@ export async function requestHumanApproval(
       ...(frozenWikiTarget ? frozenWikiTarget.values : {}),
       ...await taskBasisValues(db, normalized.action, normalized.params, ctx.org_id),
       org_id: ctx.org_id,
-      user_id: emp.created_by,
+      user_id: emp.user_id,
       agent_employee_id: ctx.employee_id,
       channel_event_id: ctx.channel_event_id,
       runtime_request_key: ctx.runtime_request_key,

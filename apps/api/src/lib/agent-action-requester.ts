@@ -12,7 +12,7 @@
  * batch of rows with `loadActionRequesterIds`, which runs that same SQL.
  *
  * An action's reviewers are its requester when the requester is an active
- * human member of the action's workspace, and otherwise the workspace's
+ * human owner, admin or member of the action's workspace, and otherwise the workspace's
  * active owners and admins. An approver assignment
  * (`agent_action_approvers`) counts only when it names one of them.
  */
@@ -282,9 +282,12 @@ export function actionRequesterIdSql(alias?: string, rows: RequesterRows = 'any'
     THEN ${claimed} #>> '{}'${rows === 'defty' ? sql`` : sql`
     WHEN ${c.source} IN ('mcp', 'external_decision') AND ${c.agent_employee_id} IS NOT NULL
     THEN coalesce(${askerSql(c, rows === 'sourceless')},
-      -- An older decision card names the agent's maker; nobody asked, so it is the agent's own.
+      -- Older decision cards and request_human_approval stored the maker.
+      -- Other MCP rows can carry a person's own request.
       (SELECT card_employee.user_id FROM agent_employees card_employee
-        WHERE ${c.source} = 'external_decision' AND card_employee.id = ${c.agent_employee_id}
+        WHERE card_employee.id = ${c.agent_employee_id} AND card_employee.org_id = ${c.org_id}
+          AND (${c.source} = 'external_decision' OR ${c.params} ? 'requested_by_agent'
+            OR card_employee.created_by = ${c.user_id})
           AND card_employee.runtime_kind <> ${DEFTY_SYSTEM_RUNTIME_KIND}),
       ${c.user_id})`}
     ELSE ${c.user_id}
@@ -305,7 +308,7 @@ export function actionReviewerSql(userId: SQL, alias?: string, requester: SQL = 
       INNER JOIN org_members requester_m ON requester_m.user_id = requester_u.id
       WHERE requester_u.id = action_requester.id
         AND requester_m.org_id = ${c.org_id}
-        AND requester_m.is_active = true
+        AND requester_m.is_active = true AND requester_m.role IN ('owner', 'admin', 'member')
         AND requester_u.is_agent = false
         AND requester_u.kind = 'human'
     ) THEN ${userId} = action_requester.id
@@ -337,6 +340,7 @@ export function actionReviewerCandidateSql(userId: string, orgId: string): SQL<b
       AND COALESCE(candidate_requester.id NOT IN (SELECT candidate_human.id FROM users candidate_human
           INNER JOIN ${orgMembers} candidate_member ON candidate_member.user_id = candidate_human.id
           WHERE candidate_member.org_id = ${orgId} AND candidate_member.is_active = true
+            AND candidate_member.role IN ('owner', 'admin', 'member')
             AND candidate_human.is_agent = false AND candidate_human.kind = 'human'), true))
     FROM (SELECT ${actionRequesterIdSql()} AS id OFFSET 0) candidate_requester)`;
 }
@@ -385,6 +389,7 @@ export async function loadActionReviewers(actions: readonly RequesterActionRow[]
       inArray(users.id, requesterIds),
       inArray(orgMembers.org_id, orgIds),
       eq(orgMembers.is_active, true),
+      inArray(orgMembers.role, ['owner', 'admin', 'member']),
       eq(users.is_agent, false),
       eq(users.kind, 'human'),
     ))).map((row) => `${row.org_id}\u0000${row.user_id}`));

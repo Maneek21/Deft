@@ -373,7 +373,8 @@ test('W2a5b-2: pending-by-space intersects the shared audience with the action r
   const requesterRows = await read(ids.requester, pendingPath);
   assert.equal(requesterRows.some((row) => row.id === actions.pendingDefty), true);
   assert.equal(requesterRows.some((row) => row.id === actions.pendingByoa), true);
-  assert.equal((await read(ids.guest, pendingPath)).some((row) => row.id === actions.pendingGuest), true);
+  assert.equal((await read(ids.guest, pendingPath)).some((row) => row.id === actions.pendingGuest), false);
+  assert.equal((await read(ids.admin, pendingPath)).some((row) => row.id === actions.pendingGuest), true);
   assert.equal((await read(ids.guest, pendingPath)).some((row) => row.id === actions.pendingGuestModule), false);
   for (const viewer of [ids.owner, ids.admin]) {
     assert.equal((await read(viewer, pendingPath)).some((row) => row.id === actions.pendingRequester), false);
