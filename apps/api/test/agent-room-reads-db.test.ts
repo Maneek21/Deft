@@ -719,3 +719,27 @@ test('the same plain notice accompanies every held lookup, even with no results'
   await request({ room: ownerDm });
   assert.deepEqual((await call('member_list')).extra, []);
 });
+
+test('room approvals check the normalized action and references before queueing', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  const propose = (action: string, params: object) => call('request_human_approval', { action, params, summary: 'Please review' });
+  for (const [action, params] of [
+    ['task_update', { task_id: record.hidden.task, patch: { status: 'done' } }],
+    ['add_task_comment', { task_id: record.hidden.task, comment: 'Update' }],
+    ['task_create', { title: 'Follow up', project_id: record.visible.project, subtasks: [{ title: 'A', assignee_id: omar }] }],
+    ['task_create', { title: 'Follow up', source_message_id: record.hidden.message }],
+    ['wiki_update', { page_id: record.hidden.page, patch: { content: 'Updated' } }],
+    ['wiki_create', { title: 'Note', content: 'Body', scope: 'space', space_id: membersRoom }],
+    ['memory_update', { slug: `hidden-page-${run}`, patch: { confidence: 0.7 } }],
+    ['send_message', { target: { space_id: membersRoom }, content: 'Update' }],
+    ['message_post', { space_id: membersRoom, content: 'Update' }],
+  ] as const) {
+    assert.ok((await propose(action, params)).isError, action);
+  }
+  const update = (task_id: string) => propose('task_update', { task_id, patch: { status: 'done' } });
+  assert.deepEqual(await update(record.hidden.task), await update(randomUUID()));
+  assert.equal((await db.execute(sql`SELECT id FROM agent_actions WHERE org_id = ${orgId}`)).rows.length, 0);
+  const shared = await update(record.visible.task);
+  assert.equal(shared.isError, false, shared.text);
+});

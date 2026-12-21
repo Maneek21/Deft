@@ -17,6 +17,11 @@ test('a read tool nobody placed fails here: decide what it shows in a room, then
 test('every write tool has a place before it may return details to a room', async () => {
   const rules = await import('../src/lib/mcp-tools/room-reads.js');
   assert.deepEqual(Object.keys(rules.WRITE_TOOL_PLACES ?? {}).sort(), Object.keys(WRITE_TOOLS).sort());
+  // Only housekeeping and append-only telemetry may skip reader checks.
+  const work = Object.entries({ ...READ_TOOL_PLACES, ...rules.WRITE_TOOL_PLACES })
+    .filter(([, place]) => place === 'work').map(([name]) => name);
+  assert.deepEqual(work.sort(), ['renew_work_lease', 'cancel_work_lease', 'ping_alive', 'delegation_self_report',
+    'record_conversation_turn', 'record_decision', 'record_outcome', 'record_reasoning_step', 'record_action_attempt'].sort());
 });
 
 test('a lookup that can\'t be held is refused while others read', () => {

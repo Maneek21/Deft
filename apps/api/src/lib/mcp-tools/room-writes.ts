@@ -7,18 +7,28 @@ import { drivesVisibleToAll } from '../document-audience.js';
 import { resolveAssigneeWithMatches } from '../resolve-assignee.js';
 import { agentNoteVisibleSql } from '../retrieve-context.js';
 import { canReadMessage, canReadTask } from './attachments.js';
-import { WRITE_TOOL_PLACES } from './room-reads.js';
+import { employeeMentionWriteError } from './native-mention-write-guard.js';
+import { roomLookupRefusal, WRITE_TOOL_PLACES } from './room-reads.js';
 import type { ToolContext } from './types.js';
 
 const id = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 const fields = (value: unknown) => value && typeof value === 'object' ? value as Record<string, unknown> : {};
 
+// An approval is another way to propose the same action. Use the canonical
+// action and normalized parameters here before examining a target or queueing.
+export async function roomToolRefusal(tool: string, args: Record<string, unknown>, ctx: ToolContext): Promise<string | null> {
+  if (!ctx.room) return null;
+  const refusal = roomLookupRefusal(tool, ctx.room);
+  if (refusal || !WRITE_TOOL_PLACES[tool] || WRITE_TOOL_PLACES[tool] === 'work') return refusal;
+  return await roomWriteRefusal(tool, args, ctx) ?? await employeeMentionWriteError(tool, args, ctx);
+}
+
 /** Check references before a write can disclose its target, create a DM or
  * queue a proposal. Resolved targets (e.g. default projects and work records)
  * are checked where the handler resolves them. */
-export async function roomWriteRefusal(tool: string, args: Record<string, unknown>, ctx: ToolContext): Promise<string | null> {
+async function roomWriteRefusal(tool: string, args: Record<string, unknown>, ctx: ToolContext): Promise<string | null> {
   const room = ctx.room;
-  if (!room || !WRITE_TOOL_PLACES[tool] || WRITE_TOOL_PLACES[tool] === 'work') return null;
+  if (!room) return null;
   const { audience } = room;
   const target = fields(args.target);
   const patch = fields(args.patch);
@@ -36,6 +46,7 @@ export async function roomWriteRefusal(tool: string, args: Record<string, unknow
     if (!page) return 'Page not found';
   }
 
+  if (tool === 'task_update' && !(await canReadTask(id(args.task_id), ctx))) return 'Task not found';
   if (tool === 'task_create' || tool === 'task_update') {
     const subtasks = Array.isArray(args.subtasks) ? args.subtasks : [];
     for (const row of [args, patch, ...subtasks.map(fields)]) {

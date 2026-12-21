@@ -93,7 +93,7 @@ export const READ_TOOL_PLACES: Readonly<Record<string, 'held' | 'members' | 'dir
   renew_work_lease: 'work',
   cancel_work_lease: 'work',
   ping_alive: 'work',
-  mention_attention_acknowledge: 'work',
+  mention_attention_acknowledge: 'direct',
 };
 
 /** Writes can return the old value or a proposed change. Check the target
@@ -109,8 +109,8 @@ export const WRITE_TOOL_PLACES: typeof READ_TOOL_PLACES = {
   module_record_update: 'members', module_record_archive: 'members',
   module_record_task_link: 'members', module_record_task_unlink: 'members',
   delegation_self_report: 'work', record_conversation_turn: 'work',
-  record_decision: 'work', record_outcome: 'work', record_progress: 'work',
-  record_reasoning_step: 'work', record_action_attempt: 'work', request_human_approval: 'work',
+  record_decision: 'work', record_outcome: 'work', record_progress: 'held',
+  record_reasoning_step: 'work', record_action_attempt: 'work', request_human_approval: 'held',
   request_external_decision: 'direct', report_external_outcome: 'direct',
 };
 

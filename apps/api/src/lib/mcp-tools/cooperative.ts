@@ -44,6 +44,7 @@ import {
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { citedMessageRefusal, employeeCanReadCitedMessage } from './cited-message.js';
+import { roomToolRefusal } from './room-writes.js';
 import { workForRoomSql } from './room-reads.js';
 import { normalizeMcpApprovalAction } from '../mcp-approval-actions.js';
 import { citedWikiSourceRefusal, wikiCreateProposalTarget, wikiTargetUnavailableResult, wikiUpdateProposalTarget } from './wiki-create.js';
@@ -466,6 +467,9 @@ export async function requestHumanApproval(
   if (!normalized.ok) {
     return errorResult(normalized.error);
   }
+  const refusal = await roomToolRefusal(normalized.action, normalized.params, ctx);
+  if (refusal) return errorResult(refusal);
+
   // A wiki update is frozen to the page revision this employee may update
   // now; a wiki create to the slug it will be created at.
   const frozenWikiTarget = normalized.action === 'wiki_update'

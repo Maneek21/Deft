@@ -50,8 +50,8 @@ import {
   type ToolHandler,
 } from '../lib/mcp-tools/index.js';
 import { errorResult, type ToolContext, type ToolResult } from '../lib/mcp-tools/types.js';
-import { roomWriteRefusal } from '../lib/mcp-tools/room-writes.js';
-import { loadRoomReads, READ_TOOL_PLACES, REQUEST_HEADER, ROOM_READ_NOTICE, roomLookupRefusal } from '../lib/mcp-tools/room-reads.js';
+import { roomToolRefusal } from '../lib/mcp-tools/room-writes.js';
+import { loadRoomReads, READ_TOOL_PLACES, REQUEST_HEADER, ROOM_READ_NOTICE } from '../lib/mcp-tools/room-reads.js';
 import { discoverPersonalInstalledTools, executePersonalInstalledTool } from '../lib/mcp-tools/installed-apps.js';
 import {
   HUMAN_TOOLS,
@@ -663,8 +663,7 @@ async function dispatchTool(
     // While the agent works on a request, what it reads is held to everyone
     // who reads the answer (lib/mcp-tools/room-reads.ts).
     const room = await loadRoomReads(ctx);
-    const refusal = roomLookupRefusal(canonicalToolName, room)
-      ?? await roomWriteRefusal(canonicalToolName, args, { ...ctx, room });
+    const refusal = await roomToolRefusal(canonicalToolName, args, { ...ctx, room });
     if (refusal) {
       await auditMcpCall({ ctx, toolName, success: false, error: refusal, metadata: { ...auditMetadata, room_readers_refused: true } });
       return errorResult(refusal);
