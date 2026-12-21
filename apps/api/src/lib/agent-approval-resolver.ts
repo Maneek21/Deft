@@ -691,10 +691,11 @@ async function expireModuleActionForEmployeePolicy(params: {
 
 export type ApprovalResolverError =
   | { status: 'error'; code: 'NOT_FOUND'; message: string }
-  | { status: 'error'; code: 'FORBIDDEN'; message: string }
-  | { status: 'error'; code: 'INVALID_STATE'; message: string }
+  /** Only the employee policy check writes guidance for the person reviewing a suggestion. */
+  | { status: 'error'; code: 'FORBIDDEN'; message: string; employeeRefusal?: true }
+  | { status: 'error'; code: 'INVALID_STATE'; message: string; employeeRefusal?: true }
+  | { status: 'error'; code: 'EMPLOYEE_MISSING'; message: string; employeeRefusal?: true }
   | { status: 'error'; code: 'UNSUPPORTED_ACTION'; message: string }
-  | { status: 'error'; code: 'EMPLOYEE_MISSING'; message: string }
   /** `refusalCode`: execution refused the write for a typed wiki proposal reason; the row is terminal. */
   | { status: 'error'; code: 'EXECUTE_FAILED'; message: string; refusalCode?: WikiProposalRefusalCode }
   /** This request's execution lease dropped: nothing was recorded and the
@@ -1065,9 +1066,9 @@ export async function approvalEmployeeContext(
     // proposals can still be declined or reviewed after the agent returns.
     if (isModule) {
       await expireModuleActionForEmployeePolicy({ row, reason: message, ctx });
-      return { status: 'error', code: 'INVALID_STATE', message };
+      return { status: 'error', code: 'INVALID_STATE', message, employeeRefusal: true };
     }
-    return { status: 'error', code, message };
+    return { status: 'error', code, message, employeeRefusal: true };
   }
 
   // Defty's system row is hidden from the employee list, but still runs.

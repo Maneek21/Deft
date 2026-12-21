@@ -291,7 +291,8 @@ for (const [stored, tool, kind] of [
     }
     await change(agent, sql`disabled_tools = ARRAY[${tool}]::text[]`);
     assert.deepEqual(await approvalEmployeeContext(row), {
-      status: 'error', code: 'FORBIDDEN', message: 'This tool is disabled for Robin. Ask an owner or admin to turn it on.',
+      status: 'error', code: 'FORBIDDEN', employeeRefusal: true,
+      message: 'This tool is disabled for Robin. Ask an owner or admin to turn it on.',
     });
     await pending(row.id);
   });
