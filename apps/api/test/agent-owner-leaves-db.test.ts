@@ -711,9 +711,9 @@ test('a direct message grants unrestricted lookups only to a current owner', asy
   const person = await ws.person('Robin'), agent = await ws.agent('Wren', person, { preset: 'workspace' });
   const room = await ws.room('dm', [person, agent.userId]), message = await ws.say(room, person), event = randomUUID();
   await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id,
-    actor_user_id, idempotency_key, status, claim_token, lease_expires_at)
+    actor_user_id, idempotency_key, status, claim_token, claim_owner, claimed_at, lease_expires_at)
     VALUES (${event}, ${ws.orgId}, ${agent.id}, 'message.created', 'message', ${message}, ${room},
-      ${person}, ${event}, 'running', ${randomUUID()}, now() + interval '10 minutes')`);
+      ${person}, ${event}, 'running', ${randomUUID()}, 'worker', now(), now() + interval '10 minutes')`);
   const reads = () => loadRoomReads({ org_id: ws.orgId, employee_id: agent.id, named_event_id: event });
   assert.equal((await reads())?.lookups, 'all');
   await db.execute(sql`UPDATE agent_employees SET heartbeat_overrides = heartbeat_overrides || '{"owner_left":true}'::jsonb WHERE id = ${agent.id}`);
