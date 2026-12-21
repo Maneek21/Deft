@@ -321,8 +321,24 @@ test('under a task comment, a reply reaches the agent that answered it, once', o
   assert.deepEqual(await handed(await comment(dana, task, 'Right, thanks.')), [], 'and Dana answers Kai');
 
   const assigned = await newTask(ember);
+  await agentComment(robin, assigned);
+  assert.deepEqual((await handed(await comment(dana, assigned, 'And Monday?'))).sort(), ['Ember', 'Robin (follow-up)']);
   await agentComment(ember, assigned);
   assert.deepEqual(await handed(await comment(dana, assigned, 'And for Monday?')), ['Ember'], 'whose task it is hears every comment, once');
+});
+
+test('a typed task mention keeps its original recipient before the answer', options, async () => {
+  const task = (await call(dana, 'POST', '/api/tasks', { title: 'Can you help?', project_id: project })).id;
+  const comment = async (content: string) => handed((await call(dana, 'POST', `/api/tasks/${task}/comments`, { content })).id);
+  assert.deepEqual(await comment('@robin any news?'), ['Robin']);
+  await q("UPDATE agent_employees SET name = 'Finch', slug = 'finch' WHERE user_id = $1", [robin]);
+  try {
+    assert.deepEqual(await comment('For Friday.'), ['Finch (follow-up)']);
+  } finally {
+    await q("UPDATE agent_employees SET name = 'Robin', slug = 'robin' WHERE user_id = $1", [robin]);
+  }
+  assert.deepEqual(await comment('@design please review'), []);
+  assert.deepEqual(await comment('One more thing.'), []);
 });
 
 test('a shared handle goes to my agent, or the only one I can ask, in chat, my own app and task comments', options, async () => {

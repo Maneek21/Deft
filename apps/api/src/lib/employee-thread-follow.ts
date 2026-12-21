@@ -356,11 +356,12 @@ export async function commentFollowUserId(params: {
   orgId: string;
   actorUserId: string;
   text: string;
-  earlier: ReadonlyArray<{ userId: string; text: string }>;
+  earlier: ReadonlyArray<{ userId: string; text: string; askedUserIds?: string[] }>;
+  participants?: ReadonlyArray<{ userId: string; text: string }>;
 }): Promise<string | null> {
   const { orgId, actorUserId, text, earlier } = params;
   if (!isAgentThreadFollowEnabled() || hasExplicitChatMention({ content: text })) return null;
-  const mentionsOf = earlier.map((comment) => threadMentions(comment.text).userIds);
+  const mentionsOf = earlier.map((comment) => [...threadMentions(comment.text).userIds, ...(comment.askedUserIds ?? [])]);
   if (!(await isPerson(actorUserId))) return null;
   const { deftyUserIds, employees } = await loadThreadAgents(orgId, [...earlier.map((comment) => comment.userId), ...mentionsOf.flat()]);
   if (employees.size === 0) return null;
@@ -374,7 +375,9 @@ export async function commentFollowUserId(params: {
     isNotice: deftyUserIds.has(comment.userId),
   }));
   await markLastAsk(orgId, turns, (turn) => mentionsOf[Number(turn.id)]!, employees, records);
-  const participants = [...earlier.map((comment) => comment.userId), ...mentionsOf.flat()];
+  const participants = params.participants && openingName(text)
+    ? params.participants.flatMap((comment) => [comment.userId, ...threadMentions(comment.text).userIds])
+    : [...earlier.map((comment) => comment.userId), ...mentionsOf.flat()];
   const { followEmployeeId } = decideFollowUp({
     actorUserId, content: text, priorMessages: turns,
     participantFirstNames: await participantNames(orgId, actorUserId, text, participants, db),
