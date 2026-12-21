@@ -90,3 +90,15 @@ test('docs-only parts succeed without a checkout and keep expensive downstream j
   assert.match(smoke, /^    needs: \[release-scope, check-app-boundary, changes\]$/m);
   assert.match(smoke, /^    if: needs\.changes\.outputs\.docs_only != 'true'$/m);
 });
+
+test('Test API covers the full shard range and the conditional Sheets-off run', () => {
+  const shard = ciJob('test-shard');
+  const indices = JSON.parse(shard.match(/^        shard: (\[.*\])$/m)[1]);
+  assert.deepEqual(indices, Array.from({ length: indices.length }, (_, i) => i + 1));
+  const selector = '${{ matrix.shard }}/' + indices.length;
+  assert.ok(shard.includes(`name: Test API (shard ${selector})`));
+  assert.ok(shard.includes(`DEFT_API_TEST_SHARD: ${selector}\n`));
+  const gate = ciJob('test');
+  assert.match(gate, /^    name: Test API$/m);
+  assert.match(gate, /^    needs: \[test-shard, test-sheets-off, changes\]$/m);
+});
