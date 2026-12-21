@@ -45,7 +45,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test, { after, before } from 'node:test';
 import pg from 'pg';
-import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { agentActions, attentionItems, notifications } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
@@ -809,9 +809,14 @@ function formerReviewsSql(userId: string): SQL {
   )!;
 }
 
-/** The room's pending approvals as release 151 listed them (routes/agent.ts, GET /actions/pending-by-space). */
-function formerPendingInRoomSql(user: { id: string; org_id: string; role: string }, spaceId: string): SQL {
-  return sql`SELECT a.id FROM agent_actions a JOIN messages msg ON msg.id = a.message_id
+/** The room's pending approvals without narrowing the gate (routes/agent.ts, GET /actions/pending-by-space). */
+function fullPendingInRoomSql(user: { id: string; org_id: string; role: string }, spaceId: string): SQL {
+  return sql`SELECT a.id FROM agent_actions a
+    LEFT JOIN agent_channel_events origin ON origin.id = a.channel_event_id
+      AND origin.org_id = a.org_id AND origin.agent_employee_id = a.agent_employee_id
+      AND origin.source_kind = 'message' AND a.message_id IS NULL
+    JOIN messages msg ON msg.id = COALESCE(a.message_id, origin.source_id) AND msg.org_id = a.org_id
+      AND (origin.space_id IS NULL OR origin.space_id = msg.space_id)
     WHERE msg.space_id = ${spaceId} AND msg.org_id = ${user.org_id} AND a.org_id = ${user.org_id}
       AND a.approval_status = 'pending' AND a.approval_tier IN ('quick', 'full')
       AND a.source IS DISTINCT FROM 'defty_capture'
@@ -950,11 +955,12 @@ test('a read narrows the Inbox approval rule exactly, by the kinds it read and n
     'stored types passed as a list never narrow the gate');
 });
 
-test('a room\'s pending approvals are exactly what release 151 listed, for every role, room and approval state', async (t) => {
+test('a room\'s pending approvals follow room access and the full review check for every role', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const { Hono } = await import('hono');
   const { agentRoutes } = await import('../src/routes/agent.js');
   const kinds = await actionKinds();
+  const { canReadSpace } = await import('../src/lib/space-membership.js');
   const listed = async (person: string, role: string, room: string) => {
     const app = new Hono();
     app.use('*', async (c, next) => {
@@ -973,10 +979,10 @@ test('a room\'s pending approvals are exactly what release 151 listed, for every
       WHERE m.space_id = $1 AND a.approval_status = 'pending' AND a.org_id = $2`, [room, orgId]);
     pendingKinds.set(roomName, rows.map((row: { id: string }) => kinds.get(row.id)!).filter(Boolean));
     for (const [name, person] of Object.entries(people)) {
-      const member = (await q('SELECT 1 FROM space_members WHERE space_id = $1 AND user_id = $2', [room, person])).rowCount! > 0;
+      const readable = await canReadSpace(room, person, orgId);
       for (const role of ['owner', 'admin', 'member', 'guest']) {
-        const expected = member
-          ? ((await db.execute(formerPendingInRoomSql({ id: person, org_id: orgId, role }, room))).rows as Array<{ id: string }>).map((row) => row.id).sort()
+        const expected = readable
+          ? ((await db.execute(fullPendingInRoomSql({ id: person, org_id: orgId, role }, room))).rows as Array<{ id: string }>).map((row) => row.id).sort()
           : [];
         const got = await listed(person, role, room);
         assert.deepEqual(got, expected, `${name} as ${role}, ${roomName} room`);
@@ -1035,24 +1041,54 @@ function planningGrowth(scope: AttentionSourceScope, statement?: { sql: string; 
   )).toSQL());
 }
 
+test('planning approval reads without channel events skips their ancestry and excludes event-bound rows', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const person = people.member;
+  const event = actionByTitle.get('employee, channel event')!;
+  const plain = [actionByTitle.get('employee, no source')!, actionByTitle.get('employee, cited message')!];
+  const where = and(eq(attentionItems.org_id, orgId), eq(attentionItems.user_id, person),
+    eq(attentionItems.source_type, 'agent_action'), inArray(attentionItems.source_id, plain));
+  const scope = await readAttentionWithSourceTypes(where, async (_tx, read) => read.approvals);
+  assert.equal(scope.noChannelEvents, true);
+  const gate = currentRoleReviewableActionSql(person, scope);
+  const whole = await gateAnswers(currentRoleReviewableActionSql(person, { employeeActions: true, captures: false }));
+  assert.ok(whole.filtered.includes(event));
+  const shown = await gateAnswers(gate);
+  assert.deepEqual(shown.filtered, whole.filtered.filter(id => id !== event));
+  assert.deepEqual(shown.selected, whole.selected.filter(id => id !== event));
+  const query = db.select({ id: agentActions.id }).from(agentActions).where(and(
+    eq(agentActions.org_id, orgId), inArray(agentActions.id, plain), gate,
+  )).toSQL();
+  assert.doesNotMatch(query.sql, /authority_chain/);
+  const growth = await statementPlanningGrowth(query);
+  if (!growth) return t.skip('this test database does not let a session read /proc/self/status');
+  t.diagnostic(`backend growth planning approval actions without events ${Math.round(growth.anon / 1024)} MB private, ${Math.round(growth.peak / 1024)} MB peak`);
+  assert.ok(growth.peak < 45 * 1024, `approvals without channel events, peak: ${growth.peak} kB`);
+});
+
 test('planning an Inbox read separates approval checks from the other item rules', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const person = people.member;
-  const where = and(eq(attentionItems.org_id, orgId), eq(attentionItems.user_id, person));
-  const expected = await visibleIds(person, 'all');
+  const where = and(eq(attentionItems.org_id, orgId), eq(attentionItems.user_id, person),
+    sql`${attentionItems.metadata}->>'legacy_notification_id' IS NULL`);
+  const order = [desc(attentionItems.last_event_at), desc(attentionItems.id)];
+  const expected = await db.select({ id: attentionItems.id }).from(attentionItems)
+    .where(and(where, visibleAttentionCondition(person, 'all'))).orderBy(...order).limit(11);
   const sent = t.mock.method(pg.Client.prototype, 'query');
   const read = await readAttentionWithSourceTypes(where, (tx, scope) => tx.select({ id: attentionItems.id }).from(attentionItems)
-    .where(and(where, visibleAttentionCondition(person, scope))));
+    .where(and(where, visibleAttentionCondition(person, scope))).orderBy(...order).limit(11), 11);
   sent.mock.restore();
-  assert.deepEqual(sorted(new Set(read.map(item => item.id))), sorted(expected));
+  assert.deepEqual(read, expected);
   const statements = sent.mock.calls.map(({ arguments: args }) => {
     const [config, values] = args as unknown as [string | { text: string; values?: unknown[] }, unknown[]?];
     return typeof config === 'string' ? { sql: config, params: values ?? [] }
       : { sql: config.text, params: config.values ?? values ?? [] };
   });
   const approvals = statements.find(statement => statement.sql.includes('review_role'));
-  const page = statements.find(statement => statement.sql.includes('legacy_notification_id'));
+  const page = statements.find(statement => statement.sql.includes('::text[]') && !statement.sql.includes('review_role') && /order by/i.test(statement.sql));
   assert.ok(approvals && page && approvals !== page, 'read the approval ids separately on the page snapshot');
+  assert.match(approvals.sql, /order by [^;]+last_event_at[^;]+desc[^;]+id[^;]+desc[^;]+limit/i);
+  assert.ok(approvals.params.includes(11));
   for (const [name, query] of [['approval ids', approvals], ['Inbox page', page]] as const) {
     const growth = await statementPlanningGrowth(query);
     if (!growth) return t.skip('this test database does not let a session read /proc/self/status');
@@ -1110,7 +1146,12 @@ test('planning a room\'s pending approvals, and an Inbox approval of a Defty act
   // an Inbox approval item 30 MB. Release 152 plans the review gate only for the kinds of action the rows
   // are: a room with only Defty actions pending 7 MB, one with an outside agent's 19 MB.
   const roomPoll = (scope: ReviewGateScope) => planningGrowth('all', new PgDialect().sqlToQuery(sql`SELECT a.id
-      FROM agent_actions a JOIN messages msg ON msg.id = a.message_id
+      FROM agent_actions a
+    LEFT JOIN agent_channel_events origin ON origin.id = a.channel_event_id
+      AND origin.org_id = a.org_id AND origin.agent_employee_id = a.agent_employee_id
+      AND origin.source_kind = 'message' AND a.message_id IS NULL
+    JOIN messages msg ON msg.id = COALESCE(a.message_id, origin.source_id) AND msg.org_id = a.org_id
+      AND (origin.space_id IS NULL OR origin.space_id = msg.space_id)
       WHERE msg.space_id = ${rooms.priv} AND msg.org_id = ${orgId} AND a.org_id = ${orgId}
         AND a.approval_status = 'pending' AND a.approval_tier IN ('quick', 'full')
         AND a.source IS DISTINCT FROM 'defty_capture'

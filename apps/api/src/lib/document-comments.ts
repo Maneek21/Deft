@@ -474,7 +474,8 @@ export async function updateComment(userId: string, orgId: string, documentId: s
 
 /** Soft-deletes a thread: its author (who can still comment) or someone with full access. */
 export async function deleteComment(userId: string, orgId: string, documentId: string, commentId: string): Promise<void> {
-  await db.transaction(async (tx) => {
+  const { closeStoppedAgentWorkInTx, finishStoppedAgentWork } = await import('./agent-stopped-work.js');
+  const stopped = await db.transaction(async (tx) => {
     const role = await requireRole(tx, userId, orgId, documentId, 'comment');
     const thread = await threadForWrite(tx, orgId, documentId, commentId);
     if (thread.author_user_id !== userId && role !== 'full') {
@@ -482,7 +483,9 @@ export async function deleteComment(userId: string, orgId: string, documentId: s
     }
     await tx.update(documentComments).set({ is_deleted: true, updated_at: new Date() })
       .where(and(eq(documentComments.id, commentId), eq(documentComments.org_id, orgId)));
+    return closeStoppedAgentWorkInTx(tx, { orgId, commentId });
   });
+  await finishStoppedAgentWork(stopped);
 }
 
 // ---------------------------------------------------------------------------

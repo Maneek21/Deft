@@ -382,6 +382,35 @@ test('W2a5b-2: pending-by-space intersects the shared audience with the action r
   assert.equal((await read(ids.requester, pendingPath)).some((row) => row.id === actions.pendingRequester), true);
 });
 
+test('public room cards use the source event and show decision rights to an owner without a seat', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const room = randomUUID(), message = randomUUID(), event = randomUUID(), action = randomUUID();
+  await client!.query("INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,'Public proposals','public',$3)", [room, orgId, ids.requester]);
+  await client!.query("INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,'Please help')", [message, orgId, room, ids.guest]);
+  await client!.query(`INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,source_kind,source_id,space_id,idempotency_key)
+    VALUES($1,$2,$3,'message.created','message',$4,$5,$1)`, [event, orgId, employeeId, message, room]);
+  await client!.query(`INSERT INTO agent_actions(id,org_id,user_id,agent_employee_id,channel_event_id,source,action,params,approval_tier,approval_status)
+    VALUES($1,$2,$3,$4,$5,'mcp','task_create','{}','quick','pending')`, [action, orgId, employeeUserId, employeeId, event]);
+  try {
+    const path = `/actions/pending-by-space?space_id=${room}`;
+    assert.deepEqual(await read(ids.guest, path), []);
+    for (const route of [path, '/actions/pending']) {
+      const row = (await read(ids.owner, route)).find((item) => item.id === action) as ActionRow & {
+        viewer_can_approve: boolean; viewer_can_reject: boolean; message_id?: string;
+      };
+      assert.ok(row);
+      if (route === path) assert.equal(row.message_id, message);
+      assert.equal(row.viewer_can_approve, true);
+      assert.equal(row.viewer_can_reject, true);
+    }
+    const detail = await request(ids.owner, `/actions/${action}`);
+    assert.equal(detail.status, 200);
+    assert.equal((await detail.json() as { viewer_can_approve: boolean }).viewer_can_approve, true);
+  } finally {
+    await client!.query('DELETE FROM agent_actions WHERE id=$1', [action]);
+  }
+});
+
 test('W2a5b-2: pending-by-space requires current employee source access', async (t) => {
   if (unavailable) return t.skip(unavailable);
   assert.equal((await read(ids.requester, pendingPath)).some((row) => row.id === actions.pendingByoa), true);

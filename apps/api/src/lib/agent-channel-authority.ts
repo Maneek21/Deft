@@ -136,6 +136,7 @@ export function currentAgentChannelEventAuthoritySql(eventId: SQLWrapper, reader
               and (action.channel_event_id is null or (chain.authority_depth < 16 and not action.channel_event_id = any(chain.authority_path)
                 and exists (select 1 from agent_channel_events origin where origin.id = action.channel_event_id
                   and origin.org_id = chain.org_id and origin.agent_employee_id = chain.agent_employee_id)))
+            offset 0
           ) else true end)
         ) is not true
       )
@@ -296,7 +297,11 @@ export function askerKeepsSourceSql(event: AskedEvent): SQL {
           and (${publicSpaceVisibleSql(sql`asked_room.type`, sql`asked_room.org_id`, event.actorId)}
             or exists (select 1 from space_members asked_seat
               where asked_seat.space_id = asked_room.id and asked_seat.user_id = ${event.actorId})))
-      when ${event.kind} = 'document.commented' then not exists (select 1 from document_comments asked_comment
+      when ${event.kind} = 'document.commented' then
+        -- Unlike an archived room, a deleted comment cannot come back.
+        not exists (select 1 from document_comments removed
+          where removed.org_id = ${event.orgId} and removed.id = ${event.sourceId} and removed.is_deleted = true)
+        and not exists (select 1 from document_comments asked_comment
         join documents asked_document on asked_document.id = asked_comment.document_id
           and asked_document.org_id = asked_comment.org_id and asked_document.is_deleted = false
         where asked_comment.id = ${event.sourceId} and asked_comment.org_id = ${event.orgId}
@@ -543,10 +548,12 @@ function sourcelessActionAudienceSql(actionAlias: string, readerUserId?: SQLWrap
  * Source-less work is private to its human requester and current org owners/admins; employee reads retain their source authority.
  * `requester` is the row's requester when the statement already has it.
  */
-export function currentAgentActionSourceAuthoritySql(actionAlias = 'agent_actions', readerUserId?: SQLWrapper, requester?: SQLWrapper): SQL {
+export function currentAgentActionSourceAuthoritySql(actionAlias = 'agent_actions', readerUserId?: SQLWrapper, requester?: SQLWrapper, noChannelEvents = false): SQL {
   const field = (name: string) => sql`${sql.identifier(actionAlias)}.${sql.identifier(name)}`;
   // Older task-extraction dispatches stored source identity only in their
   // server-created payload. Apply source authority to those queued rows too.
+  // Keep the event lookup and its approval ancestor lookup correlated.
+  // Planning a hashed alternative for each duplicates their access checks.
   const sourceMessage = sql`coalesce(${field('message_id')}, ${field('params')}->'trigger_payload'->>'message_id')`;
   return sql`(${field('action')} <> 'chat_mention' or ${field('message_id')} is not null)
     and (case when ${field('message_id')} is not null
@@ -557,10 +564,11 @@ export function currentAgentActionSourceAuthoritySql(actionAlias = 'agent_action
     and (${field('action')} not in ('document_send', 'workspace_plan_import') or ${field('message_id')} is not null)
     and (${field('action')} <> 'task_assigned' or ${field('channel_event_id')} is not null)
     and (${field('message_id')} is not null or ${field('channel_event_id')} is not null or ${sourcelessActionAudienceSql(actionAlias, readerUserId, requester)})
-    and (${field('channel_event_id')} is null or exists (
+    and (${field('channel_event_id')} is null${noChannelEvents ? sql`` : sql` or exists (
       select 1 from agent_channel_events source_event where source_event.id = ${field('channel_event_id')}
         and source_event.org_id = ${field('org_id')} and source_event.agent_employee_id = ${field('agent_employee_id')}
         and (${field('action')} <> 'task_assigned' or (source_event.kind = 'task.assigned' and source_event.source_kind = 'task'))
         and ${currentAgentChannelEventAuthoritySql(sql`source_event.id`, readerUserId)}
-    ))`;
+      offset 0
+    )`})`;
 }

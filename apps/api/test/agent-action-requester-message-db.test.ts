@@ -354,12 +354,12 @@ test('an archived room, a non-human author, a mismatched event and Defty never b
   assert.equal(await requesterOf(deftyAction), deftyShadow, 'Defty does not bind');
 });
 
-test('a public room binds only while the employee is a member of it', { skip: !canRun, timeout: 900_000 }, async () => {
+test('a public room binds the asker with or without an employee seat', { skip: !canRun, timeout: 900_000 }, async () => {
   const publicRoom = await addSpace('public', [bob]);
   const mention = await addressed(bob, publicRoom, employeeE);
   assert.ok(mention.eventId, 'public rooms are delivered without membership');
   const actionId = await propose({ messageId: mention.messageId });
-  assert.equal(await requesterOf(actionId), shadowE, 'not bound without membership');
+  await assertBoundTo(actionId, bob, 'public room without membership');
   await f.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), publicRoom, shadowE]);
   assert.equal(await requesterOf(actionId), bob, 'bound with membership');
   await f.client.query('DELETE FROM space_members WHERE space_id = $1', [publicRoom]);

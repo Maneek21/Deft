@@ -19,7 +19,12 @@ type UserRef = string | SQL;
  * on every other: read the kinds of the rows first, in the snapshot the gate
  * runs on (`reviewGateScopeOf`).
  */
-export type ReviewGateScope = Readonly<{ employeeActions: boolean; captures: boolean }>;
+export type ReviewGateScope = Readonly<{
+  employeeActions: boolean;
+  captures: boolean;
+  /** No employee action on this snapshot has a channel event to follow. */
+  noChannelEvents?: true;
+}>;
 
 /** Every action: the whole gate. */
 export const EVERY_REVIEW_GATE_ACTION: ReviewGateScope = Object.freeze({ employeeActions: true, captures: true });
@@ -48,9 +53,13 @@ export function captureActionSql(alias?: string): SQL<boolean> {
 }
 
 /** The scope covering rows whose kinds were read with `employeeActionSql` and `captureActionSql`. */
-export function reviewGateScopeOf(rows: ReadonlyArray<{ employee: unknown; capture: unknown }>): ReviewGateScope {
+type ReviewKind = { employee: unknown; capture: unknown; has_event?: unknown };
+
+export function reviewGateScopeOf(rows: ReadonlyArray<ReviewKind>): ReviewGateScope {
+  const employeeActions = rows.some((row) => row.employee !== false);
   return Object.freeze({
-    employeeActions: rows.some((row) => row.employee !== false),
+    employeeActions,
+    ...(employeeActions && rows.every(row => row.has_event === false) ? { noChannelEvents: true as const } : {}),
     captures: rows.some((row) => row.capture !== false),
   });
 }
@@ -65,8 +74,9 @@ export async function readReviewGateScope(
   fromWhere: SQL,
   alias = 'agent_actions',
 ): Promise<ReviewGateScope> {
-  const kinds = await tx.execute(sql`SELECT DISTINCT ${employeeActionSql(alias)} AS employee, ${captureActionSql(alias)} AS capture ${fromWhere}`);
-  return reviewGateScopeOf(kinds.rows as Array<{ employee: unknown; capture: unknown }>);
+  const kinds = await tx.execute(sql`SELECT DISTINCT ${employeeActionSql(alias)} AS employee, ${captureActionSql(alias)} AS capture,
+    ${actionColumn(alias, 'channel_event_id')} IS NOT NULL AS has_event ${fromWhere}`);
+  return reviewGateScopeOf(kinds.rows as ReviewKind[]);
 }
 
 /**
@@ -77,10 +87,10 @@ export async function readReviewGateScope(
  * them). For the actions it owns, the approval resolver adds its own
  * reviewer rule on top (see `viewerReviewAuthority`).
  */
-export function reviewableActionSql(user: { id: UserRef; org_id: UserRef; role?: string }, scope = EVERY_REVIEW_GATE_ACTION) {
+export function reviewableActionSql(user: { id: UserRef; org_id: UserRef; role?: string }, scope = EVERY_REVIEW_GATE_ACTION, knownRequester?: SQL) {
   return and(
     sql`${agentActions.org_id} = ${user.org_id}`,
-    reviewGateSql(user.id, (requester) => moduleRoleAudienceSql(user.role, { userId: user.id, orgId: user.org_id, requester }), scope),
+    reviewGateSql(user.id, (requester) => moduleRoleAudienceSql(user.role, { userId: user.id, orgId: user.org_id, requester }), scope, knownRequester),
   )!;
 }
 
@@ -89,8 +99,8 @@ export function reviewableActionSql(user: { id: UserRef; org_id: UserRef; role?:
  * capture, source and room checks and reviews it (`actionReviewAssignmentSql`).
  * For a caller that applies its own audience (a room's pending approvals).
  */
-export function reviewsActionSql(userId: UserRef, scope = EVERY_REVIEW_GATE_ACTION): SQL {
-  return reviewGateSql(userId, () => sql`true`, scope);
+export function reviewsActionSql(userId: UserRef, scope = EVERY_REVIEW_GATE_ACTION, requester?: SQL): SQL {
+  return reviewGateSql(userId, () => sql`true`, scope, requester);
 }
 
 /**
@@ -133,13 +143,13 @@ export function assigneeRoomSql(userId: SQL): SQL {
  * A positive filter, like the rule it replaces: it may be false where that
  * rule was NULL, so never negate it.
  */
-function reviewGateSql(userId: UserRef, audience: (requester: SQL) => SQL, scope: ReviewGateScope): SQL {
+function reviewGateSql(userId: UserRef, audience: (requester: SQL) => SQL, scope: ReviewGateScope, knownRequester?: SQL): SQL {
   const reader = sql.raw('gate_reader.user_id');
   const requester = sql.raw('gate_requester.id');
   const reviews = and(
     actionReviewerSql(reader, undefined, requester),
     scope.captures ? visibleCaptureActionSql({ id: reader, org_id: sql`${agentActions.org_id}` }) : undefined,
-    scope.employeeActions ? visibleAgentActionSourceSql({ userId: reader, requester }) : undefined,
+    scope.employeeActions ? visibleAgentActionSourceSql({ userId: reader, requester, noChannelEvents: scope.noChannelEvents }) : undefined,
     sourceMessageRoomSql(reader, 'reviewer'),
   )!;
   const excluded = [
@@ -162,14 +172,14 @@ function reviewGateSql(userId: UserRef, audience: (requester: SQL) => SQL, scope
       ) gate_reader
       OFFSET 0
     ) gate_check
-  ) FROM (SELECT ${actionRequesterIdSql(undefined, scope.employeeActions ? 'any' : 'defty')} AS id OFFSET 0) gate_requester), false))`;
+  ) FROM (SELECT ${knownRequester ?? actionRequesterIdSql(undefined, scope.employeeActions ? 'any' : 'defty')} AS id OFFSET 0) gate_requester), false))`;
 }
 
 /**
  * `reviewableActionSql` for the user's current active role in the action's
  * workspace, read inside the statement that uses it (Attention items).
  */
-export function currentRoleReviewableActionSql(userId: UserRef, scope = EVERY_REVIEW_GATE_ACTION): SQL {
+export function currentRoleReviewableActionSql(userId: UserRef, scope = EVERY_REVIEW_GATE_ACTION, knownRequester?: SQL): SQL {
   // Only owners, admins and the requester can pass actionReviewerSql. The
   // first two always pass the module audience, and a member can only pass
   // as the requester, which also satisfies both parts of that audience.
@@ -177,7 +187,7 @@ export function currentRoleReviewableActionSql(userId: UserRef, scope = EVERY_RE
     SELECT 1 FROM org_members review_role
     WHERE review_role.org_id = ${agentActions.org_id} AND review_role.user_id = ${userId}
       AND review_role.is_active = true AND review_role.role IN ('owner', 'admin', 'member')
-  )`, scope);
+  )`, scope, knownRequester);
 }
 
 /**

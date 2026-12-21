@@ -36,6 +36,8 @@ import {
 } from './agent-channel-authority.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { closePendingActionsInTx, DELETED_MESSAGE_REASON, finishLostRoomCancellations, OWN_LIFECYCLE_ACTIONS, UNKNOWN_ASKER_REASON } from './lost-room-action-cancellation.js';
+import { actionRequesterIdSql } from './agent-action-requester.js';
+import { reviewsActionSql } from './agent-action-review-gate.js';
 import { canonicalDeftyActionSql } from './module-action-visibility.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
 import { createNotificationsIfAllowed } from './notification-policy.js';
@@ -54,13 +56,14 @@ const OPEN_EVENT_STATUSES = ['pending', 'delivered', 'acknowledged', 'running', 
 /** Rows closed per statement; anything past one batch hands off immediately to the sweep job. */
 const BATCH = 500;
 
-type Scope = { orgId?: string; employeeId?: string; askerId?: string };
+type Scope = { orgId?: string; employeeId?: string; askerId?: string; commentId?: string };
 
 /** Open requests whose asker may no longer ask. With `overrides`, as they would be under that `heartbeat_overrides`. */
 const stoppedEventSql = (scope: Scope, overrides?: SQL, precomputedCteAlias?: string) => and(
   scope.orgId ? eq(agentChannelEvents.org_id, scope.orgId) : undefined,
   scope.employeeId ? eq(agentChannelEvents.agent_employee_id, scope.employeeId) : undefined,
   inArray(agentChannelEvents.status, OPEN_EVENT_STATUSES),
+  scope.commentId ? or(eq(agentChannelEvents.source_id, scope.commentId), eq(agentChannelEvents.kind, 'approval.resolved')) : undefined,
   or(
     and(inArray(agentChannelEvents.kind, [...ASKING_EVENT_KINDS]), scope.askerId ? eq(agentChannelEvents.actor_user_id, scope.askerId) : undefined),
     // An approval's result, which may belong to anyone's request.
@@ -83,7 +86,34 @@ const pendingEmployeeActionSql = (scope: Scope) => and(
 /** Queued work and proposals that answer a request whose asker may no longer ask. */
 const stoppedActionSql = (scope: Scope, overrides?: SQL) => and(
   pendingEmployeeActionSql(scope),
+  scope.commentId ? sql`exists (select 1 from agent_channel_events origin
+    where origin.org_id = ${agentActions.org_id} and origin.agent_employee_id = ${agentActions.agent_employee_id}
+      and origin.id = ${agentActions.channel_event_id}
+      and (origin.source_id = ${scope.commentId} or origin.kind = 'approval.resolved'))` : undefined,
   sql`not ${actionAskerAuthoritySql('agent_actions', overrides && { overrides })}`,
+)!;
+
+/**
+ * A pending proposal with no eligible reader. The only possible reviewers
+ * are its requester and the workspace's owners and admins. Check their
+ * actual access, including assignments, once we know who asked. Queue
+ * entries, app-owned approvals and paused employees keep their lifecycle.
+ */
+const withoutReviewerSql = (orgId?: string) => and(
+  orgId ? eq(agentActions.org_id, orgId) : undefined,
+  eq(agentActions.approval_status, 'pending'),
+  inArray(agentActions.approval_tier, ['quick', 'full']),
+  notInArray(agentActions.action, OWN_LIFECYCLE_ACTIONS),
+  sql`NOT EXISTS (SELECT 1 FROM agent_employees paused
+    WHERE paused.id = ${agentActions.agent_employee_id} AND paused.org_id = ${agentActions.org_id}
+      AND paused.is_active = false AND paused.is_deleted = false)`,
+  sql`(SELECT NOT EXISTS (
+      SELECT 1 FROM org_members candidate
+      WHERE candidate.org_id = ${agentActions.org_id} AND candidate.is_active = true
+        AND (candidate.role IN ('owner', 'admin') OR (candidate.role = 'member' AND candidate.user_id = original.id))
+        AND ${reviewsActionSql(sql`candidate.user_id`, undefined, sql`original.id`)}
+      OFFSET 0
+    ) FROM (SELECT ${actionRequesterIdSql()} AS id OFFSET 0) original)`,
 )!;
 
 /** Proposals that cite, or answer, a chat message that was deleted. */
@@ -103,7 +133,7 @@ type StoppedRequest = {
   source_id: string | null;
   space_id: string | null;
   asker_id: string | null;
-  employee_id: string;
+  employee_id: string | null;
   employee_name: string;
   told: boolean;
 };
@@ -131,7 +161,7 @@ async function requestsBehind(reader: Reader, orgId: string, eventIds: string[],
         and stopped.id in ${ids(eventIds)}
         and (stopped.kind in (${sql.join(ASKING_EVENT_KINDS.map((k) => sql.raw(`'${k}'`)), sql`, `)}) or asking.id is not null)
       union all
-      select mention.id, 'message.created', mention.message_id, null::text, mention.user_id, mention.agent_employee_id
+      select mention.id, 'message.created', mention.message_id, null::text, ${actionRequesterIdSql('mention', 'defty')}, mention.agent_employee_id
       from agent_actions mention
       where mention.org_id = ${orgId} and mention.id in ${ids(mentionIds)}
       ${jobIds.length ? sql`union all
@@ -170,10 +200,10 @@ async function requestsBehind(reader: Reader, orgId: string, eventIds: string[],
       request.space_id,
       request.asker_id,
       agent.id as employee_id,
-      agent.name as employee_name,
+      coalesce(agent.name, 'Defty') as employee_name,
       (told_askers.user_id is not null) as told
     from distinct_requests request
-    join agent_employees agent on agent.id = request.employee_id and agent.org_id = ${orgId}
+    left join agent_employees agent on agent.id = request.employee_id and agent.org_id = ${orgId}
     left join told_askers on told_askers.user_id = request.asker_id
     order by request.id`);
   return rows as StoppedRequest[];
@@ -379,10 +409,20 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promi
     eq(agentChannelEvents.org_id, scope.orgId), eq(agentChannelEvents.agent_employee_id, scope.employeeId),
     inArray(agentChannelEvents.status, OPEN_EVENT_STATUSES),
   ) : stoppedEventSql(scope);
+  // A guest can still open the original room or document while losing
+  // the right to decide. Keep the proposal if a manager can take it.
+  // Read the changed membership in this transaction. A workspace-wide
+  // pass also picks up proposals from before this check was added.
+  const checkReviewers = !scope.takeover && (scope.askerId
+    ? (await tx.select({ id: orgMembers.id }).from(orgMembers).where(and(
+        eq(orgMembers.org_id, scope.orgId), eq(orgMembers.user_id, scope.askerId),
+        eq(orgMembers.role, 'guest'), eq(orgMembers.is_active, true),
+      )).limit(1)).length > 0
+    : !scope.employeeId && !scope.commentId);
   const actionFilter = scope.takeover ? and(
     eq(agentActions.org_id, scope.orgId), eq(agentActions.agent_employee_id, scope.employeeId),
     eq(agentActions.approval_status, 'pending'),
-  ) : stoppedActionSql(scope);
+  ) : checkReviewers ? or(stoppedActionSql(scope), withoutReviewerSql(scope.orgId)) : stoppedActionSql(scope);
 
   const waitingEventsRes = scope.employeeId && !scope.takeover
     ? await tx.execute(sql`
@@ -488,7 +528,7 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promi
     ...await closePendingActionsInTx(tx, scope.orgId, knownActionRows, ASKER_LOST_ACCESS_REASON),
     ...await closePendingActionsInTx(tx, scope.orgId, unknownActionRows, UNKNOWN_ASKER_REASON),
   ]);
-  const actions = actionBatch.flatMap((row) => (closed.has(row.action.id) ? [{ id: row.action.id, delivery_id: row.delivery_id, requested: Boolean(row.delivery_id || row.action.message_id) }] : []));
+  const actions = actionBatch.flatMap((row) => (closed.has(row.action.id) ? [{ id: row.action.id, delivery_id: row.delivery_id, requested: !scope.takeover || Boolean(row.delivery_id || row.action.message_id) }] : []));
 
   const hasMore = moreEvents || moreActions;
   if (hasMore) {
@@ -581,6 +621,7 @@ export async function sweepStoppedAgentWork(scope?: { orgId?: string }): Promise
     for (const rows of [
       await db.selectDistinct({ org_id: agentChannelEvents.org_id }).from(agentChannelEvents).where(stoppedEventSql({})).limit(100),
       await db.selectDistinct({ org_id: agentActions.org_id }).from(agentActions).where(or(stoppedActionSql({}), deletedMessageActionSql({}))).limit(100),
+      await db.selectDistinct({ org_id: agentActions.org_id }).from(agentActions).where(withoutReviewerSql()).limit(100),
     ]) for (const row of rows) orgIds.add(row.org_id);
   }
   let count = 0;
