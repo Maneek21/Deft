@@ -45,7 +45,7 @@ import {
   listPendingChannelEvents,
   renewAgentChannelEventLease,
   resolveAgentChannelBearer,
-  touchAgentChannelConnection,
+  touchAgentChannelConnection as touchConnection,
   updateAgentChannelCursor,
   type AgentChannelPrincipal,
   type AgentChannelAdapterMode,
@@ -68,7 +68,7 @@ import { loadAgentEventConversation } from '../lib/agent-channel-conversation.js
 import { buildAgentChannelLifecyclePatch } from '../lib/agent-channel-lifecycle.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 import { returnDailyAction } from '../lib/agent-daily-limit.js';
-import { refreshDeliveryLine, refreshDeliveryLines } from '../lib/agent-delivery-line.js';
+import { refreshDeliveryLine, refreshDeliveryLines, RUNNING_MS } from '../lib/agent-delivery-line.js';
 
 export const agentChannelRoutes = new Hono();
 
@@ -575,6 +575,18 @@ async function completeAutonomousReplyTransport(params: {
 }
 
 /** The line under the question says what is true after this call. What the program did stands either way. */
+async function touchAgentChannelConnection(...args: Parameters<typeof touchConnection>) {
+  const [principal, opts] = args;
+  const [prior] = await db.select({ live: sql<boolean>`status IN ('connected','degraded')
+    AND last_seen_at > now() - ${RUNNING_MS} * interval '1 millisecond'` }).from(agentChannelConnections)
+    .where(and(eq(agentChannelConnections.org_id, principal.org_id), eq(agentChannelConnections.agent_employee_id, principal.employee_id)));
+  const connection = await touchConnection(...args);
+  if (Boolean(prior?.live) !== (opts?.status !== 'disconnected' && opts?.status !== 'incompatible')) {
+    await refreshDeliveryLines(principal.org_id, principal.employee_id);
+  }
+  return connection;
+}
+
 async function sayWhereItStands(eventId: string): Promise<void> {
   await refreshDeliveryLine(eventId).catch(() => console.warn('[agent-channel] could not bring the line under a question up to date'));
 }
@@ -615,8 +627,6 @@ agentChannelRoutes.get('/connect', async (c) => {
     },
   });
   await updateAgentChannelCursor({ principal, connectionId: connection?.id ?? null });
-  await refreshDeliveryLines(principal.org_id, principal.employee_id);
-
   return c.json({
     ok: true,
     protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
@@ -674,8 +684,7 @@ agentChannelRoutes.get('/events', async (c) => {
       connectionId: connection?.id ?? null,
       lastDeliveredEventId: lastEventId,
     });
-    // What it has taken is being worked on; the rest waits for a program that runs.
-    await refreshDeliveryLines(principal.org_id, principal.employee_id);
+    for (const event of events) if (event.kind === 'message.created') await sayWhereItStands(event.id);
   }
 
   const delivered = [];
@@ -2154,6 +2163,7 @@ agentChannelRoutes.post('/reply', async (c) => {
   }
 
   if (autonomousReply) {
+    if (replyFailed && chatReply) await sayWhereItStands(event.id);
     await touchAgentChannelConnection(principal, {
       status: replyFailed ? 'degraded' : 'connected',
       lastEventId: event.id,
