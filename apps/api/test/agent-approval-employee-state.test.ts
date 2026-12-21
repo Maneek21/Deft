@@ -7,7 +7,7 @@ import { agentActions, agentEmployees, orgMembers, webSessions } from '@deft/db/
 import { documents } from '@deft/db/documents';
 
 const healthy = {
-  id: 'employee', org_id: 'org', name: 'Robin', slug: 'robin', trust_level: 'standard',
+  id: 'employee', org_id: 'org', user_id: null as string | null, name: 'Robin', slug: 'robin', trust_level: 'standard',
   is_active: true, is_deleted: false, runtime_kind: 'external', unhealthy: false,
   unhealthy_reason: null as string | null, disabled_tools: [] as string[],
   ownerLeft: false,
@@ -95,6 +95,18 @@ for (const kind of ['external_decision', 'app_record_mirror_nominate', 'app_run_
       assert.match(result.message, message);
     });
   }
+}
+
+for (const stopped of [false, true]) {
+  test('only the workspace owner can ' + (stopped ? 'restart' : 'resume') + ' a protected agent', async () => {
+    employee = { ...healthy, user_id: 'protected', is_active: false, unhealthy: stopped, unhealthy_reason: 'Repeated errors' };
+    const result = await approve();
+    assert.equal(result.status, 'error');
+    assert.equal(result.code, stopped ? 'INVALID_STATE' : 'EMPLOYEE_MISSING');
+    assert.match(result.message, stopped ? /Repeated errors.*the workspace owner restarts it/i : /the workspace owner can resume it/i);
+    assert.doesNotMatch(result.message, /admin/i);
+    assert.deepEqual(decisions, []);
+  });
 }
 
 for (const [stored, tool, kind] of [

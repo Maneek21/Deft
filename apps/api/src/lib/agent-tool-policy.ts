@@ -17,9 +17,9 @@ export interface ActiveAgentToolPolicy {
 }
 
 /** What a stopped agent, or a person approving its work, is told. */
-export function stoppedAgentMessage(reason: string | null | undefined, name = 'This agent'): string {
+export function stoppedAgentMessage(reason: string | null | undefined, name = 'This agent', ownerOnly = false): string {
   const why = reason?.trim().replace(/\.+$/, '');
-  return `${name} was stopped${why ? `: ${why}` : ''}. It can read but not change anything until an owner or admin restarts it.`;
+  return `${name} was stopped${why ? `: ${why}` : ''}. It can read but not change anything until ${ownerOnly ? 'the workspace owner' : 'an owner or admin'} restarts it.`;
 }
 
 /** Writes a stopped employee is refused whoever asks, Defty included. Every other write is refused to all but Defty. */

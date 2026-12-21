@@ -180,7 +180,7 @@ async function appRunApprovalResolver(): Promise<PostgresAppRunApprovalResolver>
 }
 import { isAgentActionDisabled, stoppedAgentMessage } from './agent-tool-policy.js';
 import { deliveryLine } from './agent-delivery-line.js';
-import { agentOwnerLeftSql } from './agent-management.js';
+import { agentManagementView, agentOwnerLeftSql } from './agent-management.js';
 import { OWNER_LEFT_MESSAGE } from './agent-access-policy.js';
 import {
   MODULE_OPERATION_DEFINITIONS,
@@ -1001,6 +1001,7 @@ async function loadEmployeeForAction(employeeId: string, orgId: string) {
     .select({
       id: agentEmployees.id,
       org_id: agentEmployees.org_id,
+      user_id: agentEmployees.user_id,
       name: agentEmployees.name,
       slug: agentEmployees.slug,
       trust_level: agentEmployees.trust_level,
@@ -1069,10 +1070,12 @@ export async function approvalEmployeeContext(
     return refuse('EMPLOYEE_MISSING', 'This agent was removed. Ask another agent to do this.');
   }
   if (!emp.is_active && emp.ownerLeft) return refuse('EMPLOYEE_MISSING', OWNER_LEFT_MESSAGE);
-  if (emp.unhealthy && (isModule || emp.runtime_kind !== 'defty_system')) {
-    return refuse('INVALID_STATE', stoppedAgentMessage(emp.unhealthy_reason, emp.name));
+  const stopped = emp.unhealthy && (isModule || emp.runtime_kind !== 'defty_system');
+  if (stopped || !emp.is_active) {
+    const { owner_only } = await agentManagementView({ orgId: row.org_id, userId: row.user_id, role: null }, emp.user_id);
+    if (stopped) return refuse('INVALID_STATE', stoppedAgentMessage(emp.unhealthy_reason, emp.name, owner_only));
+    return refuse('EMPLOYEE_MISSING', deliveryLine(emp.name, 'paused', 'here', owner_only));
   }
-  if (!emp.is_active) return refuse('EMPLOYEE_MISSING', deliveryLine(emp.name, 'paused', 'here'));
   if (await isAgentActionDisabled(emp.disabled_tools, row.org_id, row.action, row.params)) {
     return refuse('FORBIDDEN', `This tool is disabled for ${emp.name}. Ask an owner or admin to turn it on.`);
   }
