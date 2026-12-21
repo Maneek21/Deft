@@ -1325,6 +1325,25 @@ test('protected description keeps local images and never requests outside images
   assert.equal(await onServer(page), description);
 });
 
+test('protected description preserves imported blocks in the reader, conflict and Keep both', async t => {
+  const imported = '<div data-callout data-emoji="💡"><p>Import</p></div>'
+    + '<p><img src="/brand/deft-192.png" alt="Logo" style="max-width:100%;height:auto" srcset="/large.png 2x" referrerpolicy="no-referrer"></p>'
+    + '<table><thead><tr><th scope="col">Name</th></tr></thead></table>'
+    + '<p style="font-size:16px"><a href="/help" aria-label="Support">Help</a> <time datetime="10:00">ten</time> <small>local</small></p>';
+  const { page } = await open(t, { at: AT_T4, keeps: true });
+  await typeAtEnd(page, ' My notes.');
+  await elsewhere(page, { description: imported });
+  await otherVersion(page).waitFor();
+  assert.equal(await otherVersion(page).locator('.deft-callout-emoji').count(), 1);
+  await otherVersion(page).getByRole('button', { name: 'Keep both' }).click();
+  await panelOf(page).getByText('Description saved').waitFor();
+  assert.equal(await onServer(page), '<p>Two colours, coated stock. My notes.</p>' + imported);
+  assert.equal(await savedView(page).getByAltText('Logo').count(), 1);
+  assert.equal(await savedView(page).locator('th').textContent(), 'Name');
+  assert.doesNotMatch(await savedView(page).textContent(), /<\/?[a-z]/);
+  assert.equal(await descriptionOf(page).count(), 0);
+});
+
 for (const reopen of [false, true]) {
   test(`Keep both retries a protected description after a failed save ${reopen ? 'on reopen' : 'in place'}`, async t => {
     const { page, errors } = await open(t, { at: AT_T4, keeps: true, failing: ['PATCH /api/tasks/t4'] });
@@ -1362,6 +1381,13 @@ for (const [kind, html, selector] of [
   ['keyboard key', '<p>Press <kbd>Ctrl</kbd></p>', 'kbd'],
   ['block with an id', '<p id="intro">Introduction</p>', 'p'],
   ['repeated link inside code', '<p><a href="/task">Link</a></p><pre><code><a href="/task">Example</a></code></pre>', 'pre code a'],
+  ['paragraph with a font size', '<p style="font-size: 16px">Hello</p>', 'p'],
+  ['labelled link', '<p><a href="/help" aria-label="Docs">Help</a></p>', 'a'],
+  ['responsive image', '<img src="/image.png" srcset="/large.png 2x" referrerpolicy="no-referrer">', 'img'],
+  ['table with header scope', '<table><thead><tr><th scope="col">Name</th></tr></thead></table>', 'th'],
+  ['time and small print', '<p><time datetime="10:00">ten</time> <small>local</small></p>', 'time + small'],
+  ['named toggle', '<details name="faq" open><summary>More</summary><p>Note</p></details>', 'details summary'],
+  ['cited quotation', '<blockquote cite="https://example.org"><p>Quote</p></blockquote>', 'blockquote p'],
 ] as const) {
   test(`protected description preserves an imported ${kind}`, async t => {
     const { page } = await open(t, { at: AT_T4, keeps: true, tasks: [{ ...TASKS[0], description: html }] });

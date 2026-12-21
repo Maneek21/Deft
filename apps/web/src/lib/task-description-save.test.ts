@@ -193,6 +193,20 @@ test('a permanent refusal cancels later writes already queued from the same edit
   assert.match(fx.context.writing.refusal, /no longer available/);
 });
 
+test('Keep both preserves imported markup and accessibility attributes exactly', () => {
+  const imported = [
+    '<p><img src="/logo.png" style="max-width:100%;height:auto" alt="Logo"></p>',
+    '<img src="/image.png" srcset="/large.png 2x" sizes="50vw" referrerpolicy="no-referrer">',
+    '<table><thead><tr><th scope="col">Name</th></tr></thead></table>',
+    '<p style="font-size: 16px"><a href="/docs" aria-label="Read docs">Docs</a></p>',
+    '<details name="faq" open><summary>More</summary><p>Answer</p></details>',
+    '<blockquote cite="https://example.org"><p>Quote</p></blockquote>',
+    '<p>Meet at <time datetime="09:30">nine thirty</time> <small>local</small></p>',
+  ];
+  assert.deepEqual(taskDescriptionBlocks(imported.join('')), imported);
+  assert.equal(combineDescriptions('', '<p>Mine</p>', imported.join('')), '<p>Mine</p>' + imported.join(''));
+});
+
 test('Keep both shares paragraphs across plain and formatted descriptions', () => {
   const mine = '<p>Intro</p><p>Mine</p><p>Footer</p>';
   const merged = '<p>Intro</p><p>Mine</p><p>Theirs</p><p>Footer</p>';
