@@ -619,23 +619,15 @@ async function completeAutonomousReplyTransport(params: {
 }
 
 /** The line under the question says what is true after this call. What the program did stands either way. */
-async function recordConnection(...args: Parameters<typeof touchConnection>) {
+async function touchAgentChannelConnection(...args: Parameters<typeof touchConnection>) {
   const [principal, opts] = args;
-  const [prior] = await (opts?.executor ?? db).select({ live: sql<boolean>`status IN ('connected','degraded')
+  const [prior] = await db.select({ live: sql<boolean>`status IN ('connected','degraded')
     AND last_seen_at > now() - ${RUNNING_MS} * interval '1 millisecond'` }).from(agentChannelConnections)
     .where(and(eq(agentChannelConnections.org_id, principal.org_id), eq(agentChannelConnections.agent_employee_id, principal.employee_id)));
   const connection = await touchConnection(...args);
-  const changed = connection && Boolean(prior?.live) !== (opts?.status !== 'disconnected' && opts?.status !== 'incompatible');
-  // Line readers use a separate connection. They must see the committed status and leases.
-  const refresh = async () => {
-    if (changed) await refreshDeliveryLines(principal.org_id, principal.employee_id);
-  };
-  return { connection, refresh };
-}
-
-async function touchAgentChannelConnection(...args: Parameters<typeof touchConnection>) {
-  const { connection, refresh } = await recordConnection(...args);
-  await refresh();
+  if (Boolean(prior?.live) !== (opts?.status !== 'disconnected' && opts?.status !== 'incompatible')) {
+    await refreshDeliveryLines(principal.org_id, principal.employee_id);
+  }
   return connection;
 }
 
@@ -680,7 +672,7 @@ agentChannelRoutes.get('/connect', async (c) => {
     }
     const older = personal && await olderBridgeRunning(tx, principal);
     const replaced = personal ? await takeOverFromEarlierProgram(tx, principal, workerId) : null;
-    const recorded = await recordConnection(principal, {
+    const connection = await touchAgentChannelConnection(principal, {
       executor: tx,
       workerId,
       metadata: {
@@ -695,11 +687,10 @@ agentChannelRoutes.get('/connect', async (c) => {
         schema_head: DEFT_SCHEMA_HEAD,
       },
     });
-    return { ...recorded, replaced, older };
+    return { connection, replaced, older };
   });
   if (!start) return errorResponse(c, 401, 'UNAUTHORIZED', 'This key is no longer active.');
   if (isResponse(start)) return start;
-  await start.refresh();
   const { connection, replaced, older } = start;
   await updateAgentChannelCursor({ principal, connectionId: connection?.id ?? null });
   return c.json({
@@ -794,12 +785,11 @@ agentChannelRoutes.get('/events', async (c) => {
       executor: tx,
     });
     const lastEventId = events.at(-1)?.id ?? null;
-    const recorded = await recordConnection(principal, { lastEventId, fromWorker: workerId, executor: tx });
-    return { events, lastEventId, ...recorded };
+    const connection = await touchAgentChannelConnection(principal, { lastEventId, fromWorker: workerId, executor: tx });
+    return { events, lastEventId, connection };
   };
   const batch = personal || legacy ? await db.transaction(claim) : await claim();
   if (isResponse(batch)) return batch;
-  await batch.refresh();
   const { events, lastEventId, connection } = batch;
   responseAuthority.set(c, { principal, eventIds: events.map((event) => event.id), list: true });
   if (lastEventId) {
@@ -2532,7 +2522,7 @@ agentChannelRoutes.post('/status', async (c) => {
     }
   }
 
-  const report = (executor?: DbTransaction) => recordConnection(principal, {
+  const report = (executor?: DbTransaction) => touchAgentChannelConnection(principal, {
     executor,
     status: connectionStatus,
     workerId,
@@ -2548,16 +2538,14 @@ agentChannelRoutes.post('/status', async (c) => {
   });
   // A progress report already checked the key under the account lock.
   // A sign-in heartbeat or shutdown may race a reset just like a new start.
-  const recorded = renewedLeaseExpiresAt || !principal.channel_token_id ? await report() : await db.transaction(async tx => {
+  const connection = renewedLeaseExpiresAt || !principal.channel_token_id ? await report() : await db.transaction(async tx => {
     await lockProgram(tx, principal);
     if (!await keyStillActive(tx, principal)) return errorResponse(c, 401, 'UNAUTHORIZED', 'This key is no longer active.');
     const current = await report(tx);
-    if (!current.connection && parsed.data.program_state) return programChanged(c, (await personalProgramOf(principal, tx))?.worker_id);
+    if (!current && parsed.data.program_state) return programChanged(c, (await personalProgramOf(principal, tx))?.worker_id);
     return current;
   });
-  if (isResponse(recorded)) return recorded;
-  await recorded.refresh();
-  const { connection } = recorded;
+  if (isResponse(connection)) return connection;
 
   return c.json({
     ok: true,
