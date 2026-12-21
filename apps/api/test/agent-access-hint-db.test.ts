@@ -169,6 +169,11 @@ test("someone's own Claude, and an agent their own program runs: it answers only
   const heard = await events();
   assert.equal(await said(omar, robin), 'Robin answers only Dana.');
   assert.equal(await events(), heard, 'and it is not sent the message');
+  const task = (await call(omar, 'POST', '/api/tasks', { title: 'Ask another person', project_id: project })).json;
+  const added = await call(omar, 'POST', `/api/tasks/${task.id}/assignees`, { user_id: robin });
+  assert.equal(added.status, 403, JSON.stringify(added.json));
+  assert.equal(added.json.error, 'Robin answers only Dana.');
+  assert.equal((await q('SELECT 1 FROM task_assignees WHERE task_id=$1 AND user_id=$2', [task.id, robin])).rowCount, 0);
   assert.deepEqual(await listed(dana, robin), [true, undefined]);
 
   await q('DELETE FROM agent_channel_connections WHERE agent_employee_id = $1', [robinEmployee]);

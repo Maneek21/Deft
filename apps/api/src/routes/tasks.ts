@@ -9,7 +9,7 @@ import { loadMessageForMember, readableSpaceSql } from '../lib/space-membership.
 import { db } from '../lib/db.js';
 import { reviewableApprovalCountsByEmployee } from '../lib/pending-approval-audience.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
-import { accessHints, agentAccessNotice, taskDispatchNotice, type TaskDispatchNotice } from '../lib/agent-access-hint.js';
+import { accessHints, agentAccessLine, agentAccessNotice, taskDispatchNotice, type TaskDispatchNotice } from '../lib/agent-access-hint.js';
 import { projects, tasks, taskComments, taskActivity, taskLabels, labels, users, projectSpaces, messages, taskRelationships, files, taskAttachments, savedViews, taskWatchers, taskAssignees, taskReactions, wikiPages, wikiCitations, orgMembers, workflowRules, agentEmployees, agentActions, agentChannelDeliveryAttempts, agentChannelEvents, agentCooperativeLog, spaces } from '@deft/db/schema';
 import { getIO, emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
@@ -1009,16 +1009,16 @@ taskRoutes.post('/:id/assignees', async (c) => {
     }
 
     const [agent] = await db.select({
-      name: agentEmployees.name, user_id: agentEmployees.user_id, created_by: agentEmployees.created_by,
+      id: agentEmployees.id, name: agentEmployees.name, created_by: agentEmployees.created_by,
       heartbeat_overrides: agentEmployees.heartbeat_overrides, project_ids: agentEmployees.project_ids,
-    }).from(agentEmployees).where(and(
+    }).from(agentEmployees).innerJoin(users, eq(users.id, agentEmployees.user_id)).where(and(
       eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.user_id, assigneeId),
       eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false),
-    )).limit(1);
+    )).orderBy(desc(eq(agentEmployees.id, users.agent_employee_id)), agentEmployees.id).limit(1);
     if (agent) {
       const hints = await accessHints(await peopleViewer(user.org_id, user.id), [agent]);
-      const ask = hints.get(assigneeId);
-      if (ask) return c.json({ error: `${agent.name} won’t respond. ${ask}.`, code: 'FORBIDDEN', reason: 'invoke_not_allowed' }, 403);
+      const hint = hints.get(agent.id);
+      if (hint) return c.json({ error: agentAccessLine(agent.name, hint), code: 'FORBIDDEN', reason: 'invoke_not_allowed' }, 403);
     }
 
     await db.insert(taskAssignees).values({

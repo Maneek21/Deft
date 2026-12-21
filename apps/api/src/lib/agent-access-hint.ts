@@ -53,6 +53,10 @@ export async function accessHints(viewer: PeopleViewer, agents: readonly Agent[]
   return new Map(refused.map((agent) => [agent.id, (ownersAlone.has(agent.id) ? answersOnly : askForAccess)(names.get(agent.created_by ?? ''))]));
 }
 
+export function agentAccessLine(name: string, hint: string): string {
+  return hint.startsWith('Answers only ') ? `${name} a${hint.slice(1)}.` : `${name} won’t respond. ${hint}.`;
+}
+
 /**
  * The line for someone who has just mentioned, messaged or assigned these
  * agents: "Robin won’t respond. Ask Dana for access.", or "Robin answers only
@@ -75,7 +79,7 @@ export async function agentAccessNotice(orgId: string, senderId: string, agentUs
     const lines = agents.flatMap((agent) => {
       const hint = hints.get(agent.id);
       if (hint === undefined) return [];
-      return [hint.startsWith('Answers only ') ? `${agent.name} a${hint.slice(1)}.` : `${agent.name} won’t respond. ${hint}.`];
+      return [agentAccessLine(agent.name, hint)];
     });
     return lines.length > 0 ? lines.join(' ') : null;
   } catch {
