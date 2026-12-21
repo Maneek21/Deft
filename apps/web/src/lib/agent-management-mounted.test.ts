@@ -100,7 +100,7 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
 async function mount(browser: any, script: string, viewer: Viewer, params: Record<string, string>, api: (pathname: string) => unknown) {
   const tab = await browser.newPage();
   tab.setDefaultTimeout(8000);
-  await tab.route('**/*', (route: any) => {
+  await tab.route('**/*', async (route: any) => {
     const url = new URL(route.request().url());
     if (url.origin !== 'http://127.0.0.1') return route.abort();
     if (url.pathname === '/page') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
