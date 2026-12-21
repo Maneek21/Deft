@@ -1084,7 +1084,15 @@ mcpServerV1Routes.post('/', async (c) => {
         args,
         namedEventId,
         correlatedEventId: runtimeCorrelation?.channel_event_id,
+        correlatedRuntimeRequestKey: runtimeCorrelation?.runtime_request_key,
       });
+      const resolvedChannelEventId = requestGuard.channelEventId ?? runtimeCorrelation?.channel_event_id;
+      const resolvedRuntimeRequestKey = requestGuard.explicitlyNamed
+        ? requestGuard.runtimeRequestKey
+        : (requestGuard.runtimeRequestKey
+          ?? (runtimeCorrelation && resolvedChannelEventId === runtimeCorrelation.channel_event_id
+            ? runtimeCorrelation.runtime_request_key
+            : undefined));
       const boundArgs = { ...args, caller_employee_slug: employee.slug };
       const ctx: ToolContext = {
         org_id: resolved.org_id,
@@ -1094,8 +1102,8 @@ mcpServerV1Routes.post('/', async (c) => {
         token_id: resolved.token_id,
         scopes: resolved.scopes ?? [],
         named_event_id: namedEventId,
-        ...(runtimeCorrelation ?? {}),
-        ...(requestGuard.channelEventId ? { channel_event_id: requestGuard.channelEventId } : {}),
+        ...(resolvedChannelEventId ? { channel_event_id: resolvedChannelEventId } : {}),
+        ...(resolvedRuntimeRequestKey ? { runtime_request_key: resolvedRuntimeRequestKey } : {}),
       };
       const knownTool = Boolean(ALL_TOOLS[canonicalToolName]);
       const result = await dispatchTool(toolName, boundArgs, ctx, {
@@ -1355,11 +1363,19 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
       args,
       namedEventId,
       correlatedEventId: runtimeCorrelation?.channel_event_id,
+      correlatedRuntimeRequestKey: runtimeCorrelation?.runtime_request_key,
     });
   } catch (error) {
     if (error instanceof McpAuthError) return errorResponse(c, error.status, error.code, error.message);
     throw error;
   }
+  const resolvedChannelEventId = requestGuard.channelEventId ?? runtimeCorrelation?.channel_event_id;
+  const resolvedRuntimeRequestKey = requestGuard.explicitlyNamed
+    ? requestGuard.runtimeRequestKey
+    : (requestGuard.runtimeRequestKey
+      ?? (runtimeCorrelation && resolvedChannelEventId === runtimeCorrelation.channel_event_id
+        ? runtimeCorrelation.runtime_request_key
+        : undefined));
   const ctx: ToolContext = {
     org_id: resolved.org_id,
     employee_id: employee.employee_id,
@@ -1368,8 +1384,8 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
     token_id: resolved.token_id,
     scopes: resolved.scopes ?? [],
     named_event_id: namedEventId,
-    ...(runtimeCorrelation ?? {}),
-    ...(requestGuard.channelEventId ? { channel_event_id: requestGuard.channelEventId } : {}),
+    ...(resolvedChannelEventId ? { channel_event_id: resolvedChannelEventId } : {}),
+    ...(resolvedRuntimeRequestKey ? { runtime_request_key: resolvedRuntimeRequestKey } : {}),
   };
 
   const result = await dispatchTool(toolName, { ...args, caller_employee_slug: employee.slug }, ctx, {
