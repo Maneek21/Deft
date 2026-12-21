@@ -27,7 +27,7 @@ import { spawnNextRecurringTaskIfNeeded } from '../../../task-recurrence-service
 import { allowedNextStatuses, isValidTransition } from '../../../task-status-machine.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../../../people-visibility.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../../../project-lead.js';
-import { projectLifecycleRefusal, projectLifecycleWriteCondition } from '../../../project-lifecycle.js';
+import { GUEST_PROJECT_EDIT_REFUSAL, projectLifecycleRefusal, projectLifecycleWriteCondition } from '../../../project-lifecycle.js';
 import {
   type HumanToolContext,
   requireScope,
@@ -903,13 +903,12 @@ export async function humanProjectUpdate(args: Record<string, unknown>, ctx: Hum
   if (args.name !== undefined && !projectNameSchema.safeParse(args.name).success) return errorResult('name must be a non-empty string');
   return withIdempotency('project_update', args, ctx, async () => {
     if (!(await userCanSeeProject(ctx, args.project_id as string))) return errorResult('Project not found');
+    // A guest changes nothing about a project, its lead included.
+    if ((await peopleViewer(ctx.org_id, ctx.user_id)).guest) {
+      return textResult({ error: `project_update: ${GUEST_PROJECT_EDIT_REFUSAL.error}`, code: GUEST_PROJECT_EDIT_REFUSAL.code }, true);
+    }
     const updates: Record<string, unknown> = {};
     for (const field of ['name', 'description', 'color', 'icon'] as const) if (args[field] !== undefined) updates[field] = args[field];
-    // A project's lead reads all of its tasks, so a guest, who sees only the
-    // tasks of their projects (task-visibility.ts), cannot change who leads one.
-    if (args.lead_id !== undefined && (await peopleViewer(ctx.org_id, ctx.user_id)).guest) {
-      return textResult({ error: 'project_update: a guest cannot change a project lead', code: 'FORBIDDEN' }, true);
-    }
     // Only an owner, an admin or the current lead may change who leads a
     // project (lib/project-lead.ts), as on PATCH /api/projects/:id: checked
     // before the new lead is looked up, and applied only while the lead is

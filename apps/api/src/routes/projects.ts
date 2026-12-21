@@ -13,7 +13,7 @@ import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../lib/t
 import { noticeSenderName, peopleViewer } from '../lib/people-visibility.js';
 import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/project-lead.js';
-import { projectLifecycleRefusal, projectLifecycleWriteCondition } from '../lib/project-lifecycle.js';
+import { GUEST_PROJECT_EDIT_REFUSAL, projectLifecycleRefusal, projectLifecycleWriteCondition } from '../lib/project-lifecycle.js';
 import { withoutHiddenParent } from '../lib/task-parent-projection.js';
 import {
   getProjectResolvedConfig,
@@ -387,6 +387,8 @@ projectRoutes.patch('/:id', async (c) => {
     if (Object.keys(updates).length === 0) {
       return c.json(guestEditor ? { ...existing, task_counter: null } : existing);
     }
+    // A guest who gets here is changing the project's details.
+    if (guestEditor) return c.json(GUEST_PROJECT_EDIT_REFUSAL, 403);
 
     const [updated] = await db.update(projects)
       .set(updates)
@@ -403,7 +405,7 @@ projectRoutes.patch('/:id', async (c) => {
       return c.json({ error: leadChanging ? 'The project lead changed meanwhile; reload and try again' : 'The project changed meanwhile; reload and try again', code: 'CONFLICT' }, 409);
     }
 
-    return c.json(guestEditor ? { ...updated, task_counter: null } : updated);
+    return c.json(updated);
   } catch (err) {
     console.error('Failed to update project:');
     return c.json({ error: 'Failed to update project', code: 'INTERNAL_ERROR' }, 500);
