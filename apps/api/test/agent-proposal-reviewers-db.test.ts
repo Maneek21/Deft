@@ -186,7 +186,7 @@ test('making the asker a guest closes private work and keeps work a manager can 
   try {
     const stopped = await db.transaction(async tx => {
       await tx.execute(sql`UPDATE org_members SET role = 'guest' WHERE ${membership}`);
-      const work = await closeStoppedAgentWorkInTx(tx, { orgId: ws.orgId, askerId: member, checkReviewers: true });
+      const work = await closeStoppedAgentWorkInTx(tx, { orgId: ws.orgId, askerId: member });
       for (const id of [chat, defty, capture, edit, privateDoc, task]) assert.ok(work.actionIds.includes(id), id);
       assert.ok(work.notices.some(n => n.user_id === member));
       return work;

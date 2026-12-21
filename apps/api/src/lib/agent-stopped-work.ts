@@ -19,7 +19,7 @@
  * or finds the row closed.
  */
 import { and, eq, inArray, isNotNull, notInArray, or, sql, type SQL } from 'drizzle-orm';
-import { agentActions, agentChannelEvents, type notifications } from '@deft/db/schema';
+import { agentActions, agentChannelEvents, orgMembers, type notifications } from '@deft/db/schema';
 import { db } from './db.js';
 import { actionAskerAuthoritySql, actionDeliveryIdSql, ASKER_LOST_ACCESS_REASON, askerAuthoritySql, askingRequestSql, ASKING_EVENT_KINDS } from './agent-channel-authority.js';
 import { actionRequesterIdSql } from './agent-action-requester.js';
@@ -41,7 +41,7 @@ const OPEN_EVENT_STATUSES = ['pending', 'delivered', 'acknowledged', 'running', 
 /** Rows closed per statement; the sweep leaves the rest for its next pass. */
 const BATCH = 500;
 
-type Scope = { orgId?: string; employeeId?: string; askerId?: string; commentId?: string; checkReviewers?: boolean };
+type Scope = { orgId?: string; employeeId?: string; askerId?: string; commentId?: string };
 
 /** Open requests whose asker may no longer ask. With `overrides`, as they would be under that `heartbeat_overrides`. */
 const stoppedEventSql = (scope: Scope, overrides?: SQL) => and(
@@ -222,7 +222,15 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: Scope & { orgId: 
   }
   // A guest can still open the original room or document while losing
   // the right to decide. Keep the proposal if a manager can take it.
-  if (scope.checkReviewers) {
+  // Read the changed membership in this transaction. A workspace-wide
+  // pass also picks up proposals from before this check was added.
+  const checkReviewers = scope.askerId
+    ? (await tx.select({ id: orgMembers.id }).from(orgMembers).where(and(
+        eq(orgMembers.org_id, scope.orgId), eq(orgMembers.user_id, scope.askerId),
+        eq(orgMembers.role, 'guest'), eq(orgMembers.is_active, true),
+      )).limit(1)).length > 0
+    : !scope.employeeId && !scope.commentId;
+  if (checkReviewers) {
     for (;;) {
       const pending = await tx.select({ action: agentActions, delivery_id: deliveryId }).from(agentActions)
         .where(withoutReviewerSql(scope.orgId)).orderBy(agentActions.id).limit(BATCH).for('update');
@@ -299,7 +307,7 @@ export async function sweepStoppedAgentWork(): Promise<number> {
   ]) for (const row of rows) orgIds.add(row.org_id);
   let count = 0;
   for (const orgId of orgIds) {
-    const work = await db.transaction((tx) => closeStoppedAgentWorkInTx(tx, { orgId, oneBatch: true, checkReviewers: true }));
+    const work = await db.transaction((tx) => closeStoppedAgentWorkInTx(tx, { orgId, oneBatch: true }));
     await finishStoppedAgentWork(work);
     const proposals = await db.transaction((tx) => closeDeletedMessageProposalsInTx(tx, orgId));
     await finishLostRoomCancellations(orgId, proposals);
