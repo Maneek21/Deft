@@ -104,6 +104,12 @@ test('the list of people and the mention search say whom to ask, only for an age
   assert.deepEqual(await hints(dana), { [robin]: undefined, [scout]: 'Ask Alex for access', [open]: undefined });
   assert.deepEqual(await hints(gus), { [robin]: 'Ask Dana for access', [scout]: 'Ask an admin for access', [open]: undefined },
     'a guest who shares no room with the owner is not given their name');
+  await q("UPDATE org_members SET role='guest' WHERE org_id=$1 AND user_id=$2", [fx.orgId, dana]);
+  try {
+    assert.equal((await hints(omar))[robin], 'Ask an admin for access', 'a creator demoted to guest cannot grant access');
+  } finally {
+    await q("UPDATE org_members SET role='member' WHERE org_id=$1 AND user_id=$2", [fx.orgId, dana]);
+  }
   assert.deepEqual(await hints(fx.people.owner), { [robin]: undefined, [scout]: undefined, [open]: undefined }, 'a person allowed by name');
 });
 
@@ -189,6 +195,9 @@ test('an assignment says the same line however it is made', options, async () =>
 test('secondary assignees follow the same access rule and say whom to ask', options, async () => {
   const task = (await call(omar, 'POST', '/api/tasks', { title: 'Share the work', project_id: project })).json;
   const add = (user_id: string) => call(omar, 'POST', `/api/tasks/${task.id}/assignees`, { user_id });
+  const absent = await add(randomUUID());
+  assert.equal(absent.status, 400);
+  assert.equal(absent.json.error, 'This person or agent can’t be assigned to this task.');
   const denied = await add(robin);
   assert.equal(denied.status, 403, JSON.stringify(denied.json));
   assert.equal(denied.json.error, ROBIN);

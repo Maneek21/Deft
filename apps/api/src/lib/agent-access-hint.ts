@@ -28,7 +28,7 @@ export async function accessHints(viewer: PeopleViewer, agents: readonly Agent[]
   }
   const ownerIds = [...new Set(refused.flatMap((agent) => agent.created_by ? [agent.created_by] : []))];
   const owners = ownerIds.length === 0 ? [] : await db.select({ id: users.id, name: users.name }).from(users)
-    .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, viewer.orgId), eq(orgMembers.is_active, true)))
+    .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, viewer.orgId), eq(orgMembers.is_active, true), ne(orgMembers.role, 'guest')))
     .where(and(inArray(users.id, ownerIds), eq(users.kind, 'human'), personVisibleSql(viewer, users.id)));
   const names = new Map(owners.map((owner) => [owner.id, owner.name]));
   return new Map(refused.map((agent) => [agent.user_id, askForAccess(names.get(agent.created_by ?? ''))]));

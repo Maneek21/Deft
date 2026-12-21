@@ -376,6 +376,17 @@ test('a task approval shows the current edit and waits for another click', async
   assert.equal(decisions(mounted).length, 2);
 });
 
+test('approval details name the proposer and requester in plain words', async () => {
+  const task = { ...CARD, requested_by_name: 'Omar' };
+  const mounted = openPlace('chat', { pending: [task], receipts: [] });
+  await until(mounted, () => Boolean(named(mounted, task.id, /^Details$/)), 'the details button');
+  named(mounted, task.id, /^Details$/)!.click();
+  await until(mounted, () => named(mounted, task.id, /^Details$/)?.getAttribute('aria-expanded') === 'true', 'details open');
+  const text = cardOf(mounted, task.id)!.textContent ?? '';
+  assert.match(text, /Proposed by Scout, asked by Omar/);
+  assert.doesNotMatch(text, /Source:|Proposed through MCP/);
+});
+
 for (const where of ['chat', 'thread'] as const) {
   test(`D. ${where}: Approve has focus when Scout's reply arrives: the card waits, focus stays on Approve; it moves once focus leaves`, async () => {
     const mounted = openPlace(where, { pending: [CARD], receipts: [] });

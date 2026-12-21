@@ -1029,13 +1029,13 @@ export function AgentActionCard({
       {showDetails && (
         <div id={detailsId} className="grid min-w-0 gap-1.5 break-words border-t pt-2.5 text-[12px] leading-4 [overflow-wrap:anywhere]"
           style={{ borderColor: 'var(--ghost-border)', color: 'var(--on-surface-variant)' }}>
-          <p>{isAppRunAction ? presentation.sourceLabel : `Source: ${agent}`}{action.requested_by_name && action.proposer !== 'user' ? `, asked by ${action.requested_by_name}` : ''}</p>
+          <p>{isAppRunAction ? presentation.sourceLabel : `Proposed by ${agent}`}{action.requested_by_name && action.proposer !== 'user' ? `, asked by ${action.requested_by_name}` : ''}</p>
           {namesDeftTasks(action) && typeof action.params.requested_by_agent === 'string' && <p>Requested by agent {action.params.requested_by_agent}</p>}
           {taskIds.map(({ key, id }) => <p key={id}>{key.startsWith('parent_') ? 'Parent task' : key.startsWith('target_') ? 'Other task' : 'Task'} ID: {id}</p>)}
           {captureLabel && <p>{captureLabel}</p>}
           {captureReason && <p>Why: {captureReason}</p>}
           {sourceQuote && <p>“{sourceQuote}”</p>}
-          {!sourceQuote && !captureLabel && (action.proposer === 'employee' || action.source === 'mcp') && <p>Proposed through MCP. No chat source message is attached.</p>}
+          {!sourceQuote && !captureLabel && (action.proposer === 'employee' || action.source === 'mcp') && <p>No chat message came with this proposal.</p>}
           {workIntentStatus && action.params.work_intent_status !== 'proposed' && <p>Status: {workIntentStatus}</p>}
           {metaChips.length > 0 && <p>{metaChips.join(', ')}</p>}
           {isPossiblyStale && <p>This draft is older than an hour. Re-read the thread if the work has moved on.</p>}
