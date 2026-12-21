@@ -205,6 +205,7 @@ function configureDispatchSelects() {
   const queue = [
     [{ is_agent: true, agent_employee_id: EMPLOYEE_ID }],
     [{ disabled_tools: [] }],
+    [], // No personal program limits this employee to its owner.
     [{ project_id: PROJECT_ID, recurrence_source_id: SERIES_ID }],
   ];
   selectResponder = () => queue.shift() ?? [];
@@ -615,6 +616,7 @@ describe('repeat task assignment vs job retry', () => {
     const staleQueue = [
       [{ is_agent: true, agent_employee_id: EMPLOYEE_ID }],
       [{ disabled_tools: [] }],
+      [], // No personal program.
       [{ project_id: PROJECT_ID, assignee_id: HUMAN_USER_ID, status: 'todo' }],
     ];
     selectResponder = () => staleQueue.shift() ?? [];
