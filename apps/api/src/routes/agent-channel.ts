@@ -19,6 +19,7 @@ import {
   agentChannelConnections,
   agentChannelDeliveryAttempts,
   agentChannelEvents,
+  agentChannelTokens,
   agentEmployees,
   messages,
   projects,
@@ -68,6 +69,8 @@ import { loadAgentEventConversation } from '../lib/agent-channel-conversation.js
 import {
   PERSONAL_PROGRAM_CAPABILITY,
   earlierProgramIsAnswering,
+  lockProgram,
+  STILL_RUNNING_MS,
   personalProgramOf,
   takeOverFromEarlierProgram,
 } from '../lib/agent-personal-program.js';
@@ -367,7 +370,7 @@ async function resolveChannelPrincipal(c: Context, callerSlug?: string | null): 
     if (!principal) {
       return errorResponse(c, 403, 'AGENT_PAUSED', 'This agent is paused in Deft.');
     }
-    return principal;
+    return { ...principal, channel_token_id: resolved.channel_token_id };
   } catch (err) {
     if (err instanceof McpAuthError) {
       return errorResponse(c, err.status as 401 | 403 | 400, err.code.toUpperCase(), err.message);
@@ -605,19 +608,34 @@ agentChannelRoutes.get('/connect', async (c) => {
   }
 
   const personal = compatibility.capabilities.includes(PERSONAL_PROGRAM_CAPABILITY);
-  const replaced = personal ? await takeOverFromEarlierProgram(principal, workerId) : null;
-  const connection = await touchAgentChannelConnection(principal, {
-    workerId,
-    metadata: {
-      connected_at: new Date().toISOString(),
-      adapter_version: compatibility.adapterVersion,
-      runtime_capabilities: compatibility.capabilities,
-      adapter_mode: compatibility.adapterMode,
-      server_release: DEFT_RELEASE_VERSION,
-      server_commit: DEFT_BUILD_COMMIT,
-      schema_head: DEFT_SCHEMA_HEAD,
-    },
+  const start = await db.transaction(async (tx) => {
+    await lockProgram(tx, principal);
+    // A setup code may have changed while this request waited to start.
+    if (principal.channel_token_id) {
+      const [current] = await tx.select({ id: agentChannelTokens.id }).from(agentChannelTokens).where(and(
+        eq(agentChannelTokens.org_id, principal.org_id), eq(agentChannelTokens.agent_employee_id, principal.employee_id),
+        eq(agentChannelTokens.id, principal.channel_token_id), eq(agentChannelTokens.is_active, true),
+      ));
+      if (!current) return null;
+    }
+    const replaced = personal ? await takeOverFromEarlierProgram(tx, principal, workerId) : null;
+    const connection = await touchAgentChannelConnection(principal, {
+      executor: tx,
+      workerId,
+      metadata: {
+        connected_at: new Date().toISOString(),
+        adapter_version: compatibility.adapterVersion,
+        runtime_capabilities: compatibility.capabilities,
+        adapter_mode: compatibility.adapterMode,
+        server_release: DEFT_RELEASE_VERSION,
+        server_commit: DEFT_BUILD_COMMIT,
+        schema_head: DEFT_SCHEMA_HEAD,
+      },
+    });
+    return { connection, replaced };
   });
+  if (!start) return errorResponse(c, 401, 'UNAUTHORIZED', 'This key is no longer active.');
+  const { connection, replaced } = start;
   await updateAgentChannelCursor({ principal, connectionId: connection?.id ?? null });
 
   return c.json({
@@ -660,26 +678,35 @@ agentChannelRoutes.get('/events', async (c) => {
     return errorResponse(c, 400, 'VALIDATION_ERROR', 'Unsupported kind filter; only certification.challenge is supported');
   }
   const onlyKind = rawKind === 'certification.challenge' ? 'certification.challenge' as const : undefined;
-  let earlierIsAnswering = false;
-  if (!onlyKind && compatibility.capabilities.includes(PERSONAL_PROGRAM_CAPABILITY)) {
-    const latest = await personalProgramOf(principal);
-    if (latest && latest.worker_id !== workerId) {
-      return c.json({ error: 'This agent was started somewhere else.', code: 'AGENT_STARTED_ELSEWHERE', worker_id: latest.worker_id }, 409);
+  const personal = !onlyKind && compatibility.capabilities.includes(PERSONAL_PROGRAM_CAPABILITY);
+  const claim = async (tx?: DbTransaction) => {
+    let waiting = false;
+    if (tx) {
+      await lockProgram(tx, principal);
+      const latest = await personalProgramOf(principal, tx);
+      if (latest?.worker_id !== workerId) {
+        return c.json({ error: 'This agent was started somewhere else.', code: 'AGENT_STARTED_ELSEWHERE', worker_id: latest?.worker_id }, 409);
+      }
+      waiting = await earlierProgramIsAnswering(tx, principal, workerId);
     }
-    earlierIsAnswering = await earlierProgramIsAnswering(principal, workerId);
-  }
-  const events = earlierIsAnswering ? [] : await listPendingChannelEvents({
-    principal,
-    limit: Number.isFinite(limit) ? limit : 25,
-    afterEventId,
-    workerId,
-    leaseMs: Number.isFinite(leaseMs) ? leaseMs : AGENT_CHANNEL_DEFAULT_LEASE_MS,
-    adapterMode: compatibility.adapterMode,
-    onlyKind,
-  });
+    const events = waiting ? [] : await listPendingChannelEvents({
+      principal,
+      limit: Number.isFinite(limit) ? limit : 25,
+      afterEventId,
+      workerId,
+      leaseMs: Number.isFinite(leaseMs) ? leaseMs : AGENT_CHANNEL_DEFAULT_LEASE_MS,
+      adapterMode: compatibility.adapterMode,
+      onlyKind,
+      executor: tx,
+    });
+    const lastEventId = events.at(-1)?.id ?? null;
+    const connection = await touchAgentChannelConnection(principal, { lastEventId, fromWorker: workerId, executor: tx });
+    return { events, lastEventId, connection };
+  };
+  const batch = personal ? await db.transaction(claim) : await claim();
+  if (isResponse(batch)) return batch;
+  const { events, lastEventId, connection } = batch;
   responseAuthority.set(c, { principal, eventIds: events.map((event) => event.id), list: true });
-  const lastEventId = events.at(-1)?.id ?? null;
-  const connection = await touchAgentChannelConnection(principal, { lastEventId });
   if (lastEventId) {
     await updateAgentChannelCursor({
       principal,
@@ -900,7 +927,6 @@ agentChannelRoutes.post('/ack', async (c) => {
   const leaseMs = Math.min(Math.max(requestedLeaseMs, 30_000), 600_000);
   const claimPatch = parsed.data.state === 'received'
     ? {
-        lease_expires_at: new Date(now.getTime() + leaseMs),
         runtime_session_key: parsed.data.runtime_session_key ?? event.runtime_session_key,
       }
     : {
@@ -915,6 +941,12 @@ agentChannelRoutes.post('/ack', async (c) => {
       };
 
   const updated = await db.transaction(async tx => {
+    let duration = leaseMs;
+    if (!reportedOutcome) {
+      await lockProgram(tx, principal);
+      const latest = await personalProgramOf(principal, tx);
+      if (latest && latest.worker_id !== event.claim_owner) duration = Math.min(duration, STILL_RUNNING_MS);
+    }
     const [updatedRow] = await tx
       .update(agentChannelEvents)
       .set({
@@ -922,6 +954,7 @@ agentChannelRoutes.post('/ack', async (c) => {
         ...claimPatch,
         // A delayed received ack must not undo progress made while it was in flight.
         ...(reportedOutcome ? {} : {
+          lease_expires_at: sql`clock_timestamp() + (${duration} * interval '1 millisecond')`,
           status: sql`CASE WHEN status = 'delivered' THEN 'acknowledged' ELSE status END`,
           acked_at: sql`COALESCE(acked_at, now())`,
         }),
@@ -969,6 +1002,7 @@ agentChannelRoutes.post('/ack', async (c) => {
 
   if (reportedOutcome) emitTaskProgress(updated, principal.employee_id, reportedOutcome);
   await touchAgentChannelConnection(principal, {
+    fromWorker: event.claim_owner,
     status: parsed.data.state === 'failed' ? 'degraded' : 'connected',
     lastEventId: event.id,
     lastError: parsed.data.state === 'failed' ? patch.error ?? 'Runtime reported failure' : null,
@@ -2234,6 +2268,7 @@ agentChannelRoutes.post('/reply', async (c) => {
   emitTaskProgress(event, principal.employee_id, reportedOutcome);
 
   await touchAgentChannelConnection(principal, {
+    fromWorker: event.claim_owner,
     status: replyFailed ? 'degraded' : 'connected',
     lastEventId: event.id,
     lastError: replyFailed ? text : null,
@@ -2293,9 +2328,11 @@ agentChannelRoutes.post('/status', async (c) => {
       : 'connected';
 
   let renewedLeaseExpiresAt: Date | null = null;
+  let workerId = parsed.data.worker_id;
   if (parsed.data.event_id) {
     const event = await getEventForPrincipal(parsed.data.event_id, principal, c);
     if (!event) return errorResponse(c, 404, 'NOT_FOUND', 'Agent Channel event not found');
+    workerId = event.claim_owner ?? workerId;
     const signal = parsed.data.state === 'approval_pending'
       ? 'approval_pending'
       : parsed.data.state === 'working' || parsed.data.state === 'typing'
@@ -2305,12 +2342,19 @@ agentChannelRoutes.post('/status', async (c) => {
       if (!parsed.data.claim_token) {
         return errorResponse(c, 409, 'STALE_CLAIM', 'claim_token is required for event progress updates');
       }
-      const renewed = await renewAgentChannelEventLease({
-        principal,
-        eventId: event.id,
-        signal,
-        claimToken: parsed.data.claim_token,
-        leaseMs: parsed.data.lease_ms,
+      const claimToken = parsed.data.claim_token;
+      const renewed = await db.transaction(async (tx) => {
+        await lockProgram(tx, principal);
+        const latest = await personalProgramOf(principal, tx);
+        const replaced = latest && latest.worker_id !== event.claim_owner;
+        return renewAgentChannelEventLease({
+          principal,
+          executor: tx,
+          eventId: event.id,
+          signal,
+          claimToken,
+          leaseMs: replaced ? Math.min(parsed.data.lease_ms ?? STILL_RUNNING_MS, STILL_RUNNING_MS) : parsed.data.lease_ms,
+        });
       });
       if (!renewed) {
         return errorResponse(c, 409, 'STALE_CLAIM', 'The Agent Channel claim is missing, expired, or owned by another worker');
@@ -2322,12 +2366,10 @@ agentChannelRoutes.post('/status', async (c) => {
     }
   }
 
-  // A program that was replaced still finishes its answer. It no longer speaks for the connection.
-  const latest = parsed.data.worker_id ? await personalProgramOf(principal) : null;
-  const wasReplaced = latest !== null && latest.worker_id !== parsed.data.worker_id;
-  const connection = wasReplaced ? null : await touchAgentChannelConnection(principal, {
+  const connection = await touchAgentChannelConnection(principal, {
     status: connectionStatus,
-    workerId: parsed.data.worker_id,
+    workerId,
+    fromWorker: workerId ?? null,
     lastEventId: parsed.data.event_id ?? null,
     lastError: ['error', 'degraded', 'incompatible'].includes(parsed.data.state)
       ? parsed.data.detail ?? 'Runtime reported a degraded state'

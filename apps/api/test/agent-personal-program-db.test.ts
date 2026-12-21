@@ -144,7 +144,8 @@ test('a second start takes over at once, and the first finishes its answer witho
   const waiting = await second.look();
   assert.deepEqual([waiting.status, waiting.body.events], [200, []]);
   assert.equal((await first.renew(claimed)).status, 200);
-  assert.ok(await leaseLeft(one) > 60, 'it keeps its answer for as long as it says it works on it');
+  const left = await leaseLeft(one);
+  assert.ok(left > 0 && left <= 45, `a replaced window renewed for ${left} seconds`);
   assert.equal((await connection()).metadata!.worker_id, 'second', 'and does not take the connection back');
   const refused = await first.look();
   assert.deepEqual([refused.status, refused.body.code, refused.body.worker_id], [409, 'AGENT_STARTED_ELSEWHERE', 'second']);
@@ -175,6 +176,88 @@ test('after a crash the next start waits less than a minute, and not at all once
   const again = (await later.look()).body.events[0];
   assert.equal(again?.id, question);
   assert.equal((await later.start(again)).status, 200);
+});
+
+test('late acknowledgements and answers neither revive a stopped window nor hold work for minutes', async () => {
+  const first = program('one'), next = program('two');
+  await first.connect();
+  const id = await ask('a question');
+  const claimed = (await first.look()).body.events[0];
+  await next.connect();
+  await next.offline();
+  assert.equal((await first.start(claimed)).status, 200);
+  assert.equal((await connection()).status, 'disconnected');
+  assert.ok(await leaseLeft(id) <= 45);
+  assert.equal((await first.renew(claimed)).status, 200);
+  assert.equal((await connection()).status, 'disconnected');
+  assert.equal((await first.reply(claimed, 'Done.')).status, 200);
+  assert.equal((await connection()).status, 'disconnected');
+});
+
+test('a third window also bounds a lease held by the first', async () => {
+  const first = program('one');
+  await first.connect();
+  const id = await ask('a question');
+  await first.start((await first.look()).body.events[0]);
+  await program('two').connect();
+  // A long renewal left by an earlier release.
+  await db.update(agentChannelEvents).set({ lease_expires_at: sql`now() + interval '5 minutes'` }).where(eq(agentChannelEvents.id, id));
+  await program('three').connect();
+  assert.ok(await leaseLeft(id) <= 45);
+});
+
+test('the database clock decides how long a crashed window still holds a question', async (t) => {
+  const first = program('one');
+  await first.connect();
+  const id = await ask('a question');
+  await first.start((await first.look()).body.events[0]);
+  await heardSecondsAgo(30);
+  const ahead = Date.now() + 120_000;
+  t.mock.method(Date, 'now', () => ahead);
+  const next = await program('two').connect();
+  assert.equal(next.body.replaced?.worker_id, 'one');
+  const left = await leaseLeft(id);
+  assert.ok(left > 0 && left <= 15, `seconds left: ${left}`);
+});
+
+test('simultaneous starts agree which window gets the work', async () => {
+  const a = program('a'), b = program('b');
+  // Both starts arrive while an existing connection is locked. Once it is
+  // released, only one may have seen it as the idle window.
+  const prior = program('previous');
+  await prior.connect();
+  await prior.offline();
+  let starts!: ReturnType<typeof a.connect>[];
+  await db.transaction(async tx => {
+    await tx.execute(sql`SELECT id FROM agent_channel_connections WHERE org_id = ${orgId} AND agent_employee_id = ${employeeId} FOR UPDATE`);
+    starts = [a.connect(), b.connect()];
+    for (let i = 0; i < 200; i++) {
+      await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
+      const blocked = await tx.execute(sql`WITH waiting AS (
+        SELECT pid FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))
+      ) SELECT pid FROM waiting UNION SELECT a.pid FROM pg_stat_activity a JOIN waiting w ON w.pid = ANY(pg_blocking_pids(a.pid))`);
+      if (blocked.rows.length === 2) return;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.fail('Both starts did not reach the locked handoff');
+  });
+  const replies = await Promise.all(starts);
+  const winner = (await connection()).metadata!.worker_id;
+  assert.deepEqual(replies.map(s => s.body.replaced?.worker_id ?? null), winner === 'a' ? ['b', null] : [null, 'a']);
+  const refused = await (winner === 'a' ? b : a).look();
+  assert.deepEqual([refused.status, refused.body.worker_id], [409, winner]);
+});
+
+test('the first window can finish after the second exits without announcing a new connection', async () => {
+  const first = program('one'), second = program('two');
+  await first.connect();
+  await ask('a question');
+  const event = (await first.look()).body.events[0];
+  await first.start(event);
+  await second.connect();
+  await second.offline();
+  assert.equal((await first.reply(event, 'Done.')).status, 200);
+  assert.equal((await connection()).status, 'disconnected');
 });
 
 test('a clean stop shows at once, and the next start is not told that it still runs', async () => {

@@ -2,7 +2,8 @@ import { prepareAgentChannelToken } from './agent-token-material.js';
 import { parsePgTimestampUtc } from './pg-timestamp-utc.js';
 import bcrypt from 'bcryptjs';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
-import { db } from './db.js';
+import { db, type DbTransaction } from './db.js';
+import { PERSONAL_PROGRAM_CAPABILITY } from './agent-personal-program.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { readAgentAccessPolicy, type AgentAccessPreset } from './agent-access-policy.js';
 import {
@@ -250,6 +251,7 @@ export type PublishAgentChannelEventInput = {
 };
 
 export type AgentChannelPrincipal = {
+  channel_token_id?: string;
   org_id: string;
   employee_id: string;
   employee_user_id?: string | null;
@@ -347,6 +349,7 @@ export async function resolveAgentChannelBearer(bearer: string): Promise<AgentCh
       org_id: row.org_id,
       employee_id: row.employee_id,
       employee_user_id: row.employee_user_id,
+      channel_token_id: row.token_id,
       employee_slug: row.employee_slug,
       trust_level: row.trust_level as AgentChannelPrincipal['trust_level'],
       runtime_kind: row.runtime_kind,
@@ -480,8 +483,12 @@ export async function touchAgentChannelConnection(
     lastError?: string | null;
     metadata?: Record<string, unknown>;
     workerId?: string | null;
+    /** A late answer or sign of life from an earlier window cannot speak for the current one. */
+    fromWorker?: string | null;
+    executor?: DbTransaction;
   },
 ) {
+  const executor = opts?.executor ?? db;
   const now = new Date();
   const id = crypto.randomUUID();
   const insertMetadata = {
@@ -509,7 +516,7 @@ export async function touchAgentChannelConnection(
     : opts?.metadata
       ? sql`coalesce(${agentChannelConnections.metadata}, '{}'::jsonb) || ${JSON.stringify(opts.metadata)}::jsonb`
       : sql`${agentChannelConnections.metadata}`;
-  const [connection] = await db
+  const [connection] = await executor
     .insert(agentChannelConnections)
     .values({
       id,
@@ -518,7 +525,7 @@ export async function touchAgentChannelConnection(
       runtime_kind: principal.runtime_kind,
       status: opts?.status ?? 'connected',
       protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
-      last_seen_at: now,
+      last_seen_at: sql`clock_timestamp()`,
       last_event_id: opts?.lastEventId ?? null,
       last_error: opts?.lastError ?? null,
       metadata: insertMetadata,
@@ -528,11 +535,14 @@ export async function touchAgentChannelConnection(
         agentChannelConnections.org_id,
         agentChannelConnections.agent_employee_id,
       ],
+      setWhere: opts?.fromWorker === undefined ? undefined : sql`
+        (${agentChannelConnections.metadata}->'runtime_capabilities' ? ${PERSONAL_PROGRAM_CAPABILITY}) IS NOT TRUE
+        OR ${agentChannelConnections.metadata}->>'worker_id' = ${opts.fromWorker}`,
       set: {
         runtime_kind: principal.runtime_kind,
         status: opts?.status ?? 'connected',
         protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
-        last_seen_at: now,
+        last_seen_at: sql`clock_timestamp()`,
         last_event_id: opts?.lastEventId ?? sql`${agentChannelConnections.last_event_id}`,
         last_error: opts?.lastError ?? null,
         metadata: mergedMetadata,
@@ -546,7 +556,7 @@ export async function touchAgentChannelConnection(
     // share a space with this employee. Error text stays in owner/admin reads.
     let subjectUserId = principal.employee_user_id ?? null;
     if (!subjectUserId) {
-      const [emp] = await db
+      const [emp] = await executor
         .select({ user_id: agentEmployees.user_id })
         .from(agentEmployees)
         .where(and(eq(agentEmployees.id, principal.employee_id), eq(agentEmployees.org_id, principal.org_id)))
@@ -621,7 +631,9 @@ export async function listPendingChannelEvents(params: {
   leaseMs?: number;
   adapterMode?: AgentChannelAdapterMode;
   onlyKind?: 'certification.challenge';
+  executor?: DbTransaction;
 }) {
+  const executor = params.executor ?? db;
   const limit = Math.min(Math.max(params.limit ?? 25, 1), 100);
   // A runtime-supplied name cannot impersonate a manual MCP lease.
   const requestedWorker = params.workerId.trim();
@@ -631,7 +643,7 @@ export async function listPendingChannelEvents(params: {
   let afterCreatedAt: Date | null = null;
 
   if (params.afterEventId) {
-    const [cursorEvent] = await db
+    const [cursorEvent] = await executor
       .select({ created_at: agentChannelEvents.created_at })
       .from(agentChannelEvents)
       .where(
@@ -655,7 +667,7 @@ export async function listPendingChannelEvents(params: {
   const stateFilter = params.adapterMode === 'autonomous_platform'
     ? sql`AND status IN ('pending', 'delivered')`
     : sql`AND status IN ('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')`;
-  const result = await db.execute(sql`
+  const result = await executor.execute(sql`
     WITH claimable AS (
       SELECT id
       FROM agent_channel_events
@@ -753,6 +765,7 @@ export async function renewAgentChannelEventLease(params: {
   claimToken: string;
   leaseMs?: number;
   signal?: 'running' | 'approval_pending';
+  executor?: DbTransaction;
 }) {
   const leaseMs = boundedLeaseMs(params.leaseMs);
   // Evaluate the monotonic transition on the locked row, including after a concurrent UPDATE.
@@ -760,10 +773,10 @@ export async function renewAgentChannelEventLease(params: {
         status = CASE WHEN status = 'approval_pending' THEN status ELSE ${params.signal} END,
         delivered_at = COALESCE(delivered_at, now()),
         acked_at = COALESCE(acked_at, now()),` : sql``;
-  const result = await db.execute(sql`
+  const result = await (params.executor ?? db).execute(sql`
     UPDATE agent_channel_events
-    SET lease_expires_at = now() + (${leaseMs} * interval '1 millisecond'),${progress}
-        updated_at = now()
+    SET lease_expires_at = clock_timestamp() + (${leaseMs} * interval '1 millisecond'),${progress}
+        updated_at = clock_timestamp()
     WHERE id = ${params.eventId}
       AND org_id = ${params.principal.org_id}
       AND agent_employee_id = ${params.principal.employee_id}
