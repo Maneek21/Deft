@@ -1430,3 +1430,46 @@ test('a refused reaction reports the deleted project and rolls back', async (t) 
   await page.getByRole('region', { name: 'Messages' }).getByText(error).waitFor({ timeout: 2000 });
   await react.waitFor();
 });
+
+test('a board drop outside the board or behind an open task makes no change', async (t) => {
+  for (const overPanel of [false, true]) {
+    const { page } = await open(t, { width: 960, at: overPanel ? AT_T4 : undefined });
+    const card = page.locator('[data-task-card="t4"]').first();
+    if (overPanel) await heading(page, 'Saddle stitch and trim').waitFor();
+    await card.hover();
+    const grip = await box(card.getByLabel('Drag to move task'));
+    await page.mouse.move(grip.x + 5, grip.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(grip.x + 20, grip.y + 20, { steps: 3 });
+    await page.mouse.move(790, overPanel ? grip.y : 12, { steps: 10 });
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+    assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
+  }
+});
+
+test('a board drop in the left gap ignores a column scrolled completely out of view', async (t) => {
+  const { page } = await open(t, { width: 820, tasks: [task(4, 'Trim', 'in_progress')] });
+  const target = column(page, 'in_progress');
+  const x = await target.evaluate((node: HTMLElement) => {
+    const board = node.parentElement!;
+    const edge = board.getBoundingClientRect().left;
+    const previous = board.querySelector('[data-column="todo"]')!.getBoundingClientRect();
+    board.scrollLeft += Math.ceil(previous.right - edge);
+    // Freeze only edge auto-scroll to keep the boundary exactly at the preceding column.
+    board.scrollBy = () => {};
+    return edge + 1;
+  });
+  const card = page.locator('[data-task-card="t4"]').first();
+  await card.hover();
+  const grip = await box(card.getByLabel('Drag to move task'));
+  await page.mouse.move(grip.x + 5, grip.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + 20, grip.y + 20, { steps: 3 });
+  await page.mouse.move(x, grip.y, { steps: 3 });
+  const hidden = await column(page, 'todo').evaluate((el: Element) => el.getBoundingClientRect().right <= el.parentElement!.getBoundingClientRect().left);
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  assert.equal(hidden, true);
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
+});
