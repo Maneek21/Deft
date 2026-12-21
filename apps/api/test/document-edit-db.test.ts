@@ -123,13 +123,13 @@ function elementById(doc: Y.Doc, id: string): Y.XmlElement | undefined {
     .find((child): child is Y.XmlElement => child instanceof Y.XmlElement && child.getAttribute('id') === id);
 }
 
-/** Types `text` at the end of the block `id` in `doc`, as a person's editor does. */
-function typeInto(doc: Y.Doc, id: string, text: string): void {
+/** Types `text` in the block `id` in `doc`, as a person's editor does. */
+function typeInto(doc: Y.Doc, id: string, text: string, at?: number): void {
   const element = elementById(doc, id);
   assert.ok(element, `block ${id} is in the editor`);
   const run = element.toArray().find((child): child is Y.XmlText => child instanceof Y.XmlText);
   assert.ok(run, `block ${id} holds text`);
-  doc.transact(() => run.insert(run.length, text));
+  doc.transact(() => run.insert(at ?? run.length, text));
 }
 
 async function revision(documentId: string): Promise<number> {
@@ -275,11 +275,11 @@ test('applyOpsToJson replaces, inserts after, appends and deletes by block id an
   assert.deepEqual((selected.json.content ?? []).map((node) => jsonToText({ type: 'doc', content: [node] })), ['Alpha two', 'Bravo']);
 });
 
-test('a direct edit keeps typing in both the edited block and another block of the same live document', { skip: !url && SKIP }, async (t) => {
+test('a direct edit keeps offline typing between two changes and in another live block', { skip: !url && SKIP }, async (t) => {
   const { people } = fx!;
   const doc = await fx!.insertDocument({
     driveId: fx!.workspaceDriveId, title: 'Live',
-    json: canonical(docOf(paragraph('blk-a', 'Alpha'), paragraph('blk-b', 'Bravo'), paragraph('blk-c', 'Charlie'))),
+    json: canonical(docOf(paragraph('blk-a', 'The call is on Thursday.'), paragraph('blk-b', 'Bravo'), paragraph('blk-c', 'Charlie'))),
   });
   const typist = await open(t, doc, people.member);
   const watcher = await open(t, doc, people.member2);
@@ -289,26 +289,51 @@ test('a direct edit keeps typing in both the edited block and another block of t
 
   // The person's typing is in flight (their editor is offline) while the edit lands.
   typist.offline();
-  typeInto(typist.ydoc, 'blk-a', '!');
+  typeInto(typist.ydoc, 'blk-a', ' with Ada', 'The call'.length);
   typeInto(typist.ydoc, 'blk-b', ' and more');
   const actionId = randomUUID();
-  const ops: DocumentEditOp[] = [{ op: 'replace', block_id: 'blk-a', markdown: 'New Alpha' }];
+  const ops: DocumentEditOp[] = [{ op: 'replace', block_id: 'blk-a', markdown: 'Our call is on Friday.' }];
   const result = await deftyEdit(doc, ops, { askerId: people.member2, actionId });
   assert.deepEqual(result.changedBlockIds, ['blk-a']);
 
-  await pollUntil(() => watcher.text().includes('New Alpha'), 'the edit reaches an open editor live');
+  await pollUntil(() => watcher.text().includes('Our call is on Friday.'), 'the edit reaches an open editor live');
   assert.ok(elementById(watcher.ydoc, 'blk-a') === edited, 'the edited paragraph is still in the editor');
   assert.equal(elementById(watcher.ydoc, 'blk-c'), untouched, 'a block the edit did not name is not rewritten');
 
   typist.online();
   await pollUntil(async () => (await liveBlocks(doc)).some((block) => block.text === 'Bravo and more'), 'the typing reaches the server');
-  await pollUntil(() => typist.text().includes('New Alpha!'), 'the typist gets the edit and keeps their typing');
+  assert.equal((await liveBlocks(doc))[0]!.text, 'Our call with Ada is on Friday.');
+  await pollUntil(() => typist.text().includes('Our call with Ada is on Friday.'), 'the typist gets the edit and keeps their typing');
   await pollUntil(() => watcher.text().includes('Bravo and more'), 'the watcher gets the typing');
 
   assert.deepEqual(await deftyEdit(doc, ops, { askerId: people.member2, actionId }), result);
   const blocks = await liveBlocks(doc);
-  assert.deepEqual(blocks.map((block) => [block.id, block.text]), [['blk-a', 'New Alpha!'], ['blk-b', 'Bravo and more'], ['blk-c', 'Charlie']]);
+  assert.deepEqual(blocks.map((block) => [block.id, block.text]), [['blk-a', 'Our call with Ada is on Friday.'], ['blk-b', 'Bravo and more'], ['blk-c', 'Charlie']]);
   assert.equal(typist.text(), watcher.text(), 'both editors converge');
+});
+
+test('undo keeps the live paragraph and offline typing between the words it restores', { skip: !url && SKIP }, async (t) => {
+  const { people } = fx!;
+  const doc = await fx!.insertDocument({
+    driveId: fx!.workspaceDriveId, title: 'Undo', json: canonical(docOf(paragraph('blk-a', 'The call is on Thursday.'))),
+  });
+  const actionId = randomUUID();
+  await deftyEdit(doc, [{ op: 'replace', block_id: 'blk-a', markdown: 'Our call is on Friday.' }], { actionId });
+  const typist = await open(t, doc, people.member);
+  const watcher = await open(t, doc, people.member2);
+  const paragraphBefore = elementById(watcher.ydoc, 'blk-a');
+  assert.ok(paragraphBefore);
+  typist.offline();
+  typeInto(typist.ydoc, 'blk-a', ' with Ada', 'Our call'.length);
+
+  const undone = await undoAgentEdit({ orgId: fx!.orgId, actionId, userId: people.member });
+  assert.deepEqual(undone.restoredBlockIds, ['blk-a']);
+  await pollUntil(() => watcher.text().includes('The call is on Thursday.'), 'the watcher sees the undo');
+  assert.ok(elementById(watcher.ydoc, 'blk-a') === paragraphBefore, 'undo keeps the original paragraph');
+  typist.online();
+  const expected = 'The call with Ada is on Thursday.';
+  await pollUntil(() => watcher.text().includes(expected) && typist.text().includes(expected), 'the editors agree after undo');
+  assert.equal((await liveBlocks(doc))[0]!.text, expected);
 });
 
 test('a direct edit creates one agent version credited to the asker and the agent, highlights the blocks and audits the action id', { skip: !url && SKIP }, async () => {
