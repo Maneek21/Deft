@@ -270,16 +270,16 @@ function collectRawTargets(
   if (directMessageId) out.threadMessageIds.add(directMessageId);
 
   if (toolName === 'send_message' || toolName === 'document_send') {
-    const spaceId = nonEmptyString(target?.space_id) ?? (target ? null : nonEmptyString(args.space_id));
-    const threadId = nonEmptyString(target?.thread_id) ?? (target ? null : nonEmptyString(args.thread_id));
-    const userId = nonEmptyString(target?.user_id) ?? (target ? null : nonEmptyString(args.user_id));
-    if (threadId) {
-      out.threadMessageIds.add(threadId);
-      if (spaceId) out.threadSpaceFallbacks.set(threadId, spaceId);
-    } else if (spaceId) {
-      out.spaceIds.add(spaceId);
+    // Collect every named place so multi-target payloads cannot slip past a
+    // blocked room, thread, or DM (send_message also refuses >1 place).
+    for (const source of target ? [target, args] : [args]) {
+      const spaceId = nonEmptyString(source.space_id);
+      const threadId = nonEmptyString(source.thread_id);
+      const userId = nonEmptyString(source.user_id);
+      if (spaceId) out.spaceIds.add(spaceId);
+      if (threadId) out.threadMessageIds.add(threadId);
+      if (userId) out.dmUserIds.add(userId);
     }
-    if (userId) out.dmUserIds.add(userId);
   } else if (toolName === 'message_post') {
     const spaceId = nonEmptyString(args.space_id);
     const parentId = nonEmptyString(args.parent_id);

@@ -322,8 +322,13 @@ test('2. Only the stopped thread/place is blocked; other threads stay free and e
   await db.execute(sql`UPDATE agent_channel_events SET status = 'completed', completed_at = now(), claim_token = NULL, claim_owner = NULL, claimed_at = NULL, lease_expires_at = NULL WHERE id = ${mayaEv.id}`);
   const topBlocked = await callMcp(mcpKey, 'send_message', { target: { space_id: room }, content: 'Top-level blocked with no open req' });
   assert.equal(topBlocked.status, 403, topBlocked.text);
-  const otherThreadFree = await callMcp(mcpKey, 'send_message', { target: { space_id: room, thread_id: unrelatedThreadMsg }, content: 'Other thread stays free' });
+  const otherThreadFree = await callMcp(mcpKey, 'send_message', { target: { thread_id: unrelatedThreadMsg }, content: 'Other thread stays free' });
   assert.equal(otherThreadFree.status, 200, otherThreadFree.text);
+  const [otherThreadRow] = await rowsOf<{ space_id: string; parent_id: string | null }>(sql`
+    SELECT space_id, parent_id FROM messages WHERE org_id = ${ws.orgId} AND content = 'Other thread stays free'
+  `);
+  assert.equal(otherThreadRow?.space_id, room, 'other-thread reply lands in the same room');
+  assert.equal(otherThreadRow?.parent_id, unrelatedThreadMsg, 'other-thread reply lands in the unrelated thread, not at room top');
 
   const mayaReplies = await rowsOf<{ content: string }>(sql`SELECT content FROM messages WHERE parent_id = ${mayaMsg}`);
   assert.ok(mayaReplies.some((r) => r.content === 'Answer for Maya after 3m'));

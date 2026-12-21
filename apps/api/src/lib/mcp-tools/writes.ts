@@ -1270,29 +1270,32 @@ export async function postingOnlyTargetRefusal(
   try { referenceCount = agentMentionWriteRefs(tool, args).length; } catch { referenceCount = 1; }
   if (referenceCount > 0) return `${tool}: references are not allowed for this employee`;
   const str = (value: unknown) => (typeof value === 'string' && value ? value : null);
-  const target = (args.target && typeof args.target === 'object' ? args.target : {}) as Record<string, unknown>;
   let spaceId: string | null;
   if (tool === 'message_post') {
     spaceId = str(args.space_id);
-  } else if (str(target.space_id) ?? (args.target ? null : str(args.space_id))) {
-    spaceId = str(target.space_id) ?? str(args.space_id);
-  } else if (str(target.thread_id) ?? (args.target ? null : str(args.thread_id))) {
-    const threadId = (str(target.thread_id) ?? str(args.thread_id))!;
-    const [parent] = await db
-      .select({ space_id: messages.space_id })
-      .from(messages)
-      .where(and(eq(messages.id, threadId), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false)))
-      .limit(1);
-    // A thread outside its channels is answered exactly like a missing one,
-    // so the answer names no room and says nothing about the message.
-    if (!parent || !(await employeeCanAccessSpace(ctx.employee_id, ctx.org_id, parent.space_id))) {
-      return `${tool}: thread_id not found`;
-    }
-    return null;
-  } else if (str(target.user_id) ?? (args.target ? null : str(args.user_id))) {
-    return `${tool}: direct messages are not accessible to this employee`;
   } else {
-    return null; // the tool's own argument check answers
+    const parsedTarget = parseSendMessageTarget(args);
+    if ('error' in parsedTarget) {
+      return parsedTarget.error === SEND_MESSAGE_SINGLE_TARGET_ERROR ? parsedTarget.error : null;
+    }
+    if ('space_id' in parsedTarget.target) {
+      spaceId = parsedTarget.target.space_id;
+    } else if ('thread_id' in parsedTarget.target) {
+      const threadId = parsedTarget.target.thread_id;
+      const [parent] = await db
+        .select({ space_id: messages.space_id })
+        .from(messages)
+        .where(and(eq(messages.id, threadId), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false)))
+        .limit(1);
+      // A thread outside its channels is answered exactly like a missing one,
+      // so the answer names no room and says nothing about the message.
+      if (!parent || !(await employeeCanAccessSpace(ctx.employee_id, ctx.org_id, parent.space_id))) {
+        return `${tool}: thread_id not found`;
+      }
+      return null;
+    } else {
+      return `${tool}: direct messages are not accessible to this employee`;
+    }
   }
   if (!spaceId) return null;
   if (!(await employeeCanAccessSpace(ctx.employee_id, ctx.org_id, spaceId))) {
@@ -1329,6 +1332,48 @@ export type SendMessageArgs = {
  * every trust level (employeeOwnChatMessageAutoExecutes); Defty and
  * unexpected arguments keep the trust gate, and a stopped employee is refused.
  */
+export const SEND_MESSAGE_SINGLE_TARGET_ERROR =
+  'send_message: name only one place (space_id, thread_id, or user_id)';
+
+function nonEmptyTargetId(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function parseSendMessageTarget(
+  args: Record<string, unknown>,
+): { target: SendMessageTarget } | { error: string } {
+  const rawTarget = args.target && typeof args.target === 'object' && !Array.isArray(args.target)
+    ? (args.target as Record<string, unknown>)
+    : null;
+  const topLevel: SendMessageTarget[] = [];
+  const topSpace = nonEmptyTargetId(args.space_id);
+  const topThread = nonEmptyTargetId(args.thread_id);
+  const topUser = nonEmptyTargetId(args.user_id);
+  if (topSpace) topLevel.push({ space_id: topSpace });
+  if (topThread) topLevel.push({ thread_id: topThread });
+  if (topUser) topLevel.push({ user_id: topUser });
+
+  if (rawTarget) {
+    const nested: SendMessageTarget[] = [];
+    const spaceId = nonEmptyTargetId(rawTarget.space_id);
+    const threadId = nonEmptyTargetId(rawTarget.thread_id);
+    const userId = nonEmptyTargetId(rawTarget.user_id);
+    if (spaceId) nested.push({ space_id: spaceId });
+    if (threadId) nested.push({ thread_id: threadId });
+    if (userId) nested.push({ user_id: userId });
+    if (nested.length > 1 || (nested.length >= 1 && topLevel.length > 0)) {
+      return { error: SEND_MESSAGE_SINGLE_TARGET_ERROR };
+    }
+    if (nested.length === 1) return { target: nested[0]! };
+    if (topLevel.length > 0) return { error: SEND_MESSAGE_SINGLE_TARGET_ERROR };
+    return { error: 'send_message: target must include space_id, thread_id, or user_id' };
+  }
+
+  if (topLevel.length > 1) return { error: SEND_MESSAGE_SINGLE_TARGET_ERROR };
+  if (topLevel.length === 1) return { target: topLevel[0]! };
+  return { error: 'send_message: target must include space_id, thread_id, or user_id' };
+}
+
 export async function sendMessage(
   args: SendMessageArgs,
   ctx: ToolContext,
@@ -1337,13 +1382,11 @@ export async function sendMessage(
   if (typeof args.content !== 'string' || !args.content.trim()) return errorResult('send_message requires content');
 
   const { content } = args;
-  const target = args.target
-    ?? (args.space_id ? { space_id: args.space_id } : null)
-    ?? (args.thread_id ? { thread_id: args.thread_id } : null)
-    ?? (args.user_id ? { user_id: args.user_id } : null);
-  if (!target) {
-    return errorResult('send_message: target must include space_id, thread_id, or user_id');
+  const parsedTarget = parseSendMessageTarget(args as Record<string, unknown>);
+  if ('error' in parsedTarget) {
+    return errorResult(parsedTarget.error);
   }
+  const target = parsedTarget.target;
   const postingOnlyRefusal = await postingOnlyTargetRefusal('send_message', args as Record<string, unknown>, ctx);
   if (postingOnlyRefusal) return errorResult(postingOnlyRefusal);
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
