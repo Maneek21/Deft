@@ -277,6 +277,36 @@ for (const guest of [false, true]) {
   });
 }
 
+test('a new agent for another program is created, not connected: nothing has signed in with its key yet', async (t) => {
+  const { document } = await mountCompiled(t, createAgentCompiled, {
+    'next/navigation': { useRouter: () => ({ push() {} }) },
+    '@/lib/agent-runtime-catalog': runtimeCatalog,
+    '@/lib/agent-bridge-setup': bridgeSetup,
+    '@/components/agent-bridge-setup': { AgentBridgeSetup: () => null },
+    '@/lib/agent-document-access': documentAccess,
+    '@/lib/agent-posting-only': postingOnly,
+    '@/components/agent-employee-access-form': { PostingChannelList: () => null },
+    '@/components/overlay-primitives': { AppDialog: ({ title, children }: { title: string; children: React.ReactNode }) => createElement('div', { role: 'dialog' }, createElement('h2', null, title), children) },
+    '@/components/person-avatar': { PersonAvatar: () => null },
+    '@/lib/api': { api: {
+      get: async () => Response.json([]),
+      put: async () => Response.json({ ok: true }),
+      post: async () => Response.json({
+        employee: { id: 'emp-new-2', name: 'Scout', slug: 'scout' }, api_key: 'deft_mcp_key',
+        canonical_mcp_url: 'https://workspace.example.test/api/mcp/v1', channel_endpoint_url: 'https://workspace.example.test/api/agent-channel/v1',
+      }),
+    } },
+  });
+  const press = async (name: RegExp) => {
+    const button = Array.from(document.querySelectorAll('button')).find((candidate) => name.test(candidate.textContent?.trim() ?? ''));
+    assert.ok(button && !button.disabled, String(name));
+    await act(async () => button.click());
+  };
+  await press(/^Custom Agent/);
+  await press(/^Create/);
+  assert.equal(document.querySelector('[role="dialog"] h2')?.textContent, 'Agent created');
+});
+
 test('Connect an agent defaults to claude_code, puts OpenClaw and Hermes under advanced, and sets new agents to Private preset on creation', async (t) => {
   const calls: Array<{ method: string; path: string; body?: unknown }> = [];
   const setups: Array<Record<string, unknown>> = [];

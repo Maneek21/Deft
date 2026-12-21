@@ -591,11 +591,11 @@ export default function TasksPage() {
         await loadTasks();
         const notices = Array.isArray(bulkData?.agent_dispatch_notices) ? bulkData.agent_dispatch_notices : [];
         if (notices.length > 0) {
-          const firstMessage = notices[0]?.message || 'Assignment saved, but queuing work for this agent failed.';
+          const firstMessage = notices[0]?.message || 'The agent was not told about this task. Try again.';
           toast({
             message: notices.length === 1
               ? firstMessage
-              : `${notices.length} tasks were assigned, but queuing agent work failed. ${firstMessage}`,
+              : `${notices.length} tasks were assigned. ${firstMessage}`,
             tone: 'error',
           });
         } else {

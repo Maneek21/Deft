@@ -673,7 +673,7 @@ export default function CreateAgentEmployeePage() {
       {/* MCP Success Modal */}
       {mcpModal && (
         <AppDialog
-          title={ownAgent ? `Start ${mcpModal.name}` : 'Agent Connected'}
+          title={ownAgent ? `Start ${mcpModal.name}` : 'Agent created'}
           width={448}
           // The token is shown once: a stray click outside or Escape never takes it away.
           onClose={() => {}}

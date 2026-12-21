@@ -83,6 +83,7 @@ import { createCoalescedRefresh, createSnapshotGuard, progressAfterRead, progres
 import { useProjectResolvedConfig, priorityFullLabel, type CanonicalPriority } from '@/hooks/use-project-resolved-config';
 import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import { deletedProjectText } from '@/lib/deleted-project';
+import { runtimeLabel } from '@/lib/agent-runtime-catalog';
 import { dueDateKey, formatDueDate } from '@/lib/due-date';
 import { StatusMark } from '@/components/status-mark';
 import { taskDue } from '@/lib/task-due';
@@ -265,8 +266,6 @@ type AgentEmployee = {
   avatar_url?: string | null;
   role?: string;
   runtime_kind?: string | null;
-  wake_mode?: string | null;
-  certification_status?: string | null;
   is_active: boolean;
   unhealthy?: boolean;
   unhealthy_reason?: string | null;
@@ -433,11 +432,6 @@ function DependencyList({ title, blocking = false, rows, onOpen, onRemove }: {
       </ul>
     </div>
   );
-}
-
-function formatAgentRuntimeKind(kind?: string | null): string {
-  if (!kind) return 'custom MCP';
-  return kind.replace(/_/g, ' ');
 }
 
 function formatRuntimeContact(value?: string | null): string {
@@ -2153,11 +2147,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                 <p className="text-[13px] font-semibold leading-5 text-[var(--on-surface)]">Agent handoff</p>
                 <p className="mt-0.5 text-[12px] leading-4 text-[var(--on-surface-variant)]">
                   {[
-                    formatAgentRuntimeKind(assignedAgent.runtime_kind),
-                    assignedAgent.wake_mode || 'manual',
-                    assignedAgent.certification_status || 'uncertified',
-                    `${assignedAgent.pending_action_count ?? 0} pending`,
-                  ].join(' · ')}
+                    runtimeLabel(assignedAgent.runtime_kind),
+                    assignedAgent.pending_action_count ? `${assignedAgent.pending_action_count} waiting for approval` : '',
+                  ].filter(Boolean).join(' · ')}
                 </p>
                 <p className="mt-0.5 text-[12px] leading-4" style={{ color: assignedAgent.unhealthy ? 'var(--danger)' : 'var(--on-surface-variant)' }}>
                   {assignedAgent.unhealthy

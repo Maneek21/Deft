@@ -383,6 +383,20 @@ test('a paused agent is an agent everywhere, and never among the ones to choose'
   assert.deepEqual(errors, []);
 });
 
+test('a task given to an agent says which program it is and what waits for approval, in plain words', async (t) => {
+  const agent = (number: number, more: object) => ({ id: `e${number}`, user_id: `u-bot${number}`, name: `Helper ${number}`, avatar_url: null, is_active: true, wake_mode: 'polling', certification_status: 'token_issued', ...more });
+  const given = (number: number, title: string, to: number) => ({ ...task(number, title, 'todo'), assignee_id: `u-bot${to}`, assignee_name: `Helper ${to}`, assignee_kind: 'agent' });
+  const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', tasks: [given(4, 'Saddle stitch and trim', 1), given(5, 'Order the paper', 2)], answers: {
+    'GET /api/agent-employees': [agent(1, { runtime_kind: 'claude_code', pending_action_count: 2 }), agent(2, { runtime_kind: 'custom_mcp', pending_action_count: 0 })],
+  } });
+  const panel = panelOf(page);
+  await panel.getByText('Claude Code · 2 waiting for approval', { exact: true }).waitFor();
+  await page.locator('[data-task-card="t5"]').click();
+  await heading(page, 'Order the paper').waitFor();
+  await panel.getByText('Custom MCP', { exact: true }).waitFor();
+  assert.doesNotMatch(await panel.innerText(), /token_issued|polling|pending/);
+});
+
 test('References says neither "none" nor a total before everything is read', async (t) => {
   const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4#references', failing: ['GET /api/tasks/t4/module-records'] });
   const panel = panelOf(page);
@@ -593,6 +607,20 @@ test('two rows of the table, one by a press and one by Space, get one change aft
   await letGo(page);
   await apply.waitFor({ state: 'detached' });
   assert.equal(await sent(page, 'PATCH', '/api/tasks/bulk'), 1);
+});
+
+test('several tasks given to an agent that hears of none of them: the notice says so in plain words', async (t) => {
+  const { page } = await open(t, { at: '/tasks?project=p1&view=table', answers: {
+    'GET /api/members': [{ id: 'u-scout', name: 'Scout', avatar_url: null, kind: 'agent' }],
+    'PATCH /api/tasks/bulk': { success: true, agent_dispatch_notices: [{ task_id: 't4', message: 'Scout was not told about this task.' }, { task_id: 't3', message: 'Scout was not told about this task.' }] },
+  } });
+  await page.getByRole('row', { name: /Saddle stitch and trim/ }).waitFor();
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  for (const title of ['Saddle stitch and trim', 'Print run on Press 2']) await page.getByRole('checkbox', { name: `Select ${title}` }).locator('xpath=..').click();
+  await page.getByRole('region', { name: 'Selected tasks' }).getByRole('button', { name: 'Assignee' }).click();
+  await page.getByRole('menuitem', { name: /Scout/ }).click();
+  await page.getByRole('button', { name: 'Apply change' }).click();
+  await page.getByText('2 tasks were assigned. Scout was not told about this task.', { exact: true }).waitFor();
 });
 
 /** Writes a comment on FEST-4 that the server does not take, and checks that its words stay and the button is free. */
