@@ -734,9 +734,7 @@ function DescriptionEditor({ value, readOnly, onChange, onBlur }: { value: strin
   });
 
   useEffect(() => {
-    if (!editor) return;
-    if (editor.isEditable === readOnly) editor.setEditable(!readOnly, false);
-    editor.view.dom.setAttribute('aria-readonly', String(readOnly));
+    if (editor && editor.isEditable === readOnly) editor.setEditable(!readOnly, false);
   }, [editor, readOnly]);
 
   useEffect(() => {

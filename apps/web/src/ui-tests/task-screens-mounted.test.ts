@@ -1482,6 +1482,7 @@ test('description refused on a deleted project stays available without an automa
   await typeAtEnd(page, ' Unsent.');
   await panelOf(page).getByText(error).waitFor();
   await page.waitForFunction(() => document.querySelector('[aria-label="Task description"]')?.getAttribute('aria-readonly') === 'true');
+  assert.equal(await descriptionOf(page).getAttribute('contenteditable'), 'false');
   await page.evaluate(() => { (window as any).__deftTestData.tasks[0].project_deleted = true; });
   await panelOf(page).getByRole('button', { name: 'Close task' }).click();
   assert.equal(await page.getByText(/Open the task again to finish/).count(), 0);
