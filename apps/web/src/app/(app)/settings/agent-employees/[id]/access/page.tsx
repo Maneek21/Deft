@@ -1,8 +1,8 @@
 /**
  * Agent access settings:
- * - "Who can use this agent": Private / Team / Workspace sharing preset with
- *   dry-run diff preview before saving.
- * - "What this employee can do": everything its trust level allows, or
+ * - "Who can use this agent": Private, Team or Workspace, with what will
+ *   change shown before it is saved.
+ * - "What this agent can do": everything its trust level allows, or
  *   "Post messages only" into the channels ticked here.
  * Owners and admins change these settings; everyone else sees them read-only.
  * The API checks every save again.
@@ -18,7 +18,7 @@ import { accessModeOf, accessSaveBody, fetchChannelChoices, type AccessMode, typ
 import {
   AccessPresetSection,
   buildAccessPresetRequest,
-  hasLegacyBroadAccess,
+  sharingNeverChosen,
   type AccessPresetTransitionPreview,
   type AgentAccessPreset,
   type AgentAccessProfile,
@@ -156,10 +156,6 @@ export default function EmployeeAccessPage() {
     : undefined;
   const visibleIds = useMemo(() => new Set(channels.map((channel) => channel.id)), [channels]);
   const hiddenListedCount = canEdit ? [...selected].filter((id) => !visibleIds.has(id)).length : 0;
-  const legacyFlags = useMemo(
-    () => hasLegacyBroadAccess(employee?.access_profile, employee?.heartbeat_overrides),
-    [employee?.access_profile, employee?.heartbeat_overrides],
-  );
 
   const toggle = (id: string) => setSelected((current) => {
     const next = new Set(current);
@@ -210,7 +206,7 @@ export default function EmployeeAccessPage() {
       const res = await api.put(`/api/agent-employees/${employeeId}/access-preset`, payload);
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        throw new Error(body.error ?? 'Could not preview access preset changes.');
+        throw new Error(body.error ?? 'Could not show what will change.');
       }
       const body = (await res.json()) as { dry_run: true; preview: AccessPresetTransitionPreview };
       setPresetPreview(body.preview);
@@ -235,7 +231,7 @@ export default function EmployeeAccessPage() {
       const res = await api.put(`/api/agent-employees/${employeeId}/access-preset`, payload);
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        throw new Error(body.error ?? 'Could not save sharing preset.');
+        throw new Error(body.error ?? 'Could not save who can use this agent.');
       }
       const body = (await res.json()) as {
         ok: true;
@@ -254,7 +250,7 @@ export default function EmployeeAccessPage() {
         };
         return {
           ...current,
-          access_profile: body.access_profile,
+          access_profile: { ...current.access_profile, ...body.access_profile },
           heartbeat_overrides: nextOverrides,
         };
       });
@@ -302,6 +298,9 @@ export default function EmployeeAccessPage() {
             <span className="min-w-0 break-words">Agent access</span>
           </h1>
           {employee && <p className="text-sm text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">{employee.name}</p>}
+          {employee?.access_profile?.owner_name && (
+            <p className="mt-0.5 text-xs text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">Owner: {employee.access_profile.owner_name}</p>
+          )}
         </div>
         {err && (
           <div className="mb-3 flex items-start gap-2 rounded-lg p-3 text-sm" style={ERROR_BOX}>
@@ -324,7 +323,7 @@ export default function EmployeeAccessPage() {
               canManage={canManage}
               readOnlyNote={presetReadOnlyNote}
               accessProfile={employee.access_profile ?? null}
-              legacyDefaultWorkspace={legacyFlags.legacyDefaultWorkspace}
+              neverChosen={sharingNeverChosen(employee.access_profile, employee.heartbeat_overrides)}
               preset={preset}
               selectedTeamIds={selectedTeamIds}
               selectedUserIds={selectedUserIds}
