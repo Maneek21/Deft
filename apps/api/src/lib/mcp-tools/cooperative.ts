@@ -31,6 +31,7 @@ import { createHash } from 'node:crypto';
 import { and, desc, eq, inArray, isNull, notInArray, or, sql } from 'drizzle-orm';
 import { actionPlanRoomsReadableSql } from '../plan-room-access.js';
 import { db } from '../db.js';
+import { taskBasisValues } from '../task-proposal-basis.js';
 import { currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
 import { currentPendingTaskAssignmentActionSql } from '../task-assignment-revision.js';
 import { documentTextParamsForViewer } from '../document-draft-params.js';
@@ -523,6 +524,7 @@ export async function requestHumanApproval(
     .insert(agentActions)
     .values({
       ...(frozenWikiTarget ? frozenWikiTarget.values : {}),
+      ...await taskBasisValues(db, normalized.action, normalized.params, ctx.org_id),
       org_id: ctx.org_id,
       user_id: emp.created_by,
       agent_employee_id: ctx.employee_id,

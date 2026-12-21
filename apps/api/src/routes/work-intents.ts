@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { and, desc, eq, getTableColumns, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { taskBasisValues } from '../lib/task-proposal-basis.js';
 import { captureEvidenceAvailableSql } from '../lib/capture-evidence.js';
 import { agentActions, agentEmployees, messageObservations, messages, spaces, users, workIntents } from '@deft/db/schema';
 import { getApprovalTier } from '../lib/agent-approval.js';
@@ -595,7 +596,7 @@ workIntentRoutes.post('/:id/retry', async (c) => {
         action: row.proposed_action,
         message_id: row.source_message_id,
         params,
-        ...(frozenWikiTarget ? { before_state: frozenWikiTarget } : {}),
+        ...(frozenWikiTarget ? { before_state: frozenWikiTarget } : await taskBasisValues(tx, row.proposed_action, params, user.org_id)),
         approval_tier: getApprovalTier(row.proposed_action),
         approval_status: 'pending',
         source: 'defty_capture',
