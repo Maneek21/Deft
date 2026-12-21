@@ -1421,7 +1421,9 @@ function refusalOf(result: { status: string; code?: string; message?: string }):
     case 'NOTHING_TO_APPLY': return new DocumentRefusal(409, 'NOTHING_TO_APPLY', NOTHING_TO_APPLY_MESSAGE);
     case 'BUSY': return new DocumentWriteRefused('BUSY');
     case 'NOT_REQUESTER': return notRequester();
-    case 'FORBIDDEN': return new DocumentRefusal(403, 'FORBIDDEN', 'You can no longer act on this suggestion');
+    case 'EMPLOYEE_MISSING':
+    case 'INVALID_STATE': return new DocumentRefusal(409, result.code, result.message ?? 'This edit cannot be applied right now');
+    case 'FORBIDDEN': return new DocumentRefusal(403, result.code, result.message ?? 'You can no longer act on this suggestion');
     case 'FEATURE_DISABLED': return notFound();
     case 'EXECUTE_FAILED': return new DocumentRefusal(409, 'SUGGESTION_NOT_APPLIED', 'This suggestion could not be applied, so it was closed. Ask again for a new one.');
     default: return resolving();
