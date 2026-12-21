@@ -1302,7 +1302,7 @@ agentChannelRoutes.post('/reply', async (c) => {
         ? 'cancelled'
         : 'completed';
     const lifecyclePatch = buildAgentChannelLifecyclePatch(event, signal, new Date(), null);
-    let settledEvent = event;
+    let settledEvent: typeof agentChannelEvents.$inferSelect = event;
     if (Object.keys(lifecyclePatch).length > 0) {
       const [settled] = await db
         .update(agentChannelEvents)
@@ -2356,7 +2356,7 @@ agentChannelRoutes.post('/reply', async (c) => {
     replyFailed ? text : null,
   );
   const outcomeAt = new Date();
-  let settledEvent = event;
+  let settledEvent: typeof agentChannelEvents.$inferSelect = event;
   if (Object.keys(lifecyclePatch).length > 0) {
     const [settled] = await db
       .update(agentChannelEvents)
