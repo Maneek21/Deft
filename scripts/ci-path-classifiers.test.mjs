@@ -3,10 +3,17 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 // Checks that the path classifiers in ci.yml and security.yml stay in step.
-// Run by CI's Type Check job.
+// Run by the core part of Type Check.
 
 const read = (name) =>
   readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+
+const ciJobs = read('ci.yml').split(/\n(?=  [\w-]+:\n)/);
+function ciJob(id) {
+  const job = ciJobs.find((block) => block.startsWith(`  ${id}:\n`));
+  assert.ok(job, `missing CI job ${id}`);
+  return job;
+}
 
 // The `run: |` body of the step with this id: the lines after `run: |` that are
 // indented at least as deep as the body (empty lines included).
@@ -44,14 +51,54 @@ test('every evidence-head rule is the same, and never matches a fork', () => {
 });
 
 test('Type Check fails, rather than skips, for an evidence head', () => {
-  const ci = read('ci.yml');
-  const job = ci.slice(ci.indexOf('\n  typecheck:\n'), ci.indexOf('\n  pdf-viewer:\n'));
+  const job = ciJob('typecheck');
   const steps = job.slice(job.indexOf('\n    steps:\n'));
   const first = steps.slice(0, steps.indexOf('\n      - ', 12));
   assert.match(first, /- name: Refuse evidence pull requests/);
   assert.ok(first.includes(`if: \${{ ${EVIDENCE_HEAD} }}`));
   assert.match(first, /exit 1/);
   assert.doesNotMatch(first, /actions\/checkout/);
-  const jobIf = job.slice(job.indexOf('\n    if: >-\n'), job.indexOf('\n    steps:\n'));
-  assert.ok(jobIf.includes(`(${EVIDENCE_HEAD} ||`), 'Type Check must run for an evidence head');
+  assert.match(job, /^    if: always\(\)$/m);
+});
+
+test('Type Check requires every part to succeed, even when a prerequisite skips them', () => {
+  const gate = ciJob('typecheck');
+  assert.match(gate, /^    name: Type Check$/m);
+  assert.match(gate, /^    needs: \[changes, typecheck-core, typecheck-ui, typecheck-web\]$/m);
+  assert.match(gate, /run: \|\n          set -e\n/);
+  for (const id of ['changes', 'typecheck-core', 'typecheck-ui', 'typecheck-web']) {
+    assert.ok(gate.includes(`test "\${{ needs.${id}.result }}" = success`), id);
+  }
+});
+
+test('docs-only parts succeed without a checkout and keep expensive downstream jobs off', () => {
+  for (const id of ['typecheck-core', 'typecheck-ui', 'typecheck-web']) {
+    const [header, docs, ...work] = ciJob(id).split('\n      - ');
+    assert.match(header, /^    needs: \[release-scope, check-app-boundary, changes\]$/m);
+    assert.doesNotMatch(header, /^    if:/m);
+    assert.match(docs, /if: needs\.changes\.outputs\.docs_only == 'true'/);
+    assert.match(docs, /run: echo /);
+    assert.ok(work.length > 0);
+    for (const step of work) assert.match(step, /^if: needs\.changes\.outputs\.docs_only != 'true'\n/);
+  }
+  assert.ok(ciJob('typecheck').includes('docs_only: ${{ needs.changes.outputs.docs_only }}'));
+  for (const id of ['build', 'versioned-upgrade', 'hermes-release-gate']) {
+    assert.ok(ciJob(id).includes("needs.typecheck.outputs.docs_only != 'true'"), id);
+  }
+  const smoke = ciJob('docker-build');
+  assert.match(smoke, /^    name: Production Image \+ Browser Smoke$/m);
+  assert.match(smoke, /^    needs: \[release-scope, check-app-boundary, changes\]$/m);
+  assert.match(smoke, /^    if: needs\.changes\.outputs\.docs_only != 'true'$/m);
+});
+
+test('Test API covers the full shard range and the conditional Sheets-off run', () => {
+  const shard = ciJob('test-shard');
+  const indices = JSON.parse(shard.match(/^        shard: (\[.*\])$/m)[1]);
+  assert.deepEqual(indices, Array.from({ length: indices.length }, (_, i) => i + 1));
+  const selector = '${{ matrix.shard }}/' + indices.length;
+  assert.ok(shard.includes(`name: Test API (shard ${selector})`));
+  assert.ok(shard.includes(`DEFT_API_TEST_SHARD: ${selector}\n`));
+  const gate = ciJob('test');
+  assert.match(gate, /^    name: Test API$/m);
+  assert.match(gate, /^    needs: \[test-shard, test-sheets-off, changes\]$/m);
 });

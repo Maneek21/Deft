@@ -95,7 +95,7 @@ pnpm build
 
 If a broad command cannot run in your environment, say so in the pull request and include the focused evidence you did collect.
 
-In CI the API tests run as four parallel shards that start alongside Type Check; the `Test API` check passes only when all four pass. A failure in one shard can come from a test that relied on rows left by another file, so run the failing file on its own as well. CodeQL findings reviewed as false positives are pinned to the code on the flagged path in `.github/codeql-reviewed-false-positives.json`; see [CodeQL reviewed findings](docs/security/codeql-reviewed-findings.md) before changing that file.
+In CI the API tests run as eight parallel shards that start alongside Type Check; the `Test API` check passes only when all eight pass. A failure in one shard can come from a test that relied on rows left by another file, so run the failing file on its own as well. CodeQL findings reviewed as false positives are pinned to the code on the flagged path in `.github/codeql-reviewed-false-positives.json`; see [CodeQL reviewed findings](docs/security/codeql-reviewed-findings.md) before changing that file.
 
 ### Two TypeScript compilers
 
