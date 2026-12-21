@@ -336,6 +336,29 @@ test('the window tells Deft when the program is missing, signed out and ready ag
   assert.equal(await window.done, 0);
 });
 
+test('a server with the older status format refuses the new field just once and work resumes', async (t) => {
+  const { deft, fetchImpl } = workspace();
+  let rejected = 0;
+  let accepted = 0;
+  let state: ProgramState = 'signed-out';
+  const window = open(t, home(t), async (input, init) => {
+    if (String(input).endsWith('/status')) {
+      if ('program_state' in JSON.parse(String(init!.body))) {
+        rejected++;
+        return Response.json({ error: 'Unknown field', code: 'VALIDATION_ERROR' }, { status: 400 });
+      }
+      accepted++;
+    }
+    return fetchImpl(input, init);
+  }, { checkProgram: async () => state });
+  await until('older server accepts status', () => accepted > 0);
+  state = 'ready';
+  await until('ready and polling', () => accepted > 1 && deft.seen.some(call => call.path === '/events'));
+  assert.equal(rejected, 1);
+  window.stop();
+  assert.equal(await window.done, 0);
+});
+
 test('when Deft stops the agent the window explains, waits and resumes', async (t) => {
   const { deft, fetchImpl } = workspace();
   deft.state = 'unhealthy';
