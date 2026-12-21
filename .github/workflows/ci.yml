@@ -21,9 +21,8 @@ jobs:
   # job satisfies a required check: Type Check, a required check, runs one step
   # that fails at once with no checkout, so the pull request stays red and
   # blocked (also after GitHub retargets it to master). Every other job is
-  # skipped. Jobs that only run after a skipped or failed job are skipped by
-  # GitHub on their own; jobs that use `!cancelled()` or `always()` repeat the
-  # check. The head branch is part of the event, so a later push cannot change it.
+  # skipped, either directly or through its prerequisites. The head branch is
+  # part of the event, so a later push cannot change it.
   check-app-boundary:
     name: Check App Boundary
     if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'evidence/') || endsWith(github.head_ref, '-evidence'))) }}
@@ -190,77 +189,228 @@ jobs:
           echo "pdf_viewer=$pdf" >> "$GITHUB_OUTPUT"
           echo "sheets_off=$sheets" >> "$GITHUB_OUTPUT"
 
-  typecheck:
-    name: Type Check
+  # The required check below rejects any skipped part. For docs-only pull
+  # requests each part succeeds without checking out or installing anything.
+  # A failed or skipped prerequisite skips all three parts and fails Type Check.
+  # Keep the App Kit tests here: their pretest builds dist/core.js for the
+  # installed app contracts.
+  typecheck-core:
+    name: Types and app contracts
     runs-on: ubuntu-24.04
     needs: [release-scope, check-app-boundary, changes]
-    # Forward a failed prerequisite into this existing required check instead
-    # of leaving all protected downstream checks merely skipped. A docs-only
-    # pull request skips this job (a skipped job satisfies the required check)
-    # and with it every job that needs it: Build, Versioned Upgrade, the
-    # production image smoke and the Hermes gate. If the classifier failed,
-    # docs_only is empty, so this job still runs and fails on the next step.
-    # A failed cheap prerequisite (boundary check, release scope) is forwarded
-    # here even for a docs-only pull request.
-    # An evidence head (see the note at the top) runs only the first step,
-    # which fails, so this required check is red instead of skipped.
-    if: >-
-      ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'evidence/') || endsWith(github.head_ref, '-evidence'))) ||
-        needs.changes.outputs.docs_only != 'true' ||
-        needs.release-scope.result != 'success' ||
-        needs.check-app-boundary.result != 'success') }}
     steps:
-      - name: Refuse evidence pull requests
-        # No checkout: fail at once. Later steps, and every job that needs
-        # Type Check, are skipped after this failure.
-        if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'evidence/') || endsWith(github.head_ref, '-evidence'))) }}
-        run: |
-          echo "::error title=Evidence pull request::Evidence pull requests are never merged"
-          echo "Evidence pull requests are never merged"
-          exit 1
-      - name: Require cheap CI gates
-        if: needs.release-scope.result != 'success' || needs.check-app-boundary.result != 'success' || needs.changes.result != 'success'
-        run: exit 1
-      - uses: actions/checkout@v7
+      - name: No code changed
+        if: needs.changes.outputs.docs_only == 'true'
+        run: echo "Docs-only pull request"
+      - if: needs.changes.outputs.docs_only != 'true'
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0 # release tag + origin/master are the add-only baseline
-      - uses: pnpm/action-setup@v6.1.1
+      - if: needs.changes.outputs.docs_only != 'true'
+        uses: pnpm/action-setup@v6.1.1
         with:
           version: 11.10.0
-      - uses: actions/setup-node@v7
+      - if: needs.changes.outputs.docs_only != 'true'
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Test add-only gate rejection and acceptance fixtures
+      - if: needs.changes.outputs.docs_only != 'true'
+        run: pnpm install --frozen-lockfile
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test add-only gate rejection and acceptance fixtures
         run: pnpm --filter @deft/db exec tsx --test scripts/add-only-upgrades.test.ts
-      - name: Require additive upgrades since the release on origin/master
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Require additive upgrades since the release on origin/master
         run: pnpm --filter @deft/db check:add-only-upgrades
-      - name: Check public documentation and tutorial manifest
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Check public documentation and tutorial manifest
         run: pnpm docs:check
-      - name: Verify bundled module provenance
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Verify bundled module provenance
         run: pnpm module:verify
-      - name: Test App Kit authoring contracts
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test App Kit authoring contracts
         run: pnpm --filter @deft/app-kit test
-      - name: Test shared authority and resource contracts
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test shared authority and resource contracts
         run: pnpm --filter @deft/shared test
-      - name: Test document schema conversions
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test document schema conversions
         run: pnpm --filter @deft/doc-schema test
-      - name: Test spreadsheet schema and formula engine
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test spreadsheet schema and formula engine
         run: pnpm --filter @deft/sheet-schema test
-      - name: Verify release publishing contract
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Verify release publishing contract
         run: pnpm test:release-workflow
-      - name: Verify the CI and Security path classifiers stay in step
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Verify the CI and Security path classifiers stay in step
         run: node --test scripts/ci-path-classifiers.test.mjs
-      - name: Verify container process supervision
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Verify container process supervision
         run: node --test scripts/docker-entrypoint.test.mjs
-      - name: Verify public URL and page policy injection
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Verify public URL and page policy injection
         run: pnpm test:public-env
-      - name: Verify deterministic Hermes integration bundle
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Verify deterministic Hermes integration bundle
         run: pnpm test:hermes-integration-bundle
-      - name: Lint web
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Install locked Chromium
+        run: pnpm exec playwright install --with-deps chromium
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test installed app session and review contracts
+        run: >-
+          pnpm --filter @deft/web exec tsx --test
+          src/lib/app-experience-*.test.ts
+          src/lib/app-request-error.test.ts
+          src/lib/app-experience-error-presentation.test.tsx
+          src/lib/app-experience-record-expand.test.tsx
+          src/lib/app-management-clarity.test.tsx
+          src/lib/app-owner-connection.test.ts
+          src/lib/app-email-connect-journey-mounted.test.ts
+          src/lib/apps-page-mounted.test.ts
+          src/components/apps/experience-settings-clarity.test.mjs
+          src/components/apps/experience-settings-presentation.test.tsx
+          src/components/apps/integrations/source-task-presentation.test.mjs
+          src/components/apps/integrations/reviewed-destination.test.mjs
+          src/lib/app-experience-consent-presentation.test.mjs
+          src/components/apps/integrations/source-nomination.test.ts
+          src/lib/app-experience-bootstrap-browser.test.mjs
+          src/lib/link-token-browser.test.mjs
+          src/lib/link-token-next-browser.test.mjs
+          src/lib/app-connection-reattachment.test.ts
+          src/lib/app-runtime-setup.test.ts
+          src/components/apps/runtime-app-setup-selection.test.mjs
+          src/lib/private-state-adoption.test.ts
+          src/lib/action-batch-review.test.ts
+          src/lib/app-navigation.test.ts
+          src/lib/setup-link-mounted.test.ts
+          src/lib/two-step-enrolment-mounted.test.ts
+          src/lib/invite-two-step-mounted.test.ts
+          src/lib/members-admin-actions-mounted.test.ts
+          src/lib/members-buy-seats-mounted.test.ts
+          src/lib/ai-key-check-mounted.test.ts
+          src/lib/members-remove-personal-drive-mounted.test.ts
+          src/lib/chat-documents-mounted.test.ts
+          src/lib/thread-slash-commands-mounted.test.ts
+          src/lib/drive-page-mounted.test.ts
+          src/lib/drive-file-page-mounted.test.ts
+          src/lib/drive-upload-queue-mounted.test.ts
+          src/lib/settings-drives-mounted.test.ts
+          src/lib/document-page-mounted.test.ts
+          src/lib/document-agent-highlights-mounted.test.ts
+          src/lib/document-suggestion-preview-mounted.test.ts
+          src/lib/docs-ui-polish2-mounted.test.ts
+          src/lib/space-chat-header-hostile-mounted.test.ts
+          src/lib/chat-header-narrow-pane-mounted.test.ts
+          src/lib/chat-levels-blind-mounted.test.ts
+          src/lib/docs-ui-polish3-mounted.test.ts
+          src/lib/inbox-chat-names-mounted.test.ts
+          src/lib/inbox-mention-places-mounted.test.ts
+          src/lib/document-comments-mounted.test.ts
+          src/lib/access-request-decision-mounted.test.ts
+          src/lib/access-request-closed-refresh-mounted.test.ts
+          src/lib/pending-comment-preview-mounted.test.ts
+          src/lib/comment-mention-placement-mounted.test.ts
+          src/lib/mention-reach.test.ts
+          src/lib/controls-mounted.test.ts
+          src/lib/command-palette-more-messages-mounted.test.ts
+          src/lib/command-palette-hostile-mounted.test.ts
+          src/lib/suggestion-review-mounted.test.ts
+          src/lib/dashboard-attention-chips-mounted.test.ts
+          src/lib/task-rules-read-only-mounted.test.ts
+          src/lib/meeting-notes-drive-mounted.test.ts
+          src/lib/calendar-day-view-mounted.test.ts
+          src/lib/error-telemetry-mounted.test.ts
+          src/lib/report-problem-mounted.test.ts
+          src/lib/report-problem-reopen-mounted.test.ts
+          src/lib/chat-kept-drafts-mounted.test.ts
+          src/lib/space-member-count-mounted.test.ts
+          src/lib/space-member-count-blind-mounted.test.ts
+          src/lib/signup-install-ping-mounted.test.ts
+          src/lib/welcome-first-message-mounted.test.ts
+          src/components/native-mention-markdown-fallback-mounted.test.ts
+          src/lib/calendar-event-readonly-mounted.test.ts
+          src/lib/two-step-recovery-mounted.test.ts
+          src/lib/agent-management-mounted.test.ts
+          src/lib/task-references.test.ts
+          src/components/task-reference-item.test.tsx
+          src/lib/p6-guest-limits-mounted.test.ts
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test that signup and setup pages request nothing from a third party
+        # Its own step: it starts next dev in apps/web, like
+        # link-token-next-browser above, and two dev servers cannot share
+        # the .next/dev lock at the same time.
+        run: pnpm --filter @deft/web exec tsx --test src/lib/no-outside-requests-next-browser.test.mjs
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test bounded resource observation claim deadlines
+        run: pnpm --filter @deft/api exec tsx --test src/lib/app-resource-sync-claim-budget.test.ts
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test that the suggestion preview places new blocks as applying does
+        run: pnpm --filter @deft/api exec tsx --test src/lib/proposal-order-equivalence.test.ts
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Type check API
+        run: pnpm --filter @deft/api typecheck
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Type check Web
+        run: pnpm --filter @deft/web typecheck
+
+  typecheck-ui:
+    name: Shared UI
+    runs-on: ubuntu-24.04
+    needs: [release-scope, check-app-boundary, changes]
+    steps:
+      - name: No code changed
+        if: needs.changes.outputs.docs_only == 'true'
+        run: echo "Docs-only pull request"
+      - if: needs.changes.outputs.docs_only != 'true'
+        uses: actions/checkout@v7
+      - if: needs.changes.outputs.docs_only != 'true'
+        uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.10.0
+      - if: needs.changes.outputs.docs_only != 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - if: needs.changes.outputs.docs_only != 'true'
+        run: pnpm install --frozen-lockfile
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Install locked Chromium
+        run: pnpm exec playwright install --with-deps chromium
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test the shared look
+        run: pnpm --filter @deft/web exec tsx --test "src/ui-tests/**/*.test.{ts,tsx}"
+
+  typecheck-web:
+    name: Web lint and interactions
+    runs-on: ubuntu-24.04
+    needs: [release-scope, check-app-boundary, changes]
+    steps:
+      - name: No code changed
+        if: needs.changes.outputs.docs_only == 'true'
+        run: echo "Docs-only pull request"
+      - if: needs.changes.outputs.docs_only != 'true'
+        uses: actions/checkout@v7
+      - if: needs.changes.outputs.docs_only != 'true'
+        uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.10.0
+      - if: needs.changes.outputs.docs_only != 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - if: needs.changes.outputs.docs_only != 'true'
+        run: pnpm install --frozen-lockfile
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Lint web
         run: pnpm --filter @deft/web lint
-      - name: Test focused web contracts
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test focused web contracts
         run: >-
           pnpm --filter @deft/web exec tsx --test
           src/lib/huddle-state.test.ts
@@ -308,7 +458,6 @@ jobs:
           src/lib/native-create-intent.test.ts
           src/lib/time.test.ts
           src/lib/calendar-event-form.test.ts
-          src/lib/app-experience-connection-action.test.ts
           src/lib/app-connection-reconnect.test.ts
           src/lib/wiki-detail-loader.test.tsx
           'src/app/(app)/settings/api-access/service-api-access-intro.test.tsx'
@@ -422,7 +571,8 @@ jobs:
           src/lib/sanitize.test.ts
           src/lib/sign-in-response.test.ts
           src/lib/two-step-message.test.ts
-      - name: Test web interactions with in-memory fixtures
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test web interactions with in-memory fixtures
         run: >-
           node --test
           apps/web/test/channel-rename.test.mjs
@@ -430,129 +580,73 @@ jobs:
           apps/web/test/clip-card-failure.test.mjs
           apps/web/test/settings-state.test.mjs
           apps/web/test/web-destinations.test.mjs
-      - name: Install locked browser for mounted App contracts
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Install locked Chromium
         run: pnpm exec playwright install --with-deps chromium
-      - name: Test the shared look
-        run: pnpm --filter @deft/web exec tsx --test "src/ui-tests/**/*.test.{ts,tsx}"
-      - name: Test public space preview reads
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test public space preview reads
         run: node --test apps/web/test/public-space-preview-mounted.test.mjs
-      - name: Test thread composer Send hit target
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test thread composer Send hit target
         run: node --test apps/web/test/thread-composer-layout-mounted.test.mjs
-      - name: Test Browser notifications card layout
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test Browser notifications card layout
         run: node --test apps/web/test/notification-card-layout-mounted.test.mjs
-      - name: Test in-app notification pop-ups
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test in-app notification pop-ups
         run: node --test apps/web/test/notification-toasts-mounted.test.mjs
-      - name: Test the AI employee access page layout
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test the AI employee access page layout
         run: node --test apps/web/test/agent-access-page-mounted.test.mjs
-      - name: Test thread pictures, the private-channel lock and huddle controls
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test thread pictures, the private-channel lock and huddle controls
         run: node --test apps/web/test/chat-polish-mounted.test.mjs apps/web/test/chat-polish-hostile-mounted.test.mjs apps/web/test/chat-polish-hostile-r2-mounted.test.mjs apps/web/test/chat-thread-pictures-hostile-mounted.test.mjs
-      - name: Test a voice message is sent and played with its recorded length
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test a voice message is sent and played with its recorded length
         run: node --test apps/web/test/clip-recorder-mounted.test.mjs apps/web/test/clip-card-playback-mounted.test.mjs
-      - name: Test a message refused for length keeps the draft
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test a message refused for length keeps the draft
         run: node --test apps/web/test/chat-message-limit-mounted.test.mjs apps/web/test/chat-message-limit-hostile-mounted.test.mjs apps/web/test/chat-message-limit-hostile-r2-mounted.test.mjs apps/web/test/chat-message-limit-hostile-r3-mounted.test.mjs
-      - name: Test a chat change that was not saved says so
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test a chat change that was not saved says so
         run: node --test apps/web/test/chat-write-failures-mounted.test.mjs
-      - name: Test in-app links that open a thread
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test in-app links that open a thread
         run: node --test apps/web/test/chat-thread-deeplink-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r2-mounted.test.mjs apps/web/test/chat-thread-deeplink-r2-mounted.test.mjs apps/web/test/chat-thread-deeplink-real-panel-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r3-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r4-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r4-race-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r5-mounted.test.mjs
-      - name: Test the channel member count while it loads
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test the channel member count while it loads
         run: node --test apps/web/test/chat-member-count-mounted.test.mjs apps/web/test/chat-member-count-hostile-mounted.test.mjs
-      - name: Test Copy branch name on the task page
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test Copy branch name on the task page
         run: pnpm --filter @deft/web exec tsx --test src/components/copy-branch-name-button.test.ts src/lib/task-copy-branch-name-mounted.test.ts src/lib/task-copy-branch-name-blind-mounted.test.ts
-      - name: Test 164 S2 web shell speed contracts
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test 164 S2 web shell speed contracts
         run: pnpm --filter @deft/web exec tsx --test src/lib/web-shell-164-s2-mounted.test.ts
-      - name: Test Inbox approval links across pages
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Test Inbox approval links across pages
         run: pnpm --filter @deft/web exec tsx --test src/lib/inbox-linked-approval-mounted.test.ts
-      - name: Test installed app session and review contracts
-        run: >-
-          pnpm --filter @deft/web exec tsx --test
-          src/lib/app-experience-*.test.ts
-          src/lib/app-request-error.test.ts
-          src/lib/app-experience-error-presentation.test.tsx
-          src/lib/app-experience-record-expand.test.tsx
-          src/lib/app-management-clarity.test.tsx
-          src/lib/app-owner-connection.test.ts
-          src/lib/app-email-connect-journey-mounted.test.ts
-          src/lib/apps-page-mounted.test.ts
-          src/components/apps/experience-settings-clarity.test.mjs
-          src/components/apps/experience-settings-presentation.test.tsx
-          src/components/apps/integrations/source-task-presentation.test.mjs
-          src/components/apps/integrations/reviewed-destination.test.mjs
-          src/lib/app-experience-consent-presentation.test.mjs
-          src/components/apps/integrations/source-nomination.test.ts
-          src/lib/app-experience-bootstrap-browser.test.mjs
-          src/lib/link-token-browser.test.mjs
-          src/lib/link-token-next-browser.test.mjs
-          src/lib/app-connection-reattachment.test.ts
-          src/lib/app-runtime-setup.test.ts
-          src/components/apps/runtime-app-setup-selection.test.mjs
-          src/lib/private-state-adoption.test.ts
-          src/lib/action-batch-review.test.ts
-          src/lib/app-navigation.test.ts
-          src/lib/setup-link-mounted.test.ts
-          src/lib/two-step-enrolment-mounted.test.ts
-          src/lib/invite-two-step-mounted.test.ts
-          src/lib/members-admin-actions-mounted.test.ts
-          src/lib/members-buy-seats-mounted.test.ts
-          src/lib/ai-key-check-mounted.test.ts
-          src/lib/members-remove-personal-drive-mounted.test.ts
-          src/lib/chat-documents-mounted.test.ts
-          src/lib/thread-slash-commands-mounted.test.ts
-          src/lib/drive-page-mounted.test.ts
-          src/lib/drive-file-page-mounted.test.ts
-          src/lib/drive-upload-queue-mounted.test.ts
-          src/lib/settings-drives-mounted.test.ts
-          src/lib/document-page-mounted.test.ts
-          src/lib/document-agent-highlights-mounted.test.ts
-          src/lib/document-suggestion-preview-mounted.test.ts
-          src/lib/docs-ui-polish2-mounted.test.ts
-          src/lib/space-chat-header-hostile-mounted.test.ts
-          src/lib/chat-header-narrow-pane-mounted.test.ts
-          src/lib/chat-levels-blind-mounted.test.ts
-          src/lib/docs-ui-polish3-mounted.test.ts
-          src/lib/inbox-chat-names-mounted.test.ts
-          src/lib/inbox-mention-places-mounted.test.ts
-          src/lib/document-comments-mounted.test.ts
-          src/lib/access-request-decision-mounted.test.ts
-          src/lib/access-request-closed-refresh-mounted.test.ts
-          src/lib/pending-comment-preview-mounted.test.ts
-          src/lib/comment-mention-placement-mounted.test.ts
-          src/lib/mention-reach.test.ts
-          src/lib/controls-mounted.test.ts
-          src/lib/command-palette-more-messages-mounted.test.ts
-          src/lib/command-palette-hostile-mounted.test.ts
-          src/lib/suggestion-review-mounted.test.ts
-          src/lib/dashboard-attention-chips-mounted.test.ts
-          src/lib/task-rules-read-only-mounted.test.ts
-          src/lib/meeting-notes-drive-mounted.test.ts
-          src/lib/calendar-day-view-mounted.test.ts
-          src/lib/error-telemetry-mounted.test.ts
-          src/lib/report-problem-mounted.test.ts
-          src/lib/report-problem-reopen-mounted.test.ts
-          src/lib/chat-kept-drafts-mounted.test.ts
-          src/lib/space-member-count-mounted.test.ts
-          src/lib/space-member-count-blind-mounted.test.ts
-          src/lib/signup-install-ping-mounted.test.ts
-          src/lib/welcome-first-message-mounted.test.ts
-          src/components/native-mention-markdown-fallback-mounted.test.ts
-          src/lib/calendar-event-readonly-mounted.test.ts
-          src/lib/two-step-recovery-mounted.test.ts
-          src/lib/agent-management-mounted.test.ts
-          src/lib/task-references.test.ts
-          src/components/task-reference-item.test.tsx
-          src/lib/p6-guest-limits-mounted.test.ts
-      - name: Test that signup and setup pages request nothing from a third party
-        # Its own step: it starts next dev in apps/web, like
-        # link-token-next-browser above, and two dev servers cannot share
-        # the .next/dev lock at the same time.
-        run: pnpm --filter @deft/web exec tsx --test src/lib/no-outside-requests-next-browser.test.mjs
-      - name: Test bounded resource observation claim deadlines
-        run: pnpm --filter @deft/api exec tsx --test src/lib/app-resource-sync-claim-budget.test.ts
-      - name: Test that the suggestion preview places new blocks as applying does
-        run: pnpm --filter @deft/api exec tsx --test src/lib/proposal-order-equivalence.test.ts
-      - name: Type check API
-        run: pnpm --filter @deft/api typecheck
-      - name: Type check Web
-        run: pnpm --filter @deft/web typecheck
+
+  typecheck:
+    name: Type Check
+    runs-on: ubuntu-24.04
+    needs: [changes, typecheck-core, typecheck-ui, typecheck-web]
+    if: always()
+    outputs:
+      docs_only: ${{ needs.changes.outputs.docs_only }}
+    steps:
+      - name: Refuse evidence pull requests
+        if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'evidence/') || endsWith(github.head_ref, '-evidence'))) }}
+        run: |
+          echo "::error title=Evidence pull request::Evidence pull requests are never merged"
+          echo "Evidence pull requests are never merged"
+          exit 1
+      - name: Require every Type Check part
+        run: |
+          set -e
+          test "${{ needs.changes.result }}" = success
+          test "${{ needs.typecheck-core.result }}" = success
+          test "${{ needs.typecheck-ui.result }}" = success
+          test "${{ needs.typecheck-web.result }}" = success
 
   pdf-viewer:
     # The PDF viewer (apps/web/scripts/pdf-viewer, src/lib/pdf-viewer): the generator's build
@@ -857,7 +951,7 @@ jobs:
     name: Hermes Employee Release Gate
     runs-on: ubuntu-latest
     needs: [release-scope, typecheck]
-    if: needs.release-scope.outputs.release_scope == 'hermes-certified'
+    if: needs.release-scope.outputs.release_scope == 'hermes-certified' && needs.typecheck.outputs.docs_only != 'true'
     services:
       postgres:
         image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
@@ -941,6 +1035,7 @@ jobs:
       always() && !cancelled() &&
       needs.release-scope.result == 'success' &&
       needs.typecheck.result == 'success' &&
+      needs.typecheck.outputs.docs_only != 'true' &&
       needs.test.result == 'success' &&
       (needs.release-scope.outputs.release_scope == 'core' || needs.hermes-release-gate.result == 'success')
     steps:
@@ -964,6 +1059,7 @@ jobs:
     name: Versioned Upgrade
     runs-on: ubuntu-latest
     needs: typecheck
+    if: needs.typecheck.outputs.docs_only != 'true'
     services:
       postgres:
         image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
@@ -1391,7 +1487,9 @@ jobs:
     # This job exercises the full image build on every PR so the same class of
     # rot can't sneak back in.
     runs-on: ubuntu-24.04
-    needs: typecheck
+    # Build from a fresh checkout as soon as the cheap gates pass.
+    needs: [release-scope, check-app-boundary, changes]
+    if: needs.changes.outputs.docs_only != 'true'
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6.1.1
