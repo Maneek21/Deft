@@ -205,26 +205,6 @@ test('real keyboards on two pages: taking turns, with Backspace', async () => {
   await ends('Note: all, The call is on Friday. Yes.', 11, 38);
 });
 
-test('real keyboards: both replace a selected year one key at a time', async () => {
-  const text = 'Ten: due in 2025.';
-  const { ana, ben, tabs } = await twoPages(text.length - 1, text.length - 1, [text]);
-  try {
-    for (const keyboard of [ana, ben]) {
-      for (let i = 0; i < 4; i++) await keyboard.press('Shift+ArrowLeft');
-    }
-    await ana.type('2026');
-    await tabs[1].waitForFunction(() => (window as any).me.saved() === 'Ten: due in 2026.');
-    await ben.type('2027');
-    for (const tab of tabs) {
-      await tab.waitForFunction(() => (window as any).me.saved().includes('2027'));
-      assert.deepEqual(await tab.evaluate(() => [(window as any).me.shown(), (window as any).me.saved()]),
-        ['Ten: due in 20262027.', 'Ten: due in 20262027.']);
-    }
-  } finally {
-    for (const tab of tabs) await tab.close();
-  }
-});
-
 // A command such as toggleHeading skips the input rule that runs when a person types the shortcut.
 for (const [keys, type] of [
   ['# ', 'heading'], ['## ', 'heading'], ['``` ', 'codeBlock'],

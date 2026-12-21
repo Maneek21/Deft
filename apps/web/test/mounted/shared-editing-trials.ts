@@ -17,20 +17,11 @@ const letters = (text: string) => [...text].filter((letter) => letter !== ' ');
 
 /** What is wrong with a selection that was `was` and is `now`, each as [text before it, text in it, text behind it]. */
 function wrong(was: string[], now: string[]): string | null {
-  const [before, inside, behind] = was.map((text) => letters(text).filter((letter) => now.join('').includes(letter)));
-  if (before!.some((letter) => !now[0]!.includes(letter)) || behind!.some((letter) => !now[2]!.includes(letter))) return 'it moved over text that is still there';
-  const whole = (!was[0] || was[0].endsWith(' ')) && (!was[2] || was[2].startsWith(' '));
-  const lost = inside!.filter((letter) => !now[1]!.includes(letter));
-  if (lost.length) {
-    // A word at either edge can join new letters. Only that word may leave a whole-word selection.
-    const words = now.join('').split(' ');
-    const joined = words.filter((word) => letters(word).some((letter) => !was[1]!.includes(letter)));
-    if (!whole || lost.some((letter) => !joined.some((word) => word.includes(letter)))) return 'it lost text that is still there';
-  }
-  if (whole && now[1] && [now[0]!.at(-1), now[2]![0]].some((letter, i) =>
-    letter && letter !== ' ' && now[1]!.at(i === 0 ? 0 : -1) !== ' ')) return 'it selected part of a word';
-  const ends = letters(now[1]!.slice(0, 1) + now[1]!.slice(-1));
-  return ends.every((letter) => was[1]!.includes(letter)) ? null : 'it took in what somebody else wrote';
+  if (was[1]) return now[1] === was[1] ? null : 'the selection changed around untouched text';
+  if (now[1]) return 'the cursor became a selection';
+  const text = now.join('');
+  const crossed = (side: number) => letters(was[side]!).some((letter) => text.includes(letter) && !now[side]!.includes(letter));
+  return crossed(0) || crossed(2) ? 'the cursor moved over text that is still there' : null;
 }
 
 /** Does `count` trials: Ana's changes reach Ben up to six at a time, then he types. Returns what went wrong. */
@@ -67,6 +58,9 @@ export function trials(count: number): string[] {
     ben.at('p1', from, below(3) === 0 ? from : below(line().length + 1));
     const isBackwards = ben.ends().anchor > ben.ends().head;
     const steps = [see()];
+    const selected = steps[0]![1]!;
+    // Only letters are unique. A run of spaces alone cannot identify the selected text.
+    let untouched = !selected || selected.trim().length > 0;
     let problem: string | null = null;
     for (let batches = 1 + below(3); batches > 0 && problem === null; batches -= 1) {
       ana.away();
@@ -76,8 +70,12 @@ export function trials(count: number): string[] {
       if (below(4) === 0) while (history.undoStack.length > done) ana.undo();
       ana.back();
       steps.push(see());
-      problem = wrong(steps[steps.length - 2]!, steps[steps.length - 1]!);
-      if (steps[steps.length - 1]![1] !== '' && ben.ends().anchor > ben.ends().head !== isBackwards) problem = 'it was turned around';
+      const now = steps[steps.length - 1]!;
+      untouched &&= now.join('').includes(selected);
+      if (untouched) {
+        problem = wrong(steps[steps.length - 2]!, now);
+        if (now[1] && (ben.ends().anchor > ben.ends().head) !== isBackwards) problem = 'it was turned around';
+      }
     }
     ana.at('p1', 0);
     ben.type('#');

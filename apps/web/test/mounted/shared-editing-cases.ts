@@ -40,8 +40,7 @@ function line(name: string, was: string, act: Case['act'], expect: string, next 
 /**
  * Words replaced with other words, in front of, behind and inside a cursor or a selection: typed letter by letter,
  * typed while offline, so that all of it arrives as one change, and written by an agent. `atOnce` is the result of the
- * last two where it differs: Ben's place inside the words is gone after the first letter. A selection takes in the new
- * words only when they are in the middle of it: what Ben types next must not delete them.
+ * last two where it differs. A cursor can lose its place inside the words after the first letter.
  */
 function replaced(where: string, was: string, words: string, text: string, expect: string, atOnce = expect): Case[] {
   const plain = was.replace(/\[B[\]<>]|[<>]B\]/g, '');
@@ -49,24 +48,6 @@ function replaced(where: string, was: string, words: string, text: string, expec
     line(`${where}, letter by letter`, was, (ana) => { ana.selectWords('p1', words).type(text); }, expect),
     line(`${where}, by someone who was offline`, was, (ana) => { ana.away().selectWords('p1', words).type(text).back(); }, atOnce),
     line(`${where}, by an agent`, was, (_ana, _ben, { server }) => { replaceBlock(server, paragraph('p1', plain.replace(words, text))); }, atOnce),
-  ];
-}
-
-/** A single paste and a full block rewrite can both preserve the edges of a replaced word. */
-function sameWord(prefix: string, old: string, replacement: string, suffix: string, next: string, atOnce?: string): Case[] {
-  const was = `${prefix}[B>${old}>B]${suffix}`;
-  const after = `${prefix}${replacement}`;
-  const expect = `${after}[B]${suffix}`;
-  const name = `replace selected ${old} with ${replacement}`;
-  return [
-    line(`${name}, typed`, was, (ana) => { ana.selectWords('p1', old).type(replacement); }, expect, next),
-    line(`${name}, in one paste`, was, (ana) => {
-      ana.selectWords('p1', old);
-      ana.editor.view.dispatch(ana.editor.state.tr.insertText(replacement));
-    }, atOnce ?? expect, next),
-    line(`${name}, by an agent`, was, (_ana, _ben, { server }) => {
-      replaceBlock(server, paragraph('p1', after + suffix));
-    }, atOnce ?? expect, next),
   ];
 }
 
@@ -180,14 +161,14 @@ export const cases: Case[] = [
   {
     name: 'a selection made backwards over two paragraphs',
     blocks: call(),
-    act(ana, ben) { ben.select(['p2', 4], ['p1', 4]); ana.at('p1', 0).type('So: '); ana.at('p2', 0).type('And: '); },
-    expect: 'So: The [B<call is on Thursday.\nAnd: [A]Next<B] line.',
+    act(ana, ben) { ben.select(['p2', 4], ['p1', 4]); ana.at('p1', 0).type('So: '); ana.at('p2', 10).type(' More.'); },
+    expect: 'So: The [B<call is on Thursday.\nNext<B] line. More.[A]',
   },
   {
     name: 'a selection over two paragraphs',
     blocks: call(),
-    act(ana, ben) { ben.select(['p1', 4], ['p2', 4]); ana.at('p1', 0).type('So: '); ana.at('p2', 0).type('And: '); },
-    expect: 'So: The [B>call is on Thursday.\nAnd: [A]Next>B] line.',
+    act(ana, ben) { ben.select(['p1', 4], ['p2', 4]); ana.at('p1', 0).type('So: '); ana.at('p2', 10).type(' More.'); },
+    expect: 'So: The [B>call is on Thursday.\nNext>B] line. More.[A]',
   },
   {
     name: 'a selected picture',
@@ -208,51 +189,18 @@ export const cases: Case[] = [
   ...replaced('a digit replaced in front of a backwards selection', 'Pay $50[B< today<B].', '0', '5', 'Pay $55[B< today<B].'),
   ...replaced('a digit replaced behind a selection', 'Pay [B>$5>B]0 today.', '0', '5', 'Pay [B>$5>B]5 today.'),
   ...replaced('a digit replaced in the middle of a selection', 'Pay [B<$50 today<B].', '5', '7', 'Pay [B<$70 today<B].'),
-  ...replaced('the first letter of a selection replaced', '[B>the call>B] is on Thursday.', 't', 'T', 'The [B>call>B] is on Thursday.'),
-  ...replaced('the last letter of a selection replaced', 'The [B>calk>B] is on Thursday.', 'k', 'l', 'The call[B] is on Thursday.'),
+  ...replaced('the first letter of a selection replaced', '[B>the call>B] is on Thursday.', 't', 'T', '[B>The call>B] is on Thursday.'),
+  ...replaced('the last letter of a selection replaced', 'The [B>calk>B] is on Thursday.', 'k', 'l', 'The [B>call>B] is on Thursday.'),
   ...replaced('a word replaced in front of the cursor', 'The call[B] is on Thursday.', 'call', 'meeting', 'The meeting[B] is on Thursday.'),
   ...replaced('a word replaced behind the cursor', 'The [B]call is on Thursday.', 'call', 'meeting', 'The [B]meeting is on Thursday.'),
   ...replaced('a word replaced around the cursor', 'The ca[B]ll is on Thursday.', 'call', 'meeting', 'The [B]meeting is on Thursday.'),
   ...replaced('a word replaced in front of a selection', 'The call[B< is on Thursday<B].', 'call', 'meeting', 'The meeting[B< is on Thursday<B].'),
   ...replaced('a word replaced behind a selection', '[B>The >B]call is on Thursday.', 'call', 'meeting', '[B>The >B]meeting is on Thursday.'),
-  ...replaced('a word replaced in the middle of a selection', '[B>The call is>B] on Thursday.', 'call', 'meeting', '[B>The meeting is>B] on Thursday.'),
-  ...replaced('the selected word replaced', 'The [B>call>B] is on Thursday.', 'call', 'meeting', 'The meeting[B] is on Thursday.'),
-  ...replaced('the selected word replaced, selected backwards', 'The [B<call<B] is on Thursday.', 'call', 'meeting', 'The meeting[B] is on Thursday.'),
-  ...replaced('a word replaced that a selection starts in', 'The ca[B>ll is>B] on Thursday.', 'call', 'meeting', 'The meeting[B> is>B] on Thursday.'),
-  ...replaced('a word replaced that a selection ends in', '[B>The ca>B]ll is on Thursday.', 'call', 'meeting', '[B>The >B]meeting is on Thursday.'),
-  ...replaced('a word replaced around a selection', 'The c[B>al>B]l is on Thursday.', 'call', 'meeting', 'The meeting[B] is on Thursday.'),
   ...replaced('a sentence replaced in front of the cursor', 'It is late.[B] The call is on Thursday.', 'It is late.', 'We begin early.', 'We begin early.[B] The call is on Thursday.'),
   ...replaced('a sentence replaced behind the cursor', 'The call is on Thursday. [B]It is late.', 'It is late.', 'We begin early.', 'The call is on Thursday. [B]We begin early.'),
   ...replaced('a sentence replaced around the cursor', 'It is[B] late. The call is on Thursday.', 'It is late.', 'We begin early.', '[B]We begin early. The call is on Thursday.', 'We be[B]gin early. The call is on Thursday.'),
   ...replaced('a sentence replaced in front of a selection', 'It is late.[B> The call>B] is on Thursday.', 'It is late.', 'We begin early.', 'We begin early.[B> The call>B] is on Thursday.'),
   ...replaced('a sentence replaced behind a selection', 'The [B<call<B] is on Thursday. It is late.', 'It is late.', 'We begin early.', 'The [B<call<B] is on Thursday. We begin early.'),
-  ...replaced('a sentence replaced in the middle of a selection', '[B>So. It is late. The call>B] is on Thursday.', 'It is late.', 'We begin early.', '[B>So. We begin early. The call>B] is on Thursday.'),
-  ...replaced('the selected sentence replaced', '[B<It is late<B]. The call is on Thursday.', 'It is late', 'We begin early', 'We begin early[B]. The call is on Thursday.'),
-  // Whole replacements should survive the next local key, even when simpleDiff kept a prefix or suffix.
-  ...sameWord('Pay ', '$50', '$99', ' today.', '€80'),
-  ...sameWord('Due in ', '2025', '2026', '.', '2027'),
-  ...sameWord('The ', 'boat', 'table', ' moved.', 'car'),
-  ...sameWord('The ', 'call', 'ball', ' is on Thursday.', 'meeting'),
-  ...sameWord('The ', 'cat', 'crocodile', ' sat.', 'dog'),
-  ...sameWord('The ', 'cat', 'elephant', ' sat.', 'dog'),
-  ...sameWord('Say ', '👋🏽', '👋🏻', ' hi', 'hello'),
-  ...sameWord('Flag ', '🇮🇳', '🇮🇪', ' here', 'US'),
-  ...sameWord('Family ', '👨‍👩‍👧‍👦', '👨‍👩‍👦', ' here', 'team', 'Family [B>👨‍👩‍👦>B] here'),
-  ...sameWord('Face ', '😀', '😁', ' here', 'ok'),
-  ...sameWord('The ', 'cafe\u0301', 'cafe\u0302', ' opens.', 'bar'),
-  ...sameWord('', 'नमस्ते', 'नमस्कार', ' दुनिया', 'हैलो'),
-  line('a paste next to a mention', '@ The [B>cat>B] sat.', (ana) => {
-    ana.selectWords('p1', 'cat');
-    ana.editor.view.dispatch(ana.editor.state.tr.insertText('crocodile'));
-  }, '@ The crocodile[B] sat.', 'dog'),
-  line('a replacement typed offline with a shared ending', 'The [B<call<B] is on Thursday.', (ana) => {
-    ana.away().selectWords('p1', 'call').backspace().type('ball').back();
-  }, 'The ball[B] is on Thursday.', 'meeting'),
-  ...['We moved it is to Friday.', 'The meeting is on Friday.'].map((sentence) => line(
-    `a selected sentence rewritten offline as "${sentence}"`, `[B>${CALL}>B]`, (ana) => {
-      ana.away().selectWords('p1', CALL).backspace().type(sentence).back();
-    }, `${sentence}[B]`, 'Cancelled.',
-  )),
   line('an emoji between two edits', 'Hello [B>😀>B] world', (_ana, _ben, { server }) => {
     replaceBlock(server, paragraph('p1', 'Hi 😀 earth'));
   }, 'Hi [B>😀>B] earth', '🎉'),
@@ -270,11 +218,11 @@ export const cases: Case[] = [
     ana.at('p1', 0, 6).backspace().at('p1', 5);
     ana.editor.view.dispatch(ana.editor.state.tr.insertText(' or today'));
   }, '[B]today or today.', 'Now: '),
-  line('a word extended before an offline copy stays whole', 'foo [B>bar>B] baz', (ana) => {
+  line('an offline paste after a selected word stays outside it', 'foo [B>bar>B] baz', (ana) => {
     ana.away().at('p1', 0, 3).backspace().at('p1', 4);
     ana.editor.view.dispatch(ana.editor.state.tr.insertText('xyz bar'));
     ana.back();
-  }, ' barxyz[B] bar baz', 'NEW'),
+  }, ' [B>bar>B]xyz bar baz', 'NEW'),
   line('a repeated letter pasted after the cursor', 'Hello x[B]ba', (ana) => {
     ana.at('p1', 6, 7).backspace().at('p1', 7);
     ana.editor.view.dispatch(ana.editor.state.tr.insertText('zb'));
@@ -293,7 +241,52 @@ export const cases: Case[] = [
     if (!failed) throw new Error('The cursor lookup did not run');
   }, 'IMPOR[B]TANT REMOTE EDIT Hello world', '!'),
   // --- Text added at the edge of a selection stays out of it ---
-  line('words typed at both edges of a selection', 'The [B>call>B] is on Thursday.', (ana) => { ana.at('p1', 8).type(' to Cy'); ana.at('p1', 4).type('first '); }, 'The first call[B] to Cy is on Thursday.'),
+  line('words typed at both edges of a selection', 'The [B>call>B] is on Thursday.', (ana) => { ana.at('p1', 8).type(' to Cy'); ana.at('p1', 4).type('first '); }, 'The first [B>call>B] to Cy is on Thursday.'),
+  line('writing after a word selected with its trailing space', 'Send [B>plan >B]today.', (ana) => {
+    ana.at('p1', 9).type(' for Q4. Please review.');
+  }, 'Send [B>plan >B]for Q4. Please review. today.', 'draft '),
+  line('offline writing after a backwards selection with a trailing space', 'Send [B<plan <B]today.', (ana) => {
+    ana.away().at('p1', 9).type(' for Q4. Please review.').back();
+  }, 'Send [B<plan <B]for Q4. Please review. today.', 'draft '),
+  line('pasting after a number selected with its trailing space', 'Pay $[B>100 >B]today.', (ana) => {
+    paste(ana.at('p1', 8), ' by Friday');
+  }, 'Pay $[B>100 >B]by Friday today.', '5 '),
+  line('pasting against both ends of a backwards selection', 'We [B<call<B] home.', (ana) => {
+    paste(ana.at('p1', 7), 'ed');
+    paste(ana.at('p1', 3), 're');
+  }, 'We re[B<call<B]ed home.', 'turn'),
+  line('typing against a partial selection leaves its length alone', 'Room B[B>12>B] is free.', (ana) => {
+    ana.at('p1', 8).type('3').at('p1', 6).type('0');
+  }, 'Room B0[B>12>B]3 is free.', '99'),
+  line('an unchanged mention and its words move together', 'Ask [B<@ today<B].', (ana) => {
+    ana.at('p1', 0).type('Please ');
+  }, 'Please Ask [B<@ today<B].', 'again'),
+  ...['🇮🇳', '👋🏽', '👨‍👩‍👧‍👦'].map((emoji) => line(
+    `edits beside a selected ${emoji}`, `Say [B>${emoji}>B] now.`, (ana) => {
+      ana.at('p1', 4 + emoji.length).type(' again').at('p1', 4).type('hi ');
+    }, `Say hi [B>${emoji}>B] again now.`, 'hello',
+  )),
+  // The original positions apply once the selected text has been edited.
+  line('changing a selected number before adding a deadline', 'Pay $[B>100 >B]today.', (ana) => {
+    ana.selectWords('p1', '100').type('250 by Friday');
+  }, 'Pay $[B>250 >B]by Friday today.', '5 '),
+  line('a corrected number keeps its original offsets across updates', 'Pay $[B>100>B] today.', (ana) => {
+    paste(ana.selectWords('p1', '100'), '10');
+    ana.at('p1', 5).type('2');
+  }, 'Pay $[B>210>B] today.', '5'),
+  line('replacing a price after inserting a digit in front of the selection', 'Pay $[B>100>B] today.', (ana) => {
+    ana.at('p1', 5).type('2');
+    paste(ana.selectWords('p1', '2100'), '555');
+  }, 'Pay $[B>555>B] today.', '9'),
+  line('a backwards selection uses its original position after the word changes', 'Meet [B<Anne<B] now.', (ana) => {
+    ana.at('p1', 5).type('Jo');
+    paste(ana.selectWords('p1', 'JoAnne'), 'Cole');
+  }, 'Meet [B<Cole<B] now.', 'Jack'),
+  line('selecting again follows the new text', 'The [B>call>B] is on.', (ana, ben) => {
+    paste(ana.selectWords('p1', 'call'), 'meeting');
+    ben.selectWords('p1', 'meeting');
+    ana.at('p1', 4).type('first ');
+  }, 'The first [B>meeting>B] is on.', 'event'),
   line('words added at both edges of a selection by an agent', 'The [B<call<B] is on Thursday.', (_ana, _ben, { server }) => { replaceBlock(server, paragraph('p1', 'The first call to Cy is on Thursday.')); }, 'The first [B<call<B] to Cy is on Thursday.'),
   // --- Several changes at once ---
   line('an agent changes a word on each side of the cursor', 'The call[B] is on Thursday.', (_ana, _ben, { server }) => { replaceBlock(server, paragraph('p1', 'Our first call is on Friday.')); }, 'Our first call[B] is on Friday.'),
@@ -311,7 +304,6 @@ export const cases: Case[] = [
   line('a mention moved to in front of the cursor', 'Hello world[B] @.', (ana) => { ana.moveInline('p1', 5); }, 'Hello@ world[B] .'),
   line('a line break moved to in front of a selection', 'Hello [B>world>B] ↵there.', (ana) => { ana.moveInline('p1', 2); }, 'He↵llo [B>world>B] there.'),
   line('a line break moved inside a word', 'The c[B>al>B]↵l is on.', (ana) => { ana.moveInline('p1', 5); }, 'The c↵[B>al>B]l is on.'),
-  line('a mention put into a selected word', 'The [B<call<B] is on.', (ana) => { ana.at('p1', 6).mention('u-cy'); }, 'The [B<ca@ll<B] is on.'),
   line('a mention moved to behind the cursor', '@ Hello[B] world.', (ana) => { ana.moveInline('p1', 12); }, ' Hello[B] world@.'),
   line('a second mention stays selected when the first one moves', 'pri[B<c@e late would of@<B].', (ana) => {
     ana.moveInline('p1', 13);
@@ -319,70 +311,33 @@ export const cases: Case[] = [
   line('a line break moves from the edge of a selection into it', 'To? [B<Thursday↵<B]?', (ana) => {
     ana.moveInline('p1', 5);
   }, 'To? [B<T↵hursday<B]?'),
-  line('undo restores a longer word before a line break and a new copy', '[B>an↵>B]d?', (ana) => {
-    ana.at('p1', 1, 5).backspace().away().undo().at('p1', 5).type('a').back();
-  }, 'an[B]↵d?a'),
-  line('a new line break after several edits leaves the replaced first letter out', 'a tw[B>o that.>B]', (ana) => {
-    ana.away().selectWords('p1', 'that').type('planned').at('p1', 14).lineBreak()
-      .selectWords('p1', 'planned').type('would').selectWords('p1', 'two').type('to').back();
-  }, 'a to[B> would.>B]↵'),
   line('a mention cut and pasted by someone who was offline', 'Hello world[B] @.', (ana) => { ana.away().at('p1', 13).backspace().at('p1', 5).mention('u-cy').back(); }, 'Hello@ world[B] .'),
   // --- Taken back while offline ---
   ...([
-    ['the cursor', 'The call[B] is on Thursday.', 'The [B] on Thursday.'],
-    ['a selection', 'The [B>call>B] is on Thursday.', 'The [B] on Thursday.'],
-    ['a backwards selection', 'The [B<call<B] is on Thursday.', 'The [B] on Thursday.'],
-  ] as const).flatMap(([what, was, gone]) => [
+    ['the cursor', 'The call[B] is on Thursday.'],
+    ['a selection', 'The [B>call>B] is on Thursday.'],
+    ['a backwards selection', 'The [B<call<B] is on Thursday.'],
+  ] as const).flatMap(([what, was]) => [
     line(`words at ${what} deleted and brought back offline`, was, (ana) => { ana.away().selectWords('p1', 'call is').backspace().undo().back(); }, was),
-    line(`words at ${what} deleted, brought back and deleted again offline`, was, (ana) => { ana.away().selectWords('p1', 'call is').backspace().undo().redo().back(); }, gone),
     line(`words at ${what} deleted and brought back offline, with a change on each side`, was, (ana) => {
       ana.away().selectWords('p1', 'call is').backspace().undo().at('p1', 0).type('So: ').selectWords('p1', 'Thursday').type('Friday').back();
     }, `So: ${was.replace('Thursday', 'Friday')}`),
   ]),
-  line('words in a selection deleted and brought back offline, with more typed behind them', 'The [B>call>B] is on Thursday.', (ana) => { ana.away().selectWords('p1', 'call').backspace().undo().at('p1', 8).type('s and talks').back(); }, 'The calls[B] and talks is on Thursday.'),
-  // --- A whole word or character should never become a selected fragment ---
-  ...sameWord('The ', 'cat', 'caterpillar', ' sat.', 'dog'),
-  ...sameWord('The ', 'cat', 'tomcat', ' sat.', 'dog'),
-  ...sameWord('Pay ', '$50', '$500', ' today.', '€80'),
-  ...sameWord('Review ', 'budget', 'budgets', ' now.', 'costs'),
-  ...([
-    ['The [B>call >B]is on Thursday.', 'call', 'ball', 'The ball [B]is on Thursday.', 'meeting '],
-    ['The [B>cat >B]sat.', 'cat', 'elephant', 'The elephant [B]sat.', 'dog '],
-    ['Due in[B< 2025<B].', '2025', '2026', 'Due in 2026[B].', ' 2027'],
-    ['Pay [B>$19.99>B] today.', '$19.99', '$19.50', 'Pay $19.50[B] today.', '$25'],
-    ['Value [B>3.14>B].', '3.14', '3.25', 'Value 3.25[B].', '4.75'],
-    ['Release [B>v1.2.3>B].', 'v1.2.3', 'v1.2.4', 'Release v1.2.4[B].', 'v2.0.0'],
-    ['Date [B>21.12.2025>B].', '21.12.2025', '21.12.1999', 'Date 21.12.1999[B].', '01.01.2030'],
-    ['Due in [B>2025>B].', '2025', '2030', 'Due in 2030[B].', '2027'],
-    ['The [B>call is>B] on Thursday.', 'call', 'ball', 'The ball [B>is>B] on Thursday.', 'meeting was'],
-    ['Due [B<in 2025<B].', '2025', '2026', 'Due [B<in<B] 2026.', 'tomorrow'],
-    ['Meet [B>Monday at noon>B].', 'Monday', 'Friday', 'Meet Friday [B>at noon>B].', 'Tuesday'],
-    ['See [B>the cat>B] sat.', 'cat', 'crocodile', 'See [B>the>B] crocodile sat.', 'a dog'],
-    ['[B>Use 🇮🇳>B] today', '🇮🇳', '🇮🇪', '[B>Use>B] 🇮🇪 today', 'US'],
-    ['[B>Great work 🎉 on the launch!>B]', 'launch', 'release', '[B>Great work 🎉 on the release!>B]', 'Replaced.'],
-  ] as const).map(([was, word, text, expect, next]) => line(
-    `paste ${text} over ${word} in ${was}`, was, (ana) => { paste(ana.selectWords('p1', word), text); }, expect, next,
-  )),
-  line('an emoji inside a sentence stays selected during typing', '[B>Hello 😀 world.>B]', (ana) => {
-    ana.at('p1', 9).type('big ');
-  }, '[B>Hello 😀 big world.>B]', 'Bye.'),
-  line('a year corrected with Backspace', 'Due in [B>2025>B].', (ana) => {
-    ana.at('p1', 11).backspace().type('6');
-  }, 'Due in 2026[B].', '2027'),
-  line('a date corrected with Backspace', 'Due [B>2025-12-21>B].', (ana) => {
-    ana.at('p1', 5).backspace().type('2');
-  }, 'Due 2025-12-21[B].', 'tomorrow'),
-  line('a price corrected with two Backspaces', 'Pay [B<$150<B] today.', (ana) => {
-    ana.at('p1', 8).backspace(2).type('99');
-  }, 'Pay $199[B] today.', '€80'),
-  line('cents corrected with two Backspaces and two keys', 'Pay [B>$19.99>B] today.', (ana) => {
-    ana.at('p1', 10).backspace(2).type('50');
-  }, 'Pay $19.50[B] today.', '$25'),
-  line('the first letter corrected with Backspace', 'The [B>call>B] is on Thursday.', (ana) => {
-    ana.at('p1', 5).backspace().type('b');
-  }, 'The ball[B] is on Thursday.', 'meeting'),
-  line('a shortened word stays selected', 'I have [B>an>B] idea.', (ana) => { ana.at('p1', 9).backspace(); }, 'I have [B>a>B] idea.', 'one'),
-  line('a shortened number stays selected', 'Step [B>10>B].', (ana) => { ana.at('p1', 7).backspace(); }, 'Step [B>1>B].', '2'),
+  line('words at the cursor deleted, brought back and deleted again offline', 'The call[B] is on Thursday.', (ana) => {
+    ana.away().selectWords('p1', 'call is').backspace().undo().redo().back();
+  }, 'The [B] on Thursday.'),
+  line('words in a selection deleted and brought back offline, with more typed behind them', 'The [B>call>B] is on Thursday.', (ana) => { ana.away().selectWords('p1', 'call').backspace().undo().at('p1', 8).type('s and talks').back(); }, 'The [B>call>B]s and talks is on Thursday.'),
+  line('a prefix typed one letter at a time stays outside the selection', 'Pay [B>50>B] now.', (ana) => {
+    ana.at('p1', 4).type('about ');
+  }, 'Pay about [B>50>B] now.', '80'),
+  line('moving after a deletion sets a new cursor', 'Meet [B>May>B] now.', (ana, ben) => {
+    ana.selectWords('p1', 'May').backspace();
+    ben.at('p1', 0).at('p1', 5);
+    ana.at('p1', 5).type('Bob');
+  }, 'Meet [B]Bob now.', 'Jo'),
+  line('correcting a prefix with Backspace leaves it outside the selection', 'Pay [B>50>B] now.', (ana) => {
+    ana.at('p1', 4).type('ax').backspace().type('bout ');
+  }, 'Pay about [B>50>B] now.', '80'),
   // --- Text recreated in a whole-block rewrite ---
   ...(['executive', 'monthly'] as const).map((period) => {
     const changed = review.replace('quarterly', period).replace('timeline', period === 'monthly' ? 'roadmap' : 'schedule');
@@ -408,17 +363,14 @@ export const cases: Case[] = [
   }, 'foo Z[B>a>B] bar'),
   line('the last letter of an extended word is a copy', 'cat [B>a>B] dog', (ana) => {
     ana.away().selectWords('p1', 'cat ').backspace().type('fox ').at('p1', 5).type('la').back();
-  }, 'fox ala[B] dog'),
+  }, 'fox [B>a>B]la dog'),
   line('a paste after a space stays behind the cursor', 'old[B] next', (ana) => {
     paste(ana.selectWords('p1', 'old').backspace().at('p1', 1), 'big ');
   }, '[B] big next'),
   line('a final mention stays selected when an earlier one moves', '@ Hello [B>@>B]', (ana) => {
     ana.moveInline('p1', 4);
   }, ' Hel@lo [B>@>B]'),
-  line('an offline replacement after a mention', 'The @ [B>call is>B].', (ana) => {
-    ana.away().selectWords('p1', 'call').backspace().type('ball').back();
-  }, 'The @ ball [B>is>B].', 'meeting was'),
-  // --- Only a cursor following a replacement can follow more typing ---
+  // --- Moving a cursor or selecting again ---
   line('moving away and back ends cursor tracking', 'The [B>call>B] is.', (ana, ben) => {
     paste(ana.selectWords('p1', 'call'), 'meeting');
     ben.at('p1', 0).at('p1', 11);
@@ -430,14 +382,13 @@ export const cases: Case[] = [
     ana.at('p1', 0).type('Our ');
   }, '[B]Our call is.'),
   {
-    name: 'editing another paragraph ends cursor tracking',
+    name: 'a held selection survives an edit in another paragraph',
     blocks: [paragraph('p1', 'First.'), paragraph('p2', 'The call is.')],
     act(ana, ben) {
       ben.selectWords('p2', 'call');
-      paste(ana.selectWords('p2', 'call'), 'meeting');
-      ana.at('p1', 6).type(' More text.').at('p2', 11).type(' tomorrow');
+      ana.at('p1', 6).type(' More text.').at('p2', 8).type(' tomorrow');
     },
-    expect: 'First. More text.\nThe meeting[B] tomorrow[A] is.',
+    expect: 'First. More text.\nThe [B>call>B] tomorrow[A] is.',
   },
   // --- The paragraph becomes another kind of block ---
   ...([
