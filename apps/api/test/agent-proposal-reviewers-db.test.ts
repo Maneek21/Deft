@@ -127,6 +127,19 @@ test('a deleted comment no longer chooses a reviewer even when the document is s
   await check([id], [owner, admin], 'deleted comment', true);
 });
 
+test('the maker can decide their own document suggestion even after the chat binding expires', options, async () => {
+  const room = await ws.room('public', [maker]);
+  const message = await ws.say(room, maker);
+  const event = await delivery('message.created', 'message', message, room);
+  await ws.run(sql`UPDATE agent_channel_events SET actor_user_id = ${maker} WHERE id = ${event}`);
+  const id = await propose(event);
+  await ws.run(sql`UPDATE agent_actions SET action = 'edit_document', user_id = ${maker}, message_id = ${message}
+    WHERE id = ${id} AND org_id = ${ws.orgId}`);
+  await check([id], [maker], 'public room');
+  await ws.run(sql`UPDATE agent_channel_events SET created_at = now() - interval '2 days' WHERE id = ${event}`);
+  await check([id], [maker], 'the stored suggestion names its human asker');
+});
+
 test('older approval requests belong to their asker or to owners and admins, even after the maker becomes a guest', options, async () => {
   const id = await propose(null, undefined, true);
   const task = await ws.task(owner);

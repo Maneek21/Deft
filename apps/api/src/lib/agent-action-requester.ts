@@ -21,6 +21,7 @@ import { agentActionApprovers, agentActions, orgMembers, users } from '@deft/db/
 import { db } from './db.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { assigneeRoomSql } from './agent-action-review-gate.js';
+import { postingOnlySpaceRuleSql } from './agent-posting-only.js';
 import { agentAccessAllowsSql } from './agent-channel-authority.js';
 import { visibleDocumentIdSql } from './document-access-sql.js';
 import { restrictedTaskRuleSql, taskAliasColumns } from './task-visibility.js';
@@ -151,7 +152,7 @@ const sqlList = (values: readonly string[]) => sql.join(values.map((value) => sq
  *  - for a message, the server recorded their role then as not a guest, the
  *    proposal names no other message or room and was made within
  *    MESSAGE_BINDING_WINDOW, the message is not deleted, its room is not
- *    archived, they can read it, and the employee (not Defty) is in it;
+ *    archived, they and the employee (not Defty) can read it;
  *  - for a task, they can still see it;
  *  - for a document comment, the thread still exists and they can open its document.
  */
@@ -239,8 +240,15 @@ function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL
       AND asked.agent_employee_id = ${c.agent_employee_id}
       AND ${askerNow}
       AND ${askedEmployee(sql`
-          AND (asked.kind <> 'message.created' OR (SELECT true FROM space_members asked_seat
-            WHERE asked_seat.space_id = asked.space_id AND asked_seat.user_id = asked_employee.user_id LIMIT 1))`)}
+          AND (asked.kind <> 'message.created' OR (SELECT true FROM spaces asked_space
+            WHERE asked_space.id = asked.space_id AND asked_space.org_id = asked.org_id
+              AND asked_space.is_archived = false
+              AND asked_employee.is_active = true AND asked_employee.is_deleted = false
+              AND ${postingOnlySpaceRuleSql('asked_employee', 'asked_space')}
+              AND (asked_space.type = 'public' OR (
+                (SELECT true FROM space_members seat WHERE seat.space_id = asked.space_id AND seat.user_id = asked_employee.user_id)
+                AND (SELECT true FROM space_members reader WHERE reader.space_id = asked.space_id AND reader.user_id = asked.actor_user_id)
+              ))))`)}
       AND (CASE
         WHEN asked.kind = 'message.created' THEN asked.source_kind = 'message'
           AND asked.payload->>'author_role' IN ('owner', 'admin', 'member')
@@ -254,13 +262,6 @@ function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL
               AND asked_message.space_id = asked.space_id
               AND asked_message.user_id = asked.actor_user_id
               AND asked_message.is_deleted = false
-            LIMIT 1)
-          AND (SELECT true FROM spaces asked_space
-            WHERE asked_space.id = asked.space_id
-              AND asked_space.org_id = asked.org_id
-              AND asked_space.is_archived = false
-              AND (asked_space.type = 'public' OR (SELECT true FROM space_members asked_reader
-                WHERE asked_reader.space_id = asked_space.id AND asked_reader.user_id = asked.actor_user_id LIMIT 1))
             LIMIT 1)
         WHEN asked.source_kind = 'task' THEN ${seesTask(sql`(CASE
           WHEN handled.kind IN ('task.assigned', 'task.commented', 'task.status_changed') THEN handled.source_id
@@ -303,8 +304,7 @@ export function actionRequesterIdSql(alias?: string, rows: RequesterRows = 'any'
       -- Other MCP rows can carry a person's own request.
       (SELECT card_employee.user_id FROM agent_employees card_employee
         WHERE card_employee.id = ${c.agent_employee_id} AND card_employee.org_id = ${c.org_id}
-          AND (${c.source} = 'external_decision' OR ${c.params} ? 'requested_by_agent'
-            OR card_employee.created_by = ${c.user_id})
+          AND (${c.source} = 'external_decision' OR ${c.params} ? 'requested_by_agent')
           AND card_employee.runtime_kind <> ${DEFTY_SYSTEM_RUNTIME_KIND}),
       ${c.user_id})`}
     ELSE ${c.user_id}
