@@ -263,7 +263,7 @@ test('an old answer stays open for one person, but a group needs to name the age
       await answers(agent, root);
       await q("UPDATE messages SET created_at = created_at - interval '1 week' WHERE id = $1 OR parent_id = $1", [root]);
       assert.deepEqual(await heard(await say(dana, 'When?', root)), group ? [] : [name]);
-      assert.deepEqual(await heard(await say(dana, `Hallo ${name}, any news?`, root)), [name]);
+      assert.deepEqual(await heard(await say(dana, `${name}, any news?`, root)), [name]);
     }
   }
 });

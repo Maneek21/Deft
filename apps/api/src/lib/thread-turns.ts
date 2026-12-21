@@ -69,13 +69,11 @@ export function threadRecipients(turns: readonly { id: string; userId: string; m
 
 const OPENERS = new Set(['no', 'yes', 'so', 'ok', 'okay', 'well', 'wait', 'sure', 'thanks', 'please', 'hey', 'hi', 'hello']);
 
-/** A vocative at either end. Allow a short greeting in any language. */
+/** Only a name at the start can change the addressee. Later names and
+ * closing courtesies are ordinary prose. */
 export function openingName(content: string): string | null {
-  const text = toPlainText(conversationText(content))
-    .replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D]+/gu, ' ').trim();
-  const name = (text.match(/,\s*([\p{L}\p{M}'’-]+)[?!.。！？]*$/u)?.[1]
-    ?? text.match(/^(?:[\p{L}\p{M}'’-]+,?\s+){0,2}([\p{L}\p{M}'’-]+?)\s*[:,—–-](?:\s|$)/u)?.[1]
-    ?? text.match(/^([\p{L}\p{M}'’-]+)\s+(?:can|could|will|would)\s+you\b/iu)?.[1])?.toLowerCase();
+  const text = toPlainText(conversationText(content));
+  const name = text.match(/^([\p{L}\p{M}\p{N}_'’-]+)\s*[:,]/u)?.[1]?.toLowerCase();
   return name && !OPENERS.has(name) ? name : null;
 }
 
