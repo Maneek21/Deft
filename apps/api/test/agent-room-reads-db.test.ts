@@ -1025,7 +1025,7 @@ test('document creation retries stay in the conversation and recheck the created
   assert.notEqual(original.approval_id, privateDraft.approval_id);
   assert.deepEqual(await create(record.visible.drive, guest), shared);
   // The document was approved, then moved away from the shared drive.
-  await db.execute(sql`UPDATE agent_actions SET approval_status = 'approved', executed_at = now(),
+  await db.execute(sql`UPDATE agent_actions SET approval_status = 'approved', approved_at = now(), executed_at = now(), error = NULL,
     result = ${JSON.stringify({ document_id: record.visible.document })}::jsonb WHERE org_id = ${orgId} AND id = ${shared.approval_id}`);
   const replay = await create(record.visible.drive, guest);
   assert.equal(replay.document_id, record.visible.document);
