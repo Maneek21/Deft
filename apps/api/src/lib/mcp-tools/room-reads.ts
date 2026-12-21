@@ -20,9 +20,9 @@ import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { agentActions, agentChannelEvents, agentEmployees } from '@deft/db/schema';
 import { db } from '../db.js';
 import { ACTIVE_LEASE_EVENT_STATUSES, acceptedAutonomousEventSql } from '../agent-work-lease.js';
-import { fullWorkspaceViewForAudienceSql, roomReadableByAudienceSql, sharedAudience, taskVisibleToAudienceSql } from '../defty-audience.js';
+import { fullWorkspaceViewForAudienceSql, roomReadableByAudienceSql, sharedAudience, taskAudience, taskVisibleToAudienceSql } from '../defty-audience.js';
 import { taskAliasColumns } from '../task-visibility.js';
-import { roomAudienceForSpaces } from './cited-message.js';
+import { combineAudiences, roomAudienceForSpaces } from './cited-message.js';
 import type { RoomReads, ToolContext } from './types.js';
 
 /** What a refused lookup answers while others read the request being worked on. */
@@ -135,6 +135,7 @@ export async function loadRoomReads(ctx: Caller): Promise<RoomReads | undefined>
     owner_id: agentEmployees.created_by,
     // A blank column never hides the room the payload names.
     space_id: sql<string | null>`coalesce(nullif(btrim(${agentChannelEvents.space_id}), ''), nullif(btrim(${agentChannelEvents.payload}->>'space_id'), ''))`,
+    task_id: sql<string | null>`coalesce(CASE WHEN ${agentChannelEvents.source_kind} = 'task' THEN ${agentChannelEvents.source_id} END, nullif(btrim(${agentChannelEvents.payload}->>'task_id'), ''))`,
   }).from(agentChannelEvents)
     .innerJoin(agentEmployees, and(eq(agentEmployees.id, agentChannelEvents.agent_employee_id), eq(agentEmployees.org_id, agentChannelEvents.org_id)))
     .where(and(
@@ -146,7 +147,12 @@ export async function loadRoomReads(ctx: Caller): Promise<RoomReads | undefined>
   const { agent_user_id: agentUserId, owner_id: ownerId } = inHand[0];
   const named = inHand.filter((request) => request.id === ctx.named_event_id && request.in_hand);
   const requests = named.length > 0 ? named : inHand;
-  const audience = await roomAudienceForSpaces(ctx.org_id, requests.map((request) => request.space_id), agentUserId);
+  // A request that came from no room but from a task is answered on the task.
+  const taskIds = new Set(requests.flatMap((request) => !request.space_id && request.task_id ? [request.task_id] : []));
+  const audience = combineAudiences([
+    await roomAudienceForSpaces(ctx.org_id, requests.map((request) => request.space_id), agentUserId),
+    ...await Promise.all([...taskIds].map((taskId) => taskAudience(ctx.org_id, taskId, agentUserId))),
+  ]);
   if (!audience) return undefined;
   const [view] = (await db.execute(sql`SELECT ${fullWorkspaceViewForAudienceSql(audience)} AS full`)).rows as Array<{ full: boolean }>;
   if (view?.full !== true) return { audience, lookups: 'none' };

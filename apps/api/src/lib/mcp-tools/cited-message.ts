@@ -1,7 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelEvents, agentEmployees, messages, spaceMembers } from '@deft/db/schema';
 import { db } from '../db.js';
-import { deftyConversationAudience, type DeftyAudience } from '../defty-audience.js';
+import { deftyConversationAudience, NOT_ONE_ROOM, type DeftyAudience } from '../defty-audience.js';
 import type { ToolContext } from './types.js';
 
 export const CITED_MESSAGE_MISMATCH_ERROR = 'cited message is not the delivery being handled';
@@ -132,16 +132,13 @@ export async function roomAudienceForSpaces(
   return combineAudiences(await Promise.all(rooms.map((id) => deftyConversationAudience(orgId, id, askerId))));
 }
 
-/** The conversation id of several rooms taken together. It is no room's id, so no single room passes as "this one". */
-export const SEVERAL_ROOMS = '*';
-
 /** Everyone in any of `given` (of one workspace and asker), as one audience; undefined when none is given. */
 export function combineAudiences(given: ReadonlyArray<DeftyAudience | undefined>): DeftyAudience | undefined {
   const audiences = given.filter((audience): audience is DeftyAudience => audience !== undefined);
   if (audiences.length <= 1) return audiences[0];
   const { orgId, askerId } = audiences[0]!;
   if (audiences.some((audience) => audience.readerIds.length === 0)) {
-    return { orgId, conversationId: SEVERAL_ROOMS, askerId, shared: true, readerIds: [], narrowReaderIds: [], agentProjectScopes: [] };
+    return { orgId, conversationId: NOT_ONE_ROOM, askerId, shared: true, readerIds: [], narrowReaderIds: [], agentProjectScopes: [] };
   }
   const readerIds = [...new Set(audiences.flatMap((audience) => audience.readerIds))].sort();
   const narrowReaderIds = [...new Set(audiences.flatMap((audience) => audience.narrowReaderIds))].sort();
@@ -155,7 +152,7 @@ export function combineAudiences(given: ReadonlyArray<DeftyAudience | undefined>
   }
   return {
     orgId,
-    conversationId: SEVERAL_ROOMS,
+    conversationId: NOT_ONE_ROOM,
     askerId,
     shared: readerIds.some((id) => id !== askerId),
     readerIds,

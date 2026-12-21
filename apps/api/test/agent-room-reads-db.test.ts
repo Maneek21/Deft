@@ -400,3 +400,37 @@ for (const over of ['rpc', 'legacy'] as const) {
     }
   });
 }
+
+test('a request on a task is held to everyone who can see the task', options, async () => {
+  await fresh();
+  // Gail sees the visible project, so she reads the task and what is written on it.
+  await request({ task: record.visible.task, key: true });
+  await assertGuestSafe('a task Gail sees');
+
+  await fresh();
+  await request({ task: record.visible.task, kind: 'task.commented', payload: { task_id: record.visible.task } });
+  await assertGuestSafe('a comment on it');
+
+  await fresh();
+  await request({ task: record.hidden.task });
+  const members = await call('member_list');
+  assert.ok(members.text.includes(marker('person', 'hidden')) && members.text.includes('@room-reads.test'), 'no guest sees this task');
+  assert.ok((await call('task_query', { limit: 100 })).text.includes(marker('task', 'hidden')));
+  assert.ok(!(await call('messages_search', { query: word, limit: 50 })).text.includes(marker('message', 'hidden')), 'nor is every member in the private room');
+
+  // Restricted to its creator, the agent's owner, and the agent.
+  await fresh();
+  await db.execute(sql`UPDATE tasks SET metadata = ${JSON.stringify({ visibility: 'restricted', visible_user_ids: [agent] })}::jsonb WHERE id = ${record.hidden.task}`);
+  try {
+    await request({ task: record.hidden.task });
+    await assertReads('only the owner', true);
+  } finally {
+    await db.execute(sql`UPDATE tasks SET metadata = '{}'::jsonb WHERE id = ${record.hidden.task}`);
+  }
+
+  // A task and a room at once: the readers of both.
+  await fresh();
+  await request({ room: ownerDm, key: true });
+  await request({ task: record.visible.task });
+  await assertGuestSafe('the owner and a task');
+});
