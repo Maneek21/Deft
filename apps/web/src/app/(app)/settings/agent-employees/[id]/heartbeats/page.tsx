@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { api } from '@/lib/api';
 import { AgentOwnerLeft } from '@/components/agent-owner-left';
-import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { atDailyLimit, DAILY_LIMIT_REACHED, resetCountQuestion } from '@/lib/agent-daily-limit';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { ArrowLeft, Activity, ChevronDown, ChevronRight } from 'lucide-react';
@@ -252,7 +252,7 @@ export default function HeartbeatsPage() {
                   {resettingBudget ? 'Resetting...' : 'Reset action count'}
                 </button>
               )}
-              {!employee.owner_left && canManageAgent(employee.management) && employee.unhealthy && (
+              {!employee.owner_left && employee.management?.can_manage && employee.unhealthy && (
                 <button
                   disabled={markHealing}
                   onClick={async () => {
