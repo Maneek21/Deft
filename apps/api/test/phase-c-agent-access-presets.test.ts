@@ -512,7 +512,7 @@ const mockDb = buildMockExecutor(false);
 const mockTx = buildMockExecutor(true);
 
 class MockRefused extends Error {
-  constructor(readonly refusal: { status: 403 | 404; error: string; code: 'FORBIDDEN' | 'NOT_FOUND' }) {
+  constructor(readonly refusal: { status: 403 | 404 | 409; error: string; code: 'FORBIDDEN' | 'NOT_FOUND' | 'OWNER_LEFT' }) {
     super(refusal.error);
   }
 }
@@ -575,6 +575,10 @@ mock.module(new URL('../src/lib/agent-management.ts', import.meta.url).href, {
   namedExports: {
     PROTECTED_AGENT_REFUSAL: 'Only the owner can manage an agent that is or was an owner or admin',
     AgentSetGrew: class AgentSetGrew extends Error {},
+    agentOwnerLeftSql: () => sql`false`,
+    requireCurrentOwner: (agent: { ownerLeft: boolean }) => {
+      if (agent.ownerLeft) throw new MockRefused({ status: 409, code: 'OWNER_LEFT', error: 'Its owner has left. Take it over first.' });
+    },
     authorizeAgentManagement: async () => ({ employeeId: '', userId: null, protected: false }),
     manageAgentIfBound: async () => ({ ok: true as const, value: null, agent: null }),
     ownerOnlyAgentUsers: async () => new Set<string>(),
