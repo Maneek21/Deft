@@ -654,11 +654,13 @@ export default function MembersPage() {
   };
 
   // Use the same preview as removal for changes that also pause agents.
-  const confirmAgentPause = async (memberId: string, title: string, confirm: () => void) => {
+  const confirmAgentPause = async (memberId: string, title: string, confirm: () => void, revokingInvite = false) => {
     const request = ++previewNumber.current;
     setRoleError('');
     try {
       const res = await api.get(`/api/members/${memberId}/offboarding-preview`);
+      if (request !== previewNumber.current) return;
+      if (revokingInvite && res.status === 404) return confirm();
       if (!res.ok) throw new Error();
       const preview = await res.json() as OffboardingPreview;
       if (request !== previewNumber.current) return;
@@ -796,9 +798,8 @@ export default function MembersPage() {
 
   const handleRevokeInvite = async (invite: InviteRow, confirmed = false) => {
     const invited = members.find(member => invite.user_id ? member.id === invite.user_id : member.email === invite.email);
-    const memberId = invite.user_id ?? invited?.id;
-    if (!confirmed && memberId && invited?.is_active !== false) {
-      return confirmAgentPause(memberId, `Revoke the invite for ${invite.email}?`, () => void handleRevokeInvite(invite, true));
+    if (!confirmed && invited?.is_active) {
+      return confirmAgentPause(invited.id, `Revoke the invite for ${invite.email}?`, () => void handleRevokeInvite(invite, true), true);
     }
     setWorkingInviteId(invite.id);
     showInviteError('');
@@ -1293,7 +1294,7 @@ export default function MembersPage() {
                                   <div className="grid grid-cols-[minmax(0,1fr)] gap-2 rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--status-review-bg)', color: 'var(--status-review-fg)' }}>
                                     {offboardingHandoffCount > 0 && (
                                       <p>
-                                        Transfer ownership for {offboardingPreview.counts.primary_open_tasks} open primary task(s), {offboardingPreview.counts.led_projects} led project(s), and {offboardingPreview.counts.led_teams} team lead role(s).
+                                        Transfer ownership for {counted(offboardingPreview.counts.primary_open_tasks, 'open primary task')}, {counted(offboardingPreview.counts.led_projects, 'project')}, and {counted(offboardingPreview.counts.led_teams, 'team lead role')}.
                                       </p>
                                     )}
                                     {offboardingPreview.counts.spaces > 0 && (

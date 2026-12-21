@@ -304,3 +304,35 @@ test('agent settings explain why a protected agent has no takeover button', asyn
     await browser.close();
   }
 });
+
+test('an invite can be revoked if its member is missing or has since left', async () => {
+  const page = await bundle('src/app/(app)/settings/members/page.tsx');
+  const browser = await launch();
+  try {
+    for (const stale of [true, false]) {
+      const person = { id: 'leaver', name: 'Lena', email: 'leaver@example.test', kind: 'human', role: 'member', is_active: true,
+        lifecycle_status: 'active', expertise_tags: [], stats: { spaces: 0, assigned_tasks_open: 0, led_projects: 0 }, agent: null };
+      let revoked = false;
+      const { tab, calls } = await mount(browser, page, 'admin', {}, ({ path: at, method }) => {
+        if (at === '/api/members/directory') return {
+          members: stale ? [person] : [], invites: revoked ? [] : [{ id: 'invite', user_id: person.id, email: person.email, status: 'pending', role: 'member' }],
+          summary: { active: Number(stale), pending: 1, inactive: 0, agents: 0 },
+        };
+        if (at === '/api/members/seats') return { hosted: false };
+        if (at.endsWith('/offboarding-preview')) return [404, { error: 'Member not found' }];
+        if (at === '/api/members/invites/invite' && method === 'DELETE') {
+          revoked = true;
+          return { success: true };
+        }
+        return undefined;
+      });
+      const revoke = tab.getByRole('button', { name: 'Revoke', exact: true });
+      await revoke.click();
+      await revoke.waitFor({ state: 'detached' });
+      assert.deepEqual(calls.map(call => [call.method, call.path]), [['DELETE', '/api/members/invites/invite']]);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
