@@ -65,6 +65,7 @@ const NOT_MANAGEMENT: Record<string, { n: number; why: string }> = {
   'lib/agent-channel.ts|function publishAgentChannelEvent|insert agent_channel_events': { n: 1, why: 'the event publisher; its operator-facing callers (channel-test, certification) are inside the choke point, the rest are workspace activity (mentions, assignments, triggers)' },
   'lib/agent-channel.ts|function listPendingChannelEvents|update agent_channel_events': { n: 1, why: 'the agent claiming its own events over its channel key' },
   'lib/agent-channel.ts|function renewAgentChannelEventLease|update agent_channel_events': { n: 1, why: 'the agent renewing the lease on its own event' },
+  'lib/agent-personal-program.ts|function takeOverFromEarlierProgram|update agent_channel_events': { n: 1, why: 'the agent, connecting over its own channel key, shortens the leases its own earlier program holds; it takes no event and changes no status' },
   'lib/agent-work-lease.ts|function claimUnifiedWorkLease|update agent_channel_events': { n: 1, why: 'unified work-lease helper claiming the authenticated agent employee’s own event while enforcing active/authority guards' },
   'lib/agent-work-lease.ts|function renewUnifiedWorkLease|update agent_channel_events': { n: 1, why: 'unified work-lease helper renewing the authenticated agent employee’s own active lease with fail-closed cutoff' },
   'lib/agent-work-lease.ts|function cancelUnifiedWorkLease|update agent_channel_events': { n: 1, why: 'unified work-lease helper cancelling the authenticated agent employee’s own claimed lease' },

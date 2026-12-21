@@ -58,18 +58,16 @@ beforeEach(async () => {
 
 after(async () => {
   for (const table of [
-    'agent_channel_delivery_attempts', 'agent_channel_cursors', 'agent_channel_events', 'agent_channel_connections', 'agent_channel_tokens',
-    'agent_actions', 'notifications', 'messages',
-  ]) {
-    await db.execute(sql`DELETE FROM ${sql.raw(table)} WHERE org_id = ${orgId}`).catch(() => undefined);
-  }
+    'notifications', 'agent_channel_delivery_attempts', 'agent_channel_cursors', 'agent_channel_connections', 'agent_channel_tokens',
+    'action_receipts', 'agent_cooperative_log', 'agent_actions', 'agent_channel_events', 'messages',
+  ]) await db.execute(sql`DELETE FROM ${sql.raw(table)} WHERE org_id = ${orgId}`);
   await db.execute(sql`DELETE FROM space_members WHERE space_id = ${room}`);
   await db.execute(sql`DELETE FROM spaces WHERE id = ${room}`);
   await db.execute(sql`UPDATE users SET agent_employee_id = null WHERE id = ${agent}`);
   await db.execute(sql`DELETE FROM agent_employees WHERE org_id = ${orgId}`);
   await db.execute(sql`DELETE FROM org_members WHERE org_id = ${orgId}`);
-  await db.execute(sql`DELETE FROM users WHERE id IN (${owner}, ${agent})`).catch(() => undefined);
-  await db.execute(sql`DELETE FROM orgs WHERE id = ${orgId}`).catch(() => undefined);
+  await db.execute(sql`DELETE FROM users WHERE id IN (${owner}, ${agent})`);
+  await db.execute(sql`DELETE FROM orgs WHERE id = ${orgId}`);
 });
 
 /** A question from the owner that waits for the agent. */
