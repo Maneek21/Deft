@@ -42,6 +42,7 @@ import { visibleTaskSql, type TaskVisibilityColumns } from './task-visibility.js
 import { visibleDocumentIdSql } from './document-access-sql.js';
 import { visibleProjectSql, type ProjectVisibilityColumns } from './project-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
+import { fullWorkspaceViewSql } from './people-visibility-sql.js';
 
 export const SHARED_CONVERSATION_READ_UNAVAILABLE = 'SHARED_CONVERSATION_READ_UNAVAILABLE';
 /**
@@ -304,6 +305,14 @@ export function wikiPageVisibleToAudienceSql(audience: DeftyAudience | null | un
   if (!held) return sql`true`;
   if (held.readerIds.length === 0) return sql`false`;
   return everyReader(held.readerIds, visibleWikiPageCondition(READER, held.orgId) ?? sql`false`);
+}
+
+/** True when every reader may read the workspace's legacy org-scope agent_memory (no guest reads it). */
+export function orgAgentMemoryVisibleToAudienceSql(audience: DeftyAudience | null | undefined): SQL {
+  const held = sharedAudience(audience);
+  if (!held) return sql`true`;
+  if (held.readerIds.length === 0) return sql`false`;
+  return everyReader(held.readerIds, fullWorkspaceViewSql(READER, sql`${held.orgId}`));
 }
 
 /** Whether every reader can read the room `spaceId`. */

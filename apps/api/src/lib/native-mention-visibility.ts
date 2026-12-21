@@ -76,7 +76,9 @@ export function nativeSourceAccessSql(
         AND t.is_deleted = false AND p.is_deleted = false AND ${nativeRestrictedTaskAccessSql(userId)}${once})`,
     wiki_page: sql`EXISTS (
         SELECT 1 FROM wiki_pages w WHERE w.id = ${sourceId} AND w.org_id = ${orgId} AND w.is_deleted = false
-        AND ((w.scope = 'org' AND ${WIKI_NOT_ROUTED})
+        AND ((w.scope = 'org' AND ${WIKI_NOT_ROUTED} AND (${fullWorkspaceViewSql(userId, sql`w.org_id`)} OR EXISTS (
+            SELECT 1 FROM space_members gsm JOIN spaces gs ON gs.id = gsm.space_id
+            WHERE gsm.user_id = ${userId} AND gs.org_id = w.org_id AND (gs.id = w.space_id OR gs.id = w.origin_space_id))))
           OR (w.user_id = ${userId} AND (w.scope = 'user' OR (w.scope = 'space' AND w.space_id IS NULL AND ${WIKI_NOT_ROUTED})))
           OR (w.scope = 'space' AND EXISTS (
             SELECT 1 FROM space_members sm JOIN spaces ws ON ws.id = sm.space_id

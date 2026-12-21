@@ -36,7 +36,7 @@ import {
 import { getMCPToolsForAgent, parseMCPToolName } from './mcp-tools.js';
 import { isDestructiveAction } from './agent-approval.js';
 import { resolveVisibleWikiSlugs, visibleWikiPageCondition } from './wiki-visibility.js';
-import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember } from './guest-org-memory.js';
+import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember, orgAgentMemoryReadableSql } from './guest-org-memory.js';
 import { logDeprecatedNoteTool, readCanvasDocument, readNoteDocument, searchNoteDocuments, WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
 import { runDocumentReadTool } from './agent-document-tools.js';
 import { readSheetRangeForAgent } from './sheet-agent-tools.js';
@@ -1298,7 +1298,8 @@ async function executeToolCallFor(
         .where(and(
           eq(agentMemory.org_id, orgId),
           eq(agentMemory.scope, scope),
-          ...(scope === 'org' ? [] : [eq(agentMemory.user_id, _userId)]),
+          // A guest (or unknown role) recalls no team-wide memory.
+          ...(scope === 'org' ? [orgAgentMemoryReadableSql(_userId, orgId)] : [eq(agentMemory.user_id, _userId)]),
           scope === 'user' ? inArray(agentMemory.id, latestPersonalMemoryIds(db, orgId, _userId, params.key || undefined)) : undefined,
           ...(scope === 'conversation' ? [eq(agentMemory.conversation_id, conversationId!)] : []),
           ...keyCondition,

@@ -244,7 +244,14 @@ describe('agent wiki writes check page visibility', { skip: !safeTestDatabaseUrl
 
   test('a guest cannot write org pages through the wiki_write tool', async () => {
     const guestError = { result: { error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, citations: [] };
-    await refusedToolCall('wiki_write', { slug: ORG_PAGE.slug, content: 'changed by a guest' }, G, undefined, guestError);
+    // A company page from outside the guest's rooms is hidden from them, so it is not found.
+    await refusedToolCall('wiki_write', { slug: ORG_PAGE.slug, content: 'changed by a guest' }, G, undefined,
+      { result: { error: `Wiki page "${ORG_PAGE.slug}" not found` }, citations: [] });
+    // One that came out of a room the guest is in is visible to them, and still not theirs to write.
+    const fromRoom = page('org-from-room');
+    await db.execute(sql`INSERT INTO wiki_pages (id, org_id, scope, type, title, slug, summary, content, user_id, origin_space_id)
+      VALUES (${fromRoom.id}, ${ORG}, 'org', 'fact', ${'Title ' + fromRoom.slug}, ${fromRoom.slug}, 'summary', 'before', ${A}, ${SHARED_SPACE})`);
+    await refusedToolCall('wiki_write', { slug: fromRoom.slug, content: 'changed by a guest' }, G, undefined, guestError);
     await refusedToolCall('wiki_write', { title: `Guest page ${randomUUID()}`, content: 'x', type: 'fact' }, G, undefined, guestError);
   });
 

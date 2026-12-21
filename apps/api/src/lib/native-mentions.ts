@@ -399,7 +399,7 @@ export async function publishNativeMentions(
     }
     // A guest's mention tells a person only when both checks below hold: the guest can see them (canSeePerson, the
     // people rule) and they can open the source (loadNativeSource as them). A guest never writes team-wide pages.
-    if (actor.role === 'guest' && source.kind === 'wiki_page' && rows(await tx.execute(sql`SELECT 1 FROM wiki_pages w
+    if (isGuestRole(actor.role) && source.kind === 'wiki_page' && rows(await tx.execute(sql`SELECT 1 FROM wiki_pages w
       WHERE w.id = ${source.id} AND w.org_id = ${ctx.orgId} AND w.scope = 'org'`)).length > 0) {
       throw new NativeMentionError('FORBIDDEN', 'Mention publication is not available for this source', 403);
     }
