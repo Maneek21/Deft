@@ -1065,3 +1065,10 @@ test('document send retries follow the current conversation and its readable sou
   assert.equal(replay.preview.idempotency_key, key);
   assert.ok((await send(source, guest)).isError);
 });
+
+test('guest app discovery explains the guest restriction', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  const reply = await call('platform_context');
+  assert.equal(JSON.parse(reply.text).module_discovery.message, 'Not available in a conversation with a guest.');
+});

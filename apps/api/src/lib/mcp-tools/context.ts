@@ -41,7 +41,7 @@ import { personVisibleToAudienceSql, projectVisibleToAudienceSql, type DeftyAudi
 import { listTeamSummaries, teamAccessForEmployee } from './team-context.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
 import { audienceForRead, resolveChannelEventSpaceId } from './cited-message.js';
-import { ROOM_LOOKUP_REFUSAL } from './room-reads.js';
+import { ROOM_GUEST_REFUSAL } from './room-reads.js';
 import { readEmployeeModuleDiscovery } from '../module-discovery.js';
 import { loadEmployeeProjectAccess } from './employee-project-access.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-visibility.js';
@@ -927,7 +927,7 @@ export async function platformContext(
 
     // A guest reads no app, not even its name (module-access-policy.ts).
     const moduleDiscovery = guestReads
-      ? { installed_modules: [], installed_apps: [], module_discovery: { status: 'unavailable' as const, message: ROOM_LOOKUP_REFUSAL } }
+      ? { installed_modules: [], installed_apps: [], module_discovery: { status: 'unavailable' as const, message: ROOM_GUEST_REFUSAL } }
       : await readEmployeeModuleDiscovery(ctx);
 
     const now = new Date();
