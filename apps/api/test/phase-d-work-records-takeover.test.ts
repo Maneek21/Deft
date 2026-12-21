@@ -752,7 +752,8 @@ describe('Portable takeover & live source permission re-verification', () => {
     assert.equal((await take('rec-held-private', USER_CAROL)).record.owner_id, USER_CAROL);
 
     // Work a person holds is handed on by them or an admin, nobody else.
-    await assert.rejects(() => take('rec-held-private', USER_BOB), refused);
+    await assert.rejects(() => take('rec-held-private', USER_BOB), (err) => refused(err)
+      && (err as Error).message === 'Only the person working on this, an owner or an admin can pass it on');
     assert.equal((await take('rec-held-shared', USER_BOB, { kind: 'employee', id: EMP_A })).record.owner_id, EMP_A);
     assert.equal((await take('rec-held-private', USER_ALICE)).record.owner_id, USER_ALICE);
   });

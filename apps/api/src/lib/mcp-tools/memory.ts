@@ -679,6 +679,8 @@ export async function memoryWrite(
           FOR UPDATE OF s, p
         `);
         const existing = queryRows(existingRows)[0];
+        // Reusing a sync key with different content would update the page.
+        if (ctx.replayOnly && existing?.content_digest !== digest) return null;
         if (existing) {
           if (noteVisible) {
             const [allowed] = await tx.select({ id: wikiPages.id }).from(wikiPages)
@@ -780,8 +782,9 @@ export async function memoryWrite(
       return { id, slug: first.slug, version: first.version, replayed: false, updated: false };
     });
 
-    // Update search_vector so memory_recall can find this page immediately.
-    await db.execute(sql`
+    if (!result) return errorResult(ctx.replayOnly!);
+    // A stopped agent's exact retry must not even update the search index.
+    if (!ctx.replayOnly) await db.execute(sql`
       UPDATE wiki_pages SET search_vector =
         setweight(to_tsvector('english', COALESCE(title, '')), 'A') ||
         setweight(to_tsvector('english', COALESCE(summary, '')), 'B') ||

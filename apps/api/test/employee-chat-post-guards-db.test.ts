@@ -22,6 +22,9 @@ import {
   actionReceipts,
   agentActions,
   agentChannelConnections,
+  agentCooperativeLog,
+  wikiMemorySyncs,
+  wikiPages,
   agentChannelCursors,
   agentChannelDeliveryAttempts,
   agentChannelEvents,
@@ -165,6 +168,9 @@ after(async () => {
     await db.delete(agentChannelCursors).where(inArray(agentChannelCursors.agent_employee_id, ids));
     await db.delete(agentChannelConnections).where(inArray(agentChannelConnections.agent_employee_id, ids));
     await db.delete(agentChannelEvents).where(inArray(agentChannelEvents.agent_employee_id, ids));
+    await db.delete(agentCooperativeLog).where(eq(agentCooperativeLog.org_id, orgId));
+    await db.delete(wikiMemorySyncs).where(eq(wikiMemorySyncs.org_id, orgId));
+    await db.delete(wikiPages).where(eq(wikiPages.org_id, orgId));
     await db.delete(actionReceipts).where(inArray(actionReceipts.employee_id, ids));
     await db.delete(agentActions).where(eq(agentActions.org_id, orgId));
     await db.delete(notifications).where(eq(notifications.org_id, orgId));
@@ -496,6 +502,8 @@ for (const [transport, call] of [['tools/call', mcpCall], ['JSON-RPC', rpcCall]]
         assert.equal(res.body.isError, true, `${tool}: ${JSON.stringify(res.body)}`);
         assert.match(res.text, STOPPED, tool);
       }
+      const unrecorded = await call('autonomous', 'module_record_task_link', { idempotency_key: randomUUID() });
+      assert.match(unrecorded.text, STOPPED, 'a new key is refused before the missing task-link scopes');
       for (const tool of ['member_list', 'task_query', 'platform_context', 'fetch_unread']) {
         const res = await call('autonomous', tool, {});
         assert.notEqual(res.body.isError, true, `${tool} still reads: ${res.text}`);
@@ -505,6 +513,41 @@ for (const [transport, call] of [['tools/call', mcpCall], ['JSON-RPC', rpcCall]]
     assert.equal(await actionsOf(), actions, 'nothing is recorded as done or waiting');
   });
 }
+
+test('a stopped agent can retrieve a recorded answer over either transport without a new daily action', async () => {
+  const enabled = process.env.DEFT_EXTERNAL_DECISION_CARDS;
+  process.env.DEFT_EXTERNAL_DECISION_CARDS = 'true';
+  try {
+    const cases = [
+      ['memory_write', { title: 'Team launch', body: 'Use the June draft.', type: 'fact' }, 'page_id'],
+      ['record_decision', { summary: 'Use the June draft.' }, 'id'],
+      ['request_external_decision', { external_system: 'calendar', external_operation: 'update', summary: 'Move the meeting',
+        target_ref: 'event-1', pin_target_ref_only: true, expires_at: new Date(Date.now() + 3_600_000).toISOString() }, 'decision_id'],
+    ] as const;
+    for (const [tool, input, field] of cases) {
+      const args = { ...input, idempotency_key: randomUUID() };
+      const first = await mcpCall('autonomous', tool, args);
+      assert.ok(first.parsed[field], first.text);
+      const before = await dailyCount('autonomous');
+      await withEmployee('autonomous', UNHEALTHY, HEALTHY, async () => {
+        const again = await rpcCall('autonomous', tool, args);
+        assert.notEqual(again.body.isError, true, again.text);
+        const replay = JSON.parse(again.text);
+        assert.equal(replay[field], first.parsed[field]);
+        assert.equal(replay.replayed, true);
+        const fresh = await mcpCall('autonomous', tool, { ...args, idempotency_key: randomUUID() });
+        assert.match(fresh.text, STOPPED);
+        if (tool === 'memory_write') {
+          assert.match((await mcpCall('autonomous', tool, { ...args, body: 'A different draft.' })).text, STOPPED);
+        }
+      });
+      assert.equal(await dailyCount('autonomous'), before);
+    }
+  } finally {
+    if (enabled === undefined) delete process.env.DEFT_EXTERNAL_DECISION_CARDS;
+    else process.env.DEFT_EXTERNAL_DECISION_CARDS = enabled;
+  }
+});
 
 test('a stop that lands after the first check still refuses: the daily action is not given out', async () => {
   const before = await dailyCount('standard');

@@ -189,6 +189,23 @@ test('a task comment and a document comment say the same line', options, async (
   assert.doesNotMatch(JSON.stringify((await call(dana, 'GET', `/api/documents/${document}/comments`)).json), /won’t respond/);
 });
 
+test('task delivery notices name only agents the person can see', options, async () => {
+  const { taskDispatchNotice } = await import('../src/lib/agent-access-hint.js');
+  await q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [fx.spaces.team, robin]);
+  try {
+    for (const reason of ['posting_only', 'project_not_allowed', 'enqueue_failed'] as const) {
+      const notice = (assignedBy: string) => taskDispatchNotice({ queued: false, reason }, {
+        orgId: fx.orgId, assignedBy, assigneeUserId: robin,
+      });
+      assert.match((await notice(gus))!.message, /^This agent /);
+      assert.match((await notice(omar))!.message, /^Robin /);
+      if (reason === 'enqueue_failed') assert.equal((await notice(omar))!.message, 'Robin could not be told about this task. Try again.');
+    }
+  } finally {
+    await q('INSERT INTO space_members (id,space_id,user_id) VALUES ($1,$2,$3)', [randomUUID(), fx.spaces.team, robin]);
+  }
+});
+
 test('an assignment says the same line however it is made', options, async () => {
   const made = await call(omar, 'POST', '/api/tasks', { title: 'Make it', project_id: project, assignee_id: robin });
   assert.equal(made.status, 201, JSON.stringify(made.json));
@@ -201,6 +218,18 @@ test('an assignment says the same line however it is made', options, async () =>
   const free = (await call(omar, 'POST', '/api/tasks', { title: 'Free', project_id: project })).json;
   const bulk = await call(omar, 'PATCH', '/api/tasks/bulk', { task_ids: [free.id], updates: { assignee_id: robin } });
   assert.deepEqual(bulk.json.agent_dispatch_notices?.map((notice: any) => notice.message), [ROBIN], JSON.stringify(bulk.json));
+});
+
+test('secondary assignees follow the same access rule and say whom to ask', options, async () => {
+  const task = (await call(omar, 'POST', '/api/tasks', { title: 'Share the work', project_id: project })).json;
+  const add = (user_id: string) => call(omar, 'POST', `/api/tasks/${task.id}/assignees`, { user_id });
+  const denied = await add(robin);
+  assert.equal(denied.status, 403, JSON.stringify(denied.json));
+  assert.equal(denied.json.error, ROBIN);
+  assert.equal((await q('SELECT 1 FROM task_assignees WHERE task_id=$1 AND user_id=$2', [task.id, robin])).rowCount, 0);
+  assert.equal((await add(dana)).status, 200);
+  assert.equal((await add(open)).status, 200);
+  await q('DELETE FROM task_assignees WHERE task_id=$1', [task.id]);
 });
 
 test('handing a task to an agent that will not take it is refused in plain words, not as a server error', options, async () => {

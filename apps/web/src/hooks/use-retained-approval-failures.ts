@@ -21,9 +21,9 @@ export function useRetainedApprovalFailures() {
   const { cache, mutate } = useSWRConfig();
 
   /** Sends the decision, then reads the list again with `refresh`. */
-  const decide = useCallback(async (group: string, action: AgentAction, decision: ApprovalDecision, refresh?: () => unknown): Promise<ApprovalAnswer> => {
+  const decide = useCallback(async (group: string, action: AgentAction, decision: ApprovalDecision, refresh?: () => unknown, taskChangeMark?: string): Promise<ApprovalAnswer> => {
     try {
-      return await decideApproval(group, action, decision);
+      return await decideApproval(group, action, decision, taskChangeMark);
     } finally {
       // The decision stands when the list cannot be read again.
       await Promise.resolve(refresh?.()).catch(() => undefined);

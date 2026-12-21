@@ -637,6 +637,13 @@ async function auditMcpDiscovery(params: {
 /** App tools that change something; the App services own their approvals and budgets, so they are not in WRITE_TOOLS. */
 const APP_WRITING_TOOLS: ReadonlySet<string> = new Set(['app_binding_invoke', 'app_action_batch_propose']);
 
+// These handlers check their own request identity and return before any new write in replay-only mode.
+const REPLAYABLE_WRITES = new Set([
+  'memory_write', 'document_send', 'document_create', 'document_comment', 'document_edit', 'sheet_write_cells',
+  'record_conversation_turn', 'record_decision', 'record_outcome', 'record_progress', 'record_reasoning_step',
+  'record_action_attempt', 'request_external_decision', 'report_external_outcome',
+]);
+
 async function dispatchTool(
   toolName: string,
   args: Record<string, unknown>,
@@ -666,11 +673,24 @@ async function dispatchTool(
   }
 
   // A stopped employee reads but does not write, and its refused writes use no
-  // daily action. The executors check again when they run. App record writes
-  // are left to theirs: it comes after a repeated call got the stored result.
-  if ((WRITE_TOOLS[canonicalToolName] && !MODULE_MCP_WRITE_TOOLS[canonicalToolName]) || APP_WRITING_TOOLS.has(canonicalToolName)) {
+  // daily action. Module writes check for a prior result before enforcing
+  // employee health under their own lock. Unkeyed calls cannot be retries.
+  if (WRITE_TOOLS[canonicalToolName] || APP_WRITING_TOOLS.has(canonicalToolName)) {
     const stopped = await stoppedAgentRefusal(ctx.org_id, ctx.employee_id);
     if (stopped) {
+      const mayReplay = MODULE_MCP_WRITE_TOOLS[canonicalToolName] || REPLAYABLE_WRITES.has(canonicalToolName);
+      if (mayReplay && typeof args.idempotency_key === 'string' && args.idempotency_key.trim()) {
+        try {
+          const room = await loadRoomReads(ctx);
+          const replay = clientSafeToolResult(await handler(args, { ...ctx, room, replayOnly: stopped }), toolName);
+          if (!replay.isError) {
+            await auditMcpCall({ ctx, toolName, success: true, error: null, metadata: { ...auditMetadata, replayed: true } });
+            return replay;
+          }
+        } catch {
+          // No readable result. The write remains refused.
+        }
+      }
       await auditMcpCall({ ctx, toolName, success: false, error: stopped, metadata: { ...auditMetadata, stopped: true } });
       return { isError: true, content: [{ type: 'text', text: stopped }] } satisfies ToolResult;
     }

@@ -104,6 +104,17 @@ after(async () => {
   await closeDb();
 });
 
+test('a stopped or over-limit agent never sends an offline alert to admins', async () => {
+  await setAgent({ unhealthy: true });
+  await mention(await say('@robin check this'));
+  await setAgent({ unhealthy: false, daily_action_count: 5 });
+  await mention(await say('@robin check this too'));
+  const offline = await db.select().from(notifications).where(and(
+    eq(notifications.org_id, org), sql`${notifications.metadata}->>'subtype' = 'agent_runtime_offline'`,
+  ));
+  assert.equal(offline.length, 0);
+});
+
 test('asked when its actions for today are used up: the asker is told that, not that it is offline', async () => {
   await setAgent({ daily_action_count: 5 });
   await mention(await say('@robin three names please'));
@@ -146,6 +157,39 @@ test('calls refused at the same moment tell each admin once, whatever tool asked
   assert.deepEqual((await limitNotices()).map((row) => row.user_id).sort(), [owner, admin].sort());
 });
 
+test('when a guest cannot see the agent only the asker gets the delivery notice', async () => {
+  await db.execute(sql`UPDATE spaces SET type='public' WHERE id=${room}`);
+  await db.execute(sql`UPDATE org_members SET role='guest' WHERE org_id=${org} AND user_id=${admin}`);
+  await db.execute(sql`UPDATE space_members SET user_id=${admin} WHERE space_id=${room} AND user_id=${agent}`);
+  try {
+    await setAgent({ daily_action_count: 5 });
+    await mention(await say('@robin the first name'));
+    await setAgent({ unhealthy: true });
+    await mention(await say('@robin the second name'));
+    assert.deepEqual(await notes(), []);
+    const personal = await db.select().from(notifications).where(and(eq(notifications.org_id, org), eq(notifications.user_id, member)));
+    assert.equal(personal.length, 2);
+    assert.ok(personal.some((row) => row.body === LIMIT));
+    assert.ok(personal.some((row) => row.body?.includes('Robin was stopped')));
+    assert.equal((await db.select().from(notifications).where(and(eq(notifications.org_id, org), eq(notifications.user_id, admin)))).length, 0);
+  } finally {
+    await db.execute(sql`UPDATE space_members SET user_id=${agent} WHERE space_id=${room} AND user_id=${admin}`);
+    await db.execute(sql`UPDATE org_members SET role='admin' WHERE org_id=${org} AND user_id=${admin}`);
+    await db.execute(sql`UPDATE spaces SET type='private' WHERE id=${room}`);
+  }
+});
+
+test('a protected agent can only be restarted by the workspace owner', async () => {
+  await setAgent({ unhealthy: true });
+  await db.execute(sql`UPDATE org_members SET role='admin' WHERE org_id=${org} AND user_id=${agent}`);
+  try {
+    await mention(await say('@robin help'));
+    assert.deepEqual(await notes(), ['Robin was stopped and will not answer until the workspace owner restarts it.']);
+  } finally {
+    await db.execute(sql`UPDATE org_members SET role='member' WHERE org_id=${org} AND user_id=${agent}`);
+  }
+});
+
 test('an agent under its limit, and one that was stopped, are not said to be at it', async () => {
   await mention(await say('@robin hello'));
   const [first, ...more] = await notes();
@@ -153,7 +197,7 @@ test('an agent under its limit, and one that was stopped, are not said to be at 
   assert.equal(more.length, 0);
   await setAgent({ unhealthy: true, unhealthy_reason: 'it sent the same message 5 times in a row' });
   await mention(await say('@robin hello again'));
-  assert.equal((await notes())[1], 'Robin was stopped and will not answer until an admin restarts it.');
+  assert.equal((await notes())[1], 'Robin was stopped and will not answer until an owner or admin restarts it.');
   await consumeAgentDailyActionBudget(org, employeeId);
   assert.equal((await limitNotices()).length, 0);
 });

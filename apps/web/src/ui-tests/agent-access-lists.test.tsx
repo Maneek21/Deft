@@ -120,6 +120,13 @@ test('a field menu keeps it out of reach of the pointer and the arrow keys', asy
   });
 });
 
+test('a custom person field shows unavailable agents with a reason', async () => {
+  const { personFieldOption } = await import('@/lib/agent-access');
+  assert.deepEqual(personFieldOption({ name: 'Robin', agent_can_invoke: false, agent_ask_for_access: ASK }),
+    { disabled: true, label: 'Robin · Ask Dana for access' });
+  assert.deepEqual(personFieldOption({ name: 'Dana' }), { disabled: false, label: 'Dana' });
+});
+
 test('the table, the bulk bar and a follow-up offer it greyed out too', async () => {
   const { askForAccess } = await import('@/lib/agent-access');
   assert.equal(askForAccess({ agent_can_invoke: false, agent_ask_for_access: ASK }), ASK);

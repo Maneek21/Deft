@@ -1359,7 +1359,8 @@ async function notReviewableAnswer(c: Context, user: ActionReviewer, actionId: s
 agentRoutes.post('/actions/:id/approve', async (c) => {
   const user = c.get('user');
   const actionId = c.req.param('id');
-  const response = await approveActionAsReviewer(c, user, actionId);
+  const body = await c.req.json().catch(() => null);
+  const response = await approveActionAsReviewer(c, user, actionId, body?.task_change_mark);
   if (!response.ok) return response;
   // What the card needs to say once it is approved, with the answer. The
   // action is done: when this cannot be read, the answer goes without it.
@@ -1374,7 +1375,7 @@ agentRoutes.post('/actions/:id/approve', async (c) => {
 });
 
 /** Approve an action for `user`: the web approve route and the personal MCP tool. */
-export async function approveActionAsReviewer(c: Context, user: ActionReviewer, actionId: string): Promise<Response> {
+export async function approveActionAsReviewer(c: Context, user: ActionReviewer, actionId: string, mark?: unknown): Promise<Response> {
   const [action] = await db
     .select()
     .from(agentActions)
@@ -1473,7 +1474,8 @@ export async function approveActionAsReviewer(c: Context, user: ActionReviewer, 
     }
     let result: Awaited<ReturnType<typeof resolveApproveAction>>;
     try {
-      result = await resolveApproveAction(actionId, user.id, { appRunFinalGuard: nativeGuard, ...(user.sid ? { humanWebSessionId: user.sid } : {}) });
+      const checked = z.string().length(24).safeParse(mark);
+      result = await resolveApproveAction(actionId, user.id, { ...(checked.success ? { taskChangeMark: checked.data } : {}), appRunFinalGuard: nativeGuard, ...(user.sid ? { humanWebSessionId: user.sid } : {}) });
     }
     catch (error) { return appHttpFailure(c, error, 'App Run', 'app-runs'); }
     if (result.status === 'error' && result.code === 'LEASE_LOST') {
@@ -1503,7 +1505,7 @@ export async function approveActionAsReviewer(c: Context, user: ActionReviewer, 
         : isSuggestionApprovalCode(result.code) || result.code === 'TASK_CHANGED' ? 409
         : 400;
       return c.json(
-        { error: result.message, code: result.code },
+        { error: result.message, code: result.code, ...(result.code === 'TASK_CHANGED' ? { task_change_mark: result.task_change_mark } : {}) },
         statusCode,
       );
     }

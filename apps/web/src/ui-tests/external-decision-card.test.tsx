@@ -36,10 +36,10 @@ test('a new decision reads as waiting for a decision, not as accepted', () => {
 });
 
 test('the card names the agent and who asked', () => {
-  assert.match(read(markup(decision())), /Source: Robin, asked by Dana Smith/);
-  assert.match(read(markup(decision({ requested_by_viewer: true }))), /Source: Robin, asked by you/);
+  assert.match(read(markup(decision())), /Proposed by Robin, asked by Dana Smith/);
+  assert.match(read(markup(decision({ requested_by_viewer: true }))), /Proposed by Robin, asked by you/);
   const unknown = read(markup(decision({ requested_by_name: null })));
-  assert.match(unknown, /Source: Robin/);
+  assert.match(unknown, /Proposed by Robin/);
   assert.doesNotMatch(unknown, /asked by/);
 });
 

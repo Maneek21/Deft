@@ -2209,7 +2209,7 @@ export function SpaceChat({
                                 <AgentActionCard
                                   action={action}
                                   variant="compact"
-                                  onApprove={() => decide(sourceId, action, 'approve', refreshApprovals)}
+                                  onApprove={(mark) => decide(sourceId, action, 'approve', refreshApprovals, mark)}
                                   onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
                                   keepIn={sourceId}
                                   onInUse={(inUse) => reportInUse(action.id, inUse)}
@@ -2379,7 +2379,7 @@ export function SpaceChat({
                                 <AgentActionCard
                                   action={action}
                                   variant="compact"
-                                  onApprove={() => decide(sourceId, action, 'approve', refreshApprovals)}
+                                  onApprove={(mark) => decide(sourceId, action, 'approve', refreshApprovals, mark)}
                                   onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
                                   keepIn={sourceId}
                                   onInUse={(inUse) => reportInUse(action.id, inUse)}

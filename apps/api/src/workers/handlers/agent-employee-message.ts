@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { logId } from '../../lib/log-metadata.js';
 import { emitCurrentMessageToSpaceViewers } from '../../lib/agent-message-run-details.js';
 // Handler: agent-employee-message — processes DMs and @mentions directed at agent employees.
@@ -71,9 +72,17 @@ export function describeAgentDelivery(
   };
 }
 
-/** Says, where `messageId` was written and once, that the agent answers it after its daily limit. */
-export async function tellAskerOfDailyLimit(asked: { orgId: string; employeeId: string; spaceId: string; messageId: string }): Promise<void> {
-  const [message] = await db.select({ parent_id: messages.parent_id, agent: agentEmployees.name })
+type AgentQuestion = { orgId: string; employeeId: string; spaceId: string; messageId: string };
+
+export async function tellAskerOfDailyLimit(asked: AgentQuestion): Promise<void> {
+  return tellAsker(asked, 'daily-limit');
+}
+
+/** A room note names an agent only when every reader can see it. Otherwise tell just the asker. */
+async function tellAsker(asked: AgentQuestion, reason: 'daily-limit' | 'stopped'): Promise<void> {
+  const [message] = await db.select({
+    parent_id: messages.parent_id, asker: messages.user_id, agent: agentEmployees.name, agentUser: agentEmployees.user_id,
+  })
     .from(messages)
     .innerJoin(agentEmployees, and(eq(agentEmployees.id, asked.employeeId), eq(agentEmployees.org_id, messages.org_id)))
     .where(and(
@@ -84,13 +93,36 @@ export async function tellAskerOfDailyLimit(asked: { orgId: string; employeeId: 
     ))
     .limit(1);
   if (!message) return;
+  const { deftyConversationAudience, peopleVisibleToAudience } = await import('../../lib/defty-audience.js');
+  const audience = await deftyConversationAudience(asked.orgId, asked.spaceId, message.asker);
+  // Even a room whose sole reader is the asker needs the guest visibility check.
+  const inRoom = (await peopleVisibleToAudience({ ...audience, shared: true }, [message.agentUser])).has(message.agentUser);
+  const id = `agent-${reason}:${asked.messageId}:${asked.employeeId}`;
+  let ownerOnly = false;
+  if (reason === 'stopped') {
+    const { agentManagementView } = await import('../../lib/agent-management.js');
+    ownerOnly = (await agentManagementView({ orgId: asked.orgId, userId: message.asker, role: null }, message.agentUser)).owner_only;
+  }
+  const restartBy = ownerOnly ? 'the workspace owner' : 'an owner or admin';
+  const line = (name: string) => reason === 'daily-limit' ? dailyLimitLine(name)
+    : `${name} was stopped and will not answer until ${restartBy} restarts it.`;
+  if (!inRoom) {
+    const { peopleViewer, canSeePerson, visiblePersonIds } = await import('../../lib/people-visibility.js');
+    const visible = await visiblePersonIds(await peopleViewer(asked.orgId, message.asker));
+    await db.insert(notifications).values({
+      id: createHash('sha256').update(id).digest('hex'), org_id: asked.orgId,
+      user_id: message.asker, type: 'system', title: 'Your message',
+      body: line(canSeePerson(visible, message.agentUser) ? message.agent : 'This agent'),
+      metadata: { subtype: 'agent_message_waiting' },
+    }).onConflictDoNothing();
+    return;
+  }
   const [note] = await db.insert(messages).values({
-    // One note per message, whichever refusal comes first.
-    id: `agent-daily-limit:${asked.messageId}:${asked.employeeId}`,
+    id,
     org_id: asked.orgId,
     space_id: asked.spaceId,
     user_id: await ensureDeftyMembership(asked.orgId),
-    content: dailyLimitLine(message.agent),
+    content: line(message.agent),
     parent_id: message.parent_id,
     metadata: {
       kind: 'system_note',
@@ -255,6 +287,16 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
   // this is a platform notice rendered as a centered pill via
   // `metadata.kind === 'system_note'` (no avatar, no author block).
   try {
+    if (employee.unhealthy) {
+      await tellAsker({ orgId, employeeId, spaceId, messageId }, 'stopped');
+      return;
+    }
+    if (employee.daily_action_count >= employee.max_daily_actions) {
+      await tellAdminsOfDailyLimit(orgId, employeeId);
+      await tellAskerOfDailyLimit({ orgId, employeeId, spaceId, messageId });
+      return;
+    }
+
     const io = getIO();
     const deftyUserId = await ensureDeftyMembership(orgId);
     const [connection] = await db
@@ -289,27 +331,20 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
       }
     }
 
-    // Connected or not, it answers nothing more today.
-    if (!employee.unhealthy && employee.daily_action_count >= employee.max_daily_actions) {
-      await tellAdminsOfDailyLimit(orgId, employeeId);
-      await tellAskerOfDailyLimit({ orgId, employeeId, spaceId, messageId });
-      return;
-    }
-
     const [sysMsg] = await db
       .insert(messages)
       .values({
         org_id: orgId,
         space_id: spaceId,
         user_id: deftyUserId,
-        content: employee.unhealthy ? `${employee.name} was stopped and will not answer until an admin restarts it.` : delivery.content,
+        content: delivery.content,
         parent_id: triggerMsg.parent_id ?? null,
         metadata: {
           kind: 'system_note',
           subtype: 'byoa_mention_received',
           agent_employee_id: employeeId,
           wake_mode: employee.wake_mode,
-          delivery_state: employee.unhealthy ? 'queued' : delivery.state,
+          delivery_state: delivery.state,
           channel_status: connection?.status ?? 'never_connected',
           channel_last_seen_at: connection?.last_seen_at ?? null,
           last_mcp_call_at: employee.last_mcp_call_at,

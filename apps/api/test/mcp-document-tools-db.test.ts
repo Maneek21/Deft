@@ -2048,7 +2048,25 @@ test('consult S-F2: a work item cancelled while the apply waits for the document
   });
 });
 
-test('consult S-F3: a breaker tripped between the decision and the write makes the employee\'s edit a suggestion', { skip }, async () => {
+test('a stopped employee can repeat a document creation but cannot create another draft', { skip }, async () => {
+  await setTrust('standard');
+  await setEmployeeTrust('standard');
+  const args = { title: `Draft ${run}`, idempotency_key: token('stopped-create') };
+  const created = await employee('document_create', args);
+  assert.ok(created.content.document_id, created.text);
+  await fx.client.query('UPDATE agent_employees SET unhealthy=true WHERE id=$1', [employeeId]);
+  try {
+    const repeated = await employee('document_create', args);
+    assert.equal(repeated.content.document_id, created.content.document_id);
+    const fresh = await employee('document_create', { ...args, idempotency_key: token('new-create') });
+    assert.equal(fresh.isError, true);
+    assert.match(fresh.text, /was stopped/);
+  } finally {
+    await fx.client.query('UPDATE agent_employees SET unhealthy=false WHERE id=$1', [employeeId]);
+  }
+});
+
+test('a stop between the decision and the write refuses the edit without a suggestion', { skip }, async () => {
   const sam = fx.people.member;
   await setTrust('standard');
   await setEmployeeTrust('standard');
@@ -2057,22 +2075,61 @@ test('consult S-F3: a breaker tripped between the decision and the write makes t
   const doc = await employeeEditable('sf3');
   let tripped = 0;
   await withTeardown('S-F3', async () => {
-    writeTools._setBeforeDirectEditWriteHookForTest(async (documentId: string) => {
+    writeTools._setDirectEditRecheckHookForTest(async (documentId: string) => {
       if (documentId !== doc.id) return;
       tripped += 1;
       await fx.client.query('UPDATE agent_employees SET unhealthy = true WHERE id = $1', [employeeId]);
     });
     const edited = await employee('document_edit', replaceB(doc, `Beta ${token('sf3body')}`, { work_item_id: ask.workItemId }));
     assert.equal(tripped, 1, 'decided direct, then the breaker tripped');
-    assert.equal(edited.content.landing, 'suggest', edited.text);
-    assert.equal(edited.content.reason, 'conservative_trust', edited.text);
+    assert.equal(edited.isError, true, edited.text);
+    assert.match(edited.text, /was stopped/);
     assert.equal((await agentVersions(doc.id)).length, 0, 'nothing written');
-    assert.equal((await suggestionsOf(doc.id)).length, 1, 'a suggestion');
+    assert.equal((await suggestionsOf(doc.id)).length, 0, 'nothing queued');
     assert.deepEqual(await blocks(doc.id), [[doc.a, 'Alpha intro'], [doc.b, 'Beta body']]);
   }, async () => {
-    writeTools._setBeforeDirectEditWriteHookForTest(null);
+    writeTools._setDirectEditRecheckHookForTest(null);
     await fx.client.query('UPDATE agent_employees SET unhealthy = false WHERE id = $1', [employeeId]);
   });
+});
+
+test('a stop while writing spreadsheet cells leaves neither an edit nor a suggestion', { skip }, async () => {
+  const previous = process.env.DEFT_SHEETS_ENABLED;
+  process.env.DEFT_SHEETS_ENABLED = 'true';
+  try {
+    const sam = fx.people.member;
+    await setTrust('standard');
+    await setEmployeeTrust('standard');
+    await setMode(sam, 'direct');
+    const ask = await mention(sam, 'Please update the first cell');
+    const sheet = await person('document_create', {
+      kind: 'spreadsheet', title: 'Plan', drive_id: fx.workspaceDriveId, idempotency_key: token('sheet'),
+      columns: [{ name: 'Name', type: 'text' }], initial_rows: [['Alpha']],
+    });
+    assert.equal(sheet.isError, false, sheet.text);
+    const id = sheet.content.document_id;
+    await fx.share(id, { user: fx.people.agentUser }, 'edit');
+    let tripped = false;
+    writeTools._setDirectEditRecheckHookForTest(async (documentId: string) => {
+      if (documentId !== id) return;
+      tripped = true;
+      await fx.client.query('UPDATE agent_employees SET unhealthy = true WHERE id = $1', [employeeId]);
+    });
+    const edited = await employee('sheet_write_cells', {
+      document_id: id, work_item_id: ask.workItemId, idempotency_key: token('sheet-edit'),
+      summary: 'Update the first cell', ops: [{ op: 'set_cells', cells: [{ cell: 'A1', raw: 'Beta' }] }],
+    });
+    assert.ok(tripped, edited.text);
+    assert.equal(edited.isError, true, edited.text);
+    assert.match(edited.text, /was stopped/);
+    assert.equal((await agentVersions(id)).length, 0);
+    assert.equal((await suggestionsOf(id)).length, 0);
+  } finally {
+    writeTools._setDirectEditRecheckHookForTest(null);
+    if (previous === undefined) delete process.env.DEFT_SHEETS_ENABLED;
+    else process.env.DEFT_SHEETS_ENABLED = previous;
+    await fx.client.query('UPDATE agent_employees SET unhealthy = false WHERE id = $1', [employeeId]);
+  }
 });
 
 // ---------------------------------------------------------------------------

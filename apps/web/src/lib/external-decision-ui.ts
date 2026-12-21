@@ -360,7 +360,7 @@ export function externalDecisionViewModelFromAgentAction(
     externalOperation,
     summary,
     state,
-    source: `Source: ${asNonEmptyString(action.employee_name) ?? 'Connected agent'}${askedBy ? `, asked by ${askedBy}` : ''}`,
+    source: `Proposed by ${asNonEmptyString(action.employee_name) ?? 'Connected agent'}${askedBy ? `, asked by ${askedBy}` : ''}`,
     // Always pin the trusted disclosure copy — never allow untrusted params/result to override it.
     disclosure: EXTERNAL_DECISION_DISCLOSURE,
     pinned: {

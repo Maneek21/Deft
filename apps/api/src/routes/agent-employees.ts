@@ -2277,7 +2277,7 @@ async function agentSettingsRefusal(
   if (!adminOnly && !viewer.guest && agent.created_by === person.id) return null;
   return {
     status: 403, code: 'FORBIDDEN',
-    error: adminOnly ? 'Only owners or admins can change this field' : 'Only owners, admins or the person who created this agent can change it',
+    error: adminOnly ? 'Only owners and admins can change this setting' : 'Only owners, admins or the person who created this agent can change it',
   };
 }
 

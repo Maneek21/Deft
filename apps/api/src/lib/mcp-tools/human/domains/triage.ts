@@ -521,6 +521,7 @@ async function decideAsWebReviewer(
   ctx: HumanToolContext,
   actionId: string,
   reason?: string,
+  taskChangeMark?: unknown,
 ): Promise<ToolResult> {
   const [membership] = await db.select({ role: orgMembers.role }).from(orgMembers).where(and(
     eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.user_id, ctx.user_id), eq(orgMembers.is_active, true),
@@ -532,7 +533,7 @@ async function decideAsWebReviewer(
   let response: Response;
   try {
     response = decision === 'approve'
-      ? await approveActionAsReviewer(c, reviewer, actionId)
+      ? await approveActionAsReviewer(c, reviewer, actionId, taskChangeMark)
       : await rejectActionAsReviewer(c, reviewer, actionId, reason);
   } catch (error) {
     // As the web's error boundary: the failure is logged, never returned.
@@ -639,7 +640,7 @@ export async function humanApprovalGet(args: { action_id?: string }, ctx: HumanT
 export async function humanApprovalApprove(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireAnyScope(ctx, ['approve:actions', 'write:workspace']); if (scopeError) return scopeError;
   if (typeof args.action_id !== 'string') return errorResult('action_id is required');
-  return decideApproval('approval_approve', args, ctx, (actionId) => decideAsWebReviewer('approve', ctx, actionId));
+  return decideApproval('approval_approve', args, ctx, (actionId) => decideAsWebReviewer('approve', ctx, actionId, undefined, args.task_change_mark));
 }
 
 export async function humanApprovalReject(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
@@ -741,7 +742,7 @@ export const triageTools: HumanToolDescriptor[] = [
     scope: ['approve:actions', 'write:workspace'], scopeOrder: 73,
     handler: humanApprovalApprove,
     schemaOrder: 25,
-    schema: () => ({ ...write('approval_approve', 'Approve Deft Action', 'Approve and execute one pending action assigned to the connected user through the canonical approval resolver. If the action then fails for good, the result is an error whose content is {"status":"failed","message","error"} (plus "code" for a typed refusal). If it fails in a way that can be retried, the result is not an error: {"status":"pending","retryable":true,"message","error"}; the action did not complete and can be approved again. A bulk import proposed with a personal token is approved in Deft, not here.', { action_id: id('Approval action id') }, ['action_id']),
+    schema: () => ({ ...write('approval_approve', 'Approve Deft Action', 'Approve and execute one pending action assigned to the connected user through the canonical approval resolver. If the action then fails for good, the result is an error whose content is {"status":"failed","message","error"} (plus "code" for a typed refusal). If it fails in a way that can be retried, the result is not an error: {"status":"pending","retryable":true,"message","error"}; the action did not complete and can be approved again. A bulk import proposed with a personal token is approved in Deft, not here.', { action_id: id('Approval action id'), task_change_mark: { type: 'string', description: 'Only after the reviewer confirms the changes described in TASK_CHANGED, return the mark from that warning.' } }, ['action_id']),
       annotations: { readOnlyHint: false, destructiveHint: true } }),
   },
   {

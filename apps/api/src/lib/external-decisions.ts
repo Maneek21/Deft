@@ -1124,6 +1124,7 @@ export type CreateExternalDecisionResult =
         | 'VALIDATION_ERROR'
         | 'DECISION_EXPIRED'
         | 'INVALID_EXPIRY'
+        | 'AGENT_STOPPED'
         | 'EMPLOYEE_NOT_FOUND'
         | 'FEATURE_DISABLED';
       error: string;
@@ -1137,6 +1138,7 @@ export async function createExternalDecisionProposal(
     employeeSlug: string;
     channelEventId?: string | null;
     runtimeRequestKey?: string | null;
+    replayOnly?: string;
     proposal: RequestExternalDecisionInput | Record<string, unknown>;
   },
   deps?: ExternalDecisionDeps,
@@ -1161,6 +1163,28 @@ export async function createExternalDecisionProposal(
   }
 
   const data = parsed.data;
+  const store = getStore(deps);
+  const idempotencyKey = data.idempotency_key ?? null;
+  const scopedRequestKey = idempotencyKey
+    ? buildRuntimeRequestKey(idempotencyKey)
+    : (input.runtimeRequestKey ?? null);
+
+  if (idempotencyKey && scopedRequestKey) {
+    const existing = await store.findByRuntimeRequestKey(input.orgId, input.employeeId, scopedRequestKey);
+    if (existing) {
+      const view = toExternalDecisionView(existing);
+      return {
+        ok: true,
+        created: false,
+        replayed: true,
+        state: view.state,
+        decision: view,
+      };
+    }
+  }
+
+  if (input.replayOnly) return { ok: false, code: 'AGENT_STOPPED', error: input.replayOnly };
+
   const now = deps?.now?.() ?? new Date();
   const expiresDate = parseIsoTimestamp(data.expires_at);
   if (!expiresDate) {
@@ -1190,26 +1214,6 @@ export async function createExternalDecisionProposal(
     };
   }
 
-  const store = getStore(deps);
-  const idempotencyKey = data.idempotency_key ?? null;
-  const scopedRequestKey = idempotencyKey
-    ? buildRuntimeRequestKey(idempotencyKey)
-    : (input.runtimeRequestKey ?? null);
-
-  if (idempotencyKey && scopedRequestKey) {
-    const existing = await store.findByRuntimeRequestKey(input.orgId, input.employeeId, scopedRequestKey);
-    if (existing) {
-      const view = toExternalDecisionView(existing);
-      return {
-        ok: true,
-        created: false,
-        replayed: true,
-        state: view.state,
-        decision: view,
-      };
-    }
-  }
-
   // The person who asked is found from the server's own record of the request
   // (lib/agent-action-requester.ts). With none, the card is the agent's own,
   // so every admin can decide it.
@@ -1218,7 +1222,7 @@ export async function createExternalDecisionProposal(
     return {
       ok: false,
       code: 'EMPLOYEE_NOT_FOUND',
-      error: 'The requesting agent employee no longer exists.',
+      error: 'This agent no longer exists.',
     };
   }
 
@@ -1921,6 +1925,7 @@ export async function reportExternalDecisionOutcome(
     employeeId: string;
     employeeSlug?: string;
     requireLiveSnapshot?: boolean;
+    replayOnly?: string;
     report: ReportExternalOutcomeInput | Record<string, unknown>;
   },
   deps?: ExternalDecisionDeps,
@@ -1957,6 +1962,11 @@ export async function reportExternalDecisionOutcome(
   const params = extractParams(row);
   const current = extractResult(row, params);
   const currentView = toExternalDecisionView(row);
+
+  if (input.replayOnly && (current.state !== 'reported' || !data.idempotency_key
+    || current.report_idempotency_key !== data.idempotency_key)) {
+    return { ok: false, code: 'FORBIDDEN', reason: input.replayOnly };
+  }
 
   // Idempotent replay for an already-reported decision.
   if (current.state === 'reported') {
@@ -2325,6 +2335,7 @@ export async function requestExternalDecisionTool(
       employeeSlug: ctx.employee_slug,
       channelEventId: ctx.channel_event_id ?? null,
       runtimeRequestKey: ctx.runtime_request_key ?? null,
+      replayOnly: ctx.replayOnly,
       proposal: args as Record<string, unknown>,
     },
     deps,
@@ -2374,6 +2385,7 @@ export async function reportExternalOutcomeTool(
       orgId: ctx.org_id,
       employeeId: ctx.employee_id,
       employeeSlug: ctx.employee_slug,
+      replayOnly: ctx.replayOnly,
       report: args as Record<string, unknown>,
     },
     deps,
