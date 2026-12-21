@@ -13,8 +13,11 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { Hono } from 'hono';
 import { sql, type SQL } from 'drizzle-orm';
-import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
 import { manageAgent } from '../src/lib/agent-management.js';
+import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
+import { documentRoleFor, driveRoleFor } from '../src/lib/document-access.js';
+import { ensurePersonalDrive } from '../src/lib/drives.js';
+import { visibleTaskSql } from '../src/lib/task-visibility.js';
 import { db } from '../src/lib/db.js';
 import { sweepStoppedAgentWork } from '../src/lib/agent-stopped-work.js';
 import { agentChannelRoutes } from '../src/routes/agent-channel.js';
@@ -103,9 +106,16 @@ before(async () => {
 });
 after(async () => {
   await db.execute(sql`DELETE FROM invites WHERE org_id = ${ws.orgId}`);
+  await db.execute(sql`DELETE FROM wiki_pages WHERE org_id = ${ws.orgId}`);
   await db.execute(sql`DELETE FROM agent_employee_templates WHERE org_id = ${ws.orgId}`);
   await db.execute(sql`DELETE FROM oauth_audit_events WHERE org_id = ${ws.orgId}`);
+  await db.execute(sql`DELETE FROM document_shares WHERE org_id = ${ws.orgId}`);
+  await db.execute(sql`DELETE FROM notes WHERE org_id = ${ws.orgId}`);
+  await db.execute(sql`DELETE FROM agent_memory WHERE org_id = ${ws.orgId}`);
+  const created = await rowsOf<{ id: string }>(sql`SELECT id FROM users WHERE email IS NULL AND kind = 'agent' AND agent_employee_id IN
+    (SELECT id FROM agent_employees WHERE org_id = ${ws.orgId})`);
   await ws.drop();
+  for (const { id } of created) await db.execute(sql`DELETE FROM users WHERE id = ${id}`);
 });
 
 test('removing a person pauses the agents they own and ends every key, for good, and touches no other agent', async () => {
@@ -259,7 +269,13 @@ test('taking over opens none of the former owner’s direct messages or private 
   const shared = await ws.room('private', [lena, maya, robin.userId]);
   const open = await ws.room('public', [lena, robin.userId]);
   const said: Record<string, string> = {};
-  for (const room of [dm, hers, shared, open]) await ws.say(room, lena, said[room] = `quarterly-${randomUUID()}`);
+  for (const room of [dm, hers, shared, open]) {
+    const message = await ws.say(room, lena, said[room] = `quarterly-${randomUUID()}`);
+    await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, idempotency_key, status, outcome_detail)
+      VALUES (${randomUUID()}, ${ws.orgId}, ${robin.id}, 'message.created', 'message', ${message}, ${room}, ${lena}, ${randomUUID()}, 'completed', ${said[room]})`);
+  }
+  const before = JSON.stringify(await ok(as(lena, 'GET', `/api/agent-employees/${robin.id}/activity`)));
+  for (const room of [dm, hers, shared]) assert.ok(before.includes(said[room]!));
   /** What the agent itself can read, with a key in hand. */
   const agentReads = async (key: Key) => {
     const headers = { authorization: `Bearer ${key.raw}`, 'content-type': 'application/json' };
@@ -278,6 +294,7 @@ test('taking over opens none of the former owner’s direct messages or private 
   assert.ok(JSON.stringify(await ok(as(maya, 'GET', `/api/messages/${shared}`))).includes(said[shared]!), 'who still reads the room they share');
   // What the agent was asked there stays private in its activity too.
   const activity = JSON.stringify(await ok(as(maya, 'GET', `/api/agent-employees/${robin.id}/activity`)));
+  assert.ok(activity.includes(said[shared]!));
   for (const room of [dm, hers]) assert.ok(!activity.includes(said[room]!));
 });
 
@@ -371,4 +388,103 @@ test('management checks the live role, with the creator exception limited to set
   const path = `/api/agent-employees/${agent.id}`;
   await ok(as(creator, 'PATCH', path, { name: 'Bluebird' }));
   await ok(as(creator, 'POST', `${path}/save-as-template`, { slug: randomUUID(), name: 'Bluebird', description: 'Test' }));
+});
+
+test('takeover removes direct grants, every task seat and private notes on an individual account', async () => {
+  const departing = await ws.person('Leaver');
+  const agent = await ws.agent('Blue', departing);
+  const hidden = await ws.commentedDocument(owner, [agent.userId]);
+  const shared = await ws.commentedDocument(owner, [agent.userId, maya]);
+  const direct = await ws.commentedDocument(owner, []);
+  await db.execute(sql`INSERT INTO document_shares (id, org_id, document_id, principal_type, principal_id, role)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${direct.documentId}, 'user', ${agent.userId}, 'view')`);
+  const byRoom = await ws.commentedDocument(owner, []);
+  const room = await ws.room('public', [agent.userId]);
+  await db.execute(sql`INSERT INTO document_shares (id, org_id, document_id, principal_type, principal_id, role)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${byRoom.documentId}, 'space', ${room}, 'view')`);
+  assert.ok(await documentRoleFor(agent.userId, ws.orgId, byRoom.documentId));
+  const personal = await ensurePersonalDrive(ws.orgId, agent.userId);
+  const hiddenTask = await ws.task(owner, { assigneeId: agent.userId, visibleTo: [agent.userId] });
+  const assigned = await ws.task(owner, { visibleTo: [] });
+  await db.execute(sql`INSERT INTO task_assignees (id, task_id, user_id) VALUES (${randomUUID()}, ${assigned}, ${agent.userId})`);
+  await db.execute(sql`INSERT INTO task_watchers (id, task_id, user_id) VALUES (${randomUUID()}, ${assigned}, ${agent.userId})`);
+  const sharedTask = await ws.task(owner, { assigneeId: agent.userId, visibleTo: [maya] });
+  await db.execute(sql`INSERT INTO notes (id, org_id, user_id, title) VALUES (${randomUUID()}, ${ws.orgId}, ${agent.userId}, 'Private')`);
+  await db.execute(sql`INSERT INTO agent_memory (id, org_id, user_id, scope, key, value) VALUES
+    (${randomUUID()}, ${ws.orgId}, ${agent.userId}, 'user', 'test', 'Private')`);
+  await ok(as(maya, 'DELETE', `/api/members/${departing}`, {}));
+  const path = `/api/agent-employees/${agent.id}`;
+  await ok(as(maya, 'POST', `${path}/take-over`));
+  await ok(as(maya, 'POST', `${path}/resume`));
+  assert.equal((await ok(as(maya, 'GET', path))).user_id, agent.userId);
+  assert.equal(await documentRoleFor(agent.userId, ws.orgId, hidden.documentId), null);
+  assert.equal(await documentRoleFor(agent.userId, ws.orgId, direct.documentId), null);
+  assert.equal(await documentRoleFor(agent.userId, ws.orgId, byRoom.documentId), null);
+  assert.equal(await driveRoleFor(agent.userId, ws.orgId, personal.id), null);
+  assert.ok(await documentRoleFor(agent.userId, ws.orgId, shared.documentId));
+  assert.deepEqual(await rowsOf(sql`SELECT id FROM tasks WHERE org_id = ${ws.orgId} AND id IN (${hiddenTask}, ${assigned}, ${sharedTask})
+    AND ${visibleTaskSql(agent.userId)}`), [{ id: sharedTask }]);
+  assert.deepEqual(await one(sql`SELECT is_deleted, title FROM notes WHERE user_id = ${agent.userId}`), { is_deleted: true, title: 'Private' });
+  assert.deepEqual(await one(sql`SELECT scope, value FROM agent_memory WHERE user_id = ${agent.userId}`), { scope: 'archived', value: 'Private' });
+});
+
+test('takeover keeps only shared files and restricted tasks and archives personal memory', async () => {
+  const departing = await ws.person('Leaver');
+  const agent = await ws.agent('Sky', departing);
+  const hidden = await ws.commentedDocument(owner, [agent.userId]);
+  const shared = await ws.commentedDocument(owner, [agent.userId, maya]);
+  const direct = await ws.commentedDocument(owner, []);
+  const both = await ws.commentedDocument(owner, [maya]);
+  for (const doc of [direct, both]) await db.execute(sql`INSERT INTO document_shares (id, org_id, document_id, principal_type, principal_id, role)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${doc.documentId}, 'user', ${agent.userId}, 'view')`);
+  const personal = await ensurePersonalDrive(ws.orgId, agent.userId);
+  const privateTask = await ws.task(owner, { assigneeId: agent.userId, visibleTo: [agent.userId] });
+  const authored = await ws.task(agent.userId, { visibleTo: [] });
+  const jointTask = await ws.task(owner, { visibleTo: [agent.userId, maya] });
+  const memory = randomUUID();
+  await db.execute(sql`INSERT INTO wiki_pages (id, org_id, agent_employee_id, scope, type, title, slug, content)
+    VALUES (${memory}, ${ws.orgId}, ${agent.id}, 'user', 'fact', 'Private note', ${memory}, 'Remember this')`);
+  await ok(as(maya, 'DELETE', `/api/members/${departing}`, {}));
+  const path = `/api/agent-employees/${agent.id}`;
+  await ok(as(maya, 'POST', `${path}/take-over`));
+  await ok(as(maya, 'POST', `${path}/resume`));
+  const live = await ok(as(maya, 'GET', path));
+  assert.equal(live.name, 'Sky');
+  assert.equal(live.system_prompt, 'test');
+  assert.equal(await documentRoleFor(live.user_id, ws.orgId, hidden.documentId), null);
+  assert.equal(await documentRoleFor(live.user_id, ws.orgId, direct.documentId), null);
+  assert.equal(await driveRoleFor(live.user_id, ws.orgId, personal.id), null);
+  assert.ok(await documentRoleFor(live.user_id, ws.orgId, shared.documentId));
+  assert.ok(await documentRoleFor(live.user_id, ws.orgId, both.documentId));
+  const visible = await rowsOf(sql`SELECT id FROM tasks WHERE org_id = ${ws.orgId} AND id IN (${privateTask}, ${authored}, ${jointTask}) AND ${visibleTaskSql(live.user_id)}`);
+  assert.deepEqual(visible, [{ id: jointTask }]);
+  assert.deepEqual(await one(sql`SELECT is_deleted, content FROM wiki_pages WHERE id = ${memory}`), { is_deleted: true, content: 'Remember this' });
+});
+
+test('taking over one older clone leaves the other its rooms, tasks, files and personal drive', async () => {
+  const departing = await ws.person('Leaver');
+  const agent = await ws.agent('Sky', departing);
+  const sibling = await ws.agent('Cloud', owner);
+  await db.execute(sql`UPDATE agent_employees SET user_id = ${agent.userId} WHERE id = ${sibling.id}`);
+  const hidden = await ws.room('private', [owner, agent.userId]);
+  const shared = await ws.room('private', [maya, agent.userId]);
+  const doc = await ws.commentedDocument(owner, [agent.userId]);
+  const personal = await ensurePersonalDrive(ws.orgId, agent.userId);
+  const task = await ws.task(owner, { visibleTo: [agent.userId] });
+  await ok(as(maya, 'DELETE', `/api/members/${departing}`, {}));
+  assert.ok(await documentRoleFor(agent.userId, ws.orgId, doc.documentId), 'the sibling also keeps access while waiting');
+  const path = `/api/agent-employees/${agent.id}`;
+  await ok(as(maya, 'POST', `${path}/take-over`));
+  await ok(as(maya, 'POST', `${path}/resume`));
+  const live = await ok(as(maya, 'GET', path));
+  assert.notEqual(live.user_id, agent.userId);
+  const rooms = (id: string) => rowsOf(sql`SELECT space_id FROM space_members WHERE user_id = ${id} AND space_id IN (${hidden}, ${shared})`);
+  assert.deepEqual(await rooms(live.user_id), [{ space_id: shared }]);
+  assert.equal((await rooms(agent.userId)).length, 2);
+  assert.equal(await documentRoleFor(live.user_id, ws.orgId, doc.documentId), null);
+  assert.ok(await documentRoleFor(agent.userId, ws.orgId, doc.documentId));
+  assert.ok(await driveRoleFor(agent.userId, ws.orgId, personal.id));
+  const canOpen = async (id: string) => (await one<{ sees: boolean }>(sql`SELECT ${visibleTaskSql(id)} AS sees FROM tasks WHERE id = ${task}`)).sees;
+  assert.equal(await canOpen(live.user_id), false);
+  assert.equal(await canOpen(agent.userId), true);
 });
