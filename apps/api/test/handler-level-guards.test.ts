@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { Hono } from 'hono';
 import { eq, inArray } from 'drizzle-orm';
-import { db, apiKeys, orgs, users } from '@deft/db';
+import { db, apiKeys, orgMembers, orgs, users } from '@deft/db';
 import { apiKeyRoutes } from '../src/routes/api-keys.js';
 import { mcpConnectionRoutes } from '../src/routes/mcp-connections.js';
 import { uploadRoutes } from '../src/routes/upload.js';
@@ -57,11 +57,14 @@ before(async () => {
     { id: orgB, name: 'lane-f-b', slug: `lane-f-b-${orgB.slice(0, 8)}` },
   ]);
   await db.insert(users).values({ id: userA, email: `lane-f-${userA}@t.local`, name: 'lane-f-a' });
+  await db.insert(users).values({ id: userB, email: `lane-f-${userB}@t.local`, name: 'lane-f-b' });
+  await db.insert(orgMembers).values({ org_id: orgB, user_id: userB, role: 'admin' });
 });
 
 after(async () => {
   await db.delete(apiKeys).where(inArray(apiKeys.org_id, [orgA, orgB]));
-  await db.delete(users).where(eq(users.id, userA));
+  await db.delete(orgMembers).where(eq(orgMembers.org_id, orgB));
+  await db.delete(users).where(inArray(users.id, [userA, userB]));
   await db.delete(orgs).where(inArray(orgs.id, [orgA, orgB]));
 });
 
