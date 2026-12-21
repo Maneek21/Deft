@@ -15,7 +15,9 @@ import { Hono } from 'hono';
 import { sql, type SQL } from 'drizzle-orm';
 import { canActorInvokeEmployee, canUserInvokeAgent, readAgentAccessPolicy } from '../src/lib/agent-access-policy.js';
 import { agentAccessAllowsSql, ASKER_LOST_ACCESS_REASON } from '../src/lib/agent-channel-authority.js';
-import { agentAccessNotice } from '../src/lib/agent-access-hint.js';
+import { agentAccessNotice, taskDispatchNotice } from '../src/lib/agent-access-hint.js';
+import { resolveAgentEmployeeMessageTargets } from '../src/lib/dispatch-agent-message.js';
+import { dispatchAgentEmployeeTask } from '../src/lib/dispatch-agent-task.js';
 import { manageAgent } from '../src/lib/agent-management.js';
 import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
 import { documentRoleFor, driveRoleFor } from '../src/lib/document-access.js';
@@ -598,6 +600,26 @@ for (const preset of ['private', 'team'] as const) {
     await check(false, false);
   });
 }
+
+test('a paused agent answers the sender and assigner with a notice and queues no work', async () => {
+  const person = await ws.person('Former'), agent = await ws.agent('Finch', person, { preset: 'workspace' });
+  const dm = await ws.room('dm', [maya, agent.userId]);
+  const room = await ws.room('private', [maya, agent.userId]);
+  const taskId = await ws.task(maya, { assigneeId: agent.userId });
+  await ok(as(owner, 'DELETE', `/api/members/${person}`, {}));
+  const message = await ok(as(maya, 'POST', `/api/messages/${dm}`, { content: 'Can you help?' }));
+  assert.equal(message.agent_access_notice, 'Finch is paused.');
+  const targets = await resolveAgentEmployeeMessageTargets({
+    orgId: ws.orgId, spaceId: room, actorUserId: maya, content: 'Can you help?', mentionedUserIds: [agent.userId],
+  });
+  assert.deepEqual(targets.employeeIds, []);
+  assert.deepEqual(targets.refusedUserIds, [agent.userId]);
+  const assignment = { orgId: ws.orgId, assignedBy: maya, assigneeUserId: agent.userId, taskId };
+  const result = await dispatchAgentEmployeeTask(assignment);
+  assert.deepEqual(await taskDispatchNotice(result, assignment), { queued: false, reason: 'paused', message: 'Finch is paused.' });
+  assert.deepEqual(await rowsOf(sql`SELECT id FROM job_queue WHERE org_id = ${ws.orgId} AND data->>'employeeId' = ${agent.id}
+    AND name IN ('agent-employee-message', 'agent-employee-task')`), []);
+});
 
 for (const role of ['member', 'admin', 'former guest', 'legacy member', 'missing membership']) {
   test(`return as ${role} still requires takeover, even after settings edits`, async () => {

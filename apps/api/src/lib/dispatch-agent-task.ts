@@ -41,6 +41,7 @@ export type AgentTaskDispatchResult =
       queued: false;
       reason:
         | 'not_agent'
+        | 'paused'
         | 'posting_only'
         | 'project_not_allowed'
         | 'invoke_not_allowed'
@@ -81,6 +82,7 @@ export async function dispatchAgentEmployeeTask(params: {
       // A "Post messages only" employee gets no task work (lib/agent-posting-only.ts).
       const [employee] = await db
         .select({
+          is_active: agentEmployees.is_active,
           disabled_tools: agentEmployees.disabled_tools,
           created_by: agentEmployees.created_by,
           heartbeat_overrides: agentEmployees.heartbeat_overrides,
@@ -90,6 +92,7 @@ export async function dispatchAgentEmployeeTask(params: {
         .where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgId)))
         .limit(1);
       if (!employee) return { queued: false, reason: 'not_agent' };
+      if (employee.is_active === false) return { queued: false, reason: 'paused' };
       if (isPostMessagesOnly(employee.disabled_tools)) return { queued: false, reason: 'posting_only' };
       const actorUserId = assignedBy?.trim();
       if (!actorUserId || !(await canActorInvokeEmployee(orgId, employee, actorUserId))) {
