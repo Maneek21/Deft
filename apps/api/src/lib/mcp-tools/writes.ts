@@ -1261,7 +1261,7 @@ export async function executeMessagePost(
       }
     }
 
-    if (opts?.manual) await recordManualAnswer(ctx.org_id, ctx.employee_id, row!.id, args.source_message_id);
+    if (opts?.manual) await recordManualAnswer(ctx, row!.id, args.source_message_id);
     return textResult(resultPayload);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -1295,7 +1295,7 @@ export async function messagePost(
     return queueAction('message_post', args as Record<string, unknown>, ctx, cited.messageId);
   }
 
-  return executeMessagePost(args, ctx, { manual: !ctx.channel_event_id, citedMessageId: cited.deliveredId });
+  return executeMessagePost(args, ctx, { manual: !ctx.runtime_request_key, citedMessageId: cited.deliveredId });
 }
 
 /**
@@ -1467,7 +1467,7 @@ export async function sendMessage(
   }
 
   return executeSendMessage({ orgId: ctx.org_id, spaceId, content, parentId, ctx }, {
-    citedMessageId: cited.deliveredId, manual: !ctx.channel_event_id, source: args.source_message_id,
+    citedMessageId: cited.deliveredId, manual: !ctx.runtime_request_key, source: args.source_message_id,
   });
 }
 
@@ -1589,7 +1589,7 @@ export async function executeSendMessage(opts: {
       }
     }
 
-    if (execOpts?.manual) await recordManualAnswer(orgId, ctx.employee_id, row!.id, execOpts.source);
+    if (execOpts?.manual) await recordManualAnswer(ctx, row!.id, execOpts.source);
     return textResult(resultPayload);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
