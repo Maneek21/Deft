@@ -38,7 +38,10 @@ test('a lookup that can\'t be held is refused while others read', () => {
   assert.deepEqual(answers('team_workload'), [true, false, false]);
   assert.deepEqual(answers('a_tool_added_later'), [true, false, false], 'one without a place is refused');
   assert.equal(roomLookupRefusal('team_workload', undefined), null, 'outside any request nothing is refused');
-  assert.match(ROOM_LOOKUP_REFUSAL, /only when you're answering your owner's direct message and nothing else\.$/);
+  assert.equal(ROOM_LOOKUP_REFUSAL, 'Only available in a direct message with your owner.');
+  for (const tool of ['team_list', 'module_record_create', 'capability_list']) {
+    assert.equal(roomLookupRefusal(tool, room('none')), 'Not available in a conversation with a guest.');
+  }
 });
 
 test('the header the bridge sends is the one the server reads', () => {

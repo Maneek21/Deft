@@ -26,7 +26,8 @@ import { combineAudiences, roomAudienceForSpaces } from './cited-message.js';
 import type { RoomReads, ToolContext } from './types.js';
 
 /** What a refused lookup answers while others read the request being worked on. */
-export const ROOM_LOOKUP_REFUSAL = "This lookup works only when you're answering your owner's direct message and nothing else.";
+export const ROOM_LOOKUP_REFUSAL = 'Only available in a direct message with your owner.';
+export const ROOM_GUEST_REFUSAL = 'Not available in a conversation with a guest.';
 export const ROOM_READ_NOTICE = 'This answer uses only what everyone in this conversation can see.';
 
 /**
@@ -118,7 +119,8 @@ export const WRITE_TOOL_PLACES: typeof READ_TOOL_PLACES = {
 export function roomLookupRefusal(toolName: string, room: RoomReads | undefined): string | null {
   if (!room || room.lookups === 'all') return null;
   const place = READ_TOOL_PLACES[toolName] ?? WRITE_TOOL_PLACES[toolName] ?? 'direct';
-  return place === 'held' || place === 'work' || (place === 'members' && room.lookups === 'members') ? null : ROOM_LOOKUP_REFUSAL;
+  if (place === 'members') return room.lookups === 'members' ? null : ROOM_GUEST_REFUSAL;
+  return place === 'direct' ? ROOM_LOOKUP_REFUSAL : null;
 }
 
 /** The header a connection sends to say which request its calls are for. The model does not set it. */

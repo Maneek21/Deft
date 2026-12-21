@@ -106,11 +106,12 @@ async function assertReads(label: string, hidden: boolean, over: EntryPoint = 'r
 
 async function assertGuestSafe(label: string, over: EntryPoint = 'rpc', headers: Record<string, string> = {}) {
   await assertReads(label, false, over, headers);
-  const { ROOM_LOOKUP_REFUSAL } = await import('../src/lib/mcp-tools/room-reads.js');
+  const { ROOM_LOOKUP_REFUSAL, ROOM_GUEST_REFUSAL } = await import('../src/lib/mcp-tools/room-reads.js');
   for (const name of REFUSED) {
     const answer = await call(name, {}, over, headers);
     assert.ok(answer.isError, `${label}: ${name} is refused`);
-    assert.equal(answer.text, ROOM_LOOKUP_REFUSAL, `${label}: ${name} says why`);
+    const forMembers = ['team_list', 'module_list', 'capability_list'].includes(name);
+    assert.equal(answer.text, forMembers ? ROOM_GUEST_REFUSAL : ROOM_LOOKUP_REFUSAL, `${label}: ${name} says why`);
   }
   const members = await call('member_list', {}, over, headers);
   assert.ok(!members.text.includes('@room-reads.test'), `${label}: no email address`);

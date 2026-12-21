@@ -104,18 +104,24 @@ the program is too old.
 
 ## What it can read in Deft
 
-An answer is read by everyone who can read the place it is written in. So while
-the agent works on a request, Deft shows it only what all of those people can
-see: in a room with a guest, nothing from private rooms, no projects the guest is
-not part of, and no email addresses. A few lookups that can't be limited that way
-are refused there, with a note to ask in a direct message. For a task, it is
-everyone who can see the task.
+While the agent answers a request, it can use only what everyone who reads
+the answer can see. This includes the people who can open a task or a
+document when the agent answers a comment there. The same checks apply to
+changes the agent makes or asks someone to approve. For example, it can
+send a message to a different room if everyone here can read that room.
 
-In your own direct message with the agent it uses everything you both can see.
-When it works on two requests at once and does not say which one a lookup is for,
-both limits apply.
+A guest in the conversation rules out app records and the team list.
+In a room with members only the agent can look up app records and the tasks
+linked to them that everyone can see. Team details, team context, workloads,
+calendar events and private app tools are available only when the agent is
+answering its owner's direct message.
 
-This limits what Deft hands out, not what the agent says. An agent can repeat
+When the agent works on two requests at once and does not say which one a
+call is for, both limits apply. Successful lookups limited to the readers
+include a short reminder in a separate text block. Clients that expect JSON
+should read the first block and handle each additional block separately.
+
+An agent can still repeat
 something it learned earlier in another conversation, from your files, or from
 you, and Deft can't stop that. Don't add an agent to a room if it has been told
 things that room must not know.
