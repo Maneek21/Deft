@@ -1396,6 +1396,12 @@ async function approveActionLocked(
     };
   }
 
+  const emp = row.agent_employee_id ? await loadEmployeeForAction(row.agent_employee_id) : null;
+  // A stopped employee's proposal waits until it is restarted (or is declined). Defty is not stopped.
+  if (!isModuleMutation && emp?.unhealthy && emp.org_id === row.org_id && emp.runtime_kind !== 'defty_system') {
+    return { status: 'error', code: 'INVALID_STATE', message: stoppedAgentMessage(emp.unhealthy_reason, emp.name) };
+  }
+
   // Record-mirror nominations resolve by re-running the owner's ordinary human
   // review()/confirm() authority — never from the agent's grant — so a receipt
   // is only ever issued after a fresh consent/account/policy re-check.
@@ -1567,7 +1573,6 @@ async function approveActionLocked(
     }
   }
 
-  const emp = row.agent_employee_id ? await loadEmployeeForAction(row.agent_employee_id) : null;
   if (row.agent_employee_id && !emp) {
     if (isModuleMutation) {
       const reason = 'Agent employee no longer exists; module action expired before approval';
@@ -1614,11 +1619,6 @@ async function approveActionLocked(
     await expireModuleActionForEmployeePolicy({ row, reason, ctx });
     return { status: 'error', code: 'INVALID_STATE', message: reason };
   }
-  // A stopped employee's proposal waits until it is restarted (or is declined). Defty is not stopped.
-  if (emp?.unhealthy && emp.runtime_kind !== 'defty_system') {
-    return { status: 'error', code: 'INVALID_STATE', message: stoppedAgentMessage(emp.unhealthy_reason, emp.name) };
-  }
-
   if (emp && isAgentToolDisabled(emp.disabled_tools, row.action)) {
     if (isModuleMutation) {
       const reason = `Tool '${row.action}' was disabled before approval`;
