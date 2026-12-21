@@ -632,6 +632,23 @@ test('undo puts a deleted block back between the same neighbours', { skip: !url 
 // ---------------------------------------------------------------------------
 // Controller ruling and carry-forwards
 
+test('an invalid proposal returns the invalid content refusal without changing the document or its history', { skip: !url && SKIP }, async () => {
+  const documentId = await fx!.insertDocument({
+    driveId: fx!.workspaceDriveId, title: 'Plan', json: canonical(docOf(paragraph('only', 'Original'))),
+  });
+  const at = await revision(documentId);
+  const versions = await versionRows(documentId);
+  const fromProposal = docOf(paragraph('only', 'Changed'), { type: 'table', attrs: { id: 'bad' }, content: [paragraph('nested', 'Not a row')] });
+  await assert.rejects(applyDocumentEditDirect({
+    orgId: fx!.orgId, documentId, agentUserId: deftyId, askerId: fx!.people.member,
+    actionId: randomUUID(), ops: [], summary: 'Add a table', selectedBlockIds: ['only', 'bad'],
+  }, { reason: 'suggestion', fromProposal }), (error: unknown) =>
+    error instanceof DocumentWriteRefused && error.code === 'INVALID_CONTENT' && error.message === new DocumentWriteRefused('INVALID_CONTENT').message);
+  assert.equal(await revision(documentId), at);
+  assert.deepEqual(await versionRows(documentId), versions);
+  assert.deepEqual((await liveBlocks(documentId)).map((block) => block.text), ['Original']);
+});
+
 test('a direct edit naming a block that is not there refuses the whole edit and writes nothing', { skip: !url && SKIP }, async () => {
   const doc = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Missing', json: canonical(docOf(paragraph('blk-a', 'Alpha'))) });
   const revisionBefore = await revision(doc);

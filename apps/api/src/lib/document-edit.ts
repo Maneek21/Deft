@@ -78,8 +78,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import * as Y from 'yjs';
+import { prosemirrorToYDoc } from '@tiptap/y-tiptap';
 import { documents, documentVersions } from '@deft/db/documents';
-import { blockHash, DOCUMENT_FRAGMENT, jsonToYDoc, markdownToJson, topLevelBlocks } from '@deft/doc-schema';
+import { blockHash, DOCUMENT_FRAGMENT, markdownToJson, topLevelBlocks } from '@deft/doc-schema';
 import { deriveContent, type JSONContent } from '../collab/persistence.js';
 import { logAuditEvent } from './audit.js';
 import { db } from './db.js';
@@ -88,7 +89,7 @@ import { documentRoleFor, roleAtLeast } from './document-access.js';
 import { createVersionInTx, isGuest, withAutomaticVersionsPaused } from './document-versions.js';
 import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused, writeDocument } from './document-writer.js';
-import { EDIT_TOTAL_CELLS, planBlock } from './document-edit-text.js';
+import { checkedBlockDocument, EDIT_TOTAL_CELLS, planBlock } from './document-edit-text.js';
 import { imageFileIds, replaceImagesExcept } from './document-images.js';
 import { linkToolImagesInTx, toolImages, withInferredImageFileIds } from './note-tool-images.js';
 import { isSheetEditDetails, undoSheetDocumentEdit } from './sheet-edit.js';
@@ -359,9 +360,9 @@ function liveBlocks(doc: Y.Doc) {
   return doc.getXmlFragment(DOCUMENT_FRAGMENT).length ? topLevelBlocks(contentOf(doc)) : [];
 }
 
-/** A new, unattached element for one top-level block (plan: built in a scratch Y.Doc by jsonToYDoc). */
+/** A new, unattached element for one validated top-level block. */
 function elementFor(node: JSONContent): Y.XmlElement {
-  const scratch = jsonToYDoc({ type: 'doc', content: [node] });
+  const scratch = prosemirrorToYDoc(checkedBlockDocument(node), DOCUMENT_FRAGMENT);
   try {
     return (scratch.getXmlFragment(DOCUMENT_FRAGMENT).get(0) as Y.XmlElement).clone();
   } finally {
@@ -416,6 +417,16 @@ export function applyToFragment(doc: Y.Doc, next: JSONContent, changedBlockIds: 
     for (let i = removed.length - 1; i >= 0; i--) fragment.delete(removed[i]!, 1);
     for (const write of writes) write();
   });
+}
+
+/** Report schema failures through the same refusal as the document writer. */
+function writeBlocks(doc: Y.Doc, next: JSONContent, changedBlockIds: string[]) {
+  try {
+    applyToFragment(doc, next, changedBlockIds);
+  } catch (error) {
+    if (error instanceof RangeError) throw new DocumentWriteRefused('INVALID_CONTENT');
+    throw error;
+  }
 }
 
 function isHighlight(value: unknown): value is AgentHighlight {
@@ -492,7 +503,7 @@ function editInDoc(doc: Y.Doc, i: {
   if (!doc.getXmlFragment(DOCUMENT_FRAGMENT).length) {
     for (const id of result.changedBlockIds) result.before[id] = null;
   }
-  applyToFragment(doc, result.json, result.changedBlockIds);
+  writeBlocks(doc, result.json, result.changedBlockIds);
 
   const after = new Map(liveBlocks(doc).map((block) => [block.id, blockHash(block.node)]));
   const order = (current.content ?? []).map(idOf);
@@ -731,7 +742,7 @@ function undoInDoc(doc: Y.Doc, details: EditDetails): { restored: string[]; conf
   if (restored.length > 0) {
     const undone = new Set(restored);
     doc.transact(() => {
-      applyToFragment(doc, { type: 'doc', content }, restored);
+      writeBlocks(doc, { type: 'doc', content }, restored);
       updateHighlights(doc, (list) => list.map((h) => ({ ...h, blockIds: h.blockIds.filter((id) => !undone.has(id)) })));
     });
   }

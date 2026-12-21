@@ -200,14 +200,21 @@ function prepare(element: Y.XmlElement, node: JSONContent, budget: Budget, write
   }
 }
 
+/** Check the block in its document context, including allowed children and marks. */
+export function checkedBlockDocument(block: JSONContent) {
+  const root = getDocumentSchema().nodeFromJSON({ type: 'doc', content: [withoutFileImageSources(block)] });
+  root.check();
+  return root;
+}
+
 /** Yjs does not roll back a failed transaction. Build the schema node before applying any writes. */
 export function planBlock(doc: Y.Doc, element: Y.XmlElement, block: JSONContent, budget: Budget): Write {
   if (element.nodeName !== block.type) throw new RangeError('Block type mismatch');
-  const next = structuredClone(withoutFileImageSources(block));
+  const next = structuredClone(block);
   const writes: Write[] = [];
   budget.cells = Math.min(EDIT_TOTAL_CELLS, budget.cells);
   prepare(element, next, budget, writes);
-  const node = getDocumentSchema().nodeFromJSON(next);
+  const node = checkedBlockDocument(next).child(0);
   return () => {
     for (const write of writes) write();
     updateYFragment(doc, element, node, { mapping: new Map(), isOMark: new Map() });

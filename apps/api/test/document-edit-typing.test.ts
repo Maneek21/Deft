@@ -5,7 +5,8 @@ import {
   absolutePositionToRelativePosition, initProseMirrorDoc, relativePositionToAbsolutePosition,
 } from '@tiptap/y-tiptap';
 import {
-  DOCUMENT_FRAGMENT, getDocumentSchema, jsonToText, jsonToYDoc, markdownToJson, yDocToJson,
+  BLOCK_ID_TYPES, DOCUMENT_FRAGMENT, ensureBlockIds, getDocumentSchema, jsonToMarkdown, jsonToText, jsonToYDoc,
+  markdownToJson, markdownToJsonForImport, yDocToJson,
 } from '@deft/doc-schema';
 import { deriveContent, EMPTY_DOCUMENT_BLOCK_ID } from '../src/collab/persistence.js';
 import { applyOpsToJson, applyProposalToJson, applyToFragment } from '../src/lib/document-edit.js';
@@ -290,22 +291,56 @@ for (const [oldWords, newWords] of [
   });
 }
 
+test('Markdown edits and imported pages pass validation for every supported block type', () => {
+  const page = [
+    '# Plan', 'Ask **Ada** and [[deft:person:user_42]]', '- Item', '1. Step', '- [x] Ready', '> Quote',
+    '```ts\nconst day = 1;\n```', '| Owner | Day |\n| --- | --- |\n| Ada | Friday |',
+    '<div data-callout><p>Important</p></div>', jsonToMarkdown(nestedDocument('detailsContent', ['Hidden'])),
+    '![Chart](deft-file:file_123)', '<div data-task-view></div>', '---', '<div data-table-of-contents></div>',
+  ].join('\n\n');
+  const edit = applyOpsToJson({ type: 'doc', content: [] }, [{ op: 'append', markdown: page }]);
+  assert.deepEqual(new Set(edit.json.content!.map((node) => node.type)), new Set(BLOCK_ID_TYPES));
+  for (const json of [edit.json, markdownToJsonForImport(page).json]) {
+    const doc = new Y.Doc();
+    try {
+      const next = ensureBlockIds(json);
+      const ids = next.content!.map((node) => String(node.attrs!.id));
+      // Check both construction and reconciliation of existing elements.
+      applyToFragment(doc, next, ids);
+      applyToFragment(doc, next, ids);
+      const saved = yDocToJson(doc);
+      getDocumentSchema().nodeFromJSON(saved).check();
+      assert.deepEqual(saved.content!.map((node) => node.type), next.content!.map((node) => node.type));
+      assert.equal(jsonToText(saved), jsonToText(next));
+    } finally {
+      doc.destroy();
+    }
+  }
+});
+
 test('invalid content neither changes the live document nor sends updates, even in the last block', () => {
-  for (const bad of [
-    { type: 'text', text: 'Edited', marks: [{ type: 'unknownMark' }] },
-    { type: 'unknownInline' },
-    { type: 'text', text: '' },
+  const paragraphWith = (child: Block) => ({ type: 'paragraph', content: [{ type: 'text', text: 'Changed' }, child] });
+  for (const invalid of [
+    paragraphWith({ type: 'text', text: 'Edited', marks: [{ type: 'unknownMark' }] }),
+    paragraphWith({ type: 'unknownInline' }),
+    paragraphWith({ type: 'text', text: '' }),
+    paragraphWith({ type: 'paragraph' }),
+    { type: 'table', content: [{ type: 'paragraph' }] },
+    { type: 'blockquote', content: [] },
+    { type: 'codeBlock', content: [{ type: 'text', text: 'code', marks: [{ type: 'bold' }] }] },
   ]) {
     const doc = documentWith('Original');
     try {
       const original = Y.encodeStateAsUpdate(doc);
       let updates = 0;
       doc.on('update', () => updates++);
-      const block = { type: 'paragraph', attrs: { id: 'intro' }, content: [{ type: 'text', text: 'Changed' }, bad] };
+      const block = { ...invalid, attrs: { id: 'intro' } };
       const first = { type: 'paragraph', attrs: { id: 'first' }, content: [{ type: 'text', text: 'Inserted' }] };
       const live = fragment(doc).get(0) as Y.XmlElement;
-      assert.throws(() => updateBlock(doc, live, block, { cells: 1_000_000 }), RangeError);
-      assert.equal(updates, 0);
+      if (live.nodeName === block.type) {
+        assert.throws(() => updateBlock(doc, live, block, { cells: 1_000_000 }), RangeError);
+        assert.equal(updates, 0);
+      }
       assert.throws(() => applyToFragment(doc, { type: 'doc', content: [first, block] }, ['first', 'intro']), RangeError);
       assert.equal(updates, 0);
       assert.deepEqual(Y.encodeStateAsUpdate(doc), original);
