@@ -29,7 +29,6 @@ let bearer = '', defty = '';
 let app: Hono;
 let deliver: (job: never) => Promise<void>;
 let refresh: (eventId: string) => Promise<unknown>;
-let refreshAll: (orgId: string, employeeId: string) => Promise<void>;
 
 async function say(content: string, parent: string | null = null, user = member) {
   const id = randomUUID();
@@ -57,11 +56,14 @@ const heard = (seconds: number, status = 'connected') => db.execute(sql`
 const nextLooks = async (eventId: string) => (await db.execute(sql`SELECT EXTRACT(EPOCH FROM (run_at - now()))::int AS seconds FROM job_queue
   WHERE name = 'agent-delivery-line' AND data->>'eventId' = ${eventId} ORDER BY run_at`)).rows.map((row) => Number(row.seconds));
 
-async function poll() {
-  const query = new URLSearchParams({
-    protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION, adapter_version: 'line-test', worker_id: `line-${randomUUID()}`,
+function channelQuery(adapterVersion = 'line-test') {
+  return new URLSearchParams({
+    protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION, adapter_version: adapterVersion, worker_id: `line-${randomUUID()}`,
     capabilities: AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES.join(','), limit: '100',
   });
+}
+async function poll(adapterVersion?: string) {
+  const query = channelQuery(adapterVersion);
   const response = await app.request(`/channel/events?${query}`, { headers: { authorization: `Bearer ${bearer}` } });
   return (await response.json() as { events: Array<{ id: string; claim_token: string }> }).events;
 }
@@ -92,7 +94,7 @@ before(async () => {
   app.route('/messages', (await import('../src/routes/messages.js')).messageRoutes);
   app.route('/employees', (await import('../src/routes/agent-employees.js')).agentEmployeeRoutes);
   deliver = handleAgentEmployeeMessage as never;
-  ({ refreshDeliveryLine: refresh, refreshDeliveryLines: refreshAll } = line);
+  refresh = line.refreshDeliveryLine;
 
   await db.execute(sql`INSERT INTO orgs (id, name, slug, timezone) VALUES (${org}, 'Line test', ${`line-${org}`}, 'UTC')`);
   for (const [id, name, role] of [[owner, 'Olu', 'owner'], [member, 'Mia', 'member']]) {
@@ -183,8 +185,8 @@ test('a program that is off is said to be off, until it is back', async () => {
   const { eventId } = await ask();
   assert.deepEqual(await lines(), [OFF]);
   assert.ok((await nextLooks(eventId))[0]! > 160, 'do not warn an admin at once');
-  await heard(0);
-  await refreshAll(org, employeeId);
+  const connected = await app.request(`/channel/connect?${channelQuery()}`, { headers: { authorization: `Bearer ${bearer}` } });
+  assert.equal(connected.status, 200, await connected.text());
   assert.deepEqual(await lines(), ['Sent to Robin. The answer comes in a thread under the question.']);
 });
 
@@ -409,6 +411,15 @@ async function publishWithoutLine() {
   });
   return { eventId: event!.id, messageId };
 }
+
+test('a bridge poll sees the committed claim when it refreshes an offline line', async () => {
+  const { eventId } = await publishWithoutLine();
+  await refresh(eventId);
+  assert.deepEqual(await lines(), [OFF]);
+  const [claimed] = await poll('@deft/agent-bridge/test');
+  assert.equal(claimed?.id, eventId);
+  assert.deepEqual(await lines(), [WORKING]);
+});
 
 test('a retry after publishing recovers the missing line', async () => {
   const { messageId } = await publishWithoutLine();

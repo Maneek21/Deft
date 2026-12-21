@@ -13,6 +13,7 @@ import { STILL_RUNNING_MS } from './agent-personal-program.js';
 import { acceptedAutonomousEventSql } from './agent-work-lease.js';
 import { atDailyLimit, dailyLimitLine, nextDailyResetIso, tellAgentAdmins } from './agent-daily-limit.js';
 import { db } from './db.js';
+import type { ToolContext } from './mcp-tools/types.js';
 import { ensureDeftyMembership } from './ensure-defty-membership.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
 import { readableSpaceSql } from './space-visibility.js';
@@ -212,9 +213,12 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
   return state;
 }
 
-/** Older posting tools have no event ID. Prefer a manual claim, then the oldest waiting question in this conversation. */
-export async function recordManualAnswer(orgId: string, employeeId: string, messageId: unknown, source?: unknown) {
-  if (typeof messageId !== 'string') return;
+/** A manual post can be linked to a question by the request guard. Only
+ * unbound posts fall back to a manual claim, then the oldest waiting question. */
+export async function recordManualAnswer(
+  ctx: Pick<ToolContext, 'org_id' | 'employee_id' | 'channel_event_id'>, messageId: string, source?: string | null,
+) {
+  const { org_id: orgId, employee_id: employeeId, channel_event_id: eventId } = ctx;
   try {
     const { rows } = await db.execute<{ id: string }>(sql`UPDATE agent_channel_events SET
       payload = payload || jsonb_build_object('manual_answer_id', ${messageId}::text)
@@ -229,6 +233,7 @@ export async function recordManualAnswer(orgId: string, employeeId: string, mess
           AND e.status IN ('pending', 'delivered', 'running', 'acknowledged', 'approval_pending')
           AND NOT (e.payload ? 'manual_answer_id') AND NOT ${acceptedAutonomousEventSql('e')}
           AND (e.claim_owner LIKE 'mcp-manual:%' OR e.claim_token IS NULL OR e.lease_expires_at <= now())
+          ${eventId ? sql`AND e.id = ${eventId}` : sql``}
           ${typeof source === 'string' ? sql`AND e.source_id = ${source}` : sql``}
         ORDER BY (e.claim_owner LIKE 'mcp-manual:%') DESC NULLS LAST, e.created_at, e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED) RETURNING id`);
     if (rows[0]) await refreshDeliveryLine(rows[0].id);

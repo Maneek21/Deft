@@ -69,12 +69,16 @@ async function claim(sourceId: string) {
 }
 const taken = async () => (await poll()).map((event) => event.source_id);
 const used = async () => (await db.select().from(agentEmployees).where(eq(agentEmployees.id, employeeId)))[0]!.daily_action_count;
-async function poll() {
+function pollResponse() {
   const query = new URLSearchParams({
     protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION, adapter_version: 'limit-test', worker_id: `limit-${randomUUID()}`,
     capabilities: AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES.join(','), limit: '100',
   });
-  const response = await app.request(`/channel/events?${query}`, { headers: { authorization: `Bearer ${bearer}` } });
+  return app.request(`/channel/events?${query}`, { headers: { authorization: `Bearer ${bearer}` } });
+}
+async function poll() {
+  const response = await pollResponse();
+  assert.equal(response.status, 200);
   return (await response.json() as { events: Array<{ id: string; source_id: string; claim_token: string }> }).events;
 }
 async function answer(event: { id: string; claim_token: string }, content: string, outcome = 'completed') {
@@ -448,8 +452,16 @@ test('a stopped agent receives a waiting question once after restart', async () 
   await setAgent({ unhealthy: true, unhealthy_reason: 'repeated answers' });
   const asked = await say('@robin are you there?');
   await mention(asked);
-  assert.deepEqual(await taken(), []);
-  assert.deepEqual(await taken(), []);
+  for (let attempt = 0; attempt < 2; ++attempt) {
+    const response = await pollResponse();
+    assert.equal(response.status, 403);
+    const body = await response.json() as { code: string; events?: unknown };
+    assert.equal(body.code, 'AGENT_UNHEALTHY');
+    assert.equal(body.events, undefined);
+  }
+  const { rows } = await db.execute(sql`SELECT status, delivery_count, claim_token FROM agent_channel_events
+    WHERE org_id = ${org} AND agent_employee_id = ${employeeId} AND source_id = ${asked}`);
+  assert.deepEqual(rows, [{ status: 'pending', delivery_count: 0, claim_token: null }]);
   assert.deepEqual(await notes(), ['Robin is stopped. An owner or admin can restart it.']);
   await setAgent({ unhealthy: false, unhealthy_reason: null });
   await refreshDeliveryLines(org, employeeId);

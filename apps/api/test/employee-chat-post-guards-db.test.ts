@@ -194,10 +194,13 @@ after(async () => {
 
 // ─── helpers ──────────────────────────────────────────────────────────────
 
-async function mcpCall(trust: Trust, tool: string, args: Record<string, unknown>) {
+async function mcpCall(trust: Trust, tool: string, args: Record<string, unknown>, eventId?: string) {
   const res = await app.request('/api/mcp/v1/tools/call', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${employees[trust].mcpToken}` },
+    headers: {
+      'Content-Type': 'application/json', Authorization: `Bearer ${employees[trust].mcpToken}`,
+      ...(eventId ? { 'x-deft-channel-event': eventId } : {}),
+    },
     body: JSON.stringify({ name: tool, arguments: { caller_employee_slug: employees[trust].slug, ...args } }),
   });
   const body = (await res.json()) as any;
@@ -653,6 +656,32 @@ for (const tool of ['send_message', 'message_post']) {
     assert.equal(alerts.length, 0);
   });
 }
+
+test('a manual answer naming the second question in a thread leaves the first waiting', async () => {
+  const { refreshDeliveryLine } = await import('../src/lib/agent-delivery-line.js');
+  const employeeId = employees.autonomous.id;
+  const question = async (root?: string) => {
+    const [source] = await db.insert(messages).values({
+      org_id: orgId, space_id: publicSpaceId, user_id: ownerId, content: 'Are you there?', parent_id: root ?? null,
+    }).returning();
+    const { event } = await publishAgentChannelEvent({
+      orgId, employeeId, kind: 'message.created', sourceKind: 'message', sourceId: source!.id, spaceId: publicSpaceId,
+      threadId: root ?? source!.id, actorUserId: ownerId, idempotencyKey: randomUUID(),
+    });
+    await refreshDeliveryLine(event!.id);
+    return { id: event!.id, messageId: source!.id };
+  };
+  const first = await question();
+  const second = await question(first.messageId);
+  const result = await mcpCall('autonomous', 'send_message', {
+    target: { thread_id: first.messageId }, content: 'Here is the second answer.',
+  }, second.id);
+  assert.equal(result.status, 200);
+  assert.notEqual(result.body.isError, true, result.text);
+  const lines = await db.select().from(messages).where(inArray(messages.id, [`agent-line:${first.id}`, `agent-line:${second.id}`]));
+  assert.equal(lines.find(row => row.id === `agent-line:${first.id}`)?.is_deleted, false);
+  assert.equal(lines.find(row => row.id === `agent-line:${second.id}`)?.is_deleted, true);
+});
 
 test('refused task writes return their daily action', async () => {
   const before = await dailyCount('autonomous');
