@@ -3,6 +3,7 @@ import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-detai
 import { Hono } from 'hono';
 import { threadRootId } from '../lib/thread-root.js';
 import { hasReservedPrivateDeftyMetadata, isPrivateDeftySpace } from '../lib/app-private-defty-message-guard.js';
+import { deftyConversationAudience, peopleVisibleToAudience, roomReadableByAudience } from '../lib/defty-audience.js';
 import { createNativeChatForward, nativeChatForwardBroadcast, NativeChatForwardError } from '../lib/native-chat-forward.js';
 import { z } from 'zod';
 import { eq, and, or, desc, lt, lte, gt, sql, isNull, isNotNull, inArray } from 'drizzle-orm';
@@ -214,6 +215,34 @@ async function getReplyStats(messageIds: string[]) {
   return result;
 }
 
+/**
+ * The line under a forwarded message. The room it came from is named only
+ * when everyone who can read the target can open that room, and its author
+ * only when everyone there may see that person (lib/people-visibility.ts).
+ */
+async function forwardLabel(
+  user: { id: string; org_id: string }, original: { space_id: string; user_id: string }, targetSpaceId: string,
+): Promise<string> {
+  const readers = await deftyConversationAudience(user.org_id, targetSpaceId, user.id);
+  const [[author], [source], opensSource, seenPeople] = await Promise.all([
+    db.select({ name: users.name }).from(users).where(eq(users.id, original.user_id)).limit(1),
+    db.select({ name: spaces.name, type: spaces.type }).from(spaces).where(eq(spaces.id, original.space_id)).limit(1),
+    roomReadableByAudience(readers, original.space_id),
+    peopleVisibleToAudience(readers, [original.user_id]),
+  ]);
+  const room = opensSource && source ? `#${source.name}`
+    : source && source.type !== 'public' && source.type !== 'private' ? 'a private conversation' : 'a private room';
+  const by = author?.name && seenPeople.has(original.user_id) ? ` by ${author.name}` : '';
+  return `<p><em>Forwarded from ${room}${by}</em></p>`;
+}
+
+/** A forwarded message's text without the lines that say where it came from before: a re-forward says only its own. */
+function withoutForwardLabels(original: { content: string; metadata: unknown }): string {
+  const metadata = original.metadata as { forwarded?: unknown; forwarded_from?: unknown } | null;
+  if (!metadata?.forwarded && !metadata?.forwarded_from) return original.content;
+  return original.content.replace(/<p><em>Forwarded from (?:(?!<\/p>).)*<\/em><\/p>/gs, '');
+}
+
 // POST /forward — forward a message to another space (must be before /:spaceId)
 messageRoutes.post('/forward', async (c) => {
   try {
@@ -228,6 +257,7 @@ messageRoutes.post('/forward', async (c) => {
       content: messages.content,
       user_id: messages.user_id,
       space_id: messages.space_id,
+      metadata: messages.metadata,
     }).from(messages)
       .where(and(eq(messages.id, message_id), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false)))
       .limit(1);
@@ -244,14 +274,11 @@ messageRoutes.post('/forward', async (c) => {
       return c.json({ error: 'Private context messages cannot be forwarded', code: 'PRIVATE_CONTEXT_REQUIRED' }, 409);
     }
 
-    const [author] = await db.select({ name: users.name }).from(users).where(eq(users.id, original.user_id)).limit(1);
-    const [sourceSpace] = await db.select({ name: spaces.name }).from(spaces).where(eq(spaces.id, original.space_id)).limit(1);
-
-    const forwardedContent = `<blockquote>${original.content}</blockquote><p><em>Forwarded from #${sourceSpace?.name || 'unknown'} by ${author?.name || 'unknown'}</em></p>`;
+    const forwardedContent = `<blockquote>${withoutForwardLabels(original)}</blockquote>${await forwardLabel(user, original, target_space_id)}`;
 
     const forwarded = await db.transaction(tx => createNativeChatForward(tx, user, {
       space_id: target_space_id, content: forwardedContent,
-      metadata: { forwarded_from: { message_id, space_id: original.space_id, space_name: sourceSpace?.name } },
+      metadata: { forwarded: true },
     }));
 
     const io = getIO();
