@@ -172,6 +172,7 @@ export async function manageAgents<T>(
       const agents: ManagedAgent[] = [];
       if (ordered.length === 0) await lockedManagerRole(tx, actor);
       for (const id of ordered) agents.push(await authorizeAgentManagement(tx, actor, id));
+      if (actor.requiresOwner) agents.forEach(requireCurrentOwner);
       const value = await work(tx, agents);
       return { ok: true as const, value, agent: agents[0]! };
     });

@@ -2159,7 +2159,9 @@ agentEmployeeRoutes.put('/:id', async (c) => {
           if ((data.heartbeat_enabled && !current.heartbeat_enabled) ||
             (data.wake_mode !== undefined && data.wake_mode !== 'manual' && data.wake_mode !== current.wake_mode) ||
             (data.max_daily_actions !== undefined && data.max_daily_actions > current.max_daily_actions) ||
-            adds(data.space_ids, current.space_ids) ||
+            (data.heartbeat_interval_min !== undefined && data.heartbeat_interval_min < current.heartbeat_interval_min) ||
+            (current.space_ids?.length && data.space_ids !== undefined &&
+              (!data.space_ids?.length || adds(data.space_ids, current.space_ids))) ||
             adds(data.mcp_connection_ids, current.mcp_connection_ids) ||
             (current.project_ids?.length && data.project_ids !== undefined &&
               (!data.project_ids?.length || adds(data.project_ids, current.project_ids))) ||
@@ -2489,6 +2491,7 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
         const rank = { conservative: 0, standard: 1, autonomous: 2 };
         const next = parsed.data;
         if ((next.heartbeat_enabled && !current.heartbeat_enabled) ||
+          (next.heartbeat_cadence_minutes !== undefined && next.heartbeat_cadence_minutes < current.heartbeat_interval_min) ||
           (next.trust_level && rank[next.trust_level] > rank[current.trust_level]) ||
           (next.max_daily_actions !== undefined && next.max_daily_actions > current.max_daily_actions)) requireCurrentOwner(agent);
       }
@@ -2557,7 +2560,7 @@ agentEmployeeRoutes.post('/:id/action-budget/reset', async (c) => {
     const user = c.get('user');
     const employeeId = c.req.param('id');
     const now = new Date();
-    const managedReset = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, employeeId, async (tx) => {
+    const managedReset = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: true }, employeeId, async (tx) => {
       const [employee] = await tx.select({
         id: agentEmployees.id,
         daily_action_count: agentEmployees.daily_action_count,
@@ -4648,7 +4651,7 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
     // channels that this admin may list (not its DMs). Clones made before
     // share their source's user; document tools refuse them
     // (lib/mcp-tools/documents.ts).
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx) => {
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: true }, id, async (tx) => {
       // The source as it is now, on this transaction: a change saved since
       // the read above (its tools or channels) is what the clone copies.
       const [live] = await tx

@@ -25,14 +25,14 @@ export function EmployeeTrustActions({
   trustLevel: string;
   canEdit: boolean;
   busy: boolean;
-  onUpgrade: () => void;
+  onUpgrade?: () => void;
   onLower: (level: TrustLevel) => void;
 }) {
   const label = isTrustLevel(trustLevel) ? trustLevelLabel(trustLevel) : trustLevel;
   const lower = canEdit ? lowerTrustLevels(trustLevel) : [];
   return (
     <div className="flex-1 min-w-0" data-testid="employee-trust-actions">
-      {canEdit && trustLevel !== 'autonomous' ? (
+      {canEdit && onUpgrade && trustLevel !== 'autonomous' ? (
         <button
           type="button"
           onClick={onUpgrade}

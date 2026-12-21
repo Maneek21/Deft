@@ -36,6 +36,7 @@ import { mcpServerRoutes } from '../src/routes/mcp-server.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
 import { memberRoutes } from '../src/routes/members.js';
 import { messageRoutes } from '../src/routes/messages.js';
+import { skillsRoutes } from '../src/routes/skills.js';
 import { spaceRoutes } from '../src/routes/spaces.js';
 import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
 
@@ -57,7 +58,7 @@ async function as(userId: string, method: string, path: string, body?: unknown) 
     c.set('user', { id: userId, org_id: ws.orgId, email: `${userId}@test.invalid`, name: 'Person', role, sid: `leaves-${userId}` } as never);
     await next();
   });
-  for (const [at, routes] of [['agent-employees', agentEmployeeRoutes], ['agent-webhooks', agentWebhookRoutes], ['api-keys', apiKeyRoutes], ['daily-notes', dailyNoteRoutes], ['members', memberRoutes], ['messages', messageRoutes], ['spaces', spaceRoutes]] as const) app.route(`/api/${at}`, routes);
+  for (const [at, routes] of [['agent-employees', agentEmployeeRoutes], ['agent-webhooks', agentWebhookRoutes], ['api-keys', apiKeyRoutes], ['daily-notes', dailyNoteRoutes], ['members', memberRoutes], ['messages', messageRoutes], ['spaces', spaceRoutes], ['skills', skillsRoutes]] as const) app.route(`/api/${at}`, routes);
   const response = await app.request(path, { method, headers: { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const text = await response.text();
   return { status: response.status, body: (text ? JSON.parse(text) : null) as Record<string, any> };
@@ -709,6 +710,38 @@ test('a running agent without an owner can lose access and pause, but cannot gai
   assert.deepEqual(responses, responses.map(([suffix]) => [suffix, 409, 'OWNER_LEFT', 'Its owner has left. Take it over first.']));
   await ok(as(maya, 'POST', `${path}/pause`));
   assert.equal(await isActive(agent), false);
+});
+
+test('a takeover is required to reset limits, clone, widen a key or change installed instructions', async () => {
+  const person = await ws.person('Former'), agent = await ws.agent('Lark', person);
+  const path = `/api/agent-employees/${agent.id}`;
+  const room = await ws.room('private', [agent.userId, maya]);
+  const skill = randomUUID();
+  await db.execute(sql`INSERT INTO skills (id, org_id, name, slug, source, agent_config)
+    VALUES (${skill}, ${ws.orgId}, 'Guide', ${skill}, 'org', '{}')`);
+  await db.execute(sql`INSERT INTO agent_employee_skills (agent_employee_id, skill_id, installed_version)
+    VALUES (${agent.id}, ${skill}, '1.0.0')`);
+  const key = await ok(as(maya, 'POST', '/api/api-keys', { agent_employee_id: agent.id, name: 'Guide',
+    permissions: ['read:tasks', 'read:messages'], expires_at: '2090-01-01', rate_limit_per_minute: 10, rate_limit_per_day: 100 }));
+  const keyPath = `/api/api-keys/${key.id}`;
+  await db.execute(sql`UPDATE agent_employees SET space_ids = ARRAY[${room}]::text[], daily_action_count = max_daily_actions,
+    heartbeat_interval_min = 30, heartbeat_overrides = '{"owner_left":true}' WHERE id = ${agent.id}`);
+  for (const [method, url, body] of [
+    ['POST', path + '/action-budget/reset', {}], ['POST', path + '/clone', {}],
+    ['PUT', path, { space_ids: null }], ['PUT', path, { space_ids: [] }],
+    ['PUT', path, { heartbeat_interval_min: 10 }], ['PATCH', path, { heartbeat_cadence_minutes: 10 }],
+    ['PUT', keyPath, { permissions: ['write:tasks'] }], ['PUT', keyPath, { expires_at: null }],
+    ['PUT', keyPath, { rate_limit_per_day: 101 }], ['PUT', keyPath, { rate_limit_per_minute: 11 }],
+    ['PUT', keyPath, { expires_at: '2091-01-01' }],
+    ['PATCH', `/api/skills/${skill}`, { agent_config: { triggers: ['member.joined'] } }],
+  ] as const) {
+    const result = await as(url.startsWith('/api/skills/') ? person : maya, method, url, body);
+    assert.equal(result.status, 409, `${method} ${url}`);
+    assert.deepEqual(result.body, { error: 'Its owner has left. Take it over first.', code: 'OWNER_LEFT' });
+  }
+  await ok(as(maya, 'PUT', keyPath, { rate_limit_per_minute: 5, rate_limit_per_day: 50, expires_at: '2089-01-01', permissions: ['read:tasks'] }));
+  await ok(as(maya, 'PUT', keyPath, { is_active: false }));
+  await ok(as(maya, 'PATCH', path, { heartbeat_cadence_minutes: 60 }));
 });
 
 test('takeover closes the whole queue, including webhooks and work in retained rooms, and tells the asker once', async () => {
