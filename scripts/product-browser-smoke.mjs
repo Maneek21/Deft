@@ -241,7 +241,7 @@ async function main() {
       ['/settings', 'Settings'],
       ['/settings/profile', 'Profile'],
       ['/settings/apps', 'Apps'],
-      ['/settings/mcp-access', 'Your connections'],
+      ['/settings/mcp-access', 'Personal AI connections'],
     ]) {
       await settle(page, path);
       await page.getByRole('heading', { name: heading }).first().waitFor({ timeout: 10_000 });
@@ -257,7 +257,7 @@ async function main() {
     await page.getByRole('button', { name: 'Clear search', exact: true }).click();
     await page.getByRole('button', { name: 'Add connection', exact: true }).click();
     await page.getByRole('heading', { name: 'Which app would you like to connect?', exact: true }).waitFor();
-    await page.getByRole('button', { name: /^Claude Code Use a personal token/ }).click();
+    await page.getByRole('button', { name: /^Claude Code\b/ }).click();
     await page.getByRole('button', { name: 'Review access', exact: true }).click();
     await page.getByRole('combobox', { name: 'Access level', exact: true }).selectOption('custom');
     for (const width of [1440, 1024, 768, 390]) {
