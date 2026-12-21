@@ -10,6 +10,7 @@
  * All lease claims and renewals fail closed when the employee is paused,
  * deleted, switched to posting-only, or loses source authority.
  */
+import { withinDailyLimitSql } from './agent-daily-limit.js';
 import { parsePgTimestampUtc } from './pg-timestamp-utc.js';
 import { randomUUID } from 'node:crypto';
 import { and, eq, gt, inArray, isNotNull, or, sql } from 'drizzle-orm';
@@ -283,6 +284,7 @@ export async function claimUnifiedWorkLease(
           AND emp.org_id = event.org_id
           AND emp.is_active = true
           AND emp.is_deleted = false
+          AND ${withinDailyLimitSql(sql`event`, sql`emp`)}
           AND NOT ${postingOnlyColumnSql(sql`emp.disabled_tools`)}
       )
       AND ${currentAgentChannelEventAuthoritySql(sql`event.id`)}

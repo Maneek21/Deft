@@ -67,6 +67,7 @@ import { currentAgentChannelEventAuthoritySql, currentEmployeeMessageAuthoritySq
 import { loadAgentEventConversation } from '../lib/agent-channel-conversation.js';
 import { buildAgentChannelLifecyclePatch } from '../lib/agent-channel-lifecycle.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
+import { returnDailyAction } from '../lib/agent-daily-limit.js';
 import { refreshDeliveryLine, refreshDeliveryLines } from '../lib/agent-delivery-line.js';
 
 export const agentChannelRoutes = new Hono();
@@ -2109,6 +2110,8 @@ agentChannelRoutes.post('/reply', async (c) => {
     && !(durableAutonomousReply && 'reply' in durableAutonomousReply),
   );
   if (durableCertificationReply) responseJson = durableCertificationReply;
+  // Nothing was written, or only that the run failed: the action it cost goes back.
+  const returnsAction = (chatReply || taskReply || documentCommentReply) && (replyFailed || (!autonomousReply && parsed.data.outcome === 'failed'));
 
   const [finalizedAttempt] = await db
     .update(agentChannelDeliveryAttempts)
@@ -2116,6 +2119,7 @@ agentChannelRoutes.post('/reply', async (c) => {
       status: replyFailed ? 'failed' : 'completed',
       response_json: responseJson,
       error: replyFailed ? text : null,
+      ...(returnsAction ? { request_json: sql`${agentChannelDeliveryAttempts.request_json} - 'daily_action_charged'` } : {}),
       updated_at: new Date(),
     })
     .where(and(
@@ -2131,6 +2135,7 @@ agentChannelRoutes.post('/reply', async (c) => {
   if (!finalizedAttempt) {
     return errorResponse(c, 409, 'REPLY_ATTEMPT_RECLAIMED', 'The reply attempt was reclaimed before this handler could finalize it');
   }
+  if (returnsAction) await returnDailyAction(principal.org_id, principal.employee_id);
   if (durableAutonomousReplyError) {
     return errorResponse(c, 409, 'AUTONOMOUS_REPLY_RECONCILIATION_CONFLICT', durableAutonomousReplyError);
   }

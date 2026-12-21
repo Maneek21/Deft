@@ -9,7 +9,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { agentChannelEvents, messages, users } from '@deft/db/schema';
 import { acceptedAutonomousEventSql } from './agent-work-lease.js';
-import { dailyLimitLine } from './agent-daily-limit.js';
+import { dailyLimitLine, tellAdminsOfDailyLimit } from './agent-daily-limit.js';
 import { db } from './db.js';
 import { ensureDeftyMembership } from './ensure-defty-membership.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
@@ -87,7 +87,7 @@ function readState(facts: Facts): { state: DeliveryState | null; again: number |
  */
 export async function refreshDeliveryLine(eventId: string): Promise<DeliveryState | null> {
   const id = `agent-line:${eventId}`;
-  const [event] = await db.select({ org_id: agentChannelEvents.org_id }).from(agentChannelEvents)
+  const [event] = await db.select({ org_id: agentChannelEvents.org_id, employee_id: agentChannelEvents.agent_employee_id }).from(agentChannelEvents)
     .where(and(eq(agentChannelEvents.id, eventId), eq(agentChannelEvents.kind, 'message.created'))).limit(1);
   if (!event) return null;
   const deftyId = await ensureDeftyMembership(event.org_id);
@@ -161,6 +161,7 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
     const { emitCurrentMessageToSpaceViewers } = await import('./agent-message-run-details.js');
     await emitCurrentMessageToSpaceViewers(getIO(), change.line.space_id, change.event, { ...change.line, ...defty });
   }
+  if (state === 'limit' && change) await tellAdminsOfDailyLimit(event.org_id, event.employee_id);
   return state;
 }
 

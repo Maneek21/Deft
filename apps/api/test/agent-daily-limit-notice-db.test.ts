@@ -1,7 +1,8 @@
 /**
  * An agent that has used its actions for today says so: the person who asked
  * reads it where they asked, once, and the owners and admins are told once a
- * day. It is never called offline for that.
+ * day. It is never called offline for that. Its work waits, and goes out once
+ * when the limit resets or an admin raises it.
  *
  * Run:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/agent-daily-limit-notice-db.test.ts
@@ -15,8 +16,10 @@ import { agentEmployees, messages, notifications } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { AGENT_CHANNEL_PROTOCOL_VERSION, AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, issueAgentChannelToken } from '../src/lib/agent-channel.js';
 import { consumeAgentDailyActionBudget } from '../src/lib/agent-tool-policy.js';
+import { claimUnifiedWorkLease } from '../src/lib/agent-work-lease.js';
 import { ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
 import { agentChannelRoutes } from '../src/routes/agent-channel.js';
+import { handleAgentDailyReset } from '../src/workers/handlers/agent-daily-reset.js';
 import { handleAgentEmployeeMessage } from '../src/workers/handlers/agent-employee-message.js';
 
 const org = randomUUID(), owner = randomUUID(), admin = randomUUID(), member = randomUUID();
@@ -40,23 +43,27 @@ const notes = async (parent: string | null = null) => (await db.select().from(me
 const limitNotices = async () => (await db.select().from(notifications)
   .where(and(eq(notifications.org_id, org), sql`${notifications.metadata}->>'subtype' = 'agent_daily_limit'`)));
 
-/** The next work the agent's program is handed, answered with `content`. */
+/** The program takes the question asked in `sourceId`. */
 async function claim(sourceId: string) {
+  const event = (await poll()).find((item) => item.source_id === sourceId);
+  assert.ok(event, 'the question is handed out');
+  return event;
+}
+const taken = async () => (await poll()).map((event) => event.source_id);
+const used = async () => (await db.select().from(agentEmployees).where(eq(agentEmployees.id, employeeId)))[0]!.daily_action_count;
+async function poll() {
   const query = new URLSearchParams({
     protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION, adapter_version: 'limit-test', worker_id: `limit-${randomUUID()}`,
     capabilities: AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES.join(','), limit: '100',
   });
   const response = await app.request(`/channel/events?${query}`, { headers: { authorization: `Bearer ${bearer}` } });
-  const body = await response.json() as { events: Array<{ id: string; source_id: string; claim_token: string }> };
-  const event = body.events.find((item) => item.source_id === sourceId);
-  assert.ok(event, JSON.stringify(body));
-  return event;
+  return (await response.json() as { events: Array<{ id: string; source_id: string; claim_token: string }> }).events;
 }
-async function answer(event: { id: string; claim_token: string }, content: string) {
+async function answer(event: { id: string; claim_token: string }, content: string, outcome = 'completed') {
   const response = await app.request('/channel/reply', {
     method: 'POST',
     headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ event_id: event.id, content, idempotency_key: randomUUID(), claim_token: event.claim_token, outcome: 'completed' }),
+    body: JSON.stringify({ event_id: event.id, content, idempotency_key: randomUUID(), claim_token: event.claim_token, outcome }),
   });
   return { status: response.status, body: await response.json() as { code?: string } };
 }
@@ -83,6 +90,9 @@ beforeEach(async () => {
   await db.execute(sql`UPDATE agent_channel_events SET status = 'completed' WHERE org_id = ${org}`);
   await db.execute(sql`UPDATE messages SET parent_id = NULL WHERE org_id = ${org} AND user_id = ${defty}`);
   await db.execute(sql`DELETE FROM messages WHERE org_id = ${org} AND user_id = ${defty}`);
+  // Nothing is heard of its program until a test lets it call.
+  await db.execute(sql`DELETE FROM agent_channel_cursors WHERE org_id = ${org}`);
+  await db.execute(sql`DELETE FROM agent_channel_connections WHERE org_id = ${org}`);
   await setAgent({ daily_action_count: 0, max_daily_actions: 5, unhealthy: false, unhealthy_reason: null, last_mcp_call_at: null });
 });
 
@@ -125,18 +135,58 @@ test('the limit is reached while it works: the answer it may not send is replace
   const root = await say('Names for a fruit shop?');
   const ask = await say('@robin three please', root);
   await mention(ask);
-  await setAgent({ daily_action_count: 5 });
   const event = await claim(ask);
+  await setAgent({ daily_action_count: 5 });
   for (let turn = 0; turn < 2; turn += 1) {
     const refused = await answer(event, 'Mango');
     assert.deepEqual([refused.status, refused.body.code], [409, 'DAILY_ACTION_LIMIT']);
   }
-  assert.equal((await notes(root)).filter((content) => content === LIMIT).length, 1, 'said once, in the thread it was asked in');
+  assert.deepEqual(await notes(root), [LIMIT], 'said once, in the thread it was asked in');
   assert.equal((await limitNotices()).length, 2);
 
+  // Its claim ends; without the limit the program would take the question again now, and every two minutes.
+  await db.execute(sql`UPDATE agent_channel_events SET lease_expires_at = now() - interval '1 second' WHERE id = ${event.id}`);
+  assert.deepEqual(await taken(), [], 'held, so that the program does not run it again');
+  assert.deepEqual(await notes(root), [LIMIT]);
+
   await setAgent({ max_daily_actions: 50 });
-  const sent = await answer(event, 'Mango');
-  assert.equal(sent.status, 200, JSON.stringify(sent.body));
+  const again = await claim(ask);
+  assert.equal((await answer(again, 'Mango')).status, 200);
+  assert.deepEqual(await taken(), [], 'it goes out once');
+  assert.equal(await used(), 6);
+});
+
+test('questions held overnight go out after the daily reset, and their lines say so', async () => {
+  await setAgent({ daily_action_count: 5 });
+  const asked = await say('@robin good evening');
+  await mention(asked);
+  assert.deepEqual(await taken(), []);
+  assert.deepEqual(await notes(), [LIMIT]);
+  await handleAgentDailyReset({} as never);
+  assert.ok(!(await notes()).includes(LIMIT), 'the line changes without a word from the program');
+  assert.deepEqual(await taken(), [asked]);
+});
+
+test('an agent that fetches its work by hand gets none either while it is over its limit', async () => {
+  const asked = await say('@robin anything?');
+  await mention(asked);
+  await setAgent({ daily_action_count: 5 });
+  const { rows } = await db.execute(sql`SELECT id FROM agent_channel_events WHERE source_id = ${asked}`);
+  const fetch = () => claimUnifiedWorkLease({ orgId: org, employeeId, eventId: rows[0]!.id as string, workerId: `mcp-manual:${employeeId}` });
+  assert.equal((await fetch()).ok, false);
+  await setAgent({ daily_action_count: 4 });
+  assert.equal((await fetch()).ok, true);
+});
+
+test('an answer that only says that the run failed does not use up an action', async () => {
+  const asked = await say('@robin are you there?');
+  await mention(asked);
+  assert.equal((await answer(await claim(asked), 'I could not finish this: Claude is signed out.', 'failed')).status, 200);
+  assert.equal(await used(), 0);
+  const next = await say('@robin and now?');
+  await mention(next);
+  assert.equal((await answer(await claim(next), 'Yes.')).status, 200);
+  assert.equal(await used(), 1);
 });
 
 test('calls refused at the same moment tell each admin once, whatever tool asked', async () => {

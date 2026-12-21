@@ -18,7 +18,6 @@ import {
 import { eq, and, sql } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import { publishAgentChannelEvent } from '../../lib/agent-channel.js';
-import { tellAdminsOfDailyLimit } from '../../lib/agent-daily-limit.js';
 import { refreshDeliveryLine, RUNNING_MS } from '../../lib/agent-delivery-line.js';
 import { employeeCanAccessSpace } from '../../lib/mcp-tools/employee-space-access.js';
 import {
@@ -189,7 +188,6 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
   // The line under the question, and whom to tell when nobody takes it now.
   try {
     const state = await refreshDeliveryLine(eventId);
-    if (state === 'limit') await tellAdminsOfDailyLimit(orgId, employeeId);
     if (state !== 'off') return;
     await db.update(agentChannelConnections)
       .set({ status: 'disconnected', last_error: 'Runtime contact timed out', updated_at: new Date() })

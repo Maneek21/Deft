@@ -40,6 +40,7 @@ const NOT_MANAGEMENT: Record<string, { n: number; why: string }> = {
   'routes/agent-webhooks.ts|POST /:slug|update agent_webhooks': { n: 1, why: 'fire_count when an external system calls the HMAC-signed webhook' },
   // The agent acting itself, or charged for its own actions.
   'lib/agent-tool-policy.ts|function consumeAgentDailyActionBudget|update agent_employees': { n: 1, why: "charges the agent's own action against its budget" },
+  'lib/agent-daily-limit.ts|function returnDailyAction|update agent_employees': { n: 1, why: 'gives back the action of an answer that did nothing' },
   'lib/app-run-live-authorization.ts|module app-run-live-authorization.ts|update agent_employees': { n: 1, why: "reserves budget for the agent's own app run" },
   'lib/employee-chat-post-guard.ts|function chargeEmployeeChatPostOncePerAttempt|update agent_employees': { n: 1, why: "charges the agent's own chat post" },
   'lib/mcp-tools/cooperative.ts|function pingAlive|update agent_employees': { n: 1, why: 'the agent reporting itself alive' },

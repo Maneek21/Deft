@@ -6,6 +6,21 @@ import { db } from './db.js';
 export const dailyLimitLine = (agentName: string) =>
   `${agentName} has reached today's limit and will continue tomorrow, or when an admin raises it.`;
 
+/**
+ * Whether an event may be handed to its agent today. While the agent has used
+ * its actions for the day its work is held: its program would do it, be refused
+ * the answer, and take it again a moment later. Checks of the connection pass.
+ */
+export const withinDailyLimitSql = (event: ReturnType<typeof sql>, employee: ReturnType<typeof sql>) =>
+  sql`(${event}.kind = 'certification.challenge' OR ${employee}.daily_action_count < ${employee}.max_daily_actions)`;
+
+/** An answer that did nothing (it failed, or only says that the run did) gives its action back. */
+export async function returnDailyAction(orgId: string, employeeId: string): Promise<void> {
+  await db.update(agentEmployees)
+    .set({ daily_action_count: sql`greatest(${agentEmployees.daily_action_count} - 1, 0)` })
+    .where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgId)));
+}
+
 /** Tells the workspace's owners and admins that an agent has reached its daily limit, once a day. */
 export async function tellAdminsOfDailyLimit(orgId: string, employeeId: string): Promise<void> {
   await db.transaction(async (tx) => {

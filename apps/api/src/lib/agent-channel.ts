@@ -9,6 +9,7 @@ import {
   currentTaskAssignmentEventSql,
   readTaskAssignmentRevisionId,
 } from './task-assignment-revision.js';
+import { withinDailyLimitSql } from './agent-daily-limit.js';
 import { acceptedAutonomousEventSql } from './agent-work-lease.js';
 import {
   agentChannelConnections,
@@ -624,6 +625,7 @@ export async function listPendingChannelEvents(params: {
             AND scoped_employee.org_id = agent_channel_events.org_id
             AND scoped_employee.is_active = true
             AND scoped_employee.is_deleted = false
+            AND ${withinDailyLimitSql(sql`agent_channel_events`, sql`scoped_employee`)}
             AND (
               agent_channel_events.source_kind IS DISTINCT FROM 'task'
               OR EXISTS (
