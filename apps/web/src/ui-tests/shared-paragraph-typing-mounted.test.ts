@@ -69,6 +69,7 @@ for (const file of files) {
         assert.equal(seen.text, expect);
         assert.ok(seen.anaSeesBen, 'Ana sees Ben\'s cursor where it is');
         assert.ok(seen.benSeesAna, 'Ben sees Ana\'s cursor where it is');
+        assert.equal(seen.typed, seen.typedExpect, 'what Ben types next is saved where his cursor is');
       });
     }
     await tab.close();

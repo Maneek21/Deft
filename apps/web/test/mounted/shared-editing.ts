@@ -4,7 +4,7 @@
 // is one transaction, and reaches the others at once unless the person who should get it is `away`.
 import { Editor, type JSONContent } from '@tiptap/core';
 import type { Node } from '@tiptap/pm/model';
-import { TextSelection } from '@tiptap/pm/state';
+import { NodeSelection, TextSelection } from '@tiptap/pm/state';
 import { yCursorPluginKey } from '@tiptap/y-tiptap';
 import * as Y from 'yjs';
 import { BLOCK_ID_TYPES } from '@deft/doc-schema/block-id-types';
@@ -12,8 +12,8 @@ import { createDocumentExtensions, refreshCarets } from '@/lib/editor/document-e
 // The conversions the API saves with. By path: the package's index also holds the server's own code.
 import { applyJsonToYDoc, jsonToYDoc, yDocToJson } from '../../../../packages/doc-schema/src/convert';
 
-/** How one inline node reads in `text()`: a line break, or a mention. */
-const inlineSign = (name: string) => (name === 'hardBreak' ? '↵' : '@');
+/** How a node that is not text reads in `text()`: a line break, a picture, or a mention. */
+const sign = (name: string) => ({ hardBreak: '↵', image: '▣' })[name] ?? '@';
 
 export type Person = {
   mark: string;
@@ -21,6 +21,14 @@ export type Person = {
   ydoc: Y.Doc;
   /** Puts the cursor in the block `id` after `offset` characters, or selects from `offset` to `to`. */
   at(id: string, offset: number, to?: number): Person;
+  /** Selects from `anchor` to `head`, each a block and an offset; backwards when `head` comes first. */
+  select(anchor: [string, number], head: [string, number]): Person;
+  /** Selects the first `words` in the block `id`. */
+  selectWords(id: string, words: string): Person;
+  /** Selects the first picture or mention, as a click on it does. */
+  selectNode(type: 'image' | 'nativeMention'): Person;
+  /** Moves the first line break or mention in the block `id` to `offset`, as one change. */
+  moveInline(id: string, offset: number): Person;
   type(text: string): Person;
   backspace(times?: number): Person;
   del(times?: number): Person;
@@ -43,7 +51,10 @@ export type Person = {
 export type SharedDocument = {
   server: Y.Doc;
   people: Person[];
-  /** Every line of the saved document, with each person's cursor as [A], a selection as [A> … <A]. Fails when anyone's editor differs. */
+  /**
+   * Every line of the saved document, with each person's cursor as [A], and a selection as [A>…>A], or [A<…<A] when it
+   * was made backwards. Fails when anyone's editor differs.
+   */
   text(): string;
   /** The saved document. */
   saved(): JSONContent;
@@ -77,6 +88,9 @@ class Presence {
   on(_: string, listener: () => void) { this.listeners.add(listener); }
   off(_: string, listener: () => void) { this.listeners.delete(listener); }
 }
+
+/** The text in `node`, one character for each place in it. */
+const textOf = (node: Node) => node.textBetween(0, node.content.size, '\n', (leaf) => sign(leaf.type.name));
 
 /** Every block with an id, as saved documents have. */
 export function withIds(node: JSONContent): JSONContent {
@@ -132,8 +146,8 @@ export function openAlone(name: string, clientId: number, start: number[], send:
     /** Puts the cursor in the first block, after `offset` characters. */
     focusAt(offset: number) { editor.commands.focus(1 + offset); },
     /** What the person sees, and what would be saved. */
-    shown: () => editor.state.doc.textBetween(0, editor.state.doc.content.size, '\n'),
-    saved: () => editor.schema.nodeFromJSON(yDocToJson(ydoc)).textBetween(0, editor.state.doc.content.size, '\n'),
+    shown: () => textOf(editor.state.doc),
+    saved: () => textOf(editor.schema.nodeFromJSON(yDocToJson(ydoc))),
     cursor: () => editor.state.selection.head - 1,
   };
 }
@@ -202,9 +216,29 @@ export function openShared(content: JSONContent[], names: string[] = ['Ana', 'Be
       mark: name[0]!,
       editor,
       ydoc,
-      at(id, offset, to) {
+      at: (id, offset, to) => person.select([id, offset], [id, to ?? offset]),
+      select(anchor, head) {
+        const [from, to] = [anchor, head].map(([id, offset]) => blockStart(id) + offset) as [number, number];
+        editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, from, to)));
+        return person;
+      },
+      selectWords(id, words) {
+        const from = textOf(editor.state.doc.resolve(blockStart(id)).parent).indexOf(words);
+        if (from === -1) throw new Error(`${name} has no "${words}" in ${id}`);
+        return person.at(id, from, from + words.length);
+      },
+      selectNode(type) {
+        let at = -1;
+        editor.state.doc.descendants((node, pos) => { if (at === -1 && node.type.name === type) at = pos; });
+        editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, at)));
+        return person;
+      },
+      moveInline(id, offset) {
         const start = blockStart(id);
-        editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, start + offset, start + (to ?? offset))));
+        let from = -1;
+        editor.state.doc.resolve(start).parent.forEach((child, at) => { if (from === -1 && !child.isText) from = start + at; });
+        const { tr, doc } = editor.state;
+        editor.view.dispatch(tr.delete(from, from + 1).insert(start + offset, doc.nodeAt(from)!));
         return person;
       },
       type(text) { for (const letter of text) editor.view.dispatch(editor.state.tr.insertText(letter)); return person; },
@@ -237,11 +271,18 @@ export function openShared(content: JSONContent[], names: string[] = ['Ana', 'Be
   const lines = (person: Person, marks: Array<[number, string]>): string => {
     const out: string[] = [];
     person.editor.state.doc.descendants((node, pos) => {
-      if (!node.isTextblock) return true;
+      if (!node.isTextblock && node.type.name !== 'image') return true;
       let line = '';
       const markAt = (at: number) => { for (const [where, mark] of marks) if (where === at) line += mark; };
+      if (!node.isTextblock) {
+        markAt(pos);
+        line += sign('image');
+        markAt(pos + 1);
+        out.push(line);
+        return false;
+      }
       node.forEach((child, offset) => {
-        const units = child.isText ? [...child.text!] : [inlineSign(child.type.name)];
+        const units = child.isText ? [...child.text!] : [sign(child.type.name)];
         units.forEach((unit, i) => { markAt(pos + 1 + offset + i); line += unit; });
       });
       markAt(pos + 1 + node.content.size);
@@ -265,8 +306,9 @@ export function openShared(content: JSONContent[], names: string[] = ['Ana', 'Be
         }
         const { anchor, head } = person.ends();
         const m = person.mark;
+        const way = anchor < head ? '>' : '<';
         if (anchor === head) marks.push([head, `[${m}]`]);
-        else marks.push([Math.min(anchor, head), `[${m}>`], [Math.max(anchor, head), `<${m}]`]);
+        else marks.push([Math.min(anchor, head), `[${m}${way}`], [Math.max(anchor, head), `${way}${m}]`]);
       }
       return lines(people[0]!, marks);
     },
