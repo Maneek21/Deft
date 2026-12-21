@@ -973,6 +973,44 @@ test('a drop on a card in another column is one change, and one that fails puts 
   assert.ok(place < 3, 'it stands before the card it was dropped on');
 });
 
+test('a card goes to the column under the pointer: empty, short or tall, at any height, and beside it', async (t) => {
+  const tall = Array.from({ length: 12 }, (_, i) => task(20 + i, `Finished job ${i + 1}`, 'done'));
+  for (const width of [1440, 820]) {
+    const { page, errors } = await open(t, { width, keeps: true, tasks: [{ ...task(4, 'Saddle stitch and trim', 'todo'), recurrence: 'weekly' }, task(3, 'Print run on Press 2', 'in_progress'), ...tall] });
+    const statuses = () => page.evaluate(() => (window as any).__deftTestData.patches ?? []);
+    await page.evaluate(() => {
+      const w = window as any; const before = w.__deftApiOverride; w.__deftTestData.patches = [];
+      w.__deftApiOverride = (method: string, path: string, full: string) => { if (method === 'PATCH' && path === '/api/tasks/t4') w.__deftTestData.patches.push(w.__deftLastPatch.status ?? null); return before(method, path, full); };
+    });
+    const dropped: Array<string | null> = [];
+    // In review is empty and stands between a short column and a tall one.
+    for (const [to, height, beside] of [['in_review', 0.03, 0], ['in_progress', 0.9, 0], ['in_review', 0.5, 0], ['done', 0.5, 0], ['in_review', 0.95, 0], ['in_progress', 0.1, 0], ['in_review', 0.5, -4]] as const) {
+      await column(page, to).scrollIntoViewIfNeeded();
+      const card = page.locator('[data-task-card="t4"]').first();
+      await card.scrollIntoViewIfNeeded();
+      await card.hover();
+      const grip = await box(card.getByLabel('Drag to move task'));
+      await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(grip.x + 20, grip.y + 20, { steps: 3 });
+      const target = await box(column(page, to));
+      const [x, y] = [beside ? target.x + beside : target.x + target.width * 0.5, target.y + target.height * height];
+      await page.mouse.move(x, y, { steps: 10 });
+      // A board wider than the screen scrolls under a card held near its edge. What counts is what is there at the end.
+      const scrolled = () => column(page, to).evaluate((el: Element) => el.parentElement!.scrollLeft);
+      for (let before = -1, i = 0; i < 40 && before !== (before = await scrolled()); i += 1) await page.waitForTimeout(100);
+      const under = beside ? to : await page.evaluate(([left, top]: number[]) => document.elementsFromPoint(left, top).map((el) => el.closest('[data-column]')).find(Boolean)?.getAttribute('data-column'), [x, y]);
+      const from = await page.evaluate(() => (window as any).__deftTestData.tasks.find((one: any) => one.id === 't4').status);
+      await page.mouse.up();
+      await page.waitForTimeout(150);
+      if (width === 1440) assert.equal(under, to);
+      if (under !== from) dropped.push(under);
+      assert.deepEqual(await statuses(), dropped, `${width} px: a drop on ${under} at ${height * 100}% of its height`);
+    }
+    assert.deepEqual(errors, []);
+  }
+});
+
 test('the row of statuses on a phone names the first open column of an empty board, and none when all are folded', async (t) => {
   for (const [folded, chosen] of [[[], 'Backlog, 0 tasks'], [['backlog', 'todo'], 'In Progress, 0 tasks'], [STATUSES, null]] as const) {
     const { page } = await open(t, { width: 390, tasks: [], folded: [...folded] });
