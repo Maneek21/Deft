@@ -7,7 +7,7 @@ import { isGuestRole, peopleViewer, personVisibleSql, type PeopleViewer } from '
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
 import { heldDocumentScopesInTx, isDocumentScope, readDocumentAccess, setDocumentAccessInTx } from '../lib/agent-document-access.js';
-import { AgentSetGrew, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, refuseAgentManagement, type AgentManagementRefusal } from '../lib/agent-management.js';
+import { AgentSetGrew, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, refuseAgentManagement, type AgentManagementRefusal, type AgentManagementTx } from '../lib/agent-management.js';
 import {
   AGENT_ACCESS_PRESETS,
   canActorInvokeEmployee,
@@ -4251,6 +4251,17 @@ const regenerateMcpTokenSchema = z.strictObject({
   keep_document_access: z.boolean().default(false),
 });
 
+/** Read after management authorization and keep the row locked through issuance. */
+async function employeeForNewKey(tx: AgentManagementTx, orgId: string, id: string) {
+  const [employee] = await tx.select({
+    id: agentEmployees.id, name: agentEmployees.name, slug: agentEmployees.slug, is_deleted: agentEmployees.is_deleted,
+  }).from(agentEmployees)
+    .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, orgId)))
+    .for('no key update');
+  if (!employee) refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
+  return employee.is_deleted ? null : { id: employee.id, name: employee.name, slug: employee.slug };
+}
+
 agentEmployeeRoutes.post('/:id/regenerate-token', async (c) => {
   try {
     const authorizationError = await requireOwnerOrAdmin(c);
@@ -4263,41 +4274,35 @@ agentEmployeeRoutes.post('/:id/regenerate-token', async (c) => {
       return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
     }
 
-    const [employee] = await db
-      .select()
-      .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
-      .limit(1);
-    if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
-    if (employee.is_deleted) return c.json(REMOVED_AGENT, 404);
-
     // Keep bcrypt off the pool while concurrent rotations wait for the same account locks.
     const prepared = await prepareEmployeeApiKey();
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id, async (tx) => issueMcpToken({
-      executor: tx,
-      prepared,
-      orgId: user.org_id,
-      employeeId: employee.id,
-      employeeName: employee.name,
-      createdBy: user.id,
-      appScopes: parsed.data.mcp_app_scopes,
-      resourceScopes: parsed.data.keep_document_access
-        ? [
-          ...parsed.data.mcp_resource_scopes.filter((scope) => !isDocumentScope(scope)),
-          ...await heldDocumentScopesInTx(tx, user.org_id, employee.id),
-        ]
-        : parsed.data.mcp_resource_scopes,
-      deactivateExisting: true,
-    }));
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+      const employee = await employeeForNewKey(tx, user.org_id, id);
+      if (!employee) return null;
+      const issuedMcpToken = await issueMcpToken({
+        executor: tx,
+        prepared,
+        orgId: user.org_id,
+        employeeId: employee.id,
+        employeeName: employee.name,
+        createdBy: user.id,
+        appScopes: parsed.data.mcp_app_scopes,
+        resourceScopes: parsed.data.keep_document_access
+          ? [
+            ...parsed.data.mcp_resource_scopes.filter((scope) => !isDocumentScope(scope)),
+            ...await heldDocumentScopesInTx(tx, user.org_id, employee.id),
+          ]
+          : parsed.data.mcp_resource_scopes,
+        deactivateExisting: true,
+      });
+      return { employee, issuedMcpToken };
+    });
     if (!managed.ok) return managementRefused(c, managed);
-    const issuedMcpToken = managed.value;
+    if (!managed.value) return c.json(REMOVED_AGENT, 404);
+    const { employee, issuedMcpToken } = managed.value;
 
     return c.json({
-      employee: {
-        id: employee.id,
-        slug: employee.slug,
-        name: employee.name,
-      },
+      employee,
       mcp_endpoint_url: mcpEndpointUrl(),
       api_key: issuedMcpToken.raw,
       mcp_token_id: issuedMcpToken.tokenId,
@@ -4538,34 +4543,28 @@ agentEmployeeRoutes.post('/:id/regenerate-channel-token', async (c) => {
     const user = c.get('user');
     const id = c.req.param('id');
 
-    const [employee] = await db
-      .select()
-      .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
-      .limit(1);
-    if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
-    if (employee.is_deleted) return c.json(REMOVED_AGENT, 404);
-
     // Keep bcrypt off the pool while concurrent rotations wait for the same account locks.
     const prepared = await prepareAgentChannelToken();
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id, (tx) => issueAgentChannelToken({
-      executor: tx,
-      prepared,
-      orgId: user.org_id,
-      employeeId: employee.id,
-      employeeName: employee.name,
-      createdBy: user.id,
-      deactivateExisting: true,
-    }));
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+      const employee = await employeeForNewKey(tx, user.org_id, id);
+      if (!employee) return null;
+      const channelToken = await issueAgentChannelToken({
+        executor: tx,
+        prepared,
+        orgId: user.org_id,
+        employeeId: employee.id,
+        employeeName: employee.name,
+        createdBy: user.id,
+        deactivateExisting: true,
+      });
+      return { employee, channelToken };
+    });
     if (!managed.ok) return managementRefused(c, managed);
-    const channelToken = managed.value;
+    if (!managed.value) return c.json(REMOVED_AGENT, 404);
+    const { employee, channelToken } = managed.value;
 
     return c.json({
-      employee: {
-        id: employee.id,
-        slug: employee.slug,
-        name: employee.name,
-      },
+      employee,
       channel_endpoint_url: agentChannelEndpointUrl(),
       channel_key: channelToken.raw,
       channel_token_prefix: channelToken.prefix,
