@@ -50,6 +50,18 @@ const BLOCK_TAGS = new Set([
 
 const OMIT_CONTENT_TAGS = new Set(['noscript', 'script', 'style', 'template']);
 
+/** Tags that show nothing but formatting or structure. With BLOCK_TAGS, what a rich description is made of. */
+const INLINE_TAGS = new Set([
+  'a', 'abbr', 'b', 'br', 'caption', 'cite', 'code', 'col', 'colgroup', 'del', 'details', 'em', 'hr', 'i', 'img', 'input',
+  'ins', 'kbd', 'label', 'mark', 'q', 's', 'samp', 'small', 'span', 'strike', 'strong', 'sub', 'summary', 'sup', 'time', 'u', 'var', 'wbr',
+]);
+
+/** Other tags a browser knows. A description never needs them, so what shows it drops them; they are not somebody's text. */
+const OTHER_HTML_TAGS = new Set([
+  ...OMIT_CONTENT_TAGS, 'audio', 'body', 'button', 'center', 'embed', 'font', 'head', 'html', 'iframe', 'link', 'meta', 'object',
+  'option', 'picture', 'select', 'source', 'svg', 'textarea', 'title', 'video',
+]);
+
 const NAMED_ENTITIES: Record<string, string> = {
   '&nbsp;': ' ',
   '&amp;': '&',
@@ -249,4 +261,58 @@ export function htmlToText(value: string, options: HtmlToTextOptions = {}): stri
   }
 
   return decodeHtmlEntitiesOnce(output.join(''));
+}
+
+/**
+ * Whether text that may be either was written as HTML: it holds a whole element (`<p>…</p>`) or a line break tag.
+ * A lone `<string>`, `<p>` or `List<A>` is somebody's text.
+ */
+export function isRichText(value: string): boolean {
+  const findTagEnd = createTagEndFinder(value);
+  const opened = new Set<string>();
+  for (let index = value.indexOf('<'); index !== -1; index = value.indexOf('<', index)) {
+    const tag = parseTag(value, index, findTagEnd);
+    const name = tag?.name;
+    if (name === 'br' || name === 'hr') return true;
+    if (name && (BLOCK_TAGS.has(name) || INLINE_TAGS.has(name))) {
+      if (!tag.closing) opened.add(name);
+      else if (opened.has(name)) return true;
+    }
+    index = tag?.end ?? index + 1;
+  }
+  return false;
+}
+
+/** Plain text as HTML that reads the same: an empty line starts a paragraph and every other line break stays one. */
+export function plainTextToHtml(value: string): string {
+  const escaped = value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').trim();
+  if (!escaped) return '';
+  return escaped
+    .split(/\r?\n(?:[^\S\n]*\n)+/)
+    .map((paragraph) => `<p>${paragraph.replace(/\r?\n/g, '<br>')}</p>`)
+    .join('');
+}
+
+/**
+ * A stored task description as HTML. The task panel saves HTML, but people's quick forms, agents and connected apps may
+ * have saved plain text, and that text must read as it was written. In HTML, a tag no browser knows (`Array<string>`)
+ * is shown as text too. The result is still untrusted: show it through the editor or a sanitizer.
+ */
+export function taskDescriptionHtml(value: string | null | undefined): string {
+  if (!value) return '';
+  if (!isRichText(value)) return plainTextToHtml(value);
+  const findTagEnd = createTagEndFinder(value);
+  let html = '';
+  let copied = 0;
+  for (let index = value.indexOf('<'); index !== -1; index = value.indexOf('<', index)) {
+    const tag = parseTag(value, index, findTagEnd);
+    const name = tag?.name;
+    const end = tag?.end ?? index + 1;
+    if (name && !name.includes(':') && !BLOCK_TAGS.has(name) && !INLINE_TAGS.has(name) && !OTHER_HTML_TAGS.has(name)) {
+      html += value.slice(copied, index) + value.slice(index, end).replace(/</g, '&lt;');
+      copied = end;
+    }
+    index = end;
+  }
+  return html + value.slice(copied);
 }

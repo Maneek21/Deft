@@ -3,6 +3,7 @@
 import { useCallback, useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
+import { runtimeLabel } from '@/lib/agent-runtime-catalog';
 import type { LucideIcon } from 'lucide-react';
 import {
   AlertTriangle,
@@ -22,6 +23,7 @@ import {
   filterAndSortAgentEmployeeFleet,
   type AgentEmployeeFleetFilter,
 } from '@/lib/agent-employee-fleet';
+import { presetShortLabel, type AgentAccessProfile } from '@/components/agent-access-preset-section';
 import { AgentStateNote } from '@/components/agent-state-note';
 import { EmptyState } from '@/components/empty-state';
 import { LoadFailed } from '@/components/load-failed';
@@ -29,7 +31,7 @@ import { PersonAvatar } from '@/components/person-avatar';
 import { agentStateLabel } from '@/lib/agent-state';
 import { agentConnectionStatus, agentEmployeeLifecycle } from '@/lib/agent-employee-status';
 import { getSocket } from '@/lib/socket';
-import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { atDailyLimit, dailyActionsText, DAILY_LIMIT_REACHED } from '@/lib/agent-daily-limit';
 
 type AgentEmployee = {
@@ -65,6 +67,7 @@ type AgentEmployee = {
   installed_skill_count?: number;
   required_workspace_skill_installed?: boolean;
   management?: AgentManagement;
+  access_profile?: Pick<AgentAccessProfile, 'preset' | 'owner_name'>;
 };
 
 const ROLE_LABELS: Record<string, string> = {
@@ -87,23 +90,6 @@ const TRUST_LABELS: Record<string, string> = {
 };
 
 const isSelfHosted = process.env.NEXT_PUBLIC_DEFT_SELF_HOSTED === 'true';
-
-// Product names, spelled as their makers spell them.
-const RUNTIME_NAMES: Record<string, string> = {
-  claude_code: 'Claude Code',
-  codex: 'Codex',
-  chatgpt: 'ChatGPT',
-  cursor: 'Cursor',
-  openclaw: 'OpenClaw',
-  hermes: 'Hermes',
-  custom_mcp: 'Custom MCP',
-};
-
-function runtimeLabel(value: string | null | undefined): string {
-  if (!value) return 'Custom MCP';
-  if (RUNTIME_NAMES[value]) return RUNTIME_NAMES[value];
-  return value.replace(/_/g, ' ').replace(/\b\w/g, (char) => char.toUpperCase());
-}
 
 /** Each state's colours: the same pairs the task statuses use. */
 const tone = (name: 'done' | 'progress' | 'review' | 'blocked' | 'neutral') =>
@@ -374,6 +360,20 @@ export default function AgentEmployeesPage() {
                     </span>
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                    {emp.access_profile?.owner_name && (
+                      <span className="text-[11px] font-medium" style={{ color: 'var(--on-surface-variant)' }}>
+                        Owner: {emp.access_profile.owner_name}
+                      </span>
+                    )}
+                    {emp.access_profile && (
+                      <span
+                        className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium"
+                        style={STATUS_TONES.gray}
+                        title="Who can use this agent"
+                      >
+                        {presetShortLabel(emp.access_profile.preset)}
+                      </span>
+                    )}
                     <span className="text-[11px] font-medium" style={{ color: 'var(--on-surface-variant)' }}>
                       {ROLE_LABELS[emp.role] || emp.role}
                     </span>
@@ -417,13 +417,12 @@ export default function AgentEmployeesPage() {
                 </div>
               </Link>
 
-              {/* Controls stay aligned on desktop and wrap below the identity on mobile.
-                  An agent that is or was an owner or admin is the owner's to pause or delete. */}
-              {canManageAgent(emp.management) ? (
+              {/* Controls stay aligned on desktop and wrap below the identity on mobile. Only someone who may manage
+                  this agent has them. An agent that is or was an owner or admin is the owner's to pause or delete. */}
+              {emp.management?.can_manage !== false ? (
               <div className="ml-11 flex flex-shrink-0 flex-wrap items-center gap-3 md:ml-0">
-                {/* Its usage page: today's count and, for owners and admins, the reset; for a stopped agent, recovery too.
-                    Only for someone who may manage this agent, as Recovery options always was. */}
-                {emp.management?.can_manage !== false && (emp.unhealthy ? (
+                {/* Its usage page: today's count and, for owners and admins, the reset; for a stopped agent, recovery too. */}
+                {emp.unhealthy ? (
                   <Link
                     href={`/settings/agent-employees/${emp.id}/heartbeats`}
                     aria-label={`Recovery options for ${emp.name}`}
@@ -439,7 +438,7 @@ export default function AgentEmployeesPage() {
                   >
                     Usage
                   </Link>
-                ))}
+                )}
                 {/* Toggle switch */}
                 <button
                   type="button"
@@ -487,9 +486,9 @@ export default function AgentEmployeesPage() {
                   </button>
                 )}
               </div>
-              ) : (
+              ) : emp.management.owner_only && (
                 <span className="ml-11 flex-shrink-0 text-[11px] md:ml-0" style={{ color: 'var(--on-surface-variant)' }} title={OWNER_ONLY_AGENT_NOTE}>
-                  Owner only
+                  Workspace owner only
                 </span>
               )}
             </div>

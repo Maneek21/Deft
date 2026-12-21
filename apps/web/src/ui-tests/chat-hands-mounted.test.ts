@@ -44,7 +44,7 @@ if (typeof window !== 'undefined') { const column = document.createElement('div'
 after(() => browser?.close());
 
 /** Lee's three messages in a row, then Rahul's. `room` is the width the page has beside the sidebar. */
-async function open({ width = 1440, room = width, phone = false, thread = false, fileOn = '', answer = false, height = 844 }: { width?: number; room?: number; phone?: boolean; thread?: boolean; fileOn?: string; answer?: boolean; height?: number } = {}) {
+async function open({ width = 1440, room = width, phone = false, thread = false, fileOn = '', answer = false, height = 844, says = '' }: { says?: string; width?: number; room?: number; phone?: boolean; thread?: boolean; fileOn?: string; answer?: boolean; height?: number } = {}) {
   const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width, height }, ...(phone ? { hasTouch: true, isMobile: true } : {}) });
   // tsx wraps named functions in this helper, also the ones sent to the page.
   await context.addInitScript('globalThis.__name = (value) => value;');
@@ -54,10 +54,10 @@ async function open({ width = 1440, room = width, phone = false, thread = false,
   page.on('pageerror', (error: Error) => errors.push(error.message));
   await page.route('**/*', (route: any) => route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css: `${css}\n#root{width:${room}px}` }) }));
   await page.goto(`http://127.0.0.1/chat?space=s1${thread ? '&thread=m1' : ''}`);
-  await page.evaluate(([fileOn, answer]: [string, boolean]) => {
+  await page.evaluate(([fileOn, answer, says]: [string, boolean, string]) => {
     const said = ['Morning', 'Ok', `${'The crates are at the north door now and the plan is here: '.slice(0, 44)}<a href="https://deft.test/plan">the plan for Friday</a>`, 'Thanks'];
     const all = said.map((content, index) => ({
-      id: `m${index + 1}`, space_id: 's1', content: `<p>${content}</p>`, user_id: index < 3 ? 'u-lee' : 'u-rahul', user_name: index < 3 ? 'Lee Moreau' : 'Rahul Mehta', user_kind: 'human',
+      id: `m${index + 1}`, space_id: 's1', content: says && index === 2 ? says : `<p>${content}</p>`, user_id: index < 3 ? 'u-lee' : 'u-rahul', user_name: index < 3 ? 'Lee Moreau' : 'Rahul Mehta', user_kind: 'human',
       user_avatar: null, is_deleted: false, is_pinned: false, edited_at: index === 3 ? '2026-10-22T10:01:00.000Z' : null, created_at: new Date(Date.UTC(2026, 9, 22, 10, 0, index)).toISOString(),
       reactions: [], reply_count: 0, latest_reply_at: null, file_ids: fileOn === `m${index + 1}` ? ['f1'] : [],
       ...(fileOn === `m${index + 1}` ? { files: [{ id: 'f1', name: 'plan.pdf', type: 'application/pdf', size: 2048, url: '/api/files/f1' }] } : {}),
@@ -80,7 +80,7 @@ async function open({ width = 1440, room = width, phone = false, thread = false,
       if (unpinned) { (window as any).__pinned = pins.filter((id) => id !== unpinned); return { body: { success: true } }; }
       return undefined;
     };
-  }, [fileOn, answer]);
+  }, [fileOn, answer, says]);
   await page.addScriptTag({ content: js });
   await page.locator('[data-message-id="m4"]').getByText('Thanks').waitFor();
   return { page, errors, close: () => context.close() };
@@ -592,6 +592,102 @@ for (const [screen, width, height] of [['a phone', 390, 844], ['a touch tablet',
       assert.ok(under.gap >= 5.5, `the link stands off the reactions: ${under.gap} px`);
       assert.equal(under.taken, 0, 'no reaction takes a tap on the link');
       assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+}
+
+const PRESS = { id: 'p-press', name: 'Press 2', prefix: 'PRS', color: null };
+const FAIR = { id: 'p-fair', name: 'Book fair', prefix: 'FAIR', color: null };
+/** "Create task" on the third message, which says more than words, in a workspace with these projects. */
+async function makeTask(page: any, projects: unknown[]) {
+  await page.route('**/api/native-mentions/resolve', (route: any) => {
+    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
+    const ref = { schema_version: 'deft.resource_ref.v2', provider: { kind: 'core', provider_instance_id: 'people' }, resource_type: 'person', resource_id: 'u-rahul' };
+    return route.fulfill({ status: 200, headers, contentType: 'application/json', body: JSON.stringify({ items: [{ ref, state: 'available', label: 'Rahul Mehta' }] }) });
+  });
+  await page.evaluate((list: unknown[]) => {
+    const w = window as any; const before = w.__deftApiOverride;
+    w.__deftApiOverride = (method: string, url: string, full: string) => {
+      if (method === 'GET' && url === '/api/projects') { w.__projectsAsked = full; return { body: list }; }
+      if (method === 'POST' && /^\/api\/projects\/[^/]+\/tasks$/.test(url)) { w.__createdIn = url; return { status: 201, body: { id: 't-new', number: 7, project_prefix: 'FAIR' } }; }
+      return before(method, url, full);
+    };
+  }, projects);
+  const message = page.locator('[data-message-id="m3"]');
+  if (page.viewportSize().width < 768) {
+    await message.getByRole('button', { name: 'Open message actions' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Create task' }).click();
+  } else {
+    await message.hover();
+    await message.getByRole('button', { name: 'Create task' }).click();
+  }
+  return page.getByRole('dialog', { name: 'New task' });
+}
+const RICH = '<p>Hi <span data-deft-ref-kind="person" data-deft-ref-id="u-rahul">@Rahul Mehta</span>, <strong>two</strong> things:</p><p>Return Array&lt;string&gt; &amp; stop<br>[[file:f9]]</p>';
+
+test('a task made from a message has its plain words, the project it goes to, and a way to open it', async () => {
+  const { page, errors, close } = await open({ says: RICH });
+  try {
+    const form = await makeTask(page, [PRESS, { ...FAIR, linked_to_space: true }]);
+    assert.equal(await form.getByRole('textbox', { name: 'Task title' }).inputValue(), 'Hi @Rahul Mehta, two things: Return Array<string> & stop');
+    assert.equal(await form.getByRole('textbox', { name: 'Description' }).inputValue(), 'Hi @Rahul Mehta, two things:\nReturn Array<string> & stop\n\nCreated from chat in #launch');
+    assert.equal(await page.evaluate(() => (window as any).__projectsAsked), '/api/projects?space_id=s1');
+    // The channel's own project comes first, and can be changed.
+    const project = form.getByRole('group', { name: 'Project' }).getByRole('button');
+    assert.equal(await project.textContent(), 'Book fair');
+    await project.click();
+    await page.getByRole('dialog', { name: 'Project' }).getByRole('button', { name: 'Press 2' }).click();
+    assert.equal(await project.textContent(), 'Press 2');
+    await project.click();
+    await page.getByRole('dialog', { name: 'Project' }).getByRole('button', { name: 'Book fair' }).click();
+    await form.getByRole('button', { name: 'Create task' }).click();
+    await form.waitFor({ state: 'detached' });
+    const [where, sent] = await page.evaluate(() => [(window as any).__createdIn, (window as any).__deftLastPost]);
+    assert.equal(where, '/api/projects/p-fair/tasks');
+    assert.equal(sent.source_message_id, 'm3');
+    assert.equal(sent.description, '<p>Hi @Rahul Mehta, two things:<br>Return Array&lt;string&gt; &amp; stop</p><p>Created from chat in #launch</p>');
+    await page.getByText('FAIR-7 is in Book fair').waitFor();
+    await page.getByRole('button', { name: 'Open task' }).click();
+    await page.waitForURL('**/tasks?project=p-fair&task=FAIR-7');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('a task from a room without a project goes to the last one used, and else the person chooses', async () => {
+  const { page, errors, close } = await open();
+  try {
+    const form = await makeTask(page, [PRESS, FAIR]);
+    const project = form.getByRole('group', { name: 'Project' }).getByRole('button');
+    assert.equal(await project.textContent(), 'Choose a project');
+    await form.getByRole('button', { name: 'Create task' }).click();
+    await form.getByRole('alert').getByText('Choose a project for this task.').waitFor();
+    assert.equal(await page.evaluate(() => (window as any).__createdIn), undefined);
+    await project.click();
+    await page.getByRole('dialog', { name: 'Project' }).getByRole('button', { name: 'Book fair' }).click();
+    assert.equal(await form.getByRole('alert').count(), 0);
+    await form.getByRole('button', { name: 'Create task' }).click();
+    await form.waitFor({ state: 'detached' });
+    const again = await makeTask(page, [PRESS, FAIR]);
+    assert.equal(await again.getByRole('group', { name: 'Project' }).getByRole('button').textContent(), 'Book fair');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+for (const [width, height] of [[390, 844], [820, 1180], [1440, 900]] as const) {
+  test(`${width}px: the form of a task from a message keeps its project in view`, async () => {
+    const { page, close } = await open({ width, height, phone: width === 390, says: RICH });
+    try {
+      const form = await makeTask(page, [PRESS, { ...FAIR, name: 'The autumn book fair in the old customs house by the harbour', linked_to_space: true }]);
+      const project = form.getByRole('group', { name: 'Project' }).getByRole('button');
+      const [box, frame] = [await project.boundingBox(), await form.boundingBox()];
+      assert.ok(box.x >= frame.x && box.x + box.width <= frame.x + frame.width + 1, 'a long name stays inside the form');
+      assert.ok(await form.evaluate((el: Element) => el.scrollWidth <= el.clientWidth + 1));
+      const shots = process.env.DEFT_TEST_SHOTS;
+      if (shots) for (const theme of ['light', 'dark']) {
+        await page.evaluate((name: string) => { document.documentElement.className = name; }, theme);
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: `${shots}/task-from-chat-${width}-${theme}.png` });
+      }
     } finally { await close(); }
   });
 }

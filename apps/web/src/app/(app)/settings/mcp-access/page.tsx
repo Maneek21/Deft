@@ -81,13 +81,13 @@ const CLIENT_CATEGORIES: ClientCategory[] = [
   },
   {
     id: 'coding-ide-cli',
-    title: 'Coding IDE & CLI',
-    summary: 'Wire Deft directly into your editor or terminal coding environment.',
+    title: 'Coding tools',
+    summary: 'Connect Deft to your editor or terminal.',
   },
   {
     id: 'custom-mcp',
-    title: 'Custom MCP Client',
-    summary: 'Connect scripts, automations, or any Streamable HTTP MCP client.',
+    title: 'Another app or a script',
+    summary: 'Connect anything else that supports MCP.',
   },
 ];
 
@@ -95,10 +95,9 @@ const CLIENT_OPTIONS: ClientOption[] = [
   {
     id: 'claude-desktop',
     category: 'claude',
-    name: 'Claude Desktop (Remote custom connector)',
-    fit: 'Remote OAuth connector',
-    detail:
-      'Add Deft as a custom connector in your Claude account settings. Remote connectors connect from Anthropic infrastructure, so Deft must be reachable over HTTPS.',
+    name: 'Claude Desktop',
+    fit: 'On your computer',
+    detail: 'Add Deft as a connector in your Claude account settings.',
     setupKind: 'oauth',
     defaultPreset: 'read',
     tokenName: 'Claude Desktop',
@@ -107,8 +106,8 @@ const CLIENT_OPTIONS: ClientOption[] = [
     id: 'claude-code',
     category: 'claude',
     name: 'Claude Code',
-    fit: 'CLI · Personal token',
-    detail: 'Connect Claude Code over Streamable HTTP with a personal token. Choose only the permissions you need.',
+    fit: 'In your terminal',
+    detail: 'Connect Claude Code with a personal token. Choose only the permissions you need.',
     setupKind: 'token',
     defaultPreset: 'work',
     tokenName: 'Claude Code',
@@ -116,10 +115,9 @@ const CLIENT_OPTIONS: ClientOption[] = [
   {
     id: 'remote-web',
     category: 'chatgpt',
-    name: 'ChatGPT web (Hosted connector)',
-    fit: 'OAuth connector · Plan-dependent',
-    detail:
-      'Connect Deft in ChatGPT Plugins / Custom MCP when your account and workspace policy permit it. Some plans only allow search and read.',
+    name: 'ChatGPT web',
+    fit: 'In your browser',
+    detail: 'Add Deft in ChatGPT, if your account allows it. Some plans can only search and read.',
     setupKind: 'oauth',
     defaultPreset: 'read',
     tokenName: 'ChatGPT web',
@@ -127,19 +125,18 @@ const CLIENT_OPTIONS: ClientOption[] = [
   {
     id: 'chatgpt-desktop',
     category: 'chatgpt',
-    name: 'ChatGPT desktop (Codex host)',
-    fit: 'Streamable HTTP · Desktop host',
-    detail:
-      'Add Deft under Settings -> MCP servers -> Add server -> Streamable HTTP on the Codex host. Qualifying this surface does not qualify ordinary ChatGPT chat.',
+    name: 'ChatGPT desktop',
+    fit: 'For Codex in the desktop app, not for ordinary chats',
+    detail: 'Add Deft in the settings of the desktop app. Ordinary ChatGPT chats need their own connection.',
     setupKind: 'token',
     defaultPreset: 'work',
-    tokenName: 'ChatGPT desktop (Codex host)',
+    tokenName: 'ChatGPT desktop',
   },
   {
     id: 'codex',
     category: 'chatgpt',
     name: 'Codex CLI',
-    fit: 'CLI · Personal token',
+    fit: 'In your terminal',
     detail:
       'Review messages and tasks. With write access, update wiki pages and post replies as yourself.',
     setupKind: 'token',
@@ -150,9 +147,8 @@ const CLIENT_OPTIONS: ClientOption[] = [
     id: 'cursor-grok-editor',
     category: 'coding-ide-cli',
     name: 'Cursor / Grok Build editor',
-    fit: 'Streamable HTTP · Editor',
-    detail:
-      'Add Deft as a URL-based Streamable HTTP MCP server in editor settings or user-level mcp.json. Keep credentials out of checked-in project files.',
+    fit: 'In your editor',
+    detail: 'Add Deft in your editor settings. Keep your token out of files you share.',
     setupKind: 'token',
     defaultPreset: 'work',
     tokenName: 'Cursor / Grok Build editor',
@@ -161,9 +157,8 @@ const CLIENT_OPTIONS: ClientOption[] = [
     id: 'grok-terminal',
     category: 'coding-ide-cli',
     name: 'Grok Build terminal',
-    fit: 'Streamable HTTP · CLI',
-    detail:
-      'Configure Deft as an HTTP MCP server in the Grok Build terminal CLI using its protected credential store. Kept separate from editor settings.',
+    fit: 'In your terminal',
+    detail: 'Add Deft in the Grok Build terminal. Its settings are separate from the editor.',
     setupKind: 'token',
     defaultPreset: 'work',
     tokenName: 'Grok Build terminal',
@@ -172,9 +167,8 @@ const CLIENT_OPTIONS: ClientOption[] = [
     id: 't3-code',
     category: 'coding-ide-cli',
     name: 'T3 Code',
-    fit: 'Settings -> Tools',
-    detail:
-      'Configure Deft in T3 Code Settings -> Tools for the target environment and provider. Verify both MCP gateway on and off per provider.',
+    fit: 'In its settings, under Tools',
+    detail: 'Add Deft in T3 Code, under Settings -> Tools.',
     setupKind: 'token',
     defaultPreset: 'work',
     tokenName: 'T3 Code',
@@ -182,20 +176,20 @@ const CLIENT_OPTIONS: ClientOption[] = [
   {
     id: 'headless',
     category: 'custom-mcp',
-    name: 'Headless / Script',
-    fit: 'Workspace actions',
+    name: 'Script',
+    fit: 'Runs on its own, with your access',
     detail:
       'For scripts that check your inbox, manage projects or update calendar events. Some actions still need Deft.',
     setupKind: 'token',
     defaultPreset: 'operate',
-    tokenName: 'Headless operator',
+    tokenName: 'Script',
   },
   {
     id: 'custom',
     category: 'custom-mcp',
-    name: 'Custom MCP client (Streamable HTTP)',
-    fit: 'Advanced',
-    detail: 'For engineers wiring their own streamable HTTP MCP client, bearer token, or OAuth connector.',
+    name: 'Custom MCP client',
+    fit: 'For an app you set up by hand',
+    detail: 'For an app you set up by hand.',
     setupKind: 'advanced',
     defaultPreset: 'custom',
     tokenName: 'Custom MCP client',
@@ -589,9 +583,8 @@ export default function McpAccessPage() {
   const [grants, setGrants] = useState<OAuthGrant[]>([]);
   const [history, setHistory] = useState<McpAccessHistory | null>(null);
   const [diagnostics, setDiagnostics] = useState<PersonalMcpDiagnostics | null>(null);
-  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [endpoint, setEndpoint] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -793,14 +786,10 @@ export default function McpAccessPage() {
 
   const selectedSnippet = useMemo(() => {
     const setupUrl = setupEndpointForConfig;
-    const profileNote =
-      setupProfile === 'full'
-        ? 'Uses ?profile=full so Installed Apps, approvals, and Drive upload tools match your selected permissions.'
-        : 'Uses compact ?profile=core by default; full and work URLs are in Connection diagnostics below.';
     if (selectedClient === 'chatgpt-desktop') {
       return {
-        title: 'ChatGPT desktop (Codex host) Streamable HTTP',
-        detail: `Open Settings -> MCP servers -> Add server -> Streamable HTTP on the Codex host, then restart after saving. ${profileNote}`,
+        title: 'ChatGPT desktop settings',
+        detail: 'Open Settings -> MCP servers -> Add server -> Streamable HTTP, enter these values, save, then restart the app.',
         value: [
           `Name: Deft`,
           `Transport: Streamable HTTP`,
@@ -812,7 +801,7 @@ export default function McpAccessPage() {
     if (selectedClient === 'cursor-grok-editor') {
       return {
         title: 'Cursor / Grok Build user-level mcp.json',
-        detail: `Add this to your user-level mcp.json (never commit credentials into a repository). ${profileNote}`,
+        detail: 'Add this to your user-level mcp.json. Never put it in a project folder you share.',
         value: JSON.stringify(
           {
             mcpServers: {
@@ -831,8 +820,8 @@ export default function McpAccessPage() {
     }
     if (selectedClient === 'grok-terminal') {
       return {
-        title: 'Grok Build Terminal UI HTTP MCP config',
-        detail: `Configure this in the Grok Build CLI user profile with its protected credential store rather than editor settings. ${profileNote}`,
+        title: 'Grok Build terminal settings',
+        detail: 'Add this in the Grok Build terminal, not in the editor settings.',
         value: [
           `# Store token in your terminal environment or secret store, never in git`,
           `Server name: deft`,
@@ -845,7 +834,7 @@ export default function McpAccessPage() {
     if (selectedClient === 't3-code') {
       return {
         title: 'T3 Code Settings -> Tools entry',
-        detail: `Add Deft under Settings -> Tools for your target environment. ${profileNote} Test a fresh session on your selected provider.`,
+        detail: 'Add Deft under Settings -> Tools, then start a new session to test it.',
         value: [
           `Server name: deft`,
           `Transport: Streamable HTTP`,
@@ -857,7 +846,7 @@ export default function McpAccessPage() {
     if (selectedClient === 'codex') {
       return {
         title: 'Codex config',
-        detail: `Paste this into your Codex MCP server config. ${profileNote}`,
+        detail: 'Paste this into your Codex config file.',
         value: [
           '[mcp_servers.deft]',
           `url = "${setupUrl}"`,
@@ -868,19 +857,19 @@ export default function McpAccessPage() {
     if (selectedClient === 'claude-code') {
       return {
         title: 'Claude Code CLI',
-        detail: `Run this in a terminal, then use /mcp in Claude Code to verify the connection. ${profileNote} Do not paste the token into a Claude chat.`,
+        detail: 'Run this in a terminal, then use /mcp in Claude Code to check the connection. Do not paste the token into a Claude chat.',
         value: `claude mcp add --transport http --scope user --header "Authorization: Bearer ${tokenForConfig}" deft "${setupUrl}"`,
       };
     }
     return {
-      title: setupProfile === 'full' ? 'Full MCP endpoint and bearer header' : 'Compact MCP endpoint and bearer header',
-      detail: `Use this when your client asks for the MCP URL and authorization header separately. ${profileNote}`,
+      title: 'Address and token',
+      detail: 'Enter these where your app asks for the MCP URL and the authorization header.',
       value: [
         `MCP URL: ${setupUrl}`,
         `Authorization: Bearer ${tokenForConfig}`,
       ].join('\n'),
     };
-  }, [selectedClient, setupEndpointForConfig, setupProfile, tokenForConfig]);
+  }, [selectedClient, setupEndpointForConfig, tokenForConfig]);
 
   const tokenSetupClient = selectedClientOption.setupKind === 'token' || selectedClientOption.setupKind === 'advanced';
   const resolvedProfileUrls = useMemo(() => {
@@ -929,16 +918,16 @@ export default function McpAccessPage() {
   const isClaudeConnector = selectedClient === 'claude-desktop';
   const remoteSteps = isClaudeConnector
     ? [
-        'In Claude, open Settings or Customize -> Connectors. Do not paste MCP JSON or tokens into a chat.',
-        'Add a custom connector using the Connector URL below. Remote connectors connect from Anthropic infrastructure, so a local-only URL will not be reachable.',
-        'Click Connect in Claude. Review the permissions in Deft: it starts read-only unless you also grant write permissions. A personal connector acts as you from Claude and does not create an inbound @claude listener inside Deft.',
-        'Enable the connector in a Claude chat, verify a private read, and reconnect from Deft if you revoke or change scopes.',
+        'In Claude, open Settings or Customize -> Connectors.',
+        'Add a custom connector with the address below. Claude connects from its own servers, so Deft must have a public address.',
+        'Click Connect in Claude, then review the permissions in Deft. It starts read-only unless you also grant write permissions.',
+        'Turn the connector on in a Claude chat and ask about your work. This connection does not answer @mentions in Deft.',
       ]
     : [
-        'In ChatGPT web, open Plugins (or custom MCP connectors where permitted by your account and workspace policy; older accounts may still show Developer Mode under Settings -> Apps -> Create). Never paste an access token into chat.',
-        'Use the Connector URL below with OAuth authentication. Deft publishes RFC 9728 discovery metadata automatically.',
-        'Run tool discovery and review permissions in Deft. If no write permissions are requested, Deft starts read-only. Enable only the approved tools your account policy supports.',
-        'Start a new chat to test a read and, if permitted, a constrained write. A personal ChatGPT connector does not create an inbound @chatgpt listener inside Deft; test ChatGPT desktop Codex host separately.',
+        'In ChatGPT web, open Plugins. Some accounts show it under Settings -> Apps -> Create, with Developer Mode on.',
+        'Add Deft with the address below and choose OAuth as the way to sign in.',
+        'Let ChatGPT load the tools, then review the permissions in Deft. It starts read-only unless you also grant write permissions.',
+        'Start a new chat and ask about your work. This connection does not answer @mentions in Deft.',
       ];
   const remoteSetupEndpointUrl = remote?.mcp_endpoint_url
     ? `${remote.mcp_endpoint_url}${remote.mcp_endpoint_url.includes('?') ? '&' : '?'}profile=${setupProfile}`
@@ -950,26 +939,23 @@ export default function McpAccessPage() {
       label: 'Name',
       value: 'Deft',
       copyValue: 'Deft',
-      help: 'This is the display name Claude will show in its connector list.',
+      help: 'The name Claude shows in its list.',
     },
     {
       label: 'Remote MCP server URL',
       value: remoteSetupEndpointUrl ?? (loading ? 'Loading connector URL...' : 'Connector URL unavailable'),
       copyValue: remoteSetupEndpointUrl,
-      help:
-        setupProfile === 'full'
-          ? "Paste this full (?profile=full) URL into Claude's required URL field so Installed Apps and approval tools are available."
-          : "Paste this compact (?profile=core) URL into Claude's required URL field. Need ?profile=work or ?profile=full? Expand Connection diagnostics & advanced URLs below.",
+      help: 'Paste this into the address field in Claude.',
     },
     {
       label: 'OAuth Client ID (optional)',
       value: 'Leave blank',
-      help: 'Deft supports dynamic client registration, so Claude should create its own client during Connect.',
+      help: 'Claude sets this up itself when you connect.',
     },
     {
       label: 'OAuth Client Secret (optional)',
       value: 'Leave blank',
-      help: 'Deft uses public-client OAuth with PKCE and token_endpoint_auth_method=none. No shared secret is needed.',
+      help: 'Deft does not use one.',
     },
   ];
 
@@ -1053,7 +1039,7 @@ export default function McpAccessPage() {
         <header className="border-b pb-6 pt-7" style={border}>
           <h1 className="deft-page-title">Personal AI connections</h1>
           <p className="mt-2 text-sm leading-6" style={muted}>
-            Connect Claude, ChatGPT, or your coding IDE to Deft. Uses your own AI plan and acts strictly as you — zero workspace API keys required.
+            Use Claude, ChatGPT or another AI app with Deft. It runs on your own AI plan and can see and do only what you can.
           </p>
         </header>
         {error && !setupOpen && !confirmRevoke && (
@@ -1143,7 +1129,7 @@ export default function McpAccessPage() {
                       ? 'Try a different name or clear your search.'
                       : inventoryFailures.length
                         ? 'Refresh to try loading your connections again.'
-                        : 'Ask for updates each time. With read:workspace, the app can read your private Drive documents. With read:wiki, it can read your personal memory.'}
+                        : 'Ask for updates each time. Unless you choose less, the app can read your private Drive documents and your personal memory.'}
                   </p>
                   {connectionQuery.trim() && (
                     <button type="button" onClick={() => setConnectionQuery('')} className="mt-3 text-sm underline">
@@ -1178,7 +1164,7 @@ export default function McpAccessPage() {
                           <h3 className="text-sm font-semibold">Access</h3>
                           <p className="mt-1 text-sm" style={muted}>
                             {accessSummary(connection.scopes, guest, true)}
-                            {connection.kind !== 'token' && ' The app can renew this connection even without offline_access. Revoke it here to stop access.'}
+                            {connection.kind !== 'token' && ' The app stays connected until you revoke it here.'}
                           </p>
                           <PermissionDetails guest={guest} scopes={connection.scopes} />
                         </div>
@@ -1347,7 +1333,7 @@ export default function McpAccessPage() {
             </h2>
             <p className="mb-7 mt-2 text-sm leading-6" style={muted}>
               {setupStep === 0
-                ? 'Choose an app. Ask for updates each time. Deft does not push updates to the app.'
+                ? 'Choose an app. Ask for updates each time: Deft does not send them by itself.'
                 : setupStep === 1
                   ? 'Choose the access this app needs. Reconnect to change permissions and refresh the tool list in your app.'
                   : setupStep === 2
@@ -1356,8 +1342,11 @@ export default function McpAccessPage() {
             </p>
             {setupStep < 2 && (
               <div className="mb-5 space-y-2 text-sm leading-6" style={muted}>
-                <p><code>read:workspace</code> includes your private Drive documents, notes and visible calendar event details, even without read:calendar. <code>read:wiki</code> includes your personal memory.</p>
-                <p>Guests cannot create projects or use App records. Only owners and admins can pause agents.</p>
+                <p>
+                  Unless you choose less, the app can read your private Drive documents, your notes, the details of
+                  calendar events you can see, and your personal memory.
+                </p>
+                {guest && <p>As a guest you can’t create projects or use App records.</p>}
               </div>
             )}
             {error && (
@@ -1378,18 +1367,6 @@ export default function McpAccessPage() {
 
             {setupStep === 0 && (
               <div className="space-y-5">
-                <div
-                  className="rounded-xl border px-4 py-3 text-sm leading-6"
-                  style={{ ...border, background: 'var(--surface-container-low)' }}
-                >
-                  <p className="font-medium">
-                    Uses your own AI plan and acts strictly as you — zero workspace API keys required.
-                  </p>
-                  <p className="mt-1 text-xs leading-5" style={muted}>
-                    Quick setup uses Deft&apos;s compact <code>?profile=core</code> endpoint so your AI app loads fast without schema overload.
-                  </p>
-                </div>
-
                 <div className="grid gap-4 md:grid-cols-2">
                   {CLIENT_CATEGORIES.map((category) => {
                     const categoryClients = CLIENT_OPTIONS.filter((client) => client.category === category.id);
@@ -1570,7 +1547,7 @@ export default function McpAccessPage() {
                     Your app will open Deft’s authorization screen. Review the requested permissions there before allowing access.
                   </p>
                   <p>
-                    The app can renew this connection even without offline_access. Revoke it from Your connections to stop access.
+                    The app stays connected until you revoke it under Your connections.
                   </p>
                 </div>
               ))}
@@ -1661,16 +1638,14 @@ export default function McpAccessPage() {
                     {selectedSnippet.value}
                   </pre>
                   <p className="text-xs leading-5" style={muted}>
-                    Quick setup defaults to the compact <code>?profile=core</code> catalog. Need{' '}
-                    <code>?profile=work</code>, <code>?profile=full</code> (approvals or binary Drive uploads), or
-                    RFC 9728 metadata? Open{' '}
+                    Need a different address? Open{' '}
                     <button
                       type="button"
                       className="underline font-medium"
                       style={{ color: 'var(--on-surface)' }}
-                      onClick={() => setDiagnosticsOpen(true)}
+                      onClick={() => setDetailsOpen(true)}
                     >
-                      Connection diagnostics &amp; advanced URLs
+                      Details
                     </button>{' '}
                     below.
                   </p>
@@ -1706,8 +1681,8 @@ export default function McpAccessPage() {
                 ) : (
                   !remote.https_ready && (
                     <p role="status" className="rounded-lg border p-4 text-sm" style={border}>
-                      Your Deft server needs a public HTTPS address before a hosted app can connect. Ask your workspace
-                      administrator to configure it.
+                      Deft needs a public https address before this app can connect. Ask your workspace administrator to
+                      set one up.
                     </p>
                   )
                 )}
@@ -1741,9 +1716,7 @@ export default function McpAccessPage() {
                   <div className="min-w-0 rounded-xl border p-4" style={border}>
                     <div className="flex items-center justify-between gap-3">
                       <h3 className="text-sm font-medium">
-                        {setupProfile === 'full'
-                          ? 'Connector URL (full profile for Installed Apps & approvals)'
-                          : 'Connector URL (compact core profile)'}
+                        Connector URL
                       </h3>
                       {remoteSetupEndpointUrl && (
                         <CopyControl
@@ -1756,20 +1729,6 @@ export default function McpAccessPage() {
                     </div>
                     <p className="mt-3 break-all text-sm" style={muted}>
                       {remoteSetupEndpointUrl ?? 'Unavailable'}
-                    </p>
-                    <p className="mt-2 text-xs leading-5" style={muted}>
-                      {setupProfile === 'full' ? (
-                        <>
-                          Uses <code>?profile=full</code> so Installed Apps, approvals, and Drive upload tools match your
-                          selected permissions. Compact <code>?profile=core</code> and <code>?profile=work</code> URLs are
-                          in Connection diagnostics &amp; advanced URLs below.
-                        </>
-                      ) : (
-                        <>
-                          Uses <code>?profile=core</code> for a fast everyday tool catalog. Need <code>?profile=work</code>{' '}
-                          or <code>?profile=full</code>? Expand Connection diagnostics &amp; advanced URLs below.
-                        </>
-                      )}
                     </p>
                   </div>
                 )}
@@ -1845,7 +1804,7 @@ export default function McpAccessPage() {
                     <li>Check the server URL and your app’s connection status.</li>
                     <li>
                       {tokenSetupClient
-                        ? 'Return to Connect and make sure the complete bearer token was copied into the configuration.'
+                        ? 'Return to Connect and make sure you copied the whole token into your app.'
                         : 'Finish authorization in your app, then refresh and select the new connection above.'}
                     </li>
                     <li>Check the permissions if the connection works but a specific action is denied.</li>
@@ -1898,19 +1857,19 @@ export default function McpAccessPage() {
         <section className="border-t pt-5" style={border}>
           <button
             type="button"
-            aria-expanded={diagnosticsOpen}
-            onClick={() => setDiagnosticsOpen(!diagnosticsOpen)}
+            aria-expanded={detailsOpen}
+            onClick={() => setDetailsOpen(!detailsOpen)}
             className="flex w-full items-center justify-between gap-3 py-2 text-left"
           >
             <span>
-              <span className="block text-sm font-semibold">Connection diagnostics &amp; advanced URLs</span>
+              <span className="block text-sm font-semibold">Details</span>
               <span className="mt-1 block text-xs" style={muted}>
-                Compact (?profile=core), collaboration (?profile=work), and full (?profile=full) URLs, RFC 9728 metadata, and credential-free summary for support.
+                Addresses and settings for developers, and a summary you can send to support.
               </span>
             </span>
-            <ChevronDown size={16} className={diagnosticsOpen ? 'rotate-180' : ''} />
+            <ChevronDown size={16} className={detailsOpen ? 'rotate-180' : ''} />
           </button>
-          {diagnosticsOpen && (
+          {detailsOpen && (
             <div className="mt-4 space-y-4">
               {!diagnostics ? (
                 <p role="status" className="text-sm" style={muted}>
@@ -2067,60 +2026,41 @@ export default function McpAccessPage() {
                   )}
                 </>
               )}
-            </div>
-          )}
-        </section>
-
-        <section className="border-t pt-5" style={border}>
-          <button
-            type="button"
-            aria-expanded={advancedOpen}
-            onClick={() => setAdvancedOpen(!advancedOpen)}
-            className="flex w-full items-center justify-between gap-3 py-2 text-left"
-          >
-            <span>
-              <span className="block text-sm font-semibold">Developer details</span>
-              <span className="mt-1 block text-xs" style={muted}>
-                Server endpoints, supported permissions and memory context.
-              </span>
-            </span>
-            <ChevronDown size={16} className={advancedOpen ? 'rotate-180' : ''} />
-          </button>
-          {advancedOpen && (
-            <div className="mt-4 space-y-5">
-              {loadFailures.includes('Connector settings') && (
-                <div role="alert" className="text-sm">
-                  <p>Connector metadata is unavailable.</p>
-                  <button type="button" disabled={loading} onClick={() => void load()} className="mt-2 underline">
-                    Retry loading metadata
-                  </button>
-                </div>
-              )}
-              {[['MCP endpoint', endpoint || undefined], ...remoteRows].map(([label, value]) => (
-                <div key={label} className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <h3 className="text-xs font-medium">{label}</h3>
-                    <code className="mt-1 block break-all text-xs" style={muted}>
-                      {value ?? 'Unavailable'}
-                    </code>
+              <div className="space-y-5 border-t pt-5" style={border}>
+                {loadFailures.includes('Connector settings') && (
+                  <div role="alert" className="text-sm">
+                    <p>Connector metadata is unavailable.</p>
+                    <button type="button" disabled={loading} onClick={() => void load()} className="mt-2 underline">
+                      Retry loading metadata
+                    </button>
                   </div>
-                  {value && <CopyControl label={label!} value={value} copied={copied} onCopy={copy} />}
-                </div>
-              ))}
-              {remote?.scopes && <PermissionDetails guest={guest} scopes={remote.scopes} />}
-              <details className="text-sm">
-                <summary className="cursor-pointer font-medium">Memory context</summary>
-                <dl className="mt-3 space-y-3">
-                  {CONTEXT_PACKET_CARDS.map((card) => (
-                    <div key={card.title}>
-                      <dt className="font-medium">{card.title}</dt>
-                      <dd className="mt-1 leading-6" style={muted}>
-                        {card.detail}
-                      </dd>
+                )}
+                {[['MCP endpoint', endpoint || undefined], ...remoteRows].map(([label, value]) => (
+                  <div key={label} className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <h3 className="text-xs font-medium">{label}</h3>
+                      <code className="mt-1 block break-all text-xs" style={muted}>
+                        {value ?? 'Unavailable'}
+                      </code>
                     </div>
-                  ))}
-                </dl>
-              </details>
+                    {value && <CopyControl label={label!} value={value} copied={copied} onCopy={copy} />}
+                  </div>
+                ))}
+                {remote?.scopes && <PermissionDetails guest={guest} scopes={remote.scopes} />}
+                <details className="text-sm">
+                  <summary className="cursor-pointer font-medium">Memory context</summary>
+                  <dl className="mt-3 space-y-3">
+                    {CONTEXT_PACKET_CARDS.map((card) => (
+                      <div key={card.title}>
+                        <dt className="font-medium">{card.title}</dt>
+                        <dd className="mt-1 leading-6" style={muted}>
+                          {card.detail}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </details>
+              </div>
             </div>
           )}
         </section>

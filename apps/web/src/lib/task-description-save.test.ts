@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { DescriptionRefused, sameDescription, saveTaskDescription, settleDescriptionDraft } from './task-description-save';
 
 const source = readFileSync(new URL('../components/task-detail.tsx', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('task-detail.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -22,10 +23,13 @@ function deferred<T>() {
   return { promise, resolve };
 }
 function fixture(api: any) {
-  const state = { task: { id: 'A', description: 'Initial' } as any, description: 'Edited', notice: '', updates: [] as any[] };
+  const state = { task: { id: 'A', description: 'Initial' } as any, description: 'Edited', notice: '', updates: [] as any[], toasts: [] as string[] };
   const context: any = { api, taskId: 'A', task: state.task, descValue: 'Edited',
-    leaveIfGone: { current() {} }, access: { current: { refused: false } }, startRead: () => () => context.activeTaskId.current === 'A', stillOpen: () => context.activeTaskId.current === 'A', activeTaskId: { current: 'A' }, descriptionRevision: { current: 1 }, descriptionDirty: { current: true },
-    descriptionQueue: { current: Promise.resolve() }, savedDescriptionContents: { current: new Map() },
+    leaveIfGone: { current() {} }, access: { current: { refused: false } }, startRead: () => () => context.activeTaskId.current === 'A', panelOpen: { current: true }, titleRef: { current: null }, taskKey: { current: 'KEY-1' }, descriptionDraftKey: null,
+    DescriptionRefused, sameDescription, saveTaskDescription, settleDescriptionDraft, descriptionSaves: { current: { count: 0, readAgain: false } }, otherDescriptionRef: { current: null }, loadTaskRef: { current: async () => {} },
+    // What a read does with the text is receiveDescription's own business (ui-tests/task-screens-mounted.test.ts): here, that a stale read never gets there.
+    receiveDescription: { current: () => assert.fail('A stale load cannot adopt description bytes') }, offerOtherDescription(value: any) { context.otherDescriptionRef.current = value; }, toastRef: { current: (toast: any) => { state.toasts.push(toast.message); } }, stillOpen: () => context.activeTaskId.current === 'A', activeTaskId: { current: 'A' }, descriptionRevision: { current: 1 }, descriptionDirty: { current: true },
+    descriptionQueue: { current: Promise.resolve() }, savedDescriptions: { current: new Map() },
     pendingDescriptionSave: { current: null }, descriptionDebounce: { current: undefined },
     clearTimeout, useCallback: (fn: any) => fn, normalizeTaskDetailPayload: (value: any) => value,
     rememberSavedDescription() { assert.fail('A stale load cannot adopt description bytes'); },
@@ -51,11 +55,14 @@ test('late task loads cannot replace another task or its description', async () 
 
 test('a load started before an edit cannot overwrite the newer description', async () => {
   const held = deferred<any>(), fx = fixture({ get: () => held.promise });
+  const read: unknown[] = [];
+  fx.context.receiveDescription.current = (saved: any, revision: number) => { read.push([saved.description, revision]); };
   fx.context.descriptionDirty.current = false;
   const pending = fx.actual('loadTask')();
   fx.context.descriptionRevision.current++; fx.context.descriptionDirty.current = true;
   held.resolve(response('Old saved text')); await pending;
   assert.equal(fx.state.description, 'Edited');
+  assert.deepEqual(read, [['Old saved text', 1]], 'it is handed on with the edit it began before');
 });
 
 test('switching tasks while response JSON decodes cannot apply the old task', async () => {
@@ -104,4 +111,49 @@ test('a save completed after switching tasks cannot publish an update or notice 
   held.resolve(response('A text')); await pending;
   assert.equal(fx.state.task.id, 'B'); assert.equal(fx.state.notice, 'B notice');
   assert.equal(fx.state.updates.length, 0); assert.equal(fx.context.descriptionDirty.current, true);
+});
+
+/** A server that keeps one task, with someone else's changes slipped in before each save arrives. */
+function server(slippedIn: Array<Record<string, string>>) {
+  const task = { id: 'A', description: '<p>Base</p>', status: 'todo', updated_at: '2026-12-01T09:00:00.000Z' };
+  const bases: Array<string | undefined> = [];
+  const patch = async (body: { description: string; expected_updated_at?: string }) => {
+    bases.push(body.expected_updated_at);
+    const change = slippedIn.shift();
+    const tick = () => { task.updated_at = new Date(Date.parse(task.updated_at) + 1000).toISOString(); };
+    if (change) { Object.assign(task, change); tick(); }
+    if (body.expected_updated_at !== task.updated_at) return { ok: false, status: 409, json: async () => ({ code: 'TASK_STALE', current_task: { ...task } }) } as Response;
+    task.description = body.description; tick();
+    return { ok: true, status: 200, json: async () => ({ ...task }) } as Response;
+  };
+  return { task, bases, patch };
+}
+const base = { description: '<p>Base</p>', updated_at: '2026-12-01T09:00:00.000Z' };
+
+test('a save names the version it is based on, and goes again when only the rest of the task changed', async () => {
+  const quiet = server([{ status: 'done' }, { status: 'todo' }]);
+  const saved = await saveTaskDescription(quiet.patch, base, '<p>Mine</p>');
+  assert.equal(saved.kind, 'saved');
+  assert.equal(quiet.task.description, '<p>Mine</p>');
+  assert.equal(quiet.bases[0], base.updated_at);
+  assert.equal(quiet.bases.length, 3);
+});
+
+test('a save never goes over a description somebody else wrote', async () => {
+  const theirs = server([{ status: 'done' }, { description: '<p>Theirs</p>' }]);
+  assert.deepEqual(await saveTaskDescription(theirs.patch, base, '<p>Mine</p>'),
+    { kind: 'changed', other: { description: '<p>Theirs</p>', updated_at: '2026-12-01T09:00:02.000Z' } });
+  assert.equal(theirs.task.description, '<p>Theirs</p>');
+  // The same words from an earlier try whose answer was lost: that is this person's own save.
+  const own = server([{ description: '<p>Mine</p>' }]);
+  assert.equal((await saveTaskDescription(own.patch, base, '<p>Mine</p>')).kind, 'saved');
+});
+
+test('a task that keeps changing, or a server that refuses, ends in an error and not in a loop', async () => {
+  const busy = server(Array.from({ length: 50 }, (_, i) => ({ status: i % 2 ? 'todo' : 'done' })));
+  await assert.rejects(saveTaskDescription(busy.patch, base, '<p>Mine</p>'), /could not be saved/);
+  assert.equal(busy.bases.length, 5);
+  let asked = 0;
+  await assert.rejects(saveTaskDescription(async () => { asked += 1; return { ok: false, status: 500, json: async () => ({}) } as Response; }, base, '<p>Mine</p>'), /could not be saved/);
+  assert.equal(asked, 1);
 });

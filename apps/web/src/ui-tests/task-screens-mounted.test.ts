@@ -27,10 +27,12 @@ import { createRoot } from 'react-dom/client';
 import { SWRConfig } from 'swr';
 import { api } from '@/lib/api';
 import { setActiveSessionCacheScope } from '@/lib/session-cache';
+import { keepOnlyChatDraftsFor } from '@/lib/chat-drafts';
 import { deliver } from '@/lib/socket';
 import { Toasts } from '@/components/toast';
 import TasksPage from ${JSON.stringify(path.join(web, 'src/app/(app)/tasks/page.tsx'))};
 setActiveSessionCacheScope('mounted-session');
+keepOnlyChatDraftsFor({ orgId: 'org-1', userId: 'u-priya' });
 window.__deftDeliver = deliver;
 // The page drops an answer that is not for the session that asked, so the token has to name one.
 api.getAccessToken = () => ${JSON.stringify(TOKEN)};
@@ -53,7 +55,8 @@ const TASKS = [task(4, 'Saddle stitch and trim', 'todo'), task(3, 'Print run on 
 // The table sends one page at a time when the test gives `pages`, by the cursor that asks for each; `records` does that
 // for app records, by their offset. `unlisted` are tasks no list holds (subtasks): a read and a search find them.
 // `projectsLater` is what the projects are from the second read on, or null when that read fails. An answer named in
-// __deftHold waits for its promise.
+// __deftHold waits for its promise. With `keeps` the server keeps what a change sends, and refuses one that names an older
+// version of the task, as the real one does.
 const SERVER = `(() => { const data = window.__deftTestData; const all = [...data.tasks, ...data.unlisted]; let projectReads = 0; const answer = (method, bare, full) => {
   if (data.failing.includes(method + ' ' + bare)) return { status: 500, body: { error: 'Unavailable' } };
   if (method + ' ' + bare in data.refused) return data.refused[method + ' ' + bare];
@@ -62,6 +65,12 @@ const SERVER = `(() => { const data = window.__deftTestData; const all = [...dat
   if (bare === '/api/tasks/search') { const key = new URLSearchParams(full.split('?')[1]).get('q'); return { body: all.filter((t) => t.project_prefix + '-' + t.number === key) }; }
   if (data.records && bare.endsWith('/module-records')) return { body: data.records[new URLSearchParams(full.split('?')[1]).get('offset')] };
   const one = all.find((t) => bare === '/api/tasks/' + t.id);
+  if (one && data.keeps && method === 'PATCH') {
+    const { expected_updated_at: version, ...change } = window.__deftLastPatch;
+    if (version && version !== one.updated_at) return { status: 409, body: { error: 'Task changed after it was loaded', code: 'TASK_STALE', current_task: { ...one } } };
+    Object.assign(one, change, { updated_at: new Date(Date.parse(one.updated_at) + 1000).toISOString() });
+    return { body: { ...one } };
+  }
   if (one) return { body: method === 'PATCH' ? { ...one, ...window.__deftLastPatch, expected_updated_at: undefined } : one };
   if (bare === '/api/native-mentions/backlinks') return { body: { backlinks: [], limited: false } };
   if (method !== 'GET') return { body: {} };
@@ -108,8 +117,8 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 // 1190 px is the page's panel on a 1440 px screen with the side menu open, 1030 px on a 1280 px screen.
-type Options = { touch?: boolean; height?: number; at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown>; records?: Record<string, unknown>; unlisted?: unknown[]; projectsLater?: unknown[] | null };
-async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, height = 800, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, unlisted = [], pages, records, projectsLater, touch = false }: Options = {}) {
+type Options = { touch?: boolean; height?: number; at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown>; records?: Record<string, unknown>; unlisted?: unknown[]; projectsLater?: unknown[] | null; keeps?: boolean };
+async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, height = 800, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, unlisted = [], pages, records, projectsLater, touch = false, keeps = false }: Options = {}) {
   const session = await browser.newContext({ viewport: { width: Math.max(width, 390), height }, hasTouch: touch });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -122,7 +131,7 @@ async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190,
   await page.evaluate((data: any) => {
     (window as any).__deftTestData = data;
     localStorage.setItem('tasks:folded-columns', JSON.stringify(data.folded));
-  }, { width, folded, projects, failing, tasks, refused, answers, unlisted, pages, records, projectsLater });
+  }, { width, folded, projects, failing, tasks, refused, answers, unlisted, pages, records, projectsLater, keeps });
   await page.evaluate(`window.__deftApiOverride = ${SERVER}`);
   await page.addScriptTag({ content: js });
   return { page, errors };
@@ -374,6 +383,20 @@ test('a paused agent is an agent everywhere, and never among the ones to choose'
   assert.deepEqual(errors, []);
 });
 
+test('a task given to an agent says which program it is and what waits for approval, in plain words', async (t) => {
+  const agent = (number: number, more: object) => ({ id: `e${number}`, user_id: `u-bot${number}`, name: `Helper ${number}`, avatar_url: null, is_active: true, wake_mode: 'polling', certification_status: 'token_issued', ...more });
+  const given = (number: number, title: string, to: number) => ({ ...task(number, title, 'todo'), assignee_id: `u-bot${to}`, assignee_name: `Helper ${to}`, assignee_kind: 'agent' });
+  const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', tasks: [given(4, 'Saddle stitch and trim', 1), given(5, 'Order the paper', 2)], answers: {
+    'GET /api/agent-employees': [agent(1, { runtime_kind: 'claude_code', pending_action_count: 2 }), agent(2, { runtime_kind: 'custom_mcp', pending_action_count: 0 })],
+  } });
+  const panel = panelOf(page);
+  await panel.getByText('Claude Code · 2 waiting for approval', { exact: true }).waitFor();
+  await page.locator('[data-task-card="t5"]').click();
+  await heading(page, 'Order the paper').waitFor();
+  await panel.getByText('Custom MCP', { exact: true }).waitFor();
+  assert.doesNotMatch(await panel.innerText(), /token_issued|polling|pending/);
+});
+
 test('References says neither "none" nor a total before everything is read', async (t) => {
   const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4#references', failing: ['GET /api/tasks/t4/module-records'] });
   const panel = panelOf(page);
@@ -586,6 +609,20 @@ test('two rows of the table, one by a press and one by Space, get one change aft
   assert.equal(await sent(page, 'PATCH', '/api/tasks/bulk'), 1);
 });
 
+test('several tasks given to an agent that hears of none of them: the notice says so in plain words', async (t) => {
+  const { page } = await open(t, { at: '/tasks?project=p1&view=table', answers: {
+    'GET /api/members': [{ id: 'u-scout', name: 'Scout', avatar_url: null, kind: 'agent' }],
+    'PATCH /api/tasks/bulk': { success: true, agent_dispatch_notices: [{ task_id: 't4', message: 'Scout was not told about this task.' }, { task_id: 't3', message: 'Scout was not told about this task.' }] },
+  } });
+  await page.getByRole('row', { name: /Saddle stitch and trim/ }).waitFor();
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  for (const title of ['Saddle stitch and trim', 'Print run on Press 2']) await page.getByRole('checkbox', { name: `Select ${title}` }).locator('xpath=..').click();
+  await page.getByRole('region', { name: 'Selected tasks' }).getByRole('button', { name: 'Assignee' }).click();
+  await page.getByRole('menuitem', { name: /Scout/ }).click();
+  await page.getByRole('button', { name: 'Apply change' }).click();
+  await page.getByText('2 tasks were assigned. Scout was not told about this task.', { exact: true }).waitFor();
+});
+
 /** Writes a comment on FEST-4 that the server does not take, and checks that its words stay and the button is free. */
 async function refusedComment(t: any, options: Options, says: string) {
   const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', ...options });
@@ -625,6 +662,36 @@ test('a comment the server explains is shown its sentence without Retry; a bare 
   assert.equal(await explained.panel.getByRole('button', { name: 'Retry' }).count(), 0);
   const bare = await refusedComment(t, { refused: { 'POST /api/tasks/t4/comments': { status: 400, body: { error: 'Invalid input', code: 'VALIDATION_ERROR' } } } }, NOT_SAVED);
   assert.equal(await bare.panel.getByRole('button', { name: 'Retry' }).count(), 1);
+});
+
+test('a task open on a project that somebody has just deleted says so, whatever is changed in it', async (t) => {
+  const sentence = "This project has been deleted. Its tasks can't be changed, and no new ones can be added.";
+  const gone = { status: 409, body: { error: sentence, code: 'PROJECT_DELETED' } };
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', refused: {
+    'PATCH /api/tasks/t4': gone, 'POST /api/tasks/t4/comments': gone, 'POST /api/projects/p1/tasks': gone,
+  } });
+  const panel = panelOf(page);
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  const said = page.getByRole('region', { name: 'Messages' }).getByText(sentence);
+
+  // A field, which used to answer nothing at all.
+  await panel.getByRole('group', { name: 'Status', exact: true }).getByRole('button').click();
+  await page.getByRole('dialog', { name: 'Status' }).getByRole('button', { name: 'In Progress' }).click();
+  await said.first().waitFor();
+
+  // A description, with its words kept.
+  await typeAtEnd(page, ' Twice.');
+  await panel.getByText(sentence).waitFor();
+  assert.equal(await panel.getByRole('button', { name: 'Save description' }).count(), 0, 'the same words would be refused again');
+
+  // A comment.
+  await panel.getByRole('tab', { name: /^Comments/ }).click();
+  await panel.getByRole('textbox', { name: 'Add a comment' }).click();
+  await page.keyboard.type('Use the coated stock');
+  await panel.getByRole('button', { name: 'Comment', exact: true }).click();
+  await panel.getByRole('alert').getByText(sentence).waitFor();
+  assert.equal(await panel.getByRole('button', { name: 'Retry' }).count(), 0);
+  assert.deepEqual(errors, []);
 });
 
 // "No" is sent. While it is on its way the box is changed; `left` is what it holds once the comment is saved.
@@ -964,6 +1031,44 @@ test('a drop on a card in another column is one change, and one that fails puts 
   assert.ok(place < 3, 'it stands before the card it was dropped on');
 });
 
+test('a card goes to the column under the pointer: empty, short or tall, at any height, and beside it', async (t) => {
+  const tall = Array.from({ length: 12 }, (_, i) => task(20 + i, `Finished job ${i + 1}`, 'done'));
+  for (const width of [1440, 820]) {
+    const { page, errors } = await open(t, { width, keeps: true, tasks: [{ ...task(4, 'Saddle stitch and trim', 'todo'), recurrence: 'weekly' }, task(3, 'Print run on Press 2', 'in_progress'), ...tall] });
+    const statuses = () => page.evaluate(() => (window as any).__deftTestData.patches ?? []);
+    await page.evaluate(() => {
+      const w = window as any; const before = w.__deftApiOverride; w.__deftTestData.patches = [];
+      w.__deftApiOverride = (method: string, path: string, full: string) => { if (method === 'PATCH' && path === '/api/tasks/t4') w.__deftTestData.patches.push(w.__deftLastPatch.status ?? null); return before(method, path, full); };
+    });
+    const dropped: Array<string | null> = [];
+    // In review is empty and stands between a short column and a tall one.
+    for (const [to, height, beside] of [['in_review', 0.03, 0], ['in_progress', 0.9, 0], ['in_review', 0.5, 0], ['done', 0.5, 0], ['in_review', 0.95, 0], ['in_progress', 0.1, 0], ['in_review', 0.5, -4]] as const) {
+      await column(page, to).scrollIntoViewIfNeeded();
+      const card = page.locator('[data-task-card="t4"]').first();
+      await card.scrollIntoViewIfNeeded();
+      await card.hover();
+      const grip = await box(card.getByLabel('Drag to move task'));
+      await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(grip.x + 20, grip.y + 20, { steps: 3 });
+      const target = await box(column(page, to));
+      const [x, y] = [beside ? target.x + beside : target.x + target.width * 0.5, target.y + target.height * height];
+      await page.mouse.move(x, y, { steps: 10 });
+      // A board wider than the screen scrolls under a card held near its edge. What counts is what is there at the end.
+      const scrolled = () => column(page, to).evaluate((el: Element) => el.parentElement!.scrollLeft);
+      for (let before = -1, i = 0; i < 40 && before !== (before = await scrolled()); i += 1) await page.waitForTimeout(100);
+      const under = beside ? to : await page.evaluate(([left, top]: number[]) => document.elementsFromPoint(left, top).map((el) => el.closest('[data-column]')).find(Boolean)?.getAttribute('data-column'), [x, y]);
+      const from = await page.evaluate(() => (window as any).__deftTestData.tasks.find((one: any) => one.id === 't4').status);
+      await page.mouse.up();
+      await page.waitForTimeout(150);
+      if (width === 1440) assert.equal(under, to);
+      if (under !== from) dropped.push(under);
+      assert.deepEqual(await statuses(), dropped, `${width} px: a drop on ${under} at ${height * 100}% of its height`);
+    }
+    assert.deepEqual(errors, []);
+  }
+});
+
 test('the row of statuses on a phone names the first open column of an empty board, and none when all are folded', async (t) => {
   for (const [folded, chosen] of [[[], 'Backlog, 0 tasks'], [['backlog', 'todo'], 'In Progress, 0 tasks'], [STATUSES, null]] as const) {
     const { page } = await open(t, { width: 390, tasks: [], folded: [...folded] });
@@ -1136,4 +1241,183 @@ test('on a touch tablet the bulk bar\'s label rows keep their taps apart', async
   assert.deepEqual(await tapFaults(rows), []);
   for (const button of await rows.all()) assert.ok(await takes44(button), `${await button.getAttribute('aria-label')} takes a tap over 44 by 44`);
   assert.deepEqual(errors, []);
+});
+
+test('"Add a comment…" puts the cursor in the comment box at once, so no key is taken for a shortcut', async (t) => {
+  const talk = Array.from({ length: 30 }, (_, i) => ({ id: `c${i}`, content: `<p>Comment ${i}</p>`, user_id: 'u-lee', user_name: 'Lee Moreau', user_kind: 'human', created_at: '2026-12-01T09:00:00.000Z' }));
+  for (const width of [1190, 390]) {
+    const { page, errors } = await open(t, { width, at: '/tasks?project=p1&view=board&task=FEST-4', answers: { 'GET /api/tasks/t4/comments': talk } });
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    const button = panelOf(page).getByRole('button', { name: /^Add a comment/ });
+    await button.scrollIntoViewIfNeeded();
+    // In the click itself, before the next key can come.
+    assert.equal(await button.evaluate((el: HTMLElement) => { el.click(); return document.activeElement?.getAttribute('aria-label'); }), 'Add a comment');
+    await page.keyboard.type('cut it to A5');
+    const written = panelOf(page).getByRole('textbox', { name: 'Add a comment' });
+    assert.equal((await written.textContent()).trim(), 'cut it to A5');
+    assert.equal(await page.getByRole('dialog', { name: 'New task' }).count(), 0);
+    const [at, view] = [await box(written), page.viewportSize()];
+    assert.ok(at.y >= 0 && at.y < view.height, 'the box is in view');
+    assert.deepEqual(errors, []);
+  }
+});
+
+// ── Two people in one description ────────────────────────────────────────────
+
+const AT_T4 = '/tasks?project=p1&view=board&task=FEST-4';
+const descriptionOf = (page: any) => panelOf(page).getByRole('textbox', { name: 'Task description' });
+const onServer = (page: any) => page.evaluate(() => (window as any).__deftTestData.tasks.find((one: any) => one.id === 't4').description);
+/** Someone else changes the task. `told`: this screen hears of it, as it does over the socket. */
+const elsewhere = (page: any, change: Record<string, unknown>, told = 'task:description_changed') => page.evaluate(([fields, event]: any[]) => {
+  const one = (window as any).__deftTestData.tasks.find((row: any) => row.id === 't4');
+  Object.assign(one, fields, { updated_at: new Date(Date.parse(one.updated_at) + 1000).toISOString() });
+  if (event) (window as any).__deftDeliver(event, { id: 't4', project_id: 'p1' });
+}, [change, told]);
+const typeAtEnd = async (page: any, words: string) => {
+  await descriptionOf(page).click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type(words);
+};
+const otherVersion = (page: any) => panelOf(page).getByRole('region', { name: 'Another version of this description' });
+
+test('a description saves quietly when only something else of the task changed', async (t) => {
+  const { page, errors } = await open(t, { at: AT_T4, keeps: true });
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await elsewhere(page, { status: 'in_review' }, '');
+  await typeAtEnd(page, ' Trim to A5.');
+  await panelOf(page).getByText('Description saved').waitFor();
+  assert.equal(await onServer(page), '<p>Two colours, coated stock. Trim to A5.</p>');
+  assert.equal(await otherVersion(page).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+for (const told of [true, false]) {
+  test(`two people in one description: neither text is lost, ${told ? 'told while typing' : 'found out by the save'}`, async (t) => {
+    const both = '<p>Two colours, coated stock. Bring the price list.</p>';
+    for (const [choice, kept] of [
+      ['Keep both', `${both.replace('Bring the price list.', 'Trim to A5.')}${both}`],
+      ['Use mine', '<p>Two colours, coated stock. Trim to A5.</p>'],
+      ['Use the other version', both],
+    ]) {
+      const { page, errors } = await open(t, { at: AT_T4, keeps: true });
+      await heading(page, 'Saddle stitch and trim').waitFor();
+      if (!told) await elsewhere(page, { description: both }, '');
+      await typeAtEnd(page, ' Trim to A5.');
+      if (told) await elsewhere(page, { description: both });
+      await otherVersion(page).getByText('This description changed while you were writing.').waitFor();
+      await otherVersion(page).getByRole('group', { name: 'The other version' }).getByText('Bring the price list.').waitFor();
+      assert.equal((await descriptionOf(page).textContent()).trim(), 'Two colours, coated stock. Trim to A5.');
+      // Writing on saves nothing over the other person's words.
+      await page.waitForTimeout(1000);
+      assert.equal(await onServer(page), both);
+      await otherVersion(page).getByRole('button', { name: choice, exact: true }).click();
+      await page.waitForFunction((text: string) => (window as any).__deftTestData.tasks.find((one: any) => one.id === 't4').description === text, kept);
+      await otherVersion(page).waitFor({ state: 'detached' });
+      assert.equal(await descriptionOf(page).evaluate((el: Element) => el.querySelectorAll('p').length), choice === 'Keep both' ? 2 : 1);
+      assert.deepEqual(errors, []);
+    }
+  });
+}
+
+test('a description saved as plain text reads as it was written, and stays so when somebody edits it', async (t) => {
+  const { page, errors } = await open(t, { at: AT_T4, keeps: true });
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await elsewhere(page, { description: 'Return Array<string>\nnever null\n\nNo <img src=x onerror="window.__ran = 1"> here' });
+  await descriptionOf(page).getByText('never null').waitFor();
+  const shown = await descriptionOf(page).evaluate((el: HTMLElement) => el.innerText.split('\n').map((line) => line.trim()).filter(Boolean));
+  assert.deepEqual(shown, ['Return Array<string>', 'never null', 'No <img src=x onerror="window.__ran = 1"> here']);
+  // Reading it saves nothing.
+  await page.waitForTimeout(1000);
+  assert.match(await onServer(page), /^Return Array<string>\n/);
+  await typeAtEnd(page, ' or there.');
+  await panelOf(page).getByText('Description saved').waitFor();
+  assert.equal(await onServer(page), '<p>Return Array&lt;string&gt;<br>never null</p><p>No &lt;img src=x onerror="window.__ran = 1"&gt; here or there.</p>');
+  assert.equal(await page.evaluate(() => (window as any).__ran), undefined);
+  assert.deepEqual(errors, []);
+});
+
+test('closing the task on an unsaved description keeps its words, for a choice or for a server that did not answer', async (t) => {
+  const other = '<p>Two colours, coated stock. Bring the price list.</p>';
+  for (const why of ['a choice', 'found out after closing', 'no connection']) {
+    const { page, errors } = await open(t, { at: AT_T4, keeps: true });
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    if (why === 'no connection') await page.evaluate(() => { (window as any).__deftTestData.refused = { 'PATCH /api/tasks/t4': 'network-error' }; });
+    if (why === 'found out after closing') await elsewhere(page, { description: other }, '');
+    await typeAtEnd(page, ' Trim to A5.');
+    if (why === 'a choice') { await elsewhere(page, { description: other }); await otherVersion(page).waitFor(); }
+    await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+    await page.getByText('Your description for FEST-4 is not saved yet. Open the task again to finish it.').first().waitFor();
+    await works(page);
+    await page.getByRole('button', { name: 'Open FEST-4: Saddle stitch and trim' }).click();
+    await page.waitForFunction(() => document.querySelector('[aria-label="Task description"]')?.textContent?.includes('Trim to A5.'));
+    if (why === 'no connection') {
+      await panelOf(page).getByText('Description saved').waitFor();
+      assert.equal(await onServer(page), '<p>Two colours, coated stock. Trim to A5.</p>');
+    } else {
+      assert.equal(await onServer(page), other, why);
+      await otherVersion(page).getByRole('button', { name: 'Use mine' }).click();
+      await panelOf(page).getByText('Description saved').waitFor();
+    }
+    assert.equal(await page.evaluate(() => Object.keys(sessionStorage).filter((key) => key.includes('task-description')).length), 0, 'nothing is kept once it is saved');
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('someone who reads a description sees a newer one at once, with the cursor where it was', async (t) => {
+  const { page, errors } = await open(t, { at: AT_T4, keeps: true });
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await descriptionOf(page).click();
+  await page.keyboard.press('Control+Home');
+  for (let i = 0; i < 'Two colours'.length; i += 1) {
+    await page.keyboard.press('ArrowRight');
+    // The editor hears of a moved cursor a frame after the key. No person presses faster than that.
+    await page.waitForTimeout(50);
+  }
+  await elsewhere(page, { description: '<p>Two colours, coated stock.</p><p>Bring the price list.</p>' });
+  await descriptionOf(page).getByText('Bring the price list.').waitFor();
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0, 'showing it is no edit');
+  await page.keyboard.type(' only');
+  await panelOf(page).getByText('Description saved').waitFor();
+  assert.equal(await onServer(page), '<p>Two colours only, coated stock.</p><p>Bring the price list.</p>');
+  assert.equal(await otherVersion(page).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('a read that is older than the last save is not taken for another person', async (t) => {
+  const { page, errors } = await open(t, { at: AT_T4, keeps: true });
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  const before = await page.evaluate(() => ({ ...(window as any).__deftTestData.tasks.find((one: any) => one.id === 't4') }));
+  await typeAtEnd(page, ' Trim');
+  await panelOf(page).getByText('Description saved').waitFor();
+  await page.evaluate((old: unknown) => { (window as any).__deftTestData.answers = { 'GET /api/tasks/t4': old }; }, before);
+  for (const typing of [false, true]) {
+    if (typing) await page.keyboard.type(' to A5.');
+    await page.evaluate(() => { (window as any).__deftDeliver('task:description_changed', { id: 't4', project_id: 'p1' }); });
+    await page.waitForTimeout(200);
+    assert.equal((await descriptionOf(page).textContent()).trim(), `Two colours, coated stock. Trim${typing ? ' to A5.' : ''}`);
+    assert.equal(await otherVersion(page).count(), 0);
+  }
+  await page.waitForFunction(() => (window as any).__deftTestData.tasks.find((one: any) => one.id === 't4').description.includes('to A5.'));
+  assert.deepEqual(errors, []);
+});
+
+test('the choice between two descriptions fits a phone and both themes', async (t) => {
+  for (const width of [390, 820, 1190]) {
+    const { page } = await open(t, { width, at: AT_T4, keeps: true });
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    await typeAtEnd(page, ' Trim to A5.');
+    await elsewhere(page, { description: '<p>Two colours, coated stock. Bring the price list.</p>' });
+    await otherVersion(page).waitFor();
+    const frame = await box(otherVersion(page));
+    for (const button of await otherVersion(page).getByRole('button').all()) {
+      const at = await box(button);
+      assert.ok(at.x >= frame.x && at.x + at.width <= frame.x + frame.width, `${width}: every button is inside`);
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.DEFT_TEST_SHOTS) for (const theme of ['light', 'dark']) {
+      await page.evaluate((name: string) => { document.documentElement.className = name; }, theme);
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: `${process.env.DEFT_TEST_SHOTS}/description-choice-${width}-${theme}.png` });
+    }
+  }
 });

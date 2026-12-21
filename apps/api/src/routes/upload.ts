@@ -18,6 +18,7 @@ import { MAX_ATTACHMENT_BYTES, processAttachment } from '../lib/attachment-proce
 import { stagedAttachmentExpiry } from '../lib/attachment-retention.js';
 import { documentRoleFor, roleAtLeast } from '../lib/document-access.js';
 import { DocumentRefusal, lockDocumentForEditInTx } from '../lib/documents.js';
+import { inDeletedProject, PROJECT_DELETED } from '../lib/deleted-project.js';
 import { verifyWebAccess } from '../lib/web-sessions.js';
 import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
 import { notADriveFileSql } from '../lib/drive-file-guards.js';
@@ -88,6 +89,7 @@ uploadRoutes.post(
     if (taskId && !(await canAccessAttachmentTask(taskId, user.org_id, user.id))) {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
+    if (taskId && await inDeletedProject([taskId], user.org_id, user.id)) return c.json(PROJECT_DELETED, 409);
     if (messageId && !(await canAccessAttachmentMessage(messageId, user.org_id, user.id))) {
       return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
     }

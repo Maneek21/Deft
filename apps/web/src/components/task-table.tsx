@@ -74,7 +74,8 @@ type Props = {
   priorityVocab?: PriorityVocab;
   viewConfig: TaskViewConfigV1;
   onViewConfigChange: (config: TaskViewConfigV1) => void;
-  onInlineCreate?: (title: string, defaults: TaskPatch) => Promise<boolean>;
+  /** True when the task was made; a sentence says why it cannot be. */
+  onInlineCreate?: (title: string, defaults: TaskPatch) => Promise<boolean | string>;
   pagination?: {
     page: number;
     total: number;
@@ -332,8 +333,9 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
               setCreatingKey(key);
               setCreateError(null);
               try {
-                if (await onInlineCreate(newTask.title.trim(), defaults)) setNewTask(null);
-                else setCreateError('Task was not created. Try again.');
+                const made = await onInlineCreate(newTask.title.trim(), defaults);
+                if (made === true) setNewTask(null);
+                else setCreateError(made || 'Task was not created. Try again.');
               } catch {
                 setCreateError('Task was not created. Try again.');
               } finally {

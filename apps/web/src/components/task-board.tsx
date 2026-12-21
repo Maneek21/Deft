@@ -5,7 +5,6 @@ import {
   DndContext,
   DragOverlay,
   closestCorners,
-  pointerWithin,
   PointerSensor,
   useSensor,
   useSensors,
@@ -246,13 +245,23 @@ export function TaskBoard({
     scrollToColumn(id);
   }, [COLUMNS, columnTasks, folded, isMobile, tasks.length, scrollToColumn]);
 
-  // A folded column is a narrow, tall strip: measured by its corners it always loses to the card beside it, so the
-  // pointer being over it is what counts.
-  const collisionDetection = useCallback<CollisionDetection>((args) => {
-    const strips = pointerWithin(args).filter((hit) => folded.has(String(hit.id)));
-    if (strips.length > 0) return strips;
-    return closestCorners({ ...args, droppableContainers: args.droppableContainers.filter((c) => !folded.has(String(c.id))) });
-  }, [folded]);
+  // A card goes to the column under the pointer, or the nearest one between two of them, and there beside the nearest
+  // card. Measured by corners alone, an empty column and a folded strip lose to a card in the column beside them; that
+  // rule is only for a drag without a pointer.
+  const collisionDetection: CollisionDetection = (args) => {
+    const unfolded = args.droppableContainers.filter((c) => !folded.has(String(c.id)));
+    const board = scrollRef.current?.getBoundingClientRect();
+    if (!args.pointerCoordinates || !board) return closestCorners({ ...args, droppableContainers: unfolded });
+    // Only columns that can be seen: the board scrolls, and an open task can lie over its end.
+    const x = Math.min(Math.max(args.pointerCoordinates.x, board.left), board.right);
+    const away = (id: string) => {
+      const box = args.droppableRects.get(id);
+      return box ? Math.max(box.left - x, x - box.right, 0) : Infinity;
+    };
+    const under = COLUMNS.map((c) => c.id).sort((a, b) => away(a) - away(b))[0]!;
+    const cards = folded.has(under) ? [] : unfolded.filter((c) => columnTasks[under]!.some((task) => task.id === c.id));
+    return cards.length ? closestCorners({ ...args, droppableContainers: cards }) : [{ id: under }];
+  };
 
   const activeTask = activeId ? tasks.find((t) => t?.id === activeId) : null;
 

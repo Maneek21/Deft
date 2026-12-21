@@ -65,7 +65,7 @@ async function call(method: string, path: string): Promise<Response> {
 export const api = {
   fetch: async (path: string, options: RequestInit = {}) => call((options.method ?? 'GET').toUpperCase(), path),
   get: async (path: string) => call('GET', path),
-  post: async (path: string, _body?: unknown, _options?: { headers?: HeadersInit }) => call('POST', path),
+  post: async (path: string, body?: unknown, _options?: { headers?: HeadersInit }) => { window.__deftLastPost = body; return call('POST', path); },
   patch: async (path: string, body?: unknown) => { window.__deftLastPatch = body; return call('PATCH', path); },
   delete: async (path: string, _body?: unknown) => call('DELETE', path),
   upload: async (path: string) => call('POST', path),
@@ -80,6 +80,8 @@ declare global {
     __deftApiCalls?: Array<{ method: string; path: string }>;
     /** What the last PATCH sent. */
     __deftLastPatch?: unknown;
+    /** What the last POST sent. */
+    __deftLastPost?: unknown;
     __deftApiOverride?: (method: string, path: string, fullPath: string) =>
       Route | 'network-error' | undefined | Promise<Route | 'network-error' | undefined>;
   }
