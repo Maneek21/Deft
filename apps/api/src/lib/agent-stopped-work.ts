@@ -447,15 +447,19 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promi
 
   const moreEvents = !scope.takeover && waitingEvents.length > BATCH;
   const eventBatch = moreEvents ? waitingEvents.slice(0, BATCH) : waitingEvents;
+  // Only a human request can be missing its asker. System work such as a
+  // webhook needs the stop reason to prevent retry after takeover.
+  const missingAsker = (kind: string, actorId: string | null) =>
+    actorId === null && ASKING_EVENT_KINDS.some(askingKind => askingKind === kind);
   const unknownAskerEventIds = new Set<string>(
-    eventBatch.filter((row) => row.kind !== 'approval.resolved' && row.actor_user_id === null).map((row) => row.id),
+    eventBatch.filter(row => missingAsker(row.kind, row.actor_user_id)).map(row => row.id),
   );
   const approvalEventIds = eventBatch.filter((row) => row.kind === 'approval.resolved').map((row) => row.id);
   if (approvalEventIds.length > 0) {
     const approvalRoots = await tx.execute(sql`
       select stopped.id, asking.actor_user_id
       from agent_channel_events stopped
-      left join lateral ${askingRequestSql(sql`stopped.id`)} asking on true
+      join lateral ${askingRequestSql(sql`stopped.id`)} asking on true
       where stopped.org_id = ${scope.orgId}
         and stopped.id = ANY(${sql.param(approvalEventIds)}::text[])
     `);
@@ -517,7 +521,7 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promi
     const isUnknown = Boolean(
       row.delivery_id && (
         unknownAskerEventIds.has(row.delivery_id)
-        || (row.delivery_kind !== 'approval.resolved' && row.delivery_actor_id === null)
+        || row.delivery_kind === null || missingAsker(row.delivery_kind, row.delivery_actor_id)
       ),
     );
     if (isUnknown) unknownActionRows.push(row.action);
