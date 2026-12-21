@@ -244,7 +244,7 @@ test('small secondary text on a chosen row keeps 4.5:1 at rest, hovered, focused
     assert.match(scoped[1]!, new RegExp(`${name}: var\\(--quiet-on-chosen\\);`), name);
   }
   for (const [file, quiet] of [
-    ['components/editor/native-mention-popup.tsx', /text-\[var\(--outline\)\]">\{item\.description\}/],
+    ['components/editor/native-mention-popup.tsx', /text-\[var\(--outline\)\]">\{note\(item\)\}/],
     ['components/editor/slash-menu-popup.tsx', /style=\{\{ color: 'var\(--outline\)' \}\}>\s*\{cmd\.description\}/],
     ['components/documents/principal-picker.tsx', /style=\{\{ color: 'var\(--outline\)' \}\}>\{candidate\.type === 'space'/],
     ['components/task-table.tsx', /data-column-id="updated_at"[\s\S]{0,160}text-\[var\(--outline\)\]/],
