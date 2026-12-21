@@ -59,8 +59,7 @@ export function combineDescriptions(_base: string, mine: string, other: string):
   const rows = a - start, cols = b - start;
   const result = left.slice(0, start);
   let i = 0, j = 0;
-  // At most 2 MiB. For unusually large differences, keep both differing
-  // sections intact between the shared ends instead of risking a lost edit.
+  // Bound the comparison table to 2 MiB, including its empty row and column.
   const stride = cols + 1;
   if (rows && cols && (rows + 1) * stride <= 1_048_576) {
     const lengths = new Uint16Array((rows + 1) * stride);
@@ -82,6 +81,29 @@ export function combineDescriptions(_base: string, mine: string, other: string):
       } else {
         result.push(right[start + j++]!);
       }
+    }
+  } else if (rows && cols) {
+    // For much larger edits, match in linear space. Skip only extra occurrences
+    // on either side. If the order conflicts, preserve both remaining sections.
+    const extra = new Map<string, number>();
+    const count = (block: string) => extra.get(block) ?? 0;
+    for (let x = start; x < a; x++) extra.set(left[x]!, count(left[x]!) + 1);
+    for (let y = start; y < b; y++) extra.set(right[y]!, count(right[y]!) - 1);
+    while (i < rows && j < cols) {
+      const mine = left[start + i]!, theirs = right[start + j]!;
+      if (mine === theirs) {
+        result.push(mine);
+        i++;
+        j++;
+      } else if (count(mine) > 0) {
+        result.push(mine);
+        extra.set(mine, count(mine) - 1);
+        i++;
+      } else if (count(theirs) < 0) {
+        result.push(theirs);
+        extra.set(theirs, count(theirs) + 1);
+        j++;
+      } else break;
     }
   }
   return result.concat(left.slice(start + i, a), right.slice(start + j)).join('');

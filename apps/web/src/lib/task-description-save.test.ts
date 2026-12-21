@@ -235,6 +235,11 @@ test('Keep both aligns a repeated divider and bounds work on large edits', () =>
   }
   const many = '<p>Mine</p>'.repeat(3000), more = '<p>Theirs</p>'.repeat(3000);
   assert.equal(combineDescriptions('', body + many + body, body + more + body), body + many + more + body);
+  const middle = body.repeat(500);
+  const mine = '<p>Mine</p><p></p>' + middle + '<p></p><p>Last</p>';
+  const other = '<p>Theirs</p>' + middle + '<p></p><p>End</p>';
+  assert.equal(combineDescriptions('', mine, other),
+    '<p>Mine</p><p></p><p>Theirs</p>' + middle + '<p></p><p>Last</p><p>End</p>');
 });
 
 test('a description save that settles without a mounted panel clears only its own revision', async () => {
