@@ -20,6 +20,9 @@ import { emitVisibleNotifications } from './notification-delivery.js';
 import { documentRoleFor, roleAtLeast, visibleDocumentCondition } from './document-access.js';
 import { documentLinkedIn } from './document-links.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
+import {
+  documentsVisibleToAudience, peopleVisibleToAudience, tasksVisibleToAudience, wikiPagesVisibleToAudience, type DeftyAudience,
+} from './defty-audience.js';
 import { upsertAttentionItem } from './attention.js';
 import { markDeliveredMentionSeenIfRead } from './chat-mention-seen.js';
 import { storedMessagePreview } from './preview-cut.js';
@@ -29,7 +32,11 @@ import { canSeePerson, isGuestRole, noticeSenderName, peopleViewer, personVisibl
 const canonicalDeftySql = sql`(ae.runtime_kind = ${DEFTY_SYSTEM_RUNTIME_KIND} AND ae.slug = ${DEFTY_SYSTEM_EMPLOYEE_SLUG} AND ae.is_byoa = false)`;
 
 export const nativeMentionsEnabled = () => process.env.DEFT_NATIVE_MENTIONS_ENABLED === 'true';
-export type NativeMentionContext = { orgId: string; userId: string; employeeId?: string };
+export type NativeMentionContext = {
+  orgId: string; userId: string; employeeId?: string;
+  /** Everyone who reads the answer: what not all of them can see is unavailable (defty-audience.ts). */
+  audience?: DeftyAudience;
+};
 type Executor = Pick<typeof db, 'execute'>;
 type NativeSourceRow = Record<string, unknown> & {
   id: string; content: string; label: string; owner_user_id: string | null;
@@ -644,6 +651,13 @@ export async function resolveNativeMentions(ctx: NativeMentionContext, refs: Nat
         AND ${nativeSourceAccessSql(ctx.userId, sql`'wiki_page'`, sql`mention_wiki.id`, sql`mention_wiki.org_id`)}`))
       .filter(row => actorAllows(ctx, actor, { project_id: null, space_id: row.space_id }))
       .map(({ id, label, href }) => ({ id, label, href })));
+  }
+  if (ctx.audience) {
+    const visibleTo = { person: peopleVisibleToAudience, task: tasksVisibleToAudience, document: documentsVisibleToAudience, wiki_page: wikiPagesVisibleToAudience };
+    for (const kind of ['person', 'task', 'document', 'wiki_page'] as const) {
+      const visible = await visibleTo[kind](ctx.audience, idsOf(kind));
+      for (const id of idsOf(kind)) if (!visible.has(id)) found.delete(`${kind}:${id}`);
+    }
   }
   return refs.map(ref => {
     const row = found.get(`${ref.resource_type}:${ref.resource_id}`);

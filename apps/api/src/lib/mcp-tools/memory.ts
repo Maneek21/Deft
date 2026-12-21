@@ -23,7 +23,7 @@ import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { invalidatePlatformContextCacheFor } from './context.js';
 import type { DeftyAudience } from '../defty-audience.js';
-import { resolveChannelEventSpaceId, roomAudienceForSpaces } from './cited-message.js';
+import { audienceForRead, resolveChannelEventSpaceId } from './cited-message.js';
 import {
   orgPageEveryReaderSeesCondition,
   retrieveContext,
@@ -200,7 +200,7 @@ export async function memoryRecall(
     // every one of them can see it (with a guest in the room, only company
     // pages from the guest's own rooms), and a room page, the employee's own
     // included, only when every one of them can open it, whatever the scope.
-    const audience = await roomAudienceForSpaces(ctx.org_id, [effectiveSpaceId], employee.user_id);
+    const audience = await audienceForRead(ctx, effectiveSpaceId, employee.user_id);
     const companyPageHold = orgPageEveryReaderSeesCondition(audience);
     const roomPageHold = roomPageEveryReaderSeesCondition(audience);
     const retrievalScope = and(wikiRetrievalScopeCondition(ctx.org_id, effectiveSpaceId, includeOrg), companyPageHold);
@@ -843,7 +843,7 @@ export async function memoryList(
     // to what everyone who can read that room can see.
     const room = await resolveMemoryReadRoom('memory_list', args.space_id, ctx);
     if ('error' in room) return room.error;
-    const audience = await roomAudienceForSpaces(ctx.org_id, [room.spaceId], employee.user_id);
+    const audience = await audienceForRead(ctx, room.spaceId, employee.user_id);
     const conditions = [
       eq(wikiPages.org_id, ctx.org_id),
       eq(wikiPages.is_deleted, false),

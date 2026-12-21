@@ -37,10 +37,11 @@ import {
   roomPageEveryReaderSeesCondition,
   type ContextResult,
 } from '../retrieve-context.js';
-import { deftyConversationAudience, type DeftyAudience } from '../defty-audience.js';
+import { personVisibleToAudienceSql, projectVisibleToAudienceSql, type DeftyAudience } from '../defty-audience.js';
 import { listTeamSummaries, teamAccessForEmployee } from './team-context.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
-import { resolveChannelEventSpaceId } from './cited-message.js';
+import { audienceForRead, resolveChannelEventSpaceId } from './cited-message.js';
+import { ROOM_LOOKUP_REFUSAL } from './room-reads.js';
 import { readEmployeeModuleDiscovery } from '../module-discovery.js';
 import { loadEmployeeProjectAccess } from './employee-project-access.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-visibility.js';
@@ -566,13 +567,15 @@ export async function platformContext(
   // shown only when every one of them can see it: with a guest in the room,
   // only company pages that came out of the guest's own rooms.
   let roomAudience: DeftyAudience | undefined;
-  if (effectiveSpaceId) {
-    try {
-      roomAudience = await deftyConversationAudience(ctx.org_id, effectiveSpaceId, projectAccess.userId);
-    } catch {
-      return errorResult('Unable to validate the requested workspace context.');
-    }
+  try {
+    roomAudience = await audienceForRead(ctx, effectiveSpaceId, projectAccess.userId);
+  } catch {
+    return errorResult('Unable to validate the requested workspace context.');
   }
+  // While the agent works on a request, people, projects, teams and apps are
+  // held to its readers too (room-reads.ts).
+  const readers = ctx.room?.audience;
+  const guestReads = ctx.room?.lookups === 'none';
   const companyPageHold = orgPageEveryReaderSeesCondition(roomAudience);
   // Room pages, the employee's own included, are held the same way: a page
   // of another room is shown only when everyone in this room can open it.
@@ -616,7 +619,7 @@ export async function platformContext(
       .select({
         id: users.id,
         name: users.name,
-        email: users.email,
+        email: guestReads ? sql<string | null>`null` : users.email,
         role: orgMembers.role,
         is_agent: users.is_agent,
       })
@@ -627,6 +630,7 @@ export async function platformContext(
           eq(orgMembers.org_id, ctx.org_id),
           eq(orgMembers.is_active, true),
           personVisibleSql(viewer, users.id),
+          personVisibleToAudienceSql(readers, users.id),
         ),
       )
       .limit(100), (row) => row.id);
@@ -646,6 +650,7 @@ export async function platformContext(
             : inArray(projects.id, projectAccess.projectIds),
           // A guest-role agent sees only connected projects (lib/project-visibility.ts).
           visibleProjectSql(projectAccess.userId),
+          projectVisibleToAudienceSql(readers),
         ))
         .orderBy(desc(projects.updated_at))
         .limit(25);
@@ -889,25 +894,31 @@ export async function platformContext(
         visibility: team.visibility,
         lead_user_id: team.lead_user_id,
         lead_name: team.lead_name,
-        default_space_id: team.default_space_id,
-        member_count: team.member_count,
-        agent_count: team.agent_count,
-        resource_count: team.resource_count,
-        resources_by_type: team.resources_by_type,
-        current_user_role: team.current_user_role,
-        retrieval_hint: {
-          tool: 'team_context',
-          args_template: {
-            caller_employee_slug: ctx.employee_slug,
-            team_id: team.id,
+        // Counts include people and resources a guest may not see.
+        ...(guestReads ? {} : {
+          default_space_id: team.default_space_id,
+          member_count: team.member_count,
+          agent_count: team.agent_count,
+          resource_count: team.resource_count,
+          resources_by_type: team.resources_by_type,
+          current_user_role: team.current_user_role,
+          retrieval_hint: {
+            tool: 'team_context',
+            args_template: {
+              caller_employee_slug: ctx.employee_slug,
+              team_id: team.id,
+            },
           },
-        },
+        }),
       }));
     } catch {
       teamSummaries = [];
     }
 
-    const moduleDiscovery = await readEmployeeModuleDiscovery(ctx);
+    // A guest reads no app, not even its name (module-access-policy.ts).
+    const moduleDiscovery = guestReads
+      ? { installed_modules: [], installed_apps: [], module_discovery: { status: 'unavailable' as const, message: ROOM_LOOKUP_REFUSAL } }
+      : await readEmployeeModuleDiscovery(ctx);
 
     const now = new Date();
     const payload = {

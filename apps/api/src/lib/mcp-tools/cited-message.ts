@@ -129,12 +129,19 @@ export async function roomAudienceForSpaces(
 ): Promise<DeftyAudience | undefined> {
   const rooms = [...new Set(spaceIds.filter((id): id is string => typeof id === 'string' && id.length > 0))];
   if (rooms.length === 0) return undefined;
-  const audiences = await Promise.all(rooms.map((id) => deftyConversationAudience(orgId, id, askerId)));
-  if (audiences.length === 1) return audiences[0];
-  // conversationId names the first room only: it is informational once
-  // rooms are combined, and the readers below are what hold the reads.
+  return combineAudiences(await Promise.all(rooms.map((id) => deftyConversationAudience(orgId, id, askerId))));
+}
+
+/** The conversation id of several rooms taken together. It is no room's id, so no single room passes as "this one". */
+export const SEVERAL_ROOMS = '*';
+
+/** Everyone in any of `given` (of one workspace and asker), as one audience; undefined when none is given. */
+export function combineAudiences(given: ReadonlyArray<DeftyAudience | undefined>): DeftyAudience | undefined {
+  const audiences = given.filter((audience): audience is DeftyAudience => audience !== undefined);
+  if (audiences.length <= 1) return audiences[0];
+  const { orgId, askerId } = audiences[0]!;
   if (audiences.some((audience) => audience.readerIds.length === 0)) {
-    return { orgId, conversationId: rooms[0]!, askerId, shared: true, readerIds: [], narrowReaderIds: [], agentProjectScopes: [] };
+    return { orgId, conversationId: SEVERAL_ROOMS, askerId, shared: true, readerIds: [], narrowReaderIds: [], agentProjectScopes: [] };
   }
   const readerIds = [...new Set(audiences.flatMap((audience) => audience.readerIds))].sort();
   const narrowReaderIds = [...new Set(audiences.flatMap((audience) => audience.narrowReaderIds))].sort();
@@ -148,11 +155,23 @@ export async function roomAudienceForSpaces(
   }
   return {
     orgId,
-    conversationId: rooms[0]!,
+    conversationId: SEVERAL_ROOMS,
     askerId,
     shared: readerIds.some((id) => id !== askerId),
     readerIds,
     narrowReaderIds,
     agentProjectScopes,
   };
+}
+
+/**
+ * The readers a read is held to: everyone who reads the answer of the request
+ * being worked on (ctx.room), and everyone in the room `spaceId` the read is
+ * for, when it names one.
+ */
+export async function audienceForRead(
+  ctx: Pick<ToolContext, 'org_id' | 'room'>, spaceId: string | null | undefined, askerId: string,
+): Promise<DeftyAudience | undefined> {
+  if (!spaceId || ctx.room?.audience.conversationId === spaceId) return ctx.room?.audience;
+  return combineAudiences([ctx.room?.audience, await deftyConversationAudience(ctx.org_id, spaceId, askerId)]);
 }

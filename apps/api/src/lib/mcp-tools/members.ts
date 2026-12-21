@@ -2,10 +2,11 @@
  * member_list MCP tool — returns the org roster. Used by employees to resolve
  * @mentions and to know who's on the team when drafting messages.
  */
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../db.js';
 import { users, orgMembers, agentEmployees } from '@deft/db/schema';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-visibility.js';
+import { fullWorkspaceViewForAudienceSql, personVisibleToAudienceSql } from '../defty-audience.js';
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 
@@ -31,7 +32,8 @@ export async function memberList(
       .select({
         id: users.id,
         name: users.name,
-        email: users.email,
+        // No email address once a guest reads the answer.
+        email: sql<string | null>`CASE WHEN ${fullWorkspaceViewForAudienceSql(ctx.room?.audience)} THEN ${users.email} END`,
         role: orgMembers.role,
         is_agent: users.is_agent,
       })
@@ -42,6 +44,7 @@ export async function memberList(
           eq(orgMembers.org_id, ctx.org_id),
           eq(orgMembers.is_active, true),
           personVisibleSql(viewer, users.id),
+          personVisibleToAudienceSql(ctx.room?.audience, users.id),
         ),
       )
       .limit(200);

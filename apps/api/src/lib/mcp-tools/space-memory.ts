@@ -12,6 +12,7 @@ import { spaceMemory } from '@deft/db/schema';
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
+import { roomReadableByAudience } from '../defty-audience.js';
 
 // ─── space_memory_get ─────────────────────────────────────────────────────
 
@@ -29,7 +30,8 @@ export async function spaceMemoryGet(
   if (!args.key) return errorResult('space_memory_get requires key');
 
   try {
-    if (!(await employeeCanAccessSpace(ctx.employee_id, ctx.org_id, args.space_id))) {
+    if (!(await employeeCanAccessSpace(ctx.employee_id, ctx.org_id, args.space_id))
+      || !(await roomReadableByAudience(ctx.room?.audience, args.space_id))) {
       return errorResult(
         `space_memory_get: space ${args.space_id} is not accessible to this employee`,
       );

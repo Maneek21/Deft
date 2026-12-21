@@ -35,14 +35,14 @@
 // - The readers are worked out once per turn. Someone who joins after the
 //   answer can read it, the same as a person's message quoting a record.
 import { and, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
-import { agentEmployees, tasks, projects, wikiPages } from '@deft/db/schema';
+import { agentEmployees, tasks, projects, teams, wikiPages } from '@deft/db/schema';
 import { db } from './db.js';
 import { DEFTY_EMAIL, isCanonicalDeftyEmployee } from './defty-identity.js';
 import { visibleTaskSql, type TaskVisibilityColumns } from './task-visibility.js';
 import { visibleDocumentIdSql } from './document-access-sql.js';
 import { visibleProjectSql, type ProjectVisibilityColumns } from './project-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
-import { fullWorkspaceViewSql } from './people-visibility-sql.js';
+import { fullWorkspaceViewSql, sharedSpacePeopleSql } from './people-visibility-sql.js';
 
 export const SHARED_CONVERSATION_READ_UNAVAILABLE = 'SHARED_CONVERSATION_READ_UNAVAILABLE';
 /**
@@ -307,12 +307,38 @@ export function wikiPageVisibleToAudienceSql(audience: DeftyAudience | null | un
   return everyReader(held.readerIds, visibleWikiPageCondition(READER, held.orgId) ?? sql`false`);
 }
 
-/** True when every reader may read the workspace's legacy org-scope agent_memory (no guest reads it). */
-export function orgAgentMemoryVisibleToAudienceSql(audience: DeftyAudience | null | undefined): SQL {
+/** True when every reader sees the workspace as an owner, admin or member does (no guest reads). */
+export function fullWorkspaceViewForAudienceSql(audience: DeftyAudience | null | undefined): SQL {
   const held = sharedAudience(audience);
   if (!held) return sql`true`;
   if (held.readerIds.length === 0) return sql`false`;
   return everyReader(held.readerIds, fullWorkspaceViewSql(READER, sql`${held.orgId}`));
+}
+
+/** True when every reader may read the workspace's legacy org-scope agent_memory (no guest reads it). */
+export function orgAgentMemoryVisibleToAudienceSql(audience: DeftyAudience | null | undefined): SQL {
+  return fullWorkspaceViewForAudienceSql(audience);
+}
+
+/** True for a person every reader may see (people-visibility-sql.ts: a guest sees who shares a space with them). */
+export function personVisibleToAudienceSql(audience: DeftyAudience | null | undefined, personId: SQLWrapper): SQL {
+  const held = sharedAudience(audience);
+  if (!held) return sql`true`;
+  if (held.readerIds.length === 0) return sql`false`;
+  return everyReader(held.narrowReaderIds, sql`${personId} = ${READER} OR ${fullWorkspaceViewSql(READER, sql`${held.orgId}`)}
+    OR ${personId} IN (${sharedSpacePeopleSql({ orgId: held.orgId, userId: READER })})`);
+}
+
+/** True for a team every reader can see: an org-visible one, or one they lead, belong to or administer. */
+export function teamVisibleToAudienceSql(audience: DeftyAudience | null | undefined): SQL {
+  const held = sharedAudience(audience);
+  if (!held) return sql`true`;
+  if (held.readerIds.length === 0) return sql`false`;
+  return sql`(${teams.visibility} = 'org' OR ${everyReader(held.readerIds, sql`${teams.lead_user_id} = ${READER}
+    OR EXISTS (SELECT 1 FROM team_members audience_team_member
+      WHERE audience_team_member.team_id = ${teams.id} AND audience_team_member.user_id = ${READER})
+    OR EXISTS (SELECT 1 FROM org_members audience_team_admin WHERE audience_team_admin.org_id = ${held.orgId}
+      AND audience_team_admin.user_id = ${READER} AND audience_team_admin.is_active = true AND audience_team_admin.role IN ('owner', 'admin'))`)})`;
 }
 
 /** Whether every reader can read the room `spaceId`. */
@@ -331,6 +357,17 @@ export async function projectVisibleToAudience(audience: DeftyAudience | null | 
     WHERE ${projects.org_id} = ${held.orgId} AND ${projects.id} = ${projectId} AND ${projectVisibleToAudienceSql(held)}
     LIMIT 1`)).rows as Array<{ id: string }>;
   return rows.length > 0;
+}
+
+/** Which of the people `personIds` every reader may see. */
+export async function peopleVisibleToAudience(audience: DeftyAudience | null | undefined, personIds: readonly string[]): Promise<Set<string>> {
+  const ids = [...new Set(personIds)];
+  const held = sharedAudience(audience);
+  if (!held) return new Set(ids);
+  if (ids.length === 0) return new Set();
+  const rows = (await db.execute(sql`SELECT audience_person.id FROM unnest(${textArray(ids)}) audience_person(id)
+    WHERE ${personVisibleToAudienceSql(held, sql.raw('audience_person.id'))}`)).rows as Array<{ id: string }>;
+  return new Set(rows.map((row) => row.id));
 }
 
 /** Which of the wiki pages `pageIds` every reader can see. */

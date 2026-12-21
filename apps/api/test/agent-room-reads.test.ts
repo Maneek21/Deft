@@ -1,0 +1,25 @@
+/** Every read tool has a place in the room rule (lib/mcp-tools/room-reads.ts). */
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { READ_ONLY_TOOLS } from '../src/lib/mcp-tools/index.js';
+import { READ_TOOL_PLACES, ROOM_LOOKUP_REFUSAL, roomLookupRefusal } from '../src/lib/mcp-tools/room-reads.js';
+import type { RoomReads } from '../src/lib/mcp-tools/types.js';
+
+const room = (lookups: RoomReads['lookups']): RoomReads => ({
+  lookups, audience: { orgId: 'o', conversationId: 'r', askerId: 'a', shared: true, readerIds: ['a', 'b'], narrowReaderIds: [], agentProjectScopes: [] },
+});
+
+test('a read tool nobody placed fails here: decide what it shows in a room, then add it to READ_TOOL_PLACES', () => {
+  assert.deepEqual(Object.keys(READ_TOOL_PLACES).sort(), Object.keys(READ_ONLY_TOOLS).sort());
+});
+
+test('a lookup that can\'t be held is refused while others read', () => {
+  const answers = (tool: string) => (['all', 'members', 'none'] as const).map((lookups) => roomLookupRefusal(tool, room(lookups)) === null);
+  assert.deepEqual(answers('task_query'), [true, true, true]);
+  assert.deepEqual(answers('ping_alive'), [true, true, true]);
+  assert.deepEqual(answers('module_record_get'), [true, true, false]);
+  assert.deepEqual(answers('team_workload'), [true, false, false]);
+  assert.deepEqual(answers('a_tool_added_later'), [true, false, false], 'one without a place is refused');
+  assert.equal(roomLookupRefusal('team_workload', undefined), null, 'outside any request nothing is refused');
+  assert.match(ROOM_LOOKUP_REFUSAL, /^[^.]*direct message instead\.$/, 'one plain sentence');
+});

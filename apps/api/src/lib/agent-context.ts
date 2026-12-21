@@ -138,7 +138,9 @@ export async function buildModuleReadActor(
  * a tool outside SHARED_CONVERSATION_TOOLS is refused, and a held read
  * returns only what every reader can see, with `withheld` set when that left
  * something out. `audience` is the turn's readers, worked out once by the
- * caller; without it they are worked out here.
+ * caller; without it they are worked out here. For an employee's MCP read
+ * (no conversation) it is who reads the answer of the request the employee
+ * works on (mcp-tools/room-reads.ts), and the same checks hold the read.
  */
 export async function executeToolCall(
   toolName: string,
@@ -163,6 +165,9 @@ export async function executeToolCall(
   // lands here and is answered before anything is read, the room and its
   // readers included, in every conversation.
   if (toolName === 'write_canvas') return { result: { error: WRITE_CANVAS_RETIRED_ERROR, code: 'TOOL_RETIRED' }, citations: [] };
+  if (agentEmployeeId && !conversationId && sharedAudience(audience)) {
+    return executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, audience!, audience!);
+  }
   const turnAudience = conversationId && await answersAsDefty(orgId, agentEmployeeId)
     ? (audience && audience.orgId === orgId && audience.conversationId === conversationId && audience.askerId === _userId
       ? audience

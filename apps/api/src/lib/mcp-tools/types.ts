@@ -12,6 +12,8 @@
  * the HTTP layer catching.
  */
 
+import type { DeftyAudience } from '../defty-audience.js';
+
 export type TrustLevel = 'conservative' | 'standard' | 'autonomous';
 
 export type ToolContext = {
@@ -25,7 +27,19 @@ export type ToolContext = {
   scopes?: string[];
   channel_event_id?: string;
   runtime_request_key?: string;
+  /** Who reads the answer of the request being worked on (room-reads.ts). Absent outside any request. */
+  room?: RoomReads;
 };
+
+export type RoomReads = Readonly<{
+  /** Every read is held to these readers. */
+  audience: DeftyAudience;
+  /**
+   * Which lookups that cannot be held row by row still run: all of them when only the agent and
+   * its owner read, those every member of the workspace may make when no guest reads, else none.
+   */
+  lookups: 'all' | 'members' | 'none';
+}>;
 
 export type ToolTextContent = { type: 'text'; text: string };
 
