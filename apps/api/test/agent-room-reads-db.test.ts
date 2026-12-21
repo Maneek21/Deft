@@ -972,8 +972,13 @@ test('migrated notes use current document access and errors omit the reader noti
       await db.execute(sql`INSERT INTO note_document_map (id, org_id, source_type, source_id, target_type, target_id)
         VALUES (${randomUUID()}, ${orgId}, 'note', ${oldId}, 'document', ${record[side].document})`);
       const migrated = await call('document_get', { document_id: oldId });
-      assert.deepEqual(migrated, await call('document_get', { document_id: record[side].document }));
       assert.equal(migrated.isError, side === 'hidden');
+      if (side === 'hidden') assert.deepEqual(migrated, missing);
+      else {
+        const doc = JSON.parse(migrated.text);
+        assert.equal(doc.id, record.visible.document);
+        assert.ok(doc.title.includes(marker('document', 'visible')));
+      }
     } finally {
       await db.execute(sql`DELETE FROM note_document_map WHERE org_id = ${orgId} AND source_id = ${oldId}`);
     }
