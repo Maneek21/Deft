@@ -27,6 +27,7 @@ import type { RoomReads, ToolContext } from './types.js';
 
 /** What a refused lookup answers while others read the request being worked on. */
 export const ROOM_LOOKUP_REFUSAL = 'This lookup is not available here, because not everyone who can read this conversation may be allowed to see what it shows; your owner can ask you for it in a direct message instead.';
+export const ROOM_READ_NOTICE = 'This answer uses only what everyone in this conversation can see.';
 
 /**
  * Where each read tool stands while an agent works on a request:

@@ -42,7 +42,7 @@ let bearer = '';
 let db: typeof import('../src/lib/db.js')['db'];
 let rpcId = 0;
 
-type Answer = { isError: boolean; text: string };
+type Answer = { isError: boolean; text: string; extra: string[] };
 type EntryPoint = 'rpc' | 'legacy';
 
 async function call(name: string, args: Record<string, unknown> = {}, over: EntryPoint = 'rpc', headers: Record<string, string> = {}): Promise<Answer> {
@@ -56,7 +56,7 @@ async function call(name: string, args: Record<string, unknown> = {}, over: Entr
   const body = await response.json() as any;
   const result = over === 'rpc' ? body.result : body;
   assert.ok(result?.content, `${name} over ${over}: ${response.status} ${JSON.stringify(body)}`);
-  return { isError: result.isError === true, text: result.content.map((item: { text: string }) => item.text).join('\n') };
+  return { isError: result.isError === true, text: result.content[0].text, extra: result.content.slice(1).map((item: { text: string }) => item.text) };
 }
 
 /** The lookups that list or search, and the kinds of record each one shows. */
@@ -704,4 +704,18 @@ test('a trigger supplied by the agent has to match the request it is answering',
   }
   const different = await say(guestRoom, maya, 'Another question');
   assert.ok((await call('platform_context', { trigger: { kind: 'mention', triggering_message_id: different } })).isError);
+});
+
+test('the same plain notice accompanies every held lookup, even with no results', options, async () => {
+  await fresh();
+  assert.deepEqual((await call('member_list')).extra, []);
+  await request({ room: guestRoom });
+  for (const query of [word, randomUUID()]) {
+    const result = await call('document_search', { query });
+    assert.ok(Array.isArray(JSON.parse(result.text).documents));
+    assert.deepEqual(result.extra, ['This answer uses only what everyone in this conversation can see.']);
+  }
+  await fresh();
+  await request({ room: ownerDm });
+  assert.deepEqual((await call('member_list')).extra, []);
 });

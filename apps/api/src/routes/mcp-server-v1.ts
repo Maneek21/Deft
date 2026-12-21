@@ -51,7 +51,7 @@ import {
 } from '../lib/mcp-tools/index.js';
 import { errorResult, type ToolContext, type ToolResult } from '../lib/mcp-tools/types.js';
 import { roomWriteRefusal } from '../lib/mcp-tools/room-writes.js';
-import { loadRoomReads, REQUEST_HEADER, roomLookupRefusal } from '../lib/mcp-tools/room-reads.js';
+import { loadRoomReads, READ_TOOL_PLACES, REQUEST_HEADER, ROOM_READ_NOTICE, roomLookupRefusal } from '../lib/mcp-tools/room-reads.js';
 import { discoverPersonalInstalledTools, executePersonalInstalledTool } from '../lib/mcp-tools/installed-apps.js';
 import {
   HUMAN_TOOLS,
@@ -726,6 +726,12 @@ async function dispatchTool(
       error: success ? null : result.content?.map((c) => c.text).join('\n') || 'Tool returned an MCP error',
       metadata: { ...auditMetadata, ...resultAuditMetadata },
     });
+    // Keep the primary block machine-readable. Use identical wording for
+    // empty, complete and filtered lookups, including a missing target.
+    const place = READ_TOOL_PLACES[canonicalToolName];
+    if (room && room.lookups !== 'all' && (place === 'held' || place === 'members')) {
+      return { ...result, content: [...result.content, { type: 'text', text: ROOM_READ_NOTICE }] };
+    }
     return result;
   } catch (err) {
     // A database error's text (SQL, table names, bound values) never reaches the client.
