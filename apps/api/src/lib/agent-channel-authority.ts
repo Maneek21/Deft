@@ -212,6 +212,7 @@ export function agentPolicyCteSql(
     ae.unhealthy,
     ae.daily_action_count,
     ae.max_daily_actions,
+    ${personalProgramSql('ae')} as personal_program,
     ${trimmed(sql`ae.created_by`)} as owner_trimmed,
     case
       when coalesce(jsonb_typeof(${ov}), 'null') = 'null' then 'all'
@@ -259,6 +260,7 @@ export function agentPolicyCteAllowsSql(cteAlias: string, actorId: SQLWrapper): 
   const trimmed = sql`btrim(${actorId}, ${JS_WHITESPACE})`;
   return sql`(case
     when coalesce(${trimmed}, '') = '' then false
+    when ${cte}.personal_program and ${cte}.created_by is distinct from ${actorId} then false
     when ${cte}.policy_mode = 'all' then true
     when ${cte}.owner_trimmed = ${trimmed} then true
     when ${cte}.policy_mode <> 'restricted' then false
@@ -305,6 +307,13 @@ export function askerKeepsSourceSql(event: AskedEvent): SQL {
       end)`;
 }
 
+function personalProgramSql(alias: 'ae' | 'asked_agent'): SQL {
+  const employee = sql.identifier(alias);
+  return sql`exists (select 1 from agent_channel_connections connection
+    where connection.org_id = ${employee}.org_id and connection.agent_employee_id = ${employee}.id
+      and connection.metadata -> 'runtime_capabilities' @> ${JSON.stringify([PERSONAL_PROGRAM_CAPABILITY])}::jsonb)`;
+}
+
 /**
  * True when the person who started an asking event may still ask: an active
  * member of the workspace, allowed by the agent's access policy, who can still
@@ -316,10 +325,7 @@ function askerKeepsAccessSql(event: AskedEvent, proposed?: ProposedAccess): SQL 
       where asker_membership.org_id = ${event.orgId} and asker_membership.user_id = ${event.actorId} and asker_membership.is_active = true)
     and exists (select 1 from agent_employees asked_agent
       where asked_agent.id = ${event.employeeId} and asked_agent.org_id = ${event.orgId}
-        and (asked_agent.created_by = ${event.actorId} or not exists (
-          select 1 from agent_channel_connections connection
-          where connection.org_id = asked_agent.org_id and connection.agent_employee_id = asked_agent.id
-            and connection.metadata -> 'runtime_capabilities' @> ${JSON.stringify([PERSONAL_PROGRAM_CAPABILITY])}::jsonb))
+        and (asked_agent.created_by = ${event.actorId} or not ${personalProgramSql('asked_agent')})
         and ${agentAccessAllowsSql({
           orgId: sql`asked_agent.org_id`,
           ownerId: sql`asked_agent.created_by`,
@@ -426,6 +432,7 @@ export function askerAuthorityRowSql(eventAlias = 'agent_channel_events', propos
     ? agentPolicyCteAllowsSql(precomputedCteAlias, event.actorId)
     : sql`exists (select 1 from agent_employees asked_agent
         where asked_agent.id = ${event.employeeId} and asked_agent.org_id = ${event.orgId}
+          and (asked_agent.created_by = ${event.actorId} or not ${personalProgramSql('asked_agent')})
           and ${agentAccessAllowsSql({
             orgId: sql`asked_agent.org_id`,
             ownerId: sql`asked_agent.created_by`,

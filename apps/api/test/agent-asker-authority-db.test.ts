@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { db } from '../src/lib/db.js';
 import { canActorInvokeEmployee } from '../src/lib/agent-access-policy.js';
-import { agentAccessAllowsSql, askerAuthoritySql, ASKING_EVENT_KINDS } from '../src/lib/agent-channel-authority.js';
+import { agentAccessAllowsSql, agentPolicyCteSql, askerAuthorityRowSql, askerAuthoritySql, ASKING_EVENT_KINDS } from '../src/lib/agent-channel-authority.js';
 import { publishAgentChannelEvent } from '../src/lib/agent-channel.js';
 import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
 
@@ -109,6 +109,17 @@ test('queued requests from other people stop when a personal program takes over 
       '{"worker_id":"w","runtime_capabilities":["personal_program_v1"]}'::jsonb)`);
   assert.equal(await mayAsk(own), true);
   assert.equal(await mayAsk(other), false);
+  const { rows } = await db.execute(sql`
+    with agent_ctx as materialized (${agentPolicyCteSql(sql`${ws.orgId}`, sql`${agent.id}`)})
+    select ev.id, ${askerAuthorityRowSql('ev')} as sweep,
+      ${askerAuthorityRowSql('ev', undefined, 'agent_ctx')} as claim
+    from agent_channel_events ev join agent_ctx on agent_ctx.id = ev.agent_employee_id
+    where ev.id in (${own}, ${other})`);
+  assert.equal(rows.length, 2);
+  for (const row of rows) {
+    assert.equal(row.sweep, row.id === own, 'workspace sweep');
+    assert.equal(row.claim, row.id === own, 'claim and single-agent sweep');
+  }
 });
 
 test('each kind of request stops when the person who asked loses access to the agent, the workspace or the source', async () => {
