@@ -24,45 +24,33 @@ function planRoomsReadableSql(alias: string, reader: SQL): SQL {
   // missing plan to true (DFX3 F2 review).
   return sql`COALESCE((
     COALESCE(jsonb_typeof(${col('context')}->'source_message_id'), 'string') = 'string'
-    AND NOT EXISTS (
-      SELECT 1 FROM spaces plan_room
-      WHERE plan_room.id = ${col('conversation_id')}
-        AND plan_room.org_id = ${col('org_id')}
-        AND NOT COALESCE(${readableSpaceSql(reader, sql.raw('plan_room.id'), sql.raw('plan_room.org_id'))}, false)
-    )
-    AND NOT EXISTS (
-      SELECT 1 FROM messages plan_message
-      LEFT JOIN spaces plan_message_room
-        ON plan_message_room.id = plan_message.space_id AND plan_message_room.org_id = plan_message.org_id
-      WHERE plan_message.id = ${sourceMessageId}
-        AND plan_message.org_id = ${col('org_id')}
-        AND NOT COALESCE(${readableSpaceSql(reader, sql.raw('plan_message_room.id'), sql.raw('plan_message_room.org_id'))}, false)
-    )
     -- An active member of the workspace, room or not: nobody runs a departed
     -- member's plan for them.
     AND EXISTS (SELECT 1 FROM org_members plan_reader_membership
       WHERE plan_reader_membership.org_id = ${col('org_id')}
         AND plan_reader_membership.user_id = ${reader}
         AND plan_reader_membership.is_active = true)
-    -- Fail closed (DFX3 F2): a plan bound to no room of the workspace (its
-    -- conversation and source message name none) counts only when a person
-    -- made it through the plan route (marked created_via 'api' from 149 on)
-    -- or for an owner or admin. Release 148's failed-step recovery could
-    -- draft such a plan from a room-bound one, and nothing records which
-    -- room it came from; older route-made plans without a room are treated
-    -- the same way.
-    AND (
-      (${col('context')}->>'created_via') IS NOT DISTINCT FROM 'api'
-      OR EXISTS (SELECT 1 FROM spaces bound_plan_room
-        WHERE bound_plan_room.id = ${col('conversation_id')} AND bound_plan_room.org_id = ${col('org_id')})
-      OR EXISTS (SELECT 1 FROM messages bound_plan_message
-        WHERE bound_plan_message.id = ${sourceMessageId} AND bound_plan_message.org_id = ${col('org_id')})
-      OR EXISTS (SELECT 1 FROM org_members plan_manager_membership
-        WHERE plan_manager_membership.org_id = ${col('org_id')}
-          AND plan_manager_membership.user_id = ${reader}
-          AND plan_manager_membership.is_active = true
-          AND plan_manager_membership.role IN ('owner', 'admin'))
-    )
+    -- Check each named room through one copy of the read rule. A message
+    -- with a missing or foreign room still produces a row and fails it.
+    AND (SELECT COALESCE(
+        bool_and(${readableSpaceSql(reader, sql`bound.room_id`, col('org_id'))} IS TRUE),
+        -- Older plans without a room may have come from a private room.
+        -- Only API-created plans and managers pass when no reference resolves.
+        (${col('context')}->>'created_via') IS NOT DISTINCT FROM 'api'
+          OR EXISTS (SELECT 1 FROM org_members plan_manager_membership
+            WHERE plan_manager_membership.org_id = ${col('org_id')}
+              AND plan_manager_membership.user_id = ${reader}
+              AND plan_manager_membership.is_active = true
+              AND plan_manager_membership.role IN ('owner', 'admin'))
+      )
+      FROM (
+        SELECT id AS room_id FROM spaces
+        WHERE id = ${col('conversation_id')} AND org_id = ${col('org_id')}
+        UNION ALL
+        SELECT space_id FROM messages
+        WHERE id = ${sourceMessageId} AND org_id = ${col('org_id')}
+        OFFSET 0
+      ) bound)
   ), false)`;
 }
 

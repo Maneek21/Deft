@@ -37,13 +37,14 @@ export function canonicalDeftyActionSql(
  *
  * `review` (the default) is the review gate's rule: the room is active and
  * the user a member, or it is public and they may read it unjoined.
+ * `reviewer` is the same check after actionReviewerSql has ruled out guests.
  * `history` is the room's own read rule (`readableSpaceSql`): a member reads
  * it archived or not, so archiving a room does not empty its members'
  * action history. Captures carry their room in params
  * (`visibleCaptureActionSql`); employee actions follow their own source rule
  * (`currentAgentActionSourceAuthoritySql`).
  */
-export function sourceMessageRoomSql(userId: string | SQL, rule: 'review' | 'history' = 'review'): SQL {
+export function sourceMessageRoomSql(userId: string | SQL, rule: 'review' | 'history' | 'reviewer' = 'review'): SQL {
   // CASE keeps the order: rows without a room reference, captures and
   // employee actions never run the room lookups.
   // DFX3: a plan step, an employee's included, also needs `userId` to read
@@ -64,7 +65,24 @@ export function sourceMessageRoomSql(userId: string | SQL, rule: 'review' | 'his
  * conversation room and the rooms of `message_id` and
  * `params.source_message_id` are each readable by `userId` under `rule`.
  */
-function referencedRoomsReadableSql(userId: string | SQL, rule: 'review' | 'history'): SQL {
+function referencedRoomsReadableSql(userId: string | SQL, rule: 'review' | 'history' | 'reviewer'): SQL {
+  // A reviewer is already an active non-guest. Check the referenced rooms
+  // together so the gate needs one seat lookup and no guest lookups.
+  if (rule === 'reviewer') return sql`NOT EXISTS (
+    SELECT 1 FROM (
+      SELECT id, type, is_archived FROM spaces
+      WHERE id = ${agentActions.conversation_id} AND org_id = ${agentActions.org_id}
+      UNION ALL
+      SELECT room.id, room.type, room.is_archived FROM messages msg
+      LEFT JOIN spaces room ON room.id = msg.space_id AND room.org_id = msg.org_id
+      WHERE msg.id IN (${agentActions.message_id}, ${agentActions.params}->>'source_message_id')
+        AND msg.org_id = ${agentActions.org_id}
+      OFFSET 0
+    ) referenced
+    WHERE referenced.is_archived IS NOT FALSE OR (referenced.type IS DISTINCT FROM 'public'
+      AND NOT EXISTS (SELECT 1 FROM space_members seat
+        WHERE seat.space_id = referenced.id AND seat.user_id = ${userId}))
+  )`;
   const readable = (room: string) => rule === 'history'
     ? readableSpaceSql(userId, sql.raw(`${room}.id`), sql.raw(`${room}.org_id`))
     : currentUserSpaceAuthoritySql(sql.raw(`${room}.org_id`), sql`${userId}`, sql.raw(`${room}.id`));

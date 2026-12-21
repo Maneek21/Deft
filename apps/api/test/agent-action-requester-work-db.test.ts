@@ -166,14 +166,14 @@ test('the person who assigned the task decides what the agent proposes for it', 
   assert.equal((await rejectAction(plain, omar)).status, 'rejected');
 });
 
-test('the latest assigner counts, and an open proposal keeps the asker it was made for', { skip: !canRun, timeout: 300_000 }, async () => {
+test('a later assignment ends the previous request and never takes over its proposals', { skip: !canRun, timeout: 300_000 }, async () => {
   const taskId = await f.insertTask({ title: 'Assigned twice' });
   await assign(taskId, omar);
   const first = await propose({ params: change(taskId) });
   await new Promise((resolve) => setTimeout(resolve, 20));
   await assign(taskId, petra);
   const second = await propose({ params: change(taskId) });
-  await assertAsker(first, omar, 'made for Omar');
+  await assertAdmins(first, 'the assignment changed after this proposal');
   await assertAsker(second, petra, 'made for Petra');
 });
 
@@ -193,10 +193,39 @@ test('the next copy of a repeating task belongs to the person who last assigned 
   const second = await close(first, petra);
   await assertAsker(await propose({ params: change(second) }), omar, 'Omar assigned it, Petra closed the one before');
 
+  await f.client.query(`UPDATE tasks SET created_by = $2, metadata = '{"visibility":"restricted"}' WHERE id = $1`, [second, dana]);
+  await f.client.query('UPDATE projects SET lead_id = $2 WHERE id = $1', [f.projectId, dana]);
+  await assertAdmins(await propose({ params: change(second) }), 'Omar cannot see this copy');
+  await f.client.query('UPDATE projects SET lead_id = $2 WHERE id = $1', [f.projectId, omar]);
+  await f.client.query(`UPDATE tasks SET metadata = '{}' WHERE id = $1`, [second]);
   await assign(second, petra);
   const third = await close(second, dana);
   await assertAsker(await propose({ params: change(third) }), petra, 'Petra assigned it again since');
   await assertAdmins(await propose({ params: change(await f.insertTask({ title: 'Another task' })) }), 'a task outside the series');
+});
+
+test('an earlier assignment stops counting when a person or another agent takes over, or the task is deleted', { skip: !canRun }, async () => {
+  const taskId = await f.insertTask({ title: 'Handoff' });
+  await assign(taskId, petra);
+  const id = await propose({ params: change(taskId) });
+  await f.client.query('UPDATE tasks SET assignee_id = $2 WHERE id = $1', [taskId, omar]);
+  await assertAdmins(id, 'assigned to a person');
+  await assign(taskId, omar, otherAgent, otherAgentId);
+  await assertAdmins(await propose({ params: change(taskId) }), 'assigned to another agent');
+  await f.client.query('UPDATE tasks SET assignee_id = $2 WHERE id = $1', [taskId, robin]);
+  await assertAdmins(await propose({ params: change(taskId) }), 'the latest delivery still belongs to the other agent');
+  await assign(taskId, omar);
+  await f.client.query('UPDATE tasks SET is_deleted = true WHERE id = $1', [taskId]);
+  await assertAdmins(await propose({ params: change(taskId) }), 'deleted');
+});
+
+test('a decision naming a task needs an open assignment to the proposing agent', { skip: !canRun }, async () => {
+  const taskId = await f.insertTask({ title: 'Finished request' });
+  const event = await assign(taskId, omar);
+  const card = () => propose({ source: 'external_decision', action: 'external_decision', params: { task_id: taskId } });
+  await assertAsker(await card(), omar, 'open assignment');
+  await f.client.query(`UPDATE agent_channel_events SET status = 'completed', completed_at = now() WHERE id = $1`, [event]);
+  await assertAdmins(await card(), 'completed request');
 });
 
 test('a comment asks for itself; a status change asks for nothing', { skip: !canRun, timeout: 300_000 }, async () => {
@@ -214,7 +243,7 @@ test('a comment asks for itself; a status change asks for nothing', { skip: !can
   await assertAdmins(await propose({ params: change(unassigned), event: bare }), 'status change with no assigner');
 
   const documentComment = await recorded('document.commented', 'document_comment', randomUUID(), petra);
-  await assertAsker(await propose({ action: 'message_post', params: { content: 'x' }, event: documentComment }), petra, 'document comment');
+  await assertAdmins(await propose({ action: 'message_post', params: { content: 'x' }, event: documentComment }), 'missing document comment');
 
   const heartbeat = await recorded('heartbeat.tick', null, null, null);
   await assertAsker(await propose({ params: change(taskId), event: heartbeat }), omar, 'heartbeat on an assigned task');
@@ -224,8 +253,9 @@ test('a comment asks for itself; a status change asks for nothing', { skip: !can
 test('guests, agents and people who left never decide; the admins do', { skip: !canRun, timeout: 300_000 }, async () => {
   for (const [label, by] of [['guest', gina], ['agent', otherAgent]] as const) {
     const taskId = await f.insertTask({ title: `Assigned by ${label}` });
-    await f.client.query('UPDATE tasks SET assignee_id = $2 WHERE id = $1', [taskId, robin]);
-    const event = await recorded('task.assigned', 'task', taskId, by);
+    // New deliveries reject these actors at dispatch. Exercise a stored assignment.
+    const event = await assign(taskId, omar);
+    await f.client.query('UPDATE agent_channel_events SET actor_user_id = $2 WHERE id = $1', [event, by]);
     await assertAdmins(await propose({ params: change(taskId) }), `${label}, task named`);
     await assertAdmins(await propose({ params: change(taskId), event }), `${label}, delivery bound`);
   }

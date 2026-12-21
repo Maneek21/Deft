@@ -12,7 +12,7 @@
  * batch of rows with `loadActionRequesterIds`, which runs that same SQL.
  *
  * An action's reviewers are its requester when the requester is an active
- * human member of the action's workspace, and otherwise the workspace's
+ * human owner, admin or member of the action's workspace, and otherwise the workspace's
  * active owners and admins. An approver assignment
  * (`agent_action_approvers`) counts only when it names one of them.
  */
@@ -21,6 +21,8 @@ import { agentActionApprovers, agentActions, orgMembers, users } from '@deft/db/
 import { db } from './db.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { assigneeRoomSql } from './agent-action-review-gate.js';
+import { agentAccessAllowsSql } from './agent-channel-authority.js';
+import { visibleDocumentIdSql } from './document-access-sql.js';
 import { restrictedTaskRuleSql, taskAliasColumns } from './task-visibility.js';
 
 /** The only action source whose params name the requester. */
@@ -150,7 +152,8 @@ const sqlList = (values: readonly string[]) => sql.join(values.map((value) => sq
  *    proposal names no other message or room and was made within
  *    MESSAGE_BINDING_WINDOW, the message is not deleted, its room is not
  *    archived, they can read it, and the employee (not Defty) is in it;
- *  - for a task, they can still see it.
+ *  - for a task, they can still see it;
+ *  - for a document comment, the thread still exists and they can open its document.
  */
 function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL {
   const taskNamed = (row: Pick<typeof c, 'action' | 'params'>) => sql`(CASE
@@ -159,13 +162,25 @@ function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL
   // A row read in TypeScript carries milliseconds, so times compare at that precision.
   const madeAt = (at: SQL) => sql`date_trunc('milliseconds', ${at})`;
   // The next copy of a repeating task is made with no assignment of its own, so the whole series counts.
-  const lastAssignment = (taskId: SQL, at: SQL) => sql`(SELECT assigned.id FROM agent_channel_events assigned
+  // Pick the latest assignment across employees *before* testing its recipient
+  // and time. Reassignment to a person need not have produced a delivery.
+  const lastAssignment = (taskId: SQL, at: SQL, decision: SQL) => sql`(SELECT CASE
+      WHEN assigned.agent_employee_id = ${c.agent_employee_id}
+        AND assigned.created_at < ${madeAt(at)} + interval '1 millisecond'
+        AND assigned.status <> 'cancelled'
+        AND (NOT ${decision} OR (assigned.source_id = ${taskId}
+          AND assigned.status IN ('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')
+          AND assigned.completed_at IS NULL AND assigned.work_outcome IS NULL))
+      THEN assigned.id END
+    FROM agent_channel_events assigned
     WHERE assigned.org_id = ${c.org_id} AND assigned.kind = 'task.assigned' AND assigned.source_kind = 'task'
-      AND assigned.agent_employee_id = ${c.agent_employee_id}
       AND coalesce(assigned.payload->>'recurrence_source_id', assigned.source_id)
-        = (SELECT coalesce(named.recurrence_source_id, named.id) FROM tasks named WHERE named.id = ${taskId})
-      AND assigned.created_at < ${madeAt(at)} + interval '1 millisecond'
-    ORDER BY assigned.created_at DESC LIMIT 1)`;
+        = (SELECT coalesce(named.recurrence_source_id, named.id) FROM tasks named
+          WHERE named.id = ${taskId} AND named.org_id = ${c.org_id} AND named.is_deleted = false
+            AND named.status NOT IN ('done', 'cancelled')
+            AND named.assignee_id = (SELECT recipient.user_id FROM agent_employees recipient
+              WHERE recipient.org_id = ${c.org_id} AND recipient.id = ${c.agent_employee_id}))
+    ORDER BY assigned.created_at DESC, assigned.id DESC LIMIT 1)`;
   // Each check is its own scalar subquery so the planner treats it as a small
   // separate plan rather than one large join (the rule is inlined into many
   // statements, and a backend keeps the memory planning them took).
@@ -177,24 +192,28 @@ function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL
           AND asker_member.is_active = true AND asker_member.role IN ('owner', 'admin', 'member')
         LIMIT 1)`;
   // `askerNow` has ruled out a guest.
-  const seesTask = sql`(SELECT ${restrictedTaskRuleSql(sql`asked.actor_user_id`, taskAliasColumns('asked_task'))}
-          FROM tasks asked_task WHERE asked_task.id = asked.source_id AND asked_task.org_id = asked.org_id)`;
+  const seesTask = (taskId: SQL) => sql`(SELECT ${restrictedTaskRuleSql(sql`asked.actor_user_id`, taskAliasColumns('asked_task'))}
+          FROM tasks asked_task WHERE asked_task.id = ${taskId} AND asked_task.org_id = asked.org_id AND asked_task.is_deleted = false)`;
   const askedEmployee = (seat: SQL) => sql`(SELECT true FROM agent_employees asked_employee
         WHERE asked_employee.id = ${c.agent_employee_id}
           AND asked_employee.org_id = asked.org_id
+          AND ${agentAccessAllowsSql({
+            orgId: sql`asked_employee.org_id`, ownerId: sql`asked_employee.created_by`,
+            overrides: sql`asked_employee.heartbeat_overrides`,
+          }, sql`asked.actor_user_id`)}
           AND NOT (asked_employee.runtime_kind = ${DEFTY_SYSTEM_RUNTIME_KIND} AND asked_employee.slug = ${DEFTY_SYSTEM_EMPLOYEE_SLUG})${seat}
         LIMIT 1)`;
   if (sourceless) {
     return sql`(SELECT asked.actor_user_id FROM agent_channel_events asked
-      WHERE asked.id = ${lastAssignment(taskNamed(c), c.created_at)}
-        AND ${askerNow} AND ${askedEmployee(sql``)} AND ${seesTask})`;
+      WHERE asked.id = ${lastAssignment(taskNamed(c), c.created_at, sql`(${c.action} = 'external_decision')`)}
+        AND ${askerNow} AND ${askedEmployee(sql``)} AND ${seesTask(taskNamed(c))})`;
   }
   return sql`(WITH RECURSIVE request AS (
       SELECT ${c.channel_event_id} AS event_id, ${c.message_id} AS message_id, ${c.conversation_id} AS conversation_id,
-        ${taskNamed(c)} AS task_id, ${c.created_at} AS made_at, 0 AS step
+        ${taskNamed(c)} AS task_id, ${c.created_at} AS made_at, (${c.action} = 'external_decision') AS decision, 0 AS step
       UNION ALL
       SELECT approved.channel_event_id, approved.message_id, approved.conversation_id,
-        ${taskNamed({ action: sql`approved.action`, params: sql`approved.params` })}, approved.created_at, request.step + 1
+        ${taskNamed({ action: sql`approved.action`, params: sql`approved.params` })}, approved.created_at, approved.action = 'external_decision', request.step + 1
       FROM request
       JOIN agent_channel_events resolved ON resolved.id = request.event_id AND resolved.kind = 'approval.resolved'
         AND resolved.org_id = ${c.org_id} AND resolved.agent_employee_id = ${c.agent_employee_id}
@@ -205,13 +224,16 @@ function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL
     SELECT asked.actor_user_id
     FROM (SELECT * FROM request ORDER BY step DESC LIMIT 1) request
     LEFT JOIN agent_channel_events handled ON handled.id = request.event_id
+      AND handled.org_id = ${c.org_id} AND handled.agent_employee_id = ${c.agent_employee_id}
     JOIN agent_channel_events asked ON asked.id = (CASE
+      WHEN request.event_id IS NOT NULL AND handled.id IS NULL THEN NULL
       WHEN handled.kind IN (${sqlList(ASKING_EVENT_KINDS)}) THEN handled.id
       ELSE coalesce(
         (SELECT cited.id FROM agent_channel_events cited
           WHERE request.event_id IS NULL AND cited.org_id = ${c.org_id} AND cited.agent_employee_id = ${c.agent_employee_id}
             AND cited.idempotency_key = 'message:' || request.message_id || ':employee:' || ${c.agent_employee_id}),
-        ${lastAssignment(sql`(CASE WHEN handled.kind = 'task.status_changed' THEN handled.source_id ELSE request.task_id END)`, sql`request.made_at`)})
+        ${lastAssignment(sql`(CASE WHEN handled.kind = 'task.status_changed' THEN handled.source_id ELSE request.task_id END)`,
+          sql`request.made_at`, sql`request.decision`)})
       END)
     WHERE asked.org_id = ${c.org_id}
       AND asked.agent_employee_id = ${c.agent_employee_id}
@@ -240,8 +262,13 @@ function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL
               AND (asked_space.type = 'public' OR (SELECT true FROM space_members asked_reader
                 WHERE asked_reader.space_id = asked_space.id AND asked_reader.user_id = asked.actor_user_id LIMIT 1))
             LIMIT 1)
-        WHEN asked.source_kind = 'task' THEN ${seesTask}
-        ELSE asked.source_kind = 'document_comment'
+        WHEN asked.source_kind = 'task' THEN ${seesTask(sql`(CASE
+          WHEN handled.kind IN ('task.assigned', 'task.commented', 'task.status_changed') THEN handled.source_id
+          ELSE request.task_id END)`)}
+        ELSE asked.kind = 'document.commented' AND asked.source_kind = 'document_comment'
+          AND (SELECT ${visibleDocumentIdSql(sql`asked.actor_user_id`, sql`asked.org_id`, sql`thread.document_id`)}
+            FROM document_comments thread
+            WHERE thread.id = asked.source_id AND thread.org_id = asked.org_id AND thread.is_deleted = false)
       END)
     LIMIT 1)`;
 }
@@ -272,9 +299,12 @@ export function actionRequesterIdSql(alias?: string, rows: RequesterRows = 'any'
     THEN ${claimed} #>> '{}'${rows === 'defty' ? sql`` : sql`
     WHEN ${c.source} IN ('mcp', 'external_decision') AND ${c.agent_employee_id} IS NOT NULL
     THEN coalesce(${askerSql(c, rows === 'sourceless')},
-      -- An older decision card names the agent's maker; nobody asked, so it is the agent's own.
+      -- Older decision cards and request_human_approval stored the maker.
+      -- Other MCP rows can carry a person's own request.
       (SELECT card_employee.user_id FROM agent_employees card_employee
-        WHERE ${c.source} = 'external_decision' AND card_employee.id = ${c.agent_employee_id}
+        WHERE card_employee.id = ${c.agent_employee_id} AND card_employee.org_id = ${c.org_id}
+          AND (${c.source} = 'external_decision' OR ${c.params} ? 'requested_by_agent'
+            OR card_employee.created_by = ${c.user_id})
           AND card_employee.runtime_kind <> ${DEFTY_SYSTEM_RUNTIME_KIND}),
       ${c.user_id})`}
     ELSE ${c.user_id}
@@ -295,7 +325,7 @@ export function actionReviewerSql(userId: SQL, alias?: string, requester: SQL = 
       INNER JOIN org_members requester_m ON requester_m.user_id = requester_u.id
       WHERE requester_u.id = action_requester.id
         AND requester_m.org_id = ${c.org_id}
-        AND requester_m.is_active = true
+        AND requester_m.is_active = true AND requester_m.role IN ('owner', 'admin', 'member')
         AND requester_u.is_agent = false
         AND requester_u.kind = 'human'
     ) THEN ${userId} = action_requester.id
@@ -327,6 +357,7 @@ export function actionReviewerCandidateSql(userId: string, orgId: string): SQL<b
       AND COALESCE(candidate_requester.id NOT IN (SELECT candidate_human.id FROM users candidate_human
           INNER JOIN ${orgMembers} candidate_member ON candidate_member.user_id = candidate_human.id
           WHERE candidate_member.org_id = ${orgId} AND candidate_member.is_active = true
+            AND candidate_member.role IN ('owner', 'admin', 'member')
             AND candidate_human.is_agent = false AND candidate_human.kind = 'human'), true))
     FROM (SELECT ${actionRequesterIdSql()} AS id OFFSET 0) candidate_requester)`;
 }
@@ -375,6 +406,7 @@ export async function loadActionReviewers(actions: readonly RequesterActionRow[]
       inArray(users.id, requesterIds),
       inArray(orgMembers.org_id, orgIds),
       eq(orgMembers.is_active, true),
+      inArray(orgMembers.role, ['owner', 'admin', 'member']),
       eq(users.is_agent, false),
       eq(users.kind, 'human'),
     ))).map((row) => `${row.org_id}\u0000${row.user_id}`));

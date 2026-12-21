@@ -929,7 +929,9 @@ memberRoutes.get('/', async (c) => {
             eq(teams.org_id, user.org_id), eq(teams.is_archived, false)))).map(team => team.id)
       : [];
     // Whom to ask about an agent this person may not use: its owner, when they are in this very list.
-    const peopleNames = new Map(members.filter((member) => member.kind === 'human').map((member) => [member.id, member.name]));
+    const peopleNames = new Map(members
+      .filter((member) => member.kind === 'human' && ['owner', 'admin', 'member'].includes(member.role))
+      .map((member) => [member.id, member.name]));
     // An owner the viewer cannot see may still be an active workspace member.
     const ownerLeft = user.role === 'owner' || user.role === 'admin' ? await agentsWhoseOwnerLeft(user.org_id, members.flatMap((m) =>
       m.agent_employee_id && m.agent_creator && m.agent_runtime_kind
