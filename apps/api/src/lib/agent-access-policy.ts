@@ -409,13 +409,13 @@ export function isOnlyForItsOwner(
  */
 export async function canActorInvokeEmployee(
   orgId: string,
-  employee: Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'> & { user_id?: string },
+  employee: Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'> & { id: string },
   actorUserId: string,
 ): Promise<boolean> {
   if (!(await isSharedWithActor(orgId, employee, actorUserId))) return false;
-  if (!employee.user_id || employee.created_by === actorUserId) return true;
+  if (employee.created_by === actorUserId) return true;
   try {
-    return !(await answersOnlyItsOwner(orgId, employee.user_id));
+    return !(await answersOnlyItsOwner(orgId, employee.id));
   } catch {
     return false;
   }

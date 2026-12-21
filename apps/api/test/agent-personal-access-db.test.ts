@@ -1,3 +1,9 @@
+import { canActorInvokeEmployee } from '../src/lib/agent-access-policy.js';
+import { agentAccessNotice } from '../src/lib/agent-access-hint.js';
+import { dispatchAgentEmployeeTask } from '../src/lib/dispatch-agent-task.js';
+import { canUserReconcileWorkRecord, takeoverWorkRecord, upsertWorkRecord } from '../src/lib/agent-work-records.js';
+import { resolveAgentEmployeeMessageTargets } from '../src/lib/dispatch-agent-message.js';
+import { dispatchMentionedAgentsOnDocumentComment } from '../src/lib/agent-document-comment-dispatch.js';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -62,3 +68,78 @@ for (const route of ['regenerate-token', 'regenerate-channel-token']) {
     assert.deepEqual([response.status, (await response.json() as { code: string }).code, active.rows.length], [404, 'AGENT_REMOVED', 0]);
   });
 }
+
+async function personal(id: string, status: 'connected' | 'disconnected' = 'connected') {
+  await ws.run(sql`INSERT INTO agent_channel_connections (id, org_id, agent_employee_id, runtime_kind, protocol_version, status, last_seen_at, metadata)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${id}, 'claude_code', 'test', ${status}, now(),
+      '{"worker_id":"window","runtime_capabilities":["personal_program_v1"],"program_state":"signed_out"}'::jsonb)`);
+}
+
+test('other people cannot assign a task to a personal program', async () => {
+  const { id, userId } = await ws.agent('Robin', owner, { preset: 'workspace' });
+  await personal(id);
+  const taskId = await ws.task(member, { assigneeId: userId });
+  assert.deepEqual(await dispatchAgentEmployeeTask({ orgId: ws.orgId, assigneeUserId: userId, assignedBy: member, taskId }),
+    { queued: false, reason: 'invoke_not_allowed' });
+});
+
+test('a personal program also restricts work held by the agent', async () => {
+  const { id } = await ws.agent('Robin', owner, { preset: 'workspace' });
+  await personal(id);
+  const held = { owner_kind: 'employee' as const, owner_id: id };
+  assert.equal((await canUserReconcileWorkRecord(ws.orgId, { id: member }, held)).allowed, false);
+  assert.equal((await canUserReconcileWorkRecord(ws.orgId, { id: owner }, held)).allowed, true);
+});
+
+test('the program belongs to one agent, even if a sibling shares its account', async () => {
+  const original = await ws.agent('Robin', owner, { preset: 'workspace' });
+  const clone = randomUUID();
+  await ws.run(sql`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, is_byoa, is_active, created_by)
+    VALUES (${clone}, ${ws.orgId}, ${original.userId}, 'Scout', ${clone}, 'custom', 'test', true, true, ${owner})`);
+  await personal(clone);
+  const agent = { user_id: original.userId, created_by: owner, heartbeat_overrides: { access_policy: { preset: 'workspace' } } };
+  const allowed = (id: string) => canActorInvokeEmployee(ws.orgId, { ...agent, id }, member);
+  assert.deepEqual([await allowed(original.id), await allowed(clone)], [true, false]);
+  assert.equal(await agentAccessNotice(ws.orgId, member, [original.userId]), 'Scout answers only Maya.');
+  await ws.run(sql`UPDATE agent_employees SET is_deleted = true WHERE id = ${clone}`);
+  await ws.run(sql`UPDATE agent_employees SET heartbeat_overrides = '{"access_policy":{"preset":"private"}}' WHERE id = ${original.id}`);
+  assert.equal(await agentAccessNotice(ws.orgId, member, [original.userId]), 'Robin won’t respond. Ask Maya for access.');
+});
+
+test('a teammate cannot hand a work record to the personal program', async () => {
+  const { id, userId } = await ws.agent('Robin', owner, { preset: 'workspace' });
+  const room = await ws.room('public', [member, userId]);
+  const { record } = await upsertWorkRecord({
+    org_id: ws.orgId, anchor_kind: 'space', anchor_id: room, goal: 'Help with a question',
+    owner_kind: 'human', owner_id: member, log_employee_id: id,
+  });
+  await personal(id);
+  await assert.rejects(takeoverWorkRecord({
+    org_id: ws.orgId, work_record_id: record.work_record_id, initiated_by_user_id: member,
+    next_owner_kind: 'employee', next_owner_id: id,
+  }), { code: 'invoke_not_allowed' });
+});
+
+test('messages and document comments use the live clone’s own connection', async () => {
+  const { id, userId } = await ws.agent('Robin', owner, { preset: 'workspace' });
+  const clone = randomUUID();
+  await ws.run(sql`UPDATE agent_employees SET is_active = false, is_deleted = true WHERE id = ${id}`);
+  await ws.run(sql`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, is_byoa, is_active, created_by)
+    VALUES (${clone}, ${ws.orgId}, ${userId}, 'Scout', ${clone}, 'custom', 'test', true, true, ${owner})`);
+  await ws.run(sql`UPDATE users SET agent_employee_id = ${clone} WHERE id = ${userId}`);
+  await personal(clone);
+  for (const type of ['public', 'dm'] as const) {
+    const spaceId = await ws.room(type, [member, userId]);
+    const result = await resolveAgentEmployeeMessageTargets({
+      orgId: ws.orgId, actorUserId: member, spaceId, content: 'hello', mentionedUserIds: type === 'dm' ? [] : [userId],
+    });
+    assert.deepEqual(result.employeeIds, []);
+  }
+  const doc = await ws.commentedDocument(member, [member, userId]);
+  const result = await dispatchMentionedAgentsOnDocumentComment({
+    orgId: ws.orgId, actorUserId: member, documentId: doc.documentId, commentId: doc.commentId,
+    text: 'hello', mentionedUserIds: [userId],
+  });
+  assert.ok(result.skipped.some(row => row.employeeId === clone && row.reason === 'invoke_not_allowed'));
+  assert.deepEqual(result.dispatched, []);
+});

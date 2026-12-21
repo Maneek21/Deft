@@ -56,10 +56,16 @@ export async function personalProgramOf(agent: AgentKey): Promise<PersonalProgra
  * Whether what is connected as this agent is a person's own program, which
  * refuses everybody but the agent's owner: nobody else's question is sent to it.
  */
-export async function answersOnlyItsOwner(orgId: string, agentUserId: string): Promise<boolean> {
-  const [agent] = await db.select({ id: agentEmployees.id }).from(agentEmployees)
-    .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.user_id, agentUserId))).limit(1);
-  return agent !== undefined && await personalProgramOf({ org_id: orgId, employee_id: agent.id }) !== null;
+export async function answersOnlyItsOwner(orgId: string, employeeId: string): Promise<boolean> {
+  const [connection] = await db.select({ metadata: agentChannelConnections.metadata })
+    .from(agentChannelConnections)
+    .innerJoin(agentEmployees, and(
+      eq(agentEmployees.id, agentChannelConnections.agent_employee_id),
+      eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_deleted, false),
+    ))
+    .where(and(eq(agentChannelConnections.org_id, orgId), eq(agentChannelConnections.agent_employee_id, employeeId)))
+    .limit(1);
+  return isPersonalProgram(connection?.metadata);
 }
 
 /**

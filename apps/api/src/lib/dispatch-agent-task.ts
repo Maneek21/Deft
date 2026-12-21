@@ -87,12 +87,12 @@ export async function dispatchAgentEmployeeTask(params: {
           project_ids: agentEmployees.project_ids,
         })
         .from(agentEmployees)
-        .where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgId)))
+        .where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_deleted, false)))
         .limit(1);
       if (!employee) return { queued: false, reason: 'not_agent' };
       if (isPostMessagesOnly(employee.disabled_tools)) return { queued: false, reason: 'posting_only' };
       const actorUserId = assignedBy?.trim();
-      if (!actorUserId || !(await canActorInvokeEmployee(orgId, employee, actorUserId))) {
+      if (!actorUserId || !(await canActorInvokeEmployee(orgId, { ...employee, id: employeeId }, actorUserId))) {
         return { queued: false, reason: 'invoke_not_allowed' };
       }
 

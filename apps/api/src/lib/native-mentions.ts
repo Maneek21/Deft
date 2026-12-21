@@ -622,13 +622,13 @@ export async function resolveNativeMentions(ctx: NativeMentionContext, refs: Nat
   const keep = (kind: NativeMentionRef['resource_type'], list: Array<Record<string, unknown> & { id: string }>) => {
     for (const { id, ...row } of list) if (!found.has(`${kind}:${id}`)) found.set(`${kind}:${id}`, row);
   };
-  let hints = new Map<string, string>();
+  const hints = new Map<string, string>();
   if (personIds.length) {
-    type Person = { id: string; agent: Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'> | null };
+    type Person = { id: string; agent: (Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'> & { id: string }) | null };
     const people = rows<Person>(await db.execute(sql`SELECT u.id, u.name AS label, u.avatar_url, u.kind, u.title AS description,
-        (SELECT jsonb_build_object('created_by', asked_agent.created_by, 'heartbeat_overrides', asked_agent.heartbeat_overrides, 'project_ids', asked_agent.project_ids)
+        (SELECT jsonb_build_object('id', asked_agent.id, 'created_by', asked_agent.created_by, 'heartbeat_overrides', asked_agent.heartbeat_overrides, 'project_ids', asked_agent.project_ids)
           FROM agent_employees asked_agent WHERE u.kind = 'agent' AND asked_agent.user_id = u.id AND asked_agent.org_id = om.org_id
-            AND asked_agent.is_deleted = false LIMIT 1) AS agent
+            AND asked_agent.is_deleted = false ORDER BY (asked_agent.id = u.agent_employee_id) DESC, asked_agent.id LIMIT 1) AS agent
       FROM users u JOIN org_members om ON om.user_id = u.id
       WHERE om.org_id = ${ctx.orgId} AND om.is_active = true AND u.id = ANY(${sql.param(personIds)}::text[])
         AND ${personVisibleSql(viewer, sql`u.id`)}
@@ -637,7 +637,13 @@ export async function resolveNativeMentions(ctx: NativeMentionContext, refs: Nat
             AND ae.is_active = true AND (ae.is_deleted = false OR ${canonicalDeftySql})))`));
     keep('person', people);
     // What a person may ask an agent to do; an agent reading a mention asks nobody.
-    if (!ctx.employeeId) hints = await accessHints(viewer, people.flatMap(({ id, agent }) => agent ? [{ user_id: id, ...agent }] : []));
+    if (!ctx.employeeId) {
+      const byEmployee = await accessHints(viewer, people.flatMap(({ agent }) => agent ? [agent] : []));
+      for (const { id, agent } of people) {
+        const hint = agent && byEmployee.get(agent.id);
+        if (hint) hints.set(id, hint);
+      }
+    }
   }
   if (taskIds.length) {
     keep('task', rows<{ id: string; project_id: string }>(await db.execute(sql`SELECT t.id, p.prefix || '-' || t.number || ' · ' || t.title AS label,

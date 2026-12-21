@@ -18,7 +18,6 @@ import { employeeCanAccessProject } from './mcp-tools/employee-project-access.js
 import { documentRoleFor, driveFileRoleFor } from './document-access.js';
 import {
   canActorInvokeEmployee as defaultCanActorInvokeEmployee,
-  type AgentAccessEmployeeShape,
 } from './agent-access-policy.js';
 import { isPostMessagesOnly } from './agent-posting-only.js';
 import { errorResult, textResult, type ToolContext, type ToolResult } from './mcp-tools/types.js';
@@ -208,11 +207,7 @@ export type WorkRecordDeps = {
   ) => Promise<boolean>;
   findHumanMember?: (orgId: string, userId: string) => Promise<ResolvedHumanOwner | null>;
   findEmployee?: (orgId: string, employeeId: string) => Promise<ResolvedEmployeeOwner | null>;
-  canActorInvokeEmployee?: (
-    orgId: string,
-    employee: Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'>,
-    actorUserId: string,
-  ) => Promise<boolean>;
+  canActorInvokeEmployee?: typeof defaultCanActorInvokeEmployee;
   checkTaskAccess?: (params: {
     orgId: string;
     ownerKind: WorkRecordOwnerKind;
@@ -1437,6 +1432,7 @@ async function mayActOnHeldWork(
     return await d.canActorInvokeEmployee(
       orgId,
       {
+        id: employee.employeeId,
         created_by: employee.createdBy,
         heartbeat_overrides: employee.heartbeatOverrides,
         project_ids: employee.projectIds,
@@ -1535,6 +1531,7 @@ export async function takeoverWorkRecord(
       canInvoke = await d.canActorInvokeEmployee(
         input.org_id,
         {
+          id: employee.employeeId,
           created_by: employee.createdBy,
           heartbeat_overrides: employee.heartbeatOverrides,
           project_ids: employee.projectIds,
