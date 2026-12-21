@@ -361,15 +361,15 @@ test('W1h: the daily action cap still applies to and counts a Conservative emplo
   }
 });
 
-test('W1h: an unhealthy (circuit-broken) Conservative employee cannot post without approval', async () => {
+test('W1h: a stopped employee\'s message is refused, not held for approval', async () => {
   const id = employees.conservative.id;
   await db.update(agentEmployees).set({ unhealthy: true, unhealthy_reason: 'w1h test' }).where(eq(agentEmployees.id, id));
   try {
     const content = `w1h unhealthy ${randomUUID()}`;
     const viaSend = await mcpCall('conservative', 'send_message', { target: { space_id: publicSpaceId }, content });
-    assert.equal(viaSend.parsed?.status, 'queued_for_approval');
+    assert.match(viaSend.text, /was stopped: w1h test\./);
     const viaPost = await mcpCall('conservative', 'message_post', { space_id: publicSpaceId, content });
-    assert.equal(viaPost.parsed?.status, 'queued_for_approval');
+    assert.match(viaPost.text, /was stopped: w1h test\./);
     assert.equal((await messagesWithContent(content)).length, 0, 'nothing was posted');
   } finally {
     await db.update(agentEmployees).set({ unhealthy: false, unhealthy_reason: null }).where(eq(agentEmployees.id, id));

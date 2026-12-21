@@ -6,9 +6,7 @@
  * but these rails always apply, on every path:
  *   - the employee must be active and not deleted;
  *   - the reply-storm detector, for thread replies;
- *   - the circuit breaker (`unhealthy`): the message never posts on its own.
- *     Paths with an approval queue (MCP) fall back to it; paths without one
- *     (the Agent Channel) refuse;
+ *   - a stopped employee (`unhealthy`) is refused, on every path;
  *   - the daily action cap. MCP v1 charges it in `dispatchTool` before the
  *     handler runs; every other path calls `chargeEmployeeChatPost` after the
  *     non-charging `checkEmployeeChatPost`, once it will really post (the
@@ -31,7 +29,7 @@ import {
 } from './defty-identity.js';
 import { threadRootId } from './thread-root.js';
 import { checkReplyStorm, STORM_THRESHOLD } from './storm-detector.js';
-import { consumeAgentDailyActionBudget } from './agent-tool-policy.js';
+import { consumeAgentDailyActionBudget, stoppedAgentMessage } from './agent-tool-policy.js';
 
 export type EmployeeChatPoster = {
   employeeId: string;
@@ -40,6 +38,7 @@ export type EmployeeChatPoster = {
   isDefty: boolean;
   active: boolean;
   unhealthy: boolean;
+  unhealthyReason: string | null;
 };
 
 export type EmployeeChatPostRefusalCode =
@@ -60,9 +59,6 @@ export type EmployeeChatPostGuardResult =
   | {
       ok: true;
       poster: EmployeeChatPoster;
-      /** True when the post must not run on its own (circuit breaker tripped):
-       * the caller must queue it for approval. Never true for Defty. */
-      requiresApproval: boolean;
     }
   | EmployeeChatPostRefusal;
 
@@ -84,6 +80,7 @@ export async function loadEmployeeChatPoster(
       is_active: agentEmployees.is_active,
       is_deleted: agentEmployees.is_deleted,
       unhealthy: agentEmployees.unhealthy,
+      unhealthy_reason: agentEmployees.unhealthy_reason,
     })
     .from(agentEmployees)
     .where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgId)))
@@ -96,6 +93,7 @@ export async function loadEmployeeChatPoster(
     isDefty: isCanonicalDeftyEmployee(row) || row.runtime_kind === DEFTY_SYSTEM_RUNTIME_KIND,
     active: row.is_active && !row.is_deleted,
     unhealthy: row.unhealthy,
+    unhealthyReason: row.unhealthy_reason,
   };
 }
 
@@ -107,7 +105,7 @@ export function employeeChatPostToolError(refusal: EmployeeChatPostRefusal): str
 
 /**
  * The non-charging rails: active, reply storm (on the thread the post will
- * actually be written to), circuit breaker. Has no side effects. A path that
+ * actually be written to), stopped. Has no side effects. A path that
  * is not already charged by MCP v1 `dispatchTool` must call
  * `chargeEmployeeChatPost` once it is certain it will execute the post (for
  * an idempotent path: only after winning its idempotency claim).
@@ -117,8 +115,6 @@ export async function checkEmployeeChatPost(opts: {
   employeeId: string;
   /** The message the post replies to, if any: its whole thread counts (storm detector). */
   parentId: string | null | undefined;
-  /** 'queue': the path has an approval queue (MCP). 'refuse': it has none. */
-  onUnhealthy: 'queue' | 'refuse';
 }): Promise<EmployeeChatPostGuardResult> {
   const poster = await loadEmployeeChatPoster(opts.orgId, opts.employeeId);
   if (!poster || (!poster.isDefty && !poster.active)) {
@@ -132,17 +128,12 @@ export async function checkEmployeeChatPost(opts: {
     }
   }
 
-  const unhealthy = !poster.isDefty && poster.unhealthy;
-  if (unhealthy && opts.onUnhealthy === 'refuse') {
-    return {
-      ok: false,
-      code: 'EMPLOYEE_UNHEALTHY',
-      message: 'Agent employee is unhealthy (circuit breaker tripped) and cannot post chat messages until an admin marks it healthy',
-      status: 409,
-    };
-  }
+  return stoppedPosterRefusal(poster) ?? { ok: true, poster };
+}
 
-  return { ok: true, poster, requiresApproval: unhealthy };
+function stoppedPosterRefusal(poster: EmployeeChatPoster): EmployeeChatPostRefusal | null {
+  if (poster.isDefty || !poster.unhealthy) return null;
+  return { ok: false, code: 'EMPLOYEE_UNHEALTHY', message: stoppedAgentMessage(poster.unhealthyReason), status: 409 };
 }
 
 /** Atomically reserve one daily action slot for an employee chat post. */
@@ -152,9 +143,8 @@ export async function chargeEmployeeChatPost(
 ): Promise<{ ok: true } | EmployeeChatPostRefusal> {
   const budget = await consumeAgentDailyActionBudget(orgId, employeeId);
   if (budget.allowed) return { ok: true };
-  return budget.error === EMPLOYEE_INACTIVE_MESSAGE
-    ? { ok: false, code: 'EMPLOYEE_INACTIVE', message: budget.error, status: 403 }
-    : { ok: false, code: 'DAILY_ACTION_LIMIT', message: budget.error, status: 409 };
+  if (budget.code === 'inactive') return { ok: false, code: 'EMPLOYEE_INACTIVE', message: budget.error, status: 403 };
+  return { ok: false, code: budget.code === 'stopped' ? 'EMPLOYEE_UNHEALTHY' : 'DAILY_ACTION_LIMIT', message: budget.error, status: 409 };
 }
 
 const DAILY_ACTION_LIMIT_MESSAGE =
@@ -168,8 +158,8 @@ class UnpaidMarkerRollback extends Error {}
  * (`request_json.daily_action_charged`, only while this generation still owns
  * the started claim and it is not yet marked) and increment the counter only
  * if the mark was written. The counter predicate mirrors
- * `consumeAgentDailyActionBudget` (active, not deleted unless canonical
- * Defty, under the cap). If the cap refuses, the statement is rolled back so
+ * `consumeAgentDailyActionBudget` (active, not deleted or stopped unless
+ * canonical Defty, under the cap). If the cap refuses, the statement is rolled back so
  * the mark is never committed; the caller then releases its claim.
  *
  * Returns `claim_lost` when this generation no longer owns the claim.
@@ -198,7 +188,7 @@ export async function chargeEmployeeChatPostOncePerAttempt(opts: {
       update agent_employees
          set daily_action_count = daily_action_count + 1
        where id = ${opts.employeeId} and org_id = ${opts.orgId} and is_active = true
-         and (is_deleted = false or ${canonicalDeftyEmployeeCondition()})
+         and ((is_deleted = false and unhealthy = false) or ${canonicalDeftyEmployeeCondition()})
          and daily_action_count < max_daily_actions
          and exists (select 1 from mark)
       returning id
@@ -215,9 +205,11 @@ export async function chargeEmployeeChatPostOncePerAttempt(opts: {
   if (marked > 0 && charged > 0) return { ok: true, charged: true };
   if (marked > 0) {
     const poster = await loadEmployeeChatPoster(opts.orgId, opts.employeeId);
-    return !poster || (!poster.isDefty && !poster.active)
-      ? { ok: false, code: 'EMPLOYEE_INACTIVE', message: EMPLOYEE_INACTIVE_MESSAGE, status: 403 }
-      : { ok: false, code: 'DAILY_ACTION_LIMIT', message: DAILY_ACTION_LIMIT_MESSAGE, status: 409 };
+    if (!poster || (!poster.isDefty && !poster.active)) {
+      return { ok: false, code: 'EMPLOYEE_INACTIVE', message: EMPLOYEE_INACTIVE_MESSAGE, status: 403 };
+    }
+    return stoppedPosterRefusal(poster)
+      ?? { ok: false, code: 'DAILY_ACTION_LIMIT', message: DAILY_ACTION_LIMIT_MESSAGE, status: 409 };
   }
   // Not marked now: either an earlier generation already charged this
   // attempt (no second charge) or this generation lost the claim.

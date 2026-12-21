@@ -106,7 +106,7 @@ async function assertEmployeePolicyBarrierWins(input: {
   let claimTransactionOpen = false;
   let policyTransactionOpen = false;
   let operation: Promise<unknown> | undefined;
-  const expectedError = input.policy === 'unhealthy' ? /unhealthy/i : /disabled for this agent employee/i;
+  const expectedError = input.policy === 'unhealthy' ? /stopped/i : /disabled for this agent employee/i;
   const budget = await client.query(
     'SELECT daily_action_count::int AS count FROM agent_employees WHERE id = $1',
     [EMPLOYEE_ID],

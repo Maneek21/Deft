@@ -62,6 +62,7 @@ import {
 import { auditOAuth, metadataUrls } from '../lib/oauth-mcp.js';
 import {
   consumeAgentDailyActionBudget,
+  stoppedAgentRefusal,
   shouldConsumeAgentDailyActionBudget,
   isAgentToolDisabled,
 } from '../lib/agent-tool-policy.js';
@@ -629,6 +630,9 @@ async function auditMcpDiscovery(params: {
   }
 }
 
+/** App tools that change something; the App services own their approvals and budgets, so they are not in WRITE_TOOLS. */
+const APP_WRITING_TOOLS: ReadonlySet<string> = new Set(['app_binding_invoke', 'app_action_batch_propose']);
+
 async function dispatchTool(
   toolName: string,
   args: Record<string, unknown>,
@@ -655,6 +659,17 @@ async function dispatchTool(
   if ((canonicalToolName === 'message_post' || canonicalToolName === 'send_message') && isMessageTooLong(args.content)) {
     await auditMcpCall({ ctx, toolName, success: false, error: MESSAGE_TOO_LONG_ERROR, metadata: auditMetadata });
     return { isError: true, content: [{ type: 'text', text: MESSAGE_TOO_LONG_ERROR }] } satisfies ToolResult;
+  }
+
+  // A stopped employee reads but does not write, and its refused writes use no
+  // daily action. The executors check again when they run. App record writes
+  // are left to theirs: it comes after a repeated call got the stored result.
+  if ((WRITE_TOOLS[canonicalToolName] && !MODULE_MCP_WRITE_TOOLS[canonicalToolName]) || APP_WRITING_TOOLS.has(canonicalToolName)) {
+    const stopped = await stoppedAgentRefusal(ctx.org_id, ctx.employee_id);
+    if (stopped) {
+      await auditMcpCall({ ctx, toolName, success: false, error: stopped, metadata: { ...auditMetadata, stopped: true } });
+      return { isError: true, content: [{ type: 'text', text: stopped }] } satisfies ToolResult;
+    }
   }
 
   try {
