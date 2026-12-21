@@ -510,6 +510,64 @@ test('personal app pause releases the claim and restart and resume refresh the s
   }
 });
 
+test('personal app repeats a pause after resume unless it reuses an explicit key', async () => {
+  const { humanAgentEmployeeUpdateState } = await import('../src/lib/mcp-tools/human/domains/agents.js');
+  const change = async (state: string, key?: string) => {
+    const result = await humanAgentEmployeeUpdateState({ employee_id: employeeId, state, idempotency_key: key },
+      { org_id: org, user_id: owner, role: 'owner', scopes: ['write:workspace'] });
+    assert.notEqual(result.isError, true, result.content[0]?.text);
+    return JSON.parse(result.content[0]!.text).employee.is_active;
+  };
+  const { eventId } = await ask();
+  const state = async () => (await db.execute(sql`SELECT a.is_active, e.status, e.claim_token, e.lease_expires_at
+    FROM agent_channel_events e JOIN agent_employees a ON a.id = e.agent_employee_id AND a.org_id = e.org_id
+    WHERE e.id = ${eventId} AND a.org_id = ${org}`)).rows[0];
+  try {
+    assert.equal(await change('paused'), false);
+    assert.equal(await change('active'), true);
+    assert.equal((await poll())[0]?.id, eventId);
+    assert.equal(await change('paused'), false);
+    assert.deepEqual(await state(), { is_active: false, status: 'pending', claim_token: null, lease_expires_at: null });
+    assert.deepEqual(await lines(), ['Robin is paused. An owner or admin can resume it.']);
+
+    const key = randomUUID();
+    assert.equal(await change('active', key), true);
+    await change('paused');
+    assert.equal(await change('active', key), true, 'the original receipt');
+    assert.equal((await state())?.is_active, false, 'an explicit retry must not run again');
+  } finally {
+    await db.execute(sql`UPDATE agent_employees SET is_active = true WHERE id = ${employeeId}`);
+  }
+});
+
+test('personal MCP state changes run again after intervening writes, while creates still deduplicate', async () => {
+  const { withIdempotency } = await import('../src/lib/mcp-tools/human/idempotency.js');
+  const { textResult } = await import('../src/lib/mcp-tools/types.js');
+  const ctx = { org_id: org, user_id: owner, role: 'owner' as const, scopes: ['write:workspace' as const] };
+  const stale: string[] = [];
+  for (const tool of [
+    'task_update', 'task_bulk_update', 'task_transition', 'project_update', 'project_archive', 'wiki_upsert',
+    'note_update', 'note_archive', 'calendar_event_update', 'inbox_mark_read', 'inbox_mark_all_read',
+    'attention_acknowledge', 'attention_snooze', 'attention_resolve',
+  ]) {
+    let written = false;
+    const run = () => withIdempotency(tool, { title: 'A', archived: true, status: 'done' }, ctx, async () => {
+      written = true;
+      return textResult({ updated: true });
+    });
+    await run();
+    written = false; // Another client changed the same object, or new inbox items arrived.
+    await run();
+    if (!written) stale.push(tool);
+  }
+  assert.deepEqual(stale, []);
+  let creates = 0;
+  const create = () => withIdempotency('task_create', { title: 'Do this once' }, ctx, async () => textResult({ id: ++creates }));
+  await create();
+  await create();
+  assert.equal(creates, 1);
+});
+
 test('operator cancellation removes a delivery line and retry restores it', async () => {
   const { eventId } = await ask();
   const change = async (action: string) => {
