@@ -191,6 +191,23 @@ test("blind: a head branch naming another org's key closes nothing anywhere", as
   assert.deepEqual(await comments('B:BEE-1'), []);
 });
 
+test('a merged pull request that closes a repeating task makes the next one, once', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  await insertTask(orgA, projects.opsA, 'A:OPS-30', 30, 'in_progress', userA);
+  const source = taskIds['A:OPS-30'];
+  await client!.query("UPDATE tasks SET recurrence='weekly', due_date='2027-01-05', assignee_id=$2 WHERE id=$1", [source, userA]);
+  await client!.query('UPDATE projects SET task_counter=30 WHERE id=$1', [projects.opsA]);
+  const result = await closeTasksForMergedPR(pr(430, { title: 'Closes OPS-30' }));
+  assert.deepEqual(result.closed_task_ids, [source]);
+  const copies = async () => (await client!.query(
+    "SELECT id, status, assignee_id, to_char(due_date, 'YYYY-MM-DD') AS due FROM tasks WHERE recurrence_source_id=$1", [source])).rows;
+  const made = await copies();
+  made.forEach((row, index) => { taskIds[`A:OPS-30 next ${index}`] = row.id; });
+  assert.deepEqual(made.map((row) => [row.status, row.assignee_id, row.due]), [['todo', userA, '2027-01-12']]);
+  await closeTasksForMergedPR(pr(430, { title: 'Closes OPS-30' }));
+  assert.equal((await copies()).length, 1);
+});
+
 test('blind: a null or missing head ref is harmless', async (t) => {
   if (unavailable) return t.skip(unavailable);
   for (const head of [null, undefined, '']) {
