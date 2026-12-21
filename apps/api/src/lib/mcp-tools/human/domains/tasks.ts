@@ -599,6 +599,10 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
         payload: { old_status: previousStatus, new_status: committedNextStatus },
       });
     }
+    if (typeof updates.description === 'string') {
+      const { emitOrgTaskEvent } = await import('../../../../socket.js');
+      emitOrgTaskEvent(ctx.org_id, 'task:description_changed', { id: task.id, project_id: task.project_id });
+    }
     return textResult(await withoutHiddenParent(task, ctx.org_id, ctx.user_id));
   });
 }

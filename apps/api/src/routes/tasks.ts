@@ -2678,6 +2678,11 @@ taskRoutes.patch('/:id', async (c) => {
 
     const io = getIO();
 
+    // Whoever has the task open sees the new text.
+    if (updateData.description !== undefined) {
+      emitOrgTaskEvent(user.org_id, 'task:description_changed', { id: taskId, project_id: existingTask.project_id });
+    }
+
     // If status changed: broadcast and post system message in linked spaces
     if (committedNextStatus) {
       emitOrgTaskEvent(user.org_id, 'task:updated', { id: taskId, project_id: existingTask.project_id, changed_fields: ['status'] });

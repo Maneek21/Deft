@@ -27,10 +27,12 @@ import { createRoot } from 'react-dom/client';
 import { SWRConfig } from 'swr';
 import { api } from '@/lib/api';
 import { setActiveSessionCacheScope } from '@/lib/session-cache';
+import { keepOnlyChatDraftsFor } from '@/lib/chat-drafts';
 import { deliver } from '@/lib/socket';
 import { Toasts } from '@/components/toast';
 import TasksPage from ${JSON.stringify(path.join(web, 'src/app/(app)/tasks/page.tsx'))};
 setActiveSessionCacheScope('mounted-session');
+keepOnlyChatDraftsFor({ orgId: 'org-1', userId: 'u-priya' });
 window.__deftDeliver = deliver;
 // The page drops an answer that is not for the session that asked, so the token has to name one.
 api.getAccessToken = () => ${JSON.stringify(TOKEN)};
@@ -53,7 +55,8 @@ const TASKS = [task(4, 'Saddle stitch and trim', 'todo'), task(3, 'Print run on 
 // The table sends one page at a time when the test gives `pages`, by the cursor that asks for each; `records` does that
 // for app records, by their offset. `unlisted` are tasks no list holds (subtasks): a read and a search find them.
 // `projectsLater` is what the projects are from the second read on, or null when that read fails. An answer named in
-// __deftHold waits for its promise.
+// __deftHold waits for its promise. With `keeps` the server keeps what a change sends, and refuses one that names an older
+// version of the task, as the real one does.
 const SERVER = `(() => { const data = window.__deftTestData; const all = [...data.tasks, ...data.unlisted]; let projectReads = 0; const answer = (method, bare, full) => {
   if (data.failing.includes(method + ' ' + bare)) return { status: 500, body: { error: 'Unavailable' } };
   if (method + ' ' + bare in data.refused) return data.refused[method + ' ' + bare];
@@ -62,6 +65,12 @@ const SERVER = `(() => { const data = window.__deftTestData; const all = [...dat
   if (bare === '/api/tasks/search') { const key = new URLSearchParams(full.split('?')[1]).get('q'); return { body: all.filter((t) => t.project_prefix + '-' + t.number === key) }; }
   if (data.records && bare.endsWith('/module-records')) return { body: data.records[new URLSearchParams(full.split('?')[1]).get('offset')] };
   const one = all.find((t) => bare === '/api/tasks/' + t.id);
+  if (one && data.keeps && method === 'PATCH') {
+    const { expected_updated_at: version, ...change } = window.__deftLastPatch;
+    if (version && version !== one.updated_at) return { status: 409, body: { error: 'Task changed after it was loaded', code: 'TASK_STALE', current_task: { ...one } } };
+    Object.assign(one, change, { updated_at: new Date(Date.parse(one.updated_at) + 1000).toISOString() });
+    return { body: { ...one } };
+  }
   if (one) return { body: method === 'PATCH' ? { ...one, ...window.__deftLastPatch, expected_updated_at: undefined } : one };
   if (bare === '/api/native-mentions/backlinks') return { body: { backlinks: [], limited: false } };
   if (method !== 'GET') return { body: {} };
@@ -108,8 +117,8 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 // 1190 px is the page's panel on a 1440 px screen with the side menu open, 1030 px on a 1280 px screen.
-type Options = { touch?: boolean; height?: number; at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown>; records?: Record<string, unknown>; unlisted?: unknown[]; projectsLater?: unknown[] | null };
-async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, height = 800, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, unlisted = [], pages, records, projectsLater, touch = false }: Options = {}) {
+type Options = { touch?: boolean; height?: number; at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown>; records?: Record<string, unknown>; unlisted?: unknown[]; projectsLater?: unknown[] | null; keeps?: boolean };
+async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, height = 800, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, unlisted = [], pages, records, projectsLater, touch = false, keeps = false }: Options = {}) {
   const session = await browser.newContext({ viewport: { width: Math.max(width, 390), height }, hasTouch: touch });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -122,7 +131,7 @@ async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190,
   await page.evaluate((data: any) => {
     (window as any).__deftTestData = data;
     localStorage.setItem('tasks:folded-columns', JSON.stringify(data.folded));
-  }, { width, folded, projects, failing, tasks, refused, answers, unlisted, pages, records, projectsLater });
+  }, { width, folded, projects, failing, tasks, refused, answers, unlisted, pages, records, projectsLater, keeps });
   await page.evaluate(`window.__deftApiOverride = ${SERVER}`);
   await page.addScriptTag({ content: js });
   return { page, errors };
@@ -1136,4 +1145,147 @@ test('on a touch tablet the bulk bar\'s label rows keep their taps apart', async
   assert.deepEqual(await tapFaults(rows), []);
   for (const button of await rows.all()) assert.ok(await takes44(button), `${await button.getAttribute('aria-label')} takes a tap over 44 by 44`);
   assert.deepEqual(errors, []);
+});
+
+// ── Two people in one description ────────────────────────────────────────────
+
+const AT_T4 = '/tasks?project=p1&view=board&task=FEST-4';
+const descriptionOf = (page: any) => panelOf(page).getByRole('textbox', { name: 'Task description' });
+const onServer = (page: any) => page.evaluate(() => (window as any).__deftTestData.tasks.find((one: any) => one.id === 't4').description);
+/** Someone else changes the task. `told`: this screen hears of it, as it does over the socket. */
+const elsewhere = (page: any, change: Record<string, unknown>, told = 'task:description_changed') => page.evaluate(([fields, event]: any[]) => {
+  const one = (window as any).__deftTestData.tasks.find((row: any) => row.id === 't4');
+  Object.assign(one, fields, { updated_at: new Date(Date.parse(one.updated_at) + 1000).toISOString() });
+  if (event) (window as any).__deftDeliver(event, { id: 't4', project_id: 'p1' });
+}, [change, told]);
+const typeAtEnd = async (page: any, words: string) => {
+  await descriptionOf(page).click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type(words);
+};
+const otherVersion = (page: any) => panelOf(page).getByRole('region', { name: 'Another version of this description' });
+
+test('a description saves quietly when only something else of the task changed', async (t) => {
+  const { page, errors } = await open(t, { at: AT_T4, keeps: true });
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await elsewhere(page, { status: 'in_review' }, '');
+  await typeAtEnd(page, ' Trim to A5.');
+  await panelOf(page).getByText('Description saved').waitFor();
+  assert.equal(await onServer(page), '<p>Two colours, coated stock. Trim to A5.</p>');
+  assert.equal(await otherVersion(page).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+for (const told of [true, false]) {
+  test(`two people in one description: neither text is lost, ${told ? 'told while typing' : 'found out by the save'}`, async (t) => {
+    const both = '<p>Two colours, coated stock. Bring the price list.</p>';
+    for (const [choice, kept] of [
+      ['Keep both', `${both.replace('Bring the price list.', 'Trim to A5.')}${both}`],
+      ['Use mine', '<p>Two colours, coated stock. Trim to A5.</p>'],
+      ['Use the other version', both],
+    ]) {
+      const { page, errors } = await open(t, { at: AT_T4, keeps: true });
+      await heading(page, 'Saddle stitch and trim').waitFor();
+      if (!told) await elsewhere(page, { description: both }, '');
+      await typeAtEnd(page, ' Trim to A5.');
+      if (told) await elsewhere(page, { description: both });
+      await otherVersion(page).getByText('This description changed while you were writing.').waitFor();
+      await otherVersion(page).getByRole('group', { name: 'The other version' }).getByText('Bring the price list.').waitFor();
+      assert.equal((await descriptionOf(page).textContent()).trim(), 'Two colours, coated stock. Trim to A5.');
+      // Writing on saves nothing over the other person's words.
+      await page.waitForTimeout(1000);
+      assert.equal(await onServer(page), both);
+      await otherVersion(page).getByRole('button', { name: choice, exact: true }).click();
+      await page.waitForFunction((text: string) => (window as any).__deftTestData.tasks.find((one: any) => one.id === 't4').description === text, kept);
+      await otherVersion(page).waitFor({ state: 'detached' });
+      assert.equal(await descriptionOf(page).evaluate((el: Element) => el.querySelectorAll('p').length), choice === 'Keep both' ? 2 : 1);
+      assert.deepEqual(errors, []);
+    }
+  });
+}
+
+test('closing the task on an unsaved description keeps its words, for a choice or for a server that did not answer', async (t) => {
+  const other = '<p>Two colours, coated stock. Bring the price list.</p>';
+  for (const why of ['a choice', 'found out after closing', 'no connection']) {
+    const { page, errors } = await open(t, { at: AT_T4, keeps: true });
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    if (why === 'no connection') await page.evaluate(() => { (window as any).__deftTestData.refused = { 'PATCH /api/tasks/t4': 'network-error' }; });
+    if (why === 'found out after closing') await elsewhere(page, { description: other }, '');
+    await typeAtEnd(page, ' Trim to A5.');
+    if (why === 'a choice') { await elsewhere(page, { description: other }); await otherVersion(page).waitFor(); }
+    await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+    await page.getByText('Your description for FEST-4 is not saved yet. Open the task again to finish it.').first().waitFor();
+    await works(page);
+    await page.getByRole('button', { name: 'Open FEST-4: Saddle stitch and trim' }).click();
+    await page.waitForFunction(() => document.querySelector('[aria-label="Task description"]')?.textContent?.includes('Trim to A5.'));
+    if (why === 'no connection') {
+      await panelOf(page).getByText('Description saved').waitFor();
+      assert.equal(await onServer(page), '<p>Two colours, coated stock. Trim to A5.</p>');
+    } else {
+      assert.equal(await onServer(page), other, why);
+      await otherVersion(page).getByRole('button', { name: 'Use mine' }).click();
+      await panelOf(page).getByText('Description saved').waitFor();
+    }
+    assert.equal(await page.evaluate(() => Object.keys(sessionStorage).filter((key) => key.includes('task-description')).length), 0, 'nothing is kept once it is saved');
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('someone who reads a description sees a newer one at once, with the cursor where it was', async (t) => {
+  const { page, errors } = await open(t, { at: AT_T4, keeps: true });
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await descriptionOf(page).click();
+  await page.keyboard.press('Control+Home');
+  for (let i = 0; i < 'Two colours'.length; i += 1) {
+    await page.keyboard.press('ArrowRight');
+    // The editor hears of a moved cursor a frame after the key. No person presses faster than that.
+    await page.waitForTimeout(50);
+  }
+  await elsewhere(page, { description: '<p>Two colours, coated stock.</p><p>Bring the price list.</p>' });
+  await descriptionOf(page).getByText('Bring the price list.').waitFor();
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0, 'showing it is no edit');
+  await page.keyboard.type(' only');
+  await panelOf(page).getByText('Description saved').waitFor();
+  assert.equal(await onServer(page), '<p>Two colours only, coated stock.</p><p>Bring the price list.</p>');
+  assert.equal(await otherVersion(page).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('a read that is older than the last save is not taken for another person', async (t) => {
+  const { page, errors } = await open(t, { at: AT_T4, keeps: true });
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  const before = await page.evaluate(() => ({ ...(window as any).__deftTestData.tasks.find((one: any) => one.id === 't4') }));
+  await typeAtEnd(page, ' Trim');
+  await panelOf(page).getByText('Description saved').waitFor();
+  await page.evaluate((old: unknown) => { (window as any).__deftTestData.answers = { 'GET /api/tasks/t4': old }; }, before);
+  for (const typing of [false, true]) {
+    if (typing) await page.keyboard.type(' to A5.');
+    await page.evaluate(() => { (window as any).__deftDeliver('task:description_changed', { id: 't4', project_id: 'p1' }); });
+    await page.waitForTimeout(200);
+    assert.equal((await descriptionOf(page).textContent()).trim(), `Two colours, coated stock. Trim${typing ? ' to A5.' : ''}`);
+    assert.equal(await otherVersion(page).count(), 0);
+  }
+  await page.waitForFunction(() => (window as any).__deftTestData.tasks.find((one: any) => one.id === 't4').description.includes('to A5.'));
+  assert.deepEqual(errors, []);
+});
+
+test('the choice between two descriptions fits a phone and both themes', async (t) => {
+  for (const width of [390, 820, 1190]) {
+    const { page } = await open(t, { width, at: AT_T4, keeps: true });
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    await typeAtEnd(page, ' Trim to A5.');
+    await elsewhere(page, { description: '<p>Two colours, coated stock. Bring the price list.</p>' });
+    await otherVersion(page).waitFor();
+    const frame = await box(otherVersion(page));
+    for (const button of await otherVersion(page).getByRole('button').all()) {
+      const at = await box(button);
+      assert.ok(at.x >= frame.x && at.x + at.width <= frame.x + frame.width, `${width}: every button is inside`);
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.DEFT_TEST_SHOTS) for (const theme of ['light', 'dark']) {
+      await page.evaluate((name: string) => { document.documentElement.className = name; }, theme);
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: `${process.env.DEFT_TEST_SHOTS}/description-choice-${width}-${theme}.png` });
+    }
+  }
 });

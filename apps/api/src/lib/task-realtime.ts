@@ -20,6 +20,9 @@ export const ORG_TASK_EVENTS = [
   'task:deleted',
   'task:bulk_updated',
   'task:reaction_changed',
+  // Its own event, not `task:updated`: a description saves itself every moment while someone types, and only an open
+  // task shows it. Lists do not read again for it.
+  'task:description_changed',
 ] as const;
 
 export type OrgTaskEvent = (typeof ORG_TASK_EVENTS)[number];
