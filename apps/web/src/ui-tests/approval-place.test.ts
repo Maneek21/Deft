@@ -352,17 +352,28 @@ const APPROVED = { body: { success: true, status: 'approved', result: { task_id:
 test('a task approval shows the current edit and waits for another click', async () => {
   const warning = 'This task was edited after this was proposed: the priority is now Low. Nothing was changed. Approve again to go ahead anyway.';
   const task = { ...CARD, action: 'task_update', params: { task_id: 't-1', patch: { priority: 'p0' } } };
-  const mounted = openPlace('chat', {
-    pending: [task], receipts: [],
-    answer: (method, path) => method === 'POST' && path.endsWith('/approve')
-      ? { status: 409, body: { error: warning, code: 'TASK_CHANGED', task_change_mark: 'current-edit' } }
-      : undefined,
-  });
+  const lists: { pending: object[]; receipts: object[]; answer?: Answer } = { pending: [task], receipts: [] };
+  let clicks = 0;
+  lists.answer = (method, path) => {
+    if (method !== 'POST' || !path.endsWith('/approve')) return undefined;
+    if (++clicks === 1) return { status: 409, body: { error: warning, code: 'TASK_CHANGED', task_change_mark: 'current-edit' } };
+    lists.pending = [];
+    lists.receipts = [{ ...DONE_CARD, action: task.action, params: task.params }];
+    return APPROVED;
+  };
+  const mounted = openPlace('chat', lists);
   await until(mounted, () => enabledApprove(mounted, task.id), 'the task proposal');
   primary(mounted, task.id)!.click();
   await until(mounted, () => Boolean(cardOf(mounted, task.id)?.textContent?.includes(warning)), 'the server warning');
   assert.equal(enabledApprove(mounted, task.id), true);
   assert.equal(decisions(mounted).length, 1);
+  assert.equal(JSON.stringify(mounted.window.__deftLastPost), '{}');
+  primary(mounted, task.id)!.click();
+  await until(mounted, () => decisions(mounted).length === 2, 'the confirmed approval sent');
+  assert.deepEqual(JSON.parse(JSON.stringify(mounted.window.__deftLastPost)), { task_change_mark: 'current-edit' });
+  await until(mounted, () => receiptOn(mounted, task.id) !== null, 'the receipt for the confirmed change');
+  assert.equal(enabledApprove(mounted, task.id), false);
+  assert.equal(decisions(mounted).length, 2);
 });
 
 for (const where of ['chat', 'thread'] as const) {
