@@ -108,6 +108,7 @@ function program(workerId: string, options: { personal?: boolean } = {}) {
       event_id: event.id, claim_token: event.claim_token, content, idempotency_key: `reply:${event.id}`,
       runtime_request_key: `req:${event.id}:${workerId}`, outcome: 'completed',
     }),
+    state: (program_state: string, state = 'idle') => call('/status', { state, worker_id: workerId, program_state }),
     offline: () => call('/status', { state: 'offline', worker_id: workerId }),
   };
 }
@@ -272,6 +273,24 @@ test('a channel worker keeps a distinct name and never takes over a manual lease
   assert.equal((await connection()).status, 'disconnected');
   await program('next').connect();
   assert.ok(await leaseLeft(id) > 60);
+});
+
+test('the current program reports sign-in and installation changes with its heartbeat', async () => {
+  const missing = program('missing');
+  await missing.connect();
+  await missing.offline();
+  assert.equal((await program('retry').state('not_installed', 'offline')).status, 200);
+  assert.equal((await connection()).metadata!.program_state, 'not_installed');
+  const window = program('one');
+  await window.connect();
+  for (const state of ['signed_out', 'not_installed', 'ready']) {
+    assert.equal((await window.state(state)).status, 200);
+    assert.equal((await connection()).metadata!.program_state, state);
+  }
+  assert.equal((await window.state('unexpected')).status, 400);
+  await program('two').connect();
+  await window.state('signed_out');
+  assert.notEqual((await connection()).metadata!.program_state, 'signed_out');
 });
 
 test('a clean stop shows at once, and the next start is not told that it still runs', async () => {

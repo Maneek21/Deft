@@ -299,9 +299,8 @@ async function runCommand(
     return 2;
   }
 
-  /** Says when the program cannot answer here. False when it is not installed at all. */
-  const programIsHere = async (): Promise<boolean> => {
-    if (!cliKind || !io.checkProgram) return true;
+  const checkProgram = async (initial = true): Promise<ProgramState> => {
+    if (!cliKind || !io.checkProgram) return 'unknown';
     const { name, signIn } = PROGRAM[cliKind];
     const state = await io.checkProgram({
       kind: cliKind,
@@ -310,16 +309,17 @@ async function runCommand(
       spawnImpl: io.spawnImpl,
       signal: stopped,
     });
+    if (!initial || stopped.aborted) return state;
     if (state === 'missing') {
       safeStderr(`${name} was not found on this computer. Install it and sign in, then start this again.`);
-      return false;
     }
     if (state === 'signed-out') {
       safeStderr(`${name} is signed out on this computer, so it cannot answer yet. In another window, run: ${signIn}`);
     }
-    return true;
+    return state;
   };
 
+  let localState: ProgramState = 'unknown';
   let connection: Connection;
   let isNewAgent = false;
   const envUrl = env.DEFT_CHANNEL_URL?.trim();
@@ -331,7 +331,7 @@ async function runCommand(
       return 2;
     }
     if (cliKind && args.agent) safeStderr('Using the DEFT_ settings from your environment, not a saved agent.');
-    if (!(await programIsHere())) return 1;
+    localState = await checkProgram();
     connection = {
       channelUrl: envUrl,
       channelToken: envToken,
@@ -346,7 +346,8 @@ async function runCommand(
       return 2;
     }
     // Before it asks for a code: the code is shown once, and nobody should have to paste it for nothing.
-    if ((found[0] || io.askSecret) && !(await programIsHere())) return 1;
+    if (found[0] || io.askSecret) localState = await checkProgram();
+    if (!found[0] && localState === 'missing') return 1;
     const chosen = found[0] ?? await askForAgent(cliKind, args.agent, io.askSecret, safeStderr);
     if (!chosen) return 2;
     isNewAgent = found.length === 0;
@@ -367,6 +368,13 @@ async function runCommand(
     fetchImpl: io.fetchImpl,
   });
   let client = clientFor(connection);
+
+  if (localState === 'missing') {
+    // With a saved connection Deft can explain the problem even after we exit.
+    await client.reportStatus({ state: 'offline', programState: 'not_installed',
+      signal: AbortSignal.any([stopped, AbortSignal.timeout(OFFLINE_REPORT_TIMEOUT_MS)]) }).catch(() => {});
+    return 1;
+  }
 
   if (isProbe) {
     try {
@@ -405,7 +413,7 @@ async function runCommand(
       let saidPaused = false;
       while (!connected) {
         try {
-          connected = await client.connect({ signal: stopped });
+          connected = await client.connect({ signal: stopped, programState: localState === 'signed-out' ? 'signed_out' : 'ready' });
         } catch (error) {
           if (stopped.aborted) {
             safeStdout(`${agentName()} has stopped.`);
@@ -533,6 +541,17 @@ async function runCommand(
     pollIntervalMs,
     pausedPollIntervalMs,
     handler,
+    readyToPoll: localState !== 'signed-out' ? undefined : async (signal) => {
+      if (localState === 'ready') return true;
+      // A failed or inconclusive check never clears a known sign-out.
+      const next = await checkProgram(false);
+      const programState = next === 'ready' ? 'ready' : next === 'missing' ? 'not_installed' : 'signed_out';
+      await client.reportStatus({ state: 'idle', programState, signal });
+      if (next !== 'ready') return false;
+      localState = next;
+      safeStdout(`${agentName()} is running. You can ask it a question in Deft.`);
+      return true;
+    },
     onStateChange: (state, error) => {
       if (state === 'paused') safeStderr(PAUSED_LINE);
       if (state === 'running' && ended.state === 'paused') safeStdout('This agent is running again.');
@@ -548,7 +567,7 @@ async function runCommand(
   });
 
   const mayChange = env.DEFT_CLAUDE_PERMISSION_MODE?.trim() === 'acceptEdits';
-  safeStdout(cliKind
+  if (localState !== 'signed-out') safeStdout(cliKind
     ? `${agentName()} is running. Mention ${connectedIdentity.slug ? `@${connectedIdentity.slug}` : 'it'} in Deft and it answers from this computer.\n${describeReach(folder, mayChange)}\nKeep this window open. To stop, close it or press Ctrl+C.`
     : `Starting @deft/agent-bridge echo worker (${client.workerId}) against ${client.channelUrl}`);
   const stopWorker = () => { void worker.stop(); };

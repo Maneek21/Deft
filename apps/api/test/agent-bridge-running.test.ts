@@ -303,7 +303,9 @@ test('a new setup code made while it runs: one line that says what to do', async
 test('it says at the start when Claude Code is signed out or missing', async (t) => {
   const { fetchImpl } = workspace();
   const signedOut = open(t, home(t), fetchImpl, { checkProgram: async () => 'signed-out' });
-  await until('it runs', () => signedOut.text.includes('Claude is running.'));
+  await until('signed out', () => signedOut.text.includes('Claude Code is signed out'));
+  signedOut.stop();
+  await signedOut.done;
   assert.match(signedOut.text, /Claude Code is signed out on this computer, so it cannot answer yet\. In another window, run: claude auth login\n/);
 
   const missing = open(t, home(t), fetchImpl, { checkProgram: async () => 'missing' });
@@ -314,6 +316,23 @@ test('it says at the start when Claude Code is signed out or missing', async (t)
   const fine = open(t, home(t), fetchImpl, { checkProgram: async () => 'ready' });
   await until('it runs', () => fine.text.includes('Claude is running.'));
   assert.equal(fine.text.includes('signed out'), false);
+});
+
+test('the window tells Deft when the program is missing, signed out and ready again', async (t) => {
+  const { deft, fetchImpl } = workspace();
+  const homeDir = home(t);
+  const missing = open(t, homeDir, fetchImpl, { checkProgram: async () => 'missing' });
+  assert.equal(await missing.done, 1);
+  assert.ok(deft.seen.some(call => call.body?.program_state === 'not_installed'));
+  let state: ProgramState = 'signed-out';
+  const window = open(t, homeDir, fetchImpl, { checkProgram: async () => state });
+  await until('sign-out reported', () => deft.seen.some(call => call.body?.program_state === 'signed_out'));
+  assert.equal(deft.seen.some(call => call.path === '/events'), false);
+  state = 'ready';
+  await until('ready again', () => deft.seen.some(call => call.body?.program_state === 'ready'));
+  await until('looking for work', () => deft.seen.some(call => call.path === '/events'));
+  window.stop();
+  assert.equal(await window.done, 0);
 });
 
 test('whether the program is signed in is asked from the program itself', async () => {

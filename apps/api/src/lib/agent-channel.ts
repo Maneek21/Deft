@@ -3,7 +3,7 @@ import { parsePgTimestampUtc } from './pg-timestamp-utc.js';
 import bcrypt from 'bcryptjs';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db, type DbTransaction } from './db.js';
-import { channelWorkerId, PERSONAL_PROGRAM_CAPABILITY } from './agent-personal-program.js';
+import { channelWorkerId, PERSONAL_PROGRAM_CAPABILITY, STILL_RUNNING_MS } from './agent-personal-program.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { readAgentAccessPolicy, type AgentAccessPreset } from './agent-access-policy.js';
 import {
@@ -535,9 +535,12 @@ export async function touchAgentChannelConnection(
         agentChannelConnections.org_id,
         agentChannelConnections.agent_employee_id,
       ],
-      setWhere: opts?.fromWorker === undefined ? undefined : sql`
-        (${agentChannelConnections.metadata}->'runtime_capabilities' ? ${PERSONAL_PROGRAM_CAPABILITY}) IS NOT TRUE
-        OR ${agentChannelConnections.metadata}->>'worker_id' = ${opts.fromWorker}`,
+      setWhere: opts?.fromWorker === undefined ? undefined
+        : opts.metadata?.program_state === 'not_installed' && opts.status === 'disconnected'
+          ? sql`${agentChannelConnections.status} = 'disconnected' OR ${agentChannelConnections.last_seen_at} IS NULL
+              OR ${agentChannelConnections.last_seen_at} <= clock_timestamp() - (${STILL_RUNNING_MS} * interval '1 millisecond')`
+          : sql`(${agentChannelConnections.metadata}->'runtime_capabilities' ? ${PERSONAL_PROGRAM_CAPABILITY}) IS NOT TRUE
+              OR ${agentChannelConnections.metadata}->>'worker_id' = ${opts.fromWorker}`,
       set: {
         runtime_kind: principal.runtime_kind,
         status: opts?.status ?? 'connected',

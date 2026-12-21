@@ -24,6 +24,7 @@ export {
   type ConnectResponse,
   type DeftAgentBridgeClientOptions,
   type FetchLike,
+  type PersonalProgramState,
   type PollEventsOptions,
   type PollEventsResponse,
   type PrivateProbeResult,

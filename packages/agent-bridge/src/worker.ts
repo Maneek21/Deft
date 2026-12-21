@@ -83,6 +83,8 @@ export interface DeftAgentBridgeWorkerOptions {
   replyRetryBaseDelayMs?: number;
   maxUnresolvedHandoffs?: number;
   connectOnStart?: boolean;
+  /** Wait for local sign-in without claiming a question. */
+  readyToPoll?: (signal: AbortSignal) => Promise<boolean>;
   onError?: (error: unknown, context: { phase: string; eventId?: string }) => void;
   onStateChange?: (state: DeftAgentBridgeWorkerState, error?: unknown) => void;
   onLeaseRenewed?: (eventId: string) => void;
@@ -175,6 +177,7 @@ export class DeftAgentBridgeWorker {
   readonly #replyRetryBaseDelayMs: number;
   readonly #maxUnresolvedHandoffs: number;
   readonly #connectOnStart: boolean;
+  readonly #readyToPoll?: DeftAgentBridgeWorkerOptions['readyToPoll'];
   readonly #onError?: (error: unknown, context: { phase: string; eventId?: string }) => void;
   readonly #onStateChange?: (state: DeftAgentBridgeWorkerState, error?: unknown) => void;
   readonly #onLeaseRenewed?: (eventId: string) => void;
@@ -205,6 +208,7 @@ export class DeftAgentBridgeWorker {
     this.#replyRetryBaseDelayMs = Math.max(0, options.replyRetryBaseDelayMs ?? 100);
     this.#maxUnresolvedHandoffs = Math.max(1, options.maxUnresolvedHandoffs ?? 500);
     this.#connectOnStart = options.connectOnStart ?? false;
+    this.#readyToPoll = options.readyToPoll;
     this.#onError = options.onError;
     this.#onStateChange = options.onStateChange;
     this.#onLeaseRenewed = options.onLeaseRenewed;
@@ -928,6 +932,10 @@ export class DeftAgentBridgeWorker {
 
       while (this.#running && !signal.aborted) {
         try {
+          if (this.#readyToPoll && !(await this.#readyToPoll(signal))) {
+            await delayWithSignal(Math.min(this.#pausedPollIntervalMs, 15_000), signal);
+            continue;
+          }
           const count = await this.runOnce(signal);
           consecutiveErrors = 0;
           if (count === 0 && this.#running && !signal.aborted) {

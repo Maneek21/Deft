@@ -266,7 +266,9 @@ const reconcileSchema = z.object({
   caller_employee_slug: z.string().optional(),
 });
 
+const programState = z.enum(['ready', 'signed_out', 'not_installed']);
 const statusSchema = z.object({
+  program_state: programState.optional(),
   state: z.enum(['idle', 'typing', 'working', 'approval_pending', 'degraded', 'incompatible', 'error', 'offline']),
   event_id: z.string().optional(),
   claim_token: z.string().min(1).optional(),
@@ -610,6 +612,8 @@ agentChannelRoutes.get('/connect', async (c) => {
   }
 
   const personal = compatibility.capabilities.includes(PERSONAL_PROGRAM_CAPABILITY);
+  const state = programState.optional().safeParse(c.req.query('program_state'));
+  if (!state.success) return errorResponse(c, 400, 'VALIDATION_ERROR', 'Unknown program state.');
   const start = await db.transaction(async (tx) => {
     await lockProgram(tx, principal);
     // A setup code may have changed while this request waited to start.
@@ -628,6 +632,7 @@ agentChannelRoutes.get('/connect', async (c) => {
         connected_at: new Date().toISOString(),
         adapter_version: compatibility.adapterVersion,
         runtime_capabilities: compatibility.capabilities,
+        program_state: personal ? state.data ?? 'ready' : null,
         adapter_mode: compatibility.adapterMode,
         server_release: DEFT_RELEASE_VERSION,
         server_commit: DEFT_BUILD_COMMIT,
@@ -2376,8 +2381,14 @@ agentChannelRoutes.post('/status', async (c) => {
     lastError: ['error', 'degraded', 'incompatible'].includes(parsed.data.state)
       ? parsed.data.detail ?? 'Runtime reported a degraded state'
       : null,
-    metadata: parsed.data.attestation ? { runtime_attestation: parsed.data.attestation } : undefined,
+    metadata: {
+      ...(parsed.data.attestation ? { runtime_attestation: parsed.data.attestation } : {}),
+      ...(parsed.data.program_state ? { program_state: parsed.data.program_state } : {}),
+    },
   });
+  if (!connection && parsed.data.program_state) {
+    return errorResponse(c, 409, 'AGENT_STARTED_ELSEWHERE', 'This agent was started somewhere else.');
+  }
 
   return c.json({
     ok: true,
