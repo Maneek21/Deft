@@ -26,7 +26,7 @@ import { saveAgentMentions, type AgentMentionResult } from '../native-mentions.j
 import { employeeMentionWriteError } from './native-mention-write-guard.js';
 import { agentMentionWriteRefs } from '../native-mention-agent-writes.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../task-assignment-revision.js';
-import { refreshDeliveryLines } from '../agent-delivery-line.js';
+import { recordManualAnswer } from '../agent-delivery-line.js';
 import {
   tasks,
   taskComments,
@@ -1133,7 +1133,7 @@ export type MessagePostArgs = {
 export async function executeMessagePost(
   args: MessagePostArgs,
   ctx: ToolContext,
-  opts?: { skipReceipt?: boolean; citedMessageId?: string | null },
+  opts?: { manual?: boolean; skipReceipt?: boolean; citedMessageId?: string | null },
 ): Promise<ToolResult> {
   if (!args.space_id) return errorResult('message_post requires space_id');
   if (!args.content?.trim()) return errorResult('message_post requires content');
@@ -1227,6 +1227,7 @@ export async function executeMessagePost(
       }
     }
 
+    if (opts?.manual) await recordManualAnswer(ctx.org_id, ctx.employee_id, row!.id, args.source_message_id);
     return textResult(resultPayload);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -1260,7 +1261,7 @@ export async function messagePost(
     return queueAction('message_post', args as Record<string, unknown>, ctx, cited.messageId);
   }
 
-  return executeMessagePost(args, ctx, { citedMessageId: cited.deliveredId });
+  return executeMessagePost(args, ctx, { manual: !ctx.channel_event_id, citedMessageId: cited.deliveredId });
 }
 
 /**
@@ -1431,10 +1432,9 @@ export async function sendMessage(
     );
   }
 
-  const sent = await executeSendMessage({ orgId: ctx.org_id, spaceId, content, parentId, ctx }, { citedMessageId: cited.deliveredId });
-  // It may be the answer to a question this agent fetched by hand.
-  await refreshDeliveryLines(ctx.org_id, ctx.employee_id);
-  return sent;
+  return executeSendMessage({ orgId: ctx.org_id, spaceId, content, parentId, ctx }, {
+    citedMessageId: cited.deliveredId, manual: !ctx.channel_event_id, source: args.source_message_id,
+  });
 }
 
 export async function executeSendMessage(opts: {
@@ -1444,7 +1444,7 @@ export async function executeSendMessage(opts: {
   parentId: string | null;
   ctx: ToolContext;
   messageId?: string;
-}, execOpts?: { skipReceipt?: boolean; citedMessageId?: string | null }): Promise<ToolResult> {
+}, execOpts?: { manual?: boolean; source?: string | null; skipReceipt?: boolean; citedMessageId?: string | null }): Promise<ToolResult> {
   const { orgId, spaceId, content, ctx } = opts;
   let parentId = opts.parentId;
   const referenceError = await employeeMentionWriteError('send_message', { content }, ctx);
@@ -1555,6 +1555,7 @@ export async function executeSendMessage(opts: {
       }
     }
 
+    if (execOpts?.manual) await recordManualAnswer(orgId, ctx.employee_id, row!.id, execOpts.source);
     return textResult(resultPayload);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

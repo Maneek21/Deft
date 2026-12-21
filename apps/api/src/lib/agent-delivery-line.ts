@@ -178,7 +178,7 @@ export async function refreshDeliveryLine(eventId: string): Promise<DeliveryStat
   return state;
 }
 
-/** Older posting tools have no event ID. Match a cited question, otherwise the oldest manual claim in that conversation. */
+/** Older posting tools have no event ID. Prefer a manual claim, then the oldest waiting question in this conversation. */
 export async function recordManualAnswer(orgId: string, employeeId: string, messageId: unknown, source?: unknown) {
   if (typeof messageId !== 'string') return;
   try {
@@ -186,12 +186,17 @@ export async function recordManualAnswer(orgId: string, employeeId: string, mess
       payload = payload || jsonb_build_object('manual_answer_id', ${messageId}::text)
       WHERE id = (SELECT e.id FROM agent_channel_events e
         JOIN messages answer ON answer.id = ${messageId} AND answer.org_id = e.org_id AND answer.space_id = e.space_id
-          AND answer.parent_id IS NOT DISTINCT FROM e.thread_id AND answer.created_at >= e.claimed_at
+          AND answer.parent_id IS NOT DISTINCT FROM e.thread_id AND NOT answer.is_deleted
+        JOIN agent_employees author ON author.id = e.agent_employee_id AND author.org_id = e.org_id AND author.user_id = answer.user_id
+        JOIN messages question ON question.id = e.source_id AND question.org_id = e.org_id AND question.space_id = e.space_id
+          AND NOT question.is_deleted AND answer.created_at > question.created_at
         JOIN messages line ON line.id = 'agent-line:' || e.id AND NOT line.is_deleted
         WHERE e.org_id = ${orgId} AND e.agent_employee_id = ${employeeId} AND e.kind = 'message.created'
-          AND e.claim_owner LIKE 'mcp-manual:%' AND NOT (e.payload ? 'manual_answer_id')
+          AND e.status IN ('pending', 'delivered', 'running', 'acknowledged', 'approval_pending')
+          AND NOT (e.payload ? 'manual_answer_id') AND NOT ${acceptedAutonomousEventSql('e')}
+          AND (e.claim_owner LIKE 'mcp-manual:%' OR e.claim_token IS NULL OR e.lease_expires_at <= now())
           ${typeof source === 'string' ? sql`AND e.source_id = ${source}` : sql``}
-        ORDER BY e.created_at, e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED) RETURNING id`);
+        ORDER BY (e.claim_owner LIKE 'mcp-manual:%') DESC NULLS LAST, e.created_at, e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED) RETURNING id`);
     if (rows[0]) await refreshDeliveryLine(rows[0].id);
   } catch { console.warn('[agent-delivery-line] could not match the answer'); }
 }

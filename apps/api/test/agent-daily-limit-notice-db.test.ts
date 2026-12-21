@@ -290,6 +290,11 @@ test('all lines beyond the first fifty recover at midnight', async () => {
 
 test('calls refused at the same moment tell each admin once, whatever tool asked', async () => {
   await setAgent({ daily_action_count: 5 });
+  assert.equal((await consumeAgentDailyActionBudget(org, employeeId)).allowed, false);
+  assert.equal((await limitNotices()).length, 0, 'no question is waiting');
+  await setAgent({ daily_action_count: 4 });
+  await mention(await say('@robin hello'));
+  await setAgent({ daily_action_count: 5 });
   const refused = await Promise.all(Array.from({ length: 8 }, () => consumeAgentDailyActionBudget(org, employeeId)));
   assert.ok(refused.every((budget) => !budget.allowed));
   assert.deepEqual((await limitNotices()).map((row) => row.user_id).sort(), [owner, admin].sort());

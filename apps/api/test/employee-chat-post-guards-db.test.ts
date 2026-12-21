@@ -579,6 +579,38 @@ test('each manual post clears just one delivery line, including legacy posts', a
   assert.deepEqual(await open(), []);
 });
 
+for (const tool of ['send_message', 'message_post']) {
+  test(`an unclaimed ${tool} answer on the last action clears the line without a limit alert`, async () => {
+    const { refreshDeliveryLine } = await import('../src/lib/agent-delivery-line.js');
+    const employeeId = employees.autonomous.id;
+    // Earlier refusal cases left other questions open. Only this question is waiting today.
+    await db.update(agentChannelEvents).set({ status: 'completed', claim_token: null, claim_owner: null, claimed_at: null, lease_expires_at: null })
+      .where(and(eq(agentChannelEvents.org_id, orgId), eq(agentChannelEvents.agent_employee_id, employeeId)));
+    const [source] = await db.insert(messages).values({
+      org_id: orgId, space_id: publicSpaceId, user_id: ownerId, content: 'Are you there?',
+    }).returning();
+    const { event } = await publishAgentChannelEvent({
+      orgId, employeeId, kind: 'message.created', sourceKind: 'message', sourceId: source!.id, spaceId: publicSpaceId,
+      threadId: source!.id, actorUserId: ownerId, idempotencyKey: randomUUID(),
+    });
+    await db.delete(notifications).where(eq(notifications.org_id, orgId));
+    await refreshDeliveryLine(event!.id);
+    const line = async () => (await db.select().from(messages).where(eq(messages.id, `agent-line:${event!.id}`)))[0];
+    assert.equal((await line())?.is_deleted, false);
+    const limit = (await dailyCount('autonomous')) + 1;
+    const target = tool === 'send_message' ? { target: { thread_id: source!.id } } : { space_id: publicSpaceId, parent_id: source!.id };
+    const result = await withEmployee('autonomous', { max_daily_actions: limit }, { max_daily_actions: 500 },
+      () => mcpCall('autonomous', tool, { ...target, content: 'Yes, here I am.' }));
+    assert.notEqual(result.body.isError, true, result.text);
+    assert.equal(await dailyCount('autonomous'), limit);
+    assert.equal((await line())?.is_deleted, true);
+    assert.ok(!(await line())?.content.includes("today's limit"));
+    const alerts = await db.select().from(notifications).where(and(eq(notifications.org_id, orgId),
+      sql`${notifications.metadata}->>'subtype' = 'agent_daily_limit'`));
+    assert.equal(alerts.length, 0);
+  });
+}
+
 test('refused task writes return their daily action', async () => {
   const before = await dailyCount('autonomous');
   const refused = await mcpCall('autonomous', 'task_update', { task_id: randomUUID(), patch: { comment: 'hello' } });
