@@ -307,6 +307,7 @@ export class DeftAgentBridgeError extends Error {
 
 /** Deft paused this agent: the keys stay good, and work comes again after Resume. */
 export const AGENT_PAUSED = 'AGENT_PAUSED';
+export const AGENT_UNHEALTHY = 'AGENT_UNHEALTHY';
 /** Someone removed this agent from Deft for good. */
 export const AGENT_REMOVED = 'AGENT_REMOVED';
 /** A program that started later has taken over. */

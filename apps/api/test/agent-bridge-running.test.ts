@@ -42,7 +42,7 @@ interface FakeEvent { id: string; content: string; claimedBy?: string; done?: bo
 /** The part of Deft one agent talks to: the last program that connected is the one that gets work. */
 function workspace() {
   const deft = {
-    state: 'active' as 'active' | 'paused' | 'removed' | 'new code',
+    state: 'active' as 'active' | 'unhealthy' | 'paused' | 'removed' | 'new code',
     worker: null as string | null,
     since: '2026-12-01T09:15:00.000Z',
     online: false,
@@ -51,6 +51,7 @@ function workspace() {
     seen: [] as Array<{ path: string; worker: string | null; body: Record<string, unknown> | null }>,
   };
   const refused: Record<string, [number, string, string]> = {
+    unhealthy: [403, 'AGENT_UNHEALTHY', 'Deft stopped Claude after repeated errors. An owner or admin can restart it on its Developer page.'],
     paused: [403, 'AGENT_PAUSED', 'This agent is paused in Deft.'],
     removed: [401, 'AGENT_REMOVED', 'This agent was removed from Deft.'],
     'new code': [401, 'UNAUTHORIZED', 'Invalid channel bearer token'],
@@ -331,6 +332,24 @@ test('the window tells Deft when the program is missing, signed out and ready ag
   state = 'ready';
   await until('ready again', () => deft.seen.some(call => call.body?.program_state === 'ready'));
   await until('looking for work', () => deft.seen.some(call => call.path === '/events'));
+  window.stop();
+  assert.equal(await window.done, 0);
+});
+
+test('when Deft stops the agent the window explains, waits and resumes', async (t) => {
+  const { deft, fetchImpl } = workspace();
+  deft.state = 'unhealthy';
+  const window = open(t, home(t), fetchImpl);
+  await until('stopped by Deft', () => window.lines.length > 0);
+  const explanation = 'Deft stopped Claude after repeated errors. An owner or admin can restart it on its Developer page.';
+  assert.deepEqual(window.lines, [explanation]);
+  assert.equal(window.exitCode, null);
+  deft.state = 'active';
+  await until('running', () => window.text.includes('Claude is running.'));
+  deft.state = 'unhealthy';
+  await until('stopped again', () => window.lines.filter(line => line === explanation).length === 2);
+  deft.state = 'active';
+  await until('running again', () => window.text.includes('running again'));
   window.stop();
   assert.equal(await window.done, 0);
 });

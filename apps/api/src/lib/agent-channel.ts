@@ -321,6 +321,8 @@ export async function resolveAgentChannelBearer(bearer: string): Promise<AgentCh
       org_id: agentEmployees.org_id,
       trust_level: agentEmployees.trust_level,
       runtime_kind: agentEmployees.runtime_kind,
+      name: agentEmployees.name,
+      unhealthy: agentEmployees.unhealthy,
       is_active: agentEmployees.is_active,
       is_deleted: agentEmployees.is_deleted,
     })
@@ -340,6 +342,10 @@ export async function resolveAgentChannelBearer(bearer: string): Promise<AgentCh
     const ok = await bcrypt.compare(bearer, row.token_hash);
     if (!ok) continue;
     if (row.is_deleted) throw agentRemovedError();
+    if (row.unhealthy) {
+      throw new McpAuthError(403, 'agent_unhealthy',
+        `Deft stopped ${row.name} after repeated errors. An owner or admin can restart it on its Developer page.`);
+    }
     if (!row.is_active) throw new McpAuthError(403, 'agent_paused', 'This agent is paused in Deft.');
     await db
       .update(agentChannelTokens)

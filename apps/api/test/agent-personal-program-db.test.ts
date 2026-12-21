@@ -48,7 +48,7 @@ before(async () => {
 });
 
 beforeEach(async () => {
-  await db.execute(sql`UPDATE agent_employees SET is_active = true, is_deleted = false WHERE id = ${employeeId}`);
+  await db.execute(sql`UPDATE agent_employees SET is_active = true, is_deleted = false, unhealthy = false WHERE id = ${employeeId}`);
   await db.execute(sql`UPDATE agent_channel_tokens SET is_active = true, revoked_at = null WHERE agent_employee_id = ${employeeId}`);
   await db.execute(sql`DELETE FROM agent_channel_delivery_attempts WHERE org_id = ${orgId}`);
   await db.execute(sql`DELETE FROM agent_channel_cursors WHERE org_id = ${orgId}`);
@@ -293,6 +293,18 @@ test('the current program reports sign-in and installation changes with its hear
   assert.notEqual((await connection()).metadata!.program_state, 'signed_out');
 });
 
+test('a stop after repeated errors takes precedence over a pause', async () => {
+  const window = program('one');
+  await db.execute(sql`UPDATE agent_employees SET unhealthy = true WHERE id = ${employeeId}`);
+  for (const active of [true, false]) {
+    await db.execute(sql`UPDATE agent_employees SET is_active = ${active} WHERE id = ${employeeId}`);
+    for (const answer of [await window.connect(), await window.look()]) {
+      assert.deepEqual([answer.status, answer.body.code], [403, 'AGENT_UNHEALTHY']);
+      assert.equal(answer.body.error, 'Deft stopped Claude after repeated errors. An owner or admin can restart it on its Developer page.');
+    }
+  }
+});
+
 test('a clean stop shows at once, and the next start is not told that it still runs', async () => {
   const window = program('window');
   await window.connect();
@@ -363,7 +375,7 @@ test('paused, removed and a key that never was one are three different answers',
   assert.deepEqual([guess.status, guess.body.code], [401, 'UNAUTHORIZED'], 'a guess learns nothing');
 
   // A key that a new setup code replaced belongs to an agent that is still there.
-  await db.execute(sql`UPDATE agent_employees SET is_active = true, is_deleted = false WHERE id = ${employeeId}`);
+  await db.execute(sql`UPDATE agent_employees SET is_active = true, is_deleted = false, unhealthy = false WHERE id = ${employeeId}`);
   assert.deepEqual([(await window.look()).status, (await window.look()).body.code], [401, 'UNAUTHORIZED']);
 });
 

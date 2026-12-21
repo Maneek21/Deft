@@ -9,6 +9,7 @@ import {
   AGENT_CHANNEL_DEFAULT_LEASE_MS,
   AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES,
   AGENT_PAUSED,
+  AGENT_UNHEALTHY,
   AGENT_REMOVED,
   AGENT_STARTED_ELSEWHERE,
   DeftAgentBridgeClient,
@@ -410,7 +411,7 @@ async function runCommand(
   if (cliKind) {
     try {
       let connected: ConnectResponse | null = null;
-      let saidPaused = false;
+      let lastRefusal: string | undefined;
       while (!connected) {
         try {
           connected = await client.connect({ signal: stopped, programState: localState === 'signed-out' ? 'signed_out' : 'ready' });
@@ -420,9 +421,9 @@ async function runCommand(
             return 0;
           }
           if (hasErrorCode(error, AGENT_REMOVED)) return endRemoved();
-          if (hasErrorCode(error, AGENT_PAUSED)) {
-            if (!saidPaused) safeStderr(PAUSED_LINE);
-            saidPaused = true;
+          if (hasErrorCode(error, AGENT_PAUSED) || hasErrorCode(error, AGENT_UNHEALTHY)) {
+            if (lastRefusal !== error.code) safeStderr(error.code === AGENT_UNHEALTHY ? error.message : PAUSED_LINE);
+            lastRefusal = error.code;
             await waitUnlessStopped(pausedPollIntervalMs, stopped);
             continue;
           }
@@ -554,12 +555,13 @@ async function runCommand(
     },
     onStateChange: (state, error) => {
       if (state === 'paused') safeStderr(PAUSED_LINE);
-      if (state === 'running' && ended.state === 'paused') safeStdout('This agent is running again.');
+      if (state === 'unhealthy' && error instanceof DeftAgentBridgeError) safeStderr(error.message);
+      if (state === 'running' && (ended.state === 'paused' || ended.state === 'unhealthy')) safeStdout('This agent is running again.');
       ended = { state, error };
     },
     onError: (error, context) => {
       // A pause, a removal and a refused key each have their own plain line.
-      if (hasErrorCode(error, AGENT_PAUSED) || hasErrorCode(error, AGENT_REMOVED)) return;
+      if (hasErrorCode(error, AGENT_PAUSED) || hasErrorCode(error, AGENT_UNHEALTHY) || hasErrorCode(error, AGENT_REMOVED)) return;
       if (context.phase === 'poll' && error instanceof DeftAgentBridgeError && error.status === 401) return;
       const message = error instanceof Error ? error.message : String(error);
       safeStderr(`[deft-agent-bridge] ${context.phase}${context.eventId ? ` (${context.eventId})` : ''}: ${message}`);
