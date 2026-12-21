@@ -935,7 +935,11 @@ messageRoutes.delete('/:id', async (c) => {
   const [deleted] = await db.update(messages)
     .set({ is_deleted: true })
     .where(eq(messages.id, messageId))
-    .returning();
+    .returning({
+      parent_id: messages.parent_id,
+      // Match getReplyStats exactly, without parsing a zone-less date in the server's local time.
+      removed_reply_at: sql<string>`to_char(${messages.created_at}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+    });
   await refreshDeliveryLines(user.org_id, { questionId: messageId });
 
   const io = getIO();
@@ -944,7 +948,7 @@ messageRoutes.delete('/:id', async (c) => {
     if (deleted?.parent_id) {
       const stats = (await getReplyStats([deleted.parent_id])).get(deleted.parent_id);
       io.to(`space:${existing.space_id}`).emit('thread:updated', {
-        parent_id: deleted.parent_id, removed_reply_at: deleted.created_at,
+        parent_id: deleted.parent_id, removed_reply_at: deleted.removed_reply_at,
         reply_count: stats?.reply_count ?? 0, latest_reply_at: stats?.latest_reply_at ?? null,
       });
     }

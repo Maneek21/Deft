@@ -13,6 +13,7 @@ import { Hono } from 'hono';
 import { and, eq, sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { messages } from '@deft/db/schema';
+import { applyMessageEvent, type EventMessage } from '../../web/src/lib/chat-message-events.js';
 import { closeDb, db } from '../src/lib/db.js';
 import { AGENT_CHANNEL_PROTOCOL_VERSION, AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, issueAgentChannelToken, publishAgentChannelEvent } from '../src/lib/agent-channel.js';
 import { ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
@@ -258,13 +259,22 @@ test('an answer to the first question cannot hide the second failure in a thread
 test('deleting the last reply sends a dated removal and an empty thread', async () => {
   const root = await say('Are we ready?');
   const messageId = await say('Almost.', root);
+  const history = await app.request(`/messages/${room}?around=${root}`);
+  assert.equal(history.status, 200);
+  const { messages: shown } = await history.json() as { messages: EventMessage[] };
+  const parent = shown.find((row) => row.id === root)!;
+  assert.equal(parent.reply_count, 1);
+  assert.ok(parent.latest_reply_at);
   const response = await app.request(`/messages/${messageId}`, { method: 'DELETE' });
   assert.equal(response.status, 200, await response.text());
   const thread = live.find(({ event }) => event === 'thread:updated')?.row;
   assert.equal(thread?.parent_id, root);
   assert.equal(thread?.reply_count, 0);
   assert.equal(thread?.latest_reply_at, null);
-  assert.ok(thread?.removed_reply_at);
+  assert.equal(thread.removed_reply_at, parent.latest_reply_at);
+  const [after] = applyMessageEvent([parent], { type: 'thread_updated', ...thread });
+  assert.equal(after?.reply_count, 0);
+  assert.equal(after?.latest_reply_at, null);
 });
 
 test('deleting an offline question removes its line at once', async () => {
