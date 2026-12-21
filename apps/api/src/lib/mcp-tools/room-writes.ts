@@ -52,9 +52,11 @@ export async function roomWriteRefusal(tool: string, args: Record<string, unknow
     const subtasks = Array.isArray(args.subtasks) ? args.subtasks : [];
     for (const row of [args, patch, ...subtasks.map(fields)]) {
       const assignee = id(row.assignee_id) || id(row.assignee_name);
-      if (assignee && !(await resolveAssigneeWithMatches(assignee, ctx.org_id, { visibleTo: audience.askerId, audience })).ok) {
-        return 'Assignee not found or ambiguous';
-      }
+      if (!assignee) continue;
+      const resolved = await resolveAssigneeWithMatches(assignee, ctx.org_id, { visibleTo: audience.askerId, audience });
+      if (!resolved.ok) return resolved.ambiguous
+        ? `Who should I assign this to? ${resolved.matches.map(match => match.name).join(', ')}`
+        : 'Assignee not found';
     }
   }
   if (tool === 'module_record_task_link' || tool === 'module_record_task_unlink') {

@@ -1127,3 +1127,21 @@ test('owner sends still check their source and explicit document locations', opt
   assert.equal(await roomWriteRefusal('document_create', { parent_document_id }, ctx), 'Document not found');
   assert.equal(await roomWriteRefusal('document_create', { title: 'Draft' }, ctx), null);
 });
+
+test('ambiguous assignees name only the matches every reader can see', options, async () => {
+  await fresh();
+  await request({ room: guestRoom });
+  try {
+    await db.execute(sql`UPDATE users SET name = ${`Gail ${word}`} WHERE id = ${gail}`);
+    for (const [tool, args] of [
+      ['task_create', { title: 'Follow up', project_id: record.visible.project, assignee_name: word }],
+      ['task_update', { task_id: record.visible.task, patch: { assignee_name: word } }],
+    ] as const) {
+      const answer = await call(tool, args);
+      assert.ok(answer.isError && answer.text.includes('Gail') && answer.text.includes('Maya'), answer.text);
+      assert.ok(!answer.text.includes('Omar'));
+    }
+  } finally {
+    await db.execute(sql`UPDATE users SET name = 'Gail' WHERE id = ${gail}`);
+  }
+});
