@@ -894,6 +894,22 @@ test('S1-R2-b: a replay of a completed reply consumes no slot', async () => {
   assert.equal((await messagesWithContent(content)).length, 1);
 });
 
+async function reclaimAfterRaise(trust: Trust, eventId: string, autonomous = false) {
+  const headers = { authorization: `Bearer ${employees[trust].channelBearer}`, 'content-type': 'application/json' };
+  const query = autonomous ? autonomousCompatibilityQuery('reclaim') : compatibilityQuery('reclaim');
+  const response = await app.request(`/api/agent-channel/v1/events?limit=100&${query}`, { headers });
+  const { events } = await response.json() as { events: Array<{ id: string; claim_token: string }> };
+  const fresh = events.find((event) => event.id === eventId);
+  assert.ok(fresh?.claim_token, 'immediately available with a new claim after raising the limit');
+  if (autonomous) {
+    const accepted = await app.request('/api/agent-channel/v1/accept', {
+      method: 'POST', headers, body: JSON.stringify({ event_id: eventId, claim_token: fresh.claim_token }),
+    });
+    assert.equal(accepted.status, 200, await accepted.text());
+  }
+  return fresh;
+}
+
 test('S1-R2-b: a reply refused at the cap leaves no claim; the same key posts once the cap is raised', async () => {
   const { event } = await claimedMessageEvent('conservative');
   const key = `s1-r2b-cap-${randomUUID()}`;
@@ -904,7 +920,9 @@ test('S1-R2-b: a reply refused at the cap leaves no claim; the same key posts on
   assert.equal(refused.status, 409, JSON.stringify(refused.body));
   assert.equal(refused.body.code, 'DAILY_ACTION_LIMIT');
   assert.equal((await attemptsFor(event.id)).length, 0, 'no dangling claim');
-  const retried = await channelReply('conservative', event, content, { idempotency_key: key });
+  const fresh = await reclaimAfterRaise('conservative', event.id);
+  assert.notEqual(fresh.claim_token, event.claim_token);
+  const retried = await channelReply('conservative', fresh, content, { idempotency_key: key });
   assert.equal(retried.status, 200, JSON.stringify(retried.body));
   assert.equal((await messagesWithContent(content)).length, 1);
 });
@@ -922,6 +940,7 @@ test('S1-R2-b: an autonomous reclaim refused at the cap restores the failed atte
   const [attempt] = await attemptsFor(event.id);
   assert.equal(attempt!.status, 'failed');
   assert.deepEqual(attempt!.request_json, stored.request_json, 'the stored request is unchanged');
+  await reclaimAfterRaise('standard', event.id, true);
   const retried = await autonomousReply('standard', event.id, key, content);
   assert.equal(retried.status, 200, JSON.stringify(retried.body));
   const rows = await messagesWithContent(content);

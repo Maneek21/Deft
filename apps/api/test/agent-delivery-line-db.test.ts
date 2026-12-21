@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { after, before, beforeEach, mock, test } from 'node:test';
 import { Hono } from 'hono';
 import { and, eq, sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { messages } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { AGENT_CHANNEL_PROTOCOL_VERSION, AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, issueAgentChannelToken, publishAgentChannelEvent } from '../src/lib/agent-channel.js';
@@ -265,6 +266,55 @@ test('pausing and resuming an agent change an offline line without a poll', asyn
   }
 });
 
+async function acceptQuestion() {
+  const query = new URLSearchParams({
+    protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION, adapter_version: 'line-test', worker_id: 'adapter',
+    capabilities: 'autonomous_platform_adapter_v1,accepted_event_rehydration_v1',
+  });
+  const headers = { authorization: `Bearer ${bearer}` };
+  const connected = await app.request(`/channel/connect?${query}`, { headers });
+  assert.equal(connected.status, 200, await connected.text());
+  const { eventId } = await ask();
+  const response = await app.request(`/channel/events?${query}`, { headers });
+  const { events } = await response.json() as { events: Array<{ id: string; claim_token: string }> };
+  const { claim_token } = events.find((event) => event.id === eventId)!;
+  await report('accept', { event_id: eventId, claim_token });
+  return eventId;
+}
+
+test('an accepted run stays busy until the original delivery lease expires', async () => {
+  const eventId = await acceptQuestion();
+  await heard(60);
+  await refresh(eventId);
+  assert.deepEqual(await lines(), [WORKING]);
+  await db.execute(sql`UPDATE agent_channel_events SET payload = payload || jsonb_build_object('accepted_until', now() - interval '1 second')
+    WHERE id = ${eventId}`);
+  await refresh(eventId);
+  assert.deepEqual(await lines(), [OFF]);
+  assert.deepEqual(await poll(), []);
+  assert.deepEqual(await lines(), [WORKING]);
+});
+
+test('an autonomous write that fails before posting refunds and shows the failure', async () => {
+  const eventId = await acceptQuestion();
+  const used = async () => (await db.execute(sql`SELECT daily_action_count FROM agent_employees WHERE id = ${employeeId}`)).rows[0]!.daily_action_count;
+  const before = await used();
+  const execute = db.execute.bind(db);
+  const stub = mock.method(db, 'execute', ((query: any) => {
+    if (/insert into messages/i.test(new PgDialect().sqlToQuery(query).sql)) throw new Error('test write refused');
+    return execute(query);
+  }) as typeof db.execute);
+  try {
+    const response = await app.request('/channel/reply', {
+      method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ event_id: eventId, content: 'Mango', idempotency_key: randomUUID(), adapter_mode: 'autonomous_platform' }),
+    });
+    assert.equal(response.status, 500, await response.text());
+  } finally { stub.mock.restore(); }
+  assert.equal(await used(), before);
+  assert.deepEqual(await lines(), [FAILED]);
+});
+
 test('offline status and an empty poll both change a waiting line', async () => {
   await heard(1);
   await ask();
@@ -314,4 +364,11 @@ test('two workers starting before a line exists create it only once', async () =
   await Promise.all([refresh(eventId), refresh(eventId)]);
   assert.equal((await lines()).length, 1);
   assert.equal(lineEvents().length, 1);
+});
+
+test('deleting an employee removes outstanding lines', async () => {
+  await ask();
+  const result = await app.request(`/employees/${employeeId}`, { method: 'DELETE' });
+  assert.equal(result.status, 200, await result.text());
+  assert.deepEqual(await lines(), []);
 });
