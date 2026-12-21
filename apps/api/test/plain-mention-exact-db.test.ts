@@ -185,17 +185,17 @@ test('a lone non-canonical <@handle> still resolves through the chat path', asyn
   assert.deepEqual(await wokenAgents(res.body.id!), [rcRunner]);
 });
 
-test('chat stores both mentions and queues both agents when a dash separates their handles', async () => {
-  const res = await webPost(`@rc-runner-${sfx}-@research-${sfx} check this`);
-  assert.equal(res.status, 201);
-  assert.deepEqual(await wokenAgents(res.body.id!), [rcRunner, rita].sort());
-  assert.equal(res.body.content, `<@${rcRunner}|RC Runner>-<@${rita}|Rita> check this`);
-});
-
 test('a hyphen between handles lets the second agent receive the message', async () => {
   await expectResolved('@unknown-@Rita', rita, 'Rita');
   await expectPlain('owner-@Rita');
   await expectPlain('owner-@Rita.example');
+  await expectPlain('user@domain-@Rita check this');
+  await expectPlain('foo-@one-@Rita');
+  await expectPlain('@@one-@Rita');
+  const res = await webPost('user@domain-@agent check this');
+  assert.equal(res.status, 201);
+  assert.equal(res.body.content, 'user@domain-@agent check this');
+  assert.deepEqual(await deftyJobs(res.body.id!), []);
 });
 
 test('only active humans of the same org compete; an agent whose name is its own slug is one owner', async () => {

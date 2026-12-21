@@ -8,7 +8,7 @@ import { NativeMentionKindSchema, ResourceOpaqueIdSchema, nativeMentionPlacehold
 import { nativeMentionsAvailable, searchNativeReferences, type NativeProjection } from '@/lib/native-mentions';
 import { NativeReferenceChip } from '@/components/native-reference-chip';
 import { NativeMentionPopup, type NativeMentionPopupRef, type NativeMentionPopupProps } from '@/components/editor/native-mention-popup';
-import { broadcastMentionOptions, chatMentionMatch } from '@/lib/mention-suggestions';
+import { broadcastMentionOptions } from '@/lib/mention-suggestions';
 import { endOnWholeRow } from './whole-rows';
 import type { EditorSurface } from './commands';
 
@@ -53,7 +53,6 @@ export const NativeMention = Node.create<{
     let searchError: string | undefined;
     return [Suggestion<NativeProjection, NativeProjection>({
       editor: this.editor, pluginKey, char: '@',
-      findSuggestionMatch: this.options.surface === 'chat' ? chatMentionMatch : undefined,
       allowedPrefixes: [' ', '\n'], allowSpaces: false,
       allow: ({ state }) => nativeMentionsAvailable() && this.editor.isEditable
         && !this.editor.isActive('code') && !this.editor.isActive('codeBlock')

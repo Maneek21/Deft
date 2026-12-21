@@ -1,5 +1,4 @@
 import type { Node as PmNode } from '@tiptap/pm/model';
-import { findSuggestionMatch, type Trigger } from '@tiptap/suggestion';
 import type { NativeProjection } from './native-mentions';
 
 export type MentionSelection =
@@ -63,23 +62,9 @@ export function taskSelectionContent(task: { project_prefix: string; number: num
   return [{ type: 'text', text: `${task.project_prefix}-${task.number} ` }];
 }
 
-// A dash in a handle stays part of it unless another @ starts there.
-export function followsHandleDash(text: string, at: number): boolean {
-  return text[at - 1] === '-' && /@[\p{L}_][\p{L}\p{M}\p{N}_-]*-$/u.test(text.slice(0, at));
-}
-
-export function chatMentionMatch(trigger: Trigger) {
-  const text = trigger.$position.nodeBefore?.text ?? '';
-  return findSuggestionMatch(followsHandleDash(text, text.lastIndexOf('@'))
-    ? { ...trigger, allowedPrefixes: null } : trigger);
-}
-
 export function mentionQueryAtCursor(text: string) {
-  const match = text.match(/(?<!@)@+([\w-]*)$/);
-  if (!match) return null;
-  const at = text.length - match[0].length;
-  if (at && !/[\s(>]/.test(text[at - 1]!) && !followsHandleDash(text, at)) return null;
-  return { query: match[1], length: match[0].length };
+  const match = text.match(/(?:^|[\s(>])(@+([\w-]*))$/);
+  return match ? { query: match[2], length: match[1].length } : null;
 }
 
 export function matchingMentionGroups(groups: MentionGroup[], query: string): MentionGroup[] {

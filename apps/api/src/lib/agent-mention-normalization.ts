@@ -76,9 +76,7 @@ function splitNativeMentionSegments(content: string): string[] {
       if (tokenBracket === start || !content.startsWith(']]', tokenBracket)) continue;
       end = tokenBracket + 2;
     }
-    // Keep the separator with a picked mention, outside the preceding typed handle.
-    const split = content[match.index - 1] === '-' ? match.index - 1 : match.index;
-    segments.push(content.slice(cursor, split), content.slice(split, end));
+    segments.push(content.slice(cursor, match.index), content.slice(match.index, end));
     starts.lastIndex = end;
     cursor = end;
   }
