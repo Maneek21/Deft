@@ -112,10 +112,10 @@ export function combineDescriptions(_base: string, mine: string, other: string):
 // What was typed and is not on the server yet stays in this browser tab, beside the chat drafts and under their rules
 // (whose they are, when they go), so closing the panel loses nothing.
 const DRAFT_MAX_BYTES = 1024 * 1024;
-export type DescriptionDraft = { html: string; base: SavedDescription; refusal?: string };
+export type DescriptionDraft = { html: string; base: SavedDescription; refusal?: string; useMine?: boolean };
 
-export function keepDescriptionDraft(key: string | null, html: string, base: SavedDescription | undefined, refusal?: string): void {
-  if (base) writeChatDraft(key, { type: 'doc', attrs: { html, refusal, base: { description: base.description, updated_at: base.updated_at } } }, DRAFT_MAX_BYTES);
+export function keepDescriptionDraft(key: string | null, html: string, base: SavedDescription | undefined, refusal?: string, useMine?: boolean): void {
+  if (base) writeChatDraft(key, { type: 'doc', attrs: { html, refusal, useMine, base: { description: base.description, updated_at: base.updated_at } } }, DRAFT_MAX_BYTES);
 }
 
 export function keptDescriptionDraft(key: string | null): DescriptionDraft | null {

@@ -1345,6 +1345,37 @@ test('protected description preserves imported blocks in the reader, conflict an
 });
 
 for (const reopen of [false, true]) {
+  test(`Use mine retries a protected description after a failed save ${reopen ? 'on reopen' : 'in place'}`, async t => {
+    const task = { ...TASKS[0]!, description: table };
+    const { page } = await open(t, { keeps: true, tasks: [task], failing: ['PATCH /api/tasks/t4'] });
+    const key = chatDraftKey({ orgId: 'org-1', userId: 'u-priya' }, 'task-description:t4')!;
+    const draft = { html: picture, base: { description: '<p>Before</p>', updated_at: task.updated_at } };
+    await page.evaluate(({ key, draft }: any) => {
+      sessionStorage.setItem(key, JSON.stringify({ v: 1, savedAt: Date.now(), doc: { type: 'doc', attrs: draft } }));
+    }, { key, draft });
+    const openTask = () => page.getByRole('button', { name: 'Open FEST-4: Saddle stitch and trim' }).click();
+    await openTask();
+    await otherVersion(page).getByRole('button', { name: 'Use mine' }).click();
+    await panelOf(page).getByText('Description not saved. Try again before leaving.').waitFor();
+    if (reopen) {
+      await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+      await openTask();
+      await panelOf(page).getByText('Your draft has not been saved.').waitFor();
+    }
+    assert.equal(await onServer(page), table);
+    assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 1);
+    const save = panelOf(page).getByRole('button', { name: 'Save description' });
+    assert.equal(await save.count(), 1);
+    await works(page);
+    await save.click();
+    await panelOf(page).getByText('Description saved').waitFor();
+    assert.equal(await onServer(page), picture);
+    assert.equal(await savedView(page).getByAltText('Logo').count(), 1);
+    assert.equal(await page.evaluate((key: string) => sessionStorage.getItem(key), key), null);
+  });
+}
+
+for (const reopen of [false, true]) {
   test(`Keep both retries a protected description after a failed save ${reopen ? 'on reopen' : 'in place'}`, async t => {
     const { page, errors } = await open(t, { at: AT_T4, keeps: true, failing: ['PATCH /api/tasks/t4'] });
     await typeAtEnd(page, ' My notes.');
@@ -1381,6 +1412,8 @@ for (const [kind, html, selector] of [
   ['keyboard key', '<p>Press <kbd>Ctrl</kbd></p>', 'kbd'],
   ['block with an id', '<p id="intro">Introduction</p>', 'p'],
   ['repeated link inside code', '<p><a href="/task">Link</a></p><pre><code><a href="/task">Example</a></code></pre>', 'pre code a'],
+  ['callout with sibling text', '<div data-callout data-emoji="💡"><div class="deft-callout-body"><p>Inside</p></div><p>Outside</p></div>', 'p:last-child:has-text("Outside")'],
+  ['callout with different emoji', '<div data-callout data-emoji="💡"><span class="deft-callout-emoji">🔥</span><div class="deft-callout-body"><p>Note</p></div></div>', '.deft-callout-emoji:text-is("🔥")'],
   ['paragraph with a font size', '<p style="font-size: 16px">Hello</p>', 'p'],
   ['labelled link', '<p><a href="/help" aria-label="Docs">Help</a></p>', 'a'],
   ['responsive image', '<img src="/image.png" srcset="/large.png 2x" referrerpolicy="no-referrer">', 'img'],

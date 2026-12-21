@@ -51,6 +51,7 @@ function descriptionState(session: string | null) {
     other: null as SavedDescription | null,
     recovery: null as SavedDescription | null,
     preview: null as string | null,
+    useMine: false,
     debounce: undefined as ReturnType<typeof setTimeout> | undefined,
     pending: null as (() => Promise<void>) | null,
     queue: Promise.resolve(), saving: 0, readAgain: false,
@@ -163,7 +164,7 @@ export function useTaskDescription(options: Options) {
         writing.refusal = error.message;
         cancelDescriptionSave(writing);
         const kept = keptDescriptionDraft(descriptionDraftKey);
-        if (kept) keepDescriptionDraft(descriptionDraftKey, kept.html, kept.base, error.message);
+        if (kept) keepDescriptionDraft(descriptionDraftKey, kept.html, kept.base, error.message, kept.useMine);
         if (writing.view) {
           writing.view.setSaveNotice(error.message);
           writing.view.onGone(error);
@@ -254,11 +255,12 @@ export function useTaskDescription(options: Options) {
       writing.html = draft.html;
       writing.base = draft.base;
       const sameBase = sameDescription(draft.base.description, saved.description);
+      writing.useMine = sameBase && draft.useMine === true;
       // An older editor may already have flattened its draft. Keep it for copying, but
       // never replay that draft over the picture, table or checklist on the server.
       const savedPreview = sameBase ? taskDescriptionPreview(taskDescriptionHtml(saved.description)) : null;
-      if (savedPreview !== null) {
-        showDescription(draft.html, savedPreview);
+      if (savedPreview !== null || writing.useMine) {
+        showDescription(draft.html, savedPreview ?? taskDescriptionHtml(saved.description));
         return recoverDescription(saved);
       }
       showDescription(draft.html);
@@ -299,6 +301,7 @@ export function useTaskDescription(options: Options) {
     if (!other || writing.refusal) return;
     const base = writing.base?.description ?? '';
     writing.base = other;
+    writing.useMine = choice === 'mine' && writing.preview !== null;
     writing.recovery = null;
     offerOtherDescription(null);
     ++writing.revision;
@@ -311,7 +314,7 @@ export function useTaskDescription(options: Options) {
     const text = choice === 'both' ? combineDescriptions(base, descValue, other.description ?? '') : descValue;
     writing.dirty = true;
     writing.html = text;
-    keepDescriptionDraft(descriptionDraftKey, text, other);
+    keepDescriptionDraft(descriptionDraftKey, text, other, undefined, writing.useMine);
     showDescription(text);
     void saveDescription(text).catch(() => {});
   };
@@ -331,7 +334,10 @@ export function useTaskDescription(options: Options) {
   // Keep both includes every server block, in order, even after the draft is
   // reopened. A flattened draft from an older editor cannot pass this check.
   const canRetryProtectedDescription = () => {
-    if (!writing.dirty || !writing.base?.description) return false;
+    if (!writing.dirty) return false;
+    // Only an explicit Use mine for this version can replace the saved blocks.
+    if (writing.useMine) return true;
+    if (!writing.base?.description) return false;
     const saved = taskDescriptionBlocks(writing.base.description);
     let next = 0;
     for (const block of taskDescriptionBlocks(writing.html)) {
@@ -341,12 +347,12 @@ export function useTaskDescription(options: Options) {
   };
   const flushDescription = async (explicit = false) => {
     if (!writing.dirty || writing.other || writing.refusal || (writing.saving && !writing.pending)) return;
-    if (writing.preview && (!explicit || !canRetryProtectedDescription())) return;
+    if (writing.preview != null && (!explicit || !canRetryProtectedDescription())) return;
     if (writing.recovery) {
       if (!explicit) return;
       writing.recovery = null;
       if (writing.preview !== null) showDescription(writing.html);
-      keepDescriptionDraft(descriptionDraftKey, writing.html, writing.base);
+      keepDescriptionDraft(descriptionDraftKey, writing.html, writing.base, undefined, writing.useMine);
     }
     const save = writing.pending;
     cancelDescriptionSave(writing);
@@ -364,6 +370,7 @@ export function useTaskDescription(options: Options) {
 
   const editDescription = (html: string) => {
     if (writing.preview || writing.refusal) return;
+    writing.useMine = false;
     writing.recovery = null;
     writing.dirty = true;
     ++writing.revision;
@@ -380,9 +387,9 @@ export function useTaskDescription(options: Options) {
     offerOtherDescription(null);
     writing.refusal = 'This task is no longer available.';
     if (writing.dirty) {
-      keepDescriptionDraft(descriptionDraftKey, writing.html, writing.base, writing.refusal);
+      keepDescriptionDraft(descriptionDraftKey, writing.html, writing.base, writing.refusal, writing.useMine);
     } else if (draft) {
-      keepDescriptionDraft(descriptionDraftKey, draft.html, draft.base, writing.refusal);
+      keepDescriptionDraft(descriptionDraftKey, draft.html, draft.base, writing.refusal, draft.useMine);
       writing.html = draft.html;
       writing.dirty = true;
       writing.base = draft.base;

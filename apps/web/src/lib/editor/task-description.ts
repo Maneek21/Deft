@@ -38,6 +38,18 @@ function features(root: ParentNode) {
   return parts;
 }
 
+// Compare disposable trees only. A mention's label is filled in at read time,
+// and the editor generates a callout's emoji when an import omits it.
+function comparableText(root: ParentNode) {
+  for (const mention of root.querySelectorAll('span[data-deft-ref-kind][data-deft-ref-id]')) {
+    mention.textContent = mention.getAttribute('data-deft-ref-id');
+  }
+  for (const emoji of root.querySelectorAll('div[data-callout] > .deft-callout-emoji')) {
+    if (emoji.textContent === (emoji.parentElement?.getAttribute('data-emoji') || '💡')) emoji.remove();
+  }
+  return root.textContent?.replace(/\s+/g, ' ').trim();
+}
+
 /** Null means the editor can keep the description. Otherwise return the original for the sanitised reader. */
 export function taskDescriptionPreview(html: string): string | null {
   if (!html || typeof document === 'undefined') return null;
@@ -46,10 +58,11 @@ export function taskDescriptionPreview(html: string): string | null {
   try {
     schema ??= getSchema(taskDescriptionExtensions());
     // ProseMirror can rearrange lists during parsing. Leave the original intact for the reader.
-    const parsed = DOMParser.fromSchema(schema).parse(source.content.cloneNode(true));
+    const input = source.content.cloneNode(true) as DocumentFragment;
+    const parsed = DOMParser.fromSchema(schema).parse(input);
     const output = DOMSerializer.fromSchema(schema).serializeFragment(parsed.content, { document: source.content.ownerDocument });
     const kept = features(output);
-    if ([...features(source.content)].every(part => kept.has(part))) return null;
+    if ([...features(source.content)].every(part => kept.has(part)) && comparableText(input) === comparableText(output)) return null;
   } catch {
     // If the schema cannot read the saved version, leave it intact.
   }
