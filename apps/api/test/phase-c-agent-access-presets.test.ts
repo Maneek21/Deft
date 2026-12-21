@@ -324,13 +324,13 @@ function makeQueryResult(rows: unknown[]) {
     leftJoin: (...args: unknown[]) => ReturnType<typeof makeQueryResult>;
     where: (...args: unknown[]) => ReturnType<typeof makeQueryResult>;
     orderBy: (...args: unknown[]) => ReturnType<typeof makeQueryResult>;
-    limit: (...args: unknown[]) => Promise<unknown[]>;
+    limit: (...args: unknown[]) => Promise<unknown[]> & { for: () => Promise<unknown[]> };
   };
   promise.innerJoin = () => makeQueryResult(rows);
   promise.leftJoin = () => makeQueryResult(rows);
   promise.where = () => makeQueryResult(rows);
   promise.orderBy = () => makeQueryResult(rows);
-  promise.limit = () => Promise.resolve(rows);
+  promise.limit = () => Object.assign(Promise.resolve(rows), { for: async () => rows });
   return promise;
 }
 
