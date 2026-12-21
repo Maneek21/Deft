@@ -137,6 +137,10 @@ test('asked when its actions for today are used up: the asker is told that, not 
   await setAgent({ daily_action_count: 5 });
   await mention(await say('@robin three names please'));
   assert.deepEqual(await notes(), [LIMIT]);
+  const { rows } = await db.execute(sql`SELECT (metadata->>'delivery_reset_at')::timestamptz =
+    (date_trunc('day', now() AT TIME ZONE 'UTC') + interval '1 day') AT TIME ZONE 'UTC' AS correct
+    FROM messages WHERE org_id = ${org} AND user_id = ${defty} AND NOT is_deleted`);
+  assert.equal(rows[0]?.correct, true);
   const told = await limitNotices();
   assert.deepEqual(told.map((row) => row.user_id).sort(), [owner, admin].sort(), 'the owner and the admin, not the member');
   assert.equal(told[0]!.title, "Robin has reached today's limit");

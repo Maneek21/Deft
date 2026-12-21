@@ -3,6 +3,7 @@ import { agentChannelConnections, agentEmployees, notifications, orgMembers } fr
 import { db, type DbTransaction } from './db.js';
 
 const utcDay = sql`date_trunc('day', now() AT TIME ZONE 'UTC')`;
+export const nextDailyResetIso = sql`to_char(${utcDay} + interval '1 day', 'YYYY-MM-DD"T00:00:00Z"')`;
 // Explicit reset stamps use UTC. created_at uses the session's wall clock
 // because PostgreSQL casts its default now() into timestamp without time zone.
 const sessionMidnight = sql`(${utcDay} AT TIME ZONE 'UTC')::timestamp`;
