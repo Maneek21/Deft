@@ -1,10 +1,11 @@
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { agentChannelConnections, agentChannelEvents, agentChannelTokens, agentEmployees, jobQueue, teamMembers, teams } from '@deft/db/schema';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { agentChannelConnections, agentChannelEvents, agentChannelTokens, agentEmployees, teamMembers, teams } from '@deft/db/schema';
 import { canUserInvokeAgent, isOnlyForItsOwner, readAgentAccessPolicy, type AgentAccessPreset } from './agent-access-policy.js';
 import { claimableChannelEventSql } from './agent-channel.js';
 import { isPersonalProgram } from './agent-personal-program.js';
 import { isPostMessagesOnly } from './agent-posting-only.js';
 import { describeAgentRuntimeRecovery, isOwnAgent, type AgentRuntimeRecovery } from './agent-runtime-recovery.js';
+import { currentDailyUsage, nextDailyResetIso } from './agent-daily-limit.js';
 import { db } from './db.js';
 
 type Employee = Pick<typeof agentEmployees.$inferSelect,
@@ -26,7 +27,8 @@ export async function agentProgramStatuses(orgId: string, viewerId: string, rows
 
   const ids = programs.map(({ employee }) => employee.id);
   const teamIds = programs.flatMap(({ employee }) => readAgentAccessPolicy(employee).allowed_team_ids);
-  const [keys, work, memberships, resets] = await Promise.all([
+  const limitedIds = programs.filter(({ employee }) => atLimit(employee) || overBudget(employee)).map(({ employee }) => employee.id);
+  const [keys, work, memberships, usage] = await Promise.all([
     db.selectDistinct({
       id: agentChannelTokens.agent_employee_id,
       now: sql<number>`extract(epoch from now()) * 1000`.mapWith(Number),
@@ -49,12 +51,11 @@ export async function agentProgramStatuses(orgId: string, viewerId: string, rows
         eq(teamMembers.org_id, orgId), eq(teamMembers.user_id, viewerId), inArray(teamMembers.team_id, teamIds),
         eq(teams.org_id, orgId), eq(teams.is_archived, false),
       )),
-    // The reset is a single system job. Its next scheduled run can differ from midnight.
-    !programs.some(({ employee }) => atLimit(employee) || overBudget(employee)) ? []
-      : db.select({ at: jobQueue.run_at }).from(jobQueue).where(and(
-          isNull(jobQueue.org_id), eq(jobQueue.cron_key, 'agent-daily-reset'), eq(jobQueue.status, 'pending'),
-        )).orderBy(asc(jobQueue.run_at)).limit(1),
+    // Midnight UTC governs availability even if the reset worker runs late.
+    limitedIds.length === 0 ? [] : db.select({ id: agentEmployees.id, ...currentDailyUsage, at: nextDailyResetIso })
+      .from(agentEmployees).where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployees.id, limitedIds))),
   ]);
+  const budgets = new Map(usage.map(row => [row.id, row]));
   const active = new Set(keys.map(({ id }) => id));
   const now = keys[0] ? new Date(keys[0].now) : new Date();
   const queue = new Map(work.map((row) => [row.id, row]));
@@ -74,11 +75,13 @@ export async function agentProgramStatuses(orgId: string, viewerId: string, rows
       : policy.preset === 'private' && others > 0 ? `It answers ${owner} and ${others} other ${others === 1 ? 'person' : 'people'}.`
       : `Ask ${ownerName?.trim() || 'an admin'} for access.`;
     const current = queue.get(employee.id);
+    const today = budgets.get(employee.id);
+    const budget = today ? { ...employee, ...today } : employee;
     const recovery = describeAgentRuntimeRecovery({
       runtimeKind: employee.runtime_kind, name: employee.name, slug: employee.slug, viewerNote,
       isDeleted: employee.is_deleted, isActive: employee.is_active, unhealthy: employee.unhealthy,
-      postingOnly: isPostMessagesOnly(employee.disabled_tools), dailyLimitReached: atLimit(employee),
-      overBudget: overBudget(employee), nextReset: resets[0]?.at,
+      postingOnly: isPostMessagesOnly(employee.disabled_tools), dailyLimitReached: atLimit(budget),
+      overBudget: overBudget(budget), nextReset: today ? new Date(today.at) : null,
       programState: connection?.metadata.program_state, hasChannelToken: active.has(employee.id),
       connectionStatus: connection?.status, lastSeenAt: connection?.last_seen_at,
       busy: current?.busy, pendingDeliveries: current?.pending ?? 0, failedDeliveries: 0, now,

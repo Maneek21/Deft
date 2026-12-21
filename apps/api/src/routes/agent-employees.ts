@@ -82,6 +82,7 @@ import { summarizeAgentChannelLifecycle, summarizeAgentChannelMetrics } from '..
 import { loadAgentActivity, readableEventTextIds, readableRecordIds, sessionTurnContentVisibleSql } from '../lib/agent-activity.js';
 import { describeAgentRuntimeRecovery, isOwnAgent } from '../lib/agent-runtime-recovery.js';
 import { agentProgramStatuses } from '../lib/agent-program-status.js';
+import { currentDailyUsage } from '../lib/agent-daily-limit.js';
 import { personalProgramOf, resetPersonalProgram, takeOverFromEarlierProgram } from '../lib/agent-personal-program.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
@@ -194,7 +195,7 @@ agentEmployeeRoutes.get('/', async (c) => {
     const viewer = await peopleViewer(user.org_id, user.id);
 
     const rows = await db
-      .select({ ...getTableColumns(agentEmployees), ownerLeft: agentOwnerLeftSql(user.org_id) })
+      .select({ ...getTableColumns(agentEmployees), ...currentDailyUsage, ownerLeft: agentOwnerLeftSql(user.org_id) })
       .from(agentEmployees)
       .where(
         and(
@@ -635,7 +636,7 @@ agentEmployeeRoutes.get('/:id', async (c) => {
     const viewer = await peopleViewer(user.org_id, user.id);
 
     const [found] = await db
-      .select({ ...getTableColumns(agentEmployees), ownerLeft: agentOwnerLeftSql(user.org_id) })
+      .select({ ...getTableColumns(agentEmployees), ...currentDailyUsage, ownerLeft: agentOwnerLeftSql(user.org_id) })
       .from(agentEmployees)
       .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), personVisibleSql(viewer, agentEmployees.user_id)))
       .limit(1);
@@ -3275,7 +3276,7 @@ agentEmployeeRoutes.post('/:id/onboarding-preflight', async (c) => {
     return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
   }
 
-  const [employee] = await db.select().from(agentEmployees)
+  const [employee] = await db.select({ ...getTableColumns(agentEmployees), ...currentDailyUsage }).from(agentEmployees)
     .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id))).limit(1);
   if (!employee || employee.is_deleted) {
     return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
@@ -3309,7 +3310,7 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
     const id = c.req.param('id');
 
     const [employee] = await db
-      .select()
+      .select({ ...getTableColumns(agentEmployees), ...currentDailyUsage })
       .from(agentEmployees)
       .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
       .limit(1);
