@@ -434,3 +434,32 @@ test('a request on a task is held to everyone who can see the task', options, as
   await request({ task: record.visible.task });
   await assertGuestSafe('the owner and a task');
 });
+
+test('a shared task names the people on it, to the agent and to the guest: the name only, no email address or profile', options, async () => {
+  await fresh();
+  const { taskRoutes } = await import('../src/routes/tasks.js');
+  const { memberRoutes } = await import('../src/routes/members.js');
+  const asGail = new Hono();
+  asGail.use('*', async (c, next) => { c.set('user' as never, { id: gail, org_id: orgId, email: `${gail}@room-reads.test`, role: 'guest' } as never); await next(); });
+  asGail.route('/api/tasks', taskRoutes);
+  asGail.route('/api/members', memberRoutes);
+  const id = randomUUID();
+  await db.execute(sql`INSERT INTO tasks (id, org_id, project_id, number, title, assignee_id, created_by) VALUES (${id}, ${orgId}, ${record.visible.project}, 2, 'Shared with the client', ${omar}, ${omar})`);
+  await db.execute(sql`INSERT INTO task_comments (id, org_id, task_id, user_id, content) VALUES (${randomUUID()}, ${orgId}, ${id}, ${omar}, 'On it')`);
+  try {
+    await request({ room: guestRoom, key: true });
+    const answers = [
+      (await call('task_detail', { task_identifier: id })).text, (await call('task_query', { limit: 100 })).text,
+      await (await asGail.request(`/api/tasks/${id}`)).text(), await (await asGail.request(`/api/tasks/${id}/comments`)).text(),
+    ];
+    for (const [index, text] of answers.entries()) {
+      assert.ok(text.includes(marker('person', 'hidden')), `${index}: the name is there: ${text}`);
+      assert.ok(!text.includes('@room-reads.test'), `${index}: no email address`);
+    }
+    assert.equal((await asGail.request(`/api/members/${omar}`)).status, 404, 'no profile');
+    assert.ok(!(await call('member_list')).text.includes(marker('person', 'hidden')));
+  } finally {
+    await db.execute(sql`DELETE FROM task_comments WHERE task_id = ${id}`);
+    await db.execute(sql`DELETE FROM tasks WHERE id = ${id}`);
+  }
+});

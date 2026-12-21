@@ -12,6 +12,11 @@
 //   org_members for the task's workspace, as people-visibility.ts does, never
 //   from a session or token claim.
 //
+// Whoever sees a task sees the names on it: its assignees, its creator, who
+// commented and who changed it. That is intended, also for a guest who sees
+// those people nowhere else (people-visibility-sql.ts) and for an agent held
+// to a guest: the name only, never an email address or a profile.
+//
 // Every condition here is total (true or false, never NULL), so `NOT` of one
 // means "hidden". This module reads no database itself, so the workspace
 // exporter can use it.
