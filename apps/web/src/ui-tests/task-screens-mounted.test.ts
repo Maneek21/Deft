@@ -34,6 +34,7 @@ import TasksPage from ${JSON.stringify(path.join(web, 'src/app/(app)/tasks/page.
 setActiveSessionCacheScope('mounted-session');
 keepOnlyChatDraftsFor({ orgId: 'org-1', userId: 'u-priya' });
 window.__deftDeliver = deliver;
+window.__endSession = () => { api.getAccessToken = () => null; };
 // The page drops an answer that is not for the session that asked, so the token has to name one.
 api.getAccessToken = () => ${JSON.stringify(TOKEN)};
 localStorage.setItem('deft-access-token', api.getAccessToken());
@@ -897,9 +898,9 @@ test('a description that is being written when the task goes away stays to be co
     for (const part of ['Saddle stitch and trim', 'FEST-4', 'Mei Lin Zhang', 'The proof is in the post']) assert.equal(await panel.getByText(part).count(), 0, part);
   };
   await only('This task is no longer available');
-  // Its save is refused too. The words are still there.
-  await page.waitForFunction(() => (window as any).__deftLastPatch?.description?.includes('Bring two samples.'));
-  await page.waitForTimeout(100);
+  // The read was refused before the debounce expired. Nothing else should be sent.
+  await page.waitForTimeout(950);
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
   await only('This task is no longer available');
   // Without a connection nobody knows whether the task is there.
   await page.evaluate(() => { (window as any).__deftTestData.refused = { 'GET /api/tasks/t4': 'network-error' }; });
@@ -1420,6 +1421,111 @@ test('the choice between two descriptions fits a phone and both themes', async (
       await page.screenshot({ path: `${process.env.DEFT_TEST_SHOTS}/description-choice-${width}-${theme}.png` });
     }
   }
+});
+
+test('description access lost on save or deletion keeps a copy and stops sending', async (t) => {
+  for (const why of [403, 404, 'deleted']) {
+    const gone = { status: why === 'deleted' ? 404 : why, body: { error: 'Task not found' } };
+    const { page, errors } = await open(t, { at: AT_T4, refused: { 'PATCH /api/tasks/t4': gone } });
+    await typeAtEnd(page, ' Mine to copy.');
+    if (why === 'deleted') await page.evaluate(() => (window as any).__deftDeliver('task:deleted', { id: 't4' }));
+    const copy = panelOf(page).getByRole('group', { name: 'Your description, not saved' });
+    await copy.waitFor({ timeout: 3500 });
+    assert.match(await copy.textContent(), /Mine to copy/);
+    await page.waitForTimeout(900);
+    const count = why === 'deleted' ? 0 : 1;
+    assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), count);
+    if (why !== 'deleted') {
+      await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+      await page.evaluate((answer: unknown) => { (window as any).__deftTestData.refused['GET /api/tasks/t4'] = answer; }, gone);
+      await page.getByRole('button', { name: 'Open FEST-4: Saddle stitch and trim' }).click();
+      await copy.waitFor();
+      assert.match(await copy.textContent(), /Mine to copy/);
+      assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), count);
+    }
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('description updates on a second task are independent of an outstanding save', async (t) => {
+  const { page } = await open(t, { at: AT_T4, keeps: true, width: 1440 });
+  await hold(page, 'PATCH /api/tasks/t4');
+  await typeAtEnd(page, ' First edit');
+  await page.waitForFunction(() => (window as any).__deftLastPatch?.description);
+  await page.locator('[data-task-card="t3"]').first().click();
+  await heading(page, 'Print run on Press 2').waitFor();
+  await typeAtEnd(page, ' Second edit');
+  await page.evaluate(() => {
+    const w = window as any;
+    const task = w.__deftTestData.tasks.find((row: any) => row.id === 't3');
+    Object.assign(task, { description: '<p>New wording</p>', updated_at: '2026-12-01T09:01:00.000Z' });
+    w.__deftDeliver('task:description_changed', { id: 't3' });
+  });
+  await otherVersion(page).getByText('New wording').waitFor({ timeout: 2000 });
+  await letGo(page);
+  assert.match(await descriptionOf(page).textContent(), /Second edit/);
+});
+
+test('description already saved by another tab needs no conflict or retry', async (t) => {
+  const { page } = await open(t, { at: AT_T4, keeps: true });
+  await typeAtEnd(page, ' Identical.');
+  await elsewhere(page, { description: '<p>Two colours, coated stock. Identical.</p>' });
+  await page.waitForTimeout(950);
+  assert.equal(await otherVersion(page).count(), 0);
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
+  assert.equal(await page.evaluate(() => Object.keys(sessionStorage).some(key => key.includes('task-description'))), false);
+});
+
+test('description refused on a deleted project stays available without reopening advice or a retry', async (t) => {
+  const error = 'This project has been deleted.';
+  const { page } = await open(t, { at: AT_T4, refused: { 'PATCH /api/tasks/t4': { status: 409, body: { code: 'PROJECT_DELETED', error } } } });
+  await typeAtEnd(page, ' Unsent.');
+  await panelOf(page).getByText(error).waitFor();
+  await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+  assert.equal(await page.getByText(/Open the task again to finish/).count(), 0);
+  await page.getByRole('button', { name: 'Open FEST-4: Saddle stitch and trim' }).click();
+  await descriptionOf(page).getByText('Unsent.').waitFor();
+  assert.equal(await descriptionOf(page).isEditable(), false);
+  await page.waitForTimeout(950);
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 1);
+});
+
+test('description save notices belong to the task that loaded the draft and to its session', async (t) => {
+  for (const signOut of [true, false]) {
+    const { page } = await open(t, { at: AT_T4, refused: { 'PATCH /api/tasks/t4': 'network-error' } });
+    await typeAtEnd(page, ' Draft.');
+    await panelOf(page).getByText('Description not saved. Try again before leaving.').waitFor();
+    await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+    await page.getByText(/Open the task again to finish/).first().waitFor();
+    await page.locator('[data-toast-close]').first().click();
+    await hold(page, 'PATCH /api/tasks/t4');
+    await page.getByRole('button', { name: 'Open FEST-4: Saddle stitch and trim' }).click();
+    await page.waitForFunction(() => (window as any).__deftApiCalls.filter((c: any) => c.method === 'PATCH').length >= 2);
+    await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+    if (signOut) await page.evaluate(() => (window as any).__endSession());
+    await letGo(page);
+    await page.waitForTimeout(150);
+    const notices = await page.getByText(/Open the task again to finish/).allTextContents();
+    assert.deepEqual(notices, signOut ? [] : ['Your description for FEST-4 is not saved yet. Open the task again to finish it.']);
+  }
+});
+
+test('description saved before a lost response is reconciled on the live read', async (t) => {
+  const { page } = await open(t, { at: AT_T4, keeps: true });
+  await page.evaluate(() => {
+    const w = window as any, before = w.__deftApiOverride;
+    w.__deftApiOverride = (method: string, url: string, full: string) => {
+      const response = before(method, url, full);
+      if (method === 'PATCH' && url === '/api/tasks/t4') return 'network-error';
+      return response;
+    };
+  });
+  await typeAtEnd(page, ' Delivered.');
+  await panelOf(page).getByText('Description not saved. Try again before leaving.').waitFor();
+  await elsewhere(page, {});
+  await panelOf(page).getByText('Description saved').waitFor();
+  assert.equal(await otherVersion(page).count(), 0);
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 1);
 });
 
 test('a refused reaction reports the deleted project and rolls back', async (t) => {

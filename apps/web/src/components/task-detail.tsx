@@ -10,14 +10,12 @@ import { useRouter } from 'next/navigation';
 import type { TaskReference } from '@/lib/task-references';
 import { TaskReferenceItem } from './task-reference-item';
 import { useAuth } from '@/lib/auth-context';
-import { taskDescriptionHtml } from '@deft/shared/rich-text';
-import { htmlToText, stripHtml } from '@/lib/strip-html';
+import { taskDescriptionHtml, taskDescriptionText } from '@deft/shared/rich-text';
+import { stripHtml } from '@/lib/strip-html';
+import { taskEventIds, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { api, isSameWebSession } from '@/lib/api';
-import { hasUnsavedDescription, saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
-import {
-  combineDescriptions, DescriptionRefused, dropDescriptionDraft, keepDescriptionDraft, keptDescriptionDraft, sameDescription, saveTaskDescription, settleDescriptionDraft,
-  type DescriptionSaveResult, type SavedDescription,
-} from '@/lib/task-description-save';
+import { saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
+import { useTaskDescription } from '@/lib/use-task-description';
 import { chatDraftKey } from '@/lib/chat-drafts';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { getSocket } from '@/lib/socket';
@@ -312,7 +310,7 @@ const LARGE_FILE_BYTES = 10 * 1024 * 1024;
 
 const TASK_SECTION_PANEL_ID = 'task-section';
 /** Said when the panel closes on words that could not be saved. */
-const descriptionWaits = (key: string) => `Your description for ${key} is not saved yet. Open the task again to finish it.`;
+
 const SECTION_TITLE = 'flex min-w-0 items-center gap-1.5 text-[13px] font-semibold leading-5 text-[var(--on-surface)]';
 const QUIET = 'text-[13px] leading-5 text-[var(--outline)]';
 /** A field's value: plain text until it is pointed at, so the fields read as a list of facts. */
@@ -621,10 +619,7 @@ function CustomFieldRow({
  */
 function htmlToLines(html: string | null): string[] {
   if (!html) return [];
-  const decoded = htmlToText(taskDescriptionHtml(html), {
-    blockSeparator: '\n',
-    inlineSeparator: '',
-  });
+  const decoded = taskDescriptionText(html);
   return decoded.split('\n').map((line) => line.trim()).filter((line) => line.length > 0);
 }
 
@@ -713,7 +708,7 @@ function showNewerText(editor: Editor, html: string) {
     .setMeta('preventUpdate', true).setMeta('addToHistory', false));
 }
 
-function DescriptionEditor({ value, onChange, onBlur }: { value: string; onChange: (html: string) => void; onBlur: () => void }) {
+function DescriptionEditor({ value, readOnly, onChange, onBlur }: { value: string; readOnly: boolean; onChange: (html: string) => void; onBlur: () => void }) {
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [
@@ -729,12 +724,15 @@ function DescriptionEditor({ value, onChange, onBlur }: { value: string; onChang
       CodeBlock,
     ],
     content: value || '',
+    editable: !readOnly,
     onUpdate: ({ editor }) => onChange(editor.getHTML()),
     onBlur,
     editorProps: {
       attributes: { class: 'deft-editor', 'aria-label': 'Task description', 'aria-multiline': 'true' },
     },
   });
+
+  useEffect(() => { editor?.setEditable(!readOnly, false); }, [editor, readOnly]);
 
   useEffect(() => {
     if (!editor || value === editor.getHTML()) return;
@@ -915,7 +913,6 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   const [loading, setLoading] = useState(true);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleValue, setTitleValue] = useState('');
-  const [descValue, setDescValue] = useState('');
   // Task 6.1 — tabbed navigation. Description is the default surface; the
   // other tabs host sections that used to stack in the flat layout. Top of
   // modal (title + status + priority + assignee + due date) stays visible
@@ -1086,30 +1083,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   const startDateInputRef = useRef<HTMLInputElement>(null);
   const subtaskCreateIntentRef = useRef<{ projectId: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
   const titleDebounce = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const descriptionDebounce = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const descriptionQueue = useRef<Promise<void>>(Promise.resolve());
-  /** What the server held when this screen last heard: the version that typed text is based on. */
-  const savedDescriptions = useRef(new Map<string, SavedDescription>());
-  const rememberSavedDescription = useCallback((id: string, { description, updated_at }: SavedDescription) => {
-    const saved = savedDescriptions.current;
-    saved.delete(id); saved.set(id, { description, updated_at });
-    if (saved.size > 20) saved.delete(saved.keys().next().value!);
-  }, []);
-  /** Another version, saved while this person was writing. Nothing more is sent until they choose. */
-  const [otherDescription, setOtherDescription] = useState<(SavedDescription & { taskId: string }) | null>(null);
-  const otherDescriptionRef = useRef(otherDescription);
-  const offerOtherDescription = (other: typeof otherDescription) => { otherDescriptionRef.current = other; setOtherDescription(other); };
-  /** The task's key as last shown, for what is said about it after it closed. */
-  const taskKey = useRef('');
-  if (task?.id === taskId) taskKey.current = `${task.project_prefix || projectPrefix}-${task.number}`;
   const descriptionDraftKey = chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, `task-description:${taskId}`);
-  /** Saves on their way, and whether the task was read meanwhile: such a read cannot tell this person's words from another's. */
-  const descriptionSaves = useRef({ count: 0, readAgain: false });
-  const pendingDescriptionSave = useRef<(() => Promise<void>) | null>(null);
-  const descriptionRevision = useRef(0);
-  const descriptionDirty = useRef(false);
   const activeTaskId = useRef(taskId);
-  const descriptionTaskId = activeTaskId;
+  useEffect(() => { activeTaskId.current = taskId; }, [taskId]);
 
   // Task 6.5 — files on their way. Each belongs to the task it was chosen on, whatever task is open when it arrives.
   const toastRef = useRef(toast);
@@ -1134,126 +1110,6 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   useEffect(() => () => uploads.stopAll(), [uploads]);
   const [saveNotice, setSaveNotice] = useState('');
   const [subtaskSaving, setSubtaskSaving] = useState<string | null>(null);
-  useEffect(() => {
-    activeTaskId.current = taskId; descriptionDirty.current = false; ++descriptionRevision.current;
-    setSaveNotice('');
-    return () => {
-      clearTimeout(descriptionDebounce.current);
-      const save = pendingDescriptionSave.current; pendingDescriptionSave.current = null;
-      // A save that is still to answer says it itself.
-      if (save) void save().catch(() => {});
-      else if (descriptionDirty.current && !descriptionSaves.current.count && !access.current.refused) toastRef.current({ message: descriptionWaits(taskKey.current) });
-      offerOtherDescription(null);
-    };
-  }, [taskId]);
-  const saveDescription = (html: string) => {
-    const targetId = taskId;
-    const draftKey = descriptionDraftKey;
-    const key = taskKey.current;
-    const revision = descriptionRevision.current;
-    /** Whether this task is still on the screen. */
-    const shown = () => activeTaskId.current === targetId && panelOpen.current;
-    const operation = descriptionQueue.current.then(async () => {
-      if (otherDescriptionRef.current?.taskId === targetId) return;
-      if (activeTaskId.current === targetId) setSaveNotice('Saving description…');
-      const base = savedDescriptions.current.get(targetId);
-      let saved: DescriptionSaveResult | null = null;
-      if (!base || !sameDescription(base.description, html)) {
-        descriptionSaves.current.count += 1;
-        try { saved = await saveTaskDescription((body) => api.patch(`/api/tasks/${targetId}`, body), base, html); } finally { descriptionSaves.current.count -= 1; }
-      }
-      if (saved?.kind === 'changed') {
-        if (!shown()) return toastRef.current({ message: descriptionWaits(key) });
-        setSaveNotice('');
-        return offerOtherDescription({ ...saved.other, taskId: targetId });
-      }
-      settleDescriptionDraft(draftKey, html, saved?.task ?? base);
-      if (saved) rememberSavedDescription(targetId, saved.task);
-      if (activeTaskId.current === targetId) {
-        if (descriptionRevision.current === revision) { descriptionDirty.current = false; setSaveNotice('Description saved'); }
-        if (!saved || !stillOpen()) return;
-        const result = saved.task;
-        setTask(previous => previous?.id === targetId ? { ...previous, ...result } : previous);
-        if (task?.id === targetId) onUpdated({ ...task, ...result });
-      }
-    });
-    descriptionQueue.current = operation.catch(() => {});
-    return operation.catch(error => {
-      if (activeTaskId.current === targetId && descriptionRevision.current === revision) {
-        setSaveNotice(error instanceof DescriptionRefused ? error.message : 'Description not saved. Try again before leaving.');
-      }
-      if (!shown()) toastRef.current({ message: descriptionWaits(key), tone: 'error' });
-      throw error;
-    }).finally(() => {
-      if (descriptionSaves.current.count || !descriptionSaves.current.readAgain) return;
-      descriptionSaves.current.readAgain = false;
-      if (shown()) void loadTaskRef.current(true);
-    });
-  };
-  /** The description in a read of the task: shown to a reader, and offered beside the words of someone who is writing. */
-  const receiveDescription = useRef<(saved: SavedDescription, revision: number) => void>(() => {});
-  receiveDescription.current = (saved, revision) => {
-    const known = savedDescriptions.current.get(taskId);
-    // A read that began before the last save, and answers after it.
-    if (known && Date.parse(saved.updated_at) < Date.parse(known.updated_at)) return;
-    if (!descriptionDirty.current) {
-      if (descriptionRevision.current !== revision) return;
-      rememberSavedDescription(taskId, saved);
-      const draft = keptDescriptionDraft(descriptionDraftKey);
-      if (!draft || sameDescription(draft.html, saved.description)) {
-        if (draft) dropDescriptionDraft(descriptionDraftKey);
-        setDescValue(taskDescriptionHtml(saved.description));
-        return;
-      }
-      // Words from before the panel closed that did not reach the server.
-      descriptionDirty.current = true; ++descriptionRevision.current;
-      setDescValue(draft.html);
-      if (sameDescription(draft.base.description, saved.description)) return void saveDescription(draft.html).catch(() => {});
-      rememberSavedDescription(taskId, draft.base);
-      return offerOtherDescription({ ...saved, taskId });
-    }
-    if (descriptionSaves.current.count) { descriptionSaves.current.readAgain = true; return; }
-    if (otherDescriptionRef.current) return offerOtherDescription({ ...saved, taskId });
-    if (sameDescription(known?.description, saved.description)) return rememberSavedDescription(taskId, saved);
-    clearTimeout(descriptionDebounce.current); pendingDescriptionSave.current = null;
-    setSaveNotice('');
-    offerOtherDescription({ ...saved, taskId });
-  };
-  const chooseDescription = (choice: 'mine' | 'other' | 'both') => {
-    const other = otherDescriptionRef.current;
-    if (!other) return;
-    const base = savedDescriptions.current.get(taskId)?.description ?? '';
-    rememberSavedDescription(taskId, other);
-    offerOtherDescription(null);
-    ++descriptionRevision.current;
-    if (choice === 'other') {
-      descriptionDirty.current = false;
-      dropDescriptionDraft(descriptionDraftKey);
-      setDescValue(taskDescriptionHtml(other.description));
-      return;
-    }
-    const text = choice === 'both' ? combineDescriptions(taskDescriptionHtml(base), descValue, taskDescriptionHtml(other.description)) : descValue;
-    descriptionDirty.current = true;
-    keepDescriptionDraft(descriptionDraftKey, text, other);
-    setDescValue(text);
-    void saveDescription(text).catch(() => {});
-  };
-  const flushDescription = async () => {
-    clearTimeout(descriptionDebounce.current);
-    if (!descriptionDirty.current || otherDescriptionRef.current) return;
-    const save = pendingDescriptionSave.current;
-    pendingDescriptionSave.current = null;
-    try { await (save ? save() : saveDescription(descValue)); } catch { /* The save notice retains the explicit retry. */ }
-  };
-  useEffect(() => {
-    const warn = (event: BeforeUnloadEvent) => {
-      if (hasUnsavedDescription(pendingDescriptionSave.current ? '' : undefined, descriptionDirty.current)) {
-        event.preventDefault(); event.returnValue = '';
-      }
-    };
-    window.addEventListener('beforeunload', warn);
-    return () => { window.removeEventListener('beforeunload', warn); };
-  }, []);
   const depSearchDebounce = useRef<ReturnType<typeof setTimeout>>(undefined);
   const loadTaskRef = useRef<(background?: boolean) => Promise<void>>(async () => {});
 
@@ -1267,10 +1123,11 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   }, [taskId]);
   // A task on the screen that this person may no longer see closes and says so. With a comment or a description half
   // written the panel stays, without the task, so the words are not lost.
-  const leaveIfGone = useRef<(res: Response) => void>(() => {});
+  const leaveIfGone = useRef<(res: Pick<Response, 'status'>) => void>(() => {});
   leaveIfGone.current = (res) => {
     if ((res.status !== 403 && res.status !== 404) || !panelOpen.current) return;
     access.current.refused = true;
+    keepForCopy();
     setRefused(true);
     setLoading(false);
     if (task?.id !== taskId) return;
@@ -1279,9 +1136,19 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
     toast({ message: `${task.project_prefix || projectPrefix}-${task.number} is no longer available.` });
     onClose();
   };
-  const unsavedDescription = () => (descriptionDirty.current && htmlToText(descValue).trim() ? descValue : '');
   /** Whether the task is still open as it is drawn now: not refused since, not opened again, no other one in its place. */
   const stillOpen = startRead();
+  const { writing, descValue, editDescription, flushDescription, otherDescription, chooseDescription,
+    receiveDescription, unsavedDescription, keepForCopy } = useTaskDescription({
+    taskId, descriptionDraftKey, sessionCacheScope, setSaveNotice,
+    onGone: (response) => leaveIfGone.current(response),
+    reload: () => void loadTaskRef.current(true),
+    onSaved: (result) => {
+      if (!stillOpen()) return;
+      setTask(previous => previous?.id === taskId ? { ...previous, ...result } : previous);
+      if (task?.id === taskId) onUpdated({ ...task, ...result });
+    },
+  });
   /** What a change answered. Too late, it neither brings back a task that has gone nor undoes a newer read. */
   const applyChange = (changed: Task) => {
     if (!stillOpen()) return;
@@ -1299,7 +1166,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
     if (access.current.refused) return;
     const counts = startRead();
     if (!background) setLoading(true);
-    const revision = descriptionRevision.current;
+    const revision = writing.revision;
     const res = await api.get(`/api/tasks/${taskId}`);
     if (!counts()) return;
     leaveIfGone.current(res);
@@ -1310,6 +1177,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
       setTask(normalized);
       // A read in the background leaves a title that is being typed alone.
       if (!background || !titleRef.current) setTitleValue(normalized.title);
+      writing.key = `${normalized.project_prefix || projectPrefix}-${normalized.number}`;
       receiveDescription.current(normalized, revision);
       setSubtasks(data.subtasks || []);
       setParentTask(data.parent_task || null);
@@ -1317,7 +1185,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
       setAgentOutcome(data.agent_outcome || null);
     }
     setLoading(false);
-  }, [taskId, startRead]);
+  }, [taskId, startRead, writing, projectPrefix]);
   loadTaskRef.current = loadTask;
 
   // The task whose read has ended, well or not: with no task to show by then, the panel says so and offers Retry.
@@ -1386,9 +1254,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
       // Refetch for canonical shape (includes joined fields like assignee_name, labels, subtasks)
       void loadTask(true);
     };
-    const onDeleted = (payload: { id: string }) => {
-      if (payload.id !== taskId) return;
-      onClose();
+    const onDeleted = (payload: TaskEventPayload) => {
+      if (taskEventIds(payload).includes(taskId)) leaveIfGone.current({ status: 404 });
     };
 
     // Task 3.10 — live agent progress. The server emits to `org:${orgId}`,
@@ -1548,7 +1415,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
         projectDeleted = await deletedProjectText(res);
         return res;
       });
-      if (descriptionTaskId.current !== taskId) return;
+      if (activeTaskId.current !== taskId) return;
       setSubtasks((prev) => prev.map((s) => s.id === subtask.id ? { ...s, status } : s));
       setSaveNotice('Subtask status saved');
     } catch (error) {
@@ -1758,7 +1625,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
               <div className="flex-shrink-0 px-5 pb-5">
                 <p className="deft-label mb-1.5">Your description, not saved</p>
                 <div role="group" aria-label="Your description, not saved" tabIndex={0} className={`${EDITOR_BOX} deft-editor select-text px-3 py-2 text-[14px]`}>
-                  <NativeMentionContent html={descValue} />
+                  <NativeMentionContent html={unsavedDescription()} />
                 </div>
               </div>
             )}
@@ -2327,7 +2194,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                 <p role="alert"><strong className="font-semibold">This description changed while you were writing.</strong> Your text is below and is not saved yet.</p>
                 <p className="deft-label mb-1 mt-2">The other version</p>
                 <div role="group" aria-label="The other version" tabIndex={0} className="deft-editor max-h-40 select-text overflow-y-auto rounded-[var(--radius-sm)] border border-[var(--ghost-border)] bg-[var(--surface-container)] px-3 py-2 text-[14px]">
-                  {htmlToText(taskDescriptionHtml(otherDescription.description)).trim() ? <NativeMentionContent html={taskDescriptionHtml(otherDescription.description)} /> : <p className="text-[var(--outline)]">Empty</p>}
+                  {taskDescriptionText(otherDescription.description).trim() ? <NativeMentionContent html={taskDescriptionHtml(otherDescription.description)} /> : <p className="text-[var(--outline)]">Empty</p>}
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <button type="button" onClick={() => chooseDescription('both')} className="deft-btn deft-btn-primary deft-btn-sm">Keep both</button>
@@ -2339,22 +2206,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
             <DescriptionEditor
               key={taskId}
               value={descValue}
+              readOnly={Boolean(writing.refusal)}
               onBlur={flushDescription}
-              onChange={(html) => {
-                descriptionDirty.current = true; ++descriptionRevision.current;
-                setDescValue(html);
-                keepDescriptionDraft(descriptionDraftKey, html, savedDescriptions.current.get(taskId));
-                if (otherDescriptionRef.current) return;
-                // Auto-save after editing
-                setSaveNotice('Description not yet saved');
-                clearTimeout(descriptionDebounce.current);
-                const save = () => saveDescription(html);
-                pendingDescriptionSave.current = save;
-                descriptionDebounce.current = setTimeout(() => {
-                  if (pendingDescriptionSave.current === save) pendingDescriptionSave.current = null;
-                  void save().catch(() => {});
-                }, 800);
-              }}
+              onChange={editDescription}
             />
             {mentionsEnabled && (
               <p className="mt-2 text-[12px] leading-4 text-[var(--on-surface-variant)]">
