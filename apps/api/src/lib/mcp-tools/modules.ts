@@ -195,12 +195,12 @@ export async function projectModuleMcpReadResult(
   return output;
 }
 
-export async function executeModuleMcpOperationForActor(operation: ModuleOperationName, actor: ModuleActor, input: unknown): Promise<ToolResult> {
+export async function executeModuleMcpOperationForActor(operation: ModuleOperationName, actor: ModuleActor, input: unknown, room?: ToolContext['room']): Promise<ToolResult> {
   if (!isModuleReadOperation(operation)) return textResult(await executeModuleOperationForActor(operation, actor, input));
   return projectModuleMcpReadResult(
     operation,
     actor,
-    await executeModuleReadOperation(actor, operation, input),
+    await executeModuleReadOperation(actor, operation, input, room?.audience),
   );
 }
 
@@ -978,7 +978,7 @@ async function employeeModuleOperation(
       return textResult(MODULE_OPERATION_RESULT_SCHEMAS.module_record_bulk_create.parse(execution.result));
     }
     if (MODULE_OPERATION_DEFINITIONS[operation].mode === 'read') {
-      return await executeModuleMcpOperationForActor(operation, actor, input);
+      return await executeModuleMcpOperationForActor(operation, actor, input, ctx.room);
     }
     if (!shouldAutoExecute(operation, ctx.trust_level, input)) {
       return await queueModuleMutation(operation, input, ctx, cited.messageId);

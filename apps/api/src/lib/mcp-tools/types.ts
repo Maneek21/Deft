@@ -34,6 +34,9 @@ export type ToolContext = {
 };
 
 export type RoomReads = Readonly<{
+  /** The verified request, when unambiguous. Never taken directly from a header. */
+  request?: { id: string; space_id: string | null; message_id: string | null; task_id: string | null; document_id: string | null; actor_user_id: string | null };
+  requesterIds?: string[];
   /** Every read is held to these readers. */
   audience: DeftyAudience;
   /**

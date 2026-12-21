@@ -322,11 +322,68 @@ for (const over of ['rpc', 'legacy'] as const) {
   });
 }
 
-test('a request that is over no longer holds the agent', options, async () => {
+test('private app tools honor a verified request header on both entry points', options, async () => {
   await fresh();
-  await request({ room: guestRoom, state: 'expired' });
-  await assertReads('lease over', true);
+  const owner = await request({ room: ownerDm });
+  const guest = await request({ room: guestRoom });
+  const { ROOM_LOOKUP_REFUSAL } = await import('../src/lib/mcp-tools/room-reads.js');
+  for (const over of ['rpc', 'legacy'] as const) {
+    const read = async (id: string) => (await call('app_private_resource_read', {}, over, { 'X-Deft-Channel-Event': id })).text;
+    assert.equal(await read(guest), ROOM_LOOKUP_REFUSAL);
+    assert.equal(await read(randomUUID()), ROOM_LOOKUP_REFUSAL);
+    assert.notEqual(await read(owner), ROOM_LOOKUP_REFUSAL, 'the normal private tool checks run for the owner');
+  }
 });
+
+test('a fetched request still counts for one hour after its lease ends', options, async () => {
+  await fresh();
+  const event = await request({ room: guestRoom, state: 'expired' });
+  assert.equal((await call('team_list')).isError, true, 'still held after one minute');
+  await db.execute(sql`UPDATE agent_channel_events SET lease_expires_at = now() - interval '61 minutes' WHERE id = ${event}`);
+  assert.equal((await call('team_list')).isError, false);
+});
+
+test('an unanswered accepted request closes after six hours', options, async () => {
+  await fresh();
+  const event = await request({ room: guestRoom, state: 'accepted' });
+  await db.execute(sql`UPDATE agent_channel_events SET acked_at = now() - interval '6 hours' WHERE id = ${event}`);
+  assert.equal((await call('team_list')).isError, false);
+  const { rows } = await db.execute(sql`SELECT status, completed_at FROM agent_channel_events WHERE id = ${event}`);
+  assert.equal(rows[0]?.status, 'cancelled');
+  assert.ok(rows[0]?.completed_at);
+});
+
+test('a document comment answers to everyone who can open the document', options, async () => {
+  await fresh();
+  const event = await request({ kind: 'document.commented', payload: { document_id: record.visible.document } });
+  await db.execute(sql`UPDATE agent_channel_events SET source_kind = 'document_comment', source_id = ${randomUUID()} WHERE id = ${event}`);
+  assert.equal((await call('team_list')).isError, true, 'the guest can read the document');
+  await db.execute(sql`DELETE FROM drive_members WHERE drive_id = ${record.visible.drive} AND principal_id = ${gail}`);
+  try {
+    assert.equal((await call('team_list')).isError, false);
+    assert.equal((await call('team_workload')).isError, true, 'Sam can still read the document');
+  } finally {
+    await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
+      VALUES (${randomUUID()}, ${orgId}, ${record.visible.drive}, 'user', ${gail}, 'view')`);
+  }
+});
+
+for (const tool of ['fetch_unread', 'poll_pending_work']) {
+  test(`${tool} holds both claimed work and skipped counts to the named request`, options, async () => {
+    await fresh();
+    const header = { 'X-Deft-Channel-Event': await request({ room: guestRoom }) };
+    const other = await request({ room: membersRoom });
+    const action = randomUUID();
+    await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, message_id, channel_event_id, action, params, approval_tier, approval_status)
+      SELECT ${action}, org_id, ${agent}, agent_employee_id, source_id, id, 'chat_mention', '{}', 'auto', 'pending' FROM agent_channel_events WHERE id = ${other}`);
+    const get = async () => JSON.parse((await call(tool, {}, 'rpc', header)).text);
+    const before = await get();
+    await db.execute(sql`UPDATE agent_channel_events SET claim_owner = ${`mcp-manual:${employeeId}`} WHERE id = ${other}`);
+    const after = await get();
+    assert.ok(!JSON.stringify(after).includes(action), 'only the named request and readable work');
+    assert.equal(before.skipped_active_leases, after.skipped_active_leases, 'no count of other rooms');
+  });
+}
 
 test('checking for work: check-ins and work everyone in the room can see come at once, the rest once the request is done', options, async () => {
   const queue = async (action: string, room: string | null, params: object = {}) => {

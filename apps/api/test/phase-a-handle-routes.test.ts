@@ -309,6 +309,7 @@ mock.module(new URL('../src/lib/defty-audience.ts', import.meta.url).href, {
     personVisibleToAudienceSql: () => undefined,
     fullWorkspaceViewForAudienceSql: () => undefined,
     taskAudience: async () => null,
+    documentCommentAudience: async () => null,
     NOT_ONE_ROOM: '*',
     roomReadableByAudience: async () => true,
     roomReadableByAudienceSql: () => undefined,

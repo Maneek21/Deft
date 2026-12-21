@@ -34,6 +34,7 @@ import {
 import { assertNotGuestLookup } from './module-access-policy.js';
 import { ModuleError } from './module-errors.js';
 import { dueDaySql, overdueSql } from './task-dates.js';
+import { taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { canonicalDeftyEmployeeCondition } from './defty-identity.js';
 import { loadEmployeeProjectAccess } from './mcp-tools/employee-project-access.js';
@@ -372,6 +373,7 @@ export async function listModuleRecordTaskLinks(
   slug: string,
   recordId: string,
   page?: ModuleTaskLinkPageInput,
+  audience?: DeftyAudience,
 ): Promise<ModuleRecordTaskLink[]> {
   if (actor.kind === 'human' && actor.source === 'mcp' && !actor.scopes.includes('read:tasks')) {
     throw new ModuleError('Missing MCP scope: read:tasks', 'MODULE_ACCESS_DENIED', 403);
@@ -424,6 +426,7 @@ export async function listModuleRecordTaskLinks(
       eq(crossReferences.source_type, MODULE_RECORD_SOURCE_TYPE),
       eq(crossReferences.source_id, resourceId),
       visibleTaskCondition(userId),
+      taskVisibleToAudienceSql(audience),
       employeeAccess?.resolved && !employeeAccess.unrestricted
         ? inArray(projects.id, employeeAccess.projectIds) : undefined,
     ))

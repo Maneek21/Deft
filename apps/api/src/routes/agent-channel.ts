@@ -12,6 +12,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from '../lib/db.js';
+import { closeExpiredRequests } from '../lib/agent-work-lease.js';
 import { logId } from '../lib/log-metadata.js';
 import { employeeNotPostingOnlyCondition } from '../lib/agent-posting-only.js';
 import {
@@ -727,6 +728,9 @@ agentChannelRoutes.post('/accept', async (c) => {
   const event = await getEventForPrincipal(parsed.data.event_id, principal, c);
   if (!event) return errorResponse(c, 404, 'NOT_FOUND', 'Channel event not found');
   if (event.status === 'acknowledged' && event.acked_at && !event.claim_token) {
+    if (await closeExpiredRequests(principal.org_id, principal.employee_id, event.id)) {
+      return errorResponse(c, 409, 'REQUEST_CLOSED', 'This request closed after six hours without a reply.');
+    }
     await updateAgentChannelCursor({ principal, lastAckedEventId: event.id });
     return c.json({
       ok: true,
@@ -994,6 +998,9 @@ agentChannelRoutes.post('/reply', async (c) => {
   if (autonomousReply) {
     if (!(await hasAutonomousPlatformConnection(principal))) {
       return errorResponse(c, 409, 'AUTONOMOUS_CHANNEL_REQUIRED', 'Connect with autonomous_platform_adapter_v1 before posting autonomous replies');
+    }
+    if (event.status === 'acknowledged' && await closeExpiredRequests(principal.org_id, principal.employee_id, event.id)) {
+      return errorResponse(c, 409, 'REQUEST_CLOSED', 'This request closed after six hours without a reply.');
     }
     if (!event.acked_at || !['acknowledged', 'completed'].includes(event.status)) {
       return errorResponse(c, 409, 'DELIVERY_NOT_ACCEPTED', 'Autonomous replies require an accepted transport delivery');

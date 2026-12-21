@@ -19,6 +19,12 @@ test('a lookup that can\'t be held is refused while others read', () => {
   assert.deepEqual(answers('task_query'), [true, true, true]);
   assert.deepEqual(answers('ping_alive'), [true, true, true]);
   assert.deepEqual(answers('module_record_get'), [true, true, false]);
+  for (const tool of ['capability_list', 'capability_get', 'module_record_task_links']) {
+    assert.deepEqual(answers(tool), [true, true, false], tool);
+  }
+  for (const tool of ['app_action_batch_propose', 'app_action_batch_get', 'app_action_batch_cancel', 'app_binding_invoke', 'app_run_get']) {
+    assert.deepEqual(answers(tool), [true, false, false], tool);
+  }
   assert.deepEqual(answers('team_workload'), [true, false, false]);
   assert.deepEqual(answers('a_tool_added_later'), [true, false, false], 'one without a place is refused');
   assert.equal(roomLookupRefusal('team_workload', undefined), null, 'outside any request nothing is refused');

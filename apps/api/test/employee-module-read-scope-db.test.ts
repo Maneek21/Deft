@@ -43,7 +43,7 @@ async function withClient<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> 
 
 async function cleanup(): Promise<void> {
   await withClient(async (client) => {
-    for (const table of ['attention_items', 'action_receipts', 'module_mutation_receipts', 'agent_actions', 'agent_mcp_call_audit',
+    for (const table of ['cross_references', 'tasks', 'projects', 'attention_items', 'action_receipts', 'module_mutation_receipts', 'agent_actions', 'agent_mcp_call_audit',
       'mcp_tokens', 'module_records', 'module_versions', 'module_installations', 'audit_log', 'agent_employees', 'org_members']) {
       await client.query(`DELETE FROM ${table} WHERE org_id = $1`, [ORG_ID]);
     }
@@ -202,4 +202,28 @@ test('a key from before token rows, and an in-process call, read Apps as before'
   } finally {
     await withClient((client) => client.query('UPDATE agent_employees SET mcp_token_hash = $1 WHERE id = $2', [previous, EMPLOYEE_ID]));
   }
+});
+
+test('a linked task must be visible to all readers before pagination and citations', async () => {
+  const allowedProject = randomUUID();
+  const resource_id = `module_record:${recordId}`;
+  await withClient(async client => {
+    for (const [prefix, project] of [['HID', randomUUID()], ['VIS', allowedProject]] as const) {
+      const task = randomUUID();
+      await client.query(`INSERT INTO projects (id, org_id, name, prefix) VALUES ($1, $2, $3, $3)`, [project, ORG_ID, prefix]);
+      await client.query(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by) VALUES ($1, $2, $3, 1, $4, $5)`,
+        [task, ORG_ID, project, `linked-${prefix}`, OWNER_ID]);
+      await client.query(`INSERT INTO cross_references (id, org_id, source_type, source_id, target_type, target_id, created_by)
+        VALUES ($1, $2, 'module_record', $3, 'task', $4, $5)`, [`${prefix}-${suffix}`, ORG_ID, resource_id, task, OWNER_ID]);
+    }
+  });
+  const ctx = employeeContext(['read:modules', 'read:tasks'], issued.tokenId);
+  const read = () => MODULE_MCP_READ_TOOLS.module_record_task_links!({ resource_id, limit: 1 }, ctx);
+  assert.match(text(await read()), /linked-HID/);
+  ctx.room = { lookups: 'members', audience: { orgId: ORG_ID, conversationId: 'room', askerId: EMPLOYEE_USER_ID,
+    readerIds: [EMPLOYEE_USER_ID, OWNER_ID], narrowReaderIds: [], shared: true, agentProjectScopes: [[allowedProject]] } };
+  const result = await read();
+  assert.match(text(result), /linked-VIS/);
+  assert.doesNotMatch(text(result), /linked-HID/);
+  assert.equal(JSON.parse(result.content[0]!.text).next_offset, null);
 });

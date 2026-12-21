@@ -964,7 +964,7 @@ mcpServerV1Routes.post('/', async (c) => {
       const args = (params.arguments ?? {}) as Record<string, unknown>;
       const canonicalToolName = TOOL_ALIASES[toolName] ?? toolName;
       if (isPrivateMcpTool(canonicalToolName)) {
-        return dispatchPrivateMcpTool(principal, canonicalToolName, args, c.req.raw.signal);
+        return dispatchPrivateMcpTool(principal, canonicalToolName, args, c.req.raw.signal, c.req.header(REQUEST_HEADER));
       }
       if (principal.kind === 'human' || principal.kind === 'oauth') {
         if (principal.kind === 'oauth' && !humanToolHasRequiredScope(principal.scopes, canonicalToolName)) {
@@ -1214,7 +1214,7 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
 
   const privateToolName = TOOL_ALIASES[toolName] ?? toolName;
   if (isPrivateMcpTool(privateToolName)) {
-    return c.json(await dispatchPrivateMcpTool(principal, privateToolName, args, c.req.raw.signal));
+    return c.json(await dispatchPrivateMcpTool(principal, privateToolName, args, c.req.raw.signal, c.req.header(REQUEST_HEADER)));
   }
 
   if (principal.kind === 'human' || principal.kind === 'oauth') {
