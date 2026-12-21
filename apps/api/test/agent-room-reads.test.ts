@@ -1,8 +1,9 @@
 /** Every read tool has a place in the room rule (lib/mcp-tools/room-reads.ts). */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { READ_ONLY_TOOLS } from '../src/lib/mcp-tools/index.js';
-import { READ_TOOL_PLACES, ROOM_LOOKUP_REFUSAL, roomLookupRefusal } from '../src/lib/mcp-tools/room-reads.js';
+import { READ_TOOL_PLACES, REQUEST_HEADER, ROOM_LOOKUP_REFUSAL, roomLookupRefusal } from '../src/lib/mcp-tools/room-reads.js';
 import type { RoomReads } from '../src/lib/mcp-tools/types.js';
 
 const room = (lookups: RoomReads['lookups']): RoomReads => ({
@@ -22,4 +23,9 @@ test('a lookup that can\'t be held is refused while others read', () => {
   assert.deepEqual(answers('a_tool_added_later'), [true, false, false], 'one without a place is refused');
   assert.equal(roomLookupRefusal('team_workload', undefined), null, 'outside any request nothing is refused');
   assert.match(ROOM_LOOKUP_REFUSAL, /^[^.]*direct message instead\.$/, 'one plain sentence');
+});
+
+test('the header the bridge sends is the one the server reads', () => {
+  const bridge = readFileSync(new URL('../../../packages/agent-bridge/src/runners.ts', import.meta.url), 'utf8');
+  assert.ok(bridge.includes("'X-Deft-Channel-Event'") && REQUEST_HEADER === 'x-deft-channel-event');
 });
