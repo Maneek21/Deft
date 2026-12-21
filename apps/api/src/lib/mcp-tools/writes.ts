@@ -1392,6 +1392,8 @@ export type SendMessageArgs = {
  */
 export const SEND_MESSAGE_SINGLE_TARGET_ERROR =
   'send_message: name only one place (space_id, thread_id, or user_id)';
+const SEND_MESSAGE_TARGET_SHAPE_ERROR =
+  'send_message: target must be an object like { space_id }, { thread_id }, or { user_id }';
 
 function nonEmptyTargetId(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
@@ -1400,9 +1402,6 @@ function nonEmptyTargetId(value: unknown): string | null {
 function parseSendMessageTarget(
   args: Record<string, unknown>,
 ): { target: SendMessageTarget } | { error: string } {
-  const rawTarget = args.target && typeof args.target === 'object' && !Array.isArray(args.target)
-    ? (args.target as Record<string, unknown>)
-    : null;
   const topLevel: SendMessageTarget[] = [];
   const topSpace = nonEmptyTargetId(args.space_id);
   const topThread = nonEmptyTargetId(args.thread_id);
@@ -1411,7 +1410,11 @@ function parseSendMessageTarget(
   if (topThread) topLevel.push({ thread_id: topThread });
   if (topUser) topLevel.push({ user_id: topUser });
 
-  if (rawTarget) {
+  if (args.target !== undefined) {
+    if (!args.target || typeof args.target !== 'object' || Array.isArray(args.target)) {
+      return { error: SEND_MESSAGE_TARGET_SHAPE_ERROR };
+    }
+    const rawTarget = args.target as Record<string, unknown>;
     const nested: SendMessageTarget[] = [];
     const spaceId = nonEmptyTargetId(rawTarget.space_id);
     const threadId = nonEmptyTargetId(rawTarget.thread_id);
@@ -1419,12 +1422,9 @@ function parseSendMessageTarget(
     if (spaceId) nested.push({ space_id: spaceId });
     if (threadId) nested.push({ thread_id: threadId });
     if (userId) nested.push({ user_id: userId });
-    if (nested.length > 1 || (nested.length >= 1 && topLevel.length > 0)) {
-      return { error: SEND_MESSAGE_SINGLE_TARGET_ERROR };
-    }
-    if (nested.length === 1) return { target: nested[0]! };
-    if (topLevel.length > 0) return { error: SEND_MESSAGE_SINGLE_TARGET_ERROR };
-    return { error: 'send_message: target must include space_id, thread_id, or user_id' };
+    if (!nested.length) return { error: SEND_MESSAGE_TARGET_SHAPE_ERROR };
+    if (nested.length > 1 || topLevel.length > 0) return { error: SEND_MESSAGE_SINGLE_TARGET_ERROR };
+    return { target: nested[0]! };
   }
 
   if (topLevel.length > 1) return { error: SEND_MESSAGE_SINGLE_TARGET_ERROR };

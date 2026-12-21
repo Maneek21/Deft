@@ -602,6 +602,20 @@ test('a work item cannot authorize a document edit outside the room', options, a
   assert.ok((await call('work_item_close', { work_item_id: workItem })).isError);
 });
 
+test('send_message explains the accepted target shapes for malformed destinations', options, async () => {
+  await fresh();
+  const expected = 'send_message: target must be an object like { space_id }, { thread_id }, or { user_id }';
+  for (const target of ['a room', null, [], {}]) {
+    for (const destination of [{ space_id: openRoom }, {}]) {
+      const reply = await call('send_message', { target, ...destination, content: 'Hello' });
+      assert.ok(reply.isError, 'an invalid target cannot fall back to a top-level destination');
+      assert.equal(reply.text, expected);
+    }
+  }
+  const flat = await call('send_message', { space_id: openRoom, content: 'Hello' });
+  assert.equal(flat.isError, false, flat.text);
+});
+
 test('a message can go to another room every reader knows or be sent from the owner DM', options, async () => {
   await fresh();
   await request({ room: guestRoom });
