@@ -1461,7 +1461,7 @@ export function SpaceChat({
     intent.acknowledgeSuccess(intentKey);
     const accessLine = agentAccessNotice(createdMessage);
     if (accessLine) sayFailed(accessLine);
-    sayAgentsNotInRoom(createdMessage, requestSpaceId, toast);
+    sayAgentsNotInRoom(createdMessage, requestSpaceId, toast, { text, members: orgMembers });
     if (activeSpaceIdRef.current !== requestSpaceId) return;
     const sentFileIds = new Set(pendingFilesToSend.map((file) => file.id));
     setPendingFiles((current) => current.filter((file) => !sentFileIds.has(file.id)));

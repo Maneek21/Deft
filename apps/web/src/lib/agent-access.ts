@@ -1,4 +1,5 @@
 import type { ToastInput } from '@/components/toast';
+import { findUnboundAiHandle, type MentionIdentity } from './mention-suggestions';
 
 /**
  * An agent this person may not use: whom to ask, in the words the server sends
@@ -30,14 +31,24 @@ export function agentsNotInRoom(answer: unknown): AgentNotInRoom[] {
 const ADD_AGENT_EVENT = 'deft-add-agent-to-room';
 
 /** Tells the sender about those agents; "Add to room" opens the room's own question about adding an agent. */
-export function sayAgentsNotInRoom(answer: unknown, spaceId: string, toast: (toast: ToastInput) => void): void {
-  for (const agent of agentsNotInRoom(answer)) {
+export function sayAgentsNotInRoom(answer: unknown, spaceId: string, toast: (toast: ToastInput) => void,
+  sent?: { text: string; members: readonly MentionIdentity[] }): void {
+  const absent = agentsNotInRoom(answer);
+  for (const agent of absent) {
     toast({
       message: agent.message, tone: 'error',
       ...(agent.can_add === true ? { action: { label: 'Add to room', run: async () => {
         window.dispatchEvent(new CustomEvent(ADD_AGENT_EVENT, { detail: { spaceId, userId: agent.user_id } }));
       } } } : {}),
     });
+  }
+  if (absent.length || agentAccessNotice(answer) || !sent?.members.length) return;
+  for (const [, name] of sent.text.toLowerCase().matchAll(/(?:^|\s)@([\w-]+)(?=$|\s|[,!?:;]|\.(?=$|\s))/g)) {
+    const handle = findUnboundAiHandle(name, sent.members);
+    if (handle && handle === name) {
+      toast({ message: `@${handle} isn't connected, so it won't reply.`, tone: 'error' });
+      break;
+    }
   }
 }
 

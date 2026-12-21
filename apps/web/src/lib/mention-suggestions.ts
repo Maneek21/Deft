@@ -1,10 +1,48 @@
 import type { Node as PmNode } from '@tiptap/pm/model';
+import type { NativeProjection } from './native-mentions';
 
 export type MentionSelection =
   | { type: 'person'; id: string; name: string }
   | { type: 'group'; id: string; name: string; handle: string };
 
 export type MentionGroup = { id: string; name: string; handle: string; member_count?: number };
+
+export const AI_APPS = { claude: 'Claude', chatgpt: 'ChatGPT', codex: 'Codex' } as const;
+export type AiHandle = keyof typeof AI_APPS;
+const AI_HANDLES = Object.keys(AI_APPS) as AiHandle[];
+
+export type MentionIdentity = {
+  name: string;
+  kind?: string;
+  role?: string;
+  agent_slug?: string | null;
+  handle_aliases?: string[] | null;
+  agent_handle_aliases?: string[] | null;
+};
+
+function normalizeHandleToken(raw: string | null | undefined): string {
+  return typeof raw === 'string' ? raw.trim().replace(/^@+/, '').toLowerCase() : '';
+}
+
+export function normalizedMemberAliases(member: MentionIdentity): string[] {
+  const aliases = member.handle_aliases ?? member.agent_handle_aliases;
+  return Array.isArray(aliases) ? aliases.map(normalizeHandleToken).filter(Boolean) : [];
+}
+
+/** Suggest setup after three letters. Only an agent with this exact name, slug or alias owns the handle. */
+export function findUnboundAiHandle(query: string, members: readonly MentionIdentity[], results: readonly NativeProjection[] = []): AiHandle | null {
+  const prefix = normalizeHandleToken(query);
+  if (prefix.length < 3) return null;
+  const handle = AI_HANDLES.find(name => name.startsWith(prefix));
+  if (!handle) return null;
+  // Native search has current display names. The member list also knows slugs and aliases.
+  if (results.some(item => item.group === 'Agents' && normalizeHandleToken(item.label) === handle)) return null;
+  const bound = members.some(member => member.kind === 'agent' && (
+    normalizeHandleToken(member.name) === handle || normalizeHandleToken(member.agent_slug) === handle
+    || normalizedMemberAliases(member).includes(handle)
+  ));
+  return bound ? null : handle;
+}
 
 /**
  * Text before the cursor for the @ and # popups. A hard break or a block

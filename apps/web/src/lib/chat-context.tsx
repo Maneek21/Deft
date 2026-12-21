@@ -42,6 +42,9 @@ type OrgMember = {
   name: string;
   email: string;
   kind?: 'human' | 'agent' | 'system';
+  role?: string;
+  agent_slug?: string | null;
+  agent_handle_aliases?: string[] | null;
   avatar_url: string | null;
   status_emoji?: string | null;
   status_text?: string | null;

@@ -663,7 +663,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   // Escape closes the thread; a menu, a dialog or a picture open above it closes first.
   useOverlayDismiss({ open: true, onClose: closeThread, refs: [panelRef], closeOnOutside: false, closeOnEscape: !lightboxSrc });
 
-  const handleRichSend = async (html: string, _text: string) => {
+  const handleRichSend = async (html: string, text: string) => {
     const requestMessageId = messageId;
     const pendingFilesToSend = [...pendingFiles];
     const body = {
@@ -683,7 +683,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     intent.acknowledgeSuccess(intentKey);
     const accessLine = agentAccessNotice(createdReply);
     if (accessLine) toast({ message: accessLine, tone: 'error' });
-    sayAgentsNotInRoom(createdReply, spaceId, toast);
+    sayAgentsNotInRoom(createdReply, spaceId, toast, { text, members: orgMembers });
     if (activeMessageIdRef.current !== requestMessageId) return;
     const sentFileIds = new Set(pendingFilesToSend.map((file) => file.id));
     setPendingFiles((current) => current.filter((file) => !sentFileIds.has(file.id)));

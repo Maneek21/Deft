@@ -3,8 +3,10 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createElement } from 'react';
+import { createElement, type ContextType } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { AuthContext } from '@/lib/auth-context';
+import { sayAgentsNotInRoom } from '@/lib/agent-access';
 import {
   MentionAutocomplete,
   buildMentionPickerModel,
@@ -107,7 +109,7 @@ test('connected agent employees with slug claude/chatgpt or handle_aliases match
   assert.doesNotMatch(chatgptHtml, /isn(?:&#x27;|')t connected as a workspace agent yet/);
 });
 
-test('a human named Claude matches in People and suppresses the unbound guidance card', () => {
+test('a human named Claude stays selectable alongside help for the missing agent', () => {
   const membersWithHumanClaude: MentionMember[] = [
     ...MEMBERS,
     { id: 'u-claude', name: 'Claude', avatar_url: null, kind: 'human' },
@@ -120,7 +122,7 @@ test('a human named Claude matches in People and suppresses the unbound guidance
   assert.equal(model.humans.length, 1);
   assert.equal(model.humans[0]!.id, 'u-claude');
   assert.equal(model.agents.length, 0);
-  assert.equal(model.unboundAiHandle, null);
+  assert.equal(model.unboundAiHandle, 'claude');
 
   const html = renderToStaticMarkup(createElement(MentionAutocomplete, {
     query: 'cla',
@@ -129,11 +131,18 @@ test('a human named Claude matches in People and suppresses the unbound guidance
     onClose() {},
   }));
   assert.match(html, />Claude</);
-  assert.doesNotMatch(html, /data-unbound-ai-guidance=/);
+  assert.match(html, /data-unbound-ai-guidance="claude"/);
 });
 
-test('unbound @claude and @chatgpt render the two honest CTAs (Personal MCP and Connected Agent) with zero workspace-route copy', () => {
-  for (const [query, handle] of [['cla', 'claude'], ['chat', 'chatgpt']] as const) {
+function pickerFor(role: string, query: string) {
+  const value = { user: { role } } as ContextType<typeof AuthContext>;
+  return renderToStaticMarkup(createElement(AuthContext.Provider, { value }, createElement(MentionAutocomplete, {
+    query, initialMembers: MEMBERS, onSelect() {}, onClose() {},
+  })));
+}
+
+test('owners and admins can choose a personal connection or connect a workspace agent', () => {
+  for (const [query, handle] of [['cla', 'claude'], ['chat', 'chatgpt'], ['@CODEX', 'codex']] as const) {
     const model = buildMentionPickerModel({
       query,
       members: MEMBERS,
@@ -141,18 +150,14 @@ test('unbound @claude and @chatgpt render the two honest CTAs (Personal MCP and 
     assert.equal(model.agents.length, 0);
     assert.equal(model.unboundAiHandle, handle);
 
-    const html = renderToStaticMarkup(createElement(MentionAutocomplete, {
-      query,
-      initialMembers: MEMBERS,
-      onSelect() {},
-      onClose() {},
-    }));
+    const html = pickerFor('owner', query);
     assert.match(html, new RegExp(`data-unbound-ai-guidance="${handle}"`));
     assert.match(html, new RegExp(`@${handle} isn(?:&#x27;|')t connected as a workspace agent yet\\.`));
     assert.match(html, /href="\/settings\/mcp-access"/);
-    assert.match(html, /Use Deft inside Claude \/ ChatGPT \(Personal MCP\)/);
+    assert.match(html, /Use Deft inside (Claude|ChatGPT|Codex)/);
     assert.match(html, /href="\/settings\/agent-employees\/create"/);
-    assert.match(html, /Put Claude \/ ChatGPT on call here \(Connected Agent\)/);
+    assert.match(html, /Connect a workspace agent/);
+    assert.match(pickerFor('admin', query), /href="\/settings\/agent-employees\/create"/);
     assert.doesNotMatch(html, /\/settings\/ai/);
     assert.doesNotMatch(html, /Workspace AI routes/i);
     assert.doesNotMatch(html, /workspace provider|API key|handle route/i);
@@ -164,6 +169,27 @@ test('unbound @claude and @chatgpt render the two honest CTAs (Personal MCP and 
     peopleOnly: true,
   });
   assert.equal(peopleOnlyModel.unboundAiHandle, null);
+});
+
+for (const role of ['member', 'guest']) {
+  test(`the old picker tells a ${role} whom to ask and offers only personal settings`, () => {
+    const html = pickerFor(role, 'chatgpt');
+    assert.doesNotMatch(html, /agent-employees\/create/);
+    assert.match(html, /Ask a workspace owner or admin/);
+    assert.match(html, /href="\/settings\/mcp-access"/);
+  });
+}
+
+test('a plain typed handle gets one sender notice, with no false notice for aliases, partial names or picked references', () => {
+  const members = [...MEMBERS, { kind: 'agent', name: 'Helper', agent_slug: 'codex', agent_handle_aliases: ['Claude'] }];
+  const notices: string[] = [];
+  const send = (text: string) => sayAgentsNotInRoom({}, 'room', toast => notices.push(toast.message), { text, members });
+  for (const text of ['@claude', '@CODEX', 'a@chatgpt.com', '@chatgpt-bot', '@chat', '<@user|ChatGPT>', '[[deft:person:chatgpt]]']) send(text);
+  assert.deepEqual(notices, []);
+  sayAgentsNotInRoom({ agent_access_notice: 'Ask Dana' }, 'room', toast => notices.push(toast.message), { text: '@chatgpt', members });
+  assert.deepEqual(notices, [], 'leave a server notice alone');
+  send('Hello @ChatGPT, are you there? @chatgpt');
+  assert.deepEqual(notices, ["@chatgpt isn't connected, so it won't reply."]);
 });
 
 test('Workspace AI routes and handle_routes are removed from mention-autocomplete.tsx and settings/ai/page.tsx', () => {
