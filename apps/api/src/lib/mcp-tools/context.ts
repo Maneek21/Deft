@@ -893,19 +893,19 @@ export async function platformContext(
 
     // ─── assemble JSON payload ───────────────────────────────────
     let teamSummaries: Array<Record<string, unknown>> = [];
-    try {
-      const access = await teamAccessForEmployee(ctx, projectAccess);
-      teamSummaries = (await listTeamSummaries(access, { limit: 20 })).map((team) => ({
-        id: team.id,
-        name: team.name,
-        handle: team.handle,
-        description: team.description,
-        type: team.type,
-        visibility: team.visibility,
-        lead_user_id: team.lead_user_id,
-        lead_name: team.lead_name,
-        // Counts include people and resources a guest may not see.
-        ...(guestReads ? {} : {
+    // Team discovery follows team_list, including when a guest can read the answer.
+    if (!guestReads) {
+      try {
+        const access = await teamAccessForEmployee(ctx, projectAccess);
+        teamSummaries = (await listTeamSummaries(access, { limit: 20 })).map((team) => ({
+          id: team.id,
+          name: team.name,
+          handle: team.handle,
+          description: team.description,
+          type: team.type,
+          visibility: team.visibility,
+          lead_user_id: team.lead_user_id,
+          lead_name: team.lead_name,
           default_space_id: team.default_space_id,
           member_count: team.member_count,
           agent_count: team.agent_count,
@@ -919,10 +919,10 @@ export async function platformContext(
               team_id: team.id,
             },
           },
-        }),
-      }));
-    } catch {
-      teamSummaries = [];
+        }));
+      } catch {
+        teamSummaries = [];
+      }
     }
 
     // A guest reads no app, not even its name (module-access-policy.ts).

@@ -85,12 +85,16 @@ const aside = `aside${run}`;
 /** Lookups that can't be held to a guest. */
 const REFUSED = ['team_list', 'team_get', 'team_context', 'team_workload', 'events_query', 'module_list', 'mention_attention_list', 'capability_list'];
 
-/** Every lookup shows the visible twin and, only when `hidden`, the other one. */
+/** Guests see no teams. Other lookups show the visible twin and, only when `hidden`, the other one. */
 async function assertReads(label: string, hidden: boolean, over: EntryPoint = 'rpc', headers: Record<string, string> = {}) {
   for (const [name, args, kinds] of LOOKUPS) {
     const answer = await call(name, args, over, headers);
     assert.equal(answer.isError, false, `${label}: ${name} ${answer.text}`);
     for (const kind of kinds) {
+      if (!hidden && kind === 'team') {
+        assert.ok(!answer.text.includes(marker(kind, 'visible')), `${label}: a guest sees no teams`);
+        continue;
+      }
       assert.ok(answer.text.includes(marker(kind, 'visible')), `${label}: ${name} shows the visible ${kind}`);
       assert.equal(answer.text.includes(marker(kind, 'hidden')), hidden, `${label}: ${name} ${hidden ? 'shows' : 'leaves out'} the hidden ${kind}`);
     }
@@ -1073,11 +1077,26 @@ test('document send retries follow the current conversation and its readable sou
   assert.ok((await send(source, guest)).isError);
 });
 
-test('guest app discovery explains the guest restriction', options, async () => {
+test('guest app discovery explains the guest restriction and team discovery follows the same rule', options, async t => {
   await fresh();
-  await request({ room: guestRoom });
-  const reply = await call('platform_context');
-  assert.equal(JSON.parse(reply.text).module_discovery.message, 'Not available in a conversation with a guest.');
+  const { teams } = await import('@deft/db/schema');
+  const select = t.mock.method(db, 'select');
+  const readTeams = () => select.mock.calls.some(({ arguments: [fields] }) => fields?.id === teams.id);
+  const { REQUEST_HEADER } = await import('../src/lib/mcp-tools/room-reads.js');
+  const context = async (room: string) => {
+    const event = await request({ room });
+    const reply = await call('platform_context', {}, 'rpc', { [REQUEST_HEADER]: event });
+    assert.equal(reply.isError, false, reply.text);
+    return JSON.parse(reply.text);
+  };
+  const members = await context(publicRoom);
+  assert.deepEqual(members.teams.map((team: { id: string }) => team.id), [record.visible.team]);
+  assert.ok(readTeams(), 'the member request reads the teams');
+  select.mock.resetCalls();
+  const guest = await context(guestRoom);
+  assert.equal(guest.module_discovery.message, 'Not available in a conversation with a guest.');
+  assert.deepEqual(guest.teams, []);
+  assert.equal(readTeams(), false, 'the guest request skips the team query');
 });
 
 test('unnamed note retries match the same readers only, in either request order', options, async () => {
