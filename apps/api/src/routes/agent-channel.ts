@@ -67,7 +67,6 @@ import { currentAgentChannelEventAuthoritySql, currentEmployeeMessageAuthoritySq
 import { loadAgentEventConversation } from '../lib/agent-channel-conversation.js';
 import { buildAgentChannelLifecyclePatch } from '../lib/agent-channel-lifecycle.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
-import { tellAskerOfDailyLimit } from '../workers/handlers/agent-employee-message.js';
 
 export const agentChannelRoutes = new Hono();
 
@@ -1969,7 +1968,8 @@ agentChannelRoutes.post('/reply', async (c) => {
     if (!charge.ok) {
       await releaseClaim();
       if (chatReply && charge.code === 'DAILY_ACTION_LIMIT' && event.source_kind === 'message' && event.source_id) {
-        await tellAskerOfDailyLimit({ orgId: principal.org_id, employeeId: principal.employee_id, spaceId: event.space_id!, messageId: event.source_id })
+        const asked = { orgId: principal.org_id, employeeId: principal.employee_id, spaceId: event.space_id!, messageId: event.source_id };
+        await import('../workers/handlers/agent-employee-message.js').then((handler) => handler.tellAskerOfDailyLimit(asked))
           .catch(() => console.warn('[agent-channel] could not post the daily limit note'));
       }
       return errorResponse(c, charge.status, charge.code, charge.message);
