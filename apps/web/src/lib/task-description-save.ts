@@ -47,33 +47,44 @@ export async function saveTaskDescription(
   throw new Error('Description could not be saved. Try again.');
 }
 
-/**
- * Match whole paragraphs in order. Each occurrence may be shared once, so
- * repeated paragraphs and both people's order survive even when blocks move.
- */
+// Keep both versions in order, sharing the longest common subsequence of whole
+// blocks. Matching the first available blank line can duplicate everything before it.
 export function combineDescriptions(_base: string, mine: string, other: string): string {
   const left = taskDescriptionBlocks(mine);
   const right = taskDescriptionBlocks(other);
-  const positions = new Map<string, number[]>();
-  for (let i = right.length - 1; i >= 0; i--) {
-    const block = right[i]!;
-    const matches = positions.get(block) ?? [];
-    matches.push(i);
-    positions.set(block, matches);
-  }
-  const combined: string[] = [];
-  let next = 0;
-  for (const block of left) {
-    const matches = positions.get(block);
-    while (matches?.length && matches[matches.length - 1]! < next) matches.pop();
-    const shared = matches?.pop();
-    if (shared !== undefined) {
-      while (next < shared) combined.push(right[next++]!);
-      next++;
+  let start = 0, a = left.length, b = right.length;
+  while (start < a && start < b && left[start] === right[start]) start++;
+  while (a > start && b > start && left[a - 1] === right[b - 1]) { a--; b--; }
+
+  const rows = a - start, cols = b - start;
+  const result = left.slice(0, start);
+  let i = 0, j = 0;
+  // At most 2 MiB. For unusually large differences, keep both differing
+  // sections intact between the shared ends instead of risking a lost edit.
+  const stride = cols + 1;
+  if (rows && cols && (rows + 1) * stride <= 1_048_576) {
+    const lengths = new Uint16Array((rows + 1) * stride);
+    for (let x = rows - 1; x >= 0; x--) {
+      for (let y = cols - 1; y >= 0; y--) {
+        const at = x * stride + y;
+        lengths[at] = left[start + x] === right[start + y]
+          ? 1 + lengths[at + stride + 1]!
+          : Math.max(lengths[at + stride]!, lengths[at + 1]!);
+      }
     }
-    combined.push(block);
+    while (i < rows && j < cols) {
+      const at = i * stride + j;
+      if (left[start + i] === right[start + j]) {
+        result.push(left[start + i++]!);
+        j++;
+      } else if (lengths[at + stride]! >= lengths[at + 1]!) {
+        result.push(left[start + i++]!);
+      } else {
+        result.push(right[start + j++]!);
+      }
+    }
   }
-  return combined.join('') + right.slice(next).join('');
+  return result.concat(left.slice(start + i, a), right.slice(start + j)).join('');
 }
 
 // What was typed and is not on the server yet stays in this browser tab, beside the chat drafts and under their rules

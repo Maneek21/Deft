@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { taskDescriptionHtml } from '@deft/shared/rich-text';
+import { taskDescriptionBlocks, taskDescriptionHtml } from '@deft/shared/rich-text';
 import { combineDescriptions, DescriptionRefused, sameDescription, saveTaskDescription, settleDescriptionDraft } from './task-description-save';
 
 const source = readFileSync(new URL('../components/task-detail.tsx', import.meta.url), 'utf8')
@@ -201,4 +201,38 @@ test('Keep both shares paragraphs across plain and formatted descriptions', () =
   assert.equal(combineDescriptions('', mine, 'Intro\n\nMine\n\nFooter'), mine);
   assert.equal(combineDescriptions('', 'First\n\nShared\n\nEnd', 'Other\n\nShared\n\nLast'),
     '<p>First</p><p>Other</p><p>Shared</p><p>End</p><p>Last</p>');
+});
+
+test('Keep both preserves each version without doubling the unchanged paragraphs in 500 concurrent edits', () => {
+  let seed = 42;
+  const random = () => (seed = (seed * 48271) % 2147483647);
+  let lost = 0, doubled = 0;
+  const base = ['<p>P1</p>', '<p>P2</p>', '<p>P3</p>', '<p></p>', '<p>P4</p>'];
+  for (let i = 0; i < 500; i++) {
+    const mine = [...base];
+    const other = [...base, '<p>Other_' + i + '</p>'];
+    const op = random() % 3;
+    if (op === 0) mine.unshift('<p></p>');
+    else if (op === 1) mine.splice(1, 0, '<p>Mine_' + i + '</p>');
+    else mine.unshift(mine.pop()!);
+    const blocks = taskDescriptionBlocks(combineDescriptions(base.join(''), mine.join(''), other.join('')));
+    for (const side of [mine, other]) {
+      let next = 0;
+      for (const block of blocks) if (block === side[next]) next++;
+      if (next !== side.length) lost++;
+    }
+    if (base.slice(0, 3).some(p => blocks.filter(block => block === p).length > 1)) doubled++;
+  }
+  assert.deepEqual({ lost, doubled }, { lost: 0, doubled: 0 });
+});
+
+test('Keep both aligns a repeated divider and bounds work on large edits', () => {
+  const body = '<p>First</p><p>Second</p><p>Third</p>';
+  for (const divider of ['<p></p>', '<hr>']) {
+    const mine = '<p>Header</p>' + divider + body + divider + '<p>Footer</p>';
+    const other = '<p>New header</p>' + body + divider + '<p>Footer</p>';
+    assert.equal(combineDescriptions('', mine, other), '<p>Header</p>' + divider + other);
+  }
+  const many = '<p>Mine</p>'.repeat(3000), more = '<p>Theirs</p>'.repeat(3000);
+  assert.equal(combineDescriptions('', body + many + body, body + more + body), body + many + more + body);
 });
