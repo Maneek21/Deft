@@ -406,6 +406,46 @@ export const cases: Case[] = [
     },
     expect: 'Dear [B<Bob,\nTomorrow<B] at [A]noon.',
   },
+  // --- A single update can contain both a replacement and more writing after it. ---
+  line('offline writing after a price stays outside a backwards selection', 'Pay $[B<100<B].', (ana) => {
+    ana.away().selectWords('p1', '100').type('250 by Friday').back();
+  }, 'Pay $[B<250<B] by Friday.', '5'),
+  line('new sentences after a price at the end of a paragraph stay out', 'Pay $[B>100>B]', (ana) => {
+    ana.away().selectWords('p1', '100').type('250 for the team. Please confirm.').back();
+  }, 'Pay $[B>250>B] for the team. Please confirm.', '5'),
+  line('a price and more text pasted before a comma', 'Pay $[B>100>B], ok.', (ana) => {
+    paste(ana.selectWords('p1', '100'), '250 euros');
+  }, 'Pay $[B>250>B] euros, ok.', '5'),
+  line('a corrected word ending followed by another word in one update', 'Send [B>today>B].', (ana) => {
+    ana.away().at('p1', 10).backspace().type('8 list').back();
+  }, 'Send [B>toda8>B] list.', 'it'),
+  line('an agent replaces a number and adds a sentence', 'Pay $[B>100>B].', (_ana, _ben, { server }) => {
+    replaceBlock(server, paragraph('p1', 'Pay $250 by Friday. Please confirm.'));
+  }, 'Pay $[B>250>B] by Friday. Please confirm.', '5'),
+  line('correcting a prefix with Backspace leaves it outside the selection', 'Pay [B>50>B] now.', (ana) => {
+    ana.at('p1', 4).type('ax').backspace().type('bout ');
+  }, 'Pay about [B>50>B] now.', '80'),
+  line('a typed replacement phrase before a space stays selected', 'Send [B<the plan<B] today.', (ana) => {
+    ana.selectWords('p1', 'the plan').type('our goal');
+  }, 'Send [B<our goal<B] today.', 'it'),
+  line('the end of a selected phrase is replaced with two words', 'Send [B>the plan to Ana>B] today.', (ana) => {
+    ana.selectWords('p1', 'to Ana').type('at six');
+  }, 'Send [B>the plan at six>B] today.', 'it'),
+  line('Backspace through a space and retype a phrase', 'Send [B>the plan to Ana>B] today.', (ana) => {
+    ana.at('p1', 20).backspace(6).type('at six');
+  }, 'Send [B>the plan at six>B] today.', 'it'),
+  line('a typed prefix starts with the first selected letter', 'The [B>plan>B] works.', (ana) => {
+    ana.at('p1', 4).type('previous ');
+  }, 'The previous [B>plan>B] works.', 'draft'),
+  line('typing the next digit again in a partial selection', 'Room B[B<12<B] is free.', (ana) => {
+    ana.at('p1', 7).backspace().type('2');
+  }, 'Room B[B<22<B] is free.', '99'),
+  line('an interior paste duplicates the start of a selected word', 'I have [B>an>B] idea.', (ana) => {
+    paste(ana.at('p1', 8), ' a');
+  }, 'I have [B>a an>B] idea.', 'one'),
+  line('editing the first of two equal digits then deleting the other', 'Pay $[B>99>B] today.', (ana) => {
+    ana.at('p1', 6).backspace().type('5').at('p1', 7).backspace();
+  }, 'Pay $[B>5>B] today.', '80'),
   line('a year corrected with Backspace', 'Due in [B>2025>B].', (ana) => {
     ana.at('p1', 11).backspace().type('6');
   }, 'Due in [B>2026>B].', '2027'),
