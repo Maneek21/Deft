@@ -2359,8 +2359,9 @@ test('createPersonalCliHandler surfaces sync spawn errors without TDZ ReferenceE
   }
 });
 
-test('createPersonalCliHandler triggers process-tree kill and settles within closeGraceMs when child never closes', async () => {
-  const killedPids: Array<{ pid: number; platform: NodeJS.Platform }> = [];
+test('createPersonalCliHandler triggers process-tree kill without racing child.kill and settles within closeGraceMs when child never closes', async () => {
+  const killedPids: Array<{ pid: number; platform: NodeJS.Platform; immediateKillCallsAtTreeKill: number }> = [];
+  let immediateKillCalls = 0;
   const stubbornSpawn: SpawnLike = () => {
     const child = new EventEmitter() as ReturnType<SpawnLike>;
     const stdinStream = new PassThrough();
@@ -2373,7 +2374,10 @@ test('createPersonalCliHandler triggers process-tree kill and settles within clo
     (child as unknown as { killed: boolean }).killed = false;
     (child as unknown as { exitCode: number | null }).exitCode = null;
     (child as unknown as { signalCode: NodeJS.Signals | null }).signalCode = null;
-    (child as unknown as { kill: () => boolean }).kill = () => true; // Ignores kill and never emits 'close'
+    (child as unknown as { kill: () => boolean }).kill = () => {
+      immediateKillCalls += 1;
+      return true; // Ignores kill and never emits 'close'
+    };
     return child;
   };
 
@@ -2385,7 +2389,9 @@ test('createPersonalCliHandler triggers process-tree kill and settles within clo
     closeGraceMs: 100,
     platform: 'win32',
     spawnImpl: stubbornSpawn,
-    killProcessTreeImpl: (pid, plat) => { killedPids.push({ pid, platform: plat }); },
+    killProcessTreeImpl: (pid, plat) => {
+      killedPids.push({ pid, platform: plat, immediateKillCallsAtTreeKill: immediateKillCalls });
+    },
   });
   const startTimeout = Date.now();
   const timeoutRes = await timeoutHandler(
@@ -2396,9 +2402,12 @@ test('createPersonalCliHandler triggers process-tree kill and settles within clo
   assert.match(timeoutRes?.detail ?? '', /timed out/);
   assert.ok(Date.now() - startTimeout < 2_500, 'Must settle within closeGraceMs instead of hanging');
   assert.ok(killedPids.some((k) => k.pid === 424242 && k.platform === 'win32'));
+  assert.equal(killedPids[0]?.immediateKillCallsAtTreeKill, 0, 'child.kill must NOT run before win32 tree kill');
+  assert.equal(immediateKillCalls, 0, 'child.kill must NOT race win32 tree kill before 1500ms force timer');
 
   // Abort path
   killedPids.length = 0;
+  immediateKillCalls = 0;
   const abortController = new AbortController();
   const abortTimer = setTimeout(() => abortController.abort(new Error('lease lost')), 80);
   const startAbort = Date.now();
@@ -2410,6 +2419,57 @@ test('createPersonalCliHandler triggers process-tree kill and settles within clo
   assert.equal(abortRes, undefined);
   assert.ok(Date.now() - startAbort < 1_500, 'Abort must settle within closeGraceMs instead of hanging');
   assert.ok(killedPids.some((k) => k.pid === 424242 && k.platform === 'win32'));
+  assert.equal(immediateKillCalls, 0, 'child.kill must NOT race win32 tree kill on abort');
+});
+
+test('real Windows cmd.exe wrapper timeout terminates node grandchild via taskkill /T /F', { skip: process.platform !== 'win32' }, async () => {
+  const tempRoot = mkdtempSync(path.join(tmpdir(), 'deft-win-tree-kill-'));
+  let grandchildPid = 0;
+  try {
+    const pidFile = path.join(tempRoot, 'grandchild.pid');
+    const childScript = path.join(tempRoot, 'idle-grandchild.js');
+    writeFileSync(
+      childScript,
+      `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid), 'utf8'); setInterval(() => {}, 1000);\n`,
+      'utf8',
+    );
+    const wrapperCmd = path.join(tempRoot, 'custom-wrapper.cmd');
+    writeFileSync(
+      wrapperCmd,
+      `@ECHO off\r\n"${process.execPath}" "${childScript}"\r\n`,
+      'utf8',
+    );
+    const handler = createPersonalCliHandler({
+      kind: 'claude-code',
+      ownerUserId: 'owner-1',
+      executable: wrapperCmd,
+      timeoutMs: 1_000,
+      closeGraceMs: 2_500,
+      platform: 'win32',
+    });
+    const res = await handler(
+      { id: 'ev-real-tree', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'wait' }, status: 'delivered' },
+      { signal: new AbortController().signal, runtimeRequestKey: 'rt-real-tree', reportProgress: async () => {} },
+    );
+    assert.equal(res?.outcome, 'failed');
+    assert.match(res?.detail ?? '', /timed out/);
+    assert.equal(existsSync(pidFile), true, 'Expected grandchild to have started and written its PID');
+    grandchildPid = Number.parseInt(readFileSync(pidFile, 'utf8').trim(), 10);
+    assert.ok(Number.isFinite(grandchildPid) && grandchildPid > 0);
+    let alive = false;
+    try {
+      process.kill(grandchildPid, 0);
+      alive = true;
+    } catch (err) {
+      alive = (err as NodeJS.ErrnoException)?.code !== 'ESRCH';
+    }
+    assert.equal(alive, false, `Expected grandchild PID ${grandchildPid} to be dead after taskkill /T /F`);
+  } finally {
+    if (grandchildPid > 0) {
+      try { process.kill(grandchildPid, 'SIGKILL'); } catch {}
+    }
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
 });
 
 test('createPersonalCliHandler routes event kinds explicitly and skips approvals, terminal statuses, empty, and unknown events', async () => {
@@ -2430,6 +2490,7 @@ test('createPersonalCliHandler routes event kinds explicitly and skips approvals
     { id: 'ev-unk', kind: 'heartbeat.tick', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'tick' }, status: 'delivered' },
     { id: 'ev-empty-msg', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: '<p>   </p>' }, status: 'delivered' },
     { id: 'ev-empty-task', kind: 'task.assigned', source_kind: 'task', source_id: 'task-3', actor_user_id: 'owner-1', payload: {}, status: 'delivered' },
+    { id: 'ev-empty-tsc', kind: 'task.status_changed', source_kind: 'task', source_id: 'task-4', actor_user_id: 'owner-1', payload: {}, status: 'delivered' },
   ] satisfies AgentChannelEvent[]) {
     const res = await handler(skippedEvent, ctx);
     assert.equal(res?.skipReply, true, `Expected skipReply for ${skippedEvent.kind}/${skippedEvent.id}`);

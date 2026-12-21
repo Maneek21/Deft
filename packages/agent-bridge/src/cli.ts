@@ -255,6 +255,9 @@ export async function runCli(
   };
   process.once('SIGINT', handleShutdown);
   process.once('SIGTERM', handleShutdown);
+  if (process.platform !== 'win32') {
+    process.once('SIGHUP', handleShutdown);
+  }
   if (io.signal) {
     if (io.signal.aborted) {
       handleShutdown();
@@ -271,6 +274,9 @@ export async function runCli(
   } finally {
     process.removeListener('SIGINT', handleShutdown);
     process.removeListener('SIGTERM', handleShutdown);
+    if (process.platform !== 'win32') {
+      process.removeListener('SIGHUP', handleShutdown);
+    }
     io.signal?.removeEventListener('abort', handleShutdown);
   }
 }

@@ -224,6 +224,13 @@ function resolveEventPrompt(
   if (event.kind === 'task.status_changed') {
     const newStatus = readStringField(payload, ['new_status', 'status']);
     const normalizedNew = newStatus.toLowerCase();
+    if (!normalizedNew) {
+      return {
+        kind: 'skip',
+        outcome: 'completed',
+        detail: `Skipped empty task.status_changed event ${event.id} without invoking local CLI.`,
+      };
+    }
     if (TERMINAL_TASK_STATUSES.has(normalizedNew)) {
       return {
         kind: 'skip',
@@ -456,69 +463,95 @@ function buildSpawnInvocation(
   };
 }
 
-function killProcessTree(
-  child: ChildProcessByStdio<Writable, Readable, Readable>,
-  platform: NodeJS.Platform,
-  signal: 'SIGTERM' | 'SIGKILL',
-  isCustomSpawn: boolean,
-  killProcessTreeImpl?: (pid: number, platform: NodeJS.Platform) => void,
-): void {
-  const pid = typeof child.pid === 'number' && child.pid > 0 ? child.pid : null;
-  if (pid !== null) {
-    if (platform === 'win32') {
-      if (killProcessTreeImpl) {
-        try {
-          killProcessTreeImpl(pid, platform);
-        } catch {
-          // Ignore custom tree-kill error.
-        }
-      } else if (!isCustomSpawn) {
-        try {
-          const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
-            shell: false,
-            windowsHide: true,
-            stdio: 'ignore',
-          });
-          killer.on('error', () => {});
-          killer.unref();
-        } catch {
-          // Ignore taskkill launch errors.
-        }
-      }
-    } else if (!isCustomSpawn) {
-      try {
-        process.kill(-pid, signal);
-      } catch {
-        // Ignore missing process group.
-      }
-    }
-  }
-}
-
 function terminateChild(
   child: ChildProcessByStdio<Writable, Readable, Readable>,
   platform: NodeJS.Platform,
   isCustomSpawn: boolean,
   killProcessTreeImpl?: (pid: number, platform: NodeJS.Platform) => void,
 ): () => void {
-  if (child.exitCode !== null || child.signalCode !== null) {
-    return () => {};
-  }
-  killProcessTree(child, platform, 'SIGTERM', isCustomSpawn, killProcessTreeImpl);
-  try {
-    child.kill('SIGTERM');
-  } catch {
-    return () => {};
-  }
-  const forceTimer = setTimeout(() => {
+  const pid = typeof child.pid === 'number' && child.pid > 0 ? child.pid : null;
+  const killImmediateChild = (signal: 'SIGTERM' | 'SIGKILL') => {
     try {
       if (child.exitCode === null && child.signalCode === null) {
-        killProcessTree(child, platform, 'SIGKILL', isCustomSpawn, killProcessTreeImpl);
-        child.kill('SIGKILL');
+        child.kill(signal);
       }
     } catch {
       // Ignore already-exited child.
     }
+  };
+
+  if (platform === 'win32' && pid !== null) {
+    if (killProcessTreeImpl) {
+      // Do NOT race child.kill() synchronously ahead of a tree-kill implementation.
+      try {
+        killProcessTreeImpl(pid, 'win32');
+      } catch {
+        killImmediateChild('SIGTERM');
+      }
+      const forceTimer = setTimeout(() => {
+        killImmediateChild('SIGKILL');
+      }, 1500);
+      if (typeof forceTimer.unref === 'function') forceTimer.unref();
+      return () => clearTimeout(forceTimer);
+    }
+    if (!isCustomSpawn) {
+      // Launch taskkill first and do NOT call child.kill() alongside it; terminating the
+      // parent synchronously causes taskkill to exit 128 ("process not found") and leaves
+      // descendants alive. Only fall back to child.kill() if taskkill errors or exits != 0.
+      let taskkillSettled = false;
+      const fallbackKillChild = () => {
+        killImmediateChild('SIGKILL');
+      };
+      try {
+        const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+          shell: false,
+          windowsHide: true,
+          stdio: 'ignore',
+        });
+        killer.once('error', () => {
+          taskkillSettled = true;
+          fallbackKillChild();
+        });
+        killer.once('close', (code) => {
+          taskkillSettled = true;
+          if (code !== 0) fallbackKillChild();
+        });
+        killer.unref();
+      } catch {
+        taskkillSettled = true;
+        fallbackKillChild();
+      }
+      const forceTimer = setTimeout(() => {
+        if (taskkillSettled) {
+          fallbackKillChild();
+        }
+      }, 1500);
+      if (typeof forceTimer.unref === 'function') forceTimer.unref();
+      return () => clearTimeout(forceTimer);
+    }
+  }
+
+  // POSIX (or win32 without valid pid / custom spawn without killProcessTreeImpl)
+  if (platform !== 'win32' && pid !== null && !isCustomSpawn) {
+    try {
+      process.kill(-pid, 'SIGTERM');
+    } catch {
+      // Ignore missing process group.
+    }
+  }
+  if (child.exitCode === null && child.signalCode === null) {
+    killImmediateChild('SIGTERM');
+  }
+  const forceTimer = setTimeout(() => {
+    if (platform !== 'win32' && pid !== null && !isCustomSpawn) {
+      // Escalate the entire process group regardless of whether the leader already exited.
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        // Ignore already-reaped process group.
+      }
+    }
+    killImmediateChild('SIGKILL');
   }, 1500);
   if (typeof forceTimer.unref === 'function') forceTimer.unref();
   return () => clearTimeout(forceTimer);
@@ -626,29 +659,6 @@ function runSubprocessWithStdin(params: {
     }
     childRef = child;
 
-    onAbort = () => {
-      aborted = true;
-      cancelTermTimers.push(
-        terminateChild(child, params.platform, params.isCustomSpawn, params.killProcessTreeImpl),
-      );
-      scheduleBoundedClose();
-    };
-
-    timer = setTimeout(() => {
-      timedOut = true;
-      cancelTermTimers.push(
-        terminateChild(child, params.platform, params.isCustomSpawn, params.killProcessTreeImpl),
-      );
-      scheduleBoundedClose();
-    }, params.timeoutMs);
-    if (typeof timer.unref === 'function') timer.unref();
-
-    if (params.signal.aborted) {
-      onAbort();
-    } else {
-      params.signal.addEventListener('abort', onAbort, { once: true });
-    }
-
     child.stdout.setEncoding?.('utf8');
     child.stderr.setEncoding?.('utf8');
     child.stdout.on('data', (chunk: Buffer | string) => {
@@ -683,6 +693,29 @@ function runSubprocessWithStdin(params: {
         aborted,
       });
     });
+
+    onAbort = () => {
+      aborted = true;
+      cancelTermTimers.push(
+        terminateChild(child, params.platform, params.isCustomSpawn, params.killProcessTreeImpl),
+      );
+      scheduleBoundedClose();
+    };
+
+    timer = setTimeout(() => {
+      timedOut = true;
+      cancelTermTimers.push(
+        terminateChild(child, params.platform, params.isCustomSpawn, params.killProcessTreeImpl),
+      );
+      scheduleBoundedClose();
+    }, params.timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    if (params.signal.aborted) {
+      onAbort();
+    } else {
+      params.signal.addEventListener('abort', onAbort, { once: true });
+    }
 
     try {
       child.stdin.end(params.stdinText, 'utf8');
@@ -747,8 +780,9 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
       && typeof event.payload?.nonce === 'string'
       && event.payload.nonce.trim().length > 0
     ) {
+      const nonce = event.payload.nonce.trim();
       return {
-        replyContent: `Verification probe received: ${event.payload.nonce}`,
+        replyContent: `Verification probe received: ${nonce}`,
         outcome: 'completed',
         summary: 'Completed certification challenge probe',
       };
