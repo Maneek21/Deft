@@ -12,7 +12,7 @@ import { MenuSelect } from '@/components/controls/menu-select';
 import { css, EVERY_COLOUR, over, ratio, resolve, SURFACES, tokensFor, type Rgba, type Theme, type Tokens } from './theme-tokens';
 
 // One set of controls (170). The classes are in globals.css; here: every class has every state, the chosen one never
-// relies on its fill alone, and each pair of colours reads in all six highlights. controls-mounted.test.ts measures them
+// relies on its fill alone, and each pair of colours reads in every highlight. controls-mounted.test.ts measures them
 // in a browser.
 const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
 const RULES = [...plain.matchAll(/([^{};]+)\{([^{}]*)\}/g)].map((m) => ({ selectors: splitSelectors(m[1]!), body: m[2]!.trim(), at: m.index }));
