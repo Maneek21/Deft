@@ -1,13 +1,15 @@
 /**
  * A runtime that starts fresh on each event gets the conversation with it
  * (lib/agent-channel-conversation.ts): the chat thread or direct message, or
- * the comments so far and the title, under the event's own access rule.
+ * the comments so far and the title, under the event's own access rule. The
+ * bridge answers in the same place when its run fails or a stranger asks.
  *
  * Run:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/agent-channel-conversation-db.test.ts
  */
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { eq, sql } from 'drizzle-orm';
@@ -20,6 +22,9 @@ import {
 import {
   keepNewest, loadAgentEventConversation, MAX_EARLIER_CHARS, MAX_EARLIER_ITEMS, type AgentEventConversation,
 } from '../src/lib/agent-channel-conversation.js';
+import {
+  createPersonalCliHandler, DeftAgentBridgeClient, DeftAgentBridgeWorker, OWNER_ONLY_REPLY, type SpawnLike,
+} from '../../../packages/agent-bridge/src/index.js';
 import { agentChannelRoutes } from '../src/routes/agent-channel.js';
 import { handleAgentEmployeeMessage } from '../src/workers/handlers/agent-employee-message.js';
 
@@ -92,7 +97,7 @@ before(async () => {
 after(async () => {
   for (const table of [
     'notifications', 'agent_channel_delivery_attempts', 'agent_channel_cursors', 'agent_channel_connections', 'agent_channel_tokens',
-    'agent_actions', 'agent_channel_events', 'message_attachments', 'files', 'document_comment_replies', 'document_comments', 'documents',
+    'action_receipts', 'agent_cooperative_log', 'agent_actions', 'agent_channel_events', 'message_attachments', 'files', 'document_comment_replies', 'document_comments', 'documents',
     'drive_members', 'drives', 'task_comments', 'tasks', 'projects', 'messages',
   ]) await db.execute(sql`DELETE FROM ${sql.raw(table)} WHERE org_id = ${orgId}`);
   await db.execute(sql`DELETE FROM space_members WHERE space_id IN (${room}, ${dm})`);
@@ -121,6 +126,7 @@ test('a follow-up in a thread arrives with the thread so far', async () => {
   assert.deepEqual(await claim(ask), {
     title: null,
     author: 'Maya',
+    author_is_agent: false,
     earlier: [
       { author: 'Maya', from_you: false, text: 'Three names for a fruit shop?\nKeep them short.', attachments: ['logo.png'] },
       { author: 'Claude', from_you: true, text: '1. Apple\n2. The Berry Corner\n3. Citrus', attachments: [] },
@@ -177,6 +183,7 @@ test('a task comment arrives with the title and the comments before it', async (
   assert.deepEqual(await claim(taskId), {
     title: 'Pick a name',
     author: 'Maya',
+    author_is_agent: false,
     earlier: [
       { author: 'Sam', from_you: false, text: 'I like Mango', attachments: [] },
       { author: 'Claude', from_you: true, text: 'Mango it is', attachments: [] },
@@ -210,6 +217,7 @@ test('a document comment arrives with the title and its own thread only', async 
   assert.deepEqual(await claim(root), {
     title: 'Name ideas',
     author: 'Maya',
+    author_is_agent: false,
     earlier: [
       { author: 'Sam', from_you: false, text: 'Is this the final list?', attachments: [] },
       { author: 'Claude', from_you: true, text: 'Yes, five names.', attachments: [] },
@@ -218,6 +226,45 @@ test('a document comment arrives with the title and its own thread only', async 
   });
   await publish(null);
   assert.equal((await claim(root))?.author, 'Sam');
+});
+
+test('a failed run and a stranger are both answered in the thread, and nothing answers back', async () => {
+  const root = await say(room, maya, 'Three names?');
+  const mention = async (userId: string, extra: { followed?: boolean } = {}) => {
+    const id = await say(room, userId, '@claude shorter please', { parent: root });
+    await handleAgentEmployeeMessage({ data: { messageId: id, spaceId: room, orgId, employeeId, isDM: false, ...extra } } as never);
+    const worker = new DeftAgentBridgeWorker({
+      client: new DeftAgentBridgeClient({
+        channelUrl: 'http://127.0.0.1/channel', channelToken: bearer,
+        fetchImpl: ((url: string, init: RequestInit) => app.request(new URL(url).pathname + new URL(url).search, init)) as typeof fetch,
+      }),
+      handler: createPersonalCliHandler({
+        kind: 'claude-code', ownerUserId: maya, onNotice: () => {},
+        spawnImpl: ((_command, _args, options) => spawn(process.execPath, ['-e', 'process.exit(1)'], options)) as SpawnLike,
+      }),
+    });
+    assert.equal(await worker.runOnce(), 1);
+    const [event] = await db.select().from(agentChannelEvents).where(eq(agentChannelEvents.source_id, id));
+    return event!;
+  };
+  const answers = async () => (await db.execute(sql`SELECT content FROM messages
+    WHERE parent_id = ${root} AND user_id = ${agent} ORDER BY created_at`)).rows.map((row) => row.content);
+  const failure = 'I could not finish this: Claude Code stopped with an error. Mention me again to retry.';
+
+  const failed = await mention(maya);
+  assert.deepEqual([failed.status, failed.work_outcome, failed.outcome_detail], ['failed', 'failed', failure]);
+  assert.deepEqual(await answers(), [failure]);
+
+  assert.equal((await mention(sam, { followed: true })).status, 'cancelled');
+  assert.deepEqual(await answers(), [failure], 'a reply that did not mention it is left alone');
+  const refused = await mention(sam);
+  assert.deepEqual([refused.status, refused.work_outcome], ['cancelled', 'cancelled']);
+  assert.deepEqual(await answers(), [failure, OWNER_ONLY_REPLY]);
+  assert.equal((await mention(sam)).status, 'cancelled');
+  assert.deepEqual(await answers(), [failure, OWNER_ONLY_REPLY], 'told once');
+
+  const jobs = await db.execute(sql`SELECT count(*)::int AS n FROM job_queue WHERE org_id = ${orgId} AND name = 'agent-employee-message'`);
+  assert.equal(jobs.rows[0]!.n, 0, 'its own answers wake no agent');
 });
 
 test('a long conversation keeps the newest part', () => {

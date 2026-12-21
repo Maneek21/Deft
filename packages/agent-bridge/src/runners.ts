@@ -30,6 +30,10 @@ const SAFE_ALLOWED_TOOLS_RE = /^[a-zA-Z0-9_*][a-zA-Z0-9_*.,: /-]{0,511}$/;
 const SHIM_SCRIPT_RE = /(?:"%_prog%"|"%~dp0\\node\.exe"|\bnode) +"%(?:dp0%|~dp0)\\([^"\r\n]+\.[cm]?js)" +%\*/i;
 const SHIM_EXE_RE = /"%(?:dp0%|~dp0)\\([^"\r\n]+\.exe)" +%\*/i;
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+/** The one answer to anyone else who mentions a personal agent. */
+export const OWNER_ONLY_REPLY = 'I only work for the person who set me up, so I did not start on this.';
+const SIGNED_OUT_RE = /not logged in|please run \/login|codex login|sign(?:ing)? in again|log(?:ging)? in again|authentication_error|token (?:has )?expired|status 401/i;
+const PLAN_LIMIT_RE = /usage limit|hit your [\w ]{0,20}limit/i;
 const TERMINAL_TASK_STATUSES = new Set(['cancelled', 'done', 'completed']);
 const SECRET_ENV_KEYS = new Set([
   'DEFT_CHANNEL_TOKEN',
@@ -766,6 +770,26 @@ function buildSanitizedChildEnv(
   return { ...next, ...extraEnv };
 }
 
+function durationText(ms: number): string {
+  const seconds = Math.round(ms / 1000);
+  const [count, unit] = seconds % 60 === 0 ? [seconds / 60, 'minute'] : [seconds, 'second'];
+  return `${count} ${unit}${count === 1 ? '' : 's'}`;
+}
+
+/**
+ * Someone other than the owner gets one plain answer in a conversation, and
+ * only when they asked: not for a reply in a thread the agent was once in, a
+ * comment that does not mention it, a status change, or another agent.
+ */
+function shouldAnswerNonOwner(event: AgentChannelEvent): boolean {
+  const { conversation, payload } = event;
+  if (conversation?.author_is_agent) return false;
+  if (conversation?.earlier?.some((item) => item.from_you && item.text === OWNER_ONLY_REPLY)) return false;
+  if (event.kind === 'message.created') return payload?.followed !== true;
+  if (event.kind === 'task.commented') return payload?.mentioned_explicitly === true;
+  return event.kind === 'task.assigned' || event.kind === 'document.commented';
+}
+
 export function createPersonalCliHandler(options: PersonalCliRunnerOptions): AgentBridgeEventHandler {
   const baseEnv = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
@@ -783,17 +807,25 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
   const mcpToken = options.mcpToken?.trim() || undefined;
   const secrets = [options.channelToken, mcpToken];
   const redact = (text: string) => redactMultipleSecrets(text, secrets);
-  const failWithNotice = (rawDetail: string): AgentBridgeHandlerResult => {
-    const detail = redact(rawDetail);
+  const program = options.kind === 'claude-code' ? 'Claude Code' : 'Codex';
+  /** The full detail stays in this window; Deft gets one plain sentence. */
+  const fail = (
+    event: AgentChannelEvent,
+    rawDetail: string,
+    reason: string,
+    next = 'Mention me again to retry.',
+  ): AgentBridgeHandlerResult => {
     try {
-      options.onNotice?.(detail);
+      options.onNotice?.(redact(rawDetail));
     } catch {
       // Never let operator logging mask the event outcome.
     }
+    const replyContent = `I could not finish this: ${reason} ${next}`;
     return {
-      skipReply: true,
+      // Nobody is waiting for an answer to a status change.
+      ...(event.kind === 'task.status_changed' ? { skipReply: true } : { replyContent }),
       outcome: 'failed',
-      detail,
+      detail: replyContent,
     };
   };
 
@@ -814,31 +846,28 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
       };
     }
 
-    if (ownerOnly) {
-      const ownerId = (options.getOwnerUserId?.() ?? options.ownerUserId ?? '').trim();
-      const actorId = typeof event.actor_user_id === 'string' ? event.actor_user_id.trim() : '';
-      if (!ownerId) {
-        return {
-          skipReply: true,
-          outcome: 'cancelled',
-          detail: 'Owner identity unavailable for personal CLI runner; refused event.',
-        };
-      }
-      if (!actorId || actorId !== ownerId) {
-        return {
-          skipReply: true,
-          outcome: 'cancelled',
-          detail: 'Refused non-owner trigger on personal CLI runner (personal subscriptions are owner-only).',
-        };
-      }
-    }
-
     const hasChatTarget = typeof event.space_id === 'string' && event.space_id.trim().length > 0;
     const hasInPlaceTarget =
       (event.source_kind === 'task' || event.source_kind === 'document_comment')
       && typeof event.source_id === 'string'
       && event.source_id.trim().length > 0;
-    if (!hasChatTarget && !hasInPlaceTarget) {
+    const hasTarget = hasChatTarget || hasInPlaceTarget;
+
+    if (ownerOnly) {
+      const ownerId = (options.getOwnerUserId?.() ?? options.ownerUserId ?? '').trim();
+      const actorId = typeof event.actor_user_id === 'string' ? event.actor_user_id.trim() : '';
+      if (!ownerId || !actorId || actorId !== ownerId) {
+        return {
+          ...(hasTarget && actorId && shouldAnswerNonOwner(event) ? { replyContent: OWNER_ONLY_REPLY } : { skipReply: true }),
+          outcome: 'cancelled',
+          detail: ownerId
+            ? 'Not started: only its owner can use this agent.'
+            : 'Not started: this agent has no owner in Deft.',
+        };
+      }
+    }
+
+    if (!hasTarget) {
       return {
         skipReply: true,
         outcome: 'completed',
@@ -944,15 +973,31 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
       if (proc.aborted) return;
 
       if (proc.spawnError) {
-        return failWithNotice(`Failed to start ${label}: ${proc.spawnError}`);
+        return fail(
+          event,
+          `Failed to start ${label}: ${proc.spawnError}`,
+          `${program} did not start on the computer I run on.`,
+          'Check there that it is installed, then mention me again.',
+        );
       }
       if (proc.timedOut) {
-        return failWithNotice(`${label} timed out after ${Math.round(timeoutMs / 1000)}s.`);
+        return fail(
+          event,
+          `${label} timed out after ${Math.round(timeoutMs / 1000)}s.`,
+          `it took longer than ${durationText(timeoutMs)}.`,
+        );
       }
       if (proc.exitCode !== 0) {
-        const redactedErr = redact((proc.stderr || proc.stdout || '').trim());
-        const errSnippet = clampText(redactedErr, 600);
-        return failWithNotice(`${label} exited with code ${proc.exitCode ?? 'unknown'}${errSnippet ? `: ${errSnippet}` : ''}`);
+        const output = `${proc.stderr}\n${proc.stdout}`;
+        const errSnippet = clampText(redact((proc.stderr || proc.stdout || '').trim()), 600);
+        const rawDetail = `${label} exited with code ${proc.exitCode ?? 'unknown'}${errSnippet ? `: ${errSnippet}` : ''}`;
+        if (SIGNED_OUT_RE.test(output)) {
+          return fail(event, rawDetail, `${program} is signed out on the computer I run on.`, 'Sign in again there, then mention me again.');
+        }
+        if (PLAN_LIMIT_RE.test(output)) {
+          return fail(event, rawDetail, `my owner's ${program} plan has reached its usage limit.`, 'Mention me again later.');
+        }
+        return fail(event, rawDetail, `${program} stopped with an error.`);
       }
 
       let rawReply = '';
@@ -965,7 +1010,7 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
 
       const cleanedReply = clampText(redact(rawReply.trim()), MAX_CLI_REPLY_CHARS);
       if (!cleanedReply) {
-        return failWithNotice(`${label} completed without returning reply text.`);
+        return fail(event, `${label} completed without returning reply text.`, 'no answer came back.');
       }
 
       return {
@@ -975,7 +1020,7 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      return failWithNotice(`${label} runner error: ${message}`);
+      return fail(event, `${label} runner error: ${message}`, `${program} could not run on the computer I run on.`);
     } finally {
       if (tempDir) {
         await rm(tempDir, { recursive: true, force: true }).catch(() => {});

@@ -68,6 +68,7 @@ export interface AgentChannelEvent {
 export interface AgentChannelConversation {
   title?: string | null;
   author?: string | null;
+  author_is_agent?: boolean;
   /** Oldest first. */
   earlier?: Array<{ author: string; from_you?: boolean; text: string; attachments?: string[] }>;
   shortened?: boolean;

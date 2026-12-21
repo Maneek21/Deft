@@ -51,6 +51,18 @@ password. The program:
 Deft keeps no copy of the keys. Making a new setup code on the agent's Developer
 page makes two new keys, and the old ones stop working at once.
 
+## What people see
+
+- **An answer, in the same place:** the chat thread, the task's comments or the
+  document's comment thread.
+- **When a run fails:** one plain sentence there, for example "I could not finish
+  this: it took longer than 3 minutes. Mention me again to retry." It says so
+  when the program is signed out or the plan's usage limit is reached. The full
+  error is only in the window the bridge runs in.
+- **When someone else mentions the agent:** "I only work for the person who set me
+  up, so I did not start on this.", once in each conversation. A personal plan
+  works for its owner only, even when the workspace lets others mention the agent.
+
 ## Automation: environment variables
 
 Set these instead of using a setup code, for example in a service. When either

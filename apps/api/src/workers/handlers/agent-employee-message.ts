@@ -33,6 +33,8 @@ interface AgentEmployeeMessageData {
   orgId: string;
   employeeId: string;
   isDM: boolean;
+  /** Woken by a reply in a thread it answered in before, not by a mention. */
+  followed?: boolean;
 }
 
 type AgentChannelState = {
@@ -109,7 +111,7 @@ async function notifyAdminsOfQueuedRuntime(orgId: string, employeeId: string, em
 }
 
 export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
-  const { messageId, spaceId, orgId, employeeId, isDM } = job.data as AgentEmployeeMessageData;
+  const { messageId, spaceId, orgId, employeeId, isDM, followed } = job.data as AgentEmployeeMessageData;
 
   console.log(`[agent-employee-message] Processing <redacted> for employee ${logId(employeeId)} in space ${logId(spaceId)}`);
 
@@ -182,6 +184,7 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
           author_role: authorMembership?.role ?? null,
           content: triggerMsg.content,
           is_dm: isDM,
+          ...(followed ? { followed: true } : {}),
           attachments: attachmentManifests,
           pending_action_id: candidateActionId,
         },

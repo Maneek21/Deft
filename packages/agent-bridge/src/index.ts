@@ -54,6 +54,7 @@ export {
   MAX_CLI_EARLIER_CHARS,
   MAX_CLI_PROMPT_CHARS,
   MAX_CLI_REPLY_CHARS,
+  OWNER_ONLY_REPLY,
   buildCliEventPrompt,
   createPersonalCliHandler,
   resolveCliExecutable,

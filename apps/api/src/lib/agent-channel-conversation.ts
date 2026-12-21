@@ -15,6 +15,7 @@ export type AgentEventConversation = {
   title: string | null;
   /** Who wrote the message or comment this event is about. */
   author: string | null;
+  author_is_agent: boolean;
   /** What was said before it, oldest first. */
   earlier: Array<{ author: string; from_you: boolean; text: string; attachments: string[] }>;
   /** True when older items, or the start of the oldest one, were left out. */
@@ -23,7 +24,7 @@ export type AgentEventConversation = {
 
 type ChannelEvent = typeof agentChannelEvents.$inferSelect;
 type Row = {
-  title: string | null; source_author: string | null;
+  title: string | null; source_author: string | null; source_by_agent: boolean;
   id: string | null; author: string; from_you: boolean; text: string;
 };
 
@@ -45,7 +46,7 @@ export async function loadAgentEventConversation(
         : null;
   if (!parts) return null;
   const result = await db.execute(sql`
-    SELECT source.title, source.author AS source_author, item.id, item.author, item.from_you, item.text
+    SELECT source.title, source.author AS source_author, source.by_agent AS source_by_agent, item.id, item.author, item.from_you, item.text
     FROM agent_channel_events event
     JOIN agent_employees me ON me.id = event.agent_employee_id AND me.org_id = event.org_id
     CROSS JOIN LATERAL (${parts.source}) source
@@ -71,6 +72,7 @@ export async function loadAgentEventConversation(
   return {
     title: rows[0].title,
     author: rows[0].source_author,
+    author_is_agent: rows[0].source_by_agent,
     ...keepNewest(items.map((row) => ({
       author: row.author,
       from_you: row.from_you,
@@ -104,7 +106,7 @@ export function keepNewest(
 
 function chatSql(threadId: string | null) {
   return {
-    source: sql`SELECT m.id, m.created_at, ${messageAuthorForAgentsSql('m', 'u')} AS author, NULL::text AS title
+    source: sql`SELECT m.id, m.created_at, ${messageAuthorForAgentsSql('m', 'u')} AS author, u.is_agent AS by_agent, NULL::text AS title
       FROM messages m JOIN users u ON u.id = m.user_id
       WHERE m.id = event.source_id AND m.org_id = event.org_id`,
     // Without a thread id the conversation is the direct message itself.
@@ -118,7 +120,7 @@ function chatSql(threadId: string | null) {
 
 function taskSql() {
   return {
-    source: sql`SELECT c.id, c.created_at, u.name AS author, task.title
+    source: sql`SELECT c.id, c.created_at, u.name AS author, u.is_agent AS by_agent, task.title
       FROM task_comments c JOIN tasks task ON task.id = c.task_id JOIN users u ON u.id = c.user_id
       WHERE c.id = event.payload->>'comment_id' AND c.task_id = event.source_id AND c.org_id = event.org_id`,
     items: sql`SELECT c.id, c.created_at, c.user_id AS author_id, u.name AS author, c.content AS text
@@ -136,7 +138,7 @@ function documentSql() {
     SELECT r.id, r.created_at, r.body_text, coalesce(r.agent_user_id, r.author_user_id)
     FROM document_comment_replies r WHERE r.comment_id = event.source_id AND r.org_id = event.org_id AND r.is_deleted = false`;
   return {
-    source: sql`SELECT c.id, c.created_at, u.name AS author, document.title
+    source: sql`SELECT c.id, c.created_at, u.name AS author, u.is_agent AS by_agent, document.title
       FROM (${comments}) c JOIN users u ON u.id = c.author_id
       JOIN document_comments thread ON thread.id = event.source_id
       JOIN documents document ON document.id = thread.document_id AND document.org_id = event.org_id
