@@ -10,6 +10,7 @@ import {
 } from '@/lib/agent-document-access';
 import { accessCreateFields, fetchChannelChoices, type ChannelChoice } from '@/lib/agent-posting-only';
 import { AgentBridgeSetup } from '@/components/agent-bridge-setup';
+import { AgentConnectionNote } from '@/components/agent-connection-note';
 import { PostingChannelList } from '@/components/agent-employee-access-form';
 import { AppDialog } from '@/components/overlay-primitives';
 import { PersonAvatar } from '@/components/person-avatar';
@@ -689,10 +690,13 @@ export default function CreateAgentEmployeePage() {
           }
         >
             {ownAgent && (
-              <AgentBridgeSetup
-                agent={{ kind: ownAgent, name: mcpModal.name, slug: mcpModal.slug, mcpUrl: mcpModal.mcpUrl, channelUrl: mcpModal.channelUrl }}
-                keys={mcpModal.channelKey ? { mcp: mcpModal.apiKey, channel: mcpModal.channelKey } : null}
-              />
+              <>
+                <AgentConnectionNote employeeId={mcpModal.employeeId} className="mb-4" />
+                <AgentBridgeSetup
+                  agent={{ kind: ownAgent, name: mcpModal.name, slug: mcpModal.slug, mcpUrl: mcpModal.mcpUrl, channelUrl: mcpModal.channelUrl }}
+                  keys={mcpModal.channelKey ? { mcp: mcpModal.apiKey, channel: mcpModal.channelKey } : null}
+                />
+              </>
             )}
             <details open={!ownAgent} className={ownAgent ? 'mt-5' : undefined}>
             <summary className={ownAgent ? 'deft-control mb-4 cursor-pointer text-[12px]' : 'hidden'}>Keys and addresses for other programs</summary>

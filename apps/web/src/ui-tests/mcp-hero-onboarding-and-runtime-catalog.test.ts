@@ -285,6 +285,7 @@ test('Connect an agent defaults to claude_code, puts OpenClaw and Hermes under a
     '@/lib/agent-runtime-catalog': runtimeCatalog,
     '@/lib/agent-bridge-setup': bridgeSetup,
     '@/components/agent-bridge-setup': { AgentBridgeSetup: (props: Record<string, unknown>) => { setups.push(props); return null; } },
+    '@/components/agent-connection-note': { AgentConnectionNote: () => null },
     '@/lib/agent-document-access': documentAccess,
     '@/lib/agent-posting-only': postingOnly,
     '@/components/agent-employee-access-form': { PostingChannelList: () => null },

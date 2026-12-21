@@ -24,6 +24,7 @@ const SORT_RANK: Record<string, number> = {
   'Needs attention': 0,
   'Approval waiting': 1,
   'Setup incomplete': 2,
+  'Not started': 2,
   Certifying: 3,
   'Ready to connect': 4,
   Draft: 5,

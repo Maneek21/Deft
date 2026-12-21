@@ -40,6 +40,13 @@ test('groups operational states into mutually exclusive fleet buckets', () => {
   assert.equal(agentEmployeeFleetBucket(employee('Paused', { is_active: false }), NOW), 'paused');
 });
 
+test('a Claude Code or Codex agent is active while it runs, offline when it does not, and setup before its first start', () => {
+  const own = { runtime_kind: 'claude_code', certification_status: 'mcp_reachable', required_workspace_skill_installed: false };
+  assert.equal(agentEmployeeFleetBucket(employee('Running', { ...own, channel_status: 'connected', channel_last_seen_at: '2026-07-12T11:59:50Z' }), NOW), 'active');
+  assert.equal(agentEmployeeFleetBucket(employee('Closed', { ...own, channel_status: 'disconnected', channel_last_seen_at: '2026-07-12T11:59:50Z' }), NOW), 'offline');
+  assert.equal(agentEmployeeFleetBucket(employee('New', { ...own, certification_status: 'token_issued' }), NOW), 'setup');
+});
+
 test('counts every employee exactly once', () => {
   const employees = [
     employee('Working', {

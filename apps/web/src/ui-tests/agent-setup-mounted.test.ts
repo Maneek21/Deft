@@ -1,0 +1,201 @@
+import assert from 'node:assert/strict';
+import test, { after, before } from 'node:test';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+// Setting up a person's own @claude or @codex, mounted in Chromium: the real pages, the network replaced.
+// - The setup window and the Developer page say that the agent works as soon as it does, and open its direct message.
+// - Neither shows the words of a check these agents never take.
+// Made-up names only.
+const web = fileURLToPath(new URL('../..', import.meta.url));
+const require = createRequire(path.join(web, 'package.json'));
+const { chromium } = require('playwright');
+const { build } = require('esbuild');
+
+const NEXT_STUBS: Record<string, string> = {
+  'next/navigation': 'export const usePathname = () => window.location.pathname; export const useParams = () => window.__params ?? {}; export const useSearchParams = () => new URLSearchParams(window.location.search); export const useRouter = () => ({ push(to) { (window.__went ??= []).push(to); }, replace() {}, refresh() {}, back() {}, prefetch() {} }); export const redirect = () => {};',
+  'next/link': "import { createElement } from 'react'; export default function Link({ href, children, prefetch, ...rest }) { return createElement('a', { href, ...rest }, children); }",
+  'next/image': "import { createElement } from 'react'; export default function Image({ priority, ...rest }) { return createElement('img', rest); }",
+};
+
+async function bundle(entry: string): Promise<string> {
+  const out = await build({
+    stdin: {
+      contents: `import { createElement, useContext } from 'react';
+import { createRoot } from 'react-dom/client';
+import * as Page from ${JSON.stringify(path.join(web, entry))};
+import { AuthProvider } from ${JSON.stringify(path.join(web, 'src/lib/auth-context.tsx'))};
+import { ChatContext } from ${JSON.stringify(path.join(web, 'src/lib/chat-context.tsx'))};
+function Chat({ children }) {
+  const chat = useContext(ChatContext);
+  return createElement(ChatContext.Provider, { value: { ...chat, openDmWith: async (id, name) => { window.__dm = [id, name]; return true; } } }, children);
+}
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Chat, null, createElement(Page.default))));`,
+      resolveDir: web,
+      loader: 'tsx',
+    },
+    bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent',
+    banner: { js: 'var process = { env: {} };' },
+    alias: { '@': path.join(web, 'src') },
+    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': '"http://127.0.0.1"', 'process.env.NEXT_PUBLIC_AGENT_BRIDGE_FILE': '"deft-agent-bridge-1.2.3.tgz"' },
+    plugins: [{
+      name: 'next-stubs',
+      setup(b: any) {
+        b.onResolve({ filter: /^next\/(navigation|link|image)$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
+        b.onLoad({ filter: /.*/, namespace: 'next-stub' }, (args: any) => ({ contents: NEXT_STUBS[args.path], loader: 'js', resolveDir: web }));
+      },
+    }],
+  });
+  return out.outputFiles[0].text;
+}
+
+type Answer = { status?: number; body: unknown } | undefined;
+
+let browser: any;
+before(async () => {
+  browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+});
+after(async () => { await browser?.close(); });
+
+const token = `header.${Buffer.from(JSON.stringify({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' })).toString('base64url')}.signature`;
+
+async function mount(script: string, params: Record<string, string>, api: (method: string, pathname: string) => Answer, role = 'admin') {
+  const tab = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  tab.setDefaultTimeout(9000);
+  const errors: string[] = [];
+  tab.on('pageerror', (error: Error) => errors.push(error.message));
+  await tab.route('**/*', async (route: any) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== 'http://127.0.0.1') return route.abort();
+    if (url.pathname === '/page') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
+    const answer = url.pathname === '/api/auth/me'
+      ? { body: { user: { id: 'viewer', name: 'Viewer', email: 'v@example.test', timezone: 'UTC', role }, org: { id: 'org', name: 'Org', slug: 'org' } } }
+      : api(route.request().method(), url.pathname);
+    if (answer === undefined) return route.abort();
+    return route.fulfill({ status: 'status' in answer ? answer.status : 200, contentType: 'application/json', body: JSON.stringify(answer.body) });
+  });
+  await tab.goto('http://127.0.0.1/page');
+  await tab.evaluate(({ access, p }: { access: string; p: Record<string, string> }) => {
+    localStorage.setItem('deft-access-token', access);
+    localStorage.setItem('deft-refresh-token', access);
+    (window as any).__params = p;
+  }, { access: token, p: params });
+  await tab.addScriptTag({ content: script });
+  return { tab, errors };
+}
+
+const WAITING = { state: 'setup_required', title: 'Casey is not connected', detail: 'Follow the steps below on your computer. This page tells you when it works.', action: 'none' };
+const WORKS = { state: 'ready', title: 'Casey is connected', detail: 'Mention @Casey in a room it is in, or say hello in a direct message.', action: 'none' };
+
+/** What GET /api/agent-employees/e1/developer says of a Claude Code agent; `over` replaces parts of it. */
+function developer(recovery: { state: string; title: string; detail: string; action: string }, over: Record<string, unknown> = {}) {
+  const seen = recovery.state === 'ready' ? '2026-12-10T09:05:00Z' : null;
+  return {
+    management: { owner_only: false, can_manage: true },
+    employee: {
+      id: 'e1', slug: 'casey', user_id: 'u-casey', name: 'Casey', runtime_kind: 'claude_code', wake_mode: 'polling', is_byoa: true,
+      certification_status: seen ? 'mcp_reachable' : 'token_issued', last_mcp_call_at: null, last_heartbeat_at: null,
+    },
+    certification: null,
+    runtime_setup: {
+      runtime_kind: 'claude_code', tool_server_name: 'deft', channel_protocol_version: '2', channel_capabilities: [], integration_version: null,
+      integration_bundle_url: null, integration_bundle_status: null, integration_bundle_detail: null, mcp_endpoint_url: 'http://127.0.0.1/api/mcp/v1',
+      channel_endpoint_url: 'http://127.0.0.1/api/agent-channel/v1', tool_name_style: 'bare', tool_call_names: ['ping_alive'], setup_steps: ['Use a computer'],
+      commands: [], config_snippet: null, bridge_script: null, certification_prompt: 'Run the certification', troubleshooting: ['If Claude Code is signed out, sign in again.'],
+    },
+    onboarding_preflight: null,
+    diagnostics: { recent_mcp_calls: [], recent_cooperative_log: [], recent_channel_events: [], activity: [] },
+    mcp_endpoint_url: 'http://127.0.0.1/api/mcp/v1', mcp_token_masked: '********', mcp_token: null,
+    channel_endpoint_url: 'http://127.0.0.1/api/agent-channel/v1', channel_token_masked: 'dch_ab********', channel_token: null,
+    viewer_can_use: true,
+    channel: {
+      protocol_version: '2',
+      connection: seen ? { status: 'connected', runtime_kind: 'claude_code', protocol_version: '2', last_seen_at: seen } : null,
+      token: { token_prefix: 'dch_ab', created_at: '2026-12-01T00:00:00Z', last_used_at: seen },
+      queue: { pending: 0, delivered: 0, completed: 0, failed: 0, cancelled: 0 },
+      metrics: { sample_count: 0, delivery: { p50_ms: null, p95_ms: null }, acknowledgement: { p50_ms: null, p95_ms: null }, completion: { p50_ms: null, p95_ms: null }, oldest_open_age_ms: null },
+      recovery,
+    },
+    ...over,
+  };
+}
+
+const scripts = new Map<string, Promise<string>>();
+const page = (name: '[id]/developer' | 'create') => {
+  const entry = `src/app/(app)/settings/agent-employees/${name}/page.tsx`;
+  if (!scripts.has(entry)) scripts.set(entry, bundle(entry));
+  return scripts.get(entry)!;
+};
+
+test('the Developer page says it works as soon as it does, and "Say hello" opens the direct message', async () => {
+  let recovery = WAITING;
+  const { tab, errors } = await mount(await page('[id]/developer'), { id: 'e1' }, (method, p) =>
+    method === 'GET' && p === '/api/agent-employees/e1/developer' ? { body: developer(recovery) } : undefined);
+  const note = tab.getByRole('status').filter({ hasText: 'Casey' });
+  await note.getByText('Casey is not connected', { exact: true }).waitFor();
+  assert.equal(await tab.getByRole('button', { name: 'Say hello' }).count(), 0);
+
+  recovery = WORKS; // The person started it in the other window; nobody reloads this page.
+  await note.getByText('Casey is connected', { exact: true }).waitFor();
+  await tab.getByRole('button', { name: 'Say hello', exact: true }).click();
+  await tab.waitForFunction(() => (window as any).__dm !== undefined);
+  assert.deepEqual(await tab.evaluate(() => (window as any).__dm), ['u-casey', 'Casey']);
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+test('the Developer page of a Claude Code agent has none of the words of a check it never takes', async () => {
+  const { tab, errors } = await mount(await page('[id]/developer'), { id: 'e1' }, () => ({ body: developer(WORKS) }));
+  await tab.getByText('Casey is connected', { exact: true }).waitFor();
+  const words = await tab.locator('#root').innerText();
+  assert.doesNotMatch(words, /certif|hermes|attestation|restart proof|memory probe|never connected|channel test|runtime signal/i);
+  assert.match(words, /If something goes wrong/);
+  assert.deepEqual(errors, []);
+  await tab.close();
+
+  // A company may put such an agent through the check, running it its own way: then the check stays on its page.
+  const checked = developer(WORKS);
+  checked.employee.certification_status = 'verified';
+  const other = await mount(await page('[id]/developer'), { id: 'e1' }, () => ({ body: checked }));
+  await other.tab.getByText('Certification', { exact: true }).first().waitFor();
+  await other.tab.close();
+});
+
+test('someone the agent does not answer is told so, and is offered no direct message', async () => {
+  const only = { ...WORKS, detail: 'It answers only Dana Reyes.' };
+  const { tab, errors } = await mount(await page('[id]/developer'), { id: 'e1' }, () => ({ body: developer(only, { viewer_can_use: false }) }));
+  await tab.getByText('It answers only Dana Reyes.', { exact: true }).waitFor();
+  assert.equal(await tab.getByRole('button', { name: 'Say hello' }).count(), 0);
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+/** Answers the create page: `connection` is what the new agent's page would say. */
+function createApi(connection: () => unknown) {
+  return (method: string, p: string): Answer => {
+    if (method === 'GET' && p === '/api/agent-employees/templates') return { body: [] };
+    if (method === 'GET' && p === '/api/agent-employees/e1/developer') return { body: connection() };
+    if (method === 'POST' && p === '/api/agent-employees') {
+      return { status: 201, body: {
+        employee: { id: 'e1', name: 'Casey', slug: 'casey' }, api_key: `deft_${'0f'.repeat(32)}`, channel_key: `deft_ch_${'k'.repeat(43)}`,
+        canonical_mcp_url: 'http://127.0.0.1/api/mcp/v1', channel_endpoint_url: 'http://127.0.0.1/api/agent-channel/v1',
+      } };
+    }
+    return undefined;
+  };
+}
+
+test('the setup window says it works while it is still open', async () => {
+  let recovery = WAITING;
+  const { tab, errors } = await mount(await page('create'), {}, createApi(() => developer(recovery)));
+  await tab.getByRole('button', { name: 'Create', exact: true }).click();
+  const dialog = tab.getByRole('dialog', { name: 'Start Casey' });
+  await dialog.getByText('Casey is not connected', { exact: true }).waitFor();
+  recovery = WORKS;
+  await dialog.getByText('Casey is connected', { exact: true }).waitFor();
+  await dialog.getByRole('button', { name: 'Say hello', exact: true }).click();
+  await tab.waitForFunction(() => (window as any).__dm !== undefined);
+  assert.deepEqual(errors, []);
+  await tab.close();
+});

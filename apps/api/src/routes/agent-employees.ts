@@ -10,6 +10,7 @@ import { heldDocumentScopesInTx, isDocumentScope, readDocumentAccess, setDocumen
 import { AgentSetGrew, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, refuseAgentManagement, type AgentManagementRefusal } from '../lib/agent-management.js';
 import {
   AGENT_ACCESS_PRESETS,
+  canActorInvokeEmployee,
   describeAgentOperatorProfile,
   mergeAccessPolicyIntoHeartbeatOverrides,
   normalizeAgentAccessPolicy,
@@ -79,6 +80,7 @@ import { MODULE_WRITE_ACTION_NAMES } from '../lib/module-action-visibility.js';
 import { summarizeAgentChannelLifecycle, summarizeAgentChannelMetrics } from '../lib/agent-channel-lifecycle.js';
 import { loadAgentActivity, readableEventTextIds, readableRecordIds, sessionTurnContentVisibleSql } from '../lib/agent-activity.js';
 import { describeAgentRuntimeRecovery } from '../lib/agent-runtime-recovery.js';
+import { personalProgramOf } from '../lib/agent-personal-program.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
 import { generateReceipt } from '../lib/receipts.js';
@@ -1518,8 +1520,6 @@ export function buildRuntimeSetup(
         `If ${employee.name} says ${program} is not signed in, open ${program} on that computer and sign in again.`,
         `To remove ${employee.name} and its keys from a computer, run the same command there with --forget ${employee.slug} in place of the options after the address.`,
         `${employee.name} answers only its owner. ${subscriptionNote}`,
-        'While it runs, it answers the certification challenge by itself, which proves delivery. To prove the tools too, run the certification prompt.',
-        'Use memory_recall for Deft wiki context; wiki_search exists only for compatibility with older/native wording.',
       ],
     };
   }
@@ -3359,12 +3359,22 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
         })
       : null;
 
+    // What the page tells this viewer to do once it works: a person's own program answers only its owner.
+    const program = await personalProgramOf({ org_id: user.org_id, employee_id: id });
+    const viewerCanUse = (!program || employee.created_by === user.id)
+      && await canActorInvokeEmployee(user.org_id, employee, user.id);
+    const [agentOwner] = viewerCanUse || !employee.created_by ? []
+      : await db.select({ name: users.name }).from(users).where(eq(users.id, employee.created_by)).limit(1);
+    const ownerName = agentOwner?.name ?? 'its owner';
+    const viewerNote = viewerCanUse ? null : program ? `It answers only ${ownerName}.` : `Ask ${ownerName} for access to use it.`;
+
     return c.json({
       // Whether this tab shows key, certification and delivery controls to this viewer.
       management: await agentManagementView({ userId: user.id, orgId: user.org_id, role: user.role }, employee.user_id),
       employee: {
         id: employee.id,
         slug: employee.slug,
+        user_id: employee.user_id,
         name: employee.name,
         runtime_kind: employee.runtime_kind,
         job_title: employee.job_title,
@@ -3430,6 +3440,7 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
       channel_endpoint_url: agentChannelEndpointUrl(),
       channel_token_masked: activeChannelToken ? `${activeChannelToken.token_prefix}********` : null,
       channel_token: null,
+      viewer_can_use: viewerCanUse,
       channel: {
         protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
         connection: channelConnection ? { ...channelConnection, last_error: null, has_error: Boolean(channelConnection.last_error) } : null,
@@ -3446,6 +3457,11 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
         },
         metrics: summarizeAgentChannelMetrics(recentChannelEvents),
         recovery: describeAgentRuntimeRecovery({
+          runtimeKind: employee.runtime_kind,
+          name: employee.name,
+          isActive: employee.is_active,
+          unhealthy: employee.unhealthy,
+          viewerNote,
           hasChannelToken: Boolean(activeChannelToken),
           connectionStatus: channelConnection?.status,
           lastSeenAt: channelConnection?.last_seen_at,
