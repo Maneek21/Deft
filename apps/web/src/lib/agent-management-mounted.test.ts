@@ -230,33 +230,40 @@ test('agents list: whose agent it is and who can use it; no switch or bin for so
   }
 });
 
-test('agent overview page: clone, trust and delete on an agent that is or was an admin are the owner’s; a member-level agent is not', async () => {
+test('agent overview limits actions to managers and requires a current owner for cloning and raising trust', async (t) => {
   const overview = await bundle('src/app/(app)/settings/agent/page.tsx');
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
   try {
-    for (const viewer of ['admin', 'owner'] as const) {
-      const list = [employee('admin-agent', 'Admin Agent', true, viewer), employee('member-agent', 'Member Agent', false, viewer)];
+    for (const viewer of ['member', 'admin', 'owner'] as const) {
+      const list = [
+        employee('member-agent', 'Member Agent', false, viewer),
+        employee('admin-agent', 'Admin Agent', true, viewer),
+        { ...employee('departed', 'Departed Owner', false, viewer), owner_left: true },
+      ];
       const tab = await mount(browser, overview, viewer, {}, (p) => {
         if (p === '/api/agent-employees') return list;
         if (p === '/api/agent/actions') return [];
         if (/^\/api\/agent-employees\/[^/]+\/turns$/.test(p)) return { turns: [] };
         return undefined;
       });
-      for (const [slug, name, ownerOnly] of [['admin-agent', 'Admin Agent', true], ['member-agent', 'Member Agent', false]] as const) {
-        const locked = viewer === 'admin' && ownerOnly;
-        // Row menu: Clone agent.
-        await tab.getByTestId(`employee-menu-${slug}`).click();
-        const clone = tab.getByRole('button', { name: /Clone agent/ });
-        await clone.waitFor();
-        assert.equal(await clone.isDisabled(), locked, `${viewer}/${slug}: clone`);
-        await tab.keyboard.press('Escape');
-        // Drawer: trust changes and Delete.
-        await tab.getByRole('button', { name: `Open drawer for ${name}` }).click();
-        await tab.getByTestId('employee-drawer').waitFor();
-        assert.equal(await tab.getByTestId('delete-employee-btn').isDisabled(), locked, `${viewer}/${slug}: delete`);
-        assert.equal(await tab.getByTestId('upgrade-autonomous-btn').count(), locked ? 0 : 1, `${viewer}/${slug}: upgrade trust`);
-        await tab.getByTestId('drawer-close').click();
-        await tab.getByTestId('employee-drawer').waitFor({ state: 'detached' });
+      for (const { slug, name } of list) {
+        await t.test(`${viewer} on ${name}`, async () => {
+          const manager = viewer === 'owner' || (viewer === 'admin' && slug !== 'admin-agent');
+          const canStart = manager && slug !== 'departed';
+          await tab.getByTestId(`employee-menu-${slug}`).click();
+          const clone = await tab.getByRole('button', { name: 'Clone agent' }).isEnabled();
+          const save = await tab.getByRole('button', { name: 'Save as template' }).isEnabled();
+          await tab.keyboard.press('Escape');
+          await tab.getByRole('button', { name: `Open drawer for ${name}` }).click();
+          await tab.getByTestId('employee-drawer').waitFor();
+          const remove = await tab.getByTestId('delete-employee-btn').isEnabled();
+          const upgrades = await tab.getByTestId('upgrade-autonomous-btn').count();
+          await tab.getByTestId('drawer-close').click();
+          await tab.getByTestId('employee-drawer').waitFor({ state: 'detached' });
+          assert.deepEqual({ clone, save, remove, upgrades }, {
+            clone: canStart, save: manager, remove: manager, upgrades: canStart ? 1 : 0,
+          });
+        });
       }
       await tab.close();
     }
@@ -315,7 +322,10 @@ test('a stopped agent: the list says Needs attention and why, and Restart on its
 
     let current: Record<string, unknown> = stopped(false);
     const sent: unknown[] = [];
+    const refusal = 'Its owner has left. Take it over first.';
+    let usageReads = 0;
     const api = (p: string) => {
+      if (p.startsWith('/api/agent-employees/repeater')) usageReads++;
       if (p === '/api/agent-employees/repeater/heartbeats') return { turns: [turn], cost_summary_24h: null };
       if (p === '/api/agent-employees/repeater') return current;
       return undefined;
@@ -324,6 +334,7 @@ test('a stopped agent: the list says Needs attention and why, and Restart on its
     await tab.route('**/api/agent-employees/repeater', (route: any) => {
       if (route.request().method() !== 'PATCH') return route.fallback();
       sent.push(route.request().postDataJSON());
+      if (sent.length === 1) return route.fulfill({ status: 409, json: { error: refusal, code: 'OWNER_LEFT' } });
       current = { ...current, unhealthy: false, unhealthy_reason: null };
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify(current) });
     });
@@ -334,9 +345,21 @@ test('a stopped agent: the list says Needs attention and why, and Restart on its
     await tab.getByText('Every 30 min').waitFor();
     await tab.getByText(/Instructions version/).waitFor();
     assert.doesNotMatch(await tab.locator('body').innerText(), /heartbeat tick|idempotent|prompt_sha|circuit breaker/i);
-    await tab.getByRole('button', { name: 'Restart' }).click();
-    await notice.waitFor({ state: 'detached' });
+    const restart = tab.getByRole('button', { name: 'Restart', exact: true });
+    const readsBeforeRestart = usageReads;
+    await restart.click();
+    const alert = tab.getByRole('alert');
+    await alert.waitFor();
+    assert.equal(await alert.textContent(), refusal);
+    assert.equal(usageReads, readsBeforeRestart, 'a refused restart must not reload usage');
+    assert.equal(await notice.isVisible(), true);
+    assert.equal(await tab.getByText('Every 30 min').isVisible(), true, 'the expanded check stays open');
+    assert.equal(await restart.isEnabled(), true);
     assert.deepEqual(sent, [{ mark_healthy: true }]);
+    await restart.click();
+    await notice.waitFor({ state: 'detached' });
+    assert.equal(await alert.count(), 0);
+    assert.deepEqual(sent, [{ mark_healthy: true }, { mark_healthy: true }]);
     assert.equal(await tab.getByRole('button', { name: 'Restart' }).count(), 0, 'a healthy agent has nothing to clear');
     await tab.close();
 
