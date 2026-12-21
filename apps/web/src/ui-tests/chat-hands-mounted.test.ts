@@ -653,6 +653,20 @@ test('a task made from a message has its plain words, the project it goes to, an
   } finally { await close(); }
 });
 
+test('a task from chat never selects or offers a project that cannot take tasks, even when linked to the room', async () => {
+  const { page, errors, close } = await open();
+  try {
+    const form = await makeTask(page, [{ ...PRESS, linked_to_space: true, can_add_tasks: false }, FAIR]);
+    const project = form.getByRole('group', { name: 'Project' }).getByRole('button');
+    assert.equal(await project.textContent(), 'Book fair');
+    await project.click();
+    const picker = page.getByRole('dialog', { name: 'Project' });
+    await picker.getByRole('button', { name: 'Book fair' }).waitFor();
+    assert.equal(await picker.getByRole('button', { name: 'Press 2' }).count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
 test('a task from a room without a project goes to the last one used, and else the person chooses', async () => {
   const { page, errors, close } = await open();
   try {

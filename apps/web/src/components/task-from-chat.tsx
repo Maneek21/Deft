@@ -8,7 +8,7 @@ import { lastProject, rememberProject } from '@/lib/last-project';
 import { TaskQuickCreate, type TaskQuickCreateProject } from './task-quick-create';
 import { useToast } from './toast';
 
-type Project = TaskQuickCreateProject & { linked_to_space?: boolean };
+type Project = TaskQuickCreateProject & { linked_to_space?: boolean; can_add_tasks?: boolean };
 
 /** The New task form over a chat. It starts on the chat's own project, else on the one this person used last. */
 export function TaskFromChat({ spaceId, title, description, messageId, onClose }: {
@@ -30,7 +30,8 @@ export function TaskFromChat({ spaceId, title, description, messageId, onClose }
       const res = await api.get(`/api/projects?space_id=${encodeURIComponent(spaceId)}`).catch(() => null);
       const found: Project[] | null = res?.ok ? await res.json().catch(() => null) : null;
       if (gone) return;
-      if (found?.length) return setProjects(found);
+      const writable = found?.filter((project) => project.can_add_tasks !== false);
+      if (writable?.length) return setProjects(writable);
       toast(found ? { message: 'You have no project to put a task in yet.' } : { message: 'Your projects did not load. Try again.', tone: 'error' });
       onClose();
     })();
