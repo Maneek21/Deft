@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test, { after, before } from 'node:test';
+import test, { after, afterEach, before } from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -20,25 +20,34 @@ const NEXT_STUBS: Record<string, string> = {
   'next/image': "import { createElement } from 'react'; export default function Image({ priority, ...rest }) { return createElement('img', rest); }",
 };
 
-async function bundle(entry: string): Promise<string> {
+const pages = ['[id]/developer', '[id]/access', 'create', 'list'] as const;
+type PageName = (typeof pages)[number];
+
+async function bundle(): Promise<string> {
+  const imports = pages.map((name, i) => {
+    const entry = path.join(web, 'src/app/(app)/settings/agent-employees', name === 'list' ? '' : name, 'page.tsx');
+    return `import Page${i} from ${JSON.stringify(entry)};`;
+  });
   const out = await build({
     stdin: {
       contents: `import { createElement, useContext } from 'react';
 import { createRoot } from 'react-dom/client';
-import * as Page from ${JSON.stringify(path.join(web, entry))};
+${imports.join('\n')}
 import { AuthProvider } from ${JSON.stringify(path.join(web, 'src/lib/auth-context.tsx'))};
 import { ChatContext } from ${JSON.stringify(path.join(web, 'src/lib/chat-context.tsx'))};
 function Chat({ children }) {
   const chat = useContext(ChatContext);
   return createElement(ChatContext.Provider, { value: { ...chat, openDmWith: async (id, name) => { window.__dm = [id, name]; return true; } } }, children);
 }
-createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Chat, null, createElement(Page.default))));`,
+const Page = [${pages.map((_, i) => 'Page' + i).join(', ')}][window.__page];
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Chat, null, createElement(Page))));`,
       resolveDir: web,
       loader: 'tsx',
     },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent',
     banner: { js: 'var process = { env: {} };' },
-    alias: { '@': path.join(web, 'src') },
+    // Use the packaged icons in one file. Resolving every icon separately dominates these small page bundles on Windows.
+    alias: { '@': path.join(web, 'src'), 'lucide-react': require.resolve('lucide-react') },
     define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': '"http://127.0.0.1"', 'process.env.NEXT_PUBLIC_AGENT_BRIDGE_FILE': '"deft-agent-bridge-1.2.3.tgz"' },
     plugins: [{
       name: 'next-stubs',
@@ -56,6 +65,9 @@ type Answer = { status?: number; body: unknown } | undefined;
 let browser: any;
 before(async () => {
   browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+});
+afterEach(async () => {
+  for (const context of browser?.contexts() ?? []) await context.close();
 });
 after(async () => { await browser?.close(); });
 
@@ -88,7 +100,7 @@ async function mount(script: string, params: Record<string, string>, api: (metho
 }
 
 const WAITING = { state: 'setup_required', title: 'Casey is not connected', detail: 'Follow the steps below on your computer. This page tells you when it works.', action: 'none' };
-const WORKS = { state: 'ready', title: 'Casey is connected', detail: 'Mention @Casey in a room it is in, or say hello in a direct message.', action: 'none' };
+const WORKS = { state: 'ready', title: 'Casey is connected', detail: 'Mention @casey in a room it is in, or say hello in a direct message.', action: 'none' };
 
 /** What GET /api/agent-employees/e1/developer says of a Claude Code agent; `over` replaces parts of it. */
 function developer(recovery: { state: string; title: string; detail: string; action: string }, over: Record<string, unknown> = {}) {
@@ -123,12 +135,10 @@ function developer(recovery: { state: string; title: string; detail: string; act
   };
 }
 
-const scripts = new Map<string, Promise<string>>();
-const page = (name: '[id]/developer' | '[id]/access' | 'create' | 'list') => {
-  const entry = `src/app/(app)/settings/agent-employees/${name === 'list' ? '' : name + '/'}page.tsx`;
-  if (!scripts.has(entry)) scripts.set(entry, bundle(entry));
-  return scripts.get(entry)!;
-};
+let script: Promise<string> | undefined;
+async function page(name: PageName) {
+  return `window.__page = ${pages.indexOf(name)};\n${await (script ??= bundle())}`;
+}
 
 test('the Developer page says it works as soon as it does, and "Say hello" opens the direct message', async () => {
   let recovery = WAITING;
@@ -154,6 +164,7 @@ test('the Developer page of a Claude Code agent has none of the words of a check
   const words = await tab.locator('#root').innerText();
   assert.doesNotMatch(words, /certif|hermes|attestation|restart proof|memory probe|never connected|channel test|runtime signal/i);
   assert.match(words, /If something goes wrong/);
+  assert.doesNotMatch(words, /claude_code|\/ polling/);
   assert.deepEqual(errors, []);
   await tab.close();
 
@@ -223,11 +234,13 @@ test('the Developer page of a removed agent says it was removed, on opening and 
 
 test('someone who may not connect an agent is told whom to ask, and fills in nothing', async () => {
   const people = [
-    { id: 'viewer', name: 'Viewer', kind: 'human', role: 'member' }, { id: 'u1', name: 'Dana Reyes', kind: 'human', role: 'owner' },
+    { id: 'viewer', name: 'Viewer', kind: 'human', role: 'member' },
     { id: 'u2', name: 'Kofi Mensah', kind: 'human', role: 'admin' }, { id: 'u3', name: 'Robin', kind: 'agent', role: 'admin' },
+    { id: 'u1', name: 'Dana Reyes', kind: 'human', role: 'owner' },
   ];
   const { tab, errors } = await mount(await page('create'), {}, (method, p) => (p === '/api/members' ? { body: people } : createApi(() => null)(method, p)), 'member');
-  await tab.getByText('Only owners and admins can connect an agent. Ask Dana Reyes or Kofi Mensah.', { exact: true }).waitFor();
+  await tab.getByText(/Only owners and admins can connect an agent/).waitFor();
+  assert.match(await tab.locator('#root').innerText(), /Ask Dana Reyes or Kofi Mensah\./);
   assert.equal(await tab.getByRole('textbox').count(), 0);
   assert.equal(await tab.getByRole('button', { name: 'Create', exact: true }).count(), 0);
   assert.deepEqual(errors, []);
@@ -272,6 +285,8 @@ test("the Access page offers no sharing for someone's own Claude, and says why i
   const who = tab.getByRole('region', { name: 'Who can use this agent' });
   await who.getByText('Only Dana Reyes can use it, because it runs on Dana Reyes’s own Claude plan.', { exact: true }).waitFor();
   assert.equal(await who.getByRole('radio').count() + await who.getByRole('checkbox').count() + await who.getByRole('button').count(), 0);
+  await tab.getByRole('button', { name: /Back to agents/ }).click();
+  assert.deepEqual(await tab.evaluate(() => (window as any).__went), ['/settings/agent-employees']);
   assert.deepEqual(errors, []);
   await tab.close();
 });
@@ -333,6 +348,19 @@ test('the list shows just the answer for this viewer, even beside a recent heart
     assert.ok((await row.innerText()).includes(detail), state);
     assert.doesNotMatch(await row.innerText(), /Connected|Never connected|Online|say hello|polling/);
   }
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+test('MCP contact alone never fills in Last seen, and a refused key says who can replace it', async () => {
+  const data = developer(WAITING);
+  const { tab, errors } = await mount(await page('[id]/developer'), { id: 'e1' }, (method) => method === 'GET'
+    ? { body: { ...data, employee: { ...data.employee, last_mcp_call_at: new Date().toISOString() } } }
+    : { status: 403, body: { code: 'FORBIDDEN', error: 'Only the owner can manage an agent that is or was an owner or admin' } });
+  await tab.getByRole('button', { name: 'Create channel key' }).click();
+  await tab.getByRole('alert').waitFor();
+  assert.match(await tab.getByRole('alert').innerText(), /Only the (workspace )?owner can/);
+  assert.match(await tab.locator('#root').innerText(), /Not started yet/);
   assert.deepEqual(errors, []);
   await tab.close();
 });

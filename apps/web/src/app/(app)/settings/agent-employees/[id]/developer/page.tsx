@@ -14,6 +14,7 @@ import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/l
 import { DOCUMENT_ACCESS_LABELS, documentAccessFromScopes, toggleDocumentAccess, type DocumentAccess } from '@/lib/agent-document-access';
 import { agentKeyUsed, newKeyConfirmation, newKeyLabel, type AgentKey } from '@/lib/agent-key-wording';
 import { ownAgentKind } from '@/lib/agent-bridge-setup';
+import { runtimeLabel } from '@/lib/agent-runtime-catalog';
 import { AgentBridgeSetup } from '@/components/agent-bridge-setup';
 import { AgentConnectionNote } from '@/components/agent-connection-note';
 import { AgentRemoved } from '@/components/agent-removed';
@@ -270,7 +271,7 @@ export default function DeveloperPage() {
       const res = await api.fetch(`/api/agent-employees/${employeeId}/developer`, { signal });
       if (signal?.aborted) return;
       if (!res.ok) {
-        setError(res.status === 403 ? 'Only org admins can view developer credentials.' : await refusal(res));
+        setError(await refusal(res, 'Only workspace owners and admins can open this page.'));
         return;
       }
       const next = await res.json();
@@ -295,13 +296,7 @@ export default function DeveloperPage() {
       // A new token keeps the agent's document access as the server holds it now (VID-Q5), never what this page
       // loaded: the server reads it under the issuance lock, so a change made elsewhere since is not undone.
       const res = await api.post(`/api/agent-employees/${employeeId}/regenerate-token`, { keep_document_access: true });
-      if (!res.ok) {
-        if (res.status === 403) {
-          setError('Only org owners or admins can regenerate this token.');
-          return false;
-        }
-        throw new Error(await refusal(res));
-      }
+      if (!res.ok) throw new Error(await refusal(res, 'Only org owners or admins can regenerate this token.'));
       const payload = (await res.json()) as RegeneratePayload;
       setIssued((now) => new Set(now).add('mcp'));
       setNewToken(payload.api_key);
@@ -355,13 +350,7 @@ export default function DeveloperPage() {
     setError(null);
     try {
       const res = await api.post(`/api/agent-employees/${employeeId}/regenerate-channel-token`);
-      if (!res.ok) {
-        if (res.status === 403) {
-          setError('Only org owners, admins, or the employee creator can regenerate this channel token.');
-          return false;
-        }
-        throw new Error(await refusal(res));
-      }
+      if (!res.ok) throw new Error(await refusal(res, 'Only workspace owners and admins can replace this channel key.'));
       const payload = (await res.json()) as RegenerateChannelPayload;
       setIssued((now) => new Set(now).add('channel'));
       setNewChannelToken(payload.channel_key);
@@ -662,8 +651,8 @@ export default function DeveloperPage() {
           />
         )}
         <Field
-          label="Runtime"
-          value={`${data.employee.runtime_kind ?? 'custom_mcp'} / ${data.employee.wake_mode ?? 'manual'}`}
+          label={ownAgent ? 'Program' : 'Runtime'}
+          value={ownAgent ? runtimeLabel(ownAgent) : `${runtimeLabel(data.employee.runtime_kind)} / ${data.employee.wake_mode ?? 'manual'}`}
         />
         {!ownAgent && (
           <>

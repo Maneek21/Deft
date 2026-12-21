@@ -67,7 +67,9 @@ function WhomToAsk() {
   useEffect(() => {
     api.get('/api/members').then(async (res) => {
       const people = (res.ok ? await res.json() : []) as Array<{ name: string; kind: string; role: string }>;
-      setNames(people.filter((person) => person.kind === 'human' && (person.role === 'owner' || person.role === 'admin')).map((person) => person.name).slice(0, 3));
+      setNames(people.filter((person) => person.kind === 'human' && (person.role === 'owner' || person.role === 'admin'))
+        .sort((a, b) => Number(b.role === 'owner') - Number(a.role === 'owner'))
+        .slice(0, 3).map((person) => person.name));
     }).catch(() => setNames([]));
   }, []);
   if (names === null) return null;

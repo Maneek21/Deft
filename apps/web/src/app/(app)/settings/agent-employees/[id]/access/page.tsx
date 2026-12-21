@@ -307,7 +307,7 @@ export default function EmployeeAccessPage() {
     <div className="h-full min-h-0 overflow-y-auto overflow-x-hidden">
       <div className="mx-auto w-full min-w-0 max-w-4xl px-4 py-7 md:px-6">
         <div className="mb-4">
-          <button type="button" onClick={() => router.push('/settings/agent')} className="deft-btn deft-btn-ghost deft-btn-sm">
+          <button type="button" onClick={() => router.push('/settings/agent-employees')} className="deft-btn deft-btn-ghost deft-btn-sm">
             ← Back to agents
           </button>
           <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere] mt-2 flex items-start gap-2">
