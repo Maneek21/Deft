@@ -1126,7 +1126,11 @@ taskRoutes.post('/:id/agent-handoff', async (c) => {
       if (dispatch.reason === 'stale_assignee') {
         return c.json({ error: 'Task assignee or status changed before handoff could be queued', code: 'TASK_STALE', reason: dispatch.reason }, 409);
       }
-      return c.json({ error: 'Could not queue this task for the agent employee', code: 'HANDOFF_FAILED', reason: dispatch.reason }, 500);
+      const notice = await taskDispatchNotice(dispatch, { orgId: user.org_id, assignedBy: user.id, assigneeUserId: task.assignee_id });
+      if (!notice || dispatch.reason === 'enqueue_failed') {
+        return c.json({ error: notice?.message ?? 'Could not queue this task for the agent employee', code: 'HANDOFF_FAILED', reason: dispatch.reason }, 500);
+      }
+      return c.json({ error: notice.message, code: 'FORBIDDEN', reason: dispatch.reason }, 403);
     }
 
     const pending = await reviewableApprovalCountsByEmployee(user, [employee.id]);

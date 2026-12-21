@@ -168,3 +168,19 @@ test('an assignment says the same line however it is made', options, async () =>
   const bulk = await call(omar, 'PATCH', '/api/tasks/bulk', { task_ids: [free.id], updates: { assignee_id: robin } });
   assert.deepEqual(bulk.json.agent_dispatch_notices?.map((notice: any) => notice.message), [ROBIN], JSON.stringify(bulk.json));
 });
+
+test('handing a task to an agent that will not take it is refused in plain words, not as a server error', options, async () => {
+  const task = (await call(dana, 'POST', '/api/tasks', { title: 'Hand it over', project_id: project, assignee_id: robin })).json;
+  const refused = await call(omar, 'POST', `/api/tasks/${task.id}/agent-handoff`);
+  assert.equal(refused.status, 403, JSON.stringify(refused.json));
+  assert.deepEqual(refused.json, { error: ROBIN, code: 'FORBIDDEN', reason: 'invoke_not_allowed' });
+
+  const other = randomUUID();
+  await q(`INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, 'Other', 'OTH', $3)`, [other, fx.orgId, dana]);
+  await q('UPDATE agent_employees SET project_ids = ARRAY[$2]::text[] WHERE id = $1', [robinEmployee, other]);
+  const outside = await call(dana, 'POST', `/api/tasks/${task.id}/agent-handoff`);
+  assert.equal(outside.status, 403, JSON.stringify(outside.json));
+  assert.deepEqual(outside.json, { error: 'Robin won’t work on this task. It has no access to this project.', code: 'FORBIDDEN', reason: 'project_not_allowed' });
+  await q('UPDATE agent_employees SET project_ids = NULL WHERE id = $1', [robinEmployee]);
+  assert.equal((await call(dana, 'POST', `/api/tasks/${task.id}/agent-handoff`)).status, 200);
+});
