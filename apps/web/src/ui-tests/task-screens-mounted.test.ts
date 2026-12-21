@@ -1759,3 +1759,34 @@ test('Retry after a description refusal offers a choice if someone else changed 
   await panelOf(page).getByText('Description saved').waitFor();
   assert.match(await onServer(page), /My words.*Someone else/);
 });
+
+test('a slow task read cannot replace a newer description in the conflict box', async (t) => {
+  const { page } = await open(t, { at: AT_T4, keeps: true });
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await hold(page, 'GET /api/tasks/t4');
+  const reads = await sent(page, 'GET', '/api/tasks/t4');
+  await page.evaluate(() => (window as any).__deftDeliver('task:updated', { id: 't4', project_id: 'p1' }));
+  await page.waitForFunction((before: number) => (window as any).__deftApiCalls.filter((c: any) => c.method === 'GET' && c.path === '/api/tasks/t4').length > before, reads);
+  await typeAtEnd(page, ' Mine.');
+  await elsewhere(page, { description: '<p>New version from a teammate.</p>' }, '');
+  const conflict = otherVersion(page);
+  await conflict.getByText('New version from a teammate.').waitFor();
+  await page.evaluate(() => {
+    const data = (window as any).__deftTestData;
+    data.answers['GET /api/tasks/t4'] = { ...data.tasks[0], description: '<p>Old text.</p>', title: 'Delayed read arrived', updated_at: '2026-12-01T09:00:00.500Z' };
+  });
+  await letGo(page);
+  await heading(page, 'Delayed read arrived').waitFor();
+  assert.match(await conflict.innerText(), /New version from a teammate/);
+  await page.evaluate(() => {
+    const data = (window as any).__deftTestData;
+    Object.assign(data.answers['GET /api/tasks/t4'], { title: 'Same version arrived', updated_at: data.tasks[0].updated_at });
+    (window as any).__deftDeliver('task:description_changed', { id: 't4', project_id: 'p1' });
+  });
+  await heading(page, 'Same version arrived').waitFor();
+  assert.match(await conflict.innerText(), /New version from a teammate/);
+  await conflict.getByRole('button', { name: 'Keep both' }).click();
+  await panelOf(page).getByText('Description saved').waitFor();
+  assert.match(await onServer(page), /Mine.*New version from a teammate/);
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 2);
+});

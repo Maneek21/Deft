@@ -188,6 +188,9 @@ export function useTaskDescription(options: Options) {
   const receiveDescription = useRef<(saved: SavedDescription, revision: number) => void>(() => {});
   receiveDescription.current = (saved, revision) => {
     const known = writing.base;
+    // A conflict response can be newer than the draft's base. Only a newer
+    // read may replace the version the person is deciding whether to keep.
+    if (writing.other && Date.parse(saved.updated_at) <= Date.parse(writing.other.updated_at)) return;
     if (known && Date.parse(saved.updated_at) < Date.parse(known.updated_at)) {
       if (!writing.dirty) setDescValue(taskDescriptionHtml(known.description));
       return;
