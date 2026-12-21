@@ -47,7 +47,7 @@ import { errorResult, textResult } from './types.js';
 import { citedMessageRefusal, employeeCanReadCitedMessage } from './cited-message.js';
 import { normalizeMcpApprovalAction } from '../mcp-approval-actions.js';
 import { citedWikiSourceRefusal, wikiCreateProposalTarget, wikiTargetUnavailableResult, wikiUpdateProposalTarget } from './wiki-create.js';
-import { projectForNewTask } from './writes.js';
+import { projectForNewTask, taskReplyCommentRefusal } from './writes.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
 import { taskBasisValues } from '../task-proposal-basis.js';
 import { emitTaskAgentProgress } from '../../socket.js';
@@ -466,6 +466,10 @@ export async function requestHumanApproval(
   );
   if (!normalized.ok) {
     return errorResult(normalized.error);
+  }
+  if (normalized.action === 'task_update') {
+    const duplicate = await taskReplyCommentRefusal(normalized.params, ctx);
+    if (duplicate) return duplicate;
   }
   // A wiki update is frozen to the page revision this employee may update
   // now; a wiki create to the slug it will be created at.

@@ -1242,8 +1242,20 @@ taskRoutes.get('/:id', async (c) => {
       ? (latestMilestone.metadata as Record<string, unknown>).status as string
       : null;
 
+    // A delivered answer can leave a separate change waiting for approval.
+    // Show only the state of this task's own request, never the proposal text.
+    const [pendingApproval] = latestAgentEvent?.work_outcome === 'completed' || latestAgentEvent?.work_outcome === 'work_completed_handoff_uncertain'
+      ? await db.select({ id: agentActions.id }).from(agentActions).where(and(
+        eq(agentActions.org_id, user.org_id),
+        eq(agentActions.agent_employee_id, latestAgentEvent.agent_employee_id),
+        eq(agentActions.channel_event_id, latestAgentEvent.id),
+        eq(agentActions.approval_status, 'pending'),
+        inArray(agentActions.approval_tier, ['quick', 'full']),
+      )).limit(1)
+      : [];
+
     let latestReconciliation = null;
-    if (latestAgentEvent && latestAgentEvent.work_outcome) {
+    if (latestAgentEvent && latestAgentEvent.work_outcome && !pendingApproval) {
       const [attempt] = await db.select({
         runtime_request_key: agentChannelDeliveryAttempts.idempotency_key,
       }).from(agentChannelDeliveryAttempts).where(and(
@@ -1381,7 +1393,7 @@ taskRoutes.get('/:id', async (c) => {
         agent_employee_id: latestAgentEvent.agent_employee_id,
         step_index: 0,
         total_steps: 1,
-        status: latestAgentEvent.work_outcome
+        status: pendingApproval ? 'approval_pending' : latestAgentEvent.work_outcome
           ?? (milestoneStatus === 'waiting_human'
             ? 'needs_human'
             : milestoneStatus === 'retrying'
@@ -1390,7 +1402,7 @@ taskRoutes.get('/:id', async (c) => {
           ?? (
           latestAgentEvent.status === 'running' ? 'started' : latestAgentEvent.status
         ),
-        step_description: latestAgentEvent.outcome_detail
+        step_description: pendingApproval ? 'Waiting for approval.' : latestAgentEvent.outcome_detail
           ?? milestoneText
           ?? latestAgentEvent.error
           ?? `Agent work is ${latestAgentEvent.status.replaceAll('_', ' ')}`,
@@ -1399,7 +1411,7 @@ taskRoutes.get('/:id', async (c) => {
         ...(!latestAgentEvent.outcome_detail && latestMilestone?.summary && !milestoneText ? { details_hidden: true } : {}),
         updated_at: latestMilestone?.updated_at ?? latestAgentEvent.updated_at,
       } : null,
-      agent_outcome: latestAgentEvent?.work_outcome ? {
+      agent_outcome: latestAgentEvent?.work_outcome && !pendingApproval ? {
         agent_employee_id: latestAgentEvent.agent_employee_id,
         business_outcome: latestAgentEvent.work_outcome,
         summary: latestAgentEvent.outcome_detail,
