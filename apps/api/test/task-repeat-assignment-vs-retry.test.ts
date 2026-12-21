@@ -199,6 +199,8 @@ mock.module('../src/lib/agent-channel.js', {
 
 const { dispatchAgentEmployeeTask } = await import('../src/lib/dispatch-agent-task.js');
 const { handleAgentEmployeeTask } = await import('../src/workers/handlers/agent-employee-task.js');
+const { taskVisibleToAudienceSql } = await import('../src/lib/defty-audience.js');
+const { writableTaskCondition } = await import('../src/lib/deleted-project.js');
 const proposalBasis = await import('../src/lib/task-proposal-basis.js');
 
 function configureDispatchSelects() {
@@ -956,6 +958,8 @@ describe('repeat task assignment vs job retry', () => {
         TASK_COMMENT_TOO_LONG_ERROR: 'too long',
         parseDueDate: () => null,
         ...proposalBasis,
+        writableTaskCondition,
+        taskVisibleToAudienceSql,
       };
 
       if (savedPath === 'workflow') {
@@ -1032,6 +1036,7 @@ describe('repeat task assignment vs job retry', () => {
         insert: () => ({ values: async () => [] }),
       };
       const wf = bind(workflowCode, {
+        writableTaskCondition,
         ...schema, ...revTools, ...orm, db: mockDb,
         jobOrgId: (j: any) => j.data.org_id, logId: (v: unknown) => v, logNumber: (v: unknown) => v,
         unrestrictedTaskCondition: () => orm.sql.raw('true'), visibleTaskSql: () => orm.sql.raw('true'),
@@ -1083,7 +1088,7 @@ describe('repeat task assignment vs job retry', () => {
         visibleTaskCondition: () => orm.sql.raw('true'),
         currentAgentChannelEventAuthoritySql: () => orm.sql.raw('true'),
         isTaskCommentTooLong: () => false, TASK_COMMENT_TOO_LONG_ERROR: 'too long',
-        parseDueDate: () => null, ...proposalBasis,
+        parseDueDate: () => null, ...proposalBasis, taskVisibleToAudienceSql,
       }, 'executeTaskUpdate');
       await emp(
         { caller_employee_slug: 'planner', task_id: TASK_ID, patch: { assignee_id: null } },
@@ -1249,6 +1254,7 @@ describe('repeat task assignment vs job retry', () => {
         peopleViewer: async () => { await triggerHumanAssign(); return {}; },
         personVisibleSql: noop,
         visibleTaskCondition: noop,
+        writableTaskCondition,
         resolveAssignableAssigneeId: async (id: string) => { await triggerHumanAssign(); return { id }; },
         resolveAssigneeWithMatches: async () => { await triggerHumanAssign(); return { ok: true, value: { id: AGENT_USER_ID, name: 'Studio' } }; },
         withoutHiddenParent: async (r: unknown) => r,
@@ -2091,6 +2097,8 @@ describe('repeat task assignment vs job retry', () => {
         enqueue: async (_q: string, name: string) => { if (name === 'workflow-execute') counts.workflows += 1; },
         parseDueDate: () => null,
         ...proposalBasis,
+        writableTaskCondition,
+        taskVisibleToAudienceSql,
       };
 
       const humanUpdate = bind(humanUpdateSrc, scope, 'humanTaskUpdate');
@@ -2263,14 +2271,14 @@ describe('repeat task assignment vs job retry', () => {
         insert: () => ({ values: async () => [] }),
       };
       const runNative = new Function(
-        'tasks', 'projects', 'agentActions', 'taskActivity', 'eq', 'and',
+        'tasks', 'projects', 'agentActions', 'taskActivity', 'eq', 'and', 'writableTaskCondition',
         'db', 'orgId', 'userId', 'actionId', 'agentEmployeeId',
         'isTaskStatus', 'TASK_STATUS_MESSAGE', 'getProjectResolvedConfig',
         'isValidTransition', 'allowedNextStatuses', 'spawnNextRecurringTaskIfNeeded',
         'getIO', 'logAuditEvent', 'DEFTY_NAME', 'emitCurrentMessageToSpaceViewers',
         `${compiledNative}; return runNative`,
       )(
-        schema.tasks, schema.projects, schema.agentActions, schema.taskActivity, orm.eq, orm.and,
+        schema.tasks, schema.projects, schema.agentActions, schema.taskActivity, orm.eq, orm.and, writableTaskCondition,
         mockDb, ORG_ID, HUMAN_USER_ID, 'act-native', null,
         priorityTools.isTaskStatus, priorityTools.TASK_STATUS_MESSAGE, async () => resolvedConfig,
         isValidTransition, allowedNextStatuses, async () => ({ created: false, nextTaskId: null }),
