@@ -60,16 +60,20 @@ export async function olderBridgeRunning(tx: DbTransaction, agent: AgentKey) {
 }
 
 /** A legacy poll must not take work or change presence behind the new window. */
-export async function warnAboutOlderBridge(tx: Pick<typeof db, 'update'>, agent: AgentKey) {
-  const [current] = await tx.update(agentChannelConnections)
+export async function warnAboutOlderBridge(tx: Pick<typeof db, 'select' | 'update'>, agent: AgentKey) {
+  // A capability without a live, named window cannot take a handoff.
+  const current = await personalProgramOf(agent, tx);
+  if (!current?.running) return false;
+  const [warned] = await tx.update(agentChannelConnections)
     .set({ metadata: sql`${agentChannelConnections.metadata} || '{"older_program_running":true}'::jsonb` })
     .where(and(
       eq(agentChannelConnections.org_id, agent.org_id), eq(agentChannelConnections.agent_employee_id, agent.employee_id),
       sql`${agentChannelConnections.metadata}->'runtime_capabilities' ? ${PERSONAL_PROGRAM_CAPABILITY}
+        AND ${agentChannelConnections.metadata}->>'worker_id' = ${current.worker_id}
         AND ${agentChannelConnections.status} <> 'disconnected'
         AND ${agentChannelConnections.last_seen_at} > clock_timestamp() - (${STILL_RUNNING_MS} * interval '1 millisecond')`,
     )).returning({ id: agentChannelConnections.id });
-  return !!current;
+  return !!warned;
 }
 
 /** The program that connected last, when it is a person's own. */
