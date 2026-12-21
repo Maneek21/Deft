@@ -2,7 +2,7 @@ import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { agentActionApprovers, agentActions, orgMembers } from '@deft/db/schema';
 import { db } from './db.js';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
-import { actionReviewerSql } from './agent-action-requester.js';
+import { actionRequesterIdSql, actionReviewerSql } from './agent-action-requester.js';
 import { canonicalDeftyActionSql, moduleRoleAudienceSql, sourceMessageRoomSql, visibleAgentActionSourceSql } from './module-action-visibility.js';
 
 type UserRef = string | SQL;
@@ -116,7 +116,8 @@ export function assigneeRoomSql(userId: SQL): SQL {
  * Written so PostgreSQL plans each check once. The user and the action's
  * assignees are the rows of one small list and "reviews and passes the
  * checks" is one column of it; OFFSET 0 keeps the planner from copying that
- * column into each place it is read. Composed directly (the checks for the
+ * column into each place it is read. Who asked for the action is one row too.
+ * Composed directly (the checks for the
  * user, then `actionReviewAssignmentSql`, which runs them again for the
  * assignees), the gate made a backend ~80 MB larger to plan (DBF3, release
  * 151), memory it kept until its connection closed: every Inbox item of an
@@ -133,10 +134,11 @@ export function assigneeRoomSql(userId: SQL): SQL {
  */
 function reviewGateSql(userId: UserRef, audience: SQL, scope: ReviewGateScope): SQL {
   const reader = sql.raw('gate_reader.user_id');
+  const requester = sql.raw('gate_requester.id');
   const reviews = and(
-    actionReviewerSql(reader),
+    actionReviewerSql(reader, undefined, requester),
     scope.captures ? visibleCaptureActionSql({ id: reader, org_id: sql`${agentActions.org_id}` }) : undefined,
-    scope.employeeActions ? visibleAgentActionSourceSql({ userId: reader }) : undefined,
+    scope.employeeActions ? visibleAgentActionSourceSql({ userId: reader, requester }) : undefined,
     sourceMessageRoomSql(reader),
   )!;
   const excluded = [
@@ -156,7 +158,7 @@ function reviewGateSql(userId: UserRef, audience: SQL, scope: ReviewGateScope): 
         UNION ALL
         SELECT gate_ap.user_id, false FROM ${agentActionApprovers} gate_ap
         WHERE gate_ap.action_id = ${agentActions.id} AND gate_ap.org_id = ${agentActions.org_id}
-      ) gate_reader
+      ) gate_reader, (SELECT ${actionRequesterIdSql(undefined, scope.employeeActions ? 'any' : 'defty')} AS id OFFSET 0) gate_requester
       OFFSET 0
     ) gate_check
   ), false))`;

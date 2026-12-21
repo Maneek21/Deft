@@ -1546,7 +1546,7 @@ export async function preflightPlanActionInput(
   options?: { replay?: boolean },
 ): Promise<Record<string, any>> {
   await requireActiveOrgMembership(orgId, userId);
-  const policyError = await agentToolPolicyError(orgId, agentEmployeeId, action);
+  const policyError = await agentToolPolicyError(orgId, agentEmployeeId, action, { write: true });
   if (policyError) throw new Error(policyError);
 
   let params = normalizeAgentModuleActionParams(action, input) as Record<string, any>;
@@ -1722,7 +1722,7 @@ export async function executeAction(
       return { success: false, result: null, error: requesterTaskError };
     }
 
-    const policyError = await agentToolPolicyError(orgId, agentEmployeeId, action);
+    const policyError = await agentToolPolicyError(orgId, agentEmployeeId, action, { write: true });
     if (policyError) {
       if (isModuleWriteAction(action)) {
         await terminalizeModuleActionFailure({

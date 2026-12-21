@@ -1419,35 +1419,22 @@ export async function canEmployeeSeeWorkRecordAnchor(
   }
 }
 
-export async function canUserReconcileWorkRecord(
+/**
+ * Who may act on work someone holds: a workspace owner or admin, the person
+ * who holds it, or someone who may use the agent that holds it. Fails closed.
+ */
+async function mayActOnHeldWork(
   orgId: string,
   user: { id: string; role?: string | null },
   record: Pick<WorkRecordV1, 'owner_kind' | 'owner_id'>,
-  deps?: WorkRecordDeps,
-): Promise<{ allowed: true } | { allowed: false; code: 'FORBIDDEN' | 'invoke_not_allowed'; message: string }> {
-  if (user.role === 'owner' || user.role === 'admin') {
-    return { allowed: true };
-  }
-  if (record.owner_kind === 'human') {
-    if (record.owner_id === user.id) return { allowed: true };
-    return {
-      allowed: false,
-      code: 'FORBIDDEN',
-      message: 'Only the current owner or a workspace admin can reconcile external operations',
-    };
-  }
-
-  const d = resolveDeps(deps);
+  d: ReturnType<typeof resolveDeps>,
+): Promise<boolean> {
+  if (user.role === 'owner' || user.role === 'admin') return true;
+  if (record.owner_kind === 'human') return record.owner_id === user.id;
   try {
     const employee = await d.findEmployee(orgId, record.owner_id);
-    if (!employee || !employee.isActive || employee.isDeleted) {
-      return {
-        allowed: false,
-        code: 'invoke_not_allowed',
-        message: 'You do not have permission to reconcile external operations for this agent employee',
-      };
-    }
-    const allowed = await d.canActorInvokeEmployee(
+    if (!employee || !employee.isActive || employee.isDeleted) return false;
+    return await d.canActorInvokeEmployee(
       orgId,
       {
         created_by: employee.createdBy,
@@ -1456,11 +1443,25 @@ export async function canUserReconcileWorkRecord(
       },
       user.id,
     );
-    if (allowed) return { allowed: true };
   } catch {
-    // Fail closed on lookup errors.
+    return false;
   }
+}
 
+export async function canUserReconcileWorkRecord(
+  orgId: string,
+  user: { id: string; role?: string | null },
+  record: Pick<WorkRecordV1, 'owner_kind' | 'owner_id'>,
+  deps?: WorkRecordDeps,
+): Promise<{ allowed: true } | { allowed: false; code: 'FORBIDDEN' | 'invoke_not_allowed'; message: string }> {
+  if (await mayActOnHeldWork(orgId, user, record, resolveDeps(deps))) return { allowed: true };
+  if (record.owner_kind === 'human') {
+    return {
+      allowed: false,
+      code: 'FORBIDDEN',
+      message: 'Only the current owner or a workspace admin can reconcile external operations',
+    };
+  }
   return {
     allowed: false,
     code: 'invoke_not_allowed',
@@ -1484,6 +1485,20 @@ export async function takeoverWorkRecord(
     || (input.expected_owner_id !== undefined && existingRow.record.owner_id !== input.expected_owner_id)
   ) {
     throw new WorkRecordError(409, 'version_conflict', 'Work record was updated concurrently');
+  }
+
+  // Against the holder just read: the write below fails if someone else holds it by then.
+  const initiator = await d.findHumanMember(input.org_id, input.initiated_by_user_id);
+  if (!initiator?.isActive || !(await mayActOnHeldWork(
+    input.org_id, { id: input.initiated_by_user_id, role: initiator.role }, existingRow.record, d,
+  ))) {
+    throw new WorkRecordError(
+      403,
+      'takeover_not_allowed',
+      existingRow.record.owner_kind === 'human'
+        ? 'Only the person who holds this work or an admin can hand it on'
+        : 'You can take over work only from an agent you may use',
+    );
   }
 
   let nextOwnerLabel: string | null = null;

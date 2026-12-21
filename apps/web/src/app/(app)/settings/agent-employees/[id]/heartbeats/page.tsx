@@ -45,7 +45,7 @@ const OUTCOME_LABELS: Record<string, { label: string; tone: string }> = {
   no_op: { label: 'No-op', tone: 'text-[var(--status-neutral-fg)] bg-[var(--status-neutral-bg)] border-transparent' },
   skipped_budget: { label: 'Skipped (budget)', tone: 'text-[var(--status-review-fg)] bg-[var(--status-review-bg)] border-transparent' },
   skipped_idempotent: { label: 'Skipped (idempotent)', tone: 'text-[var(--status-neutral-fg)] bg-[var(--status-neutral-bg)] border-transparent' },
-  skipped_unhealthy: { label: 'Skipped (unhealthy)', tone: 'text-[var(--status-blocked-fg)] bg-[var(--status-blocked-bg)] border-transparent' },
+  skipped_unhealthy: { label: 'Skipped (stopped)', tone: 'text-[var(--status-blocked-fg)] bg-[var(--status-blocked-bg)] border-transparent' },
   skipped_disconnected: { label: 'Skipped (disconnected)', tone: 'text-[var(--status-blocked-fg)] bg-[var(--status-blocked-bg)] border-transparent' },
   error: { label: 'Error', tone: 'text-[var(--status-blocked-fg)] bg-[var(--status-blocked-bg)] border-transparent' },
 };
@@ -210,7 +210,7 @@ export default function HeartbeatsPage() {
           <option value="queued">Queued</option>
           <option value="skipped_budget">Skipped (budget)</option>
           <option value="skipped_idempotent">Skipped (idempotent)</option>
-          <option value="skipped_unhealthy">Skipped (unhealthy)</option>
+          <option value="skipped_unhealthy">Skipped (stopped)</option>
           <option value="error">Error</option>
         </select>
       </div>
@@ -258,15 +258,14 @@ export default function HeartbeatsPage() {
                   }}
                   className="deft-btn deft-btn-secondary deft-btn-sm"
                 >
-                  {markHealing ? 'Clearing...' : 'Mark healthy'}
+                  {markHealing ? 'Restarting...' : 'Restart'}
                 </button>
               )}
             </div>
           </div>
           {employee.unhealthy && (
             <div className="mb-3 text-xs rounded-[10px] bg-[var(--danger-subtle)] px-3 py-2 text-[var(--on-surface)] [overflow-wrap:anywhere]">
-              Circuit breaker tripped
-              {employee.unhealthy_reason ? `: ${employee.unhealthy_reason}` : '.'}
+              {`Stopped${employee.unhealthy_reason ? `: ${employee.unhealthy_reason}` : ''}. It can read but not change anything until an owner or admin restarts it.`}
             </div>
           )}
           <div className="grid grid-cols-1 gap-3">

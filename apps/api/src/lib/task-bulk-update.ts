@@ -17,6 +17,7 @@ import { isRecurrenceTerminalStatus, spawnNextRecurringTaskIfNeeded } from './ta
 import { isValidTransition } from './task-status-machine.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { emitToUser, emitOrgTaskEvent } from '../socket.js';
+import { taskDispatchNotice, type TaskDispatchNotice } from './agent-access-hint.js';
 import { dispatchAgentEmployeeTask } from './dispatch-agent-task.js';
 import { buildTaskAssignmentRevisionMetadataSql } from './task-assignment-revision.js';
 
@@ -402,7 +403,7 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
     return { success: true, requested: taskIds.length, updated: 0, updated_ids: [], fields: [] };
   }
 
-  const agentDispatchNotices: Array<{ task_id: string; queued: false; reason: string; message: string }> = [];
+  const agentDispatchNotices: Array<TaskDispatchNotice & { task_id: string }> = [];
   if (nextAssigneeId && actualAssigneeChangedTasks.length) {
     for (const task of actualAssigneeChangedTasks) {
       const dispatch = await dispatchAgentEmployeeTask({
@@ -413,21 +414,8 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
         assignmentRevisionId: assignmentRevisionByTaskId.get(task.id)!,
         persistedRevision: true,
       });
-      if (!dispatch.queued && dispatch.reason !== 'not_agent') {
-        const message = dispatch.reason === 'invoke_not_allowed'
-          ? 'Assignment saved, but you do not have permission to invoke this agent.'
-          : dispatch.reason === 'project_not_allowed'
-            ? 'Assignment saved, but this agent does not have access to this project.'
-            : dispatch.reason === 'posting_only'
-              ? 'Assignment saved, but this agent is configured for posting messages only and cannot accept task work.'
-              : 'Assignment saved, but queuing work for this agent failed. Use Check now or re-assign to retry.';
-        agentDispatchNotices.push({
-          task_id: task.id,
-          queued: false,
-          reason: dispatch.reason,
-          message,
-        });
-      }
+      const notice = await taskDispatchNotice(dispatch, { orgId: actor.orgId, assignedBy: actor.userId, assigneeUserId: nextAssigneeId });
+      if (notice) agentDispatchNotices.push({ task_id: task.id, ...notice });
     }
   }
 

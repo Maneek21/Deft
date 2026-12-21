@@ -61,12 +61,13 @@ import {
 } from '../lib/agent-document-comment-dispatch.js';
 import { CommentRefusal, replyToComment } from '../lib/document-comments.js';
 import { threadRootId } from '../lib/thread-root.js';
-import { getActiveAgentToolPolicy, isAgentToolDisabled } from '../lib/agent-tool-policy.js';
+import { getActiveAgentToolPolicy, isAgentToolDisabled, stoppedAgentMessage } from '../lib/agent-tool-policy.js';
 import { chargeEmployeeChatPostOncePerAttempt, checkEmployeeChatPost } from '../lib/employee-chat-post-guard.js';
 import { currentAgentChannelEventAuthoritySql, currentEmployeeMessageAuthoritySql } from '../lib/agent-channel-authority.js';
 import { loadAgentEventConversation } from '../lib/agent-channel-conversation.js';
 import { buildAgentChannelLifecyclePatch } from '../lib/agent-channel-lifecycle.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
+import { tellAskerOfDailyLimit } from '../workers/handlers/agent-employee-message.js';
 
 export const agentChannelRoutes = new Hono();
 
@@ -1594,8 +1595,7 @@ agentChannelRoutes.post('/reply', async (c) => {
   // circuit breaker, reply storm) against it before anything is claimed, so
   // a refusal writes nothing. The daily action slot is charged only after
   // the idempotency claim is won (below), and the claim is released if the
-  // charge is refused. The channel has no approval queue, so an unhealthy
-  // employee is refused. These are 4xx: the bundled bridge retries only 429
+  // charge is refused. These are 4xx: the bundled bridge retries only 429
   // and 5xx (it settles the event failed).
   const chatReply = !taskReply && !documentCommentReply && !autonomousNotificationReply;
   const replyWillExecute = !existingAttempt
@@ -1626,7 +1626,6 @@ agentChannelRoutes.post('/reply', async (c) => {
       orgId: principal.org_id,
       employeeId: principal.employee_id,
       parentId: effectiveThreadId,
-      onUnhealthy: 'refuse',
     });
     if (!guard.ok) return errorResponse(c, guard.status, guard.code, guard.message);
   }
@@ -1943,7 +1942,7 @@ agentChannelRoutes.post('/reply', async (c) => {
       }
       if (policy.unhealthy) {
         await releaseClaim();
-        return errorResponse(c, 409, 'EMPLOYEE_UNHEALTHY', 'Agent employee is unhealthy and cannot reply');
+        return errorResponse(c, 409, 'EMPLOYEE_UNHEALTHY', stoppedAgentMessage(policy.unhealthyReason));
       }
       if (isAgentToolDisabled(policy.disabledTools, tool)) {
         await releaseClaim();
@@ -1969,6 +1968,10 @@ agentChannelRoutes.post('/reply', async (c) => {
     }
     if (!charge.ok) {
       await releaseClaim();
+      if (chatReply && charge.code === 'DAILY_ACTION_LIMIT' && event.source_kind === 'message' && event.source_id) {
+        await tellAskerOfDailyLimit({ orgId: principal.org_id, employeeId: principal.employee_id, spaceId: event.space_id!, messageId: event.source_id })
+          .catch(() => console.warn('[agent-channel] could not post the daily limit note'));
+      }
       return errorResponse(c, charge.status, charge.code, charge.message);
     }
   }

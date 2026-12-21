@@ -1152,7 +1152,7 @@ test('B2: authorizeExternalDecision enforces atomic extraWhere predicates and re
   let allowCommit = false;
   let capturedExtraWhereCount = 0;
   const store = createInMemoryExternalDecisionStore({
-    employeeOwners: { emp_marketing: 'user_owner' },
+    employeeUsers: { emp_marketing: 'user_owner' },
     evaluateExtraWhere: (_row, extraWhere) => {
       capturedExtraWhereCount = extraWhere.length;
       return allowCommit;
@@ -1257,7 +1257,7 @@ test('B2: authorizeExternalDecision enforces atomic extraWhere predicates and re
 test('M3: concurrent createExternalDecisionProposal with identical idempotency_key derives deterministic extdec_* ID and never duplicates', async () => {
   const clock = makeClock('2026-06-01T12:00:00.000Z');
   const backingStore = createInMemoryExternalDecisionStore({
-    employeeOwners: { emp_marketing: 'user_owner' },
+    employeeUsers: { emp_marketing: 'user_owner' },
   });
   const raisedAttentionIds: string[] = [];
 

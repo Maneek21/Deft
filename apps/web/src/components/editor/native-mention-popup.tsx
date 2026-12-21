@@ -8,8 +8,11 @@ export type NativeMentionPopupProps = {
 };
 export const NativeMentionPopup = forwardRef<NativeMentionPopupRef, NativeMentionPopupProps>(
   function NativeMentionPopup({ items, command, loading, error }, ref) {
+    // What can be picked: an agent this person may not use is shown and passed over.
+    const open = items.flatMap((item, i) => (item.ask_for_access ? [] : [i]));
     const [index, setIndex] = useState(0);
-    const selected = Math.min(index, Math.max(0, items.length - 1));
+    const place = Math.min(index, Math.max(0, open.length - 1));
+    const selected = open[place] ?? -1;
     const list = useRef<HTMLDivElement>(null);
     // The arrow keys can reach a line the list has scrolled away.
     useEffect(() => { list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }); }, [selected]);
@@ -17,7 +20,7 @@ export const NativeMentionPopup = forwardRef<NativeMentionPopupRef, NativeMentio
       if (event.isComposing) return false;
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
-        setIndex((selected + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % Math.max(1, items.length));
+        setIndex((place + (event.key === 'ArrowDown' ? 1 : -1) + open.length) % Math.max(1, open.length));
         return true;
       }
       if (event.key === 'Enter' || event.key === 'Tab') {
@@ -34,11 +37,11 @@ export const NativeMentionPopup = forwardRef<NativeMentionPopupRef, NativeMentio
       {!loading && !error && !items.length && <div className="px-2.5 py-2 text-[var(--on-surface-variant)]">No matching references</div>}
       {!loading && !error && items.map((item, i) => <div key={item.ref.resource_type + item.ref.resource_id}>
         {item.group !== items[i - 1]?.group && <div className="deft-label px-2.5 pb-1 pt-1.5">{item.group}</div>}
-        <button type="button" role="option" aria-selected={selected === i}
-          className={`deft-menu-item w-full px-2.5 py-1.5 text-left !text-[var(--on-surface)] ${selected === i ? 'deft-option-chosen' : ''}`}
-          onMouseDown={e => e.preventDefault()} onClick={() => command(item)}>
+        <button type="button" role="option" aria-selected={selected === i} aria-disabled={item.ask_for_access ? true : undefined}
+          className={`deft-menu-item w-full px-2.5 py-1.5 text-left ${item.ask_for_access ? '' : '!text-[var(--on-surface)]'} ${selected === i ? 'deft-option-chosen' : ''}`}
+          onMouseDown={e => e.preventDefault()} onClick={() => { if (!item.ask_for_access) command(item); }}>
           <span className="block truncate">{item.label}</span>
-          {item.description && <span className="block truncate text-[12px] font-normal leading-4 text-[var(--outline)]">{item.description}</span>}
+          {(item.ask_for_access ?? item.description) && <span className="block truncate text-[12px] font-normal leading-4 text-[var(--outline)]">{item.ask_for_access ?? item.description}</span>}
         </button>
       </div>)}
     </div>;

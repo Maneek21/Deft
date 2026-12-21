@@ -28,6 +28,8 @@ export interface ExternalDecisionViewModel {
   externalOperation: string;
   summary: string;
   state: ExternalDecisionState;
+  /** The agent that waits for it, and who asked the agent when this person may be told. */
+  source: string;
   disclosure?: string | null;
   pinned: ExternalDecisionPinnedTarget;
   expiresAt: string;
@@ -127,6 +129,10 @@ export interface ExternalDecisionAgentActionInput {
   approval_status?: string | null;
   error?: string | null;
   created_at?: string | null;
+  proposer?: string | null;
+  employee_name?: string | null;
+  requested_by_name?: string | null;
+  requested_by_viewer?: boolean;
 }
 
 export interface ApiWorkRecordSource {
@@ -346,6 +352,7 @@ export function externalDecisionViewModelFromAgentAction(
     asNonEmptyString(resultObj?.verified_at) ?? asNonEmptyString(resultObj?.verifiedAt);
   const verifiedByName =
     asNonEmptyString(resultObj?.verified_by_name) ?? asNonEmptyString(resultObj?.verifiedByName);
+  const askedBy = action.requested_by_viewer ? 'you' : asNonEmptyString(action.requested_by_name);
 
   return {
     id: action.id,
@@ -353,6 +360,7 @@ export function externalDecisionViewModelFromAgentAction(
     externalOperation,
     summary,
     state,
+    source: `Source: ${asNonEmptyString(action.employee_name) ?? 'Connected agent'}${askedBy ? `, asked by ${askedBy}` : ''}`,
     // Always pin the trusted disclosure copy — never allow untrusted params/result to override it.
     disclosure: EXTERNAL_DECISION_DISCLOSURE,
     pinned: {
@@ -423,7 +431,7 @@ export function workRecordHandoffModelFromApi(record: ApiWorkRecord): WorkRecord
 }
 
 const ORDERED_STAGES: ReadonlyArray<{ key: ExternalDecisionStepKey; label: string }> = [
-  { key: 'accepted', label: 'Accepted' },
+  { key: 'accepted', label: 'Requested' },
   { key: 'authorized', label: 'Authorized' },
   { key: 'reported', label: 'Reported' },
   { key: 'verified', label: 'Verified' },
@@ -441,11 +449,11 @@ export function describeExternalDecisionState(
   switch (state) {
     case 'accepted':
       return {
-        label: 'Accepted',
+        label: 'Waiting for a decision',
         stepIndex: 0,
         badgeTone: 'neutral',
         description:
-          'Proposed by the agent and waiting for your authorization before running externally.',
+          'The agent waits for a decision before it does this.',
       };
     case 'authorized':
       return {

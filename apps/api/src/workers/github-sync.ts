@@ -12,6 +12,8 @@ import {
 import { eq, and, inArray, asc, ne, sql, type SQL } from 'drizzle-orm';
 import crypto from 'node:crypto';
 import { decrypt } from '../lib/encryption.js';
+import { logId } from '../lib/log-metadata.js';
+import { spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
 
 // Task 5.6 — `PREFIX-N` references in a merged PR's title, body and branch.
 // The parser is shared with the task page's "Copy branch name"
@@ -105,6 +107,9 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
         number: tasks.number,
         status: tasks.status,
         prefix: projects.prefix,
+        created_by: tasks.created_by,
+        metadata: tasks.metadata,
+        recurrence: tasks.recurrence,
       })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))
@@ -151,6 +156,12 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
       });
 
       result.closed_task_ids.push(task.id);
+      try {
+        await spawnNextRecurringTaskIfNeeded({ task, nextStatus: 'done', actorUserId });
+      } catch {
+        // This task stays closed, and the pull request's other tasks still close.
+        console.error('[github-sync] could not make the next repeating task', logId(task.id));
+      }
     }
   }
 

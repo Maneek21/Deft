@@ -534,6 +534,57 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     assert.equal(stored.metadata?.citations, undefined, 'a refusal shows no sources: it read nothing');
   });
 
+  test('asked in a room about a project not everyone there can see: Defty says so and offers a direct message', async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const otherTitle = `Rename the site zqother${run}`;
+    // An agent reads every public room. This one may see only the other project,
+    // so that project's tasks are all a lookup in the room could bring back.
+    await q('UPDATE agent_employees SET project_ids = $2::text[] WHERE id = $1', [employee, [otherProject]]);
+    await q('INSERT INTO project_spaces (id, project_id, space_id) VALUES (gen_random_uuid()::text, $1, $2)', [otherProject, publicRoom]);
+    await q(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, assignee_id, status, priority)
+      VALUES (gen_random_uuid()::text, $1, $2, 1, $3, $4, $4, 'todo', 'p2')`, [org, otherProject, otherTitle, owner]);
+    const refusal = (asked: string) => `I can't look up ${asked} here: other people can read this conversation, and not all of them can see that project. Ask me in a direct message.`;
+    const name = `Launch pilot ${run}`;
+    try {
+      for (const [question, asked, toolName, toolInput] of [
+        [`@Defty what are my tasks in ${name}?`, name, 'list_my_tasks', {}],
+        [`@Defty what are my tasks in ${name.toLowerCase()}?`, name.toLowerCase(), 'search_tasks', {}],
+        [`@Defty how is ${prefix} going?`, prefix, 'get_project_progress', { project_name: `Other ${run}` }],
+        [`@Defty who has ${prefix}-1?`, prefix, 'get_task_detail', { task_identifier: `${prefix}-1` }],
+      ] as Array<[string, string, string, Record<string, unknown>]>) {
+        const { replies, bodies } = await deftyReply(t, { spaceId: publicRoom, content: question, toolName, toolInput });
+        assert.equal(replies.length, 1, question);
+        assert.ok([refusal(asked), `${refusal(asked)}\n\n_${LEFT_OUT}_`].includes(replies[0].content), `${question} -> ${replies[0].content}`);
+        assert.ok(!bodies.some((body) => body.includes(otherTitle)), 'another project\'s tasks are not looked up in its place');
+      }
+
+      // Both projects named: the one everyone can see is answered, the other is said.
+      const both = await deftyReply(t, { spaceId: publicRoom, content: `@Defty compare ${name} and Other ${run}`, toolName: 'search_tasks', toolInput: { project_name: `Other ${run}` } });
+      assert.equal(both.replies.length, 1);
+      assert.ok(both.replies[0].content.includes(otherTitle), both.replies[0].content);
+      assert.ok(both.replies[0].content.includes(refusal(name)), both.replies[0].content);
+
+      // The other project alone, and the first one in a direct message, are answered as before.
+      const shown = await deftyReply(t, { spaceId: publicRoom, content: `@Defty what is open in Other ${run}?`, toolName: 'search_tasks', toolInput: { project_name: `Other ${run}` } });
+      assert.ok(shown.replies[0].content.includes(otherTitle), shown.replies[0].content);
+      assert.ok(!shown.replies[0].content.includes("can't look up"), shown.replies[0].content);
+      const alone = await deftyReply(t, { spaceId: deftyDm, content: `@Defty what are my tasks in ${name}?`, toolName: 'search_tasks', toolInput: { project_name: name } });
+      assert.ok(alone.replies[0].content.includes(openTitle), alone.replies[0].content);
+      assert.ok(!alone.replies[0].content.includes("can't look up"), alone.replies[0].content);
+    } finally {
+      await q('UPDATE agent_employees SET project_ids = $2::text[] WHERE id = $1', [employee, []]);
+      await q('DELETE FROM tasks WHERE project_id = $1', [otherProject]);
+      await q('DELETE FROM project_spaces WHERE project_id = $1', [otherProject]);
+    }
+  });
+
+  test('a project everyone in the room can see is answered as before', async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const { replies } = await deftyReply(t, { spaceId: publicRoom, content: `@Defty what is open in Launch pilot ${run}?`, toolName: 'search_tasks', toolInput: { project_name: `Launch pilot ${run}` } });
+    assert.ok(replies[0].content.includes(openTitle), replies[0].content);
+    assert.ok(!replies[0].content.includes("can't look up"), replies[0].content);
+  });
+
   test('every other read tool is refused in a shared conversation with "ask me in a DM"', async (t) => {
     if (!ready) { t.skip(unavailable); return; }
     for (const name of ['get_team_workload', 'get_user_activity', 'recall', 'check_calendar', 'search_decisions', 'module_list', 'wiki_suggest_update']) {

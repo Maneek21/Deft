@@ -417,26 +417,24 @@ test('H2-5b: a listed private channel the employee is not a member of, and a lis
 
 test('H2-6: the channel list is read from the live row at the final write (a held post approved after its channel left the list is refused)', async () => {
   await postingOnly(build, [deploys], async () => {
-    // An unhealthy employee's own post waits for approval.
-    await setEmployee(build, { unhealthy: true, unhealthy_reason: 'h2 test' });
+    // A post with an argument the tool does not know waits for approval.
     const content = tag('held');
-    const held = await call(build, 'send_message', { target: { space_id: deploys }, content });
+    const held = await call(build, 'send_message', { target: { space_id: deploys }, content, note: 'held' });
     assert.equal(held.isError, false, held.text);
     const [pending] = (await actionsFor(build, 'send_message')).filter((a) => a.approval_status === 'pending'
       && (a.params as Record<string, unknown>)?.content === content);
     assert.ok(pending, 'the post is held for approval');
-    await setEmployee(build, { unhealthy: false, unhealthy_reason: null, space_ids: [] });
+    await setEmployee(build, { space_ids: [] });
     const result = await approveAction(pending!.id, nadia);
     assert.notEqual(result.status, 'approved', JSON.stringify(result));
     assert.equal((await postedIn(deploys, content)).length, 0, 'nothing was posted');
 
     // Positive control: the same flow with the channel still listed posts.
-    await setEmployee(build, { unhealthy: true, unhealthy_reason: 'h2 test', space_ids: [deploys] });
+    await setEmployee(build, { space_ids: [deploys] });
     const content2 = tag('held then approved');
-    assert.equal((await call(build, 'send_message', { target: { space_id: deploys }, content: content2 })).isError, false);
+    assert.equal((await call(build, 'send_message', { target: { space_id: deploys }, content: content2, note: 'held' })).isError, false);
     const [pending2] = (await actionsFor(build, 'send_message')).filter((a) => a.approval_status === 'pending'
       && (a.params as Record<string, unknown>)?.content === content2);
-    await setEmployee(build, { unhealthy: false, unhealthy_reason: null });
     const ok = await approveAction(pending2!.id, nadia);
     assert.equal(ok.status, 'approved', JSON.stringify(ok));
     assert.equal((await postedIn(deploys, content2)).length, 1);

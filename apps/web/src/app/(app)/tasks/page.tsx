@@ -218,7 +218,7 @@ export default function TasksPage() {
     danger?: boolean;
     success: string;
   } | null>(null);
-  const [orgMembers, setOrgMembers] = useState<{ id: string; name: string; avatar_url: string | null; kind?: string | null }[]>([]);
+  const [orgMembers, setOrgMembers] = useState<{ id: string; name: string; avatar_url: string | null; kind?: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null }[]>([]);
   const [orgLabels, setOrgLabels] = useState<{ id: string; name: string; color: string }[]>([]);
   const toast = useToast();
   const [velocity, setVelocity] = useState<{ average: number } | null>(null);
@@ -588,7 +588,7 @@ export default function TasksPage() {
           toast({
             message: notices.length === 1
               ? firstMessage
-              : `${notices.length} tasks were assigned, but queuing agent work failed. ${firstMessage}`,
+              : `${notices.length} tasks were assigned. ${firstMessage}`,
             tone: 'error',
           });
         } else {
@@ -881,6 +881,7 @@ export default function TasksPage() {
       if (selectedTask?.id === taskId) {
         setSelectedTask({ ...optimistic, ...updated });
       }
+      showAgentDispatchNotice(updated);
       return true;
     }
 

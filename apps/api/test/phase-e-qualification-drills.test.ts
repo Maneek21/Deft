@@ -846,7 +846,7 @@ describe('Drill 1 — Marketing Revision, Audience Invalidation & Portable Hando
 
     // Step 2: Propose external decisions (hubspot send_email) pinned to v3 + audience launch_v1.
     const decisionStore = createInMemoryExternalDecisionStore({
-      employeeOwners: { [EMP_CAMPAIGN_A]: REVIEWER_ALICE },
+      employeeUsers: { [EMP_CAMPAIGN_A]: REVIEWER_ALICE },
     });
     let decisionClockMs = Date.parse('2026-12-18T16:10:00.000Z');
     const decisionDeps: ExternalDecisionDeps = {
@@ -1223,7 +1223,7 @@ describe('Drill 2 — Engineering PR Commit Rotation & Second Independent Bridge
     const PR_REF = 'github:acme/core#482';
 
     const store = createInMemoryExternalDecisionStore({
-      employeeOwners: { [EMP_RELEASE_BOT]: REVIEWER_ID },
+      employeeUsers: { [EMP_RELEASE_BOT]: REVIEWER_ID },
     });
     let clockMs = Date.parse('2026-12-18T17:00:00.000Z');
     const deps: ExternalDecisionDeps = {
@@ -1849,7 +1849,7 @@ describe('Drill 3 — Offboarding & Zero Post-Revocation Grace Period', () => {
     });
 
     const decisionStore = createInMemoryExternalDecisionStore({
-      employeeOwners: { [EMP_TEAM]: OWNER_ALICE },
+      employeeUsers: { [EMP_TEAM]: OWNER_ALICE },
     });
     let clockMs = Date.parse('2026-12-18T18:00:00.000Z');
     const decisionDeps: ExternalDecisionDeps = {
