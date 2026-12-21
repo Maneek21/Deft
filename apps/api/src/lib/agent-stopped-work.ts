@@ -8,8 +8,8 @@
  *
  * Where it runs, as lib/lost-room-action-cancellation.ts does for Defty:
  * - inside the transaction that ends the access (an agent's access settings, a
- *   team, a room, the workspace, a person made a guest), so both commit
- *   together;
+ *   team, a room, the workspace, a person made a guest), bounded to one batch
+ *   with any overflow handed immediately to the sweep job;
  * - in the attention maintenance sweep, every 15 minutes, for every other way
  *   access is lost (a task made private, a document no longer shared).
  *
@@ -21,13 +21,22 @@
 import { and, eq, inArray, isNotNull, ne, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import { agentActions, agentChannelEvents, agentEmployees, orgMembers, users, type notifications } from '@deft/db/schema';
 import { db } from './db.js';
-import { actionAskerAuthoritySql, actionDeliveryIdSql, ASKER_LOST_ACCESS_REASON, askerAuthoritySql, askingRequestSql, ASKING_EVENT_KINDS } from './agent-channel-authority.js';
+import {
+  actionAskerAuthoritySql,
+  actionDeliveryIdSql,
+  agentPolicyCteSql,
+  ASKER_LOST_ACCESS_REASON,
+  askerAuthorityRowSql,
+  askerKeepsSourceSql,
+  askingRequestSql,
+  ASKING_EVENT_KINDS,
+} from './agent-channel-authority.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
-import { syncNotificationToAttention } from './attention.js';
 import { closePendingActionsInTx, DELETED_MESSAGE_REASON, finishLostRoomCancellations, OWN_LIFECYCLE_ACTIONS } from './lost-room-action-cancellation.js';
 import { canonicalDeftyActionSql } from './module-action-visibility.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
-import { createNotificationIfAllowed } from './notification-policy.js';
+import { createNotificationsIfAllowed } from './notification-policy.js';
+import { enqueue, QUEUE_NAMES } from './queues.js';
 import { emitTaskAgentProgress } from '../socket.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -35,15 +44,17 @@ type Reader = Pick<typeof db, 'select' | 'execute'>;
 
 /** What a task or a delivery says about the work that stopped. */
 export const STOPPED_WORK_DETAIL = 'Stopped because access changed';
+/** Background job enqueued immediately when a single access change exceeds one batch. */
+export const STOPPED_AGENT_WORK_SWEEP_JOB = 'stopped-agent-work-sweep';
 
 const OPEN_EVENT_STATUSES = ['pending', 'delivered', 'acknowledged', 'running', 'approval_pending'];
-/** Rows closed per statement; the sweep leaves the rest for its next pass. */
+/** Rows closed per statement; anything past one batch hands off immediately to the sweep job. */
 const BATCH = 500;
 
 type Scope = { orgId?: string; employeeId?: string; askerId?: string };
 
 /** Open requests whose asker may no longer ask. With `overrides`, as they would be under that `heartbeat_overrides`. */
-const stoppedEventSql = (scope: Scope, overrides?: SQL) => and(
+const stoppedEventSql = (scope: Scope, overrides?: SQL, precomputedCteAlias?: string) => and(
   scope.orgId ? eq(agentChannelEvents.org_id, scope.orgId) : undefined,
   scope.employeeId ? eq(agentChannelEvents.agent_employee_id, scope.employeeId) : undefined,
   inArray(agentChannelEvents.status, OPEN_EVENT_STATUSES),
@@ -52,7 +63,7 @@ const stoppedEventSql = (scope: Scope, overrides?: SQL) => and(
     // An approval's result, which may belong to anyone's request.
     eq(agentChannelEvents.kind, 'approval.resolved'),
   ),
-  sql`not ${askerAuthoritySql(agentChannelEvents.id, overrides && { overrides })}`,
+  sql`not ${askerAuthorityRowSql('agent_channel_events', overrides && { overrides }, precomputedCteAlias)}`,
 )!;
 
 /** Pending rows of an outside agent. Defty's own follow lib/lost-room-action-cancellation.ts. */
@@ -83,35 +94,121 @@ const deletedMessageActionSql = (scope: Scope, messageId?: string) => and(
         where answered.id = ${agentActions.channel_event_id} and answered.source_kind = 'message')))`,
 )!;
 
-type StoppedRequest = { id: string; asker_id: string | null; employee_id: string; employee_name: string; told: boolean; link: string | null };
+type StoppedRequest = {
+  id: string;
+  kind: string;
+  source_id: string | null;
+  space_id: string | null;
+  asker_id: string | null;
+  employee_id: string;
+  employee_name: string;
+  told: boolean;
+};
 
 /** The requests behind closed events and actions, each once, whatever number of rows it left. */
 async function requestsBehind(reader: Reader, orgId: string, eventIds: string[], mentionIds: string[]): Promise<StoppedRequest[]> {
   if (eventIds.length === 0 && mentionIds.length === 0) return [];
   const ids = (list: string[]) => sql`(select jsonb_array_elements_text(${JSON.stringify(list)}::jsonb))`;
   const { rows } = await reader.execute(sql`
-    select distinct on (request.id) request.id, request.actor_user_id as asker_id, agent.id as employee_id, agent.name as employee_name,
-      -- One line for a person who is still here; an agent or a system user is told nothing.
-      exists (select 1 from org_members asker_membership join users asker on asker.id = asker_membership.user_id
-        where asker_membership.org_id = ${orgId} and asker_membership.user_id = request.actor_user_id
-          and asker_membership.is_active = true and asker.kind = 'human' and asker.is_agent = false) as told,
-      (case
-        when not request.source_open then null
-        when request.kind = 'message.created' then '/chat?space=' || request.space_id || '&message=' || request.source_id
-        when request.kind = 'document.commented' then (select '/d/' || commented.document_id from document_comments commented where commented.id = request.source_id)
-        else (select '/tasks?task=' || project.prefix || '-' || task.number from tasks task join projects project on project.id = task.project_id where task.id = request.source_id)
-      end) as link
-    from (
-      select asking.*, stopped.agent_employee_id from agent_channel_events stopped
-      cross join lateral ${askingRequestSql(sql`stopped.id`)} asking
-      where stopped.org_id = ${orgId} and stopped.id in ${ids(eventIds)}
+    with raw_requests as (
+      select
+        case when stopped.kind = 'approval.resolved' then asking.id else stopped.id end as id,
+        case when stopped.kind = 'approval.resolved' then asking.kind else stopped.kind end as kind,
+        case when stopped.kind = 'approval.resolved' then asking.source_id else stopped.source_id end as source_id,
+        case when stopped.kind = 'approval.resolved' then asking.space_id else stopped.space_id end as space_id,
+        case when stopped.kind = 'approval.resolved' then asking.actor_user_id else stopped.actor_user_id end as asker_id,
+        stopped.agent_employee_id as employee_id
+      from agent_channel_events stopped
+      left join lateral (
+        select r.id, r.kind, r.source_id, r.space_id, r.actor_user_id
+        from (select 1 where stopped.kind = 'approval.resolved') gate
+        cross join lateral ${askingRequestSql(sql`stopped.id`)} r
+      ) asking on true
+      where stopped.org_id = ${orgId}
+        and stopped.id in ${ids(eventIds)}
+        and (stopped.kind in (${sql.join(ASKING_EVENT_KINDS.map((k) => sql.raw(`'${k}'`)), sql`, `)}) or asking.id is not null)
       union all
-      select mention.id, 'message.created', mention.message_id, null, mention.user_id, false, mention.agent_employee_id
-      from agent_actions mention where mention.org_id = ${orgId} and mention.id in ${ids(mentionIds)}
-    ) request
-    join agent_employees agent on agent.id = request.agent_employee_id and agent.org_id = ${orgId}
+      select mention.id, 'message.created', mention.message_id, null::text, mention.user_id, mention.agent_employee_id
+      from agent_actions mention
+      where mention.org_id = ${orgId} and mention.id in ${ids(mentionIds)}
+    ),
+    distinct_requests as (
+      select distinct on (id) id, kind, source_id, space_id, asker_id, employee_id
+      from raw_requests
+      where id is not null
+      order by id
+    ),
+    told_askers as (
+      select distinct asker_membership.user_id
+      from org_members asker_membership
+      join users asker on asker.id = asker_membership.user_id
+      where asker_membership.org_id = ${orgId}
+        and asker_membership.is_active = true
+        and asker.kind = 'human'
+        and asker.is_agent = false
+        and asker_membership.user_id in (select distinct asker_id from distinct_requests where asker_id is not null)
+    )
+    select
+      request.id,
+      request.kind,
+      request.source_id,
+      request.space_id,
+      request.asker_id,
+      agent.id as employee_id,
+      agent.name as employee_name,
+      (told_askers.user_id is not null) as told
+    from distinct_requests request
+    join agent_employees agent on agent.id = request.employee_id and agent.org_id = ${orgId}
+    left join told_askers on told_askers.user_id = request.asker_id
     order by request.id`);
   return rows as StoppedRequest[];
+}
+
+/** Resolve links only for single-request notices (multi-request notices always use a null link). */
+async function loadSingleRequestLinks(
+  reader: Reader,
+  orgId: string,
+  requests: readonly StoppedRequest[],
+): Promise<Map<string, string | null>> {
+  const links = new Map<string, string | null>();
+  const eventRequests = requests.filter((request) => request.asker_id && request.source_id && (request.kind !== 'message.created' || request.space_id));
+  if (eventRequests.length === 0) return links;
+  const payload = JSON.stringify(eventRequests.map((r) => ({
+    id: r.id,
+    kind: r.kind,
+    source_id: r.source_id,
+    space_id: r.space_id,
+    asker_id: r.asker_id,
+    employee_id: r.employee_id,
+  })));
+  const { rows } = await reader.execute(sql`
+    select
+      req.id,
+      (case
+        when not ${askerKeepsSourceSql({
+          orgId: sql`${orgId}::text`,
+          employeeId: sql`req.employee_id`,
+          kind: sql`req.kind`,
+          sourceId: sql`req.source_id`,
+          spaceId: sql`req.space_id`,
+          actorId: sql`req.asker_id`,
+        })} then null
+        when req.kind = 'message.created' then '/chat?space=' || req.space_id || '&message=' || req.source_id
+        when req.kind = 'document.commented' then (select '/d/' || commented.document_id from document_comments commented where commented.id = req.source_id)
+        else (select '/tasks?task=' || project.prefix || '-' || task.number from tasks task join projects project on project.id = task.project_id where task.id = req.source_id)
+      end) as link
+    from jsonb_to_recordset(${payload}::jsonb) as req(
+      id text,
+      kind text,
+      source_id text,
+      space_id text,
+      asker_id text,
+      employee_id text
+    )`);
+  for (const row of rows as Array<{ id: string; link: string | null }>) {
+    links.set(row.id, row.link ?? null);
+  }
+  return links;
 }
 
 const deliveryId = sql<string | null>`${actionDeliveryIdSql('agent_actions')}`;
@@ -126,12 +223,44 @@ export async function countRequestsStoppedBy(reader: Reader, orgId: string, empl
   const next = sql`${JSON.stringify(overrides)}::jsonb`;
   const scope = { orgId, employeeId };
   // What has already lost its asker stops in any case; it is not this change's doing.
-  const events = await reader.select({ id: agentChannelEvents.id }).from(agentChannelEvents)
-    .where(and(stoppedEventSql(scope, next), askerAuthoritySql(agentChannelEvents.id)));
+  const eventResult = await reader.execute(sql`
+    with
+      current_ctx as materialized (${agentPolicyCteSql(sql`${orgId}`, sql`${employeeId}`)}),
+      next_ctx as materialized (${agentPolicyCteSql(sql`${orgId}`, sql`${employeeId}`, { overrides: next })})
+    select agent_channel_events.id
+    from agent_channel_events
+    join current_ctx on current_ctx.id = agent_channel_events.agent_employee_id and current_ctx.org_id = agent_channel_events.org_id
+    join next_ctx on next_ctx.id = agent_channel_events.agent_employee_id and next_ctx.org_id = agent_channel_events.org_id
+    where ${stoppedEventSql(scope, next, 'next_ctx')}
+      and ${askerAuthorityRowSql('agent_channel_events', undefined, 'current_ctx')}
+  `);
+  const events = (eventResult.rows ?? []) as Array<{ id: string }>;
   const actions = await reader.select({ id: agentActions.id, delivery_id: deliveryId }).from(agentActions)
     .where(and(stoppedActionSql(scope, next), actionAskerAuthoritySql()));
   const { eventIds, mentionIds } = requestRows(events, actions);
-  return (await requestsBehind(reader, orgId, eventIds, mentionIds)).length;
+  if (eventIds.length === 0 && mentionIds.length === 0) return 0;
+  const ids = (list: string[]) => sql`(select jsonb_array_elements_text(${JSON.stringify(list)}::jsonb))`;
+  const countRes = await reader.execute(sql`
+    with raw_ids as (
+      select
+        case when stopped.kind = 'approval.resolved' then asking.id else stopped.id end as id
+      from agent_channel_events stopped
+      left join lateral (
+        select r.id
+        from (select 1 where stopped.kind = 'approval.resolved') gate
+        cross join lateral ${askingRequestSql(sql`stopped.id`)} r
+      ) asking on true
+      where stopped.org_id = ${orgId}
+        and stopped.id in ${ids(eventIds)}
+        and (stopped.kind in (${sql.join(ASKING_EVENT_KINDS.map((k) => sql.raw(`'${k}'`)), sql`, `)}) or asking.id is not null)
+      union all
+      select mention.id
+      from agent_actions mention
+      where mention.org_id = ${orgId} and mention.id in ${ids(mentionIds)}
+    )
+    select count(distinct id)::int as total from raw_ids where id is not null
+  `);
+  return Number(((countRes.rows ?? [])[0] as { total?: number } | undefined)?.total ?? 0);
 }
 
 /**
@@ -183,28 +312,51 @@ async function lockAffectedAgentsInTx(tx: Tx, scope: Scope & { orgId: string }):
     .orderBy(agentEmployees.id).for('no key update');
 }
 
+export type StoppedWorkNoticeDraft = typeof notifications.$inferInsert;
+
 /** What one access change stopped. Pass it to `finishStoppedAgentWork` after the commit. */
 export type StoppedAgentWork = {
   orgId: string;
   requests: number;
   tasks: Array<{ taskId: string; employeeId: string }>;
   actionIds: string[];
-  notices: Array<typeof notifications.$inferSelect>;
+  notices: StoppedWorkNoticeDraft[];
+  hasMore: boolean;
 };
 
 /**
- * Stop, in the caller's transaction, the work of `scope` whose asker may no
- * longer ask. Run it after the access change, so the rule sees it. Each asker
- * who is still in the workspace gets one private line per agent.
+ * Stop, in the caller's transaction, at most one batch of work in `scope`
+ * whose asker may no longer ask. Run it after the access change, so the rule
+ * sees it. If more rows remain, an immediate sweep job is enqueued in the same
+ * transaction. Notices are returned as drafts and written after commit in
+ * `finishStoppedAgentWork`.
  */
 export async function closeStoppedAgentWorkInTx(tx: Tx, scope: Scope & { orgId: string; oneBatch?: boolean }): Promise<StoppedAgentWork> {
   await lockAffectedAgentsInTx(tx, scope);
-  const events: Array<{ id: string; agent_employee_id: string; source_kind: string | null; source_id: string | null }> = [];
-  for (;;) {
-    const waiting = await tx.select({ id: agentChannelEvents.id }).from(agentChannelEvents)
-      .where(stoppedEventSql(scope)).orderBy(agentChannelEvents.id).limit(BATCH).for('update');
-    if (waiting.length > 0) {
-      events.push(...await tx.update(agentChannelEvents).set({
+
+  const waitingEventsRes = scope.employeeId
+    ? await tx.execute(sql`
+        with agent_ctx as materialized (${agentPolicyCteSql(sql`${scope.orgId}`, sql`${scope.employeeId}`)})
+        select agent_channel_events.id
+        from agent_channel_events
+        join agent_ctx
+          on agent_ctx.id = agent_channel_events.agent_employee_id
+         and agent_ctx.org_id = agent_channel_events.org_id
+        where ${stoppedEventSql(scope, undefined, 'agent_ctx')}
+        order by agent_channel_events.id
+        limit ${BATCH + 1}
+        for update of agent_channel_events
+      `)
+    : null;
+  const waitingEvents = waitingEventsRes
+    ? (waitingEventsRes.rows as Array<{ id: string }>)
+    : await tx.select({ id: agentChannelEvents.id }).from(agentChannelEvents)
+        .where(stoppedEventSql(scope)).orderBy(agentChannelEvents.id).limit(BATCH + 1).for('update');
+
+  const moreEvents = waitingEvents.length > BATCH;
+  const eventBatch = moreEvents ? waitingEvents.slice(0, BATCH) : waitingEvents;
+  const events: Array<{ id: string; agent_employee_id: string; source_kind: string | null; source_id: string | null }> = eventBatch.length > 0
+    ? await tx.update(agentChannelEvents).set({
         status: 'cancelled',
         work_outcome: 'cancelled',
         outcome_detail: STOPPED_WORK_DETAIL,
@@ -212,54 +364,70 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: Scope & { orgId: 
         completed_at: sql`coalesce(${agentChannelEvents.completed_at}, now())`,
         error: ASKER_LOST_ACCESS_REASON,
         updated_at: sql`now()`,
-        // A running claim stays on the row: it is how a late call is still
-        // known and refused (getActiveAgentChannelRuntimeCorrelation).
-      }).where(inArray(agentChannelEvents.id, waiting.map((row) => row.id))).returning({
-        id: agentChannelEvents.id, agent_employee_id: agentChannelEvents.agent_employee_id,
-        source_kind: agentChannelEvents.source_kind, source_id: agentChannelEvents.source_id,
-      }));
-    }
-    if (scope.oneBatch || waiting.length < BATCH) break;
+      }).where(inArray(agentChannelEvents.id, eventBatch.map((row) => row.id))).returning({
+        id: agentChannelEvents.id,
+        agent_employee_id: agentChannelEvents.agent_employee_id,
+        source_kind: agentChannelEvents.source_kind,
+        source_id: agentChannelEvents.source_id,
+      })
+    : [];
+
+  const waitingActions = await tx.select({ action: agentActions, delivery_id: deliveryId }).from(agentActions)
+    .where(stoppedActionSql(scope)).orderBy(agentActions.id).limit(BATCH + 1).for('update');
+  const moreActions = waitingActions.length > BATCH;
+  const actionBatch = moreActions ? waitingActions.slice(0, BATCH) : waitingActions;
+  const closed = new Set(await closePendingActionsInTx(tx, scope.orgId, actionBatch.map((row) => row.action), ASKER_LOST_ACCESS_REASON));
+  const actions = actionBatch.flatMap((row) => (closed.has(row.action.id) ? [{ id: row.action.id, delivery_id: row.delivery_id }] : []));
+
+  const hasMore = moreEvents || moreActions;
+  if (hasMore) {
+    await enqueue(
+      QUEUE_NAMES.SCHEDULED_JOBS,
+      STOPPED_AGENT_WORK_SWEEP_JOB,
+      { orgId: scope.orgId },
+      { orgId: scope.orgId, executor: tx },
+    );
   }
-  const actions: Array<{ id: string; delivery_id: string | null }> = [];
-  for (;;) {
-    const waiting = await tx.select({ action: agentActions, delivery_id: deliveryId }).from(agentActions)
-      .where(stoppedActionSql(scope)).orderBy(agentActions.id).limit(BATCH).for('update');
-    const closed = new Set(await closePendingActionsInTx(tx, scope.orgId, waiting.map((row) => row.action), ASKER_LOST_ACCESS_REASON));
-    actions.push(...waiting.flatMap((row) => (closed.has(row.action.id) ? [{ id: row.action.id, delivery_id: row.delivery_id }] : [])));
-    if (scope.oneBatch || waiting.length < BATCH) break;
-  }
+
   const { eventIds, mentionIds } = requestRows(events, actions);
   const requests = await requestsBehind(tx, scope.orgId, eventIds, mentionIds);
+  const notices = await buildNoticeDrafts(tx, scope.orgId, requests);
   return {
     orgId: scope.orgId,
     requests: requests.length,
     tasks: events.flatMap((event) => (event.source_kind === 'task' && event.source_id ? [{ taskId: event.source_id, employeeId: event.agent_employee_id }] : [])),
     actionIds: actions.map((action) => action.id),
-    notices: await tellAskersInTx(tx, scope.orgId, requests),
+    notices,
+    hasMore,
   };
 }
 
-/** One line per asker and agent, stored with the change, so it is told once. */
-async function tellAskersInTx(tx: Tx, orgId: string, requests: readonly StoppedRequest[]): Promise<StoppedAgentWork['notices']> {
+/** One line per asker and agent, built as plain drafts to be inserted after commit. */
+async function buildNoticeDrafts(reader: Reader, orgId: string, requests: readonly StoppedRequest[]): Promise<StoppedWorkNoticeDraft[]> {
   const byAsker = new Map<string, StoppedRequest[]>();
   for (const request of requests) {
     if (!request.told || !request.asker_id) continue;
     const key = `${request.asker_id}:${request.employee_id}`;
-    byAsker.set(key, [...(byAsker.get(key) ?? []), request]);
+    const existing = byAsker.get(key);
+    if (existing) existing.push(request);
+    else byAsker.set(key, [request]);
   }
-  const notices: StoppedAgentWork['notices'] = [];
+  const singles: StoppedRequest[] = [];
+  for (const group of byAsker.values()) {
+    if (group.length === 1) singles.push(group[0]!);
+  }
+  const singleLinks = singles.length > 0 ? await loadSingleRequestLinks(reader, orgId, singles) : new Map<string, string | null>();
+  const notices: StoppedWorkNoticeDraft[] = [];
   for (const [first, ...more] of byAsker.values()) {
     const what = more.length > 0 ? `Your ${more.length + 1} requests` : 'Your request';
-    const notice = await createNotificationIfAllowed({
+    notices.push({
       org_id: orgId,
       user_id: first!.asker_id!,
       type: 'system',
       title: `${what} to ${first!.employee_name} stopped because access changed.`,
-      link: more.length > 0 ? null : first!.link,
+      link: more.length > 0 ? null : (singleLinks.get(first!.id) ?? null),
       metadata: { subtype: 'agent_request_stopped', agent_employee_id: first!.employee_id },
-    }, {}, tx);
-    if (notice) notices.push(notice);
+    });
   }
   return notices;
 }
@@ -268,8 +436,12 @@ async function tellAskersInTx(tx: Tx, orgId: string, requests: readonly StoppedR
 export async function finishStoppedAgentWork(work: StoppedAgentWork): Promise<void> {
   try {
     await finishLostRoomCancellations(work.orgId, work.actionIds);
-    for (const notice of work.notices) await syncNotificationToAttention(notice);
-    await emitVisibleNotifications(work.notices.map(({ id, org_id, user_id }) => ({ id, org_id, user_id })));
+    if (work.notices.length > 0) {
+      const created = await createNotificationsIfAllowed(work.notices);
+      if (created.length > 0) {
+        await emitVisibleNotifications(created.map(({ id, org_id, user_id }) => ({ id, org_id, user_id })));
+      }
+    }
     for (const { taskId, employeeId } of work.tasks) {
       emitTaskAgentProgress(work.orgId, {
         task_id: taskId, agent_employee_id: employeeId, step_index: 0, total_steps: 1, step_description: 'Agent employee activity updated', status: 'cancelled',
@@ -288,12 +460,16 @@ export async function closeDeletedMessageProposalsInTx(tx: Tx, orgId: string, me
 }
 
 /** The sweep: what no access change closed at once, one batch per workspace and pass. Returns the number of requests and proposals closed. */
-export async function sweepStoppedAgentWork(): Promise<number> {
+export async function sweepStoppedAgentWork(scope?: { orgId?: string }): Promise<number> {
   const orgIds = new Set<string>();
-  for (const rows of [
-    await db.selectDistinct({ org_id: agentChannelEvents.org_id }).from(agentChannelEvents).where(stoppedEventSql({})).limit(100),
-    await db.selectDistinct({ org_id: agentActions.org_id }).from(agentActions).where(or(stoppedActionSql({}), deletedMessageActionSql({}))).limit(100),
-  ]) for (const row of rows) orgIds.add(row.org_id);
+  if (scope?.orgId) {
+    orgIds.add(scope.orgId);
+  } else {
+    for (const rows of [
+      await db.selectDistinct({ org_id: agentChannelEvents.org_id }).from(agentChannelEvents).where(stoppedEventSql({})).limit(100),
+      await db.selectDistinct({ org_id: agentActions.org_id }).from(agentActions).where(or(stoppedActionSql({}), deletedMessageActionSql({}))).limit(100),
+    ]) for (const row of rows) orgIds.add(row.org_id);
+  }
   let count = 0;
   for (const orgId of orgIds) {
     const work = await db.transaction((tx) => closeStoppedAgentWorkInTx(tx, { orgId, oneBatch: true }));

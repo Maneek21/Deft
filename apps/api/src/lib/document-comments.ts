@@ -729,6 +729,17 @@ export async function clearPendingCommentInTx(executor: Pick<typeof db, 'update'
     .where(and(eq(documentComments.org_id, orgId), eq(documentComments.action_id, actionId), eq(documentComments.is_deleted, true)));
 }
 
+/** Bulk sibling of `clearPendingCommentInTx` for closing many hidden proposed comments in one statement. */
+export async function clearPendingCommentsInTx(
+  executor: Pick<typeof db, 'update'>,
+  orgId: string,
+  actionIds: readonly string[],
+): Promise<void> {
+  if (actionIds.length === 0) return;
+  await executor.update(documentComments).set({ body_json: CLEARED_BODY, body_text: '', updated_at: new Date() })
+    .where(and(eq(documentComments.org_id, orgId), inArray(documentComments.action_id, [...actionIds]), eq(documentComments.is_deleted, true)));
+}
+
 /**
  * True when the action's comment sits on a spreadsheet while spreadsheets are
  * switched off. That isn't a refusal of the comment: an approval answers

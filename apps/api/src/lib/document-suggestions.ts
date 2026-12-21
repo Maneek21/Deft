@@ -460,6 +460,23 @@ export async function syncSuggestionWithAction(tx: Tx, actionId: string, status:
   }).where(and(eq(documentSuggestions.action_id, actionId), inArray(documentSuggestions.status, OPEN_STATUSES), owned));
 }
 
+/** Bulk sibling of `syncSuggestionWithAction` for terminal closes of many actions in one statement. */
+export async function syncSuggestionsWithActions(
+  tx: Tx,
+  actionIds: readonly string[],
+  status: 'rejected' | 'expired' | 'cancelled',
+): Promise<void> {
+  if (actionIds.length === 0) return;
+  const now = new Date();
+  await tx.update(documentSuggestions).set({
+    status,
+    claim_token: null,
+    resolved_at: now,
+    resolved_by: status === 'rejected' ? sql<string>`${documentSuggestions.asker_user_id}` : null,
+    updated_at: now,
+  }).where(and(inArray(documentSuggestions.action_id, [...actionIds]), inArray(documentSuggestions.status, OPEN_STATUSES)));
+}
+
 /**
  * The claim `claimToken` back to pending, its choice and token dropped, while
  * its action is still pending (its approval never started): only the

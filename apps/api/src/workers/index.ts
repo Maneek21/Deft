@@ -446,6 +446,13 @@ async function getScheduledJobHandler(jobName: string): Promise<JobHandler | nul
       const mod = await import('./handlers/attention-maintenance.js');
       return mod.handleAttentionMaintenance;
     }
+    case 'stopped-agent-work-sweep': {
+      const { sweepStoppedAgentWork } = await import('../lib/agent-stopped-work.js');
+      return async (job) => {
+        const orgId = typeof job.data?.orgId === 'string' && job.data.orgId ? job.data.orgId : undefined;
+        await sweepStoppedAgentWork(orgId ? { orgId } : undefined);
+      };
+    }
     case 'document-suggestion-expiry': {
       const mod = await import('./handlers/document-suggestion-expiry.js');
       return mod.handleDocumentSuggestionExpiry;

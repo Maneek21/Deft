@@ -21,7 +21,7 @@ import {
   tasks,
 } from '@deft/db/schema';
 import { McpAuthError } from './mcp-token.js';
-import { agentMayActOnEventSql, ASKER_LOST_ACCESS_REASON, askerAuthoritySql, askerMayStartEventSql, currentAgentChannelEventAuthoritySql } from './agent-channel-authority.js';
+import { agentMayActOnEventRowWithCteSql, agentMayActOnEventSql, agentPolicyCteSql, ASKER_LOST_ACCESS_REASON, askerAuthoritySql, askerMayStartEventSql, currentAgentChannelEventAuthoritySql } from './agent-channel-authority.js';
 import { emitToVisiblePeople } from '../socket.js';
 import {
   employeeCanAccessProject,
@@ -628,59 +628,36 @@ export async function listPendingChannelEvents(params: {
 
   const claimToken = crypto.randomUUID();
   const cursorFilter = afterCreatedAt
-    ? sql`AND ${gt(agentChannelEvents.created_at, afterCreatedAt)}`
+    ? sql`AND agent_channel_events.created_at > ${afterCreatedAt}`
     : sql``;
   const kindFilter = params.onlyKind === 'certification.challenge'
-    ? sql`AND kind = ${params.onlyKind}`
+    ? sql`AND agent_channel_events.kind = ${params.onlyKind}`
     : sql``;
   const stateFilter = params.adapterMode === 'autonomous_platform'
-    ? sql`AND status IN ('pending', 'delivered')`
-    : sql`AND status IN ('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')`;
+    ? sql`AND agent_channel_events.status IN ('pending', 'delivered')`
+    : sql`AND agent_channel_events.status IN ('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')`;
   const result = await db.execute(sql`
-    WITH claimable AS (
-      SELECT id
+    WITH agent_ctx AS MATERIALIZED (
+      ${agentPolicyCteSql(sql`${params.principal.org_id}`, sql`${params.principal.employee_id}`, { requireActiveNotPostingOnly: true })}
+    ),
+    claimable AS (
+      SELECT agent_channel_events.id
       FROM agent_channel_events
-      WHERE org_id = ${params.principal.org_id}
-        AND agent_employee_id = ${params.principal.employee_id}
-        AND ${agentMayActOnEventSql(sql`agent_channel_events.id`)}
-        AND EXISTS (
-          SELECT 1
-          FROM agent_employees AS scoped_employee
-          WHERE scoped_employee.id = agent_channel_events.agent_employee_id
-            AND scoped_employee.org_id = agent_channel_events.org_id
-            AND scoped_employee.is_active = true
-            AND scoped_employee.is_deleted = false
-            AND (
-              agent_channel_events.source_kind IS DISTINCT FROM 'task'
-              OR EXISTS (
-                SELECT 1
-                FROM tasks AS scoped_task
-                WHERE scoped_task.id = agent_channel_events.source_id
-                  AND scoped_task.org_id = agent_channel_events.org_id
-                  AND scoped_task.is_deleted = false
-                  AND EXISTS (
-                    SELECT 1
-                    FROM projects AS scoped_project
-                    WHERE scoped_project.id = scoped_task.project_id
-                      AND scoped_project.org_id = scoped_task.org_id
-                      AND scoped_project.is_deleted = false
-                  )
-                  AND (
-                    cardinality(COALESCE(scoped_employee.project_ids, ARRAY[]::text[])) = 0
-                    OR scoped_task.project_id = ANY(scoped_employee.project_ids)
-                  )
-              )
-            )
-        )
-        AND ${currentTaskAssignmentEventSql('agent_channel_events')}
-        AND NOT ${acceptedAutonomousEventSql('agent_channel_events')}
+      JOIN agent_ctx
+        ON agent_ctx.id = agent_channel_events.agent_employee_id
+       AND agent_ctx.org_id = agent_channel_events.org_id
+      WHERE agent_channel_events.org_id = ${params.principal.org_id}
+        AND agent_channel_events.agent_employee_id = ${params.principal.employee_id}
         ${stateFilter}
         ${kindFilter}
-        AND (claim_token IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= now())
+        AND (agent_channel_events.claim_token IS NULL OR agent_channel_events.lease_expires_at IS NULL OR agent_channel_events.lease_expires_at <= now())
         ${cursorFilter}
-      ORDER BY created_at ASC, id ASC
+        AND ${currentTaskAssignmentEventSql('agent_channel_events')}
+        AND NOT ${acceptedAutonomousEventSql('agent_channel_events')}
+        AND ${agentMayActOnEventRowWithCteSql('agent_channel_events', 'agent_ctx')}
+      ORDER BY agent_channel_events.created_at ASC, agent_channel_events.id ASC
       LIMIT ${limit}
-      FOR UPDATE SKIP LOCKED
+      FOR UPDATE OF agent_channel_events SKIP LOCKED
     )
     UPDATE agent_channel_events AS event
     SET status = CASE WHEN event.status = 'pending' THEN 'delivered' ELSE event.status END,

@@ -1575,3 +1575,49 @@ export async function resolveAttentionBySource(params: {
     actorUserId: params.actorUserId,
   })));
 }
+
+/** Bulk sibling of `resolveAttentionBySource` for resolving many sources in one statement. */
+export async function resolveAttentionBySources(params: {
+  orgId: string;
+  sourceType: string;
+  sourceIds: readonly string[];
+  resolution: string;
+  actorUserId?: string;
+  excludeKind?: string;
+}) {
+  if (params.sourceIds.length === 0) return [];
+  const openStates: AttentionState[] = ['open_unseen', 'open_seen', 'acknowledged', 'snoozed'];
+  const now = new Date();
+  const resolved = await db
+    .update(attentionItems)
+    .set({
+      state: 'resolved',
+      seen_at: sql`COALESCE(${attentionItems.seen_at}, ${now})`,
+      snoozed_until: null,
+      resolved_at: now,
+      resolution: params.resolution,
+      body: draftItemBodySql(),
+      version: sql`${attentionItems.version} + 1`,
+      updated_at: now,
+    })
+    .where(and(
+      eq(attentionItems.org_id, params.orgId),
+      eq(attentionItems.source_type, params.sourceType),
+      inArray(attentionItems.source_id, [...params.sourceIds]),
+      ...(params.excludeKind ? [ne(attentionItems.kind, params.excludeKind)] : []),
+      inArray(attentionItems.state, openStates),
+    ))
+    .returning();
+  if (resolved.length === 0) return [];
+  await db.insert(attentionEvents).values(resolved.map((item) => ({
+    org_id: item.org_id,
+    attention_item_id: item.id,
+    user_id: item.user_id,
+    event_type: 'resolved',
+    source_event_id: `transition:${item.id}:${item.version}:resolved:${now.getTime()}`,
+    actor_user_id: params.actorUserId ?? item.user_id,
+    payload: { resolution: params.resolution, snoozed_until: null },
+  })));
+  await Promise.all(resolved.map((item) => emitAttention('attention:updated', item)));
+  return resolved;
+}
