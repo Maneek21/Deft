@@ -22,8 +22,8 @@ This is a core release with no Hermes compatibility claim.
 
 ### Documents
 
-- When two people edit the same paragraph, each person's letters stay where they typed them. Before, a letter could land inside the other person's word, and replacing the same word twice could mix the two.
-- A selection follows the words you chose while someone else edits around it. If they replace the word you selected, your cursor moves behind the new one.
+- When two people edit the same paragraph, each person's letters stay where they typed them. Before, a letter could land inside the other person's word.
+- A selection follows the words you chose while someone else edits around it. If they change or replace the word you selected, the new word is selected, so what you type next replaces it. Two people typing over the same word in the same second can still mix their letters.
 - Heading and code block shortcuts keep the paragraph, so another person's next edit stays in place.
 
 ### Sheets
