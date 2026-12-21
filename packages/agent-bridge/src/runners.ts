@@ -279,6 +279,16 @@ function formatPromptWithHeader(
   return `${header}${earlier}${divider}${clampText(body, budget)}`;
 }
 
+function workItemMeta(event: AgentChannelEvent): string | null {
+  const pendingActionId = readStringField(event.payload, ['pending_action_id']);
+  const candidate = pendingActionId && /^[\w-]+$/.test(pendingActionId)
+    ? pendingActionId
+    : /^[\w-]+$/.test(event.id)
+      ? event.id
+      : '';
+  return candidate ? `Work item: ${candidate}` : null;
+}
+
 function resolveEventPrompt(
   event: AgentChannelEvent,
   identity: { employeeName?: string | null; employeeSlug?: string | null } = {},
@@ -358,9 +368,12 @@ function resolveEventPrompt(
       priority ? `Priority: ${priority}` : null,
       description ? `Description:\n${description}` : null,
     ].filter(Boolean);
+    const metaParts = [`Event: ${event.kind}`, 'Source: task', workItemMeta(event)].filter(
+      (part): part is string => Boolean(part),
+    );
     return {
       kind: 'prompt',
-      prompt: formatPromptWithHeader(label, [`Event: ${event.kind}`, 'Source: task'], lines.join('\n'), event),
+      prompt: formatPromptWithHeader(label, metaParts, lines.join('\n'), event),
     };
   }
 
@@ -386,11 +399,14 @@ function resolveEventPrompt(
       `Comment:\n${comment}`,
       description ? `Task description:\n${description}` : null,
     ].filter(Boolean);
+    const metaParts = [`Event: ${event.kind}`, 'Source: task', `From: ${speaker}`, workItemMeta(event)].filter(
+      (part): part is string => Boolean(part),
+    );
     return {
       kind: 'prompt',
       prompt: formatPromptWithHeader(
         label,
-        [`Event: ${event.kind}`, 'Source: task', `From: ${speaker}`],
+        metaParts,
         lines.join('\n'),
         event,
       ),
@@ -417,11 +433,14 @@ function resolveEventPrompt(
       anchorQuote ? `Quoted text:\n${anchorQuote}` : null,
       `Comment:\n${comment}`,
     ].filter(Boolean);
+    const metaParts = [`Event: ${event.kind}`, 'Source: document_comment', workItemMeta(event)].filter(
+      (part): part is string => Boolean(part),
+    );
     return {
       kind: 'prompt',
       prompt: formatPromptWithHeader(
         label,
-        [`Event: ${event.kind}`, 'Source: document_comment'],
+        metaParts,
         lines.join('\n'),
         event,
       ),
@@ -446,6 +465,7 @@ function resolveEventPrompt(
       event.source_kind ? `Source: ${event.source_kind}` : null,
       spaceHint ? `Space: ${spaceHint}` : null,
       authorHint ? `From: ${authorHint}` : null,
+      workItemMeta(event),
     ].filter((part): part is string => Boolean(part));
     return {
       kind: 'prompt',
