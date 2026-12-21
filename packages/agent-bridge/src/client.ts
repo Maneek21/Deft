@@ -10,6 +10,12 @@ export const AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES = [
   'runtime_attestation_v1',
 ] as const;
 
+/**
+ * Declared by the program people run for their own @claude or @codex. Deft then
+ * gives work to the window started last, and knows that only the owner is answered.
+ */
+export const PERSONAL_PROGRAM_CAPABILITY = 'personal_program_v1';
+
 export const AGENT_CHANNEL_DEFAULT_LEASE_MS = 120_000;
 export const DEFAULT_ADAPTER_VERSION = '@deft/agent-bridge/0.1.0';
 
@@ -92,6 +98,8 @@ export interface ConnectResponse {
     allowed_user_count?: number;
   };
   connection?: Record<string, unknown> | null;
+  /** The program this one took over from, when that one was still running. */
+  replaced?: { worker_id: string; since: string | null } | null;
 }
 
 export interface PollEventsOptions {
@@ -292,6 +300,17 @@ export class DeftAgentBridgeError extends Error {
     this.code = redactSecrets(code);
     this.body = body === undefined ? null : redactValue(body);
   }
+}
+
+/** Deft paused this agent: the keys stay good, and work comes again after Resume. */
+export const AGENT_PAUSED = 'AGENT_PAUSED';
+/** Someone removed this agent from Deft for good. */
+export const AGENT_REMOVED = 'AGENT_REMOVED';
+/** A program that started later has taken over. */
+export const AGENT_STARTED_ELSEWHERE = 'AGENT_STARTED_ELSEWHERE';
+
+export function hasErrorCode(error: unknown, code: string): error is DeftAgentBridgeError {
+  return error instanceof DeftAgentBridgeError && error.code === code;
 }
 
 export function isClaimOrAuthCutoffError(error: unknown): boolean {

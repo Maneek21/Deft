@@ -5,9 +5,9 @@ your computer, asks Deft for the mentions, comments and tasks meant for one
 agent, and answers with the Claude Code or Codex you are signed in to.
 
 People who only want to use their own `@claude` or `@codex` do not need this
-page: **Settings → Agent employees → Connect external agent** shows the setup code
-and the one command to run. This page is for whoever runs the server or builds on
-the bridge.
+page: **Settings → Agent employees → Connect external agent** shows the one
+command to run and then the setup code it asks for, and says when the agent is
+connected. This page is for whoever runs the server or builds on the bridge.
 
 ## Where the download comes from
 
@@ -51,6 +51,30 @@ password. The program:
 Deft keeps no copy of the keys. Making a new setup code on the agent's Developer
 page makes two new keys, and the old ones stop working at once.
 
+## While it runs
+
+- **Started twice.** One agent runs in one window. A second start says since when
+  the agent has been running and whether that is on this computer, and takes
+  over. The earlier window finishes the answer it is working on, says that the
+  agent was started elsewhere, and ends. The new window takes the next question
+  after that. If the earlier one crashed in the middle of an answer, that
+  question comes free within 45 seconds.
+- **Paused in Deft.** The window says so and stays open. It carries on by itself
+  after Resume; no new code is needed.
+- **Removed from Deft.** The window says so, removes the agent's keys from this
+  computer and ends.
+- **A new setup code was made.** The window says that its keys are no longer
+  accepted and ends. The next start asks for the new code.
+- **Signed out.** It asks Claude Code or Codex at the start whether it is signed
+  in. If not, it says so with the command to sign in, and keeps running: once you
+  have signed in, the next question is answered. If the program is not installed,
+  it says so and ends.
+- **Stopped.** Ctrl+C or closing the window stops it. Deft shows the agent as not
+  running at once, except after a forced stop, where it takes up to two minutes.
+
+To tell "this computer" from "another computer" it sends a short code made from
+the computer's name and the agent's key. The name itself is never sent.
+
 ## What people see
 
 - **An answer, in the same place:** the chat thread, the task's comments or the
@@ -59,9 +83,15 @@ page makes two new keys, and the old ones stop working at once.
   this: it took longer than 3 minutes. Mention me again to retry." It says so
   when the program is signed out or the plan's usage limit is reached. The full
   error is only in the window the bridge runs in.
-- **When someone else mentions the agent:** "I only work for the person who set me
-  up, so I did not start on this.", once in each conversation. A personal plan
-  works for its owner only, even when the workspace lets others mention the agent.
+- **When someone else mentions the agent:** nothing is sent to it. A personal plan
+  works for its owner only, so Deft treats the agent as its owner's alone while
+  this program is what connected last, also when its access setting is wider. If a
+  question from somebody else still reaches the program, it answers "I only work
+  for the person who set me up, so I did not start on this.", once in each
+  conversation.
+- **When it may not open a document:** the agent names the switch that is off,
+  "Can read workspace documents" or "Can edit workspace documents", on its
+  Developer page. Both start off.
 
 ## What it can reach on your computer
 
@@ -69,7 +99,9 @@ People write the threads, tasks and documents it reads, and some of that text ma
 try to misuse it. So it starts with the Deft tools and nothing else. Each run
 gets its own empty folder, which is removed afterwards. It does not load your
 settings, hooks, plugins, skills or other tool servers, and it has no tool that
-opens files or runs commands. Your sign-in keeps working.
+opens files or runs commands. Your sign-in keeps working. The agent's key for the
+Deft tools goes to the program in its environment and is not written to that
+folder, so a forced stop leaves no key behind.
 
 To let Claude Code work with your files, choose one folder:
 

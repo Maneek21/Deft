@@ -10,7 +10,9 @@ import { heldDocumentScopesInTx, isDocumentScope, readDocumentAccess, setDocumen
 import { AgentSetGrew, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, refuseAgentManagement, type AgentManagementRefusal } from '../lib/agent-management.js';
 import {
   AGENT_ACCESS_PRESETS,
+  canActorInvokeEmployee,
   describeAgentOperatorProfile,
+  isOnlyForItsOwner,
   mergeAccessPolicyIntoHeartbeatOverrides,
   normalizeAgentAccessPolicy,
   previewAccessPresetTransition,
@@ -79,6 +81,7 @@ import { MODULE_WRITE_ACTION_NAMES } from '../lib/module-action-visibility.js';
 import { summarizeAgentChannelLifecycle, summarizeAgentChannelMetrics } from '../lib/agent-channel-lifecycle.js';
 import { loadAgentActivity, readableEventTextIds, readableRecordIds, sessionTurnContentVisibleSql } from '../lib/agent-activity.js';
 import { describeAgentRuntimeRecovery } from '../lib/agent-runtime-recovery.js';
+import { personalProgramOf } from '../lib/agent-personal-program.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
 import { agentsWhoseOwnerLeft, takeOverAgent } from '../lib/agent-ownership.js';
@@ -1509,9 +1512,7 @@ export function buildRuntimeSetup(
   if (runtimeKind === 'claude_code' || runtimeKind === 'codex') {
     const isClaude = runtimeKind === 'claude_code';
     const program = isClaude ? 'Claude Code' : 'Codex';
-    const subscriptionNote = isClaude
-      ? 'Keep Access set to Private (owner only) when running on a personal Claude Pro/Max subscription. Team-shared or SDK-hosted agents require commercial API keys.'
-      : 'Keep Access set to Private (owner only) when running on a personal ChatGPT Plus/Pro subscription (OpenAI Sign in with ChatGPT owner-only terms).';
+    const subscriptionNote = `${employee.name} runs on its owner's own ${isClaude ? 'Claude' : 'ChatGPT'} plan, so it answers only its owner.`;
     return {
       runtime_kind: runtimeKind,
       tool_server_name: 'deft',
@@ -1527,8 +1528,8 @@ export function buildRuntimeSetup(
       tool_call_names: [...CERTIFICATION_REQUIRED_TOOLS],
       setup_steps: [
         `Use a computer where ${program} is signed in. It needs Node.js 20 or newer.`,
-        'Copy the setup code and the start command from this agent\'s Developer page in Deft.',
-        'Run the command in a terminal there and paste the code when it asks. Next time, the same command starts without asking.',
+        'Run the start command from this agent\'s Developer page in a terminal there.',
+        'Paste the setup code from the same page when it asks. Next time, the same command starts without asking.',
         `Leave that window open: ${employee.name} answers while it runs.`,
         subscriptionNote,
       ],
@@ -1541,9 +1542,7 @@ export function buildRuntimeSetup(
         'If Deft no longer accepts the setup code, make a new one on the Developer page, run the command again, and paste it. A new code stops the old one at once.',
         `If ${employee.name} says ${program} is not signed in, open ${program} on that computer and sign in again.`,
         `To remove ${employee.name} and its keys from a computer, run the same command there with --forget ${employee.slug} in place of the options after the address.`,
-        `${employee.name} answers only its owner. ${subscriptionNote}`,
-        'While it runs, it answers the certification challenge by itself, which proves delivery. To prove the tools too, run the certification prompt.',
-        'Use memory_recall for Deft wiki context; wiki_search exists only for compatibility with older/native wording.',
+        subscriptionNote,
       ],
     };
   }
@@ -2284,6 +2283,9 @@ async function agentSettingsRefusal(
     error: adminOnly ? 'Only owners or admins can change this field' : 'Only owners, admins or the person who created this agent can change it',
   };
 }
+
+/** What the settings pages of an agent that somebody removed are told, so they can say it. */
+const REMOVED_AGENT = { error: 'This agent was removed from Deft.', code: 'AGENT_REMOVED' };
 
 async function requireOwnerOrAdmin(c: Context): Promise<Response | null> {
   const user = c.get('user') as { id: string; org_id: string };
@@ -3303,6 +3305,7 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
       .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
       .limit(1);
     if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
+    if (employee.is_deleted) return c.json(REMOVED_AGENT, 404);
 
     const [latestChallenge] = await db
       .select()
@@ -3428,12 +3431,21 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
         })
       : null;
 
+    // What the page tells this viewer to do once it works: a person's own agent answers only its owner.
+    const program = await personalProgramOf({ org_id: user.org_id, employee_id: id });
+    const viewerCanUse = await canActorInvokeEmployee(user.org_id, employee, user.id);
+    const [agentOwner] = viewerCanUse || !employee.created_by ? []
+      : await db.select({ name: users.name }).from(users).where(eq(users.id, employee.created_by)).limit(1);
+    const ownerName = agentOwner?.name ?? 'its owner';
+    const viewerNote = viewerCanUse ? null : isOnlyForItsOwner(employee, program !== null) ? `It answers only ${ownerName}.` : `Ask ${ownerName} for access to use it.`;
+
     return c.json({
       // Whether this tab shows key, certification and delivery controls to this viewer.
       management: await agentManagementView({ userId: user.id, orgId: user.org_id, role: user.role }, employee.user_id),
       employee: {
         id: employee.id,
         slug: employee.slug,
+        user_id: employee.user_id,
         name: employee.name,
         runtime_kind: employee.runtime_kind,
         job_title: employee.job_title,
@@ -3499,6 +3511,7 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
       channel_endpoint_url: agentChannelEndpointUrl(),
       channel_token_masked: activeChannelToken ? `${activeChannelToken.token_prefix}********` : null,
       channel_token: null,
+      viewer_can_use: viewerCanUse,
       channel: {
         protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
         connection: channelConnection ? { ...channelConnection, last_error: null, has_error: Boolean(channelConnection.last_error) } : null,
@@ -3515,6 +3528,11 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
         },
         metrics: summarizeAgentChannelMetrics(recentChannelEvents),
         recovery: describeAgentRuntimeRecovery({
+          runtimeKind: employee.runtime_kind,
+          name: employee.name,
+          isActive: employee.is_active,
+          unhealthy: employee.unhealthy,
+          viewerNote,
           hasChannelToken: Boolean(activeChannelToken),
           connectionStatus: channelConnection?.status,
           lastSeenAt: channelConnection?.last_seen_at,
@@ -4251,6 +4269,7 @@ agentEmployeeRoutes.post('/:id/regenerate-token', async (c) => {
       .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
       .limit(1);
     if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
+    if (employee.is_deleted) return c.json(REMOVED_AGENT, 404);
 
     // Keep bcrypt off the pool while concurrent rotations wait for the same account locks.
     const prepared = await prepareEmployeeApiKey();
@@ -4525,6 +4544,7 @@ agentEmployeeRoutes.post('/:id/regenerate-channel-token', async (c) => {
       .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
       .limit(1);
     if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
+    if (employee.is_deleted) return c.json(REMOVED_AGENT, 404);
 
     // Keep bcrypt off the pool while concurrent rotations wait for the same account locks.
     const prepared = await prepareAgentChannelToken();

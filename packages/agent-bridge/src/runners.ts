@@ -18,6 +18,7 @@ export type ClaudePermissionMode = 'default' | 'plan' | 'acceptEdits';
 
 export const DEFAULT_CLI_TIMEOUT_MS = 180_000;
 export const DEFAULT_CLOSE_GRACE_MS = 2_500;
+const PROGRAM_CHECK_TIMEOUT_MS = 15_000;
 export const DEFAULT_CLAUDE_ALLOWED_TOOLS = 'mcp__deft__*';
 export const MAX_CLI_REPLY_CHARS = 15_500;
 export const MAX_CLI_PROMPT_CHARS = 15_500;
@@ -786,6 +787,48 @@ function buildSanitizedChildEnv(
   return { ...next, ...extraEnv };
 }
 
+/** Whether Claude Code or Codex can answer here. 'unknown' when it does not say. */
+export type ProgramState = 'ready' | 'signed-out' | 'missing' | 'unknown';
+
+/** Asks the program itself, as it runs for a mention. This starts no work and uses nothing of the plan. */
+export async function checkPersonalProgram(options: {
+  kind: PersonalCliKind;
+  executable?: string;
+  env?: Readonly<Record<string, string | undefined>>;
+  platform?: NodeJS.Platform;
+  spawnImpl?: SpawnLike;
+  signal?: AbortSignal;
+}): Promise<ProgramState> {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  try {
+    const executable = resolveCliExecutable(options.kind, options.executable, env, platform);
+    const invocation = buildSpawnInvocation(
+      executable,
+      options.kind === 'claude-code' ? ['auth', 'status'] : ['login', 'status'],
+      platform,
+    );
+    const result = await runSubprocessWithStdin({
+      command: invocation.command,
+      args: invocation.args,
+      cwd: os.tmpdir(),
+      env: buildSanitizedChildEnv(env, options.kind, {}),
+      stdinText: '',
+      timeoutMs: PROGRAM_CHECK_TIMEOUT_MS,
+      closeGraceMs: DEFAULT_CLOSE_GRACE_MS,
+      signal: options.signal ?? new AbortController().signal,
+      platform,
+      spawnImpl: options.spawnImpl ?? (spawn as SpawnLike),
+      isCustomSpawn: Boolean(options.spawnImpl),
+    });
+    if (result.spawnError) return /\bENOENT\b/.test(result.spawnError) ? 'missing' : 'unknown';
+    if (result.exitCode === 0) return 'ready';
+    return /"loggedIn":\s*false|not logged in/i.test(`${result.stdout}\n${result.stderr}`) ? 'signed-out' : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
 function durationText(ms: number): string {
   const seconds = Math.round(ms / 1000);
   const [count, unit] = seconds % 60 === 0 ? [seconds / 60, 'minute'] : [seconds, 'second'];
@@ -946,11 +989,13 @@ export function createPersonalCliHandler(options: PersonalCliRunnerOptions): Age
               deft: {
                 type: 'http',
                 url: mcpUrl,
-                headers: { Authorization: `Bearer ${mcpToken}`, ...(requestId ? { 'X-Deft-Channel-Event': requestId } : {}) },
+                // The name, not the key: a forced stop leaves this file behind.
+                headers: { Authorization: 'Bearer ${DEFT_MCP_BEARER_TOKEN}', ...(requestId ? { 'X-Deft-Channel-Event': requestId } : {}) },
               },
             },
           };
           await writeFile(mcpConfigPath, JSON.stringify(mcpConfig), { mode: 0o600, encoding: 'utf8' });
+          extraEnv.DEFT_MCP_BEARER_TOKEN = mcpToken;
           args.push('--mcp-config', mcpConfigPath, '--allowedTools', claudeAllowedTools);
         }
       } else {

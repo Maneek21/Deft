@@ -9,6 +9,20 @@ export type OwnAgentKind = 'claude_code' | 'codex';
 export const OWN_AGENT_PROGRAM: Record<OwnAgentKind, string> = { claude_code: 'Claude Code', codex: 'Codex' };
 const FLAG: Record<OwnAgentKind, string> = { claude_code: 'claude-code', codex: 'codex' };
 
+const PLAN: Record<OwnAgentKind, string> = { claude_code: 'Claude', codex: 'ChatGPT' };
+
+/** Why such an agent is not shared, in one line; `owner` is null for the person themselves. */
+export function ownAgentAnswersOnly(kind: OwnAgentKind, owner: string | null = null): string {
+  return owner === null
+    ? `Only you can use it, because it runs on your own ${PLAN[kind]} plan.`
+    : `Only ${owner} can use it, because it runs on ${owner}’s own ${PLAN[kind]} plan.`;
+}
+
+/** For an agent that was shared before: the setting may be right for the way a company runs it, but not for our program. */
+export function ownAgentSharedNote(kind: OwnAgentKind, owner: string | null = null): string {
+  return `Started with the command from its Developer page, it answers only ${owner ?? 'you'}, whatever is chosen here, because it runs on ${owner === null ? 'your' : `${owner}’s`} own ${PLAN[kind]} plan. Others can use it only if your company runs it another way.`;
+}
+
 /** The agents a person runs on their own computer with one command; every other runtime has its own setup. */
 export function ownAgentKind(runtimeKind: string | null | undefined): OwnAgentKind | null {
   return runtimeKind === 'claude_code' || runtimeKind === 'codex' ? runtimeKind : null;

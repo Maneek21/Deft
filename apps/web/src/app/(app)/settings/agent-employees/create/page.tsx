@@ -3,13 +3,15 @@
 import { useState, useEffect, useId } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
 import { AGENT_RUNTIMES, type AgentRuntimeId, getRuntimeById } from '@/lib/agent-runtime-catalog';
-import { ownAgentKind } from '@/lib/agent-bridge-setup';
+import { ownAgentAnswersOnly, ownAgentKind } from '@/lib/agent-bridge-setup';
 import {
   DOCUMENT_ACCESS_LABELS, documentAccessScopes, NO_DOCUMENT_ACCESS, toggleDocumentAccess, type DocumentAccess,
 } from '@/lib/agent-document-access';
 import { accessCreateFields, fetchChannelChoices, type ChannelChoice } from '@/lib/agent-posting-only';
 import { AgentBridgeSetup } from '@/components/agent-bridge-setup';
+import { AgentConnectionNote } from '@/components/agent-connection-note';
 import { PostingChannelList } from '@/components/agent-employee-access-form';
 import { AppDialog } from '@/components/overlay-primitives';
 import { PersonAvatar } from '@/components/person-avatar';
@@ -54,6 +56,32 @@ type Template = {
 };
 
 export default function CreateAgentEmployeePage() {
+  const { user } = useAuth();
+  return user?.role === 'owner' || user?.role === 'admin' ? <CreateAgentForm /> : <WhomToAsk />;
+}
+
+/** In place of the form for someone Deft would refuse at the end of it. */
+function WhomToAsk() {
+  const [names, setNames] = useState<string[] | null>(null);
+  useEffect(() => {
+    api.get('/api/members').then(async (res) => {
+      const people = (res.ok ? await res.json() : []) as Array<{ name: string; kind: string; role: string }>;
+      setNames(people.filter((person) => person.kind === 'human' && (person.role === 'owner' || person.role === 'admin')).map((person) => person.name).slice(0, 3));
+    }).catch(() => setNames([]));
+  }, []);
+  if (names === null) return null;
+  const ask = names.length > 0 ? new Intl.ListFormat('en', { type: 'disjunction' }).format(names) : 'one of them';
+  return (
+    <div className="p-6 max-w-[520px]">
+      <h1 className="deft-page-title text-[var(--on-surface)] mb-2">Connect an agent</h1>
+      <p role="status" className="deft-soft-card p-5 text-[13px] text-[var(--on-surface)]">
+        Only owners and admins can connect an agent. Ask {ask}.
+      </p>
+    </div>
+  );
+}
+
+function CreateAgentForm() {
   const router = useRouter();
 
   // Single-step BYOA wizard. We collect identity + trust level on one page,
@@ -590,10 +618,12 @@ export default function CreateAgentEmployeePage() {
 
         <div className="mt-5 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-3">
           <p className="text-[12px] font-medium text-[var(--on-surface)]">
-            Default sharing: Private
+            {ownAgent ? 'Private' : 'Default sharing: Private'}
           </p>
           <p className="mt-1 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
-            New connected agents start Private so only you can invoke them. You can share with a team or the whole workspace later on the agent&apos;s Access page.
+            {ownAgent
+              ? ownAgentAnswersOnly(ownAgent)
+              : 'New connected agents start Private, so only you can use them. You can share with a team or the whole workspace later on the agent’s Access page.'}
           </p>
         </div>
 
@@ -689,10 +719,13 @@ export default function CreateAgentEmployeePage() {
           }
         >
             {ownAgent && (
-              <AgentBridgeSetup
-                agent={{ kind: ownAgent, name: mcpModal.name, slug: mcpModal.slug, mcpUrl: mcpModal.mcpUrl, channelUrl: mcpModal.channelUrl }}
-                keys={mcpModal.channelKey ? { mcp: mcpModal.apiKey, channel: mcpModal.channelKey } : null}
-              />
+              <>
+                <AgentConnectionNote employeeId={mcpModal.employeeId} className="mb-4" />
+                <AgentBridgeSetup
+                  agent={{ kind: ownAgent, name: mcpModal.name, slug: mcpModal.slug, mcpUrl: mcpModal.mcpUrl, channelUrl: mcpModal.channelUrl }}
+                  keys={mcpModal.channelKey ? { mcp: mcpModal.apiKey, channel: mcpModal.channelKey } : null}
+                />
+              </>
             )}
             <details open={!ownAgent} className={ownAgent ? 'mt-5' : undefined}>
             <summary className={ownAgent ? 'deft-control mb-4 cursor-pointer text-[12px]' : 'hidden'}>Keys and addresses for other programs</summary>

@@ -132,6 +132,11 @@ function failure(payload: Record<string, unknown>): ToolResult {
 
 const scopeError = (scope: string) => errorResult(`Missing MCP scope: ${scope}`);
 
+/** The same refusal for an agent, in the words of the switch on its Developer page: the agent repeats it to the person who asked. */
+const agentScopeError = (scope: string) => errorResult(scope === 'write:workspace'
+  ? "This agent may not change documents yet. Turn on 'Can edit workspace documents' on its Developer page."
+  : "This agent may not read documents yet. Turn on 'Can read workspace documents' on its Developer page.");
+
 /** The read tool's answer for `readerId` (M3's tools, the one access check): its result, or its refusal as a tool error. */
 async function readFor(
   tool: DocumentReadToolName, args: unknown, orgId: string, readerId: string,
@@ -437,7 +442,7 @@ type EmployeeActor = { userId: string; unhealthy: boolean };
  */
 async function employeeActor(ctx: ToolContext, scope: string): Promise<EmployeeActor | ToolResult> {
   if (!ctx.token_id) return errorResult('Document tools require a first-class employee MCP token');
-  if (!(ctx.scopes ?? []).includes(scope)) return scopeError(scope);
+  if (!(ctx.scopes ?? []).includes(scope)) return agentScopeError(scope);
   const [employee] = await db.select({ user_id: agentEmployees.user_id, unhealthy: agentEmployees.unhealthy }).from(agentEmployees).where(and(
     eq(agentEmployees.id, ctx.employee_id), eq(agentEmployees.org_id, ctx.org_id), eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false),
   )).limit(1);

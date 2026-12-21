@@ -280,9 +280,11 @@ for (const guest of [false, true]) {
 test('a new agent for another program is created, not connected: nothing has signed in with its key yet', async (t) => {
   const { document } = await mountCompiled(t, createAgentCompiled, {
     'next/navigation': { useRouter: () => ({ push() {} }) },
+    '@/lib/auth-context': { useAuth: () => ({ user: { id: 'admin-1', role: 'admin' } }) },
     '@/lib/agent-runtime-catalog': runtimeCatalog,
     '@/lib/agent-bridge-setup': bridgeSetup,
     '@/components/agent-bridge-setup': { AgentBridgeSetup: () => null },
+    '@/components/agent-connection-note': { AgentConnectionNote: () => null },
     '@/lib/agent-document-access': documentAccess,
     '@/lib/agent-posting-only': postingOnly,
     '@/components/agent-employee-access-form': { PostingChannelList: () => null },
@@ -313,8 +315,10 @@ test('Connect an agent defaults to claude_code, puts OpenClaw and Hermes under a
   const { document } = await mountCompiled(t, createAgentCompiled, {
     'next/navigation': { useRouter: () => ({ push() {} }) },
     '@/lib/agent-runtime-catalog': runtimeCatalog,
+    '@/lib/auth-context': { useAuth: () => ({ user: { id: 'admin-1', role: 'admin' } }) },
     '@/lib/agent-bridge-setup': bridgeSetup,
     '@/components/agent-bridge-setup': { AgentBridgeSetup: (props: Record<string, unknown>) => { setups.push(props); return null; } },
+    '@/components/agent-connection-note': { AgentConnectionNote: () => null },
     '@/lib/agent-document-access': documentAccess,
     '@/lib/agent-posting-only': postingOnly,
     '@/components/agent-employee-access-form': { PostingChannelList: () => null },
@@ -344,12 +348,13 @@ test('Connect an agent defaults to claude_code, puts OpenClaw and Hermes under a
     },
   });
 
-  // Verify default selected runtime is Claude (claude_code) and Default sharing: Private is disclosed
+  // Verify default selected runtime is Claude (claude_code), and that it says why it cannot be shared
   const selectedRuntimeButton = document.querySelector('button[aria-pressed="true"]');
   assert.ok(selectedRuntimeButton);
   assert.match(selectedRuntimeButton.textContent ?? '', /Claude \(Personal Claude Code CLI\)/);
   assert.match(selectedRuntimeButton.textContent ?? '', /Only you can use it/);
-  assert.match(document.body.textContent ?? '', /Default sharing: Private/);
+  assert.match(document.body.textContent ?? '', /Only you can use it, because it runs on your own Claude plan\./);
+  assert.doesNotMatch(document.body.textContent ?? '', /You can share/);
   assert.doesNotMatch(document.body.textContent ?? '', /Claude Desktop/);
   assert.doesNotMatch(document.body.textContent ?? '', /Coming later/);
 

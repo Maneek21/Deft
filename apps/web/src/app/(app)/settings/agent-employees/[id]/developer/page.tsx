@@ -15,6 +15,8 @@ import { DOCUMENT_ACCESS_LABELS, documentAccessFromScopes, toggleDocumentAccess,
 import { agentKeyUsed, newKeyConfirmation, newKeyLabel, type AgentKey } from '@/lib/agent-key-wording';
 import { ownAgentKind } from '@/lib/agent-bridge-setup';
 import { AgentBridgeSetup } from '@/components/agent-bridge-setup';
+import { AgentConnectionNote } from '@/components/agent-connection-note';
+import { AgentRemoved } from '@/components/agent-removed';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { Check, Copy, Loader2, Play, RefreshCw, RotateCcw, Terminal, X } from 'lucide-react';
 
@@ -25,6 +27,7 @@ type DeveloperPayload = {
   employee: {
     id: string;
     slug: string;
+    user_id?: string;
     name?: string;
     runtime_kind?: string | null;
     job_title?: string | null;
@@ -144,6 +147,7 @@ type DeveloperPayload = {
   channel_endpoint_url: string;
   channel_token_masked: string | null;
   channel_token: string | null;
+  viewer_can_use?: boolean;
   channel: {
     protocol_version: string;
     connection: {
@@ -189,7 +193,7 @@ type DeveloperPayload = {
       oldest_open_age_ms: number | null;
     };
     recovery: {
-      state: 'ready' | 'setup_required' | 'offline' | 'incompatible' | 'degraded' | 'delivery_failed' | 'backlogged' | 'certifying';
+      state: 'ready' | 'setup_required' | 'offline' | 'incompatible' | 'degraded' | 'delivery_failed' | 'backlogged' | 'certifying' | 'paused' | 'stopped';
       title: string;
       detail: string;
       action: 'none' | 'regenerate_channel_token' | 'send_channel_test' | 'inspect_queue';
@@ -219,6 +223,7 @@ export default function DeveloperPage() {
   const [data, setData] = useState<DeveloperPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [removed, setRemoved] = useState(false);
   const [newToken, setNewToken] = useState<string | null>(null);
   const [newTokenId, setNewTokenId] = useState<string | null>(null);
   const [newChannelToken, setNewChannelToken] = useState<string | null>(null);
@@ -247,25 +252,29 @@ export default function DeveloperPage() {
   // After a confirmed new key: where focus goes once the request has settled (the question's button is gone by then).
   const [refocus, setRefocus] = useState<{ key: AgentKey; invoker: HTMLElement | null; made: boolean } | null>(null);
 
+  /** Why Deft refused, in its own words. An agent that somebody removed meanwhile has no page any more. */
+  const refusal = useCallback(async (res: Response): Promise<string> => {
+    const body = (await res.json().catch(() => null)) as { error?: string; code?: string } | null;
+    if (body?.code === 'AGENT_REMOVED') setRemoved(true);
+    return body?.error || 'That did not work. Try again.';
+  }, []);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const res = await api.fetch(`/api/agent-employees/${employeeId}/developer`);
       if (!res.ok) {
-        if (res.status === 403) {
-          setError('Only org admins can view developer credentials.');
-          return;
-        }
-        throw new Error(`HTTP ${res.status}`);
+        setError(res.status === 403 ? 'Only org admins can view developer credentials.' : await refusal(res));
+        return;
       }
       setData(await res.json());
-    } catch (e) {
-      setError((e as Error).message);
+    } catch {
+      setError('Could not load this agent. Try again.');
     } finally {
       setLoading(false);
     }
-  }, [employeeId]);
+  }, [employeeId, refusal]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -281,7 +290,7 @@ export default function DeveloperPage() {
           setError('Only org owners or admins can regenerate this token.');
           return false;
         }
-        throw new Error(`HTTP ${res.status}`);
+        throw new Error(await refusal(res));
       }
       const payload = (await res.json()) as RegeneratePayload;
       setIssued((now) => new Set(now).add('mcp'));
@@ -316,7 +325,7 @@ export default function DeveloperPage() {
       const res = await api.patch(`/api/agent-employees/${employeeId}/document-access`, documentDraft);
       const body = await res.json().catch(() => ({} as { error?: string; document_access?: DocumentAccess & { token: boolean } }));
       if (!res.ok) {
-        setError(res.status === 403 ? 'Only org owners or admins can change document access.' : (body.error ?? `HTTP ${res.status}`));
+        setError(res.status === 403 ? 'Only org owners or admins can change document access.' : (body.error ?? 'That did not work. Try again.'));
         return;
       }
       setData((current) => (current && body.document_access ? { ...current, document_access: body.document_access } : current));
@@ -340,7 +349,7 @@ export default function DeveloperPage() {
           setError('Only org owners, admins, or the employee creator can regenerate this channel token.');
           return false;
         }
-        throw new Error(`HTTP ${res.status}`);
+        throw new Error(await refusal(res));
       }
       const payload = (await res.json()) as RegenerateChannelPayload;
       setIssued((now) => new Set(now).add('channel'));
@@ -378,7 +387,7 @@ export default function DeveloperPage() {
             .join(' ');
           throw new Error(failed || failure.error);
         }
-        throw new Error(failure?.error || `HTTP ${res.status}`);
+        throw new Error(failure?.error || 'That did not work. Try again.');
       }
       const payload = await res.json();
       if (action === 'check') {
@@ -404,7 +413,7 @@ export default function DeveloperPage() {
     setCertResult(null);
     try {
       const res = await api.post(`/api/agent-employees/${employeeId}/channel-test/start`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw new Error(await refusal(res));
       const payload = await res.json();
       setCertResult(`Channel test event queued. Nonce: ${payload.nonce}`);
       await load();
@@ -420,7 +429,7 @@ export default function DeveloperPage() {
     setError(null);
     try {
       const res = await api.post(`/api/agent-employees/${employeeId}/channel-events/${eventId}/${action}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw new Error(await refusal(res));
       await load();
     } catch (e) {
       setError((e as Error).message);
@@ -473,6 +482,7 @@ export default function DeveloperPage() {
     }
   };
 
+  if (removed) return <AgentRemoved />;
   if (loading && !data) {
     return (
       <div className="mx-auto max-w-4xl p-6 text-sm text-[var(--on-surface-variant)]">
@@ -533,6 +543,10 @@ export default function DeveloperPage() {
   ].join('\n');
 
   const ownAgent = ownAgentKind(data.employee.runtime_kind);
+  // Claude Code and Codex work once they are connected. Only one that somebody put through the check shows it.
+  const showsCertification = !ownAgent || data.certification !== null || data.employee.certification_status === 'verified';
+  const lastSeen = [data.employee.last_mcp_call_at, data.channel.connection?.last_seen_at]
+    .flatMap((time) => time ? [new Date(time).getTime()] : []);
   const agentName = data.employee.name || data.employee.slug;
   const confirmation = confirmKey ? newKeyConfirmation(confirmKey, agentName) : null;
 
@@ -567,9 +581,9 @@ export default function DeveloperPage() {
           <Terminal className="size-5" /> Developer
         </h1>
         <p className="text-sm text-[var(--on-surface-variant)]">
-          MCP credentials for connecting your agent runtime to Deft. Treat the
-          bearer token like a password — it grants full read/write access via
-          the MCP server.
+          {ownAgent
+            ? `How ${agentName} is doing, how to start it, and its keys. Treat its setup code and keys like a password.`
+            : 'MCP credentials for connecting your agent runtime to Deft. Treat the bearer token like a password — it grants full read/write access via the MCP server.'}
         </p>
       </div>
 
@@ -584,7 +598,8 @@ export default function DeveloperPage() {
       )}
       {error && <div role="alert" className="mb-3 rounded-xl bg-[var(--danger-subtle)] px-3 py-2 text-xs text-[var(--on-surface)]">{error}</div>}
 
-      <div className={`mb-4 rounded-xl px-3 py-2 text-xs text-[var(--on-surface)] ${data.channel.recovery.state === 'ready' ? 'bg-[var(--status-done-bg)]' : 'bg-[var(--status-review-bg)]'}`}>
+      {ownAgent && <AgentConnectionNote employeeId={employeeId} known={data} className="mb-4" />}
+      {!ownAgent && <div className={`mb-4 rounded-xl px-3 py-2 text-xs text-[var(--on-surface)] ${data.channel.recovery.state === 'ready' ? 'bg-[var(--status-done-bg)]' : 'bg-[var(--status-review-bg)]'}`}>
         <div className="font-medium">{data.channel.recovery.title}</div>
         <div className="mt-0.5 text-[var(--on-surface-variant)]">{data.channel.recovery.detail}</div>
         {data.channel.recovery.action === 'regenerate_channel_token' && (
@@ -593,7 +608,7 @@ export default function DeveloperPage() {
         {data.channel.recovery.action === 'send_channel_test' && (
           <button type="button" onClick={startChannelTest} disabled={locked} className="deft-btn deft-btn-secondary deft-btn-sm mt-2">Send test event</button>
         )}
-      </div>
+      </div>}
 
       {ownAgent && (
         <section className="deft-soft-card mb-6 p-5">
@@ -627,30 +642,40 @@ export default function DeveloperPage() {
           value={data.employee.slug}
           onCopy={() => copy('slug', data.employee.slug)}
         />
-        <Field
-          label="Last runtime signal"
-          value={connectionLabel}
-        />
+        {ownAgent ? (
+          <Field label="Last seen" value={lastSeen.length > 0 ? new Date(Math.max(...lastSeen)).toLocaleString() : 'Not started yet'} />
+        ) : (
+          <Field
+            label="Last runtime signal"
+            value={connectionLabel}
+          />
+        )}
         <Field
           label="Runtime"
           value={`${data.employee.runtime_kind ?? 'custom_mcp'} / ${data.employee.wake_mode ?? 'manual'}`}
         />
-        <Field
-          label="Runtime attestation"
-          value={runtimeAttestationLabel}
-        />
-        <Field
-          label="Adapter restart proof"
-          value={`${data.channel.connection?.metadata?.restart_count ?? 0} reconnect${(data.channel.connection?.metadata?.restart_count ?? 0) === 1 ? '' : 's'} recorded`}
-        />
+        {!ownAgent && (
+          <>
+            <Field
+              label="Runtime attestation"
+              value={runtimeAttestationLabel}
+            />
+            <Field
+              label="Adapter restart proof"
+              value={`${data.channel.connection?.metadata?.restart_count ?? 0} reconnect${(data.channel.connection?.metadata?.restart_count ?? 0) === 1 ? '' : 's'} recorded`}
+            />
+          </>
+        )}
         <Field
           label="Job title"
           value={data.employee.job_title ?? '(not set)'}
         />
-        <Field
-          label="Certification"
-          value={`${data.employee.certification_status ?? 'token_issued'}${data.employee.last_verified_at ? ` at ${new Date(data.employee.last_verified_at).toLocaleString()}` : ''}`}
-        />
+        {showsCertification && (
+          <Field
+            label="Certification"
+            value={`${data.employee.certification_status ?? 'token_issued'}${data.employee.last_verified_at ? ` at ${new Date(data.employee.last_verified_at).toLocaleString()}` : ''}`}
+          />
+        )}
         <Field
           label="MCP endpoint URL"
           value={data.mcp_endpoint_url}
@@ -768,7 +793,7 @@ export default function DeveloperPage() {
           label="Channel latency"
           value={`${data.channel.metrics.sample_count} samples - deliver ${formatMs(data.channel.metrics.delivery.p50_ms)}/${formatMs(data.channel.metrics.delivery.p95_ms)} p50/p95 - complete ${formatMs(data.channel.metrics.completion.p50_ms)}/${formatMs(data.channel.metrics.completion.p95_ms)}`}
         />
-        <div className="grid grid-cols-12 gap-2 items-center">
+        {!ownAgent && <div className="grid grid-cols-12 gap-2 items-center">
           <div className="col-span-3 text-xs text-[var(--on-surface-variant)]">Channel test</div>
           <div className="col-span-9">
             <button
@@ -781,7 +806,7 @@ export default function DeveloperPage() {
               Send test event
             </button>
           </div>
-        </div>
+        </div>}
       </section>
 
       {data.onboarding_preflight && (
@@ -810,7 +835,7 @@ export default function DeveloperPage() {
         </section>
       )}
 
-      <section className="mt-6">
+      {showsCertification && <section className="mt-6">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs font-medium text-[var(--on-surface-variant)]">
             Certification
@@ -862,13 +887,13 @@ export default function DeveloperPage() {
             No challenge started yet.
           </div>
         )}
-      </section>
+      </section>}
 
       <section className="mt-6">
-        <div className="mb-2 text-xs font-medium text-[var(--on-surface-variant)]">
+        {!ownAgent && <div className="mb-2 text-xs font-medium text-[var(--on-surface-variant)]">
           Runtime setup
-        </div>
-        <div className="rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] px-3 py-2">
+        </div>}
+        {!ownAgent && <div className="rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] px-3 py-2">
           <div className="text-xs font-medium">
             {data.runtime_setup.runtime_kind}
             {data.runtime_setup.tool_server_name ? ` / ${data.runtime_setup.tool_server_name}` : ''}
@@ -889,14 +914,12 @@ export default function DeveloperPage() {
               {data.runtime_setup.integration_bundle_detail}
             </p>
           )}
-          {!ownAgent && (
-            <ol className="mt-3 list-decimal space-y-1 pl-4 text-xs">
-              {data.runtime_setup.setup_steps.map((step) => (
-                <li key={step}>{step}</li>
-              ))}
-            </ol>
-          )}
-        </div>
+          <ol className="mt-3 list-decimal space-y-1 pl-4 text-xs">
+            {data.runtime_setup.setup_steps.map((step) => (
+              <li key={step}>{step}</li>
+            ))}
+          </ol>
+        </div>}
         {data.runtime_setup.config_snippet && (
           <div className="mt-3">
             <div className="mb-1 text-xs text-[var(--on-surface-variant)]">Runtime config snippet</div>
@@ -914,7 +937,7 @@ export default function DeveloperPage() {
             ))}
           </div>
         )}
-        {data.runtime_setup.certification_prompt && (
+        {showsCertification && data.runtime_setup.certification_prompt && (
           <div className="mt-3">
             <div className="mb-1 text-xs text-[var(--on-surface-variant)]">Certification prompt</div>
             <p className="mb-1 text-[11px] text-[var(--on-surface-variant)]">
@@ -937,7 +960,7 @@ export default function DeveloperPage() {
         )}
         {data.runtime_setup.troubleshooting.length > 0 && (
           <div className="mt-3 rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] px-3 py-2">
-            <div className="mb-1 text-xs font-medium">Troubleshooting</div>
+            <div className="mb-1 text-xs font-medium">{ownAgent ? 'If something goes wrong' : 'Troubleshooting'}</div>
             <ul className="list-disc space-y-1 pl-4 text-xs text-[var(--on-surface-variant)]">
               {data.runtime_setup.troubleshooting.map((line) => (
                 <li key={line}>{line}</li>
@@ -969,8 +992,7 @@ export default function DeveloperPage() {
         <p className="mt-1 text-[11px] text-[var(--on-surface-variant)]">
           MCP is the tool surface. Agent Channel is the live inbox for DMs,
           mentions, task assignments, task comments, and task status changes.
-          For Hermes, the bundled native deft-platform adapter owns Agent Channel
-          delivery and direct HTTP MCP; no sidecar bridge or Hermes API credential is required.
+          {!ownAgent && ' For Hermes, the bundled native deft-platform adapter owns Agent Channel delivery and direct HTTP MCP; no sidecar bridge or Hermes API credential is required.'}
         </p>
       </section>
 

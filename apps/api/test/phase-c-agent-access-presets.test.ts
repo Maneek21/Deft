@@ -657,6 +657,7 @@ const {
   canActorInvokeEmployee,
   canUserInvokeAgent,
   describeAgentOperatorProfile,
+  isOnlyForItsOwner,
   mergeAccessPolicyIntoHeartbeatOverrides,
   previewAccessPresetTransition,
   readAgentAccessPolicy,
@@ -831,16 +832,16 @@ describe('Shared Agent Access Presets, Invoke-ACL & Unified Operator Profile', (
         space_ids: [SPACE_PRIVATE_ID],
       };
       const cliWiden = previewAccessPresetTransition(cliEmployee, { preset: 'team', allowed_team_ids: [TEAM_ENG_ID] });
-      assert.ok(cliWiden.warnings.some((w) => w.includes('individual use only')));
+      assert.ok(cliWiden.warnings.some((w) => w.includes('plan is for one person')));
 
       const cliAllowedUser = previewAccessPresetTransition(
         { ...cliEmployee, runtime_kind: 'codex' },
         { preset: 'private', allowed_user_ids: [MEMBER_BOB_ID] },
       );
-      assert.ok(cliAllowedUser.warnings.some((w) => w.includes('individual use only')));
+      assert.ok(cliAllowedUser.warnings.some((w) => w.includes('plan is for one person')));
 
       const cliStayPrivate = previewAccessPresetTransition(cliEmployee, { preset: 'private' });
-      assert.equal(cliStayPrivate.warnings.some((w) => w.includes('individual use only')), false);
+      assert.equal(cliStayPrivate.warnings.some((w) => w.includes('plan is for one person')), false);
     });
 
     test('mergeAccessPolicyIntoHeartbeatOverrides preserves checklist and cadence_minutes', () => {
@@ -1331,6 +1332,20 @@ describe('Shared Agent Access Presets, Invoke-ACL & Unified Operator Profile', (
           allowed_team_ids: [TEAM_ENG_ID],
         },
       });
+    });
+
+    test("there is no access to ask for to a person's own Claude or Codex, unless it was shared", () => {
+      const agent = (runtime_kind: string, policy?: Record<string, unknown>) => ({
+        runtime_kind, project_ids: null, heartbeat_overrides: policy ? { access_policy: policy } : null,
+      });
+      for (const kind of ['claude_code', 'codex']) {
+        assert.equal(isOnlyForItsOwner(agent(kind, { preset: 'private' }), false), true, kind);
+        assert.equal(isOnlyForItsOwner(agent(kind, { preset: 'private', allowed_user_ids: [MEMBER_BOB_ID] }), false), false, kind);
+        assert.equal(isOnlyForItsOwner(agent(kind, { preset: 'workspace' }), false), false, kind);
+        assert.equal(isOnlyForItsOwner(agent(kind), false), false, `${kind}: never chosen is shared with everyone`);
+        assert.equal(isOnlyForItsOwner(agent(kind, { preset: 'workspace' }), true), true, `${kind}: the program refuses everybody else`);
+      }
+      assert.equal(isOnlyForItsOwner(agent('custom', { preset: 'private' }), false), false, 'its owner can share it');
     });
 
     test('readAgentAccessPolicy keeps absent access_policy as legacy workspace, but fails closed to private on malformed explicit access_policy', () => {

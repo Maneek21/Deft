@@ -27,13 +27,13 @@ test('Connected Agents runtime catalog orders Claude, Codex, and Custom first, d
   assert.equal(claude.defaultWakeMode, 'polling');
   assert.deepEqual(claude.transports, ['@deft/agent-bridge (Agent Channel v2)', 'MCP streamable HTTP']);
   assert.ok(claude.setupNotes.some((note) => /Node\.js 20 or newer where Claude Code is signed in/.test(note)));
-  assert.ok(claude.setupNotes.some((note) => /copy the setup code, run one command/.test(note)));
+  assert.ok(claude.setupNotes.some((note) => /run one command on that computer and paste the setup code/.test(note)));
   assert.equal(claude.caveats.some((note) => /Agent SDK plan/i.test(note)), false);
   assert.ok(claude.caveats.some((note) => /owner-only/i.test(note)));
   assert.equal(claude.advanced, undefined);
 
   const codex = getRuntimeById('codex');
-  assert.equal(codex.defaultName, 'ChatGPT');
+  assert.equal(codex.defaultName, 'Codex');
   assert.equal(codex.defaultRole, 'custom');
   assert.equal(codex.defaultJobTitle, 'Codex Runtime Agent');
   assert.equal(codex.defaultWakeMode, 'polling');

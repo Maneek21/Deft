@@ -614,8 +614,11 @@ test('ruling 5: reads need read:workspace and writes write:workspace; legacy emp
   assert.equal((await person('document_get', { document_id: doc.id }, personCtx(fx.people.member, []))).text, 'Missing MCP scope: read:workspace');
   const employeeReadOnly = employeeCtx({ scopes: ['read:modules', 'read:workspace'] });
   assert.equal((await employee('document_get', { document_id: doc.id }, employeeReadOnly)).isError, false);
-  assert.equal((await employee('document_edit', replaceB(doc, 'Beta'), employeeReadOnly)).text, 'Missing MCP scope: write:workspace');
-  assert.equal((await employee('document_get', { document_id: doc.id }, employeeCtx({ scopes: ['read:modules'] }))).text, 'Missing MCP scope: read:workspace');
+  // An agent is refused in the words of the switches on its Developer page, which it repeats to the person who asked.
+  assert.equal((await employee('document_edit', replaceB(doc, 'Beta'), employeeReadOnly)).text,
+    "This agent may not change documents yet. Turn on 'Can edit workspace documents' on its Developer page.");
+  assert.equal((await employee('document_get', { document_id: doc.id }, employeeCtx({ scopes: ['read:modules'] }))).text,
+    "This agent may not read documents yet. Turn on 'Can read workspace documents' on its Developer page.");
   assert.equal((await employee('document_get', { document_id: doc.id }, employeeCtx({ tokenId: null }))).text,
     'Document tools require a first-class employee MCP token');
 });
@@ -1238,15 +1241,18 @@ test('fix round 1 (T6): read-only tokens through /api/mcp/v1 are refused documen
   const counts = async () => (await fx.client.query(`SELECT (SELECT count(*)::int FROM documents WHERE org_id = $1) AS documents,
     (SELECT count(*)::int FROM agent_actions WHERE org_id = $1 AND action IN ('edit_document', 'create_document')) AS actions`, [fx.orgId])).rows[0];
   const before = await counts();
-  for (const bearer of [personToken.raw, employeeToken.raw]) {
+  for (const [bearer, refused] of [
+    [personToken.raw, /Missing MCP scope: write:workspace/],
+    [employeeToken.raw, /This agent may not change documents yet\. Turn on 'Can edit workspace documents'/],
+  ] as const) {
     const read = await rpc(bearer, 'document_get', { document_id: doc.id });
     assert.equal(read.isError, false, `the read scope reads: ${read.text}`);
     const created = await rpc(bearer, 'document_create', { title: `Nope ${run}`, idempotency_key: `m8-t6c-${run}` });
     assert.equal(created.isError, true);
-    assert.match(created.text, /Missing MCP scope: write:workspace/);
+    assert.match(created.text, refused);
     const edited = await rpc(bearer, 'document_edit', { ...replaceB(doc, 'Beta'), work_item_id: ask.workItemId });
     assert.equal(edited.isError, true);
-    assert.match(edited.text, /Missing MCP scope: write:workspace/);
+    assert.match(edited.text, refused);
   }
   assert.deepEqual(await counts(), before, 'no document or action was made');
 });

@@ -165,7 +165,7 @@ export function PrincipalPicker({ scope, selfId, excludeSelf, exclude, picked, o
                   ? <HashTile size={24} />
                   : <PersonAvatar name={candidate.label} avatarUrl={person?.avatar_url ?? null} kind={person?.kind ?? null} isDefty={candidate.id === deftyUserId} size={24} />}
                 <span data-principal-name="true" className="min-w-0 flex-1 truncate">{candidate.label}</span>
-                <span className="flex-shrink-0 text-[12px] font-normal" style={{ color: 'var(--outline)' }}>{candidate.type === 'space' ? 'Chat' : 'Person'}</span>
+                <span className="flex-shrink-0 text-[12px] font-normal" style={{ color: 'var(--outline)' }}>{candidate.type === 'space' ? 'Chat' : person?.kind === 'agent' ? 'Agent' : 'Person'}</span>
               </li>
             );
           })}

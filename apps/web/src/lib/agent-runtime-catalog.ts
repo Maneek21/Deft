@@ -30,8 +30,8 @@ export const AGENT_RUNTIMES: AgentRuntime[] = [
     transports: ['@deft/agent-bridge (Agent Channel v2)', 'MCP streamable HTTP'],
     setupNotes: [
       'You need a computer with Node.js 20 or newer where Claude Code is signed in.',
-      'After you press Create, copy the setup code, run one command on that computer, and paste the code.',
-      'It answers while that window is open. Keep Access set to Private: a personal plan is for you alone.',
+      'After you press Create, run one command on that computer and paste the setup code when it asks.',
+      'It answers while that window is open.',
     ],
     certificationTools: ['platform_context', 'task_query', 'ping_alive', 'record_conversation_turn', 'record_decision'],
     caveats: [
@@ -43,8 +43,8 @@ export const AGENT_RUNTIMES: AgentRuntime[] = [
   {
     id: 'codex',
     name: 'ChatGPT / Codex (Personal Codex CLI)',
-    description: 'Your own @chatgpt or @codex: it answers from your computer with the Codex you are signed in to. Only you can use it.',
-    defaultName: 'ChatGPT',
+    description: 'Your own @codex: it answers from your computer with the Codex you are signed in to. Only you can use it.',
+    defaultName: 'Codex',
     defaultRole: 'custom',
     defaultJobTitle: 'Codex Runtime Agent',
     defaultExpertise: 'Personal repo-aware task execution, channel replies, and workflow follow-through via your local Codex CLI',
@@ -52,8 +52,8 @@ export const AGENT_RUNTIMES: AgentRuntime[] = [
     transports: ['@deft/agent-bridge (Agent Channel v2)', 'MCP streamable HTTP'],
     setupNotes: [
       'You need a computer with Node.js 20 or newer where Codex is signed in.',
-      'After you press Create, copy the setup code, run one command on that computer, and paste the code.',
-      'It answers while that window is open. Keep Access set to Private: a personal plan is for you alone.',
+      'After you press Create, run one command on that computer and paste the setup code when it asks.',
+      'It answers while that window is open.',
     ],
     certificationTools: ['platform_context', 'task_query', 'ping_alive', 'record_conversation_turn', 'record_decision'],
     caveats: [
