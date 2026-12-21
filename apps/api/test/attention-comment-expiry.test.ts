@@ -71,6 +71,7 @@ test('approval expiry clears only hidden comments for newly expired comment acti
   stub('attention', { resolveApprovalItemsWithoutReviewer: mock.fn(), resolveAttentionBySource: mock.fn(), transitionAttentionItem: mock.fn() });
   stub('module-action-visibility', { MODULE_WRITE_ACTION_NAMES: [] });
   stub('module-action-terminalization', { terminalizePendingModuleActions: mock.fn() });
+  stub('agent-stopped-work', { sweepStoppedAgentWork: mock.fn(async () => 0) });
   stub('lost-room-action-cancellation', { cancelLostRoomActions: mock.fn() });
   stub('agent-document-comment-dispatch', { dispatchMentionedAgentsOnDocumentComment: mock.fn(), extractDocumentCommentAnchorMetadata: mock.fn() });
   stub('document-suggestions', { DOCUMENT_EDIT_ACTION: 'edit_document' });
