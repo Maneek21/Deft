@@ -287,7 +287,7 @@ export function askerKeepsSourceSql(event: AskedEvent): SQL {
   return sql`(case
       when ${event.kind} = 'message.created' then exists (select 1 from spaces asked_room
         where asked_room.id = ${event.spaceId} and asked_room.org_id = ${event.orgId}
-          and ((asked_room.is_archived = false and ${publicSpaceVisibleSql(sql`asked_room.type`, sql`asked_room.org_id`, event.actorId)})
+          and (${publicSpaceVisibleSql(sql`asked_room.type`, sql`asked_room.org_id`, event.actorId)}
             or exists (select 1 from space_members asked_seat
               where asked_seat.space_id = asked_room.id and asked_seat.user_id = ${event.actorId})))
       when ${event.kind} = 'document.commented' then not exists (select 1 from document_comments asked_comment

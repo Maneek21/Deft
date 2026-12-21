@@ -83,6 +83,7 @@ import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-s
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
 import { agentsWhoseOwnerLeft, takeOverAgent } from '../lib/agent-ownership.js';
 import { closeStoppedAgentWorkInTx, countRequestsStoppedBy, finishStoppedAgentWork, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
+import { ASKER_LOST_ACCESS_REASON, askerAuthoritySql } from '../lib/agent-channel-authority.js';
 import { generateReceipt } from '../lib/receipts.js';
 import { invalidatePlatformContextCacheFor } from '../lib/mcp-tools/context.js';
 import { isDraftTextAction, receiptForViewer, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from '../lib/document-draft-params.js';
@@ -3078,6 +3079,9 @@ agentEmployeeRoutes.post('/:id/channel-events/:eventId/retry', async (c) => {
   if (event.status !== 'failed' && event.status !== 'cancelled') {
     return c.json({ error: 'Only failed or cancelled deliveries can be retried', code: 'INVALID_STATE' }, 409);
   }
+  if (event.status === 'cancelled' && event.error === ASKER_LOST_ACCESS_REASON) {
+    return c.json({ error: 'Stopped requests cannot be sent again', code: 'STOPPED_REQUEST' }, 409);
+  }
 
   // Re-delivering an event wakes the agent: the choke point decides.
   const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, (tx) => tx.update(agentChannelEvents).set({
@@ -3101,11 +3105,13 @@ agentEmployeeRoutes.post('/:id/channel-events/:eventId/retry', async (c) => {
     eq(agentChannelEvents.agent_employee_id, id),
     eq(agentChannelEvents.org_id, user.org_id),
     or(eq(agentChannelEvents.status, 'failed'), eq(agentChannelEvents.status, 'cancelled')),
+    sql`NOT (${agentChannelEvents.status} = 'cancelled' AND ${agentChannelEvents.error} IS NOT DISTINCT FROM ${ASKER_LOST_ACCESS_REASON})`,
+    askerAuthoritySql(agentChannelEvents.id),
   )).returning());
   if (!managed.ok) return managementRefused(c, managed);
   const [updated] = managed.value;
   if (!updated) {
-    return c.json({ error: 'Delivery state changed before it could be retried', code: 'INVALID_STATE' }, 409);
+    return c.json({ error: 'This request cannot be sent again', code: 'INVALID_STATE' }, 409);
   }
   return c.json({ event: updated });
 });

@@ -48,7 +48,9 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export const LOST_ROOM_CANCEL_REASON = 'Cancelled: the person who asked no longer has access to the conversation this came from';
 /** An outside agent's proposal whose chat message was deleted: nobody can see or decide it any more. */
 export const DELETED_MESSAGE_REASON = 'Stopped: the message this came from was deleted';
-type ClosedActionReason = typeof LOST_ROOM_CANCEL_REASON | typeof ASKER_LOST_ACCESS_REASON | typeof DELETED_MESSAGE_REASON;
+/** A proposal linked to a pre-version request with no recorded requester, closed quietly. */
+export const UNKNOWN_ASKER_REASON = 'Closed: the original requester is unknown';
+type ClosedActionReason = typeof LOST_ROOM_CANCEL_REASON | typeof ASKER_LOST_ACCESS_REASON | typeof DELETED_MESSAGE_REASON | typeof UNKNOWN_ASKER_REASON;
 /** Attention items of a closed action resolve with this. */
 export const LOST_ROOM_ATTENTION_RESOLUTION = 'source_room_access_lost';
 
@@ -253,7 +255,7 @@ export async function repairLostRoomCancellations(orgId?: string): Promise<void>
 async function repairOnce(orgId?: string): Promise<void> {
   const closedRow = and(
     eq(agentActions.approval_status, 'expired'),
-    inArray(agentActions.error, [LOST_ROOM_CANCEL_REASON, ASKER_LOST_ACCESS_REASON, DELETED_MESSAGE_REASON]),
+    inArray(agentActions.error, [LOST_ROOM_CANCEL_REASON, ASKER_LOST_ACCESS_REASON, DELETED_MESSAGE_REASON, UNKNOWN_ASKER_REASON]),
     orgId ? eq(agentActions.org_id, orgId) : undefined,
   );
   const missingReceipt = await db.select({ id: agentActions.id, org_id: agentActions.org_id }).from(agentActions)

@@ -32,7 +32,7 @@ import {
   ASKING_EVENT_KINDS,
 } from './agent-channel-authority.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
-import { closePendingActionsInTx, DELETED_MESSAGE_REASON, finishLostRoomCancellations, OWN_LIFECYCLE_ACTIONS } from './lost-room-action-cancellation.js';
+import { closePendingActionsInTx, DELETED_MESSAGE_REASON, finishLostRoomCancellations, OWN_LIFECYCLE_ACTIONS, UNKNOWN_ASKER_REASON } from './lost-room-action-cancellation.js';
 import { canonicalDeftyActionSql } from './module-action-visibility.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
 import { createNotificationsIfAllowed } from './notification-policy.js';
@@ -337,7 +337,7 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: Scope & { orgId: 
   const waitingEventsRes = scope.employeeId
     ? await tx.execute(sql`
         with agent_ctx as materialized (${agentPolicyCteSql(sql`${scope.orgId}`, sql`${scope.employeeId}`)})
-        select agent_channel_events.id
+        select agent_channel_events.id, agent_channel_events.kind, agent_channel_events.actor_user_id
         from agent_channel_events
         join agent_ctx
           on agent_ctx.id = agent_channel_events.agent_employee_id
@@ -349,20 +349,49 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: Scope & { orgId: 
       `)
     : null;
   const waitingEvents = waitingEventsRes
-    ? (waitingEventsRes.rows as Array<{ id: string }>)
-    : await tx.select({ id: agentChannelEvents.id }).from(agentChannelEvents)
+    ? (waitingEventsRes.rows as Array<{ id: string; kind: string; actor_user_id: string | null }>)
+    : await tx.select({
+        id: agentChannelEvents.id,
+        kind: agentChannelEvents.kind,
+        actor_user_id: agentChannelEvents.actor_user_id,
+      }).from(agentChannelEvents)
         .where(stoppedEventSql(scope)).orderBy(agentChannelEvents.id).limit(BATCH + 1).for('update');
 
   const moreEvents = waitingEvents.length > BATCH;
   const eventBatch = moreEvents ? waitingEvents.slice(0, BATCH) : waitingEvents;
+  const unknownAskerEventIds = new Set<string>(
+    eventBatch.filter((row) => row.kind !== 'approval.resolved' && row.actor_user_id === null).map((row) => row.id),
+  );
+  const approvalEventIds = eventBatch.filter((row) => row.kind === 'approval.resolved').map((row) => row.id);
+  if (approvalEventIds.length > 0) {
+    const approvalRoots = await tx.execute(sql`
+      select stopped.id, asking.actor_user_id
+      from agent_channel_events stopped
+      left join lateral ${askingRequestSql(sql`stopped.id`)} asking on true
+      where stopped.org_id = ${scope.orgId}
+        and stopped.id = ANY(${sql.param(approvalEventIds)}::text[])
+    `);
+    for (const row of (approvalRoots.rows ?? []) as Array<{ id: string; actor_user_id: string | null }>) {
+      if (row.actor_user_id === null) unknownAskerEventIds.add(row.id);
+    }
+  }
+  const unknownEventArray = [...unknownAskerEventIds];
+  const isUnknownEventSql = unknownEventArray.length > 0
+    ? sql`(${agentChannelEvents.id} = ANY(${sql.param(unknownEventArray)}::text[]))`
+    : sql`false`;
+
   const events: Array<{ id: string; agent_employee_id: string; source_kind: string | null; source_id: string | null }> = eventBatch.length > 0
     ? await tx.update(agentChannelEvents).set({
         status: 'cancelled',
         work_outcome: 'cancelled',
-        outcome_detail: STOPPED_WORK_DETAIL,
+        outcome_detail: sql`case when ${isUnknownEventSql} then null else ${STOPPED_WORK_DETAIL} end`,
         outcome_at: sql`now()`,
         completed_at: sql`coalesce(${agentChannelEvents.completed_at}, now())`,
-        error: ASKER_LOST_ACCESS_REASON,
+        error: sql`case when ${isUnknownEventSql} then null else ${ASKER_LOST_ACCESS_REASON} end`,
+        claim_token: sql`case when ${isUnknownEventSql} then null else ${agentChannelEvents.claim_token} end`,
+        claim_owner: sql`case when ${isUnknownEventSql} then null else ${agentChannelEvents.claim_owner} end`,
+        claimed_at: sql`case when ${isUnknownEventSql} then null else ${agentChannelEvents.claimed_at} end`,
+        lease_expires_at: sql`case when ${isUnknownEventSql} then null else ${agentChannelEvents.lease_expires_at} end`,
         updated_at: sql`now()`,
       }).where(inArray(agentChannelEvents.id, eventBatch.map((row) => row.id))).returning({
         id: agentChannelEvents.id,
@@ -372,11 +401,37 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: Scope & { orgId: 
       })
     : [];
 
-  const waitingActions = await tx.select({ action: agentActions, delivery_id: deliveryId }).from(agentActions)
+  const waitingActions = await tx.select({
+    action: agentActions,
+    delivery_id: deliveryId,
+    delivery_actor_id: sql<string | null>`(
+      select ev.actor_user_id from agent_channel_events ev
+      where ev.id = ${deliveryId} and ev.org_id = ${agentActions.org_id}
+    )`,
+    delivery_kind: sql<string | null>`(
+      select ev.kind from agent_channel_events ev
+      where ev.id = ${deliveryId} and ev.org_id = ${agentActions.org_id}
+    )`,
+  }).from(agentActions)
     .where(stoppedActionSql(scope)).orderBy(agentActions.id).limit(BATCH + 1).for('update');
   const moreActions = waitingActions.length > BATCH;
   const actionBatch = moreActions ? waitingActions.slice(0, BATCH) : waitingActions;
-  const closed = new Set(await closePendingActionsInTx(tx, scope.orgId, actionBatch.map((row) => row.action), ASKER_LOST_ACCESS_REASON));
+  const knownActionRows: Array<typeof agentActions.$inferSelect> = [];
+  const unknownActionRows: Array<typeof agentActions.$inferSelect> = [];
+  for (const row of actionBatch) {
+    const isUnknown = Boolean(
+      row.delivery_id && (
+        unknownAskerEventIds.has(row.delivery_id)
+        || (row.delivery_kind !== 'approval.resolved' && row.delivery_actor_id === null)
+      ),
+    );
+    if (isUnknown) unknownActionRows.push(row.action);
+    else knownActionRows.push(row.action);
+  }
+  const closed = new Set<string>([
+    ...await closePendingActionsInTx(tx, scope.orgId, knownActionRows, ASKER_LOST_ACCESS_REASON),
+    ...await closePendingActionsInTx(tx, scope.orgId, unknownActionRows, UNKNOWN_ASKER_REASON),
+  ]);
   const actions = actionBatch.flatMap((row) => (closed.has(row.action.id) ? [{ id: row.action.id, delivery_id: row.delivery_id }] : []));
 
   const hasMore = moreEvents || moreActions;
@@ -389,13 +444,15 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: Scope & { orgId: 
     );
   }
 
-  const { eventIds, mentionIds } = requestRows(events, actions);
-  const requests = await requestsBehind(tx, scope.orgId, eventIds, mentionIds);
+  const knownEvents = events.filter((event) => !unknownAskerEventIds.has(event.id));
+  const { eventIds, mentionIds } = requestRows(knownEvents, actions);
+  const requests = (await requestsBehind(tx, scope.orgId, eventIds, mentionIds))
+    .filter((request) => request.asker_id !== null);
   const notices = await buildNoticeDrafts(tx, scope.orgId, requests);
   return {
     orgId: scope.orgId,
     requests: requests.length,
-    tasks: events.flatMap((event) => (event.source_kind === 'task' && event.source_id ? [{ taskId: event.source_id, employeeId: event.agent_employee_id }] : [])),
+    tasks: knownEvents.flatMap((event) => (event.source_kind === 'task' && event.source_id ? [{ taskId: event.source_id, employeeId: event.agent_employee_id }] : [])),
     actionIds: actions.map((action) => action.id),
     notices,
     hasMore,
