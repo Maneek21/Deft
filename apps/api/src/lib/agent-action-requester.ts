@@ -5,9 +5,9 @@
  * actions (`source = 'defty_capture'`): the server writes those for a chat
  * message and stores the message author as `params.source_user_id` (or
  * `origin_user_id`), so that author is the requester. An agent employee's
- * proposal that cites a chat message (`message_id`) is requested by that
- * message's author when the server recorded that the author addressed this
- * employee (see `boundMessageAuthorSql`). The rule is written
+ * proposal or decision card is requested by the person who asked for the work:
+ * who wrote the message, assigned the task, or commented on the task or
+ * document, as the server recorded it (see `askerSql`). The rule is written
  * once, in SQL (`actionRequesterIdSql`); readers in TypeScript load it for a
  * batch of rows with `loadActionRequesterIds`, which runs that same SQL.
  *
@@ -21,6 +21,7 @@ import { agentActionApprovers, agentActions, orgMembers, users } from '@deft/db/
 import { db } from './db.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { assigneeRoomSql } from './agent-action-review-gate.js';
+import { restrictedTaskRuleSql, taskAliasColumns } from './task-visibility.js';
 
 /** The only action source whose params name the requester. */
 export const CAPTURE_ACTION_SOURCE = 'defty_capture';
@@ -34,6 +35,7 @@ export type RequesterActionRow = {
   org_id: string;
   user_id: string;
   source: string | null;
+  action: string;
   params: unknown;
   message_id: string | null;
   agent_employee_id: string | null;
@@ -48,6 +50,7 @@ export const requesterActionColumns = {
   org_id: agentActions.org_id,
   user_id: agentActions.user_id,
   source: agentActions.source,
+  action: agentActions.action,
   params: agentActions.params,
   message_id: agentActions.message_id,
   agent_employee_id: agentActions.agent_employee_id,
@@ -85,6 +88,7 @@ export async function loadActionRequesterIds(rows: readonly RequesterActionRow[]
     org_id: row.org_id,
     user_id: row.user_id,
     source: row.source,
+    action: row.action,
     params: row.params ?? null,
     message_id: row.message_id,
     agent_employee_id: row.agent_employee_id,
@@ -94,7 +98,7 @@ export async function loadActionRequesterIds(rows: readonly RequesterActionRow[]
   })));
   const result = await executor.execute(sql`SELECT requester_row.id, ${actionRequesterIdSql('requester_row')} AS requester_id
     FROM jsonb_to_recordset(${input}::jsonb) AS requester_row(
-      id text, org_id text, user_id text, source text, params jsonb,
+      id text, org_id text, user_id text, source text, action text, params jsonb,
       message_id text, agent_employee_id text, conversation_id text, channel_event_id text, created_at timestamp
     )`);
   for (const row of result.rows as Array<{ id: string; requester_id: string }>) requesters.set(row.id, row.requester_id);
@@ -107,7 +111,7 @@ export async function loadActionRequesterId(row: RequesterActionRow, executor: P
 }
 
 const REQUESTER_COLUMN_NAMES = [
-  'source', 'params', 'user_id', 'org_id', 'message_id', 'agent_employee_id', 'conversation_id', 'channel_event_id', 'created_at',
+  'source', 'action', 'params', 'user_id', 'org_id', 'message_id', 'agent_employee_id', 'conversation_id', 'channel_event_id', 'created_at',
 ] as const;
 
 function actionColumns(alias?: string): Record<(typeof REQUESTER_COLUMN_NAMES)[number], SQL> {
@@ -121,72 +125,138 @@ function actionColumns(alias?: string): Record<(typeof REQUESTER_COLUMN_NAMES)[n
 /** How long after the server records a delivery a proposal citing it may bind its author. */
 export const MESSAGE_BINDING_WINDOW = '24 hours';
 
+/** The deliveries a person makes by asking. A status change, a heartbeat or a webhook asks for nothing. */
+const ASKING_EVENT_KINDS = ['message.created', 'task.assigned', 'task.commented', 'document.commented'] as const;
+
+/** The proposals that name the task they are about in `params.task_id`; the id alone proves nothing (see `askerSql`). */
+const TASK_PROPOSAL_ACTIONS = ['task_update', 'add_task_comment', 'external_decision'] as const;
+
+/** Approvals followed back to the first request, as the source check follows them (lib/agent-channel-authority.ts). */
+const MAX_APPROVAL_STEPS = 16;
+
+const sqlList = (values: readonly string[]) => sql.join(values.map((value) => sql`${value}`), sql`, `);
+
 /**
- * The author of the message an employee's proposal cites, when all of these
- * hold, else null:
- *  - the server recorded that this author addressed this employee with that
- *    message (the message worker's `message.created` delivery event, found by
- *    its unique key) and recorded the author's role then as not a guest;
- *  - the proposal is tied to no other delivery and to no other room, and was
- *    made within MESSAGE_BINDING_WINDOW after that event;
- *  - the message is not deleted and its room is not archived;
- *  - the author is now an active human member who is not a guest and can read
- *    the room, and the employee (not Defty) is now a member of the room.
+ * The person who asked an agent employee for the work behind a proposal or a
+ * decision card, or null when the server recorded none. The request is a
+ * delivery the server wrote for this employee, never an id the agent sent:
+ *  - the delivery the call was handling (`channel_event_id`); after an
+ *    approval, the one the approved action was made for, not the approver;
+ *  - with no such delivery, the cited message's own delivery;
+ *  - when neither is a request (a status change, a heartbeat, no delivery at
+ *    all), the last time someone assigned the task in hand to this employee.
+ * The asker must now be an active human member who is not a guest, and:
+ *  - for a message, the server recorded their role then as not a guest, the
+ *    proposal names no other message or room and was made within
+ *    MESSAGE_BINDING_WINDOW, the message is not deleted, its room is not
+ *    archived, they can read it, and the employee (not Defty) is in it;
+ *  - for a task, they can still see it.
  */
-function boundMessageAuthorSql(c: ReturnType<typeof actionColumns>): SQL {
+function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL {
+  const taskNamed = (row: Pick<typeof c, 'action' | 'params'>) => sql`(CASE
+    WHEN ${row.action} IN (${sqlList(TASK_PROPOSAL_ACTIONS)}) AND jsonb_typeof(${row.params}->'task_id') = 'string'
+    THEN ${row.params}->>'task_id' END)`;
+  // A row read in TypeScript carries milliseconds, so times compare at that precision.
+  const madeAt = (at: SQL) => sql`date_trunc('milliseconds', ${at})`;
+  const lastAssignment = (taskId: SQL, at: SQL) => sql`(SELECT assigned.id FROM agent_channel_events assigned
+    WHERE assigned.org_id = ${c.org_id} AND assigned.kind = 'task.assigned' AND assigned.source_kind = 'task'
+      AND assigned.agent_employee_id = ${c.agent_employee_id} AND assigned.source_id = ${taskId}
+      AND assigned.created_at < ${madeAt(at)} + interval '1 millisecond'
+    ORDER BY assigned.created_at DESC LIMIT 1)`;
   // Each check is its own scalar subquery so the planner treats it as a small
   // separate plan rather than one large join (the rule is inlined into many
-  // statements).
-  return sql`(SELECT bound_event.actor_user_id
-    FROM agent_channel_events bound_event
-    WHERE bound_event.org_id = ${c.org_id}
-      AND bound_event.agent_employee_id = ${c.agent_employee_id}
-      AND bound_event.idempotency_key = 'message:' || ${c.message_id} || ':employee:' || ${c.agent_employee_id}
-      AND bound_event.kind = 'message.created'
-      AND bound_event.source_kind = 'message'
-      AND bound_event.source_id = ${c.message_id}
-      AND bound_event.payload->>'author_role' IN ('owner', 'admin', 'member')
-      AND (${c.channel_event_id} IS NULL OR ${c.channel_event_id} = bound_event.id)
-      AND (${c.conversation_id} IS NULL OR ${c.conversation_id} = bound_event.space_id)
-      AND date_trunc('milliseconds', bound_event.created_at) <= date_trunc('milliseconds', ${c.created_at})
-      AND date_trunc('milliseconds', ${c.created_at})
-        <= date_trunc('milliseconds', bound_event.created_at) + ${MESSAGE_BINDING_WINDOW}::interval
-      AND (SELECT true FROM messages bound_message
-        WHERE bound_message.id = bound_event.source_id
-          AND bound_message.org_id = bound_event.org_id
-          AND bound_message.space_id = bound_event.space_id
-          AND bound_message.user_id = bound_event.actor_user_id
-          AND bound_message.is_deleted = false
+  // statements, and a backend keeps the memory planning them took).
+  const askerNow = sql`(SELECT true FROM users asker
+        WHERE asker.id = asked.actor_user_id AND asker.kind = 'human' AND asker.is_agent = false
         LIMIT 1)
-      AND (SELECT true FROM spaces bound_space
-        WHERE bound_space.id = bound_event.space_id
-          AND bound_space.org_id = bound_event.org_id
-          AND bound_space.is_archived = false
-          AND (bound_space.type = 'public' OR (SELECT true FROM space_members bound_reader
-            WHERE bound_reader.space_id = bound_space.id AND bound_reader.user_id = bound_event.actor_user_id LIMIT 1))
-        LIMIT 1)
-      AND (SELECT true FROM users bound_author
-        WHERE bound_author.id = bound_event.actor_user_id AND bound_author.kind = 'human' AND bound_author.is_agent = false
-        LIMIT 1)
-      AND (SELECT true FROM org_members bound_member
-        WHERE bound_member.org_id = bound_event.org_id AND bound_member.user_id = bound_event.actor_user_id
-          AND bound_member.is_active = true AND bound_member.role IN ('owner', 'admin', 'member')
-        LIMIT 1)
-      AND (SELECT true FROM agent_employees bound_employee
-        WHERE bound_employee.id = bound_event.agent_employee_id
-          AND bound_employee.org_id = bound_event.org_id
-          AND NOT (bound_employee.runtime_kind = ${DEFTY_SYSTEM_RUNTIME_KIND} AND bound_employee.slug = ${DEFTY_SYSTEM_EMPLOYEE_SLUG})
-          AND (SELECT true FROM space_members bound_seat
-            WHERE bound_seat.space_id = bound_event.space_id AND bound_seat.user_id = bound_employee.user_id LIMIT 1)
-        LIMIT 1)
+      AND (SELECT true FROM org_members asker_member
+        WHERE asker_member.org_id = asked.org_id AND asker_member.user_id = asked.actor_user_id
+          AND asker_member.is_active = true AND asker_member.role IN ('owner', 'admin', 'member')
+        LIMIT 1)`;
+  // `askerNow` has ruled out a guest.
+  const seesTask = sql`(SELECT ${restrictedTaskRuleSql(sql`asked.actor_user_id`, taskAliasColumns('asked_task'))}
+          FROM tasks asked_task WHERE asked_task.id = asked.source_id AND asked_task.org_id = asked.org_id)`;
+  const askedEmployee = (seat: SQL) => sql`(SELECT true FROM agent_employees asked_employee
+        WHERE asked_employee.id = ${c.agent_employee_id}
+          AND asked_employee.org_id = asked.org_id
+          AND NOT (asked_employee.runtime_kind = ${DEFTY_SYSTEM_RUNTIME_KIND} AND asked_employee.slug = ${DEFTY_SYSTEM_EMPLOYEE_SLUG})${seat}
+        LIMIT 1)`;
+  if (sourceless) {
+    return sql`(SELECT asked.actor_user_id FROM agent_channel_events asked
+      WHERE asked.id = ${lastAssignment(taskNamed(c), c.created_at)}
+        AND ${askerNow} AND ${askedEmployee(sql``)} AND ${seesTask})`;
+  }
+  return sql`(WITH RECURSIVE request AS (
+      SELECT ${c.channel_event_id} AS event_id, ${c.message_id} AS message_id, ${c.conversation_id} AS conversation_id,
+        ${taskNamed(c)} AS task_id, ${c.created_at} AS made_at, 0 AS step
+      UNION ALL
+      SELECT approved.channel_event_id, approved.message_id, approved.conversation_id,
+        ${taskNamed({ action: sql`approved.action`, params: sql`approved.params` })}, approved.created_at, request.step + 1
+      FROM request
+      JOIN agent_channel_events resolved ON resolved.id = request.event_id AND resolved.kind = 'approval.resolved'
+        AND resolved.org_id = ${c.org_id} AND resolved.agent_employee_id = ${c.agent_employee_id}
+      JOIN agent_actions approved ON approved.id = split_part(resolved.idempotency_key, ':', 2)
+        AND approved.org_id = ${c.org_id} AND approved.agent_employee_id = ${c.agent_employee_id}
+      WHERE request.step < ${MAX_APPROVAL_STEPS}
+    )
+    SELECT asked.actor_user_id
+    FROM (SELECT * FROM request ORDER BY step DESC LIMIT 1) request
+    LEFT JOIN agent_channel_events handled ON handled.id = request.event_id
+    JOIN agent_channel_events asked ON asked.id = (CASE
+      WHEN handled.kind IN (${sqlList(ASKING_EVENT_KINDS)}) THEN handled.id
+      ELSE coalesce(
+        (SELECT cited.id FROM agent_channel_events cited
+          WHERE request.event_id IS NULL AND cited.org_id = ${c.org_id} AND cited.agent_employee_id = ${c.agent_employee_id}
+            AND cited.idempotency_key = 'message:' || request.message_id || ':employee:' || ${c.agent_employee_id}),
+        ${lastAssignment(sql`(CASE WHEN handled.kind = 'task.status_changed' THEN handled.source_id ELSE request.task_id END)`, sql`request.made_at`)})
+      END)
+    WHERE asked.org_id = ${c.org_id}
+      AND asked.agent_employee_id = ${c.agent_employee_id}
+      AND ${askerNow}
+      AND ${askedEmployee(sql`
+          AND (asked.kind <> 'message.created' OR (SELECT true FROM space_members asked_seat
+            WHERE asked_seat.space_id = asked.space_id AND asked_seat.user_id = asked_employee.user_id LIMIT 1))`)}
+      AND (CASE
+        WHEN asked.kind = 'message.created' THEN asked.source_kind = 'message'
+          AND asked.payload->>'author_role' IN ('owner', 'admin', 'member')
+          AND (request.message_id IS NULL OR request.message_id = asked.source_id)
+          AND (request.conversation_id IS NULL OR request.conversation_id = asked.space_id)
+          AND date_trunc('milliseconds', asked.created_at) <= ${madeAt(sql`request.made_at`)}
+          AND ${madeAt(sql`request.made_at`)} <= date_trunc('milliseconds', asked.created_at) + ${MESSAGE_BINDING_WINDOW}::interval
+          AND (SELECT true FROM messages asked_message
+            WHERE asked_message.id = asked.source_id
+              AND asked_message.org_id = asked.org_id
+              AND asked_message.space_id = asked.space_id
+              AND asked_message.user_id = asked.actor_user_id
+              AND asked_message.is_deleted = false
+            LIMIT 1)
+          AND (SELECT true FROM spaces asked_space
+            WHERE asked_space.id = asked.space_id
+              AND asked_space.org_id = asked.org_id
+              AND asked_space.is_archived = false
+              AND (asked_space.type = 'public' OR (SELECT true FROM space_members asked_reader
+                WHERE asked_reader.space_id = asked_space.id AND asked_reader.user_id = asked.actor_user_id LIMIT 1))
+            LIMIT 1)
+        WHEN asked.source_kind = 'task' THEN ${seesTask}
+        ELSE asked.source_kind = 'document_comment'
+      END)
     LIMIT 1)`;
 }
+
+/**
+ * Which rows a statement can meet, so it plans no more of the rule than they
+ * need (the answer is the whole rule's on them):
+ *  - `any`: every row, the whole rule;
+ *  - `defty`: Defty's own actions and captures only, which nobody asked an employee for;
+ *  - `sourceless`: rows with neither a message nor a delivery, whose only record is the task they name.
+ */
+export type RequesterRows = 'any' | 'defty' | 'sourceless';
 
 /**
  * The requester of an `agent_actions` row (or of the given alias of it in the
  * surrounding query): the one statement of the rule.
  */
-export function actionRequesterIdSql(alias?: string): SQL<string> {
+export function actionRequesterIdSql(alias?: string, rows: RequesterRows = 'any'): SQL<string> {
   const c = actionColumns(alias);
   const claimed = sql`(CASE
     WHEN coalesce(jsonb_typeof(${c.params}->'source_user_id'), 'null') <> 'null' THEN ${c.params}->'source_user_id'
@@ -196,9 +266,14 @@ export function actionRequesterIdSql(alias?: string): SQL<string> {
     WHEN ${c.source} = ${CAPTURE_ACTION_SOURCE}
       AND jsonb_typeof(${claimed}) = 'string'
       AND btrim(${claimed} #>> '{}', ' ' || chr(9) || chr(10) || chr(11) || chr(12) || chr(13)) <> ''
-    THEN ${claimed} #>> '{}'
-    WHEN ${c.source} = 'mcp' AND ${c.message_id} IS NOT NULL AND ${c.agent_employee_id} IS NOT NULL
-    THEN coalesce(${boundMessageAuthorSql(c)}, ${c.user_id})
+    THEN ${claimed} #>> '{}'${rows === 'defty' ? sql`` : sql`
+    WHEN ${c.source} IN ('mcp', 'external_decision') AND ${c.agent_employee_id} IS NOT NULL
+    THEN coalesce(${askerSql(c, rows === 'sourceless')},
+      -- An older decision card names the agent's maker; nobody asked, so it is the agent's own.
+      (SELECT card_employee.user_id FROM agent_employees card_employee
+        WHERE ${c.source} = 'external_decision' AND card_employee.id = ${c.agent_employee_id}
+          AND card_employee.runtime_kind <> ${DEFTY_SYSTEM_RUNTIME_KIND}),
+      ${c.user_id})`}
     ELSE ${c.user_id}
   END)`;
 }
@@ -206,9 +281,10 @@ export function actionRequesterIdSql(alias?: string): SQL<string> {
 /**
  * True when the user (an SQL expression) is a reviewer of the action: its
  * requester when that is an active human member of the action's workspace,
- * otherwise an active owner/admin of that workspace.
+ * otherwise an active owner/admin of that workspace. `requester` is the
+ * row's requester when the statement already has it.
  */
-export function actionReviewerSql(userId: SQL, alias?: string): SQL<boolean> {
+export function actionReviewerSql(userId: SQL, alias?: string, requester: SQL = actionRequesterIdSql(alias)): SQL<boolean> {
   const c = actionColumns(alias);
   return sql<boolean>`(SELECT CASE
     WHEN EXISTS (
@@ -227,7 +303,7 @@ export function actionReviewerSql(userId: SQL, alias?: string): SQL<boolean> {
         AND reviewer_m.is_active = true
         AND reviewer_m.role IN ('owner', 'admin')
     )
-  END FROM (SELECT ${actionRequesterIdSql(alias)} AS id OFFSET 0) action_requester)`;
+  END FROM (SELECT ${requester} AS id OFFSET 0) action_requester)`;
 }
 
 /**
