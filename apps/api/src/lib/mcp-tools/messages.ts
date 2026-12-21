@@ -28,6 +28,7 @@ import {
   claimManualPendingActions,
   loadActiveLeasedWorkRefs,
   ownNamedEventActionMatchSql,
+  ownNamedEventActionOrUnboundWorkSql,
   resolveOwnNamedChannelEvent,
 } from '../agent-work-lease.js';
 import { ownEventWorkItemForUnread } from './documents.js';
@@ -347,7 +348,7 @@ export async function fetchUnread(
     }
 
     const actionQueryWhere = ownEvent
-      ? and(actionBaseWhere, ownNamedEventActionMatchSql(ownEvent), ...actionLeaseExclusionConditions)
+      ? and(actionBaseWhere, ownNamedEventActionOrUnboundWorkSql(ownEvent), ...actionLeaseExclusionConditions)
       : actionLeaseExclusionConditions.length > 0
         ? and(actionBaseWhere, ...actionLeaseExclusionConditions)
         : actionBaseWhere;
@@ -365,7 +366,10 @@ export async function fetchUnread(
       })
       .from(agentActions)
       .where(actionQueryWhere)
-      .orderBy(desc(agentActions.created_at))
+      .orderBy(
+        ...(ownEvent ? [sql`CASE WHEN ${ownNamedEventActionMatchSql(ownEvent)} THEN 0 ELSE 1 END`] : []),
+        desc(agentActions.created_at),
+      )
       .limit(25);
 
     const unclaimedActionRows = filterUnclaimedChannelWork(
@@ -393,13 +397,14 @@ export async function fetchUnread(
         ? { ...shown, channel_event_id: channelEventId }
         : shown;
     });
-    if (pendingActions.length === 0 && ownEvent) {
+    const hasOwnAction = ownEvent ? page.some((row) => row.channel_event_id === ownEvent.id) : false;
+    if (ownEvent && !hasOwnAction) {
       const eventWork = await ownEventWorkItemForUnread(ctx, ownEvent.id);
       if (eventWork) {
         pendingActions = [{
           ...eventWork,
           approval_tier: 'auto',
-        }];
+        }, ...pendingActions].slice(0, 25);
       }
     }
 

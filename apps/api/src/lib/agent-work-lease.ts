@@ -640,6 +640,7 @@ export async function resolveOwnNamedChannelEvent(ctx: {
         eq(agentChannelEvents.agent_employee_id, ctx.employee_id),
         isNull(agentChannelEvents.completed_at),
         inArray(agentChannelEvents.status, [...CLAIMABLE_LEASE_EVENT_STATUSES]),
+        sql`NOT ${expiredAcceptedEventSql('agent_channel_events')}`,
         agentMayActOnEventSql(agentChannelEvents.id),
       ),
     )
@@ -665,6 +666,32 @@ export function ownNamedEventActionMatchSql(
     clauses.push(and(eq(agentActions.action, 'chat_mention'), eq(agentActions.message_id, ownEvent.source_id))!);
   }
   return clauses.length === 1 ? clauses[0]! : or(...clauses)!;
+}
+
+/**
+ * Matches the pending `agent_actions` work item belonging to `ownEvent`, plus
+ * check-ins and pull-only actions with no backing channel event (still scoped
+ * by `workForRoomSql`), without matching any other request's channel event so
+ * a headered run can never see or claim another delivery's lease.
+ */
+export function ownNamedEventActionOrUnboundWorkSql(
+  ownEvent: Pick<OwnNamedChannelEvent, 'id' | 'source_kind' | 'source_id' | 'payload'>,
+): SQL {
+  return or(
+    ownNamedEventActionMatchSql(ownEvent),
+    and(
+      isNull(agentActions.channel_event_id),
+      sql`NOT EXISTS (
+        SELECT 1 FROM agent_channel_events other_ev
+        WHERE other_ev.org_id = ${agentActions.org_id}
+          AND other_ev.agent_employee_id = ${agentActions.agent_employee_id}
+          AND (
+            other_ev.payload->>'pending_action_id' = ${agentActions.id}
+            OR (other_ev.source_kind = 'message' AND other_ev.kind = 'message.created' AND ${agentActions.action} = 'chat_mention' AND other_ev.source_id = ${agentActions.message_id})
+          )
+      )`,
+    ),
+  )!;
 }
 
 export async function loadActiveLeasedWorkRefs(
@@ -787,11 +814,16 @@ export async function claimManualPendingActions<T extends {
       page.push(row);
       continue;
     }
-    if (ownEventId && eventId === ownEventId) {
-      page.push({
-        ...row,
-        channel_event_id: eventId,
-      });
+    if (ownEventId) {
+      if (eventId === ownEventId) {
+        page.push({
+          ...row,
+          channel_event_id: eventId,
+        });
+      } else {
+        skipped++;
+        if (row.message_id) skippedMessages.add(row.message_id);
+      }
       continue;
     }
     const claim = claims.get(eventId) ?? await claimUnifiedWorkLease({
