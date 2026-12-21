@@ -9,6 +9,7 @@ import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared
 import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 import { openPage, sharedStorage, type Page } from './appearance-dom';
 import { lookServer, router, settled, token } from './appearance-server';
+import { keptForm } from '@/lib/custom-highlight';
 
 const APP = path.join(__dirname, '..');
 const load = createRequire(__filename);
@@ -104,6 +105,23 @@ test('a tab that hears late that someone else signed in leaves their colour and 
   assert.equal(late.page.stored('deft-accent'), 'moss');
   assert.equal(f.back.look('b').accent, 'moss', 'what was waiting is sent, not wiped');
   assert.deepEqual(f.back.requests.map((r) => r.user), ['b', 'b']);
+});
+
+test('a colour of one\'s own reaches the other tab when it is kept, not while it is tried', async (t) => {
+  const f = browser(t);
+  f.signedIn('a');
+  const one = await f.openTab();
+  const two = await f.openTab();
+  await one.run(() => { one.sync.tryHighlight('#DC4D00'); one.sync.tryHighlight('#DC4D21'); });
+  await two.run();
+  assert.equal(one.accent(), '#DC4D21');
+  assert.equal(two.accent(), 'violet');
+  await one.run(() => one.sync.keepTried());
+  await two.run();
+  assert.equal(two.accent(), '#DC4D21');
+  assert.equal(two.page.html.getAttribute('style'), one.page.html.getAttribute('style'));
+  assert.equal(two.page.stored('deft-accent'), keptForm('#DC4D21'));
+  assert.equal(f.back.requests.length, 1);
 });
 
 test('another tab only follows the screen, and never puts its older choice over the newer one', async (t) => {

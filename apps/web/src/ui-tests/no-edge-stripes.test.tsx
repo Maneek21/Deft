@@ -15,7 +15,7 @@ import { serializeQuotedMessage } from '@/lib/message-presentation';
 import { DOCUMENT_BODY_CLASS } from '@/lib/editor/document-body-class';
 import { toDateKey, type DayBucket } from '@/lib/calendar';
 import { dateKeyInUserTimezone, setUserTimezone } from '@/lib/time';
-import { css, over, ratio, resolve, tokensFor } from './theme-tokens';
+import { css, EVERY_COLOUR, over, ratio, resolve, tokensFor } from './theme-tokens';
 
 // Release 170, piece 24: no coloured stripe on one edge of a box, anywhere. Colour goes on the whole surface (a soft
 // fill), a small dot or icon, or the text. Each group of places (A to H) is checked here for the old bar gone and the new
@@ -166,7 +166,7 @@ test('B: a selected day is a soft wash of the highlight in month and week, with 
   assert.match(plain, /\n:root \{[^}]*--day-chosen-bg: color-mix\(in srgb, var\(--primary-container\) 12%, var\(--surface\)\);/);
   assert.match(plain, /\n\.light \{[^}]*--day-chosen-bg: color-mix\(in srgb, var\(--primary-container\) 9%, var\(--surface\)\);/);
   // The wash stands off the page, and today's disc stands off the wash, in every highlight and mode.
-  for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as const) {
+  for (const highlight of [...HIGHLIGHTS, ...EVERY_COLOUR]) for (const theme of ['light', 'dark'] as const) {
     const tokens = tokensFor(theme, highlight);
     const surface = resolve(tokens, '--surface');
     const wash = over(resolve(tokens, '--primary-container'), surface, theme === 'light' ? 0.09 : 0.12);

@@ -11,15 +11,17 @@
 //    never changes after the first paint (nothing flips when React mounts).
 // 3. If the stored theme changes while the page is still loading its scripts (another tab), the page keeps the
 //    theme it painted.
-// 4. A signed-in person's highlight colour is on <html> from the first paint and stays. The sign-in page and other
-//    public pages never show one.
+// 4. A signed-in person's highlight colour, named or their own, is on <html> from the first paint and stays. The
+//    sign-in page and other public pages never show one.
 //
 // The production policy headers are in force, so a policy that blocked the inline script would fail check 1.
 
 const THEME_KEY = 'deft-theme';
 const HIGHLIGHT_KEY = 'deft-accent';
 /** Every highlight colour; the list in packages/shared/src/appearance.ts. */
-const HIGHLIGHTS = ['violet', 'blue', 'teal', 'moss', 'plum', 'graphite'];
+const HIGHLIGHTS = ['rose', 'orange', 'gold', 'moss', 'jade', 'teal', 'sky', 'blue', 'violet', 'plum', 'graphite'];
+/** A colour of the person's own, as the browser keeps it: its HEX, five values for light and five for dark. */
+const OWN = '#DC4D21 #CF481F #BA411C #F8E4DD #973517 #CF481F #CF481F #BA411C #341B13 #F4C8BA #F4C8BA';
 const VIEWPORTS = [
   { name: 'desktop', viewport: { width: 1440, height: 900 } },
   { name: 'phone', viewport: { width: 390, height: 844 } },
@@ -97,6 +99,7 @@ function read() {
     loader: loader ? getComputedStyle(loader).backgroundColor : null,
     frames: window.__themeFrames ?? [],
     accents: window.__themeAccents ?? [],
+    tint: getComputedStyle(document.documentElement).getPropertyValue('--hl-soft').trim(),
   };
 }
 
@@ -277,10 +280,23 @@ async function checkHighlight(browser, webUrl, signedIn) {
   }
   lines.push(`signed in: each of ${HIGHLIGHTS.join(', ')} from the first paint on /dashboard`);
 
-  for (const [path, state, who] of [['/login', undefined, 'signed out'], ['/license', signedIn, 'signed in']]) {
+  const [own, , , lightTint, , , , , darkTint] = OWN.split(' ');
+  for (const [stored, device, tint] of [['light', 'dark', lightTint], ['dark', 'light', darkTint], ['system', 'light', lightTint], ['system', 'dark', darkTint]]) {
     for (const scripts of ['abort', undefined]) {
-      const shown = await load(path, { accent: 'moss', storageState: state, scripts });
-      mustKeepAccent(shown, '-', `${path} ${who} with a stored highlight, ${scripts ? 'before any script file' : 'loaded'}`);
+      const shown = await load('/dashboard', { accent: OWN, storageState: signedIn, scripts, stored, device });
+      const what = `/dashboard signed in, ${own}, ${stored} stored, ${device} device, ${scripts ? 'before any script file' : 'loaded'}`;
+      mustKeepAccent(shown, own, what);
+      if (shown.tint !== tint) throw new Error(`${what}: the tint is "${shown.tint}", expected ${tint}`);
+    }
+  }
+  lines.push(`signed in: ${own}, a colour of one's own, from the first paint on /dashboard in light, dark and match system`);
+
+  for (const accent of ['moss', OWN]) {
+    for (const [path, state, who] of [['/login', undefined, 'signed out'], ['/license', signedIn, 'signed in']]) {
+      for (const scripts of ['abort', undefined]) {
+        const shown = await load(path, { accent, storageState: state, scripts });
+        mustKeepAccent(shown, '-', `${path} ${who} with ${accent.split(' ')[0]} stored, ${scripts ? 'before any script file' : 'loaded'}`);
+      }
     }
   }
   lines.push('a stored highlight is not shown on /login or, signed in, on /license');

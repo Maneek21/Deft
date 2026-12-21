@@ -12,7 +12,6 @@ type ThemeContextValue = {
   mode: ThemeMode;
   /** What is on screen. */
   theme: Theme;
-  highlight: Highlight;
   setMode: (mode: ThemeMode) => void;
   setHighlight: (highlight: Highlight) => void;
   toggleTheme: () => void;
@@ -21,12 +20,17 @@ type ThemeContextValue = {
 const noop = () => {};
 
 const ThemeContext = createContext<ThemeContextValue>({
-  mode: DEFAULT_MODE, theme: 'dark', highlight: DEFAULT_HIGHLIGHT,
+  mode: DEFAULT_MODE, theme: 'dark',
   setMode: noop, setHighlight: noop, toggleTheme: noop,
 });
 
 export function useTheme() {
   return useContext(ThemeContext);
+}
+
+/** Apart from useTheme(): it changes with every movement of the colour picker, which the side menu need not hear of. */
+export function useHighlight(): Highlight {
+  return useSyncExternalStore(subscribe, shownHighlight, serverHighlight);
 }
 
 // The server has no document and no stored choice: its HTML is the stylesheet's own dark page with the default
@@ -56,7 +60,6 @@ export function DefaultHighlight() {
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const mode = useSyncExternalStore(subscribe, shownMode, serverMode);
   const theme = useSyncExternalStore(subscribe, shownTheme, serverTheme);
-  const highlight = useSyncExternalStore(subscribe, shownHighlight, serverHighlight);
   const pathname = usePathname();
 
   useLayoutEffect(() => {
@@ -65,8 +68,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => followBrowser(), []);
 
   const value = useMemo<ThemeContextValue>(
-    () => ({ mode, theme, highlight, setMode, setHighlight, toggleTheme }),
-    [mode, theme, highlight],
+    () => ({ mode, theme, setMode, setHighlight, toggleTheme }),
+    [mode, theme],
   );
 
   return (

@@ -134,6 +134,25 @@ test('if_rev 0 means nothing was saved yet', { skip }, async () => {
   assert.deepEqual(again.body.appearance, { mode: null, accent: 'teal', rev: 1 });
 });
 
+test('the five names of 171 and a colour of one\'s own are saved, and the HEX is kept in capitals', { skip }, async () => {
+  const who = await fx.addPerson();
+  for (const accent of ['rose', 'orange', 'gold', 'jade', 'sky', '#DC4D21', '#000000']) {
+    const saved = await save(who, { accent });
+    assert.equal(saved.status, 200, accent);
+    assert.equal(saved.body.accent, accent);
+  }
+  assert.equal((await save(who, { accent: '#dc4d2f' })).body.accent, '#DC4D2F');
+  assert.deepEqual(await stored(who), { mode: null, accent: '#DC4D2F', rev: 8 });
+  assert.equal((await me(who)).body.user.appearance.accent, '#DC4D2F');
+});
+
+test('a guest can save a colour of their own', { skip }, async () => {
+  const guest = await fx.addPerson({ role: 'guest' });
+  const saved = await save(guest, { accent: '#0A9F4C' });
+  assert.equal(saved.status, 200);
+  assert.equal((await me(guest)).body.user.appearance.accent, '#0A9F4C');
+});
+
 test('unknown values, unknown keys and an empty change are refused and change nothing', { skip }, async () => {
   const who = await fx.addPerson();
   await save(who, { accent: 'moss' });
@@ -141,6 +160,8 @@ test('unknown values, unknown keys and an empty change are refused and change no
     { accent: 'clay' }, { mode: 'sepia' }, { accent: '__proto__' }, { mode: null }, { accent: 'blue', theme: 'dark' },
     { user_id: fx.people.member2, accent: 'blue' }, { accent: 'blue', if_rev: -1 }, { accent: 'blue', if_rev: '1' },
     {}, { if_rev: 1 }, [], 'not json',
+    ...['#FFF', '#GGGGGG', '#DC4D21FF', 'DC4D21', 'red', 'Moss', 'url(#DC4D21)', 'url(//x.y/z)', '#DC4D21;color:red', ' #DC4D21', '#DC4D21 ', '#DC4D21\n', '', '#\uFB00\uFB00\uFB00', // letters that are only FF once in capitals
+      ['#DC4D21'], { hex: '#DC4D21' }, 0xDC4D21, true, null].map((accent) => ({ accent })),
   ];
   for (const body of refused) {
     const answer = await save(who, body);
@@ -156,6 +177,10 @@ test('a stored value this release does not know reads as not chosen', { skip }, 
   assert.deepEqual((await me(who)).body.user.appearance, { mode: null, accent: null, rev: 7 });
   // A save of one field leaves the other one, known or not, as it was.
   assert.deepEqual((await save(who, { mode: 'dark' })).body, { mode: 'dark', accent: null, rev: 8 });
+  for (const accent of ['#dc4d21', '#FFF', '#DC4D21FF', '#DC4D21 #000000', 'url(//x.y/z)', 'Moss', '']) {
+    await admin.query('UPDATE user_appearance SET accent = $2 WHERE user_id = $1', [who, accent]);
+    assert.equal((await me(who)).body.user.appearance.accent, null, accent);
+  }
 });
 
 test('a guest can save their own look', { skip }, async () => {

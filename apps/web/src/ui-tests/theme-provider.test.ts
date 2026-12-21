@@ -6,9 +6,10 @@ import { act, createElement, type ReactElement } from 'react';
 import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 import { openPage, type Page } from './appearance-dom';
 import NotFound from '@/app/not-found';
-import { ThemeProvider, useTheme } from '@/components/theme-provider';
+import { ThemeProvider, useHighlight, useTheme } from '@/components/theme-provider';
+import { CUSTOM_VARIABLES, customTones, keptForm } from '@/lib/custom-highlight';
 
-type Seen = ReturnType<typeof useTheme>;
+type Seen = ReturnType<typeof useTheme> & { highlight: ReturnType<typeof useHighlight> };
 
 type Setup = {
   dark?: boolean;
@@ -28,7 +29,7 @@ async function mount(t: TestContext, setup: Setup = {}) {
     if (setup.painted.accent) page.html.setAttribute('data-accent', setup.painted.accent);
   }
   const seen: { now: Seen | null } = { now: null };
-  const Probe = () => { seen.now = useTheme(); return null; };
+  const Probe = () => { seen.now = { ...useTheme(), highlight: useHighlight() }; return null; };
   const { createRoot } = await import('react-dom/client');
   const root = createRoot(page.window.document.body.appendChild(page.window.document.createElement('div')));
   const open = (path: string, shows?: ReactElement) => act(async () => root.render(
@@ -67,6 +68,53 @@ test('without the first-paint script, the page starts from the stored choices', 
   assert.equal(f.page.classes(), 'light');
   assert.equal(f.page.attribute('data-mode'), 'light');
   assert.equal(f.page.attribute('data-accent'), 'plum');
+});
+
+/** The values of a colour of one's own that are on <html>. */
+const own = (page: Page) => Object.fromEntries(CUSTOM_VARIABLES.flatMap((name) => {
+  const value = page.html.style.getPropertyValue(name);
+  return value ? [[name, value]] : [];
+}));
+
+test('a colour of one\'s own is kept for the next first paint, and its values are on the page only while it is shown', async (t) => {
+  const f = await mount(t, { storage: signedIn, painted: { class: 'dark', mode: 'system' }, dark: true });
+  await f.run(() => f.theme().setHighlight('#DC4D21'));
+  assert.equal(f.page.attribute('data-accent'), '#DC4D21');
+  assert.equal(f.theme().highlight, '#DC4D21');
+  assert.equal(f.page.stored('deft-accent'), keptForm('#DC4D21'));
+  assert.deepEqual(own(f.page), customTones('#DC4D21'));
+  // Both modes' values are there: the device going light needs no new ones.
+  await f.run(() => f.page.deviceDark(false));
+  assert.equal(f.page.classes(), 'light');
+  assert.deepEqual(own(f.page), customTones('#DC4D21'));
+  await f.open('/license');
+  assert.equal(f.page.attribute('data-accent'), null);
+  assert.deepEqual(own(f.page), {});
+  await f.open('/nothing-here', createElement(NotFound));
+  assert.equal(f.page.attribute('data-accent'), null);
+  assert.deepEqual(own(f.page), {});
+  await f.open('/chat');
+  assert.deepEqual([f.page.attribute('data-accent'), own(f.page)], ['#DC4D21', customTones('#DC4D21')]);
+  await f.run(() => f.theme().setHighlight('moss'));
+  assert.equal(f.page.attribute('data-accent'), 'moss');
+  assert.equal(f.page.stored('deft-accent'), 'moss');
+  assert.deepEqual(own(f.page), {});
+});
+
+test('without the first-paint script, as after React\'s development remount, a colour of one\'s own comes back whole', async (t) => {
+  const f = await mount(t, { storage: { ...signedIn, 'deft-accent': keptForm('#123456') }, dark: true });
+  assert.equal(f.page.attribute('data-accent'), '#123456');
+  assert.deepEqual(own(f.page), customTones('#123456'));
+});
+
+test('a colour of one\'s own made in another tab is followed, and one that is not in the kept form is not', async (t) => {
+  const f = await mount(t, { storage: signedIn, painted: { class: 'dark', mode: 'system' }, dark: true });
+  await f.run(() => f.page.otherTab('deft-accent', keptForm('#DC4D21')));
+  assert.equal(f.theme().highlight, '#DC4D21');
+  assert.deepEqual(own(f.page), customTones('#DC4D21'));
+  await f.run(() => f.page.otherTab('deft-accent', '#DC4D21;background:url(//x.y)'));
+  assert.equal(f.page.attribute('data-accent'), null);
+  assert.deepEqual(own(f.page), {});
 });
 
 test('match system follows the device without a reload; a chosen mode does not', async (t) => {
@@ -146,6 +194,9 @@ test('the browser bar takes the colour of the page that is on screen', async (t)
   meta.setAttribute('content', '#010101');
   f.page.window.document.head.append(style, meta);
   await f.open('/tasks');
+  assert.equal(meta.getAttribute('content'), '#FEFEFE');
+  // The bar is the page's colour, never the highlight.
+  await f.run(() => f.theme().setHighlight('#DC4D21'));
   assert.equal(meta.getAttribute('content'), '#FEFEFE');
   await f.run(() => f.theme().setMode('dark'));
   assert.equal(meta.getAttribute('content'), '#010101');
