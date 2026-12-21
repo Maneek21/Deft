@@ -387,13 +387,40 @@ test('when a guest cannot see the agent only the asker gets the delivery notice'
     const healthy = await say('@robin another name');
     await mention(healthy);
     assert.deepEqual(await notes(), [], 'the healthy agent is hidden too');
-    const [notice] = await db.select().from(notifications).where(and(
+    const privateNotices = async () => db.select().from(notifications).where(and(
       eq(notifications.org_id, org), eq(notifications.user_id, member), eq(notifications.link, `/chat?space=${room}&message=${healthy}`),
     ));
-    assert.match(notice?.body ?? '', /^(Sent to|Queued for) Robin\./);
-    assert.equal(sentToAsker().filter((row) => row.id === notice!.id).length, 1);
+    assert.deepEqual(await privateNotices(), [], 'routine delivery needs no notification');
+    const { rows } = await db.execute(sql`SELECT id FROM agent_channel_events WHERE org_id = ${org} AND source_id = ${healthy}`);
+    const eventId = rows[0]!.id as string;
+    await db.execute(sql`INSERT INTO agent_channel_connections (id, org_id, agent_employee_id, runtime_kind, status, protocol_version, last_seen_at)
+      VALUES (${randomUUID()}, ${org}, ${employeeId}, 'hermes', 'connected', 'test', now())`);
+    const refresh = async () => Promise.all([refreshDeliveryLines(org, employeeId), refreshDeliveryLines(org, employeeId)]);
+    await refresh();
+    const claimed = await claim(healthy);
+    assert.equal(claimed.id, eventId);
+    assert.deepEqual(await privateNotices(), [], 'sent and working are quiet');
+    await setAgent({ daily_action_count: 5 });
+    await refresh();
+    await setAgent({ daily_action_count: 0, unhealthy: true });
+    await refresh();
+    await setAgent({ unhealthy: false, is_active: false });
+    await refresh();
+    await setAgent({ is_active: true, daily_action_count: 5 });
+    await refresh();
+    await db.execute(sql`UPDATE agent_channel_events SET status = 'failed' WHERE id = ${eventId}`);
+    const { refreshDeliveryLine } = await import('../src/lib/agent-delivery-line.js');
+    await Promise.all([refreshDeliveryLine(eventId), refreshDeliveryLine(eventId)]);
+    const changes = await privateNotices();
+    assert.deepEqual(changes.map(n => n.body).sort(), [
+      LIMIT, 'Robin is paused. An owner or admin can resume it.', 'Robin is stopped. An owner or admin can restart it.',
+      "Robin couldn't finish this answer. Ask again.",
+    ].sort());
+    assert.deepEqual(await notes(), []);
+    assert.deepEqual(sentToAsker().filter(n => n.link.endsWith(healthy)).map(n => n.id).sort(), changes.map(n => n.id).sort());
     assert.equal((await db.select().from(notifications).where(and(eq(notifications.org_id, org), eq(notifications.user_id, admin)))).length, 0);
   } finally {
+    await setAgent({ is_active: true });
     stub.mock.restore();
     await new Promise<void>((resolve) => io.close(() => resolve()));
     await db.execute(sql`UPDATE space_members SET user_id=${agent} WHERE space_id=${room} AND user_id=${admin}`);
