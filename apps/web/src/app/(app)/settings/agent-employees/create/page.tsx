@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useId } from 'react';
+import { useState, useEffect, useId, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
@@ -12,6 +12,7 @@ import {
 import { accessCreateFields, fetchChannelChoices, type ChannelChoice } from '@/lib/agent-posting-only';
 import { AgentBridgeSetup } from '@/components/agent-bridge-setup';
 import { AgentConnectionNote } from '@/components/agent-connection-note';
+import { AgentRemoved } from '@/components/agent-removed';
 import { PostingChannelList } from '@/components/agent-employee-access-form';
 import { AppDialog } from '@/components/overlay-primitives';
 import { PersonAvatar } from '@/components/person-avatar';
@@ -119,6 +120,11 @@ function CreateAgentForm() {
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [copiedChannelUrl, setCopiedChannelUrl] = useState(false);
   const [copiedConfig, setCopiedConfig] = useState(false);
+  const [removed, setRemoved] = useState(false);
+  const showRemoved = useCallback(() => {
+    setMcpModal(null);
+    setRemoved(true);
+  }, []);
 
   useEffect(() => {
     const runtime = getRuntimeById(selectedRuntimeId);
@@ -225,6 +231,8 @@ function CreateAgentForm() {
       setSubmitting(false);
     }
   };
+
+  if (removed) return <AgentRemoved />;
 
   const closeConnected = () => {
     if (!mcpModal) return;
@@ -720,7 +728,7 @@ function CreateAgentForm() {
         >
             {ownAgent && (
               <>
-                <AgentConnectionNote employeeId={mcpModal.employeeId} className="mb-4" />
+                <AgentConnectionNote employeeId={mcpModal.employeeId} onRemoved={showRemoved} className="mb-4" />
                 <AgentBridgeSetup
                   agent={{ kind: ownAgent, name: mcpModal.name, slug: mcpModal.slug, mcpUrl: mcpModal.mcpUrl, channelUrl: mcpModal.channelUrl }}
                   keys={mcpModal.channelKey ? { mcp: mcpModal.apiKey, channel: mcpModal.channelKey } : null}

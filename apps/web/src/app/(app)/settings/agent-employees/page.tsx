@@ -3,6 +3,7 @@
 import { useCallback, useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
+import { useAgentStatusPoll } from '@/hooks/use-agent-status-poll';
 import { runtimeLabel } from '@/lib/agent-runtime-catalog';
 import type { LucideIcon } from 'lucide-react';
 import {
@@ -137,30 +138,29 @@ export default function AgentEmployeesPage() {
   const [search, setSearch] = useState('');
   const [fleetFilter, setFleetFilter] = useState<AgentEmployeeFleetFilter>('all');
 
-  const fetchEmployees = useCallback(async () => {
+  const fetchEmployees = useCallback(async (signal?: AbortSignal) => {
     setError(null);
     try {
-      const res = await api.get('/api/agent-employees?expand=stats');
+      const res = await api.fetch('/api/agent-employees?expand=stats', { signal });
+      if (signal?.aborted) return;
       if (!res.ok) {
         // Someone who may no longer see the agents keeps none of them on screen.
         if (res.status === 403) setEmployees([]);
         setLoadFailed({ refused: res.status === 403 });
         return;
       }
-      setEmployees(await res.json());
+      const rows = await res.json();
+      if (signal?.aborted) return;
+      setEmployees(rows);
       setLoadFailed(null);
     } catch {
-      setLoadFailed({ refused: false });
+      if (!signal?.aborted) setLoadFailed({ refused: false });
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, []);
 
-  useEffect(() => {
-    void fetchEmployees();
-    const timer = window.setInterval(() => { void fetchEmployees(); }, 15_000);
-    return () => window.clearInterval(timer);
-  }, [fetchEmployees]);
+  useAgentStatusPoll(fetchEmployees, 15_000, true);
 
   useEffect(() => {
     const token = window.localStorage.getItem('deft-access-token');

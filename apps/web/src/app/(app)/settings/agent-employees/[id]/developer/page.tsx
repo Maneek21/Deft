@@ -193,7 +193,7 @@ type DeveloperPayload = {
       oldest_open_age_ms: number | null;
     };
     recovery: {
-      state: 'ready' | 'setup_required' | 'offline' | 'incompatible' | 'degraded' | 'delivery_failed' | 'backlogged' | 'certifying' | 'paused' | 'stopped';
+      state: string;
       title: string;
       detail: string;
       action: 'none' | 'regenerate_channel_token' | 'send_channel_test' | 'inspect_queue';
@@ -224,6 +224,7 @@ export default function DeveloperPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [removed, setRemoved] = useState(false);
+  const showRemoved = useCallback(() => setRemoved(true), []);
   const [newToken, setNewToken] = useState<string | null>(null);
   const [newTokenId, setNewTokenId] = useState<string | null>(null);
   const [newChannelToken, setNewChannelToken] = useState<string | null>(null);
@@ -259,24 +260,30 @@ export default function DeveloperPage() {
     return body?.error || 'That did not work. Try again.';
   }, []);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setError(null);
     try {
-      const res = await api.fetch(`/api/agent-employees/${employeeId}/developer`);
+      const res = await api.fetch(`/api/agent-employees/${employeeId}/developer`, { signal });
+      if (signal?.aborted) return;
       if (!res.ok) {
         setError(res.status === 403 ? 'Only org admins can view developer credentials.' : await refusal(res));
         return;
       }
-      setData(await res.json());
+      const next = await res.json();
+      if (!signal?.aborted) setData(next);
     } catch {
-      setError('Could not load this agent. Try again.');
+      if (!signal?.aborted) setError('Could not load this agent. Try again.');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [employeeId, refusal]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const request = new AbortController();
+    void load(request.signal);
+    return () => request.abort();
+  }, [load]);
 
   const regenerateToken = async () => {
     setRegenerating(true);
@@ -543,10 +550,9 @@ export default function DeveloperPage() {
   ].join('\n');
 
   const ownAgent = ownAgentKind(data.employee.runtime_kind);
-  // Claude Code and Codex work once they are connected. Only one that somebody put through the check shows it.
+  // Show the optional check for Claude Code and Codex only if somebody started one.
   const showsCertification = !ownAgent || data.certification !== null || data.employee.certification_status === 'verified';
-  const lastSeen = [data.employee.last_mcp_call_at, data.channel.connection?.last_seen_at]
-    .flatMap((time) => time ? [new Date(time).getTime()] : []);
+  const lastSeen = data.channel.connection?.last_seen_at;
   const agentName = data.employee.name || data.employee.slug;
   const confirmation = confirmKey ? newKeyConfirmation(confirmKey, agentName) : null;
 
@@ -598,7 +604,8 @@ export default function DeveloperPage() {
       )}
       {error && <div role="alert" className="mb-3 rounded-xl bg-[var(--danger-subtle)] px-3 py-2 text-xs text-[var(--on-surface)]">{error}</div>}
 
-      {ownAgent && <AgentConnectionNote employeeId={employeeId} known={data} className="mb-4" />}
+      {ownAgent && <AgentConnectionNote<DeveloperPayload> employeeId={employeeId} known={data} onRead={setData}
+        onRemoved={showRemoved} className="mb-4" />}
       {!ownAgent && <div className={`mb-4 rounded-xl px-3 py-2 text-xs text-[var(--on-surface)] ${data.channel.recovery.state === 'ready' ? 'bg-[var(--status-done-bg)]' : 'bg-[var(--status-review-bg)]'}`}>
         <div className="font-medium">{data.channel.recovery.title}</div>
         <div className="mt-0.5 text-[var(--on-surface-variant)]">{data.channel.recovery.detail}</div>
@@ -643,7 +650,7 @@ export default function DeveloperPage() {
           onCopy={() => copy('slug', data.employee.slug)}
         />
         {ownAgent ? (
-          <Field label="Last seen" value={lastSeen.length > 0 ? new Date(Math.max(...lastSeen)).toLocaleString() : 'Not started yet'} />
+          <Field label="Last seen" value={lastSeen ? new Date(lastSeen).toLocaleString() : 'Not started yet'} />
         ) : (
           <Field
             label="Last runtime signal"
@@ -786,8 +793,9 @@ export default function DeveloperPage() {
           )}
         />
         <Field
-          label="Channel transport"
-          value={`${channelConnectionLabel} - pending ${data.channel.queue.pending} - failed ${data.channel.queue.failed}`}
+          label={ownAgent ? 'Questions' : 'Channel transport'}
+          value={ownAgent ? `${data.channel.queue.pending} waiting, ${data.channel.queue.failed} failed`
+            : `${channelConnectionLabel} - pending ${data.channel.queue.pending} - failed ${data.channel.queue.failed}`}
         />
         <Field
           label="Channel latency"

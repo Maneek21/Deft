@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
+import { useAgentStatusPoll } from '@/hooks/use-agent-status-poll';
 import { api } from '@/lib/api';
 import { useChatContext } from '@/lib/chat-context';
 
@@ -19,37 +20,45 @@ const CONNECTED_MS = 15_000;
  * How a person's own @claude or @codex is doing, read again while the page is open: it says that the agent works as
  * soon as it does, and what to do next. Shown in the setup window and on the Developer page.
  */
-export function AgentConnectionNote({ employeeId, known, className }: { employeeId: string; known?: AgentConnection; className?: string }) {
+export function AgentConnectionNote<T extends AgentConnection = AgentConnection>({
+  employeeId, known, onRead, onRemoved, className,
+}: {
+  employeeId: string;
+  known?: T;
+  onRead?: (data: T) => void;
+  onRemoved: () => void;
+  className?: string;
+}) {
   const { openDmWith } = useChatContext();
-  const [connection, setConnection] = useState<AgentConnection | null>(known ?? null);
-  const [reads, setReads] = useState(0);
+  const [latest, setLatest] = useState<T | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
   const [hello, setHello] = useState<'opening' | 'failed' | null>(null);
-  // The page has read it again itself: that is the newest.
-  useEffect(() => { if (known) setConnection(known); }, [known]);
-
+  const connection = known ?? latest;
   const recovery = connection?.channel.recovery;
-  const works = recovery?.state === 'ready';
-  const wait = works ? CONNECTED_MS : connection || reads > 0 ? WAITING_MS : 0;
-  useEffect(() => {
-    let left = false;
-    const timer = setTimeout(async () => {
-      if (!document.hidden) {
-        try {
-          const res = await api.get(`/api/agent-employees/${employeeId}/developer`);
-          if (res.ok) {
-            const read = (await res.json()) as AgentConnection;
-            if (!left) setConnection(read);
-          }
-        } catch {
-          // What it said last stands until the next read.
+  const works = !unavailable && recovery?.state === 'ready' && connection?.viewer_can_use !== false;
+  const check = useCallback(async (signal: AbortSignal) => {
+    try {
+      const res = await api.fetch(`/api/agent-employees/${employeeId}/developer`, { signal, requestTimeoutMs: 15_000 });
+      if (res.status === 404) {
+        const body = await res.json();
+        if (!signal.aborted && body?.code === 'AGENT_REMOVED') return onRemoved();
+      } else if (res.ok) {
+        const data = (await res.json()) as T;
+        if (!signal.aborted) {
+          setUnavailable(false);
+          (onRead ?? setLatest)(data);
         }
+        return;
       }
-      if (!left) setReads((count) => count + 1);
-    }, wait);
-    return () => { left = true; clearTimeout(timer); };
-  }, [employeeId, reads, wait]);
+    } catch {
+      // Retry without offering a direct message on the strength of an old reading.
+    }
+    if (!signal.aborted) setUnavailable(true);
+  }, [employeeId, onRead, onRemoved]);
+  useAgentStatusPoll(check, works ? CONNECTED_MS : WAITING_MS, !connection);
 
-  if (!recovery) return null;
+  if (unavailable) return <p role="status" className={className}>Could not check this agent. Trying again…</p>;
+  if (!connection || !recovery) return null;
   const agentUserId = connection.employee.user_id;
   const sayHello = async () => {
     if (!agentUserId) return;
@@ -64,7 +73,7 @@ export function AgentConnectionNote({ employeeId, known, className }: { employee
     >
       <div className="font-medium">{recovery.title}</div>
       <div className="mt-0.5 text-[var(--on-surface-variant)]">{recovery.detail}</div>
-      {works && agentUserId && connection.viewer_can_use !== false && (
+      {works && agentUserId && (
         <button type="button" onClick={() => void sayHello()} disabled={hello === 'opening'} className="deft-btn deft-btn-secondary deft-btn-sm mt-2">
           Say hello
         </button>

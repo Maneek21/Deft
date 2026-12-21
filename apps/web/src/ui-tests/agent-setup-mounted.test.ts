@@ -61,7 +61,7 @@ after(async () => { await browser?.close(); });
 
 const token = `header.${Buffer.from(JSON.stringify({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' })).toString('base64url')}.signature`;
 
-async function mount(script: string, params: Record<string, string>, api: (method: string, pathname: string) => Answer, role = 'admin') {
+async function mount(script: string, params: Record<string, string>, api: (method: string, pathname: string) => Answer, role = 'admin', manualChecks = false) {
   const tab = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   tab.setDefaultTimeout(9000);
   const errors: string[] = [];
@@ -82,6 +82,7 @@ async function mount(script: string, params: Record<string, string>, api: (metho
     localStorage.setItem('deft-refresh-token', access);
     (window as any).__params = p;
   }, { access: token, p: params });
+  if (manualChecks) await controlChecks(tab);
   await tab.addScriptTag({ content: script });
   return { tab, errors };
 }
@@ -139,6 +140,7 @@ test('the Developer page says it works as soon as it does, and "Say hello" opens
 
   recovery = WORKS; // The person started it in the other window; nobody reloads this page.
   await note.getByText('Casey is connected', { exact: true }).waitFor();
+  assert.doesNotMatch(await tab.locator('#root').innerText(), /Not started yet|Token issued, not connected yet/);
   await tab.getByRole('button', { name: 'Say hello', exact: true }).click();
   await tab.waitForFunction(() => (window as any).__dm !== undefined);
   assert.deepEqual(await tab.evaluate(() => (window as any).__dm), ['u-casey', 'Casey']);
@@ -167,6 +169,7 @@ test('someone the agent does not answer is told so, and is offered no direct mes
   const only = { ...WORKS, detail: 'It answers only Dana Reyes.' };
   const { tab, errors } = await mount(await page('[id]/developer'), { id: 'e1' }, () => ({ body: developer(only, { viewer_can_use: false }) }));
   await tab.getByText('It answers only Dana Reyes.', { exact: true }).waitFor();
+  assert.doesNotMatch(await tab.getByRole('status').filter({ hasText: 'Dana' }).getAttribute('class'), /status-done-bg/);
   assert.equal(await tab.getByRole('button', { name: 'Say hello' }).count(), 0);
   assert.deepEqual(errors, []);
   await tab.close();
@@ -327,3 +330,85 @@ test('the list shows just the answer for this viewer, even beside a recent heart
   assert.deepEqual(errors, []);
   await tab.close();
 });
+
+/** Drive only the status timers, leaving the page and its network requests intact. */
+async function controlChecks(tab: any) {
+  await tab.evaluate(() => {
+    const w = window as any;
+    const schedule = window.setTimeout.bind(window);
+    const cancel = window.clearTimeout.bind(window);
+    const checks = new Map<number, () => void>();
+    w.setTimeout = (fn: () => void, delay: number, ...rest: unknown[]) => {
+      if (delay !== 5000 && delay !== 15000) return schedule(fn, delay, ...rest);
+      const id = schedule(() => {}, 60000);
+      checks.set(id, fn);
+      return id;
+    };
+    w.clearTimeout = (id: number) => { checks.delete(id); cancel(id); };
+    w.checks = checks;
+    w.visible = (visible: boolean) => {
+      Object.defineProperty(document, 'hidden', { value: !visible, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    w.tick = () => {
+      for (const [id, check] of [...checks]) { clearTimeout(id); check(); }
+    };
+  });
+}
+
+test('a hidden setup window sleeps, then checks once on return and cancels a pending check on close', async () => {
+  let calls = 0;
+  const { tab, errors } = await mount(await page('create'), {}, createApi(() => { calls++; return developer(WAITING); }));
+  await tab.getByRole('button', { name: 'Create', exact: true }).waitFor();
+  await controlChecks(tab);
+  await tab.getByRole('button', { name: 'Create', exact: true }).click();
+  await tab.getByText('Casey is not connected', { exact: true }).waitFor();
+  await tab.waitForFunction(() => (window as any).checks.size === 1);
+  const timers = await tab.evaluate(() => {
+    const w = window as any;
+    w.visible(false);
+    return w.checks.size;
+  });
+  assert.equal(timers, 0);
+  assert.equal(calls, 1);
+  await tab.evaluate(() => {
+    const w = window as any;
+    const original = w.fetch;
+    w.pending = [];
+    w.fetch = (url: string, init: RequestInit) => {
+      if (!String(url).endsWith('/developer')) return original(url, init);
+      w.pending.push(init.signal);
+      return new Promise((_, reject) => init.signal?.addEventListener('abort', () => reject(init.signal?.reason)));
+    };
+    w.visible(true);
+    w.visible(true);
+  });
+  await tab.waitForFunction(() => (window as any).pending.length > 0);
+  await tab.getByRole('button', { name: 'Done', exact: true }).click();
+  await tab.waitForFunction(() => (window as any).pending[0].aborted);
+  assert.equal(await tab.evaluate(() => (window as any).pending.length), 1);
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+for (const name of ['create', '[id]/developer'] as const) {
+  test(`removal replaces the open ${name} page, with no next check`, async () => {
+    const initial = createApi(() => developer(WORKS));
+    let reads = 0;
+    const { tab, errors } = await mount(await page(name), { id: 'e1' }, (method, path) => {
+      if (path.endsWith('/developer') && ++reads > 1) return { status: 404, body: { code: 'AGENT_REMOVED' } };
+      return initial(method, path);
+    }, 'admin', true);
+    if (name === 'create') await tab.getByRole('button', { name: 'Create', exact: true }).click();
+    await tab.getByRole('button', { name: 'Say hello' }).waitFor();
+    await tab.waitForFunction(() => (window as any).checks.size === 1);
+    await tab.evaluate(() => (window as any).tick());
+    await tab.waitForFunction(() => document.body.textContent?.includes('This agent was removed') || (window as any).checks.size > 0);
+    assert.match(await tab.locator('#root').innerText(), /This agent was removed from Deft/);
+    assert.equal(await tab.getByRole('button', { name: /Say hello|Copy setup code/ }).count(), 0);
+    assert.equal(await tab.evaluate(() => { (window as any).visible(true); return (window as any).checks.size; }), 0);
+    assert.equal(reads, 2);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  });
+}
