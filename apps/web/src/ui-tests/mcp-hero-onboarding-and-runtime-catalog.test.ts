@@ -8,6 +8,7 @@ import * as icons from 'lucide-react';
 import ts from 'typescript';
 import * as presets from '../lib/oauth-access-preset';
 import * as runtimeCatalog from '../lib/agent-runtime-catalog';
+import * as bridgeSetup from '../lib/agent-bridge-setup';
 import * as documentAccess from '../lib/agent-document-access';
 import * as postingOnly from '../lib/agent-posting-only';
 import { countUiDebt } from '../lib/ui-debt';
@@ -246,9 +247,12 @@ test('Personal AI connections groups clients into 4 primary categories, highligh
 
 test('Connect an agent defaults to claude_code, puts OpenClaw and Hermes under advanced, and sets new agents to Private preset on creation', async (t) => {
   const calls: Array<{ method: string; path: string; body?: unknown }> = [];
+  const setups: Array<Record<string, unknown>> = [];
   const { document } = await mountCompiled(t, createAgentCompiled, {
     'next/navigation': { useRouter: () => ({ push() {} }) },
     '@/lib/agent-runtime-catalog': runtimeCatalog,
+    '@/lib/agent-bridge-setup': bridgeSetup,
+    '@/components/agent-bridge-setup': { AgentBridgeSetup: (props: Record<string, unknown>) => { setups.push(props); return null; } },
     '@/lib/agent-document-access': documentAccess,
     '@/lib/agent-posting-only': postingOnly,
     '@/components/agent-employee-access-form': { PostingChannelList: () => null },
@@ -263,9 +267,11 @@ test('Connect an agent defaults to claude_code, puts OpenClaw and Hermes under a
         post: async (path: string, body: unknown) => {
           calls.push({ method: 'POST', path, body });
           return Response.json({
-            employee: { id: 'emp-new-1' },
+            employee: { id: 'emp-new-1', name: 'Claude', slug: 'claude' },
             api_key: 'deft_mcp_key',
+            canonical_mcp_url: 'https://workspace.example.test/api/mcp/v1',
             channel_key: 'deft_ch_key',
+            channel_endpoint_url: 'https://workspace.example.test/api/agent-channel/v1',
           });
         },
         put: async (path: string, body: unknown) => {
@@ -280,7 +286,7 @@ test('Connect an agent defaults to claude_code, puts OpenClaw and Hermes under a
   const selectedRuntimeButton = document.querySelector('button[aria-pressed="true"]');
   assert.ok(selectedRuntimeButton);
   assert.match(selectedRuntimeButton.textContent ?? '', /Claude \(Personal Claude Code CLI\)/);
-  assert.match(selectedRuntimeButton.textContent ?? '', /owner-only by default/);
+  assert.match(selectedRuntimeButton.textContent ?? '', /Only you can use it/);
   assert.match(document.body.textContent ?? '', /Default sharing: Private/);
   assert.doesNotMatch(document.body.textContent ?? '', /Claude Desktop/);
   assert.doesNotMatch(document.body.textContent ?? '', /Coming later/);
@@ -303,11 +309,23 @@ test('Connect an agent defaults to claude_code, puts OpenClaw and Hermes under a
   );
   assert.equal(putPresetCall, undefined, 'Private preset must be persisted atomically on POST, not via a racy follow-up PUT');
 
-  // Verify runtime catalog never advertises unsupported CLI flags
+  // The window that follows is the setup code and the start command; the separate keys stay folded away.
+  assert.deepEqual(setups.at(-1), {
+    agent: {
+      kind: 'claude_code', name: 'Claude', slug: 'claude',
+      mcpUrl: 'https://workspace.example.test/api/mcp/v1', channelUrl: 'https://workspace.example.test/api/agent-channel/v1',
+    },
+    keys: { mcp: 'deft_mcp_key', channel: 'deft_ch_key' },
+  });
+  assert.equal(document.querySelector('[role="dialog"] details')?.hasAttribute('open'), false);
+
+  // Nobody is told to build anything or to export variables for @claude and @codex.
   const catalogSource = readText('../lib/agent-runtime-catalog.ts');
   assert.doesNotMatch(catalogSource, /--runtime\s+(?:claude-code|codex)/);
-  assert.match(catalogSource, /deft-agent-bridge --probe/);
-  assert.match(catalogSource, /DeftAgentBridgeWorker/);
+  for (const id of ['claude_code', 'codex']) {
+    const runtime = runtimeCatalog.getRuntimeById(id);
+    assert.doesNotMatch([runtime.description, ...runtime.setupNotes, ...runtime.caveats].join('\n'), /DEFT_|deft-agent-bridge|pnpm|\bbuild\b/i);
+  }
 });
 
 test('mcp-access page keeps zero UI debt and compatibility matrix aligns with 3-primitive model and 3 clean flags', () => {

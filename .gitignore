@@ -89,6 +89,9 @@ demo-video-structure.md
 apps/web-demo/
 # The PDF viewer's frame, worker and assets, built from the pinned pdfjs-dist (apps/web/scripts/pdf-viewer/build.mjs).
 apps/web/public/pdf-viewer/
+
+# The agent bridge people download from their workspace (apps/web/scripts/agent-bridge/build.mjs).
+apps/web/public/downloads/
 docs/superpowers/audits/.screenshots/
 
 # Public-repo hygiene: keep marketing site sources, ad-hoc screenshots,

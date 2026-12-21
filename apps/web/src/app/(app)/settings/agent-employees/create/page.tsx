@@ -4,10 +4,12 @@ import { useState, useEffect, useId } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { AGENT_RUNTIMES, type AgentRuntimeId, getRuntimeById } from '@/lib/agent-runtime-catalog';
+import { ownAgentKind } from '@/lib/agent-bridge-setup';
 import {
   DOCUMENT_ACCESS_LABELS, documentAccessScopes, NO_DOCUMENT_ACCESS, toggleDocumentAccess, type DocumentAccess,
 } from '@/lib/agent-document-access';
 import { accessCreateFields, fetchChannelChoices, type ChannelChoice } from '@/lib/agent-posting-only';
+import { AgentBridgeSetup } from '@/components/agent-bridge-setup';
 import { PostingChannelList } from '@/components/agent-employee-access-form';
 import { AppDialog } from '@/components/overlay-primitives';
 import { PersonAvatar } from '@/components/person-avatar';
@@ -83,7 +85,7 @@ export default function CreateAgentEmployeePage() {
   const [postChannelsError, setPostChannelsError] = useState<string | null>(null);
 
   // Success modal
-  const [mcpModal, setMcpModal] = useState<{ apiKey: string; channelKey: string | null; employeeId: string; mcpUrl: string; channelUrl: string } | null>(null);
+  const [mcpModal, setMcpModal] = useState<{ apiKey: string; channelKey: string | null; employeeId: string; name: string; slug: string; mcpUrl: string; channelUrl: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
   const [copiedChannelKey, setCopiedChannelKey] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
@@ -180,6 +182,8 @@ export default function CreateAgentEmployeePage() {
           apiKey: data.api_key,
           channelKey: data.channel_key ?? null,
           employeeId: data.employee.id,
+          name: data.employee.name,
+          slug: data.employee.slug,
           mcpUrl: data.canonical_mcp_url || data.mcp_endpoint_url || '<deft-api-url>/api/mcp/v1',
           channelUrl: data.channel_endpoint_url || '<deft-api-url>/api/agent-channel/v1',
         });
@@ -255,6 +259,9 @@ export default function CreateAgentEmployeePage() {
         `DEFT_MCP_TOKEN=${mcpModal.apiKey}`,
       ].join('\n')
     : '';
+
+  // @claude and @codex are started with one command and a setup code; the separate keys below it are for anything else.
+  const ownAgent = ownAgentKind(selectedRuntimeId);
 
   const handleCopyMcpConfig = () => {
     if (!mcpConfig) return;
@@ -666,7 +673,7 @@ export default function CreateAgentEmployeePage() {
       {/* MCP Success Modal */}
       {mcpModal && (
         <AppDialog
-          title="Agent Connected"
+          title={ownAgent ? `Start ${mcpModal.name}` : 'Agent Connected'}
           width={448}
           // The token is shown once: a stray click outside or Escape never takes it away.
           onClose={() => {}}
@@ -681,6 +688,14 @@ export default function CreateAgentEmployeePage() {
             </button>
           }
         >
+            {ownAgent && (
+              <AgentBridgeSetup
+                agent={{ kind: ownAgent, name: mcpModal.name, slug: mcpModal.slug, mcpUrl: mcpModal.mcpUrl, channelUrl: mcpModal.channelUrl }}
+                keys={mcpModal.channelKey ? { mcp: mcpModal.apiKey, channel: mcpModal.channelKey } : null}
+              />
+            )}
+            <details open={!ownAgent} className={ownAgent ? 'mt-5' : undefined}>
+            <summary className={ownAgent ? 'deft-control mb-4 cursor-pointer text-[12px]' : 'hidden'}>Keys and addresses for other programs</summary>
             <p className="text-[12px] mb-4" style={{ color: 'var(--on-surface-variant)' }}>
               Paste these credentials into your MCP client config. The bearer token is shown
               once — copy it now.
@@ -819,24 +834,12 @@ export default function CreateAgentEmployeePage() {
             </div>
 
             <p className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
-              {selectedRuntimeId === 'claude_code' || selectedRuntimeId === 'codex' ? (
-                <>
-                  Start your personal owner-only listener with{' '}
-                  <code style={{ fontFamily: 'monospace' }}>
-                    deft-agent-bridge {selectedRuntimeId === 'claude_code' ? '--claude-code' : '--codex'}
-                  </code>{' '}
-                  using the environment above. New agents start Private (owner only) to protect personal CLI subscriptions.
-                  Open the Developer tab for probe checks, certification, and runtime options.
-                </>
-              ) : (
-                <>
-                  Run <code style={{ fontFamily: 'monospace' }}>@deft/agent-bridge</code> with the Agent Channel
-                  environment above, or set <code style={{ fontFamily: 'monospace' }}>url</code> and{' '}
-                  <code style={{ fontFamily: 'monospace' }}>Authorization: Bearer &lt;token&gt;</code> in your MCP
-                  runtime. Open the Developer tab for certification and runtime examples.
-                </>
-              )}
+              Run <code style={{ fontFamily: 'monospace' }}>@deft/agent-bridge</code> with the Agent Channel
+              environment above, or set <code style={{ fontFamily: 'monospace' }}>url</code> and{' '}
+              <code style={{ fontFamily: 'monospace' }}>Authorization: Bearer &lt;token&gt;</code> in your MCP
+              runtime. Open the Developer tab for certification and runtime examples.
             </p>
+            </details>
         </AppDialog>
       )}
     </div>

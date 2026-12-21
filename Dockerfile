@@ -78,6 +78,7 @@ RUN pnpm --filter @deft/app-kit build \
     && pnpm --filter @deft/api exec node --import tsx src/scripts/build-import-worker.ts \
     && pnpm --filter @deft/web exec tsc --noEmit --incremental false \
     && pnpm --filter @deft/web exec node scripts/pdf-viewer/build.mjs \
+    && pnpm --filter @deft/web exec node scripts/agent-bridge/build.mjs \
     && pnpm --filter @deft/web exec next build --webpack \
     && chmod -R a+rX /app/apps /app/packages /app/scripts /app/release /app/modules /app/*.* /app/LICENSE /app/NOTICE
 # The servers run as node, so the files above must be readable whatever file

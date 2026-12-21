@@ -13,6 +13,8 @@ import { api } from '@/lib/api';
 import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { DOCUMENT_ACCESS_LABELS, documentAccessFromScopes, toggleDocumentAccess, type DocumentAccess } from '@/lib/agent-document-access';
 import { agentKeyUsed, newKeyConfirmation, newKeyLabel, type AgentKey } from '@/lib/agent-key-wording';
+import { ownAgentKind } from '@/lib/agent-bridge-setup';
+import { AgentBridgeSetup } from '@/components/agent-bridge-setup';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { Check, Copy, Loader2, Play, RefreshCw, RotateCcw, Terminal, X } from 'lucide-react';
 
@@ -236,6 +238,8 @@ export default function DeveloperPage() {
   const channelKeyButton = useRef<HTMLButtonElement>(null);
   const mcpCopyButton = useRef<HTMLButtonElement>(null);
   const channelCopyButton = useRef<HTMLButtonElement>(null);
+  const setupCodeButton = useRef<HTMLButtonElement>(null);
+  const setupCopyButton = useRef<HTMLButtonElement>(null);
   // Keys made on this page during this visit: someone may hold one already, so making another asks first.
   const [issued, setIssued] = useState<ReadonlySet<AgentKey>>(() => new Set());
   // The button that asked for a new key (the key's own, or the recovery banner's): the question hands focus back to it.
@@ -425,13 +429,23 @@ export default function DeveloperPage() {
     }
   };
 
+  /** A setup code holds both keys, and Deft keeps neither: a new code means two new keys. */
+  const makeKey = async (key: AgentKey) => {
+    if (key === 'mcp') return regenerateToken();
+    if (key === 'channel') return regenerateChannelToken();
+    const made = (await regenerateToken()) && (await regenerateChannelToken());
+    if (made) setCopyHint('Setup code made. Copy it now.');
+    return made;
+  };
+
   /**
    * Every way of making a key comes here (the key buttons, the recovery banner): a key never used is made at once;
    * one the agent has used, or one made earlier in this visit, is replaced only once the person confirms.
    */
   const askForKey = (key: AgentKey, invoker: HTMLElement) => {
-    if (data && agentKeyUsed(key, data, issued.has(key))) { keyInvoker.current = invoker; setConfirmKey(key); return; }
-    void (key === 'mcp' ? regenerateToken() : regenerateChannelToken());
+    const made = key === 'setup' ? issued.size > 0 : issued.has(key);
+    if (data && agentKeyUsed(key, data, made)) { keyInvoker.current = invoker; setConfirmKey(key); return; }
+    void makeKey(key);
   };
 
   // A confirmed key, once the request has settled: made, focus goes to its Copy, the next thing to do; not made, back
@@ -442,8 +456,8 @@ export default function DeveloperPage() {
     setRefocus(null);
     const active = document.activeElement;
     if (active && active !== document.body && active !== refocus.invoker) return;
-    const copyButton = (refocus.key === 'mcp' ? mcpCopyButton : channelCopyButton).current;
-    const keyButton = (refocus.key === 'mcp' ? mcpKeyButton : channelKeyButton).current;
+    const copyButton = { mcp: mcpCopyButton, channel: channelCopyButton, setup: setupCopyButton }[refocus.key].current;
+    const keyButton = { mcp: mcpKeyButton, channel: channelKeyButton, setup: setupCodeButton }[refocus.key].current;
     (refocus.made ? copyButton : refocus.invoker?.isConnected ? refocus.invoker : keyButton)?.focus();
   }, [refocus]);
 
@@ -518,7 +532,9 @@ export default function DeveloperPage() {
     `DEFT_EMPLOYEE_SLUG=${data.employee.slug}`,
   ].join('\n');
 
-  const confirmation = confirmKey ? newKeyConfirmation(confirmKey, data.employee.name || data.employee.slug) : null;
+  const ownAgent = ownAgentKind(data.employee.runtime_kind);
+  const agentName = data.employee.name || data.employee.slug;
+  const confirmation = confirmKey ? newKeyConfirmation(confirmKey, agentName) : null;
 
   return (
     <div className="h-full min-h-0 overflow-y-auto overflow-x-hidden">
@@ -534,7 +550,7 @@ export default function DeveloperPage() {
           const key = confirmKey;
           const invoker = keyInvoker.current;
           setConfirmKey(null);
-          void (key === 'mcp' ? regenerateToken() : regenerateChannelToken()).then((made) => setRefocus({ key, invoker, made }));
+          void makeKey(key).then((made) => setRefocus({ key, invoker, made }));
         }}
       />
     )}
@@ -578,6 +594,32 @@ export default function DeveloperPage() {
           <button type="button" onClick={startChannelTest} disabled={locked} className="deft-btn deft-btn-secondary deft-btn-sm mt-2">Send test event</button>
         )}
       </div>
+
+      {ownAgent && (
+        <section className="deft-soft-card mb-6 p-5">
+          <h2 className="deft-section-title mb-4 text-[var(--on-surface)] [overflow-wrap:anywhere]">Start {agentName} on your computer</h2>
+          <AgentBridgeSetup
+            agent={{ kind: ownAgent, name: agentName, slug: data.employee.slug, mcpUrl: data.mcp_endpoint_url, channelUrl: data.channel_endpoint_url }}
+            keys={newToken && newChannelToken ? { mcp: newToken, channel: newChannelToken } : null}
+            copyRef={setupCopyButton}
+            makeCode={(
+              <>
+                <button
+                  type="button"
+                  ref={setupCodeButton}
+                  onClick={(event) => askForKey('setup', event.currentTarget)}
+                  disabled={locked || regenerating || regeneratingChannel}
+                  className="deft-btn deft-btn-secondary"
+                >
+                  {regenerating || regeneratingChannel ? <Loader2 className="size-3 animate-spin" /> : <RefreshCw className="size-3" />}
+                  {newKeyLabel('setup', data, issued.size > 0)}
+                </button>
+                <span className="text-xs text-[var(--on-surface-variant)]">A new code stops the old one at once.</span>
+              </>
+            )}
+          />
+        </section>
+      )}
 
       <section className="space-y-3">
         <Field
@@ -847,11 +889,13 @@ export default function DeveloperPage() {
               {data.runtime_setup.integration_bundle_detail}
             </p>
           )}
-          <ol className="mt-3 list-decimal space-y-1 pl-4 text-xs">
-            {data.runtime_setup.setup_steps.map((step) => (
-              <li key={step}>{step}</li>
-            ))}
-          </ol>
+          {!ownAgent && (
+            <ol className="mt-3 list-decimal space-y-1 pl-4 text-xs">
+              {data.runtime_setup.setup_steps.map((step) => (
+                <li key={step}>{step}</li>
+              ))}
+            </ol>
+          )}
         </div>
         {data.runtime_setup.config_snippet && (
           <div className="mt-3">

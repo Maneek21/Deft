@@ -3,6 +3,7 @@ import test, { after, before } from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { agentSetupCode } from '../lib/agent-bridge-setup';
 
 // Screen fixes, batch 1 (170), mounted in Chromium: the real pages inside the real AuthProvider, the network replaced.
 // - An agent's Developer page: a key the agent never used is made with words for a first connection; replacing one
@@ -41,7 +42,7 @@ createRoot(document.getElementById('root')).render(createElement(SWRConfig, { va
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent',
     banner: { js: 'var process = { env: {} };' },
     alias: { '@': path.join(web, 'src') },
-    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': '"http://127.0.0.1"' },
+    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': '"http://127.0.0.1"', 'process.env.NEXT_PUBLIC_AGENT_BRIDGE_FILE': '"deft-agent-bridge-1.2.3.tgz"' },
     plugins: [{
       name: 'next-stubs',
       setup(b: any) {
@@ -158,6 +159,43 @@ test('U1: an agent that never connected is offered a key for its first connectio
   await tab.getByText('deft_new_key_for_test', { exact: true }).waitFor();
   assert.equal(await tab.getByRole('dialog').count(), 0, 'nothing to confirm: no connection is cut');
   assert.deepEqual(sent.map((s) => s.path), ['/api/agent-employees/e1/regenerate-token']);
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+test('An @claude agent is started from here: a setup code of two new keys, one command, and a question before the old code stops', async () => {
+  const payload = developer('admin', { connected: true, employee: { runtime_kind: 'claude_code', slug: 'claude', name: 'Claude' } });
+  payload.mcp_endpoint_url = 'http://127.0.0.1/api/mcp/v1';
+  payload.channel_endpoint_url = 'http://127.0.0.1/api/agent-channel/v1';
+  const keys = { mcp: `deft_${'0f'.repeat(32)}`, channel: `deft_ch_${'k'.repeat(43)}` };
+  const { tab, sent, errors } = await mount(await developerPage(), 'admin', { id: 'e1' }, (method, p) => {
+    if (method === 'GET') return { body: payload };
+    if (p.endsWith('/regenerate-token')) return { body: { ...NEW_KEY, api_key: keys.mcp, mcp_endpoint_url: payload.mcp_endpoint_url } };
+    if (p.endsWith('/regenerate-channel-token')) return { body: { ...NEW_CHANNEL_KEY, channel_key: keys.channel, channel_endpoint_url: payload.channel_endpoint_url } };
+    return undefined;
+  });
+  await tab.evaluate("Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text) => { window.__copied = text; } } })");
+  await tab.getByRole('heading', { name: 'Start Claude on your computer' }).waitFor();
+  // Both systems' commands are one press away, whichever computer this is.
+  await tab.getByRole('tab', { name: 'Mac or Linux' }).click();
+  await tab.getByText('npx -y http://127.0.0.1/downloads/deft-agent-bridge-1.2.3.tgz --claude-code --agent claude@127.0.0.1', { exact: true }).waitFor();
+  await tab.getByRole('tab', { name: 'Windows' }).click();
+  await tab.getByText('npx.cmd -y http://127.0.0.1/downloads/deft-agent-bridge-1.2.3.tgz --claude-code --agent claude@127.0.0.1', { exact: true }).waitFor();
+  assert.equal(await tab.getByRole('button', { name: 'Copy setup code' }).count(), 0, 'Deft does not keep the keys, so there is no code to copy yet');
+
+  await tab.getByRole('button', { name: 'Make a new setup code', exact: true }).click();
+  const question = tab.getByRole('dialog');
+  await question.getByText(/The code Claude uses now stops working at once/).waitFor();
+  assert.deepEqual(sent, [] as Sent[], 'nothing happens before the answer');
+  await question.getByRole('button', { name: 'Make new code', exact: true }).click();
+  const copyCode = tab.getByRole('button', { name: 'Copy setup code', exact: true });
+  await copyCode.waitFor();
+  assert.deepEqual(sent.map((s) => s.path), ['/api/agent-employees/e1/regenerate-token', '/api/agent-employees/e1/regenerate-channel-token']);
+  await tab.waitForFunction(() => document.activeElement?.textContent === 'Copy setup code');
+  await copyCode.click();
+  assert.equal(await tab.evaluate(() => (window as any).__copied), agentSetupCode({
+    kind: 'claude_code', name: 'Claude', slug: 'claude', mcpUrl: payload.mcp_endpoint_url, channelUrl: payload.channel_endpoint_url,
+  }, keys));
   assert.deepEqual(errors, []);
   await tab.close();
 });

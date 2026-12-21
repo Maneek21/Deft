@@ -66,4 +66,17 @@ export {
   type SpawnLike,
 } from './runners.js';
 
+export {
+  SETUP_CODE_PREFIX,
+  SetupError,
+  agentAddress,
+  askHidden,
+  forgetAgent,
+  listSavedAgents,
+  matchSavedAgents,
+  readSetupCode,
+  saveAgent,
+  type SavedAgent,
+} from './setup.js';
+
 export { runCli, type CliIo } from './cli.js';
