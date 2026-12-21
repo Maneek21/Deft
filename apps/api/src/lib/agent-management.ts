@@ -2,7 +2,8 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { agentEmployees, orgMembers, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { orgMemberPrivilegeHistory } from '@deft/db/two-step';
-import { eligibleAgentOwner, OWNER_LEFT_MESSAGE } from './agent-access-policy.js';
+import { currentAgentOwnerSql } from './agent-owner-rule.js';
+import { OWNER_LEFT_MESSAGE } from './agent-access-policy.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { isProtectedMembership } from './membership-guard.js';
 
@@ -71,10 +72,9 @@ class Refused extends Error {
 }
 
 export function agentOwnerLeftSql(orgId: string) {
-  return sql<boolean>`${agentEmployees.runtime_kind} <> ${DEFTY_SYSTEM_RUNTIME_KIND} and (
-    coalesce(${agentEmployees.heartbeat_overrides}->>'owner_left' = 'true', false)
-    or not exists (select 1 from ${orgMembers} where ${eligibleAgentOwner(orgId)}
-      and ${orgMembers.user_id} = ${agentEmployees.created_by}))`;
+  return sql<boolean>`${agentEmployees.runtime_kind} <> ${DEFTY_SYSTEM_RUNTIME_KIND} and ${currentAgentOwnerSql({
+    orgId, ownerId: agentEmployees.created_by, overrides: agentEmployees.heartbeat_overrides,
+  })} is null`;
 }
 
 /**
@@ -172,6 +172,7 @@ export async function manageAgents<T>(
       const agents: ManagedAgent[] = [];
       if (ordered.length === 0) await lockedManagerRole(tx, actor);
       for (const id of ordered) agents.push(await authorizeAgentManagement(tx, actor, id));
+      if (actor.requiresOwner) agents.forEach(requireCurrentOwner);
       const value = await work(tx, agents);
       return { ok: true as const, value, agent: agents[0]! };
     });

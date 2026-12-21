@@ -1,4 +1,5 @@
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { currentAgentOwnerSql } from './agent-owner-rule.js';
 import { actionRequesterIdSql } from './agent-action-requester.js';
 import { PERSONAL_PROGRAM_CAPABILITY } from './agent-personal-program.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
@@ -171,7 +172,7 @@ export function agentAccessAllowsSql(agent: { orgId: SQLWrapper; ownerId: SQLWra
     when coalesce(${trimmed(actorId)}, '') = '' then false
     when coalesce(jsonb_typeof(${agent.overrides}), 'null') = 'null' then true
     when jsonb_typeof(${agent.overrides}) = 'object' and ${policy} is null then true
-    when ${trimmed(agent.ownerId)} = ${trimmed(actorId)} then true
+    when ${trimmed(agent.ownerId)} = ${trimmed(actorId)} and ${currentAgentOwnerSql(agent)} is not null then true
     when jsonb_typeof(${agent.overrides}) <> 'object' or jsonb_typeof(${policy}) <> 'object'
       or jsonb_typeof(${policy} -> 'preset') is distinct from 'string' then false
     when ${policy} ->> 'preset' = 'workspace' then true

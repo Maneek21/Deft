@@ -3,12 +3,12 @@ import { prepareAgentChannelToken, prepareEmployeeApiKey } from '../lib/agent-to
 import { publicApiBase } from '../lib/public-api-base.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
-import { eq, and, desc, sql, or, isNull, isNotNull, asc, gte, lt, inArray, notInArray } from 'drizzle-orm';
+import { getTableColumns, eq, and, desc, sql, or, isNull, isNotNull, asc, gte, lt, inArray, notInArray } from 'drizzle-orm';
 import { isGuestRole, peopleViewer, personVisibleSql, type PeopleViewer } from '../lib/people-visibility.js';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
 import { heldDocumentScopesInTx, isDocumentScope, readDocumentAccess, setDocumentAccessInTx } from '../lib/agent-document-access.js';
-import { AgentSetGrew, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, refuseAgentManagement, requireCurrentOwner, type AgentManagementRefusal, type AgentManagementTx } from '../lib/agent-management.js';
+import { AgentSetGrew, agentOwnerLeftSql, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, refuseAgentManagement, requireCurrentOwner, type AgentManagementRefusal, type AgentManagementTx } from '../lib/agent-management.js';
 import {
   AGENT_ACCESS_PRESETS,
   canActorInvokeEmployee,
@@ -112,21 +112,21 @@ type EmployeeRowView<T> = Omit<T, 'mcp_token_hash' | 'system_prompt'> & { system
  * leaves the server. The system prompt goes only to owners, admins and the
  * person who created the employee; everyone else gets the rest of the row.
  */
-function employeeForViewer<T extends object>(row: T, viewer: { id: string; role?: string | null }): EmployeeRowView<T> {
+function employeeForViewer<T extends object>(row: T, viewer: { id: string; role?: string | null }, ownerLeft = false): EmployeeRowView<T> {
   const visible: Record<string, unknown> = { ...(row as unknown as Record<string, unknown>) };
   delete visible.mcp_token_hash;
   if (visible.heartbeat_overrides && typeof visible.heartbeat_overrides === 'object' && !Array.isArray(visible.heartbeat_overrides)) {
     const { owner_left: _internal, ...settings } = visible.heartbeat_overrides as Record<string, unknown>;
     visible.heartbeat_overrides = settings;
   }
-  if (!canSeeEmployeePrompt(row, viewer)) delete visible.system_prompt;
+  if (!canSeeEmployeePrompt(row, viewer, ownerLeft)) delete visible.system_prompt;
   return visible as unknown as EmployeeRowView<T>;
 }
 
 /** Owners, admins and the person who created the employee may see (or copy) its system prompt. */
-function canSeeEmployeePrompt(row: object, viewer: { id: string; role?: string | null }): boolean {
+function canSeeEmployeePrompt(row: object, viewer: { id: string; role?: string | null }, ownerLeft: boolean): boolean {
   const createdBy = (row as { created_by?: unknown }).created_by;
-  return viewer.role === 'owner' || viewer.role === 'admin' || (typeof createdBy === 'string' && createdBy === viewer.id);
+  return viewer.role === 'owner' || viewer.role === 'admin' || (!ownerLeft && !isGuestRole(viewer.role) && typeof createdBy === 'string' && createdBy === viewer.id);
 }
 
 // ═══ TEMPLATES ═══
@@ -194,7 +194,7 @@ agentEmployeeRoutes.get('/', async (c) => {
     const viewer = await peopleViewer(user.org_id, user.id);
 
     const rows = await db
-      .select()
+      .select({ ...getTableColumns(agentEmployees), ownerLeft: agentOwnerLeftSql(user.org_id) })
       .from(agentEmployees)
       .where(
         and(
@@ -208,12 +208,12 @@ agentEmployeeRoutes.get('/', async (c) => {
       .then(async (rows) => {
         const ownerOnly = rows.length > 0 ? await ownerOnlyAgentUsers(user.org_id) : new Set<string>();
         const ownerNames = await agentOwnerNames(viewer, user.org_id, rows);
-        const ownerLeft = user.role === 'owner' || user.role === 'admin' ? await agentsWhoseOwnerLeft(user.org_id, rows) : null;
-        return rows.map((row) => ({
-          ...employeeForViewer(row, user),
+        const manager = user.role === 'owner' || user.role === 'admin';
+        return rows.map(({ ownerLeft, ...row }) => ({
+          ...employeeForViewer(row, user, ownerLeft),
           management: managementFor(user.role, ownerOnly.has(row.user_id)),
-          ...(ownerLeft && { owner_left: ownerLeft.has(row.id) }),
-          access_profile: { ...describeAgentOperatorProfile(row), owner_name: ownerNames.get(row.created_by ?? '') ?? null },
+          ...(manager && { owner_left: ownerLeft }),
+          access_profile: { ...describeAgentOperatorProfile(ownerLeft ? { ...row, created_by: null } : row), owner_name: ownerLeft ? null : ownerNames.get(row.created_by ?? '') ?? null },
         }));
       });
 
@@ -634,24 +634,25 @@ agentEmployeeRoutes.get('/:id', async (c) => {
     // A guest reaches only agents they share a space with (lib/people-visibility.ts).
     const viewer = await peopleViewer(user.org_id, user.id);
 
-    const [employee] = await db
-      .select()
+    const [found] = await db
+      .select({ ...getTableColumns(agentEmployees), ownerLeft: agentOwnerLeftSql(user.org_id) })
       .from(agentEmployees)
       .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), personVisibleSql(viewer, agentEmployees.user_id)))
       .limit(1);
 
-    if (!employee) {
+    if (!found) {
       return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
     }
 
+    const { ownerLeft, ...employee } = found;
     // Whether the settings page shows management controls to this viewer.
     const management = await agentManagementView({ userId: user.id, orgId: user.org_id, role: user.role }, employee.user_id);
     const ownerNames = await agentOwnerNames(viewer, user.org_id, [employee]);
     return c.json({
-      ...employeeForViewer(employee, user),
+      ...employeeForViewer(employee, user, ownerLeft),
       management,
-      ...((user.role === 'owner' || user.role === 'admin') && { owner_left: (await agentsWhoseOwnerLeft(user.org_id, [employee])).has(employee.id) }),
-      access_profile: { ...describeAgentOperatorProfile(employee), owner_name: ownerNames.get(employee.created_by ?? '') ?? null },
+      ...((user.role === 'owner' || user.role === 'admin') && { owner_left: ownerLeft }),
+      access_profile: { ...describeAgentOperatorProfile(ownerLeft ? { ...employee, created_by: null } : employee), owner_name: ownerLeft ? null : ownerNames.get(employee.created_by ?? '') ?? null },
     });
   } catch (err) {
     console.error('Failed to get agent employee:');
@@ -2189,7 +2190,9 @@ agentEmployeeRoutes.put('/:id', async (c) => {
           if ((data.heartbeat_enabled && !current.heartbeat_enabled) ||
             (data.wake_mode !== undefined && data.wake_mode !== 'manual' && data.wake_mode !== current.wake_mode) ||
             (data.max_daily_actions !== undefined && data.max_daily_actions > current.max_daily_actions) ||
+            (data.heartbeat_interval_min !== undefined && data.heartbeat_interval_min < current.heartbeat_interval_min) ||
             adds(data.space_ids, current.space_ids) ||
+            (current.space_ids?.length && data.space_ids !== undefined && !data.space_ids?.length) ||
             adds(data.mcp_connection_ids, current.mcp_connection_ids) ||
             (current.project_ids?.length && data.project_ids !== undefined &&
               (!data.project_ids?.length || adds(data.project_ids, current.project_ids))) ||
@@ -2525,6 +2528,7 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
         const rank = { conservative: 0, standard: 1, autonomous: 2 };
         const next = parsed.data;
         if ((next.heartbeat_enabled && !current.heartbeat_enabled) ||
+          (next.heartbeat_cadence_minutes !== undefined && next.heartbeat_cadence_minutes < current.heartbeat_interval_min) ||
           (next.trust_level && rank[next.trust_level] > rank[current.trust_level]) ||
           (next.max_daily_actions !== undefined && next.max_daily_actions > current.max_daily_actions)) requireCurrentOwner(agent);
       }
@@ -2594,7 +2598,7 @@ agentEmployeeRoutes.post('/:id/action-budget/reset', async (c) => {
     const user = c.get('user');
     const employeeId = c.req.param('id');
     const now = new Date();
-    const managedReset = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, employeeId, async (tx) => {
+    const managedReset = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: true }, employeeId, async (tx) => {
       const [employee] = await tx.select({
         id: agentEmployees.id,
         daily_action_count: agentEmployees.daily_action_count,
@@ -3502,7 +3506,8 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
         })
       : null;
 
-    const ownerNames = isOwnAgent(employee.runtime_kind) && employee.created_by && employee.created_by !== user.id
+    const ownerLeft = (await agentsWhoseOwnerLeft(user.org_id, [employee])).has(employee.id);
+    const ownerNames = !ownerLeft && isOwnAgent(employee.runtime_kind) && employee.created_by && employee.created_by !== user.id
       ? await agentOwnerNames(await peopleViewer(user.org_id, user.id), user.org_id, [employee]) : null;
     const program = (await agentProgramStatuses(user.org_id, user.id, [{
       employee, connection: channelConnection, ownerName: ownerNames?.get(employee.created_by ?? ''),
@@ -3515,7 +3520,7 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
       employee: {
         id: employee.id,
         is_active: employee.is_active,
-        owner_left: (await agentsWhoseOwnerLeft(user.org_id, [employee])).has(employee.id),
+        owner_left: ownerLeft,
         slug: employee.slug,
         user_id: employee.user_id,
         name: employee.name,
@@ -4727,7 +4732,7 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
     // channels that this admin may list (not its DMs). Clones made before
     // share their source's user; document tools refuse them
     // (lib/mcp-tools/documents.ts).
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx) => {
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: true }, id, async (tx) => {
       // The source as it is now, on this transaction: a change saved since
       // the read above (its tools or channels) is what the clone copies.
       const [live] = await tx

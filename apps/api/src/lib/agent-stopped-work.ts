@@ -21,9 +21,7 @@
 import { and, eq, inArray, isNotNull, ne, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import { agentActions, agentChannelEvents, agentEmployees, jobQueue, orgMembers, triggers, users, type notifications } from '@deft/db/schema';
 import { db } from './db.js';
-import { APP_RUN_APPROVAL_ACTION, postgresAppRunApprovalResolver } from './app-run-approval-adapter.js';
-import { getAppRunRuntime } from './app-run-runtime.js';
-import { APP_RUNS_ENABLED } from './env.js';
+import { APP_RUN_APPROVAL_ACTION, type PostgresAppRunApprovalResolver } from './app-run-approval-adapter.js';
 import {
   actionAskerAuthoritySql,
   actionDeliveryIdSql,
@@ -390,7 +388,10 @@ async function stopQueuedDeliveries(tx: Tx, orgId: string, employeeId: string) {
 }
 
 type StopScope = (Scope & { orgId: string; oneBatch?: boolean; takeover?: false })
-  | { orgId: string; employeeId: string; takeover: true; newOwnerId: string; oneBatch?: never };
+  | {
+    orgId: string; employeeId: string; takeover: true; newOwnerId: string; oneBatch?: never;
+    approvalResolver: Pick<PostgresAppRunApprovalResolver, 'expireOnTakeoverInTx'>;
+  };
 
 /**
  * Stop, in the caller's transaction, at most one batch of work in `scope`
@@ -509,8 +510,7 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promi
   const expiredRuns: string[] = [];
   for (const row of actionBatch) {
     if (scope.takeover && row.action.action === APP_RUN_APPROVAL_ACTION) {
-      const resolver = APP_RUNS_ENABLED ? (await getAppRunRuntime()).approvalResolver : postgresAppRunApprovalResolver;
-      await resolver.expireOnTakeoverInTx(tx, row.action, scope.newOwnerId);
+      await scope.approvalResolver.expireOnTakeoverInTx(tx, row.action, scope.newOwnerId, ASKER_LOST_ACCESS_REASON);
       expiredRuns.push(row.action.id);
       continue;
     }

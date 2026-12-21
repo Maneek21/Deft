@@ -13,10 +13,14 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { Hono } from 'hono';
 import { sql, type SQL } from 'drizzle-orm';
+import { canActorInvokeEmployee, canUserInvokeAgent, readAgentAccessPolicy } from '../src/lib/agent-access-policy.js';
+import { agentAccessAllowsSql, ASKER_LOST_ACCESS_REASON } from '../src/lib/agent-channel-authority.js';
+import { agentAccessNotice } from '../src/lib/agent-access-hint.js';
 import { manageAgent } from '../src/lib/agent-management.js';
 import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
 import { documentRoleFor, driveRoleFor } from '../src/lib/document-access.js';
 import { ensurePersonalDrive } from '../src/lib/drives.js';
+import { readNoteDocument } from '../src/lib/legacy-notes.js';
 import { visibleTaskSql } from '../src/lib/task-visibility.js';
 import { resolveAssignee } from '../src/lib/resolve-assignee.js';
 import { handleEmployeeTrigger } from '../src/workers/handlers/employee-trigger.js';
@@ -27,10 +31,12 @@ import { agentChannelRoutes } from '../src/routes/agent-channel.js';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
 import { agentWebhookRoutes, publicAgentWebhookRoutes } from '../src/routes/agent-webhooks.js';
 import { apiKeyRoutes } from '../src/routes/api-keys.js';
+import { dailyNoteRoutes } from '../src/routes/daily-notes.js';
 import { mcpServerRoutes } from '../src/routes/mcp-server.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
 import { memberRoutes } from '../src/routes/members.js';
 import { messageRoutes } from '../src/routes/messages.js';
+import { skillsRoutes } from '../src/routes/skills.js';
 import { spaceRoutes } from '../src/routes/spaces.js';
 import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
 
@@ -52,7 +58,7 @@ async function as(userId: string, method: string, path: string, body?: unknown) 
     c.set('user', { id: userId, org_id: ws.orgId, email: `${userId}@test.invalid`, name: 'Person', role, sid: `leaves-${userId}` } as never);
     await next();
   });
-  for (const [at, routes] of [['agent-employees', agentEmployeeRoutes], ['agent-webhooks', agentWebhookRoutes], ['api-keys', apiKeyRoutes], ['members', memberRoutes], ['messages', messageRoutes], ['spaces', spaceRoutes]] as const) app.route(`/api/${at}`, routes);
+  for (const [at, routes] of [['agent-employees', agentEmployeeRoutes], ['agent-webhooks', agentWebhookRoutes], ['api-keys', apiKeyRoutes], ['daily-notes', dailyNoteRoutes], ['members', memberRoutes], ['messages', messageRoutes], ['spaces', spaceRoutes], ['skills', skillsRoutes]] as const) app.route(`/api/${at}`, routes);
   const response = await app.request(path, { method, headers: { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const text = await response.text();
   return { status: response.status, body: (text ? JSON.parse(text) : null) as Record<string, any> };
@@ -120,6 +126,7 @@ after(async () => {
   await db.execute(sql`DELETE FROM agent_employee_templates WHERE org_id = ${ws.orgId}`);
   await db.execute(sql`DELETE FROM oauth_audit_events WHERE org_id = ${ws.orgId}`);
   await db.execute(sql`DELETE FROM document_shares WHERE org_id = ${ws.orgId}`);
+  await db.execute(sql`DELETE FROM note_document_map WHERE org_id = ${ws.orgId}`);
   await db.execute(sql`DELETE FROM notes WHERE org_id = ${ws.orgId}`);
   await db.execute(sql`DELETE FROM agent_memory WHERE org_id = ${ws.orgId}`);
   const created = await rowsOf<{ id: string }>(sql`SELECT id FROM users WHERE email IS NULL AND kind = 'agent' AND agent_employee_id IN
@@ -454,7 +461,7 @@ test('management checks the live role, with the creator exception limited to set
   await ok(as(creator, 'POST', `${path}/save-as-template`, { slug: randomUUID(), name: 'Bluebird', description: 'Test' }));
 });
 
-test('takeover removes direct grants, every task seat and private notes on an individual account', async () => {
+test('takeover drops unshared grants and task seats and protects moved private notes without changing their old rows', async () => {
   const departing = await ws.person('Leaver');
   const agent = await ws.agent('Blue', departing);
   const hidden = await ws.commentedDocument(owner, [agent.userId]);
@@ -473,7 +480,16 @@ test('takeover removes direct grants, every task seat and private notes on an in
   await db.execute(sql`INSERT INTO task_assignees (id, task_id, user_id) VALUES (${randomUUID()}, ${assigned}, ${agent.userId})`);
   await db.execute(sql`INSERT INTO task_watchers (id, task_id, user_id) VALUES (${randomUUID()}, ${assigned}, ${agent.userId})`);
   const sharedTask = await ws.task(owner, { assigneeId: agent.userId, visibleTo: [maya] });
-  await db.execute(sql`INSERT INTO notes (id, org_id, user_id, title) VALUES (${randomUUID()}, ${ws.orgId}, ${agent.userId}, 'Private')`);
+  const noteId = randomUUID(), documentId = randomUUID();
+  await db.execute(sql`INSERT INTO notes (id, org_id, user_id, title, content, visibility)
+    VALUES (${noteId}, ${ws.orgId}, ${agent.userId}, 'Old title', 'Old text', 'private')`);
+  await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, content_json, created_by)
+    VALUES (${documentId}, ${ws.orgId}, ${personal.id}, 'Private document', '{"type":"doc","content":[{"type":"paragraph"}]}', ${agent.userId})`);
+  await db.execute(sql`INSERT INTO note_document_map (id, org_id, source_type, source_id, target_type, target_id)
+    VALUES (${randomUUID()}, ${ws.orgId}, 'note', ${noteId}, 'document', ${documentId})`);
+  const notePath = `/api/daily-notes/${noteId}`;
+  assert.equal((await ok(as(agent.userId, 'GET', notePath))).title, 'Private document');
+  assert.equal((await readNoteDocument(ws.orgId, agent.userId, noteId))?.id, documentId);
   await db.execute(sql`INSERT INTO agent_memory (id, org_id, user_id, scope, key, value) VALUES
     (${randomUUID()}, ${ws.orgId}, ${agent.userId}, 'user', 'test', 'Private')`);
   await ok(as(maya, 'DELETE', `/api/members/${departing}`, {}));
@@ -489,7 +505,12 @@ test('takeover removes direct grants, every task seat and private notes on an in
   assert.ok(await documentRoleFor(liveId, ws.orgId, shared.documentId));
   assert.deepEqual(await rowsOf(sql`SELECT id FROM tasks WHERE org_id = ${ws.orgId} AND id IN (${hiddenTask}, ${assigned}, ${sharedTask})
     AND ${visibleTaskSql(liveId)}`), [{ id: sharedTask }]);
-  assert.deepEqual(await one(sql`SELECT is_deleted, title FROM notes WHERE user_id = ${agent.userId}`), { is_deleted: true, title: 'Private' });
+  assert.deepEqual(await one(sql`SELECT is_deleted, title, content FROM notes WHERE org_id = ${ws.orgId} AND id = ${noteId}`),
+    { is_deleted: false, title: 'Old title', content: 'Old text' });
+  for (const reader of [agent.userId, liveId, maya]) {
+    assert.equal((await as(reader, 'GET', notePath)).status, 404);
+    assert.equal(await readNoteDocument(ws.orgId, reader, noteId), null);
+  }
   assert.deepEqual(await one(sql`SELECT scope, value FROM agent_memory WHERE user_id = ${agent.userId}`), { scope: 'archived', value: 'Private' });
 });
 
@@ -532,12 +553,25 @@ test('taking over one older clone leaves the other its rooms, tasks, files and p
   const sibling = await ws.agent('Cloud', owner);
   await db.execute(sql`UPDATE agent_employees SET user_id = ${agent.userId} WHERE id = ${sibling.id}`);
   await db.execute(sql`UPDATE agent_employees SET avatar_url = 'cloud.png', job_title = 'Helper' WHERE id = ${sibling.id}`);
+  const pages = [];
+  for (const employee of [agent, sibling]) {
+    for (const scope of ['user', 'space']) {
+      const id = randomUUID();
+      await db.execute(sql`INSERT INTO wiki_pages (id, org_id, user_id, agent_employee_id, scope, type, title, slug, content)
+        VALUES (${id}, ${ws.orgId}, ${agent.userId}, ${employee.id}, ${scope}, 'fact', 'Private', ${id}, 'Private')`);
+      pages.push({ id, employeeId: employee.id });
+    }
+  }
   const hidden = await ws.room('private', [owner, agent.userId]);
   const shared = await ws.room('private', [maya, agent.userId]);
   const doc = await ws.commentedDocument(owner, [agent.userId]);
   const personal = await ensurePersonalDrive(ws.orgId, agent.userId);
   await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
     VALUES (${randomUUID()}, ${ws.orgId}, ${personal.id}, 'user', ${maya}, 'full')`);
+  const linked = await ws.room('public', [agent.userId]), folder = randomUUID();
+  await db.execute(sql`INSERT INTO doc_folders (id, org_id, drive_id, name) VALUES (${folder}, ${ws.orgId}, ${personal.id}, 'Folder')`);
+  await db.execute(sql`INSERT INTO doc_folder_links (id, org_id, drive_id, folder_id, principal_type, principal_id, role)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${personal.id}, ${folder}, 'space', ${linked}, 'view')`);
   const task = await ws.task(owner, { visibleTo: [agent.userId] });
   await ok(as(maya, 'DELETE', `/api/members/${departing}`, {}));
   assert.ok(await documentRoleFor(agent.userId, ws.orgId, doc.documentId), 'the sibling also keeps access while waiting');
@@ -546,9 +580,13 @@ test('taking over one older clone leaves the other its rooms, tasks, files and p
   await ok(as(maya, 'POST', `${path}/resume`));
   const live = await ok(as(maya, 'GET', path));
   assert.notEqual(live.user_id, agent.userId);
-  const rooms = (id: string) => rowsOf(sql`SELECT space_id FROM space_members WHERE user_id = ${id} AND space_id IN (${hidden}, ${shared})`);
+  for (const page of pages) {
+    assert.deepEqual(await one(sql`SELECT is_deleted FROM wiki_pages WHERE org_id = ${ws.orgId} AND id = ${page.id}`),
+      { is_deleted: page.employeeId === agent.id });
+  }
+  const rooms = (id: string) => rowsOf(sql`SELECT space_id FROM space_members WHERE user_id = ${id} AND space_id IN (${hidden}, ${shared}, ${linked})`);
   assert.deepEqual(await rooms(live.user_id), [{ space_id: shared }]);
-  assert.equal((await rooms(agent.userId)).length, 2);
+  assert.equal((await rooms(agent.userId)).length, 3);
   assert.equal(await documentRoleFor(live.user_id, ws.orgId, doc.documentId), null);
   assert.ok(await documentRoleFor(agent.userId, ws.orgId, doc.documentId));
   assert.ok(await driveRoleFor(agent.userId, ws.orgId, personal.id));
@@ -560,7 +598,39 @@ test('taking over one older clone leaves the other its rooms, tasks, files and p
   assert.equal(await canOpen(agent.userId), true);
 });
 
-for (const role of ['member', 'admin', 'former guest', 'legacy member']) {
+for (const preset of ['private', 'team'] as const) {
+  test(`a former owner needs ordinary ${preset} access, including in the channel and People`, async () => {
+    const person = await ws.person('Former');
+    const agent = await ws.agent('Piper', person, { preset });
+    const path = `/api/agent-employees/${agent.id}`;
+    await ws.room('private', [person, agent.userId, maya]);
+    assert.equal((await ok(as(person, 'GET', path))).system_prompt, 'test');
+    const check = async (marked: boolean, listed: boolean) => {
+      const overrides = { owner_left: marked, access_policy: { preset, allowed_user_ids: listed ? [person] : [] } };
+      await db.execute(sql`UPDATE agent_employees SET heartbeat_overrides = ${JSON.stringify(overrides)}::jsonb WHERE id = ${agent.id}`);
+      const employee = { created_by: person, heartbeat_overrides: overrides };
+      if (marked) assert.equal(canUserInvokeAgent({
+        policy: readAgentAccessPolicy(employee), ownerUserId: person, actorUserId: person,
+      }), listed);
+      assert.equal(await canActorInvokeEmployee(ws.orgId, employee, person), listed);
+      assert.deepEqual(await one(sql`SELECT ${agentAccessAllowsSql({
+        orgId: sql`e.org_id`, ownerId: sql`e.created_by`, overrides: sql`e.heartbeat_overrides`,
+      }, sql`${person}::text`)} AS allowed FROM agent_employees e WHERE e.id = ${agent.id}`), { allowed: listed });
+      assert.equal((await ok(as(person, 'GET', path))).system_prompt, undefined);
+      const list = await ok(as(person, 'GET', '/api/agent-employees'));
+      assert.equal(list.find((row: Agent) => row.id === agent.id).system_prompt, undefined);
+      const people = await ok(as(maya, 'GET', '/api/members'));
+      assert.equal(people.find((row: { id: string }) => row.id === agent.userId).agent_ask_for_access, 'Ask an admin for access');
+      assert.match(await agentAccessNotice(ws.orgId, maya, [agent.userId]) ?? '', /Ask an admin for access/);
+    };
+    await check(true, false);
+    await check(true, true);
+    await db.execute(sql`UPDATE org_members SET role = 'guest' WHERE org_id = ${ws.orgId} AND user_id = ${person}`);
+    await check(false, false);
+  });
+}
+
+for (const role of ['member', 'admin', 'former guest', 'legacy member', 'missing membership']) {
   test(`return as ${role} still requires takeover, even after settings edits`, async () => {
     const person = await ws.person('Returning');
     const agent = await ws.agent('Robin', person);
@@ -569,7 +639,9 @@ for (const role of ['member', 'admin', 'former guest', 'legacy member']) {
       await ok(as(owner, 'PATCH', `/api/members/${person}`, { role: 'guest' }));
       await ok(as(owner, 'PATCH', `/api/members/${person}`, { role: 'member' }));
     } else {
-      if (role === 'legacy member') {
+      if (role === 'missing membership') {
+        await db.execute(sql`DELETE FROM org_members WHERE org_id = ${ws.orgId} AND user_id = ${person}`);
+      } else if (role === 'legacy member') {
         await db.execute(sql`UPDATE org_members SET is_active = false WHERE org_id = ${ws.orgId} AND user_id = ${person}`);
       } else await ok(as(owner, 'DELETE', `/api/members/${person}`, {}));
       await ok(as(owner, 'POST', '/api/members/invite', { email: `${person}@test.invalid`, role: role === 'admin' ? role : 'member' }));
@@ -677,6 +749,40 @@ test('a running agent without an owner can lose access and pause, but cannot gai
   assert.equal(await isActive(agent), false);
 });
 
+test('a takeover is required to reset limits, clone, widen a key or change installed instructions', async () => {
+  const person = await ws.person('Former'), agent = await ws.agent('Lark', person);
+  const path = `/api/agent-employees/${agent.id}`;
+  const room = await ws.room('private', [agent.userId, maya]);
+  const skill = randomUUID();
+  await db.execute(sql`INSERT INTO skills (id, org_id, name, slug, source, agent_config)
+    VALUES (${skill}, ${ws.orgId}, 'Guide', ${skill}, 'org', '{}')`);
+  await db.execute(sql`INSERT INTO agent_employee_skills (agent_employee_id, skill_id, installed_version)
+    VALUES (${agent.id}, ${skill}, '1.0.0')`);
+  const key = await ok(as(maya, 'POST', '/api/api-keys', { agent_employee_id: agent.id, name: 'Guide',
+    permissions: ['read:tasks', 'read:messages'], expires_at: '2090-01-01', rate_limit_per_minute: 10, rate_limit_per_day: 100 }));
+  const keyPath = `/api/api-keys/${key.id}`;
+  await db.execute(sql`UPDATE agent_employees SET space_ids = ARRAY[${room}]::text[], daily_action_count = max_daily_actions,
+    heartbeat_interval_min = 30, heartbeat_overrides = '{"owner_left":true}' WHERE id = ${agent.id}`);
+  for (const [method, url, body] of [
+    ['POST', path + '/action-budget/reset', {}], ['POST', path + '/clone', {}],
+    ['PUT', path, { space_ids: null }], ['PUT', path, { space_ids: [] }],
+    ['PUT', path, { heartbeat_interval_min: 10 }], ['PATCH', path, { heartbeat_cadence_minutes: 10 }],
+    ['PUT', keyPath, { permissions: ['write:tasks'] }], ['PUT', keyPath, { expires_at: null }],
+    ['PUT', keyPath, { rate_limit_per_day: 101 }], ['PUT', keyPath, { rate_limit_per_minute: 11 }],
+    ['PUT', keyPath, { expires_at: '2091-01-01' }],
+    ['PATCH', `/api/skills/${skill}`, { agent_config: { triggers: ['member.joined'] } }],
+  ] as const) {
+    const result = await as(url.startsWith('/api/skills/') ? person : maya, method, url, body);
+    assert.equal(result.status, 409, `${method} ${url}`);
+    assert.deepEqual(result.body, { error: 'Its owner has left. Take it over first.', code: 'OWNER_LEFT' });
+  }
+  await db.execute(sql`UPDATE agent_employees SET space_ids = NULL WHERE id = ${agent.id}`);
+  assert.equal((await as(maya, 'PUT', path, { space_ids: [room] })).body.code, 'OWNER_LEFT');
+  await ok(as(maya, 'PUT', keyPath, { rate_limit_per_minute: 5, rate_limit_per_day: 50, expires_at: '2089-01-01', permissions: ['read:tasks'] }));
+  await ok(as(maya, 'PUT', keyPath, { is_active: false }));
+  await ok(as(maya, 'PATCH', path, { heartbeat_cadence_minutes: 60 }));
+});
+
 test('takeover closes the whole queue, including webhooks and work in retained rooms, and tells the asker once', async () => {
   const person = await ws.person('Former');
   const agent = await ws.agent('Jay', person, { preset: 'workspace' });
@@ -774,7 +880,16 @@ for (const role of ['view', 'edit', 'full']) test(`a personal drive with ${role}
   const drive = await ensurePersonalDrive(ws.orgId, agent.userId);
   await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
     VALUES (${randomUUID()}, ${ws.orgId}, ${drive.id}, 'user', ${maya}, ${role})`);
+  const room = await ws.room('public', [agent.userId]), doc = randomUUID();
+  await db.execute(sql`INSERT INTO documents (id, org_id, drive_id, title, content_json, created_by)
+    VALUES (${doc}, ${ws.orgId}, ${drive.id}, 'Private', '{"type":"doc","content":[{"type":"paragraph"}]}', ${agent.userId})`);
+  await db.execute(sql`INSERT INTO document_shares (id, org_id, document_id, principal_type, principal_id, role) VALUES
+    (${randomUUID()}, ${ws.orgId}, ${doc}, 'user', ${agent.userId}, 'view'),
+    (${randomUUID()}, ${ws.orgId}, ${doc}, 'space', ${room}, 'view')`);
   const live = await takeOverAndResume(person, agent);
+  assert.equal(await documentRoleFor(live, ws.orgId, doc), role === 'full' ? 'full' : null);
+  assert.equal((await rowsOf(sql`SELECT space_id FROM space_members WHERE space_id = ${room} AND user_id = ${live}`)).length,
+    role === 'full' ? 1 : 0);
   assert.deepEqual(await one(sql`SELECT frozen_at IS NOT NULL AS frozen, owner_user_id FROM drives WHERE id = ${drive.id}`),
     { frozen: role !== 'full', owner_user_id: role === 'full' ? live : agent.userId });
   assert.equal(await driveRoleFor(live, ws.orgId, drive.id), role === 'full' ? 'full' : null);
@@ -871,7 +986,8 @@ test('a waiting connected app approval expires together with its run on takeover
     VALUES (${action}, ${ws.orgId}, ${owner}, ${agent.id}, 'app_run', ${run}, 'app_run_invoke', ${JSON.stringify({ run_id: run })}::jsonb, 'full', 'pending')`);
   try {
     await takeOverAndResume(person, agent);
-    assert.deepEqual(await one(sql`SELECT approval_status FROM agent_actions WHERE id = ${action}`), { approval_status: 'expired' });
+    assert.deepEqual(await one(sql`SELECT approval_status, error FROM agent_actions WHERE id = ${action}`),
+      { approval_status: 'expired', error: ASKER_LOST_ACCESS_REASON });
     assert.deepEqual(await one(sql`SELECT state FROM app_runs WHERE id = ${run}`), { state: 'expired' });
   } finally {
     await db.transaction(async tx => {
