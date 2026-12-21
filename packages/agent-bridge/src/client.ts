@@ -61,6 +61,17 @@ export interface AgentChannelEvent {
   runtime_session_key?: string | null;
   created_at?: string;
   updated_at?: string;
+  /** What was said before this event, as far as the agent may read it. Older servers leave it out. */
+  conversation?: AgentChannelConversation | null;
+}
+
+export interface AgentChannelConversation {
+  title?: string | null;
+  author?: string | null;
+  author_is_agent?: boolean;
+  /** Oldest first. */
+  earlier?: Array<{ author: string; from_you?: boolean; text: string; attachments?: string[] }>;
+  shortened?: boolean;
 }
 
 export interface ConnectResponse {
@@ -230,7 +241,7 @@ export function redactSecrets(text: string, extraSecret?: string): string {
     /\bBearer\s+(?!token\b|tokens\b|header\b|headers\b|auth\b|authentication\b)[^\s"'`<>]+/gi,
     'Bearer [REDACTED]',
   );
-  output = output.replace(/\bdeft_(?:ch|mcp|emp|ag|pat)_[A-Za-z0-9_-]+/g, '[REDACTED]');
+  output = output.replace(/\bdeft_(?:ch|mcp|emp|ag|pat|setup)_[A-Za-z0-9_-]+/g, '[REDACTED]');
   output = output.replace(/\bdeft_[0-9a-f]{32,}\b/gi, '[REDACTED]');
   return output;
 }

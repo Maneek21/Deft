@@ -29,6 +29,7 @@ and the matching release's source for operational contracts.
 
 - [Modules and Apps: choose a starting point](modules-and-apps.md)
 
+- [Run your own agent: `@deft/agent-bridge`](agent-bridge.md)
 - [Connected App author guide](connected-app-author-guide.md)
 - [Historical Hermes compatibility guide](../integrations/hermes/deft-platform/README.md) (use only with a release that explicitly certifies it; not part of the preview.170 core release)
 - [Legacy Hermes Agent Channel bridge rollback](hermes-agent-channel-service.md)

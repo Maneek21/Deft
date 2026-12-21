@@ -1,0 +1,41 @@
+/**
+ * What a person needs to run their own @claude or @codex: one setup code to paste and one command to start it.
+ * The command runs the agent bridge this workspace serves (apps/web/scripts/agent-bridge/build.mjs); the code is read
+ * by packages/agent-bridge/src/setup.ts. The code holds the agent's keys, so it is only ever copied, never shown in a
+ * command.
+ */
+export type OwnAgentKind = 'claude_code' | 'codex';
+
+export const OWN_AGENT_PROGRAM: Record<OwnAgentKind, string> = { claude_code: 'Claude Code', codex: 'Codex' };
+const FLAG: Record<OwnAgentKind, string> = { claude_code: 'claude-code', codex: 'codex' };
+
+/** The agents a person runs on their own computer with one command; every other runtime has its own setup. */
+export function ownAgentKind(runtimeKind: string | null | undefined): OwnAgentKind | null {
+  return runtimeKind === 'claude_code' || runtimeKind === 'codex' ? runtimeKind : null;
+}
+
+export type OwnAgent = { kind: OwnAgentKind; name: string; slug: string; mcpUrl: string; channelUrl: string };
+
+export function agentSetupCode(agent: OwnAgent, keys: { mcp: string; channel: string }): string {
+  const json = JSON.stringify({
+    name: agent.name,
+    agent: agent.slug,
+    kind: FLAG[agent.kind],
+    channel_url: agent.channelUrl,
+    channel_token: keys.channel,
+    mcp_url: agent.mcpUrl,
+    mcp_token: keys.mcp,
+  });
+  const base64 = btoa(String.fromCharCode(...new TextEncoder().encode(json)));
+  return `deft_setup_${base64.replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')}`;
+}
+
+/** The file this build serves, from next.config.ts; '' when it was not built. */
+export const AGENT_BRIDGE_FILE = process.env.NEXT_PUBLIC_AGENT_BRIDGE_FILE ?? '';
+
+/** `origin` is this workspace's own address. Names the agent, so a second one saved on that computer is never started by mistake. */
+export function agentStartCommand(agent: OwnAgent, origin: string, windows: boolean, file = AGENT_BRIDGE_FILE): string {
+  const workspace = agent.channelUrl.replace(/^https?:\/\//, '').replace(/\/api\/agent-channel\/v1$/, '');
+  // On Windows plain `npx` is a PowerShell script, which many computers refuse to run; `npx.cmd` always starts.
+  return `${windows ? 'npx.cmd' : 'npx'} -y ${origin}/downloads/${file} --${FLAG[agent.kind]} --agent ${agent.slug}@${workspace}`;
+}

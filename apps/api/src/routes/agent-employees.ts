@@ -1484,8 +1484,7 @@ export function buildRuntimeSetup(
 
   if (runtimeKind === 'claude_code' || runtimeKind === 'codex') {
     const isClaude = runtimeKind === 'claude_code';
-    const cliFlag = isClaude ? '--claude-code' : '--codex';
-    const cliName = isClaude ? 'Claude Code CLI' : 'Codex CLI';
+    const program = isClaude ? 'Claude Code' : 'Codex';
     const subscriptionNote = isClaude
       ? 'Keep Access set to Private (owner only) when running on a personal Claude Pro/Max subscription. Team-shared or SDK-hosted agents require commercial API keys.'
       : 'Keep Access set to Private (owner only) when running on a personal ChatGPT Plus/Pro subscription (OpenAI Sign in with ChatGPT owner-only terms).';
@@ -1503,32 +1502,23 @@ export function buildRuntimeSetup(
       tool_name_style: 'bare',
       tool_call_names: [...CERTIFICATION_REQUIRED_TOOLS],
       setup_steps: [
-        `Build the bridge from the Deft repo with \`pnpm --filter @deft/agent-bridge build\`, then run \`node packages/agent-bridge/dist/cli.js --probe\` (or \`${cliFlag}\`) with Node 20+.`,
-        `Export DEFT_CHANNEL_URL="${channelEndpoint}", DEFT_CHANNEL_TOKEN, DEFT_MCP_URL="${endpoint}", and DEFT_MCP_TOKEN for this agent (on Windows PowerShell, set $env:DEFT_CHANNEL_URL="..." etc. before running deft-agent-bridge).`,
-        'Verify channel auth and challenge delivery first with `deft-agent-bridge --probe`.',
-        `Start the personal owner-only listener with \`deft-agent-bridge ${cliFlag}\` while your local ${cliName} is signed in.`,
+        `Use a computer where ${program} is signed in. It needs Node.js 20 or newer.`,
+        'Copy the setup code and the start command from this agent\'s Developer page in Deft.',
+        'Run the command in a terminal there and paste the code when it asks. Next time, the same command starts without asking.',
+        `Leave that window open: ${employee.name} answers while it runs.`,
         subscriptionNote,
       ],
-      commands: [
-        {
-          label: 'Verify channel delivery (--probe)',
-          command: `DEFT_CHANNEL_URL="${channelEndpoint}" DEFT_CHANNEL_TOKEN="<channel-token>" deft-agent-bridge --probe`,
-          description: 'Confirms Agent Channel v2 credentials and nonce delivery without invoking the CLI.',
-        },
-        {
-          label: `Start personal ${cliName} listener (${cliFlag})`,
-          command: `DEFT_CHANNEL_URL="${channelEndpoint}" DEFT_CHANNEL_TOKEN="<channel-token>" DEFT_MCP_URL="${endpoint}" DEFT_MCP_TOKEN="<mcp-token>" deft-agent-bridge ${cliFlag}`,
-          description: `Polls Deft for your own @${employee.slug} mentions and replies via your local ${cliName} (owner-only guard enabled by default).`,
-        },
-      ],
+      // The start command names a file the web app serves, so the Developer page writes it (lib/agent-bridge-setup.ts).
+      commands: [],
       config_snippet: null,
       bridge_script: null,
       certification_prompt: certificationPrompt,
       troubleshooting: [
-        `The personal ${cliName} runner executes prompts over stdin and never passes tokens in command-line arguments.`,
-        `Personal CLI mode fails closed on non-owner triggers. ${subscriptionNote}`,
-        '--probe and personal CLI mode answer certification challenge nonces directly without calling MCP tools. Full MCP tool certification requires setting DEFT_MCP_URL and DEFT_MCP_TOKEN and running the certification prompt from the Developer tab.',
-        `If your local ${cliName} is not signed in or exits non-zero, check auth directly in your terminal before restarting the listener.`,
+        'If Deft no longer accepts the setup code, make a new one on the Developer page, run the command again, and paste it. A new code stops the old one at once.',
+        `If ${employee.name} says ${program} is not signed in, open ${program} on that computer and sign in again.`,
+        `To remove ${employee.name} and its keys from a computer, run the same command there with --forget ${employee.slug} in place of the options after the address.`,
+        `${employee.name} answers only its owner. ${subscriptionNote}`,
+        'While it runs, it answers the certification challenge by itself, which proves delivery. To prove the tools too, run the certification prompt.',
         'Use memory_recall for Deft wiki context; wiki_search exists only for compatibility with older/native wording.',
       ],
     };

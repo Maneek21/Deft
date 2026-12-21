@@ -1910,7 +1910,7 @@ test('createPersonalCliHandler (claude-code): passes prompt via stdin, keeps sec
   assert.ok(rec.args.includes('--print'));
   assert.ok(rec.args.includes('--no-session-persistence'));
   assert.ok(rec.args.includes('--model') && rec.args.includes('sonnet'));
-  assert.equal(rec.args[rec.args.indexOf('--permission-mode') + 1], 'default');
+  assert.equal(rec.args.includes('--permission-mode'), false);
   assert.ok(rec.args.includes('--strict-mcp-config'));
   assert.equal(rec.args.join(' ').includes(mcpSecret), false, 'MCP token must never appear in argv');
   assert.equal(rec.args.join(' ').includes('injection'), false, 'Untrusted message must never appear in argv');
@@ -2043,8 +2043,11 @@ test('createPersonalCliHandler handles non-zero exit, timeout, and rejects unsaf
     /Invalid DEFT_CODEX_SANDBOX/,
   );
 
+  const notices: string[] = [];
+  const onNotice = (line: string) => { notices.push(line); };
   const failing = createFakeSpawn({ exitCode: 1, stderr: `auth failed ${EXPECTED_TOKEN}` });
   const failHandler = createPersonalCliHandler({
+    onNotice,
     kind: 'claude-code',
     ownerUserId: 'owner-1',
     channelToken: EXPECTED_TOKEN,
@@ -2055,12 +2058,14 @@ test('createPersonalCliHandler handles non-zero exit, timeout, and rejects unsaf
     { id: 'ev-fail', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'hi' }, status: 'delivered' },
     { signal: new AbortController().signal, runtimeRequestKey: 'rf', reportProgress: async () => {} },
   );
-  assert.equal(failRes?.skipReply, true);
+  assert.equal(failRes?.replyContent, 'I could not finish this: Claude Code stopped with an error. Mention me again to retry.');
   assert.equal(failRes?.outcome, 'failed');
-  assert.equal(failRes?.detail?.includes(EXPECTED_TOKEN), false);
+  assert.match(notices[0] ?? '', /auth failed/);
+  assert.equal(notices[0]?.includes(EXPECTED_TOKEN), false);
 
   const hanging = createFakeSpawn({ hangMs: 10_000 });
   const timeoutHandler = createPersonalCliHandler({
+    onNotice,
     kind: 'claude-code',
     ownerUserId: 'owner-1',
     timeoutMs: 1_000,
@@ -2071,9 +2076,9 @@ test('createPersonalCliHandler handles non-zero exit, timeout, and rejects unsaf
     { id: 'ev-to', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'hi' }, status: 'delivered' },
     { signal: new AbortController().signal, runtimeRequestKey: 'rt', reportProgress: async () => {} },
   );
-  assert.equal(timeoutRes?.skipReply, true);
+  assert.equal(timeoutRes?.replyContent, 'I could not finish this: it took longer than 1 second. Mention me again to retry.');
   assert.equal(timeoutRes?.outcome, 'failed');
-  assert.match(timeoutRes?.detail ?? '', /timed out/);
+  assert.match(notices[1] ?? '', /timed out/);
 });
 
 test('runCli --claude-code connects, warns when agent is not Private, posts reply, and redacts secrets', async () => {
@@ -2257,7 +2262,9 @@ test('createPersonalCliHandler skips targetless events, starts npm and pnpm .cmd
     writeFileSync(missingTargetShim, '@ECHO off\r\n"%_prog%"  "%dp0%\\node_modules\\gone.js" %*\r\n', 'utf8');
     for (const executable of [genericShim, missingTargetShim]) {
       const refusedFake = createFakeSpawn({ stdout: 'must not run' });
+      const notices: string[] = [];
       const refused = await createPersonalCliHandler({
+        onNotice: (line) => notices.push(line),
         kind: 'codex',
         ownerUserId: 'owner-1',
         executable,
@@ -2268,9 +2275,9 @@ test('createPersonalCliHandler skips targetless events, starts npm and pnpm .cmd
         { id: 'ev-refused', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'ping' }, status: 'delivered' },
         { signal: new AbortController().signal, runtimeRequestKey: 'rt-refused', reportProgress: async () => {} },
       );
-      assert.equal(refused?.skipReply, true);
+      assert.equal(refused?.replyContent, 'I could not finish this: Codex could not run on the computer I run on. Mention me again to retry.');
       assert.equal(refused?.outcome, 'failed');
-      assert.match(refused?.detail ?? '', /without a command shell.*DEFT_CODEX_BIN/);
+      assert.match(notices[0] ?? '', /without a command shell.*DEFT_CODEX_BIN/);
       assert.equal(refusedFake.records.length, 0);
     }
 
@@ -2299,19 +2306,20 @@ test('createPersonalCliHandler redacts real deft_<64 hex> tokens before truncati
     { id: 'ev-hex-tok', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'hi' }, status: 'delivered' },
     { signal: new AbortController().signal, runtimeRequestKey: 'rt-hex', reportProgress: async () => {} },
   );
-  assert.equal(res?.skipReply, true);
   assert.equal(res?.outcome, 'failed');
-  assert.equal(res?.detail?.includes('deft_a1b2'), false, 'No prefix of hex employee token may leak across truncation boundary');
-  assert.match(res?.detail ?? '', /\[REDACTED\]/);
   assert.equal(notices.length, 1);
-  assert.equal(notices[0], res?.detail);
+  assert.equal(notices[0]?.includes('deft_a1b2'), false, 'No prefix of hex employee token may leak across truncation boundary');
+  assert.match(notices[0] ?? '', /\[REDACTED\]/);
+  assert.doesNotMatch(JSON.stringify(res), /xxx|deft_|REDACTED/, 'Nothing the program printed reaches Deft');
 });
 
 test('createPersonalCliHandler surfaces sync spawn errors without TDZ ReferenceError and resolves .exe npm shims', async () => {
   const throwingSpawn: SpawnLike = () => {
     throw new Error('spawn UNKNOWN');
   };
+  const notices: string[] = [];
   const errHandler = createPersonalCliHandler({
+    onNotice: (line) => notices.push(line),
     kind: 'claude-code',
     ownerUserId: 'owner-1',
     platform: 'win32',
@@ -2321,10 +2329,10 @@ test('createPersonalCliHandler surfaces sync spawn errors without TDZ ReferenceE
     { id: 'ev-sync-throw', kind: 'message.created', space_id: 'space-eng', actor_user_id: 'owner-1', payload: { content: 'hi' }, status: 'delivered' },
     { signal: new AbortController().signal, runtimeRequestKey: 'rt-sync', reportProgress: async () => {} },
   );
-  assert.equal(errRes?.skipReply, true);
+  assert.match(errRes?.replyContent ?? '', /Claude Code did not start on the computer I run on/);
   assert.equal(errRes?.outcome, 'failed');
-  assert.match(errRes?.detail ?? '', /Failed to start Claude Code CLI: spawn UNKNOWN/);
-  assert.doesNotMatch(errRes?.detail ?? '', /Cannot access 'timer'/);
+  assert.match(notices[0] ?? '', /Failed to start Claude Code CLI: spawn UNKNOWN/);
+  assert.doesNotMatch(notices[0] ?? '', /Cannot access 'timer'/);
 
   const tempRoot = mkdtempSync(path.join(tmpdir(), 'deft-exe-shim-'));
   try {
@@ -2398,7 +2406,7 @@ test('createPersonalCliHandler triggers process-tree kill without racing child.k
     { signal: new AbortController().signal, runtimeRequestKey: 'rt-stub-to', reportProgress: async () => {} },
   );
   assert.equal(timeoutRes?.outcome, 'failed');
-  assert.match(timeoutRes?.detail ?? '', /timed out/);
+  assert.match(timeoutRes?.replyContent ?? '', /it took longer than 1 second\./);
   assert.ok(Date.now() - startTimeout < 2_500, 'Must settle within closeGraceMs instead of hanging');
   assert.ok(killedPids.some((k) => k.pid === 424242 && k.platform === 'win32'));
   assert.equal(killedPids[0]?.immediateKillCallsAtTreeKill, 0, 'child.kill must NOT run before win32 tree kill');
@@ -2488,7 +2496,7 @@ test('a real CLI timeout also ends the processes that CLI started', async () => 
       { signal: new AbortController().signal, runtimeRequestKey: 'rt-real-tree', reportProgress: async () => {} },
     );
     assert.equal(res?.outcome, 'failed');
-    assert.match(res?.detail ?? '', /timed out/);
+    assert.match(res?.replyContent ?? '', /it took longer than 3 seconds\./);
     assert.equal(existsSync(pidFile), true, 'Expected the grandchild to have started');
     grandchildPid = Number.parseInt(readFileSync(pidFile, 'utf8'), 10);
     assert.ok(grandchildPid > 0);

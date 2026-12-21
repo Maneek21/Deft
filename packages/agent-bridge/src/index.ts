@@ -51,8 +51,10 @@ export {
   DEFAULT_CLAUDE_ALLOWED_TOOLS,
   DEFAULT_CLI_TIMEOUT_MS,
   DEFAULT_CLOSE_GRACE_MS,
+  MAX_CLI_EARLIER_CHARS,
   MAX_CLI_PROMPT_CHARS,
   MAX_CLI_REPLY_CHARS,
+  OWNER_ONLY_REPLY,
   buildCliEventPrompt,
   createPersonalCliHandler,
   resolveCliExecutable,
@@ -65,5 +67,18 @@ export {
   type PersonalCliRunnerOptions,
   type SpawnLike,
 } from './runners.js';
+
+export {
+  SETUP_CODE_PREFIX,
+  SetupError,
+  agentAddress,
+  askHidden,
+  forgetAgent,
+  listSavedAgents,
+  matchSavedAgents,
+  readSetupCode,
+  saveAgent,
+  type SavedAgent,
+} from './setup.js';
 
 export { runCli, type CliIo } from './cli.js';

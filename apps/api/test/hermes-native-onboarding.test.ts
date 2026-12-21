@@ -93,3 +93,15 @@ test('operator bundle setup preserves the URL without claiming certification', (
     else process.env.DEFT_HERMES_BUNDLE_URL = previous;
   }
 });
+
+test('@claude and @codex are set up with a code and one command: nobody is told to build anything or to export variables', () => {
+  for (const runtime_kind of ['claude_code', 'codex']) {
+    const setup = buildRuntimeSetup({ name: 'Claude', slug: 'claude', runtime_kind }, null);
+    const words = [...setup.setup_steps, ...setup.troubleshooting].join('\n');
+    assert.doesNotMatch(words, /DEFT_|pnpm|packages\/|Deft repo|deft-agent-bridge/);
+    assert.match(words, /Node\.js 20 or newer/);
+    assert.match(words, /setup code/);
+    assert.match(words, /--forget claude/);
+    assert.deepEqual(setup.commands, [], 'the Developer page writes the command, for the file the web app serves');
+  }
+});

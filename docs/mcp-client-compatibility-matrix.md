@@ -14,7 +14,7 @@
 Deft separates personal pull access, connected external agents, and built-in workspace AI into three explicit primitives:
 
 1. **Personal MCP pull apps (`/api/mcp/v1`):** Your own AI apps (Claude Desktop, Claude Code, ChatGPT, Cursor / Grok Build, T3 Code, or custom Streamable HTTP clients) connect using your own AI plan and act strictly as you — zero workspace API keys required. Quick setup defaults to the compact `?profile=core` URL while `?profile=work` and `?profile=full` remain available in **Connection diagnostics & advanced URLs**.
-2. **Connected Agent seats (`@deft/agent-bridge` + `deft.agent_channel.v2`):** External agents running on your own runtime (such as personal Claude Code and OpenAI CLI listeners via `@deft/agent-bridge`, or custom team runtimes) connect via `@deft/agent-bridge` and employee MCP credentials so they genuinely reply in Deft channels and tasks as themselves. New connected agents default to **Private** sharing (and personal CLI runners enforce owner-only triggers locally) while staying governed by employee trust, sharing scope, and approval policies.
+2. **Connected Agent seats (`@deft/agent-bridge` + `deft.agent_channel.v2`):** External agents running on your own runtime (such as personal Claude Code and OpenAI CLI listeners, started with the one command their workspace shows, or custom team runtimes) connect via `@deft/agent-bridge` and employee MCP credentials so they genuinely reply in Deft channels and tasks as themselves. New connected agents default to **Private** sharing (and personal CLI runners enforce owner-only triggers locally) while staying governed by employee trust, sharing scope, and approval policies.
 3. **Workspace AI (`@defty`):** Deft's built-in workspace assistant powered by optional workspace-configured LLM providers. Core workspace flows, personal MCP connections, and connected external agents all work without configuring workspace LLM keys.
 
 ## 1. Personal MCP Client Routes (`/api/mcp/v1`)
@@ -55,7 +55,7 @@ Before moving any client route above from `Pending live HTTPS test` to `Verified
 
 | Integration Surface | Protocol / Endpoint | Version / Compatibility | Server Contract & Automated Tests | Live External Runtime Qualification |
 | --- | --- | --- | --- | --- |
-| **`@deft/agent-bridge`** (provider-neutral client, worker, and personal CLI runners: `--probe`, `--echo`, `--claude-code`, and OpenAI CLI mode) | `deft.agent_channel.v2` over HTTPS | `v0.3.0-preview.171` (`@deft/agent-bridge` `0.1.0`) | `Verified (automated)` | `Pending live HTTPS test` |
+| **[`@deft/agent-bridge`](agent-bridge.md)**, served by each workspace at `/downloads/` (provider-neutral client, worker, and personal CLI runners: `--probe`, `--echo`, `--claude-code`, and OpenAI CLI mode) | `deft.agent_channel.v2` over HTTPS | `v0.3.0-preview.171` (`@deft/agent-bridge` `0.1.0`) | `Verified (automated)` | `Pending live HTTPS test` |
 | **Hermes Integration** (`integrations/hermes`) | `deft.agent_channel.v2` + `/api/mcp/hermes/v1` | `deft_release: 0.3.0-preview.171`, `deft_release_compatibility: =0.3.0-preview.171` | `Verified (automated)` | `Pending live HTTPS test` |
 
 Shared Agent Channel v2 capabilities maintained in `v0.3.0-preview.171`:

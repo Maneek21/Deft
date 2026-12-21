@@ -12,6 +12,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from '../lib/db.js';
+import { logId } from '../lib/log-metadata.js';
 import { employeeNotPostingOnlyCondition } from '../lib/agent-posting-only.js';
 import {
   agentActions,
@@ -63,6 +64,7 @@ import { threadRootId } from '../lib/thread-root.js';
 import { getActiveAgentToolPolicy, isAgentToolDisabled } from '../lib/agent-tool-policy.js';
 import { chargeEmployeeChatPostOncePerAttempt, checkEmployeeChatPost } from '../lib/employee-chat-post-guard.js';
 import { currentAgentChannelEventAuthoritySql, currentEmployeeMessageAuthoritySql } from '../lib/agent-channel-authority.js';
+import { loadAgentEventConversation } from '../lib/agent-channel-conversation.js';
 import { buildAgentChannelLifecyclePatch } from '../lib/agent-channel-lifecycle.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 
@@ -665,13 +667,23 @@ agentChannelRoutes.get('/events', async (c) => {
     });
   }
 
+  const delivered = [];
+  for (const event of events) {
+    // The claim is already made: an event without its conversation beats none.
+    const conversation = await loadAgentEventConversation(event, principal).catch(() => {
+      console.error(`[agent-channel] failed to load the conversation of event ${logId(event.id)}`);
+      return null;
+    });
+    delivered.push({ ...event, conversation });
+  }
+
   return c.json({
     ok: true,
     protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
     capabilities: [...AGENT_CHANNEL_CAPABILITIES],
     adapter_mode: compatibility.adapterMode,
     cursor: lastEventId,
-    events,
+    events: delivered,
   });
 });
 
