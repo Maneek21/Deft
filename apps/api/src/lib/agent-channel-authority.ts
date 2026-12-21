@@ -1,5 +1,6 @@
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { actionRequesterIdSql } from './agent-action-requester.js';
+import { PERSONAL_PROGRAM_CAPABILITY } from './agent-personal-program.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { postingOnlyColumnSql, postingOnlySpaceRuleSql } from './agent-posting-only.js';
 import { visibleDocumentIdSql } from './document-access-sql.js';
@@ -228,6 +229,10 @@ function askerKeepsAccessSql(event: AskedEvent, proposed?: ProposedAccess): SQL 
       where asker_membership.org_id = ${event.orgId} and asker_membership.user_id = ${event.actorId} and asker_membership.is_active = true)
     and exists (select 1 from agent_employees asked_agent
       where asked_agent.id = ${event.employeeId} and asked_agent.org_id = ${event.orgId}
+        and (asked_agent.created_by = ${event.actorId} or not exists (
+          select 1 from agent_channel_connections connection
+          where connection.org_id = asked_agent.org_id and connection.agent_employee_id = asked_agent.id
+            and connection.metadata -> 'runtime_capabilities' @> ${JSON.stringify([PERSONAL_PROGRAM_CAPABILITY])}::jsonb))
         and ${agentAccessAllowsSql({
           orgId: sql`asked_agent.org_id`,
           ownerId: sql`asked_agent.created_by`,

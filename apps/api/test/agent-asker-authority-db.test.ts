@@ -97,6 +97,20 @@ test('the access policy gives one answer in SQL and in TypeScript', async () => 
   assert.equal(answers.size, 2, 'the cases cover both answers');
 });
 
+test('queued requests from other people stop when a personal program takes over a shared agent', async () => {
+  const agent = await ws.agent('Wren', maya, { preset: 'workspace' });
+  const spaceId = await ws.room('private', [maya, sam, agent.userId]);
+  const ask = async (userId: string) => queue(agent.id, 'message.created', { kind: 'message', id: await ws.say(spaceId, userId), spaceId }, userId);
+  const other = await ask(sam);
+  const own = await ask(maya);
+  assert.equal(await mayAsk(other), true);
+  await ws.run(sql`INSERT INTO agent_channel_connections (id, org_id, agent_employee_id, runtime_kind, protocol_version, status, last_seen_at, metadata)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${agent.id}, 'claude_code', '2', 'connected', now(),
+      '{"worker_id":"w","runtime_capabilities":["personal_program_v1"]}'::jsonb)`);
+  assert.equal(await mayAsk(own), true);
+  assert.equal(await mayAsk(other), false);
+});
+
 test('each kind of request stops when the person who asked loses access to the agent, the workspace or the source', async () => {
   const robin = await ws.agent('Robin', maya, { preset: 'private', allowed_user_ids: [sam] });
   const room = await ws.room('private', [maya, sam, robin.userId]);
