@@ -20,9 +20,7 @@ import { endDriveAccessOnDepartureInTx } from './drives.js';
 import { lockMembership, recordMembershipChange, recordPrivilege } from './membership-guard.js';
 import { visibleTaskSql } from './task-visibility.js';
 import { closeStoppedAgentWorkInTx, lockAffectedAgentsInTx, STOPPED_WORK_DETAIL, type StoppedAgentWork } from './agent-stopped-work.js';
-import { postgresAppRunApprovalResolver } from './app-run-approval-adapter.js';
-import { getAppRunRuntime } from './app-run-runtime.js';
-import { APP_RUNS_ENABLED } from './env.js';
+import { getAppRunApprovalResolver } from './app-run-runtime.js';
 import { db } from './db.js';
 import { agentOwnerLeftSql, ownerOnlyAgentUsers, manageAgent, refuseAgentManagement, type AgentManagementResult, type AgentManagementTx, type ManagementActor } from './agent-management.js';
 import { logAuditEvent } from './audit.js';
@@ -352,7 +350,7 @@ export type TakeOverResult = { taken: false } | { taken: true; name: string; roo
  */
 export async function takeOverAgent(actor: ManagementActor, employeeId: string): Promise<AgentManagementResult<TakeOverResult>> {
   // Cold runtime setup uses the pool. Finish it before taking a transaction connection.
-  const approvalResolver = APP_RUNS_ENABLED ? (await getAppRunRuntime()).approvalResolver : postgresAppRunApprovalResolver;
+  const approvalResolver = await getAppRunApprovalResolver();
   return manageAgent({ ...actor, retireAccount: true }, employeeId, async (tx, managed): Promise<TakeOverResult> => {
     const [agent] = await tx.select()
       .from(agentEmployees)
