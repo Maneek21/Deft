@@ -458,7 +458,7 @@ export async function runAgentQuery(params: {
   // place. Defty says so instead (sharedProjectRefusal).
   const namedProjects = heldAudience && !noTools ? await projectsNamedIn(heldAudience, content) : [];
   const heldProjects = namedProjects.filter((project) => !project.shown);
-  const projectRefusal = heldProjects.length > 0 ? sharedProjectRefusal(heldProjects.map((project) => project.asked)) : null;
+  const projectRefusal = heldProjects.length > 0 ? sharedProjectRefusal() : null;
   /** The lookups are refused too, unless the question also names a project they can answer about. */
   const refusesProjectLookups = projectRefusal !== null && heldProjects.length === namedProjects.length;
 
@@ -1279,7 +1279,7 @@ export async function runAgentQuery(params: {
     && !executedActions.some((action) => !action.readOnly && action.success)
     && !executedActions.some(genuineReadFailure)) {
     sharedRefusalReply = true;
-    // The project's own words say what the general ones do, and more.
+    // One invitation to ask privately is enough.
     if (refusesProjectLookups && projectRefusal && sharedRefusalTexts.has(projectRefusal)) sharedRefusalTexts.delete(SHARED_CONVERSATION_REFUSAL);
     finalText = [...sharedRefusalTexts].join('\n\n');
     allCitations = [];
@@ -1289,7 +1289,7 @@ export async function runAgentQuery(params: {
   // An answer from something else (this room's messages, another project it
   // also asked about) still says what it could not look up here.
   if (projectRefusal && finalText && finalText !== 'NO_REPLY' && !providerFailed && !sharedRefusalReply && pendingActions.length === 0
-    && !/direct message/i.test(finalText)
+    && !finalText.includes(projectRefusal)
     && executedActions.some((action) => PROJECT_LOOKUPS.has(String(action.action)))) {
     finalText = `${finalText}\n\n${projectRefusal}`;
   }
