@@ -297,6 +297,7 @@ test('API access page: a key bound to a deleted agent that was an admin is the o
 // (apps/api/test/heartbeat-loop-detector-db.test.ts); this is what its managers see, and how they clear it.
 test('a stopped agent: the list says Needs attention and why, and Restart on its usage page clears it', async () => {
   const REASON = 'it created the same task 5 times in a row';
+  const STOPPED_NOTICE = `Stopped: ${REASON}. It can read but not change anything until an owner or admin restarts it.`;
   const fleet = await bundle('src/app/(app)/settings/agent-employees/page.tsx');
   const heartbeats = await bundle('src/app/(app)/settings/agent-employees/[id]/heartbeats/page.tsx');
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
@@ -326,7 +327,7 @@ test('a stopped agent: the list says Needs attention and why, and Restart on its
       current = { ...current, unhealthy: false, unhealthy_reason: null };
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify(current) });
     });
-    const notice = tab.getByText(`Stopped: ${REASON}. It can read but not change anything until an owner or admin restarts it.`, { exact: true });
+    const notice = tab.getByText(STOPPED_NOTICE, { exact: true });
     await notice.waitFor();
     const check = tab.getByRole('button', { name: /Agent stopped/ });
     await check.click();
@@ -342,14 +343,14 @@ test('a stopped agent: the list says Needs attention and why, and Restart on its
     // An agent that is or was an admin: the reason is shown, and clearing it is the owner's.
     current = stopped(true);
     const locked = await mount(browser, heartbeats, 'admin', { id: 'repeater' }, api);
-    await locked.getByText(`Stopped: ${REASON}. It can read but not change anything until an owner or admin restarts it.`, { exact: true }).waitFor();
+    await locked.getByText(STOPPED_NOTICE, { exact: true }).waitFor();
     await locked.getByText('Owner only').waitFor();
     assert.equal(await locked.getByRole('button', { name: 'Restart' }).count(), 0, 'an admin who is not the owner cannot clear it');
     await locked.close();
 
     current = { ...stopped(false), daily_action_count: 1, management: management('member', false) };
     const member = await mount(browser, heartbeats, 'member', { id: 'repeater' }, api);
-    await member.getByText(`This agent stopped. ${REASON}`, { exact: true }).waitFor();
+    await member.getByText(STOPPED_NOTICE, { exact: true }).waitFor();
     assert.equal(await member.getByRole('button', { name: /Restart|Reset action count/ }).count(), 0);
     await member.close();
     const denied = await mount(browser, heartbeats, 'member', { id: 'repeater' }, p =>
