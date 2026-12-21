@@ -39,13 +39,16 @@ function typedMessage(text: string, html?: string) {
   if (html) {
     const body = document.createElement('template');
     body.innerHTML = html;
-    for (const part of body.content.querySelectorAll('pre, code, blockquote, a, [data-mention-uuid], [data-deft-ref-kind]')) {
+    for (const part of body.content.querySelectorAll('pre, code, blockquote, q, a, [data-mention-uuid], [data-deft-ref-kind]')) {
       part.replaceWith(' ');
     }
     text = htmlToText(body.innerHTML, { blockSeparator: '\n' });
   }
-  // Pasted Markdown can still be literal text in the composer.
-  return /`|^\s*>|\]\(/m.test(text) ? '' : text;
+  // Pasted Markdown can still be literal text. Keep the request around each example.
+  return text
+    .replace(/^[ \t]*>[^\n]*/gm, ' ')
+    .replace(/(```|~~~)[\s\S]*?(?:\1|$)|``[^\n]*?``|`[^`\n]*`/g, ' ')
+    .replace(/\[[^[\]\n]*\]\([^[)\n]*\)/g, ' ');
 }
 
 function couldBePerson(handle: string, members: readonly MentionIdentity[]) {
