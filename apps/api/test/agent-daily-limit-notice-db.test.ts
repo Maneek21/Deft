@@ -484,3 +484,21 @@ test('manual pickup also holds a stopped question, including a repeat fetch of i
   await setAgent({ unhealthy: true });
   assert.equal((await fetch()).ok, false);
 });
+
+test('a manually answered question no longer counts as pending on program status pages', async () => {
+  const { agentProgramStatuses } = await import('../src/lib/agent-program-status.js');
+  const { recordManualAnswer } = await import('../src/lib/agent-delivery-line.js');
+  const [employee] = await db.select().from(agentEmployees).where(eq(agentEmployees.id, employeeId));
+  const pending = async () => (await agentProgramStatuses(org, owner, [
+    { employee: { ...employee!, runtime_kind: 'claude_code' } },
+  ])).get(employeeId)?.pending;
+  const question = await say('@robin which name?');
+  await mention(question);
+  assert.equal(await pending(), 1);
+  const [answer] = await db.insert(messages).values({
+    org_id: org, user_id: agent, space_id: room, parent_id: question, content: 'Mango',
+  }).returning({ id: messages.id });
+  await recordManualAnswer({ org_id: org, employee_id: employeeId }, answer!.id);
+  assert.deepEqual(await taken(), []);
+  assert.equal(await pending(), 0);
+});

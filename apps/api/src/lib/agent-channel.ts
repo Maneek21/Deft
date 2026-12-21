@@ -11,7 +11,7 @@ import {
   currentTaskAssignmentEventSql,
   readTaskAssignmentRevisionId,
 } from './task-assignment-revision.js';
-import { canTakeWorkSql, remainingWorkSlots } from './agent-daily-limit.js';
+import { canTakeWorkSql, remainingWorkSlots, unansweredWorkSql } from './agent-daily-limit.js';
 import { acceptedAutonomousEventSql } from './agent-work-lease.js';
 import {
   agentChannelConnections,
@@ -671,7 +671,8 @@ export async function updateAgentChannelCursor(params: {
 /** A waiting event must be available to the worker under the same rules as a claim. */
 export function claimableChannelEventSql(): SQL {
   return sql`(
-    ${agentMayActOnEventSql(sql`agent_channel_events.id`)}
+    ${unansweredWorkSql(sql`agent_channel_events`)}
+    AND ${agentMayActOnEventSql(sql`agent_channel_events.id`)}
     AND EXISTS (
       SELECT 1
       FROM agent_employees AS scoped_employee
