@@ -178,8 +178,19 @@ test('personal and employee catalogs retain their wire order and report only lis
       return text;
     }
     const list = await rpc('tools/list');
-    const names = JSON.parse(list).result.tools.map((tool: { name: string }) => tool.name);
+    const listed: {
+      name: string;
+      inputSchema: { properties: Record<string, { type?: string }>; required?: string[] };
+    }[] = JSON.parse(list).result.tools;
+    const names = listed.map(tool => tool.name);
     assert.deepEqual(names, [...names].sort());
+    // Employees may answer an active request without an explicit work item.
+    // A personal edit never takes an employee's work item.
+    for (const { name: tool, inputSchema } of listed) {
+      if (tool !== 'document_edit' && tool !== 'sheet_write_cells') continue;
+      assert.equal(Object.hasOwn(inputSchema.properties, 'work_item_id'), name === 'employee', name + ' ' + tool);
+      assert.ok(!inputSchema.required?.includes('work_item_id'), name + ' ' + tool);
+    }
     assert.equal(names.includes('app_private_resource_read'), name === 'private');
     for (const tool of ['drive_upload_prepare', 'drive_upload_finalize']) {
       assert.equal(names.includes(tool), name !== 'employee' && scopes.some(scope => scope === 'write:workspace'), name + ' ' + tool);
@@ -218,9 +229,9 @@ test('personal and employee catalogs retain their wire order and report only lis
     admin: [99, 81779, '9be750cd9ef72ca8cd26a76c5e172058a26f53cc7ea2448e9ba62a8882685361', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3890, '30d780fa9a89615ec5543b2a112e451393637e183615be135564df891468ca20'],
     guest: [51, 28377, '48a53f9219f0ea3b00800d525de398a53ab026b3867b1b7e1a263cacd56cdb04', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 4004, '19028d4f261266e638bd940d405a61884b7b7783f362bde5882fd14980397ea1'],
     tasks: [16, 12904, '228f103874b56afc46cc4503f548f390c5f1d118e82f1dce00f94f06e6ab164d', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019'],
-    employee: [82, 79533, 'c78f087912f905f6fc8e5a38f3ae70e36ac9df9a52d9159f785c3b3efd96afbc', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019'],
+    employee: [82, 79735, 'd9fd722eef2d001ddb7c413f0807542ee85f5cfe21107cd7d3f4c6f4dbabc109', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019'],
     apps: [107, 89735, '61579717abd919a8e8065fd9ecc3784389be1b7a626b4560c8a62f16088b91f7', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3514, '725a7dd9f7d4245400bd03f0f427cafa6b290ece41a38dfd3c987e550ee0bb52'],
     private: [34, 17896, '82b6b6f46f2511e16982144e544328f2cee5141d4aa4219f9e9aa67e39404838', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 6364, '48c6bae9ad35bfc3bc58ea20b82766cf086914131a71c34642540764e1acbc0a'],
-    legacy: [144544, '71dff394dc5f55b4ac59a5adba533a1ab2770b05e382f4e18c86c3dd96803f21'],
+    legacy: [144746, '30bd6a6380e737677f0c66a10ecb2be09a2cc434af224039b53e3c2c79f9de67'],
   });
 });
