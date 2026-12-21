@@ -40,6 +40,7 @@ import {
   withTaskAssignmentRevision,
   withTaskDispatchNotice,
 } from '../lib/task-assignment-revision.js';
+import { inDeletedProject, PROJECT_DELETED } from '../lib/deleted-project.js';
 import { reserveNextTaskNumber } from '../lib/task-numbering.js';
 import { resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
@@ -61,6 +62,16 @@ import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconc
 import { readableRecordIds } from '../lib/agent-activity.js';
 
 export const taskRoutes = new Hono();
+
+// Whatever a request would change about a task, nothing changes in a deleted
+// project. Names that share the place of a task's id ("bulk", "labels") are
+// the id of no task and go on.
+taskRoutes.on(['POST', 'PUT', 'PATCH', 'DELETE'], ['/:id', '/:id/*'], async (c, next) => {
+  const user = c.get('user');
+  const taskId = c.req.param('id');
+  if (user && taskId && await inDeletedProject([taskId], user.org_id, user.id)) return c.json(PROJECT_DELETED, 409);
+  return next();
+});
 
 const createTaskSchema = z.object({
   title: z.string().min(1),
@@ -512,13 +523,14 @@ taskRoutes.post('/bulk-delete', async (c) => {
       return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid bulk delete', code: 'VALIDATION_ERROR' }, 400);
     }
     const taskIds = [...new Set(parsed.data.task_ids)];
-    const targetTasks = await db.select({ id: tasks.id, created_by: tasks.created_by, assignee_id: tasks.assignee_id })
+    const targetTasks = await db.select({ id: tasks.id, created_by: tasks.created_by, assignee_id: tasks.assignee_id, project_deleted: projects.is_deleted })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))
       .where(and(inArray(tasks.id, taskIds), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), visibleTaskCondition(user.id)));
     if (targetTasks.length !== taskIds.length) {
       return c.json({ error: 'One or more tasks were not found or are not accessible', code: 'TASK_NOT_FOUND' }, 404);
     }
+    if (targetTasks.some((task) => task.project_deleted)) return c.json(PROJECT_DELETED, 409);
     const [member] = await db.select({ role: orgMembers.role }).from(orgMembers)
       .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id))).limit(1);
     if (targetTasks.some((task) => !canDeleteTask(user, task, member?.role ?? null))) {

@@ -10,6 +10,7 @@ import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '..
 import { withoutHiddenParent, withoutHiddenParents } from '../../../task-parent-projection.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { createTaskBundle, type TaskBundleSubtaskInput } from '../../../task-bundle.js';
+import { inDeletedProject, PROJECT_DELETED } from '../../../deleted-project.js';
 import { bulkUpdateTasks, BulkTaskUpdateError, bulkTaskUpdateSchema } from '../../../task-bulk-update.js';
 import { isTaskStatus, taskPriorityError, type TaskStatus } from '../../../task-priority.js';
 import { queryCompactTasks, type CompactTaskQuery } from '../../../task-compact-query.js';
@@ -413,6 +414,7 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
     }
     if (Object.keys(updates).length === 0) return errorResult('task_update requires at least one supported patch field');
     if (!(await userCanSeeTask(ctx, taskId))) return errorResult('task_update: task not found');
+    if (await inDeletedProject([taskId], ctx.org_id, ctx.user_id)) return errorResult(`task_update: ${PROJECT_DELETED.error}`);
     const [existingTask] = await db.select().from(tasks).where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false))).limit(1);
     if (!existingTask) return errorResult('task_update: task not found');
     // Re-sending the current assignee is no change: it is neither checked
@@ -616,6 +618,7 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
   const status = args.status;
   return withIdempotency('task_transition', args, ctx, async () => {
     if (!(await userCanSeeTask(ctx, taskId))) return errorResult('task_transition: task not found');
+    if (await inDeletedProject([taskId], ctx.org_id, ctx.user_id)) return errorResult(`task_transition: ${PROJECT_DELETED.error}`);
     const [existingTask] = await db
       .select()
       .from(tasks)
@@ -734,6 +737,7 @@ export async function humanCommentOnTask(args: { task_id?: string; content?: str
   if (isTaskCommentTooLong(content)) return errorResult(TASK_COMMENT_TOO_LONG_ERROR);
   return withIdempotency('comment_on_task', args, ctx, async () => {
     if (!(await userCanSeeTask(ctx, taskId))) return errorResult('comment_on_task: task not found');
+    if (await inDeletedProject([taskId], ctx.org_id, ctx.user_id)) return errorResult(`comment_on_task: ${PROJECT_DELETED.error}`);
     const [task] = await db.select().from(tasks)
       .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)))
       .limit(1);

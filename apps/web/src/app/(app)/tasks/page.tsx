@@ -53,6 +53,7 @@ import {
   type TaskSurfaceView,
   type TaskViewConfigV1,
 } from '@/lib/task-view-config';
+import { deletedProjectText, projectDeletedText } from '@/lib/deleted-project';
 import { dueDateKey, dueDateMatches } from '@/lib/due-date';
 import { getUserTimezone } from '@/lib/time';
 import { taskCountNote } from '@/lib/task-count-note';
@@ -644,6 +645,7 @@ export default function TasksPage() {
       pastedCreateBatchRef.current = { projectId: selectedProject.id, identity, completed: new Set() };
     }
     const batch = pastedCreateBatchRef.current;
+    let projectDeleted: string | null = null;
     try {
       await Promise.allSettled(pastedTaskTitles.map(async (title, index) => {
         const scope = `${selectedProject.id}:${index}`;
@@ -655,6 +657,7 @@ export default function TasksPage() {
         entry.key = intentKey;
         const response = await api.post(`/api/projects/${selectedProject.id}/tasks`, body, { headers: { 'Idempotency-Key': intentKey } });
         if (response.ok) batch.completed.add(scope);
+        else projectDeleted ??= await deletedProjectText(response);
       }));
       const created = batch.completed.size;
       if (created === pastedTaskTitles.length) {
@@ -671,7 +674,7 @@ export default function TasksPage() {
       await loadTasks();
       toast(created === pastedTaskTitles.length
         ? { message: `${created} tasks created` }
-        : { message: `${created} of ${pastedTaskTitles.length} tasks created; retry to finish`, tone: 'error' });
+        : { message: projectDeleted ?? `${created} of ${pastedTaskTitles.length} tasks created; retry to finish`, tone: 'error' });
     } finally {
       setPasteCreating(false);
     }
@@ -893,15 +896,17 @@ export default function TasksPage() {
     setTasks((prev) => prev.map((task) => task.id === taskId ? previousTask : task));
     if (selectedTask?.id === taskId) setSelectedTask(previousTask);
 
+    let projectDeleted: string | null = null;
     let code = '';
     try {
       const body = await res?.json();
       code = typeof body?.code === 'string' ? body.code : '';
+      projectDeleted = projectDeletedText(body);
     } catch {}
 
     toast(code === 'TASK_STALE'
       ? { message: 'This task changed elsewhere. The latest version is being loaded.' }
-      : { message: 'Update failed. Your previous value was restored.', tone: 'error' });
+      : { message: projectDeleted ?? 'Update failed. Your previous value was restored.', tone: 'error' });
     if (code === 'TASK_STALE') await loadTasks();
     return false;
   };
@@ -1013,7 +1018,7 @@ export default function TasksPage() {
     const intent = inlineCreateIntentRef.current.intent;
     const intentKey = await intent.keyFor(body);
     const res = await api.post(`/api/projects/${selectedProject.id}/tasks`, body, { headers: { 'Idempotency-Key': intentKey } });
-    if (!res.ok) return false;
+    if (!res.ok) return await deletedProjectText(res) ?? false;
     const createdData = await res.json().catch(() => null) as Record<string, unknown> | null;
     intent.acknowledgeSuccess(intentKey);
     await loadTasks();
@@ -1025,7 +1030,10 @@ export default function TasksPage() {
     const res = await api.post(`/api/tasks/${taskId}/duplicate`);
     if (res.ok) {
       await loadTasks(); // refresh
+      return;
     }
+    const projectDeleted = await deletedProjectText(res);
+    if (projectDeleted) toast({ message: projectDeleted, tone: 'error' });
   };
 
   const handleDeleteTask = (taskId: string) => {
@@ -1037,8 +1045,8 @@ export default function TasksPage() {
     if (!pendingDelete) return;
     const taskId = pendingDelete.id;
     setPendingDelete(null);
-    const deleted = await api.delete(`/api/tasks/${taskId}`).then((res) => res.ok, () => false);
-    if (!deleted) { toast({ message: 'The task was not deleted. Try again.', tone: 'error' }); return; }
+    const res = await api.delete(`/api/tasks/${taskId}`).catch(() => null);
+    if (!res?.ok) { toast({ message: await deletedProjectText(res) ?? 'The task was not deleted. Try again.', tone: 'error' }); return; }
     setTasks(prev => prev.filter(t => t.id !== taskId));
     if (selectedTask?.id === taskId) {
       setSelectedTask(null);
@@ -1130,7 +1138,7 @@ export default function TasksPage() {
       await loadTasks();
       toast({ message: `${data.count} task${data.count === 1 ? '' : 's'} created from "${template.name}"` });
     } else {
-      toast({ message: 'Failed to apply template', tone: 'error' });
+      toast({ message: await deletedProjectText(res) ?? 'Failed to apply template', tone: 'error' });
     }
   };
 

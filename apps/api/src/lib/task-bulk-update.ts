@@ -9,6 +9,7 @@ import {
   tasks,
 } from '@deft/db/schema';
 import { db } from './db.js';
+import { PROJECT_DELETED } from './deleted-project.js';
 import { taskPrioritySchema, taskStatusSchema } from './task-priority.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
@@ -42,7 +43,7 @@ export class BulkTaskUpdateError extends Error {
   constructor(
     message: string,
     readonly code: string,
-    readonly status: 400 | 403 | 404 = 400,
+    readonly status: 400 | 403 | 404 | 409 = 400,
   ) {
     super(message);
   }
@@ -80,6 +81,7 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
     recurrence: tasks.recurrence,
     created_by: tasks.created_by,
     metadata: tasks.metadata,
+    project_deleted: projects.is_deleted,
   })
     .from(tasks)
     .innerJoin(projects, eq(tasks.project_id, projects.id))
@@ -92,6 +94,7 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   if (targetTasks.length !== taskIds.length) {
     throw new BulkTaskUpdateError('One or more tasks were not found or are not accessible', 'TASK_NOT_FOUND', 404);
   }
+  if (targetTasks.some((task) => task.project_deleted)) throw new BulkTaskUpdateError(PROJECT_DELETED.error, PROJECT_DELETED.code, 409);
 
   let nextAssigneeId: string | null | undefined;
   if (updates.assignee_id !== undefined) {

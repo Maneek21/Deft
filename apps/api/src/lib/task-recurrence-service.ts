@@ -1,6 +1,7 @@
 import { and, desc, eq, lt, or, sql } from 'drizzle-orm';
 import { taskAssignees, taskLabels, taskWatchers, tasks } from '@deft/db/schema';
 import { db } from './db.js';
+import { ProjectDeletedError } from './deleted-project.js';
 import { computeNextRecurrenceDate } from './task-recurrence.js';
 import { reserveNextTaskNumber } from './task-numbering.js';
 import { taskRestrictionMetadata, visibleTaskSql } from './task-visibility.js';
@@ -99,7 +100,12 @@ export async function spawnNextRecurringTaskIfNeeded(
       projectId: recurringTask.project_id,
       orgId: recurringTask.org_id,
       executor: tx,
+    }).catch((err: unknown) => {
+      // The project was deleted while its task was being closed: the series ends with it.
+      if (err instanceof ProjectDeletedError) return null;
+      throw err;
     });
+    if (nextNumber === null) return { created: false, nextTaskId: null };
 
     const [clone] = await tx.insert(tasks).values({
       org_id: recurringTask.org_id,

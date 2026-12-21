@@ -636,6 +636,36 @@ test('a comment the server explains is shown its sentence without Retry; a bare 
   assert.equal(await bare.panel.getByRole('button', { name: 'Retry' }).count(), 1);
 });
 
+test('a task open on a project that somebody has just deleted says so, whatever is changed in it', async (t) => {
+  const sentence = "This project has been deleted. Its tasks can't be changed, and no new ones can be added.";
+  const gone = { status: 409, body: { error: sentence, code: 'PROJECT_DELETED' } };
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', refused: {
+    'PATCH /api/tasks/t4': gone, 'POST /api/tasks/t4/comments': gone, 'POST /api/projects/p1/tasks': gone,
+  } });
+  const panel = panelOf(page);
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  const said = page.getByRole('region', { name: 'Messages' }).getByText(sentence);
+
+  // A field, which used to answer nothing at all.
+  await panel.getByRole('group', { name: 'Status', exact: true }).getByRole('button').click();
+  await page.getByRole('dialog', { name: 'Status' }).getByRole('button', { name: 'In Progress' }).click();
+  await said.first().waitFor();
+
+  // A description, with its words kept.
+  await typeAtEnd(page, ' Twice.');
+  await panel.getByText(sentence).waitFor();
+  assert.equal(await panel.getByRole('button', { name: 'Save description' }).count(), 0, 'the same words would be refused again');
+
+  // A comment.
+  await panel.getByRole('tab', { name: /^Comments/ }).click();
+  await panel.getByRole('textbox', { name: 'Add a comment' }).click();
+  await page.keyboard.type('Use the coated stock');
+  await panel.getByRole('button', { name: 'Comment', exact: true }).click();
+  await panel.getByRole('alert').getByText(sentence).waitFor();
+  assert.equal(await panel.getByRole('button', { name: 'Retry' }).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
 // "No" is sent. While it is on its way the box is changed; `left` is what it holds once the comment is saved.
 const WHILE_SENT = [
   { how: 'replaced', keys: ['Control+A'], type: 'Yes, all of it', left: 'Yes, all of it' },
