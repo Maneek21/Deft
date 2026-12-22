@@ -13,7 +13,7 @@ import { PROJECT_DELETED } from './deleted-project.js';
 import { taskPrioritySchema, taskStatusSchema } from './task-priority.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
-import { resolveAssignableAssigneeId } from './resolve-assignee.js';
+import { assigneeRefusal, resolveAssignableAssigneeId } from './resolve-assignee.js';
 import { isRecurrenceTerminalStatus, spawnNextRecurringTaskIfNeeded } from './task-recurrence-service.js';
 import { isValidTransition } from './task-status-machine.js';
 import { visibleTaskCondition } from './task-visibility.js';
@@ -45,6 +45,8 @@ export class BulkTaskUpdateError extends Error {
     message: string,
     readonly code: string,
     readonly status: 400 | 403 | 404 | 409 = 400,
+    /** Set when the assignee is someone else's personal agent (resolve-assignee.ts). */
+    readonly reason?: string,
   ) {
     super(message);
   }
@@ -100,12 +102,13 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   let nextAssigneeId: string | null | undefined;
   if (updates.assignee_id !== undefined) {
     if (updates.assignee_id === null || updates.assignee_id === '') nextAssigneeId = null;
-    else nextAssigneeId = (await resolveAssignableAssigneeId(updates.assignee_id, actor.orgId, { visibleTo: actor.userId }))?.id;
-    if (nextAssigneeId === undefined) {
-      throw new BulkTaskUpdateError(
-        'Assignee must be an active user or healthy agent in this organization',
-        'INVALID_ASSIGNEE',
-      );
+    else {
+      const by = { visibleTo: actor.userId, approvedIn: actor.agentActionId };
+      nextAssigneeId = (await resolveAssignableAssigneeId(updates.assignee_id, actor.orgId, by))?.id;
+      if (nextAssigneeId === undefined) {
+        const { status, body } = await assigneeRefusal(updates.assignee_id, actor.orgId, by);
+        throw new BulkTaskUpdateError(body.error, body.code, status, 'reason' in body ? body.reason : undefined);
+      }
     }
   }
 

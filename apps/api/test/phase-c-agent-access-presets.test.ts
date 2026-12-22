@@ -593,6 +593,8 @@ mock.module(new URL('../src/lib/people-visibility.ts', import.meta.url).href, {
 mock.module(new URL('../src/lib/agent-management.ts', import.meta.url).href, {
   namedExports: {
     PROTECTED_AGENT_REFUSAL: 'Only the owner can manage an agent that is or was an owner or admin',
+    PERSONAL_AGENT_REFUSAL: 'Only the owner of this personal agent can send it work.',
+    personalAccountRefusal: () => { throw new Error('Unexpected change of a membership'); },
     AgentSetGrew: class AgentSetGrew extends Error {},
     agentOwnerLeftSql: () => sql`false`,
     requireWorkSender: () => { throw new Error('Unexpected start of personal work'); },

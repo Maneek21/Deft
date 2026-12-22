@@ -365,12 +365,17 @@ function inferTaskDescriptionUpdate(content: string): string | null {
   return description ? truncatePlainText(description, 4000) : null;
 }
 
+/** What a card says it is for, and why someone the message named was left out of it. */
+const withRefusal = (reason: string | null | undefined, refusal: string | undefined) =>
+  refusal ? [reason, refusal].filter(Boolean).join(' ') : reason;
+
 async function inferTaskAssigneeUpdate(
   orgId: string,
   content: string,
   /** The message's author: a guest's message names only people who share a space with them. */
   sourceUserId: string,
-): Promise<{ assigneeId: string | null; assigneeName: string | null } | undefined> {
+  currentAssigneeId: string | null,
+): Promise<{ assigneeId: string | null; assigneeName: string | null } | { refusal: string } | undefined> {
   if (/\b(?:unassign|clear assignee|remove assignee)\b/i.test(content)) {
     return { assigneeId: null, assigneeName: null };
   }
@@ -382,8 +387,8 @@ async function inferTaskAssigneeUpdate(
     ?.replace(/[.!?]+$/g, '')
     .trim();
   if (!name) return undefined;
-  const resolved = await resolveAssigneeWithMatches(name, orgId, { visibleTo: sourceUserId });
-  if (!resolved.ok) return undefined;
+  const resolved = await resolveAssigneeWithMatches(name, orgId, { visibleTo: sourceUserId, keeps: currentAssigneeId });
+  if (!resolved.ok) return resolved.refusal ? { refusal: resolved.refusal } : undefined;
   return { assigneeId: resolved.value.id, assigneeName: resolved.value.name };
 }
 
@@ -406,6 +411,8 @@ async function findReferencedTaskUpdate(
   changeSummary: string;
   metadata: Record<string, unknown>;
   noChangeReason?: string;
+  /** Why the person they named was left out of the patch. */
+  assigneeRefusal?: string;
 } | null> {
   const rows = await db
     .select({
@@ -475,7 +482,9 @@ async function findReferencedTaskUpdate(
     metadata.current_due_date = existingDueDate;
   }
 
-  const assignee = await inferTaskAssigneeUpdate(orgId, content, sourceUserId);
+  const requested = await inferTaskAssigneeUpdate(orgId, content, sourceUserId, task.assignee_id);
+  const assigneeRefusal = requested && 'refusal' in requested ? requested.refusal : undefined;
+  const assignee = requested && 'refusal' in requested ? undefined : requested;
   if (assignee && task.assignee_id !== assignee.assigneeId) {
     patch.assignee_id = assignee.assigneeId;
     changes.push(assignee.assigneeName ? `assignee -> ${assignee.assigneeName}` : 'clear assignee');
@@ -502,12 +511,13 @@ async function findReferencedTaskUpdate(
   }
 
   if (Object.keys(patch).length === 0) {
-    return recognizedNoop ? {
+    return recognizedNoop || assigneeRefusal ? {
       task,
       patch,
       changeSummary: '',
       metadata,
-      noChangeReason: status ? 'task_status_already_current' : 'task_update_already_current',
+      noChangeReason: assigneeRefusal ? 'assignee_not_allowed'
+        : status ? 'task_status_already_current' : 'task_update_already_current',
     } : null;
   }
   return {
@@ -515,6 +525,7 @@ async function findReferencedTaskUpdate(
     patch,
     changeSummary: changes.join(', '),
     metadata,
+    assigneeRefusal,
   };
 }
 
@@ -1482,7 +1493,7 @@ export async function queueDeftyCreateTaskCapture(params: {
       changeSummary: taskUpdate.changeSummary,
       updateMetadata: taskUpdate.metadata,
       captureKind,
-      captureReason,
+      captureReason: withRefusal(captureReason, taskUpdate.assigneeRefusal),
       extraction,
       approvalMode,
     });
@@ -1508,14 +1519,18 @@ export async function queueDeftyCreateTaskCapture(params: {
 
   let assigneeId: string | null = null;
   let resolvedAssigneeName: string | null = null;
+  let assigneeRefusal: string | undefined;
   const requestedAssigneeName = assigneeName?.trim() || null;
   if (requestedAssigneeName) {
     const resolved = await resolveAssigneeWithMatches(requestedAssigneeName, orgId, { visibleTo: params.sourceUserId });
     if (resolved.ok) {
       assigneeId = resolved.value.id;
       resolvedAssigneeName = resolved.value.name;
+    } else {
+      assigneeRefusal = resolved.refusal;
     }
   }
+  const cardReason = withRefusal(captureReason, assigneeRefusal) || null;
 
   const queued = await db.transaction(async (tx) => {
     const [intent] = await tx
@@ -1544,7 +1559,7 @@ export async function queueDeftyCreateTaskCapture(params: {
           source_space_id: spaceId,
           source_user_id: sourceUserId,
           capture_kind: captureKind,
-          capture_reason: captureReason || null,
+          capture_reason: cardReason,
           extraction,
           approval_mode: approvalMode,
         },
@@ -1628,8 +1643,8 @@ export async function queueDeftyCreateTaskCapture(params: {
           origin_space_id: spaceId,
           origin_user_id: sourceUserId,
           capture_kind: captureKind,
-          capture_reason: captureReason || null,
-          policy_reason: captureReason || null,
+          capture_reason: cardReason,
+          policy_reason: cardReason,
           dedupe_key: dedupeKey,
           work_intent_id: intentId,
           work_intent_status: 'proposed',

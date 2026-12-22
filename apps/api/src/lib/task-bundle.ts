@@ -5,7 +5,7 @@ import { saveAgentMentions, type AgentMentionResult } from './native-mentions.js
 import { tasks, taskActivity, projects, taskRelationships } from '@deft/db/schema';
 import { isRichText, taskDescriptionHtml } from '@deft/shared/rich-text';
 import { reserveTaskNumberRange } from './task-numbering.js';
-import { resolveAssigneeWithMatches } from './resolve-assignee.js';
+import { AssigneeRefusedError, resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { agentMayActOnEventSql } from './agent-channel-authority.js';
 import { isTaskPriority, taskPriorityError, type TaskPriority } from './task-priority.js';
 import {
@@ -54,6 +54,9 @@ export type TaskBundleCreateParams = {
   projectPrefix: string;
   projectName?: string | null;
   createdBy: string;
+  /** Who asked, when an agent creates it (resolve-assignee.ts). Subtasks are assigned in their name. */
+  assignedBy?: string | null;
+  askedBy?: readonly string[];
   title: string;
   description?: string | null;
   priority?: TaskPriority | string | null;
@@ -196,7 +199,11 @@ export async function createTaskBundle(params: TaskBundleCreateParams): Promise<
     .limit(1);
   if (!project) throw new Error('task_create: project not found');
 
-  const subtasks = await normalizeSubtasksForOrg(params.subtasks, params.orgId, params.priority, params.createdBy, params.audience);
+  // A guest who creates it names only people who share a space with them.
+  const subtasks = await normalizeSubtasksForOrg(params.subtasks, params.orgId, params.priority, {
+    visibleTo: params.createdBy, audience: params.audience,
+    assignedBy: params.assignedBy, askedBy: params.askedBy, approvedIn: params.actionId,
+  });
   const count = 1 + subtasks.length;
   const created = await db.transaction(async (tx) => {
     // One agent action creates at most one bundle. A retry of an action
@@ -419,10 +426,8 @@ export function validateTaskBundleSubtasks(subtasks: unknown): void {
 async function normalizeSubtasksForOrg(
   subtasks: TaskBundleSubtaskInput[] | null | undefined,
   orgId: string,
-  inheritedPriority?: string | null,
-  /** The creator: a guest names only people who share a space with them. */
-  createdBy?: string,
-  audience?: DeftyAudience,
+  inheritedPriority: string | null | undefined,
+  assigning: Parameters<typeof resolveAssigneeWithMatches>[2],
 ): Promise<NormalizedSubtask[]> {
   const normalized = normalizeSubtaskInputs(subtasks);
   const result: NormalizedSubtask[] = [];
@@ -430,8 +435,9 @@ async function normalizeSubtasksForOrg(
     let assigneeId: string | null = null;
     const assigneeLookup = normalizeOptionalString(subtask.assignee_id) ?? normalizeOptionalString(subtask.assignee_name);
     if (assigneeLookup) {
-      const resolved = await resolveAssigneeWithMatches(assigneeLookup, orgId, { visibleTo: createdBy, audience });
+      const resolved = await resolveAssigneeWithMatches(assigneeLookup, orgId, assigning);
       if (!resolved.ok) {
+        if (resolved.refusal) throw AssigneeRefusedError.because(resolved.refusal);
         if (resolved.ambiguous) {
           throw new Error(
             `task_create: ambiguous subtask assignee "${assigneeLookup}". Matches: ${resolved.matches

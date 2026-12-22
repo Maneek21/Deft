@@ -2072,8 +2072,9 @@ export async function executeAction(
 
         let assigneeId: string | null = null;
         if (!recovered && params.assignee_name) {
-          const resolved = await resolveAssigneeWithMatches(params.assignee_name, orgId, { visibleTo: userId });
+          const resolved = await resolveAssigneeWithMatches(params.assignee_name, orgId, { visibleTo: userId, approvedIn: actionId });
           if (!resolved.ok) {
+            if (resolved.refusal) return { success: false, result: null, error: resolved.refusal };
             if (resolved.ambiguous) {
               return {
                 success: false,
@@ -2396,8 +2397,9 @@ export async function executeAction(
           if (requested[field] !== undefined) updates[field] = requested[field];
         }
         if (typeof requested.assignee_name === 'string') {
-          const resolved = await resolveAssigneeWithMatches(requested.assignee_name, orgId, { visibleTo: userId });
+          const resolved = await resolveAssigneeWithMatches(requested.assignee_name, orgId, { visibleTo: userId, approvedIn: actionId });
           if (!resolved.ok) {
+            if (resolved.refusal) return { success: false, result: null, error: resolved.refusal };
             const suffix = resolved.ambiguous ? ` Matches: ${resolved.matches.map((match) => match.name).join(', ')}` : '';
             return { success: false, result: null, error: `Could not resolve assignee "${requested.assignee_name}".${suffix}` };
           }
@@ -2460,8 +2462,11 @@ export async function executeAction(
           .limit(1);
         if (!existing) return { success: false, result: null, error: 'Task not found' };
 
-        const resolved = await resolveAssigneeWithMatches(params.assignee_name, orgId, { visibleTo: userId });
+        const resolved = await resolveAssigneeWithMatches(params.assignee_name, orgId, {
+          visibleTo: userId, approvedIn: actionId, keeps: existing.assignee_id,
+        });
         if (!resolved.ok) {
+          if (resolved.refusal) return { success: false, result: null, error: resolved.refusal };
           if (resolved.ambiguous) {
             return {
               success: false,

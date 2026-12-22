@@ -27,6 +27,7 @@ import { ensureDeftyMembership, DEFTY_NAME } from '../../lib/ensure-defty-member
 import { getActiveOrgMembership } from '../../lib/org-membership.js';
 import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
 import { normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
+import { PERSONAL_AGENT_REFUSAL } from '../../lib/agent-management.js';
 import { resolveAssigneeWithMatches } from '../../lib/resolve-assignee.js';
 import { isNoProjectAnswer, noProjectForTask, resolveProjectTarget } from '../../lib/resolve-project-target.js';
 import {
@@ -424,7 +425,10 @@ export async function resolvePendingActionTargets(
         // Asked by a guest, only people who share a space with them are matched or named.
         const resolvedAssignee = await resolveAssigneeWithMatches(params.assignee_name.trim(), orgId, { visibleTo: userId });
         if (!resolvedAssignee.ok) {
-          if (resolvedAssignee.ambiguous) {
+          if (resolvedAssignee.refusal) {
+            // Other readers of the conversation may not know its owner.
+            warnings.push(heldAudience ? PERSONAL_AGENT_REFUSAL : resolvedAssignee.refusal);
+          } else if (resolvedAssignee.ambiguous) {
             warnings.push(`I need the exact assignee. "${params.assignee_name}" matches: ${resolvedAssignee.matches.map((m) => m.name).join(', ')}.`);
           } else {
             warnings.push(`I could not find a workspace member named "${params.assignee_name}".`);

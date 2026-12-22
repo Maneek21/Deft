@@ -1,3 +1,7 @@
+import { personalAgentLine } from './agent-access-hint.js';
+import { PERSONAL_AGENT_REFUSAL } from './agent-management.js';
+import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
+import { personalEmployeeSql } from './agent-personal-program.js';
 import { personalWorkAllowedSql } from './agent-personal-work.js';
 import { logId } from './log-metadata.js';
 /**
@@ -20,8 +24,8 @@ import { logId } from './log-metadata.js';
 import { personVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { db } from './db.js';
 import { canSeePerson, peopleViewer, personVisibleSql, visibleEmailSql, visiblePersonIds } from './people-visibility.js';
-import { users, orgMembers, agentEmployees } from '@deft/db/schema';
-import { and, or, sql } from 'drizzle-orm';
+import { users, orgMembers, agentActions, agentEmployees } from '@deft/db/schema';
+import { and, eq, or, sql } from 'drizzle-orm';
 
 export type ResolvedAssignee = {
   id: string;
@@ -29,6 +33,25 @@ export type ResolvedAssignee = {
   is_agent: boolean;
   kind: 'user' | 'agent';
 };
+
+/** Who gives the work. Only its owner gives someone's personal agent any (lib/agent-personal-work.ts). */
+type Assigning = {
+  /** The person who asked for it, when the account assigning is an agent's. */
+  assignedBy?: string | null;
+  /** Everyone whose request is being answered. One alone asked for it; of several, nobody can say who did. */
+  askedBy?: readonly string[];
+  /** The stored proposal being carried out. Whoever approved it gives the work too. */
+  approvedIn?: string | null;
+  /** The task's current assignee. Naming them again assigns nothing. */
+  keeps?: string | null;
+};
+type Reader = Pick<typeof db, 'select' | 'execute'>;
+type AssigneeOptions = Assigning & { visibleTo?: string; audience?: DeftyAudience };
+
+export type AssigneeMatch =
+  | { ok: true; value: ResolvedAssignee }
+  /** `refusal`: they were found, and this is why the task cannot be given to them. */
+  | { ok: false; ambiguous: boolean; matches: ResolvedAssignee[]; refusal?: string };
 
 export async function resolveAssignee(
   nameOrId: string,
@@ -92,6 +115,10 @@ export async function resolveAssignee(
 /**
  * Variant of {@link resolveAssignee} that, on an ambiguous match, returns the
  * candidate list so the caller can surface a disambiguation error to the LLM.
+ *
+ * It resolves someone to give a task to, so a personal agent is refused to
+ * everyone but its owner, with the reason to pass on. `lookup` is for reading
+ * alone: finding a person, or the tasks and messages that name them.
  */
 export async function resolveAssigneeWithMatches(
   nameOrId: string,
@@ -101,11 +128,18 @@ export async function resolveAssigneeWithMatches(
    * share a space with them are candidates, before any matching, so a hidden
    * person is never matched, ranked or named (lib/people-visibility.ts).
    */
-  options: { visibleTo?: string; audience?: DeftyAudience; matchEmail?: boolean } = {},
-): Promise<
-  | { ok: true; value: ResolvedAssignee }
-  | { ok: false; ambiguous: boolean; matches: ResolvedAssignee[] }
-> {
+  options: AssigneeOptions & { matchEmail?: boolean; lookup?: true } = {},
+): Promise<AssigneeMatch> {
+  const found = await matchAssignee(nameOrId, orgId, options);
+  if (!found.ok || options.lookup || await mayAssign(found.value.id, orgId, options)) return found;
+  return { ok: false, ambiguous: false, matches: [], refusal: await whyNotAssigned(found.value.id, orgId, options) };
+}
+
+async function matchAssignee(
+  nameOrId: string,
+  orgId: string,
+  options: { visibleTo?: string; audience?: DeftyAudience; matchEmail?: boolean },
+): Promise<AssigneeMatch> {
   if (!nameOrId || typeof nameOrId !== 'string') {
     return { ok: false, ambiguous: false, matches: [] };
   }
@@ -164,16 +198,98 @@ export async function resolveAssignableAssigneeId(
   userId: string,
   orgId: string,
   /** The person assigning: a guest may assign only people who share a space with them; anyone else reads as unknown. */
-  options: { visibleTo?: string } = {},
+  options: AssigneeOptions = {},
 ): Promise<ResolvedAssignee | null> {
   const resolved = await resolveAssignee(userId, orgId);
   if (resolved?.id !== userId) return null;
   if (options.visibleTo && !canSeePerson(await visiblePersonIds(await peopleViewer(orgId, options.visibleTo)), userId)) return null;
-  if (resolved.is_agent && options.visibleTo) {
-    const allowed = personalWorkAllowedSql({ kind: 'seat', orgId, actor: options.visibleTo, userId });
-    if (!(await db.execute(sql`select ${allowed} as ok`)).rows[0]?.ok) return null;
-  }
+  if (resolved.is_agent && options.visibleTo && !(await mayAssign(userId, orgId, options))) return null;
   return resolved;
+}
+
+/** Why a task cannot be given to someone, answered the same by every route and app. */
+export type AssigneeRefusal =
+  | { status: 400; body: { error: string; code: 'INVALID_ASSIGNEE' } }
+  | { status: 403; body: { error: string; code: 'FORBIDDEN'; reason: 'invoke_not_allowed' } };
+
+const refusedBecause = (error: string): AssigneeRefusal => ({ status: 403, body: { error, code: 'FORBIDDEN', reason: 'invoke_not_allowed' } });
+
+/** Carries the refusal out of a create that stops for it. */
+export class AssigneeRefusedError extends Error {
+  constructor(readonly refusal: AssigneeRefusal) {
+    super(refusal.body.error);
+  }
+
+  static because(reason: string) {
+    return new AssigneeRefusedError(refusedBecause(reason));
+  }
+}
+
+/**
+ * What to answer once resolveAssignableAssigneeId has said no. Someone's
+ * personal agent gets its reason. Everyone else, an agent this person may not
+ * see included, reads as `unknown`.
+ */
+export async function assigneeRefusal(
+  userId: unknown,
+  orgId: string,
+  options: AssigneeOptions & { visibleTo: string },
+  unknown = 'Assignee must be an active user or healthy agent in this organization',
+): Promise<AssigneeRefusal> {
+  const id = typeof userId === 'string' ? userId.trim() : '';
+  const found = await matchAssignee(id, orgId, options);
+  return found.ok && found.value.id === id && !(await mayAssign(id, orgId, options))
+    ? refusedBecause(await whyNotAssigned(id, orgId, options))
+    : { status: 400, body: { error: unknown, code: 'INVALID_ASSIGNEE' } };
+}
+
+/** The account the work comes from: whoever asked for it, else the one assigning. */
+function giverOf({ assignedBy, askedBy, visibleTo }: AssigneeOptions): string | null {
+  return assignedBy ?? (askedBy?.length === 1 ? askedBy[0] : undefined) ?? visibleTo ?? null;
+}
+
+/**
+ * For a write that holds its transaction and assigns people chosen earlier:
+ * may this account still give each of them work? It reads on `tx` alone.
+ */
+export async function assertStillAssignable(tx: Reader, orgId: string, assigneeIds: readonly string[], options: AssigneeOptions): Promise<void> {
+  for (const id of assigneeIds) {
+    // eslint-disable-next-line no-await-in-loop
+    if (!(await mayAssign(id, orgId, options, tx))) throw AssigneeRefusedError.because(PERSONAL_AGENT_REFUSAL);
+  }
+}
+
+async function mayAssign(assigneeId: string, orgId: string, options: AssigneeOptions, reader: Reader = db): Promise<boolean> {
+  if (assigneeId === options.keeps) return true;
+  const givenBy = async (actor: string | null) => {
+    const allowed = personalWorkAllowedSql({ kind: 'seat', orgId, actor, userId: assigneeId });
+    return Boolean((await reader.execute(sql`select ${allowed} as ok`)).rows[0]?.ok);
+  };
+  // Anyone may give a person or a shared agent work.
+  if (await givenBy(null)) return true;
+  const giver = await personBehind(orgId, giverOf(options), reader);
+  if (giver && await givenBy(giver)) return true;
+  if (!options.approvedIn) return false;
+  const [approval] = await reader.select({ by: agentActions.approved_by_user_id }).from(agentActions)
+    .where(and(eq(agentActions.id, options.approvedIn), eq(agentActions.org_id, orgId))).limit(1);
+  return Boolean(approval?.by && await givenBy(approval.by));
+}
+
+/** A personal agent works for its owner alone, so its owner gives what it assigns. A shared agent speaks for nobody. */
+async function personBehind(orgId: string, account: string | null, reader: Reader): Promise<string | null> {
+  if (!account) return null;
+  const agents = await reader.select({ personal: sql<boolean>`${personalEmployeeSql()}`, owner: sql<string | null>`${currentEmployeeOwnerSql(orgId)}` })
+    .from(agentEmployees)
+    .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.user_id, account), eq(agentEmployees.is_deleted, false)));
+  if (agents.length === 0) return account;
+  const owners = new Set(agents.map((agent) => agent.personal ? agent.owner : null));
+  return owners.size === 1 ? [...owners][0] ?? null : null;
+}
+
+/** In a conversation with other readers its owner is not named. */
+async function whyNotAssigned(assigneeId: string, orgId: string, options: AssigneeOptions): Promise<string> {
+  const told = options.audience ? null : giverOf(options);
+  return (told && await personalAgentLine(orgId, told, assigneeId)) || PERSONAL_AGENT_REFUSAL;
 }
 
 function toResolved(row: { id: string; name: string; is_agent: boolean }): ResolvedAssignee {

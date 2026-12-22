@@ -46,7 +46,7 @@ import {
 } from '../lib/task-assignment-revision.js';
 import { inDeletedProject, PROJECT_DELETED, ProjectDeletedError, taskLinkRefusal } from '../lib/deleted-project.js';
 import { reserveNextTaskNumber } from '../lib/task-numbering.js';
-import { resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
+import { assigneeRefusal, AssigneeRefusedError, resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
 import { resolveAttentionBySource } from '../lib/attention.js';
 import { toPlainText } from '../lib/plain-text.js';
@@ -498,7 +498,7 @@ taskRoutes.patch('/bulk', async (c) => {
     return c.json(await bulkUpdateTasks(parsed.data, { orgId: user.org_id, userId: user.id }));
   } catch (err) {
     if (err instanceof BulkTaskUpdateError) {
-      return c.json({ error: err.message, code: err.code }, err.status);
+      return c.json({ error: err.message, code: err.code, ...(err.reason ? { reason: err.reason } : {}) }, err.status);
     }
     console.error('Failed to bulk update tasks:');
     return c.json({ error: 'Failed to bulk update tasks', code: 'INTERNAL_ERROR' }, 500);
@@ -997,7 +997,8 @@ taskRoutes.post('/:id/assignees', async (c) => {
 
     const assigneeId = await validateAssignableAssigneeId(user_id, user.org_id, user.id);
     if (!assigneeId) {
-      return c.json({ error: 'This person or agent can’t be assigned to this task.', code: 'INVALID_ASSIGNEE' }, 400);
+      const refusal = await assigneeRefusal(user_id, user.org_id, { visibleTo: user.id }, 'This person or agent can’t be assigned to this task.');
+      return c.json(refusal.body, refusal.status);
     }
 
     // Look up the task's primary assignee to enforce "no duplication" invariant.
@@ -1951,7 +1952,7 @@ async function createTaskForProject(
 
   const assigneeId = await validateAssignableAssigneeId(data.assignee_id, orgId, userId);
   if (data.assignee_id !== undefined && assigneeId === undefined) {
-    throw Object.assign(new Error('Invalid assignee'), { code: 'INVALID_ASSIGNEE' });
+    throw new AssigneeRefusedError(await assigneeRefusal(data.assignee_id, orgId, { visibleTo: userId }));
   }
 
   if (data.source_message_id && !await loadMessageForMember(data.source_message_id, userId, orgId)) {
@@ -2102,13 +2103,11 @@ taskRoutes.post('/', async (c) => {
       if (err?.code === 'PARENT_NOT_FOUND') {
         return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
       }
-      if (err?.code === 'INVALID_ASSIGNEE') {
-        return c.json({ error: 'Assignee must be an active user or healthy agent in this organization', code: 'INVALID_ASSIGNEE' }, 400);
-      }
       throw err;
     }
   } catch (err) {
     if (err instanceof NativeCreateError) return c.json({ error: err.message, code: err.code }, err.status);
+    if (err instanceof AssigneeRefusedError) return c.json(err.refusal.body, err.refusal.status);
     console.error('Failed to create task:');
     return c.json({ error: 'Failed to create task', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -2149,6 +2148,7 @@ taskRoutes.post('/project/:projectId', async (c) => {
     }
   } catch (err) {
     if (err instanceof NativeCreateError) return c.json({ error: err.message, code: err.code }, err.status);
+    if (err instanceof AssigneeRefusedError) return c.json(err.refusal.body, err.refusal.status);
     console.error('Failed to create task:');
     return c.json({ error: 'Failed to create task', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -2252,7 +2252,8 @@ taskRoutes.patch('/:id', async (c) => {
     if (parsed.data.assignee_id !== undefined && !keepsAssignee) {
       const newAssignee = await validateAssignableAssigneeId(parsed.data.assignee_id, user.org_id, user.id);
       if (newAssignee === undefined) {
-        return c.json({ error: 'Assignee must be an active user or healthy agent in this organization', code: 'INVALID_ASSIGNEE' }, 400);
+        const refusal = await assigneeRefusal(parsed.data.assignee_id, user.org_id, { visibleTo: user.id });
+        return c.json(refusal.body, refusal.status);
       }
       if (newAssignee !== existingTask.assignee_id) {
         updateData.assignee_id = newAssignee;

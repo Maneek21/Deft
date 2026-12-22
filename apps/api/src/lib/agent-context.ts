@@ -497,7 +497,7 @@ async function executeToolCallFor(
       }
       // Asked by a guest, Defty finds only the people who share a space with
       // that guest (lib/people-visibility.ts).
-      const resolved = await resolveAssigneeWithMatches(params.query, orgId, { visibleTo: _userId });
+      const resolved = await resolveAssigneeWithMatches(params.query, orgId, { visibleTo: _userId, lookup: true });
       return { result: resolved.ok ? { member: resolved.value } : {
         error: resolved.ambiguous ? 'Member name is ambiguous; ask which person.' : 'No active assignable member matched; ask for another name.',
         code: resolved.ambiguous ? 'MEMBER_AMBIGUOUS' : 'MEMBER_NOT_FOUND', matches: resolved.matches.slice(0, 20),
@@ -552,7 +552,7 @@ async function executeToolCallFor(
         conditions.push(eq(messages.space_id, matches[0]!.id));
       }
       if (params.author_name) {
-        const author = await resolveAssigneeWithMatches(String(params.author_name), orgId, { visibleTo: _userId, audience: audience ?? undefined });
+        const author = await resolveAssigneeWithMatches(String(params.author_name), orgId, { visibleTo: _userId, audience: audience ?? undefined, lookup: true });
         // People the asker can see are not always people every reader can: a shared conversation lists none.
         if (!author.ok) return { result: { error: 'Message author is missing or ambiguous.', code: author.ambiguous ? 'MEMBER_AMBIGUOUS' : 'MEMBER_NOT_FOUND', ...(audience ? {} : { matches: author.matches.slice(0, 20) }) }, citations: [] };
         conditions.push(eq(messages.user_id, author.value.id));
@@ -668,7 +668,7 @@ async function executeToolCallFor(
         conditions.push(sql`${tasks.status} NOT IN ('done', 'cancelled')`);
       }
       if (params.assignee_name) {
-        const resolved = await resolveAssigneeWithMatches(String(params.assignee_name), orgId, { visibleTo: _userId });
+        const resolved = await resolveAssigneeWithMatches(String(params.assignee_name), orgId, { visibleTo: _userId, lookup: true });
         if (!resolved.ok) return { result: { error: 'Assignee is missing or ambiguous.', code: resolved.ambiguous ? 'MEMBER_AMBIGUOUS' : 'MEMBER_NOT_FOUND', ...(audience ? {} : { matches: resolved.matches.slice(0, 20) }) }, citations: [] };
         conditions.push(eq(tasks.assignee_id, resolved.value.id));
       }

@@ -65,6 +65,7 @@ import { readableSpaceSql } from '../lib/space-membership.js';
 import { canSignIn, isReservedAccountEmail } from '../lib/account-sign-in.js';
 import { syncNotificationToAttention } from '../lib/attention.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
+import { AssigneeRefusedError, assertStillAssignable } from '../lib/resolve-assignee.js';
 import {
   authorizeMembershipOperation, checkMembershipOperation, isProtectedMembership, lockMembership, MembershipGuardError, recordMembershipChange, recordPrivilege,
 } from '../lib/membership-guard.js';
@@ -360,7 +361,7 @@ async function revokeMemberWorkspaceAccess(
         await lockRoomAccessChange(tx, orgId, memberId);
         const locked = await lockMembership(tx, { orgId, targetUserId: memberId });
         if (!locked.account || !locked.membership?.is_active) throw new MemberAlreadyRemovedError();
-        const refusal = await authorizeMembershipOperation(tx, { orgId, actor, locked });
+        const refusal = await authorizeMembershipOperation(tx, { orgId, actor, locked, targetUserId: memberId });
         if (refusal) throw new MembershipGuardError(refusal);
         if (replacementUserId) {
           reassigned = await reassignMemberOwnership(tx, orgId, memberId, replacementUserId, {
@@ -424,6 +425,8 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
   if (!replacement) {
     throw new ReassignmentError('Replacement must be an active member of this organization');
   }
+  // It takes over the person's work, and only its owner gives someone's personal agent any.
+  await assertStillAssignable(tx, orgId, [replacementUserId], { visibleTo: drive.actorId });
 
   const reassignedAt = new Date();
   const ledTeamRows = await tx
@@ -1505,7 +1508,7 @@ memberRoutes.post('/invite', async (c) => {
       if (locked?.account && !canSignIn(locked.account.kind)) return { notAPerson: true as const };
       if (locked?.membership?.is_active) return { alreadyMember: true as const };
       const refusal = await authorizeMembershipOperation(tx, {
-        orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked: { protected: locked?.protected ?? false }, resultingRole: role,
+        orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked: { protected: locked?.protected ?? false }, targetUserId: byEmail?.id ?? null, resultingRole: role,
       });
       if (refusal) return { guardRefusal: refusal };
 
@@ -1663,7 +1666,7 @@ memberRoutes.post('/invites/:id/reissue', async (c) => {
       if (invite.accepted_at) return { failure: 'INVITE_ACCEPTED' as const };
       if (!locked.account || !canSignIn(locked.account.kind) || !locked.membership) return { failure: 'INVITE_INVALID' as const };
       const refusal = await authorizeMembershipOperation(tx, {
-        orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked, resultingRole: locked.membership.role,
+        orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked, targetUserId: userId, resultingRole: locked.membership.role,
       });
       if (refusal) return { failure: 'GUARD' as const, error: refusal };
 
@@ -1733,7 +1736,7 @@ memberRoutes.delete('/invites/:id', async (c) => {
       if (!invite) return { failure: 'NOT_FOUND' as const };
       if (invite.accepted_at) return { failure: 'INVITE_ACCEPTED' as const };
       if (locked?.membership) {
-        const refusal = await authorizeMembershipOperation(tx, { orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked });
+        const refusal = await authorizeMembershipOperation(tx, { orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked, targetUserId: userId });
         if (refusal) return { failure: 'GUARD' as const, error: refusal };
       }
 
@@ -1796,7 +1799,7 @@ memberRoutes.post('/:id/recovery-url', async (c) => {
       const locked = await lockMembership(tx, { orgId: currentUser.org_id, targetUserId: memberId });
       // An agent or system account never gets one: the answer an unknown member gets.
       if (!locked.account || !canSignIn(locked.account.kind) || !locked.membership?.is_active) return { failure: 'NOT_FOUND' as const };
-      const refusal = await authorizeMembershipOperation(tx, { orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked });
+      const refusal = await authorizeMembershipOperation(tx, { orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked, targetUserId: memberId });
       if (refusal) return { failure: 'GUARD' as const, error: refusal };
       return {
         token: jwt.sign(
@@ -1872,8 +1875,9 @@ memberRoutes.patch('/:id', async (c) => {
       if (targetMembership.role === 'owner') return { failure: 'OWNER' as const };
       if (!parsed.success) return { failure: 'INVALID' as const };
       // Owner-only for a person who is or was an owner or admin; an admin may promote a member or guest.
+      // Someone's personal agent is changed by its own owner.
       const refusal = await authorizeMembershipOperation(tx, {
-        orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked, resultingRole: parsed.data.role,
+        orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked, targetUserId: memberId, resultingRole: parsed.data.role,
       });
       if (refusal) return { failure: 'ADMIN' as const, error: refusal };
 
@@ -2009,7 +2013,8 @@ memberRoutes.delete('/:id', async (c) => {
     if (targetMembership.role === 'owner') {
       return c.json({ error: 'Cannot remove the org owner', code: 'FORBIDDEN' }, 403);
     }
-    // Only the owner removes an admin (lib/membership-guard.ts), checked here
+    // Only the owner removes an admin, and only its owner someone's personal
+    // agent (lib/membership-guard.ts), checked here
     // before any work is reassigned and again, under lock, at the write.
     const notRemovable = await checkMembershipOperation(db, { orgId: currentUser.org_id, targetUserId: memberId, actor: { userId: currentUser.id } });
     if (notRemovable) return c.json({ error: notRemovable, code: 'FORBIDDEN' }, 403);
@@ -2023,6 +2028,7 @@ memberRoutes.delete('/:id', async (c) => {
     } catch (err) {
       if (err instanceof MemberAlreadyRemovedError) return c.json({ error: 'Member not found', code: 'NOT_FOUND' }, 404);
       if (err instanceof MembershipGuardError) return c.json({ error: err.message, code: 'FORBIDDEN' }, 403);
+      if (err instanceof AssigneeRefusedError) return c.json(err.refusal.body, err.refusal.status);
       if (err instanceof ReassignmentError) return c.json({ error: err.message, code: 'VALIDATION_ERROR' }, 400);
       if (err instanceof PrincipalCannotHoldAccessError) {
         return c.json({ error: 'The replacement can’t be given this person’s personal drive; choose someone else', code: err.code }, 400);

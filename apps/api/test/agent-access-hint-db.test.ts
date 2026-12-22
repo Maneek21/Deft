@@ -34,6 +34,9 @@ let robinEmployee = '';
 let project = '';
 let dm = '';
 const ROBIN = 'Robin won’t respond. Ask Dana for access.';
+/** The same agent on Dana's own Claude Code. There is no access to ask for. */
+const PERSONAL = 'Robin answers only Dana.';
+const NOT_GIVEN = { error: PERSONAL, code: 'FORBIDDEN', reason: 'invoke_not_allowed' };
 
 const q = (text: string, values: unknown[] = []) => fx.client.query(text, values);
 const call = async (as: string, method: string, path: string, body?: unknown) => {
@@ -43,6 +46,19 @@ const call = async (as: string, method: string, path: string, body?: unknown) =>
 const at = (id: string) => nativeMentionToken(nativeMentionRef('person', id));
 const events = async () => Number((await q('SELECT count(*) AS n FROM agent_channel_events WHERE org_id = $1', [fx.orgId])).rows[0].n)
   + Number((await q(`SELECT count(*) AS n FROM job_queue WHERE org_id = $1 AND name LIKE 'agent-employee-%'`, [fx.orgId])).rows[0].n);
+
+/** Robin runs on Dana's own Claude Code while the check runs, and is the shared agent again after it. */
+async function whilePersonal(check: () => Promise<void>) {
+  const { rows: [shared] } = await q('SELECT runtime_kind, heartbeat_overrides FROM agent_employees WHERE id = $1', [robinEmployee]);
+  await q(`UPDATE agent_employees SET runtime_kind = 'claude_code', heartbeat_overrides = '{"access_policy":{"preset":"private"}}' WHERE id = $1`, [robinEmployee]);
+  try {
+    await check();
+  } finally {
+    await q('DELETE FROM agent_channel_connections WHERE agent_employee_id = $1', [robinEmployee]);
+    await q('UPDATE agent_employees SET runtime_kind = $2, heartbeat_overrides = $3 WHERE id = $1',
+      [robinEmployee, shared.runtime_kind, JSON.stringify(shared.heartbeat_overrides)]);
+  }
+}
 
 before(async () => {
   if (options.skip) return;
@@ -152,7 +168,7 @@ test('a mention already written says it for its reader, so nobody is offered to 
   assert.equal('ask_for_access' in await resolve(dana), false);
 });
 
-test("someone's own Claude, and an agent their own program runs: it answers only them, and nobody is sent to ask", options, async () => {
+test("someone's own Claude, and an agent their own program runs: it answers only them, and nobody is sent to ask", options, () => whilePersonal(async () => {
   const said = async (as: string, agent: string) => (await call(as, 'POST', `/api/messages/${fx.spaces.team}`, { content: `${at(agent)} can you check this?` })).json.agent_access_notice;
   const listed = async (as: string, agent: string) => {
     const member = ((await call(as, 'GET', '/api/members')).json as any[]).find((row) => row.id === agent);
@@ -160,8 +176,6 @@ test("someone's own Claude, and an agent their own program runs: it answers only
     assert.equal(found?.ask_for_access, member.agent_ask_for_access, 'both lists say the same');
     return [member.agent_can_invoke, member.agent_ask_for_access];
   };
-  const before = await q('SELECT runtime_kind, heartbeat_overrides FROM agent_employees WHERE id = $1', [robinEmployee]);
-  await q(`UPDATE agent_employees SET runtime_kind = 'claude_code', heartbeat_overrides = '{"access_policy":{"preset":"private"}}' WHERE id = $1`, [robinEmployee]);
   assert.deepEqual(await listed(omar, robin), [false, 'Answers only Dana']);
   assert.equal(await said(omar, robin), 'Robin answers only Dana.');
   assert.deepEqual(await listed(dana, robin), [true, undefined]);
@@ -185,11 +199,7 @@ test("someone's own Claude, and an agent their own program runs: it answers only
   assert.equal(added.json.error, 'Robin answers only Dana.');
   assert.equal((await q('SELECT 1 FROM task_assignees WHERE task_id=$1 AND user_id=$2', [task.id, robin])).rowCount, 0);
   assert.deepEqual(await listed(dana, robin), [true, undefined]);
-
-  await q('DELETE FROM agent_channel_connections WHERE agent_employee_id = $1', [robinEmployee]);
-  await q('UPDATE agent_employees SET runtime_kind = $2, heartbeat_overrides = $3 WHERE id = $1',
-    [robinEmployee, before.rows[0].runtime_kind, JSON.stringify(before.rows[0].heartbeat_overrides)]);
-});
+}));
 
 test('a message in a room or a direct message: the sender is told, nobody else, and the agent hears nothing', options, async () => {
   const before = await events();
@@ -338,6 +348,37 @@ test('an assignment says the same line however it is made', options, async () =>
   const bulk = await call(omar, 'PATCH', '/api/tasks/bulk', { task_ids: [free.id], updates: { assignee_id: robin } });
   assert.deepEqual(bulk.json.agent_dispatch_notices?.map((notice: any) => notice.message), [ROBIN], JSON.stringify(bulk.json));
 });
+
+test('a personal agent is assigned by its owner alone, and everyone else gets one answer however they try', options, () => whilePersonal(async () => {
+  const before = await events();
+  const plain = (await call(omar, 'POST', '/api/tasks', { title: 'Not theirs to give', project_id: project })).json;
+  for (const [method, path, body] of [
+    ['POST', '/api/tasks', { title: 'Make it', project_id: project, assignee_id: robin }],
+    ['POST', `/api/projects/${project}/tasks`, { title: 'Make it too', assignee_id: robin }],
+    ['PATCH', `/api/tasks/${plain.id}`, { assignee_id: robin }],
+    ['PATCH', '/api/tasks/bulk', { task_ids: [plain.id], updates: { assignee_id: robin } }],
+    ['POST', `/api/tasks/${plain.id}/assignees`, { user_id: robin }],
+  ] as const) {
+    const refused = await call(omar, method, path, body);
+    assert.equal(refused.status, 403, `${method} ${path}: ${JSON.stringify(refused.json)}`);
+    assert.deepEqual(refused.json, NOT_GIVEN, `${method} ${path}`);
+  }
+  const { humanTaskCreate, humanTaskUpdate } = await import('../src/lib/mcp-tools/human/domains/tasks.js');
+  const create = { title: 'Check the plan', project_id: project };
+  for (const refused of [
+    await humanTaskCreate({ ...create, assignee_id: robin, idempotency_key: randomUUID() }, appUser(omar)),
+    await humanTaskCreate({ ...create, subtasks: [{ title: 'Check the date', assignee_id: robin }], idempotency_key: randomUUID() }, appUser(omar)),
+    await humanTaskUpdate({ task_id: plain.id, patch: { assignee_id: robin }, idempotency_key: randomUUID() }, appUser(omar)),
+  ]) {
+    assert.equal(refused.isError, true);
+    assert.deepEqual(JSON.parse(refused.content[0]!.text), NOT_GIVEN);
+  }
+  assert.equal((await q('SELECT 1 FROM tasks WHERE id = $1 AND assignee_id IS NOT NULL', [plain.id])).rowCount, 0);
+  assert.equal(await events(), before, 'and it is told nothing');
+  const own = await call(dana, 'POST', '/api/tasks', { title: 'Mine', project_id: project, assignee_id: robin });
+  assert.equal(own.status, 201, JSON.stringify(own.json));
+  assert.equal(own.json.agent_dispatch_notice?.reason === 'invoke_not_allowed', false);
+}));
 
 const appUser = (id: string) => ({
   org_id: fx.orgId, user_id: id, role: id === gus ? 'guest' as const : 'member' as const,

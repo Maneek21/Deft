@@ -187,6 +187,30 @@ test('an agent does not start the next repeating task early when a person closes
   assert.equal(await handoffs(made[0]!.id), 0);
 });
 
+test('the next copy keeps a personal agent only when its owner closed the task', async () => {
+  const other = randomUUID();
+  await c.query(`INSERT INTO users(id,email,name) VALUES($1,$1||'@recurring.test',$1)`, [other]);
+  await c.query(`INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'admin',true)`, [randomUUID(), org, other]);
+  const assigneeOfNext = async (closer: string) => {
+    const source = await repeating('2027-01-05', 'weekly');
+    const { rows: [task] } = await c.query(`UPDATE tasks SET assignee_id=$2, status='done' WHERE id=$1 RETURNING *`, [source, agent]);
+    const made = await spawnNextRecurringTaskIfNeeded({ task, nextStatus: 'done', actorUserId: closer });
+    return (await c.query('SELECT assignee_id FROM tasks WHERE id=$1', [made.nextTaskId])).rows[0].assignee_id;
+  };
+  try {
+    assert.equal(await assigneeOfNext(other), agent, 'a shared agent stays, whoever closed it');
+    await c.query(`UPDATE agent_employees SET runtime_kind='codex' WHERE id=$1`, [employee]);
+    assert.equal(await assigneeOfNext(owner), agent);
+    assert.equal(await assigneeOfNext(other), null, 'an admin gives it no new task');
+  } finally {
+    await c.query(`UPDATE agent_employees SET runtime_kind=DEFAULT WHERE id=$1`, [employee]);
+    await c.query('DELETE FROM task_labels WHERE task_id IN (SELECT id FROM tasks WHERE created_by=$1)', [other]);
+    await c.query('DELETE FROM tasks WHERE created_by=$1', [other]);
+    await c.query('DELETE FROM org_members WHERE user_id=$1', [other]);
+    await c.query('DELETE FROM users WHERE id=$1', [other]);
+  }
+});
+
 test('an agent that closes its own repeating task does not start the next one at once', async () => {
   const source = await repeating('2027-01-05', 'daily');
   const { rows: [task] } = await c.query(`UPDATE tasks SET assignee_id=$2, status='done' WHERE id=$1 RETURNING *`, [source, agent]);
