@@ -1417,11 +1417,18 @@ function inlineLinkEnd(s: string, at: number): number {
 // ---------------------------------------------------------------------------
 // Markdown: inline
 
-// Characters that may mean something in text: 1 always, 2 "]" (only while a bracket is open), 3 "!" (only before "[").
+// Characters that may mean something in text: 1 always, 2 "]" while a bracket is open,
+// 3 "!" before "[", 4 a possible bare web address outside brackets.
 const SPECIAL = new Uint8Array(128);
 for (const char of '\\`&<*_~[') SPECIAL[char.charCodeAt(0)] = 1;
 SPECIAL[93] = 2;
 SPECIAL[33] = 3;
+for (const char of 'hHwW') SPECIAL[char.charCodeAt(0)] = 4;
+
+// GFM keeps references and formatting marks inside bare web addresses literal.
+// A URL can start after a non-letter, but www. has fewer allowed predecessors.
+const BARE_ADDRESS_START = /(?<![a-z])https?:\/\/[^\p{P}\p{S}\p{Cc}\s]|(?<![^\s(*_[\]~])www\./iuy;
+const ANGLE_HTTP = /<https?:\/\/[^\s<>]*>/iy;
 
 /** The first character at or after `at` that may mean something, or the text's length. */
 function nextSpecial(s: string, at: number, bracketOpen: boolean): number {
@@ -1430,6 +1437,10 @@ function nextSpecial(s: string, at: number, bracketOpen: boolean): number {
     if (c >= 128) continue;
     const kind = SPECIAL[c];
     if (kind === 1 || (kind === 2 && bracketOpen) || (kind === 3 && s.charCodeAt(i + 1) === 91)) return i;
+    if (kind === 4 && !bracketOpen) {
+      BARE_ADDRESS_START.lastIndex = i;
+      if (BARE_ADDRESS_START.test(s)) return i;
+    }
   }
   return s.length;
 }
@@ -1602,6 +1613,7 @@ class Inline {
         this.writeCode(92);
         return i + 1;
       }
+      case 72: case 104: case 87: case 119: return this.bareAddress(i);
       case 96: return this.backticks(i);
       case 38: {
         const end = markdownReference(s, i);
@@ -1615,6 +1627,31 @@ class Inline {
       case 33: this.pushBracket(i, 1); return i + 2;
       default: return this.closeBracket(i);
     }
+  }
+
+  private bareAddress(i: number): number {
+    const s = this.s;
+    let end = i;
+    let depth = 0;
+    // Only internal punctuation and references belong to the link. A Markdown
+    // link boundary or a following tag always ends it.
+    for (let at = i; at < s.length; at++) {
+      const ch = s[at]!;
+      if (/[\s<]/.test(ch) || (ch === ']' && (s[at + 1] === '(' || s[at + 1] === '['))) break;
+      if (ch === '&') {
+        let after = at + 1;
+        while (isAsciiAlpha(s.charCodeAt(after))) after++;
+        if (after > at + 1 && s[after] === ';') { at = after; continue; }
+      }
+      if (ch === '(') depth++;
+      if (ch === ')' && depth) depth--;
+      else if (/[!"')*,.:;?\]_~]/.test(ch)) continue;
+      end = at + 1;
+    }
+    this.split();
+    this.copy(i, end);
+    this.split();
+    return end;
   }
 
   private backticks(i: number): number {
@@ -1640,6 +1677,13 @@ class Inline {
 
   private angle(i: number): number {
     const s = this.s;
+    ANGLE_HTTP.lastIndex = i;
+    if (ANGLE_HTTP.test(s)) {
+      this.split();
+      this.copy(i + 1, ANGLE_HTTP.lastIndex - 1);
+      this.split();
+      return ANGLE_HTTP.lastIndex;
+    }
     const token = (this.legacy ??= new LegacyTokens(s)).at(i);
     if (token) {
       this.split();
@@ -1726,6 +1770,7 @@ class Inline {
       if (!this.chipDepth) this.split();
       return tag.end;
     }
+    if (tag.name === 'br' && /^<br(?: ?\/)?>$/i.test(s.slice(i, tag.end))) this.code('\n');
     if (tag.name === 'pre' || tag.name === 'code') {
       const end = this.codeTag(tag);
       if (!this.codeStack.length) this.split();
