@@ -586,7 +586,6 @@ export function SpaceChat({
   const [renameValue, setRenameValue] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const typingTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const isTyping = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const moreButtonRef = useRef<HTMLButtonElement>(null);
   const [showMembers, setShowMembers] = useState(false);
@@ -1438,9 +1437,6 @@ export function SpaceChat({
       const quoteHtml = serializeQuotedMessage(quotedMessageToSend);
       content = quoteHtml + content;
     }
-    const token = localStorage.getItem('deft-access-token');
-    if (token) getSocket(token).emit('typing:stop', { space_id: requestSpaceId });
-    isTyping.current = false;
     const body = {
       content: content || '(attached files)',
       file_ids: pendingFilesToSend.map((file) => file.id),
