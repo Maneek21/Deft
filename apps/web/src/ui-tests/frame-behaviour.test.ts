@@ -490,14 +490,16 @@ test('a page change gives the connection the sign-in as it is now', async (t) =>
   assert.equal(app.window.__deftSocketToken, 'renewed-token');
 });
 
+/** What the menu says is unread in all chats. */
+const unreadTotal = (app: any) => Number(/^Chat, (\d+) unread$/.exec([...app.document.querySelectorAll('aside a')].map((el: any) => el.getAttribute('aria-label') ?? '').find((label) => label.startsWith('Chat')) ?? '')?.[1]
+  ?? ([...app.aside().querySelectorAll('.deft-nav-row')].find((el: any) => [...el.querySelectorAll('span')].some((part: any) => part.textContent === 'Chat')) as any)?.querySelector('.deft-count')?.textContent ?? 0);
+
 test('unread counts follow the page: in the open chat, out of it, and as the page changes', async (t) => {
   const app = await open(t);
   await settle();
   let id = 0;
   const arrives = (space_id = 'space-a') => app.window.__deftDeliver('message:new', { id: `m-${id += 1}`, space_id, user_id: 'u-1' });
-  const total = () => Number(/^Chat, (\d+) unread$/.exec([...app.document.querySelectorAll('aside a')].map((el: any) => el.getAttribute('aria-label') ?? '').find((label) => label.startsWith('Chat')) ?? '')?.[1]
-    ?? ([...app.aside().querySelectorAll('.deft-nav-row')].find((el: any) => [...el.querySelectorAll('span')].some((part: any) => part.textContent === 'Chat')) as any)?.querySelector('.deft-count')?.textContent ?? 0);
-  const says = async (count: number, why: string) => { await settle(); assert.equal(total(), count, why); };
+  const says = async (count: number, why: string) => { await settle(); assert.equal(unreadTotal(app), count, why); };
   arrives();
   await says(0, 'the open chat is being read');
   arrives('space-b');
@@ -522,4 +524,21 @@ test('unread counts follow the page: in the open chat, out of it, and as the pag
   app.window.history.pushState = push;
   arrives();
   await says(5, 'the chat is there and open: it is read');
+});
+
+test('a message that lands while the chat is still being made ready is counted: the last page is on screen', async (t) => {
+  const app = await open(t);
+  await goTo(app, '/tasks');
+  let ready = () => {};
+  const waits = new app.window.Promise((resolve: () => void) => { ready = resolve; });
+  app.window.history.pushState(null, '', '/chat?space=space-a');
+  app.window.__deftNextPage(waits);
+  await settle();
+  app.window.__deftDeliver('message:new', { id: 'm-early', space_id: 'space-a', user_id: 'u-1' });
+  await app.until('the count', () => unreadTotal(app) === 1);
+  ready();
+  await settle();
+  app.window.__deftDeliver('message:new', { id: 'm-read', space_id: 'space-a', user_id: 'u-1' });
+  await settle();
+  assert.equal(unreadTotal(app), 1, 'the chat is there and open: it is read');
 });

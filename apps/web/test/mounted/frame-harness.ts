@@ -13,7 +13,7 @@ const STUBS: Record<string, string> = {
   'next/image': "import { createElement } from 'react'; export default function Image({ src, alt, priority, fill, ...rest }) { return createElement('img', { src: typeof src === 'string' ? src : '', alt, ...rest }); }",
   'simple-peer': 'export default class Peer {}',
 };
-const ENTRY = `import { createElement } from 'react';
+const ENTRY = `import { createElement, startTransition, use } from 'react';
 import { createRoot } from 'react-dom/client';
 import { SWRConfig } from 'swr';
 import { setActiveSessionCacheScope } from '@/lib/session-cache';
@@ -22,11 +22,16 @@ import { AIProviderBanner } from '@/components/ai-provider-banner';
 import AppLayout from ${JSON.stringify(path.join(web, 'src/app/(app)/layout.tsx'))};
 setActiveSessionCacheScope('mounted-session');
 localStorage.setItem('deft-access-token', 'mounted-test-token');
-function Page() {
+function Page({ until }) {
+  if (until) use(until);
   useSetPageContext(window.__deftTestContext ? createElement('span', null, window.__deftTestContext) : null, []);
   return createElement('div', { id: 'page', style: { height: '100%' } }, 'The page', window.__deftTestData.aiNote ? createElement(AIProviderBanner) : null);
 }
-createRoot(document.getElementById('root')).render(createElement(SWRConfig, { value: { dedupingInterval: 0 } }, createElement(AppLayout, null, createElement(Page))));`;
+const root = createRoot(document.getElementById('root'));
+const show = (until) => root.render(createElement(SWRConfig, { value: { dedupingInterval: 0 } }, createElement(AppLayout, null, createElement(Page, { until }))));
+show();
+// As Next.js changes pages: React renders the next one, and the last one stays on screen until the promise is kept.
+window.__deftNextPage = (until) => startTransition(() => show(until));`;
 
 export const PEOPLE = [{ id: 'u-priya', name: 'Priya Shah', kind: 'human', avatar_url: null }, ...Array.from({ length: 14 }, (_, i) => ({ id: `u-${i}`, name: `Person ${String(i).padStart(2, '0')}`, kind: 'human', avatar_url: null }))];
 export const SPACES = [
