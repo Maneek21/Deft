@@ -35,6 +35,7 @@ const inventory: Record<string, Read[]> = {
   ],
   'lib/retrieve-context.ts': [['ownerId: sql`note_owner.created_by`,', 'Input to currentAgentOwnerSql for unbound notes.']],
   'lib/defty-audience.ts': [['ownerId: sql`connected.created_by`,', 'Input to currentAgentOwnerSql for unrestricted tasks.']],
+  'lib/agent-trigger-authority.ts': [['triggers.created_by', 'Author of the stored trigger.']],
   'lib/agent-management.ts': [[projection, 'Loaded alongside ownerLeft for currentAgentOwnerId under lock.']],
   'lib/agent-access-hint.ts': [[projection, dispatch]],
   'routes/agent-employees.ts': [

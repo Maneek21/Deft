@@ -32,6 +32,7 @@ import crypto from 'node:crypto';
 import { eq, and, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { employeeNotPostingOnlyCondition } from '../lib/agent-posting-only.js';
+import { acceptsTriggerSql } from '../lib/agent-trigger-authority.js';
 import { agentWebhooks, agentEmployees } from '@deft/db/schema';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { encrypt, decrypt } from '../lib/encryption.js';
@@ -91,7 +92,9 @@ agentWebhookRoutes.post('/', async (c) => {
 
     // A webhook can wake the agent: creating one manages the agent
     // (lib/agent-management.ts), which also checks it is in this org.
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: true }, parsed.data.agent_employee_id, (tx, agent) => tx
+    const managed = await manageAgent({
+      userId: user.id, orgId: user.org_id, startsWorkFor: parsed.data.agent_employee_id,
+    }, parsed.data.agent_employee_id, (tx, agent) => tx
       .insert(agentWebhooks)
       .values({
         id,
@@ -290,6 +293,7 @@ publicAgentWebhookRoutes.post(
         eq(agentEmployees.id, hook.agent_employee_id),
         eq(agentEmployees.org_id, hook.org_id),
         employeeNotPostingOnlyCondition(),
+        acceptsTriggerSql({ kind: 'webhook', webhookSlug: slug }),
       ))
       .limit(1);
     // Serialize acceptance with disabling the hook. A takeover either

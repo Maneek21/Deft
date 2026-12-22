@@ -23,6 +23,7 @@
  */
 import { and, eq, inArray } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
+import { acceptsTriggerSql } from '../../lib/agent-trigger-authority.js';
 import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
 import { currentDailyUsage } from '../../lib/agent-daily-limit.js';
@@ -150,9 +151,12 @@ async function fanOutTrigger(params: {
       trigger_subscriptions: agentEmployees.trigger_subscriptions,
     })
     .from(agentEmployees)
-    .where(orgId
-      ? and(eq(agentEmployees.is_active, true), employeeNotPostingOnlyCondition(), eq(agentEmployees.org_id, orgId))
-      : and(eq(agentEmployees.is_active, true), employeeNotPostingOnlyCondition()));
+    .where(and(
+      eq(agentEmployees.is_active, true),
+      employeeNotPostingOnlyCondition(),
+      acceptsTriggerSql({ kind: triggerKind }),
+      orgId ? eq(agentEmployees.org_id, orgId) : undefined,
+    ));
 
   if (employees.length === 0) return;
 

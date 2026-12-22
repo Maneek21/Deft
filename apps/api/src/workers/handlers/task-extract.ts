@@ -12,6 +12,7 @@ import {
 } from '@deft/db/schema';
 import { eq, and, sql, gte } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
+import { acceptsTriggerSql } from '../../lib/agent-trigger-authority.js';
 import { getOrgAIConfig, hasAnyAIProvider } from '../../lib/org-ai-config.js';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
 import type { TriggerInvocation } from './employee-trigger.js';
@@ -31,6 +32,7 @@ export async function findTaskExtractEmployee(orgId: string) {
         eq(agentEmployees.org_id, orgId),
         eq(agentEmployees.is_active, true),
         employeeNotPostingOnlyCondition(),
+        acceptsTriggerSql({ kind: TASK_EXTRACT_TRIGGER_KIND }),
         sql`${TASK_EXTRACT_TRIGGER_KIND} = ANY(${agentEmployees.trigger_subscriptions})`,
       ),
     )

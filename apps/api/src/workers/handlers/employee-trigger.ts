@@ -13,6 +13,7 @@ import { logId } from '../../lib/log-metadata.js';
  */
 import { eq, and, sql } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
+import { acceptsTriggerSql } from '../../lib/agent-trigger-authority.js';
 import type { JobData } from '../types.js';
 import { deliveryStillOpen } from '../employee-delivery.js';
 import { jobOrgId } from '../job-org.js';
@@ -68,6 +69,10 @@ export async function handleEmployeeTrigger(job: JobData): Promise<void> {
       eq(agentEmployees.org_id, orgId),
       eq(agentEmployees.is_active, true),
       employeeNotPostingOnlyCondition(),
+      acceptsTriggerSql({
+        kind: trigger_kind,
+        webhookSlug: typeof context?.webhook_slug === 'string' ? context.webhook_slug : undefined,
+      }),
     ))
     .limit(1);
 

@@ -300,7 +300,7 @@ export function agentPolicyCteAllowsSql(cteAlias: string, actorId: SQLWrapper): 
 export const ASKER_LOST_ACCESS_REASON = 'Stopped: the person who asked no longer has access';
 
 /** The events a person starts by asking. Every other kind is started by the system, or answers an approval. */
-export const ASKING_EVENT_KINDS = ['message.created', 'task.assigned', 'task.commented', 'task.status_changed', 'document.commented'] as const;
+export const ASKING_EVENT_KINDS = ['message.created', 'task.assigned', 'task.commented', 'task.status_changed', 'document.commented', 'certification.challenge'] as const;
 
 /** An event, stored or about to be, as the asker rule reads it. */
 type AskedEvent = { orgId: SQLWrapper; employeeId: SQLWrapper; kind: SQLWrapper; sourceId: SQLWrapper; spaceId: SQLWrapper; actorId: SQLWrapper };
@@ -316,6 +316,7 @@ type ProposedAccess = { overrides: SQLWrapper };
  */
 export function askerKeepsSourceSql(event: AskedEvent, employeeUserId?: SQLWrapper): SQL {
   return sql`(case
+      when ${event.kind} = 'certification.challenge' then true
       when ${event.kind} = 'message.created' then exists (select 1 from spaces asked_room
         where asked_room.id = ${event.spaceId} and asked_room.org_id = ${event.orgId}
           ${employeeUserId ? sql`and ${employeeHasRoomSeatSql('asked_room', employeeUserId)}` : sql``}
@@ -359,10 +360,20 @@ function askerKeepsAccessSql(event: AskedEvent, proposed?: ProposedAccess, preco
     ? sql`${sql.identifier(precomputedCteAlias)}.user_id`
     : sql`(select participant.user_id from agent_employees participant
         where participant.org_id = ${event.orgId} and participant.id = ${event.employeeId})`;
+  // Managers can still test a workspace agent they do not normally ask.
+  // That permission never extends to a personal program, even on an old event.
+  const workspaceAgent = precomputedCteAlias
+    ? sql`not ${sql.identifier(precomputedCteAlias)}.personal_program`
+    : sql`exists (select 1 from agent_employees tested
+        where tested.org_id = ${event.orgId} and tested.id = ${event.employeeId}
+          and not ${answersOnlyItsOwnerSql({
+            orgId: sql`tested.org_id`, employeeId: sql`tested.id`, runtimeKind: sql`tested.runtime_kind`,
+          })})`;
   return sql`(${event.actorId} is not null
     and exists (select 1 from org_members asker_membership
-      where asker_membership.org_id = ${event.orgId} and asker_membership.user_id = ${event.actorId} and asker_membership.is_active = true)
-    and ${policyCheck}
+      where asker_membership.org_id = ${event.orgId} and asker_membership.user_id = ${event.actorId} and asker_membership.is_active = true
+        and (${policyCheck} or (${event.kind} = 'certification.challenge'
+          and asker_membership.role in ('owner', 'admin') and ${workspaceAgent})))
     and ${askerKeepsSourceSql(event, employeeUserId)})`;
 }
 

@@ -16,6 +16,7 @@ import { currentDailyUsage } from '../../lib/agent-daily-limit.js';
 import { triggers, agentEmployees, agentActions } from '@deft/db/schema';
 import { eq, and, sql } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
+import { acceptsTriggerSql } from '../../lib/agent-trigger-authority.js';
 
 interface AgentEmployeeTriggerData {
   triggerId: string;
@@ -56,6 +57,7 @@ export async function handleAgentEmployeeTrigger(job: JobData): Promise<void> {
       eq(agentEmployees.org_id, orgId),
       eq(agentEmployees.is_active, true),
       employeeNotPostingOnlyCondition(),
+      acceptsTriggerSql({ triggerId }),
     ))
     .limit(1);
 

@@ -32,6 +32,7 @@ import { and, desc, eq, inArray, isNull, notInArray, or, sql } from 'drizzle-orm
 import { actionPlanRoomsReadableSql } from '../plan-room-access.js';
 import { db } from '../db.js';
 import { currentEmployeeOwnerSql } from '../agent-owner-rule.js';
+import { pendingTriggerAllowedSql } from '../agent-trigger-authority.js';
 import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
 import { currentPendingTaskAssignmentActionSql } from '../task-assignment-revision.js';
 import { documentTextParamsForViewer } from '../document-draft-params.js';
@@ -602,6 +603,7 @@ export async function pollPendingWork(
     currentAgentActionSourceAuthoritySql(),
     actionAskerAuthoritySql(),
     currentPendingTaskAssignmentActionSql(),
+    pendingTriggerAllowedSql(),
     // A step of a plan whose creator lost one of its rooms is not
     // offered (DFX3), as a person no longer sees it.
     actionPlanRoomsReadableSql(),

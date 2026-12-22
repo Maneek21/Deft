@@ -32,6 +32,13 @@ export function answersOnlyItsOwnerSql(agent: { orgId: SQLWrapper; employeeId: S
       and connection.metadata -> 'runtime_capabilities' @> ${JSON.stringify([PERSONAL_PROGRAM_CAPABILITY])}::jsonb))`;
 }
 
+/** Keep these columns qualified inside the connection lookup, even in a single-table SELECT. */
+export function personalEmployeeSql() {
+  return answersOnlyItsOwnerSql({
+    orgId: sql`agent_employees.org_id`, employeeId: sql`agent_employees.id`, runtimeKind: sql`agent_employees.runtime_kind`,
+  });
+}
+
 /** A running program is heard at least every 20 seconds; after this it has gone. */
 export const STILL_RUNNING_MS = 45_000;
 
@@ -135,9 +142,7 @@ export async function resetPersonalProgram(tx: DbTransaction, agent: AgentKey) {
 export async function answersOnlyItsOwner(orgId: string, employeeId: string): Promise<boolean> {
   const [shareable] = await db.select({ shareableId: agentEmployees.id }).from(agentEmployees).where(and(
     eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employeeId), eq(agentEmployees.is_deleted, false),
-    not(answersOnlyItsOwnerSql({
-      orgId: agentEmployees.org_id, employeeId: agentEmployees.id, runtimeKind: agentEmployees.runtime_kind,
-    })),
+    not(personalEmployeeSql()),
   )).limit(1);
   return !shareable;
 }

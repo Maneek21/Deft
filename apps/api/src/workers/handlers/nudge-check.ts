@@ -15,6 +15,7 @@ import {
 } from '@deft/db/schema';
 import { eq, and, lt, sql, gte, inArray, isNotNull } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
+import { acceptsTriggerSql } from '../../lib/agent-trigger-authority.js';
 import { emitToUser } from '../../socket.js';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
 import type { TriggerInvocation } from './employee-trigger.js';
@@ -41,6 +42,7 @@ export async function findNudgeEmployee(orgId: string, triggerKind: string) {
         eq(agentEmployees.org_id, orgId),
         eq(agentEmployees.is_active, true),
         employeeNotPostingOnlyCondition(),
+        acceptsTriggerSql({ kind: triggerKind }),
         sql`${triggerKind} = ANY(${agentEmployees.trigger_subscriptions})`,
       ),
     )
