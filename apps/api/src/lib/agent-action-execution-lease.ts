@@ -258,6 +258,7 @@ export type ApprovalConfirmationPoster = (params: {
   orgId: string;
   actionMessageId: string | null;
   actorUserId: string;
+  decidedByUserId: string;
   action?: string;
 }) => Promise<void>;
 
@@ -374,6 +375,7 @@ export async function finalizeApprovalOutcome(params: {
         orgId: row.org_id,
         actionMessageId: row.message_id,
         actorUserId: row.user_id,
+        decidedByUserId: row.approved_by_user_id ?? row.user_id,
         action: row.action,
       });
     } catch (err) {

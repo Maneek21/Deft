@@ -14,7 +14,7 @@ import { actionRequesterIdSql, actionReviewerSql } from './agent-action-requeste
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { readableSpaceSql } from './space-visibility.js';
 import { actionPlanRoomsReadableSql } from './plan-room-access.js';
-import type { RequesterRows } from './agent-action-requester.js';
+import type { BoundRequester, RequesterRows } from './agent-action-requester.js';
 
 /** The internal Defty action envelope has a different, established source contract. */
 export function canonicalDeftyActionSql(
@@ -168,7 +168,7 @@ export function requesterKeepsSourceRoomsSql(): SQL {
 /** Source snapshots remain governed by their canonical source's current audience. */
 export function visibleAgentActionSourceSql(options?: {
   userId?: string | SQL; orgId?: string | SQL; agentEmployeeId?: string;
-  requester?: SQL; noChannelEvents?: boolean; purpose?: SourcePurpose;
+  bound?: BoundRequester; noChannelEvents?: boolean; purpose?: SourcePurpose;
 }): SQL {
   const reader = options?.userId ? sql`${options.userId}` : options?.agentEmployeeId ? sql`(
     select reader_employee.user_id from agent_employees reader_employee
@@ -178,7 +178,7 @@ export function visibleAgentActionSourceSql(options?: {
   )` : undefined;
   return sql`case when ${agentActions.agent_employee_id} is null or ${canonicalDeftyActionSql()}
     then true
-    else ${currentAgentActionSourceAuthoritySql('agent_actions', reader, options?.requester, options?.noChannelEvents, options?.purpose)} end`;
+    else ${currentAgentActionSourceAuthoritySql('agent_actions', reader, options?.bound, options?.noChannelEvents, options?.purpose)} end`;
 }
 
 /**

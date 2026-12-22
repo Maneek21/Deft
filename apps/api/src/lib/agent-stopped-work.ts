@@ -34,7 +34,7 @@ import {
 } from './agent-channel-authority.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { closePendingActionsInTx, DELETED_MESSAGE_REASON, finishLostRoomCancellations, OWN_LIFECYCLE_ACTIONS, UNKNOWN_ASKER_REASON } from './lost-room-action-cancellation.js';
-import { actionRequesterIdSql } from './agent-action-requester.js';
+import { actionRequesterIdSql, bindRequesterSql, boundRequester } from './agent-action-requester.js';
 import { reviewsActionSql } from './agent-action-review-gate.js';
 import { canonicalDeftyActionSql } from './module-action-visibility.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
@@ -118,9 +118,9 @@ const withoutReviewerSql = (orgId?: string) => and(
       SELECT 1 FROM org_members candidate
       WHERE candidate.org_id = ${agentActions.org_id} AND candidate.is_active = true
         AND (candidate.role IN ('owner', 'admin') OR (candidate.role = 'member' AND candidate.user_id = original.id))
-        AND ${reviewsActionSql(sql`candidate.user_id`, undefined, sql`original.id`)}
+        AND ${reviewsActionSql(sql`candidate.user_id`, undefined, boundRequester('original'))}
       OFFSET 0
-    ) FROM (SELECT ${actionRequesterIdSql()} AS id OFFSET 0) original)`,
+    ) FROM ${bindRequesterSql('original')})`,
 )!;
 
 /** Proposals that cite, or answer, a chat message that was deleted. */

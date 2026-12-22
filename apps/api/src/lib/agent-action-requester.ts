@@ -17,14 +17,13 @@
  * (`agent_action_approvers`) counts only when it names one of them.
  */
 import { personalWorkAllowedSql } from './agent-personal-work.js';
+import { agentOwnership } from './agent-personal-program.js';
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
-import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
-import { personalEmployeeSql } from './agent-personal-program.js';
-import { agentEmployees, agentActionApprovers, agentActions, orgMembers, users } from '@deft/db/schema';
+import { agentActionApprovers, agentActions, orgMembers, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { assigneeRoomSql } from './agent-action-review-gate.js';
-import { agentAccessAllowsSql } from './agent-channel-authority.js';
+import { knownAgentAccessAllowsSql } from './agent-channel-authority.js';
 import { visibleDocumentIdSql } from './document-access-sql.js';
 import { restrictedTaskRuleSql, taskAliasColumns } from './task-visibility.js';
 
@@ -157,6 +156,8 @@ const sqlList = (values: readonly string[]) => sql.join(values.map((value) => sq
  *    archived, they and the employee (not Defty) can read it;
  *  - for a task, they can still see it;
  *  - for a document comment, the thread still exists and they can open its document.
+ *
+ * Reads the row's employee from `acting_agent` (`bindRequesterSql`).
  */
 function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL {
   const taskNamed = (row: Pick<typeof c, 'action' | 'params'>) => sql`(CASE
@@ -183,8 +184,7 @@ function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL
             AND (SELECT NOT project.is_deleted FROM projects project
               WHERE project.id = named.project_id AND project.org_id = named.org_id)
             AND named.status NOT IN ('done', 'cancelled')
-            AND named.assignee_id = (SELECT recipient.user_id FROM agent_employees recipient
-              WHERE recipient.org_id = ${c.org_id} AND recipient.id = ${c.agent_employee_id}))
+            AND named.assignee_id = acting_agent.user_id)
     ORDER BY assigned.created_at DESC, assigned.id DESC LIMIT 1)`;
   // Each check is its own scalar subquery so the planner treats it as a small
   // separate plan rather than one large join (the rule is inlined into many
@@ -203,19 +203,16 @@ function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL
               WHERE project.id = asked_task.project_id AND project.org_id = asked_task.org_id))`;
   // The employee's ability to work now does not change who asked for the
   // proposal. The person still needs the policy and room access below.
-  const askedEmployee = (seat: SQL) => sql`(SELECT true FROM agent_employees asked_employee
-        WHERE asked_employee.id = ${c.agent_employee_id}
-          AND asked_employee.org_id = asked.org_id
-          AND ${agentAccessAllowsSql({
-            orgId: sql`asked_employee.org_id`, employeeId: sql`asked_employee.id`, ownerId: sql`asked_employee.created_by`,
-            runtimeKind: sql`asked_employee.runtime_kind`, overrides: sql`asked_employee.heartbeat_overrides`,
-          }, sql`asked.actor_user_id`)}
-          AND NOT (asked_employee.runtime_kind = ${DEFTY_SYSTEM_RUNTIME_KIND} AND asked_employee.slug = ${DEFTY_SYSTEM_EMPLOYEE_SLUG})${seat}
-        LIMIT 1)`;
+  const agentAllowsAsker = sql`(acting_agent.id IS NOT NULL
+          AND NOT (acting_agent.runtime_kind = ${DEFTY_SYSTEM_RUNTIME_KIND} AND acting_agent.slug = ${DEFTY_SYSTEM_EMPLOYEE_SLUG})
+          AND ${knownAgentAccessAllowsSql({
+            orgId: sql`acting_agent.org_id`, overrides: sql`acting_agent.heartbeat_overrides`,
+            liveOwner: sql`acting_agent.live_owner`, personal: sql`acting_agent.personal`,
+          }, sql`asked.actor_user_id`)})`;
   if (sourceless) {
     return sql`(SELECT asked.actor_user_id FROM agent_channel_events asked
       WHERE asked.id = ${lastAssignment(taskNamed(c), c.created_at, sql`(${c.action} = 'external_decision')`)}
-        AND ${askerNow} AND ${askedEmployee(sql``)} AND ${seesTask(taskNamed(c))})`;
+        AND ${askerNow} AND ${agentAllowsAsker} AND ${seesTask(taskNamed(c))})`;
   }
   return sql`(WITH RECURSIVE request AS (
       SELECT ${c.channel_event_id} AS event_id, ${c.message_id} AS message_id, ${c.conversation_id} AS conversation_id,
@@ -247,14 +244,14 @@ function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL
     WHERE asked.org_id = ${c.org_id}
       AND asked.agent_employee_id = ${c.agent_employee_id}
       AND ${askerNow}
-      AND ${askedEmployee(sql`
-          AND (asked.kind <> 'message.created' OR (SELECT true FROM spaces asked_space
-            WHERE asked_space.id = asked.space_id AND asked_space.org_id = asked.org_id
-              AND asked_space.is_archived = false
-              AND (asked_space.type = 'public' OR (
-                (SELECT true FROM space_members seat WHERE seat.space_id = asked.space_id AND seat.user_id = asked_employee.user_id)
-                AND (SELECT true FROM space_members reader WHERE reader.space_id = asked.space_id AND reader.user_id = asked.actor_user_id)
-              ))))`)}
+      AND ${agentAllowsAsker}
+      AND (asked.kind <> 'message.created' OR (SELECT true FROM spaces asked_space
+        WHERE asked_space.id = asked.space_id AND asked_space.org_id = asked.org_id
+          AND asked_space.is_archived = false
+          AND (asked_space.type = 'public' OR (
+            (SELECT true FROM space_members seat WHERE seat.space_id = asked.space_id AND seat.user_id = acting_agent.user_id)
+            AND (SELECT true FROM space_members reader WHERE reader.space_id = asked.space_id AND reader.user_id = asked.actor_user_id)
+          ))))
       AND (CASE
         WHEN asked.kind = 'message.created' THEN asked.source_kind = 'message'
           AND asked.payload->>'author_role' IN ('owner', 'admin', 'member')
@@ -290,11 +287,22 @@ function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL
 export type RequesterRows = 'any' | 'defty' | 'sourceless';
 
 /**
- * The requester of an `agent_actions` row (or of the given alias of it in the
- * surrounding query): the one statement of the rule.
+ * A row's requester (`id`) with what the rule read to find it, as columns of
+ * the row that worked them out (`bindRequesterSql`):
+ *  - `asker`: the person who asked for the work (`askerSql`);
+ *  - `account`: the user of the row's employee, and `cardAccount` the same but for Defty;
+ *  - `personalOwner`: the live owner of an employee that answers only them.
  */
-export function actionRequesterIdSql(alias?: string, rows: RequesterRows = 'any'): SQL<string> {
-  const c = actionColumns(alias);
+export type BoundRequester = Readonly<Record<'id' | 'asker' | 'account' | 'cardAccount' | 'personalOwner', SQL>>;
+
+/** Reads the columns of `bindRequesterSql(alias)`. */
+export const boundRequester = (alias: string): BoundRequester => ({
+  id: sql.raw(`${alias}.id`), asker: sql.raw(`${alias}.asker`), account: sql.raw(`${alias}.account`),
+  cardAccount: sql.raw(`${alias}.card_account`), personalOwner: sql.raw(`${alias}.personal_owner`),
+});
+
+/** The one statement of the rule, for a row whose employee and asker the statement already has (none for one of Defty's own). */
+function requesterRuleSql(c: ReturnType<typeof actionColumns>, known?: Omit<BoundRequester, 'id'>): SQL<string> {
   const claimed = sql`(CASE
     WHEN coalesce(jsonb_typeof(${c.params}->'source_user_id'), 'null') <> 'null' THEN ${c.params}->'source_user_id'
     ELSE ${c.params}->'origin_user_id'
@@ -303,36 +311,73 @@ export function actionRequesterIdSql(alias?: string, rows: RequesterRows = 'any'
     WHEN ${c.source} = ${CAPTURE_ACTION_SOURCE}
       AND jsonb_typeof(${claimed}) = 'string'
       AND btrim(${claimed} #>> '{}', ' ' || chr(9) || chr(10) || chr(11) || chr(12) || chr(13)) <> ''
-    THEN ${claimed} #>> '{}'${rows === 'defty' ? sql`` : sql`
-    WHEN ${c.agent_employee_id} IS NOT NULL AND ${c.channel_event_id} IS NULL AND ${c.message_id} IS NULL
-      AND ${c.action} <> 'edit_document' AND EXISTS (SELECT FROM ${agentEmployees}
-        WHERE ${agentEmployees.org_id} = ${c.org_id} AND ${agentEmployees.id} = ${c.agent_employee_id}
-          AND ${agentEmployees.user_id} = ${c.user_id} AND ${personalEmployeeSql()})
-    THEN coalesce((SELECT ${currentEmployeeOwnerSql(agentEmployees.org_id)} FROM ${agentEmployees}
-      WHERE ${agentEmployees.org_id} = ${c.org_id} AND ${agentEmployees.id} = ${c.agent_employee_id}), ${c.user_id})
-    WHEN ${c.source} IN ('mcp', 'external_decision') AND ${c.agent_employee_id} IS NOT NULL
-    THEN coalesce(${askerSql(c, rows === 'sourceless')},
-      -- Older decision cards and request_human_approval stored the maker.
-      -- Other MCP rows can carry a person's own request.
-      (SELECT card_employee.user_id FROM agent_employees card_employee
-        WHERE card_employee.id = ${c.agent_employee_id} AND card_employee.org_id = ${c.org_id}
-          AND (${c.source} = 'external_decision' OR ${c.params} ? 'requested_by_agent')
-          AND card_employee.runtime_kind <> ${DEFTY_SYSTEM_RUNTIME_KIND}),
-      ${c.user_id})`}
+    THEN ${claimed} #>> '{}'${known ? sql`
+    WHEN ${c.agent_employee_id} IS NOT NULL
+    THEN coalesce(
+      -- A personal agent works for its owner whatever the proposal answers or
+      -- cites, so they review it. Only a document suggestion needs its asker.
+      (CASE WHEN ${c.action} <> 'edit_document' AND ${c.user_id} = ${known.account} THEN ${known.personalOwner} END),
+      (CASE WHEN ${c.source} IN ('mcp', 'external_decision') THEN coalesce(${known.asker},
+        -- Older decision cards and request_human_approval stored the maker.
+        -- Other MCP rows can carry a person's own request.
+        (CASE WHEN ${c.source} = 'external_decision' OR ${c.params} ? 'requested_by_agent' THEN ${known.cardAccount} END)) END),
+      ${c.user_id})` : sql``}
     ELSE ${c.user_id}
   END)`;
+}
+
+/**
+ * The requester of an `agent_actions` row (or of the given alias of it in the
+ * surrounding query).
+ */
+export function actionRequesterIdSql(alias?: string, rows: RequesterRows = 'any'): SQL<string> {
+  return rows === 'defty' ? requesterRuleSql(actionColumns(alias))
+    : sql<string>`(SELECT requester_of.id FROM ${bindRequesterSql('requester_of', rows, alias)})`;
+}
+
+/**
+ * Works out the requester of an `agent_actions` row once, and keeps what it
+ * read. The row's employee is read once for every part of the rule, and
+ * OFFSET 0 keeps the planner from copying one step into the next.
+ */
+export function bindRequesterSql(name: string, rows: RequesterRows = 'any', alias?: string): SQL {
+  const c = actionColumns(alias), as = sql.raw(name);
+  if (rows === 'defty') {
+    return sql`(SELECT ${requesterRuleSql(c)} AS id, null::text AS asker, null::text AS account, null::text AS card_account, null::text AS personal_owner OFFSET 0) ${as}`;
+  }
+  const agent = agentOwnership('row_agent');
+  return sql`(SELECT ${requesterRuleSql(c, boundRequester('request_of'))} AS id,
+      request_of.asker, request_of.account, request_of.card_account, request_of.personal_owner
+    FROM (SELECT ${askerSql(c, rows === 'sourceless')} AS asker, acting_agent.user_id AS account,
+        (CASE WHEN acting_agent.runtime_kind <> ${DEFTY_SYSTEM_RUNTIME_KIND} THEN acting_agent.user_id END) AS card_account,
+        (CASE WHEN acting_agent.personal THEN acting_agent.live_owner END) AS personal_owner
+      FROM (SELECT row_agent.id, row_agent.org_id, row_agent.user_id, row_agent.slug, row_agent.runtime_kind, row_agent.heartbeat_overrides,
+          ${agent.liveOwner} AS live_owner, ${agent.personal} AS personal
+        FROM (SELECT) this_row LEFT JOIN agent_employees row_agent
+          ON row_agent.org_id = ${c.org_id} AND row_agent.id = ${c.agent_employee_id} OFFSET 0) acting_agent OFFSET 0) request_of OFFSET 0) ${as}`;
+}
+
+/**
+ * The requester of the action a chain of approvals started from (`alias`,
+ * with neither a message nor a delivery), from what was read for a later step
+ * of it. The steps are one employee's, and all answer one request, so who
+ * asked is the same for each while `sameRequest` holds.
+ */
+export function earlierRequesterSql(alias: string, later: BoundRequester, sameRequest: SQL): SQL<string> {
+  return requesterRuleSql(actionColumns(alias), { ...later, asker: sql`(CASE WHEN ${sameRequest} THEN ${later.asker} END)` });
 }
 
 /**
  * True when the user (an SQL expression) is a reviewer of the action: its
  * requester when that is an active human member of the action's workspace,
  * otherwise an active owner/admin of that workspace. `requester` is the
- * row's requester when the statement already has it.
+ * row's requester, and `personalOwner` the only person a personal agent has
+ * (null for any other), when the statement already has them.
  */
-export function actionReviewerSql(userId: SQL, alias?: string, requester: SQL = actionRequesterIdSql(alias)): SQL<boolean> {
+export function actionReviewerSql(userId: SQL, alias?: string, requester: SQL = actionRequesterIdSql(alias), personalOwner?: SQL): SQL<boolean> {
   const c = actionColumns(alias);
-  const personal = personalWorkAllowedSql({ kind: 'operator', orgId: c.org_id,
-    employeeId: c.agent_employee_id, actor: userId, review: true });
+  const personal = personalOwner ? sql`(${personalOwner} <> coalesce(${userId}, '')) IS NOT TRUE`
+    : personalWorkAllowedSql({ kind: 'operator', orgId: c.org_id, employeeId: c.agent_employee_id, actor: userId, review: true });
   return sql<boolean>`(SELECT ${personal} AND CASE
     WHEN EXISTS (
       SELECT 1 FROM users requester_u
@@ -378,9 +423,8 @@ export function actionReviewerCandidateSql(userId: string, orgId: string, reques
 }
 
 /** Bind once per action for the candidate, review gate and optional team filter. */
-export function withActionRequesterSql(condition: (requester: SQL) => SQL): SQL {
-  return sql`(SELECT ${condition(sql`bound_requester.id`)}
-    FROM (SELECT ${actionRequesterIdSql()} AS id OFFSET 0) bound_requester)`;
+export function withActionRequesterSql(condition: (requester: BoundRequester) => SQL): SQL {
+  return sql`(SELECT ${condition(boundRequester('bound_requester'))} FROM ${bindRequesterSql('bound_requester')})`;
 }
 
 /**
