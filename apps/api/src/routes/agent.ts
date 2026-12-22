@@ -140,12 +140,14 @@ async function maybePostApprovalConfirmation(params: {
       .select({
         id: messages.id,
         space_id: messages.space_id,
+        space_type: spaces.type,
         parent_id: messages.parent_id,
         user_id: messages.user_id,
         content: messages.content,
         metadata: messages.metadata,
       })
       .from(messages)
+      .innerJoin(spaces, eq(spaces.id, messages.space_id))
       .where(and(
         eq(messages.id, actionMessageId),
         eq(messages.org_id, params.orgId),
@@ -153,6 +155,8 @@ async function maybePostApprovalConfirmation(params: {
       ))
       .limit(1);
     if (!approvalMessage) return null;
+    // Said where an agent answers: in the thread of the request, and beside it only in a direct conversation.
+    const direct = approvalMessage.space_type !== 'public' && approvalMessage.space_type !== 'private';
 
     const [existingConfirmation] = await tx
       .select({ id: messages.id })
@@ -250,7 +254,7 @@ async function maybePostApprovalConfirmation(params: {
         space_id: approvalMessage.space_id,
         user_id: confirmationAuthorId,
         content,
-        parent_id: approvalMessage.parent_id ?? null,
+        parent_id: approvalMessage.parent_id ?? (direct ? null : approvalMessage.id),
         metadata: {
           is_agent_reply: true,
           subtype: 'approval_confirmation',
@@ -304,6 +308,14 @@ async function maybePostApprovalConfirmation(params: {
       user_name: posted.actor?.name ?? 'Defty',
       user_avatar: posted.actor?.avatar_url ?? null,
     });
+    const { parent_id: parentId, space_id: spaceId } = posted.confirmation;
+    if (parentId) {
+      const [replies] = await db.select({
+        reply_count: sql<number>`count(*)::int`,
+        latest_reply_at: sql<string | null>`to_char(max(${messages.created_at}), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+      }).from(messages).where(and(eq(messages.parent_id, parentId), eq(messages.is_deleted, false), isConversationMessageSql(messages.metadata)));
+      io.to(`space:${spaceId}`).emit('thread:updated', { parent_id: parentId, ...replies });
+    }
   }
 }
 

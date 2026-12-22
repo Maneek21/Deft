@@ -268,3 +268,24 @@ test('dismissed proposals keep their time in the list, and what Deft itself canc
   await q('UPDATE messages SET is_deleted = true WHERE id = $1', [work.question]);
   for (const id of [first, second]) assert.equal(await lineOf(member, id), undefined, 'the question is no longer readable');
 });
+
+test('"Done" is said in the thread where the request was asked, and in a direct message beside it', options, async () => {
+  const { member, agentUser } = fx.people;
+  const dm = randomUUID();
+  await q("INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'dm', 'dm', $3)", [dm, fx.orgId, member]);
+  for (const user of [member, agentUser]) await q('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), dm, user]);
+  const done = async (question: string) => (await q(`SELECT parent_id, space_id FROM messages WHERE org_id = $1
+    AND metadata->>'approval_confirmation_for_message_id' = $2`, [fx.orgId, question])).rows;
+  for (const decision of ['approve', 'reject'] as const) {
+    const room = await asked(fx.spaces.team, member);
+    await decide(member, await proposes(room, `In the room, ${decision}`, true), decision);
+    assert.deepEqual(await done(room.question), [{ parent_id: room.question, space_id: fx.spaces.team }]);
+    const direct = await asked(dm, member);
+    await decide(member, await proposes(direct, `Direct, ${decision}`, true), decision);
+    assert.deepEqual(await done(direct.question), [{ parent_id: null, space_id: dm }]);
+    const inThread = await asked(fx.spaces.team, member);
+    await q('UPDATE messages SET parent_id = $2 WHERE id = $1', [inThread.question, room.question]);
+    await decide(member, await proposes(inThread, `In the thread, ${decision}`, true), decision);
+    assert.deepEqual(await done(inThread.question), [{ parent_id: room.question, space_id: fx.spaces.team }]);
+  }
+});
