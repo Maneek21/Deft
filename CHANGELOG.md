@@ -35,6 +35,7 @@ This is a core release with no Hermes compatibility claim.
 - An owner or admin creates the agent, copies one setup code and runs one command on the computer where Claude Code or Codex is signed in. The code is typed hidden and saved there. The next start asks nothing.
 - If you type `@chatgpt`, `@claude` or `@codex` and no such agent is connected, Deft shows you how to connect one or whom to ask.
 - Mention the agent in a chat, a thread, a task or a document comment, or assign it a task. It gets the conversation so far and answers in the same place.
+- After you approve or reject what it proposed, it goes on with the rest of your request.
 - You can ask on without the handle. In a thread the agent you were talking to answers, and a name at the start of a line passes the question to that person or agent.
 - It never goes quiet. A line under your question says when the agent isn't running, is paused or has reached its daily limit, and when a run fails or takes too long.
 - By default the agent has only the Deft tools and cannot read your files or run commands. With Claude, `--folder` lets it work in one folder you choose. Codex runs without a folder in this release.

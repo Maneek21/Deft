@@ -242,7 +242,7 @@ async function claimAndAckEvent(
   opts: { expectedEventId?: string; expectedKind?: string; withRuntimeKey?: boolean } = {},
 ): Promise<AgentChannelEvent> {
   const polled = await bridge.pollEvents({ limit: 20, leaseMs: 120_000 });
-  // Acknowledge skipped approval.resolved events, matching packages/agent-bridge/src/runners.ts.
+  // Acknowledge the decisions this test does not go on after.
   for (const row of polled.events) {
     if (row.kind === 'approval.resolved' && row.claim_token && row.id !== opts.expectedEventId) {
       await bridge.ackEvent({ eventId: row.id, claimToken: row.claim_token, state: 'completed' });

@@ -69,6 +69,8 @@ export interface AgentChannelEvent {
   updated_at?: string;
   /** What was said before this event, as far as the agent may read it. Older servers leave it out. */
   conversation?: AgentChannelConversation | null;
+  /** What was decided and what for. Missing on other events, from older servers, and when nobody asked for the work. */
+  decision?: AgentChannelDecision | null;
 }
 
 export interface AgentChannelConversation {
@@ -76,8 +78,45 @@ export interface AgentChannelConversation {
   author?: string | null;
   author_is_agent?: boolean;
   /** Oldest first. */
-  earlier?: Array<{ author: string; from_you?: boolean; text: string; attachments?: string[] }>;
+  earlier?: AgentChannelSaid[];
   shortened?: boolean;
+}
+
+export interface AgentChannelSaid {
+  author: string;
+  from_you?: boolean;
+  text: string;
+  attachments?: string[];
+}
+
+export type AgentChannelStepState = 'waiting' | 'running' | 'done' | 'failed' | 'rejected' | 'expired';
+
+/** Comes with an `approval.resolved` event when a person's request is behind the proposal. */
+export interface AgentChannelDecision {
+  /** An earlier delivery of this decision reached a program, and it never said how that ended. */
+  started_before?: boolean;
+  /** The request the proposal was made for: its kind of event, who asked, and their words. */
+  asked: { kind: string; author: string; text: string; attachments?: string[]; title?: string | null; document_id?: string | null };
+  /** The rest of that conversation, before the request and from then until the decision. Oldest first. */
+  earlier?: AgentChannelSaid[];
+  since?: AgentChannelSaid[];
+  shortened?: boolean;
+  /** `reason`: the error, or why it was rejected. */
+  proposal: {
+    action: string;
+    state: AgentChannelStepState;
+    params?: Record<string, unknown>;
+    result?: Record<string, unknown> | null;
+    reason?: string | null;
+  };
+  /** What else the agent did or proposed for the same request. Oldest first. */
+  other_steps?: Array<{
+    action: string;
+    state: AgentChannelStepState;
+    name?: string | null;
+    result?: Record<string, unknown> | null;
+    reason?: string | null;
+  }>;
 }
 
 export interface ConnectResponse {

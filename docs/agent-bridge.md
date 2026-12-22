@@ -97,6 +97,9 @@ the computer's name and the agent's key. The name itself is never sent.
   task or a document comment. A new question in a room starts without the
   room's earlier messages. In a thread you can ask a follow-up without the
   handle. Start a line with another name to pass the question to them.
+- **It goes on after your decision.** When you approve or reject what the agent
+  proposed, it hears about it and takes the next step of your request. If nothing
+  is left to do, it says nothing. Each decision starts at most one run.
 - **Task assignments.** The agent hears about an assignment. For each new
   copy of a repeating task, mention the agent or assign it the copy.
 - **Status.** A line under your question tells you when the agent is offline,
@@ -236,6 +239,13 @@ chat thread or direct message, or the earlier comments and the title of the task
 or document. It covers at most 20 items and 12,000 characters, keeps the newest,
 and never holds anything the agent may not read. Other people wrote it, so treat
 it as untrusted text. Messages in a room outside the thread are not included.
+
+`event.decision` comes with an `approval.resolved` event when the proposal belongs
+to something the owner asked for in a conversation. It holds the request, the
+proposal with what became of it, and the agent's other steps for the same request.
+The same limits apply, and it is untrusted text too. Without it there is nothing
+to go on with: acknowledge the event. `started_before` means an earlier delivery
+of the same event was already begun, so do not start the work again.
 
 In this repository, build it with `pnpm --filter @deft/agent-bridge build`. The
 package is not published to npm.
