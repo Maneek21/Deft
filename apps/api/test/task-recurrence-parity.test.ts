@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { is, SQL } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
 const ORG_ID = 'org-recurr';
@@ -42,28 +42,24 @@ function makeSelectChain(rows: unknown[]) {
 
 /**
  * The database decides whether the assignee may still have the next task. This
- * stand-in reads that expression as the database would for someone who may, and
- * fails if it stops asking for the person who closed the task.
+ * stand-in answers as it would for someone's personal agent: not to just
+ * anybody, but to the person who closed the task.
  */
-function storedAssignee(value: unknown) {
-  if (!is(value, SQL)) return value;
-  const { sql: text, params } = new PgDialect().sqlToQuery(value);
-  const kept = /^case when ([\s\S]+) then \$(\d+)::text else null end$/.exec(text);
-  assert.ok(kept, `not the guarded assignee: ${text}`);
-  const guard = [...kept[1]!.matchAll(/\$(\d+)/g)].map((match) => params[Number(match[1]) - 1]);
-  const assignee = params[Number(kept[2]) - 1];
-  for (const part of [ORG_ID, ACTOR_USER_ID, assignee]) assert.ok(guard.includes(part), `the check leaves out ${String(part)}`);
-  return assignee;
+function mayStillHaveIt(query: SQL) {
+  const { params } = new PgDialect().sqlToQuery(query);
+  for (const part of [ORG_ID, 'user-agent-1']) assert.ok(params.includes(part), `the check leaves out ${part}`);
+  return params.includes(ACTOR_USER_ID);
 }
 
 const mockTx = {
   select: () => makeSelectChain(txSelectQueue.shift() ?? []),
+  execute: async (query: SQL) => ({ rows: [{ ok: mayStillHaveIt(query) }] }),
   insert: (table: unknown) => ({
     values: (vals: unknown) => {
       const tableName = (table as any)?.[Symbol.for('drizzle:Name')] ?? '';
       if (tableName === 'tasks') {
         const written = vals as Record<string, unknown>;
-        const row = { id: `task-clone-${insertedTasks.length + 1}`, ...written, assignee_id: storedAssignee(written.assignee_id) };
+        const row = { id: `task-clone-${insertedTasks.length + 1}`, ...written };
         insertedTasks.push(row);
         return {
           returning: () => Promise.resolve([{ id: row.id }]),
@@ -140,7 +136,9 @@ describe('task recurrence parity across REST, MCP, reviewed writes, and bulk upd
         [],
         // 3) previous occurrence due date -> none
         [],
-        // 4) source labels
+        // 4) who closed it is a person, not an agent's account
+        [],
+        // 5) source labels
         [{ label_id: 'lbl-1' }, { label_id: 'lbl-2' }],
       );
 

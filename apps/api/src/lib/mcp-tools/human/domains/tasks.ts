@@ -33,6 +33,7 @@ import { spawnNextRecurringTaskIfNeeded } from '../../../task-recurrence-service
 import { allowedNextStatuses, isValidTransition } from '../../../task-status-machine.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../../../people-visibility.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../../../project-lead.js';
+import { personalAccountRefusal } from '../../../agent-management.js';
 import { GUEST_PROJECT_EDIT_REFUSAL, projectLifecycleRefusal, projectLifecycleWriteCondition } from '../../../project-lifecycle.js';
 import {
   type HumanToolContext,
@@ -905,6 +906,12 @@ export async function humanProjectProgress(args: ProjectProgressArgs, ctx: Human
   return textResult({ projects: result });
 }
 
+/** Someone's personal agent leads a project only by its owner's choice, as on POST and PATCH /api/projects. */
+async function personalLeadRefusal(ctx: HumanToolContext, tool: string, leadId: string | undefined): Promise<ToolResult | null> {
+  const error = leadId ? await personalAccountRefusal(db, ctx.org_id, [leadId], ctx.user_id, 'project') : null;
+  return error ? textResult({ error: `${tool}: ${error}`, code: 'FORBIDDEN' }, true) : null;
+}
+
 export async function humanProjectCreate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
   return withIdempotency('project_create', args, ctx, async () => {
@@ -920,6 +927,8 @@ export async function humanProjectCreate(args: Record<string, unknown>, ctx: Hum
     }
     const leadResult = await resolveActiveMember(ctx, { user_id: args.lead_id, label: 'project_create lead' });
     if (leadResult.error) return leadResult.error;
+    const personal = await personalLeadRefusal(ctx, 'project_create', leadResult.user?.id);
+    if (personal) return personal;
     const [duplicate] = await db.select({ id: projects.id }).from(projects).where(and(eq(projects.org_id, ctx.org_id), eq(projects.prefix, prefix))).limit(1);
     if (duplicate) return errorResult(`Project prefix ${prefix} is already in use`);
     const [created] = await db.insert(projects).values({ org_id: ctx.org_id, name, prefix, description: typeof args.description === 'string' ? args.description : null, color: typeof args.color === 'string' ? args.color : null, icon: typeof args.icon === 'string' ? args.icon : null, lead_id: leadResult.user?.id ?? null }).returning();
@@ -964,6 +973,8 @@ export async function humanProjectUpdate(args: Record<string, unknown>, ctx: Hum
         else {
           const leadResult = await resolveActiveMember(ctx, { user_id: requested, label: 'project_update lead' });
           if (leadResult.error) return leadResult.error;
+          const personal = await personalLeadRefusal(ctx, 'project_update', leadResult.user?.id);
+          if (personal) return personal;
           updates.lead_id = leadResult.user?.id ?? null;
         }
       }

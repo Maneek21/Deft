@@ -1,4 +1,4 @@
-import { personalWorkAllowedSql } from './agent-personal-work.js';
+import { mayAssign, type AssigneeOptions } from './resolve-assignee.js';
 import { and, desc, eq, lt, or, sql } from 'drizzle-orm';
 import { taskAssignees, taskLabels, taskWatchers, tasks } from '@deft/db/schema';
 import { db } from './db.js';
@@ -42,6 +42,8 @@ export type SpawnNextRecurringTaskParams = {
   };
   nextStatus: unknown;
   actorUserId: string;
+  /** Who finished it, when the account that did acts for someone else (an agent, Defty, an integration). */
+  finishedBy?: Pick<AssigneeOptions, 'visibleTo' | 'assignedBy' | 'askedBy' | 'approvedIn'>;
 };
 
 export type SpawnNextRecurringTaskResult = {
@@ -53,6 +55,9 @@ export type SpawnNextRecurringTaskResult = {
  * Shared recurring-task generator used across REST, MCP (human + employee),
  * reviewed agent writes, and bulk updates so closing a recurring task creates
  * exactly one next occurrence regardless of which surface closed it.
+ *
+ * It keeps its assignee, except someone's personal agent when nobody on its
+ * owner's side finished this one: then nobody has given it the next.
  *
  * An agent assigned to it is not told: told now, it would start work that is
  * due later, and one that closes its own task would run through the series.
@@ -111,6 +116,8 @@ export async function spawnNextRecurringTaskIfNeeded(
     });
     if (nextNumber === null) return { created: false, nextTaskId: null };
 
+    const assigneeId = recurringTask.assignee_id;
+    const stays = assigneeId && await mayAssign(assigneeId, recurringTask.org_id, params.finishedBy ?? { visibleTo: params.actorUserId }, tx);
     const [clone] = await tx.insert(tasks).values({
       org_id: recurringTask.org_id,
       project_id: recurringTask.project_id,
@@ -119,9 +126,7 @@ export async function spawnNextRecurringTaskIfNeeded(
       description: recurringTask.description,
       status: 'todo',
       priority: recurringTask.priority,
-      assignee_id: recurringTask.assignee_id ? sql`case when ${personalWorkAllowedSql({
-        kind: 'seat', orgId: recurringTask.org_id, actor: params.actorUserId, userId: recurringTask.assignee_id,
-      })} then ${recurringTask.assignee_id}::text else null end` : null,
+      assignee_id: stays ? assigneeId : null,
       due_date: nextDue,
       estimation: recurringTask.estimation,
       parent_task_id: recurringTask.parent_task_id,

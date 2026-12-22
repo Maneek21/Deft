@@ -33,6 +33,8 @@ interface MergedPRInput {
   url: string | null;
   /** The PR's branch (e.g. `REF-12-repaint-the-hull`, as "Copy branch name" gives it); may be null. */
   head_branch?: string | null;
+  /** Whose GitHub connection reported it. */
+  connected_by?: string | null;
 }
 
 interface MergedPRCloseResult {
@@ -158,7 +160,9 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
 
       result.closed_task_ids.push(task.id);
       try {
-        await spawnNextRecurringTaskIfNeeded({ task, nextStatus: 'done', actorUserId });
+        // The account above only signs the change. GitHub does not say who in the
+        // workspace merged it, so it counts for the person whose connection it is.
+        await spawnNextRecurringTaskIfNeeded({ task, nextStatus: 'done', actorUserId, finishedBy: { assignedBy: input.connected_by } });
       } catch {
         // This task stays closed, and the pull request's other tasks still close.
         console.error('[github-sync] could not make the next repeating task', logId(task.id));
@@ -459,6 +463,7 @@ async function runGitHubSync(
               body: pr.body ?? null,
               url: pr.html_url ?? null,
               head_branch: pr.head?.ref ?? null,
+              connected_by: account.user_id,
             });
           } catch (err) {
             const msg = err instanceof Error ? err.message : 'Unknown error';

@@ -153,4 +153,6 @@ test('the tasks page surfaces agent_dispatch_notice with Open task recovery', ()
   assert.match(tasksPageSource, /showAgentDispatchNotice/);
   assert.match(tasksPageSource, /label:\s*'Open task'/);
   assert.match(tasksPageSource, /result\?\.agentDispatchNotice/);
+  const duplicate = tasksPageSource.slice(tasksPageSource.indexOf('const handleDuplicate'), tasksPageSource.indexOf('const handleDeleteTask'));
+  assert.match(duplicate, /showAgentDispatchNotice\(copy\)/, 'the copy of a task says it too');
 });

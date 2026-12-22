@@ -1032,7 +1032,9 @@ export default function TasksPage() {
   const handleDuplicate = async (taskId: string) => {
     const res = await api.post(`/api/tasks/${taskId}/duplicate`);
     if (res.ok) {
+      const copy = await res.json().catch(() => null) as Record<string, unknown> | null;
       await loadTasks(); // refresh
+      showAgentDispatchNotice(copy);
       return;
     }
     const projectDeleted = await deletedProjectText(res);

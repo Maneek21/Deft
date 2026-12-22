@@ -2292,6 +2292,7 @@ export async function executeAction(
             task: updatedTaskRow,
             nextStatus: params.new_status,
             actorUserId: userId,
+            finishedBy: { visibleTo: userId, approvedIn: actionId },
           });
 
           await db.insert(taskActivity).values({

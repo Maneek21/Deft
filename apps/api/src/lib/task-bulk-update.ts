@@ -99,11 +99,11 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   }
   if (targetTasks.some((task) => task.project_deleted)) throw new BulkTaskUpdateError(PROJECT_DELETED.error, PROJECT_DELETED.code, 409);
 
+  const by = { visibleTo: actor.userId, approvedIn: actor.agentActionId };
   let nextAssigneeId: string | null | undefined;
   if (updates.assignee_id !== undefined) {
     if (updates.assignee_id === null || updates.assignee_id === '') nextAssigneeId = null;
     else {
-      const by = { visibleTo: actor.userId, approvedIn: actor.agentActionId };
       nextAssigneeId = (await resolveAssignableAssigneeId(updates.assignee_id, actor.orgId, by))?.id;
       if (nextAssigneeId === undefined) {
         const { status, body } = await assigneeRefusal(updates.assignee_id, actor.orgId, by);
@@ -434,6 +434,7 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
           task,
           nextStatus: updates.status,
           actorUserId: actor.userId,
+          finishedBy: by,
         });
       }
     }
