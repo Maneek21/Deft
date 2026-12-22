@@ -198,7 +198,7 @@ function ChatSidebarContent({
   const [employeeListState, setEmployeeListState] = useState<EmployeeListState>('loading');
 
   const loadAgentEmployees = useCallback(async (signal: AbortSignal) => {
-    const res = await api.fetch('/api/agent-employees?expand=stats', { signal }).catch(() => null);
+    const res = await api.fetch('/api/agent-employees?expand=sidebar', { signal }).catch(() => null);
     const rows = res?.ok ? await res.json().catch(() => null) : null;
     if (signal.aborted) return;
     if (Array.isArray(rows)) {

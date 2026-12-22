@@ -209,11 +209,15 @@ function namedAgentProfile(employee: AgentAccessEmployeeShape, ownerLeft: boolea
 // Phase 6.5 — supports `?expand=stats` to enrich each row with pending
 // action counts, 24h session turn counts, last turn timestamp, and 24h
 // avg latency. Chat reads the same program status without the extra stats.
+// `?expand=sidebar` adds what the side menu and the task card show: the channel
+// and the approvals this viewer may review. It reads no turns and no skills.
 agentEmployeeRoutes.get('/', async (c) => {
   try {
     const user = c.get('user');
     const expand = c.req.query('expand') ?? '';
-    const wantsStats = expand.split(',').map(s => s.trim()).includes('stats');
+    const wanted = expand.split(',').map(s => s.trim());
+    const wantsStats = wanted.includes('stats');
+    const wantsSidebar = wanted.includes('sidebar');
     // Agents are workspace participants: a guest sees only those they share
     // a space with (lib/people-visibility.ts).
     const viewer = await peopleViewer(user.org_id, user.id);
@@ -242,7 +246,7 @@ agentEmployeeRoutes.get('/', async (c) => {
         }));
       });
 
-    if (!rows.length || (!wantsStats && !rows.some(row => isOwnAgent(row.runtime_kind)))) return c.json(rows.map(agentForViewer));
+    if (!rows.length || (!wantsStats && !wantsSidebar && !rows.some(row => isOwnAgent(row.runtime_kind)))) return c.json(rows.map(agentForViewer));
 
     const channelRows = await db
       .select({
@@ -273,10 +277,18 @@ agentEmployeeRoutes.get('/', async (c) => {
         }),
       };
     });
-    if (!wantsStats) return c.json(employees.map(agentForViewer));
+    if (!wantsStats && !wantsSidebar) return c.json(employees.map(agentForViewer));
 
     // Pending approvals of each employee that this viewer can review.
     const pendingMap = await reviewableApprovalCountsByEmployee(user);
+    if (!wantsStats) {
+      return c.json(employees.map((emp) => agentForViewer({
+        ...emp,
+        pending_action_count: pendingMap.get(emp.id) ?? 0,
+        channel_status: channelMap.get(emp.id)?.status ?? null,
+        channel_last_seen_at: channelMap.get(emp.id)?.last_seen_at ?? null,
+      })));
+    }
 
     // 24h session turn stats: count, last_turn_at, avg latency.
     const turnStats = await db.execute(sql`
