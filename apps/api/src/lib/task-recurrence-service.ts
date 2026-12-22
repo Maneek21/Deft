@@ -1,3 +1,4 @@
+import { personalWorkAllowedSql } from './agent-personal-work.js';
 import { and, desc, eq, lt, or, sql } from 'drizzle-orm';
 import { taskAssignees, taskLabels, taskWatchers, tasks } from '@deft/db/schema';
 import { db } from './db.js';
@@ -118,7 +119,9 @@ export async function spawnNextRecurringTaskIfNeeded(
       description: recurringTask.description,
       status: 'todo',
       priority: recurringTask.priority,
-      assignee_id: recurringTask.assignee_id,
+      assignee_id: recurringTask.assignee_id ? sql`case when ${personalWorkAllowedSql({
+        kind: 'seat', orgId: recurringTask.org_id, actor: params.actorUserId, userId: recurringTask.assignee_id,
+      })} then ${recurringTask.assignee_id}::text else null end` : null,
       due_date: nextDue,
       estimation: recurringTask.estimation,
       parent_task_id: recurringTask.parent_task_id,

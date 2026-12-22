@@ -1,3 +1,4 @@
+import { personalWorkAllowedSql } from '../../lib/agent-personal-work.js';
 import { writableTaskCondition } from '../../lib/deleted-project.js';
 import { logId, logNumber } from '../../lib/log-metadata.js';
 // Handler: workflow-execute — runs a single workflow_rule's actions against
@@ -140,6 +141,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
               ),
             })
             .where(and(eq(tasks.id, task.id), eq(tasks.org_id, rule.org_id), writableTaskCondition(),
+              personalWorkAllowedSql({ kind: 'seat', orgId: rule.org_id, actor: rule.created_by, userId: action.user_id }),
               or(unrestrictedTaskCondition(), visibleTaskSql(action.user_id))))
             .returning({ id: tasks.id });
           if (!assigned) { results.push({ kind: 'assign_to', ok: false, error: 'assignee may not see the task' }); break; }

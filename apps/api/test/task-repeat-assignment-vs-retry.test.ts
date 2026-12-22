@@ -211,6 +211,7 @@ mock.module('../src/lib/agent-channel.js', {
 const { dispatchAgentEmployeeTask } = await import('../src/lib/dispatch-agent-task.js');
 const { handleAgentEmployeeTask } = await import('../src/workers/handlers/agent-employee-task.js');
 const { taskVisibleToAudienceSql } = await import('../src/lib/defty-audience.js');
+const { personalWorkAllowedSql } = await import('../src/lib/agent-personal-work.js');
 const { writableTaskCondition } = await import('../src/lib/deleted-project.js');
 const proposalBasis = await import('../src/lib/task-proposal-basis.js');
 
@@ -963,6 +964,7 @@ describe('repeat task assignment vs job retry', () => {
         TASK_COMMENT_TOO_LONG_ERROR: 'too long',
         parseDueDate: () => null,
         ...proposalBasis,
+        personalWorkAllowedSql,
         writableTaskCondition,
         taskVisibleToAudienceSql,
       };
@@ -1041,6 +1043,7 @@ describe('repeat task assignment vs job retry', () => {
         insert: () => ({ values: async () => [] }),
       };
       const wf = bind(workflowCode, {
+        personalWorkAllowedSql,
         writableTaskCondition,
         ...schema, ...revTools, ...orm, db: mockDb,
         jobOrgId: (j: any) => j.data.org_id, logId: (v: unknown) => v, logNumber: (v: unknown) => v,
@@ -1258,6 +1261,7 @@ describe('repeat task assignment vs job retry', () => {
         userCanSeeTask: async () => true,
         inDeletedProject: async () => false,
         peopleViewer: async () => { await triggerHumanAssign(); return {}; },
+        personalWorkAllowedSql,
         personVisibleSql: noop,
         visibleTaskCondition: noop,
         writableTaskCondition,
@@ -2089,6 +2093,7 @@ describe('repeat task assignment vs job retry', () => {
         },
         dispatchAgentEmployeeTask: async () => ({ queued: true }),
         peopleViewer: async () => ({}),
+        personalWorkAllowedSql,
         personVisibleSql: () => orm.sql.raw('true'),
         visibleTaskCondition: () => orm.sql.raw('true'),
         currentAgentChannelEventAuthoritySql: () => orm.sql.raw('true'),

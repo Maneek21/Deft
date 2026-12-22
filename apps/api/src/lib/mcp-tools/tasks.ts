@@ -25,6 +25,7 @@ export async function taskQuery(args: TaskQueryArgs, ctx: ToolContext): Promise<
     }, {
       orgId: ctx.org_id,
       userId: projectAccess.userId,
+      employeeId: ctx.employee_id,
       projectIds: projectAccess.unrestricted ? null : projectAccess.projectIds,
       audience: ctx.room?.audience,
     });

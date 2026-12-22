@@ -1,3 +1,4 @@
+import { personalWorkAllowedSql } from './agent-personal-work.js';
 import { logId } from './log-metadata.js';
 /**
  * Canonical user/agent-employee lookup helper for agent tool calls.
@@ -168,6 +169,10 @@ export async function resolveAssignableAssigneeId(
   const resolved = await resolveAssignee(userId, orgId);
   if (resolved?.id !== userId) return null;
   if (options.visibleTo && !canSeePerson(await visiblePersonIds(await peopleViewer(orgId, options.visibleTo)), userId)) return null;
+  if (resolved.is_agent && options.visibleTo) {
+    const allowed = personalWorkAllowedSql({ kind: 'seat', orgId, actor: options.visibleTo, userId });
+    if (!(await db.execute(sql`select ${allowed} as ok`)).rows[0]?.ok) return null;
+  }
   return resolved;
 }
 

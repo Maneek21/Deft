@@ -1,3 +1,4 @@
+import { personalWorkAllowedSql } from './agent-personal-work.js';
 import { and, asc, desc, eq, gte, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { labels, projects, taskAssignees, taskLabels, tasks, users } from '@deft/db/schema';
 import { db } from './db.js';
@@ -47,7 +48,7 @@ function orderExpression(field: string): SQL {
 
 export async function queryCompactTasks(
   input: CompactTaskQuery,
-  actor: { orgId: string; userId: string; projectIds?: string[] | null; /** Only tasks every one of these readers can see. */ audience?: DeftyAudience },
+  actor: { orgId: string; userId: string; employeeId?: string; projectIds?: string[] | null; /** Only tasks every one of these readers can see. */ audience?: DeftyAudience },
 ) {
   const statuses = [...new Set(input.statuses ?? [])];
   const priorities = [...new Set(input.priorities ?? [])];
@@ -69,6 +70,10 @@ export async function queryCompactTasks(
   const scopedProjectIds = [...new Set(actor.projectIds ?? [])];
   if (scopedProjectIds.length) conditions.push(inArray(tasks.project_id, scopedProjectIds));
   if (input.project_id) conditions.push(eq(tasks.project_id, input.project_id));
+  if (actor.employeeId && (input.mine || input.assignee_ids?.includes(actor.userId))) {
+    const assigned = personalWorkAllowedSql({ kind: 'assignment', orgId: actor.orgId, employeeId: actor.employeeId, task: tasks.id });
+    conditions.push(input.mine ? assigned : sql`(${tasks.assignee_id} <> ${actor.userId} or ${assigned})`);
+  }
   if (input.mine) conditions.push(or(
     eq(tasks.assignee_id, actor.userId),
     sql`exists (select 1 from ${taskAssignees} where ${taskAssignees.task_id} = ${tasks.id} and ${taskAssignees.user_id} = ${actor.userId})`,
