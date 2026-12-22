@@ -120,6 +120,8 @@ test('only the trigger the owner chose is authorized, until ownership changes', 
   const id = await personal('claude_code');
   const response = await move(owner, id, 'cron:standup');
   assert.equal(response.status, 200, await response.clone().text());
+  const { employee } = await response.json() as { employee: { heartbeat_overrides: Record<string, unknown> } };
+  assert.equal('trigger_owners' in employee.heartbeat_overrides, false, 'the authorization record stays private');
   for (const trigger_kind of kinds) await handleTriggerDispatch(job('trigger-dispatch', { trigger_kind }));
   assert.equal((await jobs(id)).length, 1);
   await dispatch(id, 'cron:standup');
@@ -177,6 +179,11 @@ test('webhooks require a live owner at acceptance, dispatch and both MCP reads',
     }
   }
   await reads(true);
+  await ws.run(sql`UPDATE agent_employees SET heartbeat_overrides = heartbeat_overrides || '{"owner_left":true}'::jsonb
+    WHERE org_id = ${ws.orgId} AND id = ${id}`);
+  await reads(false);
+  await ws.run(sql`UPDATE agent_employees SET heartbeat_overrides = heartbeat_overrides - 'owner_left'
+    WHERE org_id = ${ws.orgId} AND id = ${id}`);
   await ws.run(sql`UPDATE agent_webhooks SET created_by = ${admin} WHERE org_id = ${ws.orgId} AND slug = ${webhook.slug}`);
   await fire();
   await run();
@@ -216,5 +223,11 @@ test('only the person who started an authorized test can send the challenge to a
   for (const route of ['channel-test', 'certification']) {
     const res = await post(owner, `/agents/${id}/${route}/start`);
     assert.equal(res.status, 201, await res.clone().text());
+    const body = await res.json() as { event?: { id: string }; channel_event?: { id: string } };
+    const eventId = (body.event ?? body.channel_event)?.id;
+    assert.ok(eventId, route);
+    const { rows } = await ws.run(sql`SELECT actor_user_id FROM agent_channel_events
+      WHERE org_id = ${ws.orgId} AND agent_employee_id = ${id} AND id = ${eventId}`);
+    assert.deepEqual(rows, [{ actor_user_id: owner }]);
   }
 });

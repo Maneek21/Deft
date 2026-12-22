@@ -420,11 +420,11 @@ test('supervised certification recovery settles a durable reply from the origina
       `INSERT INTO agent_channel_events
          (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id,
           payload, idempotency_key, status, delivery_count, claim_owner, claim_token,
-          claimed_at, lease_expires_at, delivered_at)
+          claimed_at, lease_expires_at, delivered_at, actor_user_id)
        VALUES ($1, $2, $3, 'certification.challenge', 'certification', $4, $5,
          '{}'::jsonb, $6, 'delivered', 1, 'supervised-worker', $7,
-         now(), now() + interval '5 minutes', now())`,
-      [eventId, ORG_ID, AUTH_EMPLOYEE_ID, challengeId, spaceId, `supervised-recovery:${challengeId}`, claimToken],
+         now(), now() + interval '5 minutes', now(), $8)`,
+      [eventId, ORG_ID, AUTH_EMPLOYEE_ID, challengeId, spaceId, `supervised-recovery:${challengeId}`, claimToken, ADMIN_USER_ID],
     );
     await client.query(
       `INSERT INTO agent_channel_delivery_attempts
