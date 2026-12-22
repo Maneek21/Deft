@@ -593,7 +593,12 @@ documentRoutes.get('/:id', async (c) => {
       const role = await documentRoleFor(user.id, user.org_id, documentId, tx);
       if (!role) return null;
       const [row] = await tx.select({
-        document: { ...viewerDocumentColumns(user.id, user.org_id), content_json: documents.content_json },
+        document: {
+          ...viewerDocumentColumns(user.id, user.org_id),
+          content_json: withContent
+            ? sql<JSONContent | null>`case when ${documents.kind} = 'document' then ${documents.content_json} end`
+            : sql<null>`null`,
+        },
         drive: { id: drives.id, name: drives.name, kind: drives.kind },
       })
         .from(documents)

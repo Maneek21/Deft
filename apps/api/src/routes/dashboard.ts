@@ -92,15 +92,16 @@ dashboardRoutes.get('/', async (c) => {
     const tomorrow = calendarDayInZone(viewerTz, 1, now);
     const weekLastDay = calendarDayInZone(viewerTz, 7, now);
 
-    // My Work — all non-terminal tasks where caller is the primary assignee OR listed as an additional assignee
-    // (Phase 0.3). This is the source-of-truth aggregation for the dashboard kanban. It is read first, alone: the four
-    // lists of the person's own tasks below are each a part of it, by the same conditions, so without a task of their
-    // own in it they are not asked for.
-    const myWork = await db.select({
+    // My Work includes co-assignees. The four lists below include only the primary assignee.
+    const workRows = await db.select({
       id: tasks.id, number: tasks.number, title: tasks.title,
       status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
       updated_at: tasks.updated_at, assignee_id: tasks.assignee_id,
       project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
+      dueToday: sql<boolean>`(${dueDaySql} = ${today}::date) is true`,
+      dueThisWeek: sql<boolean>`(${dueDaySql} between ${tomorrow}::date and ${weekLastDay}::date) is true`,
+      overdue: sql<boolean>`(${overdueSql(today)}) is true`,
+      inProgress: sql<boolean>`${tasks.status} = 'in_progress'`,
     })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))
@@ -113,87 +114,31 @@ dashboardRoutes.get('/', async (c) => {
         sql`(${tasks.assignee_id} = ${user.id} OR ${tasks.id} IN (SELECT ${taskAssignees.task_id} FROM ${taskAssignees} WHERE ${taskAssignees.user_id} = ${user.id}))`,
       ))
       .orderBy(tasks.priority, tasks.due_date);
-    const hasOwnTask = myWork.some((task) => task.assignee_id === user.id);
+    const myWork = [];
+    const dueToday = [];
+    const dueThisWeek = [];
+    const inProgress = [];
+    const overdue = [];
+    for (const { dueToday: todayTask, dueThisWeek: weekTask, overdue: late, inProgress: started, ...task } of workRows) {
+      myWork.push(task);
+      if (task.assignee_id !== user.id || !(todayTask || weekTask || late || started)) continue;
+      const { assignee_id, ...own } = task;
+      if (started) inProgress.push(own);
+      const { updated_at, ...dated } = own;
+      if (todayTask) dueToday.push(dated);
+      if (weekTask) dueThisWeek.push(dated);
+      if (late) overdue.push(dated);
+    }
+    // The stable sort keeps the database's priority order for tasks due at the same time.
+    dueThisWeek.sort((a, b) => a.due_date!.getTime() - b.due_date!.getTime());
 
     // The other reads do not depend on each other; each gives the same rows whatever order they finish in. With
     // nothing in My Work they run one at a time until one finds chats or projects: a second connection would only wait
     // beside the first while there is nothing to read.
     const {
-      dueToday, dueThisWeek, overdue, inProgress, unread,
+      unread,
       activity, projectStats, notifCount, recentAgentActivity, recentDecisions, standup, calendarEvents,
     } = await readTogether(myWork.length > 0 ? HOME_READ_CONCURRENCY : 1, HOME_READ_CONCURRENCY, (widen) => ({
-      // 1. Tasks due today (assigned to me)
-      dueToday: async () => hasOwnTask ? await db.select({
-        id: tasks.id, number: tasks.number, title: tasks.title,
-        status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
-        project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
-      })
-        .from(tasks)
-        .innerJoin(projects, eq(tasks.project_id, projects.id))
-        .where(and(
-          eq(tasks.assignee_id, user.id),
-          eq(tasks.is_deleted, false),
-          eq(tasks.org_id, user.org_id),
-          eq(projects.is_deleted, false),
-          eq(projects.is_archived, false),
-          sql`${dueDaySql} = ${today}::date`,
-          sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-        ))
-        .orderBy(tasks.priority) : [],
-      // 2. Tasks due this week (assigned to me, excluding today)
-      dueThisWeek: async () => hasOwnTask ? await db.select({
-        id: tasks.id, number: tasks.number, title: tasks.title,
-        status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
-        project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
-      })
-        .from(tasks)
-        .innerJoin(projects, eq(tasks.project_id, projects.id))
-        .where(and(
-          eq(tasks.assignee_id, user.id),
-          eq(tasks.is_deleted, false),
-          eq(tasks.org_id, user.org_id),
-          eq(projects.is_deleted, false),
-          eq(projects.is_archived, false),
-          sql`${dueDaySql} between ${tomorrow}::date and ${weekLastDay}::date`,
-          sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-        ))
-        .orderBy(tasks.due_date, tasks.priority) : [],
-      // 3. Overdue tasks (assigned to me)
-      overdue: async () => hasOwnTask ? await db.select({
-        id: tasks.id, number: tasks.number, title: tasks.title,
-        status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
-        project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
-      })
-        .from(tasks)
-        .innerJoin(projects, eq(tasks.project_id, projects.id))
-        .where(and(
-          eq(tasks.assignee_id, user.id),
-          eq(tasks.is_deleted, false),
-          eq(tasks.org_id, user.org_id),
-          eq(projects.is_deleted, false),
-          eq(projects.is_archived, false),
-          overdueSql(today),
-          sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-        ))
-        .orderBy(tasks.priority) : [],
-      // 4. In-progress tasks (assigned to me)
-      inProgress: async () => hasOwnTask ? await db.select({
-        id: tasks.id, number: tasks.number, title: tasks.title,
-        status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
-        updated_at: tasks.updated_at,
-        project_name: projects.name, project_prefix: projects.prefix, project_color: projects.color,
-      })
-        .from(tasks)
-        .innerJoin(projects, eq(tasks.project_id, projects.id))
-        .where(and(
-          eq(tasks.assignee_id, user.id),
-          eq(tasks.status, 'in_progress'),
-          eq(tasks.is_deleted, false),
-          eq(tasks.org_id, user.org_id),
-          eq(projects.is_deleted, false),
-          eq(projects.is_archived, false),
-        ))
-        .orderBy(tasks.priority) : [],
       unread: async () => {
         // 5. Spaces with unread — get user's spaces and last_read info
         const userSpaces = await db.select({
