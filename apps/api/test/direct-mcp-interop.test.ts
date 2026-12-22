@@ -45,6 +45,19 @@ describe('direct Personal MCP interop and discovery', () => {
     assert.equal(((await delRes.json()) as any).error.code, 'method_not_allowed');
   });
 
+  test('every other method on /api/mcp/v1 answers 405 with Allow: POST too, not a sign-in error', async () => {
+    const app = createApp();
+    // What follows in the server: everything else under /api asks for a sign-in.
+    app.use('/api/*', async (c) => c.json({ error: 'Unauthorized' }, 401));
+    for (const method of ['PUT', 'PATCH', 'HEAD', 'REPORT']) {
+      const res = await app.request('/api/mcp/v1', { method, ...(method === 'PUT' || method === 'PATCH' ? { body: '{}', headers: { 'content-type': 'application/json' } } : {}) });
+      assert.equal(res.status, 405, method);
+      assert.equal(res.headers.get('Allow'), 'POST', method);
+      if (method !== 'HEAD') assert.equal(((await res.json()) as any).error.code, 'method_not_allowed', method);
+    }
+    assert.notEqual((await app.request('/api/mcp/v1', { method: 'POST', body: '{}', headers: { 'content-type': 'application/json' } })).status, 405);
+  });
+
   test('RFC 9728 protected resource metadata serves root and path-specific MCP routes', async () => {
     const app = createApp();
 

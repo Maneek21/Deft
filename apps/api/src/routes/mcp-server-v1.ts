@@ -1180,6 +1180,12 @@ mcpServerV1Routes.post('/', async (c) => {
   return jsonRpcErrorResponse(c, id, -32601, `Method not found: ${method}`, 404);
 });
 
+// Any other method, before the sign-in of the rest of the API would refuse it.
+mcpServerV1Routes.all('/', (c) => {
+  c.header('Allow', 'POST');
+  return c.json({ error: { code: 'method_not_allowed', message: 'Send JSON-RPC requests to this MCP endpoint via POST with application/json.' } }, 405);
+});
+
 // ─── Legacy sub-path endpoints (kept for pre-JSON-RPC callers) ───────────
 
 mcpServerV1Routes.post('/initialize', async (c) => {
