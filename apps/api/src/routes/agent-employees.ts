@@ -1,5 +1,5 @@
 import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
-import { prepareAgentChannelToken, prepareEmployeeApiKey } from '../lib/agent-token-material.js';
+import { prepareEmployeeApiKey, prepareRotatedToken } from '../lib/agent-token-material.js';
 import { publicApiBase } from '../lib/public-api-base.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
@@ -4383,7 +4383,7 @@ agentEmployeeRoutes.post('/:id/regenerate-token', async (c) => {
     }
 
     // Keep bcrypt off the pool while concurrent rotations wait for the same account locks.
-    const prepared = await prepareEmployeeApiKey();
+    const prepared = await prepareRotatedToken('mcp');
     const managed = await manageAgent({ userId: user.id, changes: { rotateToken: true }, orgId: user.org_id, requiresOwner: true }, id, async (tx) => {
       const employee = await employeeForNewKey(tx, user.org_id, id);
       if (!employee) return null;
@@ -4673,7 +4673,7 @@ agentEmployeeRoutes.post('/:id/regenerate-channel-token', async (c) => {
     const id = c.req.param('id');
 
     // Keep bcrypt off the pool while concurrent rotations wait for the same account locks.
-    const prepared = await prepareAgentChannelToken();
+    const prepared = await prepareRotatedToken('channel');
     const managed = await manageAgent({ userId: user.id, changes: { rotateChannelToken: true }, orgId: user.org_id, requiresOwner: true }, id, async (tx, managedAgent) => {
       const employee = await employeeForNewKey(tx, user.org_id, id);
       if (!employee) return null;
