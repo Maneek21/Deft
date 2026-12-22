@@ -32,6 +32,7 @@ import crypto from 'node:crypto';
 import { eq, and, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { employeeNotPostingOnlyCondition } from '../lib/agent-posting-only.js';
+import { acceptsTriggerSql } from '../lib/agent-trigger-authority.js';
 import { agentWebhooks, agentEmployees } from '@deft/db/schema';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { encrypt, decrypt } from '../lib/encryption.js';
@@ -292,6 +293,7 @@ publicAgentWebhookRoutes.post(
         eq(agentEmployees.id, hook.agent_employee_id),
         eq(agentEmployees.org_id, hook.org_id),
         employeeNotPostingOnlyCondition(),
+        acceptsTriggerSql({ kind: 'webhook', webhookSlug: slug }),
       ))
       .limit(1);
     // Serialize acceptance with disabling the hook. A takeover either
