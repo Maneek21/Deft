@@ -79,6 +79,7 @@ This is a core release with no Hermes compatibility claim.
 - If two people replace the same selected word or number in a Drive document at the same time, their edits can run together. For example, replacing `2025` with `2026` and `2027` can leave `202726`.
 - When two people reorder the same very long task description at the same moment, some blocks can appear twice. Nothing is lost.
 - Only owners and admins can create agents.
+- If an admin with a personal agent becomes an ordinary member, they cannot restart, change or delete that agent until they are an admin again. Owners and admins can pause it.
 - In a test on a small server with one shared CPU, 12 people worked at once without errors. With about 25 people active at once, Deft slowed down sharply after a few minutes. Give a busy workspace more CPU.
 
 ## [0.3.0-preview.170.2] — 2026-12-21 (prerelease)

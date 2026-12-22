@@ -1,4 +1,4 @@
-import { personalWorkAllowedSql } from '../lib/agent-personal-work.js';
+import { ADDED_AN_ASSIGNEE, personalWorkAllowedSql } from '../lib/agent-personal-work.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import {createNativeTask} from '../lib/native-task-create.js';
 import { Hono } from 'hono';
@@ -10,7 +10,8 @@ import { loadMessageForMember, readableSpaceSql } from '../lib/space-membership.
 import { db } from '../lib/db.js';
 import { reviewableApprovalCountsByEmployee } from '../lib/pending-approval-audience.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
-import { accessHints, agentAccessLine, agentAccessNotice, taskDispatchNotice, type TaskDispatchNotice } from '../lib/agent-access-hint.js';
+import { accessHints, agentAccessLine, agentAccessNotice, personalAgentLine, taskDispatchNotice, type TaskDispatchNotice } from '../lib/agent-access-hint.js';
+import { PERSONAL_AGENT_REFUSAL } from '../lib/agent-management.js';
 import { projects, tasks, taskComments, taskActivity, taskLabels, labels, users, projectSpaces, messages, taskRelationships, files, taskAttachments, savedViews, taskWatchers, taskAssignees, taskReactions, wikiPages, wikiCitations, orgMembers, workflowRules, agentEmployees, agentActions, agentChannelDeliveryAttempts, agentChannelEvents, agentCooperativeLog, spaces } from '@deft/db/schema';
 import { getIO, emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
@@ -1024,10 +1025,17 @@ taskRoutes.post('/:id/assignees', async (c) => {
       if (hint) return c.json({ error: agentAccessLine(agent.name, hint), code: 'FORBIDDEN', reason: 'invoke_not_allowed' }, 403);
     }
 
-    await db.insert(taskAssignees).values({
-      task_id: taskId,
-      user_id: assigneeId,
-    }).onConflictDoNothing();
+    await db.transaction(async (tx) => {
+      const added = await tx.insert(taskAssignees).values({ task_id: taskId, user_id: assigneeId }).onConflictDoNothing().returning({ id: taskAssignees.id });
+      if (!agent) return;
+      // A personal agent works on it only if its owner added it, so say who did (lib/agent-personal-work.ts).
+      const line = { org_id: user.org_id, task_id: taskId, user_id: user.id, action: ADDED_AN_ASSIGNEE, new_value: assigneeId };
+      const said = added.length > 0 ? [] : await tx.select({ id: taskActivity.id }).from(taskActivity).where(and(
+        eq(taskActivity.org_id, line.org_id), eq(taskActivity.task_id, taskId), eq(taskActivity.user_id, user.id),
+        eq(taskActivity.action, line.action), eq(taskActivity.new_value, assigneeId),
+      )).limit(1);
+      if (said.length === 0) await tx.insert(taskActivity).values(line);
+    });
     return c.json({ success: true });
   } catch (err) {
     console.error('Failed to add assignee:');
@@ -2837,6 +2845,9 @@ taskRoutes.post('/:id/duplicate', async (c) => {
     const [project] = await db.select({ prefix: projects.prefix, name: projects.name })
       .from(projects).where(eq(projects.id, original.project_id)).limit(1);
 
+    const assignmentRevisionId = original.assignee_id ? crypto.randomUUID() : null;
+    // A copy of a restricted task is hidden from the same people.
+    const restriction = await restrictionForCopy(original);
     const [dup] = await db.insert(tasks).values({
       org_id: user.org_id,
       project_id: original.project_id,
@@ -2850,8 +2861,7 @@ taskRoutes.post('/:id/duplicate', async (c) => {
       })} then ${original.assignee_id}::text else null end` : null,
       created_by: user.id,
       sort_order: 0,
-      // A copy of a restricted task is hidden from the same people.
-      metadata: await restrictionForCopy(original),
+      metadata: assignmentRevisionId ? withTaskAssignmentRevision(restriction, assignmentRevisionId) : restriction,
     }).returning();
 
     // Copy labels
@@ -2862,11 +2872,25 @@ taskRoutes.post('/:id/duplicate', async (c) => {
 
     await db.insert(taskActivity).values({ org_id: user.org_id, task_id: dup!.id, user_id: user.id, action: 'created' });
 
+    // An agent hears about its copy as about a new task. Someone else's
+    // personal agent is left out of it, and the person is told.
+    let notice: TaskDispatchNotice | null = null;
+    if (dup!.assignee_id && assignmentRevisionId) {
+      const dispatch = await dispatchAgentEmployeeTask({
+        taskId: dup!.id, orgId: user.org_id, assigneeUserId: dup!.assignee_id, assignedBy: user.id, assignmentRevisionId, persistedRevision: true,
+      });
+      notice = await taskDispatchNotice(dispatch, { orgId: user.org_id, assignedBy: user.id, assigneeUserId: dup!.assignee_id });
+    } else if (original.assignee_id) {
+      const why = await personalAgentLine(user.org_id, user.id, original.assignee_id) ?? PERSONAL_AGENT_REFUSAL;
+      notice = { queued: false, reason: 'invoke_not_allowed', message: `${why} The copy has no assignee.` };
+    }
+
     return c.json({
-      ...dup,
+      ...withoutTaskAssignmentMetadata(dup!),
       project_prefix: project?.prefix,
       project_name: project?.name,
       labels: originalLabels.length > 0 ? [] : [],
+      ...(notice ? { agent_dispatch_notice: notice } : {}),
     }, 201);
   } catch (err) {
     console.error('Failed to duplicate task:');

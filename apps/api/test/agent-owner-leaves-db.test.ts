@@ -671,7 +671,7 @@ test('personal programs require a current owner for dispatch, pending requests a
   const waiting = () => one(sql`SELECT status FROM agent_channel_events WHERE id = ${event}`);
   const before = await waiting();
   const share = (actor: string) => as(actor, 'PUT', `/api/agent-employees/${agent.id}/access-preset`, { preset: 'private' });
-  for (const admin of [maya, owner]) assert.equal((await share(admin)).status, 403);
+  for (const admin of [maya, owner]) assert.equal((await share(admin)).body.code, 'OWNER_LEFT', 'without one it is taken over first');
   assert.deepEqual(await waiting(), before);
   await db.execute(sql`UPDATE agent_employees SET heartbeat_overrides = '{"access_policy":{"preset":"workspace"}}'::jsonb WHERE id = ${agent.id}`);
   assert.equal((await share(maya)).status, 403, 'nor with a current owner');
@@ -980,7 +980,7 @@ test('a takeover is required to reset limits, clone, widen a key or change insta
   ] as const) {
     const result = await as(url.startsWith('/api/skills/') ? person : maya, method, url, body);
     assert.equal(result.status, 409, `${method} ${url}`);
-    assert.deepEqual(result.body, { error: 'Its owner has left. Take it over first.', code: 'OWNER_LEFT' });
+    assert.deepEqual(result.body, { error: url.startsWith('/api/skills/') ? 'This skill is installed on an agent whose owner has left. An owner or admin of the workspace has to take that agent over first.' : 'Its owner has left. Take it over first.', code: 'OWNER_LEFT' });
   }
   await db.execute(sql`UPDATE agent_employees SET space_ids = NULL WHERE id = ${agent.id}`);
   assert.equal((await as(maya, 'PUT', path, { space_ids: [room] })).body.code, 'OWNER_LEFT');

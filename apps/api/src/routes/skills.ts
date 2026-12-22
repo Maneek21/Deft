@@ -21,7 +21,7 @@ import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { eq, and, or, isNull, ne, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { AgentSetGrew, type AgentManagementTx, manageAgents, type ManagementActor, PERSONAL_AGENT_REFUSAL } from '../lib/agent-management.js';
+import { AgentSetGrew, type AgentManagementRefusal, type AgentManagementTx, manageAgents, type ManagementActor, PERSONAL_AGENT_CHANGE_REFUSAL } from '../lib/agent-management.js';
 import { applySkillTextRulesToWrite, sanitizeSkillForRead } from '../lib/skill-sanitizer.js';
 import {
   skills,
@@ -319,6 +319,13 @@ async function manageInstalledAgents<T>(actor: ManagementActor, skillId: string,
   }
 }
 
+/** An agent that has the skill refused: the person is looking at the skill, so say which agent and why. */
+function installedAgentRefusal(refused: AgentManagementRefusal, act: 'change' | 'delete'): string {
+  if (refused.code === 'OWNER_LEFT') return 'This skill is installed on an agent whose owner has left. An owner or admin of the workspace has to take that agent over first.';
+  if (refused.error === PERSONAL_AGENT_CHANGE_REFUSAL) return `This skill is installed on someone’s personal agent. Only that agent’s owner can ${act} it.`;
+  return refused.error;
+}
+
 // ─── PATCH /:id — edit (org skills only, must be caller's org) ────────
 skillsRoutes.patch('/:id', async (c) => {
   const refused = refuseGuestSkillWrite(c);
@@ -387,7 +394,7 @@ skillsRoutes.patch('/:id', async (c) => {
         .where(and(eq(skills.id, id), eq(skills.org_id, user.org_id))).returning();
       return updated;
     });
-    if (!managed.ok) return c.json({ error: managed.error, code: managed.code }, managed.status);
+    if (!managed.ok) return c.json({ error: installedAgentRefusal(managed, 'change'), code: managed.code }, managed.status);
     return c.json(managed.value ? sanitizeSkillForRead(managed.value) : managed.value);
   } catch (err) {
     console.error('Failed to update skill:');
@@ -426,11 +433,7 @@ skillsRoutes.delete('/:id', async (c) => {
     const managed = await manageInstalledAgents({
       userId: user.id, orgId: user.org_id, changes: { skill: { is_deleted: true } }, memberAccess: 'skillMetadata',
     }, id, (tx) => tx.update(skills).set({ is_deleted: true }).where(and(eq(skills.id, id), eq(skills.org_id, user.org_id))));
-    if (!managed.ok) {
-      const error = managed.error === PERSONAL_AGENT_REFUSAL
-        ? 'This skill is installed on someone’s personal agent. Only that agent’s owner can delete it.' : managed.error;
-      return c.json({ error, code: managed.code }, managed.status);
-    }
+    if (!managed.ok) return c.json({ error: installedAgentRefusal(managed, 'delete'), code: managed.code }, managed.status);
 
     return c.json({ success: true });
   } catch (err) {

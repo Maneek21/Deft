@@ -16,6 +16,7 @@ import { projectOrder } from '../lib/project-order.js';
 import { canAddTasksToProjectSql, projectAliasColumns, projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/project-lead.js';
+import { personalAccountRefusal } from '../lib/agent-management.js';
 import { GUEST_PROJECT_EDIT_REFUSAL, projectLifecycleRefusal, projectLifecycleWriteCondition } from '../lib/project-lifecycle.js';
 import { withoutHiddenParent } from '../lib/task-parent-projection.js';
 import {
@@ -176,6 +177,8 @@ projectRoutes.post('/', async (c) => {
     if (lead_id && !(await isActiveProjectLead(user.org_id, lead_id))) {
       return c.json({ error: 'The lead must be an active member of this workspace', code: 'VALIDATION_ERROR' }, 400);
     }
+    const personal = lead_id ? await personalAccountRefusal(db, user.org_id, [lead_id], user.id, 'project') : null;
+    if (personal) return c.json({ error: personal, code: 'FORBIDDEN' }, 403);
 
     // Ensure prefix is uppercase
     const uppercasePrefix = prefix.toUpperCase();
@@ -394,9 +397,11 @@ projectRoutes.patch('/:id', async (c) => {
     if (leadChanging) {
       const refusal = await projectLeadChangeRefusal(user.org_id, user.id, existing.lead_id);
       if (refusal) return c.json(refusal, 403);
-      // The new lead is an active member of this workspace.
+      // The new lead is an active member of this workspace, and a personal agent only by its owner's choice.
       if (updates.lead_id) {
         if (!(await isActiveProjectLead(user.org_id, updates.lead_id))) return c.json({ error: 'The lead must be an active member of this workspace', code: 'VALIDATION_ERROR' }, 400);
+        const personal = await personalAccountRefusal(db, user.org_id, [updates.lead_id], user.id, 'project');
+        if (personal) return c.json({ error: personal, code: 'FORBIDDEN' }, 403);
       }
     }
     if (Object.keys(updates).length === 0) {

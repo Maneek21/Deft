@@ -1,6 +1,6 @@
 import { and, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db } from './db.js';
-import { agentActions, agentEmployees } from '@deft/db/schema';
+import { agentActions, agentEmployees, taskActivity, taskAssignees } from '@deft/db/schema';
 import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
 import { agentOwnership, personalEmployeeSql } from './agent-personal-program.js';
 import { currentTaskAssignmentEventSql } from './task-assignment-revision.js';
@@ -28,6 +28,9 @@ const nativeActions = sql`('create_task', 'update_task_status', 'bulk_update_tas
   'module_record_create', 'module_record_bulk_create', 'module_record_update', 'module_record_archive', 'document_send')`;
 const mcpActions = sql`('task_create', 'task_update', 'add_task_comment', 'message_post', 'send_message',
   'memory_update', 'wiki_create', 'wiki_update', 'workspace_plan_import', 'email_send', 'app_record_mirror_nominate')`;
+
+/** The activity line of a person who adds an agent to a task beside its main assignee; its new value is the agent's account. */
+export const ADDED_AN_ASSIGNEE = 'added_an_assignee';
 
 function directEvent(event: SQLWrapper, owner: SQLWrapper) {
   return sql`(${event}.actor_user_id = ${owner} and (
@@ -160,11 +163,15 @@ export function personalWorkAllowedSql(work: Work): SQL<boolean> {
         where nd.org_id = ${agentEmployees.org_id} and nd.id = ${work.delivery}
           and nd.recipient_user_id = ${agentEmployees.user_id} and nd.actor_user_id = ${owner})`);
     case 'assignment':
-      return allowed(work.orgId, work.employeeId, sql`exists (select from agent_channel_events assignment
+      return allowed(work.orgId, work.employeeId, sql`(exists (select from agent_channel_events assignment
         where assignment.org_id = ${agentEmployees.org_id} and assignment.agent_employee_id = ${agentEmployees.id}
           and assignment.kind = 'task.assigned' and assignment.source_kind = 'task'
           and assignment.source_id = ${work.task} and assignment.actor_user_id = ${owner}
-          and assignment.status <> 'cancelled' and ${currentTaskAssignmentEventSql('assignment')})`);
+          and assignment.status <> 'cancelled' and ${currentTaskAssignmentEventSql('assignment')})
+        or exists (select from ${taskAssignees} added
+          join ${taskActivity} given on given.org_id = ${agentEmployees.org_id} and given.task_id = added.task_id
+            and given.action = ${ADDED_AN_ASSIGNEE} and given.new_value = added.user_id and given.user_id = ${owner}
+          where added.task_id = ${work.task} and added.user_id = ${agentEmployees.user_id}))`);
     case 'record':
       return allowed(work.orgId, work.employeeId, work.holder === 'employee'
         // Without a handoff the employee itself created the record. A

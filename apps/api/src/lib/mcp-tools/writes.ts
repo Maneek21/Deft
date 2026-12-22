@@ -728,11 +728,12 @@ export async function executeTaskUpdate(
       return errorResult(`task_update: source_message_id ${sourceMessageId} is not readable in caller's org`);
     }
     const { task: existingTask, userId: shadowUserId } = accessible;
+    // Whoever asked for the change, or approved it, gives the work in it.
+    const giver = { visibleTo: shadowUserId, assignedBy: opts?.sourceReaderUserId, askedBy: ctx.room?.requesterIds, approvedIn: opts?.actionId };
     // Compare and write the same user id, including when the proposal used a name or email.
     if (patch.assignee_id) {
       const resolved = await resolveAssigneeWithMatches(patch.assignee_id, ctx.org_id, {
-        visibleTo: shadowUserId, audience: ctx.room?.audience, matchEmail: true, keeps: existingTask.assignee_id,
-        assignedBy: opts?.sourceReaderUserId, askedBy: ctx.room?.requesterIds, approvedIn: opts?.actionId,
+        ...giver, audience: ctx.room?.audience, matchEmail: true, keeps: existingTask.assignee_id,
       });
       if (!resolved.ok) return errorResult(`task_update: ${resolved.refusal ?? `assignee_id ${patch.assignee_id} not found in caller's org`}`);
       patch.assignee_id = resolved.value.id;
@@ -1006,6 +1007,7 @@ export async function executeTaskUpdate(
         task: updatedRow,
         nextStatus: committedNextStatus,
         actorUserId: shadowUserId,
+        finishedBy: giver,
       });
 
       try {

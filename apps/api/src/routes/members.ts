@@ -426,7 +426,8 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
     throw new ReassignmentError('Replacement must be an active member of this organization');
   }
   // It takes over the person's work, and only its owner gives someone's personal agent any.
-  await assertStillAssignable(tx, orgId, [replacementUserId], { visibleTo: drive.actorId });
+  await assertStillAssignable(tx, orgId, [replacementUserId], { visibleTo: drive.actorId },
+    'Only the owner of this personal agent can give it the work of someone who leaves. Choose someone else.');
 
   const reassignedAt = new Date();
   const ledTeamRows = await tx

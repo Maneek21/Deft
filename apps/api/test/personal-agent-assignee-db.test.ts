@@ -3,13 +3,15 @@
  * way the assignment is made: the page, a personal app, Defty, another agent,
  * a spreadsheet import or a task read from chat. It is refused, nothing is
  * stored, and the person is told why. The owner assigns their own agent
- * everywhere, and an agent others share is assigned as before.
+ * everywhere, and an agent others share is assigned as before. The same goes
+ * for the copy of a task, for a second assignee, for the next one of a repeating
+ * task and for the lead of a project.
  *
  *   pnpm --filter @deft/api test test/personal-agent-assignee-db.test.ts
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { after, before, test } from 'node:test';
+import { after, before, mock, test } from 'node:test';
 import { Hono } from 'hono';
 import { sql, type SQL } from 'drizzle-orm';
 import type { ToolContext, ToolResult } from '../src/lib/mcp-tools/types.js';
@@ -34,6 +36,8 @@ let robin: Agent;
 let ember: Agent, scout: Agent;
 /** Another person's personal agent, and Dana's other one. */
 let finch: Agent, wren: Agent;
+
+const LEAD_REFUSAL = 'Only the owner of this personal agent can make it the lead of a project.';
 
 const rows = async <T>(query: SQL) => (await ws.run(query)).rows as T[];
 const assigneeOf = async (taskId: string) => (await rows<{ assignee_id: string | null }>(sql`SELECT assignee_id FROM tasks WHERE id = ${taskId}`))[0]!.assignee_id;
@@ -62,6 +66,27 @@ const made = (result: ToolResult) => {
   assert.ok(!result.isError, text(result));
   return JSON.parse(text(result));
 };
+
+/** The worker takes the hand-overs this workspace's queue holds. */
+async function handOver() {
+  const { dequeueJob, QUEUE_NAMES } = await import('../src/lib/queues.js');
+  const { _processDequeuedJobForTest: run } = await import('../src/workers/index.js');
+  for (;;) {
+    const job = await dequeueJob(QUEUE_NAMES.AGENT_JOBS, { orgId: ws.orgId, jobName: 'agent-employee-task' });
+    if (!job) return;
+    await run(QUEUE_NAMES.AGENT_JOBS, job);
+  }
+}
+const timesTold = async (agent: Agent, taskId: string) => Number((await rows<{ n: string }>(sql`SELECT count(*) AS n FROM agent_channel_events
+  WHERE agent_employee_id = ${agent.id} AND kind = 'task.assigned' AND source_id = ${taskId}`))[0]!.n);
+/** What the agent reads as its own tasks. */
+async function isMine(agent: Agent, taskId: string) {
+  const { taskQuery } = await import('../src/lib/mcp-tools/tasks.js');
+  const ctx = agentCall(agent);
+  const mine = await taskQuery({ mine: true, limit: 100, caller_employee_slug: ctx.employee_slug }, ctx);
+  assert.ok(!mine.isError, text(mine));
+  return text(mine).includes(taskId);
+}
 
 before(async () => {
   if (options.skip) return;
@@ -413,4 +438,192 @@ test('looking someone up is not assigning them: anyone still finds the agent and
   const listed = await executeToolCall('search_tasks', { assignee_name: 'Robin' }, ws.orgId, omar) as { result: any };
   assert.equal(listed.result.error, undefined, JSON.stringify(listed.result));
   assert.ok(Array.isArray(listed.result) && listed.result.length > 0);
+});
+
+test('the copy of a task is handed to its agent like a new task; a personal agent only by its owner', options, async () => {
+  const given = await as(dana, 'POST', '/api/tasks', { title: 'Order the chairs', project_id: project, assignee_id: robin.userId });
+  assert.equal(given.status, 201, JSON.stringify(given.json));
+  const own = await as(dana, 'POST', `/api/tasks/${given.json.id}/duplicate`);
+  assert.equal(own.status, 201, JSON.stringify(own.json));
+  assert.equal(own.json.assignee_id, robin.userId);
+  assert.equal(own.json.agent_dispatch_notice, undefined);
+  assert.doesNotMatch(JSON.stringify(own.json), /_agent_/, 'what the copy keeps for itself is not sent');
+  await handOver();
+  assert.equal(await timesTold(robin, own.json.id), 1);
+  assert.equal(await isMine(robin, own.json.id), true);
+
+  for (const other of [omar, maya, olive]) {
+    const copy = await as(other, 'POST', `/api/tasks/${given.json.id}/duplicate`);
+    assert.equal(copy.status, 201, JSON.stringify(copy.json));
+    assert.equal(copy.json.assignee_id, null);
+    assert.deepEqual(copy.json.agent_dispatch_notice, { queued: false, reason: 'invoke_not_allowed', message: `${LINE} The copy has no assignee.` });
+    await handOver();
+    assert.equal(await timesTold(robin, copy.json.id), 0);
+  }
+
+  const shared = await as(omar, 'POST', `/api/tasks/${await ws.task(omar, { assigneeId: ember.userId })}/duplicate`);
+  assert.deepEqual([shared.json.assignee_id, shared.json.agent_dispatch_notice], [ember.userId, undefined]);
+  await handOver();
+  assert.equal(await timesTold(ember, shared.json.id), 1, 'a shared agent hears about it too');
+  const closed = await as(omar, 'POST', `/api/tasks/${await ws.task(omar, { assigneeId: scout.userId })}/duplicate`);
+  assert.equal(closed.json.assignee_id, scout.userId);
+  assert.equal(closed.json.agent_dispatch_notice?.message, 'Scout won’t respond. Ask Dana for access.', 'as when a new task is given to it');
+  const persons = await as(omar, 'POST', `/api/tasks/${await ws.task(omar, { assigneeId: maya })}/duplicate`);
+  assert.deepEqual([persons.json.assignee_id, persons.json.agent_dispatch_notice], [maya, undefined]);
+  const nobodys = await as(omar, 'POST', `/api/tasks/${await ws.task(omar)}/duplicate`);
+  assert.deepEqual([nobodys.json.assignee_id, nobodys.json.agent_dispatch_notice], [null, undefined]);
+});
+
+test('a personal agent its owner adds to a task finds it among its own', options, async () => {
+  const task = await ws.task(omar);
+  assert.equal(await isMine(robin, task), false);
+  // From before only its owner could add it: nothing says who did.
+  await ws.run(sql`INSERT INTO task_assignees (id, task_id, user_id) VALUES (${randomUUID()}, ${task}, ${robin.userId})`);
+  assert.equal(await isMine(robin, task), false);
+  const add = () => as(dana, 'POST', `/api/tasks/${task}/assignees`, { user_id: robin.userId });
+  for (let time = 0; time < 2; time += 1) assert.equal((await add()).status, 200);
+  assert.equal(await isMine(robin, task), true);
+  assert.equal((await rows(sql`SELECT 1 FROM task_activity WHERE task_id = ${task} AND user_id = ${dana}`)).length, 1, 'adding it again says nothing new');
+
+  await ws.run(sql`UPDATE agent_employees SET created_by = ${omar} WHERE id = ${robin.id}`);
+  try {
+    assert.equal(await isMine(robin, task), false, 'another owner did not give it this task');
+  } finally {
+    await ws.run(sql`UPDATE agent_employees SET created_by = ${dana} WHERE id = ${robin.id}`);
+  }
+  assert.equal((await as(omar, 'DELETE', `/api/tasks/${task}/assignees/${robin.userId}`)).status, 200);
+  assert.equal(await isMine(robin, task), false);
+  assert.equal((await add()).status, 200);
+  assert.equal(await isMine(robin, task), true, 'and it can be added again');
+
+  assert.equal((await as(omar, 'POST', `/api/tasks/${task}/assignees`, { user_id: ember.userId })).status, 200);
+  assert.equal(await isMine(ember, task), true, 'a shared agent as before');
+  assert.equal(await isMine(wren, task), false);
+});
+
+test('the next one of a repeating task stays with a personal agent when its owner’s side finished this one', options, async () => {
+  const { humanTaskUpdate } = await import('../src/lib/mcp-tools/human/domains/tasks.js');
+  const { executeTaskUpdate } = await import('../src/lib/mcp-tools/writes.js');
+  const { syncGitHubForUser } = await import('../src/workers/github-sync.js');
+  const { encrypt } = await import('../src/lib/encryption.js');
+
+  const openTask = async (assignee?: Agent) => {
+    const id = await ws.task(omar, assignee && { assigneeId: assignee.userId });
+    await ws.run(sql`UPDATE tasks SET status = 'in_progress' WHERE id = ${id}`);
+    return id;
+  };
+  const page = (person: string) => async (id: string) => { assert.equal((await as(person, 'PATCH', `/api/tasks/${id}`, { status: 'done' })).status, 200); };
+  const bulk = (person: string) => async (id: string) => { assert.equal((await as(person, 'PATCH', '/api/tasks/bulk', { task_ids: [id], updates: { status: 'done' } })).status, 200); };
+  const app = (person: string) => async (id: string) => { made(await humanTaskUpdate({ task_id: id, patch: { status: 'done' }, idempotency_key: randomUUID() }, personalApp(person))); };
+  const agent = (which: Agent, opts?: Parameters<typeof executeTaskUpdate>[2]) => async (id: string) => {
+    const ctx = agentCall(which);
+    made(await executeTaskUpdate({ caller_employee_slug: ctx.employee_slug!, task_id: id, patch: { status: 'done' } }, ctx, opts));
+  };
+  const approved = (person: string) => async (id: string) => {
+    const action = randomUUID();
+    await ws.run(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, source, action, params, approval_tier, approval_status, approved_by_user_id)
+      VALUES (${action}, ${ws.orgId}, ${ember.userId}, ${ember.id}, 'mcp', 'task_update', '{}'::jsonb, 'quick', 'approved', ${person})`);
+    await agent(ember, { actionId: action, skipReceipt: true })(id);
+  };
+  const defty = (asker: string, approver: string | null = null, many = false) => async (id: string) => {
+    const done = many ? await deftyAction('bulk_update_tasks', { task_identifiers: [id, await openTask()], updates: { status: 'done' } }, asker, approver)
+      : await deftyAction('update_task_status', { task_identifier: id, new_status: 'done' }, asker, approver);
+    assert.equal(done.success, true, done.error);
+  };
+  /** A pull request that names the task was merged; Deft reads it through this person's GitHub connection. */
+  const pullRequest = (person: string) => async (id: string) => {
+    const account = randomUUID(), [task] = await rows<{ key: string }>(sql`SELECT p.prefix || '-' || t.number AS key FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.id = ${id}`);
+    await ws.run(sql`INSERT INTO connected_accounts (id, org_id, user_id, provider, access_token_encrypted) VALUES (${account}, ${ws.orgId}, ${person}, 'github', ${encrypt('test')})`);
+    const now = new Date().toISOString();
+    const github = mock.method(globalThis, 'fetch', async (url: string | URL) => new Response(JSON.stringify(String(url).includes('/user/repos')
+      ? [{ full_name: 'shop/site' }]
+      : [{ number: Math.floor(Math.random() * 1e6), title: `Closes ${task!.key}`, state: 'closed', merged_at: now, updated_at: now, created_at: now }])));
+    try {
+      assert.equal((await syncGitHubForUser(account) as { error?: string }).error, undefined);
+    } finally {
+      github.mock.restore();
+      await ws.run(sql`DELETE FROM events WHERE org_id = ${ws.orgId}`);
+      await ws.run(sql`DELETE FROM connected_accounts WHERE id = ${account}`);
+    }
+  };
+
+  const assigneeOfNext = async (assignee: Agent, finish: (id: string) => Promise<void>) => {
+    const id = await openTask(assignee);
+    await ws.run(sql`UPDATE tasks SET recurrence = 'weekly', due_date = '2027-01-05' WHERE id = ${id}`);
+    await finish(id);
+    const next = await rows<{ assignee_id: string | null }>(sql`SELECT assignee_id FROM tasks WHERE recurrence_source_id = ${id}`);
+    assert.equal(next.length, 1);
+    return next[0]!.assignee_id;
+  };
+  const results: Array<[string, string]> = [], expected: Array<[string, string]> = [];
+  for (const [stays, who, finish] of [
+    [true, 'its owner on the page', page(dana)], [true, 'its owner in a bulk edit', bulk(dana)], [true, 'its owner’s own app', app(dana)],
+    [true, 'the agent itself', agent(robin)], [true, 'its owner’s other agent', agent(wren)],
+    [true, 'a shared agent its owner asked', agent(ember, { sourceReaderUserId: dana, skipReceipt: true })], [true, 'a proposal its owner approved', approved(dana)],
+    [true, 'Defty for its owner', defty(dana)], [true, 'Defty for its owner, in bulk', defty(dana, null, true)], [true, 'Defty with its owner’s approval', defty(omar, dana)],
+    [true, 'a pull request through its owner’s connection', pullRequest(dana)],
+    [false, 'someone else on the page', page(omar)], [false, 'an admin in a bulk edit', bulk(maya)], [false, 'someone else’s app', app(omar)],
+    [false, 'someone else’s personal agent', agent(finch)], [false, 'a shared agent, though Dana made it', agent(ember)],
+    [false, 'a shared agent someone else asked', agent(ember, { sourceReaderUserId: omar, skipReceipt: true })], [false, 'a proposal an admin approved', approved(maya)],
+    [false, 'Defty for someone else', defty(omar, maya)], [false, 'Defty for someone else, in bulk', defty(omar, maya, true)],
+    [false, 'a pull request through someone else’s connection', pullRequest(maya)],
+  ] as const) {
+    const next = await assigneeOfNext(robin, finish);
+    results.push([who, next === robin.userId ? 'stays' : next === null ? 'nobody' : 'someone else']);
+    expected.push([who, stays ? 'stays' : 'nobody']);
+    assert.equal(await assigneeOfNext(ember, finish), ember.userId, `a shared agent keeps it, whoever finished it: ${who}`);
+  }
+  assert.deepEqual(results, expected);
+});
+
+test('only its owner makes a personal agent the lead of a project', options, async () => {
+  const { humanProjectCreate, humanProjectUpdate } = await import('../src/lib/mcp-tools/human/domains/tasks.js');
+  const app = (userId: string) => ({ ...personalApp(userId), scopes: ['write:workspace'] });
+  const name = () => ({ name: `Lead ${randomUUID().slice(0, 8)}`, prefix: `L${randomUUID().replaceAll('-', '').slice(0, 5).toUpperCase()}` });
+  const leadOf = async (id: string) => (await rows<{ lead_id: string | null }>(sql`SELECT lead_id FROM projects WHERE id = ${id}`))[0]!.lead_id;
+  const projectCount = async () => Number((await rows<{ n: string }>(sql`SELECT count(*) AS n FROM projects WHERE org_id = ${ws.orgId}`))[0]!.n);
+  const refusedByApp = (result: ToolResult, tool: string) => {
+    assert.equal(result.isError, true, text(result));
+    assert.deepEqual(JSON.parse(text(result)), { error: `${tool}: ${LEAD_REFUSAL}`, code: 'FORBIDDEN' });
+  };
+
+  const before = await projectCount();
+  for (const other of [omar, maya, olive]) {
+    const refused = await as(other, 'POST', '/api/projects', { ...name(), lead_id: robin.userId });
+    assert.equal(refused.status, 403, JSON.stringify(refused.json));
+    assert.deepEqual(refused.json, { error: LEAD_REFUSAL, code: 'FORBIDDEN' });
+    refusedByApp(await humanProjectCreate({ ...name(), lead_id: robin.userId, idempotency_key: randomUUID() }, app(other)), 'project_create');
+  }
+  assert.equal(await projectCount(), before, 'no project was made without its lead');
+
+  const own = await as(dana, 'POST', '/api/projects', { ...name(), lead_id: robin.userId });
+  assert.equal(own.status, 201, JSON.stringify(own.json));
+  assert.equal(own.json.lead_id, robin.userId);
+  const ownByApp = await humanProjectCreate({ ...name(), lead_id: robin.userId, idempotency_key: randomUUID() }, app(dana));
+  assert.equal(made(ownByApp).project.lead_id, robin.userId);
+
+  const led = await as(dana, 'POST', '/api/projects', { ...name(), lead_id: dana });
+  const path = `/api/projects/${led.json.id}`;
+  for (const other of [maya, olive]) {
+    const refused = await as(other, 'PATCH', path, { name: 'Renamed', lead_id: robin.userId });
+    assert.equal(refused.status, 403, JSON.stringify(refused.json));
+    assert.deepEqual(refused.json, { error: LEAD_REFUSAL, code: 'FORBIDDEN' });
+    refusedByApp(await humanProjectUpdate({ project_id: led.json.id, name: 'Renamed', lead_id: robin.userId, idempotency_key: randomUUID() }, app(other)), 'project_update');
+  }
+  assert.equal(await leadOf(led.json.id), dana);
+  assert.notEqual((await rows<{ name: string }>(sql`SELECT name FROM projects WHERE id = ${led.json.id}`))[0]!.name, 'Renamed', 'the rest of a refused edit is not saved');
+
+  assert.equal((await as(dana, 'PATCH', path, { lead_id: robin.userId })).status, 200);
+  const kept = await as(maya, 'PATCH', path, { name: 'Renamed', lead_id: robin.userId });
+  assert.equal(kept.status, 200, `keeping the lead is no change of it: ${JSON.stringify(kept.json)}`);
+  assert.deepEqual([kept.json.name, kept.json.lead_id], ['Renamed', robin.userId]);
+  const keptByApp = await humanProjectUpdate({ project_id: led.json.id, name: 'Renamed again', lead_id: robin.userId, idempotency_key: randomUUID() }, app(maya));
+  assert.equal(made(keptByApp).project.lead_id, robin.userId);
+  assert.equal((await as(maya, 'PATCH', path, { lead_id: dana })).status, 200, 'an admin may take the lead away');
+  const byApp = await humanProjectUpdate({ project_id: led.json.id, lead_id: robin.userId, idempotency_key: randomUUID() }, app(dana));
+  assert.equal(made(byApp).project.lead_id, robin.userId);
+
+  const shared = await as(omar, 'POST', '/api/projects', { ...name(), lead_id: ember.userId });
+  assert.equal(shared.status, 201, 'a shared agent leads one as before');
+  assert.equal((await as(maya, 'PATCH', `/api/projects/${shared.json.id}`, { lead_id: omar })).status, 200, 'and so does a person');
 });
