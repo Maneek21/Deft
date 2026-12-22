@@ -27,6 +27,7 @@ type TranscriptionConfig = {
 };
 
 type AIConfig = {
+  chat_sorting?: { model: string; fallback: boolean } | null;
   api_keys: Record<Provider, { configured: boolean; mask: string | null }>;
   ai_models: Partial<Record<Task, ModelRoute>>;
   ollama_url: string | null;
@@ -608,6 +609,12 @@ function ModelRouteCard({
           <p className="text-[11px] mt-1 font-mono break-words" style={{ color: current ? 'var(--foreground-secondary)' : 'var(--muted)' }}>
             {current ? `${PROVIDER_LABELS[current.provider]} · ${current.model}${current.reasoning_effort ? ` · ${current.reasoning_effort} reasoning` : ''}${current.baseUrl ? ` · ${current.baseUrl}` : ''}` : task === 'reason' && cfg.reason_provider ? `Default · ${PROVIDER_LABELS[cfg.reason_provider.provider as Provider] ?? cfg.reason_provider.provider} · ${cfg.reason_provider.model}${cfg.reason_provider.ready ? '' : ' · unavailable'}` : 'Default — uses the first configured provider'}
           </p>
+          {task === 'classify' && cfg.chat_sorting && (
+            <p className="text-xs mt-1 leading-snug break-words" style={{ color: cfg.chat_sorting.fallback ? 'var(--status-review-fg)' : 'var(--muted)' }}>
+              Chat messages are sorted by {cfg.chat_sorting.model}.
+              {cfg.chat_sorting.fallback && ' This key cannot use the usual sorting model. Deft will try again within an hour.'}
+            </p>
+          )}
           {task === 'reason' && cfg.reason_provider && !cfg.reason_provider.ready && cfg.reason_provider.reason ? (
             <p className="text-xs mt-1 leading-snug" style={{ color: 'var(--status-review-fg)' }}>
               {onPageReasonText(cfg.reason_provider.reason)}

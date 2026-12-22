@@ -296,6 +296,8 @@ export async function classifyMessage(
     const orgConfig = await _deps.getOrgAIConfig(orgId);
     const response = await _deps.llm({
       task: 'classify',
+      chatSorting: true,
+      orgId,
       system: CLASSIFICATION_PROMPT,
       messages: [
         {
