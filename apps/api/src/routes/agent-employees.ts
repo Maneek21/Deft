@@ -8,7 +8,7 @@ import { isGuestRole, peopleViewer, personVisibleSql, type PeopleViewer } from '
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
 import { heldDocumentScopesInTx, isDocumentScope, readDocumentAccess, setDocumentAccessInTx } from '../lib/agent-document-access.js';
-import { AgentSetGrew, agentOwnerLeftSql, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, refuseAgentManagement, requireCurrentOwner, type AgentManagementRefusal, type AgentManagementTx } from '../lib/agent-management.js';
+import { AgentSetGrew, agentOwnerLeftSql, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, refuseAgentManagement, requireCurrentOwner, requireWorkSender, type AgentManagementRefusal, type AgentManagementTx } from '../lib/agent-management.js';
 import {
   AGENT_ACCESS_PRESETS,
   canActorInvokeEmployee,
@@ -123,7 +123,10 @@ function employeeForViewer<T extends object>(row: T, viewer: { id: string; role?
   const visible: Record<string, unknown> = { ...(row as unknown as Record<string, unknown>) };
   delete visible.mcp_token_hash;
   if (visible.heartbeat_overrides && typeof visible.heartbeat_overrides === 'object' && !Array.isArray(visible.heartbeat_overrides)) {
-    const { owner_left: _internal, trigger_owners: _triggerOwners, ...settings } = visible.heartbeat_overrides as Record<string, unknown>;
+    const {
+      owner_left: _internal, trigger_owners: _triggerOwners,
+      heartbeat_owner: _heartbeatOwner, heartbeat_revision: _heartbeatRevision, ...settings
+    } = visible.heartbeat_overrides as Record<string, unknown>;
     visible.heartbeat_overrides = isOwnAgent((row as AgentAccessEmployeeShape).runtime_kind)
       ? mergeAccessPolicyIntoHeartbeatOverrides(settings, { preset: 'private' })
       : settings;
@@ -1903,7 +1906,8 @@ async function installRequiredWorkspaceSkill(employeeId: string) {
   const [workspaceSkill] = await db
     .select({ id: skills.id, version: skills.version })
     .from(skills)
-    .where(and(eq(skills.slug, 'deft-workspace'), eq(skills.is_deleted, false)))
+    .where(and(eq(skills.source, 'bundled'), isNull(skills.org_id),
+      eq(skills.slug, 'deft-workspace'), eq(skills.is_deleted, false)))
     .limit(1);
   if (!workspaceSkill) {
     console.warn('[agent-employees] bundled deft-workspace skill is not seeded');
@@ -1918,6 +1922,23 @@ async function installRequiredWorkspaceSkill(employeeId: string) {
     })
     .onConflictDoNothing();
   return true;
+}
+
+// A new schedule must not release previously queued prompts. The worker
+// copies only the revision to a tick, never the owner's identity.
+function heartbeatSettings(overrides: unknown, ownerId: string | null) {
+  // A malformed access policy must stay private when its schedule is repaired.
+  const settings: Record<string, unknown> = overrides == null ? {}
+    : typeof overrides === 'object' && !Array.isArray(overrides) ? { ...overrides }
+    : mergeAccessPolicyIntoHeartbeatOverrides(null, { preset: 'private' });
+  if (ownerId) {
+    settings.heartbeat_owner = ownerId;
+    settings.heartbeat_revision = crypto.randomUUID();
+  } else {
+    delete settings.heartbeat_owner;
+    delete settings.heartbeat_revision;
+  }
+  return settings;
 }
 
 agentEmployeeRoutes.post('/', async (c) => {
@@ -2037,7 +2058,8 @@ agentEmployeeRoutes.post('/', async (c) => {
             heartbeat_enabled: data.heartbeat_enabled,
             heartbeat_interval_min: data.heartbeat_interval_min,
             heartbeat_config: data.heartbeat_config || null,
-            heartbeat_overrides: initialHeartbeatOverrides,
+            heartbeat_overrides: isOwnAgent(data.runtime_kind) && data.heartbeat_enabled
+              ? heartbeatSettings(initialHeartbeatOverrides, currentUser.id) : initialHeartbeatOverrides,
             created_by: currentUser.id,
           })
           .returning();
@@ -2191,12 +2213,29 @@ agentEmployeeRoutes.put('/:id', async (c) => {
     let managed: Awaited<ReturnType<typeof manageAgent<typeof agentEmployees.$inferSelect | undefined>>>;
     try {
       managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx, agent) => {
-        if (agent.ownerLeft || data.runtime_kind !== undefined) {
+        const personal = agent.personal || isOwnAgent(data.runtime_kind);
+        const editsSchedule = data.heartbeat_interval_min !== undefined || data.heartbeat_config !== undefined;
+        const savesHeartbeat = editsSchedule || data.heartbeat_enabled !== undefined;
+        if (agent.ownerLeft || data.runtime_kind !== undefined || savesHeartbeat || (personal && data.system_prompt !== undefined)) {
           // Serialize both directions of a runtime change with sharing and token rotation.
           const [current] = await tx.select().from(agentEmployees)
             .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
             .for('no key update');
           if (!current) return undefined;
+          const changesInstructions =
+            (data.system_prompt !== undefined && data.system_prompt !== current.system_prompt) ||
+            (data.heartbeat_config !== undefined && data.heartbeat_config !== current.heartbeat_config) ||
+            (data.heartbeat_enabled && !current.heartbeat_enabled);
+          if (personal && (changesInstructions ||
+            (data.heartbeat_interval_min !== undefined && data.heartbeat_interval_min !== current.heartbeat_interval_min))) {
+            requireWorkSender({ ...agent, personal });
+          }
+          // Only an owner's explicit save authorizes a legacy schedule. A
+          // manager sending unchanged settings must not validate it for them.
+          if (savesHeartbeat && (!personal || agent.ownedByActor || data.heartbeat_enabled === false)) {
+            updates.heartbeat_overrides = heartbeatSettings(current.heartbeat_overrides,
+              personal && (data.heartbeat_enabled ?? current.heartbeat_enabled) ? user.id : null);
+          }
           if (data.runtime_kind !== undefined && data.runtime_kind !== current.runtime_kind) {
             if (isOwnAgent(current.runtime_kind) && !isOwnAgent(data.runtime_kind)) {
               throw new PersonalAgentOnly(current, agent.ownerLeft);
@@ -2206,9 +2245,7 @@ agentEmployeeRoutes.put('/:id', async (c) => {
           if (agent.ownerLeft) {
             const adds = (next: string[] | null | undefined, previous: string[] | null) =>
               next?.some(value => !previous?.includes(value));
-            if ((data.system_prompt !== undefined && data.system_prompt !== current.system_prompt) ||
-              (data.heartbeat_config !== undefined && data.heartbeat_config !== current.heartbeat_config) ||
-              (data.heartbeat_enabled && !current.heartbeat_enabled) ||
+            if (changesInstructions ||
               (data.wake_mode !== undefined && data.wake_mode !== 'manual' && data.wake_mode !== current.wake_mode) ||
               (data.max_daily_actions !== undefined && data.max_daily_actions > current.max_daily_actions) ||
               (data.heartbeat_interval_min !== undefined && data.heartbeat_interval_min < current.heartbeat_interval_min) ||
@@ -2552,6 +2589,9 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
     }, id, parsed.data.mark_healthy ? 'healthy' : undefined, async (tx, agent) => {
       const refused = await agentSettingsRefusal(tx, user, id, { adminOnly, lock: true });
       if (refused) refuseAgentManagement(refused);
+      if (agent.personal && (parsed.data.heartbeat_enabled || parsed.data.heartbeat_cadence_minutes !== undefined)) {
+        requireWorkSender(agent);
+      }
       if (agent.ownerLeft) {
         const [current] = await tx.select().from(agentEmployees)
           .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)));
@@ -2564,20 +2604,16 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
           (next.max_daily_actions !== undefined && next.max_daily_actions > current.max_daily_actions)) requireCurrentOwner(agent);
       }
       const txUpdates: Record<string, any> = { ...updates };
-      if (parsed.data.heartbeat_cadence_minutes !== undefined) {
+      if (parsed.data.heartbeat_cadence_minutes !== undefined || parsed.data.heartbeat_enabled !== undefined) {
         const [current] = await tx
-          .select({ heartbeat_overrides: agentEmployees.heartbeat_overrides })
+          .select({ heartbeat_overrides: agentEmployees.heartbeat_overrides, heartbeat_enabled: agentEmployees.heartbeat_enabled })
           .from(agentEmployees)
           .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
           .limit(1);
-        const currentOverrides =
-          current?.heartbeat_overrides && typeof current.heartbeat_overrides === 'object' && !Array.isArray(current.heartbeat_overrides)
-            ? (current.heartbeat_overrides as Record<string, unknown>)
-            : {};
-        txUpdates.heartbeat_overrides = {
-          ...currentOverrides,
-          cadence_minutes: parsed.data.heartbeat_cadence_minutes,
-        };
+        const settings = heartbeatSettings(current?.heartbeat_overrides,
+          agent.personal && (parsed.data.heartbeat_enabled ?? current?.heartbeat_enabled) ? user.id : null);
+        if (parsed.data.heartbeat_cadence_minutes !== undefined) settings.cadence_minutes = parsed.data.heartbeat_cadence_minutes;
+        txUpdates.heartbeat_overrides = settings;
       }
       return txUpdates;
     });
@@ -2756,11 +2792,12 @@ agentEmployeeRoutes.post('/:id/reassign-trigger', async (c) => {
       return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
     }
 
-    // 3. Load the skill being installed.
+    // Only install skills whose instructions this workspace can manage, or a global bundle.
     const [skill] = await db
       .select()
       .from(skills)
-      .where(eq(skills.id, skill_id))
+      .where(and(eq(skills.id, skill_id), eq(skills.is_deleted, false),
+        or(eq(skills.org_id, user.org_id), and(isNull(skills.org_id), inArray(skills.source, ['bundled', 'marketplace'])))))
       .limit(1);
     if (!skill) {
       return c.json({ error: 'Skill not found', code: 'NOT_FOUND' }, 404);
@@ -3157,7 +3194,7 @@ agentEmployeeRoutes.post('/:id/channel-events/:eventId/retry', async (c) => {
   }
 
   // Re-delivering an event wakes the agent: the choke point decides.
-  const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: true }, id, (tx) => tx.update(agentChannelEvents).set({
+  const managed = await manageAgent({ userId: user.id, orgId: user.org_id, startsWorkFor: id }, id, (tx) => tx.update(agentChannelEvents).set({
     status: 'pending',
     delivered_at: null,
     acked_at: null,
@@ -4770,7 +4807,8 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
           starter_prompts: live.starter_prompts,
           trust_level: live.trust_level,
           max_daily_actions: live.max_daily_actions,
-          heartbeat_enabled: live.heartbeat_enabled,
+          // A personal copy starts without its source's authorization.
+          heartbeat_enabled: isOwnAgent(live.runtime_kind) ? false : live.heartbeat_enabled,
           heartbeat_interval_min: live.heartbeat_interval_min,
           heartbeat_config: live.heartbeat_config,
           heartbeat_overrides: buildInitialEmployeeHeartbeatOverrides({}),

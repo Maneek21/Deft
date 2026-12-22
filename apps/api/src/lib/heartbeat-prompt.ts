@@ -144,7 +144,9 @@ export async function buildHeartbeatPrompt(
     })
     .from(agentEmployeeSkills)
     .innerJoin(skills, eq(skills.id, agentEmployeeSkills.skill_id))
-    .where(eq(agentEmployeeSkills.agent_employee_id, employee.id))
+    // Older installations may point at an org skill controlled elsewhere.
+    .where(and(eq(agentEmployeeSkills.agent_employee_id, employee.id),
+      or(eq(skills.org_id, employee.org_id), and(isNull(skills.org_id), inArray(skills.source, ['bundled', 'marketplace'])))))
     .orderBy(asc(skills.created_at), asc(skills.slug));
 
   // Skill rows saved before the skill text rules ran on save are cleaned

@@ -390,10 +390,11 @@ export async function takeOverAgent(actor: ManagementActor, employeeId: string):
     const { userId, left, kept, documentLosses } = await takeOverAccount(tx, actor, agent, managed.protected, sibling);
     await tx.update(agentEmployees).set({
       created_by: actor.userId, user_id: userId, name: agent.name, updated_at: at,
+      ...(managed.personal && { heartbeat_enabled: false }),
       // Never carry an old grant to the new owner's personal program.
       heartbeat_overrides: isOwnAgent(agent.runtime_kind)
-        ? sql`${JSON.stringify(mergeAccessPolicyIntoHeartbeatOverrides(agent.heartbeat_overrides, { preset: 'private' }))}::jsonb - 'owner_left' - 'trigger_owners'`
-        : sql`${agentEmployees.heartbeat_overrides} - 'owner_left' - 'trigger_owners'`,
+        ? sql`${JSON.stringify(mergeAccessPolicyIntoHeartbeatOverrides(agent.heartbeat_overrides, { preset: 'private' }))}::jsonb - 'owner_left' - 'trigger_owners' - 'heartbeat_owner' - 'heartbeat_revision'`
+        : sql`${agentEmployees.heartbeat_overrides} - 'owner_left' - 'trigger_owners' - 'heartbeat_owner' - 'heartbeat_revision'`,
       space_ids: agent.space_ids?.filter(id => kept.has(id)) ?? null,
     }).where(and(eq(agentEmployees.org_id, actor.orgId), eq(agentEmployees.id, employeeId)));
     await logAuditEvent({

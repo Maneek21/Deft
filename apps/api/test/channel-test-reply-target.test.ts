@@ -207,6 +207,7 @@ mock.module('../src/lib/agent-management.js', {
   namedExports: {
     AgentSetGrew: class AgentSetGrew extends Error {},
     agentOwnerLeftSql: () => sql`false`,
+    requireWorkSender: () => { throw new Error('Unexpected start of personal work'); },
     requireCurrentOwner: (agent: { ownerLeft: boolean }) => {
       if (agent.ownerLeft) throw new MockAgentManagementRefused({ status: 409, code: 'OWNER_LEFT', error: 'Its owner has left. Take it over first.' });
     },

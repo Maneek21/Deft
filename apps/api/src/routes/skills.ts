@@ -17,11 +17,12 @@
  *   PATCH  /:id                 — edit org skill (by id; org skills only)
  *   DELETE /:id                 — soft delete org skill
  */
+import { isDeepStrictEqual } from 'node:util';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { eq, and, or, isNull, ne, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { AgentSetGrew, manageAgents } from '../lib/agent-management.js';
+import { AgentSetGrew, manageAgents, requireWorkSender } from '../lib/agent-management.js';
 import { applySkillTextRulesToWrite, sanitizeSkillForRead } from '../lib/skill-sanitizer.js';
 import {
   skills,
@@ -346,6 +347,7 @@ skillsRoutes.patch('/:id', async (c) => {
     }
 
     if (data.agent_config !== undefined) {
+      const next = data.agent_config;
       // Installed config is read live for triggers and heartbeat instructions:
       // changing it manages every installed employee, even a paused one.
       const installed = async (reader: Pick<typeof db, 'select'>) => (await reader
@@ -358,10 +360,19 @@ skillsRoutes.patch('/:id', async (c) => {
       let employeeIds = await installed(db);
       for (let attempt = 1; ; attempt += 1) {
         try {
-          const managed = await manageAgents({ userId: user.id, orgId: user.org_id, memberAccess: 'skill', requiresOwner: true }, employeeIds, async (tx) => {
+          const managed = await manageAgents({ userId: user.id, orgId: user.org_id, memberAccess: 'skill', requiresOwner: true }, employeeIds, async (tx, agents) => {
+            // Compare the complete replacement with the live skill, including
+            // removed instructions. Serialize with installs before rechecking.
+            const [locked] = await tx.select({ config: skills.agent_config }).from(skills)
+              .where(and(eq(skills.id, id), eq(skills.org_id, user.org_id))).for('update');
             const current = await installed(tx);
             if (current.some((employeeId) => !employeeIds.includes(employeeId))) {
               throw new AgentSetGrew([...employeeIds, ...current]);
+            }
+            const previous = locked?.config as Record<string, unknown> | undefined;
+            if (!isDeepStrictEqual(previous?.heartbeat_checklist, next.heartbeat_checklist)
+              || previous?.system_prompt_addition !== next.system_prompt_addition) {
+              for (const agent of agents) if (current.includes(agent.employeeId)) requireWorkSender(agent);
             }
             const [updated] = await tx.update(skills).set(updates)
               .where(and(eq(skills.id, id), eq(skills.org_id, user.org_id))).returning();

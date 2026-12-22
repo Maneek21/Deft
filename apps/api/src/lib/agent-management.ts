@@ -62,6 +62,7 @@ export type ManagedAgent = {
   protected: boolean;
   ownerLeft: boolean;
   personal: boolean;
+  ownedByActor: boolean;
 };
 
 export type AgentManagementRefusal = { status: 403 | 404 | 409; error: string; code: 'FORBIDDEN' | 'NOT_FOUND' | 'OWNER_LEFT' | 'NAME_TAKEN' | 'INVALID_NAME' };
@@ -118,14 +119,10 @@ export async function authorizeAgentManagement(tx: AgentManagementTx, actor: Man
   const agent = {
     employeeId: employee.id, userId: employee.user_id, protected: isProtected,
     ownerLeft: current.ownerLeft, personal: current.personal,
+    ownedByActor: currentAgentOwnerId(current, current.ownerLeft) === actor.userId,
   };
-  if (actor.startsWorkFor === employeeId) {
-    requireCurrentOwner(agent);
-    if (agent.personal && currentAgentOwnerId(current, current.ownerLeft) !== actor.userId) {
-      throw new Refused({ status: 403, code: 'FORBIDDEN', error: 'Only the owner of this personal agent can send it work.' });
-    }
-  }
-  if (role === 'member' && actor.memberAccess === 'creator' && currentAgentOwnerId(current, current.ownerLeft) !== actor.userId) {
+  if (actor.startsWorkFor === employeeId) requireWorkSender(agent);
+  if (role === 'member' && actor.memberAccess === 'creator' && !agent.ownedByActor) {
     throw new Refused({ status: 403, error: 'Only owners, admins or the person who created this agent can change it', code: 'FORBIDDEN' });
   }
   return agent;
@@ -142,6 +139,13 @@ async function lockedManagerRole(tx: AgentManagementTx, actor: ManagementActor) 
 
 export function requireCurrentOwner(agent: ManagedAgent) {
   if (agent.ownerLeft) refuseAgentManagement({ status: 409, error: OWNER_LEFT_MESSAGE, code: 'OWNER_LEFT' });
+}
+
+export function requireWorkSender(agent: ManagedAgent) {
+  requireCurrentOwner(agent);
+  if (agent.personal && !agent.ownedByActor) {
+    refuseAgentManagement({ status: 403, code: 'FORBIDDEN', error: 'Only the owner of this personal agent can send it work.' });
+  }
 }
 
 /** The choke point: authorize under the agent's locks, then run `work` on the same transaction. */
