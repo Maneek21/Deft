@@ -115,7 +115,7 @@ export async function answerImageAttachmentQuestion(params: {
           { type: 'input_text', text: prompt },
           { type: 'input_image', image_url: dataUrl },
         ] }],
-        max_output_tokens: 1_024,
+        max_output_tokens: 16_384,
         store: false,
       } : {
         model,
@@ -134,6 +134,7 @@ export async function answerImageAttachmentQuestion(params: {
     throw new Error(`vision_provider_error:${response.status}:${detail.slice(0, 200)}`);
   }
   const data = await response.json() as any;
+  if (isResponsesModel && data?.status !== 'completed') throw new Error('vision_provider_incomplete_response');
   const answer = provider.provider === 'anthropic'
     ? (Array.isArray(data?.content) ? data.content : [])
       .map((item: any) => item?.type === 'text' ? item.text : '')
