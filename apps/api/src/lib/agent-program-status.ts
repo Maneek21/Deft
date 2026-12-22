@@ -1,8 +1,6 @@
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { agentChannelConnections, agentChannelEvents, agentChannelTokens, agentEmployees, teamMembers, teams } from '@deft/db/schema';
-import { canUserInvokeAgent, isOnlyForItsOwner, readAgentAccessPolicy, type AgentAccessPreset } from './agent-access-policy.js';
+import { agentChannelConnections, agentChannelEvents, agentChannelTokens, agentEmployees } from '@deft/db/schema';
 import { claimableChannelEventSql } from './agent-channel.js';
-import { isPersonalProgram } from './agent-personal-program.js';
 import { isPostMessagesOnly } from './agent-posting-only.js';
 import { describeAgentRuntimeRecovery, isOwnAgent, type AgentRuntimeRecovery } from './agent-runtime-recovery.js';
 import { currentDailyUsage, nextDailyResetIso } from './agent-daily-limit.js';
@@ -15,7 +13,7 @@ type Employee = Pick<typeof agentEmployees.$inferSelect,
 type Connection = Pick<typeof agentChannelConnections.$inferSelect, 'status' | 'last_seen_at' | 'metadata'>;
 // The list has already removed internal settings. Carry the resolved owner separately.
 type Program = { employee: Employee; ownerId: string | null; connection?: Connection; ownerName?: string | null };
-type Status = { recovery: AgentRuntimeRecovery; viewerCanUse: boolean; access: AgentAccessPreset; pending: number };
+type Status = { recovery: AgentRuntimeRecovery; viewerCanUse: boolean; access: 'private'; pending: number };
 
 const atLimit = (e: Employee) => e.daily_action_count >= e.max_daily_actions;
 const overBudget = (e: Employee) => e.daily_budget_cents !== null && e.daily_cost_cents >= e.daily_budget_cents;
@@ -27,9 +25,8 @@ export async function agentProgramStatuses(orgId: string, viewerId: string, rows
   if (programs.length === 0) return result;
 
   const ids = programs.map(({ employee }) => employee.id);
-  const teamIds = programs.flatMap(({ employee }) => readAgentAccessPolicy(employee).allowed_team_ids);
   const limitedIds = programs.filter(({ employee }) => atLimit(employee) || overBudget(employee)).map(({ employee }) => employee.id);
-  const [keys, work, memberships, usage] = await Promise.all([
+  const [keys, work, usage] = await Promise.all([
     db.selectDistinct({
       id: agentChannelTokens.agent_employee_id,
       now: sql<number>`extract(epoch from now()) * 1000`.mapWith(Number),
@@ -47,11 +44,6 @@ export async function agentProgramStatuses(orgId: string, viewerId: string, rows
       eq(agentChannelEvents.org_id, orgId), inArray(agentChannelEvents.agent_employee_id, ids),
       inArray(agentChannelEvents.status, ['pending', 'delivered', 'acknowledged', 'running', 'approval_pending']),
     )).groupBy(agentChannelEvents.agent_employee_id),
-    teamIds.length === 0 ? [] : db.select({ id: teamMembers.team_id }).from(teamMembers)
-      .innerJoin(teams, eq(teams.id, teamMembers.team_id)).where(and(
-        eq(teamMembers.org_id, orgId), eq(teamMembers.user_id, viewerId), inArray(teamMembers.team_id, teamIds),
-        eq(teams.org_id, orgId), eq(teams.is_archived, false),
-      )),
     // Midnight UTC governs availability even if the reset worker runs late.
     limitedIds.length === 0 ? [] : db.select({ id: agentEmployees.id, ...currentDailyUsage, at: nextDailyResetIso })
       .from(agentEmployees).where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployees.id, limitedIds))),
@@ -60,22 +52,12 @@ export async function agentProgramStatuses(orgId: string, viewerId: string, rows
   const active = new Set(keys.map(({ id }) => id));
   const now = keys[0] ? new Date(keys[0].now) : new Date();
   const queue = new Map(work.map((row) => [row.id, row]));
-  const actorTeamIds = memberships.map(({ id }) => id);
 
   for (const { employee, ownerId, connection, ownerName } of programs) {
-    const policy = readAgentAccessPolicy(employee);
-    const owner = ownerName?.trim() || 'its owner';
-    const others = policy.allowed_user_ids.filter((id) => id !== ownerId).length;
-    const onlyOwner = isOnlyForItsOwner(employee, isPersonalProgram(connection?.metadata))
-      || (policy.preset === 'private' && others === 0);
-    const viewerCanUse = onlyOwner ? ownerId === viewerId : canUserInvokeAgent({
-      policy, actorUserId: viewerId, actorTeamIds, ownerUserId: ownerId ?? '',
-    });
+    const viewerCanUse = ownerId === viewerId;
     const viewerNote = viewerCanUse ? null
       : !ownerId ? 'Ask an admin for access.'
-      : onlyOwner ? `It answers only ${owner}.`
-      : policy.preset === 'private' && others > 0 ? `It answers ${owner} and ${others} other ${others === 1 ? 'person' : 'people'}.`
-      : `Ask ${ownerName?.trim() || 'an admin'} for access.`;
+      : `It answers only ${ownerName?.trim() || 'its owner'}.`;
     const current = queue.get(employee.id);
     const today = budgets.get(employee.id);
     const budget = today ? { ...employee, ...today } : employee;
@@ -88,7 +70,7 @@ export async function agentProgramStatuses(orgId: string, viewerId: string, rows
       connectionStatus: connection?.status, lastSeenAt: connection?.last_seen_at,
       busy: current?.busy, pendingDeliveries: current?.pending ?? 0, failedDeliveries: 0, now,
     });
-    result.set(employee.id, { recovery, viewerCanUse, access: onlyOwner ? 'private' : policy.preset, pending: current?.pending ?? 0 });
+    result.set(employee.id, { recovery, viewerCanUse, access: 'private', pending: current?.pending ?? 0 });
   }
   return result;
 }

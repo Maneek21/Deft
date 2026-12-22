@@ -1,6 +1,6 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { teamMembers, teams } from '@deft/db/schema';
-import { answersOnlyItsOwner } from './agent-personal-program.js';
+import { answersOnlyItsOwner, isOwnAgent } from './agent-personal-program.js';
 import { db } from './db.js';
 import { actorIsCurrentAgentOwner, currentAgentOwnerId, ownerLeftMarker } from './agent-owner-rule.js';
 
@@ -123,12 +123,12 @@ export function normalizeAgentAccessPolicy(policy: AgentAccessPolicy): Normalize
 
 /**
  * Reads and normalizes `access_policy` stored under `agent_employees.heartbeat_overrides.access_policy`.
- * Legacy employees without an explicit `access_policy` default to `'workspace'` so existing team agents
- * never silently break, while flagging `legacy_broad_project_access` when `project_ids` is unset/empty.
+ * Personal runtimes always resolve to private. For other employees, a missing policy defaults to
+ * `'workspace'` for legacy team agents. Unset/empty `project_ids` set `legacy_broad_project_access`.
  * Malformed explicit `access_policy` values fail closed to `'private'` with `is_malformed_policy: true`.
  */
 export function readAgentAccessPolicy(
-  employee: Pick<AgentAccessEmployeeShape, 'heartbeat_overrides' | 'project_ids'>,
+  employee: Pick<AgentAccessEmployeeShape, 'runtime_kind' | 'heartbeat_overrides' | 'project_ids'>,
 ): ResolvedAgentAccessPolicy {
   const policy = resolveAgentAccessPolicy(employee);
   return ownerLeftMarker(employee.heartbeat_overrides) ? { ...policy, owner_left: true } : policy;
@@ -136,6 +136,13 @@ export function readAgentAccessPolicy(
 
 function resolveAgentAccessPolicy(employee: AgentAccessEmployeeShape): ResolvedAgentAccessPolicy {
   const legacyBroad = hasBroadProjectAccess(employee.project_ids);
+  if (isOwnAgent(employee.runtime_kind)) {
+    return {
+      ...normalizeAgentAccessPolicy({ preset: 'private' }),
+      is_default_legacy: false,
+      legacy_broad_project_access: legacyBroad,
+    };
+  }
   const rawOverrides = employee.heartbeat_overrides;
 
   if (rawOverrides === undefined || rawOverrides === null) {
@@ -370,10 +377,10 @@ export function previewAccessPresetTransition(
   }
 
   if (
-    (employee.runtime_kind === 'claude_code' || employee.runtime_kind === 'codex')
+    isOwnAgent(employee.runtime_kind)
     && (normalizedNext.preset !== 'private' || normalizedNext.allowed_user_ids.length > 0)
   ) {
-    warnings.push('A personal Claude or ChatGPT plan is for one person. Share this agent only if it runs on a company plan or on API keys.');
+    warnings.push('A personal Claude or ChatGPT plan is for one person. Only the owner can use this agent.');
   }
 
   return {
@@ -398,27 +405,18 @@ export function previewAccessPresetTransition(
   };
 }
 
-/**
- * Whether nobody but its owner can ever use this agent, so there is no access to ask for: a person's own program
- * runs it, or it is a person's own Claude or Codex, which runs on their plan, and it was never shared.
- */
+// A personal runtime or a personal adapter leaves no access to ask for.
 export function isOnlyForItsOwner(
-  employee: Pick<AgentAccessEmployeeShape, 'runtime_kind' | 'heartbeat_overrides' | 'project_ids'>,
+  employee: AgentAccessEmployeeShape,
   runsPersonalProgram: boolean,
 ): boolean {
-  if (runsPersonalProgram) return true;
-  if (employee.runtime_kind !== 'claude_code' && employee.runtime_kind !== 'codex') return false;
-  const policy = readAgentAccessPolicy(employee);
-  return policy.preset === 'private' && policy.allowed_user_ids.length === 0;
+  return isOwnAgent(employee.runtime_kind) || runsPersonalProgram;
 }
 
-/**
- * DB-backed invoke-ACL check for an employee, which fails closed on error: who it is shared with and, while a
- * person's own program is what runs it, only its owner.
- */
+/** Only the current owner may invoke a personal agent. Lookup failures deny access. */
 export async function canActorInvokeEmployee(
   orgId: string,
-  employee: Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'> & { id: string },
+  employee: Pick<AgentAccessEmployeeShape, 'created_by' | 'runtime_kind' | 'heartbeat_overrides' | 'project_ids'> & { id: string },
   actorId: string,
 ): Promise<boolean> {
   const actorUserId = actorId?.trim();
@@ -435,7 +433,7 @@ export async function canActorInvokeEmployee(
 /** Only team policies can require another lookup. The caller refuses on any lookup error. */
 async function isSharedWithActor(
   orgId: string,
-  employee: Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'>,
+  employee: Pick<AgentAccessEmployeeShape, 'created_by' | 'runtime_kind' | 'heartbeat_overrides' | 'project_ids'>,
   actorUserId: string,
 ): Promise<boolean> {
   const policy = readAgentAccessPolicy(employee);

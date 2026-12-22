@@ -89,6 +89,7 @@ test('the access policy gives one answer in SQL and in TypeScript', async () => 
     for (const [who, actorId] of actors) {
       const expected = await canActorInvokeEmployee(ws.orgId, { id, created_by: maya, heartbeat_overrides: overrides, project_ids: null }, actorId);
       const { rows } = await db.execute(sql`SELECT ${agentAccessAllowsSql({
+        employeeId: sql`${id}::text`, runtimeKind: sql`'custom_mcp'`,
         orgId: sql`${ws.orgId}::text`, ownerId: sql`${maya}::text`, overrides: sql`${overrides === null ? null : JSON.stringify(overrides)}::jsonb`,
       }, sql`${actorId}::text`)} AS allowed`);
       assert.equal((rows[0] as { allowed: boolean }).allowed, expected, `${name}, asked by ${who}`);
@@ -205,6 +206,11 @@ test('an approval result follows back to the person who asked, not to the one wh
   const second = await propose(bound, null);
   const unasked = await propose(null, null);
   for (const [name, event] of Object.entries({ bound, cited, second, unasked })) assert.equal(await mayAsk(event), true, `${name}: Sam may ask`);
+  // A legacy personal runtime has to stop the same requests without a connection,
+  // including when the approval was granted by the workspace owner.
+  await ws.run(sql`UPDATE agent_employees SET runtime_kind = 'claude_code' WHERE org_id = ${ws.orgId} AND id = ${robin.id}`);
+  for (const event of [bound, cited, second]) assert.equal(await mayAsk(event), false);
+  await ws.run(sql`UPDATE agent_employees SET runtime_kind = 'custom_mcp' WHERE org_id = ${ws.orgId} AND id = ${robin.id}`);
   await db.execute(sql`UPDATE agent_employees SET heartbeat_overrides = '{"access_policy":{"preset":"private"}}' WHERE id = ${robin.id}`);
   assert.equal(await mayAsk(bound), false, 'a proposal made during the request');
   assert.equal(await mayAsk(cited), false, 'a proposal that only cites the message');

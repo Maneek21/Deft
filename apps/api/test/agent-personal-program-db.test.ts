@@ -457,9 +457,9 @@ test('a wider setting does not send anyone else\'s question to a person\'s own p
     orgId, spaceId: room, actorUserId, content: '@Claude hello', mentionedUserIds: [agent],
   })).employeeIds;
   try {
-    assert.deepEqual(await asked(other), [employeeId], 'before anything has connected, the setting decides');
+    assert.deepEqual(await asked(other), [], 'before the first connection');
     await program('theirs', { personal: false }).connect();
-    assert.deepEqual(await asked(other), [employeeId], 'a company that runs it another way keeps its setting');
+    assert.deepEqual(await asked(other), [], 'a different adapter cannot widen a personal runtime');
     const window = program('window');
     await window.connect();
     assert.deepEqual([await asked(other), await asked(owner)], [[], [employeeId]]);

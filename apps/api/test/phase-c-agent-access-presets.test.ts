@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
 import { sql } from 'drizzle-orm';
 import {
-  agentChannelConnections,
   agentEmployees,
   messages,
   orgMembers,
@@ -412,9 +411,6 @@ function buildMockExecutor(isTx = false) {
             }),
           };
         }
-        if (table === agentChannelConnections) {
-          return makeQueryResult(state.personalProgram ? [{ metadata: { runtime_capabilities: ['personal_program_v1'] } }] : []);
-        }
         if (table === orgMembers) {
           const matching = (cond: unknown) => {
             const bound = new Set(extractBoundStrings(cond));
@@ -429,7 +425,6 @@ function buildMockExecutor(isTx = false) {
               ),
             }),
             where: (cond: unknown) => {
-              if (state.throwOnOwnerLookup) throw new Error('Owner lookup failed');
               return makeQueryResult(matching(cond));
             },
           };
@@ -480,6 +475,8 @@ function buildMockExecutor(isTx = false) {
           };
         }
         if (table === agentEmployees) {
+          if (fields && 'ownedId' in fields && state.throwOnOwnerLookup) throw new Error('Owner lookup failed');
+          if (fields && 'shareableId' in fields && state.personalProgram) return makeQueryResult([]);
           if (isTx) state.txEmployeeSelects += 1;
           return {
             where: (cond: unknown) => {
@@ -1374,15 +1371,15 @@ describe('Shared Agent Access Presets, Invoke-ACL & Unified Operator Profile', (
       });
     });
 
-    test("there is no access to ask for to a person's own Claude or Codex, unless it was shared", () => {
+    test("there is no access to ask for to a person's own Claude or Codex, even on a legacy shared row", () => {
       const agent = (runtime_kind: string, policy?: Record<string, unknown>) => ({
         runtime_kind, project_ids: null, heartbeat_overrides: policy ? { access_policy: policy } : null,
       });
       for (const kind of ['claude_code', 'codex']) {
         assert.equal(isOnlyForItsOwner(agent(kind, { preset: 'private' }), false), true, kind);
-        assert.equal(isOnlyForItsOwner(agent(kind, { preset: 'private', allowed_user_ids: [MEMBER_BOB_ID] }), false), false, kind);
-        assert.equal(isOnlyForItsOwner(agent(kind, { preset: 'workspace' }), false), false, kind);
-        assert.equal(isOnlyForItsOwner(agent(kind), false), false, `${kind}: never chosen is shared with everyone`);
+        assert.equal(isOnlyForItsOwner(agent(kind, { preset: 'private', allowed_user_ids: [MEMBER_BOB_ID] }), false), true, kind);
+        assert.equal(isOnlyForItsOwner(agent(kind, { preset: 'workspace' }), false), true, kind);
+        assert.equal(isOnlyForItsOwner(agent(kind), false), true, `${kind}: no policy`);
         assert.equal(isOnlyForItsOwner(agent(kind, { preset: 'workspace' }), true), true, `${kind}: the program refuses everybody else`);
       }
       assert.equal(isOnlyForItsOwner(agent('custom', { preset: 'private' }), false), false, 'its owner can share it');

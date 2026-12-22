@@ -1,4 +1,6 @@
-import { canActorInvokeEmployee } from '../src/lib/agent-access-policy.js';
+import { agentAccessAllowsSql, agentPolicyCteAllowsSql, agentPolicyCteSql } from '../src/lib/agent-channel-authority.js';
+import { answersOnlyItsOwner } from '../src/lib/agent-personal-program.js';
+import { canActorInvokeEmployee, readAgentAccessPolicy } from '../src/lib/agent-access-policy.js';
 import { agentAccessNotice } from '../src/lib/agent-access-hint.js';
 import { dispatchAgentEmployeeTask } from '../src/lib/dispatch-agent-task.js';
 import { canUserReconcileWorkRecord, takeoverWorkRecord, upsertWorkRecord } from '../src/lib/agent-work-records.js';
@@ -23,14 +25,18 @@ before(async () => {
 });
 after(() => ws.drop());
 
-function change(actor: string, id: string, setting: string, body?: object) {
+function agents(actor: string) {
   const app = new Hono();
   app.use('*', async (c, next) => {
     c.set('user', { id: actor, org_id: ws.orgId, role: actor === owner ? 'owner' : 'admin' } as any);
     await next();
   });
   app.route('/agents', agentEmployeeRoutes);
-  return app.request(`/agents/${id}/${setting}`, {
+  return app;
+}
+
+function change(actor: string, id: string, setting: string, body?: object) {
+  return agents(actor).request(`/agents/${id}/${setting}`, {
     method: body ? 'PUT' : 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}),
   });
 }
@@ -145,6 +151,82 @@ test('messages and document comments use the live clone’s own connection', asy
 });
 
 for (const [kind, plan] of [['claude_code', 'Claude'], ['codex', 'ChatGPT']] as const) {
+  test(`${kind} refuses shared creation, including named people and teams`, async () => {
+    const team = await ws.team([member]);
+    for (const access of [
+      { access_preset: 'workspace' },
+      { access_policy: { preset: 'private', allowed_user_ids: [member] } },
+      { access_policy: { preset: 'team', allowed_team_ids: [team] } },
+    ]) {
+      const response = await agents(owner).request('/agents', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Personal', role: 'custom', runtime_kind: kind, system_prompt: 'Help', ...access }),
+      });
+      assert.equal(response.status, 409);
+      assert.equal((await response.json() as { error: string }).error, `Only you can use it, because it runs on your own ${plan} plan.`);
+    }
+    const { rows } = await ws.run(sql`SELECT id FROM agent_employees WHERE org_id = ${ws.orgId} AND name = 'Personal'`);
+    assert.deepEqual(rows, []);
+  });
+
+  test(`${kind} cannot be put on a shared agent or switched away to share an offline program`, async () => {
+    const shared = await ws.agent('Team', owner, { preset: 'workspace' });
+    const own = await ws.agent('Own', owner, { preset: 'private' });
+    await ws.run(sql`UPDATE agent_employees SET runtime_kind = ${kind} WHERE org_id = ${ws.orgId} AND id = ${own.id}`);
+    await personal(own.id, 'disconnected', kind);
+    const update = (id: string, runtime_kind: string) => agents(owner).request(`/agents/${id}`, {
+      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ runtime_kind }),
+    });
+    const results = [
+      (await update(shared.id, kind)).status,
+      (await update(own.id, 'custom_mcp')).status,
+      (await change(owner, own.id, 'access-preset', { preset: 'workspace' })).status,
+    ];
+    assert.deepEqual(results, [409, 409, 409]);
+    assert.equal((await update(own.id, kind)).status, 200);
+    assert.equal(await answersOnlyItsOwner(ws.orgId, own.id), true);
+  });
+
+  test(`${kind} overrides a legacy workspace grant before connection and after rotation`, async () => {
+    const { id, userId } = await ws.agent('Legacy', owner, { preset: 'workspace' });
+    await ws.run(sql`UPDATE agent_employees SET runtime_kind = ${kind} WHERE org_id = ${ws.orgId} AND id = ${id}`);
+    const partial = { id, created_by: owner, heartbeat_overrides: { access_policy: { preset: 'workspace' } } };
+    assert.equal(await canActorInvokeEmployee(ws.orgId, partial, member), false);
+    assert.equal(await canActorInvokeEmployee(ws.orgId, partial, owner), true);
+    const employee = { ...partial, runtime_kind: kind };
+    assert.equal(readAgentAccessPolicy(employee).preset, 'private');
+    assert.equal(await agentAccessNotice(ws.orgId, member, [userId]), 'Legacy answers only Maya.');
+    for (const type of ['public', 'dm'] as const) {
+      const spaceId = await ws.room(type, [member, userId]);
+      const targets = await resolveAgentEmployeeMessageTargets({
+        orgId: ws.orgId, actorUserId: member, spaceId, content: 'hello', mentionedUserIds: type === 'dm' ? [] : [userId],
+      });
+      assert.deepEqual(targets.employeeIds, []);
+    }
+    await personal(id, 'disconnected', kind);
+    assert.equal((await change(owner, id, 'regenerate-channel-token')).status, 200);
+    assert.equal(await answersOnlyItsOwner(ws.orgId, id), true);
+    assert.equal(await canActorInvokeEmployee(ws.orgId, partial, admin), false);
+    const response = await agents(admin).request('/agents');
+    assert.equal(response.status, 200);
+    const list = await response.json() as { id: string; viewer_can_use: boolean }[];
+    assert.equal(list.find(row => row.id === id)?.viewer_can_use, false);
+  });
+
+  test(`${kind} restricts both the approval and the channel/MCP policy without a connection or stored policy`, async () => {
+    const { id } = await ws.agent('Personal policy', owner);
+    await ws.run(sql`UPDATE agent_employees SET runtime_kind = ${kind} WHERE org_id = ${ws.orgId} AND id = ${id}`);
+    for (const actor of [member, admin, owner]) {
+      const { rows } = await ws.run(sql`WITH ctx AS (${agentPolicyCteSql(sql`${ws.orgId}`, sql`${id}`)})
+        SELECT ${agentAccessAllowsSql({
+          orgId: sql`e.org_id`, ownerId: sql`e.created_by`, employeeId: sql`e.id`, runtimeKind: sql`e.runtime_kind`,
+          overrides: sql`e.heartbeat_overrides`,
+        }, sql`${actor}`)} AS direct, ${agentPolicyCteAllowsSql('ctx', sql`${actor}`)} AS cached
+        FROM agent_employees e JOIN ctx ON ctx.id = e.id WHERE e.org_id = ${ws.orgId}`);
+      assert.deepEqual(rows, [{ direct: actor === owner, cached: actor === owner }]);
+    }
+  });
+
   test(`${kind} cannot be shared after disconnect, while running or before the first connection`, async () => {
     const { id } = await ws.agent('Robin', owner, { preset: 'private' });
     await ws.run(sql`UPDATE agent_employees SET runtime_kind = ${kind} WHERE org_id = ${ws.orgId} AND id = ${id}`);
