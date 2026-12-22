@@ -39,6 +39,14 @@ import { agentChannelRoutes } from '../src/routes/agent-channel.js';
 import { documentRoutes } from '../src/routes/documents.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
 import { SUGGESTION_WORK_ITEM_CANCELLED_REASON } from '../src/lib/document-suggestions.js';
+import { _setDirectEditRecheckHookForTest } from '../src/lib/agent-document-write-tools.js';
+import {
+  employeeDocumentEdit,
+  employeeSheetWriteCells,
+  employeeWorkItemClose,
+  humanDocumentCreate,
+} from '../src/lib/mcp-tools/documents.js';
+import type { ToolContext } from '../src/lib/mcp-tools/types.js';
 import { toolSchemas } from '../src/lib/mcp-tools/index.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { connectCollab, pollUntil, startCollabTestServer, tokenFor, type CollabTestClient, type CollabTestServer } from './fixtures/collab-client.js';
@@ -1573,4 +1581,202 @@ test('9. Refused cases: guest, viewer, removed person, another workspace, aged >
   assert.equal(lostNoHeader.content.code, 'WORK_ITEM_UNAVAILABLE', lostNoHeader.text);
 
   assert.deepEqual(await liveBlocks(targetDoc.id), [[targetDoc.p1, 'Target doc body.']]);
+});
+
+test('10. Accepted autonomous requests enforce the 6-hour expiry across direct document_edit, sheet_write_cells, work_item_close, and in-flight write re-checks', { skip }, async () => {
+  const prevSheets = process.env.DEFT_SHEETS_ENABLED;
+  process.env.DEFT_SHEETS_ENABLED = 'true';
+  try {
+    const rose = fx.people.owner;
+    await setAgentEditMode({ orgId: fx.orgId, userId: rose, mode: 'direct' });
+    const room = await createSpace('private', `expiry-room-${tok('10')}`, [rose, sharedAgentUserId]);
+    const doc = await createSharedDoc('expiry-doc', 'Expiry brief paragraph.', [sharedAgentUserId]);
+    const sheetCreated = await humanDocumentCreate(
+      {
+        kind: 'spreadsheet',
+        title: `Expiry sheet ${tok('10')}`,
+        drive_id: fx.workspaceDriveId,
+        columns: [{ name: 'Name', type: 'text' }],
+        initial_rows: [['Alpha']],
+      },
+      { org_id: fx.orgId, user_id: rose, role: 'owner', scopes: ['read:workspace', 'write:workspace'] },
+    );
+    assert.equal(sheetCreated.isError ?? false, false, sheetCreated.content[0]?.text);
+    const sheetDocId = JSON.parse(sheetCreated.content[0]!.text).document_id as string;
+    await fx.share(sheetDocId, { user: sharedAgentUserId }, 'edit');
+
+    const { rows: [empMeta] } = await fx.client.query(
+      `SELECT slug FROM agent_employees WHERE id = $1`,
+      [sharedEmployeeId],
+    );
+    const directCtx = (namedEventId?: string): ToolContext => ({
+      org_id: fx.orgId,
+      employee_id: sharedEmployeeId,
+      employee_slug: String(empMeta.slug),
+      trust_level: 'standard',
+      token_id: `tok-direct-${run}`,
+      scopes: ['read:workspace', 'write:workspace'],
+      ...(namedEventId ? { named_event_id: namedEventId } : {}),
+    });
+
+    const parseDirect = (res: Awaited<ReturnType<typeof employeeDocumentEdit>>) => {
+      const text = res.content[0]?.text ?? '';
+      return { isError: Boolean(res.isError), text, content: JSON.parse(text) };
+    };
+
+    const createAcceptedRequest = async (content: string, ackedAgeSql: string) => {
+      const msgId = await postMessage(room, rose, content);
+      await handleAgentEmployeeMessage({
+        id: randomUUID(),
+        name: 'agent-employee-message',
+        attempts: 1,
+        data: { messageId: msgId, spaceId: room, orgId: fx.orgId, employeeId: sharedEmployeeId },
+      } as any);
+      const { rows: [ev] } = await fx.client.query(
+        `SELECT id, payload->>'pending_action_id' AS action_id
+         FROM agent_channel_events
+         WHERE org_id = $1 AND agent_employee_id = $2 AND source_id = $3`,
+        [fx.orgId, sharedEmployeeId, msgId],
+      );
+      assert.ok(ev?.id && ev?.action_id);
+      await fx.client.query(
+        `UPDATE agent_channel_events
+         SET status = 'acknowledged',
+             claim_token = NULL,
+             claim_owner = NULL,
+             claimed_at = NULL,
+             lease_expires_at = NULL,
+             completed_at = NULL,
+             acked_at = now() - $2::interval,
+             created_at = now() - $2::interval - interval '5 minutes'
+         WHERE id = $1`,
+        [ev.id, ackedAgeSql],
+      );
+      await fx.client.query(
+        `UPDATE agent_actions
+         SET created_at = now() - $2::interval - interval '5 minutes'
+         WHERE id = $1`,
+        [ev.action_id, ackedAgeSql],
+      );
+      return { eventId: String(ev.id), actionId: String(ev.action_id) };
+    };
+
+    // 10a. Expired accepted request (6h 5m past /accept, before closeExpiredRequests runs):
+    // direct employeeDocumentEdit, employeeSheetWriteCells, and headered employeeWorkItemClose must all refuse.
+    const expired = await createAcceptedRequest('Update brief and sheet, just do it.', '6 hours 5 minutes');
+    for (const [label, args, header] of [
+      ['doc direct by action without header', { document_id: doc.id, ops: [{ op: 'append', markdown: 'Expired 1.' }], summary: 'Expired 1', work_item_id: expired.actionId }, undefined],
+      ['doc direct by event without header', { document_id: doc.id, ops: [{ op: 'append', markdown: 'Expired 2.' }], summary: 'Expired 2', work_item_id: expired.eventId }, undefined],
+      ['doc direct by action with header', { document_id: doc.id, ops: [{ op: 'append', markdown: 'Expired 3.' }], summary: 'Expired 3', work_item_id: expired.actionId }, expired.eventId],
+      ['doc direct by event with header', { document_id: doc.id, ops: [{ op: 'append', markdown: 'Expired 4.' }], summary: 'Expired 4', work_item_id: expired.eventId }, expired.eventId],
+      ['doc direct omitted id with header', { document_id: doc.id, ops: [{ op: 'append', markdown: 'Expired 5.' }], summary: 'Expired 5' }, expired.eventId],
+    ] as const) {
+      const res = parseDirect(await employeeDocumentEdit(args, directCtx(header)));
+      assert.equal(res.isError, true, `${label}: ${res.text}`);
+      assert.equal(res.content.code, 'WORK_ITEM_UNAVAILABLE', `${label}: ${res.text}`);
+    }
+
+    for (const [label, args, header] of [
+      ['sheet direct by action without header', { document_id: sheetDocId, ops: [{ op: 'set_cells', cells: [{ cell: 'A1', raw: 'Expired1' }] }], summary: 'Expired sheet 1', work_item_id: expired.actionId }, undefined],
+      ['sheet direct by event without header', { document_id: sheetDocId, ops: [{ op: 'set_cells', cells: [{ cell: 'A1', raw: 'Expired2' }] }], summary: 'Expired sheet 2', work_item_id: expired.eventId }, undefined],
+      ['sheet direct omitted id with header', { document_id: sheetDocId, ops: [{ op: 'set_cells', cells: [{ cell: 'A1', raw: 'Expired3' }] }], summary: 'Expired sheet 3' }, expired.eventId],
+    ] as const) {
+      const res = parseDirect(await employeeSheetWriteCells(args, directCtx(header)));
+      assert.equal(res.isError, true, `${label}: ${res.text}`);
+      assert.equal(res.content.code, 'WORK_ITEM_UNAVAILABLE', `${label}: ${res.text}`);
+    }
+
+    const closeExpired = parseDirect(await employeeWorkItemClose({ work_item_id: expired.actionId }, directCtx(expired.eventId)));
+    assert.equal(closeExpired.isError, true, closeExpired.text);
+    assert.equal(closeExpired.content.code, 'WORK_ITEM_NOT_FOUND', closeExpired.text);
+
+    // 10b. In-flight 6-hour boundary race: request is valid when entering /api/mcp/v1
+    // (5h 55m old), then crosses 6h before the write transaction's FOR SHARE re-check.
+    const raceDoc = await createAcceptedRequest('Update brief now, just do it.', '5 hours 55 minutes');
+    let docRaceTripped = false;
+    _setDirectEditRecheckHookForTest(async (documentId: string) => {
+      if (documentId !== doc.id) return;
+      docRaceTripped = true;
+      await fx.client.query(
+        `UPDATE agent_channel_events SET acked_at = now() - interval '6 hours 5 minutes' WHERE id = $1`,
+        [raceDoc.eventId],
+      );
+    });
+    const docRaceRes = await callMcp(
+      sharedMcpToken,
+      'document_edit',
+      {
+        document_id: doc.id,
+        ops: [{ op: 'append', markdown: 'In-flight expired doc edit.' }],
+        summary: 'In-flight expired doc edit',
+        work_item_id: raceDoc.actionId,
+      },
+      { eventId: raceDoc.eventId },
+    );
+    _setDirectEditRecheckHookForTest(null);
+    assert.equal(docRaceTripped, true, docRaceRes.text);
+    assert.equal(docRaceRes.isError, true, docRaceRes.text);
+    assert.equal(docRaceRes.content.reason, 'unprompted', docRaceRes.text);
+    assert.deepEqual(await liveBlocks(doc.id), [[doc.p1, 'Expiry brief paragraph.']]);
+    assert.equal(await pendingSuggestionFor(doc.id), undefined);
+
+    const raceSheet = await createAcceptedRequest('Update sheet now, just do it.', '5 hours 55 minutes');
+    let sheetRaceTripped = false;
+    _setDirectEditRecheckHookForTest(async (documentId: string) => {
+      if (documentId !== sheetDocId) return;
+      sheetRaceTripped = true;
+      await fx.client.query(
+        `UPDATE agent_channel_events SET acked_at = now() - interval '6 hours 5 minutes' WHERE id = $1`,
+        [raceSheet.eventId],
+      );
+    });
+    const sheetRaceRes = await callMcp(
+      sharedMcpToken,
+      'sheet_write_cells',
+      {
+        document_id: sheetDocId,
+        ops: [{ op: 'set_cells', cells: [{ cell: 'A1', raw: 'InFlightExpired' }] }],
+        summary: 'In-flight expired sheet edit',
+        work_item_id: raceSheet.actionId,
+      },
+      { eventId: raceSheet.eventId },
+    );
+    _setDirectEditRecheckHookForTest(null);
+    assert.equal(sheetRaceTripped, true, sheetRaceRes.text);
+    assert.equal(sheetRaceRes.isError, true, sheetRaceRes.text);
+    assert.equal(sheetRaceRes.content.reason, 'unprompted', sheetRaceRes.text);
+    assert.equal(await pendingSuggestionFor(sheetDocId), undefined);
+
+    // 10c. Positive control: accepted autonomous request within 6 hours still authorizes both document and sheet writes.
+    const fresh = await createAcceptedRequest('Apply fresh edit, just do it.', '1 hour');
+    const freshLine = `Fresh accepted line ${tok('10')}.`;
+    const freshDocRes = parseDirect(await employeeDocumentEdit(
+      {
+        document_id: doc.id,
+        ops: [{ op: 'append', markdown: freshLine }],
+        summary: 'Fresh accepted doc edit',
+        work_item_id: fresh.actionId,
+      },
+      directCtx(fresh.eventId),
+    ));
+    assert.equal(freshDocRes.isError, false, freshDocRes.text);
+    assert.equal(freshDocRes.content.landing, 'direct', freshDocRes.text);
+    assert.ok((await liveBlocks(doc.id)).some(([, body]) => body === freshLine));
+
+    const freshSheetRes = parseDirect(await employeeSheetWriteCells(
+      {
+        document_id: sheetDocId,
+        ops: [{ op: 'set_cells', cells: [{ cell: 'A1', raw: 'FreshBeta' }] }],
+        summary: 'Fresh accepted sheet edit',
+        work_item_id: fresh.actionId,
+      },
+      directCtx(fresh.eventId),
+    ));
+    assert.equal(freshSheetRes.isError, false, freshSheetRes.text);
+    assert.equal(freshSheetRes.content.landing, 'direct', freshSheetRes.text);
+  } finally {
+    _setDirectEditRecheckHookForTest(null);
+    if (prevSheets === undefined) delete process.env.DEFT_SHEETS_ENABLED;
+    else process.env.DEFT_SHEETS_ENABLED = prevSheets;
+  }
 });
