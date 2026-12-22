@@ -327,6 +327,25 @@ test('the answer to a task goes to the task, and to a document comment under tha
   assert.deepEqual((await decisions()).map((row) => row.status), ['completed', 'completed', 'completed']);
 });
 
+test('the step after a decision on a document comment reaches what the request reached', options, async () => {
+  const { documentId, commentId } = await ws.commentedDocument(maya, [maya, agent.userId]);
+  const answers: Array<{ isError: boolean; text: string }> = [];
+  const desk = openWindow(async (run) => {
+    answers.push(await run.call('document_get', { document_id: documentId }), await run.call('task_create', createTask('Print labels')));
+    return 'Next step.';
+  });
+  await desk.open();
+  const { event } = await publishAgentChannelEvent({
+    orgId: ws.orgId, employeeId: agent.id, kind: 'document.commented', sourceKind: 'document_comment', sourceId: commentId, actorUserId: maya,
+    payload: { document_id: documentId, comment_id: commentId, text: 'order fruit, then print labels' }, idempotencyKey: `test:${randomUUID()}`,
+  });
+  await settle(event!.id);
+  await decide(await proposal(event!.id), 'approve');
+  await desk.work();
+  assert.deepEqual(answers.map((answer) => answer.isError), [false, false], JSON.stringify(answers));
+  assert.deepEqual((await waiting()).map((step) => step.title), ['Print labels']);
+});
+
 test('two decisions at once are taken one after the other, and the second sees the first', options, async () => {
   const room = await ws.room('private', [maya, agent.userId]);
   const event = await eventOf(await ask(room, '@claude make two tasks'));

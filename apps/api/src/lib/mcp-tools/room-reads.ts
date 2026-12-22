@@ -173,7 +173,9 @@ export async function loadRoomReads(ctx: Caller): Promise<RoomReads | undefined>
       SELECT source.user_id FROM messages source WHERE source.org_id = ${agentChannelEvents.org_id}
         AND ${agentChannelEvents.source_kind} = 'message' AND source.id = ${agentChannelEvents.source_id}))`,
     message_id: sql<string | null>`CASE WHEN ${agentChannelEvents.source_kind} = 'message' THEN ${agentChannelEvents.source_id} END`,
-    document_id: sql<string | null>`CASE WHEN ${agentChannelEvents.source_kind} = 'document_comment' THEN coalesce(${agentChannelEvents.payload}->>'document_id', '') END`,
+    // A decision on what a comment asked for names the comment alone, so its document is looked up.
+    document_id: sql<string | null>`CASE WHEN ${agentChannelEvents.source_kind} = 'document_comment' THEN coalesce(nullif(btrim(${agentChannelEvents.payload}->>'document_id'), ''), (
+      SELECT comment.document_id FROM document_comments comment WHERE comment.id = ${agentChannelEvents.source_id} AND comment.org_id = ${agentChannelEvents.org_id}), '') END`,
     agent_user_id: agentEmployees.user_id,
     owner_id: currentEmployeeOwnerSql(ctx.org_id),
     // A blank column never hides the room the payload names.
