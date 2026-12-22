@@ -37,10 +37,10 @@ function tab({ connected = false, token = 'token' as string | null } = {}) {
   const socket = makeSocket(connected);
   /** The socket a consumer is given now; `replaceSocket` changes it, as signing in again does. */
   let given = socket;
-  const deliverTo = (target: typeof socket, event: string) => {
+  const deliverTo = (target: typeof socket, event: string, payload?: unknown) => {
     if (event === 'disconnect') target.connected = false;
     if (event === 'connect') target.connected = true;
-    for (const listener of [...(target.listeners.get(event) ?? [])]) listener();
+    for (const listener of [...(target.listeners.get(event) ?? [])]) listener(payload);
   };
   const modules: Record<string, unknown> = {
     react: { useEffect: (effect: () => void | (() => void)) => { effects.push(effect); } },
@@ -100,7 +100,8 @@ function tab({ connected = false, token = 'token' as string | null } = {}) {
     },
     refusedPending() { pending.usePendingApprovals(); return every(PENDING_KEY, null); },
     pendingInterval() { pending.usePendingApprovals(); return options.get(PENDING_KEY)!.refreshInterval; },
-    deliver(event: string) { deliverTo(given, event); },
+    deliver(event: string, payload?: unknown) { deliverTo(given, event, payload); },
+    canChangeNeedsYou: count.canChangeNeedsYou as (event: string, payload?: unknown) => boolean,
     listening: (event: string, target: typeof socket = given) => target.listeners.get(event)?.length ?? 0,
     /** Runs every timer that is waiting. */
     tick() { const due = timers; timers = []; due.forEach((run) => run()); },
@@ -267,4 +268,71 @@ test('with the new socket’s consumers gone, a replaced socket still says nothi
   assert.deepEqual(t.intervals(), { count: 15_000, pending: 15_000 });
   t.deliverTo(old, 'presence:init');
   assert.deepEqual(t.intervals(), { count: 15_000, pending: 15_000 });
+});
+
+// ───── Which events can change the Needs-you count ─────
+
+/** What the server sends for a room message: the notice, then its item in Updates (lib/attention.ts). */
+const roomNotice = (metadata: Record<string, unknown> = {}) => ({ type: 'message', metadata: { message_id: 'm1', space_id: 'room', is_direct_message: false, ...metadata } });
+const EVERY_KIND: Array<[string, string, unknown, boolean]> = [
+  ['an ordinary room message', 'notification:new', roomNotice(), false],
+  ['its item in Updates', 'attention:new', { lane: 'updates', source_type: 'message' }, false],
+  ['a direct message', 'notification:new', roomNotice({ is_direct_message: true }), true],
+  ['a message notice that does not say whether it is direct', 'notification:new', { type: 'message', metadata: { message_id: 'm1' } }, true],
+  ['a message notice whose answer is not a plain no', 'notification:new', roomNotice({ is_direct_message: 'false' }), true],
+  ['a message notice with no metadata', 'notification:new', { type: 'message' }, true],
+  ['a message notice with null metadata', 'notification:new', { type: 'message', metadata: null }, true],
+  ['a room message that asks for something', 'notification:new', roomNotice({ action_required: true }), true],
+  ['a room message that says it asks for nothing', 'notification:new', roomNotice({ action_required: false }), false],
+  ['a room message whose asking is not a plain yes or no', 'notification:new', roomNotice({ action_required: 'true' }), true],
+  ['a room message whose asking is null', 'notification:new', roomNotice({ action_required: null }), true],
+  ['a room message notice that names a mention', 'notification:new', roomNotice({ native_mention_delivery_id: 'd1' }), true],
+  ['a mention', 'notification:new', { type: 'mention', metadata: { is_direct_message: false } }, true],
+  ['a task given to the reader', 'notification:new', { type: 'task_assigned', metadata: {} }, true],
+  ['a huddle', 'notification:new', { type: 'huddle_started', metadata: { space_id: 'room' } }, true],
+  ['a kind of notice this tab does not know', 'notification:new', { type: 'something_new', metadata: { is_direct_message: false } }, true],
+  ['a notice with nothing in it', 'notification:new', undefined, true],
+  ['a new approval', 'attention:new', { lane: 'needs_you', source_type: 'agent_action' }, true],
+  ['a new item that names no lane', 'attention:new', { source_type: 'agent_action' }, true],
+  ['a new item in a lane this tab does not know', 'attention:new', { lane: 'later' }, true],
+  ['a new item with nothing in it', 'attention:new', undefined, true],
+  ['a changed item, now in Updates', 'attention:updated', { lane: 'updates' }, true],
+  ['a changed item in Needs you', 'attention:updated', { lane: 'needs_you' }, true],
+  ['an event this tab does not know', 'attention:moved', { lane: 'updates' }, true],
+];
+
+for (const [name, event, payload, reads] of EVERY_KIND) {
+  test(`${name}: ${reads ? 'the count is read' : 'the count is not read'}`, () => {
+    const t = tab({ connected: true });
+    assert.equal(t.canChangeNeedsYou(event, payload), reads);
+    if (event === 'attention:moved') return; // Nothing sends it, so nothing listens for it.
+    t.mountCount();
+    t.deliver(event, payload);
+    t.tick();
+    assert.deepEqual(t.reads, reads ? [COUNT_KEY] : []);
+  });
+}
+
+test('one ordinary message to a room makes no read in any open tab, and what needs the reader makes one in each', () => {
+  const tabs = Array.from({ length: 25 }, () => { const t = tab({ connected: true }); t.mountCount(); return t; });
+  const readsAfter = (...sent: Array<[string, unknown]>) => {
+    for (const t of tabs) { t.reads.length = 0; sent.forEach(([event, payload]) => t.deliver(event, payload)); t.tick(); }
+    return tabs.reduce((sum, t) => sum + t.reads.length, 0);
+  };
+  assert.equal(readsAfter(['notification:new', roomNotice()], ['attention:new', { lane: 'updates' }]), 0);
+  assert.equal(readsAfter(['notification:new', roomNotice({ is_direct_message: true })], ['attention:new', { lane: 'needs_you' }]), 25);
+  assert.equal(readsAfter(['attention:new', { lane: 'needs_you' }], ['notification:new', { type: 'mention', metadata: {} }]), 25);
+  assert.equal(readsAfter(['attention:new', { lane: 'needs_you', source_type: 'agent_action' }]), 25);
+});
+
+test('a room message between two events that count does not hide them', () => {
+  const t = tab({ connected: true });
+  t.mountCount();
+  t.deliver('notification:new', roomNotice());
+  t.tick();
+  assert.deepEqual(t.reads, []);
+  t.deliver('notification:new', roomNotice({ is_direct_message: true }));
+  t.deliver('notification:new', roomNotice());
+  t.tick();
+  assert.deepEqual(t.reads, [COUNT_KEY]);
 });
