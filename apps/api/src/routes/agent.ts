@@ -62,7 +62,7 @@ import {
   hasHumanMcpBulkProvenance,
   viewerReviewAuthority,
 } from '../lib/agent-approval-resolver.js';
-import { checkUndo, undoKindFor, undoKindOf, undoRefusalText, withActionReceipts } from '../lib/agent-action-receipts.js';
+import { checkUndo, dismissalSql, undoKindFor, undoKindOf, undoRefusalText, withActionReceipts } from '../lib/agent-action-receipts.js';
 import { actionsInRoomSql } from '../lib/agent-action-placement.js';
 import { approvalReviewFacts, isConnectedToolAction, proposerWithoutEmployee, withApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { isSuggestionApprovalCode, NOT_REQUESTER_MESSAGE, suggestionReviewerRefusal } from '../lib/document-suggestions.js';
@@ -1053,7 +1053,8 @@ const QUEUED_WORK_ACTIONS = ['chat_mention', 'heartbeat_tick', 'trigger_dispatch
 // The finished actions of a room, each with its receipt, so a receipt stays
 // with its message. For every reader of the room who may see the action at
 // all (`visibleActionSql`), not only for the person who reviewed it. A capture
-// is never listed in a room, as in pending-by-space.
+// is never listed in a room, as in pending-by-space. A proposal that somebody
+// dismissed is listed too, so a line of it stays where its card was.
 agentRoutes.get('/actions/settled-by-space', async (c) => {
   const user = c.get('user');
   const query = settledBySpaceSchema.safeParse({ space_id: c.req.query('space_id'), since: c.req.query('since') });
@@ -1068,10 +1069,12 @@ agentRoutes.get('/actions/settled-by-space', async (c) => {
   // asked only of these. A failure is for the person who approved it, whose own screen keeps it: it is not something
   // that was done. What an agent did by itself is listed only with a message it named, not with every answer it gave.
   const settledInRoom = sql`(
-    SELECT a.id, msg.id AS message_id, a.executed_at AS settled_at
+    SELECT a.id, msg.id AS message_id, dismissal.user_id AS dismissed_by,
+      CASE a.approval_status WHEN 'rejected' THEN dismissal.at ELSE a.executed_at END AS settled_at
     FROM ${actionsInRoomSql(user.org_id, spaceId)}
-    WHERE a.approval_status = 'approved' AND a.error IS NULL
-      AND (a.message_id IS NOT NULL OR a.approved_by_user_id IS NOT NULL)
+    LEFT JOIN LATERAL ${dismissalSql('a')} dismissal ON a.approval_status = 'rejected'
+    WHERE (a.approval_status = 'rejected' OR (a.approval_status = 'approved' AND a.error IS NULL
+        AND (a.message_id IS NOT NULL OR a.approved_by_user_id IS NOT NULL)))
       AND a.source IS DISTINCT FROM 'defty_capture'
       AND a.action NOT IN (${sql.join(QUEUED_WORK_ACTIONS.map((name) => sql`${name}`), sql`, `)})
     OFFSET 0
@@ -1080,6 +1083,7 @@ agentRoutes.get('/actions/settled-by-space', async (c) => {
     .select({
       id: agentActions.id,
       message_id: sql<string>`placed.message_id`,
+      dismissed_by: sql<string | null>`placed.dismissed_by`,
       user_id: agentActions.user_id,
       action: agentActions.action,
       params: agentActions.params,
@@ -1114,8 +1118,15 @@ agentRoutes.get('/actions/settled-by-space', async (c) => {
 
   // The same hiding as the other lists: a draft's text only for the person who asked,
   // and D-003 last, so it always wins.
-  const shown = rows.map((row) => {
-    const { user_id: _requester, ...rest } = redactActionContent(documentTextParamsForViewer(row, user.id));
+  const shown = rows.map(({ dismissed_by: dismissedBy, ...row }) => {
+    const dismissed = row.approval_status === 'rejected';
+    // Others in the room never had a proposal that was dismissed. They read that there was one, not what it held.
+    const hadIt = !dismissed || row.viewer_can_approve || row.user_id === user.id || dismissedBy === user.id;
+    const { user_id: _requester, ...rest } = redactActionContent({
+      ...documentTextParamsForViewer(row, user.id), content_visible: hadIt ? row.content_visible : false,
+      // Of a dismissed one these hold the reason the reviewer gave.
+      ...(dismissed ? { result: null, error: null } : {}),
+    });
     return rest;
   });
   return c.json(await withActionReceipts(user, await withApprovalReviewFacts(user, shown)));

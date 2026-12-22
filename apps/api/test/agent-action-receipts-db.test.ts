@@ -220,7 +220,7 @@ test('an approval that worked is answered as it worked, also when its receipt ca
   let failed = 0;
   // Only the receipt reads an action together with its agent in this shape.
   db.select = ((fields?: Record<string, unknown>) => {
-    if (fields && 'employee' in fields && 'action' in fields && Object.keys(fields).length === 2) { failed += 1; throw new Error('the connection is gone'); }
+    if (fields && 'employee' in fields && 'action' in fields && 'dismissed_by' in fields) { failed += 1; throw new Error('the connection is gone'); }
     return (read as (fields?: unknown) => unknown).call(db, fields);
   }) as typeof db.select;
   try {

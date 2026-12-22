@@ -4,6 +4,7 @@ import { after, before, test } from 'node:test';
 import { closeDb } from '../src/lib/db.js';
 import { publishAgentChannelEvent } from '../src/lib/agent-channel.js';
 import type { ToolContext } from '../src/lib/mcp-tools/types.js';
+import { HIDDEN_PERSON_NAME } from '../src/lib/document-versions.js';
 import { requestHumanApproval } from '../src/lib/mcp-tools/cooperative.js';
 import { executeTaskUpdate, sendMessage, taskCreate, taskUpdate } from '../src/lib/mcp-tools/writes.js';
 import { wikiCreate } from '../src/lib/mcp-tools/wiki-create.js';
@@ -129,9 +130,9 @@ test('Knowledge and document approvals follow the chat request without making it
 type Line = {
   id: string; message_id: string; action: string; params: Record<string, unknown>; approval_status: string; error: string | null;
   content_redacted?: true; user_id?: string;
-  receipt: { approved_by_name: string | null; executed_at: string | null; can_undo: boolean };
+  receipt: { approved_by_name: string | null; dismissed_by_name: string | null; dismissed_at: string | null; executed_at: string | null; can_undo: boolean };
 };
-const settled = (as: string, space = fx.spaces.team): Promise<Line[]> => get(as, `/api/agent/actions/settled-by-space?space_id=${space}`);
+const settled = (as: string, space = fx.spaces.team, query = ''): Promise<Line[]> => get(as, `/api/agent/actions/settled-by-space?space_id=${space}${query}`);
 const lineOf = async (as: string, id: string, space = fx.spaces.team) => (await settled(as, space)).find((row) => row.id === id);
 
 /** `asker` asks the agent in `space`: the message, and the context the agent works in while it answers. */
@@ -205,4 +206,65 @@ test('what an agent did by itself without naming the message still has no receip
   assert.equal(rows.length, 2);
   const listed = (await settled(fx.people.member)).map((row) => row.id);
   for (const { id } of rows) assert.equal(listed.includes(id), false);
+});
+
+test('a dismissed proposal leaves one line in its place: by whom, without the reason, and its content only for those who had it', options, async () => {
+  const { member, member2, guest, admin } = fx.people;
+  const quiet = await privateRoom();
+  for (const [space, others] of [[fx.spaces.team, [member2, guest]], [quiet, [guest]]] as const) for (const cites of [true, false]) {
+    const work = await asked(space, member);
+    const title = `Dismissed ${cites} in ${space}`;
+    const id = await proposes(work, title, cites);
+    for (const reader of [member, ...others]) assert.equal(await lineOf(reader, id, space), undefined, 'nothing is said while it waits');
+    await decide(member, id, 'reject', { reason: 'Too expensive for us' });
+    const mine = await lineOf(member, id, space);
+    assert.ok(mine, 'the person who asked and decided');
+    assert.deepEqual([mine.message_id, mine.approval_status, mine.params.title, mine.error], [work.question, 'rejected', title, null]);
+    assert.deepEqual([mine.receipt.dismissed_by_name, mine.receipt.approved_by_name, mine.receipt.executed_at, mine.receipt.can_undo], ['member', null, null, false]);
+    assert.ok(Math.abs(Date.parse(mine.receipt.dismissed_at!) - Date.now()) < 60_000);
+    for (const reader of others) {
+      const line = await lineOf(reader, id, space);
+      assert.ok(line, 'a reader of the room, who would read its receipt had it been approved');
+      assert.equal(line.receipt.dismissed_by_name, 'member');
+      assert.equal(line.content_redacted, true, 'they never had the proposal');
+      assert.equal(JSON.stringify(line).includes(title), false);
+    }
+    for (const reader of [member, ...others]) assert.doesNotMatch(JSON.stringify(await settled(reader, space)), /Too expensive/);
+    if (space === quiet) for (const outsider of [member2, admin]) assert.deepEqual(await settled(outsider, space), []);
+  }
+});
+
+test('what a guest asked for is decided by an admin, and both read who dismissed it', options, async () => {
+  const { guest, admin, owner, member } = fx.people;
+  const work = await asked(fx.spaces.team, guest);
+  const id = await proposes(work, 'Asked by a guest');
+  const card = (as: string) => get(as, `/api/agent/actions/pending-by-space?space_id=${fx.spaces.team}`).then((cards: Line[]) => cards.some((one) => one.id === id));
+  assert.deepEqual([await card(guest), await card(admin)], [false, true]);
+  await decide(admin, id, 'reject');
+  for (const [reader, content] of [[guest, false], [member, false], [admin, true], [owner, true]] as const) {
+    const line = await lineOf(reader, id);
+    assert.equal(line?.message_id, work.question);
+    assert.equal(JSON.stringify(line).includes('Asked by a guest'), content);
+  }
+  assert.equal((await lineOf(admin, id))?.receipt.dismissed_by_name, 'admin');
+  // The guest shares no room with the admin, and reads no name.
+  assert.equal((await lineOf(guest, id))?.receipt.dismissed_by_name, HIDDEN_PERSON_NAME);
+});
+
+test('dismissed proposals keep their time in the list, and what Deft itself cancelled is not one', options, async () => {
+  const { member } = fx.people;
+  const work = await asked(fx.spaces.team, member);
+  const [first, second, cancelled] = [await proposes(work, 'First'), await proposes(work, 'Second'), await proposes(work, 'Cancelled')];
+  await decide(member, first, 'reject');
+  await decide(member, second, 'approve');
+  await q("UPDATE agent_actions SET approval_status = 'rejected' WHERE id = $1", [cancelled]);
+  const ids = (await settled(member)).map((row) => row.id);
+  assert.equal(ids.includes(cancelled), false);
+  assert.ok(ids.indexOf(second) >= 0 && ids.indexOf(second) < ids.indexOf(first), 'the newest first');
+  await q("UPDATE agent_action_approvers SET decided_at = decided_at - interval '2 hours' WHERE action_id = $1", [first]);
+  await q("UPDATE action_receipts SET signed_at = signed_at - interval '2 hours' WHERE action_id = $1", [first]);
+  const recent = (await settled(member, fx.spaces.team, `&since=${encodeURIComponent(new Date(Date.now() - 3_600_000).toISOString())}`)).map((row) => row.id);
+  assert.deepEqual([recent.includes(second), recent.includes(first)], [true, false]);
+  await q('UPDATE messages SET is_deleted = true WHERE id = $1', [work.question]);
+  for (const id of [first, second]) assert.equal(await lineOf(member, id), undefined, 'the question is no longer readable');
 });

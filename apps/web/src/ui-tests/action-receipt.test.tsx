@@ -100,6 +100,27 @@ test('the card turns into the receipt, keeps the words of a suggested edit, and 
   assert.match(card(posted({ error: 'The channel is archived.', receipt: null })), /did not complete.*The channel is archived\./, 'a failure is not a receipt');
 });
 
+test('a dismissed proposal leaves one quiet line in its place: what was wanted, by whom it was dismissed and when, and nothing to press', () => {
+  const card = (extra: Partial<AgentAction> = {}, dismissal: Partial<AgentActionReceipt> = {}) => inApp(<AgentActionCard variant="compact" onApprove={() => undefined} onReject={() => undefined}
+    action={posted({ action: 'task_create', approval_status: 'rejected', params: { title: 'Bind it' }, proposer: 'employee', employee_name: 'Final Claude', result: null,
+      target: { kind: 'project', id: 'p', name: 'Beacon' }, viewer_can_approve: true,
+      receipt: receipt({ approved_by_name: null, executed_at: null, can_undo: false, undo_until: null, dismissed_by_name: 'Kai Moreno', dismissed_at: new Date().toISOString(), ...dismissal }), ...extra })} />);
+  const line = card();
+  assert.match(read(line), new RegExp(`^Final Claude wanted to create a task in Beacon: Bind it\\. Dismissed by Kai Moreno, ${TIME}\\.$`, 'i'));
+  assert.equal([...line.matchAll(/role="status"/g)].length, 1);
+  assert.doesNotMatch(line, /<button|<a /);
+  assert.match(line, /--surface-container-high/, 'the quiet tone, not the one of a finished action');
+  // A reader who never had the proposal reads that there was one, not what it held.
+  assert.match(read(card({ params: { redacted: true }, target: null, content_redacted: true } as Partial<AgentAction>)), new RegExp(`^Final Claude wanted to create a task\\. Dismissed by Kai Moreno, ${TIME}\\.$`, 'i'));
+  assert.match(read(card({}, { dismissed_by_name: null })), new RegExp(`Bind it\\. Dismissed, ${TIME}\\.$`, 'i'));
+  // The kinds with a card or words of their own.
+  assert.match(read(card({ action: 'external_decision', params: { summary: 'Publish the April price list' }, target: null })), /^Final Claude asked for a decision: Publish the April price list\. Dismissed by Kai Moreno, /);
+  assert.match(read(card({ action: 'external_decision', params: { redacted: true }, target: null })), /^Final Claude asked for a decision\. Dismissed by Kai Moreno, /);
+  assert.match(read(card({ action: 'edit_document', params: { document_id: 'd', suggestion_id: 's' }, target: null })), /^Suggested edit rejected\. Dismissed by Kai Moreno, /);
+  // From a server that does not say who, the line of before.
+  assert.match(read(card({ receipt: undefined })), /rejected$/);
+});
+
 test('a room puts each receipt under its message, oldest first, with what the server said about it', () => {
   const rows = ['new', 'old'].map((id) => ({ ...posted({ id }), message_id: 'm1' }));
   const map = receiptsByMessage([...rows, { ...posted({ id: 'nowhere' }), message_id: null }]);

@@ -662,10 +662,13 @@ const plural = (count: number, one: string) => `${count || 'some'} ${one}${count
  * without a name goes by its id: its start on the card, `wholeIds` in the box.
  */
 export function approvalRequest(action: AgentActionForPresentation, directory?: MessageDirectory, wholeIds = false): { headline: string; verb: string } {
-  const who = action.proposer === 'user' ? cleanText(action.requested_by_name) || 'A workspace member' : getAgentActionProposerName(action);
   const [wants, verb] = requestWords(action, directory, wholeIds);
-  return { headline: `${who} wants to ${wants}`, verb: retriesImport(action) ? 'Try again' : verb };
+  return { headline: `${whoAsks(action)} wants to ${wants}`, verb: retriesImport(action) ? 'Try again' : verb };
 }
+
+/** The first words of a line about an action. */
+const whoAsks = (action: AgentActionForPresentation): string =>
+  action.proposer === 'user' ? cleanText(action.requested_by_name) || 'A workspace member' : getAgentActionProposerName(action);
 
 /** Deft's own key on its own import. In a connected tool's input the same name is a field like any other. */
 export const retriesImport = ({ action, params }: Pick<AgentActionForPresentation, 'action' | 'params'>): boolean =>
@@ -814,7 +817,7 @@ export const stricterLevel = (one: ApprovalReviewLevel, other: ApprovalReviewLev
 
 /** What was done, in one line that starts with who did it ("Defty posted in #beacon-2-launch"), without a full stop. */
 export function agentActionDone(action: AgentActionForPresentation & { result?: unknown }, directory?: MessageDirectory): string {
-  const who = action.proposer === 'user' ? cleanText(action.requested_by_name) || 'A workspace member' : getAgentActionProposerName(action);
+  const who = whoAsks(action);
   const [wants] = requestWords(action, directory);
   const title = truncateApprovalText(getStringParam(action.params, ['title']), 80);
   if ((action.action === 'create_task' || action.action === 'task_create') && title) {
@@ -823,6 +826,14 @@ export function agentActionDone(action: AgentActionForPresentation & { result?: 
     return key ? `${who} created ${key} ${title}` : `${who} ${inThePast(wants)}: ${title}`;
   }
   return `${who} ${inThePast(wants)}`;
+}
+
+/** What was proposed and then dismissed, in the same kind of line ("Defty wanted to post in #beacon-2-launch"), without a full stop. */
+export function agentActionDismissed(action: AgentActionForPresentation, directory?: MessageDirectory): string {
+  const decision = action.action === 'external_decision';
+  const named = decision || action.action === 'create_task' || action.action === 'task_create';
+  const title = named ? truncateApprovalText(getStringParam(action.params, decision ? ['title', 'summary'] : ['title']), 80) : '';
+  return `${whoAsks(action)} ${decision ? 'asked for a decision' : `wanted to ${requestWords(action, directory)[0]}`}${title ? `: ${title}` : ''}`;
 }
 
 const KNOWLEDGE_ACTIONS = new Set(['wiki_create', 'wiki_write', 'wiki_update', 'memory_update', 'add_knowledge']);
