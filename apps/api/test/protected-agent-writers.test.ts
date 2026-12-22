@@ -30,6 +30,7 @@ const NOT_MANAGEMENT: Record<string, { n: number; why: string }> = {
   'lib/mcp-token.ts|function issueEmployeeToken|issue mcp_tokens': { n: 1, why: 'only called by the operator script scripts/issue-token.ts (server shell access)' },
   // A person's own personal tokens, never an agent's.
   'lib/mcp-token.ts|function issuePersonalMcpToken|insert mcp_tokens': { n: 1, why: "a person's own personal MCP token (principal_kind human)" },
+  'lib/membership-guard.ts|function recordMembershipChange|update mcp_tokens': { n: 1, why: "a person's own tokens retired on promotion (user_id = promoted user, principal_kind human)" },
   'routes/mcp-access.ts|DELETE /tokens/:id|update mcp_tokens': { n: 1, why: "revokes the caller's own personal token only (user_id = caller, principal_kind human)" },
   // A credential being used: last-used stamps and counters.
   'lib/agent-channel.ts|function resolveAgentChannelBearer|update agent_channel_tokens': { n: 1, why: 'last_used_at when the agent itself authenticates' },
