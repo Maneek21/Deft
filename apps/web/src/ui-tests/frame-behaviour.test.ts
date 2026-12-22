@@ -435,6 +435,8 @@ test('counts are whole where they always were, 99+ where they were cut, and a di
   await app.until('the mentions', () => count('support'));
   assert.equal(count('support').textContent, '120', 'what names you is counted whole');
   assert.equal(count('Scout').textContent, '133', "and an agent's waiting actions");
+  const asked = app.window.__deftApiCalls.map((call: { path: string }) => call.path).filter((path: string) => path.startsWith('/api/agent-employees'));
+  assert.deepEqual([...new Set(asked)], ['/api/agent-employees?expand=sidebar']);
   assert.equal(count('Notifications').textContent, '99+');
   assert.equal(count('Notifications').title, '127 unread items');
   assert.equal(count('Chat').textContent, '99+');
