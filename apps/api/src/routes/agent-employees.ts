@@ -2246,7 +2246,7 @@ agentEmployeeRoutes.put('/:id', async (c) => {
             await tx.insert(spaceMembers).values({ space_id: spaceId, user_id: row.user_id }).onConflictDoNothing();
           }
         }
-        if (row && data.name !== undefined) await syncAgentAccountName(tx, row);
+        if (row && data.name !== undefined) await syncAgentAccountName(tx, row, agent.ownerLeft);
         if (row && data.job_title !== undefined) {
           await tx.update(users).set({ title: data.job_title ?? roleToTitle(row.role) }).where(eq(users.id, row.user_id));
         }

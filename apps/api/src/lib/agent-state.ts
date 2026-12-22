@@ -9,7 +9,7 @@ import { workspaceAgentNames } from './agent-names.js';
 
 /** Chat and members read the account name. Keep it with the employee edit
  * under manageAgent's locks. Older clones can share another agent's account. */
-export async function syncAgentAccountName(tx: AgentManagementTx, employee: typeof agentEmployees.$inferSelect) {
+export async function syncAgentAccountName(tx: AgentManagementTx, employee: typeof agentEmployees.$inferSelect, ownerLeft: boolean) {
   if (employee.is_deleted) refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
   const names = await workspaceAgentNames(tx, employee.org_id, employee);
   names.requireName(employee.name);
@@ -17,7 +17,18 @@ export async function syncAgentAccountName(tx: AgentManagementTx, employee: type
     eq(users.id, employee.user_id), eq(users.kind, 'agent'),
     or(isNull(users.agent_employee_id), eq(users.agent_employee_id, employee.id)),
   )).returning({ id: users.id });
-  if (!account) refuseAgentManagement({ status: 403, error: 'This account does not belong to this agent.', code: 'FORBIDDEN' });
+  if (account) return;
+
+  // An admin can repair an ownerless clone's name before takeover separates
+  // the accounts. The original keeps its own name until then.
+  if (ownerLeft) {
+    const [original] = await tx.select({ id: agentEmployees.id }).from(users)
+      .innerJoin(agentEmployees, eq(agentEmployees.id, users.agent_employee_id))
+      .where(and(eq(users.id, employee.user_id), eq(users.kind, 'agent'), eq(agentEmployees.org_id, employee.org_id),
+        eq(agentEmployees.user_id, employee.user_id), eq(agentEmployees.is_deleted, false)));
+    if (original) return;
+  }
+  refuseAgentManagement({ status: 403, error: 'This account does not belong to this agent.', code: 'FORBIDDEN' });
 }
 
 /** The settings page and personal tools change the same employee under the
@@ -45,7 +56,7 @@ export async function changeAgentState(
       ? await tx.update(agentEmployees).set(updates).where(current).returning()
       : await tx.select().from(agentEmployees).where(current).limit(1);
     if (!employee) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
-    if (updates.name !== undefined) await syncAgentAccountName(tx, employee);
+    if (updates.name !== undefined) await syncAgentAccountName(tx, employee, agent.ownerLeft);
 
     if (releaseClaims) {
       // A paused or stopped employee is refused before /reply can release the claim.

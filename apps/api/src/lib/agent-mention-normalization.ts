@@ -9,7 +9,8 @@ export type AgentMentionIdentity = {
 import { stripNativeMentionAtoms } from '@deft/shared';
 import { HANDLE_TOKEN, replaceHandles } from './conversation-text.js';
 import { BROADCAST_HANDLES, isLeadingSignLabel } from './mentions.js';
-import { isDeftyAlias, isReservedDeftyEmployeeSlug, isReservedDeftyRuntimeKind } from './defty-identity.js';
+import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND, isDeftyAlias } from './defty-identity.js';
+import { agentNameSkeleton } from './display-name.js';
 
 export type PlainAgentMentionResolution = {
   content: string;
@@ -17,10 +18,14 @@ export type PlainAgentMentionResolution = {
   ambiguousAliases: string[];
 };
 
+const reservedHandles = new Set([
+  ...BROADCAST_HANDLES, DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND, 'system',
+].map(agentNameSkeleton));
+
 /** Apply this at read time too. Older employees can have reserved names or slugs. */
 export function isReservedAgentHandle(token: string) {
-  return BROADCAST_HANDLES.includes(token) || isDeftyAlias(token) || isReservedDeftyEmployeeSlug(token)
-    || isReservedDeftyRuntimeKind(token) || token === 'system';
+  const key = agentNameSkeleton(token);
+  return reservedHandles.has(key) || isDeftyAlias(key);
 }
 
 /** A person may be addressed by first name even when their profile shows a full name. */

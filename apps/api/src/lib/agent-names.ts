@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { agentEmployees, orgMembers, orgs, users } from '@deft/db/schema';
 import { refuseAgentManagement, type AgentManagementTx } from './agent-management.js';
 import { humanMentionNames, isReservedAgentHandle } from './agent-mention-normalization.js';
-import { nameAsRead } from './display-name.js';
+import { agentNameSkeleton, nameAsRead } from './display-name.js';
 import { readAgentHandleAliases } from './mention-handle-routing.js';
 
 const nameKey = (name: string) => nameAsRead(name).replace(/^@+/, '');
@@ -14,7 +14,7 @@ export function baseSlugForName(name: string) {
 
 export const agentNameSchema = z.string().trim().min(1, 'Give the agent a name.').max(100, 'Use 100 characters or fewer for the agent name.')
   .refine(name => !!nameKey(name) && !/[\p{Cc}\u2028-\u202e\u2066-\u2069]/u.test(name), 'Give the agent a visible name on one line.')
-  .refine(name => !isReservedAgentHandle(nameKey(name)) && !isReservedAgentHandle(baseSlugForName(name)),
+  .refine(name => !isReservedAgentHandle(name) && !isReservedAgentHandle(baseSlugForName(name)),
     'That name is reserved. Choose another name.');
 
 export const NAME_TAKEN = {
@@ -28,7 +28,12 @@ type Employee = Pick<typeof agentEmployees.$inferSelect, 'id' | 'user_id'>;
 export async function workspaceAgentNames(tx: AgentManagementTx, orgId: string, self?: Employee) {
   const [org] = await tx.select({ assistant: orgs.agent_name }).from(orgs).where(eq(orgs.id, orgId)).for('no key update');
   const names = new Set<string>();
-  if (org?.assistant) names.add(nameKey(org.assistant));
+  // Keep case-insensitive matches too. Greek capital nu looks like N, lowercase nu like v.
+  function addName(name: string) {
+    names.add(nameKey(name));
+    names.add(agentNameSkeleton(name));
+  }
+  if (org?.assistant) addName(org.assistant);
   const members = await tx.select({
     id: users.id, kind: users.kind, name: users.name, employeeId: users.agent_employee_id,
   }).from(orgMembers).innerJoin(users, eq(users.id, orgMembers.user_id))
@@ -36,7 +41,7 @@ export async function workspaceAgentNames(tx: AgentManagementTx, orgId: string, 
   for (const member of members) {
     if (member.kind === 'agent' && (member.id === self?.user_id || member.employeeId === self?.id)) continue;
     const labels = member.kind === 'human' ? humanMentionNames(member.name) : [member.name];
-    for (const label of labels) names.add(nameKey(label));
+    for (const label of labels) addName(label);
   }
 
   // Paused agents still answer to their handles. A deleted row only retains
@@ -49,11 +54,11 @@ export async function workspaceAgentNames(tx: AgentManagementTx, orgId: string, 
   for (const agent of agents) {
     slugs.add(agent.slug);
     if (agent.deleted || agent.id === self?.id) continue;
-    names.add(nameKey(agent.name));
-    names.add(nameKey(agent.slug));
-    for (const alias of readAgentHandleAliases(agent.overrides)) names.add(nameKey(alias));
+    addName(agent.name);
+    addName(agent.slug);
+    for (const alias of readAgentHandleAliases(agent.overrides)) addName(alias);
   }
-  const taken = (name: string) => names.has(nameKey(name));
+  const taken = (name: string) => names.has(nameKey(name)) || names.has(agentNameSkeleton(name));
   return {
     taken,
     slugTaken: (slug: string) => slugs.has(slug) || taken(slug) || isReservedAgentHandle(slug),

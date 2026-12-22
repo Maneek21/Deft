@@ -5,6 +5,7 @@ import { normalizePlainAgentMentions } from '../src/lib/agent-mention-normalizat
 import {
   formatProviderUnavailableReply,
   resolveMentionHandleDestination,
+  sanitizeHandleAliases,
 } from '../src/lib/mention-handle-routing.js';
 
 const webSource = (path: string) => readFileSync(new URL(`../../web/src/${path}`, import.meta.url), 'utf8');
@@ -72,6 +73,20 @@ describe('everyday @defty / @claude / @chatgpt mention routing', () => {
     }
     const content = '@defty @deft @agent @defty-system';
     assert.equal(normalizePlainAgentMentions(content, activeEmployees).content, content);
+  });
+
+  test('a reserved look-alike cannot be an alias and never changes the recipient of an exact mention', () => {
+    assert.deepEqual(sanitizeHandleAliases(['defty', 'defty-system', 'agent', 'here', 'D\u0435fty', 'D\u0395FT\u03a5', 'helper']), ['helper']);
+    const activeEmployees = [
+      { userId: 'old', name: 'D\u0435fty', slug: 'old', handleAliases: ['D\u00e9fty'] },
+      { userId: 'second', name: '\u039caya', slug: 'second' },
+    ];
+    const content = '@defty @D\u0435fty @D\u00e9fty @maya @rose';
+    assert.equal(normalizePlainAgentMentions(content, activeEmployees).content, content);
+    const dest = resolveMentionHandleDestination({
+      handle: '@defty', activeEmployees, humanNames: [], deftyUserId: DEFTY_ID, deftyProviderReady: true,
+    });
+    assert.equal(dest.kind, 'defty');
   });
 
   test('active connected agent_employees own @claude / @chatgpt handles via slug or handleAliases', () => {
