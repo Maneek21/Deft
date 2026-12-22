@@ -2538,7 +2538,7 @@ test('an unclosed "<" in long document text does not slow the prompt down', asyn
   assert.ok(Date.now() - started < 2_000, 'Tag removal must stay linear');
 });
 
-test('createPersonalCliHandler routes event kinds explicitly and skips approvals, terminal statuses, empty, and unknown events', async () => {
+test('createPersonalCliHandler routes event kinds explicitly and skips decisions without a request, terminal statuses, empty, and unknown events', async () => {
   const fake = createFakeSpawn({ stdout: 'ack-ok' });
   const handler = createPersonalCliHandler({
     kind: 'claude-code',
