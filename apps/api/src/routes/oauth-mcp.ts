@@ -15,6 +15,7 @@ import {
   isSafeRedirectUri,
   metadataUrls,
   normalizeScopes,
+  personalScopesForRole,
   profileForScopes,
   refreshOAuthAccessToken,
   reservedOnlyRequest,
@@ -280,6 +281,7 @@ oauthProtectedRoutes.get('/readiness', async (c) => {
 
 oauthProtectedRoutes.get('/authorize/preview', async (c) => {
   try {
+    const role = c.get('user')?.role;
     const query = Object.fromEntries(new URL(c.req.url).searchParams.entries());
     const parsed = authorizeSchema.safeParse(query);
     if (!parsed.success) {
@@ -297,6 +299,7 @@ oauthProtectedRoutes.get('/authorize/preview', async (c) => {
       parsed.data.scope,
       client.metadata as Record<string, unknown>,
     );
+    const scopes = personalScopesForRole(selection.scopes, role);
     return c.json({
       issuer: metadataUrls().issuer,
       client: {
@@ -306,10 +309,10 @@ oauthProtectedRoutes.get('/authorize/preview', async (c) => {
         logo_uri: client.logo_uri,
       },
       resource,
-      scopes: selection.scopes,
-      available_scopes: selection.availableScopes,
+      scopes,
+      available_scopes: personalScopesForRole(selection.availableScopes, role),
       scope_selection_mode: selection.mode,
-      profile: profileForScopes(selection.scopes),
+      profile: profileForScopes(scopes),
     });
   } catch (err) {
     return oauthError(c, err);
@@ -346,10 +349,14 @@ oauthProtectedRoutes.post('/authorize', async (c) => {
     if (requestedScopes.some((scope) => !selection.scopes.includes(scope))) {
       throw new OAuthMcpError(400, 'invalid_scope', 'Requested scope exceeds this client registration');
     }
-    const scopes = selection.scopes;
+    const scopes = personalScopesForRole(selection.scopes, user.role);
+    if (!scopes.some(scope => scope !== 'offline_access')) {
+      throw new OAuthMcpError(400, 'invalid_scope', 'Choose a permission available to your workspace role.');
+    }
     const { code } = await createAuthorizationCode({
       orgId: user.org_id,
       userId: user.id,
+      roleAtConsent: user.role ?? 'guest',
       clientId: client.client_id,
       redirectUri: parsed.data.redirect_uri,
       codeChallenge: parsed.data.code_challenge,

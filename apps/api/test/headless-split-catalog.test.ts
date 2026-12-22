@@ -68,7 +68,7 @@ test('each setup choice exposes its promised tools through the suggested URL', a
   ].join('\n');
   const choices: { id: string; scopes: string[]; url: string }[] = runInNewContext(
     ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText,
-    { diagnostics: null, endpoint: 'https://example.test/api/mcp/v1', useMemo: (fn: () => unknown) => fn() },
+    { guest: false, diagnostics: null, endpoint: 'https://example.test/api/mcp/v1', useMemo: (fn: () => unknown) => fn() },
   );
   const reads = ['document_get', 'memory_recall', 'wiki_search', 'task_get', 'messages_recent',
     'calendar_list', 'module_record_get', 'module_record_query'];
