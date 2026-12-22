@@ -196,19 +196,6 @@ function employeeOwnChatMessageAutoExecutes(
 
 /** Same DM rule as the human DM route (routes/spaces.ts): the other person
  * must be an active member of this workspace. */
-/**
- * The calling agent employee's own user id. Assignee lookups pass it as
- * visibleTo, so an agent an owner made a guest matches and names only the
- * people who share a space with it (lib/people-visibility.ts).
- */
-async function employeeUserId(ctx: ToolContext): Promise<string | undefined> {
-  const [employee] = await db.select({ user_id: agentEmployees.user_id })
-    .from(agentEmployees)
-    .where(and(eq(agentEmployees.id, ctx.employee_id), eq(agentEmployees.org_id, ctx.org_id)))
-    .limit(1);
-  return employee?.user_id ?? undefined;
-}
-
 async function isActiveOrgMember(orgId: string, userId: string): Promise<boolean> {
   const [member] = await db
     .select({ id: orgMembers.id })
@@ -494,18 +481,22 @@ export async function executeTaskCreate(
       }
     }
 
+    // Whoever asked for the task, or approved it, assigns it.
+    const assigning = { assignedBy: opts?.sourceReaderUserId, askedBy: ctx.room?.requesterIds };
+    const assigningAs = { ...assigning, visibleTo: shadowUserId, audience: ctx.room?.audience, approvedIn: opts?.actionId };
     let assigneeId: string | null = null;
     if (args.assignee_id?.trim()) {
-      const resolved = await resolveAssigneeWithMatches(args.assignee_id, ctx.org_id, { visibleTo: await employeeUserId(ctx), audience: ctx.room?.audience });
+      const resolved = await resolveAssigneeWithMatches(args.assignee_id, ctx.org_id, assigningAs);
       if (!resolved.ok) {
         return errorResult(
-          `task_create: assignee_id ${args.assignee_id} not found in caller's org`,
+          `task_create: ${resolved.refusal ?? `assignee_id ${args.assignee_id} not found in caller's org`}`,
         );
       }
       assigneeId = resolved.value.id;
     } else if (args.assignee_name?.trim()) {
-      const resolved = await resolveAssigneeWithMatches(args.assignee_name, ctx.org_id, { visibleTo: await employeeUserId(ctx), audience: ctx.room?.audience });
+      const resolved = await resolveAssigneeWithMatches(args.assignee_name, ctx.org_id, assigningAs);
       if (!resolved.ok) {
+        if (resolved.refusal) return errorResult(`task_create: ${resolved.refusal}`);
         if (resolved.ambiguous) {
           return errorResult(
             `task_create: ambiguous assignee "${args.assignee_name}". Matches: ${resolved.matches
@@ -533,6 +524,7 @@ export async function executeTaskCreate(
       projectPrefix: project.prefix,
       projectName: project.name,
       createdBy: shadowUserId,
+      ...assigning,
       title: args.title.trim(),
       description: args.description,
       priority,
@@ -738,8 +730,11 @@ export async function executeTaskUpdate(
     const { task: existingTask, userId: shadowUserId } = accessible;
     // Compare and write the same user id, including when the proposal used a name or email.
     if (patch.assignee_id) {
-      const resolved = await resolveAssigneeWithMatches(patch.assignee_id, ctx.org_id, { visibleTo: shadowUserId, audience: ctx.room?.audience, matchEmail: true });
-      if (!resolved.ok) return errorResult(`task_update: assignee_id ${patch.assignee_id} not found in caller's org`);
+      const resolved = await resolveAssigneeWithMatches(patch.assignee_id, ctx.org_id, {
+        visibleTo: shadowUserId, audience: ctx.room?.audience, matchEmail: true, keeps: existingTask.assignee_id,
+        assignedBy: opts?.sourceReaderUserId, askedBy: ctx.room?.requesterIds, approvedIn: opts?.actionId,
+      });
+      if (!resolved.ok) return errorResult(`task_update: ${resolved.refusal ?? `assignee_id ${patch.assignee_id} not found in caller's org`}`);
       patch.assignee_id = resolved.value.id;
     }
     const refuseIfEdited = async (current: typeof existingTask): Promise<ToolResult | null> => {

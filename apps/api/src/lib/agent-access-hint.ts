@@ -55,6 +55,35 @@ export function agentAccessLine(name: string, hint: string): string {
   return hint.startsWith('Answers only ') ? `${name} a${hint.slice(1)}.` : `${name} won’t respond. ${hint}.`;
 }
 
+function visibleAgents(viewer: PeopleViewer, agentUserIds: string[]) {
+  return db.select({
+    id: agentEmployees.id, is_active: agentEmployees.is_active, user_id: agentEmployees.user_id, name: agentEmployees.name, created_by: agentEmployees.created_by,
+    heartbeat_overrides: agentEmployees.heartbeat_overrides, project_ids: agentEmployees.project_ids,
+  }).from(agentEmployees).where(and(
+    eq(agentEmployees.org_id, viewer.orgId), inArray(agentEmployees.user_id, agentUserIds),
+    eq(agentEmployees.is_deleted, false), ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND),
+    personVisibleSql(viewer, agentEmployees.user_id),
+  ));
+}
+
+/**
+ * Why someone's personal agent takes no work from this person: "Robin answers
+ * only Dana." A paused one says the same, since resuming it would not help.
+ * Null when they may not see it, or it could not be read.
+ */
+export async function personalAgentLine(orgId: string, personId: string, agentUserId: string): Promise<string | null> {
+  try {
+    const viewer = await peopleViewer(orgId, personId);
+    const agents = await visibleAgents(viewer, [agentUserId]);
+    const hints = await accessHints(viewer, agents);
+    const refused = agents.find((agent) => hints.has(agent.id));
+    return refused ? agentAccessLine(refused.name, hints.get(refused.id)!) : null;
+  } catch {
+    console.error('[agent-access-hint] could not say why an agent takes no work');
+    return null;
+  }
+}
+
 /**
  * The line for someone who has just mentioned, messaged or assigned these
  * agents: "Robin won’t respond. Ask Dana for access.", or "Robin answers only
@@ -65,14 +94,7 @@ export async function agentAccessNotice(orgId: string, senderId: string, agentUs
   if (ids.length === 0) return null;
   try {
     const viewer = await peopleViewer(orgId, senderId);
-    const agents = await db.select({
-      id: agentEmployees.id, is_active: agentEmployees.is_active, user_id: agentEmployees.user_id, name: agentEmployees.name, created_by: agentEmployees.created_by,
-      heartbeat_overrides: agentEmployees.heartbeat_overrides, project_ids: agentEmployees.project_ids,
-    }).from(agentEmployees).where(and(
-      eq(agentEmployees.org_id, orgId), inArray(agentEmployees.user_id, ids),
-      eq(agentEmployees.is_deleted, false), ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND),
-      personVisibleSql(viewer, agentEmployees.user_id),
-    ));
+    const agents = await visibleAgents(viewer, ids);
     const active = agents.filter(agent => agent.is_active);
     const activeUsers = new Set(active.map(agent => agent.user_id));
     const hints = await accessHints(viewer, active);

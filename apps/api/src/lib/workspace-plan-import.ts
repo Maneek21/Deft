@@ -25,7 +25,7 @@ import { localFileStore } from './file-store.js';
 import { parseCsv, type ParsedCsv } from './module-csv-import.js';
 import { reserveTaskNumberRange } from './task-numbering.js';
 import { taskPrioritySchema } from './task-priority.js';
-import { resolveAssigneeWithMatches } from './resolve-assignee.js';
+import { assertStillAssignable, resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { projectVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { canAddTasksToProjectSql } from './project-visibility.js';
 import { peopleViewer } from './people-visibility.js';
@@ -405,9 +405,9 @@ async function resolveWorkspacePlan(params: {
   for (const name of [...new Set(params.table.rows.map((row) => row.assigneeName).filter((name): name is string => Boolean(name)))]) {
     const resolved = await resolveAssigneeWithMatches(name, params.orgId, { visibleTo: params.actorUserId, audience: params.audience });
     if (!resolved.ok) {
-      throw new Error(resolved.ambiguous
+      throw new Error(resolved.refusal ?? (resolved.ambiguous
         ? `Assignee '${name}' is ambiguous: ${resolved.matches.map((match) => match.name).join(', ')}`
-        : `Assignee '${name}' is not an active workspace member`);
+        : `Assignee '${name}' is not an active workspace member`));
     }
     assignees.set(normalizeIdentity(name), { id: resolved.value.id, name: resolved.value.name });
   }
@@ -737,6 +737,7 @@ export async function executeWorkspacePlanImport(params: {
       }
     }
     await validateCurrentAssignees(tx, params.orgId, assigneeIds);
+    await assertStillAssignable(tx, params.orgId, assigneeIds, { visibleTo: importer, approvedIn: params.actionId });
     if (newProjects.length > 0) {
       await tx.insert(projects).values(newProjects.map((project) => ({
         id: project.id,

@@ -1,4 +1,5 @@
 import { personalWorkAllowedSql } from '../../../agent-personal-work.js';
+import { assigneeRefusal, AssigneeRefusedError, resolveAssignableAssigneeId } from '../../../resolve-assignee.js';
 import { writableTaskCondition } from '../../../deleted-project.js';
 import { taskDescriptionText } from '@deft/shared/rich-text';
 import { and, desc, eq, sql } from 'drizzle-orm';
@@ -195,6 +196,7 @@ export async function humanTaskBulkUpdate(
     try {
       return textResult(await bulkUpdateTasks(parsed.data, { orgId: ctx.org_id, userId: ctx.user_id }));
     } catch (err) {
+      if (err instanceof BulkTaskUpdateError && err.reason) return textResult({ error: err.message, code: err.code, reason: err.reason }, true);
       if (err instanceof BulkTaskUpdateError) return errorResult(`${err.code}: ${err.message}`);
       throw err;
     }
@@ -347,9 +349,8 @@ export async function humanTaskCreate(args: HumanTaskCreateArgs, ctx: HumanToolC
       label: 'task_create assignee',
     });
     if (assigneeResult.error) return assigneeResult.error;
-    if (assigneeResult.user) {
-      const allowed = personalWorkAllowedSql({ kind: 'seat', orgId: ctx.org_id, actor: ctx.user_id, userId: assigneeResult.user.id });
-      if (!(await db.execute(sql`select ${allowed} as ok`)).rows[0]?.ok) return errorResult('Only the owner of this personal agent can send it work.');
+    if (assigneeResult.user && !(await resolveAssignableAssigneeId(assigneeResult.user.id, ctx.org_id, { visibleTo: ctx.user_id }))) {
+      return textResult((await assigneeRefusal(assigneeResult.user.id, ctx.org_id, { visibleTo: ctx.user_id })).body, true);
     }
 
     const dueDate = parseOptionalDate(args.due_date, 'due_date');
@@ -382,6 +383,7 @@ export async function humanTaskCreate(args: HumanTaskCreateArgs, ctx: HumanToolC
         subtasks: Array.isArray(args.subtasks) ? args.subtasks : null,
       });
     } catch (err) {
+      if (err instanceof AssigneeRefusedError) return textResult(err.refusal.body, true);
       const msg = err instanceof Error ? err.message : String(err);
       return errorResult(msg);
     }
@@ -452,7 +454,10 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
           personalWorkAllowedSql({ kind: 'seat', orgId: ctx.org_id, actor: ctx.user_id, userId: orgMembers.user_id }),
           personVisibleSql(viewer, orgMembers.user_id)))
         .limit(1);
-      if (!member) return errorResult('task_update: assignee is not an active org member');
+      if (!member) {
+        const { status, body } = await assigneeRefusal(updates.assignee_id, ctx.org_id, { visibleTo: ctx.user_id });
+        return status === 403 ? textResult(body, true) : errorResult('task_update: assignee is not an active org member');
+      }
     }
     // Nothing left to change (only the current assignee was re-sent): write
     // nothing, so updated_at never moves and no concurrent edit is undone.

@@ -22,7 +22,7 @@ import {
   getProjectResolvedConfig,
 } from '../lib/project-resolved-config.js';
 import { reserveNextTaskNumber } from '../lib/task-numbering.js';
-import { resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
+import { assigneeRefusal, resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
 import { taskDispatchNotice, type TaskDispatchNotice } from '../lib/agent-access-hint.js';
 import { dispatchAgentEmployeeTask } from '../lib/dispatch-agent-task.js';
@@ -725,7 +725,8 @@ projectRoutes.post('/:id/tasks', async (c) => {
 
     const assigneeId = await validateAssignableAssigneeId(parsed.data.assignee_id, user.org_id, user.id);
     if (parsed.data.assignee_id !== undefined && assigneeId === undefined) {
-      return c.json({ error: 'Assignee must be an active user or healthy agent in this organization', code: 'INVALID_ASSIGNEE' }, 400);
+      const refusal = await assigneeRefusal(parsed.data.assignee_id, user.org_id, { visibleTo: user.id });
+      return c.json(refusal.body, refusal.status);
     }
 
     if (parsed.data.source_message_id && !await loadMessageForMember(parsed.data.source_message_id, user.id, user.org_id)) {

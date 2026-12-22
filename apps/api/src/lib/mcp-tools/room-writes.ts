@@ -1,5 +1,5 @@
 import { and, eq, sql } from 'drizzle-orm';
-import { wikiPages } from '@deft/db/schema';
+import { tasks, wikiPages } from '@deft/db/schema';
 import { db } from '../db.js';
 import { resolveTaskIdentifier } from '../agent-actions.js';
 import { documentsVisibleToAudience, roomReadableByAudience, wikiPageVisibleToAudienceSql } from '../defty-audience.js';
@@ -50,13 +50,15 @@ export async function roomWriteRefusal(tool: string, args: Record<string, unknow
   if ((tool === 'task_update' || (tool === 'record_progress' && args.task_id)) && !(await canReadTask(id(args.task_id), ctx))) return 'Task not found';
   if (tool === 'task_create' || tool === 'task_update') {
     const subtasks = Array.isArray(args.subtasks) ? args.subtasks : [];
+    const [current] = tool === 'task_update' ? await db.select({ assignee_id: tasks.assignee_id }).from(tasks)
+      .where(and(eq(tasks.id, id(args.task_id)), eq(tasks.org_id, ctx.org_id))) : [];
     for (const row of [args, patch, ...subtasks.map(fields)]) {
       const assignee = id(row.assignee_id) || id(row.assignee_name);
       if (!assignee) continue;
-      const resolved = await resolveAssigneeWithMatches(assignee, ctx.org_id, { visibleTo: audience.askerId, audience });
-      if (!resolved.ok) return resolved.ambiguous
+      const resolved = await resolveAssigneeWithMatches(assignee, ctx.org_id, { visibleTo: audience.askerId, audience, askedBy: room.requesterIds, keeps: current?.assignee_id });
+      if (!resolved.ok) return resolved.refusal ?? (resolved.ambiguous
         ? `Who should I assign this to? ${resolved.matches.map(match => match.name).join(', ')}`
-        : 'Assignee not found';
+        : 'Assignee not found');
     }
   }
   if (tool === 'module_record_task_link' || tool === 'module_record_task_unlink') {
