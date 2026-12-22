@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, type SQLWrapper } from 'drizzle-orm';
 import { orgMembers } from '@deft/db/schema';
 import { db } from './db.js';
 
@@ -8,6 +8,14 @@ export type ActiveOrgMembership = {
   id: string;
   role: OrgRole;
 };
+
+export function activeOrgMembershipWhere(orgId: string | SQLWrapper, userId: string | SQLWrapper) {
+  return and(
+    eq(orgMembers.org_id, orgId),
+    eq(orgMembers.user_id, userId),
+    eq(orgMembers.is_active, true),
+  );
+}
 
 export async function getActiveOrgMembership(
   orgId: string,
@@ -19,13 +27,7 @@ export async function getActiveOrgMembership(
       role: orgMembers.role,
     })
     .from(orgMembers)
-    .where(
-      and(
-        eq(orgMembers.org_id, orgId),
-        eq(orgMembers.user_id, userId),
-        eq(orgMembers.is_active, true),
-      ),
-    )
+    .where(activeOrgMembershipWhere(orgId, userId))
     .limit(1);
 
   return membership ? { id: membership.id, role: membership.role as OrgRole } : null;
@@ -37,7 +39,7 @@ export async function requireActiveOrgMembership(
 ): Promise<ActiveOrgMembership> {
   const membership = await getActiveOrgMembership(orgId, userId);
   if (!membership) {
-    throw new OrgMembershipError('User is not an active member of this organization');
+    throw new OrgMembershipError();
   }
   return membership;
 }
@@ -55,7 +57,7 @@ export async function requireOrgAdminOrOwner(
 
 export class OrgMembershipError extends Error {
   constructor(
-    message: string,
+    message = 'User is not an active member of this organization',
     public readonly code = 'ORG_MEMBERSHIP_INACTIVE',
     public readonly status = 403,
   ) {
