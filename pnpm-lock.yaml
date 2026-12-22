@@ -15,7 +15,7 @@ overrides:
   esbuild: ^0.28.1
   fast-uri: ^3.1.5
   happy-dom: 21.0.4
-  hono: ^4.13.16
+  hono: ^4.13.27
   ip-address: ^10.3.1
   js-yaml: ^4.3.2
   minimatch@>=7.0.0 <11.0.1: 11.0.10
@@ -82,7 +82,7 @@ importers:
         version: 4.9.0(y-protocols@1.0.7(yjs@13.6.33))(yjs@13.6.33)
       '@hono/node-server':
         specifier: ^2.0.12
-        version: 2.1.7(hono@4.13.18)
+        version: 2.1.7(hono@4.13.27)
       '@tiptap/y-tiptap':
         specifier: 3.3.1
         version: 3.3.1(patch_hash=0f02b215acb220b5a1dbd6e7cf9a43ef54e3993fc958b5dae31a62ac41ecc687)(prosemirror-model@1.25.12)(prosemirror-state@1.4.4)(prosemirror-view@1.42.8)(y-protocols@1.0.7(yjs@13.6.33))(yjs@13.6.33)
@@ -114,11 +114,11 @@ importers:
         specifier: 0.8.3
         version: 0.8.3
       hono:
-        specifier: ^4.13.16
-        version: 4.13.18
+        specifier: ^4.13.27
+        version: 4.13.27
       hono-rate-limiter:
         specifier: ^0.5.4
-        version: 0.5.4(hono@4.13.18)
+        version: 0.5.4(hono@4.13.27)
       jsonwebtoken:
         specifier: ^9.0.3
         version: 9.0.3
@@ -951,7 +951,7 @@ packages:
     resolution: {integrity: sha512-Wr0E6S+v2Bw9FkpGNP5BQ5QbJvclUa06UVehd65WFZe6XeJwbrKQQ5wPDevc0IC+QyzbO7v3Llh5uo45IZcSnA==}
     engines: {node: '>=20'}
     peerDependencies:
-      hono: ^4.13.16
+      hono: ^4.13.27
 
   '@humanfs/core@0.19.2':
     resolution: {integrity: sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA==}
@@ -2887,14 +2887,14 @@ packages:
   hono-rate-limiter@0.5.4:
     resolution: {integrity: sha512-P3/cscAmz1hA+MuM+Hn9gP/EyO2zWv2aXIFkVYuLZkPzrPa4oaWdVCS94vyDlsNBgeMnE/Hr2+LznIKQxrF0ng==}
     peerDependencies:
-      hono: ^4.13.16
+      hono: ^4.13.27
       unstorage: ^1.17.3
     peerDependenciesMeta:
       unstorage:
         optional: true
 
-  hono@4.13.18:
-    resolution: {integrity: sha512-H9q/E1XizaWstJxUW881dmLxEj+t/TrGGnyxINkm4+sK0qUwsMtFdo2BWI9Vs3cIS19MU6b6iCijoUoEf4f3DA==}
+  hono@4.13.27:
+    resolution: {integrity: sha512-5C6wX4P3eIpQpE7bLNu5ED904q9OrKPP4DkXBlu/PAW20332ttTi/bbZF9j5PC60g7jkSxe6BOzkB6XLciq2mQ==}
     engines: {node: '>=16.9.0'}
 
   hookified@1.15.1:
@@ -4660,9 +4660,9 @@ snapshots:
     transitivePeerDependencies:
       - srvx
 
-  '@hono/node-server@2.1.7(hono@4.13.18)':
+  '@hono/node-server@2.1.7(hono@4.13.27)':
     dependencies:
-      hono: 4.13.18
+      hono: 4.13.27
 
   '@humanfs/core@0.19.2':
     dependencies:
@@ -6566,11 +6566,11 @@ snapshots:
 
   highlight.js@11.11.1: {}
 
-  hono-rate-limiter@0.5.4(hono@4.13.18):
+  hono-rate-limiter@0.5.4(hono@4.13.27):
     dependencies:
-      hono: 4.13.18
+      hono: 4.13.27
 
-  hono@4.13.18: {}
+  hono@4.13.27: {}
 
   hookified@1.15.1: {}
 
