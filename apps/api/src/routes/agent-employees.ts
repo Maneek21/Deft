@@ -123,7 +123,7 @@ function employeeForViewer<T extends object>(row: T, viewer: { id: string; role?
   const visible: Record<string, unknown> = { ...(row as unknown as Record<string, unknown>) };
   delete visible.mcp_token_hash;
   if (visible.heartbeat_overrides && typeof visible.heartbeat_overrides === 'object' && !Array.isArray(visible.heartbeat_overrides)) {
-    const { owner_left: _internal, ...settings } = visible.heartbeat_overrides as Record<string, unknown>;
+    const { owner_left: _internal, trigger_owners: _triggerOwners, ...settings } = visible.heartbeat_overrides as Record<string, unknown>;
     visible.heartbeat_overrides = isOwnAgent((row as AgentAccessEmployeeShape).runtime_kind)
       ? mergeAccessPolicyIntoHeartbeatOverrides(settings, { preset: 'private' })
       : settings;
@@ -2790,7 +2790,7 @@ agentEmployeeRoutes.post('/:id/reassign-trigger', async (c) => {
     // 4. Reassign in a transaction: strip trigger_kind from every other
     //    active employee in this org, install skill on target, and union
     //    any remaining skill triggers into the target's inline column.
-    const actor = { userId: user.id, orgId: user.org_id };
+    const actor = { userId: user.id, orgId: user.org_id, startsWorkFor: targetEmployeeId };
     // Taking the trigger from a peer manages that peer too. Every agent
     // involved is locked and decided in one id-ordered pass (manageAgents),
     // so two reassignments with different targets cannot deadlock.
@@ -2813,7 +2813,7 @@ agentEmployeeRoutes.post('/:id/reassign-trigger', async (c) => {
     for (let attempt = 1; ; attempt += 1) {
       try {
         const managedTarget = await manageAgents(actor, [targetEmployeeId, ...expectedLosers], async (tx, agents) => {
-          requireCurrentOwner(agents.find(agent => agent.employeeId === targetEmployeeId)!);
+          const target = agents.find(agent => agent.employeeId === targetEmployeeId)!;
           // Strip the trigger from peers (inline column only — skill-owned
           // triggers would require uninstalling the skill, which is a separate
           // user flow), as they stand under the locks.
@@ -2825,7 +2825,10 @@ agentEmployeeRoutes.post('/:id/reassign-trigger', async (c) => {
             const next = claims.filter((t) => t !== trigger_kind);
             await tx
               .update(agentEmployees)
-              .set({ trigger_subscriptions: next.length > 0 ? next : null })
+              .set({
+                trigger_subscriptions: next.length > 0 ? next : null,
+                heartbeat_overrides: sql`${agentEmployees.heartbeat_overrides} #- array['trigger_owners', ${trigger_kind}]::text[]`,
+              })
               .where(eq(agentEmployees.id, peer.id));
           }
 
@@ -2848,9 +2851,10 @@ agentEmployeeRoutes.post('/:id/reassign-trigger', async (c) => {
           const [current] = await tx.select({ trigger_subscriptions: agentEmployees.trigger_subscriptions })
             .from(agentEmployees).where(eq(agentEmployees.id, targetEmployeeId)).limit(1);
           const existingClaims = current?.trigger_subscriptions ?? [];
-          const mergedClaims = Array.from(
-            new Set([...existingClaims, ...skillTriggers]),
-          );
+          // Installing a skill is not consent to send all of its work to a
+          // personal program. Remember who explicitly chose this one kind.
+          const additions = target.personal ? [trigger_kind] : skillTriggers;
+          const mergedClaims = Array.from(new Set([...existingClaims, ...additions]));
 
           // capability_packs column was dropped (PR 4 C); pack membership is now
           // derived at runtime from installed skills' agent_config.capability_packs.
@@ -2858,6 +2862,11 @@ agentEmployeeRoutes.post('/:id/reassign-trigger', async (c) => {
             .update(agentEmployees)
             .set({
               trigger_subscriptions: mergedClaims,
+              ...(target.personal && {
+                heartbeat_overrides: sql`jsonb_set(coalesce(${agentEmployees.heartbeat_overrides}, '{}'::jsonb),
+                  '{trigger_owners}', coalesce(${agentEmployees.heartbeat_overrides}->'trigger_owners', '{}'::jsonb)
+                    || ${JSON.stringify({ [trigger_kind]: user.id })}::jsonb)`,
+              }),
             })
             .where(eq(agentEmployees.id, targetEmployeeId))
             .returning();
@@ -3794,7 +3803,9 @@ agentEmployeeRoutes.post('/:id/channel-test/start', async (c) => {
     // A test event wakes the agent: the choke point decides, and the reply
     // lands in a reusable private conversation scoped to the initiating
     // operator and this employee so /api/agent-channel/v1/reply has a real destination.
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: true }, employee.id, async (tx, agent) => {
+    const managed = await manageAgent({
+      userId: user.id, orgId: user.org_id, startsWorkFor: employee.id,
+    }, employee.id, async (tx, agent) => {
       if (!agent.userId) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
       const nowMs = Date.now();
       if (!force) {
@@ -3926,7 +3937,9 @@ agentEmployeeRoutes.post('/:id/certification/start', async (c) => {
       : 0;
 
     const nonce = `deft-cert-${employee.slug}-${crypto.randomBytes(6).toString('hex')}`;
-    const started = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: true }, employee.id, async (tx, agent) => {
+    const started = await manageAgent({
+      userId: user.id, orgId: user.org_id, startsWorkFor: employee.id,
+    }, employee.id, async (tx, agent) => {
       if (!agent.userId) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
       if (preflight && !preflight.ready) return null;
       await cancelPendingCertification(user.org_id, employee.id, 'Superseded by a new certification challenge', tx);

@@ -91,7 +91,9 @@ agentWebhookRoutes.post('/', async (c) => {
 
     // A webhook can wake the agent: creating one manages the agent
     // (lib/agent-management.ts), which also checks it is in this org.
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: true }, parsed.data.agent_employee_id, (tx, agent) => tx
+    const managed = await manageAgent({
+      userId: user.id, orgId: user.org_id, startsWorkFor: parsed.data.agent_employee_id,
+    }, parsed.data.agent_employee_id, (tx, agent) => tx
       .insert(agentWebhooks)
       .values({
         id,

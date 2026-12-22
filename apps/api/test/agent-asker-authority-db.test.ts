@@ -135,6 +135,7 @@ test('each kind of request stops when the person who asked loses access to the a
     'task.commented': { kind: 'task', id: task },
     'task.status_changed': { kind: 'task', id: task },
     'document.commented': { kind: 'document_comment', id: doc.commentId },
+    'certification.challenge': { kind: 'certification', id: randomUUID() },
   };
   const losses: Array<[string, () => Promise<unknown>, () => Promise<unknown>, (kind: string) => boolean]> = [
     ['the policy no longer names them',
@@ -176,9 +177,8 @@ test('each kind of request stops when the person who asked loses access to the a
 test('work the system starts has no asker to check, and a deleted source is not a loss of access', async () => {
   const robin = await ws.agent('Robin', maya, { preset: 'private' });
   const room = await ws.room('private', [maya, robin.userId]);
-  for (const kind of ['heartbeat.tick', 'webhook.received', 'certification.challenge', 'certification.restart_proof']) {
+  for (const kind of ['heartbeat.tick', 'webhook.received', 'certification.restart_proof']) {
     assert.equal(await mayAsk(await queue(robin.id, kind, { kind: 'certification', id: randomUUID() }, null)), true, kind);
-    // A certification an admin starts on somebody's Private agent.
     assert.equal(await mayAsk(await queue(robin.id, kind, { kind: 'certification', id: randomUUID(), spaceId: room }, owner)), true, `${kind}, started by an admin`);
   }
   const task = await ws.task(maya);
@@ -216,4 +216,13 @@ test('an approval result follows back to the person who asked, not to the one wh
   assert.equal(await mayAsk(cited), false, 'a proposal that only cites the message');
   assert.equal(await mayAsk(second), false, 'an approval that led to another');
   assert.equal(await mayAsk(unasked), true, 'nobody asked for it, so nobody can lose access');
+});
+
+test('even a manager cannot send a pending connection check to a personal program', async () => {
+  const robin = await ws.agent('Robin', maya, { preset: 'private' });
+  const room = await ws.room('private', [maya, owner, robin.userId]);
+  const challenge = await queue(robin.id, 'certification.challenge', { kind: 'certification', id: randomUUID(), spaceId: room }, owner);
+  assert.equal(await mayAsk(challenge), true, 'an admin can test a non-personal agent');
+  await ws.run(sql`UPDATE agent_employees SET runtime_kind = 'codex' WHERE org_id = ${ws.orgId} AND id = ${robin.id}`);
+  assert.equal(await mayAsk(challenge), false, 'admin permissions cannot send tests to a personal program');
 });
