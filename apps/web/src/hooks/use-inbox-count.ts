@@ -76,6 +76,20 @@ function refreshSoon() {
   pending = setTimeout(() => { pending = null; void globalMutate(INBOX_COUNT_KEY); }, EVENT_DELAY_MS);
 }
 
+/**
+ * Whether a server event can change the Needs-you count. An ordinary room message reaches every member of the room as a
+ * notice and then as a new item in Updates, and neither can (apps/api/src/lib/attention.ts, notificationToAttentionDraft).
+ * Only those two are left out: anything else, or with a part missing, may change it.
+ */
+export function canChangeNeedsYou(event: string, payload?: unknown): boolean {
+  const sent = payload as { type?: unknown; lane?: unknown; metadata?: Record<string, unknown> | null } | null | undefined;
+  if (event === 'attention:new') return sent?.lane !== 'updates';
+  if (event !== 'notification:new' || sent?.type !== 'message') return true;
+  return sent.metadata?.is_direct_message !== false
+    || (sent.metadata?.action_required !== undefined && sent.metadata?.action_required !== false)
+    || Boolean(sent.metadata?.native_mention_delivery_id);
+}
+
 /** Whether events reach this tab now; use-pending-approvals.ts reads the same key. */
 const SOCKET_LIVE_KEY = 'deft:inbox-socket-live';
 const PENDING_KEY = '/api/agent/actions/pending';
@@ -105,13 +119,15 @@ function watch(socket: Socket): () => void {
   if (!entry) {
     const onJoined = () => { if (socket === current) joined(); };
     const onDropped = () => { if (socket === current) setLive(false); };
-    const listeners: Array<[string, () => void]> = [
+    const readFor = (event: string) => (payload?: unknown) => { if (canChangeNeedsYou(event, payload)) refreshSoon(); };
+    const listeners: Array<[string, (payload?: unknown) => void]> = [
       ['presence:init', onJoined],
       ['disconnect', onDropped],
-      ['attention:new', refreshSoon],
+      ['attention:new', readFor('attention:new')],
+      // An item can move between the lanes, so every change is read.
       ['attention:updated', refreshSoon],
       // Some notices are sent with no Needs-you event; the count read raises their item.
-      ['notification:new', refreshSoon],
+      ['notification:new', readFor('notification:new')],
     ];
     for (const [event, listener] of listeners) socket.on(event, listener);
     entry = { consumers: 0, stop: () => { for (const [event, listener] of listeners) socket.off(event, listener); } };
