@@ -1,5 +1,4 @@
 // Unified multi-model LLM router — all LLM calls in the codebase go through this.
-import { createHash } from 'node:crypto';
 import { env } from './env.js';
 import { AiProviderError } from './ai-provider-error.js';
 import { parseModelJsonObject } from './model-json.js';
@@ -151,22 +150,25 @@ function resolveApiKey(provider: LLMProvider, orgConfig?: Record<string, any>, b
 }
 
 const CHAT_SORTING_MODEL = 'gpt-6-luna';
-// Process-local. A restart or a key change gives the model another try.
+// Per workspace and process-local. A restart or a saved key gives the model another try.
 const sortingDeniedUntil = new Map<string, number>();
 
-function sortingAccess(orgId: string, apiKey: string, route: LLMConfig, orgConfig?: Record<string, any>) {
-  if (route.provider !== 'openai' || orgConfig?.ai_models?.classify ||
-    isCustomAiProviderAddress(route.provider, route.baseUrl)) return null;
-  const id = createHash('sha256').update(JSON.stringify([orgId, apiKey])).digest('hex');
-  return { id, fallback: (sortingDeniedUntil.get(id) ?? 0) > Date.now() };
+export function retryChatSorting(orgId: string) {
+  sortingDeniedUntil.delete(orgId);
 }
 
-function rememberSortingDenial(id: string) {
+function sortingAccess(orgId: string, route: LLMConfig, orgConfig?: Record<string, any>) {
+  if (route.provider !== 'openai' || orgConfig?.ai_models?.classify ||
+    isCustomAiProviderAddress(route.provider, route.baseUrl)) return null;
+  return { fallback: (sortingDeniedUntil.get(orgId) ?? 0) > Date.now() };
+}
+
+function rememberSortingDenial(orgId: string) {
   const now = Date.now();
   for (const [key, until] of sortingDeniedUntil) {
     if (until <= now) sortingDeniedUntil.delete(key);
   }
-  sortingDeniedUntil.set(id, now + 3_600_000);
+  sortingDeniedUntil.set(orgId, now + 3_600_000);
 }
 
 /** Only the model and its fallback status belong in the admin settings response. */
@@ -176,7 +178,7 @@ export function chatSortingStatus(orgId: string, orgConfig: Record<string, unkno
   const key = resolveApiKey(route.provider, orgConfig, route.baseUrl);
   if (route.provider !== 'ollama' && !key) return null;
   if (route.provider === 'ollama' && !configuredValue(route.baseUrl)) return null;
-  const access = sortingAccess(orgId, key, route, orgConfig);
+  const access = sortingAccess(orgId, route, orgConfig);
   const model = access && !access.fallback ? CHAT_SORTING_MODEL : modelForCall(route.provider, route.model);
   return { model, fallback: access?.fallback ?? false };
 }
@@ -226,7 +228,7 @@ export async function llm(params: {
     case 'openai':
     case 'openrouter':
       if (params.chatSorting && params.task === 'classify' && params.orgId) {
-        const access = sortingAccess(params.orgId, apiKey, config, params.orgConfig);
+        const access = sortingAccess(params.orgId, config, params.orgConfig);
         if (access && !access.fallback) {
           try {
             return await callOpenAI({ ...config, model: CHAT_SORTING_MODEL, reasoning_effort: 'none' },
@@ -239,7 +241,7 @@ export async function llm(params: {
             // A shared permission or key failure must not disable the sorting model.
             const fallback = await callOpenAI(config, apiKey, params);
             parseModelJsonObject(fallback.text);
-            rememberSortingDenial(access.id);
+            rememberSortingDenial(params.orgId);
             return fallback;
           }
         }

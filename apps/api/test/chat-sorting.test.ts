@@ -5,7 +5,7 @@ import { _deps, classifyMessage, classifyMessageLocally } from '../src/lib/class
 import { db } from '../src/lib/db.js';
 import { env } from '../src/lib/env.js';
 import { llm } from '../src/lib/llm.js';
-import { getOrgAIConfigMasked, type OrgAIConfigRuntime } from '../src/lib/org-ai-config.js';
+import { getOrgAIConfigMasked, setOrgAPIKey, type OrgAIConfigRuntime } from '../src/lib/org-ai-config.js';
 
 const sorting = 'gpt-6-luna';
 const content = 'Is the draft ready?';
@@ -73,24 +73,26 @@ test('an OpenRouter workspace still uses its usual chat completions route', asyn
 });
 
 for (const status of [403, 404, 'verification', 'missing', 'long']) {
-  test('model denial ' + status + ' is isolated by workspace and key and expires after an hour', async t => {
+  test('model denial ' + status + ' is isolated by workspace and expires after an hour or with a saved key', async t => {
     let now = Date.now();
     t.mock.method(Date, 'now', () => now);
     const org = 'denied-' + status;
-    const cfg = structuredClone(config);
-    const calls = setup(t, [status], cfg);
+    const calls = setup(t, [status, 'ok', 'ok', 'ok', status]);
+    t.mock.method(db, 'select', () => ({ from: () => ({ where: () => ({ limit: async () => [{ ai_config: {} }] }) }) }));
+    t.mock.method(db, 'update', () => ({ set: () => ({ where: async () => {} }) }));
     assert.equal((await classifyMessage(content, org)).confidence, 0.91);
     assert.equal(calls[1]!.body.max_output_tokens, 16384);
     assert.equal(calls[1]!.body.reasoning, undefined);
     await classifyMessage(content, org + '-other');
-    cfg.api_keys.openai = 'replacement';
+    await setOrgAPIKey(org + '-other', 'openai', 'replacement');
     await classifyMessage(content, org);
-    cfg.api_keys.openai = 'fake';
+    await setOrgAPIKey(org, 'openai', 'replacement');
+    await classifyMessage(content, org);
     now += 3_599_999;
     await classifyMessage(content, org);
     now++;
     await classifyMessage(content, org);
-    assert.deepEqual(calls.map(c => c.body.model), [sorting, main, sorting, sorting, main, sorting]);
+    assert.deepEqual(calls.map(c => c.body.model), [sorting, main, sorting, main, sorting, main, main, sorting]);
   });
 }
 
