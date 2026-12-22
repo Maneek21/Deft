@@ -10,6 +10,8 @@ import { Hono } from 'hono';
 import { APP_RUN_CONTRACT_VERSIONS, createCapabilityProviderDiscoverySnapshot } from '@deft/shared';
 
 import { agentRoutes } from '../src/routes/agent.js';
+import { pollPendingWork } from '../src/lib/mcp-tools/cooperative.js';
+import { fetchUnread } from '../src/lib/mcp-tools/messages.js';
 import { _setAppRunApprovalResolverForTest, viewerReviewAuthority } from '../src/lib/agent-approval-resolver.js';
 import { PostgresAppRunApprovalResolver } from '../src/lib/app-run-approval-adapter.js';
 import { appRunApproveStep, appRunReviewSteps } from '../src/lib/app-run-approval-review.js';
@@ -115,9 +117,9 @@ after(async () => {
 });
 
 /** A pending MCP App Run requested by the requester and run by the employee, with its approval. */
-async function pendingRun(): Promise<{ actionId: string; runId: string }> {
+async function pendingRun(initiatorId = f.requesterId): Promise<{ actionId: string; runId: string }> {
   const executionActor = { actor_type: 'agent_employee' as const, agent_employee_id: employeeId };
-  const initiatingActor = { actor_type: 'human' as const, user_id: f.requesterId };
+  const initiatingActor = { actor_type: 'human' as const, user_id: initiatorId };
   const operation = { provider: { org_id: f.orgId, provider_kind: 'mcp' as const, provider_instance_id: providerId }, operation_name: 'send_email' };
   const authorization = await live.capture({ org_id: f.orgId, authenticated_subject: initiatingActor, execution_actor: executionActor,
     provider_instance_id: providerId, provider_snapshot_id: snapshotId, operation_name: 'send_email', policy });
@@ -203,6 +205,28 @@ test('an external App Run stays pending until the MCP reviewer has both invocati
   const result = await approve(['read:workspace', 'write:workspace', 'invoke:apps']);
   assert.notEqual(result.isError, true, JSON.stringify(result.content));
   assert.equal((await runState(runId)).release, 'approved');
+});
+
+test('a generic MCP release rechecks the personal employee owner inside the resolver', { skip: !canRun }, async () => {
+  const { rows: [original] } = await f.client.query('SELECT runtime_kind FROM agent_employees WHERE id = $1', [employeeId]);
+  try {
+    await f.client.query("UPDATE agent_employees SET runtime_kind = 'codex' WHERE id = $1", [employeeId]);
+    await assert.rejects(pendingRun(f.adminId), /APP_RUN_AUTHORIZATION_STALE/);
+    const ids = await pendingRun();
+    // Even a pending run requested by the owner is a human decision, not work to pick up.
+    const ctx = { org_id: f.orgId, employee_id: employeeId, employee_slug: employeeId, trust_level: 'autonomous' as const };
+    for (const call of [pollPendingWork, fetchUnread]) {
+      const result = await call({}, ctx);
+      assert.ok(!result.isError, result.content[0]!.text);
+      assert.ok(!result.content[0]!.text.includes(ids.actionId));
+    }
+    const denied = await resolver.approve(ids.actionId, f.adminId);
+    assert.deepEqual(denied, { status: 'error', code: 'NOT_FOUND', message: 'App Run approval was not found' });
+    assert.notEqual((await runState(ids.runId)).release, 'approved');
+    assert.equal(await endpointDecides(f.requesterId, ids, 'approve'), true);
+  } finally {
+    await f.client.query('UPDATE agent_employees SET runtime_kind = $2 WHERE id = $1', [employeeId, original.runtime_kind]);
+  }
 });
 
 test('App Run flags equal the endpoint decision for each viewer', { skip: !canRun, timeout: 900_000 }, async () => {

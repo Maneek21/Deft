@@ -12,6 +12,7 @@ import {
 } from '@deft/db/schema';
 import { eq, and, sql, gte } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
+import { personalWorkAllowedSql } from '../../lib/agent-personal-work.js';
 import { acceptsTriggerSql } from '../../lib/agent-trigger-authority.js';
 import { getOrgAIConfig, hasAnyAIProvider } from '../../lib/org-ai-config.js';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
@@ -410,7 +411,9 @@ export async function postAutoAcceptedExtractComment(params: {
     const [taskRow] = await db
       .select({ id: tasks.id })
       .from(tasks)
-      .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()))
+      .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition(),
+        // An automated comment has no human authorizing it.
+        personalWorkAllowedSql({ kind: 'seat', orgId, userId: employee.user_id, actor: null })))
       .limit(1);
     if (!taskRow) return;
 

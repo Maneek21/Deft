@@ -1776,7 +1776,7 @@ export class PostgresAppRunLiveAuthorization implements AppRunExecutionAuthorize
       if (actor.actor_type === 'app_public') throw new Error('APP_RUN_AUTHORIZATION_STALE');
       let employee = employees.get(actor.agent_employee_id);
       if (!employee) {
-        employee = await this.#employee(tx, input.org_id, actor.agent_employee_id);
+        employee = await this.#employee(tx, input.org_id, actor.agent_employee_id, input.authenticated_subject);
         employees.set(actor.agent_employee_id, employee);
         add(await this.#membership(tx, input.org_id, employee.user_id));
         add({
@@ -1926,13 +1926,19 @@ export class PostgresAppRunLiveAuthorization implements AppRunExecutionAuthorize
     };
   }
 
-  async #employee(tx: AppRunTransaction, orgId: string, employeeId: string) {
+  async #employee(tx: AppRunTransaction, orgId: string, employeeId: string, subject: AppRunActor) {
+    // An employee may initiate its own call. On human and delegated calls,
+    // recheck the initiator at capture and again before execution.
+    const self = subject.actor_type === 'agent_employee' && subject.agent_employee_id === employeeId;
     const [employee] = await tx.select().from(agentEmployees).where(and(
       eq(agentEmployees.org_id, orgId),
       eq(agentEmployees.id, employeeId),
       eq(agentEmployees.is_active, true),
       eq(agentEmployees.is_deleted, false),
       eq(agentEmployees.unhealthy, false),
+      self ? undefined : personalWorkAllowedSql({
+        kind: 'operator', orgId, employeeId, actor: subject.actor_type === 'human' ? subject.user_id : null,
+      }),
     )).limit(1);
     if (!employee) throw new Error('APP_RUN_AUTHORIZATION_STALE');
     return employee;

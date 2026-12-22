@@ -10,7 +10,7 @@ type Work =
   | { kind: 'action'; approver?: string; immediate?: boolean }
   | { kind: 'assignment'; orgId: string; employeeId: string; task: SQLWrapper }
   | { kind: 'operator'; orgId: string | SQLWrapper; employeeId: string | SQLWrapper; actor: string | SQLWrapper | null; review?: boolean }
-  | { kind: 'seat'; orgId: string; userId: SQLWrapper | string; actor: string }
+  | { kind: 'seat'; orgId: string; userId: SQLWrapper | string; actor: string | null }
   | { kind: 'record'; orgId: string; employeeId: string; holder: 'employee' | 'human'; holderId: string; assignedBy?: string }
   | { kind: 'attention'; orgId: string; employeeId: string; delivery: SQLWrapper }
   | { kind: 'event'; id: SQLWrapper }
@@ -69,7 +69,10 @@ function actionProof(row: SQLWrapper, owner: SQLWrapper, release?: SQL) {
       ${row}.user_id = ${owner} and exists (select from messages mention where mention.org_id = ${row}.org_id
         and mention.id = ${row}.message_id and mention.user_id = ${owner})
     when ${row}.source = 'task_assignment' and ${row}.action = 'task_assigned' then
-      ${row}.user_id = ${owner} and ${row}.channel_event_id is not null
+      ${row}.user_id = ${owner} and exists (select from agent_channel_events assigned
+        where assigned.org_id = ${row}.org_id and assigned.agent_employee_id = ${row}.agent_employee_id
+          and assigned.id = ${row}.channel_event_id and assigned.kind = 'task.assigned'
+          and assigned.source_id = ${row}.params->>'task_id' and ${currentTaskAssignmentEventSql('assigned')})
     when (${row}.source in ('native', 'runtime', 'background', 'mcp_api', 'mcp') and ${row}.action in ${nativeActions})
       or (${row}.source = 'mcp' and ${row}.action in ${mcpActions})
       or (${row}.source = 'external_decision' and ${row}.action = 'external_decision') then
@@ -90,7 +93,7 @@ export function personalWorkAllowedSql(work: Work): SQL<boolean> {
   if (work.kind === 'eventRow') {
     // The bulk reader sends approval continuations through the single-event path.
     const policy = sql.identifier(work.policyAlias);
-    return sql<boolean>`(not ${policy}.personal_program or ${directEvent(sql.identifier(work.eventAlias), sql`${policy}.owner_trimmed`)})`;
+    return sql<boolean>`(not ${policy}.personal_program or ${directEvent(sql.identifier(work.eventAlias), sql`${policy}.owner_trimmed`)} is true)`;
   }
   const owner = sql`work_owner.owner_user_id`;
   function allowed(orgId: SQLWrapper | string, employeeId: SQLWrapper | string, proof: SQL) {
@@ -160,7 +163,8 @@ export function personalWorkAllowedSql(work: Work): SQL<boolean> {
             and decided.agent_employee_id = delivery.agent_employee_id
             and decided.id = split_part(delivery.idempotency_key, ':', 2)
             and delivery.idempotency_key = 'approval.resolved:' || decided.id || ':' || decided.approval_status
-            and ${actionProof(sql`decided`, owner, sql`decided.approved_by_user_id = ${owner}`)})
+            and ${actionProof(sql`decided`, owner, sql`(decided.approval_status = 'rejected'
+              or (decided.approval_status = 'approved' and decided.approved_by_user_id = ${owner}))`)})
         else ${directEvent(sql`delivery`, owner)} end)`;
       return sql<boolean>`exists (select from agent_channel_events delivery where delivery.id = ${work.id}
         and ${allowed(sql`delivery.org_id`, sql`delivery.agent_employee_id`, proof)})`;

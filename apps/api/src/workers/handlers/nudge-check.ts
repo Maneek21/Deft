@@ -15,7 +15,7 @@ import {
 } from '@deft/db/schema';
 import { eq, and, lt, sql, gte, inArray, isNotNull } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
-import { personalEmployeeSql } from '../../lib/agent-personal-program.js';
+import { personalWorkAllowedSql } from '../../lib/agent-personal-work.js';
 import { acceptsTriggerSql } from '../../lib/agent-trigger-authority.js';
 import { emitToUser } from '../../socket.js';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
@@ -102,8 +102,7 @@ export async function postProactiveAgentComment(params: {
       .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition(),
         // A nudge may be delivered for the owner's task. Never impersonate
         // their personal program with a server-authored comment.
-        sql`not exists (select from ${agentEmployees} where ${agentEmployees.org_id} = ${orgId}
-          and ${agentEmployees.user_id} = ${agentUserId} and ${personalEmployeeSql()})`)).limit(1);
+        personalWorkAllowedSql({ kind: 'seat', orgId, userId: agentUserId, actor: null }))).limit(1);
     if (!task) return;
     const since = new Date(Date.now() - PROACTIVE_COMMENT_WINDOW_MS);
     const existing = await db

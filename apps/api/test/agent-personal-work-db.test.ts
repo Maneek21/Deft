@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
+import { postProactiveAgentComment } from '../src/workers/handlers/nudge-check.js';
+import { findTaskExtractEmployee, postAutoAcceptedExtractComment } from '../src/workers/handlers/task-extract.js';
 import { agentRoutes } from '../src/routes/agent.js';
 import { spaceRoutes } from '../src/routes/spaces.js';
 import { mayRunApprovedAction, personalWorkAllowedSql } from '../src/lib/agent-personal-work.js';
@@ -146,8 +148,9 @@ test('both pickup tools require a known action and source with owner authority',
       'create_document', 'edit_document', 'write_sheet_cells', 'comment_on_document', 'module_record_task_link',
       'module_record_task_unlink', 'module_record_create', 'module_record_update', 'module_record_archive',
       'module_record_bulk_create', 'document_send'].map(action => ['native', action]),
-    ...['plan', 'runtime', 'background', 'defty_capture', 'mcp_api', 'native_email', 'external_decision',
+    ...['plan', 'agent', 'app_run', 'runtime', 'background', 'defty_capture', 'mcp_api', 'native_email', 'external_decision',
       'blocked_classifier', 'action_compiler', 'user', 'work_intent', 'future'].map(source => [source, 'create_task']),
+    ['external_decision', 'external_decision'], ['native_email', 'email_send'],
     ['mention', 'chat_mention'], ['task_assignment', 'task_assigned'], ['heartbeat', 'heartbeat_tick'], ['trigger', 'trigger_dispatch'],
   ];
   for (const [source, action] of forbidden) await queue(id, member, source!, action!);
@@ -241,8 +244,7 @@ test('only a current assignment from the owner is personal work, including the h
     assert.ok(result.includes(assigned), result);
     assert.ok(!result.includes(other), 'a saved assignment without an owner request is not work');
   }
-  const picked = await pollPendingWork({}, ctx);
-  assert.ok(picked.content[0]!.text.includes(row), picked.content[0]!.text);
+  await pickups(id, [row], [other]);
 });
 
 test('another admin cannot approve a personal program’s own proposal or attach it to a conversation', options, async () => {
@@ -276,15 +278,16 @@ test('another admin cannot approve a personal program’s own proposal or attach
 test('approval deliveries require a real decision on the same personal request, including bulk pickup', options, async () => {
   const { id, userId } = await employee();
   const allowed: string[] = [];
-  for (const [author, actor, expected] of [
-    [owner, owner, true], [member, owner, false], [owner, admin, false], [userId, owner, true],
+  for (const [author, actor, status, expected] of [
+    [owner, owner, 'approved', true], [member, owner, 'approved', false], [owner, admin, 'approved', false],
+    [userId, owner, 'approved', true], [userId, owner, 'rejected', true], [userId, admin, 'rejected', false],
   ] as const) {
     const action = await queue(id, author, 'mcp', 'task_create');
     const event = randomUUID();
-    await ws.run(sql`UPDATE agent_actions SET approval_status = 'approved', approved_by_user_id = ${actor} WHERE id = ${action}`);
+    await ws.run(sql`UPDATE agent_actions SET approval_status = ${status}, approved_by_user_id = ${status === 'approved' ? actor : null} WHERE id = ${action}`);
     await ws.run(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id,
       actor_user_id, idempotency_key, payload) VALUES (${event}, ${ws.orgId}, ${id}, 'approval.resolved', 'approval',
-      ${action}, ${actor}, ${'approval.resolved:' + action + ':approved'}, '{}')`);
+      ${action}, ${actor}, ${'approval.resolved:' + action + ':' + status}, '{}')`);
     assert.equal((await ws.run(sql`select ${agentMayActOnEventSql(sql`${event}`)} as ok`)).rows[0]!.ok, expected);
     if (expected) allowed.push(event);
   }
@@ -301,4 +304,32 @@ test('a personal employee may continue its own record or a transfer made by its 
       holder: 'employee', holderId: id, assignedBy });
     assert.equal((await ws.run(sql`select ${predicate} as ok`)).rows[0]!.ok, !assignedBy || assignedBy === owner);
   }
+});
+
+test('an org trigger needs the owner’s source and cannot post as a personal employee', options, async () => {
+  const { id, userId } = await employee();
+  const spaceId = await ws.room('private', [owner, member, userId]);
+  const messageId = await ws.say(spaceId, owner);
+  const foreignMessage = await ws.say(spaceId, member);
+  const taskId = randomUUID();
+  await ws.run(sql`INSERT INTO tasks (id, org_id, project_id, number, title, created_by)
+    VALUES (${taskId}, ${ws.orgId}, ${project}, 14, 'Review request', ${owner})`);
+  await ws.run(sql`UPDATE agent_employees SET trigger_subscriptions = ARRAY['event:task-extract','event:task-overdue'],
+    heartbeat_overrides = ${JSON.stringify({ trigger_owners: { 'event:task-extract': owner, 'event:task-overdue': owner } })}::jsonb
+    WHERE id = ${id}`);
+  assert.equal((await findTaskExtractEmployee(ws.orgId, messageId))?.id, id);
+  assert.equal(await findTaskExtractEmployee(ws.orgId, foreignMessage), null);
+  const nudge = () => postProactiveAgentComment({ orgId: ws.orgId, taskId, agentUserId: userId, body: 'Update?' });
+  const extract = () => postAutoAcceptedExtractComment({ orgId: ws.orgId, taskId, messageId, spaceId });
+  const comments = async () => (await ws.run(sql`SELECT id FROM task_comments WHERE task_id = ${taskId} AND user_id = ${userId}`)).rows;
+  await nudge();
+  await extract();
+  assert.equal((await comments()).length, 0);
+  await ws.run(sql`UPDATE agent_employees SET runtime_kind = 'custom' WHERE id = ${id}`);
+  await nudge();
+  assert.equal((await comments()).length, 1);
+  await ws.run(sql`DELETE FROM task_comments WHERE task_id = ${taskId}`);
+  await extract();
+  assert.equal((await comments()).length, 1);
+  await ws.run(sql`DELETE FROM task_comments WHERE task_id = ${taskId}`);
 });
