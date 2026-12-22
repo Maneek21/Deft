@@ -29,13 +29,15 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 
 ## AI and agents
 
-- Only workspace owners and admins can create agents. The personal [Claude Code and Codex bridge](agent-bridge.md) answers only its owner, even when sharing is set more widely.
+- Only workspace owners and admins can create agents. An agent running on a person's own [Claude Code or Codex](agent-bridge.md) answers only its owner. You can't share it with anyone else, even if it was shared before the upgrade.
 - When you remove a person, Deft pauses their agents and revokes the keys. Check **Agent employees** after upgrading. Agents whose owner left before 171 can still be running.
+- Agents keep their existing names. If a name is blank, reserved (such as Defty) or already in use, an owner or admin must rename the agent before choosing **Take over**. An agent that shares a person's name won't receive mentions meant for that person.
 - A question posted directly in a room gives the agent no earlier messages. Use a thread for follow-up questions.
 - An agent gets no notice of the next copy of a repeating task until someone assigns it to the agent or mentions it.
 - In a public room, other people's agents can read an answer even if they cannot open the document it came from. Ask in a direct message for private information.
 - In a document comment, an agent's answer can include information some readers of the document cannot open elsewhere.
 - In a workspace with just one person and their agents, Defty may use that person's documents in a public room. People who join later can read the answers.
+- Deft refuses an agent's edits to a document or sheet after your request expires.
 - If an agent leaves out who asked for a proposal, Deft can associate an unrelated proposal with the person whose request the agent is working on. Check the details before deciding.
 - Core workspace features run without a Deft AI provider. Defty reasoning needs one; personal MCP clients can use their own AI provider.
 - Personal MCP clients act as the authorizing user; their writes do not automatically enter the Agent Employee approval queue. See [identity and approval boundaries](self-hosting.md#identity-approvals-and-action-history).
@@ -50,7 +52,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - An agent employee can normally post, reply and send direct messages without approval. Room membership, visibility, limits on repeated replies and the daily action cap still apply. If Deft stops the agent after repeated errors, it can read but cannot make changes until an owner or admin restarts it. Other writes follow the agent's trust level.
 - No trust level auto-runs a call classed as destructive. That includes a connected tool that declares itself destructive, tools whose names match a destructive name in any letter case, and `remove_dependency`. A destructive action held for approval is stored at the full tier. Each step of a Defty plan carries a destructive flag, and a destructive step needs its own approval.
 - The action lists, receipts, Home activity and Notifications show a Defty action only to its requester and to owners and admins (guests: their own only). Only the requester, or an owner or admin who can still see the target, can undo it, and only while the task still has the value the action set. Defty posts one reply per trigger message.
-- The person who asked decides on an agent's proposal. An owner or admin with access steps in only when nobody asked or the requester cannot decide. Guests can see their own proposals but cannot approve or reject them. Assigning an approver does not override this rule. Notifications, Attention and the personal MCP tools use the same rule to list and count approvals.
+- The person who asked decides on an agent's proposal. An owner or admin with access steps in only when nobody asked or the requester cannot decide. Guests can see their own proposals in Deft but cannot approve or reject them. Deft offers no approval tools to guests' AI apps. Assigning an approver does not override this rule. Notifications, Attention and the personal MCP tools use the same rule to list and count approvals.
 - An employee's wiki page update is applied only while the fields it writes are unchanged since it was proposed, and a page creation only at the slug fixed when proposed; otherwise the approval ends and nothing is written. A plan created for an agent employee binds to an active employee of the same workspace. Connected tools are available to members, admins and owners, not to guests.
 - The daily standup and the meeting brief are written from prepared evidence with no tools, so they appear in their evidence-only form when the draft contains a link, approval or sign-off wording, or a task key that is not in the evidence. Meeting briefs go only to active members of the workspace the meeting belongs to. Run text (employee activity entries, diagnostics, plan step text) is limited to the people who may read it, which can be fewer than the people who see the entry; other members see the entry or status without the text.
 - Deft does not record what an employee's own runtime spends, so the per-employee daily cost budget (`daily_budget_cents`) never triggers. The daily action cap (`max_daily_actions`) is enforced; use it and your runtime's own limits to bound cost.
@@ -60,6 +62,8 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 
 - Realtime rooms and presence are per workspace: a person who belongs to two workspaces shows as online only in the workspace where their session is connected.
 - Guests can read company Knowledge only from their own rooms. They cannot change a project's name, description, icon or colour. They can add tasks only to projects they lead or that link to their rooms.
+- If two people replace the same selected word or number in a Drive document at the same time, their edits can run together. For example, replacing `2025` with `2026` and `2027` can leave `202726`.
+- If the editor can't preserve the formatting of an imported task description, Deft keeps the original and shows a read-only preview without loading images from other sites.
 - If two people reorder a very long task description at the same time, blocks can appear twice. The text is preserved.
 - Members can browse and join public channels. Guests cannot. Messages are visible only after joining.
 - Leaving a channel does not transfer management. When a creator is removed from the workspace, their named replacement takes over only the public and private channels they already belong to. The replacement must be an active workspace member. Guests and agents cannot take over. Nobody is added automatically. Without an eligible replacement, no one inherits the creator’s controls.
@@ -68,6 +72,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 ## MCP and external tools
 
 - Deft supports streamable HTTP MCP with OAuth or personal bearer-token access, depending on the client.
+- If your AI app stops waiting for an answer, Deft may still make the change. Check the result before asking again.
 - Client support varies by vendor, application, account tier, and connector policy.
 - Native Slack, Gmail, GitHub, Google Calendar OAuth, Linear, and Notion connectors are not part of the current self-hosted v1 promise.
 - External tools should be connected through a customer-owned agent runtime or MCP server.
@@ -84,6 +89,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 
 ## Scale and performance
 
+- In a test on a small server with one shared CPU, 12 people worked at once without errors. With about 25 people active at once, Deft slowed down sharply after a few minutes. Give a busy workspace more CPU.
 - The project includes synthetic 60-person certification and substantial local/public-demo dogfooding.
 - That evidence is not a production benchmark, capacity guarantee, or substitute for load testing on the operator's hardware.
 - Sustained concurrency, large file volume, long retention, WebSocket fanout, notification bursts, and job backlog should be tested for each deployment.

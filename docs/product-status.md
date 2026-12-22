@@ -10,10 +10,11 @@ notes before upgrading, and keep a tested backup of your workspace.
 ## What changed in preview.171
 
 - Mention `@claude` or `@codex` in Deft, then ask another question in the same thread without repeating the handle. A workspace owner or admin sets up the [agent](agent-bridge.md). New agents start **Private**.
-- **Settings → Personal AI connections** helps you use Deft from your own AI app. It starts with a short list of tools. Grant `approve:actions` to decide proposals from the app.
+- **Settings → Personal AI connections** helps you use Deft from your own AI app. It starts with a short list of tools. Grant `approve:actions` to decide proposals from the app. Deft offers no approval tools to guests' AI apps.
 - The person who asked decides on a proposal. An owner or admin steps in if that person cannot decide or nobody asked. Guests can see their own proposals but cannot decide them.
 - Guests see company Knowledge only from their own rooms. They can add tasks to projects they lead or that link to one of their rooms. They cannot change project details.
 - **Settings → Appearance** offers eleven accent colours and a custom colour. Buttons and text adjust for Light and Dark.
+- If the editor can't preserve the formatting of an imported task description, Deft keeps the original and shows a read-only preview without loading images from other sites.
 - People can edit the same task description together. Simultaneous changes to the order of blocks in a very long description can still leave duplicates.
 
 See the [known limits](current-limitations.md#ai-and-agents) and [upgrade instructions](self-hosting.md#upgrading) before switching versions.
@@ -29,7 +30,7 @@ Use the files and image from the same [published release](https://github.com/Man
 | Chat, Tasks, Drive documents, Knowledge, Calendar and team administration | Available in the published preview | [Install Deft](self-hosting.md) |
 | Defty | Available when an operator configures a supported AI provider. Task proposals in chat need your approval | [AI and agent limits](current-limitations.md#ai-and-agents) |
 | Personal MCP access | Acts as you. Authentication and [client support](mcp-client-compatibility-matrix.md) vary | [Connect an AI client](getting-started.md#connect-an-ai-client) |
-| Connected agents | A personal Claude Code or Codex program answers only its owner. Other runtimes can serve a team or the workspace | [Run your own agent](agent-bridge.md) |
+| Connected agents | An agent running on a person's own Claude Code or Codex answers only its owner and cannot be shared. Other agents can serve a team or the workspace | [Run your own agent](agent-bridge.md) |
 | Standalone Modules | Available; upload a manifest in Settings → Apps | [Build your first Module](tutorials/first-module.md) |
 | Internal App packages | Experimental and disabled by default; package declarative resources with App Kit | [Build an internal App](getting-started.md#build-an-internal-app) |
 | Connected Apps and bounded scheduled actions | Included in the published preview; experimental; the runtime flags below are off unless an operator sets them | [Connected App author guide](connected-app-author-guide.md) |

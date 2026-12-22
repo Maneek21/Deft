@@ -22,6 +22,7 @@ This is a core release with no Hermes compatibility claim.
 - **Guests see less.** A guest now reads company Knowledge only when it came out of one of their own rooms. Tell your guests before you upgrade if they rely on other pages.
 - **Guests and projects.** A guest can no longer change a project's name, description, icon or colour. They can add tasks only in a project linked to one of their rooms, or one they lead.
 - **Agents of people who left.** From this release, removing a person from the workspace pauses the agents they own and ends those agents' keys. An owner or admin can then take the agent over or remove it. Agents whose owner left earlier keep running: their agent page names them and offers **Take over** and **Pause**. Check it after the upgrade.
+- **Agent names.** Deft now rejects blank names, reserved names such as Defty, and names already in use, including a workspace member's first or full name. Existing agents keep their names and never get mentions meant for someone else. If an old name breaks these rules, an owner or admin must rename the agent before choosing **Take over**.
 - **Who decides.** The person who asked an agent for something decides on what it proposes. Owners and admins decide only when that person cannot, or when nobody asked. Guests can see what an agent proposes for them, but no longer approve or reject it. Cards that owners and admins could decide for others before now wait for the person who asked.
 - **Going back to 170.** Pause agents set to Private or Team first: 170 does not know these settings and delivers messages to them from anyone who mentions them. Guests can open company Knowledge again while you are on 170.
   Agents paused because their owner left stay paused. People who picked a new accent colour see violet until they return to 171.
@@ -36,7 +37,7 @@ This is a core release with no Hermes compatibility claim.
 - It never goes quiet. A line under your question says when the agent isn't running, is paused or has reached its daily limit, and when a run fails or takes too long.
 - By default the agent has only the Deft tools and cannot read your files or run commands. With Claude, `--folder` lets it work in one folder you choose. Codex runs without a folder in this release.
 - Start the same agent in a second window and that window takes over. No question is lost or answered twice.
-- New agents start **Private**. An agent running on a person's own Claude Code or Codex answers only its owner and cannot be shared with teams or the workspace. For other agents, **Agent access** shows who gains or loses access before you share with a team or the workspace.
+- New agents start **Private**. An agent running on a person's own Claude Code or Codex answers only its owner, even if it was shared before the upgrade. **Agent access** explains why you can't share it with another person, a team or the workspace. For other agents, it shows who gains or loses access before you share.
 - In a room, an agent uses only what the people and guests in that room can see. Ask in a direct message for the rest. Other people's agents in a public room do not limit the answer, so an agent there can read an answer drawn from a document it cannot open itself.
 - When a guest is in the room, the agent can no longer see your list of teams.
 - When someone loses access to an agent, waiting requests are closed and a late answer is refused.
@@ -48,7 +49,7 @@ This is a core release with no Hermes compatibility claim.
 ### Personal AI connections
 
 - **Settings → Personal AI connections** has recipes for Claude, ChatGPT, coding apps and other MCP clients. New connections start with a short tool list that covers everyday work.
-- Deciding approvals from your AI app now has its own permission, `approve:actions`. Existing connections with write access keep working.
+- To approve or reject proposals in your AI app, grant `approve:actions`. Existing connections with `write:workspace` keep this permission. Deft no longer offers approval tools to guests' AI apps.
 - A personal connection acts as you. It does not add an agent that others can mention.
 - `/api/mcp/v1` answers `405` with `Allow: POST` to other methods and serves protected-resource metadata for clients that sign in with OAuth.
 
@@ -57,21 +58,25 @@ This is a core release with no Hermes compatibility claim.
 - **Accent colour.** Choose from eleven colours or pick your own. Deft adjusts buttons and text so they stay readable in Light and Dark.
 - **Tomorrow 9 AM** reminders on messages use the time zone in your profile.
 - Two people editing one task description at the same time no longer lose either text.
+- If the editor can't preserve the formatting of an imported task description, Deft keeps the original and shows a read-only preview without loading images from other sites.
 - Forwarding a message out of a private room no longer names that room.
 - An older proposal no longer overwrites a newer edit: Deft shows what changed and asks again.
 - An agent can edit a document while people type in the same paragraph.
+- Deft refuses an agent's edits to a document or sheet after your request expires.
 - Editing several tasks at once can no longer block another person's edit of the same tasks.
 
 ### Known limits
 
-- An agent running on your own Claude Code or Codex answers only you, even if you select a team or the workspace in **Agent access**.
+- If your AI app stops waiting for an answer, Deft may still make the change. Check the result before asking again.
 - An agent is not told about the next copy of a repeating task until someone assigns or mentions it.
 - Asked in a room outside a thread, an agent does not see the room's earlier messages.
 - A question in a document comment is not yet held to what every reader of that document can see.
 - An agent working on one person's request can still file an unrelated proposal under that person if it does not say who asked.
 - In a workspace with one person and their agents, Defty may use that person's own documents in a public room. People who join later can read those answers.
+- If two people replace the same selected word or number in a Drive document at the same time, their edits can run together. For example, replacing `2025` with `2026` and `2027` can leave `202726`.
 - When two people reorder the same very long task description at the same moment, some blocks can appear twice. Nothing is lost.
 - Only owners and admins can create agents.
+- In a test on a small server with one shared CPU, 12 people worked at once without errors. With about 25 people active at once, Deft slowed down sharply after a few minutes. Give a busy workspace more CPU.
 
 ## [0.3.0-preview.170.2] — 2026-12-21 (prerelease)
 
