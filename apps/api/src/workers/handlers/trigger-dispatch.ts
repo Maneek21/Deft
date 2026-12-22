@@ -21,7 +21,7 @@
  * a separate cron per kind. Webhook/event kinds are enqueued with a
  * payload and the handler dispatches immediately.
  */
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import { acceptsTriggerSql } from '../../lib/agent-trigger-authority.js';
 import type { JobData } from '../types.js';
@@ -167,7 +167,9 @@ async function fanOutTrigger(params: {
       agent_config: skills.agent_config,
     })
     .from(agentEmployeeSkills)
-    .innerJoin(skills, eq(skills.id, agentEmployeeSkills.skill_id))
+    .innerJoin(agentEmployees, eq(agentEmployees.id, agentEmployeeSkills.agent_employee_id))
+    .innerJoin(skills, and(eq(skills.id, agentEmployeeSkills.skill_id), eq(skills.is_deleted, false),
+      or(eq(skills.org_id, agentEmployees.org_id), and(isNull(skills.org_id), inArray(skills.source, ['bundled', 'marketplace'])))))
     .where(inArray(agentEmployeeSkills.agent_employee_id, employeeIds));
 
   const skillTriggersByEmp = new Map<string, Set<string>>();

@@ -34,13 +34,15 @@ export async function syncAgentAccountName(tx: AgentManagementTx, employee: type
 /** The settings page and personal tools change the same employee under the
  * same locks. A restart can be part of a larger settings edit. */
 export async function changeAgentState(
-  actor: Pick<ManagementActor, 'orgId' | 'userId' | 'memberAccess'>,
+  actor: Pick<ManagementActor, 'orgId' | 'userId' | 'memberAccess' | 'changes'>,
   id: string,
   state: 'paused' | 'active' | 'healthy' | undefined,
   settings?: (tx: AgentManagementTx, agent: ManagedAgent) => Promise<Partial<typeof agentEmployees.$inferInsert>>,
 ) {
   const { orgId } = actor;
-  const managed = await manageAgent({ ...actor, requiresOwner: state === 'active' || state === 'healthy' }, id, async (tx, agent) => {
+  const changes = { ...actor.changes, ...(state === 'healthy' ? { unhealthy: false }
+    : state ? { is_active: state === 'active' } : {}) };
+  const managed = await manageAgent({ ...actor, changes, requiresOwner: state === 'active' || state === 'healthy' }, id, async (tx, agent) => {
     const updates: Partial<typeof agentEmployees.$inferInsert> = (await settings?.(tx, agent)) ?? {};
     const current = and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_deleted, false));
     let releaseClaims = state === 'paused';
