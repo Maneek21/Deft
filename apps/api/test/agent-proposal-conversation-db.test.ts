@@ -38,7 +38,7 @@ before(async () => {
 after(async () => {
   if (!fx) return;
   for (const table of ['action_receipts', 'agent_actions', 'agent_channel_events', 'attention_events', 'attention_items',
-    'notifications', 'job_queue', 'task_activity', 'task_comments', 'tasks', 'projects', 'wiki_pages']) {
+    'notifications', 'job_queue', 'task_activity', 'task_comments', 'tasks', 'projects', 'wiki_ops_log', 'wiki_pages']) {
     await q(`DELETE FROM ${table} WHERE org_id = $1`, [fx.orgId]);
   }
   await q('DELETE FROM messages WHERE org_id = $1 AND parent_id IS NOT NULL', [fx.orgId]);
