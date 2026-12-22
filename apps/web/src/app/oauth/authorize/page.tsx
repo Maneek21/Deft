@@ -8,7 +8,7 @@ import { useAuth } from '@/lib/auth-context';
 import { AuthAlert, AuthCard, AuthScreen } from '@/components/auth-screen';
 import { Checkbox } from '@/components/controls/checkbox';
 import { OAUTH_REDIRECT_REFUSED, oauthRedirectTarget } from '@/lib/oauth-redirect-target';
-import { accessPreset, accessSummary, appAccess, guestAppLabel, isActionScope, narrowerChoices, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
+import { APPROVAL_ACCESS_LABEL, accessPreset, accessSummary, appAccess, guestAppLabel, includedScopeHelp, isActionScope, narrowerChoices, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
 
 type Preview = {
   issuer: string;
@@ -41,7 +41,7 @@ const SCOPE_LABELS: Record<string, string> = {
   'write:calendar': 'Create, update, and cancel native calendar events',
   'write:modules': 'Create, update and archive App records. Bulk creation needs approval in Deft.',
   'write:workspace': 'Create, edit and trash Drive documents (edits may become suggestions), manage inbox and projects, approve or reject pending agent actions (approval_approve / approval_reject), and change agent employee states.',
-  'approve:actions': 'Approve or reject pending agent actions in Deft',
+  'approve:actions': APPROVAL_ACCESS_LABEL,
   offline_access: 'Include offline_access in the permissions sent to the app. Clearing this box does not prevent renewal.',
 };
 
@@ -266,7 +266,7 @@ function OAuthAuthorizeContent() {
                     <div className="mt-2 space-y-2">
                       {groups.actions.map((scope) => (
                         <ScopeBox key={scope} title={scope} body={scopeLabel(scope)} checked={checkedScopes.includes(scope)}
-                          included={scope === 'approve:actions' && approvalsIncluded} onChange={() => toggleScope(scope)} />
+                          included={includedScopeHelp(scope, selectedScopes, guest)} onChange={() => toggleScope(scope)} />
                       ))}
                     </div>
                   ) : (
@@ -330,7 +330,7 @@ function OAuthAuthorizeContent() {
                       <Can>{guest ? scopeLabel('write:workspace') : 'Create, edit and trash Drive documents. Edits may become suggestions. Manage inbox, approvals, projects and agents within your role.'}</Can>
                     )}
                     {canApproveActions && !canWriteWorkspace && (
-                      <Can>Approve or reject pending agent actions in Deft</Can>
+                      <Can>{APPROVAL_ACCESS_LABEL}</Can>
                     )}
                     {apps.writes.map(detail => <Can key={detail}>{detail}</Can>)}
                     {!apps.canInvoke && <Cannot>Run App actions on records</Cannot>}
@@ -377,17 +377,17 @@ function OAuthAuthorizeContent() {
 
 /** One permission with its tick box: the whole row ticks it. */
 function ScopeBox({ title, body, checked, included, onChange }: {
-  title: string; body: string; checked: boolean; included?: boolean; onChange: () => void;
+  title: string; body: string; checked: boolean; included?: string; onChange: () => void;
 }) {
   return (
     <Checkbox
       checked={checked}
-      disabled={included}
+      disabled={!!included}
       onChange={onChange}
       className="min-h-11 w-full items-start! justify-start! rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-2.5 text-left opacity-100!"
       label={<span className="min-w-0 text-[12px] leading-relaxed text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
         <strong className="text-[var(--on-surface)]">{title}</strong><br />{body}
-        {included && <span className="mt-1 block font-medium text-[var(--on-surface)]">Included with workspace write. Turn off workspace write to choose approvals separately.</span>}
+        {included && <span className="mt-1 block font-medium text-[var(--on-surface)]">{included}</span>}
       </span>}
     />
   );

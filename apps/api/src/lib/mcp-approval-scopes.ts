@@ -2,7 +2,7 @@ import { inArray, or, sql, type SQL } from 'drizzle-orm';
 import { agentActions } from '@deft/db/schema';
 
 /**
- * The write scopes a personal MCP token needs, besides `write:workspace`, to
+ * In addition to the decision permission, a personal MCP token needs these scopes to
  * APPROVE a pending action of each kind over MCP. Approving runs the action,
  * so a token may approve only what it could do directly: each kind takes the
  * scopes of the tool a person would use to make that change themselves.
@@ -31,7 +31,7 @@ export const MCP_APPROVAL_WRITE_SCOPES: Readonly<Record<string, readonly string[
   link_decision_to_tasks: ['write:tasks'],
   mark_decision_implemented: ['write:tasks'],
   // A plan import creates projects (write:workspace) and their tasks.
-  workspace_plan_import: ['write:tasks'],
+  workspace_plan_import: ['write:workspace', 'write:tasks'],
 
   // Messages: as message_post and send_message.
   post_message: ['write:messages'],
@@ -61,20 +61,20 @@ export const MCP_APPROVAL_WRITE_SCOPES: Readonly<Record<string, readonly string[
   module_record_task_link: ['write:modules', 'write:tasks'],
   module_record_task_unlink: ['write:modules', 'write:tasks'],
 
-  // Workspace-level changes with no narrower direct tool: write:workspace alone,
-  // which approving already needs. Notes and reminders are as note_create.
-  create_note: [],
-  create_reminder: [],
-  create_plan: [],
-  manage_agent_employee: [],
-  manage_mcp_connection: [],
-  manage_triggers: [],
-  create_github_issue: [],
+  // Workspace write includes approval decisions. The independent approval
+  // permission does not grant the workspace write needed to run these actions.
+  create_note: ['write:workspace'],
+  create_reminder: ['write:workspace'],
+  create_plan: ['write:workspace'],
+  manage_agent_employee: ['write:workspace'],
+  manage_mcp_connection: ['write:workspace'],
+  manage_triggers: ['write:workspace'],
+  create_github_issue: ['write:workspace'],
   // Documents and sheets: as document_create, document_edit, sheet_write_cells and document_comment.
-  create_document: [],
-  edit_document: [],
-  write_sheet_cells: [],
-  comment_on_document: [],
+  create_document: ['write:workspace'],
+  edit_document: ['write:workspace'],
+  write_sheet_cells: ['write:workspace'],
+  comment_on_document: ['write:workspace'],
   // App Runs and record mirrors carry their own owner and web-session checks.
   app_run_invoke: [],
   app_record_mirror_nominate: [],
@@ -109,6 +109,8 @@ export function mcpApprovableActionNames(scopes: readonly string[]): string[] {
 export function mcpApprovableActionSql(scopes: readonly string[]): SQL {
   return or(
     inArray(agentActions.action, mcpApprovableActionNames(scopes)),
-    sql`left(${agentActions.action}, ${CONNECTOR_TOOL_PREFIX.length}) = ${CONNECTOR_TOOL_PREFIX}`,
+    scopes.includes('write:workspace')
+      ? sql`left(${agentActions.action}, ${CONNECTOR_TOOL_PREFIX.length}) = ${CONNECTOR_TOOL_PREFIX}`
+      : undefined,
   )!;
 }

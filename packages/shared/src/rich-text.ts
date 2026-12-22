@@ -63,6 +63,19 @@ const DESCRIPTION_TAGS = new Set([
 ]);
 const VOID_TAGS = new Set(['br', 'hr', 'img', 'input', 'col']);
 
+// Previews can also contain pasted HTML, including legacy elements the editor never emits.
+const HTML_ELEMENTS = new Set([
+  ...BLOCK_TAGS, ...DESCRIPTION_TAGS, ...OMIT_CONTENT_TAGS,
+  'abbr', 'area', 'audio', 'base', 'bdi', 'bdo', 'body', 'button', 'canvas', 'cite', 'data', 'datalist',
+  'dfn', 'dialog', 'embed', 'fieldset', 'head', 'hgroup', 'html', 'iframe', 'ins', 'legend', 'link', 'map',
+  'math', 'menu', 'meta', 'meter', 'object', 'optgroup', 'option', 'output', 'picture', 'progress', 'q', 'rp',
+  'rt', 'ruby', 'samp', 'search', 'select', 'selectedcontent', 'slot', 'small', 'source', 'svg', 'textarea',
+  'time', 'title', 'track', 'var', 'video', 'wbr',
+  'acronym', 'applet', 'basefont', 'bgsound', 'big', 'blink', 'center', 'dir', 'font', 'frame', 'frameset',
+  'isindex', 'keygen', 'listing', 'marquee', 'menuitem', 'multicol', 'nextid', 'nobr', 'noembed', 'noframes',
+  'param', 'plaintext', 'rb', 'rtc', 'spacer', 'tt', 'xmp',
+]);
+
 const NAMED_ENTITIES: Record<string, string> = {
   '&nbsp;': ' ',
   '&amp;': '&',
@@ -192,27 +205,41 @@ function findClosingTag(
   return value.length;
 }
 
-/** A type next to its name (Array<string>, Map<K, V>) can look like an
- * HTML tag to both a preview scanner and a Markdown parser. Editor tags are
- * lower-case. Do not turn an inline format such as word<strong> into text. */
-export function isTypeArgument(previous: string | undefined, fragment: string): boolean {
-  if (!previous || !/\w/.test(previous)) return false;
-  const name = /^<([A-Za-z][\w:]*)(?:[ ,][\w,: ]*)?>$/.exec(fragment)?.[1];
-  return !!name && !DESCRIPTION_TAGS.has(name) && !OMIT_CONTENT_TAGS.has(name.toLowerCase());
+// Each argument starts a list or follows a comma. Space-separated HTML attributes cannot match.
+const TYPE_ARGUMENT = /(?:<|, *)([A-Za-z]\w*)/y;
+
+/** Read a whole list, including nested lists such as Pair<Set<K>, V>. The
+ * HTML scanner stops at the first '>', which need not close the outer list. */
+function typeArgumentEnd(value: string, start: number, previous: string | undefined, failed?: Set<number>): number {
+  if (!previous || !/\w/.test(previous) || value[start] !== '<' || failed?.has(start)) return -1;
+  const opened: number[] = [];
+  let i = start;
+  while (i < value.length) {
+    TYPE_ARGUMENT.lastIndex = i;
+    const name = TYPE_ARGUMENT.exec(value)?.[1];
+    if (!name) break;
+    if (value[i] === '<') {
+      if (HTML_ELEMENTS.has(name.toLowerCase())) break;
+      opened.push(i);
+    }
+    i = TYPE_ARGUMENT.lastIndex;
+    if (value[i] === '<') continue;
+    while (value[i] === ' ') i++;
+    while (value[i] === '>') {
+      opened.pop();
+      i++;
+      if (!opened.length) return i;
+      while (value[i] === ' ') i++;
+    }
+    if (value[i] !== ',') break;
+  }
+  // After an unfinished list, do not scan the same suffix again at each nested opening.
+  if (failed && opened.length > 1) for (const at of opened) failed.add(at);
+  return -1;
 }
 
-function isPreviewTypeArgument(value: string, start: number, end: number): boolean {
-  // parseTag stops at the first '>'. Each nested list must follow a type
-  // name and either close (Map<K, Set<V>>) or continue (Pair<Set<K>, V>).
-  let next = end;
-  for (let i = start + 1; i < end - 1; i += 1) {
-    if (value[i] !== '<') continue;
-    if (!isTypeArgument(value[start - 1], value.slice(start, i) + '>')) return false;
-    if (value[next] === '>') next += 1;
-    else if (value[next] !== ',') return false;
-    start = i;
-  }
-  return isTypeArgument(value[start - 1], value.slice(start, end));
+export function isTypeArgument(previous: string | undefined, fragment: string): boolean {
+  return typeArgumentEnd(fragment, 0, previous) === fragment.length;
 }
 
 /**
@@ -227,6 +254,7 @@ export function htmlToText(value: string, options: HtmlToTextOptions = {}): stri
   const inlineSeparator = options.inlineSeparator ?? '';
   const output: string[] = [];
   const findTagEnd = createTagEndFinder(value);
+  const failedTypes = options.keepTypeArguments ? new Set<number>() : null;
   let mentionEnd = -1;
   let mentionSeparator = -1;
 
@@ -275,17 +303,15 @@ export function htmlToText(value: string, options: HtmlToTextOptions = {}): stri
       continue;
     }
 
-    if (options.keepTypeArguments && isPreviewTypeArgument(value, index, tag.end)) {
-      output.push(value.slice(index, tag.end));
-      index = tag.end;
-      continue;
+    const isBlockBoundary = tagName === 'br' || tagName === 'hr' || Boolean(tagName && BLOCK_TAGS.has(tagName));
+    if (failedTypes && !isBlockBoundary && !tag.closing && tagName) {
+      const end = typeArgumentEnd(value, index, value[index - 1], failedTypes);
+      if (end !== -1) {
+        output.push(value.slice(index, end));
+        index = end;
+        continue;
+      }
     }
-
-    const isBlockTag = Boolean(tagName && BLOCK_TAGS.has(tagName));
-    const isBlockBoundary =
-      tagName === 'br' ||
-      tagName === 'hr' ||
-      isBlockTag;
     appendSeparator(isBlockBoundary ? blockSeparator : inlineSeparator);
     index = tag.end;
   }

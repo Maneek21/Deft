@@ -101,3 +101,11 @@ test('code inside a blockquote is still code; CRLF fences close', () => {
   assert.deepEqual(parseBroadcast('> heads up @all'), { here: false, all: true });
   assert.deepEqual(parseBroadcast('```\r\n@here\r\n```\r\n@all'), { here: false, all: true });
 });
+
+test('inline HTML elements do not separate a broadcast handle from a word', () => {
+  for (const tag of ['STRONG', 'Section', 'iframe sandbox', 'button disabled']) {
+    assert.deepEqual(parseBroadcast(`word<${tag}>@all`), none, tag);
+    assert.deepEqual(parseBroadcast(`@here<${tag}>now`), none, tag);
+  }
+  assert.deepEqual(parseBroadcast('word<BR>@all'), { here: false, all: true });
+});

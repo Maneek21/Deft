@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { htmlToText } from '../src/rich-text.js';
+import { htmlToText, isTypeArgument } from '../src/rich-text.js';
 import { chatTextExamples, generatedChatText, longChatText, repeatedOpenings } from './helpers/chat-text-fixtures.js';
 import { frozenHtmlToText } from './helpers/frozen-rich-text.js';
 
@@ -60,4 +60,21 @@ test('previews preserve nested type arguments without treating unfinished markup
   assert.equal(preview('word<unfinished <strong>formatted</strong>'), 'wordformatted');
   assert.equal(preview('word<unfinished<em>formatted</em>'), 'wordformatted');
   assert.equal(preview('word<unfinished<number>'), 'word');
+});
+
+test('known HTML elements and boolean attributes never count as type names', () => {
+  for (const name of ['A', 'BR', 'STRONG', 'sPaN', 'section', 'aside', 'main', 'button', 'iframe', 'object',
+    'textarea', 'select', 'dialog', 'video', 'embed', 'svg', 'marquee', 'foo disabled']) {
+    assert.equal(isTypeArgument('x', `<${name}>`), false, name);
+  }
+  const sample = 'First<BR>line<Section>text</Section>end';
+  assert.equal(htmlToText(sample, { keepTypeArguments: true, blockSeparator: '\n' }), 'First\nline\ntext\nend');
+});
+
+test('preview type lists require a complete outer pair even after a comma', () => {
+  const preview = (value: string) => htmlToText(value, { keepTypeArguments: true });
+  assert.equal(preview('word<unfinished<number>, bold'), 'word, bold');
+  assert.equal(preview('word<unfinished<number>, <em>bold</em>'), 'word, bold');
+  const valid = 'Array<string>, Map<K, V>, Promise<void>, Pair<Set<K> , V>, Pair<Array<Set<K>>, Set<V>>';
+  assert.equal(preview(valid), valid);
 });

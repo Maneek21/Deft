@@ -225,6 +225,22 @@ test('the known differences list is well formed', () => {
   }
 });
 
+test('the web and API keep formatting marks and references inside bare addresses literal', () => {
+  for (const input of [
+    'http://l``>@all``', '_@all http://b/_@', 'https://docs.example/team&nbsp;@here',
+    'https://docs.example/notes`text @here`', 'https://docs.example](` @here`', '_https://docs.example>_@all',
+    "_@all'https://docs.example*_@", 'https://docs.example>_@here_', 'www.` @here`',
+  ]) {
+    assert.deepEqual(parseBroadcast(input), webBroadcast(input), input);
+  }
+});
+
+test('the web and API use the visible edges of autolinks and line breaks beside a broadcast', () => {
+  for (const input of ['<https://docs.example>@all', '@here<https://docs.example>', '@all<pre><br>next']) {
+    assert.deepEqual(parseBroadcast(input), webBroadcast(input), input);
+  }
+});
+
 for (const entry of known) {
   test(`known difference ${JSON.stringify(entry.input)}: the API reads ${show(entry.mirror)}, the web does not`, () => {
     assert.deepEqual(parseBroadcast(entry.input), entry.mirror, 'the API reader changed for a known difference');

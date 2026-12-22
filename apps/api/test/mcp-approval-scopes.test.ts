@@ -43,3 +43,15 @@ test('a token approves only what it could do directly', () => {
   const everything = mcpApprovableActionNames(WRITE_SCOPES);
   assert.deepEqual([...everything].sort(), Object.keys(MCP_APPROVAL_WRITE_SCOPES).sort());
 });
+
+test('approval permission alone cannot authorize a workspace write', () => {
+  const approvals = mcpApprovableActionNames(['approve:actions']);
+  for (const action of ['create_note', 'create_reminder', 'create_plan', 'create_document', 'edit_document',
+    'comment_on_document', 'write_sheet_cells', 'manage_agent_employee', 'manage_mcp_connection', 'manage_triggers']) {
+    assert.ok(!approvals.includes(action), action);
+    assert.ok(mcpApprovableActionNames(['write:workspace']).includes(action), action);
+  }
+  const taskReviewer = mcpApprovableActionNames(['approve:actions', 'write:tasks']);
+  assert.ok(taskReviewer.includes('create_task'));
+  assert.ok(!taskReviewer.includes('workspace_plan_import'), 'plan imports can also create projects');
+});

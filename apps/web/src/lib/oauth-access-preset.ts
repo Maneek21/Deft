@@ -7,6 +7,15 @@ export const isActionScope = (scope: string) => !scope.startsWith('read:') && sc
 const guestAppRestrictions = new Set(['read:modules', 'write:modules', 'read:apps', 'read:app-private-resources']);
 const guestRestrictions = new Set([...guestAppRestrictions, 'approve:actions']);
 
+export const APPROVAL_ACCESS_LABEL = 'Approve or reject pending agent actions in Deft. Approving an action also requires permission to make that change.';
+
+/** A permission can be included without adding it to the submitted scopes. Guests never review approvals. */
+export function includedScopeHelp(scope: string, selected: readonly string[], guest = false): string | undefined {
+  if (!guest && scope === 'approve:actions' && selected.includes('write:workspace')) {
+    return 'Included with workspace write. Turn off workspace write to choose approvals separately.';
+  }
+}
+
 export function guestAppLabel(scope: string): string | undefined {
   if (guestRestrictions.has(scope)) return 'Unavailable to guests.';
   if (scope === 'write:workspace') return 'Create, edit and trash Drive documents and manage your inbox. Edits may become suggestions.';
