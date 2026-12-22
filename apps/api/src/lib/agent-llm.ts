@@ -276,7 +276,10 @@ async function callOpenAIResponsesAgent(p: CreateAgentMessageParams): Promise<Pr
 
   if (!res.ok) {
     const t = await res.text().catch(() => '');
-    throw new AiProviderError('openai', res.status, `openai responses API error (${res.status}): ${t.slice(0, 500)}`);
+    // The machine code can follow a long message. Keep the error bounded.
+    const detail = res.status === 400 && t.length > 500 && /\bmodel_not_found\b/.test(t)
+      ? 'model_not_found' : t.slice(0, 500);
+    throw new AiProviderError('openai', res.status, `openai responses API error (${res.status}): ${detail}`);
   }
 
   const data = await res.json();

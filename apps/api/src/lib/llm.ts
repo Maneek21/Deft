@@ -1,7 +1,8 @@
 // Unified multi-model LLM router — all LLM calls in the codebase go through this.
 import { createHash } from 'node:crypto';
 import { env } from './env.js';
-import { AiProviderError, isAiKeyRefusal } from './ai-provider-error.js';
+import { AiProviderError } from './ai-provider-error.js';
+import { parseModelJsonObject } from './model-json.js';
 import { DEFAULT_DEFTY_OPENAI_MODEL } from '@deft/shared';
 import { createAgentMessage, isOpenAIReasoningModel } from './agent-llm.js';
 import { aiProviderAddress, anthropicClientAddress, environmentAiAddress, isCustomAiProviderAddress, requireAiProviderAddress } from './ai-provider-address.js';
@@ -160,10 +161,7 @@ function sortingAccess(orgId: string, apiKey: string, route: LLMConfig, orgConfi
   return { id, fallback: (sortingDeniedUntil.get(id) ?? 0) > Date.now() };
 }
 
-function rememberSortingDenial(id: string, error: unknown) {
-  if (!(error instanceof AiProviderError)) throw error;
-  const denied = error.status === 404 || (error.status === 403 && !isAiKeyRefusal('openai', error));
-  if (!denied) throw error;
+function rememberSortingDenial(id: string) {
   const now = Date.now();
   for (const [key, until] of sortingDeniedUntil) {
     if (until <= now) sortingDeniedUntil.delete(key);
@@ -231,9 +229,18 @@ export async function llm(params: {
         const access = sortingAccess(params.orgId, apiKey, config, params.orgConfig);
         if (access && !access.fallback) {
           try {
-            return await callOpenAI({ ...config, model: CHAT_SORTING_MODEL, reasoning_effort: 'none' }, apiKey, params, true);
+            return await callOpenAI({ ...config, model: CHAT_SORTING_MODEL, reasoning_effort: 'none' },
+              apiKey, { ...params, maxTokens: 2048 }, true);
           } catch (error) {
-            rememberSortingDenial(access.id, error);
+            if (!(error instanceof AiProviderError)) throw error;
+            const denied = error.status === 403 || error.status === 404 ||
+              (error.status === 400 && /\bmodel_not_found\b/.test(error.message));
+            if (!denied) throw error;
+            // A shared permission or key failure must not disable the sorting model.
+            const fallback = await callOpenAI(config, apiKey, params);
+            parseModelJsonObject(fallback.text);
+            rememberSortingDenial(access.id);
+            return fallback;
           }
         }
       }

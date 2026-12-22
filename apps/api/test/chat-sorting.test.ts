@@ -21,9 +21,13 @@ function setup(t: TestContext, replies: (number | string)[] = [], cfg: OrgAIConf
     if (reply === 'timeout') throw new DOMException('Timeout', 'TimeoutError');
     if (typeof reply === 'number') return new Response('model not found', { status: reply });
     if (reply === 'key') return new Response('invalid key', { status: 403 });
+    if (reply === 'permission') return new Response('Missing scopes: api.responses.write', { status: 403 });
+    if (reply === 'verification') return new Response('Your organization must be verified to use the model', { status: 403 });
+    if (reply === 'missing') return Response.json({ error: { code: 'model_not_found' } }, { status: 400 });
+    if (reply === 'long') return Response.json({ error: { message: 'x'.repeat(600), code: 'model_not_found' } }, { status: 400 });
     return Response.json({
       status: reply === 'cut' ? 'incomplete' : 'completed',
-      output: [{ type: 'message', content: [{ type: 'output_text', text: '{"confidence":0.91}' }] }],
+      output: [{ type: 'message', content: [{ type: 'output_text', text: reply === 'invalid' ? 'oops' : '{"confidence":0.91}' }] }],
     });
   });
   return calls;
@@ -38,7 +42,7 @@ test('only sorting opts in to the small Responses request', async t => {
   assert.deepEqual(body, {
     model: sorting, instructions: body.instructions, store: false,
     input: [{ role: 'user', content: '<workspace_context>\nMessage to classify:\nIs the draft ready?\n</workspace_context>' }],
-    reasoning: { effort: 'none' }, max_output_tokens: 512,
+    reasoning: { effort: 'none' }, max_output_tokens: 2048,
   });
   await llm({ task: 'classify', orgConfig: config, orgId: 'default', messages: body.input, maxTokens: 512 });
   assert.deepEqual(calls[1]!.body, {
@@ -68,7 +72,7 @@ test('an OpenRouter workspace still uses its usual chat completions route', asyn
   assert.equal(calls[0]!.body.max_tokens, 512);
 });
 
-for (const status of [403, 404]) {
+for (const status of [403, 404, 'verification', 'missing', 'long']) {
   test('model denial ' + status + ' is isolated by workspace and key and expires after an hour', async t => {
     let now = Date.now();
     t.mock.method(Date, 'now', () => now);
@@ -90,12 +94,23 @@ for (const status of [403, 404]) {
   });
 }
 
-for (const error of [429, 503, 401, 'key', 'timeout', 'cut']) {
+for (const error of [400, 429, 503, 401, 'timeout', 'cut', 'invalid']) {
   test('local rules and no remembered denial for ' + error, async t => {
     const calls = setup(t, [error]);
     assert.deepEqual(await classifyMessage(content, 'retry'), classifyMessageLocally(content));
     assert.equal((await classifyMessage(content, 'retry')).confidence, 0.91);
     assert.deepEqual(calls.map(c => c.body.model), [sorting, sorting]);
+  });
+}
+
+for (const error of ['permission', 'key', 403, 404, 503, 'timeout', 'cut', 'invalid']) {
+  test('failed fallback is not remembered for ' + error, async t => {
+    const org = 'both-fail-' + error;
+    const calls = setup(t, [error === 'permission' || error === 'key' ? error : 404, error]);
+    assert.deepEqual(await classifyMessage(content, org), classifyMessageLocally(content));
+    assert.equal((await classifyMessage(content, org)).confidence, 0.91);
+    assert.deepEqual(calls.map(c => c.body.model), [sorting, main, sorting]);
+    assert.deepEqual(calls[1]!.body.input, calls[0]!.body.input);
   });
 }
 
@@ -105,11 +120,14 @@ test('masked settings follow the environment route and model denial, separate fr
   Object.assign(env, { OPENAI_API_KEY: 'fake', ANTHROPIC_API_KEY: '' });
   const row: OrgAIConfigRuntime = {};
   t.mock.method(db, 'select', () => ({ from: () => ({ where: () => ({ limit: async () => [{ ai_config: row }] }) }) }));
-  const calls = setup(t, [404, 503], row);
+  const calls = setup(t, [404, 503, 'verification'], row);
   const info = async (id: string) => (await getOrgAIConfigMasked(id)).chat_sorting;
   assert.deepEqual(await info('env'), { model: sorting, fallback: false });
   assert.deepEqual(await classifyMessage(content, 'env'), classifyMessageLocally(content));
   assert.deepEqual(calls.map(c => c.body.model), [sorting, main]);
+  assert.deepEqual(await info('env'), { model: sorting, fallback: false });
+  assert.equal((await classifyMessage(content, 'env')).confidence, 0.91);
+  assert.deepEqual(calls.map(c => c.body.model), [sorting, main, sorting, main]);
   assert.deepEqual(await info('env'), { model: main, fallback: true });
   assert.deepEqual((await getOrgAIConfigMasked('env')).refused_keys, []);
   assert.deepEqual(await info('another'), { model: sorting, fallback: false });

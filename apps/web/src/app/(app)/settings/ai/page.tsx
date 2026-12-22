@@ -612,7 +612,7 @@ function ModelRouteCard({
           {task === 'classify' && cfg.chat_sorting && (
             <p className="text-xs mt-1 leading-snug break-words" style={{ color: cfg.chat_sorting.fallback ? 'var(--status-review-fg)' : 'var(--muted)' }}>
               Chat messages are sorted by {cfg.chat_sorting.model}.
-              {cfg.chat_sorting.fallback && ' This key cannot use the usual sorting model. Deft will try again within an hour.'}
+              {cfg.chat_sorting.fallback && ' The OpenAI key in use cannot use the usual sorting model. Deft will try it again within an hour.'}
             </p>
           )}
           {task === 'reason' && cfg.reason_provider && !cfg.reason_provider.ready && cfg.reason_provider.reason ? (

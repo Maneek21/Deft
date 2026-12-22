@@ -106,7 +106,7 @@ test('AI settings show the chat sorting model and explain a temporary substituti
       await tab.getByRole('tab', { name: 'Model routing' }).click();
       const text = await tab.locator('body').innerText();
       assert.ok(text.includes(`Chat messages are sorted by ${model}.`));
-      assert.equal(text.includes('This key cannot use the usual sorting model.'), fallback);
+      assert.equal(text.includes('The OpenAI key in use cannot use the usual sorting model. Deft will try it again within an hour.'), fallback);
       assert.ok(!text.includes('Key refused'));
     });
   }
