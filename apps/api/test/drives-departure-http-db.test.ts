@@ -884,8 +884,8 @@ test('linking a chat takes the linker’s room-access lock first, so it never de
 async function cloneEmployee(userId: string): Promise<string> {
   const id = randomUUID();
   await fx!.client.query(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, trust_level, is_active, is_byoa, runtime_kind, created_by)
-    VALUES ($1, $2, $3, 'Clone', $4, 'custom', 'Test.', 'conservative', true, true, 'custom_mcp', $5)`,
-  [id, fx!.orgId, userId, `clone-${id.slice(0, 8)}`, fx!.people.owner]);
+    VALUES ($1, $2, $3, $4, $5, 'custom', 'Test.', 'conservative', true, true, 'custom_mcp', $6)`,
+  [id, fx!.orgId, userId, `Clone ${id.slice(0, 8)}`, `clone-${id.slice(0, 8)}`, fx!.people.owner]);
   return id;
 }
 
