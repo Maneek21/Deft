@@ -69,16 +69,6 @@ interface PersonalProgram {
   worker_id: string;
   since: string | null;
   running: boolean;
-  paused: boolean;
-  unavailable: boolean;
-}
-
-function programStateColumns() {
-  return {
-    paused: sql<boolean>`${agentChannelConnections.paused_at} IS NOT NULL OR ${agentChannelConnections.status} = 'paused'`,
-    unavailable: sql<boolean>`${agentChannelConnections.status} IN ('disconnected','incompatible')
-      OR coalesce(${agentChannelConnections.metadata}->>'program_state', 'ready') IN ('signed_out','not_installed')`,
-  };
 }
 
 /** Whether `agent_channel_connections.metadata` is of a person's own program. */
@@ -122,7 +112,6 @@ export async function warnAboutOlderBridge(tx: Pick<typeof db, 'select' | 'updat
 export async function personalProgramOf(agent: AgentKey, reader: Pick<typeof db, 'select'> = db): Promise<PersonalProgram | null> {
   const [connection] = await reader
     .select({
-      ...programStateColumns(),
       running: sql<boolean>`${agentChannelConnections.status} <> 'disconnected'
         AND ${agentChannelConnections.last_seen_at} > clock_timestamp() - (${STILL_RUNNING_MS} * interval '1 millisecond')`,
       metadata: agentChannelConnections.metadata,
@@ -139,8 +128,6 @@ export async function personalProgramOf(agent: AgentKey, reader: Pick<typeof db,
     worker_id: metadata.worker_id,
     since: typeof metadata.connected_at === 'string' ? metadata.connected_at : null,
     running: connection?.running === true,
-    paused: connection?.paused === true,
-    unavailable: connection?.unavailable === true,
   };
 }
 
@@ -248,7 +235,6 @@ export async function checkProgramQueue(
     ? sql`('pending', 'delivered')`
     : sql`('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')`;
   const [row] = await db.select({
-    ...programStateColumns(),
     metadata: agentChannelConnections.metadata,
     heartbeat: sql<boolean>`${agentChannelConnections.status} IS DISTINCT FROM 'connected'
       OR ${agentChannelConnections.last_seen_at} IS NULL

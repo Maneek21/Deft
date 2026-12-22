@@ -21,8 +21,10 @@ import pg from 'pg';
 import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelConnections, agentChannelEvents } from '@deft/db/schema';
 import { db } from '../src/lib/db.js';
+import { tellAgentAdmins } from '../src/lib/agent-daily-limit.js';
 import { _setPausedStartForTest } from '../src/lib/paused-start.js';
 import {
+  AGENT_CHANNEL_AUTONOMOUS_REQUIRED_RUNTIME_CAPABILITIES, AGENT_CHANNEL_CAPABILITIES,
   AGENT_CHANNEL_PROTOCOL_VERSION, AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, issueAgentChannelToken, publishAgentChannelEvent,
 } from '../src/lib/agent-channel.js';
 import { PERSONAL_PROGRAM_CAPABILITY, programPolls, resetPersonalProgram } from '../src/lib/agent-personal-program.js';
@@ -108,7 +110,8 @@ function program(workerId: string, options: { personal?: boolean } = {}) {
   };
   return {
     eventsPath: `/channel/events?${query()}`,
-    connect: (version = 'one-window-test') => call(`/connect?${query({ adapter_version: version })}`),
+    connect: (adapter: string | Record<string, string> = 'one-window-test') =>
+      call(`/connect?${query(typeof adapter === 'string' ? { adapter_version: adapter } : adapter)}`),
     look: (extra?: Record<string, string>, signal?: AbortSignal) => call(`/events?${query({ limit: '1', ...extra })}`, undefined, signal),
     start: (event: Record<string, any>) => call('/ack', {
       event_id: event.id, claim_token: event.claim_token, state: 'received', runtime_request_key: `req:${event.id}:${workerId}`,
@@ -132,6 +135,55 @@ const leaseLeft = async (eventId: string) => {
 };
 const heardSecondsAgo = (seconds: number) => db.update(agentChannelConnections)
   .set({ last_seen_at: sql`clock_timestamp() - (${seconds} * interval '1 second')` }).where(eq(agentChannelConnections.org_id, orgId));
+
+async function markOffline() {
+  await heardSecondsAgo(181);
+  await tellAgentAdmins(orgId, employeeId, 'offline');
+  assert.equal((await connection()).status, 'disconnected');
+}
+
+const hermesQuery = { adapter_version: '0.2.1', capabilities: AGENT_CHANNEL_AUTONOMOUS_REQUIRED_RUNTIME_CAPABILITIES.join(',') };
+for (const state of ['disconnected', 'incompatible', 'Hermes disconnected']) {
+  for (const waiting of [true, false]) {
+    test(`a poll revives the ${state} connection ${waiting ? 'with' : 'without'} a waiting question`, async () => {
+      const hermes = state === 'Hermes disconnected';
+      const window = program('sleeping', { personal: !hermes });
+      const extra = hermes ? hermesQuery : undefined;
+      if (hermes) await db.execute(sql`UPDATE agent_employees SET runtime_kind = 'hermes' WHERE id = ${employeeId}`);
+      try {
+        assert.equal((await window.connect(extra)).status, 200);
+        const id = waiting ? await ask('while asleep') : undefined;
+        if (state === 'incompatible') {
+          await db.update(agentChannelConnections).set({ status: state }).where(eq(agentChannelConnections.org_id, orgId));
+        } else await markOffline();
+        const start = performance.now();
+        const poll = await window.look(extra);
+        assert.equal(poll.status, 200);
+        if (!waiting) assert.ok(performance.now() - start < 2000, 'the due heartbeat must not wait five seconds');
+        assert.deepEqual(poll.body.events.map((event: { id: string }) => event.id), waiting ? [id] : []);
+        assert.equal((await connection()).status, 'connected');
+        if (!waiting) {
+          const next = await ask('after waking');
+          assert.equal((await window.look(extra)).body.events[0]?.id, next);
+        }
+      } finally {
+        if (hermes) await db.execute(sql`UPDATE agent_employees SET runtime_kind = 'claude_code' WHERE id = ${employeeId}`);
+      }
+    });
+  }
+}
+
+test('a mid-hold disconnect ends the wait and the current poll restores presence', async () => {
+  const window = program('sleeping');
+  await window.connect();
+  const poll = window.look();
+  await waitForPolls(1);
+  await markOffline();
+  const start = performance.now();
+  assert.deepEqual((await poll).body.events, []);
+  assert.ok(performance.now() - start < 2000);
+  assert.equal((await connection()).status, 'connected');
+});
 
 test('the program and Deft use the same word for it', () => {
   assert.equal(DECLARED, PERSONAL_PROGRAM_CAPABILITY);
@@ -190,13 +242,11 @@ for (const [change, status, code] of [
   ['changed bearer hash', 401, 'UNAUTHORIZED'],
   ['takeover', 409, 'AGENT_STARTED_ELSEWHERE'],
   ['access reset', 409, 'AGENT_ACCESS_CHANGED'],
-  ['paused connection', 403, 'AGENT_PAUSED'],
   ['paused install', 503, 'PAUSED'],
   ['paused employee', 403, 'AGENT_PAUSED'],
   ['removed employee', 401, 'AGENT_REMOVED'],
   ['lost owner membership', 200, undefined],
   ['unhealthy employee', 403, 'AGENT_UNHEALTHY'],
-  ['signed out', 200, undefined],
   ['lost room access', 200, undefined],
 ] as const) {
   test(`a held poll rechecks authority after ${change}`, async () => {
@@ -218,15 +268,11 @@ for (const [change, status, code] of [
           break;
         case 'takeover': await program('other').connect(); break;
         case 'access reset': await db.transaction(tx => resetPersonalProgram(tx, { org_id: orgId, employee_id: employeeId })); break;
-        case 'paused connection':
-          await db.execute(sql`UPDATE agent_channel_connections SET paused_at = now() WHERE agent_employee_id = ${employeeId}`);
-          break;
         case 'paused employee': await db.execute(sql`UPDATE agent_employees SET is_active = false WHERE id = ${employeeId}`); break;
         case 'removed employee': await db.execute(sql`UPDATE agent_employees SET is_deleted = true WHERE id = ${employeeId}`); break;
         case 'lost owner membership': await db.execute(sql`UPDATE org_members SET is_active = false WHERE org_id = ${orgId} AND user_id = ${owner}`); break;
         case 'paused install': _setPausedStartForTest(true); break;
         case 'unhealthy employee': await db.execute(sql`UPDATE agent_employees SET unhealthy = true WHERE id = ${employeeId}`); break;
-        case 'signed out': await window.state('signed_out'); break;
         case 'lost room access':
           await db.execute(sql`UPDATE spaces SET type = 'private' WHERE id = ${room}`);
           await db.execute(sql`DELETE FROM space_members WHERE space_id = ${room} AND user_id = ${agent}`);
@@ -341,12 +387,11 @@ test('the heartbeat does not wait for another long poll when it comes due mid-ho
 });
 
 test('Hermes polls return the same idle answer without writing until the heartbeat is due', async (t) => {
-  const { AGENT_CHANNEL_AUTONOMOUS_REQUIRED_RUNTIME_CAPABILITIES, AGENT_CHANNEL_CAPABILITIES } = await import('../src/lib/agent-channel.js');
   const window = program('hermes', { personal: false });
-  const extra = { adapter_version: '0.2.1', capabilities: AGENT_CHANNEL_AUTONOMOUS_REQUIRED_RUNTIME_CAPABILITIES.join(',') };
+  const extra = hermesQuery;
   await db.execute(sql`UPDATE agent_employees SET runtime_kind = 'hermes' WHERE id = ${employeeId}`);
   try {
-    await window.connect(extra.adapter_version);
+    await window.connect(extra);
     const query = t.mock.method(pg.Client.prototype, 'query');
     const start = performance.now();
     const idle = await window.look(extra);

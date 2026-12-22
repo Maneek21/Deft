@@ -765,15 +765,13 @@ async function readChannelEvents(c: Context, heldFor?: AgentChannelPrincipal): P
     events: [],
     ...(older ? { older_program_running: true } : {}),
   });
-  const paused = () => errorResponse(c, 403, 'AGENT_PAUSED', 'This agent is paused in Deft.');
   const hermes = !onlyKind && principal.runtime_kind === 'hermes';
   if ((personal || legacy || hermes) && principal.channel_token_id) {
     const queue = await checkProgramQueue(principal, workerId, personal, compatibility.adapterMode);
     if (!queue) return errorResponse(c, 401, 'UNAUTHORIZED', 'This key is no longer active.');
     const current = isPersonalProgram(queue.metadata) ? queue.metadata?.worker_id : undefined;
     if (personal && current !== workerId) return programChanged(c, current);
-    if (personal && queue.paused) return paused();
-    if (personal && (closed() || queue.unavailable)) return empty();
+    if (personal && closed()) return empty();
     if (legacy && current && queue.running) {
       if (queue.metadata?.older_program_running !== true) await warnAboutOlderBridge(db, principal);
       return errorResponse(c, 409, 'AGENT_STARTED_ELSEWHERE', 'Close this older program. A new one is running.');
@@ -784,7 +782,7 @@ async function readChannelEvents(c: Context, heldFor?: AgentChannelPrincipal): P
       if (!heldFor && !queue.heartbeat && personal && principal.runtime_kind !== 'hermes' && compatibility.adapterMode === 'supervised_runtime') {
         const waited = await programPolls.wait(principal, signal, async () => {
           const hint = await checkProgramQueue(principal, workerId, true);
-          return !hint || hint.available || hint.heartbeat || hint.paused || hint.unavailable
+          return !hint || hint.available || hint.heartbeat
             || hint.metadata?.worker_id !== workerId || !isPersonalProgram(hint.metadata);
         });
         if (closed()) return empty();
@@ -810,8 +808,6 @@ async function readChannelEvents(c: Context, heldFor?: AgentChannelPrincipal): P
       if (latest?.worker_id !== workerId) {
         return programChanged(c, latest?.worker_id);
       }
-      if (latest.paused) return paused();
-      if (latest.unavailable) return empty();
       waiting = await earlierProgramIsAnswering(tx, principal, workerId);
     }
     checkOpen();
