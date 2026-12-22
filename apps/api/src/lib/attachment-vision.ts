@@ -3,6 +3,7 @@ import {
   type ResolvedReasonProvider,
 } from './org-ai-config.js';
 import { requireAiProviderAddress } from './ai-provider-address.js';
+import { isOpenAIReasoningModel } from './agent-llm.js';
 import { assertNotPaused } from './paused-start.js';
 import { anthropicCallFields, openRouterModelForCall } from './anthropic-model.js';
 
@@ -64,6 +65,7 @@ export async function answerImageAttachmentQuestion(params: {
   const anthropicFields = provider.provider === 'anthropic' ? anthropicCallFields(provider.model) : null;
   const model = anthropicFields?.model
     ?? (provider.provider === 'openrouter' ? openRouterModelForCall(provider.model) : provider.model);
+  const isResponsesModel = provider.provider === 'openai' && isOpenAIReasoningModel(provider.model);
 
   if (provider.provider === 'anthropic') {
     response = await fetchImpl('https://api.anthropic.com/v1/messages', {
@@ -101,7 +103,6 @@ export async function answerImageAttachmentQuestion(params: {
   } else {
     if (!providerBaseUrl) throw new Error('vision_provider_unavailable');
     const baseUrl = providerBaseUrl.replace(/\/$/, '');
-    const isResponsesModel = provider.provider === 'openai' && /^(gpt-5|o1|o3|o4)/i.test(provider.model);
     response = await fetchImpl(`${baseUrl}/${isResponsesModel ? 'responses' : 'chat/completions'}`, {
       method: 'POST',
       headers: {
@@ -114,7 +115,7 @@ export async function answerImageAttachmentQuestion(params: {
           { type: 'input_text', text: prompt },
           { type: 'input_image', image_url: dataUrl },
         ] }],
-        max_output_tokens: 1_024,
+        max_output_tokens: 16_384,
         store: false,
       } : {
         model,
@@ -133,13 +134,14 @@ export async function answerImageAttachmentQuestion(params: {
     throw new Error(`vision_provider_error:${response.status}:${detail.slice(0, 200)}`);
   }
   const data = await response.json() as any;
+  if (isResponsesModel && data?.status !== 'completed') throw new Error('vision_provider_incomplete_response');
   const answer = provider.provider === 'anthropic'
     ? (Array.isArray(data?.content) ? data.content : [])
       .map((item: any) => item?.type === 'text' ? item.text : '')
       .join('')
     : provider.provider === 'ollama'
       ? data?.message?.content
-      : /^(gpt-5|o1|o3|o4)/i.test(provider.model) && provider.provider === 'openai'
+      : isResponsesModel
         ? extractOpenAIResponsesText(data)
         : data?.choices?.[0]?.message?.content;
   if (typeof answer !== 'string' || !answer.trim()) throw new Error('vision_provider_empty_response');
