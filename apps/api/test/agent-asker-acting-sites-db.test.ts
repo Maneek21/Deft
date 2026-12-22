@@ -35,9 +35,10 @@ let ws: Awaited<ReturnType<typeof createAgentAccessWorkspace>>;
 let owner = '', maya = '', sam = '';
 
 type Agent = Awaited<ReturnType<typeof newAgent>>;
+let agentNumber = 0;
 /** Maya's Private agent, open to Sam, with a live key for its channel and its tools. */
 async function newAgent(access: unknown = { preset: 'private', allowed_user_ids: [sam] }) {
-  const agent = await ws.agent('Robin', maya, access);
+  const agent = await ws.agent(`Robin ${++agentNumber}`, maya, access);
   const bearer = `deft_ch_asker-${randomUUID()}`;
   await db.execute(sql`INSERT INTO agent_channel_tokens (id, org_id, agent_employee_id, name, token_hash, token_prefix, created_by)
     VALUES (${randomUUID()}, ${ws.orgId}, ${agent.id}, 'key', ${await bcrypt.hash(bearer, 4)}, ${bearer.slice(0, 18)}, ${maya})`);

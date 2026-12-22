@@ -8,7 +8,7 @@
  * Run:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/agent-stopped-work-db.test.ts
  */
-import { after, before, test } from 'node:test';
+import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
@@ -79,12 +79,12 @@ const actionState = async (id: string) => (await one<{ approval_status: string }
 const linesFor = async (userId: string) => (await rowsOf<{ title: string; link: string | null }>(
   sql`SELECT title, link FROM notifications WHERE user_id = ${userId} AND metadata->>'subtype' = 'agent_request_stopped' ORDER BY created_at`));
 
-before(async () => {
+beforeEach(async () => {
   ws = await createAgentAccessWorkspace('Stopped work');
   owner = await ws.person('Olive', 'owner');
   maya = await ws.person('Maya', 'admin');
 });
-after(async () => { await ws.drop(); });
+afterEach(async () => { await ws.drop(); });
 
 type Way = { access: (sam: string, team: string) => unknown; room?: 'public'; lose: (sam: string, team: string, agent: Agent, room: string) => Promise<unknown>; restore?: (sam: string, team: string, agent: Agent, room: string) => Promise<unknown>; told: boolean };
 const settings = (agent: Agent, body: Record<string, unknown>) => ok(as(owner, 'PUT', `/api/agent-employees/${agent.id}/access-preset`, body));
@@ -277,9 +277,9 @@ test('a proposal closes with the chat message it hangs on, and the sweep closes 
 });
 
 /** Robin, open to Sam, with a live key for its channel and its tools, running what Sam asked. */
-async function runningForSam() {
+async function runningForSam(round = 0) {
   const sam = await ws.person('Sam');
-  const agent = await ws.agent('Robin', maya, { preset: 'private', allowed_user_ids: [sam] });
+  const agent = await ws.agent(`Robin ${round}`, maya, { preset: 'private', allowed_user_ids: [sam] });
   const bearer = `deft_ch_stopped-${randomUUID()}`;
   await db.execute(sql`INSERT INTO agent_channel_tokens (id, org_id, agent_employee_id, name, token_hash, token_prefix, created_by)
     VALUES (${randomUUID()}, ${ws.orgId}, ${agent.id}, 'key', ${await bcrypt.hash(bearer, 4)}, ${bearer.slice(0, 18)}, ${maya})`);
@@ -323,7 +323,7 @@ test('a run that was stopped can neither answer nor post an ordinary message', a
 test('an answer and the loss of access at the same moment: one of them wins, whole', async () => {
   const seen = { answered: 0, stopped: 0 };
   for (let round = 0; round < 6; round += 1) {
-    const run = await runningForSam();
+    const run = await runningForSam(round);
     const [replied, ended] = await Promise.all([run.reply(), run.end()]);
     assert.equal(ended.status, 200, JSON.stringify(ended.body));
     assert.ok(replied < 500, `the reply answered ${replied}`);
@@ -337,7 +337,7 @@ test('an answer and the loss of access at the same moment: one of them wins, who
 
 test('a run settling, or two people changing access, at the same moment never deadlocks', async () => {
   for (let round = 0; round < 6; round += 1) {
-    const run = await runningForSam();
+    const run = await runningForSam(round);
     const [settled, ...ended] = await Promise.all([run.settle(), run.end(), run.end()]);
     assert.ok(settled < 500, `settling answered ${settled}`);
     for (const { status, body } of ended) assert.equal(status, 200, JSON.stringify(body));
