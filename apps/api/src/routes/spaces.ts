@@ -5,7 +5,6 @@ import { z } from 'zod';
 import { postgresTextSchema } from '../lib/input-text.js';
 import { eq, and, asc, desc, sql, inArray, isNull } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { roomReadMarker } from '../lib/room-read-marker.js';
 import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } from '@deft/db/schema';
 import { emitSpaceMemberAdded, evictActiveHuddleParticipants, getIO } from '../socket.js';
 import { canReadSpace, canSelfJoinPublicSpaces, requireSpaceMembership } from '../lib/space-membership.js';
@@ -326,39 +325,25 @@ spaceRoutes.get('/unread', async (c) => {
   try {
     const user = c.get('user');
 
-    const userSpaces = await db.select({
+    const counts = await db.select({
       space_id: spaceMembers.space_id,
-      last_read_at: spaceMembers.last_read_at,
+      unread: sql<number>`count(*)::int`,
     })
       .from(spaceMembers)
       .innerJoin(spaces, eq(spaceMembers.space_id, spaces.id))
+      .innerJoin(messages, eq(messages.space_id, spaces.id))
       .where(and(
         eq(spaceMembers.user_id, user.id),
         eq(spaces.org_id, user.org_id),
         eq(spaces.is_archived, false),
-      ));
-
-    const counts: { space_id: string; unread: number }[] = [];
-
-    for (const s of userSpaces) {
-      const [result] = await db.select({
-        count: sql<number>`count(*)::int`,
-      })
-        .from(messages)
-        .where(and(
-          eq(messages.space_id, s.space_id),
-          sql`${messages.created_at} > ${roomReadMarker(user.id)}`,
-          eq(messages.is_deleted, false),
-          isConversationMessageSql(messages.metadata),
-          sql`${messages.user_id} != ${user.id}`,
-          sql`${messages.parent_id} IS NULL`,
-        ));
-
-      const count = result?.count || 0;
-      if (count > 0) {
-        counts.push({ space_id: s.space_id, unread: count });
-      }
-    }
+        // Compare the joined marker in PostgreSQL to preserve microseconds.
+        sql`${messages.created_at} > COALESCE(${spaceMembers.last_read_at}, 'epoch'::timestamp)`,
+        eq(messages.is_deleted, false),
+        isConversationMessageSql(messages.metadata),
+        sql`${messages.user_id} != ${user.id}`,
+        isNull(messages.parent_id),
+      ))
+      .groupBy(spaceMembers.space_id);
 
     return c.json(counts);
   } catch (err) {
