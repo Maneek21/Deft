@@ -156,7 +156,9 @@ async function seed() {
     await task(gone, { assignee: member, due: day(0) });
   }
   const tasks = [
-    await task(linked, { assignee: member, due: day(0), priority: 'p1' }),
+    // Distinct priority here: two independent plans need not return ties in the same order.
+    // Exact ties are compared separately below, including My Work and attention.
+    await task(linked, { assignee: member, due: day(0), priority: 'p3' }),
     await task(linked, { assignee: member, due: day(0), priority: 'p1' }),
     await task(linked, { assignee: member, due: day(2) }),
     await task(linked, { assignee: member, due: day(-3), priority: 'p0' }),
@@ -384,15 +386,14 @@ type Answer = { text: string; statements: number; texts: string[] };
 /**
  * The chats' and projects' statements counted for themselves, so that statements left out elsewhere can hide none
  * among them: before, one per chat, one more per unread one and three per project; now three at most. Everything
- * else is sent as often as before, but for the four lists where the person has no task of their own.
+ * else is sent as often as before, but for the four lists now drawn from My Work.
  */
-function assertLoops(was: Answer, is: Answer, userId: string, size: { all: number; unread: number }, line: string) {
+function assertLoops(was: Answer, is: Answer, size: { all: number; unread: number }, line: string) {
   const loops = (side: Answer) => side.texts.filter((text) => LOOP_STATEMENT.test(text)).length;
   const body = JSON.parse(was.text);
-  const own = body.my_work.some((task: { assignee_id: string }) => task.assignee_id === userId);
   assert.equal(loops(was), size.all + size.unread + 3 * body.projects.length, `the loops' statements before: ${line}`);
   assert.ok(loops(is) <= 3, `${loops(is)} statements for chats and projects: ${line}`);
-  assert.equal(is.statements - loops(is), was.statements - loops(was) - (own ? 0 : 4), `the other statements: ${line}`);
+  assert.equal(is.statements - loops(is), was.statements - loops(was) - 4, `the other statements: ${line}`);
 }
 
 /** Fails at the first byte two answers differ in, showing what surrounds it: whole answers are cut short in a log. */
@@ -443,7 +444,7 @@ test('Home answers the same bytes as before, with at most three statements for i
       assert.ok(is.statements - rest <= 3, line);
       assert.ok(is.statements <= was.statements, line);
       assert.ok(is.rows <= was.rows, line);
-      assertLoops(was, is, id, { all, unread }, line);
+      assertLoops(was, is, { all, unread }, line);
       await atThePool(t, `${who}${zone}`, id, zone, 'none');
       if (who === 'outsider') assert.equal(measured.at(-1)!.after.peak, 1, `nothing to read, one connection: ${line}`);
     }
@@ -516,7 +517,7 @@ test('the same bytes, at most three statements, with more than two hundred unrea
   assert.ok(rest > 0, `the counter missed statements: ${line}`);
   assert.ok(is.statements - rest <= 3, line);
   assert.ok(is.rows <= was.rows, line);
-  assertLoops(was, is, person, { all, unread }, line);
+  assertLoops(was, is, { all, unread }, line);
   await atThePool(t, 'many chats', person, '', 'none');
 });
 
@@ -638,11 +639,47 @@ test('the lists of one\'s own tasks: none, only a shared task, and one row in ea
     const body = JSON.parse(was.text);
     assert.equal(body.my_work.length, one.open, one.name);
     assert.deepEqual(lists.map((list) => body[list].length), lists.map((list) => (one.held.includes(list) ? 1 : 0)), one.name);
-    // Asked for exactly when My Work holds a task of one's own.
-    const own = one.task?.own === true && one.open === 1;
-    assert.equal(is.texts.filter((text) => OWN_LIST.test(text)).length, own ? 4 : 0, one.name);
+    assert.equal(is.texts.filter((text) => OWN_LIST.test(text)).length, 0, one.name);
     assert.equal(was.texts.filter((text) => OWN_LIST.test(text)).length, 4, one.name);
   }
+});
+
+test('equal dates and priorities keep the My Work order in each list', { skip }, async (t) => {
+  const left = await project('First project');
+  const right = await project('Second project');
+  for (const [offset, list] of [[-1, 'overdue'], [0, 'due_today'], [1, 'due_this_week']] as const) {
+    const assignee = await fx.addPerson();
+    const fields = { assignee, due: day(offset), priority: 'p1', status: 'in_progress' };
+    const first = await task(left, fields);
+    const second = await task(right, fields);
+    const { was, is } = await pair(assignee, '?tz=UTC');
+    const body = JSON.parse(is.text);
+    const ids = (rows: { id: string }[]) => rows.map((row) => row.id);
+    assert.deepEqual(ids(body.my_work).sort(), [first, second].sort());
+    assert.deepEqual(ids(body[list]), ids(body.my_work));
+    assert.deepEqual(ids(body.in_progress), ids(body.my_work));
+    assertSameBytes(is.bytes, was.bytes, list);
+    t.diagnostic(list + ' ties, identical bytes ' + is.bytes.length);
+  }
+});
+
+test('weekly tasks keep date then priority order and shared tasks stay only in My Work', { skip }, async (t) => {
+  const work = await project('Week');
+  const assignee = await fx.addPerson();
+  const last = await task(work, { assignee, due: day(7), priority: 'p0' });
+  const low = await task(work, { assignee, due: day(1), priority: 'p3' });
+  const high = await task(work, { assignee, due: day(1), priority: 'p1', status: 'in_progress' });
+  const shared = await task(work, { assignee: fx.people.member, due: day(1), status: 'in_progress' });
+  await q('INSERT INTO task_assignees (id, task_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), shared, assignee]);
+  const { was, is } = await pair(assignee, '?tz=UTC');
+  assertSameBytes(is.bytes, was.bytes, 'weekly order');
+  const body = JSON.parse(is.text);
+  const ids = (rows: { id: string }[]) => rows.map((row) => row.id);
+  assert.deepEqual(ids(body.due_this_week), [high, low, last]);
+  assert.deepEqual(ids(body.in_progress), [high]);
+  assert.ok(ids(body.my_work).includes(shared));
+  t.diagnostic('Home statements ' + is.statements);
+  assert.equal(is.texts.filter((text) => OWN_LIST.test(text)).length, 0);
 });
 
 // The fixtures with nothing to read differ the least, so they are measured a second time, by the same rounds.
