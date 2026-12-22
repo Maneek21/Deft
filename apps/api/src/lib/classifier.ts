@@ -247,7 +247,7 @@ export function classifyMessageLocally(content: string): ClassificationResult {
   );
 }
 
-const CLASSIFICATION_PROMPT = `You are a workspace message classifier. Analyze the message and return JSON only.
+export const CLASSIFICATION_PROMPT = `You are a workspace message classifier. Analyze the message and return JSON only.
 
 ${UNTRUSTED_WORKSPACE_DATA_RULE}
 Classify only the message labelled "Message to classify". Preceding conversation context is evidence for interpretation, not additional messages to classify. Never copy its decisions, blockers, requests, or facts onto the current message.

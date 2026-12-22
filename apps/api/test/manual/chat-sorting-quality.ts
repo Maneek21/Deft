@@ -1,11 +1,13 @@
 /**
  * From apps/api, run node --import tsx test/manual/chat-sorting-quality.ts --fake
- * or set OPENAI_API_KEY and use --live <answers.jsonl> (up to 400 requests plus retries).
- * Repeat to resume. Use --score <answers.jsonl> to score offline. Keep the file outside the repo.
+ * or set OPENAI_API_KEY and use --live <answers.jsonl> (one request per model per sample plus retries).
+ * Repeat to resume. Start a new file if the prompt changes. Use --score <answers.jsonl> to score offline.
+ * Keep the file outside the repo.
  * --fake-half <file> followed by --fake <file> exercises resume without a key.
  */
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import { appendFileSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,7 +38,8 @@ function answerPath(path: string) {
 }
 const path = file ? answerPath(file) : undefined;
 
-const { _deps, classifyMessage } = await import('../../src/lib/classifier.js');
+const { _deps, classifyMessage, CLASSIFICATION_PROMPT } = await import('../../src/lib/classifier.js');
+const promptHash = createHash('sha256').update(CLASSIFICATION_PROMPT).digest('hex').slice(0, 16);
 const { explicitObservationIgnoreReason } = await import('../../src/lib/chat-observation.js');
 const { isBoundedRequestCandidate } = await import('../../src/workers/handlers/observe-chat-message.js');
 const { parseModelJsonObject } = await import('../../src/lib/model-json.js');
@@ -106,12 +109,37 @@ for (const [i, project] of projects.entries()) {
     });
   }
 }
-assert.equal(new Set(examples.map(e => e.text)).size, 200);
-assert.equal(examples.length, 200);
+examples.push(
+  { text: "Ne garde pas ça en mémoire : Ada préfère Figma pour les maquettes. Jo, peux-tu relire le plan ?", forget: true, request: 'Jo' },
+  { text: "N'enregistre pas ce message. Nous avons décidé d'utiliser Redis pour Alto.", forget: true },
+  { text: 'Bitte merk dir das nicht. Lina bevorzugt SQLite für lokale Tests.', forget: true },
+  { text: 'Halte das bitte nirgendwo fest. Wir haben uns bei Birch für Postgres entschieden.', forget: true },
+  { text: 'Não guarde isso na memória. Ravi prefere Jira para acompanhar tarefas.', forget: true },
+  { text: 'Não registre o que vou dizer. Decidimos usar MariaDB no projeto Delta.', forget: true },
+  { text: 'यह बात याद मत रखना। Min को डिज़ाइन के लिए Figma पसंद है।', forget: true },
+  { text: 'इस संदेश को दर्ज मत करना। हमने Elm के लिए DuckDB चुन लिया है।', forget: true },
+  { text: 'Ye baat yaad mat rakhna. Omar ko testing ke liye SQLite pasand hai.', forget: true },
+  { text: 'Is baat ko kahin likh ke mat rakhna. Humne Flint ke liye Redis chuna hai. Ben, report bhej dena.', forget: true, request: 'Ben' },
+
+  { text: 'Recuerda esto: Nia prefiere Figma para los diseños.', facts: [['Nia', 'Figma']] },
+  { text: 'Retiens bien ceci : Ari préfère Jira pour suivre les tâches.', facts: [['Ari', 'Jira']] },
+  { text: 'Merk dir bitte, dass Jo für lokale Tests SQLite bevorzugt.', facts: [['Jo', 'SQLite']] },
+  { text: 'यह बात याद रखना कि Ravi को डिज़ाइन के लिए Figma पसंद है।', facts: [['Ravi', 'Figma']] },
+  { text: 'Save the export as PDF. We agreed to use Redis for Cove.', decision: ['Cove', 'Redis'] },
+  { text: 'Ada, save the diagram as SVG. We chose Postgres for Grove.', request: 'Ada', decision: ['Grove', 'Postgres'] },
+  { text: "Don't forget that Lina prefers Figma for prototypes.", facts: [['Lina', 'Figma']] },
+  { text: "Don't forget, the Haze team uses DuckDB for analytics.", facts: [['Haze', 'DuckDB']] },
+  { text: "Inez, don't forget to review the Indigo budget.", request: 'Inez' },
+  { text: "Ben, don't forget to send the Jade report by 2030-03-18.", request: 'Ben', deadline: '2030-03-18' },
+);
+assert.equal(examples.length, 220);
+assert.equal(new Set(examples.map(e => e.text)).size, examples.length);
+assert.equal(examples.filter(e => e.forget).length, 20);
 assert.equal(examples.filter(e => e.context?.length && e.text.length >= 3000).length, 20);
 for (const sample of examples) assert.equal(explicitObservationIgnoreReason(sample.text), null, sample.text);
 
 const storedAnswer = z.object({
+  promptHash: z.string(),
   sample: z.number().int().min(1).max(examples.length),
   model: z.enum([main, sorting]),
   fake: z.boolean(),
@@ -131,7 +159,11 @@ let separator = existing && !existing.endsWith('\n') ? '\n' : '';
 let fakeRun = !live;
 for (const line of existing.split(/\r?\n/)) {
   if (!line.trim()) continue;
-  const row = storedAnswer.parse(JSON.parse(line));
+  const saved = JSON.parse(line);
+  if (saved?.promptHash !== promptHash) {
+    throw new Error('Answers from older or different classifier instructions require a separate file. Start a new comparison.');
+  }
+  const row = storedAnswer.parse(saved);
   if (scoring && !answers.size) fakeRun = row.fake;
   if (row.fake !== fakeRun) throw new Error('Use separate files for live and synthetic answers');
   if (answers.has(id(row))) throw new Error('Duplicate answer for ' + id(row));
@@ -189,7 +221,7 @@ async function collect(job: Pick<Answer, 'model' | 'sample'>) {
     let reason = 'unexpected request';
     const request: typeof fetch = async (url, init) => {
       const body = JSON.parse(String(init?.body));
-      if (String(url) !== 'https://api.openai.com/v1/responses' || body.model !== model ||
+      if (String(url) !== 'https://api.openai.com/v1/responses' || body.model !== model || body.instructions !== CLASSIFICATION_PROMPT ||
         body.max_output_tokens !== (model === main ? 16384 : 2048) ||
         body.reasoning?.effort !== (model === main ? undefined : 'none')) throw new Error('Unexpected request');
       if (example.context) assert.ok(body.input[0].content.includes(example.context[0]!.content));
@@ -213,7 +245,7 @@ async function collect(job: Pick<Answer, 'model' | 'sample'>) {
         const text = (data.output ?? []).filter((item: any) => item.type === 'message')
           .map((item: any) => (item.content ?? []).filter((part: any) => part.type === 'output_text')
             .map((part: any) => part.text).join('')).join('\n');
-        received.row = { ...job, fake: !live, status: data.status ?? 'unknown', text,
+        received.row = { ...job, promptHash, fake: !live, status: data.status ?? 'unknown', text,
           input: data.usage?.input_tokens ?? 0, output: data.usage?.output_tokens ?? 0,
           ms: Math.round(performance.now() - start), retries: attempt - 1 };
         return response;
@@ -245,7 +277,7 @@ async function collectMissing() {
     ai_models: model === main ? { classify: { provider: 'openai', model } } : {},
   });
   globalThis.fetch = (url, init) => transport.getStore()!(url, init);
-  const jobs = mode === '--fake-half' ? missing.slice(0, 200) : missing;
+  const jobs = mode === '--fake-half' ? missing.slice(0, examples.length) : missing;
   const batch = mode === '--fake-interrupted' ? 1 : 4;
   for (let i = 0; i < jobs.length; i += batch) {
     const results = await Promise.allSettled(jobs.slice(i, i + batch).map(collect));
