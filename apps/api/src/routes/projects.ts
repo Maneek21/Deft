@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { boundedTextIdSchema, projectNameSchema } from '../lib/input-text.js';
 import { eq, and, desc, gt, sql, inArray, isNull } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { loadMessageForMember } from '../lib/space-membership.js';
 import { db } from '../lib/db.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
@@ -609,6 +610,7 @@ async function listProjectTasks(c: any) {
     }
 
     // Fetch only top-level tasks (no subtasks)
+    const creator = alias(users, 'creator');
     const result = await db.select({
       id: tasks.id,
       number: tasks.number,
@@ -631,10 +633,12 @@ async function listProjectTasks(c: any) {
       assignee_name: users.name,
       assignee_avatar: users.avatar_url,
       assignee_kind: users.kind,
+      creator_name: creator.name,
     })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))
       .leftJoin(users, eq(tasks.assignee_id, users.id))
+      .leftJoin(creator, eq(tasks.created_by, creator.id))
       .where(
         and(
           eq(tasks.project_id, projectId),
@@ -645,15 +649,6 @@ async function listProjectTasks(c: any) {
         )
       )
       .orderBy(tasks.sort_order);
-
-    // Fetch creator names
-    const creatorIds = [...new Set(result.map((t) => t.created_by))];
-    const creatorRows = creatorIds.length > 0
-      ? await db.select({ id: users.id, name: users.name })
-          .from(users)
-          .where(inArray(users.id, creatorIds))
-      : [];
-    const creatorMap = new Map(creatorRows.map((u) => [u.id, u.name]));
 
     // Fetch labels
     const taskIds = result.map((t) => t.id);
@@ -683,7 +678,6 @@ async function listProjectTasks(c: any) {
 
     const tasksWithExtras = result.map((t) => ({
       ...t,
-      creator_name: creatorMap.get(t.created_by) ?? null,
       labels: labelsMap.get(t.id) ?? [],
       project_prefix: project.prefix,
       project_name: project.name,
