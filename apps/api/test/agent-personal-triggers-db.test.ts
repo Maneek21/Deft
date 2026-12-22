@@ -231,3 +231,26 @@ test('only the person who started an authorized test can send the challenge to a
     assert.deepEqual(rows, [{ actor_user_id: owner }]);
   }
 });
+
+for (const personal of [true, false]) {
+  test(`retry on a ${personal ? 'personal' : 'workspace'} agent checks the operator as well as the original asker`, options, async () => {
+    const { id, userId } = await ws.agent('Delivery', owner, { preset: 'private' });
+    if (personal) await ws.run(sql`UPDATE agent_employees SET runtime_kind = 'codex'
+      WHERE org_id = ${ws.orgId} AND id = ${id}`);
+    const room = await ws.room('private', [owner, userId]);
+    const source = await ws.say(room, owner);
+    for (const status of ['failed', 'cancelled']) {
+      const event = randomUUID();
+      await ws.run(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id,
+          space_id, actor_user_id, idempotency_key, status, error)
+        VALUES (${event}, ${ws.orgId}, ${id}, 'message.created', 'message', ${source}, ${room}, ${owner}, ${event}, ${status}, 'timeout')`);
+      const path = '/agents/' + id + '/channel-events/' + event + '/retry';
+      if (personal) {
+        const res = await post(admin, path);
+        assert.equal(res.status, 403);
+        assert.deepEqual(await res.json(), { error: 'Only the owner of this personal agent can send it work.', code: 'FORBIDDEN' });
+      }
+      assert.equal((await post(personal ? owner : admin, path)).status, 200);
+    }
+  });
+}
