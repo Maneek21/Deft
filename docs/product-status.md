@@ -12,7 +12,7 @@ notes before upgrading, and keep a tested backup of your workspace.
 - Mention `@claude` or `@codex` in Deft, then ask another question in the same thread without repeating the handle. A workspace owner or admin sets up the [agent](agent-bridge.md). New agents start **Private**.
 - **Settings → Personal AI connections** helps you use Deft from your own AI app. Its recipes give the app the full list of tools. An app that needs a shorter list can use the same address with `?profile=core` or `?profile=work` instead of `?profile=full`. Grant `approve:actions` to decide proposals from the app. Deft offers no approval tools to guests' AI apps.
 - The person who asked decides on a proposal. An owner or admin steps in if that person cannot decide or nobody asked. Guests can see their own proposals but cannot decide them.
-- Guests see company Knowledge only from their own rooms. They can add tasks to projects they lead or that link to one of their rooms. They cannot change project details.
+- Guests see company Knowledge only from their own rooms. They can add tasks only to projects they lead. They cannot change project details.
 - **Settings → Appearance** offers eleven accent colours and a custom colour. Buttons and text adjust for Light and Dark.
 - If the editor can't preserve the formatting of an imported task description, Deft keeps the original and shows a read-only preview without loading images from other sites.
 - People can edit the same task description together. Simultaneous changes to the order of blocks in a very long description can still leave duplicates.

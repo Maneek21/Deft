@@ -81,8 +81,9 @@ This is a core release with no Hermes compatibility claim.
 - When two people reorder the same very long task description at the same moment, some blocks can appear twice. Nothing is lost.
 - Only owners and admins can create agents.
 - If an admin with a personal agent becomes an ordinary member, they cannot restart, change or delete that agent until they are an admin again. Owners and admins can pause it.
-- In a test on a small server with one shared CPU, 12 people worked at once without errors. With about 25 people active at once, Deft slowed down sharply after a few minutes. Give a busy workspace more CPU.
+- In a test on a small server with two shared CPUs, 12 people worked at once without errors. With about 25 people active at once, Deft slowed down sharply after a few minutes. Give a busy workspace more CPU.
 - Claude Code and Codex connected with the setup code answer mentions, tasks and comments. They do not start on a schedule, webhook or trigger yet.
+- After you approve or reject a proposal, Claude Code and Codex go on with the work, but they cannot edit a document or sheet as that next step. Mention them again to have it done.
 
 ## [0.3.0-preview.170.2] — 2026-12-21 (prerelease)
 

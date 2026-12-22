@@ -89,7 +89,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 
 ## Scale and performance
 
-- In a test on a small server with one shared CPU, 12 people worked at once without errors. With about 25 people active at once, Deft slowed down sharply after a few minutes. Give a busy workspace more CPU.
+- In a test on a small server with two shared CPUs, 12 people worked at once without errors. With about 25 people active at once, Deft slowed down sharply after a few minutes. Give a busy workspace more CPU.
 - The project includes synthetic 60-person certification and substantial local/public-demo dogfooding.
 - That evidence is not a production benchmark, capacity guarantee, or substitute for load testing on the operator's hardware.
 - Sustained concurrency, large file volume, long retention, WebSocket fanout, notification bursts, and job backlog should be tested for each deployment.

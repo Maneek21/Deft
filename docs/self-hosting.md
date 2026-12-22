@@ -33,7 +33,7 @@ Redis and BullMQ are not runtime dependencies. See the
 
 Start with 2 vCPU / 4 GB RAM for a small evaluation and measure resource use on
 your workload. Capacity depends on your hardware and how people use Deft.
-In a test with one shared CPU, 12 people worked at once without errors.
+In a test with two shared CPUs, 12 people worked at once without errors.
 With about 25 people active at once, Deft slowed down sharply after a few
 minutes. Give a busy workspace more CPU.
 Commands below use Bash; Windows users can use Git Bash with Docker Desktop.
