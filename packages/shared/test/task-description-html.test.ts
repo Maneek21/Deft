@@ -1,8 +1,34 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { htmlToText, isRichText, taskDescriptionHtml, taskDescriptionText } from '../src/rich-text.js';
+import { hasTaskDescription, htmlToText, isRichText, plainTextToHtml, taskDescriptionHtml, taskDescriptionText } from '../src/rich-text.js';
 import { repeatedOpenings } from './helpers/chat-text-fixtures.js';
-import { descriptionImports } from './helpers/description-imports.js';
+import { descriptionImports, literalDescriptions } from './helpers/description-imports.js';
+
+for (const text of literalDescriptions) {
+  test(`literal task description stays visible: ${text}`, () => {
+    assert.equal(isRichText(text), false);
+    assert.equal(hasTaskDescription(text), true);
+    assert.equal(taskDescriptionText(text), text);
+    assert.equal(taskDescriptionHtml(text), plainTextToHtml(text));
+    assert.equal(taskDescriptionText(taskDescriptionHtml(text)), text);
+  });
+}
+
+test('only a content element at the top level makes a description rich', () => {
+  for (const text of [
+    '<!-- one --><!-- two -->', '<meta charset=utf-8><area><col><param><track>',
+    '<head><title>Example</title></head><style>body {}</style>',
+    '<video><source src="demo.mp4"></video>', '<svg><title>Icon</title></svg>',
+    '<Section>Overview</Section>', '<custom-widget><p>Sample</p></custom-widget>',
+    '<!-- example --><config>text</config>', '3 < 5', 'Array<string>', 'a <b> c', '<Section>',
+  ]) {
+    assert.equal(taskDescriptionHtml(text), plainTextToHtml(text), text);
+  }
+  for (const html of [
+    '<style>p { color: red; }</style><p>Text</p>', '<div><config><host>db</host></config></div>',
+    '<SECTION>Overview</SECTION>', '<section>Overview</section>', '<p><Button>Save</Button></p>',
+  ]) assert.equal(taskDescriptionHtml(html), html);
+});
 
 test('plain text keeps its angle brackets and its line breaks', () => {
   assert.equal(taskDescriptionHtml('3 < 5'), '<p>3 &lt; 5</p>');

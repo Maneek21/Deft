@@ -6,7 +6,7 @@ import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 import { takes44, tapFaults } from '../../test/mounted/tap-area';
 import { chatDraftKey } from '../lib/chat-drafts';
-import { descriptionImports } from '../../../../packages/shared/test/helpers/description-imports';
+import { descriptionImports, literalDescriptions } from '../../../../packages/shared/test/helpers/description-imports';
 
 // The Tasks screens (170) in a browser: the real page, with the network, socket and sign-in replaced (test/mounted).
 // Measured here: how wide the columns are, a drop on a folded column, where the open task sits, what a failed read
@@ -1307,6 +1307,22 @@ const table = '<table><tbody><tr><td><p>Desk</p></td><td><p>Reception</p></td></
 const checklist = '<ul data-type="taskList"><li data-type="taskItem" data-checked="true"><p>Books packed</p></li></ul>';
 const handout = picture + table + checklist + '<p>End</p>';
 const savedView = (page: any) => panelOf(page).getByRole('group', { name: 'Task description', exact: true });
+
+test('literal task descriptions open as editable text and save their angle brackets', async t => {
+  const { page } = await open(t, { at: AT_T4, keeps: true, tasks: [{ ...TASKS[0], description: literalDescriptions[0] }] });
+  await panelOf(page).locator('[aria-label="Task description"]').waitFor();
+  assert.equal(await descriptionOf(page).count(), 1);
+  for (const text of literalDescriptions) {
+    if (text !== literalDescriptions[0]) await elsewhere(page, { description: text });
+    await descriptionOf(page).getByText(text, { exact: true }).waitFor();
+    assert.equal(await descriptionOf(page).textContent(), text);
+    assert.equal(await onServer(page), text);
+  }
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
+  await typeAtEnd(page, ' edited');
+  await panelOf(page).getByText('Description saved').waitFor();
+  assert.equal(await onServer(page), '<p>&lt;config&gt;&lt;host&gt;db&lt;/host&gt;&lt;/config&gt; edited</p>');
+});
 
 for (const [kind, description, sample] of descriptionImports) {
   test(`imported description survives a field change and Keep both (${kind})`, async t => {

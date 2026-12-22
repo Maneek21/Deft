@@ -1,3 +1,16 @@
+// Descriptions supplied as literal snippets without an enclosing editor block.
+export const literalDescriptions = [
+  '<style>.btn { color: red; }</style>',
+  '<template><div>Hi</div></template>',
+  '<noscript>Please enable JavaScript</noscript>',
+  '<title>My Page</title>',
+  '<!-- TODO: check migration -->',
+  '<link>',
+  '<source> -> <base>',
+  '<Button>Save</Button>',
+  '<config><host>db</host></config>',
+] as const;
+
 // Saved HTML, including clipboard fragments. A null text sample means the image is the whole description.
 export const descriptionImports = [
   ['GFM aligned table', '<table><thead><tr><th align="left">Name</th><th align="right">Count</th></tr></thead><tbody><tr><td align="left">Paper</td><td align="right">5</td></tr></tbody></table>', 'Paper'],
