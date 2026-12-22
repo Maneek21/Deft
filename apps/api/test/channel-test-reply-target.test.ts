@@ -213,6 +213,7 @@ mock.module('../src/lib/agent-management.js', {
     },
     PROTECTED_AGENT_REFUSAL: 'Only the owner can manage an agent that is or was an owner or admin',
     PERSONAL_AGENT_REFUSAL: 'Only the owner of this personal agent can send it work.',
+    PERSONAL_AGENT_CHANGE_REFUSAL: 'Only the owner of this personal agent can change it. An owner or admin of the workspace can pause it.',
     personalAccountRefusal: () => { throw new Error('Unexpected change of a membership'); },
     authorizeAgentManagement: async (_tx: unknown, _actor: unknown, employeeId: string) => ({
       employeeId,

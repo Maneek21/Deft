@@ -149,7 +149,7 @@ test('removing someone never hands their work to another person’s agent', opti
   const robin = await personalAgent('Robin', dana);
   const refused = await as(maya, 'DELETE', `/api/members/${leaver}`, { replacement_user_id: robin.userId, personal_drive: 'freeze' });
   assert.equal(refused.status, 403, JSON.stringify(refused.json));
-  assert.match(refused.json.error, /personal agent/);
+  assert.equal(refused.json.error, 'Only the owner of this personal agent can give it the work of someone who leaves. Choose someone else.');
   assert.equal((await rows<{ is_active: boolean }>(sql`SELECT is_active FROM org_members WHERE user_id = ${leaver}`))[0]!.is_active, true, 'the removal did not happen');
   assert.equal((await rows<{ assignee_id: string }>(sql`SELECT assignee_id FROM tasks WHERE id = ${taskId}`))[0]!.assignee_id, leaver);
 
@@ -196,7 +196,7 @@ test('only its owner puts a personal agent in a team or changes its role there',
   assert.equal((await as(maya, 'PATCH', `/api/teams/${teamId}`, { lead_user_id: omar })).status, 200, 'and so does a person');
 });
 
-test('a skill installed on a personal agent is deleted only by that agent’s owner', options, async () => {
+test('a skill installed on a personal agent is changed and deleted only by that agent’s owner', options, async () => {
   const skill = async (...installedOn: Agent[]) => {
     const id = randomUUID();
     await ws.run(sql`INSERT INTO skills (id, name, slug, source, org_id, agent_config) VALUES (${id}, 'Weekly report', ${`weekly-${id}`}, 'org', ${ws.orgId}, '{}'::jsonb)`);
@@ -209,12 +209,23 @@ test('a skill installed on a personal agent is deleted only by that agent’s ow
   const robin = await personalAgent('Robin', omar), scout = await ws.agent('Scout', dana);
 
   const installed = await skill(scout, robin);
+  const attempts = [['DELETE', undefined, 'delete'], ['PATCH', { name: 'Renamed' }, 'change'], ['PATCH', { agent_config: { triggers: ['member.joined'] } }, 'change']] as const;
   for (const other of [olive, maya, dana]) {
-    const refused = await as(other, 'DELETE', `/api/skills/${installed}`);
-    assert.equal(refused.status, 403, JSON.stringify(refused.json));
-    assert.match(refused.json.error, /installed on .*personal agent/);
+    for (const [method, body, act] of attempts) {
+      const refused = await as(other, method, `/api/skills/${installed}`, body);
+      assert.equal(refused.status, 403, JSON.stringify(refused.json));
+      assert.deepEqual(refused.json, { error: `This skill is installed on someone’s personal agent. Only that agent’s owner can ${act} it.`, code: 'FORBIDDEN' });
+    }
     assert.equal(await deleted(installed), false);
   }
+  const orphan = await personalAgent('Lark', omar), held = await skill(orphan);
+  await ws.run(sql`UPDATE agent_employees SET heartbeat_overrides = heartbeat_overrides || '{"owner_left":true}'::jsonb WHERE id = ${orphan.id}`);
+  for (const [method, body] of attempts) {
+    const refused = await as(maya, method, `/api/skills/${held}`, body);
+    assert.equal(refused.status, 409, JSON.stringify(refused.json));
+    assert.deepEqual(refused.json, { error: 'This skill is installed on an agent whose owner has left. An owner or admin of the workspace has to take that agent over first.', code: 'OWNER_LEFT' });
+  }
+  assert.equal((await as(omar, 'PATCH', `/api/skills/${installed}`, { name: 'Monthly report' })).status, 200, 'its owner, an ordinary member, can');
   await ws.run(sql`UPDATE agent_employees SET is_active = false WHERE id = ${robin.id}`);
   assert.equal((await as(maya, 'DELETE', `/api/skills/${installed}`)).status, 403, 'a paused agent keeps its skills');
   assert.equal((await as(omar, 'DELETE', `/api/skills/${installed}`)).status, 200, 'its owner, an ordinary member, can');

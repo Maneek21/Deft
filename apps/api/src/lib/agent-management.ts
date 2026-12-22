@@ -130,7 +130,13 @@ export async function authorizeAgentManagement(tx: AgentManagementTx, actor: Man
   const runtime = actor.changes?.runtime_kind;
   const personal = agent.personal || (typeof runtime === 'string' && isOwnAgent(runtime));
   if (!personalChangeAllowed({ ...agent, personal }, actor.changes)) {
-    refuseAgentManagement({ status: 403, code: 'FORBIDDEN', error: PERSONAL_AGENT_REFUSAL });
+    // Without an owner, taking it over comes first, as with a shared agent.
+    requireCurrentOwner(agent);
+    refuseAgentManagement({
+      status: 403, code: 'FORBIDDEN',
+      error: actor.startsWorkFor === employeeId ? PERSONAL_AGENT_REFUSAL
+        : agent.personal ? PERSONAL_AGENT_CHANGE_REFUSAL : 'Only the owner of this agent can make it a personal agent.',
+    });
   }
   if (role === 'member' && actor.memberAccess === 'creator' && !agent.ownedByActor) {
     throw new Refused({ status: 403, error: 'Only owners, admins or the person who created this agent can change it', code: 'FORBIDDEN' });
@@ -151,7 +157,9 @@ export function requireCurrentOwner(agent: ManagedAgent) {
   if (agent.ownerLeft) refuseAgentManagement({ status: 409, error: OWNER_LEFT_MESSAGE, code: 'OWNER_LEFT' });
 }
 
+/** For work that somebody else gives it. A change of the agent itself is refused with the next one. */
 export const PERSONAL_AGENT_REFUSAL = 'Only the owner of this personal agent can send it work.';
+export const PERSONAL_AGENT_CHANGE_REFUSAL = 'Only the owner of this personal agent can change it. An owner or admin of the workspace can pause it.';
 
 /** Only stop operations are safe on another person's program. Check every
  * field so adding a stop to a larger edit never authorizes the rest. */
@@ -168,13 +176,14 @@ export function personalChangeAllowed(
 }
 
 /**
- * The account behind an agent, on the members page or in a team: why `actorId`
- * may not change it, or null for a person, a shared agent and the agent's own
- * owner. It adds to the ordinary role rules and never replaces them. A write
- * reads it on the transaction that holds the account (membership-guard.ts).
+ * The account behind an agent, on the members page, in a team or as the lead
+ * of a project: why `actorId` may not change it, or null for a person, a
+ * shared agent and the agent's own owner. It adds to the ordinary role rules
+ * and never replaces them. A write of its membership reads it on the
+ * transaction that holds the account (membership-guard.ts).
  */
 export async function personalAccountRefusal(
-  reader: Pick<AgentManagementTx, 'select'>, orgId: string, userIds: readonly string[], actorId: string, act: 'membership' | 'team',
+  reader: Pick<AgentManagementTx, 'select'>, orgId: string, userIds: readonly string[], actorId: string, act: 'membership' | 'team' | 'project',
 ): Promise<string | null> {
   if (userIds.length === 0) return null;
   const agents = await reader.select({
@@ -185,6 +194,7 @@ export async function personalAccountRefusal(
   const refused = agents.filter((agent) => !personalChangeAllowed({ ...agent, ownedByActor: agent.owner === actorId }, undefined));
   if (refused.length === 0) return null;
   if (act === 'team') return 'Only the owner of this personal agent can add it to a team or change its role there.';
+  if (act === 'project') return 'Only the owner of this personal agent can make it the lead of a project.';
   return refused.some((agent) => agent.ownerLeft)
     ? 'The owner of this personal agent has left. Take it over to change its role or remove it, or pause it instead.'
     : 'Only the owner of this personal agent can change its role or remove it. You can pause it instead.';

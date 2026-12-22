@@ -403,6 +403,26 @@ test('agents that are or were owner or admin are managed only by the owner', { s
     }
   });
 
+  /** These give the agent something to do; the others change it. */
+  const sendsWork = (route: string) => ['/retry', '/channel-test/start', '/certification/start', '/reassign-trigger', 'POST /api/agent-webhooks']
+    .some((end) => route.endsWith(end));
+
+  await t.test('a personal agent whose owner has left is taken over before anything else', async () => {
+    const failures: string[] = [];
+    for (const op of PROTECTED_AGENT_ROUTES) {
+      if (['/take-over', '/pause', '/cancel'].some((end) => op.route.endsWith(end)) || op.route.startsWith('MCP ') || op.route.includes('/members/')) continue;
+      const target = await agent('member');
+      await db.update(agentEmployees).set({ runtime_kind: 'codex', heartbeat_overrides: { owner_left: true } }).where(eq(agentEmployees.id, target.employeeId));
+      const before = await snapshot(target);
+      const res = await op.run(target, call(admin), mcp(admin));
+      if (res.status !== 409 || res.json.code !== 'OWNER_LEFT' || res.json.error !== 'Its owner has left. Take it over first.') {
+        failures.push(op.route + ' returned ' + res.status + ' ' + (res.json?.error ?? ''));
+      }
+      assert.deepEqual(await snapshot(target), before, op.route);
+    }
+    assert.deepEqual(failures, []);
+  });
+
   await t.test('an admin can only stop someone else’s personal agent', async () => {
     const failures: string[] = [];
     for (const op of PROTECTED_AGENT_ROUTES) {
@@ -416,7 +436,8 @@ test('agents that are or were owner or admin are managed only by the owner', { s
       // The account behind it is the owner's too, and the refusal says what an admin can do instead.
       const refusal = op.route.includes('/members/')
         ? 'Only the owner of this personal agent can change its role or remove it. You can pause it instead.'
-        : 'Only the owner of this personal agent can send it work.';
+        : sendsWork(op.route) ? 'Only the owner of this personal agent can send it work.'
+          : 'Only the owner of this personal agent can change it. An owner or admin of the workspace can pause it.';
       if (stopping ? res.status !== 200 : res.status !== 403 || res.json.error !== refusal) {
         failures.push(op.route + ' returned ' + res.status + ' ' + (res.json?.error ?? ''));
       } else if (!stopping) {

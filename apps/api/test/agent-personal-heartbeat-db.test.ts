@@ -57,10 +57,11 @@ async function agent(kind = 'claude_code') {
   return row;
 }
 
-async function refused(res: Response) {
+async function refused(res: Response, error = 'Only the owner of this personal agent can change it. An owner or admin of the workspace can pause it.') {
   assert.equal(res.status, 403);
-  assert.deepEqual(await res.json(), { error: 'Only the owner of this personal agent can send it work.', code: 'FORBIDDEN' });
+  assert.deepEqual(await res.json(), { error, code: 'FORBIDDEN' });
 }
+const refusedSkill = (res: Response) => refused(res, 'This skill is installed on someone’s personal agent. Only that agent’s owner can change it.');
 
 const tick = () => handleAgentEmployeeHeartbeat({ id: randomUUID(), name: 'agent-heartbeat', attempts: 0, data: {} });
 
@@ -97,7 +98,7 @@ for (const [method, body] of [
 test('a personal adapter and a switch to a personal runtime protect the instructions too', options, async () => {
   const { id } = await agent('custom_mcp');
   const path = '/agents/' + id;
-  await refused(await request(admin, 'PUT', path, { runtime_kind: 'codex', system_prompt: 'New instructions' }));
+  await refused(await request(admin, 'PUT', path, { runtime_kind: 'codex', system_prompt: 'New instructions' }), 'Only the owner of this agent can make it a personal agent.');
   await ws.run(sql`INSERT INTO agent_channel_connections (id, org_id, agent_employee_id, runtime_kind, status, metadata)
     VALUES (${randomUUID()}, ${ws.orgId}, ${id}, 'claude_code', 'disconnected', '{"runtime_capabilities":["personal_program_v1"]}')`);
   await refused(await request(admin, 'PATCH', path, { heartbeat_enabled: true }));
@@ -111,12 +112,12 @@ test('only the owner can change installed heartbeat or prompt instructions on a 
   await ws.run(sql`INSERT INTO agent_employee_skills (agent_employee_id, skill_id, installed_version)
     VALUES (${id}, ${skill}, '1.0.0')`);
   const change = (actor: string, agent_config: object) => request(actor, 'PATCH', '/skills/' + skill, { agent_config });
-  await refused(await change(admin, { triggers: ['member.joined'] }));
-  await refused(await request(admin, 'PATCH', '/skills/' + skill, { name: 'Changed' }));
-  await refused(await change(admin, { heartbeat_checklist: [checklist] }));
-  await refused(await change(admin, { system_prompt_addition: 'New instructions' }));
+  await refusedSkill(await change(admin, { triggers: ['member.joined'] }));
+  await refusedSkill(await request(admin, 'PATCH', '/skills/' + skill, { name: 'Changed' }));
+  await refusedSkill(await change(admin, { heartbeat_checklist: [checklist] }));
+  await refusedSkill(await change(admin, { system_prompt_addition: 'New instructions' }));
   assert.equal((await change(owner, { heartbeat_checklist: [checklist] })).status, 200);
-  await refused(await change(admin, {}));
+  await refusedSkill(await change(admin, {}));
   assert.equal((await request(owner, 'PATCH', '/agents/' + id, { heartbeat_enabled: true })).status, 200);
   await tick();
   assert.ok(String((await ticks(id))[0]?.prompt).includes(checklist));
@@ -270,7 +271,7 @@ test('an admin cannot resume or clear health via personal MCP', options, async (
     const result = await humanAgentEmployeeUpdateState({ employee_id: id, state },
       { org_id: ws.orgId, user_id: admin, role: 'admin', scopes: ['write:workspace'] });
     assert.equal(result.isError, true);
-    assert.match(result.content[0]!.text, /Only the owner of this personal agent/);
+    assert.ok(result.content[0]!.text.includes('Only the owner of this personal agent can change it. An owner or admin of the workspace can pause it.'), result.content[0]!.text);
   }
   assert.deepEqual((await ws.run(sql`SELECT is_active, unhealthy FROM agent_employees WHERE id = ${id}`)).rows,
     [{ is_active: false, unhealthy: true }]);

@@ -34,7 +34,7 @@ export type ResolvedAssignee = {
   kind: 'user' | 'agent';
 };
 
-/** Who gives the work. Only its owner gives someone's personal agent any (lib/agent-personal-work.ts). */
+/** Who gives the work, by the account that does it and by what it does it for. Only its owner gives someone's personal agent any (lib/agent-personal-work.ts). */
 type Assigning = {
   /** The person who asked for it, when the account assigning is an agent's. */
   assignedBy?: string | null;
@@ -46,7 +46,7 @@ type Assigning = {
   keeps?: string | null;
 };
 type Reader = Pick<typeof db, 'select' | 'execute'>;
-type AssigneeOptions = Assigning & { visibleTo?: string; audience?: DeftyAudience };
+export type AssigneeOptions = Assigning & { visibleTo?: string; audience?: DeftyAudience };
 
 export type AssigneeMatch =
   | { ok: true; value: ResolvedAssignee }
@@ -250,16 +250,20 @@ function giverOf({ assignedBy, askedBy, visibleTo }: AssigneeOptions): string | 
 
 /**
  * For a write that holds its transaction and assigns people chosen earlier:
- * may this account still give each of them work? It reads on `tx` alone.
+ * may this account still give each of them work? It reads on `tx` alone, and
+ * says `refusal` for someone's personal agent.
  */
-export async function assertStillAssignable(tx: Reader, orgId: string, assigneeIds: readonly string[], options: AssigneeOptions): Promise<void> {
+export async function assertStillAssignable(
+  tx: Reader, orgId: string, assigneeIds: readonly string[], options: AssigneeOptions, refusal = PERSONAL_AGENT_REFUSAL,
+): Promise<void> {
   for (const id of assigneeIds) {
     // eslint-disable-next-line no-await-in-loop
-    if (!(await mayAssign(id, orgId, options, tx))) throw AssigneeRefusedError.because(PERSONAL_AGENT_REFUSAL);
+    if (!(await mayAssign(id, orgId, options, tx))) throw AssigneeRefusedError.because(refusal);
   }
 }
 
-async function mayAssign(assigneeId: string, orgId: string, options: AssigneeOptions, reader: Reader = db): Promise<boolean> {
+/** May this work be theirs? Everyone but somebody else's personal agent may get it. Inside a transaction, pass it as `reader`. */
+export async function mayAssign(assigneeId: string, orgId: string, options: AssigneeOptions, reader: Reader = db): Promise<boolean> {
   if (assigneeId === options.keeps) return true;
   const givenBy = async (actor: string | null) => {
     const allowed = personalWorkAllowedSql({ kind: 'seat', orgId, actor, userId: assigneeId });
