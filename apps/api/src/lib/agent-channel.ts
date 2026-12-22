@@ -4,7 +4,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db, type DbTransaction } from './db.js';
-import { channelWorkerId, PERSONAL_PROGRAM_CAPABILITY, STILL_RUNNING_MS } from './agent-personal-program.js';
+import { channelWorkerId, PERSONAL_PROGRAM_CAPABILITY, programPolls, STILL_RUNNING_MS } from './agent-personal-program.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
 import { readAgentAccessPolicy, type AgentAccessPreset } from './agent-access-policy.js';
@@ -523,6 +523,7 @@ export async function publishAgentChannelEvent(input: PublishAgentChannelEventIn
     .returning();
 
   if (insertRows[0]) {
+    if (!input.executor) programPolls.notify(input.orgId, input.employeeId);
     return { event: insertRows[0], created: true };
   }
 
@@ -551,6 +552,7 @@ export async function touchAgentChannelConnection(
     workerId?: string | null;
     /** A late answer or sign of life from an earlier window cannot speak for the current one. */
     fromWorker?: string | null;
+    fromHeldPoll?: boolean;
     executor?: DbTransaction;
   },
 ) {
@@ -605,9 +607,13 @@ export async function touchAgentChannelConnection(
         : opts.metadata?.program_state === 'not_installed' && opts.status === 'disconnected'
           ? sql`${agentChannelConnections.status} = 'disconnected' OR ${agentChannelConnections.last_seen_at} IS NULL
               OR ${agentChannelConnections.last_seen_at} <= clock_timestamp() - (${STILL_RUNNING_MS} * interval '1 millisecond')`
-          : sql`NOT (${agentChannelConnections.metadata} ? 'program_reset') AND (
-              (${agentChannelConnections.metadata}->'runtime_capabilities' ? ${PERSONAL_PROGRAM_CAPABILITY}) IS NOT TRUE
-              OR ${agentChannelConnections.metadata}->>'worker_id' = ${opts.fromWorker})`,
+          : and(
+              // An offline report can land between the queue read and this heartbeat.
+              opts.fromHeldPoll ? sql`${agentChannelConnections.status} <> 'disconnected'` : undefined,
+              sql`NOT (${agentChannelConnections.metadata} ? 'program_reset') AND (
+                (${agentChannelConnections.metadata}->'runtime_capabilities' ? ${PERSONAL_PROGRAM_CAPABILITY}) IS NOT TRUE
+                OR ${agentChannelConnections.metadata}->>'worker_id' = ${opts.fromWorker})`,
+            ),
       set: {
         runtime_kind: principal.runtime_kind,
         status: opts?.status ?? 'connected',
@@ -742,6 +748,7 @@ export async function listPendingChannelEvents(params: {
   adapterMode?: AgentChannelAdapterMode;
   onlyKind?: 'certification.challenge';
   executor?: DbTransaction;
+  beforeClaim?: () => void;
 }) {
   const executor = params.executor ?? db;
   const limit = Math.min(Math.max(params.limit ?? 25, 1), 100);
@@ -778,6 +785,8 @@ export async function listPendingChannelEvents(params: {
     : sql`AND agent_channel_events.status IN ('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')`;
   const claim = async (tx: DbTransaction) => {
     const slots = params.onlyKind ? limit : await remainingWorkSlots(tx, params.principal.org_id, params.principal.employee_id);
+    // The cursor and daily budget locks can outlast the HTTP caller.
+    params.beforeClaim?.();
     return tx.execute(sql`
     WITH agent_ctx AS MATERIALIZED (
       ${agentPolicyCteSql(sql`${params.principal.org_id}`, sql`${params.principal.employee_id}`, { requireActiveNotPostingOnly: true })}

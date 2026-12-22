@@ -7,7 +7,7 @@ import { and, eq, inArray, isNull, not, sql, type SQLWrapper } from 'drizzle-orm
 import { agentChannelConnections, agentChannelTokens, agentEmployees } from '@deft/db/schema';
 import { db, type DbTransaction } from './db.js';
 import { currentAgentOwnerSql } from './agent-owner-rule.js';
-import type { AgentChannelPrincipal } from './agent-channel.js';
+import type { AgentChannelAdapterMode, AgentChannelPrincipal } from './agent-channel.js';
 
 /** Channel clients and manual MCP claims have distinct worker names. */
 export function channelWorkerId(requested: string) {
@@ -69,6 +69,7 @@ interface PersonalProgram {
   worker_id: string;
   since: string | null;
   running: boolean;
+  disconnected: boolean;
 }
 
 /** Whether `agent_channel_connections.metadata` is of a person's own program. */
@@ -112,6 +113,7 @@ export async function warnAboutOlderBridge(tx: Pick<typeof db, 'select' | 'updat
 export async function personalProgramOf(agent: AgentKey, reader: Pick<typeof db, 'select'> = db): Promise<PersonalProgram | null> {
   const [connection] = await reader
     .select({
+      status: agentChannelConnections.status,
       running: sql<boolean>`${agentChannelConnections.status} <> 'disconnected'
         AND ${agentChannelConnections.last_seen_at} > clock_timestamp() - (${STILL_RUNNING_MS} * interval '1 millisecond')`,
       metadata: agentChannelConnections.metadata,
@@ -128,6 +130,7 @@ export async function personalProgramOf(agent: AgentKey, reader: Pick<typeof db,
     worker_id: metadata.worker_id,
     since: typeof metadata.connected_at === 'string' ? metadata.connected_at : null,
     running: connection?.running === true,
+    disconnected: connection?.status === 'disconnected',
   };
 }
 
@@ -227,9 +230,17 @@ export function activeChannelKey(agent: AgentChannelPrincipal) {
  * Read-only hint. A question arriving just afterwards waits for the next
  * poll. Only the locked claim below the route's fast path may hand it out.
  */
-export async function checkProgramQueue(agent: AgentChannelPrincipal, workerId: string, personal: boolean) {
+export async function checkProgramQueue(
+  agent: AgentChannelPrincipal, workerId: string, personal: boolean, mode: AgentChannelAdapterMode = 'supervised_runtime',
+) {
+  // Accepted autonomous deliveries have no claim token, but cannot be polled again.
+  const statuses = mode === 'autonomous_platform'
+    ? sql`('pending', 'delivered')`
+    : sql`('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')`;
   const [row] = await db.select({
     metadata: agentChannelConnections.metadata,
+    status: agentChannelConnections.status,
+    recent: sql<boolean>`${agentChannelConnections.last_seen_at} > clock_timestamp() - interval '1 second'`,
     heartbeat: sql<boolean>`${agentChannelConnections.status} IS DISTINCT FROM 'connected'
       OR ${agentChannelConnections.last_seen_at} IS NULL
       OR ${agentChannelConnections.last_seen_at} <= clock_timestamp() - interval '15 seconds'`,
@@ -238,7 +249,7 @@ export async function checkProgramQueue(agent: AgentChannelPrincipal, workerId: 
     available: sql<boolean>`EXISTS (
       SELECT 1 FROM agent_channel_events
       WHERE org_id = ${agent.org_id} AND agent_employee_id = ${agent.employee_id}
-        AND status IN ('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')
+        AND status IN ${statuses}
         AND (claim_token IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= now())
     ) ${personal ? sql`AND NOT EXISTS (${earlierClaim(agent, workerId)})` : sql``}`,
   }).from(agentChannelTokens)
@@ -249,3 +260,57 @@ export async function checkProgramQueue(agent: AgentChannelPrincipal, workerId: 
     .where(activeChannelKey(agent));
   return row;
 }
+
+// No connection is held between checks. Notifications prompt an extra look
+// without moving the regular checks for missed commits and expired leases.
+const held = new Set<{ agent: AgentKey; wake: () => void; check: () => void }>();
+let stopping = false;
+
+export const programPolls = {
+  limit: 128,
+  get size() { return held.size; },
+  get stopping() { return stopping; },
+  stop() {
+    stopping = true;
+    for (const poll of held) poll.wake();
+  },
+  notify(orgId: string, employeeId: string) {
+    for (const { agent, check } of held) {
+      if (agent.org_id === orgId && agent.employee_id === employeeId) check();
+    }
+  },
+  async wait(agent: AgentKey, signal: AbortSignal, changed: () => Promise<boolean>) {
+    if (stopping || signal.aborted || held.size >= this.limit) return false;
+    let wake!: () => void;
+    let check!: () => void;
+    const ready = new Promise<void>((resolve, reject) => {
+      wake = resolve;
+      let checking = false;
+      check = async () => {
+        if (checking) return;
+        checking = true;
+        try {
+          if (await changed()) resolve();
+        } catch (error) {
+          reject(error);
+        } finally {
+          checking = false;
+        }
+      };
+    });
+    const poll = { agent, wake, check };
+    const ticks = [1000, 2000, 3000, 4000].map(ms => setTimeout(check, ms));
+    const deadline = setTimeout(wake, 5000);
+    held.add(poll);
+    signal.addEventListener('abort', wake, { once: true });
+    try {
+      await ready;
+      return true;
+    } finally {
+      held.delete(poll);
+      for (const tick of ticks) clearTimeout(tick);
+      clearTimeout(deadline);
+      signal.removeEventListener('abort', wake);
+    }
+  },
+};
