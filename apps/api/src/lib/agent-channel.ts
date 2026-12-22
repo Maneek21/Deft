@@ -144,7 +144,7 @@ export async function getActiveAgentChannelRuntimeCorrelation(
   ) {
     if (authorizedRows[0].source_kind === 'task') {
       const task = authorizedRows[0].source_id
-        ? await loadActiveAgentChannelTask(orgId, authorizedRows[0].source_id)
+        ? await loadActiveAgentChannelTask(orgId, authorizedRows[0].source_id, db)
         : null;
       if (!task || !employeeProjectAccessAllows(projectAccess, task.project_id)) {
         throw new McpAuthError(403, 'forbidden', 'The active Agent Channel task is no longer accessible');
