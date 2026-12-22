@@ -23,7 +23,9 @@ import type { JobHandler } from './types.js';
 import { isPausedStart } from '../lib/paused-start.js';
 import { captureJobError } from '../lib/telemetry/error-reporter.js';
 import { QueuePollDispatcher, QueueWaker, resolveQueueWakeConfig } from '../lib/queue-wake.js';
-import { connectQueueWakeListener } from '../lib/db.js';
+import { and, inArray } from 'drizzle-orm';
+import { jobQueue } from '@deft/db/schema';
+import { connectQueueWakeListener, db } from '../lib/db.js';
 
 // ─── Cron re-enqueue delays ───
 const CRON_DELAYS: Record<string, number> = {
@@ -801,9 +803,20 @@ async function reconcileRecurringJobs(): Promise<void> {
   await import('./handlers/document-suggestion-expiry.js').then((mod) => mod.ensureDocumentSuggestionExpiry());
   // The next day's history retention pass, likewise.
   await import('./handlers/document-history-retention.js').then((mod) => mod.ensureDocumentHistoryRetention());
-  await Promise.all(Object.entries(CRON_KEYS)
-    .filter(([jobName]) => jobName !== 'agent-heartbeat'
-      && jobName !== 'app-automation-scan')
+  await ensureMissingCronJobs(Object.entries(CRON_KEYS)
+    .filter(([jobName]) => jobName !== 'agent-heartbeat' && jobName !== 'app-automation-scan'));
+}
+
+export async function ensureMissingCronJobs(jobs: [string, string][]): Promise<void> {
+  // Match the active-cron unique index. A settling worker schedules its successor, and
+  // ensureCronJob still handles a concurrent registration between this read and the insert.
+  const active = await db.select({ key: jobQueue.cron_key }).from(jobQueue).where(and(
+    inArray(jobQueue.cron_key, jobs.map(([, key]) => key)),
+    inArray(jobQueue.status, ['pending', 'running']),
+  ));
+  const present = new Set(active.map((row) => row.key));
+  await Promise.all(jobs
+    .filter(([, key]) => !present.has(key))
     .map(([jobName, cronKey]) => ensureCronJob(
       QUEUE_NAMES.SCHEDULED_JOBS,
       jobName,
