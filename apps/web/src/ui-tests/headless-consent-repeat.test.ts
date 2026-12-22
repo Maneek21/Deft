@@ -146,6 +146,17 @@ test('guest authorization keeps batch controls and submits exactly the requested
   assert.deepEqual(submissions, [guestScopes.join(' ')]);
 });
 
+for (const scope of ['approve:actions', 'write:workspace']) {
+  test('guest authorization excludes approvals for ' + scope, async t => {
+    const { document } = await authorization(t, [scope], ['approve:actions', 'write:workspace'], 'guest');
+    const text = document.body.textContent!;
+    assert.match(text, /approve:actions\s*Unavailable to guests/);
+    assert.doesNotMatch(text, /Approve or reject|Included with workspace write|Manage inbox, approvals/i);
+    if (scope === 'approve:actions') assert.match(text, /no access for your current role/i);
+    else assert.match(document.querySelector('ul')!.textContent!, /Drive documents/);
+  });
+}
+
 test('guest authorization does not claim write access from inactive App scopes', async t => {
   const scopes = guestScopes.slice(0, -1);
   const { document } = await authorization(t, scopes, scopes, 'guest');

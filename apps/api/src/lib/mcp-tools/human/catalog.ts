@@ -9,6 +9,7 @@ import { canManageWorkspace, type HumanToolContext } from './shared.js';
 // document, project or room is still checked when a tool runs.
 const unavailableToGuests = new Set([
   'memory_write', 'project_create', 'project_update', 'project_archive',
+  'approval_list', 'approval_get', 'approval_approve', 'approval_reject',
   ...domains.records.map(tool => tool.name),
   ...domains.apps.map(tool => tool.name).filter(name => name !== 'app_action_batch_get' && name !== 'app_action_batch_cancel'),
 ]);

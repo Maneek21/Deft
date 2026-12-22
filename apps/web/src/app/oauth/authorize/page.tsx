@@ -162,14 +162,15 @@ function OAuthAuthorizeContent() {
   const canWriteCalendar = selectedScopes.includes('write:calendar');
   const canWriteModules = selectedScopes.includes('write:modules');
   const canWriteWorkspace = selectedScopes.includes('write:workspace');
+  const guest = user?.role === 'guest';
+  const approvalsIncluded = canWriteWorkspace && !guest;
   // Keep the independent choice for when write is turned off. Only the
   // selected scopes go to the server, which already accepts write for decisions.
-  const checkedScopes = canWriteWorkspace && availableScopes.includes('approve:actions') && !selectedScopes.includes('approve:actions')
+  const checkedScopes = approvalsIncluded && availableScopes.includes('approve:actions') && !selectedScopes.includes('approve:actions')
     ? [...selectedScopes, 'approve:actions']
     : selectedScopes;
-  const canApproveActions = checkedScopes.includes('approve:actions');
-  const guest = user?.role === 'guest';
   const apps = appAccess(selectedScopes, guest, availableScopes);
+  const canApproveActions = apps.effective.includes('approve:actions');
   const scopeLabel = (scope: string) => (guest ? guestAppLabel(scope) : undefined) ?? SCOPE_LABELS[scope] ?? scope;
   // A permission the page has no words for is listed by its name.
   const otherActions = selectedScopes.filter((scope) => isActionScope(scope) && !(scope in SCOPE_LABELS));
@@ -265,7 +266,7 @@ function OAuthAuthorizeContent() {
                     <div className="mt-2 space-y-2">
                       {groups.actions.map((scope) => (
                         <ScopeBox key={scope} title={scope} body={scopeLabel(scope)} checked={checkedScopes.includes(scope)}
-                          included={scope === 'approve:actions' && canWriteWorkspace} onChange={() => toggleScope(scope)} />
+                          included={scope === 'approve:actions' && approvalsIncluded} onChange={() => toggleScope(scope)} />
                       ))}
                     </div>
                   ) : (
@@ -326,7 +327,7 @@ function OAuthAuthorizeContent() {
                       <Cannot>Edit app records</Cannot>
                     )}
                     {canWriteWorkspace && (
-                      <Can>Create, edit and trash Drive documents. Edits may become suggestions. Manage inbox, approvals, projects and agents within your role.</Can>
+                      <Can>{guest ? scopeLabel('write:workspace') : 'Create, edit and trash Drive documents. Edits may become suggestions. Manage inbox, approvals, projects and agents within your role.'}</Can>
                     )}
                     {canApproveActions && !canWriteWorkspace && (
                       <Can>Approve or reject pending agent actions in Deft</Can>

@@ -495,7 +495,7 @@ const pendingDetails: Record<Exclude<AccessPreset, 'custom'>, string> = {
 };
 
 function permissionLabel(scope: string, guest: boolean | null) {
-  if (guest === null && guestAppLabel(scope)) return 'App access depends on your verified workspace role.';
+  if (guest === null && guestAppLabel(scope)) return 'Access depends on your verified workspace role.';
   const restriction = guest && guestAppLabel(scope);
   if (restriction) return restriction;
   const labels: Record<string, string> = {
