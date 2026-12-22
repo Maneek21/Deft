@@ -182,16 +182,18 @@ export function visibleAgentActionSourceSql(options?: {
 }
 
 /**
- * D-003 (release 162): owners and admins see that an action happened (its
- * type, actor, time and status: governance), but not its content when they
- * cannot read where it came from or what it touches. This is the one rule,
+ * D-003 (release 162): a reader sees that an action happened (its type,
+ * actor, time and status: owners and admins for governance, others because
+ * they read the room it was asked in), but not its content when they cannot
+ * read where it came from or what it touches. This is the one rule,
  * evaluated per row in the statement that lists the actions; every reader of
  * action rows selects it as `content_visible` and passes each row through
  * `redactActionContent`.
  *
- * True for every reader who is not an owner/admin: their row rule
- * (`visibleModuleActionSql`) already limits private Defty actions to their
- * requester and assigned approvers. For an owner/admin it is true when:
+ * The same for every role: the row rule (`visibleModuleActionSql`) asks where
+ * an action came from, never what it touches, and a guest reads rooms whose
+ * agent writes pages and tasks the guest cannot open. True without a reader
+ * (an agent's own reads). For a person it is true when:
  *  - they are the requester, or hold an approver assignment and review the
  *    action (`requesterOrReviewerSql`): the approver rule comes first, so an
  *    assigned admin keeps what it needs to decide;
@@ -208,15 +210,17 @@ export function actionContentVisibleSql(
   role: string | undefined,
   options?: { userId?: string | SQL; orgId?: string | SQL },
 ): SQL<boolean> {
-  if ((role !== 'owner' && role !== 'admin') || !options?.userId) return sql<boolean>`true`;
+  if (!options?.userId) return sql<boolean>`true`;
   const userId = options.userId;
+  const specialApproval = role === 'owner' || role === 'admin'
+    ? inArray(agentActions.action, [...SPECIAL_APPROVAL_ACTIONS]) : sql`false`;
   const isCapture = sql`COALESCE(${agentActions.source} = 'defty_capture', false)`;
   const isDefty = sql`(${agentActions.agent_employee_id} IS NULL OR ${canonicalDeftyActionSql()})`;
   const namesRoom = sql`(${agentActions.conversation_id} IS NOT NULL OR ${agentActions.message_id} IS NOT NULL
     OR (${agentActions.params}->>'source_message_id') IS NOT NULL OR ${agentActions.plan_id} IS NOT NULL)`;
   return sql<boolean>`COALESCE((
     ${requesterOrReviewerSql(options)}
-    OR ${inArray(agentActions.action, [...SPECIAL_APPROVAL_ACTIONS])}
+    OR ${specialApproval}
     OR ((CASE
         WHEN ${isCapture} THEN ${visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` })}
         WHEN ${isDefty} THEN ${namesRoom} AND ${sourceMessageRoomSql(userId, 'history')}

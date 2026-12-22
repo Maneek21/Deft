@@ -38,7 +38,7 @@ before(async () => {
 after(async () => {
   if (!fx) return;
   for (const table of ['action_receipts', 'agent_actions', 'agent_channel_events', 'attention_events', 'attention_items',
-    'notifications', 'job_queue', 'task_activity', 'task_comments', 'tasks', 'projects']) {
+    'notifications', 'job_queue', 'task_activity', 'task_comments', 'tasks', 'projects', 'wiki_pages']) {
     await q(`DELETE FROM ${table} WHERE org_id = $1`, [fx.orgId]);
   }
   await q('DELETE FROM messages WHERE org_id = $1 AND parent_id IS NOT NULL', [fx.orgId]);
@@ -193,6 +193,42 @@ test('a receipt stays under the question also when the proposal named no message
     const elsewhere = space === quiet ? fx.spaces.team : quiet;
     assert.equal(await lineOf(member, unnamed, elsewhere), undefined, 'and in no other room');
   }
+});
+
+test('a receipt keeps what was written from a reader of the room who cannot open it', options, async () => {
+  const { member, guest } = fx.people;
+  const quiet = await privateRoom();
+  const work = await asked(quiet, member, 'Save the plan');
+  const made = await wikiCreate({ caller_employee_slug: ctx.employee_slug, title: 'Quiet plan', content: 'Only for the team' }, work.handling);
+  assert.ok(!made.isError, made.content[0]?.text);
+  const { rows: [page] } = await q("SELECT id FROM agent_actions WHERE channel_event_id = $1 AND action = 'wiki_create'", [work.handling.channel_event_id]);
+  const tasks = [await proposes(work, 'Quiet task'), await proposes(work, 'Quiet named task', true)];
+  for (const id of [page.id, ...tasks]) await decide(member, id, 'approve');
+  const { rows: [saved] } = await q("SELECT id FROM wiki_pages WHERE org_id = $1 AND title = 'Quiet plan'", [fx.orgId]);
+  assert.ok(saved, 'the page was saved');
+  const seesPage = (await q("SELECT role FROM org_members WHERE org_id = $1 AND user_id = $2", [fx.orgId, guest])).rows[0].role;
+  assert.equal(seesPage, 'guest');
+  const seated = randomUUID();
+  await q('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [seated, quiet, fx.people.member2]);
+  for (const id of [page.id, ...tasks]) {
+    const hidden = await lineOf(guest, id, quiet);
+    assert.ok(hidden, 'the guest reads that something was done');
+    assert.equal(hidden.receipt.approved_by_name, 'member');
+    assert.equal(hidden.content_redacted, true);
+    assert.doesNotMatch(JSON.stringify(hidden), /Only for the team|Quiet plan|quiet-plan|Quiet task|Quiet named/);
+    for (const reader of [member, fx.people.member2]) {
+      const shown = await lineOf(reader, id, quiet);
+      assert.equal(shown?.content_redacted, undefined, 'who can open it reads all of it');
+      assert.match(JSON.stringify(shown), /Only for the team|Quiet task|Quiet named/);
+    }
+  }
+  // The same rows in the other lists a guest can ask for.
+  for (const path of ['/api/agent/actions/recent?limit=50', '/api/agent/actions?limit=50']) {
+    assert.doesNotMatch(JSON.stringify(await get(guest, path)), /Only for the team|Quiet task|Quiet named/, path);
+  }
+  // A task the guest works on is one they may read about.
+  await q("UPDATE tasks SET assignee_id = $1 WHERE org_id = $2 AND title = 'Quiet task'", [guest, fx.orgId]);
+  assert.match(JSON.stringify(await lineOf(guest, tasks[0]!, quiet)), /Quiet task/);
 });
 
 test('what an agent did by itself without naming the message still has no receipt in the room', options, async () => {

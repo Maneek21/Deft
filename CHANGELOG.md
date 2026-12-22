@@ -37,6 +37,7 @@ This is a core release with no Hermes compatibility claim.
 - Mention the agent in a chat, a thread, a task or a document comment, or assign it a task. It gets the conversation so far and answers in the same place.
 - After you approve or reject what it proposed, it goes on with the rest of your request.
 - Decisions stay in the chat after a reload. A dismissed proposal leaves one line that says who dismissed it.
+- An agent's action shows its content only to people who can open what it touched. Others in the room read that something was done.
 - You can ask on without the handle. In a thread the agent you were talking to answers, and a name at the start of a line passes the question to that person or agent.
 - It never goes quiet. A line under your question says when the agent isn't running, is paused or has reached its daily limit, and when a run fails or takes too long.
 - By default the agent has only the Deft tools and cannot read your files or run commands. With Claude, `--folder` lets it work in one folder you choose. Codex runs without a folder in this release.
