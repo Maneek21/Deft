@@ -9,7 +9,8 @@
  */
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { serve } from '@hono/node-server';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -20,10 +21,11 @@ import pg from 'pg';
 import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelConnections, agentChannelEvents } from '@deft/db/schema';
 import { db } from '../src/lib/db.js';
+import { _setPausedStartForTest } from '../src/lib/paused-start.js';
 import {
   AGENT_CHANNEL_PROTOCOL_VERSION, AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, issueAgentChannelToken, publishAgentChannelEvent,
 } from '../src/lib/agent-channel.js';
-import { PERSONAL_PROGRAM_CAPABILITY, resetPersonalProgram } from '../src/lib/agent-personal-program.js';
+import { PERSONAL_PROGRAM_CAPABILITY, programPolls, resetPersonalProgram } from '../src/lib/agent-personal-program.js';
 import { resolveAgentEmployeeMessageTargets } from '../src/lib/dispatch-agent-message.js';
 import { PERSONAL_PROGRAM_CAPABILITY as DECLARED, runCli, type FetchLike, type SpawnLike } from '../../../packages/agent-bridge/src/index.js';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
@@ -51,7 +53,10 @@ before(async () => {
 
 beforeEach(async () => {
   await db.execute(sql`UPDATE agent_employees SET is_active = true, is_deleted = false, unhealthy = false WHERE id = ${employeeId}`);
-  await db.execute(sql`UPDATE agent_channel_tokens SET is_active = true, revoked_at = null WHERE agent_employee_id = ${employeeId} AND token_prefix = ${bearer.slice(0, 18)}`);
+  // Start each connect with a fresh use stamp. A stamp inherited from the
+  // previous test can otherwise come due during a read-only five-second hold.
+  await db.execute(sql`UPDATE agent_channel_tokens SET is_active = true, revoked_at = null, last_used_at = null
+    WHERE agent_employee_id = ${employeeId} AND token_prefix = ${bearer.slice(0, 18)}`);
   await db.execute(sql`DELETE FROM agent_channel_delivery_attempts WHERE org_id = ${orgId}`);
   await db.execute(sql`DELETE FROM agent_channel_cursors WHERE org_id = ${orgId}`);
   await db.execute(sql`DELETE FROM agent_channel_events WHERE org_id = ${orgId}`);
@@ -92,8 +97,9 @@ function program(workerId: string, options: { personal?: boolean } = {}) {
     capabilities: [...AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, ...(options.personal === false ? [] : [PERSONAL_PROGRAM_CAPABILITY])].join(','),
     ...extra,
   });
-  const call = async (route: string, body?: Record<string, unknown>) => {
+  const call = async (route: string, body?: Record<string, unknown>, signal?: AbortSignal) => {
     const response = await app.request(`/channel${route}`, {
+      signal,
       method: body ? 'POST' : 'GET',
       headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}),
@@ -101,8 +107,9 @@ function program(workerId: string, options: { personal?: boolean } = {}) {
     return { status: response.status, body: await response.json() as Record<string, any> };
   };
   return {
+    eventsPath: `/channel/events?${query()}`,
     connect: (version = 'one-window-test') => call(`/connect?${query({ adapter_version: version })}`),
-    look: (extra?: Record<string, string>) => call(`/events?${query({ limit: '1', ...extra })}`),
+    look: (extra?: Record<string, string>, signal?: AbortSignal) => call(`/events?${query({ limit: '1', ...extra })}`, undefined, signal),
     start: (event: Record<string, any>) => call('/ack', {
       event_id: event.id, claim_token: event.claim_token, state: 'received', runtime_request_key: `req:${event.id}:${workerId}`,
     }),
@@ -130,6 +137,209 @@ test('the program and Deft use the same word for it', () => {
   assert.equal(DECLARED, PERSONAL_PROGRAM_CAPABILITY);
 });
 
+test('an idle personal poll waits five seconds, a probe and an older bridge answer immediately', async (t) => {
+  const window = program('quiet');
+  await window.connect();
+  const start = performance.now();
+  assert.deepEqual((await window.look()).body.events, []);
+  const elapsed = performance.now() - start;
+  t.diagnostic(`idle poll ${Math.round(elapsed)} ms`);
+  assert.ok(elapsed >= 4900 && elapsed < 6000, `idle poll ${elapsed} ms`);
+  const probe = performance.now();
+  assert.deepEqual((await window.look({ kind: 'certification.challenge' })).body.events, []);
+  assert.ok(performance.now() - probe < 1000);
+  await window.offline();
+  const old = program('old', { personal: false });
+  const adapter_version = '@deft/agent-bridge/0.1.0';
+  await old.connect(adapter_version);
+  const startOld = performance.now();
+  assert.deepEqual((await old.look({ adapter_version })).body.events, []);
+  assert.ok(performance.now() - startOld < 1000);
+});
+
+test('two waiting polls deliver one new question once', async (t) => {
+  const window = program('waiting');
+  await window.connect();
+  const polls = [window.look(), window.look()];
+  await waitForPolls(2);
+  const start = performance.now();
+  const id = await ask('one question');
+  const results = await Promise.all(polls);
+  const elapsed = performance.now() - start;
+  t.diagnostic(`publish and deliver ${Math.round(elapsed)} ms`);
+  assert.ok(elapsed < 1500);
+  assert.deepEqual(results.flatMap(result => result.body.events.map((event: { id: string }) => event.id)), [id]);
+  const [row] = await db.select().from(agentChannelEvents).where(eq(agentChannelEvents.id, id));
+  assert.equal(row!.delivery_count, 1);
+});
+
+async function waitForPolls(count: number) {
+  for (let i = 0; i < 200 && programPolls.size !== count; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(programPolls.size, count);
+}
+
+async function assertUnclaimed(id: string) {
+  const [row] = await db.select().from(agentChannelEvents).where(eq(agentChannelEvents.id, id));
+  assert.deepEqual([row!.status, row!.claim_token, row!.delivery_count], ['pending', null, 0]);
+}
+
+for (const [change, status, code] of [
+  ['revoked key', 401, 'UNAUTHORIZED'],
+  ['changed bearer hash', 401, 'UNAUTHORIZED'],
+  ['takeover', 409, 'AGENT_STARTED_ELSEWHERE'],
+  ['access reset', 409, 'AGENT_ACCESS_CHANGED'],
+  ['paused connection', 403, 'AGENT_PAUSED'],
+  ['paused install', 503, 'PAUSED'],
+  ['paused employee', 403, 'AGENT_PAUSED'],
+  ['removed employee', 401, 'AGENT_REMOVED'],
+  ['lost owner membership', 200, undefined],
+  ['unhealthy employee', 403, 'AGENT_UNHEALTHY'],
+  ['signed out', 200, undefined],
+  ['lost room access', 200, undefined],
+] as const) {
+  test(`a held poll rechecks authority after ${change}`, async () => {
+    const window = program('current');
+    await window.connect();
+    const id = await ask('still allowed?');
+    await db.execute(sql`UPDATE agent_channel_events SET status = 'delivered', claim_owner = 'current',
+      claim_token = ${randomUUID()}, claimed_at = now(), lease_expires_at = now() + interval '1 minute' WHERE id = ${id}`);
+    const poll = window.look();
+    await waitForPolls(1);
+    const key = await db.execute<{ token_hash: string }>(sql`SELECT token_hash FROM agent_channel_tokens WHERE agent_employee_id = ${employeeId} AND is_active`);
+    try {
+      switch (change) {
+        case 'revoked key':
+          await db.execute(sql`UPDATE agent_channel_tokens SET revoked_at = now() WHERE agent_employee_id = ${employeeId}`);
+          break;
+        case 'changed bearer hash':
+          await db.execute(sql`UPDATE agent_channel_tokens SET token_hash = 'replaced' WHERE agent_employee_id = ${employeeId} AND is_active`);
+          break;
+        case 'takeover': await program('other').connect(); break;
+        case 'access reset': await db.transaction(tx => resetPersonalProgram(tx, { org_id: orgId, employee_id: employeeId })); break;
+        case 'paused connection':
+          await db.execute(sql`UPDATE agent_channel_connections SET paused_at = now() WHERE agent_employee_id = ${employeeId}`);
+          break;
+        case 'paused employee': await db.execute(sql`UPDATE agent_employees SET is_active = false WHERE id = ${employeeId}`); break;
+        case 'removed employee': await db.execute(sql`UPDATE agent_employees SET is_deleted = true WHERE id = ${employeeId}`); break;
+        case 'lost owner membership': await db.execute(sql`UPDATE org_members SET is_active = false WHERE org_id = ${orgId} AND user_id = ${owner}`); break;
+        case 'paused install': _setPausedStartForTest(true); break;
+        case 'unhealthy employee': await db.execute(sql`UPDATE agent_employees SET unhealthy = true WHERE id = ${employeeId}`); break;
+        case 'signed out': await window.state('signed_out'); break;
+        case 'lost room access':
+          await db.execute(sql`UPDATE spaces SET type = 'private' WHERE id = ${room}`);
+          await db.execute(sql`DELETE FROM space_members WHERE space_id = ${room} AND user_id = ${agent}`);
+          break;
+      }
+      await db.execute(sql`UPDATE agent_channel_events SET status = 'pending', claim_owner = null,
+        claim_token = null, claimed_at = null, lease_expires_at = null WHERE id = ${id}`);
+      const result = await poll;
+      assert.deepEqual([result.status, result.body.code, result.body.events ?? []], [status, code, []]);
+      await assertUnclaimed(id);
+    } finally {
+      if (change === 'paused install') _setPausedStartForTest(false);
+      if (change === 'lost owner membership') await db.execute(sql`UPDATE org_members SET is_active = true WHERE org_id = ${orgId} AND user_id = ${owner}`);
+      if (change === 'changed bearer hash') await db.execute(sql`UPDATE agent_channel_tokens SET token_hash = ${key.rows[0]!.token_hash} WHERE agent_employee_id = ${employeeId} AND is_active`);
+      if (change === 'lost room access') {
+        await db.execute(sql`UPDATE spaces SET type = 'public' WHERE id = ${room}`);
+        await db.execute(sql`INSERT INTO space_members (id, space_id, user_id) VALUES (${randomUUID()}, ${room}, ${agent})`);
+      }
+    }
+  });
+}
+
+test('a caller closing its HTTP connection releases its place and leaves the question pending', async (t) => {
+  const window = program('gone');
+  await window.connect();
+  const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 });
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const controller = new AbortController();
+  const poll = fetch(`http://127.0.0.1:${address.port}${window.eventsPath}`, {
+    headers: { authorization: `Bearer ${bearer}` }, signal: controller.signal,
+  });
+  await waitForPolls(1);
+  controller.abort();
+  await assert.rejects(poll, { name: 'AbortError' });
+  await waitForPolls(0);
+  await assertUnclaimed(await ask('after disconnect'));
+});
+
+test('disconnect while the program lock is busy does not consume a delivery', async () => {
+  const window = program('lock');
+  await window.connect();
+  const controller = new AbortController();
+  const poll = window.look({}, controller.signal);
+  await waitForPolls(1);
+  let id = '';
+  await db.transaction(async tx => {
+    await tx.execute(sql`SELECT id FROM users WHERE id = ${agent} FOR NO KEY UPDATE`);
+    id = await ask('lock race');
+    for (let i = 0; i < 100; i++) {
+      const waiting = await tx.execute(sql`SELECT pid FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
+      if (waiting.rows.length) {
+        controller.abort();
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.fail('the claim did not reach the lock');
+  });
+  await poll;
+  await assertUnclaimed(id);
+});
+
+test('a change without a publish signal is found on the next queue check', async (t) => {
+  const window = program('retry');
+  await window.connect();
+  const id = await ask('leased');
+  await window.look();
+  const poll = window.look();
+  await waitForPolls(1);
+  const start = performance.now();
+  await db.execute(sql`UPDATE agent_channel_events SET lease_expires_at = now() WHERE id = ${id}`);
+  assert.equal((await poll).body.events[0]?.id, id);
+  const elapsed = performance.now() - start;
+  t.diagnostic(`retry in ${Math.round(elapsed)} ms`);
+  assert.ok(elapsed < 2000);
+});
+
+test('at capacity the ordinary three-read idle path answers immediately', async (t) => {
+  const window = program('full');
+  await window.connect();
+  const controllers = Array.from({ length: programPolls.limit }, () => new AbortController());
+  const holds = controllers.map(controller => programPolls.wait(
+    { org_id: orgId, employee_id: employeeId }, controller.signal, async () => false,
+  ));
+  try {
+    assert.equal(programPolls.size, programPolls.limit);
+    const query = t.mock.method(pg.Client.prototype, 'query');
+    const start = performance.now();
+    assert.deepEqual((await window.look()).body.events, []);
+    assert.ok(performance.now() - start < 1000);
+    assert.equal(query.mock.calls.length, 3);
+  } finally {
+    controllers.forEach(controller => controller.abort());
+    await Promise.all(holds);
+  }
+  assert.equal(programPolls.size, 0);
+});
+
+test('the heartbeat does not wait for another long poll when it comes due mid-hold', async () => {
+  const window = program('pulse');
+  await window.connect();
+  const poll = window.look();
+  await waitForPolls(1);
+  await heardSecondsAgo(16);
+  const start = performance.now();
+  assert.deepEqual((await poll).body.events, []);
+  assert.ok(performance.now() - start < 2000);
+  assert.ok((await connection()).last_seen_at!.getTime() > Date.now() - 15_000);
+});
+
 test('a warm idle check reads current authority without locking or writing', async (t) => {
   const window = program('idle');
   await window.connect();
@@ -141,10 +351,13 @@ test('a warm idle check reads current authority without locking or writing', asy
   });
   query.mock.restore();
   assert.deepEqual([idle.status, idle.body.events], [200, []]);
-  assert.ok(commands.length > 0 && commands.length <= 3, `${commands.length} statements`);
+  // Three reads at entry, at most four one-second hints, three fresh reads on exit.
+  assert.ok(commands.length >= 6 && commands.length <= 3 + 4 + 3, `${commands.length} statements`);
   assert.ok(commands.every(statement => /^select\b/i.test(statement.trim()) && !/\bfor (no key )?update\b/i.test(statement)));
   await heardSecondsAgo(20);
+  const slow = performance.now();
   assert.equal((await window.look()).status, 200);
+  assert.ok(performance.now() - slow < 1000, 'a slow caller does not wait another five seconds after a due heartbeat');
   assert.ok(await connection().then(row => row.last_seen_at!.getTime() > Date.now() - 15_000));
 });
 
@@ -559,4 +772,30 @@ test('two real windows: the second takes over, both questions are answered once'
   second.stop();
   assert.equal(await second.done, 0);
   assert.equal((await connection()).status, 'disconnected');
+});
+
+test('shutdown drains held polls and admits no more', async () => {
+  const window = program('stopping');
+  await window.connect();
+  const polls = [window.look(), window.look()];
+  await waitForPolls(2);
+  let checking!: () => void;
+  const inFlight = new Promise<void>(resolve => { checking = resolve; });
+  let release!: () => void;
+  const slowRead = new Promise<boolean>(resolve => { release = () => resolve(false); });
+  const blocked = programPolls.wait({ org_id: orgId, employee_id: employeeId }, new AbortController().signal, () => {
+    checking();
+    return slowRead;
+  });
+  await inFlight;
+  const start = performance.now();
+  programPolls.stop();
+  await blocked;
+  release();
+  const id = await ask('while stopping');
+  for (const result of await Promise.all(polls)) assert.deepEqual(result.body.events, []);
+  assert.equal(programPolls.size, 0);
+  await assertUnclaimed(id);
+  assert.equal(await programPolls.wait({ org_id: orgId, employee_id: employeeId }, new AbortController().signal, async () => false), false);
+  assert.ok(performance.now() - start < 1000);
 });

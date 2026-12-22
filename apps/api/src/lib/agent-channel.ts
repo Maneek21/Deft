@@ -4,7 +4,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db, type DbTransaction } from './db.js';
-import { channelWorkerId, PERSONAL_PROGRAM_CAPABILITY, STILL_RUNNING_MS } from './agent-personal-program.js';
+import { channelWorkerId, PERSONAL_PROGRAM_CAPABILITY, programPolls, STILL_RUNNING_MS } from './agent-personal-program.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
 import { readAgentAccessPolicy, type AgentAccessPreset } from './agent-access-policy.js';
@@ -523,6 +523,7 @@ export async function publishAgentChannelEvent(input: PublishAgentChannelEventIn
     .returning();
 
   if (insertRows[0]) {
+    programPolls.notify(input.orgId, input.employeeId);
     return { event: insertRows[0], created: true };
   }
 
@@ -742,6 +743,7 @@ export async function listPendingChannelEvents(params: {
   adapterMode?: AgentChannelAdapterMode;
   onlyKind?: 'certification.challenge';
   executor?: DbTransaction;
+  beforeClaim?: () => void;
 }) {
   const executor = params.executor ?? db;
   const limit = Math.min(Math.max(params.limit ?? 25, 1), 100);
@@ -778,6 +780,8 @@ export async function listPendingChannelEvents(params: {
     : sql`AND agent_channel_events.status IN ('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')`;
   const claim = async (tx: DbTransaction) => {
     const slots = params.onlyKind ? limit : await remainingWorkSlots(tx, params.principal.org_id, params.principal.employee_id);
+    // The cursor and daily budget locks can outlast the HTTP caller.
+    params.beforeClaim?.();
     return tx.execute(sql`
     WITH agent_ctx AS MATERIALIZED (
       ${agentPolicyCteSql(sql`${params.principal.org_id}`, sql`${params.principal.employee_id}`, { requireActiveNotPostingOnly: true })}

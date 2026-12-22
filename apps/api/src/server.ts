@@ -2,6 +2,7 @@ import { setFatalErrorReporter } from './lib/content-free-process-errors.js';
 import { logNumber, logSignal } from './lib/log-metadata.js';
 import 'dotenv/config';
 import { workerStartup } from './lib/worker-startup.js';
+import { programPolls } from './lib/agent-personal-program.js';
 import { serve } from '@hono/node-server';
 import type { Server } from 'node:http';
 import { app } from './index.js';
@@ -167,6 +168,7 @@ startDocumentAuthorship();
 async function shutdown(signal: NodeJS.Signals): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
+  programPolls.stop();
   workerStartup.stop();
   void import('./lib/seat-limit.js').then(({ stopSeatStatementRefresher }) => stopSeatStatementRefresher());
   void import('./lib/telemetry/heartbeat.js').then(({ stopCellHeartbeat }) => stopCellHeartbeat());

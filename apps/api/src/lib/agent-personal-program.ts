@@ -69,6 +69,16 @@ interface PersonalProgram {
   worker_id: string;
   since: string | null;
   running: boolean;
+  paused: boolean;
+  unavailable: boolean;
+}
+
+function programStateColumns() {
+  return {
+    paused: sql<boolean>`${agentChannelConnections.paused_at} IS NOT NULL OR ${agentChannelConnections.status} = 'paused'`,
+    unavailable: sql<boolean>`${agentChannelConnections.status} IN ('disconnected','incompatible')
+      OR coalesce(${agentChannelConnections.metadata}->>'program_state', 'ready') IN ('signed_out','not_installed')`,
+  };
 }
 
 /** Whether `agent_channel_connections.metadata` is of a person's own program. */
@@ -112,6 +122,7 @@ export async function warnAboutOlderBridge(tx: Pick<typeof db, 'select' | 'updat
 export async function personalProgramOf(agent: AgentKey, reader: Pick<typeof db, 'select'> = db): Promise<PersonalProgram | null> {
   const [connection] = await reader
     .select({
+      ...programStateColumns(),
       running: sql<boolean>`${agentChannelConnections.status} <> 'disconnected'
         AND ${agentChannelConnections.last_seen_at} > clock_timestamp() - (${STILL_RUNNING_MS} * interval '1 millisecond')`,
       metadata: agentChannelConnections.metadata,
@@ -128,6 +139,8 @@ export async function personalProgramOf(agent: AgentKey, reader: Pick<typeof db,
     worker_id: metadata.worker_id,
     since: typeof metadata.connected_at === 'string' ? metadata.connected_at : null,
     running: connection?.running === true,
+    paused: connection?.paused === true,
+    unavailable: connection?.unavailable === true,
   };
 }
 
@@ -229,6 +242,7 @@ export function activeChannelKey(agent: AgentChannelPrincipal) {
  */
 export async function checkProgramQueue(agent: AgentChannelPrincipal, workerId: string, personal: boolean) {
   const [row] = await db.select({
+    ...programStateColumns(),
     metadata: agentChannelConnections.metadata,
     heartbeat: sql<boolean>`${agentChannelConnections.status} IS DISTINCT FROM 'connected'
       OR ${agentChannelConnections.last_seen_at} IS NULL
@@ -249,3 +263,53 @@ export async function checkProgramQueue(agent: AgentChannelPrincipal, workerId: 
     .where(activeChannelKey(agent));
   return row;
 }
+
+// No connection is held between checks. A publish can precede its transaction's
+// commit, and a lease can expire without a publish, so also check once a second.
+const held = new Set<{ agent: AgentKey; wake: () => void }>();
+let stopping = false;
+
+export const programPolls = {
+  limit: 128,
+  get size() { return held.size; },
+  get stopping() { return stopping; },
+  stop() {
+    stopping = true;
+    for (const poll of held) poll.wake();
+  },
+  notify(orgId: string, employeeId: string) {
+    for (const { agent, wake } of held) {
+      if (agent.org_id === orgId && agent.employee_id === employeeId) wake();
+    }
+  },
+  async wait(agent: AgentKey, signal: AbortSignal, changed: () => Promise<boolean>) {
+    if (stopping || signal.aborted || held.size >= this.limit) return false;
+    let tick: ReturnType<typeof setTimeout> | undefined;
+    let wake!: () => void;
+    const ready = new Promise<void>((resolve, reject) => {
+      wake = resolve;
+      const check = async (remaining: number) => {
+        try {
+          if (await changed()) resolve();
+          else if (remaining > 1 && held.has(poll)) tick = setTimeout(check, 1000, remaining - 1);
+        } catch (error) {
+          reject(error);
+        }
+      };
+      tick = setTimeout(check, 1000, 4);
+    });
+    const poll = { agent, wake };
+    const deadline = setTimeout(wake, 5000);
+    held.add(poll);
+    signal.addEventListener('abort', wake, { once: true });
+    try {
+      await ready;
+      return true;
+    } finally {
+      held.delete(poll);
+      clearTimeout(tick);
+      clearTimeout(deadline);
+      signal.removeEventListener('abort', wake);
+    }
+  },
+};

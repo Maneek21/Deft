@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { and, eq, getTableColumns, inArray, isNotNull, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from '../lib/db.js';
 import { closeExpiredRequests } from '../lib/agent-work-lease.js';
+import { isPausedStart, PAUSED_ERROR } from '../lib/paused-start.js';
 import { logId } from '../lib/log-metadata.js';
 import { employeeNotPostingOnlyCondition } from '../lib/agent-posting-only.js';
 import {
@@ -80,6 +81,7 @@ import {
   warnAboutOlderBridge,
   STILL_RUNNING_MS,
   personalProgramOf,
+  programPolls,
   takeOverFromEarlierProgram,
 } from '../lib/agent-personal-program.js';
 import { buildAgentChannelLifecyclePatch } from '../lib/agent-channel-lifecycle.js';
@@ -725,9 +727,16 @@ agentChannelRoutes.get('/connect', async (c) => {
   });
 });
 
-agentChannelRoutes.get('/events', async (c) => {
+agentChannelRoutes.get('/events', (c) => readChannelEvents(c));
+
+async function readChannelEvents(c: Context, heldFor?: AgentChannelPrincipal): Promise<Response> {
+  if (heldFor && isPausedStart()) return c.json(PAUSED_ERROR, 503);
   const principal = await resolveChannelPrincipal(c, c.req.query('caller_employee_slug'));
   if (isResponse(principal)) return principal;
+  if (heldFor && (principal.org_id !== heldFor.org_id || principal.employee_id !== heldFor.employee_id
+    || principal.channel_token_id !== heldFor.channel_token_id)) {
+    return errorResponse(c, 401, 'UNAUTHORIZED', 'This key is no longer active.');
+  }
   const compatibility = channelCompatibility(c);
   if (isResponse(compatibility)) return compatibility;
 
@@ -745,28 +754,47 @@ agentChannelRoutes.get('/events', async (c) => {
   const onlyKind = rawKind === 'certification.challenge' ? 'certification.challenge' as const : undefined;
   const personal = !onlyKind && compatibility.capabilities.includes(PERSONAL_PROGRAM_CAPABILITY);
   const legacy = !onlyKind && olderBridge(compatibility.adapterVersion, compatibility.capabilities);
+  const signal = c.req.raw.signal;
+  const closed = () => signal.aborted || programPolls.stopping;
+  const empty = (older = false) => c.json({
+    ok: true,
+    protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
+    capabilities: [...AGENT_CHANNEL_CAPABILITIES],
+    adapter_mode: compatibility.adapterMode,
+    cursor: null,
+    events: [],
+    ...(older ? { older_program_running: true } : {}),
+  });
+  const paused = () => errorResponse(c, 403, 'AGENT_PAUSED', 'This agent is paused in Deft.');
   if ((personal || legacy) && principal.channel_token_id) {
     const queue = await checkProgramQueue(principal, workerId, personal);
     if (!queue) return errorResponse(c, 401, 'UNAUTHORIZED', 'This key is no longer active.');
     const current = isPersonalProgram(queue.metadata) ? queue.metadata?.worker_id : undefined;
     if (personal && current !== workerId) return programChanged(c, current);
+    if (personal && queue.paused) return paused();
+    if (personal && (closed() || queue.unavailable)) return empty();
     if (legacy && current && queue.running) {
       if (queue.metadata?.older_program_running !== true) await warnAboutOlderBridge(db, principal);
       return errorResponse(c, 409, 'AGENT_STARTED_ELSEWHERE', 'Close this older program. A new one is running.');
     }
     if (!queue.available) {
       if (queue.heartbeat) await touchAgentChannelConnection(principal, { fromWorker: workerId });
-      return c.json({
-        ok: true,
-        protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
-        capabilities: [...AGENT_CHANNEL_CAPABILITIES],
-        adapter_mode: compatibility.adapterMode,
-        cursor: null,
-        events: [],
-        ...(personal && queue.metadata?.older_program_running === true ? { older_program_running: true } : {}),
-      });
+      // A slow caller already due for a heartbeat should start its next sleep immediately.
+      if (!heldFor && !queue.heartbeat && personal && principal.runtime_kind !== 'hermes' && compatibility.adapterMode === 'supervised_runtime') {
+        const waited = await programPolls.wait(principal, signal, async () => {
+          const hint = await checkProgramQueue(principal, workerId, true);
+          return !hint || hint.available || hint.heartbeat || hint.paused || hint.unavailable
+            || hint.metadata?.worker_id !== workerId || !isPersonalProgram(hint.metadata);
+        });
+        if (closed()) return empty();
+        // A notification is only a hint. Repeat the entire request once with fresh authority.
+        if (waited) return readChannelEvents(c, principal);
+      }
+      return empty(personal && queue.metadata?.older_program_running === true);
     }
   }
+  const cancelled = new Error('Channel poll closed');
+  const checkOpen = () => { if (personal && closed()) throw cancelled; };
   const claim = async (tx?: DbTransaction) => {
     let waiting = false;
     if (tx) {
@@ -781,8 +809,11 @@ agentChannelRoutes.get('/events', async (c) => {
       if (latest?.worker_id !== workerId) {
         return programChanged(c, latest?.worker_id);
       }
+      if (latest.paused) return paused();
+      if (latest.unavailable) return empty();
       waiting = await earlierProgramIsAnswering(tx, principal, workerId);
     }
+    checkOpen();
     const events = waiting ? [] : await listPendingChannelEvents({
       principal,
       limit: Number.isFinite(limit) ? limit : 25,
@@ -792,12 +823,19 @@ agentChannelRoutes.get('/events', async (c) => {
       adapterMode: compatibility.adapterMode,
       onlyKind,
       executor: tx,
+      beforeClaim: checkOpen,
     });
+    checkOpen();
     const lastEventId = events.at(-1)?.id ?? null;
     const recorded = await recordConnection(principal, { lastEventId, fromWorker: workerId, executor: tx });
+    checkOpen();
     return { events, lastEventId, ...recorded };
   };
-  const batch = personal || legacy ? await db.transaction(claim) : await claim();
+  const batch = personal || legacy ? await db.transaction(claim).catch(error => {
+    // Abort observed during the claim or connection write rolls the lease back.
+    if (error === cancelled) return empty();
+    throw error;
+  }) : await claim();
   if (isResponse(batch)) return batch;
   await batch.refresh();
   const { events, lastEventId, connection } = batch;
@@ -836,7 +874,7 @@ agentChannelRoutes.get('/events', async (c) => {
     events: delivered,
     ...(personal && connection?.metadata.older_program_running === true ? { older_program_running: true } : {}),
   });
-});
+}
 
 /**
  * Settle transport delivery for an autonomous platform adapter without
