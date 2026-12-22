@@ -26,7 +26,7 @@ import {
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { buySeatsHref, buySeatsHrefForRefusal } from '@/lib/buy-seats';
-import { INVITE_VALIDATION_GUIDANCE, isValidInviteEmail } from '@/lib/bulk-invite';
+import { emailedFrom, INVITE_VALIDATION_GUIDANCE, isValidInviteEmail } from '@/lib/bulk-invite';
 import { BulkInvitePanel } from '@/components/bulk-invite-panel';
 import { PersonalDriveNote } from './personal-drive-note';
 import { PersonAvatar } from '@/components/person-avatar';
@@ -130,6 +130,10 @@ type ShareLink = {
   url: string;
   expiresAt: string | null;
   context: string;
+  /** What became of the email, on a hosted workspace. */
+  note?: string;
+  /** The pending invite it opens: the email may be refused while the link is on screen. */
+  inviteId?: string;
 };
 
 type OffboardingPreview = {
@@ -340,6 +344,22 @@ function BuySeatsLink({ href }: { href: string | null }) {
   );
 }
 
+/** Hosted workspaces: what became of the email of a pending invite. */
+type InviteEmailState = 'queued' | 'sent' | 'not_sent';
+const INVITE_EMAIL_TEXT: Record<InviteEmailState, string> = {
+  queued: 'Email on its way',
+  sent: 'Emailed',
+  not_sent: "May not have been emailed. If they don't have the link, reissue it to get a new one.",
+};
+const EMAIL_STATES_AGAIN_MS = 2 * 60 * 1000;
+
+function inviteEmailNote(email: string, emailed?: boolean): string | undefined {
+  if (emailed === undefined) return undefined;
+  return emailed
+    ? `We're emailing this link to ${email}. You can also send it yourself.`
+    : 'This invitation may not have been emailed. Copy the link and send it yourself.';
+}
+
 /** Why an action was refused, beside the button that was pressed: `at` is the person or the invite it was for. */
 type Refusal = { at: string; reason: string; seatsHref?: string | null };
 
@@ -424,6 +444,32 @@ export default function MembersPage() {
 
   const isAdmin = user?.role === 'owner' || user?.role === 'admin';
 
+  // By invite. Asked for when the page opens and once more two minutes after an invitation, when the email has
+  // normally gone. Only the latest question writes; an answer from an invitation overtakes one still on its way.
+  const [emailStates, setEmailStates] = useState<Partial<Record<string, InviteEmailState>>>({});
+  const emailStatesRequest = useRef(0);
+  const emailStatesTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const fetchEmailStates = async () => {
+    const request = ++emailStatesRequest.current;
+    const answer = await read<{ states: Record<string, InviteEmailState> }>(api.get('/api/members/invites/email-status'));
+    if (request !== emailStatesRequest.current || !answer.ok) return;
+    // An invite without news is not in the answer: it keeps what the page knows.
+    setEmailStates((current) => ({ ...current, ...answer.data.states }));
+  };
+  const noteEmailed = (answers: Array<{ id: string; emailed?: boolean }>) => {
+    emailStatesRequest.current++;
+    setEmailStates((current) => ({
+      ...current,
+      ...Object.fromEntries(answers.map(({ id, emailed }) => [id, emailed === undefined ? undefined : emailed ? 'queued' : 'not_sent'])),
+    }));
+    if (answers.every(({ emailed }) => emailed === undefined)) return;
+    clearTimeout(emailStatesTimer.current);
+    emailStatesTimer.current = setTimeout(() => void fetchEmailStates(), EMAIL_STATES_AGAIN_MS);
+  };
+  const hostedAdmin = isAdmin && seatStatus?.hosted === true;
+  useEffect(() => { if (hostedAdmin) void fetchEmailStates(); }, [hostedAdmin]);
+  useEffect(() => () => clearTimeout(emailStatesTimer.current), []);
+
   const showInviteError = (message: string, seatsHref: string | null = null) => {
     setInviteError(message);
     setInviteSeatsHref(seatsHref);
@@ -447,6 +493,9 @@ export default function MembersPage() {
     setShareLink(null);
     setMembers([]);
     setInvites([]);
+    emailStatesRequest.current++;
+    clearTimeout(emailStatesTimer.current);
+    setEmailStates({});
     setSummary({ active: 0, pending: 0, inactive: 0, agents: 0 });
     setSelectedId(null);
   };
@@ -654,15 +703,23 @@ export default function MembersPage() {
         showInviteError(message, buySeatsHrefForRefusal(data));
         return;
       }
+      const { emailed } = emailedFrom(data);
       showLink({
         url: data.invite_url,
         expiresAt: data.expires_at,
         context: `Invite link for ${inviteEmail}`,
+        note: inviteEmailNote(inviteEmail, emailed),
       });
       setInviteEmail('');
       setInviteRole('member');
       setShowInvite(false);
-      await fetchDirectory();
+      const listed = await fetchDirectory();
+      // The list is newest first.
+      const made = listed.find((invite) => invite.status === 'pending' && invite.email.toLowerCase() === inviteEmail.toLowerCase());
+      if (made && emailed !== undefined) {
+        noteEmailed([{ id: made.id, emailed }]);
+        setShareLink((link) => (link && link.url === data.invite_url ? { ...link, inviteId: made.id } : link));
+      }
     } catch (err: any) {
       showInviteError(err.message);
     } finally {
@@ -785,12 +842,16 @@ export default function MembersPage() {
     setShareLink(null);
     setRefusal(null);
     const showLink = linkAsked();
-    const answer = await read<{ invite_url: string; expires_at: string }>(api.post(`/api/members/invites/${invite.id}/reissue`, {}));
+    const answer = await read<{ invite_url: string; expires_at: string; email?: string }>(api.post(`/api/members/invites/${invite.id}/reissue`, {}));
     if (answer.ok) {
+      const { emailed } = emailedFrom(answer.data);
+      noteEmailed([{ id: invite.id, emailed }]);
       showLink({
         url: answer.data.invite_url,
         expiresAt: answer.data.expires_at,
         context: `Fresh invite link for ${invite.email}`,
+        note: inviteEmailNote(invite.email, emailed),
+        inviteId: invite.id,
       });
       await fetchDirectory().catch(() => {});
     } else {
@@ -902,6 +963,8 @@ export default function MembersPage() {
             onRefreshPreflight={refreshBulkPreflight}
             onRefreshDirectory={fetchDirectory}
             onSendingChange={setBulkInviteBusy}
+            onEmailed={noteEmailed}
+            emailStates={emailStates}
             onClose={() => { if (!bulkInviteBusy) setShowBulkInvite(false); }}
           />
         )}
@@ -958,6 +1021,7 @@ export default function MembersPage() {
               <div>
                 <p className="text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>{shareLink.context}</p>
                 {shareLink.expiresAt && <p className="mt-0.5 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>{formatExpiry(shareLink.expiresAt)}</p>}
+                {shareLink.note && <p className="mt-1 text-[12px] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>{shareLink.inviteId && emailStates[shareLink.inviteId] === 'not_sent' ? inviteEmailNote('', false) : shareLink.note}</p>}
               </div>
               <button className="deft-icon-button" onClick={() => setShareLink(null)} aria-label="Dismiss">
                 <X size={14} />
@@ -1076,6 +1140,11 @@ export default function MembersPage() {
                         <p className="mt-0.5 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                           {roleLabel(invite.role)} - {formatExpiry(invite.expires_at)} - invited by {invite.inviter_name || 'Unknown'}
                         </p>
+                        {emailStates[invite.id] && (
+                          <p className="mt-0.5 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
+                            {INVITE_EMAIL_TEXT[emailStates[invite.id]!]}
+                          </p>
+                        )}
                       </div>
                       <div className="flex items-center gap-1">
                         <button

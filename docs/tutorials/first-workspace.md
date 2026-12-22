@@ -40,7 +40,7 @@ Move the task to **In Progress** in Board. Switch to Table and confirm it has th
 
 ## 4. Invite a teammate
 
-Open **Settings → People** and choose **Invite teammate**. Enter their email and role, and choose **Generate** to create an invitation link. Share the link directly; Deft does not email it for you.
+Open **Settings → People** and choose **Invite teammate**. Enter their email and role, and choose **Generate** to create an invitation link. Share the link directly: a self-hosted Deft sends no email. A hosted workspace also emails the link to them.
 
 Ask the teammate to open `launch-room` and reply to your message. Invitation links expire after seven days and work once. See [First login](https://deft.ing/docs/first-login/) for recovery and administrator setup.
 

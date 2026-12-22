@@ -2,7 +2,7 @@ import { writableTaskCondition } from '../lib/deleted-project.js';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
-import { eq, and, desc, inArray, sql } from 'drizzle-orm';
+import { eq, and, desc, gte, inArray, isNull, or, sql } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
@@ -44,6 +44,7 @@ import { evictActiveHuddleParticipants } from '../socket.js';
 import { emitWebSessionRevocations } from '../lib/web-sessions.js';
 import { buySeatsUrlFor, getSeatStatus, reserveSeat, withSeatRetry, type SeatReservation } from '../lib/seat-limit.js';
 import { buildInviteUrl as buildSecretInviteUrl, buildRecoveryUrl as buildSecretRecoveryUrl } from '../lib/secret-links.js';
+import { inviteMailStates, sendInviteMail } from '../lib/invite-mail.js';
 import { roleMustHaveSecondStep } from '../lib/two-step-policy.js';
 import { userTwoStep } from '@deft/db/two-step';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
@@ -765,6 +766,13 @@ async function listOrgInvites(orgId: string) {
   });
 }
 
+/** Whether an invitation still has this link: not revoked, not accepted, not given a newer one. */
+async function inviteLinkStands(token: string): Promise<boolean> {
+  const [invite] = await db.select({ id: invites.id }).from(invites)
+    .where(and(eq(invites.token, token), isNull(invites.accepted_at))).limit(1);
+  return Boolean(invite);
+}
+
 function mapCountRows(rows: Array<Record<string, unknown>>, key = 'user_id') {
   const out = new Map<string, number>();
   for (const row of rows) {
@@ -1170,6 +1178,30 @@ memberRoutes.get('/invites', async (c) => {
   } catch (err) {
     console.error('Failed to fetch invites:');
     return c.json({ error: 'Failed to fetch invites', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
+// GET /api/members/invites/email-status - what became of the emails of the
+// pending invites, by invite id. Empty on a self-hosted Deft.
+memberRoutes.get('/invites/email-status', async (c) => {
+  try {
+    const user = c.get('user');
+    try {
+      await requireOrgAdminOrOwner(user.org_id, user.id);
+    } catch (err) {
+      return adminForbidden(c, err);
+    }
+
+    // Pending, as inviteStatus says it.
+    const pending = await db.select({ id: invites.id, token: invites.token }).from(invites).where(and(
+      eq(invites.org_id, user.org_id),
+      isNull(invites.accepted_at),
+      or(isNull(invites.expires_at), gte(invites.expires_at, new Date())),
+    ));
+    return c.json({ states: await inviteMailStates(pending) });
+  } catch (err) {
+    console.error('Failed to fetch invite email status:');
+    return c.json({ error: 'Failed to fetch invite email status', code: 'INTERNAL_ERROR' }, 500);
   }
 });
 
@@ -1608,6 +1640,10 @@ memberRoutes.post('/invite', async (c) => {
       }).onConflictDoNothing();
     }
 
+    // The invitation stands whatever comes of its email.
+    const mail = await sendInviteMail({
+      personId: added.userId, to: email, token: added.inviteToken, expiresAt: added.expiresAtDate, linkStands: () => inviteLinkStands(added.inviteToken),
+    });
     return c.json(
       {
         success: true,
@@ -1615,6 +1651,7 @@ memberRoutes.post('/invite', async (c) => {
         user_id: added.userId,
         invite_url: buildInviteUrl(added.inviteToken),
         expires_at: added.expiresAtDate?.toISOString() ?? null,
+        ...mail,
       },
       201,
     );
@@ -1679,7 +1716,7 @@ memberRoutes.post('/invites/:id/reissue', async (c) => {
       const expiresAtDate = decoded?.exp ? new Date(decoded.exp * 1000) : null;
       await tx.update(invites).set({ token: inviteToken, invited_by: currentUser.id, expires_at: expiresAtDate ?? undefined, updated_at: new Date() })
         .where(eq(invites.id, inviteId));
-      return { inviteToken, expiresAtDate };
+      return { userId, email, inviteToken, expiresAtDate };
     });
     if ('failure' in result) {
       if (result.failure === 'NOT_FOUND') return c.json({ error: 'Invite not found', code: 'NOT_FOUND' }, 404);
@@ -1688,10 +1725,15 @@ memberRoutes.post('/invites/:id/reissue', async (c) => {
       return c.json({ error: 'Invite payload is incomplete', code: 'INVITE_INVALID' }, 409);
     }
 
+    // The old link stopped working, so the new one is emailed too: to the invitation's own address.
+    const mail = await sendInviteMail({
+      personId: result.userId, to: result.email, token: result.inviteToken, expiresAt: result.expiresAtDate, linkStands: () => inviteLinkStands(result.inviteToken),
+    });
     return c.json({
       success: true,
       invite_url: buildInviteUrl(result.inviteToken),
       expires_at: result.expiresAtDate?.toISOString() ?? null,
+      ...mail,
     });
   } catch (err) {
     console.error('Failed to reissue invite:');

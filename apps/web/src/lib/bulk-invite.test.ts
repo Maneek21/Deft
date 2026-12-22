@@ -459,3 +459,13 @@ test('no bulk copy-all-links helper is exported', () => {
     assert.doesNotMatch(key.toLowerCase(), /copyall|alllinks/);
   }
 });
+
+test('each row says whether its invitation was emailed, and says nothing where nobody emails', async () => {
+  const plan = parseBulkInviteInput('a@northstar.example, b@northstar.example, c@northstar.example');
+  const answers: Array<Record<string, unknown>> = [{ email: 'queued' }, { email: 'not_sent' }, {}];
+  const results = await runBulkInvite(plan, 'member', async (email) => {
+    return { ok: true, status: 201, body: { invite_url: `https://deft.example/invite#token=${email}`, ...answers.shift() } };
+  });
+  assert.deepEqual(results.map((row) => [row.status, row.emailed]), [['invited', true], ['invited', false], ['invited', undefined]]);
+  assert.equal('emailed' in results[2]!, false, 'a self-hosted row is what it always was');
+});

@@ -16,4 +16,5 @@ test('encoded values, catch-all params, queries and fragments', () => {
   assert.equal(pageTemplateFor('/notes/Board%20deck%20final', { id: 'Board deck final' }), '/notes/:id');
   assert.equal(pageTemplateFor('/docs/a/b/c', { path: ['a', 'b', 'c'] }), '/docs/:path/:path/:path');
   assert.equal(pageTemplateFor('/invite?token=x#setup=y', {}), '/invite');
+  assert.equal(pageTemplateFor('/invite#mail=7b22.7b22.0001', {}), '/invite');
 });
