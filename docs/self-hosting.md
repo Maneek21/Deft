@@ -399,7 +399,7 @@ an owner or admin), but only the owner can change, remove, re-invite or recover 
 person who is or was an owner or admin, a pending admin invite included. The same
 applies to an agent that is or was an owner or admin: only the owner resets its
 keys, manages its API keys and webhooks, pauses or resumes it, or edits, clones or
-deletes it. Admins manage member-level agents as before.
+deletes it. Admins can manage member-level agents.
 
 If the owner has forgotten their password, an operator with shell access to the
 server prints a one-time recovery URL (valid 24 hours):
@@ -525,8 +525,10 @@ membership, and resource access. Personal native writes execute under that user
 and do **not** automatically enter the Agent Employee approval queue.
 Deft offers no approval tools to guests' AI apps. For other users,
 `read:workspace` lets a client list and read approvals. Grant `approve:actions`
-to let it approve or reject proposals the user may decide. Existing
-`write:workspace` grants also allow these decisions.
+to let it approve or reject proposals the user may decide. `write:workspace`
+also grants this permission. Approving an App Run requires both `invoke:apps`
+and `write:workspace`. When a guest becomes a member, reconnect any AI app
+they linked as a guest with `approve:actions` or `write:workspace`.
 
 If your AI app stops waiting for an answer, Deft may still make the change.
 Check the result before asking again.
@@ -562,8 +564,10 @@ addressed the employee with it, the proposal is not tied to another delivery or
 room and is made within 24 hours, and the author is now an active human member,
 not a guest, who can read the room, the author reviews it. Personal MCP approval tools follow the same rule as the web.
 A wiki proposal that cites a message from a room the page does not take its
-sources from is refused when proposed (`WIKI_SOURCE_MESSAGE_ROOM`). Agent
-webhooks are managed by owners and admins.
+sources from is refused when proposed (`WIKI_SOURCE_MESSAGE_ROOM`). Workspace
+owners and admins manage agent webhooks. If an agent runs on a person's own
+Claude Code or Codex, only that person can set up its triggers, webhooks and
+scheduled work or start a connection test or certification.
 
 Requests under `/api` need a web session (CORS preflight is answered by the CORS
 policy) unless the path is one of the
