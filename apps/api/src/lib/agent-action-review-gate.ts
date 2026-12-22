@@ -3,7 +3,7 @@ import { agentActionApprovers, agentActions, orgMembers } from '@deft/db/schema'
 import { db } from './db.js';
 import type { SourcePurpose } from './agent-channel-authority.js';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
-import { actionRequesterIdSql, actionReviewerSql } from './agent-action-requester.js';
+import { actionReviewerSql, bindRequesterSql, boundRequester, type BoundRequester } from './agent-action-requester.js';
 import { canonicalDeftyActionSql, moduleRoleAudienceSql, sourceMessageRoomSql, visibleAgentActionSourceSql } from './module-action-visibility.js';
 
 type UserRef = string | SQL;
@@ -90,7 +90,7 @@ export async function readReviewGateScope(
  */
 export function reviewableActionSql(
   user: { id: UserRef; org_id: UserRef; role?: string }, scope = EVERY_REVIEW_GATE_ACTION,
-  knownRequester?: SQL, purpose: SourcePurpose = 'review',
+  knownRequester?: BoundRequester, purpose: SourcePurpose = 'review',
 ) {
   return and(
     sql`${agentActions.org_id} = ${user.org_id}`,
@@ -103,7 +103,7 @@ export function reviewableActionSql(
  * capture, source and room checks and reviews it (`actionReviewAssignmentSql`).
  * For a caller that applies its own audience (a room's pending approvals).
  */
-export function reviewsActionSql(userId: UserRef, scope = EVERY_REVIEW_GATE_ACTION, requester?: SQL): SQL {
+export function reviewsActionSql(userId: UserRef, scope = EVERY_REVIEW_GATE_ACTION, requester?: BoundRequester): SQL {
   return reviewGateSql(userId, () => sql`true`, scope, requester);
 }
 
@@ -148,15 +148,15 @@ export function assigneeRoomSql(userId: SQL): SQL {
  * rule was NULL, so never negate it.
  */
 function reviewGateSql(
-  userId: UserRef, audience: (requester: SQL) => SQL, scope: ReviewGateScope, knownRequester?: SQL,
+  userId: UserRef, audience: (requester: SQL) => SQL, scope: ReviewGateScope, knownRequester?: BoundRequester,
   purpose: SourcePurpose = 'review',
 ): SQL {
   const reader = sql.raw('gate_reader.user_id');
-  const requester = sql.raw('gate_requester.id');
+  const bound = knownRequester ?? boundRequester('gate_requester');
   const reviews = and(
-    actionReviewerSql(reader, undefined, requester),
+    actionReviewerSql(reader, undefined, bound.id, bound.personalOwner),
     scope.captures ? visibleCaptureActionSql({ id: reader, org_id: sql`${agentActions.org_id}` }) : undefined,
-    scope.employeeActions ? visibleAgentActionSourceSql({ userId: reader, requester, noChannelEvents: scope.noChannelEvents, purpose }) : undefined,
+    scope.employeeActions ? visibleAgentActionSourceSql({ userId: reader, bound, noChannelEvents: scope.noChannelEvents, purpose }) : undefined,
     sourceMessageRoomSql(reader, 'reviewer'),
   )!;
   const excluded = [
@@ -165,7 +165,7 @@ function reviewGateSql(
   ];
   const inScope = excluded.length ? sql`NOT (${sql.join(excluded, sql` OR `)}) AND ` : sql``;
   // The user's own row always exists, so each bool_or below is true or false.
-  return sql`(${inScope}COALESCE((SELECT ${audience(requester)} AND (
+  return sql`(${inScope}COALESCE((SELECT ${audience(bound.id)} AND (
     SELECT bool_or(gate_check.is_viewer AND gate_check.reviews)
       AND (bool_or(NOT gate_check.is_viewer AND gate_check.user_id = ${userId})
         OR NOT bool_or(NOT gate_check.is_viewer AND gate_check.reviews))
@@ -179,14 +179,14 @@ function reviewGateSql(
       ) gate_reader
       OFFSET 0
     ) gate_check
-  ) FROM (SELECT ${knownRequester ?? actionRequesterIdSql(undefined, scope.employeeActions ? 'any' : 'defty')} AS id OFFSET 0) gate_requester), false))`;
+  )${knownRequester ? sql`` : sql` FROM ${bindRequesterSql('gate_requester', scope.employeeActions ? 'any' : 'defty')}`}), false))`;
 }
 
 /**
  * `reviewableActionSql` for the user's current active role in the action's
  * workspace, read inside the statement that uses it (Attention items).
  */
-export function currentRoleReviewableActionSql(userId: UserRef, scope = EVERY_REVIEW_GATE_ACTION, knownRequester?: SQL): SQL {
+export function currentRoleReviewableActionSql(userId: UserRef, scope = EVERY_REVIEW_GATE_ACTION, knownRequester?: BoundRequester): SQL {
   // Only owners, admins and the requester can pass actionReviewerSql. The
   // first two always pass the module audience, and a member can only pass
   // as the requester, which also satisfies both parts of that audience.

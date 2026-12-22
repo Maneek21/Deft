@@ -30,8 +30,8 @@ const inventory: Record<string, Read[]> = {
     ['ownerId: sql`ae.created_by`,', 'Input to currentAgentOwnerSql in the claim query.'],
     ['ownerId: sql`asked_agent.created_by`,', 'Input to agentAccessAllowsSql for individual requests.'],
   ],
-  'lib/agent-action-requester.ts': [
-    ['ownerId: sql`asked_employee.created_by`,', 'Input to agentAccessAllowsSql for proposals.'],
+  'lib/agent-personal-program.ts': [
+    ["ownerId: column('created_by'),", 'Input to currentAgentOwnerSql for the named agent row.'],
   ],
   'lib/retrieve-context.ts': [['ownerId: sql`note_owner.created_by`,', 'Input to currentAgentOwnerSql for unbound notes.']],
   'lib/defty-audience.ts': [['ownerId: sql`connected.created_by`,', 'Input to currentAgentOwnerSql for unrestricted tasks.']],
@@ -63,6 +63,7 @@ const inventory: Record<string, Read[]> = {
   'lib/app-integration-destination-runtime.ts': [['row.created_by', 'Document move actor.']],
   'lib/app-private-defty-service.ts': [['s.created_by', 'Conversation creator.']],
   'lib/native-mention-visibility.ts': [['t.created_by', 'Task creator.']],
+  'lib/task-visibility.ts': [["createdBy: column('created_by'),", 'Task creator.']],
   'lib/mcp-tools/human/domains/tasks.ts': [['t.created_by', 'Task creator.']],
   'workers/handlers/duplicate-detect.ts': [['existing.created_by', 'Task creator.']],
 };
@@ -83,7 +84,7 @@ function unlisted(source: string, allowed: Read[]) {
     return /^(apiKeys|mcpTokens|agentChannelTokens|agentWebhooks|keyRecord|channelHooks|spaces?|chat|room|placeable_chat|teams?|tasks?|newTask|crossReferences|userGroups|rule|clips?|documents?|documentVersions|version|driveFiles|driveFileVersions|ask_creator|export_(version|space|task|document|file|drive|folder))$/.test(name)
       || /^(params|input|i)\.createdBy$/.test(read) ? ' ' : read;
   });
-  return text.match(/\b\w+\??\.\s*(?:created_by|createdBy|creator)\b|\[\s*['"]created_by['"]\s*\]|\b(?:created_by|createdBy)\s*(?:[!=<>]=?|is distinct from)|(?:[!=<>]=?=?)\s*(?:created_by|createdBy)\b/gi) ?? [];
+  return text.match(/\b\w+\??\.\s*(?:created_by|createdBy|creator)\b|[[(]\s*['"]created_by['"]\s*[\])]|\b(?:created_by|createdBy)\s*(?:[!=<>]=?|is distinct from)|(?:[!=<>]=?=?)\s*(?:created_by|createdBy)\b/gi) ?? [];
 }
 
 test('agent access, status and lookups use the current owner', () => {
@@ -122,7 +123,7 @@ test('the inventory catches direct, reversed, projected and SQL owner checks', (
   assert.deepEqual(unlisted('// A clone.\ncreated_by: actorId,', []), []);
   for (const read of [
     'employee.created_by?.trim() === actorId', 'user.id !==\n agent.created_by', 'owner_id: agentEmployees.created_by',
-    "agent['created_by'] === user", 'eq(agentEmployees.created_by, user)', 'asked_agent.created_by = actor_id',
+    "agent['created_by'] === user", "column('created_by')", 'eq(agentEmployees.created_by, user)', 'asked_agent.created_by = actor_id',
     'select task.created_by from agent_employees task', 'note_owner.created_by', 'connected.created_by',
     'btrim(ae.created_by) as owner_trimmed', 'created_by is distinct from actor_id',
   ]) assert.ok(unlisted(read, []).length, read);

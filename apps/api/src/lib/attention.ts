@@ -1437,7 +1437,7 @@ export async function ensureAttentionBackfillForUser(params: { orgId: string; us
     .where(and(
       awaitingApproval,
       // CASE fixes the order: the review check runs after the candidate test.
-      withActionRequesterSql((requester) => sql`(CASE WHEN ${candidate(requester)}
+      withActionRequesterSql((requester) => sql`(CASE WHEN ${candidate(requester.id)}
         THEN ${currentRoleReviewableActionSql(params.userId, undefined, requester)} ELSE false END)`),
     ))
     .orderBy(desc(agentActions.created_at))

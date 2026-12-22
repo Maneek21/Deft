@@ -120,7 +120,10 @@ export const agentRoutes = new Hono();
 async function maybePostApprovalConfirmation(params: {
   orgId: string;
   actionMessageId: string | null;
+  /** Who proposed the action. */
   actorUserId: string;
+  /** Who approved or rejected it: a personal agent speaks only after its owner's own decision. */
+  decidedByUserId: string;
   action?: string;
 }) {
   if (!params.actionMessageId) return;
@@ -225,7 +228,7 @@ async function maybePostApprovalConfirmation(params: {
           .from(agentEmployees)
           .where(and(
             eq(agentEmployees.id, proposingEmployeeId),
-            personalWorkAllowedSql({ kind: 'operator', orgId: params.orgId, employeeId: proposingEmployeeId, actor: params.actorUserId }),
+            personalWorkAllowedSql({ kind: 'operator', orgId: params.orgId, employeeId: proposingEmployeeId, actor: params.decidedByUserId }),
             eq(agentEmployees.org_id, params.orgId),
           ))
           .limit(1)
@@ -1549,6 +1552,7 @@ export async function approveActionAsReviewer(c: Context, user: ActionReviewer, 
         orgId: user.org_id,
         actionMessageId: action.message_id,
         actorUserId: action.user_id,
+        decidedByUserId: user.id,
       });
     } catch (err) {
       console.warn('[agent-routes] Failed to post approval confirmation');
@@ -1893,6 +1897,7 @@ export async function rejectActionAsReviewer(
         orgId: user.org_id,
         actionMessageId: action.message_id,
         actorUserId: action.user_id,
+        decidedByUserId: user.id,
       });
     } catch (err) {
       console.warn('[agent-routes] Failed to post approval confirmation');
@@ -2022,6 +2027,7 @@ export async function rejectActionAsReviewer(
       orgId: user.org_id,
       actionMessageId: action.message_id,
       actorUserId: action.user_id,
+      decidedByUserId: user.id,
       action: action.action,
     });
   } catch (err) {

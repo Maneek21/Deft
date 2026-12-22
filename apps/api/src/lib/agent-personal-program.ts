@@ -6,6 +6,7 @@
 import { and, eq, inArray, isNull, not, sql, type SQLWrapper } from 'drizzle-orm';
 import { agentChannelConnections, agentChannelTokens, agentEmployees } from '@deft/db/schema';
 import { db, type DbTransaction } from './db.js';
+import { currentAgentOwnerSql } from './agent-owner-rule.js';
 import type { AgentChannelPrincipal } from './agent-channel.js';
 
 /** Channel clients and manual MCP claims have distinct worker names. */
@@ -37,6 +38,15 @@ export function personalEmployeeSql() {
   return answersOnlyItsOwnerSql({
     orgId: sql`agent_employees.org_id`, employeeId: sql`agent_employees.id`, runtimeKind: sql`agent_employees.runtime_kind`,
   });
+}
+
+/** Who owns the `agent_employees` row `alias` now, and whether it answers only them. */
+export function agentOwnership(alias: string) {
+  const column = (name: string) => sql.raw(`${alias}.${name}`);
+  return {
+    liveOwner: currentAgentOwnerSql({ orgId: column('org_id'), ownerId: column('created_by'), overrides: column('heartbeat_overrides') }),
+    personal: answersOnlyItsOwnerSql({ orgId: column('org_id'), employeeId: column('id'), runtimeKind: column('runtime_kind') }),
+  };
 }
 
 /** A running program is heard at least every 20 seconds; after this it has gone. */

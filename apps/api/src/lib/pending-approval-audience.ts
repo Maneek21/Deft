@@ -26,8 +26,8 @@ export function pendingApprovalSql(viewer: Viewer, teamMembers?: string[]): SQL 
     eq(agentActions.approval_status, 'pending'),
     inArray(agentActions.approval_tier, ['quick', 'full']),
     withActionRequesterSql((requester) => and(
-      teamMembers ? inArray(requester, teamMembers) : undefined,
-      sql`(CASE WHEN ${actionReviewerCandidateSql(viewer.id, viewer.org_id, requester)}
+      teamMembers ? inArray(requester.id, teamMembers) : undefined,
+      sql`(CASE WHEN ${actionReviewerCandidateSql(viewer.id, viewer.org_id, requester.id)}
         THEN ${reviewableActionSql(viewer, undefined, requester)} ELSE false END)`,
     )!),
   )!;

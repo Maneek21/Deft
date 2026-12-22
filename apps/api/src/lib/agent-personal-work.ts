@@ -2,7 +2,7 @@ import { and, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db } from './db.js';
 import { agentActions, agentEmployees } from '@deft/db/schema';
 import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
-import { personalEmployeeSql } from './agent-personal-program.js';
+import { agentOwnership, personalEmployeeSql } from './agent-personal-program.js';
 import { currentTaskAssignmentEventSql } from './task-assignment-revision.js';
 import { acceptsHeartbeatSql, acceptsTriggerSql } from './agent-trigger-authority.js';
 
@@ -44,10 +44,12 @@ function approvedSteps(steps: SQLWrapper, owner: SQLWrapper) {
       where step->>'approved_by_user_id' is distinct from ${owner}) else false end)`;
 }
 
-function actionProof(row: SQLWrapper, owner: SQLWrapper, release?: SQL) {
-  const linked = sql`exists (select from agent_channel_events original
-    where original.org_id = ${row}.org_id and original.agent_employee_id = ${row}.agent_employee_id
-      and original.id = ${row}.channel_event_id and ${directEvent(sql`original`, owner)})`;
+/**
+ * What an action itself says about whose work it is; `provenWorkSql` follows
+ * the delivery it answers. `released`: the owner decided it, or it runs at
+ * once on the agent's own authenticated call.
+ */
+function actionProof(row: SQLWrapper, owner: SQLWrapper, released: SQL) {
   return sql`(case
     when ${row}.source = 'heartbeat' and ${row}.action = 'heartbeat_tick' then
       ${row}.user_id = ${agentEmployees.user_id} and ${acceptsHeartbeatSql(sql`${row}.params->>'heartbeat_revision'`)}
@@ -58,7 +60,7 @@ function actionProof(row: SQLWrapper, owner: SQLWrapper, release?: SQL) {
         webhookSlug: sql`${row}.params->'trigger_payload'->>'webhook_slug'`,
         triggerId: sql`${row}.params->>'trigger_id'`,
       })}
-    when ${row}.source = 'plan' and ${row}.action in ${nativeActions} then
+    when ${row}.source = 'plan' and (${row}.action in ${nativeActions} or starts_with(${row}.action, 'mcp__')) then
       ${row}.user_id = ${owner} and exists (select from agent_plans bound
         where bound.id = ${row}.plan_id and bound.org_id = ${row}.org_id
           and bound.agent_employee_id = ${row}.agent_employee_id and bound.user_id = ${owner}
@@ -76,11 +78,48 @@ function actionProof(row: SQLWrapper, owner: SQLWrapper, release?: SQL) {
     when (${row}.source in ('native', 'runtime', 'background', 'mcp_api', 'mcp') and ${row}.action in ${nativeActions})
       or (${row}.source = 'mcp' and ${row}.action in ${mcpActions})
       or (${row}.source = 'external_decision' and ${row}.action = 'external_decision') then
-      ${row}.user_id = ${owner} or (${row}.user_id = ${agentEmployees.user_id} and (${row}.channel_event_id is not null
-        ${release ? sql`or ${release}` : sql``}))
+      ${row}.user_id = ${owner} or (${row}.user_id = ${agentEmployees.user_id} and (${row}.channel_event_id is not null or ${released}))
     when ${row}.source = 'app_run' and ${row}.action = 'app_run_invoke' then
-      ${release ?? sql`false`}
-    else false end and (${row}.channel_event_id is null or ${linked}))`;
+      ${released}
+    else false end)`;
+}
+
+/** Approvals followed back to the first request, as the source and requester rules follow them. */
+const MAX_APPROVAL_STEPS = 16;
+
+/**
+ * The way back from a delivery, or from an action (which must prove itself
+ * too), is the owner's work at every step: the owner's own decision on a
+ * step, and so back to a request they made or to a proposal the agent made by
+ * itself. Every link names the current owner, so one that names an earlier
+ * owner, someone else, no stored decision or an unknown step ends the walk
+ * with nothing to show for it, as a circle or a longer way back does.
+ */
+function provenWorkSql(from: { orgId: SQLWrapper; employeeId: SQLWrapper; event: SQLWrapper; action?: SQLWrapper }, owner: SQLWrapper, released?: SQL) {
+  const ofAgent = (alias: string) => sql`${sql.raw(alias)}.org_id = ${from.orgId} and ${sql.raw(alias)}.agent_employee_id = ${from.employeeId}`;
+  return sql`(
+    with recursive way as (
+      select ${from.action ?? sql`null`}::text as action_id, ${from.event}::text as event_id, 0 as hops, array[${from.event}]::text[] as path
+      union all
+      select decided.id, decided.channel_event_id, way.hops + 1, way.path || decided.channel_event_id
+      from way
+      join agent_channel_events told on told.id = way.event_id and ${ofAgent('told')}
+        and told.kind = 'approval.resolved' and told.actor_user_id = ${owner}
+        and told.source_kind in ('approval', 'external_decision', 'task', 'message', 'document_comment')
+      join agent_actions decided on decided.id = split_part(told.idempotency_key, ':', 2) and ${ofAgent('decided')}
+        and told.idempotency_key = 'approval.resolved:' || decided.id || ':' || decided.approval_status
+        -- Only some rejections keep who made them. The delivery always names them.
+        and ((decided.approval_status = 'approved' and decided.approved_by_user_id = ${owner})
+          or (decided.approval_status = 'rejected' and coalesce(decided.approved_by_user_id = ${owner}, true)))
+      where way.hops < ${MAX_APPROVAL_STEPS} and (decided.channel_event_id = any(way.path)) is not true
+    )
+    select bool_and(way.action_id is null
+        or coalesce(${actionProof(sql`done`, owner, sql`(way.hops > 0 or ${released ?? sql`false`})`)}, false))
+      and bool_or(case when way.event_id is null then way.action_id is not null
+        else exists (select from agent_channel_events asked where asked.id = way.event_id and ${ofAgent('asked')}
+          and ${directEvent(sql`asked`, owner)}) end)
+    from way left join agent_actions done on done.id = way.action_id and ${ofAgent('done')}
+  )`;
 }
 
 /**
@@ -107,13 +146,14 @@ export function personalWorkAllowedSql(work: Work): SQL<boolean> {
     case 'seat': {
       // A human or a shared employee keeps the ordinary authorization rules.
       // Ownerless proposals can still be read and declined, never run.
-      const target = work.kind === 'seat' ? sql`${agentEmployees.user_id} = ${work.userId}`
-        : sql`${agentEmployees.id} = ${work.employeeId}`;
-      const live = currentEmployeeOwnerSql(sql`agent_employees.org_id`);
-      return sql<boolean>`not exists (select from ${agentEmployees} where ${agentEmployees.org_id} = ${work.orgId}
-        and ${target} and ${personalEmployeeSql()}
-        ${work.kind === 'operator' && work.review ? sql`and ${live} is not null` : sql``}
-        and (${live} = ${work.actor}) is not true)`;
+      const target = work.kind === 'seat' ? sql`operated.user_id = ${work.userId}` : sql`operated.id = ${work.employeeId}`;
+      const agent = agentOwnership('operated');
+      return sql<boolean>`not exists (select from agent_employees operated where operated.org_id = ${work.orgId}
+        and ${target} and ${agent.personal}
+        and ${work.kind === 'operator' && work.review
+          // Null, so not refused, when nobody owns it.
+          ? sql`${agent.liveOwner} <> coalesce(${work.actor}, '')`
+          : sql`(${agent.liveOwner} = ${work.actor}) is not true`})`;
     }
     case 'attention':
       return allowed(work.orgId, work.employeeId, sql`exists (select from native_mention_deliveries nd
@@ -144,7 +184,8 @@ export function personalWorkAllowedSql(work: Work): SQL<boolean> {
       const self = sql`(agent_actions.source = 'mcp' and agent_actions.user_id = ${agentEmployees.user_id}
         and agent_actions.user_id = ${work.approver ?? null})`;
       const release = work.immediate ? self : decision;
-      const proof = actionProof(sql`agent_actions`, owner, release);
+      const proof = provenWorkSql({ orgId: sql`agent_actions.org_id`, employeeId: sql`agent_actions.agent_employee_id`,
+        event: sql`agent_actions.channel_event_id`, action: sql`agent_actions.id` }, owner, release);
       const authorization = !decision ? proof
         : sql`((${decision}${work.immediate ? sql` or ${self}` : sql``}) and ${proof})`;
       const authorized = allowed(sql`agent_actions.org_id`, sql`agent_actions.agent_employee_id`, authorization);
@@ -156,19 +197,10 @@ export function personalWorkAllowedSql(work: Work): SQL<boolean> {
             and ${agentEmployees.heartbeat_enabled} and ${agentEmployees.heartbeat_overrides}->>'heartbeat_revision'
               = agent_actions.params->>'heartbeat_revision')))`;
     }
-    case 'event': {
-      const proof = sql`(case when delivery.kind = 'approval.resolved' then
-        delivery.actor_user_id = ${owner} and delivery.source_kind in ('approval', 'external_decision', 'task', 'message', 'document_comment') and exists (
-          select from agent_actions decided where decided.org_id = delivery.org_id
-            and decided.agent_employee_id = delivery.agent_employee_id
-            and decided.id = split_part(delivery.idempotency_key, ':', 2)
-            and delivery.idempotency_key = 'approval.resolved:' || decided.id || ':' || decided.approval_status
-            and ${actionProof(sql`decided`, owner, sql`(decided.approval_status = 'rejected'
-              or (decided.approval_status = 'approved' and decided.approved_by_user_id = ${owner}))`)})
-        else ${directEvent(sql`delivery`, owner)} end)`;
+    case 'event':
       return sql<boolean>`exists (select from agent_channel_events delivery where delivery.id = ${work.id}
-        and ${allowed(sql`delivery.org_id`, sql`delivery.agent_employee_id`, proof)})`;
-    }
+        and ${allowed(sql`delivery.org_id`, sql`delivery.agent_employee_id`,
+          provenWorkSql({ orgId: sql`delivery.org_id`, employeeId: sql`delivery.agent_employee_id`, event: sql`delivery.id` }, owner))})`;
   }
 }
 

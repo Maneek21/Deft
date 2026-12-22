@@ -1,7 +1,7 @@
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { personalWorkAllowedSql } from './agent-personal-work.js';
 import { currentAgentOwnerSql } from './agent-owner-rule.js';
-import { actionRequesterIdSql } from './agent-action-requester.js';
+import { actionRequesterIdSql, earlierRequesterSql, type BoundRequester } from './agent-action-requester.js';
 import { answersOnlyItsOwnerSql } from './agent-personal-program.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { postingOnlyColumnSql, postingOnlySpaceRuleSql } from './agent-posting-only.js';
@@ -58,10 +58,26 @@ export function currentUserSpaceAuthoritySql(orgId: SQLWrapper, userId: SQLWrapp
         where reader_member.space_id = reader_space.id and reader_member.user_id = ${userId})))`;
 }
 
-function readerMessageAuthoritySql(orgId: SQLWrapper, userId: SQLWrapper | undefined, messageId: SQLWrapper): SQL {
-  return userId ? sql`exists (select 1 from messages reader_message where reader_message.id = ${messageId}
-    and reader_message.org_id = ${orgId} and reader_message.is_deleted = false
-    and ${currentUserSpaceAuthoritySql(orgId, userId, sql`reader_message.space_id`)})` : sql`true`;
+/**
+ * `currentEmployeeSpaceAuthoritySql` and, for a reader, `currentUserSpaceAuthoritySql`
+ * on the same room, through one copy of the rule for both people.
+ */
+function sourceRoomOpenSql(orgId: SQLWrapper, employeeId: SQLWrapper, spaceId: SQLWrapper, readerUserId: SQLWrapper | undefined, purpose: SourcePurpose): SQL {
+  if (!readerUserId) return currentEmployeeSpaceAuthoritySql(orgId, employeeId, spaceId, purpose);
+  return sql`exists (
+    select 1 from spaces source_room
+    join agent_employees source_employee on source_employee.id = ${employeeId} and source_employee.org_id = ${orgId}
+    where source_room.id = ${spaceId} and source_room.org_id = ${orgId} and source_room.is_archived = false
+      ${purpose === 'work' ? sql`and source_employee.is_active = true and source_employee.is_deleted = false
+        and ${postingOnlySpaceRuleSql('source_employee', 'source_room')}` : sql``}
+      and not exists (
+        select 1 from (values (source_employee.user_id, true), (${readerUserId}::text, false)) viewer(user_id, is_employee)
+        where not exists (select 1 from space_members seat where seat.space_id = source_room.id and seat.user_id = viewer.user_id)
+          -- An agent reads every public room, whatever its account says. A guest does not.
+          and (case when viewer.is_employee then source_room.type = 'public'
+            else ${publicSpaceVisibleSql(sql`source_room.type`, sql`source_room.org_id`, sql`viewer.user_id`)} end) is not true
+      )
+  )`;
 }
 
 function taskVisibleToSql(userId: SQLWrapper): SQL {
@@ -70,7 +86,7 @@ function taskVisibleToSql(userId: SQLWrapper): SQL {
 }
 
 export function currentAgentChannelEventAuthoritySql(
-  eventId: SQLWrapper, readerUserId?: SQLWrapper, purpose: SourcePurpose = 'work', completedDecision?: SQL,
+  eventId: SQLWrapper, readerUserId?: SQLWrapper, purpose: SourcePurpose = 'work', completedDecision?: SQL, request?: BoundRequester,
 ): SQL {
   // Deletion revokes the employee's drive membership. For a decision that
   // cannot execute again, still require the reader's own current grant.
@@ -119,8 +135,19 @@ export function currentAgentChannelEventAuthoritySql(
             where employee.id = chain.agent_employee_id and employee.org_id = chain.org_id
               ${purpose === 'work' ? sql`and employee.is_active = true and employee.is_deleted = false
                 and not ${postingOnlyColumnSql(sql`employee.disabled_tools`)}` : sql``})
-          and (chain.space_id is null or ${currentEmployeeSpaceAuthoritySql(sql`chain.org_id`, sql`chain.agent_employee_id`, sql`chain.space_id`, purpose)})
-          and (chain.space_id is null or ${readerUserId ? currentUserSpaceAuthoritySql(sql`chain.org_id`, readerUserId, sql`chain.space_id`) : sql`true`})
+          -- The delivery's room, and the room of the message its decided action cites.
+          and not exists (
+            select 1 from (
+              select chain.space_id
+              union all
+              select coalesce(cited.space_id, '') from agent_actions citing
+              left join messages cited on cited.id = citing.message_id and cited.org_id = chain.org_id and cited.is_deleted = false
+              where chain.kind = 'approval.resolved' and citing.id = split_part(chain.idempotency_key, ':', 2)
+                and citing.org_id = chain.org_id and citing.message_id is not null
+            ) named
+            where named.space_id is not null
+              and ${sourceRoomOpenSql(sql`chain.org_id`, sql`chain.agent_employee_id`, sql`named.space_id`, readerUserId, purpose)} is not true
+          )
           and (case when chain.kind = 'message.created' or chain.source_kind = 'message' then
             chain.source_kind = 'message' and chain.source_id is not null and chain.space_id is not null
             and exists (select 1 from messages source_message
@@ -148,10 +175,10 @@ export function currentAgentChannelEventAuthoritySql(
               and (action.action <> 'chat_mention' or action.message_id is not null)
               and (action.action not in ('document_send', 'workspace_plan_import') or action.message_id is not null)
               and (action.action <> 'task_assigned' or action.channel_event_id is not null)
-              and (action.message_id is null or ${currentEmployeeMessageAuthoritySql(sql`chain.org_id`, sql`chain.agent_employee_id`, sql`action.message_id`, purpose)})
-              and (action.message_id is null or ${readerMessageAuthoritySql(sql`chain.org_id`, readerUserId, sql`action.message_id`)})
               and (action.message_id is not null or action.channel_event_id is not null
-                or ${sourcelessActionAudienceSql('action', readerUserId)})
+                or ${sourcelessActionAudienceSql('action', readerUserId, request && earlierRequesterSql('action', request,
+                  // Both walks stop after as many steps, so past them it is not known who asked.
+                  sql`chain.authority_depth < 16`))})
               and (action.channel_event_id is null or (chain.authority_depth < 16 and not action.channel_event_id = any(chain.authority_path)
                 and exists (select 1 from agent_channel_events origin where origin.id = action.channel_event_id
                   and origin.org_id = chain.org_id and origin.agent_employee_id = chain.agent_employee_id)))
@@ -176,6 +203,13 @@ const JS_WHITESPACE = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u20
 export function agentAccessAllowsSql(agent: {
   orgId: SQLWrapper; ownerId: SQLWrapper; overrides: SQLWrapper; employeeId: SQLWrapper; runtimeKind: SQLWrapper;
 }, actorId: SQLWrapper): SQL {
+  return knownAgentAccessAllowsSql({ ...agent, liveOwner: currentAgentOwnerSql(agent), personal: answersOnlyItsOwnerSql(agent) }, actorId);
+}
+
+/** The same rule for an agent whose current owner, and whether it answers only them, the statement already has. */
+export function knownAgentAccessAllowsSql(agent: {
+  orgId: SQLWrapper; overrides: SQLWrapper; liveOwner: SQLWrapper; personal: SQLWrapper;
+}, actorId: SQLWrapper): SQL {
   const trimmed = (value: SQLWrapper) => sql`btrim(${value}, ${JS_WHITESPACE})`;
   const policy = sql`(${agent.overrides} -> 'access_policy')`;
   const trimmedListArray = (key: 'allowed_user_ids' | 'allowed_team_ids') => {
@@ -191,8 +225,8 @@ export function agentAccessAllowsSql(agent: {
   };
   return sql`(case
     when coalesce(${trimmed(actorId)}, '') = '' then false
-    when ${trimmed(currentAgentOwnerSql(agent))} = ${trimmed(actorId)} then true
-    when ${answersOnlyItsOwnerSql(agent)} then false
+    when ${trimmed(agent.liveOwner)} = ${trimmed(actorId)} then true
+    when ${agent.personal} then false
     when coalesce(jsonb_typeof(${agent.overrides}), 'null') = 'null' then true
     when jsonb_typeof(${agent.overrides}) = 'object' and ${policy} is null then true
     when jsonb_typeof(${agent.overrides}) <> 'object' or jsonb_typeof(${policy}) <> 'object'
@@ -570,10 +604,10 @@ function sourcelessActionAudienceSql(actionAlias: string, readerUserId?: SQLWrap
 
 /**
  * Source-less work is private to its human requester and current org owners/admins; employee reads retain their source authority.
- * `requester` is the row's requester when the statement already has it.
+ * `requester` is the row's requester, and who asked for it, when the statement already has them.
  */
 export function currentAgentActionSourceAuthoritySql(
-  actionAlias = 'agent_actions', readerUserId?: SQLWrapper, requester?: SQLWrapper, noChannelEvents = false,
+  actionAlias = 'agent_actions', readerUserId?: SQLWrapper, requester?: BoundRequester, noChannelEvents = false,
   purpose: SourcePurpose = 'work',
 ): SQL {
   if (purpose === 'review' && !readerUserId) return sql`false`;
@@ -586,18 +620,19 @@ export function currentAgentActionSourceAuthoritySql(
   return sql`(${field('action')} <> 'chat_mention' or ${field('message_id')} is not null)
     and (case when ${field('message_id')} is not null
       or (${field('action')} = 'trigger_dispatch' and ${field('params')}->>'trigger_kind' = 'event:task-extract') then
-      ${currentEmployeeMessageAuthoritySql(field('org_id'), field('agent_employee_id'), sourceMessage, purpose)}
-      and ${readerMessageAuthoritySql(field('org_id'), readerUserId, sourceMessage)}
+      exists (select 1 from messages source_message
+        where source_message.id = ${sourceMessage} and source_message.org_id = ${field('org_id')} and source_message.is_deleted = false
+          and ${sourceRoomOpenSql(field('org_id'), field('agent_employee_id'), sql`source_message.space_id`, readerUserId, purpose)})
       else true end)
     and (${field('action')} not in ('document_send', 'workspace_plan_import') or ${field('message_id')} is not null)
     and (${field('action')} <> 'task_assigned' or ${field('channel_event_id')} is not null)
-    and (${field('message_id')} is not null or ${field('channel_event_id')} is not null or ${sourcelessActionAudienceSql(actionAlias, readerUserId, requester)})
+    and (${field('message_id')} is not null or ${field('channel_event_id')} is not null or ${sourcelessActionAudienceSql(actionAlias, readerUserId, requester?.id)})
     and (${field('channel_event_id')} is null${noChannelEvents ? sql`` : sql` or exists (
       select 1 from agent_channel_events source_event where source_event.id = ${field('channel_event_id')}
         and source_event.org_id = ${field('org_id')} and source_event.agent_employee_id = ${field('agent_employee_id')}
         and (${field('action')} <> 'task_assigned' or (source_event.kind = 'task.assigned' and source_event.source_kind = 'task'))
         and ${currentAgentChannelEventAuthoritySql(sql`source_event.id`, readerUserId, purpose,
-          sql`${field('approval_status')} = 'rejected' OR (${field('approval_status')} = 'approved' AND ${field('executed_at')} IS NOT NULL)`)}
+          sql`${field('approval_status')} = 'rejected' OR (${field('approval_status')} = 'approved' AND ${field('executed_at')} IS NOT NULL)`, requester)}
       offset 0
     )`})`;
 }
