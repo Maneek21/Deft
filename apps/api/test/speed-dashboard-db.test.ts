@@ -215,9 +215,10 @@ before(async () => {
     routes: [{ path: '/api/dashboard', app: dashboardRoutes }, { path: '/api/before', app: dashboardBeforeRoutes }],
   });
   await seed();
-  // The lists give no rule for tasks of one priority and date, so those come as the plan reads them. Were the first
-  // statistics gathered between two answers, the plan could change there, and with it the order.
-  await fx.client.query('ANALYZE tasks, projects, task_assignees');
+  // Nothing gives a rule for tasks of one priority and date, nor for chats of one time, so those come as the plan reads
+  // them. Were the database's own upkeep to come between two answers, the plan could change there, and with it the
+  // order: do that work now, so that none is due.
+  await fx.client.query('VACUUM ANALYZE tasks, projects, task_assignees, spaces, space_members');
 });
 
 after(async () => {
@@ -528,8 +529,7 @@ test('of messages of one time the one with the highest id is read, every time, o
   const person = await fx.addPerson();
   const writer = fx.people.member2;
   for (let i = 0; i < 11; i += 1) await chat('public', [person]);
-  // The person's chats have no order of their own, so they come as the plan reads them. The database's own upkeep must
-  // not change that plan between two answers: do its work here, before the order is read.
+  // The order of the chats is the plan's here too, and many were added since: again, so that no upkeep is due.
   await fx.client.query('VACUUM ANALYZE spaces, space_members');
   // Mention names are looked up chat by chat, in the order the person's chats are read in: read as the route does.
   const { rows: inOrder } = await q(`SELECT space_members.space_id, space_members.last_read_at, spaces.name, spaces.type
@@ -830,6 +830,8 @@ test('the pool check fails with the change taken back', { skip }, () => {
     ? { ...one, after: { ...one.after, held: one.before.held.map((held) => held + band + 1) } }
     : one));
   assert.throws(() => assertPoolInvariants(slower, band), /both beyond the noise band/);
+  // Only one of the two times, the other as before: a busy moment, and it passes.
+  assertPoolInvariants(slower.map((one, at) => (at === late ? { ...one, after: { ...one.after, held: one.before.held } } : one)), band);
   // One more statement than expected is no longer the four fewer, even though still fewer than before.
   const more = measured.map((one, at) => (at === late ? { ...one, after: { ...one.after, statements: one.after.statements + 1 } } : one));
   assert.throws(() => assertPoolInvariants(more, band), /not the expected fewer statements/);
