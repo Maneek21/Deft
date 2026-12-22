@@ -13,7 +13,7 @@ import ForgotPasswordPage from '@/app/forgot-password/page';
 import { AuthAlert, AuthCard, AuthScreen, LINK_TARGET, RevealButton } from '@/components/auth-screen';
 import { TwoStepEnrolment } from '@/components/two-step-enrolment';
 import { AuthContext } from '@/lib/auth-context';
-import { accessPreset, accessSummary, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
+import { APPROVAL_ACCESS_LABEL, accessPreset, accessSummary, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
 import { block } from './theme-tokens';
 import { serverScopes } from './server-scopes';
 
@@ -135,7 +135,15 @@ test('every permission the server offers has its own box, a name added later inc
   assert.deepEqual(groups.session, ['offline_access']);
   // And the page says in words what each of them allows.
   const page = source('app/oauth/authorize/page.tsx');
-  for (const scope of server) assert.ok(page.includes(`'${scope}': '`) || page.includes(`  ${scope}: '`), scope);
+  for (const scope of server) {
+    if (scope === 'approve:actions') {
+      assert.match(page, /'approve:actions': APPROVAL_ACCESS_LABEL,/);
+      assert.match(APPROVAL_ACCESS_LABEL, /^Approve or reject pending agent actions\b[^.]*\./);
+      assert.match(APPROVAL_ACCESS_LABEL, /requires permission to make that change\./);
+    } else {
+      assert.ok(page.includes(`'${scope}': '`) || page.includes(`  ${scope}: '`), scope);
+    }
+  }
 });
 
 test('the access page: a long app name wraps in the notice, and "Cannot" is said in words', () => {

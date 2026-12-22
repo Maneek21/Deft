@@ -139,3 +139,9 @@ test('push and unread previews strip HTML tags and keep type arguments', async (
   assert.equal(await unread(content), expected);
   assert.equal(await alertMessageText(reader, content, nobody), expected);
 });
+
+test('push and unread previews preserve nested and PascalCase type arguments', async () => {
+  const content = 'Check Array<Map<K, V>>, Map<A, B>, Array<Object> and List<Header>.';
+  assert.equal(await unread(content), content);
+  assert.equal(await alertMessageText(reader, content, nobody), content);
+});

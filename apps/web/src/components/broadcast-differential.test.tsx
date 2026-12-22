@@ -225,11 +225,30 @@ test('the known differences list is well formed', () => {
   }
 });
 
+test('the web and API agree on broadcasts beside type arguments and HTML elements', () => {
+  for (const input of ['Array<Object>@all', '@here<Code>now', 'List<Header>@here', 'Pair<Array<A>, V>@all',
+    'Array<Map<K, V>>@here', 'Map<A, B>@all', 'word<object>@here', '@here<STRONG>now',
+    'word<Section>@all', '@here<Section>now', 'word<Section>@all</Section>', '@here<Section>now</Section>']) {
+    assert.deepEqual(parseBroadcast(input), webBroadcast(input), input);
+  }
+});
+
 test('the web and API keep formatting marks and references inside bare addresses literal', () => {
   for (const input of [
     'http://l``>@all``', '_@all http://b/_@', 'https://docs.example/team&nbsp;@here',
     'https://docs.example/notes`text @here`', 'https://docs.example](` @here`', '_https://docs.example>_@all',
     "_@all'https://docs.example*_@", 'https://docs.example>_@here_', 'www.` @here`',
+  ]) {
+    assert.deepEqual(parseBroadcast(input), webBroadcast(input), input);
+  }
+});
+
+test('the web and API agree on code and emphasis around underscores in bare hosts', () => {
+  for (const input of [
+    'http://a_b` @here`', 'http://l_]_| @all_', '_@all www.a_@', '_@all www._@', 'www._` @here`',
+    'a@.http://a]_| @all_', 'a@all.https://a.b/notes` @here`', 'a@docs.1https://a.b` @here`',
+    'www.a` @here`', 'www.a.b` @here`', 'www.a_b.example` @here`', 'https://a_b.example` @here`',
+    'http://a.b_c/path` @here`', 'http://a_b.docs.example` @here`', 'https://docs.example/a_b` @here`',
   ]) {
     assert.deepEqual(parseBroadcast(input), webBroadcast(input), input);
   }
