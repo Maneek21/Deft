@@ -20,6 +20,7 @@ import {
 } from '@deft/db/schema';
 import { eq, and, desc, gt, inArray, sql } from 'drizzle-orm';
 import { refreshDeliveryLines } from '../../lib/agent-delivery-line.js';
+import { acceptsHeartbeatSql } from '../../lib/agent-trigger-authority.js';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import { emitToVisiblePeople } from '../../socket.js';
 import { HEARTBEAT_PROMPT_FORMAT } from '../../lib/heartbeat-tick-scrub.js';
@@ -184,21 +185,23 @@ async function detectActionLoop(
 }
 
 /** Atomically claim a due window so concurrent workers cannot queue duplicates. */
-async function claimHeartbeatWindow(employeeId: string): Promise<boolean> {
+async function claimHeartbeatWindow(employeeId: string, orgId: string) {
   const [claimed] = await db
     .update(agentEmployees)
     .set({ last_heartbeat_at: new Date() })
     .where(
       and(
         eq(agentEmployees.id, employeeId),
+        eq(agentEmployees.org_id, orgId),
         eq(agentEmployees.is_active, true),
         eq(agentEmployees.heartbeat_enabled, true),
+        acceptsHeartbeatSql(),
         employeeNotPostingOnlyCondition(),
         sql`(${agentEmployees.last_heartbeat_at} IS NULL OR ${agentEmployees.last_heartbeat_at} + (${agentEmployees.heartbeat_interval_min} || ' minutes')::interval < NOW())`,
       ),
     )
-    .returning({ id: agentEmployees.id });
-  return Boolean(claimed);
+    .returning({ revision: sql<string | null>`${agentEmployees.heartbeat_overrides}->>'heartbeat_revision'` });
+  return claimed;
 }
 
 export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void> {
@@ -218,6 +221,7 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
       and(
         eq(agentEmployees.is_active, true),
         eq(agentEmployees.heartbeat_enabled, true),
+        acceptsHeartbeatSql(),
         employeeNotPostingOnlyCondition(),
         sql`(${agentEmployees.last_heartbeat_at} IS NULL OR ${agentEmployees.last_heartbeat_at} + (${agentEmployees.heartbeat_interval_min} || ' minutes')::interval < NOW())`,
       ),
@@ -230,7 +234,8 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
     const cadenceMinutes = employee.heartbeat_interval_min;
 
     // The due scan is advisory; this update is the overlap lock.
-    if (!(await claimHeartbeatWindow(employee.id))) continue;
+    const claimed = await claimHeartbeatWindow(employee.id, employee.org_id);
+    if (!claimed) continue;
 
     // ─── Guard: unhealthy circuit breaker ───────────────────────────────
     if (employee.unhealthy) {
@@ -361,6 +366,7 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
           action: 'heartbeat_tick',
           params: {
             heartbeat_prompt: prompt,
+            ...(claimed.revision && { heartbeat_revision: claimed.revision }),
             heartbeat_prompt_format: HEARTBEAT_PROMPT_FORMAT,
             due_at: dueAt,
           },

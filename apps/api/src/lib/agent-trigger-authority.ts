@@ -31,14 +31,26 @@ export function acceptsTriggerSql(source: TriggerSource) {
     end))`;
 }
 
+// On agent_employees. Old settings and old ticks have no proof of consent.
+// A new save, a switch off or a takeover also invalidates earlier prompts.
+export function acceptsHeartbeatSql(tickRevision?: SQL) {
+  const settings = agentEmployees.heartbeat_overrides;
+  return sql<boolean>`(not ${personalEmployeeSql()} or (
+    ${agentEmployees.heartbeat_enabled}
+    and ${settings}->>'heartbeat_owner' = ${currentEmployeeOwnerSql(agentEmployees.org_id)}
+    and ${settings}->>'heartbeat_revision' ${tickRevision ? sql`= ${tickRevision}` : sql`is not null`}))`;
+}
+
 /** Older invitations can already be waiting in agent_actions when a personal program connects. */
 export function pendingTriggerAllowedSql() {
-  return sql`(${agentActions.action} <> 'trigger_dispatch' or exists (
+  return sql`(${agentActions.action} not in ('trigger_dispatch', 'heartbeat_tick') or exists (
     select 1 from ${agentEmployees} where ${agentEmployees.org_id} = ${agentActions.org_id}
       and ${agentEmployees.id} = ${agentActions.agent_employee_id}
-      and ${acceptsTriggerSql({
-        kind: sql`${agentActions.params}->>'trigger_kind'`,
-        webhookSlug: sql`${agentActions.params}->'trigger_payload'->>'webhook_slug'`,
-        triggerId: sql`${agentActions.params}->>'trigger_id'`,
-      })}))`;
+      and case when ${agentActions.action} = 'heartbeat_tick'
+        then ${acceptsHeartbeatSql(sql`${agentActions.params}->>'heartbeat_revision'`)}
+        else ${acceptsTriggerSql({
+          kind: sql`${agentActions.params}->>'trigger_kind'`,
+          webhookSlug: sql`${agentActions.params}->'trigger_payload'->>'webhook_slug'`,
+          triggerId: sql`${agentActions.params}->>'trigger_id'`,
+        })} end))`;
 }
