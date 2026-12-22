@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, arrayOverlaps, eq, inArray, isNull } from 'drizzle-orm';
 import { db } from './db.js';
 import { lastUseUpdate } from './headless-auth-last-use.js';
 import { appPublicUrl, mcpResourceUrl, oauthIssuerUrl } from './public-url.js';
@@ -116,7 +116,7 @@ export function personalScopesForRole(scopes: readonly string[], role: string | 
 // Serialize approval-capable credentials with the guest promotion in
 // recordMembershipChange. A stale consent page must not mint a broader grant.
 export async function withApprovalScopeGuard<T>(
-  input: { orgId: string; userId: string; scopes: string[]; roleAtConsent?: string },
+  input: { orgId: string; userId: string; scopes: string[]; roleAtConsent?: string; grantId?: string },
   issue: (tx: Pick<typeof db, 'insert' | 'update'>) => Promise<T>,
 ): Promise<T> {
   if (!input.scopes.some(scope => scope === 'approve:actions' || scope === 'write:workspace')) return issue(db);
@@ -130,6 +130,15 @@ export async function withApprovalScopeGuard<T>(
     if (!membership || (!canReview(membership.role) && input.scopes.includes('approve:actions'))
       || (input.roleAtConsent !== undefined && canReview(input.roleAtConsent) !== canReview(membership.role))) {
       throw new OAuthMcpError(400, 'invalid_scope', 'Review permissions again for your current workspace role.');
+    }
+    // An exchange or refresh may have read the grant before promotion.
+    // Keep it live under the membership lock until both token rows exist.
+    if (input.grantId) {
+      const [grant] = await tx.select({ id: oauthGrants.id }).from(oauthGrants).where(and(
+        eq(oauthGrants.id, input.grantId), eq(oauthGrants.org_id, input.orgId),
+        eq(oauthGrants.user_id, input.userId), isNull(oauthGrants.revoked_at),
+      )).for('share');
+      if (!grant) throw new OAuthMcpError(400, 'invalid_grant', 'OAuth grant revoked');
     }
     return issue(tx);
   });
@@ -438,21 +447,23 @@ export async function issueTokensForGrant(
   const refreshToken = randomToken('deft_ort');
   const accessExpiresAt = new Date(Date.now() + 60 * 60 * 1000);
   const refreshExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-  await withApprovalScopeGuard({ orgId, userId, scopes }, tx => tx.insert(oauthAccessTokens).values({
-    token_hash: sha256(accessToken),
-    grant_id: grantId,
-    org_id: orgId,
-    user_id: userId,
-    client_id: clientId,
-    resource,
-    scopes,
-    expires_at: accessExpiresAt,
-  }));
-  await db.insert(oauthRefreshTokens).values({
-    token_hash: sha256(refreshToken),
-    grant_id: grantId,
-    rotated_from: rotatedFromRefreshTokenId,
-    expires_at: refreshExpiresAt,
+  await withApprovalScopeGuard({ orgId, userId, scopes, grantId }, async tx => {
+    await tx.insert(oauthAccessTokens).values({
+      token_hash: sha256(accessToken),
+      grant_id: grantId,
+      org_id: orgId,
+      user_id: userId,
+      client_id: clientId,
+      resource,
+      scopes,
+      expires_at: accessExpiresAt,
+    });
+    await tx.insert(oauthRefreshTokens).values({
+      token_hash: sha256(refreshToken),
+      grant_id: grantId,
+      rotated_from: rotatedFromRefreshTokenId,
+      expires_at: refreshExpiresAt,
+    });
   });
   await auditOAuth({ orgId, userId, clientId, event: 'token_issued', metadata: { grant_id: grantId, scopes, resource } });
   return {
@@ -574,18 +585,40 @@ async function finishOAuthAccessToken(
   };
 }
 
-export async function revokeGrant(grantId: string, orgId: string, userId: string) {
-  const now = new Date();
-  const [grant] = await db
-    .update(oauthGrants)
-    .set({ revoked_at: now })
-    .where(and(eq(oauthGrants.id, grantId), eq(oauthGrants.org_id, orgId), eq(oauthGrants.user_id, userId), isNull(oauthGrants.revoked_at)))
-    .returning();
-  if (!grant) return false;
-  await db.update(oauthAccessTokens).set({ revoked_at: now }).where(eq(oauthAccessTokens.grant_id, grantId));
-  await db.update(oauthRefreshTokens).set({ revoked_at: now }).where(eq(oauthRefreshTokens.grant_id, grantId));
-  await auditOAuth({ orgId, userId, clientId: grant.client_id, event: 'grant_revoked', metadata: { grant_id: grantId } });
+export function personalTokenRevocation(orgId: string, userId: string, tokenId: string, reason?: 'role_changed') {
+  return {
+    org_id: orgId, user_id: userId, client_id: `personal-token:${tokenId}`, event: 'token_revoked',
+    metadata: { principal_kind: 'human', token_id: tokenId, surface: 'mcp-access', ...(reason && { reason }) },
+  };
+}
+
+/** Retire only live grants, along with their bearer and refresh tokens and one audit event per grant. */
+export async function revokeGrantsInTx(
+  tx: Pick<typeof db, 'insert' | 'update'>, orgId: string, userId: string,
+  selection: { grantId: string } | { scopes: string[]; reason: 'role_changed' }, now = new Date(),
+) {
+  const grants = await tx.update(oauthGrants).set({ revoked_at: now, updated_at: now }).where(and(
+    eq(oauthGrants.org_id, orgId), eq(oauthGrants.user_id, userId), isNull(oauthGrants.revoked_at),
+    'grantId' in selection ? eq(oauthGrants.id, selection.grantId) : arrayOverlaps(oauthGrants.scopes, selection.scopes),
+  )).returning({ id: oauthGrants.id, client_id: oauthGrants.client_id });
+  if (!grants.length) return false;
+  const ids = grants.map(grant => grant.id);
+  await tx.update(oauthAccessTokens).set({ revoked_at: now, updated_at: now }).where(and(
+    eq(oauthAccessTokens.org_id, orgId), eq(oauthAccessTokens.user_id, userId),
+    inArray(oauthAccessTokens.grant_id, ids), isNull(oauthAccessTokens.revoked_at),
+  ));
+  await tx.update(oauthRefreshTokens).set({ revoked_at: now, updated_at: now }).where(and(
+    inArray(oauthRefreshTokens.grant_id, ids), isNull(oauthRefreshTokens.revoked_at),
+  ));
+  await tx.insert(oauthAuditEvents).values(grants.map(grant => ({
+    org_id: orgId, user_id: userId, client_id: grant.client_id, event: 'grant_revoked',
+    metadata: { grant_id: grant.id, ...('reason' in selection && { reason: selection.reason }) },
+  })));
   return true;
+}
+
+export async function revokeGrant(grantId: string, orgId: string, userId: string) {
+  return db.transaction(tx => revokeGrantsInTx(tx, orgId, userId, { grantId }));
 }
 
 export function metadataUrls() {

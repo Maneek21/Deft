@@ -1,7 +1,8 @@
 import { and, arrayOverlaps, eq, isNull } from 'drizzle-orm';
-import { invites, mcpTokens, oauthAuthorizationCodes, oauthGrants, orgMembers, users } from '@deft/db/schema';
+import { invites, mcpTokens, type notifications, oauthAuditEvents, oauthAuthorizationCodes, orgMembers, users } from '@deft/db/schema';
 import { orgMemberPrivilegeHistory } from '@deft/db/two-step';
 import type { db } from './db.js';
+import { personalTokenRevocation, revokeGrantsInTx } from './oauth-mcp.js';
 
 /**
  * Who may manage whom in a workspace, and the one locked path every such
@@ -156,37 +157,50 @@ export async function recordPrivilege(tx: Tx, input: { orgId: string; userId: st
 
 /**
  * Step 4: a role or active-state write is about to happen (call it in the
- * same transaction, after step 2). Returns the account's new generation.
+ * same transaction, after step 2). Return the generation for invite links
+ * and any notice to copy to attention after the transaction commits.
  */
 export async function recordMembershipChange(
   tx: Tx,
   input: { orgId: string; targetUserId: string; locked: LockedMembership; change: { role?: string; isActive?: boolean } },
-): Promise<number> {
+): Promise<{ generation: number; notice: typeof notifications.$inferSelect | null }> {
   const { account, membership } = input.locked;
-  if (!account || !membership) return account?.password_version ?? 0;
+  if (!account || !membership) return { generation: account?.password_version ?? 0, notice: null };
   const roleChanges = input.change.role !== undefined && input.change.role !== membership.role;
   const activeChanges = input.change.isActive !== undefined && input.change.isActive !== membership.is_active;
-  if (!roleChanges && !activeChanges) return account.password_version;
+  if (!roleChanges && !activeChanges) return { generation: account.password_version, notice: null };
   const next = account.password_version + 1;
+  let notice = null;
   await tx.update(users).set({ password_version: next }).where(eq(users.id, input.targetUserId));
   if (roleChanges && membership.role === 'guest') {
     // Workspace write also lets a member decide approvals. Require fresh
     // consent on promotion, including for legacy tokens and unspent codes.
-    // Both access and refresh tokens require a live grant.
     const approvals = ['approve:actions', 'write:workspace'];
     const now = new Date();
-    await tx.update(mcpTokens).set({ revoked_at: now, updated_at: now }).where(and(
+    const tokens = await tx.update(mcpTokens).set({ revoked_at: now, updated_at: now }).where(and(
       eq(mcpTokens.org_id, input.orgId), eq(mcpTokens.user_id, input.targetUserId), eq(mcpTokens.principal_kind, 'human'),
       isNull(mcpTokens.revoked_at), arrayOverlaps(mcpTokens.scopes, approvals),
-    ));
+    )).returning({ id: mcpTokens.id });
+    if (tokens.length) {
+      await tx.insert(oauthAuditEvents).values(tokens.map(token =>
+        personalTokenRevocation(input.orgId, input.targetUserId, token.id, 'role_changed')));
+    }
     await tx.update(oauthAuthorizationCodes).set({ used_at: now }).where(and(
       eq(oauthAuthorizationCodes.org_id, input.orgId), eq(oauthAuthorizationCodes.user_id, input.targetUserId),
       isNull(oauthAuthorizationCodes.used_at), arrayOverlaps(oauthAuthorizationCodes.scopes, approvals),
     ));
-    await tx.update(oauthGrants).set({ revoked_at: now, updated_at: now }).where(and(
-      eq(oauthGrants.org_id, input.orgId), eq(oauthGrants.user_id, input.targetUserId),
-      isNull(oauthGrants.revoked_at), arrayOverlaps(oauthGrants.scopes, approvals),
-    ));
+    const revokedGrants = await revokeGrantsInTx(tx, input.orgId, input.targetUserId,
+      { scopes: approvals, reason: 'role_changed' }, now);
+    if (tokens.length || revokedGrants) {
+      const { createNotificationIfAllowed } = await import('./notification-policy.js');
+      notice = await createNotificationIfAllowed({
+        org_id: input.orgId, user_id: input.targetUserId, type: 'system',
+        title: 'Reconnect your AI apps',
+        body: 'Your role changed, so we disconnected AI apps with workspace editing or approval access. Connect again from Settings > Personal AI connections to use your new permissions.',
+        link: '/settings/mcp-access',
+        metadata: { kind: 'mcp_connections_revoked', reason: 'role_changed' },
+      }, { bypassUserPreferences: true }, tx);
+    }
   }
   if (privilegedRole(membership.role) || privilegedRole(input.change.role)) {
     await recordPrivilege(tx, { orgId: input.orgId, userId: input.targetUserId, generation: next });
@@ -195,7 +209,7 @@ export async function recordMembershipChange(
     // Removal kills the person's pending invites (by the address they were sent to).
     await tx.delete(invites).where(and(eq(invites.org_id, input.orgId), eq(invites.email, account.email), isNull(invites.accepted_at)));
   }
-  return next;
+  return { generation: next, notice };
 }
 
 /**

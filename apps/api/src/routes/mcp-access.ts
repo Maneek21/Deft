@@ -5,7 +5,7 @@ import { and, desc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { mcpTokens, oauthAccessTokens, oauthAuditEvents, oauthGrants } from '@deft/db/schema';
 import { issuePersonalMcpToken } from '../lib/mcp-token.js';
-import { OAuthMcpError, personalScopesForRole } from '../lib/oauth-mcp.js';
+import { OAuthMcpError, personalScopesForRole, personalTokenRevocation } from '../lib/oauth-mcp.js';
 import { enrichOAuthAuditActions } from '../lib/oauth-audit-receipts.js';
 
 export const mcpAccessRoutes = new Hono();
@@ -418,16 +418,6 @@ mcpAccessRoutes.delete('/tokens/:id', async (c) => {
     ))
     .returning({ id: mcpTokens.id });
   if (!row) return c.json({ error: 'Token not found', code: 'NOT_FOUND' }, 404);
-  await db.insert(oauthAuditEvents).values({
-    org_id: user.org_id,
-    user_id: user.id,
-    client_id: `personal-token:${row.id}`,
-    event: 'token_revoked',
-    metadata: {
-      principal_kind: 'human',
-      token_id: row.id,
-      surface: 'mcp-access',
-    },
-  });
+  await db.insert(oauthAuditEvents).values(personalTokenRevocation(user.org_id, user.id, row.id));
   return c.json({ ok: true });
 });
