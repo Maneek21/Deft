@@ -5,7 +5,7 @@ import { closeDb } from '../src/lib/db.js';
 import { publishAgentChannelEvent } from '../src/lib/agent-channel.js';
 import type { ToolContext } from '../src/lib/mcp-tools/types.js';
 import { requestHumanApproval } from '../src/lib/mcp-tools/cooperative.js';
-import { executeTaskUpdate, taskUpdate } from '../src/lib/mcp-tools/writes.js';
+import { executeTaskUpdate, sendMessage, taskCreate, taskUpdate } from '../src/lib/mcp-tools/writes.js';
 import { wikiCreate } from '../src/lib/mcp-tools/wiki-create.js';
 import { employeeDocumentCreate } from '../src/lib/mcp-tools/documents.js';
 import { agentRoutes } from '../src/routes/agent.js';
@@ -122,4 +122,87 @@ test('Knowledge and document approvals follow the chat request without making it
   assert.equal((await q('SELECT id FROM agent_actions WHERE channel_event_id = $1 AND message_id IS NOT NULL', [event.id])).rowCount, 0);
   await q('UPDATE messages SET is_deleted = true WHERE id = $1', [question]);
   assert.deepEqual(await cards(member), [], 'the source is no longer readable');
+});
+
+// ── What stays in the room once somebody decided ──
+
+type Line = {
+  id: string; message_id: string; action: string; params: Record<string, unknown>; approval_status: string; error: string | null;
+  content_redacted?: true; user_id?: string;
+  receipt: { approved_by_name: string | null; executed_at: string | null; can_undo: boolean };
+};
+const settled = (as: string, space = fx.spaces.team): Promise<Line[]> => get(as, `/api/agent/actions/settled-by-space?space_id=${space}`);
+const lineOf = async (as: string, id: string, space = fx.spaces.team) => (await settled(as, space)).find((row) => row.id === id);
+
+/** `asker` asks the agent in `space`: the message, and the context the agent works in while it answers. */
+async function asked(space: string, asker: string, content = 'Two tasks please') {
+  const question = randomUUID();
+  await q('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5)', [question, fx.orgId, space, asker, content]);
+  const { event } = await publishAgentChannelEvent({
+    orgId: fx.orgId, employeeId: ctx.employee_id, kind: 'message.created', sourceKind: 'message', sourceId: question,
+    actorUserId: asker, spaceId: space, threadId: question, payload: { author_role: 'member' },
+    idempotencyKey: `message:${question}:employee:${ctx.employee_id}`,
+  });
+  assert.ok(event);
+  return { question, handling: { ...ctx, channel_event_id: event.id, token_id: randomUUID(), scopes: ['write:workspace'] } as ToolContext };
+}
+/** The agent proposes a task while it answers, and names the message only when `cites`. */
+async function proposes({ question, handling }: Awaited<ReturnType<typeof asked>>, title: string, cites = false) {
+  const made = await taskCreate({ caller_employee_slug: ctx.employee_slug!, title, project_id: project, ...(cites ? { source_message_id: question } : {}) }, handling);
+  assert.ok(!made.isError, made.content[0]?.text);
+  const { rows } = await q(`SELECT id, message_id FROM agent_actions WHERE org_id = $1 AND params->>'title' = $2`, [fx.orgId, title]);
+  assert.deepEqual(rows.map((row) => row.message_id), [cites ? question : null]);
+  return rows[0].id as string;
+}
+async function decide(as: string, id: string, decision: 'approve' | 'reject', body: object = {}) {
+  const response = await fx.request(as, 'POST', `/api/agent/actions/${id}/${decision}`, body);
+  assert.equal(response.status, 200, await response.clone().text());
+}
+/** A private room with the agent, the member and the guest. Member2 is not in it. */
+async function privateRoom() {
+  const id = randomUUID();
+  await q("INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'quiet', 'private', $3)", [id, fx.orgId, fx.people.member]);
+  for (const user of [fx.people.member, fx.people.guest, fx.people.agentUser]) await q('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), id, user]);
+  return id;
+}
+
+test('a receipt stays under the question also when the proposal named no message, for those who read one that did', options, async () => {
+  const { member, member2, guest, admin } = fx.people;
+  const quiet = await privateRoom();
+  for (const [space, readers, others] of [[fx.spaces.team, [member, member2, guest], []], [quiet, [member, guest], [member2, admin]]] as const) {
+    const work = await asked(space, member);
+    const named = await proposes(work, `Named in ${space}`, true);
+    const unnamed = await proposes(work, `Unnamed in ${space}`);
+    for (const id of [named, unnamed]) {
+      assert.equal((await get(member, `/api/agent/actions/pending-by-space?space_id=${space}`)).find((card: Line) => card.id === id)?.message_id, work.question);
+      await decide(member, id, 'approve');
+    }
+    for (const reader of readers) {
+      const [one, other] = [await lineOf(reader, named, space), await lineOf(reader, unnamed, space)];
+      assert.ok(one, 'the proposal that names its message has a receipt today');
+      assert.ok(other, 'and so has the other');
+      assert.equal(other.message_id, work.question);
+      assert.equal(other.receipt.approved_by_name, one.receipt.approved_by_name);
+      // The same fields, shown or hidden alike.
+      assert.deepEqual(Object.keys(other).sort(), Object.keys(one).sort());
+      assert.equal(other.content_redacted, one.content_redacted);
+      assert.equal(JSON.stringify(other).includes('Unnamed in'), JSON.stringify(one).includes('Named in'));
+    }
+    for (const outsider of others) assert.deepEqual(await settled(outsider, space), [], 'not for someone who cannot read the room');
+    const elsewhere = space === quiet ? fx.spaces.team : quiet;
+    assert.equal(await lineOf(member, unnamed, elsewhere), undefined, 'and in no other room');
+  }
+});
+
+test('what an agent did by itself without naming the message still has no receipt in the room', options, async () => {
+  const { question, handling } = await asked(fx.spaces.team, fx.people.member);
+  const trusted = { ...handling, trust_level: 'autonomous' as const };
+  const alone = await taskCreate({ caller_employee_slug: ctx.employee_slug!, title: 'By itself', project_id: project }, trusted);
+  assert.ok(!alone.isError, alone.content[0]?.text);
+  const answer = await sendMessage({ caller_employee_slug: ctx.employee_slug!, target: { thread_id: question }, content: 'Done' } as never, trusted);
+  assert.ok(!answer.isError, answer.content[0]?.text);
+  const { rows } = await q("SELECT id FROM agent_actions WHERE channel_event_id = $1 AND approval_status = 'approved'", [handling.channel_event_id]);
+  assert.equal(rows.length, 2);
+  const listed = (await settled(fx.people.member)).map((row) => row.id);
+  for (const { id } of rows) assert.equal(listed.includes(id), false);
 });

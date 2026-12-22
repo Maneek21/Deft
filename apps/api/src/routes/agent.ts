@@ -14,7 +14,7 @@ import { getModuleInstallation, getModuleRecord, humanModuleActor, listModuleRec
 import { parseModuleRecordResourceId } from '@deft/shared/modules';
 import { appHttpFailure } from './app-http-errors.js';
 import { randomUUID } from 'node:crypto';
-import { eq, and, asc, desc, gte, sql, inArray, isNotNull, isNull, notInArray, getTableColumns } from 'drizzle-orm';
+import { eq, and, asc, desc, sql, inArray, isNull, notInArray, getTableColumns } from 'drizzle-orm';
 import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
 import { ADVISORY_LEASE_ACQUIRE_TIMEOUT_MS, db, type DbAdvisoryLease } from '../lib/db.js';
@@ -63,6 +63,7 @@ import {
   viewerReviewAuthority,
 } from '../lib/agent-approval-resolver.js';
 import { checkUndo, undoKindFor, undoKindOf, undoRefusalText, withActionReceipts } from '../lib/agent-action-receipts.js';
+import { actionsInRoomSql } from '../lib/agent-action-placement.js';
 import { approvalReviewFacts, isConnectedToolAction, proposerWithoutEmployee, withApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { isSuggestionApprovalCode, NOT_REQUESTER_MESSAGE, suggestionReviewerRefusal } from '../lib/document-suggestions.js';
 import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION, commentWaitsForSpreadsheets, pendingCommentPreview } from '../lib/document-comments.js';
@@ -971,20 +972,10 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
 
   if (!(await canReadSpace(spaceId, user.id, user.org_id))) return c.json([]);
 
-  // A Knowledge page or document need not cite the chat as a source.
-  // Its delivery still identifies the request for card placement. Keep this
-  // separate from a citation and apply the usual reviewer gate to the action.
+  // The place alone; the usual reviewer gate below decides who sees the card.
   const pendingInRoom = sql`
-    FROM agent_actions a
-    LEFT JOIN agent_channel_events origin ON origin.id = a.channel_event_id
-      AND origin.org_id = a.org_id AND origin.agent_employee_id = a.agent_employee_id
-      AND origin.source_kind = 'message' AND a.message_id IS NULL
-    JOIN messages msg ON msg.id = COALESCE(a.message_id, origin.source_id) AND msg.org_id = a.org_id
-      AND (origin.space_id IS NULL OR origin.space_id = msg.space_id)
-    WHERE msg.space_id = ${spaceId}
-      AND msg.org_id = ${user.org_id}
-      AND a.org_id = ${user.org_id}
-      AND a.approval_status = 'pending'
+    FROM ${actionsInRoomSql(user.org_id, spaceId)}
+    WHERE a.approval_status = 'pending'
       AND a.approval_tier IN ('quick', 'full')
       AND a.source IS DISTINCT FROM 'defty_capture'
       AND (${user.role !== 'guest'} OR a.action NOT IN (
@@ -1073,10 +1064,22 @@ agentRoutes.get('/actions/settled-by-space', async (c) => {
   // An empty list rather than a 403, as in pending-by-space.
   if (!(await canReadSpace(spaceId, user.id, user.org_id))) return c.json([]);
 
+  // What was settled in this room, and when. Read before anything else (OFFSET 0), so that who may see an action is
+  // asked only of these. A failure is for the person who approved it, whose own screen keeps it: it is not something
+  // that was done. What an agent did by itself is listed only with a message it named, not with every answer it gave.
+  const settledInRoom = sql`(
+    SELECT a.id, msg.id AS message_id, a.executed_at AS settled_at
+    FROM ${actionsInRoomSql(user.org_id, spaceId)}
+    WHERE a.approval_status = 'approved' AND a.error IS NULL
+      AND (a.message_id IS NOT NULL OR a.approved_by_user_id IS NOT NULL)
+      AND a.source IS DISTINCT FROM 'defty_capture'
+      AND a.action NOT IN (${sql.join(QUEUED_WORK_ACTIONS.map((name) => sql`${name}`), sql`, `)})
+    OFFSET 0
+  ) placed`;
   const rows = await db
     .select({
       id: agentActions.id,
-      message_id: agentActions.message_id,
+      message_id: sql<string>`placed.message_id`,
       user_id: agentActions.user_id,
       action: agentActions.action,
       params: agentActions.params,
@@ -1096,23 +1099,17 @@ agentRoutes.get('/actions/settled-by-space', async (c) => {
       viewer_can_approve: actionReviewerSql(sql`${user.id}`),
     })
     .from(agentActions)
-    .innerJoin(messages, and(eq(messages.id, agentActions.message_id), eq(messages.org_id, agentActions.org_id)))
+    .innerJoin(settledInRoom, eq(agentActions.id, sql`placed.id`))
     .leftJoin(agentEmployees, and(
       eq(agentActions.agent_employee_id, agentEmployees.id),
       eq(agentEmployees.org_id, user.org_id),
     ))
     .where(and(
       eq(agentActions.org_id, user.org_id),
-      eq(messages.space_id, spaceId),
-      eq(agentActions.approval_status, 'approved'),
-      // A failure is for the person who approved it, whose own screen keeps it: it is not something that was done.
-      isNull(agentActions.error),
-      since ? gte(agentActions.executed_at, new Date(since)) : isNotNull(agentActions.executed_at),
-      notInArray(agentActions.action, QUEUED_WORK_ACTIONS),
-      sql`${agentActions.source} IS DISTINCT FROM 'defty_capture'`,
+      since ? sql`placed.settled_at >= ${sql.param(new Date(since), agentActions.executed_at)}` : sql`placed.settled_at IS NOT NULL`,
       visibleActionSql(user),
     ))
-    .orderBy(desc(agentActions.executed_at), desc(agentActions.id))
+    .orderBy(sql`placed.settled_at DESC`, desc(agentActions.id))
     .limit(200);
 
   // The same hiding as the other lists: a draft's text only for the person who asked,
