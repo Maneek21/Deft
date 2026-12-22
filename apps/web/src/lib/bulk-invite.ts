@@ -384,12 +384,10 @@ export function didPreflightChange(
 export async function runBulkInvite(
   plan: BulkInvitePlan,
   role: BulkInviteRole,
-  sendOne: (email: string, role: BulkInviteRole, askEmail: boolean) => Promise<BulkInviteSendResponse>,
+  sendOne: (email: string, role: BulkInviteRole) => Promise<BulkInviteSendResponse>,
   onProgress?: (results: BulkInviteRowResult[]) => void,
 ): Promise<BulkInviteRowResult[]> {
   const results: BulkInviteRowResult[] = [];
-  // Emails must not hold up a batch: after one slow answer the rest are made without.
-  let askEmail = true;
   let seatStop: {
     status: 'seat_limit' | 'seat_frozen';
     code: string;
@@ -444,8 +442,7 @@ export async function runBulkInvite(
     }
 
     try {
-      const response = await sendOne(row.email, role, askEmail);
-      if (response.body?.email_slow === true) askEmail = false;
+      const response = await sendOne(row.email, role);
       if (response.ok) {
         const inviteUrl =
           typeof response.body?.invite_url === 'string' && response.body.invite_url

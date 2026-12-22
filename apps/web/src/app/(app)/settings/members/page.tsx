@@ -347,15 +347,15 @@ type InviteEmailState = 'queued' | 'sent' | 'not_sent';
 const INVITE_EMAIL_TEXT: Record<InviteEmailState, string> = {
   queued: 'Email on its way',
   sent: 'Emailed',
-  not_sent: 'Not emailed: copy the link',
+  not_sent: "Not emailed. If they don't have the link, reissue it to get a new one.",
 };
 const EMAIL_STATES_AGAIN_MS = 2 * 60 * 1000;
 
 function inviteEmailNote(email: string, emailed?: boolean): string | undefined {
   if (emailed === undefined) return undefined;
   return emailed
-    ? `Invitation emailed to ${email}. You can also send this link yourself.`
-    : "We couldn't email this invitation. Copy the link and send it yourself.";
+    ? `We're emailing this link to ${email}. You can also send it yourself.`
+    : 'This invitation may not have been emailed. Copy the link and send it yourself.';
 }
 
 /** Why an action was refused, beside the button that was pressed: `at` is the person or the invite it was for. */
@@ -450,10 +450,9 @@ export default function MembersPage() {
   const fetchEmailStates = async () => {
     const request = ++emailStatesRequest.current;
     const answer = await read<{ states: Record<string, InviteEmailState> }>(api.get('/api/members/invites/email-status'));
-    if (request !== emailStatesRequest.current) return;
-    // "On its way" may only mean no news: it does not replace what the invitation's own answer said.
-    setEmailStates((current) => Object.fromEntries(Object.entries(answer.ok ? answer.data.states : {})
-      .map(([id, state]) => [id, state === 'queued' && current[id] === 'not_sent' ? 'not_sent' : state])));
+    if (request !== emailStatesRequest.current || !answer.ok) return;
+    // An invite without news is not in the answer: it keeps what the page knows.
+    setEmailStates((current) => ({ ...current, ...answer.data.states }));
   };
   const noteEmailed = (answers: Array<{ id: string; emailed?: boolean }>) => {
     emailStatesRequest.current++;

@@ -13,7 +13,7 @@ import jwt from 'jsonwebtoken';
 import { invites, orgMembers, orgs, spaceMembers, users } from '@deft/db/schema';
 import { DEFTY_EMAIL } from '../src/lib/defty-identity.js';
 import { db } from '../src/lib/db.js';
-import { inviteMailDeps, inviteMailRequestId } from '../src/lib/invite-mail.js';
+import { forgetInviteMailPauseForTest, inviteMailDeps, inviteMailRequestId } from '../src/lib/invite-mail.js';
 import { inviteMailService } from './fixtures/invite-mail-service.js';
 import { HOSTED_ENV, SELF_HOSTED_ENV } from './fixtures/telemetry.js';
 
@@ -36,7 +36,7 @@ async function post(path: string, body: unknown) {
   return { status: res.status, body: await res.json() as Record<string, any> };
 }
 // Guests, because they need no seat statement.
-const invite = (name: string, extra: Record<string, unknown> = {}) => post('/invite', { email: address(name), role: 'guest', ...extra });
+const invite = (name: string) => post('/invite', { email: address(name), role: 'guest' });
 const tokenOf = (body: Record<string, any>) => decodeURIComponent(String(body.invite_url).split('#token=')[1]!);
 const inviteFor = async (name: string) => (await db.select().from(invites).where(and(eq(invites.org_id, orgId), eq(invites.email, address(name)))))[0]!;
 const emailStatus = async () => {
@@ -65,6 +65,7 @@ before(async () => {
 beforeEach(() => {
   service = inviteMailService();
   actingUserId = ownerId;
+  forgetInviteMailPauseForTest();
   Object.assign(inviteMailDeps, saved, { env: HOSTED_ENV, fetch: service.fetch, triesMs: [60, 40] });
 });
 
@@ -95,7 +96,7 @@ test('an invitation is emailed to its own address, once it is saved', async () =
   const row = await inviteFor('maya');
   assert.equal(tokenOf(body), row.token);
   assert.deepEqual(service.mails, [{
-    cell_id: HOSTED_ENV.DEFT_CELL_ID, request_id: inviteMailRequestId(row.token), invite_id: row.id, kind: 'invite',
+    cell_id: HOSTED_ENV.DEFT_CELL_ID, request_id: inviteMailRequestId(row.token), invite_id: body.user_id, kind: 'invite',
     to: address('maya'), token: row.token, expires_at: body.expires_at,
   }]);
 });
@@ -108,21 +109,58 @@ test('a new link is emailed too, to the address of the invitation and never one 
   assert.equal(body.email, 'queued');
   const [first, second] = service.mails;
   assert.equal(second!.to, address('omar'));
-  assert.equal(second!.invite_id, first!.invite_id, 'the same invitation');
+  assert.equal(second!.invite_id, first!.invite_id, 'the same person');
   assert.notEqual(second!.request_id, first!.request_id);
   assert.equal(second!.token, tokenOf(body));
   assert.equal(second!.token, (await inviteFor('omar')).token);
   assert.deepEqual(service.problems, []);
 });
 
+test('invited again after a revoke: the same person, so the newer link takes the place of the older one', async () => {
+  await invite('again');
+  const revoked = await app.request(`/api/members/invites/${(await inviteFor('again')).id}`, { method: 'DELETE' });
+  assert.equal(revoked.status, 200);
+  assert.equal((await invite('again')).status, 201);
+  const [first, second] = service.mails;
+  assert.equal(second!.invite_id, first!.invite_id);
+  assert.notEqual(second!.request_id, first!.request_id);
+});
+
+test('no second try for a link that was revoked, replaced or used meanwhile', async () => {
+  const send = service.fetch;
+  const meanwhile: Record<string, (id: string) => Promise<unknown>> = {
+    revoked: (id) => db.delete(invites).where(eq(invites.id, id)),
+    replaced: (id) => db.update(invites).set({ token: `a-newer-link-${crypto.randomUUID()}` }).where(eq(invites.id, id)),
+    used: (id) => db.update(invites).set({ accepted_at: new Date() }).where(eq(invites.id, id)),
+  };
+  for (const [name, change] of Object.entries(meanwhile)) {
+    for (const again of [false, true]) {
+      if (again) await invite(`${name}-again`);
+      const person = again ? `${name}-again` : name;
+      forgetInviteMailPauseForTest();
+      service.mails = [];
+      inviteMailDeps.fetch = async (url, init) => {
+        const row = await inviteFor(person);
+        if (row) await change(row.id);
+        service.answers = ['refused connection'];
+        return send(url, init);
+      };
+      const { status, body } = again ? await post(`/invites/${(await inviteFor(person)).id}/reissue`, {}) : await invite(person);
+      assert.equal(status, again ? 200 : 201);
+      assert.equal(body.email, 'not_sent', person);
+      assert.equal(service.mails.length, 1, person);
+      service.answers = [];
+      inviteMailDeps.fetch = send;
+    }
+  }
+});
+
 test('self-hosted, or a service without this feature: the answers are what they always were', async () => {
   const expected = ['expires_at', 'invite_url', 'message', 'success', 'user_id'];
   inviteMailDeps.env = SELF_HOSTED_ENV;
-  for (const extra of [{}, { send_email: false }]) {
-    const made = await invite(`self${Object.keys(extra).length}`, extra);
-    assert.equal(made.status, 201);
-    assert.deepEqual(Object.keys(made.body).sort(), expected);
-  }
+  const made = await invite('self0');
+  assert.equal(made.status, 201);
+  assert.deepEqual(Object.keys(made.body).sort(), expected);
   const again = await post(`/invites/${(await inviteFor('self0')).id}/reissue`, {});
   assert.deepEqual(Object.keys(again.body).sort(), ['expires_at', 'invite_url', 'success']);
   assert.deepEqual(await emailStatus(), { status: 200, body: { states: {} } });
@@ -137,14 +175,15 @@ test('self-hosted, or a service without this feature: the answers are what they 
 test('whatever the service does, the invitation is made and its link works', async () => {
   let n = 0;
   for (const always of [400, 401, 404, 413, 429, 500, 'hang', 'refused connection'] as const) {
+    forgetInviteMailPauseForTest();
     service.always = always;
     const name = `any${n += 1}`;
     const { status, body } = await invite(name);
     assert.equal(status, 201, String(always));
     assert.equal(tokenOf(body), (await inviteFor(name)).token);
     assert.equal(body.email, always === 404 ? undefined : 'not_sent', String(always));
-    assert.equal(body.email_slow, always === 500 || typeof always === 'string' ? true : undefined, String(always));
   }
+  forgetInviteMailPauseForTest();
   service.answers = [500];
   service.always = 202;
   service.mails = [];
@@ -179,15 +218,13 @@ test('no invitation, no email', async () => {
 test('twenty invitations while the service hangs: a few seconds more in all, not for each', async () => {
   inviteMailDeps.triesMs = saved.triesMs;
   service.always = 'hang';
-  let ask = true;
   let slowest = 0;
   const started = Date.now();
   for (let i = 0; i < 20; i += 1) {
     const at = Date.now();
-    const { status, body } = await invite(`team${i}`, ask ? {} : { send_email: false });
+    const { status, body } = await invite(`team${i}`);
     assert.equal(status, 201);
     assert.equal(body.email, 'not_sent');
-    if (body.email_slow) ask = false;
     if (i > 0) slowest = Math.max(slowest, Date.now() - at);
   }
   const total = Date.now() - started;
@@ -207,16 +244,17 @@ test('email status: pending invitations of this workspace only, by invitation, w
   const sent = row('s1', link(5)), refused = row('s2', link(5)), fresh = row('s3', link(0)), old = row('s4', link(5));
   const accepted = row('s5', link(1), { accepted_at: new Date() });
   const expired = row('s6', link(1), { expires_at: new Date(Date.now() - 1000) });
+  const endless = row('s8', link(6), { expires_at: null });
   const elsewhere = row('s7', link(1), { org_id: otherOrgId });
-  await db.insert(invites).values([sent, refused, fresh, old, accepted, expired, elsewhere]);
+  await db.insert(invites).values([sent, refused, fresh, old, accepted, expired, elsewhere, endless]);
   service.states = { [inviteMailRequestId(sent.token)]: 'sent', [inviteMailRequestId(refused.token)]: 'not_sent' };
 
   const { status, body } = await emailStatus();
   assert.equal(status, 200);
-  assert.deepEqual(body, { states: { [sent.id]: 'sent', [refused.id]: 'not_sent', [fresh.id]: 'queued', [old.id]: 'not_sent' } });
+  assert.deepEqual(body, { states: { [sent.id]: 'sent', [refused.id]: 'not_sent', [old.id]: 'not_sent', [endless.id]: 'not_sent' } });
   assert.deepEqual(service.problems, []);
   assert.equal(service.statusRequests[0]!.request_ids[0], inviteMailRequestId(fresh.token), 'newest first');
-  assert.equal(service.statusRequests[0]!.request_ids.length, 4);
+  assert.equal(service.statusRequests[0]!.request_ids.length, 5);
 
   service.statusAnswer = 500;
   assert.deepEqual(await emailStatus(), { status: 200, body: { states: {} } });

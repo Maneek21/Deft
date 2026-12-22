@@ -21,14 +21,10 @@ import jwt from 'jsonwebtoken';
 import { controlPlaneTarget, type ControlPlaneTarget } from './telemetry/settings.js';
 
 export type InviteMailState = 'queued' | 'sent' | 'not_sent';
-/**
- * What an invitation's answer says about its email. Empty when there is no
- * such service. `email_slow` asks a caller with more invitations to make to
- * stop asking for emails (`send_email: false`).
- */
-export type InviteMailAnswer = { email?: 'queued' | 'not_sent'; email_slow?: true };
+/** What an invitation's answer says about its email. Empty when there is no such service. */
+export type InviteMailAnswer = { email?: 'queued' | 'not_sent' };
 
-const SLOW_MS = 2_000;
+const PAUSE_MS = 60 * 1000;
 const STATUS_TIMEOUT_MS = 5_000;
 const STATUS_MAX_IDS = 50;
 /** Older links are not asked about. */
@@ -57,6 +53,14 @@ export function inviteMailRequestId(token: string): string {
   return hash.toString('hex', 0, 16).replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
 }
 
+// A service that does not answer must not hold up someone inviting a whole
+// team: after a try without a proper answer nobody is asked until this time.
+let pausedUntil = 0;
+
+export function forgetInviteMailPauseForTest(): void {
+  pausedUntil = 0;
+}
+
 function post(target: ControlPlaneTarget, path: string, body: Record<string, unknown>, timeoutMs: number): Promise<Response> {
   return inviteMailDeps.fetch(`${target.baseUrl}${path}`, {
     method: 'POST',
@@ -69,41 +73,48 @@ function post(target: ControlPlaneTarget, path: string, body: Record<string, unk
 
 /** Ask for the email of an invitation that is saved. Never throws. */
 export async function sendInviteMail(invite: {
-  inviteId: string;
+  /**
+   * The invited person's account. It stands for the invitation, because it
+   * stays the same when one is revoked and made again: a newer link then takes
+   * the place of an older one that was not emailed yet.
+   */
+  personId: string;
   to: string;
   token: string;
   expiresAt: Date | null;
+  /**
+   * Whether the link still counts. Asked before the second try: by then someone
+   * may have revoked the invitation or made a new link, and an email with the
+   * dead one must not come after theirs.
+   */
+  linkStands: () => Promise<boolean>;
 }): Promise<InviteMailAnswer> {
   const target = controlPlaneTarget(inviteMailDeps.env);
   if (!target) return {};
-  const started = inviteMailDeps.now();
-  const answered = (email: 'queued' | 'not_sent'): InviteMailAnswer => (
-    { email, ...(inviteMailDeps.now() - started > SLOW_MS ? { email_slow: true as const } : {}) }
-  );
-  for (const timeoutMs of inviteMailDeps.triesMs) {
+  if (inviteMailDeps.now() < pausedUntil) return { email: 'not_sent' };
+  for (const [tried, timeoutMs] of inviteMailDeps.triesMs.entries()) {
     try {
+      if (tried > 0 && !await invite.linkStands()) break;
       const res = await post(target, '/v1/cells/mail', {
         request_id: inviteMailRequestId(invite.token),
-        invite_id: invite.inviteId,
+        invite_id: invite.personId,
         kind: 'invite',
         to: invite.to,
         token: invite.token,
         expires_at: invite.expiresAt?.toISOString(),
       }, timeoutMs);
       await res.body?.cancel().catch(() => undefined);
-      if (res.status === 202) return answered('queued');
-      if (res.status === 404) return {};
-      if (res.status < 500) return answered('not_sent');
+      if (res.status < 500) {
+        pausedUntil = 0;
+        if (res.status === 404) return {};
+        return { email: res.status === 202 ? 'queued' : 'not_sent' };
+      }
     } catch {
       // No answer: it may have been written down, so the second try is the same email.
     }
+    pausedUntil = inviteMailDeps.now() + PAUSE_MS;
   }
-  return { email: 'not_sent', email_slow: true };
-}
-
-/** The answer for an invitation whose maker asked for no email (`send_email: false`). */
-export function notAskedForMail(): InviteMailAnswer {
-  return controlPlaneTarget(inviteMailDeps.env) ? { email: 'not_sent' } : {};
+  return { email: 'not_sent' };
 }
 
 function linkMadeAt(token: string): number | null {
@@ -113,8 +124,8 @@ function linkMadeAt(token: string): number | null {
 
 /**
  * What became of the emails of these pending invitations, by invitation id:
- * the newest 50 links of the last 30 days. Without news an email is on its
- * way for an hour, then not sent. Empty when the service does not answer.
+ * the newest 50 links of the last 30 days. One without news is left out for an
+ * hour, then not sent. Empty when the service does not answer.
  */
 export async function inviteMailStates(pending: Array<{ id: string; token: string }>): Promise<Record<string, InviteMailState>> {
   const target = controlPlaneTarget(inviteMailDeps.env);
@@ -134,10 +145,10 @@ export async function inviteMailStates(pending: Array<{ id: string; token: strin
     }
     const states = (await res.json() as { states?: unknown } | null)?.states;
     if (!states || typeof states !== 'object' || Array.isArray(states)) return {};
-    return Object.fromEntries(asked.map(({ id, requestId, madeAt }) => {
+    return Object.fromEntries(asked.flatMap(({ id, requestId, madeAt }): Array<[string, InviteMailState]> => {
       const state = (states as Record<string, unknown>)[requestId];
-      if (state === 'queued' || state === 'sent' || state === 'not_sent') return [id, state];
-      return [id, now - madeAt < NO_NEWS_MS ? 'queued' : 'not_sent'];
+      if (state === 'queued' || state === 'sent' || state === 'not_sent') return [[id, state]];
+      return now - madeAt < NO_NEWS_MS ? [] : [[id, 'not_sent']];
     }));
   } catch {
     return {};

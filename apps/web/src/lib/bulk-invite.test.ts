@@ -463,25 +463,9 @@ test('no bulk copy-all-links helper is exported', () => {
 test('each row says whether its invitation was emailed, and says nothing where nobody emails', async () => {
   const plan = parseBulkInviteInput('a@northstar.example, b@northstar.example, c@northstar.example');
   const answers: Array<Record<string, unknown>> = [{ email: 'queued' }, { email: 'not_sent' }, {}];
-  const asked: boolean[] = [];
-  const results = await runBulkInvite(plan, 'member', async (email, _role, askEmail) => {
-    asked.push(askEmail);
+  const results = await runBulkInvite(plan, 'member', async (email) => {
     return { ok: true, status: 201, body: { invite_url: `https://deft.example/invite#token=${email}`, ...answers.shift() } };
   });
   assert.deepEqual(results.map((row) => [row.status, row.emailed]), [['invited', true], ['invited', false], ['invited', undefined]]);
   assert.equal('emailed' in results[2]!, false, 'a self-hosted row is what it always was');
-  assert.deepEqual(asked, [true, true, true], 'one refused email does not stop the others');
-});
-
-test('after one slow answer the rest of the batch asks for no email, and every invitation is still made', async () => {
-  const plan = parseBulkInviteInput(Array.from({ length: 20 }, (_, i) => `p${i}@northstar.example`).join(' '));
-  const asked: boolean[] = [];
-  const results = await runBulkInvite(plan, 'member', async (email, _role, askEmail) => {
-    asked.push(askEmail);
-    const slow = asked.length === 3;
-    return { ok: true, status: 201, body: { invite_url: `https://deft.example/invite#token=${email}`, email: askEmail && !slow ? 'queued' : 'not_sent', ...(slow ? { email_slow: true } : {}) } };
-  });
-  assert.deepEqual(asked, [true, true, true, ...Array(17).fill(false)]);
-  assert.equal(results.filter((row) => row.status === 'invited' && row.inviteUrl).length, 20);
-  assert.deepEqual(results.map((row) => row.emailed), [true, true, ...Array(18).fill(false)]);
 });

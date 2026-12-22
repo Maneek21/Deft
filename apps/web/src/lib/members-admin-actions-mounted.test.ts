@@ -335,9 +335,9 @@ test('Members page: the member someone picked before the page knew they were an 
 });
 
 // Invitation emails: a hosted workspace emails the link of an invitation, and the page says what became of it.
-const EMAILED = 'You can also send this link yourself.';
-const NOT_EMAILED = "We couldn't email this invitation. Copy the link and send it yourself.";
-const ON_ITS_WAY = 'Email on its way', NOT_SENT = 'Not emailed: copy the link';
+const emailing = (address: string) => `We're emailing this link to ${address}. You can also send it yourself.`;
+const NOT_EMAILED = 'This invitation may not have been emailed. Copy the link and send it yourself.';
+const ON_ITS_WAY = 'Email on its way', NOT_SENT = "Not emailed. If they don't have the link, reissue it to get a new one.";
 const text = (tab: any): Promise<string> => tab.evaluate(() => document.body.innerText);
 /** The words under one pending invitation. */
 const pendingLine = (tab: any, address: string): Promise<string> => tab.evaluate((wanted: string) => {
@@ -378,7 +378,7 @@ test('Members page: an invitation says whether it was emailed, and its state is 
     await settled(page);
     await until(() => email.asked === 1, () => `asked ${email.asked} times`);
     await inviteOne(tab, 'maya@example.com');
-    await tab.getByText(`Invitation emailed to maya@example.com. ${EMAILED}`, { exact: true }).waitFor();
+    await tab.getByText(emailing('maya@example.com'), { exact: true }).waitFor();
     assert.equal(await tab.locator('input[readonly]').inputValue(), 'http://127.0.0.1/invite#token=made-1', 'the link stays on screen');
     await tab.getByText(ON_ITS_WAY, { exact: true }).waitFor();
 
@@ -391,12 +391,33 @@ test('Members page: an invitation says whether it was emailed, and its state is 
     await tab.clock.fastForward(121_000);
     await until(() => email.asked === 2, () => `asked ${email.asked} times`);
     await tab.getByText('Emailed', { exact: true }).waitFor();
-    // The service has no news of the second one yet; the page was told it could not be handed over.
-    assert.match(await pendingLine(tab, 'omar@example.com'), new RegExp(NOT_SENT));
+    // It was taken after all: news replaces what the page was told.
+    assert.match(await pendingLine(tab, 'omar@example.com'), new RegExp(ON_ITS_WAY));
     await tab.clock.fastForward(600_000);
     await tab.evaluate(() => 0);
     assert.equal(email.asked, 2, 'once more, not for ever');
   } finally { await page.close(); }
+});
+
+test('Members page: an answer without news, or none, wipes nothing the page knows', async () => {
+  for (const later of [{}, null]) {
+    const page = await openMembersPage('admin', {
+      hostedSeats: true, clock: true, invites: [INVITE], emailAnswers: [{ email: 'queued' }, { email: 'not_sent' }], emailStates: [{ 'invite-1': 'sent' }, later],
+    });
+    const { tab, email } = page;
+    try {
+      await tab.getByText('Emailed', { exact: true }).waitFor();
+      await inviteOne(tab, 'maya@example.com');
+      await tab.getByText(ON_ITS_WAY, { exact: true }).waitFor();
+      await inviteOne(tab, 'omar@example.com');
+      await tab.getByText(NOT_SENT, { exact: true }).waitFor();
+      await tab.clock.fastForward(121_000);
+      await until(() => email.asked === 2, () => `asked ${email.asked} times`);
+      await tab.clock.runFor(500);
+      const lines = await Promise.all([INVITE.email, 'maya@example.com', 'omar@example.com'].map(async (name) => (await pendingLine(tab, name)).split(' | ')[1]));
+      assert.deepEqual(lines, ['Emailed', ON_ITS_WAY, NOT_SENT]);
+    } finally { await page.close(); }
+  }
 });
 
 test('Members page: a new link says the same, and its email starts again', async () => {
@@ -405,11 +426,11 @@ test('Members page: a new link says the same, and its email starts again', async
   try {
     await tab.getByText('Emailed', { exact: true }).waitFor();
     await tab.getByRole('button', { name: 'Reissue' }).click();
-    await tab.getByText(`Invitation emailed to ${INVITE.email}. ${EMAILED}`, { exact: true }).waitFor();
+    await tab.getByText(emailing(INVITE.email), { exact: true }).waitFor();
     await tab.getByText(ON_ITS_WAY, { exact: true }).waitFor();
     // The service was switched off since: nothing is said of an email for the newest link.
     await tab.getByRole('button', { name: 'Reissue' }).click();
-    await tab.waitForFunction((words: string) => !document.body.innerText.includes(words), EMAILED);
+    await tab.waitForFunction((words: string) => !document.body.innerText.includes(words), emailing(INVITE.email));
     assert.ok(!(await text(tab)).includes(ON_ITS_WAY));
   } finally { await page.close(); }
 });
@@ -436,14 +457,14 @@ test('Members page: a self-hosted workspace says nothing about email and never a
     await page.tab.evaluate(() => 0);
     assert.equal(page.email.asked, 0);
     assert.deepEqual(page.invitesSent, [{ email: 'maya@example.com', role: 'member' }], 'the request is what it always was');
-    assert.doesNotMatch(await text(page.tab), /emailed|on its way|couldn't email/i);
+    assert.doesNotMatch(await text(page.tab), /emailed|emailing|on its way/i);
   } finally { await page.close(); }
 });
 
-test('Members page: a bulk invite says it on each row, and stops asking after a slow answer', async () => {
+test('Members page: a bulk invite says it on each row, and its heading fits', async () => {
   const page = await openMembersPage('admin', {
     hostedSeats: true, emailStates: [{}],
-    emailAnswers: [{ email: 'queued' }, { email: 'not_sent', email_slow: true }, { email: 'not_sent' }, { email: 'not_sent' }],
+    emailAnswers: [{ email: 'queued' }, { email: 'not_sent' }, { email: 'not_sent' }, { email: 'not_sent' }],
   });
   const { tab } = page;
   try {
@@ -455,13 +476,15 @@ test('Members page: a bulk invite says it on each row, and stops asking after a 
     await tab.getByTestId('bulk-invite-send-btn').click();
     await tab.getByText('Done: 4 invited', { exact: false }).waitFor();
     const row = (name: string) => tab.getByTestId(`bulk-invite-row-${name}@example.com`);
-    assert.equal(await row('a').getByText('Emailed', { exact: true }).count(), 1);
+    assert.equal(await row('a').getByText(ON_ITS_WAY, { exact: true }).count(), 1);
+    assert.equal(await tab.getByText('Send the link yourself where no email is on its way', { exact: true }).count(), 1);
+    assert.equal(await tab.getByText('Copy or email each link individually').count(), 0);
     for (const name of ['b', 'c', 'd']) {
       assert.equal(await row(name).locator('p').getByText('Copy the link', { exact: true }).count(), 1, name);
-      assert.equal(await row(name).getByText('Emailed', { exact: true }).count(), 0, name);
+      assert.equal(await row(name).getByText(ON_ITS_WAY, { exact: true }).count(), 0, name);
       assert.equal(await row(name).locator('input[readonly]').count(), 1, name);
     }
-    assert.deepEqual(page.invitesSent.map((sent) => sent.send_email), [undefined, undefined, false, false]);
+    assert.deepEqual(page.invitesSent[3], { email: 'd@example.com', role: 'guest' });
     await tab.waitForFunction((words: string[]) => words.every((w) => document.querySelector('section')?.textContent?.includes(w)), [ON_ITS_WAY, NOT_SENT]);
     assert.match(await pendingLine(tab, 'a@example.com'), new RegExp(ON_ITS_WAY));
     assert.match(await pendingLine(tab, 'd@example.com'), new RegExp(NOT_SENT));

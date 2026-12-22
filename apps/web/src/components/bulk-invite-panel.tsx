@@ -215,8 +215,8 @@ export function BulkInvitePanel({
       const sentResults = await runBulkInvite(
         planToRun,
         role,
-        async (email, inviteRole, askEmail) => {
-          const res = await api.post('/api/members/invite', { email, role: inviteRole, ...(askEmail ? {} : { send_email: false }) });
+        async (email, inviteRole) => {
+          const res = await api.post('/api/members/invite', { email, role: inviteRole });
           const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
           return { ok: res.ok, status: res.status, body };
         },
@@ -588,7 +588,7 @@ export function BulkInvitePanel({
                 : `Done: ${invitedCount} invited, ${failedCount} skipped or refused.`}
             </p>
             <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
-              Copy or email each link individually
+              {results.some((row) => row.emailed) ? 'Send the link yourself where no email is on its way' : 'Copy or email each link individually'}
             </span>
           </div>
 
@@ -631,7 +631,7 @@ export function BulkInvitePanel({
 
                   {row.status === 'invited' && row.emailed !== undefined && (
                     <p className="mt-1 text-[11px]" style={{ color: 'var(--muted)' }}>
-                      {row.emailed ? 'Emailed' : 'Copy the link'}
+                      {row.emailed ? 'Email on its way' : 'Copy the link'}
                     </p>
                   )}
 

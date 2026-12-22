@@ -2,7 +2,7 @@ import { writableTaskCondition } from '../lib/deleted-project.js';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
-import { eq, and, desc, inArray, sql } from 'drizzle-orm';
+import { eq, and, desc, gte, inArray, isNull, or, sql } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
@@ -44,7 +44,7 @@ import { evictActiveHuddleParticipants } from '../socket.js';
 import { emitWebSessionRevocations } from '../lib/web-sessions.js';
 import { buySeatsUrlFor, getSeatStatus, reserveSeat, withSeatRetry, type SeatReservation } from '../lib/seat-limit.js';
 import { buildInviteUrl as buildSecretInviteUrl, buildRecoveryUrl as buildSecretRecoveryUrl } from '../lib/secret-links.js';
-import { inviteMailStates, notAskedForMail, sendInviteMail } from '../lib/invite-mail.js';
+import { inviteMailStates, sendInviteMail } from '../lib/invite-mail.js';
 import { roleMustHaveSecondStep } from '../lib/two-step-policy.js';
 import { userTwoStep } from '@deft/db/two-step';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
@@ -766,6 +766,13 @@ async function listOrgInvites(orgId: string) {
   });
 }
 
+/** Whether an invitation still has this link: not revoked, not accepted, not given a newer one. */
+async function inviteLinkStands(token: string): Promise<boolean> {
+  const [invite] = await db.select({ id: invites.id }).from(invites)
+    .where(and(eq(invites.token, token), isNull(invites.accepted_at))).limit(1);
+  return Boolean(invite);
+}
+
 function mapCountRows(rows: Array<Record<string, unknown>>, key = 'user_id') {
   const out = new Map<string, number>();
   for (const row of rows) {
@@ -1185,10 +1192,13 @@ memberRoutes.get('/invites/email-status', async (c) => {
       return adminForbidden(c, err);
     }
 
-    const rows = await db.select({
-      id: invites.id, token: invites.token, accepted_at: invites.accepted_at, expires_at: invites.expires_at,
-    }).from(invites).where(eq(invites.org_id, user.org_id));
-    return c.json({ states: await inviteMailStates(rows.filter((row) => inviteStatus(row) === 'pending')) });
+    // Pending, as inviteStatus says it.
+    const pending = await db.select({ id: invites.id, token: invites.token }).from(invites).where(and(
+      eq(invites.org_id, user.org_id),
+      isNull(invites.accepted_at),
+      or(isNull(invites.expires_at), gte(invites.expires_at, new Date())),
+    ));
+    return c.json({ states: await inviteMailStates(pending) });
   } catch (err) {
     console.error('Failed to fetch invite email status:');
     return c.json({ error: 'Failed to fetch invite email status', code: 'INTERNAL_ERROR' }, 500);
@@ -1492,9 +1502,6 @@ memberRoutes.get('/:id', async (c) => {
 const inviteSchema = z.object({
   email: z.string().email(),
   role: z.enum(['admin', 'member', 'guest']).default('member'),
-  // A hosted workspace emails the link. Someone inviting many people says no
-  // once the service has answered slowly (`email_slow`).
-  send_email: z.boolean().default(true),
 });
 
 memberRoutes.post('/invite', async (c) => {
@@ -1514,7 +1521,7 @@ memberRoutes.post('/invite', async (c) => {
       return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
     }
 
-    const { email, role, send_email } = parsed.data;
+    const { email, role } = parsed.data;
     // Defty's email is reserved for Defty, in any letter case.
     if (isReservedAccountEmail(email)) {
       return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
@@ -1597,15 +1604,15 @@ memberRoutes.post('/invite', async (c) => {
       );
       const decoded = jwt.decode(inviteToken) as { exp?: number } | null;
       const expiresAtDate = decoded?.exp ? new Date(decoded.exp * 1000) : null;
-      const [invite] = await tx.insert(invites).values({
+      await tx.insert(invites).values({
         org_id: currentUser.org_id,
         email,
         token: inviteToken,
         type: 'email',
         invited_by: currentUser.id,
         expires_at: expiresAtDate ?? undefined,
-      }).returning({ id: invites.id });
-      return { userId, inviteId: invite!.id, inviteToken, expiresAtDate, notice };
+      });
+      return { userId, inviteToken, expiresAtDate, notice };
     }), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
 
     if ('notAPerson' in added) {
@@ -1634,9 +1641,9 @@ memberRoutes.post('/invite', async (c) => {
     }
 
     // The invitation stands whatever comes of its email.
-    const mail = send_email
-      ? await sendInviteMail({ inviteId: added.inviteId, to: email, token: added.inviteToken, expiresAt: added.expiresAtDate })
-      : notAskedForMail();
+    const mail = await sendInviteMail({
+      personId: added.userId, to: email, token: added.inviteToken, expiresAt: added.expiresAtDate, linkStands: () => inviteLinkStands(added.inviteToken),
+    });
     return c.json(
       {
         success: true,
@@ -1709,7 +1716,7 @@ memberRoutes.post('/invites/:id/reissue', async (c) => {
       const expiresAtDate = decoded?.exp ? new Date(decoded.exp * 1000) : null;
       await tx.update(invites).set({ token: inviteToken, invited_by: currentUser.id, expires_at: expiresAtDate ?? undefined, updated_at: new Date() })
         .where(eq(invites.id, inviteId));
-      return { email, inviteToken, expiresAtDate };
+      return { userId, email, inviteToken, expiresAtDate };
     });
     if ('failure' in result) {
       if (result.failure === 'NOT_FOUND') return c.json({ error: 'Invite not found', code: 'NOT_FOUND' }, 404);
@@ -1719,7 +1726,9 @@ memberRoutes.post('/invites/:id/reissue', async (c) => {
     }
 
     // The old link stopped working, so the new one is emailed too: to the invitation's own address.
-    const mail = await sendInviteMail({ inviteId, to: result.email, token: result.inviteToken, expiresAt: result.expiresAtDate });
+    const mail = await sendInviteMail({
+      personId: result.userId, to: result.email, token: result.inviteToken, expiresAt: result.expiresAtDate, linkStands: () => inviteLinkStands(result.inviteToken),
+    });
     return c.json({
       success: true,
       invite_url: buildInviteUrl(result.inviteToken),

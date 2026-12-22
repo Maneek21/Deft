@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
 import jwt from 'jsonwebtoken';
-import { inviteMailDeps, inviteMailRequestId, inviteMailStates, notAskedForMail, sendInviteMail } from '../src/lib/invite-mail.js';
+import { forgetInviteMailPauseForTest, inviteMailDeps, inviteMailRequestId, inviteMailStates, sendInviteMail } from '../src/lib/invite-mail.js';
 import { inviteMailService } from './fixtures/invite-mail-service.js';
 import { HOSTED_ENV, SELF_HOSTED_ENV } from './fixtures/telemetry.js';
 
@@ -17,12 +17,16 @@ const DAY = 24 * HOUR;
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 const token = (madeSecondsAgo = 0) => jwt.sign(
   { purpose: 'invite-accept', nonce: crypto.randomUUID(), iat: nowSeconds() - madeSecondsAgo }, 'test-secret', { expiresIn: '7d' });
-const invite = (made = token()) => ({ inviteId: crypto.randomUUID(), to: 'maya@example.com', token: made, expiresAt: new Date(Date.now() + 7 * DAY * 1000) });
+let looks = 0;
+const linkStands = async () => { looks += 1; return true; };
+const invite = (made = token()) => ({ personId: crypto.randomUUID(), to: 'maya@example.com', token: made, expiresAt: new Date(Date.now() + 7 * DAY * 1000), linkStands });
 
 const saved = { ...inviteMailDeps };
 let service = inviteMailService();
 beforeEach(() => {
   service = inviteMailService();
+  looks = 0;
+  forgetInviteMailPauseForTest();
   Object.assign(inviteMailDeps, saved, { env: HOSTED_ENV, fetch: service.fetch, triesMs: [60, 40] });
 });
 after(() => { Object.assign(inviteMailDeps, saved); });
@@ -33,7 +37,7 @@ test('a hosted workspace hands the email over: exactly the agreed request', asyn
   assert.deepEqual(service.problems, []);
   assert.equal(service.mails.length, 1);
   assert.deepEqual(service.mails[0], {
-    cell_id: HOSTED_ENV.DEFT_CELL_ID, request_id: inviteMailRequestId(asked.token), invite_id: asked.inviteId,
+    cell_id: HOSTED_ENV.DEFT_CELL_ID, request_id: inviteMailRequestId(asked.token), invite_id: asked.personId,
     kind: 'invite', to: asked.to, token: asked.token, expires_at: asked.expiresAt.toISOString(),
   });
 });
@@ -52,7 +56,6 @@ test('self-hosted, or a hosting setting missing: no request and no word about em
   for (const env of [SELF_HOSTED_ENV, { ...HOSTED_ENV, DEFT_HOSTED: undefined }, { ...HOSTED_ENV, DEFT_SEAT_FETCH_TOKEN: '' }]) {
     inviteMailDeps.env = env;
     assert.deepEqual(await sendInviteMail(invite()), {});
-    assert.deepEqual(notAskedForMail(), {});
     assert.deepEqual(await inviteMailStates([{ id: 'a', token: token() }]), {});
   }
   assert.equal(service.mails.length + service.statusRequests.length, 0);
@@ -81,29 +84,77 @@ test('a refusal is final: never asked twice', async () => {
 test('a 5xx or no answer gets one more try, with the same request', async () => {
   for (const first of [500, 503, 'hang', 'refused connection'] as const) {
     service.mails = [];
+    looks = 0;
     service.answers = [first];
     assert.equal((await sendInviteMail(invite())).email, 'queued', String(first));
     assert.equal(service.mails.length, 2);
     assert.deepEqual(service.mails[1], service.mails[0]);
+    assert.equal(looks, 1, 'looked at the link once, before the second try');
   }
   service.mails = [];
   service.answers = [500, 404];
   assert.deepEqual(await sendInviteMail(invite()), {});
 });
 
-test('no answer to both tries: not sent, and the caller learns that the service is slow', async () => {
+test('no answer to both tries: not sent, and nobody is asked for the next minute', async () => {
   for (const always of [500, 'hang', 'refused connection'] as const) {
+    forgetInviteMailPauseForTest();
     service.mails = [];
     service.always = always;
-    assert.deepEqual(await sendInviteMail(invite()), { email: 'not_sent', email_slow: true }, String(always));
+    let now = 1_000_000;
+    inviteMailDeps.now = () => now;
+    assert.deepEqual(await sendInviteMail(invite()), { email: 'not_sent' }, String(always));
     assert.equal(service.mails.length, 2);
+
+    service.always = 202;
+    now += 59_999;
+    assert.deepEqual(await sendInviteMail(invite()), { email: 'not_sent' });
+    assert.equal(service.mails.length, 2, 'said at once, without asking');
+    now += 1;
+    assert.deepEqual(await sendInviteMail(invite()), { email: 'queued' });
+    assert.deepEqual(await sendInviteMail(invite()), { email: 'queued' });
+    assert.equal(service.mails.length, 4);
   }
 });
 
-test('an answer that takes long counts as slow too, though the email is on its way', async () => {
+test('any answer but a 5xx ends the pause: the second try, or one that was already out', async () => {
+  for (const second of [202, 404, 429]) {
+    service.answers = [500, second];
+    await sendInviteMail(invite());
+    service.mails = [];
+    assert.deepEqual(await sendInviteMail(invite()), { email: 'queued' }, String(second));
+    assert.equal(service.mails.length, 1);
+  }
+  let letGo = () => {};
+  const held = new Promise<void>((done) => { letGo = done; });
+  const send = service.fetch;
+  inviteMailDeps.fetch = async (url, init) => { const res = await send(url, init); await held; return res; };
+  const out = sendInviteMail(invite());
+  inviteMailDeps.fetch = send;
+  service.answers = [500, 500];
+  assert.deepEqual(await sendInviteMail(invite()), { email: 'not_sent' });
+  letGo();
+  assert.deepEqual(await out, { email: 'queued' });
+  assert.deepEqual(await sendInviteMail(invite()), { email: 'queued' });
+});
+
+test('a slow yes is a yes, and pauses nothing', async () => {
+  service.delayMs = 40;
+  assert.deepEqual(await sendInviteMail(invite()), { email: 'queued' });
+  assert.deepEqual(await sendInviteMail(invite()), { email: 'queued' });
   let now = 0;
   inviteMailDeps.now = () => (now += 2_500);
-  assert.deepEqual(await sendInviteMail(invite()), { email: 'queued', email_slow: true });
+  assert.deepEqual(await sendInviteMail(invite()), { email: 'queued' });
+});
+
+test('no second try for a link that no longer counts, or when that cannot be told', async () => {
+  for (const stands of [async () => false, async () => { throw new Error('database gone'); }]) {
+    forgetInviteMailPauseForTest();
+    service.mails = [];
+    service.answers = ['refused connection'];
+    assert.deepEqual(await sendInviteMail({ ...invite(), linkStands: stands }), { email: 'not_sent' });
+    assert.equal(service.mails.length, 1);
+  }
 });
 
 test('both tries together take five seconds at most', () => {
@@ -118,6 +169,7 @@ test('nothing is written to a log, whatever the service does', async () => {
   methods.forEach((method) => { console[method] = (...args: unknown[]) => { written.push(args); }; });
   try {
     for (const always of [202, 400, 401, 404, 429, 500, 'hang', 'refused connection'] as const) {
+      forgetInviteMailPauseForTest();
       service.always = always;
       service.statusAnswer = always === 202 ? 200 : always;
       await sendInviteMail(invite());
@@ -129,20 +181,21 @@ test('nothing is written to a log, whatever the service does', async () => {
   assert.deepEqual(written, []);
 });
 
-test('states: what the service says; without news on its way for an hour, then not sent', async () => {
+test('states: what the service says; without news nothing for an hour, then not sent', async () => {
   const links = { sent: token(), queued: token(2 * HOUR), refused: token(), fresh: token(HOUR - 60), old: token(HOUR + 60), odd: token(2 * HOUR) };
   service.states = {
     [inviteMailRequestId(links.sent)]: 'sent', [inviteMailRequestId(links.queued)]: 'queued',
     [inviteMailRequestId(links.refused)]: 'not_sent', [inviteMailRequestId(links.odd)]: 'a word from a later version',
   };
   const states = await inviteMailStates(Object.entries(links).map(([id, link]) => ({ id, token: link })));
-  assert.deepEqual(states, { sent: 'sent', queued: 'queued', refused: 'not_sent', fresh: 'queued', old: 'not_sent', odd: 'not_sent' });
+  assert.deepEqual(states, { sent: 'sent', queued: 'queued', refused: 'not_sent', old: 'not_sent', odd: 'not_sent' });
   assert.deepEqual(service.problems, []);
   assert.equal(service.statusRequests.length, 1);
 });
 
 test('states: at most 50, the newest links first, none older than 30 days', async () => {
   const rows = Array.from({ length: 60 }, (_, i) => ({ id: `i${i}`, token: token((i * 7 % 60) * 60) }));
+  service.states = Object.fromEntries(rows.map((row) => [inviteMailRequestId(row.token), 'sent']));
   const states = await inviteMailStates([...rows, { id: 'ancient', token: token(31 * DAY) }, { id: 'unreadable', token: 'x' }]);
   const expected = Array.from({ length: 60 }, (_, i) => i).filter((i) => i * 7 % 60 < 50).map((i) => `i${i}`).sort();
   assert.deepEqual(Object.keys(states).sort(), expected);
