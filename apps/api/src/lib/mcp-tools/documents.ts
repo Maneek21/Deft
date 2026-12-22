@@ -672,14 +672,36 @@ function activeLeaseBlocksCallerSql(ctx: Pick<ToolContext, 'employee_id' | 'name
     AND ${namedId ? sql`${ev}.id <> ${namedId}` : sql`true`})`;
 }
 
-/** True when the pending `agent_actions` row belongs to the open channel event named by `X-Deft-Channel-Event`. */
+/**
+ * True when an Agent Channel event has ended or passed its 6-hour accepted
+ * autonomous deadline, even before `closeExpiredRequests` cancels the row.
+ */
+function channelEventEndedOrExpiredSql(eventAlias: string) {
+  const ev = sql.identifier(eventAlias);
+  return sql`(${ev}.completed_at IS NOT NULL
+    OR ${ev}.status IN ('completed', 'failed', 'cancelled')
+    OR ${expiredAcceptedEventSql(eventAlias)})`;
+}
+
+/**
+ * Single expiry rule for every Agent Channel event authorizing a document or
+ * sheet write: ended, past its 6-hour accepted autonomous deadline, or older
+ * than the 24-hour binding window.
+ */
+function channelEventExpiredForWriteSql(eventAlias: string) {
+  const ev = sql.identifier(eventAlias);
+  return sql`(${channelEventEndedOrExpiredSql(eventAlias)}
+    OR ${ev}.created_at <= now() - ${MESSAGE_BINDING_WINDOW}::interval)`;
+}
+
+/** True when the pending `agent_actions` row belongs to the open, non-expired channel event named by `X-Deft-Channel-Event`. */
 function actionBelongsToNamedEventSql(namedEventId: string) {
   return sql`EXISTS (SELECT 1 FROM agent_channel_events named_event
     WHERE named_event.id = ${namedEventId}
       AND named_event.org_id = ${agentActions.org_id}
       AND named_event.agent_employee_id = ${agentActions.agent_employee_id}
-      AND named_event.completed_at IS NULL
       AND named_event.status IN (${sql.join(OPEN_EVENT_WORK_STATUSES.map((s) => sql`${s}`), sql`, `)})
+      AND NOT ${channelEventEndedOrExpiredSql('named_event')}
       AND (named_event.id = ${agentActions.channel_event_id}
         OR named_event.payload->>'pending_action_id' = ${agentActions.id}
         OR (named_event.source_kind = 'message' AND ${agentActions.action} = 'chat_mention' AND named_event.source_id = ${agentActions.message_id})))`;
@@ -723,7 +745,7 @@ function workItemAuthorizesSql(ctx: ToolContext, workItemId: string, readerId?: 
         AND (work_event.id = ${agentActions.channel_event_id}
           OR work_event.payload->>'pending_action_id' = ${agentActions.id}
           OR (work_event.source_kind = 'message' AND ${agentActions.action} = 'chat_mention' AND work_event.source_id = ${agentActions.message_id}))
-        AND (work_event.status IN ('completed', 'failed', 'cancelled') OR ${activeLeaseBlocksCallerSql(ctx, 'work_event')}))`,
+        AND (${channelEventExpiredForWriteSql('work_event')} OR ${activeLeaseBlocksCallerSql(ctx, 'work_event')}))`,
   );
 }
 
@@ -771,10 +793,8 @@ function eventWorkItemAuthorizesSql(ctx: ToolContext, eventId: string, readerId?
     eq(agentChannelEvents.org_id, ctx.org_id),
     eq(agentChannelEvents.agent_employee_id, ctx.employee_id),
     inArray(agentChannelEvents.kind, [...EVENT_WORK_ITEM_KINDS]),
-    isNull(agentChannelEvents.completed_at),
     inArray(agentChannelEvents.status, [...OPEN_EVENT_WORK_STATUSES]),
-    sql`NOT ${expiredAcceptedEventSql('agent_channel_events')}`,
-    sql`${agentChannelEvents.created_at} > now() - ${MESSAGE_BINDING_WINDOW}::interval`,
+    sql`NOT ${channelEventExpiredForWriteSql('agent_channel_events')}`,
     sql`NOT ${activeLeaseBlocksCallerSql(ctx, 'agent_channel_events')}`,
     ...(namedId
       ? [eq(agentChannelEvents.id, namedId)]
