@@ -2,6 +2,7 @@
  * Invite and password recovery links carry their one-time token after `#`
  * (`/invite#token=...`, `/reset-password#token=...`). Browsers never send the
  * fragment to a server, so the token stays out of web-server and proxy logs.
+ * The link of an invitation email carries it as `/invite#mail=...` (below).
  *
  * Reads the token from the fragment, falling back to a `?token=` query
  * parameter for links issued before the change.
@@ -24,11 +25,13 @@ const MAILED_TOKEN_MAX = 4096;
 /**
  * Reads the token of an invitation email's link, `/invite#mail=<hex>.<hex>.<hex>`:
  * the parts of the token, each decoded from base64url and written in
- * hexadecimal. Anything but that form is no token.
+ * hexadecimal. A damaged one (cut off, wrapped) is passed on as it stands, like
+ * a damaged `#token=`: the server refuses it and the page says so.
  */
 function readMailedToken(hash: string): string | null {
-  const mail = new URLSearchParams(hash.replace(/^#/, '')).get('mail') ?? '';
-  if (mail.length > MAILED_TOKEN_MAX || !MAILED_TOKEN.test(mail)) return null;
+  const mail = new URLSearchParams(hash.replace(/^#/, '')).get('mail');
+  if (!mail) return null;
+  if (mail.length > MAILED_TOKEN_MAX || !MAILED_TOKEN.test(mail)) return mail.slice(0, MAILED_TOKEN_MAX);
   return mail.split('.').map((part) => btoa(part.replace(/../g, (byte) => String.fromCharCode(parseInt(byte, 16))))
     .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')).join('.');
 }

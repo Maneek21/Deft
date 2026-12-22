@@ -96,16 +96,23 @@ test('an emailed link gives exactly the token that was sent, and leaves the addr
   }
 });
 
-test('anything else after #mail= is no token', () => {
-  const long = (chars: number) => `ab.cd.${'0'.repeat(chars - 6)}`;
-  assert.ok(captureLinkToken({ current: undefined }, fakeBrowser(`/invite#mail=${long(4096)}`).location, fakeBrowser('/invite').history, '/invite'));
-  for (const mail of [
-    '', 'ab', 'ab.cd', 'ab.cd.ef.01', '.ab.cd', 'ab..cd', 'ab.cd.', 'ab.cd.e', 'AB.cd.ef', 'ab.cd.eg', 'ab.cd.ef%0A', 'ab.cd.ef%20',
-    MAILED_TOKEN, long(4098),
-  ]) {
+test('a damaged emailed link is passed on as it stands, for the server to refuse', () => {
+  const cut = MAILED_LINK.slice(0, -1);
+  for (const [mail, passedOn] of [
+    ['ab', 'ab'], ['ab.cd', 'ab.cd'], ['ab.cd.ef.01', 'ab.cd.ef.01'], ['ab..cd', 'ab..cd'], ['AB.cd.ef', 'AB.cd.ef'], ['ab.cd.eg', 'ab.cd.eg'],
+    ['ab.cd.ef%0A', 'ab.cd.ef\n'], [cut, cut], ['0'.repeat(5000), '0'.repeat(4096)], [`ab.cd.${'0'.repeat(4092)}`, `ab.cd.${'0'.repeat(4090)}`],
+  ] as const) {
     const b = fakeBrowser(`/invite#mail=${mail}`);
-    assert.equal(captureLinkToken({ current: undefined }, b.location, b.history, '/invite'), null, mail.slice(0, 40));
+    // An earlier invitation in this tab does not stay in its place.
+    assert.equal(captureLinkToken({ current: 'an-earlier-invitation' }, b.location, b.history, '/invite'), passedOn, mail.slice(0, 40));
+    assert.equal(b.address(), '/invite');
   }
+  const longest = `ab.cd.${'00'.repeat(2045)}`;
+  assert.equal(captureLinkToken({ current: undefined }, fakeBrowser(`/invite#mail=${longest}`).location, fakeBrowser('/invite').history, '/invite'), `qw.zQ.${'A'.repeat(2727)}`);
+  // Nothing after it is no token, as with #token=.
+  const empty = fakeBrowser('/invite#mail=');
+  assert.equal(captureLinkToken({ current: undefined }, empty.location, empty.history, '/invite'), null);
+  assert.deepEqual(empty.calls, []);
 });
 
 test('only /invite knows the emailed form, and a copied link beside it wins', () => {
