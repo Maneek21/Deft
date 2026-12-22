@@ -644,7 +644,7 @@ test('the lists of one\'s own tasks: none, only a shared task, and one row in ea
   }
 });
 
-test('equal dates and priorities keep the My Work order in each list', { skip }, async (t) => {
+test('equal dates and priorities keep the My Work order in each list', { skip }, async () => {
   const left = await project('First project');
   const right = await project('Second project');
   for (const [offset, list] of [[-1, 'overdue'], [0, 'due_today'], [1, 'due_this_week']] as const) {
@@ -652,14 +652,16 @@ test('equal dates and priorities keep the My Work order in each list', { skip },
     const fields = { assignee, due: day(offset), priority: 'p1', status: 'in_progress' };
     const first = await task(left, fields);
     const second = await task(right, fields);
-    const { was, is } = await pair(assignee, '?tz=UTC');
-    const body = JSON.parse(is.text);
+    // The old queries had no tie-breaker. Each list now inherits My Work's order.
+    const body = JSON.parse((await call(assignee, '/api/dashboard?tz=UTC')).text);
     const ids = (rows: { id: string }[]) => rows.map((row) => row.id);
     assert.deepEqual(ids(body.my_work).sort(), [first, second].sort());
     assert.deepEqual(ids(body[list]), ids(body.my_work));
     assert.deepEqual(ids(body.in_progress), ids(body.my_work));
-    assertSameBytes(is.bytes, was.bytes, list);
-    t.diagnostic(list + ' ties, identical bytes ' + is.bytes.length);
+    if (list === 'overdue') {
+      const cards = body.attention.filter((card: { kind: string }) => card.kind === 'overdue_task');
+      assert.deepEqual(cards.map((card: { task_id: string }) => card.task_id), ids(body.my_work));
+    }
   }
 });
 
