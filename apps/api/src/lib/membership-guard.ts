@@ -1,6 +1,7 @@
 import { and, arrayOverlaps, eq, isNull } from 'drizzle-orm';
 import { invites, mcpTokens, type notifications, oauthAuditEvents, oauthAuthorizationCodes, orgMembers, users } from '@deft/db/schema';
 import { orgMemberPrivilegeHistory } from '@deft/db/two-step';
+import { personalAccountRefusal } from './agent-management.js';
 import type { db } from './db.js';
 import { personalTokenRevocation, revokeGrantsInTx } from './oauth-mcp.js';
 
@@ -21,7 +22,10 @@ import { personalTokenRevocation, revokeGrantsInTx } from './oauth-mcp.js';
  *
  * An agent employee's own credentials, state, authority and wake-ups follow
  * the same rule through one choke point, `lib/agent-management.ts`
- * (`manageAgent`), which uses `isProtectedMembership` below.
+ * (`manageAgent`), which uses `isProtectedMembership` below. The account
+ * behind someone's personal agent is its owner's: whoever may manage a
+ * membership under the rule above, the workspace owner included, changes or
+ * removes this one only if they own the agent (`personalAccountRefusal`).
  *
  * "Was" comes from `org_member_privilege_history`, written at the first
  * grant (or the first time a role leaves owner or admin) in the same locked
@@ -116,18 +120,23 @@ export function isProtectedMembership(reader: Reader, orgId: string, userId: str
  */
 export async function authorizeMembershipOperation(
   reader: Reader,
-  input: { orgId: string; actor: MembershipActor; locked: Pick<LockedMembership, 'protected'>; resultingRole?: string | null },
+  input: {
+    orgId: string; actor: MembershipActor; locked: Pick<LockedMembership, 'protected'>; resultingRole?: string | null;
+    /** The account the membership is of. Null for an address nobody has an account at. */
+    targetUserId: string | null;
+  },
 ): Promise<string | null> {
   if (input.actor === 'operator') return null;
   const [acting] = await reader.select({ role: orgMembers.role }).from(orgMembers)
     .where(and(eq(orgMembers.org_id, input.orgId), eq(orgMembers.user_id, input.actor.userId), eq(orgMembers.is_active, true)))
     .limit(1);
-  if (acting?.role === 'owner') return null;
-  if (acting?.role !== 'admin') return 'Only the owner or an admin can manage members';
-  // An admin may grant admin to someone never privileged (resultingRole), but
-  // never act on a human membership that is or was owner or admin.
-  if (input.locked.protected) return 'Only the owner can manage someone who is or was an owner or admin';
-  return null;
+  if (acting?.role !== 'owner') {
+    if (acting?.role !== 'admin') return 'Only the owner or an admin can manage members';
+    // An admin may grant admin to someone never privileged (resultingRole), but
+    // never act on a human membership that is or was owner or admin.
+    if (input.locked.protected) return 'Only the owner can manage someone who is or was an owner or admin';
+  }
+  return input.targetUserId ? personalAccountRefusal(reader, input.orgId, [input.targetUserId], input.actor.userId, 'membership') : null;
 }
 
 /**

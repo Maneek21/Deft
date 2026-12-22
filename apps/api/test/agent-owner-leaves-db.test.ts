@@ -667,24 +667,39 @@ test('personal programs require a current owner for dispatch, pending requests a
       owner: (await getAgentChannelPrincipal(agent.id, ws.orgId))?.owner_user_id,
     }, { sqlAccess: { request: allowed, sweep: allowed, claim: allowed }, dispatch: allowed, owner: allowed ? person : null }, state);
   }
-  await ok(as(maya, 'PUT', `/api/agent-employees/${agent.id}/access-preset`, { preset: 'private' }));
-  assert.deepEqual(await one(sql`SELECT status FROM agent_channel_events WHERE id = ${event}`), { status: 'cancelled' });
+  // Who may use it is its owner's to change, not an admin's. A change drops what waits from anyone it no longer answers.
+  const waiting = () => one(sql`SELECT status FROM agent_channel_events WHERE id = ${event}`);
+  const before = await waiting();
+  const share = (actor: string) => as(actor, 'PUT', `/api/agent-employees/${agent.id}/access-preset`, { preset: 'private' });
+  for (const admin of [maya, owner]) assert.equal((await share(admin)).status, 403);
+  assert.deepEqual(await waiting(), before);
+  await db.execute(sql`UPDATE agent_employees SET heartbeat_overrides = '{"access_policy":{"preset":"workspace"}}'::jsonb WHERE id = ${agent.id}`);
+  assert.equal((await share(maya)).status, 403, 'nor with a current owner');
+  // Sharing takes an admin as well, for this agent as for any other.
+  await db.execute(sql`UPDATE org_members SET role = 'admin' WHERE org_id = ${ws.orgId} AND user_id = ${person}`);
+  await ok(share(person));
+  assert.deepEqual(await waiting(), before, 'its owner still gets their own answer');
+  await db.execute(sql`UPDATE agent_employees SET created_by = ${maya} WHERE id = ${agent.id}`);
+  assert.equal((await share(person)).status, 403, 'nor may its former owner');
+  await ok(share(maya));
+  assert.deepEqual(await waiting(), { status: 'cancelled' });
 });
 
 test('a clone and a takeover each answer only their new owner, even with a legacy workspace grant', async () => {
-  const person = await ws.person('Ravi');
+  const person = await ws.person('Ravi', 'admin');
   const { id } = await ws.agent('Personal', person, { preset: 'workspace' });
   const path = `/api/agent-employees/${id}`;
   await ws.run(sql`UPDATE agent_employees SET runtime_kind = 'codex' WHERE org_id = ${ws.orgId} AND id = ${id}`);
   const stale = { id, created_by: person, heartbeat_overrides: { access_policy: { preset: 'workspace' } } };
   const principal = await getAgentChannelPrincipal(id, ws.orgId);
   assert.deepEqual([principal?.owner_user_id, principal?.access_preset, principal?.allowed_user_count], [person, 'private', 0]);
-  const { employee: copy } = await ok(as(maya, 'POST', path + '/clone', {}));
+  for (const admin of [maya, owner]) assert.equal((await as(admin, 'POST', path + '/clone', {})).status, 403, 'a copy carries its instructions');
+  const { employee: copy } = await ok(as(person, 'POST', path + '/clone', {}));
   assert.equal(copy.runtime_kind, 'codex');
   assert.equal(copy.heartbeat_overrides.access_policy.preset, 'private');
-  assert.equal(await canActorInvokeEmployee(ws.orgId, copy, maya), true);
-  assert.equal(await canActorInvokeEmployee(ws.orgId, copy, person), false);
-  assert.equal((await as(maya, 'PUT', `/api/agent-employees/${copy.id}/access-preset`, { preset: 'workspace' })).status, 409);
+  assert.equal(await canActorInvokeEmployee(ws.orgId, copy, person), true);
+  assert.equal(await canActorInvokeEmployee(ws.orgId, copy, maya), false);
+  assert.equal((await as(person, 'PUT', `/api/agent-employees/${copy.id}/access-preset`, { preset: 'workspace' })).status, 409);
 
   await ws.run(sql`UPDATE agent_employees SET heartbeat_overrides = heartbeat_overrides || '{"owner_left":true}'::jsonb
     WHERE org_id = ${ws.orgId} AND id = ${id}`);

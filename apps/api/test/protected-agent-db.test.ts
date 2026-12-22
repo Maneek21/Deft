@@ -406,7 +406,6 @@ test('agents that are or were owner or admin are managed only by the owner', { s
   await t.test('an admin can only stop someone else’s personal agent', async () => {
     const failures: string[] = [];
     for (const op of PROTECTED_AGENT_ROUTES) {
-      if (op.route.includes('/members/')) continue; // Workspace membership has its own role matrix.
       const target = await agent('member');
       const takingOver = op.route.endsWith('/take-over');
       await db.update(agentEmployees).set({ runtime_kind: 'codex', ...(takingOver ? { heartbeat_overrides: { owner_left: true } } : {}) })
@@ -414,7 +413,11 @@ test('agents that are or were owner or admin are managed only by the owner', { s
       const before = await snapshot(target);
       const res = await op.run(target, call(admin), mcp(admin));
       const stopping = takingOver || op.route.endsWith('/pause') || op.route.endsWith('/cancel') || op.route.startsWith('MCP ');
-      if (stopping ? res.status !== 200 : res.status !== 403 || res.json.error !== 'Only the owner of this personal agent can send it work.') {
+      // The account behind it is the owner's too, and the refusal says what an admin can do instead.
+      const refusal = op.route.includes('/members/')
+        ? 'Only the owner of this personal agent can change its role or remove it. You can pause it instead.'
+        : 'Only the owner of this personal agent can send it work.';
+      if (stopping ? res.status !== 200 : res.status !== 403 || res.json.error !== refusal) {
         failures.push(op.route + ' returned ' + res.status + ' ' + (res.json?.error ?? ''));
       } else if (!stopping) {
         assert.deepEqual(await snapshot(target), before, op.route);

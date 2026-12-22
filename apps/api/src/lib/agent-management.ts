@@ -167,6 +167,29 @@ export function personalChangeAllowed(
     || (key === 'takeOver' && value === true && agent.ownerLeft));
 }
 
+/**
+ * The account behind an agent, on the members page or in a team: why `actorId`
+ * may not change it, or null for a person, a shared agent and the agent's own
+ * owner. It adds to the ordinary role rules and never replaces them. A write
+ * reads it on the transaction that holds the account (membership-guard.ts).
+ */
+export async function personalAccountRefusal(
+  reader: Pick<AgentManagementTx, 'select'>, orgId: string, userIds: readonly string[], actorId: string, act: 'membership' | 'team',
+): Promise<string | null> {
+  if (userIds.length === 0) return null;
+  const agents = await reader.select({
+    owner: sql<string | null>`${currentEmployeeOwnerSql(orgId)}`,
+    ownerLeft: agentOwnerLeftSql(orgId), personal: sql<boolean>`${personalEmployeeSql()}`,
+  }).from(agentEmployees)
+    .where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployees.user_id, [...userIds]), eq(agentEmployees.is_deleted, false)));
+  const refused = agents.filter((agent) => !personalChangeAllowed({ ...agent, ownedByActor: agent.owner === actorId }, undefined));
+  if (refused.length === 0) return null;
+  if (act === 'team') return 'Only the owner of this personal agent can add it to a team or change its role there.';
+  return refused.some((agent) => agent.ownerLeft)
+    ? 'The owner of this personal agent has left. Take it over to change its role or remove it, or pause it instead.'
+    : 'Only the owner of this personal agent can change its role or remove it. You can pause it instead.';
+}
+
 /** The choke point: authorize under the agent's locks, then run `work` on the same transaction. */
 export async function manageAgent<T>(
   actor: ManagementActor,

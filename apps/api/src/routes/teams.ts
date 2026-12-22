@@ -22,6 +22,7 @@ import {
 } from '@deft/db/schema';
 import { db } from '../lib/db.js';
 import { pendingApprovalSql } from '../lib/pending-approval-audience.js';
+import { personalAccountRefusal } from '../lib/agent-management.js';
 import { closeStoppedAgentWorkInTx, finishStoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import type { AuthUser } from '../middleware/auth.js';
@@ -614,6 +615,16 @@ async function buildTeamDashboard(viewer: AuthUser, teamId: string, requestedTz?
   };
 }
 
+/**
+ * A team opens its rooms and work to the people in it, so only its owner puts
+ * someone's personal agent in one or changes its role there. Taking it out
+ * stays with the team: that only takes access away.
+ */
+async function refusePersonalAgents(c: Context, user: AuthUser, userIds: string[]) {
+  const error = await personalAccountRefusal(db, user.org_id, userIds, user.id, 'team');
+  return error ? c.json({ error, code: 'FORBIDDEN' }, 403) : null;
+}
+
 teamRoutes.get('/', async (c) => {
   const user = c.get('user');
   const includeArchived = c.req.query('include_archived') === 'true';
@@ -688,6 +699,8 @@ teamRoutes.post('/', async (c) => {
   if (!(await validateActiveOrgUsers(user.org_id, memberIds))) {
     return c.json({ error: 'Team members and leads must be active users in this organization', code: 'INVALID_MEMBERS' }, 400);
   }
+  const refused = await refusePersonalAgents(c, user, memberIds);
+  if (refused) return refused;
 
   if (parsed.data.default_space_id && !(await resourceBelongsToOrg(user.org_id, 'space', parsed.data.default_space_id))) {
     return c.json({ error: 'Default space must belong to this organization', code: 'INVALID_RESOURCE' }, 400);
@@ -858,6 +871,8 @@ teamRoutes.patch('/:id', async (c) => {
     if (leadId && !(await validateActiveOrgUsers(user.org_id, [leadId]))) {
       return c.json({ error: 'Team lead must be an active user in this organization', code: 'INVALID_MEMBERS' }, 400);
     }
+    const refused = leadId && leadId !== manager.team.lead_user_id ? await refusePersonalAgents(c, user, [leadId]) : null;
+    if (refused) return refused;
     updates.lead_user_id = leadId;
   }
 
@@ -904,6 +919,8 @@ teamRoutes.post('/:id/members', async (c) => {
   if (!(await validateActiveOrgUsers(user.org_id, [parsed.data.user_id]))) {
     return c.json({ error: 'Team member must be an active user in this organization', code: 'INVALID_MEMBERS' }, 400);
   }
+  const refused = await refusePersonalAgents(c, user, [parsed.data.user_id]);
+  if (refused) return refused;
 
   const [member] = await db
     .insert(teamMembers)
@@ -936,6 +953,8 @@ teamRoutes.patch('/:id/members/:userId', async (c) => {
     return c.json({ error: 'Invalid member role payload', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
   }
   const userId = c.req.param('userId');
+  const refused = await refusePersonalAgents(c, user, [userId]);
+  if (refused) return refused;
   const [updated] = await db
     .update(teamMembers)
     .set({ role: parsed.data.role, updated_at: new Date() })
