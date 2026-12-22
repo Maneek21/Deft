@@ -70,3 +70,12 @@ test('Knowledge and chat hide HTML elements but display literal generic types', 
     assert.equal(html, '<p>Readthis andthat thenmore anddone. Array&lt;string&gt; Map&lt;K, V&gt; Promise&lt;void&gt;</p>');
   }
 });
+
+test('Knowledge and chat keep nested and PascalCase type arguments as text', () => {
+  const content = 'Array<Map<K, V>> Vec<Option<Result<T, E>>> Pair<Array<A>, V> Map<A, B> Array<Object> List<Header> Box<Code> Ref<Button>';
+  for (const chat of [false, true]) {
+    const html = renderToStaticMarkup(<NativeMentionMarkdown chat={chat} content={content} />);
+    assert.equal(html, '<p>' + content.replaceAll('<', '&lt;').replaceAll('>', '&gt;') + '</p>');
+    assert.equal(renderToStaticMarkup(<NativeMentionMarkdown chat={chat} content="Read<Strong>this</Strong> now." />), '<p>Readthis now.</p>');
+  }
+});

@@ -218,13 +218,22 @@ function typeArgumentEnd(value: string, start: number, previous: string | undefi
     TYPE_ARGUMENT.lastIndex = i;
     const name = TYPE_ARGUMENT.exec(value)?.[1];
     if (!name) break;
-    if (value[i] === '<') {
-      if (HTML_ELEMENTS.has(name.toLowerCase())) break;
-      opened.push(i);
-    }
+    const first = i === start;
+    if (value[i] === '<') opened.push(i);
     i = TYPE_ARGUMENT.lastIndex;
     if (value[i] === '<') continue;
     while (value[i] === ' ') i++;
+    // Only a single name can be a tag. A comma or another '<' rules that
+    // out, even for names like A and Map that also name HTML elements.
+    if (first && value[i] === '>') {
+      const tag = name.toLowerCase();
+      if (HTML_ELEMENTS.has(tag)) {
+        if (!/^[A-Z][a-z]/.test(name) || tag === 'br' || OMIT_CONTENT_TAGS.has(tag)) return -1;
+        // Keep paired formatting such as word<Section>text</Section> as markup.
+        const next = value.indexOf('<', i + 1);
+        if (next >= 0 && value.slice(next, next + tag.length + 3).toLowerCase() === `</${tag}>`) return -1;
+      }
+    }
     while (value[i] === '>') {
       opened.pop();
       i++;
@@ -240,6 +249,19 @@ function typeArgumentEnd(value: string, start: number, previous: string | undefi
 
 export function isTypeArgument(previous: string | undefined, fragment: string): boolean {
   return typeArgumentEnd(fragment, 0, previous) === fragment.length;
+}
+
+/** Markdown may parse only the inner <A> in Pair<Array<A>, V> as HTML.
+ * Mark the openings in complete lists so both Markdown readers see the outer context. */
+export function markdownTypeArguments(value: string): Set<number> {
+  const starts = new Set<number>();
+  const failed = new Set<number>();
+  let end = -1;
+  for (let at = value.indexOf('<'); at !== -1; at = value.indexOf('<', at + 1)) {
+    if (at >= end) end = typeArgumentEnd(value, at, value[at - 1], failed);
+    if (at < end) starts.add(at);
+  }
+  return starts;
 }
 
 /**
@@ -304,7 +326,7 @@ export function htmlToText(value: string, options: HtmlToTextOptions = {}): stri
     }
 
     const isBlockBoundary = tagName === 'br' || tagName === 'hr' || Boolean(tagName && BLOCK_TAGS.has(tagName));
-    if (failedTypes && !isBlockBoundary && !tag.closing && tagName) {
+    if (failedTypes && !tag.closing && tagName) {
       const end = typeArgumentEnd(value, index, value[index - 1], failedTypes);
       if (end !== -1) {
         output.push(value.slice(index, end));

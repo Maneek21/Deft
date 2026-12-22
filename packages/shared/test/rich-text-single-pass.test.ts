@@ -62,7 +62,7 @@ test('previews preserve nested type arguments without treating unfinished markup
   assert.equal(preview('word<unfinished<number>'), 'word');
 });
 
-test('known HTML elements and boolean attributes never count as type names', () => {
+test('lowercase and uppercase HTML tags and tags with attributes stay markup', () => {
   for (const name of ['A', 'BR', 'STRONG', 'sPaN', 'section', 'aside', 'main', 'button', 'iframe', 'object',
     'textarea', 'select', 'dialog', 'video', 'embed', 'svg', 'marquee', 'foo disabled']) {
     assert.equal(isTypeArgument('x', `<${name}>`), false, name);
@@ -77,4 +77,20 @@ test('preview type lists require a complete outer pair even after a comma', () =
   assert.equal(preview('word<unfinished<number>, <em>bold</em>'), 'word, bold');
   const valid = 'Array<string>, Map<K, V>, Promise<void>, Pair<Set<K> , V>, Pair<Array<Set<K>>, Set<V>>';
   assert.equal(preview(valid), valid);
+});
+
+test('previews keep complete type lists even when an argument shares an HTML element name', () => {
+  const types = [
+    'Array<Map<K, V>>', 'Vec<Option<Result<T, E>>>', 'Vec<Option<number>>', 'Array<Object>',
+    'Promise<Data>', 'Map<A, B>', 'Pair<B, A>', 'List<Header>', 'Set<Link>', 'Stream<Input>',
+    'Stream<Output>', 'Ref<Button>', 'Box<Code>', 'Response<Summary>', 'Cache<Time>',
+    'View<Dialog>', 'List<Source>', 'Pair<Array<A>, V>', 'Pair<Set<K>, A>',
+  ];
+  const preview = (value: string) => htmlToText(value, { keepTypeArguments: true, blockSeparator: '\n' });
+  assert.deepEqual(types.map(preview), types);
+  for (const type of types) {
+    const start = type.indexOf('<');
+    assert.equal(isTypeArgument(type[start - 1], type.slice(start)), true, type);
+  }
+  assert.equal(preview('x<object>one</object> y<Button disabled>two</Button> z<STRONG>three</STRONG>'), 'xone ytwo zthree');
 });

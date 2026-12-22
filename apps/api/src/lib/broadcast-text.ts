@@ -7,7 +7,7 @@
 // Markdown is read with CommonMark's own block and inline rules, by hand, in
 // time proportional to the message. Corners of markdown may remain: the
 // reader here is linear by design, not a full parser.
-import { isTypeArgument } from '@deft/shared/rich-text';
+import { markdownTypeArguments } from '@deft/shared/rich-text';
 import { characterEntities } from 'character-entities';
 import { characterEntitiesLegacy } from 'character-entities-legacy';
 import { characterReferenceInvalid } from 'character-reference-invalid';
@@ -1508,6 +1508,7 @@ class Inline {
   private ticks: BacktickRuns | null = null;
   private legacy: LegacyTokens | null = null;
   private tags: TagMemory | null = null;
+  private typeArguments: Set<number> | null = null;
   private codeStack: string[] = [];
   private openCount = new Map<string, number>();
   private chipDepth = 0;
@@ -1544,7 +1545,7 @@ class Inline {
     this.addRun(0, 0, 0, 0); // the head
     this.bracketCount = this.nextBracket = this.linkBarrier = 0;
     this.labelTypes.length = 0;
-    this.ticks = this.legacy = this.tags = null;
+    this.ticks = this.legacy = this.tags = this.typeArguments = null;
     this.codeStack = [];
     this.openCount.clear();
     this.chipDepth = 0;
@@ -1703,7 +1704,7 @@ class Inline {
     if (tag.name === 'br' && /^<br(?: ?\/)?>$/i.test(s.slice(i, tag.end))) { this.writeCode(10); return tag.end; }
     // NativeMentionMarkdown shows a type next to its name as literal text.
     // Its angle brackets can separate a broadcast from a neighboring word.
-    if (isTypeArgument(s[i - 1], s.slice(i, tag.end))) {
+    if ((this.typeArguments ??= markdownTypeArguments(s)).has(i)) {
       const start = this.length;
       this.copy(i, tag.end);
       if (this.bracketCount) this.labelTypes.push({ start, end: this.length });

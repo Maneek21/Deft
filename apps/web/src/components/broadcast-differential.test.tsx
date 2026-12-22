@@ -225,6 +225,13 @@ test('the known differences list is well formed', () => {
   }
 });
 
+test('the web and API agree on broadcasts beside type arguments and HTML elements', () => {
+  for (const input of ['Array<Object>@all', '@here<Code>now', 'List<Header>@here', 'Pair<Array<A>, V>@all',
+    'Array<Map<K, V>>@here', 'Map<A, B>@all', 'word<object>@here', '@here<STRONG>now']) {
+    assert.deepEqual(parseBroadcast(input), webBroadcast(input), input);
+  }
+});
+
 test('the web and API keep formatting marks and references inside bare addresses literal', () => {
   for (const input of [
     'http://l``>@all``', '_@all http://b/_@', 'https://docs.example/team&nbsp;@here',
