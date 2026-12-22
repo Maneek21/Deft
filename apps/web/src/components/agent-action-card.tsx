@@ -785,6 +785,9 @@ export function AgentActionCard({
     }
   }
 
+  const note = action.decision_note ?? localNote;
+  const dismissed = resolvedStatus === 'rejected' && action.receipt?.dismissed_at;
+  if (isExternalDecision && dismissed) return <ActionReceipt action={action} note={note} />;
   if (isExternalDecision) {
     const externalDecision = externalDecisionViewModelFromAgentAction({
       ...action,
@@ -848,7 +851,6 @@ export function AgentActionCard({
     );
   }
 
-  const note = action.decision_note ?? localNote;
   const noted = note ? <span className="min-w-0 break-words">{note}</span> : null;
   if (resolvedStatus === 'unknown') {
     return (
@@ -957,14 +959,22 @@ export function AgentActionCard({
   }
 
   if (resolvedStatus === 'rejected') {
+    const said = isAppRunAction ? 'App action rejected' : isDocumentEdit ? SUGGESTION_REJECTED : undefined;
     return (
       <>
-        <ActionLine tone="quiet" icon={<XCircle size={16} strokeWidth={1.8} />} focusFor={action.id}>
-          <span>{isAppRunAction ? 'App action rejected' : isDocumentEdit ? SUGGESTION_REJECTED : isCapture ? 'Capture dismissed' : `${displayLabel} rejected`}</span>
-          {noted}
-          {appRunInspectorButton}
-          {signedReceiptLink}
-        </ActionLine>
+        {dismissed ? (
+          <ActionReceipt action={finished} said={said} note={note}>
+            {appRunInspectorButton}
+            {signedReceiptLink}
+          </ActionReceipt>
+        ) : (
+          <ActionLine tone="quiet" icon={<XCircle size={16} strokeWidth={1.8} />} focusFor={action.id}>
+            <span>{said ?? (isCapture ? 'Capture dismissed' : `${displayLabel} rejected`)}</span>
+            {noted}
+            {appRunInspectorButton}
+            {signedReceiptLink}
+          </ActionLine>
+        )}
         {!isAppRunAction && <ReceiptViewer actionId={action.id} isOpen={showReceipt} onClose={() => setShowReceipt(false)} />}
         {appRunInspector}
       </>
