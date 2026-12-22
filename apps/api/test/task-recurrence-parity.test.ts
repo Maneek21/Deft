@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { is, SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 const ORG_ID = 'org-recurr';
 const PROJECT_ID = 'proj-recurr-1';
@@ -38,13 +40,30 @@ function makeSelectChain(rows: unknown[]) {
   return chain;
 }
 
+/**
+ * The database decides whether the assignee may still have the next task. This
+ * stand-in reads that expression as the database would for someone who may, and
+ * fails if it stops asking for the person who closed the task.
+ */
+function storedAssignee(value: unknown) {
+  if (!is(value, SQL)) return value;
+  const { sql: text, params } = new PgDialect().sqlToQuery(value);
+  const kept = /^case when ([\s\S]+) then \$(\d+)::text else null end$/.exec(text);
+  assert.ok(kept, `not the guarded assignee: ${text}`);
+  const guard = [...kept[1]!.matchAll(/\$(\d+)/g)].map((match) => params[Number(match[1]) - 1]);
+  const assignee = params[Number(kept[2]) - 1];
+  for (const part of [ORG_ID, ACTOR_USER_ID, assignee]) assert.ok(guard.includes(part), `the check leaves out ${String(part)}`);
+  return assignee;
+}
+
 const mockTx = {
   select: () => makeSelectChain(txSelectQueue.shift() ?? []),
   insert: (table: unknown) => ({
     values: (vals: unknown) => {
       const tableName = (table as any)?.[Symbol.for('drizzle:Name')] ?? '';
       if (tableName === 'tasks') {
-        const row = { id: `task-clone-${insertedTasks.length + 1}`, ...(vals as Record<string, unknown>) };
+        const written = vals as Record<string, unknown>;
+        const row = { id: `task-clone-${insertedTasks.length + 1}`, ...written, assignee_id: storedAssignee(written.assignee_id) };
         insertedTasks.push(row);
         return {
           returning: () => Promise.resolve([{ id: row.id }]),
