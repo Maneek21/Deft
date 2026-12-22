@@ -29,6 +29,11 @@ export async function send(request: Promise<Response>): Promise<Answer<undefined
   }
 }
 
+/** The `ref` of a message that can open out of sight of the button that was pressed. */
+export function bringIntoView(message: HTMLElement | null): void {
+  message?.scrollIntoView({ block: 'nearest' });
+}
+
 function no(status: number, body: unknown): { ok: false; refused: boolean; reason: string } {
   const refused = status === 403;
   const said = (body as { error?: unknown } | undefined)?.error;

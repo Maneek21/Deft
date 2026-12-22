@@ -133,13 +133,14 @@ function developer(viewer: Viewer, { ownerOnly = false, connected = false, emplo
   };
 }
 
+const REFUSED = 'You are no longer an admin of this workspace.';
 const NEW_KEY = { api_key: 'deft_new_key_for_test', mcp_endpoint_url: 'http://127.0.0.1/mcp', mcp_scopes: [], employee: { id: 'e1', slug: 'harbor' } };
 const NEW_CHANNEL_KEY = { channel_key: 'dch_new_key_for_test', channel_endpoint_url: 'http://127.0.0.1/channel', channel_token_prefix: 'dch_nw', employee: { id: 'e1', slug: 'harbor' } };
 
 function developerApi(payload: unknown, { refuse = false } = {}) {
   return (method: string, p: string): Answer => {
     if (method === 'GET' && p === '/api/agent-employees/e1/developer') return { body: payload };
-    if (method === 'POST' && p === '/api/agent-employees/e1/regenerate-token') return refuse ? { status: 403, body: { error: 'Forbidden', code: 'FORBIDDEN' } } : { body: NEW_KEY };
+    if (method === 'POST' && p === '/api/agent-employees/e1/regenerate-token') return refuse ? { status: 403, body: { error: REFUSED, code: 'FORBIDDEN' } } : { body: NEW_KEY };
     if (method === 'POST' && p === '/api/agent-employees/e1/regenerate-channel-token') return { body: NEW_CHANNEL_KEY };
     return undefined;
   };
@@ -251,7 +252,7 @@ test('U1: a refused new key leaves focus on its button, with the reason said', a
   const regenerate = tab.getByRole('button', { name: 'Regenerate', exact: true }).first();
   await regenerate.click();
   await tab.getByRole('dialog').getByRole('button', { name: 'Make new key' }).click();
-  await tab.getByRole('alert').filter({ hasText: 'Only workspace owners and admins can replace this key.' }).waitFor();
+  await tab.getByRole('alert').filter({ hasText: REFUSED }).waitFor();
   assert.deepEqual(sent.map((s) => s.path), ['/api/agent-employees/e1/regenerate-token']);
   await tab.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Regenerate');
   assert.equal(await regenerate.evaluate((element: Element) => element === document.activeElement), true, 'focus is on the button that was pressed');
@@ -388,7 +389,7 @@ test('H: a second new key that is refused puts focus on the button that asked, n
   const { tab, errors } = await mount(await developerPage(), 'admin', { id: 'e1' }, (method, p) => {
     if (method === 'POST' && p === '/api/agent-employees/e1/regenerate-token') {
       calls += 1;
-      if (calls > 1) return { status: 403, body: { error: 'Forbidden', code: 'FORBIDDEN' } };
+      if (calls > 1) return { status: 403, body: { error: REFUSED, code: 'FORBIDDEN' } };
     }
     return base(method, p);
   });
@@ -400,7 +401,7 @@ test('H: a second new key that is refused puts focus on the button that asked, n
   // The first key's Copy is still there; the second is refused.
   await regenerate.click();
   await tab.getByRole('dialog').getByRole('button', { name: 'Make new key' }).click();
-  await tab.getByRole('alert').filter({ hasText: 'Only workspace owners and admins can replace this key.' }).waitFor();
+  await tab.getByRole('alert').filter({ hasText: REFUSED }).waitFor();
   await tab.waitForFunction(() => document.activeElement !== document.body && !document.activeElement?.closest('[role="dialog"]'));
   await tab.waitForTimeout(200);
   const focused = await tab.evaluate(() => document.activeElement!.textContent!.trim());

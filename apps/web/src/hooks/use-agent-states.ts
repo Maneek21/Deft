@@ -4,12 +4,15 @@ import { useMemo } from 'react';
 import useSWR from 'swr';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { ownAgentKind, setupCodeNote, type AgentContact } from '@/lib/agent-bridge-setup';
+import { othersPersonalAgentNote, type PersonalAgentFacts } from '@/lib/agent-management';
+import { read } from '@/lib/settings-request';
 import { agentStatesByUser, type AgentStateFacts, type AgentStates } from '@/lib/agent-state';
 
 const NONE: AgentStates = new Map();
 const REFRESH_MS = 60_000;
 
-type AgentRow = AgentStateFacts & { id?: unknown; user_id: string };
+type AgentRow = AgentStateFacts & PersonalAgentFacts & { id?: unknown; user_id: string };
 
 /**
  * The connected agents this person may see (the server lists only those; a
@@ -38,6 +41,43 @@ export function useAgentStates(wanted: boolean): AgentStates {
   // The badges keep what the last good read said, as before.
   const data = useAgentRows(wanted).rows;
   return useMemo(() => (data ? agentStatesByUser(data) : NONE), [data]);
+}
+
+/**
+ * What to say of each personal agent that is someone else's, by the agent's user id, from the same read (see
+ * othersPersonalAgentNote). Empty until it has loaded: the API's own answer is shown then.
+ */
+export function useOthersPersonalAgents(wanted: boolean): ReadonlyMap<string, string> {
+  const viewerId = useAuth().user?.id;
+  const { rows: data } = useAgentRows(wanted);
+  return useMemo(() => {
+    const notes = new Map<string, string>();
+    for (const row of data ?? []) {
+      const note = othersPersonalAgentNote(row, viewerId);
+      if (note) notes.set(row.user_id, note);
+    }
+    return notes;
+  }, [data, viewerId]);
+}
+
+/**
+ * setupCodeNote for a page that has read just the agent. That answer does not say how the agent is connected, so for
+ * a Claude Code or Codex that has called Deft its Developer answer is read too. If that fails, the note is shown.
+ */
+export function useSetupCodeNote(agent: (AgentContact & { id: string }) | null): string | null {
+  const { sessionCacheScope } = useAuth();
+  const unsure = agent !== null && ownAgentKind(agent.runtime_kind) !== null && Boolean(agent.last_mcp_call_at);
+  const { data, error } = useSWR(
+    unsure && sessionCacheScope ? ['agent-channel-seen', sessionCacheScope, agent.id] : null,
+    async () => {
+      const answer = await read<{ channel?: { connection?: { last_seen_at?: string | null } | null } }>(api.get(`/api/agent-employees/${agent!.id}/developer`));
+      if (!answer.ok) throw new Error(answer.reason);
+      return { channel_last_seen_at: answer.data.channel?.connection?.last_seen_at ?? null };
+    },
+    { shouldRetryOnError: false },
+  );
+  if (!agent || (unsure && !data && !error)) return null;
+  return setupCodeNote(data ? { ...agent, ...data } : { runtime_kind: agent.runtime_kind });
 }
 
 /**

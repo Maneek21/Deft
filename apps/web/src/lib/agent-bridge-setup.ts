@@ -28,6 +28,18 @@ export function ownAgentKind(runtimeKind: string | null | undefined): OwnAgentKi
   return runtimeKind === 'claude_code' || runtimeKind === 'codex' ? runtimeKind : null;
 }
 
+export type AgentContact = { runtime_kind?: string | null; last_mcp_call_at?: string | null; channel_last_seen_at?: string | null };
+
+/**
+ * What our program does not do yet, for where an agent's schedule, webhooks and triggers are; null for an agent that
+ * does not run in it. One that has called Deft without ever opening the program's channel is connected another way,
+ * and collects its waiting work itself.
+ */
+export function setupCodeNote(agent: AgentContact): string | null {
+  if (!ownAgentKind(agent.runtime_kind) || (agent.last_mcp_call_at && !agent.channel_last_seen_at)) return null;
+  return 'Claude Code and Codex connected with the setup code answer mentions, tasks and comments. They do not start on a schedule, webhook or trigger yet.';
+}
+
 export type OwnAgent = { kind: OwnAgentKind; name: string; slug: string; mcpUrl: string; channelUrl: string };
 
 export function agentSetupCode(agent: OwnAgent, keys: { mcp: string; channel: string }): string {

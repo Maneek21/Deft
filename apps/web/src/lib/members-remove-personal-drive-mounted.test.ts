@@ -36,7 +36,6 @@ function member(id: string, name: string) {
     stats, agent: null,
   };
 }
-// The dialog's default replacement is the first other active member: the heir.
 const MEMBERS = [member('heir', 'Hal Heir'), member('leaver', 'Lea Leaver'), member('other', 'Ola Other')];
 
 function preview(openTasks: number, personalDriveWithDocuments: boolean) {
@@ -53,7 +52,8 @@ function preview(openTasks: number, personalDriveWithDocuments: boolean) {
 
 type Scenario = {
   spaces?: number;
-  channelReplacement?: string;
+  /** Who is picked in the replacement list; nobody is chosen beforehand. */
+  replacement?: string;
   openTasks: number;
   personalDrive: boolean;
   /** 'hand_over' or 'freeze' clicks that radio; null clicks neither. */
@@ -176,10 +176,11 @@ async function removeLeaver(browser: any, scenario: Scenario): Promise<Seen> {
   const disabledBeforeChoice = await confirm.isDisabled();
   if (scenario.choose === 'hand_over') await tab.getByTestId('offboarding-drive-hand-over').check();
   if (scenario.choose === 'freeze') await tab.getByTestId('offboarding-drive-freeze').check();
-  if (scenario.channelReplacement) {
+  if (scenario.replacement) {
     const select = tab.getByTestId('offboarding-replacement-select');
-    assert.equal(await select.inputValue(), '');
-    await select.selectOption(scenario.channelReplacement);
+    assert.equal(await select.inputValue(), '', 'nobody is chosen beforehand');
+    if (scenario.openTasks > 0 || scenario.choose === 'hand_over') assert.equal(await confirm.isDisabled(), true, 'removal waits for a replacement');
+    await select.selectOption(scenario.replacement);
   }
   const lineLocator = tab.getByTestId('offboarding-personal-drive');
   const line = await lineLocator.count() > 0 ? (await lineLocator.textContent())?.trim() ?? null : null;
@@ -195,7 +196,7 @@ test('Members page: the remove dialog hands My drive to the chosen replacement, 
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
   try {
     // No open work, but a drive with documents: the picker and the choice show, and nothing is sent until one is made.
-    const handOver = await removeLeaver(browser, { openTasks: 0, personalDrive: true, choose: 'hand_over' });
+    const handOver = await removeLeaver(browser, { openTasks: 0, personalDrive: true, choose: 'hand_over', replacement: 'heir' });
     assert.equal(handOver.radios, true);
     assert.equal(handOver.picker, true);
     assert.equal(handOver.disabledBeforeChoice, true, 'an explicit choice is required');
@@ -207,12 +208,12 @@ test('Members page: the remove dialog hands My drive to the chosen replacement, 
     assert.deepEqual(freeze.body, { replacement_user_id: null, personal_drive: 'freeze' });
 
     // Open work goes to the replacement whatever is chosen for the drive.
-    const workButFreeze = await removeLeaver(browser, { openTasks: 2, personalDrive: true, choose: 'freeze' });
+    const workButFreeze = await removeLeaver(browser, { openTasks: 2, personalDrive: true, choose: 'freeze', replacement: 'heir' });
     assert.equal(workButFreeze.disabledBeforeChoice, true);
     assert.deepEqual(workButFreeze.body, { replacement_user_id: 'heir', personal_drive: 'freeze' });
 
-    const workAndDrive = await removeLeaver(browser, { openTasks: 2, personalDrive: true, choose: 'hand_over' });
-    assert.deepEqual(workAndDrive.body, { replacement_user_id: 'heir', personal_drive: 'hand_over' });
+    const workAndDrive = await removeLeaver(browser, { openTasks: 2, personalDrive: true, choose: 'hand_over', replacement: 'other' });
+    assert.deepEqual(workAndDrive.body, { replacement_user_id: 'other', personal_drive: 'hand_over' });
 
     // No documents in a personal drive and no open work: no picker, no choice, nothing handed over.
     const nothing = await removeLeaver(browser, { openTasks: 0, personalDrive: false, choose: null });
@@ -226,21 +227,21 @@ test('Members page: the remove dialog hands My drive to the chosen replacement, 
     const noChoice = await removeLeaver(browser, channels);
     assert.equal(noChoice.picker, true);
     assert.equal(noChoice.body.replacement_user_id, null);
-    const chosen = await removeLeaver(browser, { ...channels, channelReplacement: 'other' });
+    const chosen = await removeLeaver(browser, { ...channels, replacement: 'other' });
     assert.deepEqual(chosen.body, { replacement_user_id: 'other', personal_drive: 'freeze' });
     const frozen = await removeLeaver(browser, { ...channels, personalDrive: true, choose: 'freeze' });
     assert.deepEqual(frozen.body, { replacement_user_id: null, personal_drive: 'freeze' });
 
     // A failed preview: an error and a retry, Confirm disabled, no choice offered and nothing sent;
     // after the retry the explicit choice is required as usual.
-    const retried = await removeLeaver(browser, { openTasks: 0, personalDrive: true, choose: 'hand_over', failFirstPreview: true });
+    const retried = await removeLeaver(browser, { openTasks: 0, personalDrive: true, choose: 'hand_over', replacement: 'heir', failFirstPreview: true });
     assert.deepEqual(retried.failed, { error: 'Failed to load offboarding preview', retry: true, confirmDisabled: true, radios: false, deletes: 0 });
     assert.equal(retried.radios, true);
     assert.equal(retried.disabledBeforeChoice, true);
     assert.deepEqual(retried.body, { replacement_user_id: 'heir', personal_drive: 'hand_over' });
 
     // Open work only: the replacement is sent for the work; the empty drive is frozen.
-    const workOnly = await removeLeaver(browser, { openTasks: 1, personalDrive: false, choose: null });
+    const workOnly = await removeLeaver(browser, { openTasks: 1, personalDrive: false, choose: null, replacement: 'heir' });
     assert.equal(workOnly.radios, false);
     assert.equal(workOnly.picker, true);
     assert.deepEqual(workOnly.body, { replacement_user_id: 'heir', personal_drive: 'freeze' });
@@ -350,7 +351,6 @@ test('Members page: the drive goes only to someone who can hold it, and a refusa
     ...member('paused-agent', 'Paused Pat'), kind: 'agent', email: null,
     agent: { id: 'emp-paused', name: 'Paused Pat', role: 'project_manager', trust_level: 'standard', runtime_kind: 'custom', certification_status: null, is_active: false, unhealthy: false, last_mcp_call_at: null, last_heartbeat_at: null },
   };
-  // The paused agent comes first, so it would be the default replacement.
   const members = [pausedAgent, ...MEMBERS];
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
   try {
@@ -396,13 +396,16 @@ test('Members page: the drive goes only to someone who can hold it, and a refusa
     await tab.getByRole('button', { name: 'Remove', exact: true }).click();
     await tab.getByText(/Also revokes/).waitFor();
     const picker = tab.getByTestId('offboarding-replacement-select');
-    // "Hand My drive to" names the first who can hold it, not the paused agent listed first.
-    assert.match((await tab.getByText(/^Hand My drive to/).textContent()) ?? '', /Hand My drive to Hal Heir/);
+    // "Hand My drive to" names nobody until somebody is picked.
+    assert.equal((await tab.getByText(/^Hand My drive to/).textContent())?.trim(), 'Hand My drive to the replacement');
     await tab.getByTestId('offboarding-drive-hand-over').check();
     const offered = await picker.locator('option').evaluateAll((options: HTMLOptionElement[]) => options.map((option) => option.value));
-    assert.deepEqual(offered, ['heir', 'other'], 'handing the drive over, the paused agent is not offered');
-    assert.equal(await picker.inputValue(), 'heir', 'the default falls to the first who can hold it');
+    assert.deepEqual(offered, ['', 'heir', 'other'], 'handing the drive over, the paused agent is not offered');
+    assert.equal(await picker.inputValue(), '', 'nobody is chosen beforehand');
     const confirm = tab.getByRole('button', { name: 'Confirm remove' });
+    assert.equal(await confirm.isDisabled(), true);
+    await picker.selectOption('heir');
+    assert.equal((await tab.getByText(/^Hand My drive to/).textContent())?.trim(), 'Hand My drive to Hal Heir');
     await confirm.click();
     await tab.getByText('The replacement can’t be given this person’s personal drive; choose someone else').waitFor();
     // The choices stay, with the error, so another person can be picked.
@@ -478,12 +481,13 @@ test('Members page: with Freeze it, someone who can’t hold a drive is still of
     const offered = () => picker.locator('option').evaluateAll((options: HTMLOptionElement[]) => options.map((option) => option.value));
 
     await tab.getByTestId('offboarding-drive-freeze').check();
-    assert.deepEqual(await offered(), ['paused-agent', 'heir', 'other'], 'with Freeze it, everyone active is offered for the work');
+    assert.deepEqual(await offered(), ['', 'paused-agent', 'heir', 'other'], 'with Freeze it, everyone active is offered for the work');
     await picker.selectOption('paused-agent');
 
     await tab.getByTestId('offboarding-drive-hand-over').check();
-    assert.deepEqual(await offered(), ['heir', 'other'], 'with Hand over, only people who can hold the drive');
-    assert.equal(await picker.inputValue(), 'heir');
+    assert.deepEqual(await offered(), ['', 'heir', 'other'], 'with Hand over, only people who can hold the drive');
+    assert.equal(await picker.inputValue(), '', 'a choice that can’t hold it is no choice');
+    assert.equal(await tab.getByRole('button', { name: 'Transfer and remove' }).isDisabled(), true);
 
     await tab.getByTestId('offboarding-drive-freeze').check();
     assert.ok((await offered()).includes('paused-agent'));

@@ -1,3 +1,5 @@
+import { ownAgentKind } from './agent-bridge-setup';
+
 /**
  * An agent that is or was an owner or admin is managed only by the workspace
  * owner (apps/api/src/lib/agent-management.ts). The API sends
@@ -15,4 +17,25 @@ export const OWNER_ONLY_AGENT_NOTE = 'Only the workspace owner can manage this a
  */
 export function canManageAgent(management: AgentManagement | null | undefined): boolean {
   return !management || !management.owner_only || management.can_manage;
+}
+
+export type PersonalAgentFacts = {
+  runtime_kind?: string | null;
+  owner_left?: boolean;
+  /** For a personal agent: whether the viewer is its owner. Some answers give this instead of the owner's id. */
+  viewer_can_use?: boolean;
+  access_profile?: { owner_user_id?: string | null } | null;
+};
+
+/**
+ * What to say in place of the controls on someone else's personal agent (it runs on their own Claude Code or Codex);
+ * null for every other agent, and when the page does not know whose it is. Other owners and admins may pause it,
+ * cancel its waiting work and, once its owner has left, take it over. The API refuses them everything else.
+ */
+export function othersPersonalAgentNote(agent: PersonalAgentFacts, viewerId?: string): string | null {
+  if (!ownAgentKind(agent.runtime_kind)) return null;
+  if (agent.owner_left) return 'Its owner has left. Take over this agent to manage it.';
+  const owner = agent.access_profile?.owner_user_id;
+  const own = agent.viewer_can_use ?? (owner === undefined || owner === viewerId);
+  return own ? null : 'Its owner manages this agent. Others can only pause it.';
 }

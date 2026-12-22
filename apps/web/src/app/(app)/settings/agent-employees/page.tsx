@@ -34,7 +34,8 @@ import { LoadFailed } from '@/components/load-failed';
 import { PersonAvatar } from '@/components/person-avatar';
 import { agentStateLabel } from '@/lib/agent-state';
 import { agentEmployeeLifecycle, type AgentEmployeeHealth } from '@/lib/agent-employee-status';
-import { OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { OWNER_ONLY_AGENT_NOTE, othersPersonalAgentNote, type AgentManagement } from '@/lib/agent-management';
+import { bringIntoView, send } from '@/lib/settings-request';
 import { atDailyLimit, dailyActionsText, DAILY_LIMIT_REACHED } from '@/lib/agent-daily-limit';
 
 type AgentEmployee = {
@@ -159,13 +160,13 @@ export default function AgentEmployeesPage() {
   const [loading, setLoading] = useState(true);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // Why an action was refused, said on the row of the agent it was for.
+  const [refusal, setRefusal] = useState<{ id: string; reason: string } | null>(null);
   const [loadFailed, setLoadFailed] = useState<{ refused: boolean } | null>(null);
   const [search, setSearch] = useState('');
   const [fleetFilter, setFleetFilter] = useState<AgentEmployeeFleetFilter>('all');
 
   const fetchEmployees = useCallback(async (signal?: AbortSignal) => {
-    setError(null);
     try {
       const res = await api.fetch('/api/agent-employees?expand=stats', { signal });
       if (signal?.aborted) return;
@@ -195,36 +196,29 @@ export default function AgentEmployeesPage() {
   );
 
   const handleToggleActive = async (emp: AgentEmployee) => {
-    setError(null);
+    setRefusal(null);
     setTogglingId(emp.id);
-    try {
-      const endpoint = emp.is_active
-        ? `/api/agent-employees/${emp.id}/pause`
-        : `/api/agent-employees/${emp.id}/resume`;
-      const res = await api.post(endpoint);
-      if (!res.ok) throw new Error(`Could not ${emp.is_active ? 'pause' : 'resume'} ${emp.name} (${res.status})`);
+    const answer = await send(api.post(`/api/agent-employees/${emp.id}/${emp.is_active ? 'pause' : 'resume'}`));
+    if (answer.ok) {
       refreshOrgMembers?.();
       if (emp.program_status) await fetchEmployees();
       else setEmployees((prev) => prev.map((e) => (e.id === emp.id ? { ...e, is_active: !e.is_active } : e)));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update the agent.');
-    } finally {
-      setTogglingId(null);
+    } else {
+      setRefusal({ id: emp.id, reason: answer.reason });
     }
+    setTogglingId(null);
   };
 
   const handleDelete = async (id: string) => {
-    setError(null);
-    try {
-      const res = await api.delete(`/api/agent-employees/${id}`);
-      if (!res.ok) throw new Error(`Could not delete the agent (${res.status})`);
+    setRefusal(null);
+    const answer = await send(api.delete(`/api/agent-employees/${id}`));
+    if (answer.ok) {
       refreshOrgMembers?.();
       setEmployees((prev) => prev.filter((e) => e.id !== id));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not delete the agent.');
-    } finally {
-      setConfirmDelete(null);
+    } else {
+      setRefusal({ id, reason: answer.reason });
     }
+    setConfirmDelete(null);
   };
 
   return (
@@ -239,7 +233,8 @@ export default function AgentEmployeesPage() {
             Connected agents — put Claude, Codex, or a team agent on call in Deft. Each agent runs on your own runtime and replies as itself.
           </p>
         </div>
-        {isSelfHosted ? (
+        {/* A guest cannot connect an agent. A member is told whom to ask. */}
+        {user?.role === 'guest' ? null : isSelfHosted ? (
           <Link href="/settings/agent-employees/create" className="deft-btn deft-btn-primary self-start">
             <ExternalLink size={13} />
             Connect external agent
@@ -259,16 +254,6 @@ export default function AgentEmployeesPage() {
 
       {loadFailed && (
         <LoadFailed what="agent employees" refused={loadFailed.refused} onRetry={() => void fetchEmployees()} className="mb-4" />
-      )}
-
-      {error && (
-        <div
-          className="mb-4 flex items-center justify-between gap-3 rounded-xl bg-[var(--danger-subtle)] px-3 py-2 text-[12px] text-[var(--on-surface)]"
-          role="alert"
-        >
-          <span>{error}</span>
-          <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => void fetchEmployees()}>Retry</button>
-        </div>
       )}
 
       {!loading && employees.length > 0 && (
@@ -322,7 +307,7 @@ export default function AgentEmployeesPage() {
           Loading...
         </div>
       ) : employees.length === 0 ? (
-        !error && !loadFailed && (
+        !loadFailed && (
           <div className="deft-soft-card">
             <EmptyState
               icon={<Bot size={18} />}
@@ -342,6 +327,7 @@ export default function AgentEmployeesPage() {
             const lifecycle = agentEmployeeLifecycle(emp);
             const lifecycleTone = STATUS_TONES[lifecycle.tone];
             const state = emp.program_status ? null : agentStateLabel(emp);
+            const personalNote = othersPersonalAgentNote(emp, user?.id);
             const limitReached = !emp.program_status && atDailyLimit(emp.daily_action_count, emp.max_daily_actions);
             return (
             <div
@@ -421,7 +407,8 @@ export default function AgentEmployeesPage() {
               </AgentDetails>
 
               {/* Controls stay aligned on desktop and wrap below the identity on mobile. Only someone who may manage
-                  this agent has them. An agent that is or was an owner or admin is the owner's to pause or delete. */}
+                  this agent has them. An agent that is or was an owner or admin is the owner's to pause or delete.
+                  Someone else's personal agent can only be paused. */}
               {emp.management?.can_manage !== false ? (
               <div className="ml-11 flex flex-shrink-0 flex-wrap items-center gap-3 md:ml-0">
                 {/* Its usage page: today's count and, for owners and admins, the reset; for a stopped agent, recovery too. */}
@@ -442,7 +429,7 @@ export default function AgentEmployeesPage() {
                     Usage
                   </Link>
                 )}
-                {!emp.owner_left && (
+                {!emp.owner_left && (emp.is_active || !personalNote) && (
                   <button
                     type="button"
                     onClick={(e) => { e.stopPropagation(); handleToggleActive(emp); }}
@@ -467,7 +454,7 @@ export default function AgentEmployeesPage() {
                 )}
 
                 {/* Delete */}
-                {confirmDelete === emp.id ? (
+                {personalNote ? null : confirmDelete === emp.id ? (
                   <div className="flex items-center gap-1">
                     <button
                       onClick={() => handleDelete(emp.id)}
@@ -494,6 +481,14 @@ export default function AgentEmployeesPage() {
                 <span className="ml-11 flex-shrink-0 text-[11px] md:ml-0" style={{ color: 'var(--on-surface-variant)' }} title={OWNER_ONLY_AGENT_NOTE}>
                   Workspace owner only
                 </span>
+              )}
+              {personalNote && !emp.owner_left && emp.management?.can_manage !== false && (
+                <p className="ml-11 text-[11px] md:basis-full" style={{ color: 'var(--on-surface-variant)' }}>{personalNote}</p>
+              )}
+              {refusal?.id === emp.id && (
+                <p role="alert" ref={bringIntoView} className="rounded-xl bg-[var(--danger-subtle)] px-3 py-2 text-[12px] text-[var(--on-surface)] [overflow-wrap:anywhere] md:basis-full">
+                  {refusal.reason}
+                </p>
               )}
               <AgentOwnerLeft agent={emp} onChanged={fetchEmployees} className="md:basis-full" />
             </div>

@@ -1097,12 +1097,12 @@ export default function TasksPage() {
   if (projects.length === 0 && !isMyTasksView) {
     return (
       <>
-        {/* Guests can't create projects (the API refuses with 403): they see the projects connected to their rooms and tasks. */}
+        {/* Guests can't create projects (the API refuses with 403): they see the projects they lead and those of their tasks. */}
         <EmptyState
           icon={<CheckSquare size={20} strokeWidth={1.5} aria-hidden="true" />}
           title={user?.role === 'guest' ? 'No projects shared with you yet' : 'Create a project to start tracking work'}
           description={user?.role === 'guest'
-            ? "Guests can't create projects; ask a member to add you to a project's space or share a task with you."
+            ? "Guests can't create projects. Ask a member to assign you a task or make you the lead of a project."
             : 'Projects organize your tasks into manageable workstreams.'}
           action={user?.role === 'guest' ? undefined : { label: 'Create project', onClick: () => setCreateProjectOpen(true) }}
         />

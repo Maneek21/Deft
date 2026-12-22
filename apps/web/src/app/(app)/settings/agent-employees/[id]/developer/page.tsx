@@ -11,7 +11,8 @@ import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { AgentOwnerLeft } from '@/components/agent-owner-left';
-import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { canManageAgent, othersPersonalAgentNote, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { bringIntoView } from '@/lib/settings-request';
 import { DOCUMENT_ACCESS_LABELS, documentAccessFromScopes, toggleDocumentAccess, type DocumentAccess } from '@/lib/agent-document-access';
 import { agentKeyUsed, newKeyConfirmation, newKeyLabel, type AgentKey } from '@/lib/agent-key-wording';
 import { ownAgentKind } from '@/lib/agent-bridge-setup';
@@ -270,12 +271,9 @@ export default function DeveloperPage() {
   const [refocus, setRefocus] = useState<{ key: AgentKey; invoker: HTMLElement | null; made: boolean } | null>(null);
 
   /** Why Deft refused, in its own words. An agent that somebody removed meanwhile has no page any more. */
-  const refusal = useCallback(async (res: Response, forbidden?: string): Promise<string> => {
+  const refusal = useCallback(async (res: Response): Promise<string> => {
     const body = (await res.json().catch(() => null)) as { error?: string; code?: string } | null;
     if (body?.code === 'AGENT_REMOVED') setRemoved(true);
-    if (res.status === 403 && forbidden) {
-      return body?.error?.startsWith('Only the owner can manage') ? OWNER_ONLY_AGENT_NOTE : forbidden;
-    }
     return body?.error || 'That did not work. Try again.';
   }, []);
 
@@ -286,7 +284,7 @@ export default function DeveloperPage() {
       const res = await api.fetch(`/api/agent-employees/${employeeId}/developer`, { signal });
       if (signal?.aborted) return;
       if (!res.ok) {
-        setError(await refusal(res, 'Only workspace owners and admins can open this page.'));
+        setError(res.status === 403 ? 'Only workspace owners and admins can open this page.' : await refusal(res));
         return;
       }
       const next = await res.json();
@@ -320,7 +318,7 @@ export default function DeveloperPage() {
       // A new token keeps the agent's document access as the server holds it now (VID-Q5), never what this page
       // loaded: the server reads it under the issuance lock, so a change made elsewhere since is not undone.
       const res = await api.post(`/api/agent-employees/${employeeId}/regenerate-token`, { keep_document_access: true });
-      if (!res.ok) throw new Error(await refusal(res, 'Only workspace owners and admins can replace this key.'));
+      if (!res.ok) throw new Error(await refusal(res));
       const payload = (await res.json()) as RegeneratePayload;
       setIssued((now) => new Set(now).add('mcp'));
       setNewToken(payload.api_key);
@@ -354,7 +352,7 @@ export default function DeveloperPage() {
       const res = await api.patch(`/api/agent-employees/${employeeId}/document-access`, documentDraft);
       if (!res.ok) {
         if (res.status === 404) setRemoved(true);
-        else setError(await refusal(res, 'Only workspace owners and admins can change document access.'));
+        else setError(await refusal(res));
         return;
       }
       const body = (await res.json()) as Pick<DeveloperPayload, 'document_access'>;
@@ -374,7 +372,7 @@ export default function DeveloperPage() {
     setError(null);
     try {
       const res = await api.post(`/api/agent-employees/${employeeId}/regenerate-channel-token`);
-      if (!res.ok) throw new Error(await refusal(res, 'Only workspace owners and admins can replace this channel key.'));
+      if (!res.ok) throw new Error(await refusal(res));
       const payload = (await res.json()) as RegenerateChannelPayload;
       setIssued((now) => new Set(now).add('channel'));
       setNewChannelToken(payload.channel_key);
@@ -491,7 +489,8 @@ export default function DeveloperPage() {
     if (active && active !== document.body && active !== refocus.invoker) return;
     const copyButton = { mcp: mcpCopyButton, channel: channelCopyButton, setup: setupCopyButton }[refocus.key].current;
     const keyButton = { mcp: mcpKeyButton, channel: channelKeyButton, setup: setupCodeButton }[refocus.key].current;
-    (refocus.made ? copyButton : refocus.invoker?.isConnected ? refocus.invoker : keyButton)?.focus();
+    // Not made: the reason has just been brought into view, and stays there.
+    (refocus.made ? copyButton : refocus.invoker?.isConnected ? refocus.invoker : keyButton)?.focus({ preventScroll: !refocus.made });
   }, [refocus]);
 
   const copy = async (label: string, value: string | null | undefined) => {
@@ -523,6 +522,9 @@ export default function DeveloperPage() {
   const needsOwner = data.employee.owner_left === true;
   // An agent that is or was an owner or admin: the owner alone may use these controls.
   const locked = !canManageAgent(data.management);
+  const personalNote = othersPersonalAgentNote({ ...data.employee, viewer_can_use: data.viewer_can_use });
+  // Nobody but its owner makes a personal agent's keys, and an agent without an owner is taken over first.
+  const offersKeys = !needsOwner && !personalNote;
 
   const tokenForConfig = newToken ?? '<bearer-token>';
   const channelTokenForConfig = newChannelToken ?? '<channel-token>';
@@ -613,8 +615,8 @@ export default function DeveloperPage() {
       </div>
 
       <AgentOwnerLeft agent={{ ...data.employee, name: agentName, management: data.management }} onChanged={load} className="mb-3" />
-      {locked && !needsOwner && (
-        <div role="note" className="mb-3 rounded-xl border border-[var(--ghost-border)] px-3 py-2 text-xs">{OWNER_ONLY_AGENT_NOTE}</div>
+      {(locked || personalNote) && !needsOwner && (
+        <div role="note" className="mb-3 rounded-xl border border-[var(--ghost-border)] px-3 py-2 text-xs">{locked ? OWNER_ONLY_AGENT_NOTE : personalNote}</div>
       )}
       {copyHint && (
         <div className="mb-3 rounded-[10px] bg-[var(--surface-container-high)] px-3 py-1.5 text-xs">{copyHint}</div>
@@ -622,22 +624,22 @@ export default function DeveloperPage() {
       {certResult && (
         <div className="mb-3 rounded-[10px] bg-[var(--surface-container-high)] px-3 py-1.5 text-xs">{certResult}</div>
       )}
-      {error && <div role="alert" className="mb-3 rounded-xl bg-[var(--danger-subtle)] px-3 py-2 text-xs text-[var(--on-surface)]">{error}</div>}
+      {error && <div role="alert" ref={bringIntoView} className="mb-3 rounded-xl bg-[var(--danger-subtle)] px-3 py-2 text-xs text-[var(--on-surface)]">{error}</div>}
 
       {ownAgent && <AgentConnectionNote<DeveloperPayload> employeeId={employeeId} known={data} onRead={acceptStatus}
         onRemoved={showRemoved} onForbidden={endAccess} className="mb-4" />}
       {!ownAgent && <div className={`mb-4 rounded-xl px-3 py-2 text-xs text-[var(--on-surface)] ${data.channel.recovery.state === 'ready' ? 'bg-[var(--status-done-bg)]' : 'bg-[var(--status-review-bg)]'}`}>
         <div className="font-medium">{data.channel.recovery.title}</div>
         <div className="mt-0.5 text-[var(--on-surface-variant)]">{data.channel.recovery.detail}</div>
-        {!needsOwner && data.channel.recovery.action === 'regenerate_channel_token' && (
+        {offersKeys && data.channel.recovery.action === 'regenerate_channel_token' && (
           <button type="button" onClick={(event) => askForKey('channel', event.currentTarget)} disabled={locked || regeneratingChannel} className="deft-btn deft-btn-secondary deft-btn-sm mt-2">Generate token</button>
         )}
-        {!needsOwner && data.channel.recovery.action === 'send_channel_test' && (
+        {offersKeys && data.channel.recovery.action === 'send_channel_test' && (
           <button type="button" onClick={startChannelTest} disabled={locked} className="deft-btn deft-btn-secondary deft-btn-sm mt-2">Send test event</button>
         )}
       </div>}
 
-      {!needsOwner && ownAgent && (
+      {offersKeys && ownAgent && (
         <section className="deft-soft-card mb-6 p-5">
           <h2 className="deft-section-title mb-4 text-[var(--on-surface)] [overflow-wrap:anywhere]">Start {agentName} on your computer</h2>
           <AgentBridgeSetup
@@ -713,7 +715,7 @@ export default function DeveloperPage() {
           label="Bearer token"
           value={newToken ?? (data.mcp_token_masked ?? '(no token yet)')}
           mono
-          trailing={!needsOwner && (
+          trailing={offersKeys && (
             <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
@@ -743,7 +745,7 @@ export default function DeveloperPage() {
           const saved: DocumentAccess = { read: data.document_access.read, write: data.document_access.write };
           const shown = documentDraft ?? saved;
           const changed = shown.read !== saved.read || shown.write !== saved.write;
-          const disabled = locked || documentBusy || !data.document_access.token;
+          const disabled = locked || personalNote !== null || documentBusy || !data.document_access.token;
           return (
             <fieldset className="rounded-xl border border-[var(--ghost-border)] px-3 py-2">
               <legend className="px-1 text-xs font-medium">Workspace documents</legend>
@@ -758,22 +760,24 @@ export default function DeveloperPage() {
                   {DOCUMENT_ACCESS_LABELS[box]}
                 </label>
               ))}
-              <div className="mt-1 flex flex-col items-start gap-2 sm:flex-row sm:items-center">
-                <button
-                  type="button"
-                  onClick={() => { void saveDocumentAccess(); }}
-                  disabled={disabled || !changed}
-                  className="deft-btn deft-btn-secondary deft-btn-sm shrink-0"
-                >
-                  {documentBusy ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
-                  Save access
-                </button>
-                <span className="text-xs text-[var(--on-surface-variant)]">
-                  {data.document_access.token
-                    ? 'Applies to the current token right away. The agent still sees only documents its own account can open.'
-                    : needsOwner ? 'Take over the agent before making a new key.' : 'Generate a token first.'}
-                </span>
-              </div>
+              {!personalNote && (
+                <div className="mt-1 flex flex-col items-start gap-2 sm:flex-row sm:items-center">
+                  <button
+                    type="button"
+                    onClick={() => { void saveDocumentAccess(); }}
+                    disabled={disabled || !changed}
+                    className="deft-btn deft-btn-secondary deft-btn-sm shrink-0"
+                  >
+                    {documentBusy ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
+                    Save access
+                  </button>
+                  <span className="text-xs text-[var(--on-surface-variant)]">
+                    {data.document_access.token
+                      ? 'Applies to the current token right away. The agent still sees only documents its own account can open.'
+                      : needsOwner ? 'Take over the agent before making a new key.' : 'Generate a token first.'}
+                  </span>
+                </div>
+              )}
             </fieldset>
           );
         })()}
@@ -787,7 +791,7 @@ export default function DeveloperPage() {
           label="Channel token"
           value={newChannelToken ?? (data.channel_token_masked ?? '(no channel token yet)')}
           mono
-          trailing={!needsOwner && (
+          trailing={offersKeys && (
             <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
@@ -821,7 +825,7 @@ export default function DeveloperPage() {
           label="Channel latency"
           value={`${data.channel.metrics.sample_count} samples - deliver ${formatMs(data.channel.metrics.delivery.p50_ms)}/${formatMs(data.channel.metrics.delivery.p95_ms)} p50/p95 - complete ${formatMs(data.channel.metrics.completion.p50_ms)}/${formatMs(data.channel.metrics.completion.p95_ms)}`}
         />}
-        {!needsOwner && !ownAgent && (
+        {offersKeys && !ownAgent && (
           <div className="grid grid-cols-12 gap-2 items-center">
             <div className="col-span-3 text-xs text-[var(--on-surface-variant)]">Channel test</div>
             <div className="col-span-9">
@@ -870,7 +874,7 @@ export default function DeveloperPage() {
           <div className="text-xs font-medium text-[var(--on-surface-variant)]">
             Certification
           </div>
-          {!needsOwner && (
+          {offersKeys && (
             <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
@@ -1065,7 +1069,7 @@ export default function DeveloperPage() {
             id: row.id,
             main: `${row.status}${row.work_outcome ? ` / ${row.work_outcome}` : ''} ${row.kind}`,
             sub: `${new Date(row.created_at).toLocaleString()} - delivery count ${row.delivery_count}${row.outcome_detail ? ` - ${row.outcome_detail}` : ''}${row.error ? ` - ${row.error}` : ''}${row.details_hidden ? ` - ${HIDDEN_DETAILS_TEXT}` : ''}`,
-            actions: !needsOwner && (row.status === 'failed' || row.status === 'cancelled') ? (
+            actions: offersKeys && (row.status === 'failed' || row.status === 'cancelled') ? (
               <button type="button" onClick={() => controlDelivery(row.id, 'retry')} disabled={locked || queueBusy === row.id} className="deft-btn deft-btn-secondary deft-btn-sm">
                 <RotateCcw className="size-3" /> Retry
               </button>

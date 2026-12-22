@@ -11,7 +11,11 @@ import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { AgentOwnerLeft } from '@/components/agent-owner-left';
-import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { canManageAgent, othersPersonalAgentNote, OWNER_ONLY_AGENT_NOTE, type AgentManagement, type PersonalAgentFacts } from '@/lib/agent-management';
+import { bringIntoView, read, send } from '@/lib/settings-request';
+import { useAuth } from '@/lib/auth-context';
+import type { AgentContact } from '@/lib/agent-bridge-setup';
+import { useSetupCodeNote } from '@/hooks/use-agent-states';
 import { Copy, Loader2, Plus, Trash2, Webhook, AlertCircle } from 'lucide-react';
 
 type Webhook = {
@@ -25,7 +29,10 @@ type Webhook = {
   created_at: string;
 };
 
+type Agent = PersonalAgentFacts & AgentContact & { id: string; name: string; is_active: boolean; management?: AgentManagement };
+
 export default function WebhooksPage() {
+  const { user } = useAuth();
   const params = useParams();
   const router = useRouter();
   const employeeId = String(params?.id ?? '');
@@ -40,68 +47,57 @@ export default function WebhooksPage() {
   const [loadFailed, setLoadFailed] = useState(false);
   const [webhookToRevoke, setWebhookToRevoke] = useState<Webhook | null>(null);
   // An agent that is or was an owner or admin: only the owner adds or revokes its webhooks.
-  const [agent, setAgent] = useState<{ id: string; name: string; is_active: boolean; owner_left?: boolean; management?: AgentManagement } | null>(null);
+  const [agent, setAgent] = useState<Agent | null>(null);
   const locked = !canManageAgent(agent?.management);
+  const personalNote = agent && othersPersonalAgentNote(agent, user?.id);
+  const startNote = useSetupCodeNote(agent);
 
   const load = useCallback(async () => {
     setLoading(true);
     setErr(null);
     setLoadFailed(false);
-    try {
-      const [res, agentRes] = await Promise.all([
-        api.fetch(`/api/agent-webhooks?employee_id=${employeeId}`),
-        api.fetch(`/api/agent-employees/${employeeId}`),
-      ]);
-      if (agentRes.ok) setAgent(await agentRes.json());
-      if (res.status === 403) {
-        setForbidden(true);
-        setWebhooks([]);
-        return;
-      }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const body = await res.json();
-      setWebhooks(body.webhooks ?? []);
-    } catch (e) {
+    const [hooks, found] = await Promise.all([
+      read<{ webhooks?: Webhook[] }>(api.fetch(`/api/agent-webhooks?employee_id=${employeeId}`)),
+      read<Agent>(api.fetch(`/api/agent-employees/${employeeId}`)),
+    ]);
+    if (found.ok) setAgent(found.data);
+    if (hooks.ok) {
+      setWebhooks(hooks.data.webhooks ?? []);
+    } else if (hooks.refused) {
+      setForbidden(true);
+      setWebhooks([]);
+    } else {
       setLoadFailed(true);
-      setErr((e as Error).message);
-    } finally {
-      setLoading(false);
+      setErr(hooks.reason);
     }
+    setLoading(false);
   }, [employeeId]);
 
   useEffect(() => { load(); }, [load]);
 
   const create = async () => {
     setCreating(true);
-    try {
-      const res = await api.post('/api/agent-webhooks', {
-        agent_employee_id: employeeId,
-        label: newLabel || undefined,
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.error ?? `HTTP ${res.status}`);
-      }
-      const body = await res.json();
-      setCreatedSecret({ hmacKey: body.hmac_key, slug: body.webhook.slug, post_url: body.post_url });
+    setErr(null);
+    const made = await read<{ hmac_key: string; webhook: Webhook; post_url: string }>(api.post('/api/agent-webhooks', {
+      agent_employee_id: employeeId,
+      label: newLabel || undefined,
+    }));
+    if (made.ok) {
+      setCreatedSecret({ hmacKey: made.data.hmac_key, slug: made.data.webhook.slug, post_url: made.data.post_url });
       setNewLabel('');
       load();
-    } catch (e) {
-      setErr((e as Error).message);
-    } finally {
-      setCreating(false);
+    } else {
+      setErr(made.reason);
     }
+    setCreating(false);
   };
 
   const revoke = async (id: string) => {
     setWebhookToRevoke(null);
-    try {
-      const res = await api.delete(`/api/agent-webhooks/${id}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      load();
-    } catch (e) {
-      setErr((e as Error).message);
-    }
+    setErr(null);
+    const answer = await send(api.delete(`/api/agent-webhooks/${id}`));
+    if (answer.ok) load();
+    else setErr(answer.reason);
   };
 
   const copy = async (label: string, value: string) => {
@@ -135,6 +131,7 @@ export default function WebhooksPage() {
           fires the agent&apos;s <code>trigger_kind=&quot;webhook&quot;</code> playbook over the payload.
           Requests without a valid signature are refused.
         </p>
+        {startNote && <p className="mt-2 text-sm text-[var(--on-surface)]">{startNote}</p>}
       </div>
 
       {forbidden && !loading ? (
@@ -142,10 +139,12 @@ export default function WebhooksPage() {
           Only workspace owners and admins can manage webhooks.
         </div>
       ) : (<>
-      {locked && <div role="note" className="mb-3 rounded border border-[var(--ghost-border)] px-3 py-2 text-xs">{OWNER_ONLY_AGENT_NOTE}</div>}
+      {(locked || (personalNote && !agent.owner_left)) && (
+        <div role="note" className="mb-3 rounded border border-[var(--ghost-border)] px-3 py-2 text-xs">{locked ? OWNER_ONLY_AGENT_NOTE : personalNote}</div>
+      )}
       {copyHint && <div role="status" className="mb-3 rounded-[10px] bg-[var(--surface-container-high)] px-3 py-1.5 text-xs">{copyHint}</div>}
       {err && (
-        <div role="alert" className="mb-3 flex items-start gap-2 rounded-xl bg-[var(--danger-subtle)] p-3 text-sm text-[var(--on-surface)]">
+        <div role="alert" ref={bringIntoView} className="mb-3 flex items-start gap-2 rounded-xl bg-[var(--danger-subtle)] p-3 text-sm text-[var(--on-surface)]">
           <AlertCircle className="mt-0.5 size-4 text-[var(--danger)]" />
           <span>{err}</span>
         </div>
@@ -173,7 +172,7 @@ export default function WebhooksPage() {
         </div>
       )}
 
-      {agent?.owner_left ? <AgentOwnerLeft agent={agent} onChanged={load} /> : (
+      {agent?.owner_left ? <AgentOwnerLeft agent={agent} onChanged={load} /> : !personalNote && (
         <section className="deft-soft-card p-4">
           <div className="mb-2 text-xs font-medium text-[var(--on-surface-variant)]">New webhook</div>
           <div className="flex gap-2">
@@ -210,7 +209,7 @@ export default function WebhooksPage() {
           </div>
         ) : webhooks.length === 0 ? (
           <div className="rounded border border-dashed border-[var(--ghost-border)] p-5 text-center text-sm text-[var(--on-surface-variant)]">
-            No webhooks yet.{!agent?.owner_left && ' Create one above.'}
+            No webhooks yet.{!agent?.owner_left && !personalNote && ' Create one above.'}
           </div>
         ) : (
           <div className="space-y-2">
@@ -235,15 +234,17 @@ export default function WebhooksPage() {
                       created {new Date(w.created_at).toLocaleDateString()}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setWebhookToRevoke(w)}
-                    disabled={locked}
-                    aria-label={`Revoke webhook ${w.label ?? w.slug}`}
-                    className="deft-icon-button"
-                  >
-                    <Trash2 className="size-3.5" />
-                  </button>
+                  {!personalNote && (
+                    <button
+                      type="button"
+                      onClick={() => setWebhookToRevoke(w)}
+                      disabled={locked}
+                      aria-label={`Revoke webhook ${w.label ?? w.slug}`}
+                      className="deft-icon-button"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}

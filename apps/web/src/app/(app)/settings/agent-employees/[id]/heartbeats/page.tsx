@@ -5,9 +5,12 @@ import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { api } from '@/lib/api';
-import { send } from '@/lib/settings-request';
+import { useAuth } from '@/lib/auth-context';
+import type { AgentContact } from '@/lib/agent-bridge-setup';
+import { useSetupCodeNote } from '@/hooks/use-agent-states';
+import { bringIntoView, send } from '@/lib/settings-request';
 import { AgentOwnerLeft } from '@/components/agent-owner-left';
-import { OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { OWNER_ONLY_AGENT_NOTE, othersPersonalAgentNote, type AgentManagement, type PersonalAgentFacts } from '@/lib/agent-management';
 import { atDailyLimit, DAILY_LIMIT_REACHED, resetCountQuestion } from '@/lib/agent-daily-limit';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { ArrowLeft, Activity, ChevronDown, ChevronRight } from 'lucide-react';
@@ -31,7 +34,7 @@ type HeartbeatTurn = {
 
 type CostSummary = HeartbeatCostSummary;
 
-type EmployeeSummary = {
+type EmployeeSummary = PersonalAgentFacts & AgentContact & {
   id: string;
   name: string;
   daily_action_count: number;
@@ -40,7 +43,6 @@ type EmployeeSummary = {
   unhealthy_reason: string | null;
   management?: AgentManagement;
   is_active: boolean;
-  owner_left?: boolean;
 };
 
 const OUTCOME_LABELS: Record<string, { label: string; tone: string }> = {
@@ -66,6 +68,7 @@ function fmtWhen(iso: string): string {
 export default function HeartbeatsPage() {
   const params = useParams<{ id: string }>();
   const id = params?.id;
+  const { user } = useAuth();
   const [turns, setTurns] = useState<HeartbeatTurn[]>([]);
   const [summary, setSummary] = useState<CostSummary | null>(null);
   const [employee, setEmployee] = useState<EmployeeSummary | null>(null);
@@ -74,7 +77,8 @@ export default function HeartbeatsPage() {
   const [filterOutcome, setFilterOutcome] = useState<string>('all');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [markHealing, setMarkHealing] = useState(false);
-  const [restartError, setRestartError] = useState<string | null>(null);
+  // Why a restart or a reset was refused, said under its button.
+  const [actionError, setActionError] = useState<string | null>(null);
   const [resettingBudget, setResettingBudget] = useState(false);
   // The reset asks first; Cancel sends nothing.
   const [confirmReset, setConfirmReset] = useState(false);
@@ -85,7 +89,7 @@ export default function HeartbeatsPage() {
     if (!id) return;
     setLoading(true);
     setError(null);
-    setRestartError(null);
+    setActionError(null);
     try {
       const qs = new URLSearchParams({ limit: '100' });
       if (filterOutcome !== 'all') qs.set('outcome', filterOutcome);
@@ -117,6 +121,9 @@ export default function HeartbeatsPage() {
           management: emp.management,
           is_active: emp.is_active,
           owner_left: emp.owner_left,
+          runtime_kind: emp.runtime_kind,
+          access_profile: emp.access_profile,
+          last_mcp_call_at: emp.last_mcp_call_at,
         });
       }
     } catch (err) {
@@ -133,21 +140,12 @@ export default function HeartbeatsPage() {
   const resetCount = async () => {
     if (!id) return false;
     setResettingBudget(true);
-    setError(null);
-    try {
-      const response = await api.post(`/api/agent-employees/${id}/action-budget/reset`, {});
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({}));
-        throw new Error(body.error ?? `Request failed with ${response.status}`);
-      }
-      await load();
-      return true;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      return false;
-    } finally {
-      setResettingBudget(false);
-    }
+    setActionError(null);
+    const answer = await send(api.post(`/api/agent-employees/${id}/action-budget/reset`, {}));
+    if (answer.ok) await load();
+    else setActionError(answer.reason);
+    setResettingBudget(false);
+    return answer.ok;
   };
   // After a confirmed reset, once the request has settled, focus goes where the person can go on: "Today's usage",
   // whose count it changed; the reset button again if it failed (or "Today's usage" if that button is gone). The
@@ -162,7 +160,9 @@ export default function HeartbeatsPage() {
     const button = resetButton.current;
     (!refocus.done && button && button.isConnected && !button.disabled ? button : usageHeading.current)?.focus();
   }, [refocus]);
-  const canManageUsage = !employee?.owner_left && employee?.management?.can_manage;
+  const personalNote = employee && othersPersonalAgentNote(employee, user?.id);
+  const startNote = useSetupCodeNote(employee);
+  const canManageUsage = !employee?.owner_left && !personalNote && employee?.management?.can_manage;
   const limitReached = employee ? atDailyLimit(employee.daily_action_count, employee.max_daily_actions) : false;
   const question = employee ? resetCountQuestion(employee.name, employee.max_daily_actions) : null;
 
@@ -213,6 +213,7 @@ export default function HeartbeatsPage() {
           <p className="text-sm text-[var(--on-surface-variant)] mt-1">
             Each row shows what happened at a scheduled check.
           </p>
+          {startNote && <p className="mt-2 text-sm text-[var(--on-surface)]">{startNote}</p>}
         </div>
         <select
           value={filterOutcome}
@@ -262,13 +263,13 @@ export default function HeartbeatsPage() {
                   onClick={async () => {
                     if (!id) return;
                     setMarkHealing(true);
-                    setRestartError(null);
+                    setActionError(null);
                     try {
                       const result = await send(api.patch(`/api/agent-employees/${id}`, {
                         mark_healthy: true,
                       }));
                       if (!result.ok) {
-                        setRestartError(result.reason);
+                        setActionError(result.reason);
                         return;
                       }
                       await load();
@@ -283,14 +284,17 @@ export default function HeartbeatsPage() {
               )}
             </div>
           </div>
-          {restartError && (
-            <div role="alert" className="mb-3 text-sm text-[var(--danger)] [overflow-wrap:anywhere]">
-              {restartError}
+          {personalNote && !employee.owner_left && employee.management?.can_manage && (
+            <p className="mb-3 text-xs text-[var(--on-surface-variant)]">{personalNote}</p>
+          )}
+          {actionError && (
+            <div role="alert" ref={bringIntoView} className="mb-3 text-sm text-[var(--danger)] [overflow-wrap:anywhere]">
+              {actionError}
             </div>
           )}
           {employee.unhealthy && (
             <div className="mb-3 text-xs rounded-[10px] bg-[var(--danger-subtle)] px-3 py-2 text-[var(--on-surface)] [overflow-wrap:anywhere]">
-              {`Stopped${employee.unhealthy_reason ? `: ${employee.unhealthy_reason}` : ''}. It can read but not change anything until an owner or admin restarts it.`}
+              {`Stopped${employee.unhealthy_reason ? `: ${employee.unhealthy_reason}` : ''}. It can read but not change anything until ${personalNote ? 'its owner' : 'an owner or admin'} restarts it.`}
             </div>
           )}
           <div className="grid grid-cols-1 gap-3">
