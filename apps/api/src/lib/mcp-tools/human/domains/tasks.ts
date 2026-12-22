@@ -1,7 +1,7 @@
 import { writableTaskCondition } from '../../../deleted-project.js';
 import { taskDescriptionText } from '@deft/shared/rich-text';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
-import { db, type DbTransaction } from '../../../db.js';
+import { and, desc, eq, sql } from 'drizzle-orm';
+import { db } from '../../../db.js';
 import { projectNameSchema } from '../../../input-text.js';
 import { enqueueNativeMentionPublication } from '../../../native-mentions.js';
 import { orgMembers, projects, taskActivity, taskComments, tasks, savedViews } from '@deft/db/schema';
@@ -182,32 +182,6 @@ export async function humanTaskSavedViewGet(args: { saved_view_id?: string }, ct
   });
 }
 
-// The PostgreSQL row version also changes on writes made outside MCP,
-// including two edits in the same millisecond. A bulk answer covers every
-// requested task, even those already at the desired value.
-function taskVersions(ctx: HumanToolContext, ids: string[]) {
-  const targets = [...new Set(ids)];
-  return async (tx: DbTransaction, stored: ToolResult) => {
-    const rows = await tx.select({ id: tasks.id, stamp: sql<string>`xmin::text`, updated: tasks.updated_at })
-      .from(tasks).where(and(eq(tasks.org_id, ctx.org_id), inArray(tasks.id, targets),
-        writableTaskCondition(), visibleTaskSql(ctx.user_id))).orderBy(tasks.id);
-    if (rows.length !== targets.length) return null;
-    const answer = JSON.parse(stored.content[0]!.text) as { updated_at?: string };
-    if (answer.updated_at && answer.updated_at !== rows[0]?.updated.toISOString()) return null;
-    return JSON.stringify(rows.map(row => [row.id, row.stamp]));
-  };
-}
-
-function projectVersion(ctx: HumanToolContext, id: string) {
-  return async (tx: DbTransaction, stored: ToolResult) => {
-    const [row] = await tx.select({ stamp: sql<string>`xmin::text`, updated: projects.updated_at }).from(projects)
-      .where(and(eq(projects.id, id), eq(projects.org_id, ctx.org_id), eq(projects.is_deleted, false),
-        visibleProjectSql(ctx.user_id))).limit(1);
-    const answer = JSON.parse(stored.content[0]!.text) as { project: { updated_at: string } };
-    return row && row.updated.toISOString() === answer.project.updated_at ? row.stamp : null;
-  };
-}
-
 export async function humanTaskBulkUpdate(
   args: { task_ids?: string[]; updates?: Record<string, unknown>; idempotency_key?: string },
   ctx: HumanToolContext,
@@ -223,7 +197,7 @@ export async function humanTaskBulkUpdate(
       if (err instanceof BulkTaskUpdateError) return errorResult(`${err.code}: ${err.message}`);
       throw err;
     }
-  }, { fallbackVersion: taskVersions(ctx, parsed.data.task_ids) });
+  });
 }
 
 export async function humanProjectList(args: { query?: string; include_archived?: boolean; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -648,7 +622,7 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
       emitOrgTaskEvent(ctx.org_id, 'task:description_changed', { id: task.id, project_id: task.project_id });
     }
     return textResult({ ...(await withoutHiddenParent(task, ctx.org_id, ctx.user_id)), ...notice });
-  }, { fallbackVersion: taskVersions(ctx, [taskId]) });
+  });
 }
 
 export async function humanTaskTransition(args: { task_id?: string; status?: string; reason?: string; idempotency_key?: string }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -766,7 +740,7 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
         reason: args.reason ?? null,
       },
     });
-  }, { fallbackVersion: taskVersions(ctx, [taskId]) });
+  });
 }
 
 export async function humanCommentOnTask(args: { task_id?: string; content?: string; idempotency_key?: string }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -998,7 +972,7 @@ export async function humanProjectUpdate(args: Record<string, unknown>, ctx: Hum
       return textResult({ error: 'project_update: the project lead changed meanwhile; read the project and try again', code: 'CONFLICT' }, true);
     }
     return textResult({ updated: true, project: await projectForViewer(ctx, updated!), url: `/tasks?project=${updated!.id}` });
-  }, { fallbackVersion: projectVersion(ctx, args.project_id) });
+  });
 }
 
 export async function humanProjectArchive(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
@@ -1013,7 +987,7 @@ export async function humanProjectArchive(args: Record<string, unknown>, ctx: Hu
       if (refusal) return textResult({ error: `project_archive: ${refusal.error}`, code: refusal.code }, true);
     }
     return updated ? textResult({ archived: updated.is_archived, project: await projectForViewer(ctx, updated), url: `/tasks?project=${updated.id}` }) : errorResult('Project not found');
-  }, { fallbackVersion: projectVersion(ctx, args.project_id) });
+  });
 }
 
 export async function humanTaskSavedViewList(args: { project_id?: string; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {

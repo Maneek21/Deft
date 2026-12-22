@@ -540,32 +540,22 @@ test('personal app repeats a pause after resume unless it reuses an explicit key
   }
 });
 
-test('personal MCP state changes run again after intervening writes, while creates still deduplicate', async () => {
+test('personal MCP retries reuse the original answer for existing edit and creation tools', async () => {
   const { withIdempotency } = await import('../src/lib/mcp-tools/human/idempotency.js');
   const { textResult } = await import('../src/lib/mcp-tools/types.js');
   const ctx = { org_id: org, user_id: owner, role: 'owner' as const, scopes: ['write:workspace' as const] };
-  const stale: string[] = [];
   for (const tool of [
     'task_update', 'task_bulk_update', 'task_transition', 'project_update', 'project_archive', 'wiki_upsert',
     'note_update', 'note_archive', 'calendar_event_update', 'inbox_mark_read', 'inbox_mark_all_read',
-    'attention_acknowledge', 'attention_snooze', 'attention_resolve',
+    'attention_acknowledge', 'attention_snooze', 'attention_resolve', 'task_create',
   ]) {
-    let written = false;
-    const run = () => withIdempotency(tool, { title: 'A', archived: true, status: 'done' }, ctx, async () => {
-      written = true;
-      return textResult({ updated: true });
-    });
-    await run();
-    written = false; // Another client changed the same object, or new inbox items arrived.
-    await run();
-    if (!written) stale.push(tool);
+    let writes = 0;
+    const run = () => withIdempotency(tool, { title: 'A', archived: true, status: 'done' }, ctx,
+      async () => textResult({ id: ++writes }));
+    const first = await run();
+    assert.deepEqual((await run()).content, first.content, tool);
+    assert.equal(writes, 1, tool);
   }
-  assert.deepEqual(stale, []);
-  let creates = 0;
-  const create = () => withIdempotency('task_create', { title: 'Do this once' }, ctx, async () => textResult({ id: ++creates }));
-  await create();
-  await create();
-  assert.equal(creates, 1);
 });
 
 test('operator cancellation removes a delivery line and retry restores it', async () => {
