@@ -4,6 +4,8 @@
 /** A permission that lets the app act: anything but reading and staying connected, a name the page does not know included. */
 export const isActionScope = (scope: string) => !scope.startsWith('read:') && scope !== 'offline_access';
 
+export const APPROVAL_ACCESS_LABEL = 'Approve or reject pending agent actions in Deft. Approving an action also requires permission to make that change.';
+
 /** A permission can be included without adding it to the submitted scopes. */
 export function includedScopeHelp(scope: string, selected: readonly string[]): string | undefined {
   if (scope === 'approve:actions' && selected.includes('write:workspace')) {

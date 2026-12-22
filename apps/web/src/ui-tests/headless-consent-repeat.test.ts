@@ -263,7 +263,7 @@ test('an existing connection with inactive invocation explains how to reconnect'
   assert.doesNotMatch(access.textContent!, /choose.*here/i);
 });
 
-test('a custom token shows included approvals without changing its requested permissions', async t => {
+async function customTokenForm(t: TestContext) {
   const { document, click, sent } = await mount(t, settings);
   await click('Add connection');
   const custom = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.startsWith('Custom MCP client'))!;
@@ -271,6 +271,21 @@ test('a custom token shows included approvals without changing its requested per
   await click('Review access');
   const box = (scope: string) => Array.from(document.querySelectorAll('fieldset label'))
     .find(row => row.querySelector('code')?.textContent === scope)!.querySelector('input')!;
+  return { box, click, sent };
+}
+
+test('an approval choice does not select or submit workspace write', async t => {
+  const { box, click, sent } = await customTokenForm(t);
+  await act(async () => box('approve:actions').click());
+  assert.equal(box('write:workspace').checked, false);
+  assert.match(box('approve:actions').closest('label')!.textContent!, /permission to make that change/i);
+  await click('Continue to connect');
+  await click('Generate token');
+  assert.deepEqual(sent[0]!.scopes, [...serverScopes('REMOTE_MCP_DEFAULT_READ_SCOPES'), 'approve:actions']);
+});
+
+test('a custom token shows included approvals without changing its requested permissions', async t => {
+  const { box, click, sent } = await customTokenForm(t);
   const write = box('write:workspace');
   const approve = box('approve:actions');
   assert.ok(!approve.checked && !approve.disabled);

@@ -8,7 +8,7 @@ import { useAuth } from '@/lib/auth-context';
 import { AuthAlert, AuthCard, AuthScreen } from '@/components/auth-screen';
 import { Checkbox } from '@/components/controls/checkbox';
 import { OAUTH_REDIRECT_REFUSED, oauthRedirectTarget } from '@/lib/oauth-redirect-target';
-import { accessPreset, accessSummary, appAccess, guestAppLabel, includedScopeHelp, isActionScope, narrowerChoices, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
+import { APPROVAL_ACCESS_LABEL, accessPreset, accessSummary, appAccess, guestAppLabel, includedScopeHelp, isActionScope, narrowerChoices, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
 
 type Preview = {
   issuer: string;
@@ -41,7 +41,7 @@ const SCOPE_LABELS: Record<string, string> = {
   'write:calendar': 'Create, update, and cancel native calendar events',
   'write:modules': 'Create, update and archive App records. Bulk creation needs approval in Deft.',
   'write:workspace': 'Create, edit and trash Drive documents (edits may become suggestions), manage inbox and projects, approve or reject pending agent actions (approval_approve / approval_reject), and change agent employee states.',
-  'approve:actions': 'Approve or reject pending agent actions in Deft',
+  'approve:actions': APPROVAL_ACCESS_LABEL,
   offline_access: 'Include offline_access in the permissions sent to the app. Clearing this box does not prevent renewal.',
 };
 
@@ -329,7 +329,7 @@ function OAuthAuthorizeContent() {
                       <Can>Create, edit and trash Drive documents. Edits may become suggestions. Manage inbox, approvals, projects and agents within your role.</Can>
                     )}
                     {canApproveActions && !canWriteWorkspace && (
-                      <Can>Approve or reject pending agent actions in Deft</Can>
+                      <Can>{APPROVAL_ACCESS_LABEL}</Can>
                     )}
                     {apps.writes.map(detail => <Can key={detail}>{detail}</Can>)}
                     {!apps.canInvoke && <Cannot>Run App actions on records</Cannot>}
