@@ -20,7 +20,7 @@ This is a core release with no Hermes compatibility claim.
 
 - **No database upgrade.** The schema head stays `0.3.0-preview.170.1`, so `pnpm db:upgrade` changes nothing when you come from 170.
 - **Guests see less.** A guest now reads company Knowledge only when it came out of one of their own rooms. Tell your guests before you upgrade if they rely on other pages.
-- **Guests and projects.** A guest can no longer change a project's name, description, icon or colour. They can add tasks only in a project linked to one of their rooms, or one they lead.
+- **Guests and projects.** A guest can no longer change a project's name, description, icon or colour. They can add tasks only in a project they lead.
 - **Guests' AI connections.** If you become a member after being a guest, check the AI apps you connected as a guest. Reconnect those with permission to approve proposals or change the workspace. Deft never offers guests approval access.
 - **Personal agents.** If an agent runs on your own Claude Code or Codex, only you can give it work or change it, including its triggers, webhooks and scheduled work. Owners and admins can pause it, switch its schedule off and cancel its waiting work, but not change, remove or delete it. Work that someone else set up for it, or that has no record of who did, stops until you set it up again.
 - **Agents of people who left.** From this release, removing a person from the workspace pauses the agents they own and ends those agents' keys. An owner or admin can then take the agent over or remove it; a personal agent can only be removed after it is taken over. Agents whose owner left earlier keep running: their agent page names them and offers **Take over** and **Pause**. Check it after the upgrade.
@@ -50,7 +50,7 @@ This is a core release with no Hermes compatibility claim.
 
 ### Personal AI connections
 
-- **Settings → Personal AI connections** has recipes for Claude, ChatGPT, coding apps and other MCP clients. New connections start with a short tool list that covers everyday work.
+- **Settings → Personal AI connections** has recipes for Claude, ChatGPT, coding apps and other MCP clients. The recipes give the app the full list of tools. An app that needs a shorter list can use the same address with `?profile=core` or `?profile=work` instead of `?profile=full`.
 - To approve or reject proposals in your AI app, grant `approve:actions`. For members, admins and owners, `write:workspace` also includes this permission.
 - To approve an App Run from your AI app, give it permission to run apps (`invoke:apps`) and change the workspace (`write:workspace`), just as you would to run it yourself.
 - A personal connection acts as you. It does not add an agent that others can mention.
@@ -81,6 +81,7 @@ This is a core release with no Hermes compatibility claim.
 - Only owners and admins can create agents.
 - If an admin with a personal agent becomes an ordinary member, they cannot restart, change or delete that agent until they are an admin again. Owners and admins can pause it.
 - In a test on a small server with one shared CPU, 12 people worked at once without errors. With about 25 people active at once, Deft slowed down sharply after a few minutes. Give a busy workspace more CPU.
+- Claude Code and Codex connected with the setup code answer mentions, tasks and comments. They do not start on a schedule, webhook or trigger yet.
 
 ## [0.3.0-preview.170.2] — 2026-12-21 (prerelease)
 

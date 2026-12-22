@@ -94,7 +94,7 @@ async function pendingAction(t, action, { agentOwner = false } = {}) {
     '@/lib/bulk-invite': {},
     '@/lib/buy-seats': {}, '@/components/bulk-invite-panel': {}, './personal-drive-note': {},
     '@/components/person-avatar': { PersonAvatar: () => null }, '@/components/ai-badge': { AIBadge: () => null },
-    '@/hooks/use-agent-states': { useAgentStates: () => new Map() }, '@/lib/agent-state': { currentAgentState: () => null },
+    '@/hooks/use-agent-states': { useAgentStates: () => new Map(), useOthersPersonalAgents: () => new Map() }, '@/lib/agent-state': { currentAgentState: () => null },
     '@/lib/settings-request': component('lib/settings-request.ts', {}), '@/components/load-failed': { LoadFailed: () => null },
     '@/lib/people-selection': component('lib/people-selection.ts', {}),
     '@/lib/member-identity': component('lib/member-identity.ts', {}),

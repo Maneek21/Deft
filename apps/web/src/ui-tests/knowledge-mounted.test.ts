@@ -419,7 +419,7 @@ test('Skills: a fork that fails says so by its button; a skill opens without its
   const remove = one.page.getByRole('button', { name: 'Delete' });
   await remove.click();
   await one.page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
-  const refused = one.page.getByRole('alert').filter({ hasText: 'This skill could not be deleted.' });
+  const refused = one.page.getByRole('alert').filter({ hasText: 'Check your connection and try again.' });
   await refused.waitFor();
   assert.ok(Math.abs((await box(refused)).y - (await box(remove)).y) < 90, 'beside the button that was pressed');
   assert.deepEqual(one.errors, []);

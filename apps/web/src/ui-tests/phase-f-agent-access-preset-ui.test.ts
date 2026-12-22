@@ -211,6 +211,36 @@ test('summarizeAccessPresetPreview identifies widening vs narrowing transitions 
   assert.deepEqual(narrowingSummary.addedUserIds, ['user-ben']);
 });
 
+test('the preview names people and teams as removed only when they lose access', () => {
+  const snapshot = (preset: 'private' | 'team' | 'workspace', users: string[] = [], teams: string[] = []) => ({
+    preset, allowed_user_ids: users, allowed_team_ids: teams, project_ids: null, space_ids: null, legacy_broad_project_access: false,
+  });
+  const html = (current: ReturnType<typeof snapshot>, proposed: ReturnType<typeof snapshot>) => renderToStaticMarkup(createElement(AccessPresetSection, {
+    employeeName: 'Ops Helper', canManage: true, accessProfile: SCOPED_PRIVATE_PROFILE, preset: proposed.preset,
+    selectedTeamIds: new Set(proposed.allowed_team_ids), selectedUserIds: new Set(proposed.allowed_user_ids), teams: TEAMS, members: MEMBERS,
+    preview: { current, proposed, warnings: [], changes_broad_project_access: false },
+  })).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+
+  // Everybody in the workspace can use it now: nobody was removed.
+  const everyone = html(snapshot('team', ['user-ben'], ['team-eng']), snapshot('workspace'));
+  assert.match(everyone, /More people can use it/);
+  assert.doesNotMatch(everyone, /removed|no longer/i);
+
+  // They do lose it here.
+  const fewer = html(snapshot('team', ['user-ben'], ['team-eng']), snapshot('private'));
+  assert.match(fewer, /Teams removed: Engineering/);
+  assert.match(fewer, /People removed: Ben Park/);
+
+  // The owner always keeps it, ticked or not.
+  const owner = html(snapshot('private', ['user-ana', 'user-ben']), snapshot('private', ['user-ben']));
+  assert.doesNotMatch(owner, /People removed|Fewer people can use it/);
+
+  // Someone who is no longer ticked may be in a team that keeps it; the page does not know who is.
+  const maybe = html(snapshot('team', ['user-ben'], ['team-eng']), snapshot('team', [], ['team-eng']));
+  assert.doesNotMatch(maybe, /People removed/);
+  assert.match(maybe, /People no longer chosen: Ben Park\. Anyone in a chosen team can still use it\./);
+});
+
 test('AccessPresetSection SSR renders all three presets, team audience pickers, the notice on an agent nobody chose for, and what will change', () => {
   const wideningPreview: AccessPresetTransitionPreview = {
     current: {

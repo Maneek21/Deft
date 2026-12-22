@@ -6,7 +6,7 @@ import { AppDialog, useOverlayDismiss } from '@/components/overlay-primitives';
 import { AgentStateNote } from '@/components/agent-state-note';
 import { LoadFailed } from '@/components/load-failed';
 import { agentStateLabel } from '@/lib/agent-state';
-import { read } from '@/lib/settings-request';
+import { read, send } from '@/lib/settings-request';
 import { PersonAvatar } from '@/components/person-avatar';
 import { useToast } from '@/components/toast';
 import { api } from '@/lib/api';
@@ -30,7 +30,8 @@ import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { EmployeeTrustActions } from './employee-trust-actions';
-import { OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { setupCodeNote, type AgentContact } from '@/lib/agent-bridge-setup';
+import { OWNER_ONLY_AGENT_NOTE, othersPersonalAgentNote, type AgentManagement, type PersonalAgentFacts } from '@/lib/agent-management';
 
 // Phase 10 — mirrors apps/api/src/lib/model-pricing.ts. Kept in sync by hand
 // because the cost column is advisory only.
@@ -65,7 +66,7 @@ type Action = {
   has_receipt?: boolean;
 };
 
-type Employee = {
+type Employee = PersonalAgentFacts & AgentContact & {
   id: string;
   name: string;
   slug: string;
@@ -85,11 +86,12 @@ type Employee = {
   avg_latency_ms_24h?: number | null;
   /** Whether this viewer may manage it (an agent that is or was an admin is the owner's). */
   management?: AgentManagement;
-  owner_left?: boolean;
 };
 
-function managementNote({ management }: Employee) {
-  if (management?.can_manage) return undefined;
+/** Why this viewer may not change the agent; undefined when they may. */
+function managementNote(employee: Employee, viewerId: string | undefined) {
+  const { management } = employee;
+  if (management?.can_manage) return othersPersonalAgentNote(employee, viewerId) ?? undefined;
   return management?.owner_only ? OWNER_ONLY_AGENT_NOTE : 'Only workspace owners and admins can manage agents.';
 }
 
@@ -147,9 +149,9 @@ export default function AgentSettingsPage() {
   const turnsRequest = useRef(0);
   // Block UX-sweep — per-employee kebab menu state. Stores the id of the
   // open menu, or null.
+  const toast = useToast();
   const [rowMenuOpen, setRowMenuOpen] = useState<string | null>(null);
   const [rowActionBusy, setRowActionBusy] = useState<string | null>(null);
-  const [rowActionError, setRowActionError] = useState<string | null>(null);
   const [saveTemplateFor, setSaveTemplateFor] = useState<Employee | null>(null);
 
   // Close the kebab menu when clicking outside it OR pressing Escape.
@@ -171,26 +173,18 @@ export default function AgentSettingsPage() {
 
   const handleCloneEmployee = useCallback(async (emp: Employee) => {
     setRowActionBusy(emp.id);
-    setRowActionError(null);
-    try {
-      const res = await api.post(`/api/agent-employees/${emp.id}/clone`, {});
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error ?? `HTTP ${res.status}`);
-      }
-      await res.json();
+    const cloned = await send(api.post(`/api/agent-employees/${emp.id}/clone`, {}));
+    if (cloned.ok) {
       refreshOrgMembers?.();
       // Refetch list so the new row appears
-      const listRes = await api.get('/api/agent-employees');
-      if (listRes.ok) setEmployees(await listRes.json());
-    } catch (err) {
-      setRowActionError(`Clone failed: ${(err as Error).message}`);
-      setTimeout(() => setRowActionError(null), 4000);
-    } finally {
-      setRowActionBusy(null);
-      setRowMenuOpen(null);
+      const list = await read<Employee[]>(api.get('/api/agent-employees'));
+      if (list.ok) setEmployees(list.data);
+    } else {
+      toast({ message: cloned.reason, tone: 'error' });
     }
-  }, [refreshOrgMembers]);
+    setRowActionBusy(null);
+    setRowMenuOpen(null);
+  }, [refreshOrgMembers, toast]);
 
   const [drawerEmp, setDrawerEmp] = useState<Employee | null>(null);
   const [drawerTurns, setDrawerTurns] = useState<Turn[]>([]);
@@ -206,8 +200,6 @@ export default function AgentSettingsPage() {
   const [confirmAutonomous, setConfirmAutonomous] = useState(false);
   const [employeeTrustBusy, setEmployeeTrustBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-
-  const toast = useToast();
 
   // Phase 7 — signed receipt viewer modal state.
   const [receiptActionId, setReceiptActionId] = useState<string | null>(null);
@@ -404,6 +396,7 @@ export default function AgentSettingsPage() {
   };
 
   const employeeById = new Map(employees.map((e) => [e.id, e]));
+  const drawerPersonalNote = drawerEmp?.management?.can_manage ? othersPersonalAgentNote(drawerEmp, user?.id) : null;
 
   return (
     <div className="h-full overflow-y-auto">
@@ -452,13 +445,15 @@ export default function AgentSettingsPage() {
           <h3 className="deft-section-title">
             Employees
           </h3>
-          <a
-            href="/settings/agent-employees/create"
-            data-testid="connect-agent"
-            className="deft-btn deft-btn-primary deft-btn-sm"
-          >
-            Connect agent
-          </a>
+          {user?.role !== 'guest' && (
+            <a
+              href="/settings/agent-employees/create"
+              data-testid="connect-agent"
+              className="deft-btn deft-btn-primary deft-btn-sm"
+            >
+              Connect agent
+            </a>
+          )}
         </div>
         {employeesLoading ? (
           <p className="text-[12px]" style={{ color: 'var(--muted)' }}>
@@ -472,14 +467,6 @@ export default function AgentSettingsPage() {
           </p>
         ) : (
           <>
-          {rowActionError && (
-            <div
-              className="mb-2 rounded px-3 py-2 text-[12px]"
-              style={{ background: 'var(--danger-subtle)', color: 'var(--danger)' }}
-            >
-              {rowActionError}
-            </div>
-          )}
           <div className="space-y-2">
             {employees.map((emp) => {
               const triggers = emp.trigger_subscriptions ?? [];
@@ -536,6 +523,9 @@ export default function AgentSettingsPage() {
                         ))
                       )}
                     </div>
+                    {triggers.length > 0 && setupCodeNote(emp) && (
+                      <p className="mt-1 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>{setupCodeNote(emp)}</p>
+                    )}
                   </div>
                   <div className="order-last flex w-full items-center justify-between gap-3 relative z-10 pointer-events-none sm:order-none sm:w-auto sm:flex-shrink-0">
                   <div
@@ -613,8 +603,8 @@ export default function AgentSettingsPage() {
                         <button
                           type="button"
                           onClick={() => handleCloneEmployee(emp)}
-                          disabled={rowActionBusy === emp.id || !emp.management?.can_manage || emp.owner_left}
-                          title={managementNote(emp) ?? (emp.owner_left ? 'Take over this agent before cloning it.' : undefined)}
+                          disabled={rowActionBusy === emp.id || managementNote(emp, user?.id) !== undefined || emp.owner_left}
+                          title={managementNote(emp, user?.id) ?? (emp.owner_left ? 'Take over this agent before cloning it.' : undefined)}
                           className="deft-menu-item flex w-full items-center gap-2 px-3 text-left text-[13px] disabled:opacity-50"
                         >
                           <Copy className="size-3.5" />
@@ -626,8 +616,8 @@ export default function AgentSettingsPage() {
                             setSaveTemplateFor(emp);
                             setRowMenuOpen(null);
                           }}
-                          disabled={!emp.management?.can_manage}
-                          title={managementNote(emp)}
+                          disabled={managementNote(emp, user?.id) !== undefined}
+                          title={managementNote(emp, user?.id)}
                           className="deft-menu-item flex w-full items-center gap-2 px-3 text-left text-[13px] disabled:opacity-50"
                         >
                           <FileText className="size-3.5" /> Save as template
@@ -843,20 +833,23 @@ export default function AgentSettingsPage() {
               <div className="flex items-start gap-2 mb-4">
                 <EmployeeTrustActions
                   trustLevel={drawerEmp.trust_level}
-                  canEdit={canEditTrust && !!drawerEmp.management?.can_manage}
+                  canEdit={canEditTrust && !!drawerEmp.management?.can_manage && !drawerPersonalNote}
+                  readOnlyNote={drawerPersonalNote ?? undefined}
                   busy={employeeTrustBusy}
                   onUpgrade={drawerEmp.owner_left ? undefined : () => setConfirmAutonomous(true)}
                   onLower={lowerEmployeeTrust}
                 />
-                <button
-                  onClick={() => setConfirmDelete(true)}
-                  disabled={!drawerEmp.management?.can_manage}
-                  title={managementNote(drawerEmp)}
-                  className="deft-btn deft-btn-danger deft-btn-sm"
-                  data-testid="delete-employee-btn"
-                >
-                  Delete
-                </button>
+                {!drawerPersonalNote && (
+                  <button
+                    onClick={() => setConfirmDelete(true)}
+                    disabled={!drawerEmp.management?.can_manage}
+                    title={managementNote(drawerEmp, user?.id)}
+                    className="deft-btn deft-btn-danger deft-btn-sm"
+                    data-testid="delete-employee-btn"
+                  >
+                    Delete
+                  </button>
+                )}
               </div>
 
               {/* Recent turns header + filter bar */}
@@ -1002,22 +995,14 @@ function SaveAsTemplateModal({
   const submit = async () => {
     setSaving(true);
     setError(null);
-    try {
-      const res = await api.post(`/api/agent-employees/${employee.id}/save-as-template`, {
-        slug,
-        name,
-        description: description.trim() || `Template seeded from ${employee.name}`,
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.error ?? `HTTP ${res.status}`);
-      }
-      onSuccess(`Template "${name}" saved.`);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setSaving(false);
-    }
+    const saved = await send(api.post(`/api/agent-employees/${employee.id}/save-as-template`, {
+      slug,
+      name,
+      description: description.trim() || `Template seeded from ${employee.name}`,
+    }));
+    if (saved.ok) onSuccess(`Template "${name}" saved.`);
+    else setError(saved.reason);
+    setSaving(false);
   };
 
   return (

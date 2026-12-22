@@ -6,7 +6,7 @@ import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { AGENT_RUNTIMES, type AgentRuntimeId, getRuntimeById } from '@/lib/agent-runtime-catalog';
-import { ownAgentAnswersOnly, ownAgentKind } from '@/lib/agent-bridge-setup';
+import { ownAgentAnswersOnly, ownAgentKind, setupCodeNote } from '@/lib/agent-bridge-setup';
 import {
   DOCUMENT_ACCESS_LABELS, documentAccessScopes, NO_DOCUMENT_ACCESS, toggleDocumentAccess, type DocumentAccess,
 } from '@/lib/agent-document-access';
@@ -536,6 +536,7 @@ function CreateAgentForm() {
           <option value="webhook">Webhook triggered</option>
           <option value="external_chat">External chat surface</option>
         </select>
+        {ownAgent && <p className="-mt-2 mb-4 text-[11px] text-[var(--on-surface-variant)]">{setupCodeNote({ runtime_kind: ownAgent })}</p>}
 
         <p className="deft-label block mb-2">Avatar</p>
         <div className="mb-4">

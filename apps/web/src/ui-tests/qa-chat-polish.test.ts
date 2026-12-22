@@ -135,6 +135,7 @@ test('Q19: one word for a shared chat space', () => {
   assert.match(read('components/space-chat-header.tsx'), /ariaLabel="Space actions"/);
   assert.doesNotMatch(read('components/space-chat-header.tsx'), /Channel actions/);
   const tasks = read('app/(app)/tasks/page.tsx');
-  assert.match(tasks, /add you to a project's space/);
-  assert.doesNotMatch(tasks, /project's room/);
+  // Nobody can link a project to a space, so a guest is not told to ask for that.
+  assert.match(tasks, /Ask a member to assign you a task or make you the lead of a project\./);
+  assert.doesNotMatch(tasks, /project's (room|space)/);
 });

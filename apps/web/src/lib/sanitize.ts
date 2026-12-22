@@ -235,8 +235,37 @@ export function sanitizeInlineStyle(raw: string): string {
   return kept.join(';');
 }
 
-function normalizeStyle(element: Element): void {
-  const cleaned = sanitizeInlineStyle(element.getAttribute('style') ?? '');
+/**
+ * All that a task preview keeps of an imported inline style: bold, italic, underline and strike-through, and that a
+ * `<b>` is not bold (Google Docs puts the whole text in one). Written anew from the names of these looks, so nothing
+ * else of the source, an address included, reaches the page.
+ */
+function taskTextStyle(element: Element): string {
+  const raw = element.getAttribute('style') ?? '';
+  if (raw.length > MAX_STYLE_LENGTH) return '';
+  const boldTag = element.localName === 'b' || element.localName === 'strong';
+  let weight = '';
+  let slant = '';
+  let line = '';
+  for (const declaration of raw.toLowerCase().split(';')) {
+    const colon = declaration.indexOf(':');
+    const property = declaration.slice(0, colon).trim();
+    const value = declaration.slice(colon + 1).trim();
+    if (property === 'font-weight') {
+      weight = /^(?:bold|bolder|[6-9]00)$/.test(value) ? 'font-weight:bold'
+        : boldTag && /^(?:normal|[1-5]00)$/.test(value) ? 'font-weight:normal' : '';
+    } else if (property === 'font-style') {
+      slant = value === 'italic' || value === 'oblique' ? 'font-style:italic' : '';
+    } else if (property === 'text-decoration') {
+      const lines = ['underline', 'line-through'].filter(name => value.split(/\s+/).includes(name));
+      line = lines.length ? `text-decoration:${lines.join(' ')}` : '';
+    }
+  }
+  return [weight, slant, line].filter(Boolean).join(';');
+}
+
+function normalizeStyle(element: Element, task: boolean): void {
+  const cleaned = task ? taskTextStyle(element) : sanitizeInlineStyle(element.getAttribute('style') ?? '');
   if (cleaned) element.setAttribute('style', cleaned);
   else element.removeAttribute('style');
 }
@@ -249,8 +278,8 @@ function normalizeColwidth(element: Element): void {
   }
 }
 
-// Task HTML also comes from imports. The editor writes these classes but no
-// inline styles. Other app classes can hide content or position it over the UI.
+// Task HTML also comes from imports. The editor writes these classes and no
+// others. Other app classes can hide content or position it over the UI.
 const TASK_CLASSES: Record<string, string[]> = {
   div: ['deft-callout', 'deft-callout-body', 'deft-toggle-content'],
   span: ['deft-callout-emoji'],
@@ -315,14 +344,13 @@ export function sanitizeHtml(dirty: string, domWindow?: SanitizeWindowLike, mode
       'article', 'section', 'aside', 'header', 'footer', 'main', 'address'] : ALLOWED_TAGS,
     ALLOWED_ATTR: task ? [...ALLOWED_ATTR, 'open', 'data-callout', 'data-emoji', 'loading', 'decoding',
       'scope', 'datetime', 'aria-label'] : ALLOWED_ATTR,
-    FORBID_ATTR: task ? ['style'] : [],
     ALLOW_ARIA_ATTR: !task,
     ALLOW_DATA_ATTR: false,
     RETURN_DOM_FRAGMENT: true,
   });
   if (!fragment) return '';
 
-  fragment.querySelectorAll('[style]').forEach(normalizeStyle);
+  fragment.querySelectorAll('[style]').forEach(element => normalizeStyle(element, task));
   fragment.querySelectorAll('[colwidth]').forEach(normalizeColwidth);
   const currentOrigin = httpOrigin(win.location?.origin);
   if (task) normalizeTaskPreview(fragment, currentOrigin);

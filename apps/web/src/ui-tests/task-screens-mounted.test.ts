@@ -1515,6 +1515,25 @@ for (const [kind, html, selector] of [
   });
 }
 
+test('protected description from Google Docs is bold, italic, underlined or struck through only where it was there', async t => {
+  const description = '<b style="font-weight:normal;" id="docs-internal-guid-1"><p dir="ltr"><span style="font-weight:400;font-style:normal;text-decoration:none;">Plain</span> '
+    + '<span style="font-weight:700;">Bold</span> <span style="font-style:italic;">Italic</span> <span style="text-decoration:underline;">Underlined</span> '
+    + '<span style="text-decoration:line-through;">Struck</span></p></b>' + table;
+  const { page } = await open(t, { at: AT_T4, keeps: true, tasks: [{ ...TASKS[0], description }] });
+  const preview = savedView(page);
+  await preview.locator('table').waitFor();
+  const look = (text: string) => preview.getByText(text, { exact: true }).evaluate((node: Element) => {
+    const style = getComputedStyle(node);
+    return [Number(style.fontWeight) >= 600, style.fontStyle === 'italic', style.textDecorationLine];
+  });
+  assert.deepEqual(await look('Plain'), [false, false, 'none']);
+  assert.deepEqual(await look('Bold'), [true, false, 'none']);
+  assert.deepEqual(await look('Italic'), [false, true, 'none']);
+  assert.deepEqual(await look('Underlined'), [false, false, 'underline']);
+  assert.deepEqual(await look('Struck'), [false, false, 'line-through']);
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
+});
+
 test('protected description keeps callouts and toggles beside a table', async t => {
   const description = '<div data-callout data-emoji="💡"><p>Note</p></div>'
     + '<details class="deft-toggle" open=""><summary class="deft-toggle-summary">More</summary><div data-type="detailsContent"><p>Behind the toggle</p></div></details>' + table;

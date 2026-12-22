@@ -12,6 +12,7 @@ import {
   Lock,
   Users,
 } from 'lucide-react';
+import { bringIntoView } from '@/lib/settings-request';
 
 const MUTED = { color: 'var(--muted)' } as const;
 const ERROR_BOX = {
@@ -273,17 +274,21 @@ function sortedIdsEqual(a: readonly string[] | null, b: readonly string[] | null
   return sortedA.every((value, index) => value === sortedB[index]);
 }
 
-/** Computes diff flags and human-readable summaries from a server dry-run preview. */
-export function summarizeAccessPresetPreview(preview: AccessPresetTransitionPreview): AccessPresetPreviewSummary {
+/**
+ * Computes diff flags and human-readable summaries from a server dry-run preview. Nobody is removed by sharing with
+ * the whole workspace, nor the owner by anything.
+ */
+export function summarizeAccessPresetPreview(preview: AccessPresetTransitionPreview, ownerId?: string | null): AccessPresetPreviewSummary {
+  const everyone = preview.proposed.preset === 'workspace';
   const currentTeamSet = new Set(preview.current.allowed_team_ids);
   const proposedTeamSet = new Set(preview.proposed.allowed_team_ids);
   const currentUserSet = new Set(preview.current.allowed_user_ids);
   const proposedUserSet = new Set(preview.proposed.allowed_user_ids);
 
   const addedTeamIds = preview.proposed.allowed_team_ids.filter((id) => !currentTeamSet.has(id));
-  const removedTeamIds = preview.current.allowed_team_ids.filter((id) => !proposedTeamSet.has(id));
+  const removedTeamIds = everyone ? [] : preview.current.allowed_team_ids.filter((id) => !proposedTeamSet.has(id));
   const addedUserIds = preview.proposed.allowed_user_ids.filter((id) => !currentUserSet.has(id));
-  const removedUserIds = preview.current.allowed_user_ids.filter((id) => !proposedUserSet.has(id));
+  const removedUserIds = everyone ? [] : preview.current.allowed_user_ids.filter((id) => !proposedUserSet.has(id) && id !== ownerId);
 
   const currentRank = PRESET_RANK[preview.current.preset];
   const proposedRank = PRESET_RANK[preview.proposed.preset];
@@ -299,7 +304,8 @@ export function summarizeAccessPresetPreview(preview: AccessPresetTransitionPrev
   const narrowsAccess =
     proposedRank < currentRank ||
     projectsNarrowed ||
-    (preview.proposed.preset !== 'workspace' && (removedTeamIds.length > 0 || removedUserIds.length > 0));
+    removedTeamIds.length > 0 ||
+    removedUserIds.length > 0;
 
   const hasChanges =
     preview.current.preset !== preview.proposed.preset ||
@@ -382,7 +388,7 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
   } = props;
 
   const currentPreset: AgentAccessPreset = accessProfile?.preset ?? 'workspace';
-  const previewSummary = preview ? summarizeAccessPresetPreview(preview) : null;
+  const previewSummary = preview ? summarizeAccessPresetPreview(preview, accessProfile?.owner_user_id) : null;
 
   const teamNamesById = new Map(teams.map((team) => [team.id, team.name]));
   const memberNamesById = new Map(members.map((member) => [member.id, member.name]));
@@ -442,7 +448,7 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
       )}
 
       {error && (
-        <div role="alert" className="mt-3 flex items-start gap-2 rounded-lg p-3 text-xs" style={ERROR_BOX}>
+        <div role="alert" ref={bringIntoView} className="mt-3 flex items-start gap-2 rounded-lg p-3 text-xs" style={ERROR_BOX}>
           <AlertCircle className="mt-0.5 size-4 shrink-0" style={{ color: 'var(--callout-error)' }} aria-hidden />
           <span>{error}</span>
         </div>
@@ -664,8 +670,10 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
                   )}
                   {previewSummary.removedUserIds.length > 0 && (
                     <li>
-                      <span className="font-medium text-[var(--on-surface)]">People removed:</span>{' '}
+                      {/* Who is in a team is not known here, only how many are. */}
+                      <span className="font-medium text-[var(--on-surface)]">{preview.proposed.allowed_team_ids.length > 0 ? 'People no longer chosen:' : 'People removed:'}</span>{' '}
                       {formatIds(previewSummary.removedUserIds, memberNamesById, 'Member')}
+                      {preview.proposed.allowed_team_ids.length > 0 && '. Anyone in a chosen team can still use it.'}
                     </li>
                   )}
                 </ul>

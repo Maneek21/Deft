@@ -14,7 +14,8 @@ import { AlertCircle, Loader2, ShieldCheck } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
-import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { canManageAgent, othersPersonalAgentNote, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { bringIntoView, send } from '@/lib/settings-request';
 import { accessModeOf, accessSaveBody, fetchChannelChoices, type AccessMode, type ChannelChoice } from '@/lib/agent-posting-only';
 import {
   AccessPresetSection,
@@ -163,14 +164,12 @@ export default function EmployeeAccessPage() {
     setEmployee((await res.json()) as Employee);
   };
 
-  const canManage = isAdmin && canManageAgent(employee?.management);
+  // Why an admin may not change this agent: it is the workspace owner's to manage, or someone's personal agent.
+  const lockedNote = !isAdmin || !employee ? undefined
+    : canManageAgent(employee.management) ? othersPersonalAgentNote(employee, user?.id) ?? undefined : OWNER_ONLY_AGENT_NOTE;
+  const canManage = isAdmin && !lockedNote;
   const canEdit = canManage && !channelsFailed;
-  const readOnlyNote = isAdmin && employee && !canManageAgent(employee.management)
-    ? OWNER_ONLY_AGENT_NOTE
-    : canManage && channelsFailed ? "This can't be changed until the channel list loads." : undefined;
-  const presetReadOnlyNote = isAdmin && employee && !canManageAgent(employee.management)
-    ? OWNER_ONLY_AGENT_NOTE
-    : undefined;
+  const readOnlyNote = lockedNote ?? (canManage && channelsFailed ? "This can't be changed until the channel list loads." : undefined);
   const visibleIds = useMemo(() => new Set(channels.map((channel) => channel.id)), [channels]);
   const hiddenListedCount = canEdit ? [...selected].filter((id) => !visibleIds.has(id)).length : 0;
 
@@ -288,21 +287,16 @@ export default function EmployeeAccessPage() {
     setSaving(true);
     setErr(null);
     setSaved(false);
-    try {
-      const ticked = [...selected].filter((id) => visibleIds.has(id));
-      const res = await api.put(`/api/agent-employees/${employeeId}`, accessSaveBody(mode, ticked));
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.error ?? `HTTP ${res.status}`);
-      }
+    const ticked = [...selected].filter((id) => visibleIds.has(id));
+    const answer = await send(api.put(`/api/agent-employees/${employeeId}`, accessSaveBody(mode, ticked)));
+    if (answer.ok) {
       refreshOrgMembers?.();
       setSaved(true);
       await load();
-    } catch (e) {
-      setErr((e as Error).message);
-    } finally {
-      setSaving(false);
+    } else {
+      setErr(answer.reason);
     }
+    setSaving(false);
   };
 
   if (employee?.is_deleted) return <AgentRemoved />;
@@ -324,7 +318,7 @@ export default function EmployeeAccessPage() {
           )}
         </div>
         {err && (
-          <div className="mb-3 flex items-start gap-2 rounded-lg p-3 text-sm" style={ERROR_BOX}>
+          <div role="alert" ref={bringIntoView} className="mb-3 flex items-start gap-2 rounded-lg p-3 text-sm" style={ERROR_BOX}>
             <AlertCircle className="mt-0.5 size-4 shrink-0" style={{ color: 'var(--callout-error)' }} />
             <span>{err}</span>
           </div>
@@ -344,7 +338,7 @@ export default function EmployeeAccessPage() {
               <AccessPresetSection
                 employeeName={employee.name}
                 canManage={canManage}
-                readOnlyNote={presetReadOnlyNote}
+                readOnlyNote={lockedNote}
                 accessProfile={employee.access_profile ?? null}
                 neverChosen={sharingNeverChosen(employee.access_profile, employee.heartbeat_overrides)}
                 preset={preset}
