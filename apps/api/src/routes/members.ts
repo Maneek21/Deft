@@ -63,6 +63,7 @@ import { visibleTaskSql } from '../lib/task-visibility.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { readableSpaceSql } from '../lib/space-membership.js';
 import { canSignIn, isReservedAccountEmail } from '../lib/account-sign-in.js';
+import { syncNotificationToAttention } from '../lib/attention.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import {
   authorizeMembershipOperation, checkMembershipOperation, isProtectedMembership, lockMembership, MembershipGuardError, recordMembershipChange, recordPrivilege,
@@ -251,6 +252,10 @@ async function endWorkspaceAccess(
   if (pausedAccounts.length) documentLosses.push(await accessLossInTx(tx, { orgId, userIds: pausedAccounts }));
   documentLosses.push(...await endDriveAccessOnDepartureInTx(tx, orgId, memberId));
   return sessions.map(session => session.id);
+}
+
+async function finishMembershipNotice(notice: Parameters<typeof syncNotificationToAttention>[0] | null) {
+  if (notice) await syncNotificationToAttention(notice).catch(() => console.warn('[members] notice attention copy failed'));
 }
 
 /** Runs one step after commit: false when it failed, which never stops the next. The caller logs fixed text. */
@@ -1512,9 +1517,12 @@ memberRoutes.post('/invite', async (c) => {
 
       let userId = locked?.account?.id ?? null;
       let generation = locked?.account?.password_version ?? 0;
+      let notice = null;
       if (locked?.account) await rememberDepartedOwnerInTx(tx, currentUser.org_id, locked.account.id);
       if (locked?.account && locked.membership) {
-        generation = await recordMembershipChange(tx, { orgId: currentUser.org_id, targetUserId: locked.account.id, locked, change: { isActive: true, role } });
+        ({ generation, notice } = await recordMembershipChange(tx, {
+          orgId: currentUser.org_id, targetUserId: locked.account.id, locked, change: { isActive: true, role },
+        }));
         await tx.update(orgMembers)
           .set({ is_active: true, role })
           .where(eq(orgMembers.id, locked.membership.id));
@@ -1568,7 +1576,7 @@ memberRoutes.post('/invite', async (c) => {
         invited_by: currentUser.id,
         expires_at: expiresAtDate ?? undefined,
       });
-      return { userId, inviteToken, expiresAtDate };
+      return { userId, inviteToken, expiresAtDate, notice };
     }), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
 
     if ('notAPerson' in added) {
@@ -1583,6 +1591,7 @@ memberRoutes.post('/invite', async (c) => {
     if ('seatRefusal' in added && added.seatRefusal) {
       return seatRefused(c, added.seatRefusal, callerRole);
     }
+    await finishMembershipNotice(added.notice);
     // Add to all default (public) spaces
     const defaultSpaces = await db.select({ id: spaces.id })
       .from(spaces)
@@ -1889,7 +1898,9 @@ memberRoutes.patch('/:id', async (c) => {
       if (targetMembership.role === 'guest' && parsed.data.role !== 'guest') {
         await rememberDepartedOwnerInTx(tx, currentUser.org_id, memberId);
       }
-      await recordMembershipChange(tx, { orgId: currentUser.org_id, targetUserId: memberId, locked, change: { role: parsed.data.role } });
+      const { notice } = await recordMembershipChange(tx, {
+        orgId: currentUser.org_id, targetUserId: memberId, locked, change: { role: parsed.data.role },
+      });
       await tx.update(orgMembers)
         .set({ role: parsed.data.role })
         .where(eq(orgMembers.id, targetMembership.id));
@@ -1908,7 +1919,7 @@ memberRoutes.patch('/:id', async (c) => {
         const change = { orgId: currentUser.org_id, userIds: [memberId, ...pausedAccounts] };
         documentLoss = { change, result: await applyAccessLossInTx(tx, change) };
       }
-      return { previousRole: targetMembership.role, role: parsed.data.role, pausedEmployeeIds };
+      return { previousRole: targetMembership.role, role: parsed.data.role, pausedEmployeeIds, notice };
     }), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
 
     if ('failure' in changed) {
@@ -1926,6 +1937,7 @@ memberRoutes.patch('/:id', async (c) => {
     if ('seatRefusal' in changed && changed.seatRefusal) {
       return seatRefused(c, changed.seatRefusal, callerRole);
     }
+    await finishMembershipNotice(changed.notice);
     for (const id of changed.pausedEmployeeIds) await refreshDeliveryLines(currentUser.org_id, id);
     if (changed.role !== changed.previousRole) {
       await evictActiveHuddleParticipants({
