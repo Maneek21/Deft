@@ -66,7 +66,7 @@ import { threadRootId } from '../lib/thread-root.js';
 import { getActiveAgentToolPolicy, isAgentToolDisabled, stoppedAgentMessage } from '../lib/agent-tool-policy.js';
 import { chargeEmployeeChatPostOncePerAttempt, checkEmployeeChatPost } from '../lib/employee-chat-post-guard.js';
 import { agentMayActOnEventSql, ASKER_LOST_ACCESS_REASON, currentEmployeeMessageAuthoritySql } from '../lib/agent-channel-authority.js';
-import { loadAgentEventConversation } from '../lib/agent-channel-conversation.js';
+import { loadAgentEventConversation, loadAgentEventDecision, loadDecisionReplyPlace } from '../lib/agent-channel-conversation.js';
 import {
   PERSONAL_PROGRAM_CAPABILITY,
   activeChannelKey,
@@ -820,7 +820,11 @@ agentChannelRoutes.get('/events', async (c) => {
       console.error(`[agent-channel] failed to load the conversation of event ${logId(event.id)}`);
       return null;
     });
-    delivered.push({ ...event, conversation });
+    const decision = event.kind !== 'approval.resolved' ? null : await loadAgentEventDecision(event, principal).catch(() => {
+      console.error(`[agent-channel] failed to load what the decision of event ${logId(event.id)} was about`);
+      return null;
+    });
+    delivered.push({ ...event, conversation, ...(decision ? { decision } : {}) });
   }
 
   return c.json({
@@ -1207,7 +1211,9 @@ agentChannelRoutes.post('/reply', async (c) => {
   if (!event.space_id && !taskReply && !documentCommentReply && !autonomousNotificationReply) {
     return errorResponse(c, 409, 'NO_REPLY_TARGET', 'Channel event has no Deft reply target');
   }
-  const payload = (event.payload ?? {}) as Record<string, unknown>;
+  // A decision is answered where its request was asked.
+  const payload = ((event.kind === 'approval.resolved' ? await loadDecisionReplyPlace(event.id) : null)
+    ?? event.payload ?? {}) as Record<string, unknown>;
   const documentCommentTarget = documentCommentReply
     ? {
         documentId: typeof payload.document_id === 'string' && payload.document_id.trim().length > 0
