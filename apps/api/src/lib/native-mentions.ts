@@ -1,3 +1,4 @@
+import { personalWorkAllowedSql } from './agent-personal-work.js';
 import { postingOnlyColumnSql } from './agent-posting-only.js';
 import { accessHints } from './agent-access-hint.js';
 import type { AgentAccessEmployeeShape } from './agent-access-policy.js';
@@ -1071,6 +1072,8 @@ export async function listNativeMentionAttention(ctx: NativeMentionContext) {
     eq(attentionItems.org_id, ctx.orgId), eq(attentionItems.user_id, ctx.userId),
     eq(attentionItems.source_type, 'native_mention'),
     sql`${attentionItems.state} IN ('open_unseen', 'open_seen', 'acknowledged')`,
+    ctx.employeeId ? personalWorkAllowedSql({ kind: 'attention', orgId: ctx.orgId,
+      employeeId: ctx.employeeId, delivery: attentionItems.source_id }) : undefined,
     nativeDeliveryAccessSql(ctx.userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`),
   )).orderBy(desc(attentionItems.last_event_at)).limit(50);
   const visible = [];

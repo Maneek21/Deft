@@ -38,6 +38,10 @@ import { isCanonicalDeftyEmployee } from './defty-identity.js';
 import type { TrustLevel } from './agent-approval.js';
 import { emitTaskAgentProgress } from '../socket.js';
 import { getMCPToolsForAgent } from './mcp-tools.js';
+import { personalChangeAllowed, PERSONAL_AGENT_REFUSAL } from './agent-management.js';
+import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
+import { personalEmployeeSql } from './agent-personal-program.js';
+import { personalWorkAllowedSql } from './agent-personal-work.js';
 import { getActiveAgentToolPolicy } from './agent-tool-policy.js';
 import {
   CONNECTED_TOOL_UNAVAILABLE_ERROR,
@@ -131,11 +135,34 @@ export const PLAN_EMPLOYEE_UNAVAILABLE_ERROR = 'Agent employee is not available'
 export const PLAN_ROOM_LOST_ERROR = 'The person who asked no longer has access to the conversation this plan came from';
 
 
-/** A plan can be bound only to an active employee of its own workspace. */
-export async function assertPlanEmployeeBindable(orgId: string, agentEmployeeId: string): Promise<void> {
-  if (!(await getActiveAgentToolPolicy(orgId, agentEmployeeId))) {
-    throw new PlanAccessError(PLAN_EMPLOYEE_UNAVAILABLE_ERROR);
-  }
+// Binding is not generally an administrative operation. Preserve shared
+// employee access and require both creator and operator on personal programs.
+export async function assertPlanEmployeeBindable(
+  orgId: string, employeeId: string | null | undefined, actorId: string, creatorId = actorId,
+) {
+  if (!employeeId) return;
+  const [employee] = await db.select({
+    personal: personalEmployeeSql(), owner: currentEmployeeOwnerSql(orgId),
+  }).from(agentEmployees).where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employeeId)));
+  if (!employee) throw new PlanAccessError(PLAN_EMPLOYEE_UNAVAILABLE_ERROR);
+  if (!personalChangeAllowed({
+    personal: employee.personal, ownerLeft: !employee.owner,
+    ownedByActor: employee.owner === actorId && employee.owner === creatorId,
+  }, { plan: true })) throw new PlanAccessError(PERSONAL_AGENT_REFUSAL);
+}
+
+function planWorkAllowedSql() {
+  return sql<boolean>`(${agentPlans.agent_employee_id} is null or ${personalWorkAllowedSql({
+    kind: 'plan', orgId: agentPlans.org_id, employeeId: agentPlans.agent_employee_id,
+    planUser: agentPlans.user_id, steps: agentPlans.steps,
+  })})`;
+}
+
+export async function assertPlanMayRun(orgId: string, planId: string) {
+  const [permitted] = await db.select({ id: agentPlans.id }).from(agentPlans).where(and(
+    eq(agentPlans.org_id, orgId), eq(agentPlans.id, planId), planWorkAllowedSql(),
+  ));
+  if (!permitted) throw new PlanAccessError(PERSONAL_AGENT_REFUSAL);
 }
 
 /**
@@ -914,6 +941,12 @@ export interface CreatePlanRowInput {
 export async function createPlanRow(
   input: CreatePlanRowInput,
 ): Promise<{ plan_id: string; status: 'draft' }> {
+  if (input.agent_employee_id != null) {
+    if (!input.agent_employee_id || !await getActiveAgentToolPolicy(input.org_id, input.agent_employee_id)) {
+      throw new PlanAccessError(PLAN_EMPLOYEE_UNAVAILABLE_ERROR);
+    }
+    await assertPlanEmployeeBindable(input.org_id, input.agent_employee_id, input.user_id);
+  }
   await assertPlanStepsAllowedFor(input.org_id, input.user_id, input.steps, input.agent_employee_id);
   // Fix round 1 (I2): no document text is stored in any step, from creation on.
   const steps = planStepsForStorage(input.steps).map((step) => ({
@@ -986,6 +1019,7 @@ async function executePlanUnlocked(
   if (plan.agent_employee_id) {
     const employeePolicy = await getActiveAgentToolPolicy(orgId, plan.agent_employee_id);
     if (!employeePolicy) throw new Error('Plan agent employee is inactive, deleted, or outside this organization');
+    await assertPlanMayRun(orgId, planId);
     trustLevel = employeePolicy.trustLevel;
   } else {
     const [org] = await db
@@ -1587,11 +1621,11 @@ async function claimPlanStep(planId: string, orgId: string): Promise<'ok' | 'sto
     if (!owner) return 'stopped';
     await lockPlanRoomAccess(tx, orgId, owner.userId, planId);
     const [current] = await tx
-      .select({ status: agentPlans.status, keepsRooms: sql<boolean>`${planCreatorKeepsRoomsSql()}` })
+      .select({ status: agentPlans.status, mayRun: planWorkAllowedSql(), keepsRooms: sql<boolean>`${planCreatorKeepsRoomsSql()}` })
       .from(agentPlans)
       .where(and(eq(agentPlans.id, planId), eq(agentPlans.org_id, orgId)))
       .limit(1);
-    if (!current || current.status !== 'executing') return 'stopped';
+    if (!current || current.status !== 'executing' || !current.mayRun) return 'stopped';
     if (current.keepsRooms) return 'ok';
     await tx.update(agentPlans)
       .set({ status: 'paused', error: PLAN_ROOM_LOST_ERROR, updated_at: new Date() })

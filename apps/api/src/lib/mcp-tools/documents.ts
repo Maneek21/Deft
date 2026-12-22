@@ -81,6 +81,7 @@ import {
 import { noteContentJson } from '../legacy-notes.js';
 import { executeAction, executeActionDirect } from '../agent-actions.js';
 import { loadActionRequesterId, MESSAGE_BINDING_WINDOW, requesterActionColumns } from '../agent-action-requester.js';
+import { personalWorkAllowedSql } from '../agent-personal-work.js';
 import { actionAskerAuthoritySql, agentMayActOnEventSql, currentAgentActionSourceAuthoritySql, currentAgentChannelEventAuthoritySql } from '../agent-channel-authority.js';
 import { visibleDocumentIdSql } from '../document-access-sql.js';
 import { drivesVisibleToAll, holdDocumentToolResponse, storableRef } from '../document-audience.js';
@@ -740,6 +741,7 @@ function workItemAuthorizesSql(ctx: ToolContext, workItemId: string, readerId?: 
             WHERE work_assignee.task_id = work_task.id AND work_assignee.user_id = work_employee.user_id))))`,
     currentAgentActionSourceAuthoritySql('agent_actions', readerId ? sql`${readerId}` : undefined),
     actionAskerAuthoritySql(),
+    personalWorkAllowedSql({ kind: 'action' }),
     sql`NOT EXISTS (SELECT 1 FROM agent_channel_events work_event
       WHERE work_event.org_id = ${agentActions.org_id} AND work_event.agent_employee_id = ${agentActions.agent_employee_id}
         AND (work_event.id = ${agentActions.channel_event_id}

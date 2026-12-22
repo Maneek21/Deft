@@ -61,6 +61,7 @@ import {
 } from '@deft/db/schema';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from './db.js';
+import { personalWorkAllowedSql } from './agent-personal-work.js';
 import { currentDailyUsage, nextDailyCount, nextDailyCost, nextResetAt } from './agent-daily-limit.js';
 import { readModuleDirectResourceRelations } from './module-direct-resource-relations.js';
 import type {
@@ -831,6 +832,18 @@ export class PostgresAppRunLiveAuthorization implements AppRunExecutionAuthorize
       const internal = await this.#loadInternalRun(tx, run.org_id, run.id);
       if (!internal || !await this.#matchesLiveState(tx, run, internal,stage==='prepare'?'prepared_resource_approval':undefined)) return false;
 
+      // An approval can predate a takeover or a switch to a personal adapter.
+      // Recheck the recorded decision before reserving budget and dispatching.
+      if (run.execution_actor_type === 'agent_employee' && run.execution_release_kind === 'approved') {
+        const approvedBy = sql`(select decision.approved_by_user_id from agent_actions decision
+          where decision.org_id = ${run.org_id} and decision.app_run_id = ${run.id}
+            and decision.action = 'app_run_invoke' and decision.approval_status = 'approved')`;
+        const [allowed] = await tx.select({ id: agentEmployees.id }).from(agentEmployees).where(and(
+          eq(agentEmployees.org_id, run.org_id), eq(agentEmployees.id, run.execution_actor_id),
+          personalWorkAllowedSql({ kind: 'operator', orgId: run.org_id, employeeId: run.execution_actor_id, actor: approvedBy }),
+        ));
+        if (!allowed) return false;
+      }
       const budgetEmployeeId = run.execution_actor_type === 'agent_employee'
         ? run.execution_actor_id
         : run.provider_kind === 'app_runtime' && run.initiating_actor_type === 'agent_employee'

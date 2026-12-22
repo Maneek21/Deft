@@ -1,3 +1,4 @@
+import { personalWorkAllowedSql } from './agent-personal-work.js';
 import crypto from 'node:crypto';
 import { and, desc, eq, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -168,6 +169,8 @@ export type ResolvedHumanOwner = {
   isActive: boolean;
 };
 
+type RecordAuthority = Pick<WorkRecordV1, 'owner_kind' | 'owner_id' | 'handoff_history'>;
+
 export type ResolvedEmployeeOwner = {
   employeeId: string;
   userId: string;
@@ -209,7 +212,7 @@ export type WorkRecordDeps = {
     expectedOwner: UpdateRecordExpectedOwner,
   ) => Promise<boolean>;
   findHumanMember?: (orgId: string, userId: string) => Promise<ResolvedHumanOwner | null>;
-  findEmployee?: (orgId: string, employeeId: string) => Promise<ResolvedEmployeeOwner | null>;
+  findEmployee?: (orgId: string, employeeId: string, record?: RecordAuthority) => Promise<ResolvedEmployeeOwner | null>;
   canActorInvokeEmployee?: typeof defaultCanActorInvokeEmployee;
   checkTaskAccess?: (params: {
     orgId: string;
@@ -556,6 +559,7 @@ async function defaultFindHumanMember(
 async function defaultFindEmployee(
   orgId: string,
   employeeId: string,
+  record?: RecordAuthority,
 ): Promise<ResolvedEmployeeOwner | null> {
   const [row] = await db
     .select({
@@ -574,6 +578,10 @@ async function defaultFindEmployee(
     .where(and(
       eq(agentEmployees.id, employeeId),
       eq(agentEmployees.org_id, orgId),
+      record && personalWorkAllowedSql({
+        kind: 'record', orgId, employeeId, holder: record.owner_kind, holderId: record.owner_id,
+        assignedBy: record.handoff_history.at(-1)?.initiated_by_user_id,
+      }),
     ))
     .limit(1);
 
@@ -1364,14 +1372,15 @@ export async function canUserSeeWorkRecordAnchor(
 export async function canEmployeeSeeWorkRecordAnchor(
   orgId: string,
   employeeId: string,
-  record: Pick<WorkRecordV1, 'anchor_kind' | 'anchor_id'>,
+  record: Pick<WorkRecordV1, 'anchor_kind' | 'anchor_id'> & Partial<RecordAuthority>,
   deps?: WorkRecordDeps,
 ): Promise<boolean> {
   if (!orgId || !employeeId) return false;
 
   const d = resolveDeps(deps);
   try {
-    const employee = await d.findEmployee(orgId, employeeId);
+    const employee = await d.findEmployee(orgId, employeeId, record.owner_kind && record.owner_id
+      ? { owner_kind: record.owner_kind, owner_id: record.owner_id, handoff_history: record.handoff_history ?? [] } : undefined);
     if (
       !employee
       || !employee.isActive
@@ -1561,7 +1570,7 @@ export async function takeoverWorkRecord(
     input.org_id,
     input.next_owner_kind,
     input.next_owner_id,
-    existingRow.record,
+    { anchor_kind: existingRow.record.anchor_kind, anchor_id: existingRow.record.anchor_id },
     d,
   );
   if (!recipientCanSeeAnchor) {

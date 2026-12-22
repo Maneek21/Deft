@@ -6,6 +6,7 @@ import { readableSpaceSql } from '../lib/space-visibility.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import {
   assertPlanEmployeeBindable,
+  assertPlanMayRun,
   assertPlanStepsAllowedFor,
   createPlanRow,
   PLAN_DRAFT_STEP_EMPLOYEE_ERROR,
@@ -182,7 +183,6 @@ agentPlanRoutes.post('/', async (c) => {
 
     if (body.agent_employee_id != null) {
       if (typeof body.agent_employee_id !== 'string') throw new PlanAccessError(PLAN_EMPLOYEE_UNAVAILABLE_ERROR);
-      await assertPlanEmployeeBindable(user.org_id, body.agent_employee_id);
     }
 
     // A plan is bound only to a room its creator can read (DFX3): the read
@@ -247,6 +247,7 @@ agentPlanRoutes.put('/:id', async (c) => {
       return c.json({ error: 'Plan not found', code: 'NOT_FOUND' }, 404);
     }
 
+    await assertPlanEmployeeBindable(existing.org_id, existing.agent_employee_id, user.id, existing.user_id);
     if (existing.status !== 'draft' && existing.status !== 'paused') {
       return c.json(
         { error: 'Can only edit plans in draft or paused status', code: 'INVALID_STATE' },
@@ -313,6 +314,7 @@ agentPlanRoutes.post('/:id/approve', async (c) => {
       return c.json({ error: 'Plan not found', code: 'NOT_FOUND' }, 404);
     }
 
+    await assertPlanEmployeeBindable(plan.org_id, plan.agent_employee_id, user.id, plan.user_id);
     if (plan.status !== 'draft' && plan.status !== 'paused') {
       return c.json(
         { error: 'Can only approve plans in draft or paused status', code: 'INVALID_STATE' },
@@ -358,6 +360,8 @@ agentPlanRoutes.post('/:id/execute', async (c) => {
       return c.json({ error: 'Plan not found', code: 'NOT_FOUND' }, 404);
     }
 
+    await assertPlanEmployeeBindable(plan.org_id, plan.agent_employee_id, user.id, plan.user_id);
+    if (plan.agent_employee_id) await assertPlanMayRun(plan.org_id, planId);
     if (plan.status !== 'approved') {
       return c.json(
         { error: 'Plan must be approved before execution', code: 'INVALID_STATE' },
@@ -373,6 +377,8 @@ agentPlanRoutes.post('/:id/execute', async (c) => {
 
     return c.json({ message: 'Plan execution enqueued', planId });
   } catch (err) {
+    const refusal = planAccessRefusal(err);
+    if (refusal) return c.json(refusal.body, refusal.status);
     console.error('Failed to enqueue plan execution:');
     return c.json({ error: 'Failed to enqueue plan execution', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -430,6 +436,7 @@ agentPlanRoutes.post('/:id/resume', async (c) => {
       return c.json({ error: 'Plan not found', code: 'NOT_FOUND' }, 404);
     }
 
+    await assertPlanEmployeeBindable(plan.org_id, plan.agent_employee_id, user.id, plan.user_id);
     if (plan.status !== 'paused') {
       return c.json(
         { error: 'Can only resume paused plans', code: 'INVALID_STATE' },
@@ -464,6 +471,8 @@ agentPlanRoutes.post('/:id/resume', async (c) => {
 
     return c.json({ message: 'Plan resumed and execution enqueued', planId });
   } catch (err) {
+    const refusal = planAccessRefusal(err);
+    if (refusal) return c.json(refusal.body, refusal.status);
     console.error('Failed to resume plan:');
     return c.json({ error: 'Failed to resume plan', code: 'INTERNAL_ERROR' }, 500);
   }

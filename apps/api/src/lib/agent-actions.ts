@@ -1,3 +1,4 @@
+import { mayRunApprovedAction } from './agent-personal-work.js';
 import { writableTaskCondition } from './deleted-project.js';
 import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js';
 import { createHash } from 'node:crypto';
@@ -1689,6 +1690,11 @@ export async function executeAction(
   if (action === 'write_canvas') return { success: false, result: null, error: WRITE_CANVAS_RETIRED_ERROR };
   const agentEmployeeId = options?.agentEmployeeId ?? null;
   try {
+    if (agentEmployeeId && !await mayRunApprovedAction({
+      id: actionId, org_id: orgId, agent_employee_id: agentEmployeeId,
+    }, options?.approvedByUserId === undefined ? userId : options.approvedByUserId, options?.approvedByUserId === undefined)) {
+      return { success: false, result: null, error: 'Only the owner of this personal agent can send it work.' };
+    }
     if (!options?.trustedHumanMcpPrincipal) {
       const referenceError = await validateNativeAgentMentionWrite(action, params, orgId, userId, agentEmployeeId ?? undefined);
       if (referenceError) return { success: false, result: null, error: referenceError };

@@ -71,6 +71,7 @@ export async function handleEmployeeTrigger(job: JobData): Promise<void> {
       employeeNotPostingOnlyCondition(),
       acceptsTriggerSql({
         kind: trigger_kind,
+        context: sql`(${JSON.stringify(context ?? {})}::jsonb)`,
         webhookSlug: typeof context?.webhook_slug === 'string' ? context.webhook_slug : undefined,
       }),
     ))

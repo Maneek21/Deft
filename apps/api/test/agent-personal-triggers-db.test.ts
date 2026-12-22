@@ -130,6 +130,10 @@ test('only the trigger the owner chose is authorized, until ownership changes', 
   await ws.run(sql`UPDATE agent_employees SET created_by = ${admin} WHERE org_id = ${ws.orgId} AND id = ${id}`);
   await dispatch(id, 'cron:standup');
   assert.equal((await actions(id)).length, 1);
+  const peer = await personal();
+  assert.equal((await move(owner, peer, 'cron:standup')).status, 403, 'a move also changes the previous holder');
+  await ws.run(sql`UPDATE agent_employees SET created_by = ${owner} WHERE org_id = ${ws.orgId} AND id = ${id}`);
+  assert.equal((await move(owner, peer, 'cron:standup')).status, 200);
 });
 
 test('owner choices enable member joins, nudges and extraction separately and moving them away revokes access', options, async () => {
@@ -138,6 +142,8 @@ test('owner choices enable member joins, nudges and extraction separately and mo
   for (const kind of ['member.joined', 'event:task-overdue', 'event:task-extract']) {
     assert.equal((await move(owner, id, kind)).status, 200);
   }
+  await emitMemberJoinedTrigger({ org_id: ws.orgId, new_user_id: owner, inviter_user_id: admin, role: 'owner' });
+  assert.equal((await jobs(id)).length, 0);
   await join();
   assert.equal((await jobs(id)).length, 1);
   assert.equal((await findNudgeEmployee(ws.orgId, 'event:task-overdue'))?.id, id);
@@ -147,7 +153,7 @@ test('owner choices enable member joins, nudges and extraction separately and mo
   await dispatch(id, 'member.joined');
   assert.equal((await actions(id)).length, 0);
   assert.equal((await move(owner, id, 'cron:standup')).status, 200);
-  await handleTriggerDispatch(job('trigger-dispatch', { trigger_kind: 'member.joined' }));
+  await handleTriggerDispatch(job('trigger-dispatch', { trigger_kind: 'member.joined', context: { inviter_user_id: owner } }));
   assert.equal((await jobs(id)).length, 1);
   assert.equal((await jobs(peer)).length, 1);
 });

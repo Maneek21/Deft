@@ -4,6 +4,7 @@ import { actionReviewerSql } from '../lib/agent-action-requester.js';
 import {canUndoAgentAction, visibleCaptureActionSql} from '../lib/agent-action-visibility.js';
 import { readReviewGateScope, reviewableActionSql, reviewsActionSql } from '../lib/agent-action-review-gate.js';
 import type { AppRunTransaction } from '../lib/app-run-repository.js';
+import { mayRunApprovedAction, personalWorkAllowedSql } from '../lib/agent-personal-work.js';
 import { reconcileApprovalReplyText } from '../lib/agent-approval-copy.js';
 import { emitMessageToSpaceViewers, projectMessagesForViewer } from '../lib/agent-message-run-details.js';
 import { Hono, type Context } from 'hono';
@@ -224,10 +225,12 @@ async function maybePostApprovalConfirmation(params: {
           .from(agentEmployees)
           .where(and(
             eq(agentEmployees.id, proposingEmployeeId),
+            personalWorkAllowedSql({ kind: 'operator', orgId: params.orgId, employeeId: proposingEmployeeId, actor: params.actorUserId }),
             eq(agentEmployees.org_id, params.orgId),
           ))
           .limit(1)
       : [];
+    if (proposingEmployeeId && !proposingEmployee) return null;
     const confirmationAuthorId = proposingEmployee?.user_id
       ?? approvalMessage.user_id
       ?? params.actorUserId;
@@ -744,8 +747,10 @@ agentRoutes.post('/conversations', async (c) => {
     // and, for a guest, only one they already share a space with
     // (lib/people-visibility.ts); any other is answered like an unknown id.
     const viewer = await peopleViewer(user.org_id, user.id);
-    const [emp] = await db.select({ user_id: agentEmployees.user_id })
-      .from(agentEmployees)
+    const [emp] = await db.select({
+      user_id: agentEmployees.user_id,
+      mayInvite: personalWorkAllowedSql({ kind: 'operator', orgId: user.org_id, employeeId: body.agent_employee_id, actor: user.id }),
+    }).from(agentEmployees)
       .where(and(
         eq(agentEmployees.id, body.agent_employee_id),
         eq(agentEmployees.org_id, user.org_id),
@@ -757,6 +762,7 @@ agentRoutes.post('/conversations', async (c) => {
     if (!emp) {
       return c.json({ error: 'Unknown agent employee', code: 'NOT_FOUND' }, 404);
     }
+    if (!emp.mayInvite) return c.json({ error: 'Only the owner of this personal agent can send it work.', code: 'FORBIDDEN' }, 403);
     agentUserId = emp.user_id;
   } else {
     agentUserId = await ensureDeftyMembership(user.org_id);
@@ -1729,6 +1735,7 @@ async function approveOrdinaryActionLeased(
   // claim itself, in case either lost access after the checks above.
   const reviewer = await currentReviewerSql(user, 'work');
   if (!reviewer) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
+  if (!await mayRunApprovedAction(current, user.id)) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
   const token = await claimPendingApproval(current, user.id, reviewer);
   if (!token) {
     const winner = await loadReviewableAction(actionId, user);

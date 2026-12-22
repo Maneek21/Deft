@@ -21,7 +21,7 @@
  * a separate cron per kind. Webhook/event kinds are enqueued with a
  * payload and the handler dispatches immediately.
  */
-import { and, eq, inArray, isNull, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import { acceptsTriggerSql } from '../../lib/agent-trigger-authority.js';
 import type { JobData } from '../types.js';
@@ -154,7 +154,7 @@ async function fanOutTrigger(params: {
     .where(and(
       eq(agentEmployees.is_active, true),
       employeeNotPostingOnlyCondition(),
-      acceptsTriggerSql({ kind: triggerKind }),
+      acceptsTriggerSql({ kind: triggerKind, context: sql`(${JSON.stringify(context)}::jsonb)` }),
       orgId ? eq(agentEmployees.org_id, orgId) : undefined,
     ));
 
