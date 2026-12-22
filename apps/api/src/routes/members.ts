@@ -923,7 +923,9 @@ memberRoutes.get('/', async (c) => {
     const now = new Date();
     const channelConnectedWindowMs = 5 * 60_000;
     // Evaluate only visible members. Neither the policy nor its audience leaves this route.
-    const policies = members.map(m => readAgentAccessPolicy({ heartbeat_overrides: m.agent_heartbeat_overrides }));
+    const policies = members.map(m => readAgentAccessPolicy({
+      runtime_kind: m.agent_runtime_kind, heartbeat_overrides: m.agent_heartbeat_overrides,
+    }));
     const actorTeamIds = policies.some(policy => policy.preset === 'team')
       ? (await db.select({ id: teamMembers.team_id }).from(teamMembers)
           .innerJoin(teams, eq(teams.id, teamMembers.team_id))

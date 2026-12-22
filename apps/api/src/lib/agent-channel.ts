@@ -900,10 +900,7 @@ export async function getAgentChannelPrincipal(employeeId: string, orgId: string
     .limit(1);
 
   if (!employee || !employee.is_active || employee.is_deleted) return null;
-  const accessPolicy = readAgentAccessPolicy({
-    heartbeat_overrides: employee.heartbeat_overrides,
-    project_ids: employee.project_ids,
-  });
+  const accessPolicy = readAgentAccessPolicy(employee);
   return {
     org_id: employee.org_id,
     employee_id: employee.id,

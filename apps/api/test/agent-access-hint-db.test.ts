@@ -166,8 +166,11 @@ test("someone's own Claude, and an agent their own program runs: it answers only
   assert.equal(await said(omar, robin), 'Robin answers only Dana.');
   assert.deepEqual(await listed(dana, robin), [true, undefined]);
 
-  // Shared with everyone, but the program on Dana's computer refuses all but Dana.
   await q(`UPDATE agent_employees SET heartbeat_overrides = '{"access_policy":{"preset":"workspace"}}' WHERE id = $1`, [robinEmployee]);
+  assert.deepEqual(await listed(omar, robin), [false, 'Answers only Dana']);
+
+  // On a shared runtime, the program on Dana's computer still refuses all but Dana.
+  await q(`UPDATE agent_employees SET runtime_kind = 'custom_mcp' WHERE id = $1`, [robinEmployee]);
   assert.deepEqual(await listed(omar, robin), [true, undefined]);
   await q(`INSERT INTO agent_channel_connections (id, org_id, agent_employee_id, runtime_kind, protocol_version, status, last_seen_at, metadata)
     VALUES ($1, $2, $3, 'claude_code', '2', 'connected', now(), $4)`,

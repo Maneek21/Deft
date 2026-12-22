@@ -118,7 +118,7 @@ test('both pages read the program, access, limits and waiting questions for this
   await check('restricted', admin, /answers only Dana/);
   await db.update(agentEmployees).set({ heartbeat_overrides: { access_policy: { preset: 'private', allowed_user_ids: [agent] } } }).where(employee);
   await db.update(agentChannelConnections).set({ metadata: {} }).where(connection);
-  await check('restricted', admin, /Dana and 1 other person/);
+  await check('restricted', admin, /answers only Dana/);
   for (const program_state of ['signed_out', 'not_installed', 'ready']) {
     await db.update(agentChannelConnections).set({ metadata: { ...personal, program_state }, last_seen_at: new Date() }).where(connection);
     await check(program_state);
@@ -176,11 +176,13 @@ test('private activity and usage are absent from every status response for other
   assert.equal((await check('paused', admin)).row.program_access, 'private');
 });
 
-test('an agent shared with a team keeps the team label for outsiders', async () => {
+test('a legacy team grant on Claude Code cannot offer an outsider access', async () => {
   await db.update(agentEmployees).set({ heartbeat_overrides: { access_policy: { preset: 'team', allowed_user_ids: [agent] } } }).where(employee);
   await db.insert(agentChannelConnections).values({ ...key, status: 'connected', last_seen_at: new Date(), metadata: {} });
-  const { row } = await check('restricted', admin, /Ask Dana for access/);
-  assert.equal(row.program_access, 'team');
+  const { row } = await check('restricted', admin, /answers only Dana/);
+  assert.equal(row.program_access, 'private');
+  assert.equal(row.access_profile.preset, 'private');
+  assert.deepEqual(row.heartbeat_overrides.access_policy.allowed_user_ids, []);
 });
 
 for (const runtime of ['claude_code', 'codex', 'hermes', 'custom_mcp', 'openclaw']) {
@@ -219,6 +221,14 @@ for (const runtime of ['claude_code', 'codex', 'hermes', 'custom_mcp', 'openclaw
       heartbeat_overrides: { access_policy: { preset: 'private', allowed_user_ids: [member] } },
     }).where(employee);
     const allowed = await read();
+    if (runtime === 'claude_code' || runtime === 'codex') {
+      for (const row of Object.values(allowed)) {
+        assert.equal(row.unhealthy_reason, undefined);
+        assert.equal(row.daily_action_count, undefined);
+      }
+      assert.equal(allowed.chat.viewer_can_use, false);
+      return;
+    }
     for (const row of Object.values(allowed)) {
       assert.equal(row.unhealthy_reason, 'Stopped during a private task');
       assert.ok(!('canUse' in row));

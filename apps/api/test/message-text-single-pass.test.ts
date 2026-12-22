@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chatTextExamples, generatedChatText, longChatText, repeatedOpenings } from '../../../packages/shared/test/helpers/chat-text-fixtures.js';
 import { normalizePlainAgentMentions } from '../src/lib/agent-mention-normalization.js';
+import { plainHandles } from '../src/lib/conversation-text.js';
 import { keywordSearchText } from '../src/lib/keyword-text.js';
 import { hasCanonicalDeftyMention, removeLegacyMentionTokens } from '../src/lib/legacy-mention-tokens.js';
 import { parseMentions } from '../src/lib/mentions.js';
@@ -59,8 +60,14 @@ test('an existing mention keeps its recipient and label even when both match age
 });
 
 test('a dash never turns an address, a malformed handle or an existing chip into a new recipient', () => {
-  const people = ['one', 'two', 'rory', 'one-two'].map(name => ({ userId: 'u-' + name, name, slug: name }));
+  const people = ['one', 'two', 'rory', 'one-two', 'b'].map(name => ({ userId: 'u-' + name, name, slug: name }));
+  const addresses = ['foo@a-@b', 'alice@localhost-@b', '<@id|A>-@b'];
+  for (const content of addresses) {
+    assert.deepEqual(plainHandles(content), []);
+    assert.deepEqual(parseMentions(content).userIds, content.startsWith('<') ? ['id'] : []);
+  }
   const unchanged = [
+    ...addresses,
     'user@domain-@two check this', 'owner@example-@rory', 'a-b@domain-@two', 'foo-@one-@two', '@@one-@two',
     '[[deft:person:u-one]]-@two check this', '<@u-one|one>-@two check this',
     '<span data-deft-ref-kind="person" data-deft-ref-id="u-one">@one</span>-@two check this',

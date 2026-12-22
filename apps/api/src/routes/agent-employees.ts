@@ -16,6 +16,7 @@ import {
   mergeAccessPolicyIntoHeartbeatOverrides,
   normalizeAgentAccessPolicy,
   previewAccessPresetTransition,
+  readAgentAccessPolicy,
   type AgentAccessEmployeeShape,
   type AgentAccessPolicy,
 } from '../lib/agent-access-policy.js';
@@ -123,7 +124,9 @@ function employeeForViewer<T extends object>(row: T, viewer: { id: string; role?
   delete visible.mcp_token_hash;
   if (visible.heartbeat_overrides && typeof visible.heartbeat_overrides === 'object' && !Array.isArray(visible.heartbeat_overrides)) {
     const { owner_left: _internal, ...settings } = visible.heartbeat_overrides as Record<string, unknown>;
-    visible.heartbeat_overrides = settings;
+    visible.heartbeat_overrides = isOwnAgent((row as AgentAccessEmployeeShape).runtime_kind)
+      ? mergeAccessPolicyIntoHeartbeatOverrides(settings, { preset: 'private' })
+      : settings;
   }
   if (!canSeeEmployeePrompt(row, viewer, ownerLeft)) delete visible.system_prompt;
   return visible as unknown as EmployeeRowView<T>;
@@ -1532,7 +1535,7 @@ export function buildRuntimeSetup(
     };
   }
 
-  if (runtimeKind === 'claude_code' || runtimeKind === 'codex') {
+  if (isOwnAgent(runtimeKind)) {
     const isClaude = runtimeKind === 'claude_code';
     const program = isClaude ? 'Claude Code' : 'Codex';
     const subscriptionNote = `${employee.name} runs on its owner's own ${isClaude ? 'Claude' : 'ChatGPT'} plan, so it answers only its owner.`;
@@ -1929,6 +1932,8 @@ agentEmployeeRoutes.post('/', async (c) => {
     if (!parsed.success) return invalidAgentInput(c, parsed.error);
 
     const data = parsed.data;
+    checkPersonalAccess({ runtime_kind: data.runtime_kind, created_by: currentUser.id },
+      data.access_policy ?? { preset: data.access_preset ?? 'private' });
     const disabledToolsError = disabledToolsSettingError(data.disabled_tools);
     if (disabledToolsError) {
       return c.json({ error: disabledToolsError, code: 'VALIDATION_ERROR' }, 400);
@@ -2098,6 +2103,7 @@ agentEmployeeRoutes.post('/', async (c) => {
       201,
     );
   } catch (err) {
+    if (err instanceof PersonalAgentOnly) return personalAgentRefused(c, err);
     console.error('Failed to create agent employee:');
     return c.json({ error: 'Failed to create agent employee', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -2185,25 +2191,35 @@ agentEmployeeRoutes.put('/:id', async (c) => {
     let managed: Awaited<ReturnType<typeof manageAgent<typeof agentEmployees.$inferSelect | undefined>>>;
     try {
       managed = await manageAgent({ userId: user.id, orgId: user.org_id, requiresOwner: false }, id, async (tx, agent) => {
-        if (agent.ownerLeft) {
+        if (agent.ownerLeft || data.runtime_kind !== undefined) {
+          // Serialize both directions of a runtime change with sharing and token rotation.
           const [current] = await tx.select().from(agentEmployees)
-            .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)));
+            .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
+            .for('no key update');
           if (!current) return undefined;
-          const adds = (next: string[] | null | undefined, previous: string[] | null) =>
-            next?.some(value => !previous?.includes(value));
-          if ((data.system_prompt !== undefined && data.system_prompt !== current.system_prompt) ||
-            (data.heartbeat_config !== undefined && data.heartbeat_config !== current.heartbeat_config) ||
-            (data.heartbeat_enabled && !current.heartbeat_enabled) ||
-            (data.wake_mode !== undefined && data.wake_mode !== 'manual' && data.wake_mode !== current.wake_mode) ||
-            (data.max_daily_actions !== undefined && data.max_daily_actions > current.max_daily_actions) ||
-            (data.heartbeat_interval_min !== undefined && data.heartbeat_interval_min < current.heartbeat_interval_min) ||
-            adds(data.space_ids, current.space_ids) ||
-            (current.space_ids?.length && data.space_ids !== undefined && !data.space_ids?.length) ||
-            adds(data.mcp_connection_ids, current.mcp_connection_ids) ||
-            (current.project_ids?.length && data.project_ids !== undefined &&
-              (!data.project_ids?.length || adds(data.project_ids, current.project_ids))) ||
-            (data.disabled_tools !== undefined && adds(current.disabled_tools, data.disabled_tools ?? null))) {
-            requireCurrentOwner(agent);
+          if (data.runtime_kind !== undefined && data.runtime_kind !== current.runtime_kind) {
+            if (isOwnAgent(current.runtime_kind) && !isOwnAgent(data.runtime_kind)) {
+              throw new PersonalAgentOnly(current, agent.ownerLeft);
+            }
+            checkPersonalAccess({ ...current, runtime_kind: data.runtime_kind }, readAgentAccessPolicy(current), agent.ownerLeft);
+          }
+          if (agent.ownerLeft) {
+            const adds = (next: string[] | null | undefined, previous: string[] | null) =>
+              next?.some(value => !previous?.includes(value));
+            if ((data.system_prompt !== undefined && data.system_prompt !== current.system_prompt) ||
+              (data.heartbeat_config !== undefined && data.heartbeat_config !== current.heartbeat_config) ||
+              (data.heartbeat_enabled && !current.heartbeat_enabled) ||
+              (data.wake_mode !== undefined && data.wake_mode !== 'manual' && data.wake_mode !== current.wake_mode) ||
+              (data.max_daily_actions !== undefined && data.max_daily_actions > current.max_daily_actions) ||
+              (data.heartbeat_interval_min !== undefined && data.heartbeat_interval_min < current.heartbeat_interval_min) ||
+              adds(data.space_ids, current.space_ids) ||
+              (current.space_ids?.length && data.space_ids !== undefined && !data.space_ids?.length) ||
+              adds(data.mcp_connection_ids, current.mcp_connection_ids) ||
+              (current.project_ids?.length && data.project_ids !== undefined &&
+                (!data.project_ids?.length || adds(data.project_ids, current.project_ids))) ||
+              (data.disabled_tools !== undefined && adds(current.disabled_tools, data.disabled_tools ?? null))) {
+              requireCurrentOwner(agent);
+            }
           }
         }
         // The references are checked on the same transaction as the write.
@@ -2248,6 +2264,7 @@ agentEmployeeRoutes.put('/:id', async (c) => {
     if (data.name !== undefined || data.max_daily_actions !== undefined) await refreshDeliveryLines(user.org_id, { employeeId: id });
     return c.json(employeeForViewer(managed.value!, user));
   } catch (err) {
+    if (err instanceof PersonalAgentOnly) return personalAgentRefused(c, err);
     console.error('Failed to update agent employee:');
     return c.json({ error: 'Failed to update agent employee', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -2347,9 +2364,32 @@ async function requireOwnerOrAdmin(c: Context): Promise<Response | null> {
 class SettingRefused extends Error {}
 class PersonalProgramRunning extends Error {}
 class PersonalAgentOnly extends Error {
-  constructor(readonly ownerId: string | null, readonly plan: string) {
+  readonly ownerId: string | null;
+  readonly plan: string;
+  constructor(employee: AgentAccessEmployeeShape, ownerLeft: boolean) {
     super('This agent answers only its owner.');
+    this.ownerId = currentAgentOwnerId(employee, ownerLeft);
+    this.plan = employee.runtime_kind === 'claude_code' ? 'Claude' : 'ChatGPT';
   }
+}
+
+function sharesAgent(policy: AgentAccessPolicy) {
+  return policy.preset !== 'private' || !!policy.allowed_user_ids?.length || !!policy.allowed_team_ids?.length;
+}
+
+function checkPersonalAccess(employee: AgentAccessEmployeeShape, policy: AgentAccessPolicy, ownerLeft = false) {
+  if (isOwnAgent(employee.runtime_kind) && sharesAgent(policy)) throw new PersonalAgentOnly(employee, ownerLeft);
+}
+
+async function personalAgentRefused(c: Context, { ownerId, plan }: PersonalAgentOnly) {
+  const user = c.get('user');
+  const names = ownerId && ownerId !== user.id
+    ? await agentOwnerNames(await peopleViewer(user.org_id, user.id), user.org_id, [{ created_by: ownerId }]) : null;
+  const owner = names?.get(ownerId ?? '') ?? 'its owner';
+  const error = ownerId === user.id
+    ? `Only you can use it, because it runs on your own ${plan} plan.`
+    : `Only ${owner} can use it, because it runs on ${owner}’s own ${plan} plan.`;
+  return c.json({ error, code: 'PERSONAL_PROGRAM_OWNER_ONLY' }, 409);
 }
 
 /**
@@ -4449,15 +4489,6 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
     }
 
     const data = parsed.data;
-    // A personal runtime stays private even before its first connection and
-    // after disconnect. Check the locked row again when applying a preview.
-    const sharing = data.preset !== 'private' || !!data.allowed_user_ids?.length;
-    function checkSharing(employee: AgentAccessEmployeeShape, ownerLeft = false) {
-      if (sharing && isOwnAgent(employee.runtime_kind)) {
-        const plan = employee.runtime_kind === 'claude_code' ? 'Claude' : 'ChatGPT';
-        throw new PersonalAgentOnly(currentAgentOwnerId(employee, ownerLeft), plan);
-      }
-    }
     const nextPolicy: AgentAccessPolicy = {
       preset: data.preset,
       allowed_user_ids: data.allowed_user_ids,
@@ -4483,7 +4514,7 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
       if (invalidReference) {
         return c.json({ error: invalidReference, code: 'VALIDATION_ERROR' }, 400);
       }
-      checkSharing(existing);
+      checkPersonalAccess(existing, nextPolicy);
       const preview = previewAccessPresetTransition(existing, nextPolicy, data.project_ids);
       const requestsStopped = await countRequestsStoppedBy(
         db, user.org_id, existing.id, mergeAccessPolicyIntoHeartbeatOverrides(existing.heartbeat_overrides, nextPolicy),
@@ -4517,8 +4548,8 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
         });
         if (invalidReference) throw new SettingRefused(invalidReference);
 
-        checkSharing(current, agent.ownerLeft);
-        if (sharing) {
+        checkPersonalAccess(current, nextPolicy, agent.ownerLeft);
+        if (sharesAgent(normalizeAgentAccessPolicy(nextPolicy))) {
           const agent = { org_id: user.org_id, employee_id: id };
           const program = await personalProgramOf(agent, tx);
           if (program?.running) throw new PersonalProgramRunning();
@@ -4575,17 +4606,7 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
       preview: { ...managed.value.preview, requests_stopped: managed.value.stopped.requests },
     });
   } catch (err) {
-    if (err instanceof PersonalAgentOnly) {
-      const user = c.get('user');
-      const { ownerId, plan } = err;
-      const names = ownerId && ownerId !== user.id
-        ? await agentOwnerNames(await peopleViewer(user.org_id, user.id), user.org_id, [{ created_by: ownerId }]) : null;
-      const owner = names?.get(ownerId ?? '') ?? 'its owner';
-      const error = ownerId === user.id
-        ? `Only you can use it, because it runs on your own ${plan} plan.`
-        : `Only ${owner} can use it, because it runs on ${owner}’s own ${plan} plan.`;
-      return c.json({ error, code: 'PERSONAL_PROGRAM_OWNER_ONLY' }, 409);
-    }
+    if (err instanceof PersonalAgentOnly) return personalAgentRefused(c, err);
     console.error('Failed to update agent access preset:');
     return c.json({ error: 'Failed to update agent access preset', code: 'INTERNAL_ERROR' }, 500);
   }

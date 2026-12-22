@@ -22,6 +22,8 @@ import { visibleTaskSql } from './task-visibility.js';
 import { closeStoppedAgentWorkInTx, lockAffectedAgentsInTx, STOPPED_WORK_DETAIL, type StoppedAgentWork } from './agent-stopped-work.js';
 import { getAppRunApprovalResolver } from './app-run-runtime.js';
 import { db } from './db.js';
+import { mergeAccessPolicyIntoHeartbeatOverrides } from './agent-access-policy.js';
+import { isOwnAgent } from './agent-personal-program.js';
 import { agentOwnerLeftSql, ownerOnlyAgentUsers, manageAgent, refuseAgentManagement, type AgentManagementResult, type AgentManagementTx, type ManagementActor } from './agent-management.js';
 import { logAuditEvent } from './audit.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
@@ -388,7 +390,10 @@ export async function takeOverAgent(actor: ManagementActor, employeeId: string):
     const { userId, left, kept, documentLosses } = await takeOverAccount(tx, actor, agent, managed.protected, sibling);
     await tx.update(agentEmployees).set({
       created_by: actor.userId, user_id: userId, name: agent.name, updated_at: at,
-      heartbeat_overrides: sql`${agentEmployees.heartbeat_overrides} - 'owner_left'`,
+      // Never carry an old grant to the new owner's personal program.
+      heartbeat_overrides: isOwnAgent(agent.runtime_kind)
+        ? sql`${JSON.stringify(mergeAccessPolicyIntoHeartbeatOverrides(agent.heartbeat_overrides, { preset: 'private' }))}::jsonb - 'owner_left'`
+        : sql`${agentEmployees.heartbeat_overrides} - 'owner_left'`,
       space_ids: agent.space_ids?.filter(id => kept.has(id)) ?? null,
     }).where(and(eq(agentEmployees.org_id, actor.orgId), eq(agentEmployees.id, employeeId)));
     await logAuditEvent({

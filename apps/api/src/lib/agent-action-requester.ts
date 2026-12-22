@@ -205,7 +205,7 @@ function askerSql(c: ReturnType<typeof actionColumns>, sourceless: boolean): SQL
           AND asked_employee.org_id = asked.org_id
           AND ${agentAccessAllowsSql({
             orgId: sql`asked_employee.org_id`, employeeId: sql`asked_employee.id`, ownerId: sql`asked_employee.created_by`,
-            overrides: sql`asked_employee.heartbeat_overrides`,
+            runtimeKind: sql`asked_employee.runtime_kind`, overrides: sql`asked_employee.heartbeat_overrides`,
           }, sql`asked.actor_user_id`)}
           AND NOT (asked_employee.runtime_kind = ${DEFTY_SYSTEM_RUNTIME_KIND} AND asked_employee.slug = ${DEFTY_SYSTEM_EMPLOYEE_SLUG})${seat}
         LIMIT 1)`;

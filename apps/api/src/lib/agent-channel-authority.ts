@@ -1,7 +1,7 @@
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { currentAgentOwnerSql } from './agent-owner-rule.js';
 import { actionRequesterIdSql } from './agent-action-requester.js';
-import { PERSONAL_PROGRAM_CAPABILITY } from './agent-personal-program.js';
+import { answersOnlyItsOwnerSql } from './agent-personal-program.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { postingOnlyColumnSql, postingOnlySpaceRuleSql } from './agent-posting-only.js';
 import { visibleDocumentIdSql, visibleDocumentProposalSourceSql } from './document-access-sql.js';
@@ -167,12 +167,13 @@ const JS_WHITESPACE = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u20
 /**
  * True when the agent's access policy lets `actorId` ask it to work: the
  * answer of `readAgentAccessPolicy` with `canUserInvokeAgent`
- * (lib/agent-access-policy.ts), in SQL. No policy means the whole workspace; a
- * malformed one means its owner only. Change both together:
+ * (lib/agent-access-policy.ts), in SQL. Except on personal agents, a missing
+ * policy means the whole workspace. A malformed one means its owner only.
+ * Change both together:
  * test/agent-asker-authority-db.test.ts runs every case through both.
  */
 export function agentAccessAllowsSql(agent: {
-  orgId: SQLWrapper; ownerId: SQLWrapper; overrides: SQLWrapper; employeeId?: SQLWrapper;
+  orgId: SQLWrapper; ownerId: SQLWrapper; overrides: SQLWrapper; employeeId: SQLWrapper; runtimeKind: SQLWrapper;
 }, actorId: SQLWrapper): SQL {
   const trimmed = (value: SQLWrapper) => sql`btrim(${value}, ${JS_WHITESPACE})`;
   const policy = sql`(${agent.overrides} -> 'access_policy')`;
@@ -190,7 +191,7 @@ export function agentAccessAllowsSql(agent: {
   return sql`(case
     when coalesce(${trimmed(actorId)}, '') = '' then false
     when ${trimmed(currentAgentOwnerSql(agent))} = ${trimmed(actorId)} then true
-    when ${agent.employeeId ? personalProgramSql(agent.orgId, agent.employeeId) : sql`false`} then false
+    when ${answersOnlyItsOwnerSql(agent)} then false
     when coalesce(jsonb_typeof(${agent.overrides}), 'null') = 'null' then true
     when jsonb_typeof(${agent.overrides}) = 'object' and ${policy} is null then true
     when jsonb_typeof(${agent.overrides}) <> 'object' or jsonb_typeof(${policy}) <> 'object'
@@ -235,7 +236,7 @@ export function agentPolicyCteSql(
     ae.daily_action_reset_at,
     ae.created_at,
     ae.max_daily_actions,
-    ${personalProgramSql(sql`ae.org_id`, sql`ae.id`)} as personal_program,
+    ${answersOnlyItsOwnerSql({ orgId: sql`ae.org_id`, employeeId: sql`ae.id`, runtimeKind: sql`ae.runtime_kind` })} as personal_program,
     ${trimmed(currentAgentOwnerSql({ orgId: sql`ae.org_id`, ownerId: sql`ae.created_by`, overrides: ov }))} as owner_trimmed,
     case
       when coalesce(jsonb_typeof(${ov}), 'null') = 'null' then 'all'
@@ -336,18 +337,12 @@ export function askerKeepsSourceSql(event: AskedEvent, employeeUserId?: SQLWrapp
       end)`;
 }
 
-function personalProgramSql(orgId: SQLWrapper, employeeId: SQLWrapper): SQL {
-  return sql`exists (select 1 from agent_channel_connections connection
-    where connection.org_id = ${orgId} and connection.agent_employee_id = ${employeeId}
-      and connection.metadata -> 'runtime_capabilities' @> ${JSON.stringify([PERSONAL_PROGRAM_CAPABILITY])}::jsonb)`;
-}
-
 function askedAgentAllowsSql(event: AskedEvent, proposed?: ProposedAccess): SQL {
   return sql`exists (select 1 from agent_employees asked_agent
     where asked_agent.id = ${event.employeeId} and asked_agent.org_id = ${event.orgId}
       and ${agentAccessAllowsSql({
         orgId: sql`asked_agent.org_id`, employeeId: sql`asked_agent.id`, ownerId: sql`asked_agent.created_by`,
-        overrides: proposed?.overrides ?? sql`asked_agent.heartbeat_overrides`,
+        runtimeKind: sql`asked_agent.runtime_kind`, overrides: proposed?.overrides ?? sql`asked_agent.heartbeat_overrides`,
       }, event.actorId)})`;
 }
 

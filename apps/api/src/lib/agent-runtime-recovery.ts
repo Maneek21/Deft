@@ -1,4 +1,6 @@
-import { STILL_RUNNING_MS } from './agent-personal-program.js';
+import { isOwnAgent, STILL_RUNNING_MS } from './agent-personal-program.js';
+
+export { isOwnAgent };
 
 export type AgentRuntimeRecovery = {
   state: 'ready' | 'setup_required' | 'offline' | 'incompatible' | 'degraded' | 'delivery_failed' | 'backlogged'
@@ -32,10 +34,6 @@ type RecoveryInput = {
   certificationStatus?: string | null;
   now?: Date;
 };
-
-export function isOwnAgent(kind?: string | null): boolean {
-  return kind === 'claude_code' || kind === 'codex';
-}
 
 function describeOwnAgent(input: RecoveryInput, name: string, now: Date): AgentRuntimeRecovery {
   const program = input.runtimeKind === 'claude_code' ? 'Claude Code' : 'Codex';

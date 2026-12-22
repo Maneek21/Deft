@@ -36,14 +36,17 @@ export function currentAgentOwnerId(employee: OwnerFields, ownerLeft: boolean) {
   return ownerLeft ? null : ownerCandidate(employee);
 }
 
-/** A loaded employee may predate the departure marker. Check the membership
- * even on a workspace agent before letting a personal program answer. */
+// A takeover or departure may have changed the owner since dispatch loaded
+// this employee. Check the current row and membership together.
 export async function actorIsCurrentAgentOwner(
   reader: Pick<typeof db, 'select'>, orgId: string,
-  employee: OwnerFields, actorId: string,
+  employee: OwnerFields & { id: string }, actorId: string,
 ): Promise<boolean> {
   if (ownerCandidate(employee) !== actorId) return false;
-  const [owner] = await reader.select({ id: orgMembers.user_id }).from(orgMembers)
-    .where(and(eligibleAgentOwner(orgId), eq(orgMembers.user_id, actorId))).limit(1);
+  const [owner] = await reader.select({ ownedId: agentEmployees.id }).from(agentEmployees)
+    .where(and(
+      eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employee.id), eq(agentEmployees.is_deleted, false),
+      sql`${currentEmployeeOwnerSql(orgId)} = ${actorId}`,
+    )).limit(1);
   return Boolean(owner);
 }

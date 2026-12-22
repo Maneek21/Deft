@@ -3,7 +3,7 @@
  * (packages/agent-bridge). It answers only the agent's owner, and one agent
  * runs in one window: the last start gets the work.
  */
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, not, sql, type SQLWrapper } from 'drizzle-orm';
 import { agentChannelConnections, agentChannelTokens, agentEmployees } from '@deft/db/schema';
 import { db, type DbTransaction } from './db.js';
 import type { AgentChannelPrincipal } from './agent-channel.js';
@@ -16,6 +16,21 @@ export function channelWorkerId(requested: string) {
 
 /** Declared by that program at /connect, and by no other runtime. */
 export const PERSONAL_PROGRAM_CAPABILITY = 'personal_program_v1';
+
+// The employee's runtime is durable. A personal adapter on another runtime
+// can also restrict it, but losing that connection can never widen these two.
+const PERSONAL_RUNTIMES = ['claude_code', 'codex'] as const;
+
+export function isOwnAgent(kind?: string | null): kind is (typeof PERSONAL_RUNTIMES)[number] {
+  return PERSONAL_RUNTIMES.some(runtime => runtime === kind);
+}
+
+export function answersOnlyItsOwnerSql(agent: { orgId: SQLWrapper; employeeId: SQLWrapper; runtimeKind: SQLWrapper }) {
+  return sql<boolean>`(${inArray(agent.runtimeKind, PERSONAL_RUNTIMES)} or exists (
+    select 1 from agent_channel_connections connection
+    where connection.org_id = ${agent.orgId} and connection.agent_employee_id = ${agent.employeeId}
+      and connection.metadata -> 'runtime_capabilities' @> ${JSON.stringify([PERSONAL_PROGRAM_CAPABILITY])}::jsonb))`;
+}
 
 /** A running program is heard at least every 20 seconds; after this it has gone. */
 export const STILL_RUNNING_MS = 45_000;
@@ -115,20 +130,16 @@ export async function resetPersonalProgram(tx: DbTransaction, agent: AgentKey) {
   ));
 }
 
-/**
- * Whether what is connected as this agent is a person's own program, which
- * refuses everybody but the agent's owner: nobody else's question is sent to it.
- */
+// Callers may have loaded only the access policy. Check the employee itself,
+// even before its first connection, and do not grant access to a missing row.
 export async function answersOnlyItsOwner(orgId: string, employeeId: string): Promise<boolean> {
-  const [connection] = await db.select({ metadata: agentChannelConnections.metadata })
-    .from(agentChannelConnections)
-    .innerJoin(agentEmployees, and(
-      eq(agentEmployees.id, agentChannelConnections.agent_employee_id),
-      eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_deleted, false),
-    ))
-    .where(and(eq(agentChannelConnections.org_id, orgId), eq(agentChannelConnections.agent_employee_id, employeeId)))
-    .limit(1);
-  return isPersonalProgram(connection?.metadata);
+  const [shareable] = await db.select({ shareableId: agentEmployees.id }).from(agentEmployees).where(and(
+    eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employeeId), eq(agentEmployees.is_deleted, false),
+    not(answersOnlyItsOwnerSql({
+      orgId: agentEmployees.org_id, employeeId: agentEmployees.id, runtimeKind: agentEmployees.runtime_kind,
+    })),
+  )).limit(1);
+  return !shareable;
 }
 
 /**
