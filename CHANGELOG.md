@@ -21,8 +21,10 @@ This is a core release with no Hermes compatibility claim.
 - **No database upgrade.** The schema head stays `0.3.0-preview.170.1`, so `pnpm db:upgrade` changes nothing when you come from 170.
 - **Guests see less.** A guest now reads company Knowledge only when it came out of one of their own rooms. Tell your guests before you upgrade if they rely on other pages.
 - **Guests and projects.** A guest can no longer change a project's name, description, icon or colour. They can add tasks only in a project linked to one of their rooms, or one they lead.
+- **Guests' AI connections.** If you become a member after being a guest, check the AI apps you connected as a guest. Reconnect those with permission to approve proposals or change the workspace. Deft never offers guests approval access.
+- **Personal agents.** If an agent runs on your own Claude Code or Codex, only you can set up its triggers, webhooks and scheduled work. If someone else set them up or Deft has no record of who did, they stop until you set them up again. Only you can start a connection test or certification.
 - **Agents of people who left.** From this release, removing a person from the workspace pauses the agents they own and ends those agents' keys. An owner or admin can then take the agent over or remove it. Agents whose owner left earlier keep running: their agent page names them and offers **Take over** and **Pause**. Check it after the upgrade.
-- **Agent names.** Deft now rejects blank names, reserved names such as Defty, and names already in use, including a workspace member's first or full name. Existing agents keep their names and never get mentions meant for someone else. If an old name breaks these rules, an owner or admin must rename the agent before choosing **Take over**.
+- **Agent names.** Deft rejects blank, reserved or duplicate names, including names that resemble Defty or a teammate's first or full name despite different accents, punctuation or letters from another alphabet. Existing agents keep their names without taking anyone else's mentions, but an owner or admin must rename any that break these rules, even old copies, before choosing **Take over**.
 - **Who decides.** The person who asked an agent for something decides on what it proposes. Owners and admins decide only when that person cannot, or when nobody asked. Guests can see what an agent proposes for them, but no longer approve or reject it. Cards that owners and admins could decide for others before now wait for the person who asked.
 - **Going back to 170.** Pause agents set to Private or Team first: 170 does not know these settings and delivers messages to them from anyone who mentions them. Guests can open company Knowledge again while you are on 170.
   Agents paused because their owner left stay paused. People who picked a new accent colour see violet until they return to 171.
@@ -49,7 +51,8 @@ This is a core release with no Hermes compatibility claim.
 ### Personal AI connections
 
 - **Settings → Personal AI connections** has recipes for Claude, ChatGPT, coding apps and other MCP clients. New connections start with a short tool list that covers everyday work.
-- To approve or reject proposals in your AI app, grant `approve:actions`. Existing connections with `write:workspace` keep this permission. Deft no longer offers approval tools to guests' AI apps.
+- To approve or reject proposals in your AI app, grant `approve:actions`. For members, admins and owners, `write:workspace` also includes this permission.
+- To approve an App Run from your AI app, give it permission to run apps (`invoke:apps`) and change the workspace (`write:workspace`), just as you would to run it yourself.
 - A personal connection acts as you. It does not add an agent that others can mention.
 - `/api/mcp/v1` answers `405` with `Allow: POST` to other methods and serves protected-resource metadata for clients that sign in with OAuth.
 
@@ -58,7 +61,7 @@ This is a core release with no Hermes compatibility claim.
 - **Accent colour.** Choose from eleven colours or pick your own. Deft adjusts buttons and text so they stay readable in Light and Dark.
 - **Tomorrow 9 AM** reminders on messages use the time zone in your profile.
 - Two people editing one task description at the same time no longer lose either text.
-- If the editor can't preserve the formatting of an imported task description, Deft keeps the original and shows a read-only preview without loading images from other sites.
+- Deft keeps the formatting of task descriptions imported from GitHub, Word, Google Docs and Notion. If the editor can't preserve it, Deft shows the original in a read-only preview without loading images from other sites.
 - Forwarding a message out of a private room no longer names that room.
 - An older proposal no longer overwrites a newer edit: Deft shows what changed and asks again.
 - An agent can edit a document while people type in the same paragraph.

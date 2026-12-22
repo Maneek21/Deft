@@ -150,7 +150,7 @@ Use **Drive** to find recent documents, spreadsheets and files. Filter by type o
 
 ### Connect the AI app you already use
 
-Open **Settings → Personal AI connections** and select your client. It acts as you, within the permissions you grant. Give it `approve:actions` if you want to decide proposals from the app. Existing `write:workspace` connections can still do this. Deft offers no approval tools to guests' AI apps.
+Open **Settings → Personal AI connections** and select your client. It acts as you, within the permissions you grant. Deft offers no approval tools to guests' AI apps. Members, admins and owners can grant `approve:actions` to decide proposals from the app. `write:workspace` also includes this permission. Approving an App Run requires both `invoke:apps` and `write:workspace`.
 
 To get replies inside Deft, a workspace owner or admin can [connect an agent](docs/agent-bridge.md). New agents start **Private**. Agents running on a person's own Claude Code or Codex answer only their owner and cannot be shared.
 
