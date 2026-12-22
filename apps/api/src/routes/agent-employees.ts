@@ -1906,7 +1906,8 @@ async function installRequiredWorkspaceSkill(employeeId: string) {
   const [workspaceSkill] = await db
     .select({ id: skills.id, version: skills.version })
     .from(skills)
-    .where(and(eq(skills.slug, 'deft-workspace'), eq(skills.is_deleted, false)))
+    .where(and(eq(skills.source, 'bundled'), isNull(skills.org_id),
+      eq(skills.slug, 'deft-workspace'), eq(skills.is_deleted, false)))
     .limit(1);
   if (!workspaceSkill) {
     console.warn('[agent-employees] bundled deft-workspace skill is not seeded');
@@ -2791,11 +2792,12 @@ agentEmployeeRoutes.post('/:id/reassign-trigger', async (c) => {
       return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
     }
 
-    // 3. Load the skill being installed.
+    // Only install skills whose instructions this workspace can manage, or a global bundle.
     const [skill] = await db
       .select()
       .from(skills)
-      .where(eq(skills.id, skill_id))
+      .where(and(eq(skills.id, skill_id), eq(skills.is_deleted, false),
+        or(eq(skills.org_id, user.org_id), and(isNull(skills.org_id), inArray(skills.source, ['bundled', 'marketplace'])))))
       .limit(1);
     if (!skill) {
       return c.json({ error: 'Skill not found', code: 'NOT_FOUND' }, 404);
