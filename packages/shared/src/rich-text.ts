@@ -352,6 +352,13 @@ const DESCRIPTION_TAG = /<!--|<(\/?)([a-z][\w:.-]*)(?=[\s/>])((?:[^<>"']|"[^"]*"
 const ATTRIBUTE = /\s([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+)))?/g;
 const EMPHASIS = new Set(['b', 'strong', 'i', 'em', 's']);
 const INLINE_FORMATTING = new Set([...EMPHASIS, 'a', 'span', 'code']);
+// Metadata and elements the task reader removes with their contents can
+// accompany an import, but on their own they would leave a blank description.
+const NON_CONTENT_ROOTS = new Set([
+  ...OMIT_CONTENT_TAGS, 'head', 'title', 'audio', 'video', 'iframe', 'math', 'svg',
+  'noembed', 'noframes', 'plaintext', 'selectedcontent', 'xmp',
+  'area', 'base', 'br', 'col', 'embed', 'link', 'meta', 'param', 'source', 'track', 'wbr',
+]);
 
 type DescriptionTag = { name: string; start: number; end: number; closing: boolean; single: boolean; paired: boolean };
 
@@ -377,6 +384,7 @@ function descriptionTags(value: string): DescriptionTag[] | null {
   const opened: DescriptionTag[] = [];
   const counts = new Map<string, number>();
   const pattern = new RegExp(DESCRIPTION_TAG);
+  let hasContentRoot = false;
   for (let match; (match = pattern.exec(value));) {
     const start = match.index;
     if (match[0] === '<!--') {
@@ -403,6 +411,10 @@ function descriptionTags(value: string): DescriptionTag[] | null {
     if (plain && !closing && !attrs && /\w/.test(value[start - 1] ?? '')
       && (single || OPTIONAL_END_TAGS.has(name)) && !['br', 'wbr', 'hr'].includes(name)) continue;
     const tag = { name, start, end: pattern.lastIndex, closing, single, paired: single };
+    // Only a top-level HTML element identifies an import. A component such as
+    // <Button> or an XML wrapper can itself contain familiar HTML tags.
+    if (!opened.length && !closing && HTML_ELEMENTS.has(name) && !NON_CONTENT_ROOTS.has(name)
+      && !/^[A-Z][a-z]/.test(match[2]!)) hasContentRoot = true;
     if (closing) {
       if (!counts.get(name)) continue;
       // Unmatched openings are text. Each is visited at most once.
@@ -426,7 +438,7 @@ function descriptionTags(value: string): DescriptionTag[] | null {
     tags.push(tag);
   }
   const first = tags[0], last = tags[tags.length - 1];
-  if (!first?.paired || first.start !== 0 || !last?.paired || last.end !== value.length) return null;
+  if (!hasContentRoot || !first?.paired || first.start !== 0 || !last?.paired || last.end !== value.length) return null;
   // A stand-alone formatting example or a line break is still plain text.
   // Clipboard wrappers can carry metadata or contain a complete block.
   if (first.name === 'br') return null;
