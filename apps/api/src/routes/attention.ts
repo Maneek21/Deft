@@ -177,6 +177,10 @@ attentionRoutes.get('/', async (c) => {
 
   await ensureAttentionBackfillForUser({ orgId: user.org_id, userId: user.id, role: user.role });
 
+  // The badge wants the two numbers alone (use-inbox-count.ts): the same back-fill and the same count, without the
+  // page and its approvals. It stays on this path because the back-fill writes, which a paused start refuses here.
+  if (c.req.query('count_only') === '1') return c.json({ counts: await readOpenCounts(user.org_id, user.id) });
+
   // The page and the counts below each read their items' source types on
   // their own snapshot, so their visibility condition plans only those
   // types' rules (lib/attention.ts, readAttentionWithSourceTypes).

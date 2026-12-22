@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 
-const COUNT_KEY = '/api/attention?lane=needs_you&limit=1';
+const COUNT_KEY = '/api/attention?lane=needs_you&limit=1&count_only=1';
 const PENDING_KEY = '/api/agent/actions/pending';
 /** What both hooks asked every, before this change. */
 const BEFORE_MS = 15_000;
