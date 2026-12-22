@@ -43,7 +43,7 @@ before(async () => {
 after(() => ws.drop());
 
 test('the access policy gives one answer in SQL and in TypeScript', async () => {
-  const { id } = await ws.agent('Robin', maya);
+  const { id } = await ws.agent('Robin Policy', maya);
   const design = await ws.team([sam]);
   const archived = await ws.team([sam]);
   await db.execute(sql`UPDATE teams SET is_archived = true WHERE id = ${archived}`);
@@ -175,7 +175,7 @@ test('each kind of request stops when the person who asked loses access to the a
 });
 
 test('work the system starts has no asker to check, and a deleted source is not a loss of access', async () => {
-  const robin = await ws.agent('Robin', maya, { preset: 'private' });
+  const robin = await ws.agent('Robin System', maya, { preset: 'private' });
   const room = await ws.room('private', [maya, robin.userId]);
   for (const kind of ['heartbeat.tick', 'webhook.received', 'certification.restart_proof']) {
     assert.equal(await mayAsk(await queue(robin.id, kind, { kind: 'certification', id: randomUUID() }, null)), true, kind);
@@ -191,7 +191,7 @@ test('work the system starts has no asker to check, and a deleted source is not 
 });
 
 test('an approval result follows back to the person who asked, not to the one who approved', async () => {
-  const robin = await ws.agent('Robin', maya, { preset: 'private', allowed_user_ids: [sam] });
+  const robin = await ws.agent('Robin Approval', maya, { preset: 'private', allowed_user_ids: [sam] });
   const room = await ws.room('private', [maya, sam, robin.userId]);
   const messageId = await ws.say(room, sam);
   const asked = await queue(robin.id, 'message.created', { kind: 'message', id: messageId, spaceId: room }, sam, `message:${messageId}:employee:${robin.id}`);

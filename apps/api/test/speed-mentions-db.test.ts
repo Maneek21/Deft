@@ -161,7 +161,9 @@ before(async () => {
   ids.defty = await fx.addPerson({ kind: 'agent', agentEmployeeId: deftyEmployee });
   ids.agentNoEmployee = await fx.addPerson({ kind: 'agent' });
   ids.deactivated = await fx.addPerson({ active: false });
-  await q(`UPDATE agent_employees SET project_ids = ARRAY[$2]::text[], space_ids = ARRAY[$3]::text[] WHERE id = $1`,
+  // Keep the account and employee names different so we can tell which one a mention uses.
+  await q(`UPDATE users SET name = 'System account' WHERE id = $1`, [ids.defty]);
+  await q(`UPDATE agent_employees SET name = 'Project helper', project_ids = ARRAY[$2]::text[], space_ids = ARRAY[$3]::text[] WHERE id = $1`,
     [restrictedEmployee, P.projA, fx.spaces.team]);
   await q(`UPDATE agent_employees SET is_active = false WHERE id = $1`, [inactiveEmployee]);
   await q(`UPDATE agent_employees SET is_deleted = true WHERE id = $1`, [deletedEmployee]);
@@ -337,7 +339,7 @@ test('the fixture reaches every rule it is meant to (checked on the new answers)
   };
   const member = await states('member');
   const agents = await resolveNativeMentions(viewers.member!, [refs.agentUser!, refs.agentRestricted!, refs.defty!]);
-  assert.deepEqual(agents.map(row => row.label), ['Agent', 'Agent', 'extra agent member'],
+  assert.deepEqual(agents.map(row => row.label), ['Agent', 'Project helper', 'System account'],
     'live employees use their own names and a deleted system employee retains the account name');
   for (const name of ['member2', 'agentUser', 'defty', 'taskA', 'taskB', 'docWorkspace', 'docBlank', 'wikiOrg', 'wikiTeam', 'wikiMine']) {
     assert.equal(member(name), 'available', `member sees ${name}`);

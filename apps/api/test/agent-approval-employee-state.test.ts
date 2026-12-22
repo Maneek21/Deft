@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { after, before, test } from 'node:test';
+import { after, afterEach, beforeEach, test } from 'node:test';
 import { eq, sql, type SQL } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { agentActions } from '@deft/db/schema';
@@ -29,7 +29,7 @@ app.use('*', async (c, next) => {
 });
 app.route('/api/agent', agentRoutes);
 
-before(async () => {
+beforeEach(async () => {
   if (options.skip) return;
   process.env.DEFT_EXTERNAL_DECISION_CARDS = 'true';
   ws = await createAgentAccessWorkspace('Review');
@@ -39,7 +39,7 @@ before(async () => {
   project = String((await ws.run(sql`SELECT id FROM projects WHERE org_id = ${ws.orgId}`)).rows[0]!.id);
 });
 
-after(async () => {
+afterEach(async () => {
   if (cardsEnabled === undefined) delete process.env.DEFT_EXTERNAL_DECISION_CARDS;
   else process.env.DEFT_EXTERNAL_DECISION_CARDS = cardsEnabled;
   if (ws) {
@@ -52,8 +52,8 @@ after(async () => {
     await ws.run(sql`DELETE FROM oauth_audit_events WHERE org_id = ${ws.orgId}`);
     await ws.drop();
   }
-  await closeDb();
 });
+after(() => closeDb());
 
 const robin = () => ws.agent('Robin', owner, { preset: 'workspace', allowed_user_ids: [], allowed_team_ids: [] });
 async function change(agent: Employee, fields: SQL) {

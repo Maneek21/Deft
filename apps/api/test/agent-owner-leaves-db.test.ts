@@ -188,7 +188,7 @@ test('removing a person pauses the agents they own and ends every key, for good,
 
 test('deactivating a person who had not signed in yet does the same; losing the admin role does not', async () => {
   const lena = await ws.person('Lena', 'admin');
-  const robin = await ws.agent('Robin', lena);
+  const robin = await ws.agent('Robin admin', lena);
   const key = await mcpKey(lena, robin);
   const inviteId = randomUUID();
   await db.execute(sql`INSERT INTO invites (id, org_id, email, token, invited_by) VALUES (${inviteId}, ${ws.orgId}, ${`${lena}@test.invalid`}, ${inviteId}, ${owner})`);
@@ -203,7 +203,7 @@ test('deactivating a person who had not signed in yet does the same; losing the 
 test('a key made at the very moment its maker is removed does not outlive them', async () => {
   for (let round = 0; round < 6; round += 1) {
     const lena = await ws.person('Lena', 'admin');
-    const agent = await ws.agent('Robin', round % 2 === 0 ? lena : maya);
+    const agent = await ws.agent(`Robin key ${round}`, round % 2 === 0 ? lena : maya);
     const path = `/api/agent-employees/${agent.id}/regenerate-channel-token`;
     const [made, removed] = await Promise.all([as(lena, 'POST', path, {}), as(owner, 'DELETE', `/api/members/${lena}`, {})]);
     assert.equal(removed.status, 200, JSON.stringify(removed.body));
@@ -217,7 +217,7 @@ test('removing an owner or making them a guest refreshes a waiting question afte
   const { refreshDeliveryLine } = await import('../src/lib/agent-delivery-line.js');
   for (const role of ['removed', 'guest']) {
     const departing = await ws.person('Leaver');
-    const agent = await ws.agent('Jay', departing, { preset: 'workspace' });
+    const agent = await ws.agent(`Jay ${role}`, departing, { preset: 'workspace' });
     const room = await ws.room('private', [agent.userId, maya]);
     const question = await ws.say(room, maya);
     const event = randomUUID();
@@ -237,7 +237,7 @@ test('removing an owner or making them a guest refreshes a waiting question afte
 for (const held of ['account', 'employee'] as const) {
   test(`removal waits for the agent ${held} before locking a claimed request or its proposal`, async () => {
     const departing = await ws.person('Leaver');
-    const agent = await ws.agent('Jay', departing, { preset: 'workspace' });
+    const agent = await ws.agent(`Jay ${held}`, departing, { preset: 'workspace' });
     const room = await ws.room('private', [agent.userId, departing]);
     const message = await ws.say(room, departing);
     const request = randomUUID(), proposal = randomUUID();
@@ -268,7 +268,7 @@ for (const held of ['account', 'employee'] as const) {
 
 test('an agent whose owner left before this release keeps running, and says so', async () => {
   const lena = await ws.person('Lena', 'admin');
-  const robin = await ws.agent('Robin', lena, { preset: 'workspace' });
+  const robin = await ws.agent('Robin legacy', lena, { preset: 'workspace' });
   const key = await mcpKey(lena, robin);
   const flags = async () => {
     const list = await ok(as(maya, 'GET', '/api/agent-employees')) as unknown as Array<{ id: string; owner_left: boolean }>;
@@ -427,7 +427,7 @@ test('making a person a guest pauses their agents and allows takeover', async ()
 
 test('a webhook ends with its maker even if somebody else owns the agent', async () => {
   const maker = await ws.person('Maker', 'admin');
-  const agent = await ws.agent('Reed', maya);
+  const agent = await ws.agent('Reed active', maya);
   const hook = async (person: string) => (await ok(as(person, 'POST', '/api/agent-webhooks', { agent_employee_id: agent.id }))).webhook.id;
   const ends = await hook(maker), stays = await hook(maya);
   await ok(as(owner, 'DELETE', `/api/members/${maker}`, {}));
@@ -438,7 +438,7 @@ test('a webhook ends with its maker even if somebody else owns the agent', async
 
 test('an owner-only agent pauses with its creator and only the workspace owner may take it over or save a template', async () => {
   const departing = await ws.person('Leaver');
-  const agent = await ws.agent('Finch', departing);
+  const agent = await ws.agent('Finch template', departing);
   const path = `/api/agent-employees/${agent.id}`;
   await db.execute(sql`UPDATE org_members SET role = 'admin' WHERE org_id = ${ws.orgId} AND user_id = ${agent.userId}`);
   const preview = await ok(as(maya, 'GET', `/api/members/${departing}/offboarding-preview`));
@@ -453,7 +453,7 @@ test('an owner-only agent pauses with its creator and only the workspace owner m
 
 test('management checks the live role, with the creator exception limited to settings and templates', async () => {
   const creator = await ws.person('Creator');
-  const agent = await ws.agent('Blue', creator);
+  const agent = await ws.agent('Blue creator', creator);
   const actor = { userId: creator, orgId: ws.orgId };
   const managed = await manageAgent(actor, agent.id, async () => 'should not run');
   assert.equal(managed.ok, false);
@@ -605,7 +605,7 @@ test('taking over one older clone leaves the other its rooms, tasks, files and p
 for (const preset of ['private', 'team'] as const) {
   test(`a former owner needs ordinary ${preset} access, including in the channel and People`, async () => {
     const person = await ws.person('Former');
-    const agent = await ws.agent('Piper', person, { preset });
+    const agent = await ws.agent(`Piper ${preset}`, person, { preset });
     const path = `/api/agent-employees/${agent.id}`;
     await ws.room('private', [person, agent.userId, maya]);
     assert.equal((await ok(as(person, 'GET', path))).system_prompt, 'test');
@@ -736,7 +736,7 @@ test('program status and usage on the list and Developer require current ownersh
 });
 
 test('a direct message grants unrestricted lookups only to a current owner', async () => {
-  const person = await ws.person('Robin'), agent = await ws.agent('Wren', person, { preset: 'workspace' });
+  const person = await ws.person('Rosa'), agent = await ws.agent('Wren lookup', person, { preset: 'workspace' });
   const room = await ws.room('dm', [person, agent.userId]), message = await ws.say(room, person), event = randomUUID();
   await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id,
     actor_user_id, idempotency_key, status, claim_token, claim_owner, claimed_at, lease_expires_at)
@@ -843,7 +843,7 @@ test('removal holds the employee while waiting for an unclaimed request, in the 
 
 test('a pick-up and acknowledgement can finish while removal waits on the account', async () => {
   const person = await ws.person('Leaving');
-  const agent = await ws.agent('Jay', person, { preset: 'workspace' });
+  const agent = await ws.agent('Jay pickup', person, { preset: 'workspace' });
   const key = await channelKey(maya, agent);
   const headers = { authorization: `Bearer ${key.raw}`, 'content-type': 'application/json' };
   const id = randomUUID(), room = await ws.room('private', [owner, agent.userId]);
@@ -869,7 +869,7 @@ test('a pick-up and acknowledgement can finish while removal waits on the accoun
 
 test('a running agent without an owner can lose access and pause, but cannot gain access or wake', async () => {
   const person = await ws.person('Leaving');
-  const agent = await ws.agent('Jay', person, { preset: 'private' });
+  const agent = await ws.agent('Jay private', person, { preset: 'private' });
   const path = `/api/agent-employees/${agent.id}`;
   await mcpKey(maya, agent);
   await ok(as(maya, 'PATCH', `${path}/document-access`, { read: true, write: true }));
@@ -901,7 +901,7 @@ test('a running agent without an owner can lose access and pause, but cannot gai
 });
 
 test('a deleted agent no longer blocks editing a skill installed on a live agent', async () => {
-  const person = await ws.person('Former'), old = await ws.agent('Heron', person), live = await ws.agent('Wren', owner);
+  const person = await ws.person('Former'), old = await ws.agent('Heron', person), live = await ws.agent('Wren skills', owner);
   const skill = randomUUID();
   await db.execute(sql`INSERT INTO skills (id, org_id, name, slug, source, agent_config)
     VALUES (${skill}, ${ws.orgId}, 'Shared guide', ${skill}, 'org', '{}')`);
@@ -1084,7 +1084,7 @@ test('an unjoined public room cannot carry a stronger document or folder grant',
 });
 
 for (const role of ['view', 'edit', 'full']) test(`a personal drive with ${role} access freezes unless the new owner has full access`, async () => {
-  const person = await ws.person('Former'), agent = await ws.agent('Personal', person);
+  const person = await ws.person('Former'), agent = await ws.agent(`Personal ${role}`, person);
   const drive = await ensurePersonalDrive(ws.orgId, agent.userId);
   await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
     VALUES (${randomUUID()}, ${ws.orgId}, ${drive.id}, 'user', ${maya}, ${role})`);

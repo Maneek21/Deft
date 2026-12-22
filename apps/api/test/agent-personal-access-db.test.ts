@@ -6,7 +6,7 @@ import { dispatchAgentEmployeeTask } from '../src/lib/dispatch-agent-task.js';
 import { canUserReconcileWorkRecord, takeoverWorkRecord, upsertWorkRecord } from '../src/lib/agent-work-records.js';
 import { resolveAgentEmployeeMessageTargets } from '../src/lib/dispatch-agent-message.js';
 import { dispatchMentionedAgentsOnDocumentComment } from '../src/lib/agent-document-comment-dispatch.js';
-import { after, before, test } from 'node:test';
+import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
@@ -17,13 +17,13 @@ import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js
 
 let ws: Awaited<ReturnType<typeof createAgentAccessWorkspace>>;
 let owner: string, admin: string, member: string;
-before(async () => {
+beforeEach(async () => {
   ws = await createAgentAccessWorkspace('Personal agents');
   owner = await ws.person('Maya', 'owner');
   admin = await ws.person('Abel', 'admin');
   member = await ws.person('Jo');
 });
-after(() => ws.drop());
+afterEach(() => ws.drop());
 
 function agents(actor: string) {
   const app = new Hono();
@@ -88,6 +88,31 @@ test('other people cannot assign a task to a personal program', async () => {
   assert.deepEqual(await dispatchAgentEmployeeTask({ orgId: ws.orgId, assigneeUserId: userId, assignedBy: member, taskId }),
     { queued: false, reason: 'invoke_not_allowed' });
 });
+
+for (const kind of ['custom_mcp', 'claude_code', 'codex'] as const) {
+  test(`${kind} checks a teammate's task and document mention against the runtime before first connection`, async () => {
+    // Older rows can carry a workspace grant even for an owner's personal runtime.
+    const { id, userId } = await ws.agent(`Dispatch ${kind}`, owner, { preset: 'workspace' });
+    await ws.run(sql`UPDATE agent_employees SET runtime_kind = ${kind} WHERE org_id = ${ws.orgId} AND id = ${id}`);
+    const taskId = await ws.task(member, { assigneeId: userId });
+    const task = await dispatchAgentEmployeeTask({ orgId: ws.orgId, assigneeUserId: userId, assignedBy: member, taskId });
+    const { documentId, commentId } = await ws.commentedDocument(member, [member, userId]);
+    const comment = await dispatchMentionedAgentsOnDocumentComment({
+      orgId: ws.orgId, actorUserId: member, documentId, commentId, text: 'shorter please', mentionedUserIds: [userId],
+    });
+
+    const shared = kind === 'custom_mcp';
+    assert.deepEqual(task, shared ? { queued: true, employeeId: id } : { queued: false, reason: 'invoke_not_allowed' });
+    assert.deepEqual(comment.dispatched.map(row => row.employeeId), shared ? [id] : []);
+    assert.deepEqual(comment.skipped, shared ? [] : [{ employeeId: id, userId, reason: 'invoke_not_allowed' }]);
+    const jobs = await ws.run(sql`SELECT data->>'employeeId' AS employee FROM job_queue
+      WHERE org_id = ${ws.orgId} AND name = 'agent-employee-task' AND data->>'taskId' = ${taskId}`);
+    const events = await ws.run(sql`SELECT agent_employee_id AS employee FROM agent_channel_events
+      WHERE org_id = ${ws.orgId} AND kind = 'document.commented' AND source_id = ${commentId}`);
+    assert.deepEqual(jobs.rows, shared ? [{ employee: id }] : []);
+    assert.deepEqual(events.rows, shared ? [{ employee: id }] : []);
+  });
+}
 
 test('a personal program also restricts work held by the agent', async () => {
   const { id } = await ws.agent('Robin', owner, { preset: 'workspace' });

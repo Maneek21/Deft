@@ -51,11 +51,12 @@ async function agent(options: { protected?: boolean; createdBy?: string } = {}) 
   const { users, orgMembers, agentEmployees, spaceMembers } = api.schema;
   const userId = randomUUID();
   const id = randomUUID();
-  await api.db.insert(users).values({ id: userId, name: 'Robin', email: `${userId}@agents.test`, kind: 'agent', is_agent: true });
+  const name = `Robin ${id.slice(0, 8)}`;
+  await api.db.insert(users).values({ id: userId, name, email: `${userId}@agents.test`, kind: 'agent', is_agent: true });
   await api.db.insert(orgMembers).values({ org_id: orgId, user_id: userId, role: 'member' });
   await api.db.insert(spaceMembers).values({ space_id: roomId, user_id: userId });
   await api.db.insert(agentEmployees).values({
-    id, org_id: orgId, user_id: userId, name: 'Robin', slug: `robin-${id.slice(0, 8)}`, role: 'project_manager', system_prompt: 'Private prompt',
+    id, org_id: orgId, user_id: userId, name, slug: `robin-${id.slice(0, 8)}`, role: 'project_manager', system_prompt: 'Private prompt',
     trust_level: 'conservative', is_byoa: true, is_active: true, created_by: options.createdBy ?? people.creator.id,
     max_daily_actions: 50, heartbeat_enabled: false, unhealthy: true, unhealthy_reason: 'fixture',
   });

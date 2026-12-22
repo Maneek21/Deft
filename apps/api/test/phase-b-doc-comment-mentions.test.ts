@@ -11,6 +11,7 @@ import {
   extractDocumentCommentAnchorMetadata,
   verifyDocumentCommentReplyAnchor,
   type CandidateDocumentCommentEmployee,
+  type DispatchMentionedAgentsOnDocumentCommentDeps,
   type LiveDocumentAnchorState,
 } from '../src/lib/agent-document-comment-dispatch.js';
 import type { PublishAgentChannelEventInput } from '../src/lib/agent-channel.js';
@@ -39,6 +40,14 @@ function makeEmployee(
   };
 }
 
+function workspaceAgents(...employees: CandidateDocumentCommentEmployee[]): DispatchMentionedAgentsOnDocumentCommentDeps {
+  return {
+    loadCandidateEmployees: async () => employees,
+    canInvokeEmployee: async (orgId, employee, actorId) =>
+      orgId === 'org_1' && actorId === 'user_human_1' && employees.some(row => row.id === employee.id),
+  };
+}
+
 describe('anchored document comment agent mentions', () => {
   test('mentioning an active agent with view access dispatches the anchored comment event with can_edit: false (never auto-grants edit rights)', async () => {
     const published: PublishAgentChannelEventInput[] = [];
@@ -58,7 +67,7 @@ describe('anchored document comment agent mentions', () => {
         mentionedUserIds: ['user_agent_1'],
       },
       {
-        loadCandidateEmployees: async () => [makeEmployee()],
+        ...workspaceAgents(makeEmployee()),
         getDocumentRole: async (userId, orgId, documentId) => {
           roleChecks.push({ userId, orgId, documentId });
           return 'view';
@@ -132,11 +141,11 @@ describe('anchored document comment agent mentions', () => {
         mentionedUserIds: ['user_agent_comment', 'user_agent_edit', 'user_agent_full'],
       },
       {
-        loadCandidateEmployees: async () => [
+        ...workspaceAgents(
           makeEmployee({ id: 'emp_comment', user_id: 'user_agent_comment' }),
           makeEmployee({ id: 'emp_edit', user_id: 'user_agent_edit' }),
           makeEmployee({ id: 'emp_full', user_id: 'user_agent_full' }),
-        ],
+        ),
         getDocumentRole: async (userId) => rolesByUser[userId] ?? null,
         publishChannelEvent: async (input) => {
           published.push(input);
@@ -201,7 +210,7 @@ describe('anchored document comment agent mentions', () => {
         mentionedUserIds: ['user_agent_1'],
       },
       {
-        loadCandidateEmployees: async () => [makeEmployee()],
+        ...workspaceAgents(makeEmployee()),
         getDocumentRole: async () => null,
         publishChannelEvent: async (input) => {
           published.push(input);
