@@ -11,6 +11,7 @@ import { deliveryStillOpen } from '../employee-delivery.js';
 import { db } from '../../lib/db.js';
 import {
   agentActions,
+  agentChannelEvents,
   agentEmployees,
   projects,
   taskActivity,
@@ -245,6 +246,55 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
     step_index: 0,
     step_description: `Task queued for ${employee.name}`,
     status: 'queued',
+    total_steps: 1,
+  });
+}
+
+/**
+ * A hand-over that ran out of tries is shown where the task's progress is
+ * shown: a line in its activity, and the strip of whoever has it open. Only
+ * while the task is still this agent's and nothing of this assignment reached it.
+ */
+export async function showFailedTaskHandOver(data: AgentEmployeeTaskData): Promise<void> {
+  const { taskId, orgId, employeeId } = data;
+  const [task] = await db.select({ name: agentEmployees.name, status: tasks.status, metadata: tasks.metadata })
+    .from(tasks)
+    .innerJoin(agentEmployees, and(eq(agentEmployees.user_id, tasks.assignee_id), eq(agentEmployees.org_id, tasks.org_id)))
+    .where(and(
+      eq(tasks.id, taskId),
+      eq(tasks.org_id, orgId),
+      eq(tasks.is_deleted, false),
+      eq(agentEmployees.id, employeeId),
+      eq(agentEmployees.is_deleted, false),
+    ))
+    .limit(1);
+  if (!task || task.status === 'done' || task.status === 'cancelled') return;
+  const currentRevisionId = readTaskAssignmentRevisionId(task.metadata);
+  const assignmentRevisionId = nonEmptyId(data.assignmentRevisionId) ?? currentRevisionId;
+  if (currentRevisionId && currentRevisionId !== assignmentRevisionId) return;
+  const [arrived] = await db.select({ id: agentChannelEvents.id }).from(agentChannelEvents).where(and(
+    eq(agentChannelEvents.org_id, orgId),
+    eq(agentChannelEvents.agent_employee_id, employeeId),
+    eq(agentChannelEvents.idempotency_key, buildTaskAssignmentIdempotencyKey({ taskId, employeeId, assignmentRevisionId })),
+  )).limit(1);
+  if (arrived) return;
+  const line = `${task.name} could not be told about this task. Try again.`;
+  await db.insert(taskActivity).values({
+    org_id: orgId,
+    task_id: taskId,
+    user_id: null,
+    action: 'agent_progress',
+    field: 'progress',
+    old_value: 'failed',
+    new_value: line,
+    acting_agent_employee_id: employeeId,
+  });
+  emitTaskAgentProgress(orgId, {
+    task_id: taskId,
+    agent_employee_id: employeeId,
+    step_index: 0,
+    step_description: line,
+    status: 'failed',
     total_steps: 1,
   });
 }

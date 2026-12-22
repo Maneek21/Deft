@@ -66,8 +66,8 @@ export const AGENT_CHANNEL_DEFAULT_LEASE_MS = 120_000;
 export const AGENT_CHANNEL_MIN_LEASE_MS = 30_000;
 export const AGENT_CHANNEL_MAX_LEASE_MS = 600_000;
 
-async function loadActiveAgentChannelTask(orgId: string, taskId: string) {
-  const [task] = await db
+async function loadActiveAgentChannelTask(orgId: string, taskId: string, executor: Pick<typeof db, 'select'>) {
+  const [task] = await executor
     .select({
       project_id: tasks.project_id,
       assignee_id: tasks.assignee_id,
@@ -442,14 +442,17 @@ function agentRemovedError() {
 }
 
 export async function publishAgentChannelEvent(input: PublishAgentChannelEventInput) {
+  // Every read below goes through the caller's transaction: it already holds
+  // one pooled connection, and waiting for a second one can stall the pool.
+  const exec = input.executor ?? db;
   if (input.sourceKind === 'task') {
     const task = input.sourceId
-      ? await loadActiveAgentChannelTask(input.orgId, input.sourceId)
+      ? await loadActiveAgentChannelTask(input.orgId, input.sourceId, exec)
       : null;
     if (!task || !(await employeeCanAccessProject({
       org_id: input.orgId,
       employee_id: input.employeeId,
-    }, task.project_id))) {
+    }, task.project_id, exec))) {
       return { event: null, created: false };
     }
     if (input.kind === 'task.assigned') {
@@ -472,7 +475,6 @@ export async function publishAgentChannelEvent(input: PublishAgentChannelEventIn
     }
   }
 
-  const exec = input.executor ?? db;
   // A "Post messages only" employee gets no events (lib/agent-posting-only.ts),
   // and no request reaches an agent once the person who made it may not ask.
   const [recipient] = await exec

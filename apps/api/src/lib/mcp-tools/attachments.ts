@@ -57,10 +57,11 @@ export async function canReadMessage(messageId: string, ctx: ToolContext): Promi
     && await roomReadableByAudience(ctx.room?.audience, message.space_id));
 }
 
-export async function canReadTask(taskId: string, ctx: ToolContext): Promise<boolean> {
-  const access = await loadEmployeeProjectAccess(ctx);
+/** Pass the transaction as `executor` from inside one: a second pooled connection must not be waited for there. */
+export async function canReadTask(taskId: string, ctx: ToolContext, executor: Pick<typeof db, 'select'> = db): Promise<boolean> {
+  const access = await loadEmployeeProjectAccess(ctx, executor);
   if (!access.resolved) return false;
-  const [task] = await db.select({ project_id: tasks.project_id })
+  const [task] = await executor.select({ project_id: tasks.project_id })
     .from(tasks)
     .innerJoin(projects, and(
       eq(projects.id, tasks.project_id),

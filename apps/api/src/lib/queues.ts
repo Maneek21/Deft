@@ -415,18 +415,28 @@ export async function failJob(
       error,
     });
   }
-  if (row.status === 'failed') await noticeFailedAgentReply(row);
+  if (row.status === 'failed') await noticeFailedAgentWork(row);
   return true;
 }
 
-/** A reply job that failed for good tells its requester once (defty-wake.ts). */
-async function noticeFailedAgentReply(row: Record<string, unknown>): Promise<void> {
-  if (row.name !== 'agent-reply') return;
+/**
+ * Work that failed for good is not lost in silence: a reply job tells its
+ * requester once (defty-wake.ts), and a task that never reached its agent
+ * says so in its own activity (workers/handlers/agent-employee-task.ts).
+ */
+async function noticeFailedAgentWork(row: Record<string, unknown>): Promise<void> {
+  if (row.name !== 'agent-reply' && row.name !== 'agent-employee-task') return;
   try {
-    const { postDeftyReplyFailureNotice } = await import('./defty-wake.js');
-    await postDeftyReplyFailureNotice(typeof row.data === 'string' ? JSON.parse(row.data) : row.data);
+    const data = typeof row.data === 'string' ? JSON.parse(row.data) : row.data;
+    if (row.name === 'agent-reply') {
+      const { postDeftyReplyFailureNotice } = await import('./defty-wake.js');
+      await postDeftyReplyFailureNotice(data);
+    } else {
+      const { showFailedTaskHandOver } = await import('../workers/handlers/agent-employee-task.js');
+      await showFailedTaskHandOver(data);
+    }
   } catch (err) {
-    console.warn('[queues] agent-reply failure notice not posted');
+    console.warn(`[queues] ${row.name} failure notice not posted`);
   }
 }
 
@@ -526,7 +536,7 @@ export async function cleanupStaleJobs(): Promise<number> {
   `);
   const rows = resultRows(result);
   for (const row of rows) {
-    if (row.status === 'failed') await noticeFailedAgentReply(row);
+    if (row.status === 'failed') await noticeFailedAgentWork(row);
     if (row.name !== OBSERVE_CHAT_MESSAGE_JOB) continue;
     await markObservationFailedFromJobData({
       data: typeof row.data === 'string' ? JSON.parse(row.data) : row.data,

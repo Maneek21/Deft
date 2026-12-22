@@ -248,7 +248,7 @@ export async function recordProgress(args: ProgressArgs, ctx: ToolContext): Prom
       return { error: 'record_progress is only available for an active task assignment' } as const;
     }
     // The server can also infer an assignment without a task argument.
-    if (ctx.room && !(await canReadTask(event.source_id, ctx))) return { error: 'Task not found' } as const;
+    if (ctx.room && !(await canReadTask(event.source_id, ctx, tx))) return { error: 'Task not found' } as const;
     if (['completed', 'failed', 'cancelled'].includes(event.status)) {
       return { error: 'record_progress cannot append to a terminal assignment' } as const;
     }
