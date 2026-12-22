@@ -90,6 +90,8 @@ type BulkInvitePanelProps = {
   onSendingChange?: (sending: boolean) => void;
   /** What the answers said about the emails of these pending invites. */
   onEmailed?: (answers: Array<{ id: string; emailed?: boolean }>) => void;
+  /** What the page knows of the emails since, by pending invite. */
+  emailStates?: Partial<Record<string, 'queued' | 'sent' | 'not_sent'>>;
   onClose: () => void;
 };
 
@@ -100,6 +102,7 @@ export function BulkInvitePanel({
   onRefreshDirectory,
   onSendingChange,
   onEmailed,
+  emailStates,
   onClose,
 }: BulkInvitePanelProps) {
   const [step, setStep] = useState<'input' | 'confirm' | 'results'>('input');
@@ -305,6 +308,8 @@ export function BulkInvitePanel({
     setStep('input');
   };
 
+  // An email that was taken can still be refused later.
+  const emailed = (row: BulkInviteRowResult) => row.emailed && emailStates?.[row.pendingInviteId ?? ''] !== 'not_sent';
   const invitedCount = results.filter((r) => r.status === 'invited' || r.status === 'created_link_recoverable').length;
   const failedCount = results.length - invitedCount;
 
@@ -588,7 +593,7 @@ export function BulkInvitePanel({
                 : `Done: ${invitedCount} invited, ${failedCount} skipped or refused.`}
             </p>
             <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
-              {results.some((row) => row.emailed) ? 'Send the link yourself where no email is on its way' : 'Copy or email each link individually'}
+              {results.some(emailed) ? 'Send the link yourself where no email is on its way' : 'Copy or email each link individually'}
             </span>
           </div>
 
@@ -631,7 +636,7 @@ export function BulkInvitePanel({
 
                   {row.status === 'invited' && row.emailed !== undefined && (
                     <p className="mt-1 text-[11px]" style={{ color: 'var(--muted)' }}>
-                      {row.emailed ? 'Email on its way' : 'Copy the link'}
+                      {emailed(row) ? 'Email on its way' : 'Copy the link'}
                     </p>
                   )}
 

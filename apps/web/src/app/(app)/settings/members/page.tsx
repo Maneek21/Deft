@@ -132,6 +132,8 @@ type ShareLink = {
   context: string;
   /** What became of the email, on a hosted workspace. */
   note?: string;
+  /** The pending invite it opens: the email may be refused while the link is on screen. */
+  inviteId?: string;
 };
 
 type OffboardingPreview = {
@@ -347,7 +349,7 @@ type InviteEmailState = 'queued' | 'sent' | 'not_sent';
 const INVITE_EMAIL_TEXT: Record<InviteEmailState, string> = {
   queued: 'Email on its way',
   sent: 'Emailed',
-  not_sent: "Not emailed. If they don't have the link, reissue it to get a new one.",
+  not_sent: "May not have been emailed. If they don't have the link, reissue it to get a new one.",
 };
 const EMAIL_STATES_AGAIN_MS = 2 * 60 * 1000;
 
@@ -714,7 +716,10 @@ export default function MembersPage() {
       const listed = await fetchDirectory();
       // The list is newest first.
       const made = listed.find((invite) => invite.status === 'pending' && invite.email.toLowerCase() === inviteEmail.toLowerCase());
-      if (made && emailed !== undefined) noteEmailed([{ id: made.id, emailed }]);
+      if (made && emailed !== undefined) {
+        noteEmailed([{ id: made.id, emailed }]);
+        setShareLink((link) => (link && link.url === data.invite_url ? { ...link, inviteId: made.id } : link));
+      }
     } catch (err: any) {
       showInviteError(err.message);
     } finally {
@@ -846,6 +851,7 @@ export default function MembersPage() {
         expiresAt: answer.data.expires_at,
         context: `Fresh invite link for ${invite.email}`,
         note: inviteEmailNote(invite.email, emailed),
+        inviteId: invite.id,
       });
       await fetchDirectory().catch(() => {});
     } else {
@@ -958,6 +964,7 @@ export default function MembersPage() {
             onRefreshDirectory={fetchDirectory}
             onSendingChange={setBulkInviteBusy}
             onEmailed={noteEmailed}
+            emailStates={emailStates}
             onClose={() => { if (!bulkInviteBusy) setShowBulkInvite(false); }}
           />
         )}
@@ -1014,7 +1021,7 @@ export default function MembersPage() {
               <div>
                 <p className="text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>{shareLink.context}</p>
                 {shareLink.expiresAt && <p className="mt-0.5 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>{formatExpiry(shareLink.expiresAt)}</p>}
-                {shareLink.note && <p className="mt-1 text-[12px] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>{shareLink.note}</p>}
+                {shareLink.note && <p className="mt-1 text-[12px] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>{shareLink.inviteId && emailStates[shareLink.inviteId] === 'not_sent' ? inviteEmailNote('', false) : shareLink.note}</p>}
               </div>
               <button className="deft-icon-button" onClick={() => setShareLink(null)} aria-label="Dismiss">
                 <X size={14} />
