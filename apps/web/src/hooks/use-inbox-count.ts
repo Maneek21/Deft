@@ -23,7 +23,8 @@ import useSWR, { mutate as globalMutate } from 'swr';
 import { api } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
 
-export const INBOX_COUNT_KEY = '/api/attention?lane=needs_you&limit=1';
+/** `count_only` leaves the list out; a server that does not know it answers with one row and the same counts. */
+export const INBOX_COUNT_KEY = '/api/attention?lane=needs_you&limit=1&count_only=1';
 
 export type InboxCounts = { unseen: number; open: number | null };
 
@@ -71,9 +72,25 @@ export function publishInboxCount(
 /** Attention events that come together (seen, then resolved) make one re-read of the count. */
 const EVENT_DELAY_MS = 400;
 let pending: ReturnType<typeof setTimeout> | null = null;
+/** Whether the count is still to be read for the last join: an event's read since then answers it too. */
+let countDue = false;
 function refreshSoon() {
   if (pending) return;
-  pending = setTimeout(() => { pending = null; void globalMutate(INBOX_COUNT_KEY); }, EVENT_DELAY_MS);
+  pending = setTimeout(() => { pending = null; countDue = false; void globalMutate(INBOX_COUNT_KEY); }, EVENT_DELAY_MS);
+}
+
+/**
+ * Whether a server event can change the Needs-you count. An ordinary room message reaches every member of the room as a
+ * notice and then as a new item in Updates, and neither can (apps/api/src/lib/attention.ts, notificationToAttentionDraft).
+ * Only those two are left out: anything else, or with a part missing, may change it.
+ */
+export function canChangeNeedsYou(event: string, payload?: unknown): boolean {
+  const sent = payload as { type?: unknown; lane?: unknown; metadata?: Record<string, unknown> | null } | null | undefined;
+  if (event === 'attention:new') return sent?.lane !== 'updates';
+  if (event !== 'notification:new' || sent?.type !== 'message') return true;
+  return sent.metadata?.is_direct_message !== false
+    || (sent.metadata?.action_required !== undefined && sent.metadata?.action_required !== false)
+    || Boolean(sent.metadata?.native_mention_delivery_id);
 }
 
 /** Whether events reach this tab now; use-pending-approvals.ts reads the same key. */
@@ -85,13 +102,28 @@ const DOWN_FALLBACK_MS = 15_000;
 
 const setLive = (live: boolean) => { void globalMutate(SOCKET_LIVE_KEY, live, { revalidate: false }); };
 
-let pendingQueue: ReturnType<typeof setTimeout> | null = null;
+/** After a restart every tab rejoins at about the same time: the badge's and the approvals' reads are spread over this long. */
+const REJOIN_SPREAD_MS = 3_000;
+let joinRead: ReturnType<typeof setTimeout> | null = null;
 /** The server has joined this connection's rooms: read both once for what was sent before that. */
-function joined() {
+function joined(socket: Socket, again: boolean) {
   setLive(true);
-  refreshSoon();
-  if (pendingQueue) return;
-  pendingQueue = setTimeout(() => { pendingQueue = null; void globalMutate(PENDING_KEY); }, EVENT_DELAY_MS);
+  countDue = true;
+  if (joinRead) clearTimeout(joinRead);
+  joinRead = setTimeout(() => {
+    joinRead = null;
+    // Signed out, or in another workspace, since then: that connection's reads are no longer wanted.
+    if (socket !== current) return;
+    if (countDue && !pending) void globalMutate(INBOX_COUNT_KEY);
+    void globalMutate(PENDING_KEY);
+  }, EVENT_DELAY_MS + (again ? Math.random() * REJOIN_SPREAD_MS : 0));
+}
+
+/** The connection is gone, signing out included: the next join reads both. */
+function dropped() {
+  setLive(false);
+  if (joinRead) clearTimeout(joinRead);
+  joinRead = null;
 }
 
 /** Each socket's listeners, registered once however many consumers are mounted. */
@@ -103,15 +135,18 @@ let current: Socket | null = null;
 function watch(socket: Socket): () => void {
   let entry = watched.get(socket);
   if (!entry) {
-    const onJoined = () => { if (socket === current) joined(); };
-    const onDropped = () => { if (socket === current) setLive(false); };
-    const listeners: Array<[string, () => void]> = [
+    let again = false;
+    const onJoined = () => { if (socket === current) joined(socket, again); };
+    const onDropped = () => { again = true; if (socket === current) dropped(); };
+    const readFor = (event: string) => (payload?: unknown) => { if (canChangeNeedsYou(event, payload)) refreshSoon(); };
+    const listeners: Array<[string, (payload?: unknown) => void]> = [
       ['presence:init', onJoined],
       ['disconnect', onDropped],
-      ['attention:new', refreshSoon],
+      ['attention:new', readFor('attention:new')],
+      // An item can move between the lanes, so every change is read.
       ['attention:updated', refreshSoon],
       // Some notices are sent with no Needs-you event; the count read raises their item.
-      ['notification:new', refreshSoon],
+      ['notification:new', readFor('notification:new')],
     ];
     for (const [event, listener] of listeners) socket.on(event, listener);
     entry = { consumers: 0, stop: () => { for (const [event, listener] of listeners) socket.off(event, listener); } };
@@ -130,7 +165,7 @@ function watch(socket: Socket): () => void {
     held.stop();
     watched.delete(socket);
     // With no one listening, nothing would notice the connection dropping.
-    if (current === socket) { current = null; setLive(false); }
+    if (current === socket) { current = null; dropped(); }
   };
 }
 

@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 
-const COUNT_KEY = '/api/attention?lane=needs_you&limit=1';
+const COUNT_KEY = '/api/attention?lane=needs_you&limit=1&count_only=1';
 const PENDING_KEY = '/api/agent/actions/pending';
 /** What both hooks asked every, before this change. */
 const BEFORE_MS = 15_000;
@@ -15,12 +15,14 @@ type Options = { refreshInterval: number | ((latest: unknown) => number); revali
 type Listener = (payload?: unknown) => void;
 
 /** One tab: both hooks over one SWR store, one socket and one clock. */
-function tab({ connected = false, token = 'token' as string | null } = {}) {
+function tab({ connected = false, token = 'token' as string | null, random = (() => 0.5) as () => number } = {}) {
   const store = new Map<string, unknown>();
   const options = new Map<string, Options>();
   const reads: string[] = [];
   const effects: Array<() => void | (() => void)> = [];
-  let timers: Array<() => void> = [];
+  type Timer = { run: () => void; ms: number; due: number };
+  let timers: Timer[] = [];
+  let now = 0;
   const makeSocket = (isConnected: boolean) => {
     const listeners = new Map<string, Listener[]>();
     return {
@@ -37,10 +39,10 @@ function tab({ connected = false, token = 'token' as string | null } = {}) {
   const socket = makeSocket(connected);
   /** The socket a consumer is given now; `replaceSocket` changes it, as signing in again does. */
   let given = socket;
-  const deliverTo = (target: typeof socket, event: string) => {
+  const deliverTo = (target: typeof socket, event: string, payload?: unknown) => {
     if (event === 'disconnect') target.connected = false;
     if (event === 'connect') target.connected = true;
-    for (const listener of [...(target.listeners.get(event) ?? [])]) listener();
+    for (const listener of [...(target.listeners.get(event) ?? [])]) listener(payload);
   };
   const modules: Record<string, unknown> = {
     react: { useEffect: (effect: () => void | (() => void)) => { effects.push(effect); } },
@@ -67,7 +69,9 @@ function tab({ connected = false, token = 'token' as string | null } = {}) {
       exports,
       require: (id: string) => { assert.ok(id in modules, `the test knows the import ${id} of ${file}`); return modules[id]; },
       localStorage: { getItem: () => token },
-      setTimeout: (run: () => void) => { timers.push(run); return timers.length; },
+      setTimeout: (run: () => void, ms = 0) => { const timer = { run, ms, due: now + ms }; timers.push(timer); return timer; },
+      clearTimeout: (timer: Timer) => { timers = timers.filter((one) => one !== timer); },
+      Math: { random },
     });
     return exports;
   };
@@ -100,10 +104,23 @@ function tab({ connected = false, token = 'token' as string | null } = {}) {
     },
     refusedPending() { pending.usePendingApprovals(); return every(PENDING_KEY, null); },
     pendingInterval() { pending.usePendingApprovals(); return options.get(PENDING_KEY)!.refreshInterval; },
-    deliver(event: string) { deliverTo(given, event); },
+    deliver(event: string, payload?: unknown) { deliverTo(given, event, payload); },
+    canChangeNeedsYou: count.canChangeNeedsYou as (event: string, payload?: unknown) => boolean,
     listening: (event: string, target: typeof socket = given) => target.listeners.get(event)?.length ?? 0,
-    /** Runs every timer that is waiting. */
-    tick() { const due = timers; timers = []; due.forEach((run) => run()); },
+    /** Lets `ms` pass, or as long as the timers waiting now need: those run by time, whatever order they were set in. */
+    tick(ms = Infinity) {
+      const end = now + ms;
+      for (const timer of [...timers].sort((a, b) => a.due - b.due)) {
+        // One that ran before it may have cleared it.
+        if (timer.due > end || !timers.includes(timer)) continue;
+        timers = timers.filter((one) => one !== timer);
+        now = timer.due;
+        timer.run();
+      }
+      if (ms !== Infinity) now = end;
+    },
+    /** How long each waiting timer was set for. */
+    waits: () => timers.map(({ ms }) => ms),
   };
 }
 
@@ -267,4 +284,160 @@ test('with the new socket’s consumers gone, a replaced socket still says nothi
   assert.deepEqual(t.intervals(), { count: 15_000, pending: 15_000 });
   t.deliverTo(old, 'presence:init');
   assert.deepEqual(t.intervals(), { count: 15_000, pending: 15_000 });
+});
+
+// ───── Which events can change the Needs-you count ─────
+
+/** What the server sends for a room message: the notice, then its item in Updates (lib/attention.ts). */
+const roomNotice = (metadata: Record<string, unknown> = {}) => ({ type: 'message', metadata: { message_id: 'm1', space_id: 'room', is_direct_message: false, ...metadata } });
+const EVERY_KIND: Array<[string, string, unknown, boolean]> = [
+  ['an ordinary room message', 'notification:new', roomNotice(), false],
+  ['its item in Updates', 'attention:new', { lane: 'updates', source_type: 'message' }, false],
+  ['a direct message', 'notification:new', roomNotice({ is_direct_message: true }), true],
+  ['a message notice that does not say whether it is direct', 'notification:new', { type: 'message', metadata: { message_id: 'm1' } }, true],
+  ['a message notice whose answer is not a plain no', 'notification:new', roomNotice({ is_direct_message: 'false' }), true],
+  ['a message notice with no metadata', 'notification:new', { type: 'message' }, true],
+  ['a message notice with null metadata', 'notification:new', { type: 'message', metadata: null }, true],
+  ['a room message that asks for something', 'notification:new', roomNotice({ action_required: true }), true],
+  ['a room message that says it asks for nothing', 'notification:new', roomNotice({ action_required: false }), false],
+  ['a room message whose asking is not a plain yes or no', 'notification:new', roomNotice({ action_required: 'true' }), true],
+  ['a room message whose asking is null', 'notification:new', roomNotice({ action_required: null }), true],
+  ['a room message notice that names a mention', 'notification:new', roomNotice({ native_mention_delivery_id: 'd1' }), true],
+  ['a mention', 'notification:new', { type: 'mention', metadata: { is_direct_message: false } }, true],
+  ['a task given to the reader', 'notification:new', { type: 'task_assigned', metadata: {} }, true],
+  ['a huddle', 'notification:new', { type: 'huddle_started', metadata: { space_id: 'room' } }, true],
+  ['a kind of notice this tab does not know', 'notification:new', { type: 'something_new', metadata: { is_direct_message: false } }, true],
+  ['a notice with nothing in it', 'notification:new', undefined, true],
+  ['a new approval', 'attention:new', { lane: 'needs_you', source_type: 'agent_action' }, true],
+  ['a new item that names no lane', 'attention:new', { source_type: 'agent_action' }, true],
+  ['a new item in a lane this tab does not know', 'attention:new', { lane: 'later' }, true],
+  ['a new item with nothing in it', 'attention:new', undefined, true],
+  ['a changed item, now in Updates', 'attention:updated', { lane: 'updates' }, true],
+  ['a changed item in Needs you', 'attention:updated', { lane: 'needs_you' }, true],
+  ['an event this tab does not know', 'attention:moved', { lane: 'updates' }, true],
+];
+
+for (const [name, event, payload, reads] of EVERY_KIND) {
+  test(`${name}: ${reads ? 'the count is read' : 'the count is not read'}`, () => {
+    const t = tab({ connected: true });
+    assert.equal(t.canChangeNeedsYou(event, payload), reads);
+    if (event === 'attention:moved') return; // Nothing sends it, so nothing listens for it.
+    t.mountCount();
+    t.deliver(event, payload);
+    t.tick();
+    assert.deepEqual(t.reads, reads ? [COUNT_KEY] : []);
+  });
+}
+
+test('one ordinary message to a room makes no read in any open tab, and what needs the reader makes one in each', () => {
+  const tabs = Array.from({ length: 25 }, () => { const t = tab({ connected: true }); t.mountCount(); return t; });
+  const readsAfter = (...sent: Array<[string, unknown]>) => {
+    for (const t of tabs) { t.reads.length = 0; sent.forEach(([event, payload]) => t.deliver(event, payload)); t.tick(); }
+    return tabs.reduce((sum, t) => sum + t.reads.length, 0);
+  };
+  assert.equal(readsAfter(['notification:new', roomNotice()], ['attention:new', { lane: 'updates' }]), 0);
+  assert.equal(readsAfter(['notification:new', roomNotice({ is_direct_message: true })], ['attention:new', { lane: 'needs_you' }]), 25);
+  assert.equal(readsAfter(['attention:new', { lane: 'needs_you' }], ['notification:new', { type: 'mention', metadata: {} }]), 25);
+  assert.equal(readsAfter(['attention:new', { lane: 'needs_you', source_type: 'agent_action' }]), 25);
+});
+
+test('a room message between two events that count does not hide them', () => {
+  const t = tab({ connected: true });
+  t.mountCount();
+  t.deliver('notification:new', roomNotice());
+  t.tick();
+  assert.deepEqual(t.reads, []);
+  t.deliver('notification:new', roomNotice({ is_direct_message: true }));
+  t.deliver('notification:new', roomNotice());
+  t.tick();
+  assert.deepEqual(t.reads, [COUNT_KEY]);
+});
+
+// ───── After a restart every tab rejoins at about the same time ─────
+
+const rejoin = (t: ReturnType<typeof tab>) => { for (const event of ['disconnect', 'connect', 'presence:init']) t.deliver(event); };
+
+test('the first join reads at once; each later one waits up to three seconds more, by chance', () => {
+  let chance = 0;
+  const t = tab({ random: () => chance });
+  t.mountCount();
+  t.deliver('connect');
+  chance = 0.999;
+  t.deliver('presence:init');
+  assert.deepEqual(t.waits(), [400], 'the first load is not held back');
+  t.tick();
+  assert.deepEqual(sorted(t.reads), sorted([COUNT_KEY, PENDING_KEY]));
+  for (const [drawn, wait] of [[0, 400], [0.5, 1900], [0.999, 3397]] as const) {
+    chance = drawn;
+    rejoin(t);
+    assert.deepEqual(t.waits().map(Math.round), [wait]);
+    t.tick();
+  }
+});
+
+test('while a rejoin waits, an event that counts is still read without the wait, and once', () => {
+  const t = tab({ connected: true });
+  t.mountCount();
+  rejoin(t);
+  t.deliver('attention:new', { lane: 'needs_you' });
+  assert.deepEqual(t.waits(), [1900, 400]);
+  t.tick(400);
+  assert.deepEqual(t.reads, [COUNT_KEY]);
+  t.tick();
+  assert.deepEqual(t.reads, [COUNT_KEY, PENDING_KEY], 'the wait then reads the approvals only');
+  // The next rejoin reads both again.
+  t.reads.length = 0;
+  rejoin(t);
+  t.tick();
+  assert.deepEqual(sorted(t.reads), sorted([COUNT_KEY, PENDING_KEY]));
+});
+
+test('an event just before a rejoin’s wait ends makes one read of the count, its own', () => {
+  const t = tab({ connected: true });
+  t.mountCount();
+  rejoin(t);
+  t.tick(1800);
+  t.deliver('attention:new', { lane: 'needs_you' });
+  t.tick();
+  assert.deepEqual(t.reads, [PENDING_KEY, COUNT_KEY]);
+});
+
+test('mounted again on the same socket after the last one left: the old wait reads nothing', () => {
+  const t = tab({ connected: true });
+  t.mountCount();
+  rejoin(t);
+  t.unmountAll();
+  t.mountCount();
+  t.tick();
+  assert.deepEqual(t.reads, []);
+});
+
+test('signing out, losing the connection again or leaving the screen while a rejoin waits: nothing is read', () => {
+  for (const leave of [
+    // Signing out and changing workspace both disconnect the socket (lib/socket.ts, disconnectSocket).
+    (t: ReturnType<typeof tab>) => t.deliver('disconnect'),
+    (t: ReturnType<typeof tab>) => t.unmountAll(),
+  ]) {
+    const t = tab({ connected: true });
+    t.mountCount();
+    rejoin(t);
+    leave(t);
+    t.tick();
+    assert.deepEqual(t.reads, []);
+  }
+});
+
+test('a new workspace’s first join is read at once, and the old one’s wait reads nothing', () => {
+  const t = tab({ connected: true });
+  t.mountCount();
+  rejoin(t);
+  t.replaceSocket();
+  t.mountCount();
+  t.tick();
+  assert.deepEqual(t.reads, []);
+  t.deliver('connect');
+  t.deliver('presence:init');
+  assert.deepEqual(t.waits(), [400]);
+  t.tick();
+  assert.deepEqual(sorted(t.reads), sorted([COUNT_KEY, PENDING_KEY]));
 });
