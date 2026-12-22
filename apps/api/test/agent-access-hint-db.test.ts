@@ -162,6 +162,28 @@ test('a mention uses the active agent when an older, inactive agent shares the a
   }
 });
 
+test('a paused agent keeps its name where it was mentioned, for those who may see it, and a removed one does not', options, async () => {
+  const resolve = async (as: string, agent: string) => (await call(as, 'POST', '/api/native-mentions/resolve', { refs: [nativeMentionRef('person', agent)] })).json.items[0];
+  const inTeam = async (seated: boolean) => seated
+    ? q('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), fx.spaces.team, robin])
+    : q('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [fx.spaces.team, robin]);
+  const active = [await resolve(omar, robin), await resolve(dana, robin), await resolve(gus, robin)];
+  try {
+    await q('UPDATE agent_employees SET is_active = false WHERE id = $1', [robinEmployee]);
+    assert.deepEqual([await resolve(omar, robin), await resolve(dana, robin), await resolve(gus, robin)], active, 'the same as before the pause');
+    assert.equal(active[0].label, 'Robin');
+    const offered = (await call(omar, 'GET', '/api/native-mentions/search?q=Robin')).json.items;
+    assert.deepEqual(offered, [], 'it is still not offered for a new mention');
+    await inTeam(false);
+    assert.equal((await resolve(gus, robin)).state, 'unavailable', 'a guest who shares no room with it');
+    await inTeam(true);
+    await q('UPDATE agent_employees SET is_deleted = true WHERE id = $1', [robinEmployee]);
+    assert.deepEqual(await resolve(omar, robin), { ref: nativeMentionRef('person', robin), state: 'unavailable' });
+  } finally {
+    await q('UPDATE agent_employees SET is_active = true, is_deleted = false WHERE id = $1', [robinEmployee]);
+  }
+});
+
 test('a mention already written says it for its reader, so nobody is offered to request work from it', options, async () => {
   const resolve = async (as: string) => (await call(as, 'POST', '/api/native-mentions/resolve', { refs: [nativeMentionRef('person', robin)] })).json.items[0];
   assert.equal((await resolve(omar)).ask_for_access, 'Ask Dana for access');

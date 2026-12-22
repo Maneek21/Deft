@@ -101,7 +101,7 @@ async function resolveNativeMentionsBase(ctx: NativeMentionContext, refs: Native
         LEFT JOIN agent_employees ae ON ae.user_id = u.id AND ae.org_id = om.org_id
         WHERE om.org_id = ${ctx.orgId} AND om.is_active = true AND u.id = ${ref.resource_id}
           AND ${personVisibleSql(viewer, sql`u.id`)}
-          AND (u.kind <> 'agent' OR (ae.is_active = true AND (ae.is_deleted = false OR ${canonicalDeftySql}))) LIMIT 1`))[0];
+          AND (u.kind <> 'agent' OR ae.is_deleted = false OR ${canonicalDeftySql}) LIMIT 1`))[0];
     } else if (ref.resource_type === 'task') {
       row = rows(await db.execute(sql`SELECT p.prefix || '-' || t.number || ' · ' || t.title AS label,
         '/tasks?task=' || t.id AS href, t.project_id
@@ -341,10 +341,10 @@ test('the fixture reaches every rule it is meant to (checked on the new answers)
   const agents = await resolveNativeMentions(viewers.member!, [refs.agentUser!, refs.agentRestricted!, refs.defty!]);
   assert.deepEqual(agents.map(row => row.label), ['Agent', 'Project helper', 'System account'],
     'live employees use their own names and a deleted system employee retains the account name');
-  for (const name of ['member2', 'agentUser', 'defty', 'taskA', 'taskB', 'docWorkspace', 'docBlank', 'wikiOrg', 'wikiTeam', 'wikiMine']) {
+  for (const name of ['member2', 'agentUser', 'agentInactive', 'defty', 'taskA', 'taskB', 'docWorkspace', 'docBlank', 'wikiOrg', 'wikiTeam', 'wikiMine']) {
     assert.equal(member(name), 'available', `member sees ${name}`);
   }
-  for (const name of ['outsider', 'deactivated', 'agentInactive', 'agentDeleted', 'agentNoEmployee', 'personUnknown',
+  for (const name of ['outsider', 'deactivated', 'agentDeleted', 'agentNoEmployee', 'personUnknown',
     'taskRestricted', 'taskDeleted', 'taskInDeletedProject', 'taskOtherOrg', 'taskUnknown',
     'docPrivate', 'docDeleted', 'docOtherOrg', 'docUnknown', 'wikiOther', 'wikiDeleted', 'wikiOtherOrg', 'wikiUnknown']) {
     assert.equal(member(name), 'unavailable', `member does not see ${name}`);
