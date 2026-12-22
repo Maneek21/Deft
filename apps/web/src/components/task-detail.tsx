@@ -1474,9 +1474,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
     load();
   }, []);
 
-  // Load agent employees
+  // Load agent employees. The plain list does not say what waits for approval; the side menu's does.
   useEffect(() => {
-    api.get('/api/agent-employees?expand=stats').then(async (res) => {
+    api.get('/api/agent-employees?expand=sidebar').then(async (res) => {
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) setAgentEmployees(data);

@@ -398,6 +398,9 @@ test('a task given to an agent says which program it is and what waits for appro
   await heading(page, 'Order the paper').waitFor();
   await panel.getByText('Custom MCP', { exact: true }).waitFor();
   assert.doesNotMatch(await panel.innerText(), /token_issued|polling|pending/);
+  // The answer that carries the count, without the reads only the agents page needs.
+  const asked: string[] = await page.evaluate(() => (window as any).__deftApiCalls.map((call: any) => call.path).filter((path: string) => path.startsWith('/api/agent-employees')));
+  assert.deepEqual([...new Set(asked)], ['/api/agent-employees?expand=sidebar']);
 });
 
 test('References says neither "none" nor a total before everything is read', async (t) => {
