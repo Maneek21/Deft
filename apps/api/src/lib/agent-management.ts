@@ -45,8 +45,8 @@ export type AgentManagementTx = Parameters<Parameters<typeof db.transaction>[0]>
 export type ManagementActor = {
   userId: string;
   orgId: string;
-  /** Only these two operations also admit a non-admin member. */
-  memberAccess?: 'creator' | 'skill';
+  /** These operations also admit a non-admin member. */
+  memberAccess?: 'creator' | 'skill' | 'skillMetadata';
   /** True for operations that wake the employee or grant it access. */
   requiresOwner?: boolean;
   /** Validated settings, or the operation for a write with no editable fields.
@@ -118,7 +118,9 @@ export async function authorizeAgentManagement(tx: AgentManagementTx, actor: Man
   }
   if (!current || current.userId !== employee.user_id) throw new Refused({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
   const role = await lockedManagerRole(tx, actor);
-  if (isProtected && role !== 'owner') throw new Refused({ status: 403, error: PROTECTED_AGENT_REFUSAL, code: 'FORBIDDEN' });
+  // A shared skill's display metadata is editable without managing its
+  // protected employees. Changing its live config still requires their locks.
+  if (isProtected && role !== 'owner' && actor.memberAccess !== 'skillMetadata') throw new Refused({ status: 403, error: PROTECTED_AGENT_REFUSAL, code: 'FORBIDDEN' });
   const agent = {
     employeeId: employee.id, userId: employee.user_id, protected: isProtected,
     ownerLeft: current.ownerLeft, personal: current.personal,

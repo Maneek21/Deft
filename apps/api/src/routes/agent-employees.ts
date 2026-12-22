@@ -1926,6 +1926,12 @@ async function installRequiredWorkspaceSkill(employeeId: string) {
 
 // A new schedule must not release previously queued prompts. The worker
 // copies only the revision to a tick, never the owner's identity.
+function resetAdapterSettings(overrides: unknown) {
+  const settings = heartbeatSettings(overrides, null);
+  delete settings.trigger_owners;
+  return settings;
+}
+
 function heartbeatSettings(overrides: unknown, ownerId: string | null) {
   // A malformed access policy must stay private when its schedule is repaired.
   const settings: Record<string, unknown> = overrides == null ? {}
@@ -4612,7 +4618,7 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
         ))) requireCurrentOwner(agent);
         const mergedOverrides = mergeAccessPolicyIntoHeartbeatOverrides(current.heartbeat_overrides, nextPolicy);
         const updates: Partial<typeof agentEmployees.$inferInsert> = {
-          heartbeat_overrides: sharing && agent.personal ? heartbeatSettings(mergedOverrides, null) : mergedOverrides,
+          heartbeat_overrides: sharing && agent.personal ? resetAdapterSettings(mergedOverrides) : mergedOverrides,
           ...(sharing && agent.personal ? { heartbeat_enabled: false } : {}),
         };
         if (data.project_ids !== undefined) {
@@ -4688,7 +4694,7 @@ agentEmployeeRoutes.post('/:id/regenerate-channel-token', async (c) => {
       if (managedAgent.personal) {
         await tx.update(agentEmployees).set({
           heartbeat_enabled: false,
-          heartbeat_overrides: sql`${agentEmployees.heartbeat_overrides} - 'heartbeat_owner' - 'heartbeat_revision'`,
+          heartbeat_overrides: sql`${agentEmployees.heartbeat_overrides} - 'heartbeat_owner' - 'heartbeat_revision' - 'trigger_owners'`,
         }).where(and(eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.id, id),
           not(personalEmployeeSql())));
       }

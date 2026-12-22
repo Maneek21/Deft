@@ -357,7 +357,11 @@ skillsRoutes.patch('/:id', async (c) => {
     let employeeIds = await installed(db);
     for (let attempt = 1; ; attempt += 1) {
       try {
-        const managed = await manageAgents({ userId: user.id, orgId: user.org_id, memberAccess: 'skill', requiresOwner: data.agent_config !== undefined, changes: { skill: updates } }, employeeIds, async (tx) => {
+        const managed = await manageAgents({
+          userId: user.id, orgId: user.org_id, changes: { skill: updates },
+          memberAccess: data.agent_config === undefined ? 'skillMetadata' : 'skill',
+          requiresOwner: data.agent_config !== undefined,
+        }, employeeIds, async (tx) => {
           // Serialize with installs before rechecking the complete set.
           await tx.select({ id: skills.id }).from(skills)
             .where(and(eq(skills.id, id), eq(skills.org_id, user.org_id))).for('update');
