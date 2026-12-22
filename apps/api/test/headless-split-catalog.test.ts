@@ -106,7 +106,8 @@ test('workspace capabilities track discovery, larger profiles and missing permis
   const uploads = ['drive_upload_prepare', 'drive_upload_finalize'];
   for (const [kind, role, scopes] of [
     ['oauth', 'admin', broad], ['oauth', 'member', broad], ['human', 'member', ['read:workspace', 'read:wiki', 'write:wiki']],
-    ['oauth', 'guest', broad], ['human', 'member', ['read:workspace', 'read:app-private-resources']],
+    ['oauth', 'guest', broad], ['human', 'guest', ['read:workspace']],
+    ['human', 'member', ['read:workspace', 'read:app-private-resources']],
   ] as const) {
     Object.assign(globalThis, { catalogPrincipal: { org_id: 'org', user_id: 'user', token_id: 'fixture', kind, role, scopes } });
     for (const legacy of [false, true]) {
@@ -131,8 +132,12 @@ test('workspace capabilities track discovery, larger profiles and missing permis
         assert.equal(names.includes('installed_fixture'), kind === 'human' && profile === 'full');
         assert.equal(names.includes('app_private_resource_read'), profile === 'full' && scopes.some(s => s === 'read:app-private-resources'));
         if (role === 'guest') {
-          for (const tool of ['memory_write', 'project_create', 'module_record_get', 'capability_list']) {
-            assert.ok(!names.includes(tool) && !(tool in report.requires_permission));
+          const upgrades = Object.values(report.additional_tools_by_profile).flat();
+          for (const tool of [
+            'memory_write', 'project_create', 'module_record_get', 'capability_list',
+            'approval_list', 'approval_get', 'approval_approve', 'approval_reject',
+          ]) {
+            assert.ok(!names.includes(tool) && !upgrades.includes(tool) && !(tool in report.requires_permission), tool);
           }
         }
         if (profile === 'core') assert.ok(report.additional_tools_by_profile.work.includes('drive_list'));
@@ -227,7 +232,7 @@ test('personal and employee catalogs retain their wire order and report only lis
   assert.deepEqual(snapshot, {
     member: [98, 81175, '4b249fe28a847114fba870c3f928470d132f232b52dcbb6977ca8bc2be8cb8b2', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3859, '4c597a97d57528590889393a03f475fa6c68199373025b1db7551d0604ad342b'],
     admin: [99, 81779, '9be750cd9ef72ca8cd26a76c5e172058a26f53cc7ea2448e9ba62a8882685361', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3890, '30d780fa9a89615ec5543b2a112e451393637e183615be135564df891468ca20'],
-    guest: [51, 28377, '48a53f9219f0ea3b00800d525de398a53ab026b3867b1b7e1a263cacd56cdb04', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 4004, '19028d4f261266e638bd940d405a61884b7b7783f362bde5882fd14980397ea1'],
+    guest: [49, 27684, '31586d2e11415276297da8b8c38ec9642fb363671c1be63de51525eed95c70dc', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3802, 'f732b1502bcd95429233ffc80d9d760e595f4032526b42d9293aed8a574930a0'],
     tasks: [16, 12904, '228f103874b56afc46cc4503f548f390c5f1d118e82f1dce00f94f06e6ab164d', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019'],
     employee: [82, 79791, '74d2fc7f80cbd10255036b9928e79c7d726790a8c3ed5f94337e1307b5932cda', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019'],
     apps: [107, 89735, '61579717abd919a8e8065fd9ecc3784389be1b7a626b4560c8a62f16088b91f7', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3514, '725a7dd9f7d4245400bd03f0f427cafa6b290ece41a38dfd3c987e550ee0bb52'],
