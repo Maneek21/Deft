@@ -43,6 +43,8 @@ export type CreateAgentMessageParams = {
   messages: Anthropic.MessageParam[];
   tools: Anthropic.Tool[];
   maxTokens: number;
+  /** Chat sorting disables reasoning and needs no extra reasoning tokens. */
+  useExactOutputLimit?: boolean;
   abortSignal?: AbortSignal;
   /** Trusted private-turn opt-in; ordinary callers retain existing transport. */
   privateResponseBytes?: number;
@@ -253,7 +255,7 @@ async function callOpenAIResponsesAgent(p: CreateAgentMessageParams): Promise<Pr
     input: toResponsesInput(p.messages),
     // Reasoning tokens count against this budget — keep headroom above the
     // caller's output target so tool-calling turns aren't starved.
-    max_output_tokens: Math.max(p.maxTokens, 16384),
+    max_output_tokens: p.useExactOutputLimit ? p.maxTokens : Math.max(p.maxTokens, 16384),
     store: false,
   };
   if (p.resolved.reasoningEffort) body.reasoning = { effort: p.resolved.reasoningEffort };
@@ -274,7 +276,10 @@ async function callOpenAIResponsesAgent(p: CreateAgentMessageParams): Promise<Pr
 
   if (!res.ok) {
     const t = await res.text().catch(() => '');
-    throw new AiProviderError('openai', res.status, `openai responses API error (${res.status}): ${t.slice(0, 500)}`);
+    // The machine code can follow a long message. Keep the error bounded.
+    const detail = res.status === 400 && t.length > 500 && /\bmodel_not_found\b/.test(t)
+      ? 'model_not_found' : t.slice(0, 500);
+    throw new AiProviderError('openai', res.status, `openai responses API error (${res.status}): ${detail}`);
   }
 
   const data = await res.json();
