@@ -322,7 +322,13 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // Q06: an approval event or decision reaches every room this tab has read, not only the one on screen.
   useRoomApprovalsInvalidation(user?.id);
 
-  // Socket: presence, notifications, unread
+  // Each page change gives the shared connection the current sign-in, and starts it again if it had given up.
+  useEffect(() => {
+    const token = localStorage.getItem('deft-access-token');
+    if (token) getSocket(token);
+  }, [user?.id, pathname]);
+
+  // Socket: presence, notifications, unread. The listeners stay up over page changes: they read the page when an event arrives.
   useEffect(() => {
     const token = localStorage.getItem('deft-access-token');
     if (!token) return;
@@ -347,9 +353,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       if (data.parent_id) return; // thread replies don't count as unread for the space
       // Sent before its notifications (api routes/messages.ts), so the pop-up for it can tell it is on screen.
       rememberRecent(topLevelMessageIds.current, data.id);
+      const inChat = window.location.pathname.startsWith('/chat');
 
       setActiveSpaceId((currentActive) => {
-        if (data.space_id !== currentActive || !pathname.startsWith('/chat')) {
+        if (data.space_id !== currentActive || !inChat) {
           unreadMutationVersions.current.set(
             data.space_id!,
             (unreadMutationVersions.current.get(data.space_id!) ?? 0) + 1,
@@ -397,7 +404,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     socket.on('message:new', handleNewMessage);
 
     // Update org members when someone changes their status
-    socket.on('user:status_changed', (data: { user_id: string; status_emoji: string | null; status_text: string | null }) => {
+    const handleStatusChanged = (data: { user_id: string; status_emoji: string | null; status_text: string | null }) => {
       // Do Not Disturb set in another tab, or with /dnd, holds pop-ups here at once.
       // The side menu and the phone's bar follow too.
       if (data.user_id === user?.id) {
@@ -407,7 +414,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       void refreshOrgMembers(prev => prev?.map(m =>
         m.id === data.user_id ? { ...m, status_emoji: data.status_emoji, status_text: data.status_text } : m
       ), { revalidate: members => !members });
-    });
+    };
+    socket.on('user:status_changed', handleStatusChanged);
 
     // Idle detection: 5 minutes of no mouse/keyboard → idle
     let idleTimer: ReturnType<typeof setTimeout>;
@@ -435,13 +443,13 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       socket.off('presence:update', handlePresence);
       socket.off('notification:new', handleNotification);
       socket.off('message:new', handleNewMessage);
-      socket.off('user:status_changed');
+      socket.off('user:status_changed', handleStatusChanged);
       clearTimeout(idleTimer);
       window.removeEventListener('mousemove', resetIdleTimer);
       window.removeEventListener('keydown', resetIdleTimer);
       window.removeEventListener('click', resetIdleTimer);
     };
-  }, [user?.id, pathname, confirmStatus, refreshOrgMembers]);
+  }, [user?.id, confirmStatus, refreshOrgMembers]);
 
   // The chat open on screen is read as messages arrive while the person is
   // at it (visible, focused, touched within a minute), so a delayed phone

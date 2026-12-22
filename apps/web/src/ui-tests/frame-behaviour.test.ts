@@ -450,3 +450,73 @@ test('the folded menu says its counts', async (t) => {
   await app.until('both', () => app.named('Chat, 22 unread') && [...app.document.querySelectorAll('aside a')].some((el: any) => el.getAttribute('aria-label') === 'Notifications, 27 unread'));
   assert.ok(app.named('Tasks'), 'nothing to say, no number');
 });
+
+/** Goes to `address`, as a link does, and waits until the page is there. */
+const goTo = async (app: any, address: string) => {
+  app.window.__deftRouter.push(address);
+  await app.until(address, () => app.window.location.href === `${ORIGIN}${address}`);
+  await settle();
+};
+
+test('page changes leave the listeners up: none is added, dropped or put back', async (t) => {
+  const app = await open(t);
+  // A page that goes before its fade ends cancels it, which this page without a browser reports as an error.
+  app.window.Element.prototype.animate = () => ({ cancel() {}, finished: Promise.resolve(), addEventListener() {}, removeEventListener() {} });
+  await settle();
+  const socket = app.window.__deftSocket;
+  const changed: string[] = [];
+  for (const [target, names] of [[socket, ['on', 'off']], [app.window, ['addEventListener', 'removeEventListener']]] as const) {
+    for (const name of names) {
+      const real = target[name];
+      target[name] = function (this: unknown, event: string, ...rest: unknown[]) { changed.push(`${name} ${event}`); return real.call(this, event, ...rest); };
+    }
+  }
+  // Someone else's listener for the same event is not the frame's to take down.
+  let heard = 0;
+  socket.on('user:status_changed', () => { heard += 1; });
+  changed.length = 0;
+  for (let i = 0; i < 20; i += 1) await goTo(app, ['/tasks', '/chat?space=space-a', '/calendar', '/chat?space=space-a'][i % 4]!);
+  const own = ['presence:init', 'presence:update', 'notification:new', 'message:new', 'user:status_changed', 'mousemove', 'keydown', 'click'];
+  assert.deepEqual(changed.filter((entry) => own.includes(entry.split(' ')[1]!)), []);
+  app.window.__deftDeliver('user:status_changed', { user_id: 'u-priya', status_emoji: '🌙', status_text: 'Do Not Disturb' });
+  await app.until('the sign', () => app.moons() === 1);
+  assert.equal(heard, 1);
+});
+
+test('a page change gives the connection the sign-in as it is now', async (t) => {
+  const app = await open(t);
+  app.window.localStorage.setItem('deft-access-token', 'renewed-token');
+  await goTo(app, '/tasks');
+  assert.equal(app.window.__deftSocketToken, 'renewed-token');
+});
+
+test('unread counts follow the page: in the open chat, out of it, and as the page changes', async (t) => {
+  const app = await open(t);
+  await settle();
+  let id = 0;
+  const arrives = (space_id = 'space-a') => app.window.__deftDeliver('message:new', { id: `m-${id += 1}`, space_id, user_id: 'u-1' });
+  const total = () => Number(/^Chat, (\d+) unread$/.exec([...app.document.querySelectorAll('aside a')].map((el: any) => el.getAttribute('aria-label') ?? '').find((label) => label.startsWith('Chat')) ?? '')?.[1]
+    ?? ([...app.aside().querySelectorAll('.deft-nav-row')].find((el: any) => [...el.querySelectorAll('span')].some((part: any) => part.textContent === 'Chat')) as any)?.querySelector('.deft-count')?.textContent ?? 0);
+  const says = async (count: number, why: string) => { await settle(); assert.equal(total(), count, why); };
+  arrives();
+  await says(0, 'the open chat is being read');
+  arrives('space-b');
+  await says(1, 'another chat is not');
+  await goTo(app, '/tasks');
+  arrives();
+  await says(2, 'nor is the last chat, from another page');
+  await goTo(app, '/calendar');
+  arrives();
+  await says(3, 'also after a second page');
+  await goTo(app, '/chat?space=space-a');
+  arrives();
+  await says(3, 'back in it, it is read');
+
+  // A message in the very moment the address changes, before the screen has followed.
+  const push = app.window.history.pushState;
+  app.window.history.pushState = function (this: unknown, ...args: unknown[]) { push.apply(this, args); arrives(); };
+  await goTo(app, '/tasks');
+  await says(4, 'the chat was just left');
+  await goTo(app, '/chat?space=space-a');
+  await says(4, 'the chat was just opened, which reads it');
+});
