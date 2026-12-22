@@ -212,6 +212,8 @@ mock.module('../src/lib/agent-management.js', {
       if (agent.ownerLeft) throw new MockAgentManagementRefused({ status: 409, code: 'OWNER_LEFT', error: 'Its owner has left. Take it over first.' });
     },
     PROTECTED_AGENT_REFUSAL: 'Only the owner can manage an agent that is or was an owner or admin',
+    PERSONAL_AGENT_REFUSAL: 'Only the owner of this personal agent can send it work.',
+    personalAccountRefusal: () => { throw new Error('Unexpected change of a membership'); },
     authorizeAgentManagement: async (_tx: unknown, _actor: unknown, employeeId: string) => ({
       employeeId,
       userId: AGENT_USER_ID,
