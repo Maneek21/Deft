@@ -154,6 +154,7 @@ test('POST /:id/clone disambiguates slug on repeat', async () => {
   cloneIds.push(b2.employee.id);
 
   assert.notEqual(b1.employee.slug, b2.employee.slug);
+  assert.notEqual(b1.employee.name, b2.employee.name);
   assert.match(b2.employee.slug, /-copy-\d+$/);
 });
 

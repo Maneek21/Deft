@@ -2,14 +2,14 @@ import { and, desc, eq, lte, ne, not, or } from 'drizzle-orm';
 import { messages, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from './db.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
-import { DEFTY_EMAIL, DEFTY_NAME } from './defty-identity.js';
+import { DEFTY_EMAIL, DEFTY_NAME, isDeftyAlias } from './defty-identity.js';
 import { isAgentSilentNotice } from './message-notice.js';
 import { conversationText, plainHandles } from './conversation-text.js';
 import { GROUP_FOLLOW_MS, isDeftNoticeSql, isSimpleThanks, openingName, participantNames, threadMentions, threadRecipients, THREAD_TURN_LIMIT } from './thread-turns.js';
 
 const PENDING_WINDOW_MS = 30 * 60 * 1000;
 const THREAD_SPACE_TYPES = new Set(['public', 'private', 'group_dm']);
-const DEFTY_HANDLE_TOKENS = new Set(['defty', 'deft', 'agent']);
+export { isDeftyAlias };
 
 /**
  * Returns true when plain chat text (outside fenced/inline code and structured
@@ -20,10 +20,6 @@ const DEFTY_HANDLE_TOKENS = new Set(['defty', 'deft', 'agent']);
  */
 export function hasExplicitNonDeftyHandleMention(content: string): boolean {
   return plainHandles(content).some(token => !isDeftyAlias(token));
-}
-
-export function isDeftyAlias(token: string): boolean {
-  return DEFTY_HANDLE_TOKENS.has(token);
 }
 
 export interface ThreadFollowInput {

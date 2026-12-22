@@ -5,11 +5,14 @@ import { accessLossInTx, finishAccessLoss } from './document-access-change.js';
 import { emitDocumentAccessChanged } from './document-access-events.js';
 import { refreshDeliveryLines } from './agent-delivery-line.js';
 import { unansweredWorkSql } from './agent-daily-limit.js';
+import { workspaceAgentNames } from './agent-names.js';
 
 /** Chat and members read the account name. Keep it with the employee edit
  * under manageAgent's locks. Older clones can share another agent's account. */
 export async function syncAgentAccountName(tx: AgentManagementTx, employee: typeof agentEmployees.$inferSelect) {
   if (employee.is_deleted) refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
+  const names = await workspaceAgentNames(tx, employee.org_id, employee);
+  names.requireName(employee.name);
   const [account] = await tx.update(users).set({ name: employee.name }).where(and(
     eq(users.id, employee.user_id), eq(users.kind, 'agent'),
     or(isNull(users.agent_employee_id), eq(users.agent_employee_id, employee.id)),

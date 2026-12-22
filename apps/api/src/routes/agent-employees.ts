@@ -20,6 +20,8 @@ import {
   type AgentAccessPolicy,
 } from '../lib/agent-access-policy.js';
 import { sanitizeHandleAliases } from '../lib/mention-handle-routing.js';
+import { isReservedAgentHandle } from '../lib/agent-mention-normalization.js';
+import { agentNameSchema, baseSlugForName, NAME_TAKEN, workspaceAgentNames } from '../lib/agent-names.js';
 import { POST_MESSAGES_ONLY_MARKER, isPostMessagesOnly, unknownReservedDisabledTool } from '../lib/agent-posting-only.js';
 import { lockMembership, recordMembershipChange } from '../lib/membership-guard.js';
 import { accessLossInTx } from '../lib/document-access-change.js';
@@ -703,11 +705,14 @@ const employeeMcpResourceScopesSchema = z.array(z.enum(EMPLOYEE_MCP_RESOURCE_SCO
   .max(EMPLOYEE_MCP_RESOURCE_SCOPES.length)
   .default([]);
 
+// The settings pages show the top-level error when a name is refused.
+function invalidAgentInput(c: Context, error: z.ZodError) {
+  const name = error.issues.find(issue => issue.path[0] === 'name');
+  return c.json({ error: name?.message ?? 'Invalid input', code: 'VALIDATION_ERROR', details: error.flatten() }, 400);
+}
+
 const createSchema = z.object({
-  name: z.string().min(1).max(100).refine(
-    (name) => !isReservedDeftyEmployeeSlug(baseSlugForName(name)),
-    { message: 'defty-system is reserved for Deft internal use' },
-  ),
+  name: agentNameSchema,
   role: z.enum(AGENT_EMPLOYEE_ROLES),
   runtime_kind: externalRuntimeKindSchema.optional(),
   job_title: z.string().min(1).max(120).optional(),
@@ -779,31 +784,13 @@ function roleToTitle(role: string): string {
     .join(' ');
 }
 
-function baseSlugForName(name: string): string {
-  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'agent';
-}
-
-async function uniqueEmployeeSlug(
-  orgId: string,
-  name: string,
-  executor: Pick<typeof db, 'select'> = db,
-): Promise<string> {
-  const base = baseSlugForName(name);
-  let candidate = isReservedDeftyEmployeeSlug(base) ? `${base}-2` : base;
-  let attempt = candidate === base ? 1 : 2;
-
-  while (attempt < 100) {
-    const [exists] = await executor
-      .select({ id: agentEmployees.id })
-      .from(agentEmployees)
-      .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.slug, candidate)))
-      .limit(1);
-    if (!exists) return candidate;
-    attempt += 1;
-    candidate = `${base}-${attempt}`;
+function uniqueEmployeeSlug(base: string, taken: (slug: string) => boolean): string {
+  if (!taken(base)) return base;
+  for (let attempt = 2; attempt <= 100; attempt++) {
+    const candidate = `${base}-${attempt}`;
+    if (!taken(candidate)) return candidate;
   }
-
-  return `${base}-${crypto.randomUUID().replace(/-/g, '').slice(0, 8)}`;
+  return `${base}-${crypto.randomUUID()}`;
 }
 
 function mcpEndpointUrl(): string {
@@ -1939,9 +1926,7 @@ agentEmployeeRoutes.post('/', async (c) => {
     const body = await c.req.json();
     const parsed = createSchema.safeParse(body);
 
-    if (!parsed.success) {
-      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
-    }
+    if (!parsed.success) return invalidAgentInput(c, parsed.error);
 
     const data = parsed.data;
     const disabledToolsError = disabledToolsSettingError(data.disabled_tools);
@@ -1951,7 +1936,7 @@ agentEmployeeRoutes.post('/', async (c) => {
 
     // The references are checked, and the agent, its membership, its channel
     // joins and its row are written, in one transaction.
-    let created: { agentUser: typeof users.$inferSelect; employee: typeof agentEmployees.$inferSelect };
+    let created: { agentUser: typeof users.$inferSelect; employee: typeof agentEmployees.$inferSelect } | null;
     try {
       created = await db.transaction(async (tx) => {
         const invalidReference = await validateAgentTenantReferences({
@@ -1963,6 +1948,10 @@ agentEmployeeRoutes.post('/', async (c) => {
           executor: tx,
         });
         if (invalidReference) throw new SettingRefused(invalidReference);
+
+        const names = await workspaceAgentNames(tx, currentUser.org_id);
+        if (names.taken(data.name) || sanitizeHandleAliases(data.handle_aliases).some(names.taken)) return null;
+        const slug = uniqueEmployeeSlug(baseSlugForName(data.name) || 'agent', names.slugTaken);
 
         // 1. Create user record with is_agent: true
         const title = data.job_title?.trim() || roleToTitle(data.role);
@@ -2011,7 +2000,6 @@ agentEmployeeRoutes.post('/', async (c) => {
 
         // 4. Create agent_employees record with explicit initial access_policy
         // (Private by default) persisted atomically inside the transaction.
-        const slug = await uniqueEmployeeSlug(currentUser.org_id, data.name, tx);
         const initialHeartbeatOverrides = buildInitialEmployeeHeartbeatOverrides({
           access_preset: data.access_preset,
           access_policy: data.access_policy,
@@ -2060,6 +2048,7 @@ agentEmployeeRoutes.post('/', async (c) => {
       if (err instanceof SettingRefused) return c.json({ error: err.message, code: 'VALIDATION_ERROR' }, 400);
       throw err;
     }
+    if (!created) return managementRefused(c, NAME_TAKEN);
     const { agentUser, employee } = created;
 
     await installRequiredWorkspaceSkill(employee!.id);
@@ -2117,7 +2106,7 @@ agentEmployeeRoutes.post('/', async (c) => {
 // ═══ UPDATE ═══
 
 const updateSchema = z.object({
-  name: z.string().min(1).max(100).optional(),
+  name: agentNameSchema.optional(),
   runtime_kind: externalRuntimeKindSchema.optional(),
   job_title: z.string().min(1).max(120).nullable().optional(),
   wake_mode: z.enum(['manual', 'polling', 'webhook', 'external_chat']).optional(),
@@ -2150,9 +2139,7 @@ agentEmployeeRoutes.put('/:id', async (c) => {
     const body = await c.req.json();
     const parsed = updateSchema.safeParse(body);
 
-    if (!parsed.success) {
-      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
-    }
+    if (!parsed.success) return invalidAgentInput(c, parsed.error);
 
     const [existing] = await db
       .select()
@@ -2290,7 +2277,7 @@ const patchSchema = z.object({
    * flow. Deft-side config only. The agent's own markdown files (SOUL.md
    * etc.) live in the operator's BYOA runtime and are edited there.
    */
-  name: z.string().min(1).max(100).optional(),
+  name: agentNameSchema.optional(),
   avatar_url: z.string().url().nullable().optional(),
   starter_prompts: z.array(z.string().min(1).max(500)).max(6).optional(),
   expertise_description: z.string().max(500).nullable().optional(),
@@ -2478,12 +2465,7 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
     const id = c.req.param('id');
     const body = await c.req.json().catch(() => ({}));
     const parsed = patchSchema.safeParse(body);
-    if (!parsed.success) {
-      return c.json(
-        { error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() },
-        400,
-      );
-    }
+    if (!parsed.success) return invalidAgentInput(c, parsed.error);
 
     const [existing] = await db
       .select()
@@ -4661,16 +4643,14 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
     const id = c.req.param('id');
     const body = await c.req.json().catch(() => ({}));
     const cloneSchema = z.object({
-      name: z.string().min(1).max(200).optional(),
+      name: agentNameSchema.optional(),
       slug: z.string().min(2).max(64).regex(/^[a-z0-9-]+$/).refine(
-        (slug) => !isReservedDeftyEmployeeSlug(slug),
-        { message: 'defty-system is reserved for Deft internal use' },
+        (slug) => !isReservedAgentHandle(slug),
+        { message: 'That handle is reserved. Choose another handle.' },
       ).optional(),
     });
     const parsed = cloneSchema.safeParse(body);
-    if (!parsed.success) {
-      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
-    }
+    if (!parsed.success) return invalidAgentInput(c, parsed.error);
 
     const [source] = await db
       .select()
@@ -4685,22 +4665,7 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
       return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
     }
 
-    // Build a fresh slug: caller override → sourceSlug-copy → -copy-2, etc.
-    let candidate = parsed.data.slug ?? `${source.slug}-copy`;
-    let attempt = 1;
-    while (attempt < 50) {
-      const [exists] = await db
-        .select({ id: agentEmployees.id })
-        .from(agentEmployees)
-        .where(and(eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.slug, candidate)))
-        .limit(1);
-      if (!exists) break;
-      attempt += 1;
-      candidate = `${source.slug}-copy-${attempt}`;
-    }
-
     const newId = crypto.randomUUID();
-    const newName = parsed.data.name ?? `${source.name} (copy)`;
     // Cloning copies the source's configuration, so it is managing the
     // source (lib/agent-management.ts). Since M8 (the F4 consult's
     // carry-forward) a new clone gets its own user and membership, as a new
@@ -4718,6 +4683,12 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
         .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
         .limit(1);
       if (!live) throw new SettingRefused('Agent employee not found');
+      const names = await workspaceAgentNames(tx, user.org_id);
+      if (parsed.data.slug && names.taken(parsed.data.slug)) refuseAgentManagement(NAME_TAKEN);
+      const candidate = uniqueEmployeeSlug(parsed.data.slug ?? `${live.slug}-copy`, names.slugTaken);
+      let copy = `${live.name.trim()} (copy)`;
+      for (let n = 2; !parsed.data.name && n <= 100 && names.taken(copy); n++) copy = `${live.name.trim()} (copy ${n})`;
+      const newName = names.requireName(parsed.data.name ?? copy);
       const postingOnly = isPostMessagesOnly(live.disabled_tools);
       // A "Post messages only" clone gets the source's listed channels that
       // this admin may list (lib/agent-posting-only.ts), and joins only those.
@@ -4817,14 +4788,12 @@ agentEmployeeRoutes.post('/:id/save-as-template', async (c) => {
     const body = await c.req.json().catch(() => ({}));
     const saveSchema = z.object({
       slug: z.string().min(2).max(64).regex(/^[a-z0-9-]+$/),
-      name: z.string().min(1).max(200),
+      name: agentNameSchema,
       description: z.string().min(1).max(1000),
       version: z.string().regex(/^\d+\.\d+\.\d+$/).default('1.0.0'),
     });
     const parsed = saveSchema.safeParse(body);
-    if (!parsed.success) {
-      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
-    }
+    if (!parsed.success) return invalidAgentInput(c, parsed.error);
 
     // The template copies the system prompt, so only someone who may see it can save one.
     const refusal = await agentSettingsRefusal(db, user, id, { adminOnly: false });
@@ -4838,6 +4807,8 @@ agentEmployeeRoutes.post('/:id/save-as-template', async (c) => {
           .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
           .limit(1);
         if (!source) refuseAgentManagement({ error: 'Agent employee not found', code: 'NOT_FOUND', status: 404 });
+        const names = await workspaceAgentNames(tx, user.org_id, source);
+        names.requireName(parsed.data.name);
         // Pull linked skills for defaults
         const joined = await tx
           .select({ slug: skills.slug })

@@ -25,7 +25,7 @@ export type Operation = {
 const A = '/api/agent-employees';
 
 export const PROTECTED_AGENT_ROUTES: Operation[] = [
-  { route: `PUT ${A}/:id`, run: (t, call) => call('PUT', `${A}/${t.employeeId}`, { name: 'Renamed agent' }) },
+  { route: `PUT ${A}/:id`, run: (t, call) => call('PUT', `${A}/${t.employeeId}`, { name: `Renamed agent ${t.employeeId}` }) },
   { route: `PATCH ${A}/:id`, run: (t, call) => call('PATCH', `${A}/${t.employeeId}`, { max_daily_actions: 20 }) },
   { route: `POST ${A}/:id/action-budget/reset`, run: (t, call) => call('POST', `${A}/${t.employeeId}/action-budget/reset`, {}) },
   { route: `POST ${A}/:id/reassign-trigger`, run: (t, call) => call('POST', `${A}/${t.employeeId}/reassign-trigger`, { trigger_kind: 'member.joined', skill_id: t.skillId }) },
