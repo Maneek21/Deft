@@ -277,6 +277,7 @@ Rules:
 - Ephemeral logistics (lunch plans, CI/build speed, temporary environment resets, or acknowledgements such as "on it") are not memorable facts. Remember durable preferences, policies and conventions only.
 
 Also extract any memorable facts (team preferences, tool choices, personal preferences) as an array. If the message contains a clear team decision, extract it separately into "decision" and do NOT repeat it inside "memorable_facts".
+- If the author asks in any language not to save, remember or record the contents of this message, set "memorable_facts" to [] and "decision" to null while classifying all other fields normally, including requests to people (exclude "remember this", "don't forget" and instructions to save a file from this rule).
 
 Return ONLY valid JSON, no markdown fences.`;
 
