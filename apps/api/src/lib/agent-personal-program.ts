@@ -7,7 +7,7 @@ import { and, eq, inArray, isNull, not, sql, type SQLWrapper } from 'drizzle-orm
 import { agentChannelConnections, agentChannelTokens, agentEmployees } from '@deft/db/schema';
 import { db, type DbTransaction } from './db.js';
 import { currentAgentOwnerSql } from './agent-owner-rule.js';
-import type { AgentChannelPrincipal } from './agent-channel.js';
+import type { AgentChannelAdapterMode, AgentChannelPrincipal } from './agent-channel.js';
 
 /** Channel clients and manual MCP claims have distinct worker names. */
 export function channelWorkerId(requested: string) {
@@ -240,7 +240,13 @@ export function activeChannelKey(agent: AgentChannelPrincipal) {
  * Read-only hint. A question arriving just afterwards waits for the next
  * poll. Only the locked claim below the route's fast path may hand it out.
  */
-export async function checkProgramQueue(agent: AgentChannelPrincipal, workerId: string, personal: boolean) {
+export async function checkProgramQueue(
+  agent: AgentChannelPrincipal, workerId: string, personal: boolean, mode: AgentChannelAdapterMode = 'supervised_runtime',
+) {
+  // Accepted autonomous deliveries have no claim token, but cannot be polled again.
+  const statuses = mode === 'autonomous_platform'
+    ? sql`('pending', 'delivered')`
+    : sql`('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')`;
   const [row] = await db.select({
     ...programStateColumns(),
     metadata: agentChannelConnections.metadata,
@@ -252,7 +258,7 @@ export async function checkProgramQueue(agent: AgentChannelPrincipal, workerId: 
     available: sql<boolean>`EXISTS (
       SELECT 1 FROM agent_channel_events
       WHERE org_id = ${agent.org_id} AND agent_employee_id = ${agent.employee_id}
-        AND status IN ('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')
+        AND status IN ${statuses}
         AND (claim_token IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= now())
     ) ${personal ? sql`AND NOT EXISTS (${earlierClaim(agent, workerId)})` : sql``}`,
   }).from(agentChannelTokens)

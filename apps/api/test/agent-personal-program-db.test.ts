@@ -340,6 +340,38 @@ test('the heartbeat does not wait for another long poll when it comes due mid-ho
   assert.ok((await connection()).last_seen_at!.getTime() > Date.now() - 15_000);
 });
 
+test('Hermes polls return the same idle answer without writing until the heartbeat is due', async (t) => {
+  const { AGENT_CHANNEL_AUTONOMOUS_REQUIRED_RUNTIME_CAPABILITIES, AGENT_CHANNEL_CAPABILITIES } = await import('../src/lib/agent-channel.js');
+  const window = program('hermes', { personal: false });
+  const extra = { adapter_version: '0.2.1', capabilities: AGENT_CHANNEL_AUTONOMOUS_REQUIRED_RUNTIME_CAPABILITIES.join(',') };
+  await db.execute(sql`UPDATE agent_employees SET runtime_kind = 'hermes' WHERE id = ${employeeId}`);
+  try {
+    await window.connect(extra.adapter_version);
+    const query = t.mock.method(pg.Client.prototype, 'query');
+    const start = performance.now();
+    const idle = await window.look(extra);
+    const commands = query.mock.calls.map(call => {
+      const statement = call.arguments[0] as string | { text: string };
+      return typeof statement === 'string' ? statement : statement.text;
+    });
+    query.mock.restore();
+    assert.ok(performance.now() - start < 1000);
+    assert.deepEqual(idle.body, {
+      ok: true, protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION, capabilities: AGENT_CHANNEL_CAPABILITIES,
+      adapter_mode: 'autonomous_platform', cursor: null, events: [],
+    });
+    assert.ok(commands.length > 0 && commands.length <= 3, `${commands.length} statements`);
+    assert.ok(commands.every(statement => /^select\b/i.test(statement.trim()) && !/\bfor (no key )?update\b/i.test(statement)));
+    await heardSecondsAgo(20);
+    assert.deepEqual((await window.look(extra)).body, idle.body);
+    assert.ok((await connection()).last_seen_at!.getTime() > Date.now() - 15_000);
+    const id = await ask('a real question');
+    assert.equal((await window.look(extra)).body.events[0]?.id, id);
+  } finally {
+    await db.execute(sql`UPDATE agent_employees SET runtime_kind = 'claude_code' WHERE id = ${employeeId}`);
+  }
+});
+
 test('a warm idle check reads current authority without locking or writing', async (t) => {
   const window = program('idle');
   await window.connect();

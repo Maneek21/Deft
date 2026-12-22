@@ -766,8 +766,9 @@ async function readChannelEvents(c: Context, heldFor?: AgentChannelPrincipal): P
     ...(older ? { older_program_running: true } : {}),
   });
   const paused = () => errorResponse(c, 403, 'AGENT_PAUSED', 'This agent is paused in Deft.');
-  if ((personal || legacy) && principal.channel_token_id) {
-    const queue = await checkProgramQueue(principal, workerId, personal);
+  const hermes = !onlyKind && principal.runtime_kind === 'hermes';
+  if ((personal || legacy || hermes) && principal.channel_token_id) {
+    const queue = await checkProgramQueue(principal, workerId, personal, compatibility.adapterMode);
     if (!queue) return errorResponse(c, 401, 'UNAUTHORIZED', 'This key is no longer active.');
     const current = isPersonalProgram(queue.metadata) ? queue.metadata?.worker_id : undefined;
     if (personal && current !== workerId) return programChanged(c, current);
