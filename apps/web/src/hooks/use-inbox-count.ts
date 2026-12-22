@@ -23,7 +23,8 @@ import useSWR, { mutate as globalMutate } from 'swr';
 import { api } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
 
-export const INBOX_COUNT_KEY = '/api/attention?lane=needs_you&limit=1';
+/** `count_only` leaves the list out; a server that does not know it answers with one row and the same counts. */
+export const INBOX_COUNT_KEY = '/api/attention?lane=needs_you&limit=1&count_only=1';
 
 export type InboxCounts = { unseen: number; open: number | null };
 
