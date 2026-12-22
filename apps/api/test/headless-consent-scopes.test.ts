@@ -77,8 +77,9 @@ test('personal token inventory identifies verified membership and leaves absent 
     app.route('/', mcpAccessRoutes);
     const response = await app.request('/tokens');
     assert.equal(response.status, 200);
-    const body = await response.json() as { is_guest: boolean | null };
+    const body = await response.json() as { is_guest: boolean | null; allowed_scopes: string[] };
     assert.equal(body.is_guest, role === undefined ? null : role === 'guest');
+    assert.equal(body.allowed_scopes.includes('approve:actions'), body.is_guest === false);
   }
 });
 

@@ -58,7 +58,10 @@ function OAuthAuthorizeContent() {
   const searchParams = useSearchParams();
   const { user, loading } = useAuth();
   const [preview, setPreview] = useState<Preview | null>(null);
-  const [selectedScopes, setSelectedScopes] = useState<string[]>([]);
+  const [chosenScopes, setSelectedScopes] = useState<string[]>([]);
+  const guest = user?.role !== 'owner' && user?.role !== 'admin' && user?.role !== 'member';
+  const selectable = (scope: string) => !guest || scope !== 'approve:actions';
+  const selectedScopes = chosenScopes.filter(selectable);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -104,6 +107,7 @@ function OAuthAuthorizeContent() {
   }, [authorizeParams, user]);
 
   async function approve() {
+    if (!canSubmit) return;
     setBusy(true);
     setError(null);
     try {
@@ -154,15 +158,15 @@ function OAuthAuthorizeContent() {
       : [...current, scope]);
   }
 
-  const availableScopes = preview?.available_scopes ?? preview?.scopes ?? [];
-  const groups = scopeGroups(availableScopes);
+  const requested = preview?.available_scopes ?? preview?.scopes ?? [];
+  const availableScopes = requested.filter(selectable);
+  const groups = scopeGroups(requested);
   const canWriteTasks = selectedScopes.includes('write:tasks');
   const canWriteMessages = selectedScopes.includes('write:messages');
   const canWriteWiki = selectedScopes.includes('write:wiki');
   const canWriteCalendar = selectedScopes.includes('write:calendar');
   const canWriteModules = selectedScopes.includes('write:modules');
   const canWriteWorkspace = selectedScopes.includes('write:workspace');
-  const guest = user?.role === 'guest';
   const approvalsIncluded = canWriteWorkspace && !guest;
   // Keep the independent choice for when write is turned off. Only the
   // selected scopes go to the server, which already accepts write for decisions.
@@ -176,7 +180,9 @@ function OAuthAuthorizeContent() {
   const otherActions = selectedScopes.filter((scope) => isActionScope(scope) && !(scope in SCOPE_LABELS));
   const hasResourceScope = selectedScopes.some((scope) => scope !== 'offline_access');
   const hasWriteAccess = apps.effective.some(isActionScope);
-  const inactiveOnly = hasResourceScope && !apps.effective.some(scope => scope !== 'offline_access');
+  const unavailableRequest = guest && (chosenScopes.includes('approve:actions') || !availableScopes.length);
+  const inactiveOnly = (hasResourceScope || unavailableRequest) && !apps.effective.some(scope => scope !== 'offline_access');
+  const canSubmit = hasResourceScope && !(guest && inactiveOnly);
   const accessLabel = inactiveOnly && guest ? 'Unavailable for guests' : hasWriteAccess || inactiveOnly ? 'Workspace helper access' : hasResourceScope ? 'Knowledge access' : 'No access chosen';
   const preset = accessPreset(checkedScopes, availableScopes);
   const choices = narrowerChoices(selectedScopes);
@@ -266,7 +272,7 @@ function OAuthAuthorizeContent() {
                     <div className="mt-2 space-y-2">
                       {groups.actions.map((scope) => (
                         <ScopeBox key={scope} title={scope} body={scopeLabel(scope)} checked={checkedScopes.includes(scope)}
-                          included={includedScopeHelp(scope, selectedScopes, guest)} onChange={() => toggleScope(scope)} />
+                          disabled={!selectable(scope)} included={includedScopeHelp(scope, selectedScopes, guest)} onChange={() => toggleScope(scope)} />
                       ))}
                     </div>
                   ) : (
@@ -364,7 +370,7 @@ function OAuthAuthorizeContent() {
               <button type="button" onClick={deny} className="deft-btn deft-btn-secondary">
                 Cancel
               </button>
-              <button type="button" disabled={busy || !hasResourceScope} aria-busy={busy} onClick={approve} className="deft-btn deft-btn-primary">
+              <button type="button" disabled={busy || !canSubmit} aria-busy={busy} onClick={approve} className="deft-btn deft-btn-primary">
                 Allow access
               </button>
             </div>
@@ -376,13 +382,13 @@ function OAuthAuthorizeContent() {
 }
 
 /** One permission with its tick box: the whole row ticks it. */
-function ScopeBox({ title, body, checked, included, onChange }: {
-  title: string; body: string; checked: boolean; included?: string; onChange: () => void;
+function ScopeBox({ title, body, checked, disabled, included, onChange }: {
+  title: string; body: string; checked: boolean; disabled?: boolean; included?: string; onChange: () => void;
 }) {
   return (
     <Checkbox
       checked={checked}
-      disabled={!!included}
+      disabled={disabled || !!included}
       onChange={onChange}
       className="min-h-11 w-full items-start! justify-start! rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-2.5 text-left opacity-100!"
       label={<span className="min-w-0 text-[12px] leading-relaxed text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">

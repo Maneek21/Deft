@@ -75,9 +75,11 @@ export const MCP_APPROVAL_WRITE_SCOPES: Readonly<Record<string, readonly string[
   edit_document: ['write:workspace'],
   write_sheet_cells: ['write:workspace'],
   comment_on_document: ['write:workspace'],
-  // App Runs and record mirrors carry their own owner and web-session checks.
-  app_run_invoke: [],
-  app_record_mirror_nominate: [],
+  // The same App Run action can release an outbound connector write. Keep
+  // its workspace permission in addition to the explicit App invocation grant.
+  // Provider-specific owner and web-session checks still apply at release.
+  app_run_invoke: ['invoke:apps', 'write:workspace'],
+  app_record_mirror_nominate: ['write:workspace', 'write:modules'],
 
   // Reads that a narrow trust level can queue: nothing to write.
   list_agent_employees: [],

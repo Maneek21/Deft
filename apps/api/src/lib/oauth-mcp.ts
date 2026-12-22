@@ -13,6 +13,7 @@ import {
   oauthRefreshTokens,
   orgMembers,
   orgs,
+  users,
 } from '@deft/db/schema';
 
 export const REMOTE_MCP_READ_SCOPES = [
@@ -102,6 +103,36 @@ export class OAuthMcpError extends Error {
 
 export function sha256(value: string): string {
   return createHash('sha256').update(value).digest('hex');
+}
+
+function canReview(role: string | undefined) {
+  return role === 'owner' || role === 'admin' || role === 'member';
+}
+
+export function personalScopesForRole(scopes: readonly string[], role: string | undefined) {
+  return scopes.filter(scope => scope !== 'approve:actions' || canReview(role));
+}
+
+// Serialize approval-capable credentials with the guest promotion in
+// recordMembershipChange. A stale consent page must not mint a broader grant.
+export async function withApprovalScopeGuard<T>(
+  input: { orgId: string; userId: string; scopes: string[]; roleAtConsent?: string },
+  issue: (tx: Pick<typeof db, 'insert' | 'update'>) => Promise<T>,
+): Promise<T> {
+  if (!input.scopes.some(scope => scope === 'approve:actions' || scope === 'write:workspace')) return issue(db);
+  return db.transaction(async tx => {
+    // Acquire the insert's foreign-key lock before the membership, in the
+    // same order as lockMembership takes them for a role change.
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, input.userId)).for('key share');
+    const [membership] = await tx.select({ role: orgMembers.role }).from(orgMembers).where(and(
+      eq(orgMembers.org_id, input.orgId), eq(orgMembers.user_id, input.userId), eq(orgMembers.is_active, true),
+    )).for('share');
+    if (!membership || (!canReview(membership.role) && input.scopes.includes('approve:actions'))
+      || (input.roleAtConsent !== undefined && canReview(input.roleAtConsent) !== canReview(membership.role))) {
+      throw new OAuthMcpError(400, 'invalid_scope', 'Review permissions again for your current workspace role.');
+    }
+    return issue(tx);
+  });
 }
 
 export function randomToken(prefix: string): string {
@@ -312,6 +343,7 @@ export async function validateAuthorizeRequest(params: {
 export async function createAuthorizationCode(params: {
   orgId: string;
   userId: string;
+  roleAtConsent?: string;
   clientId: string;
   redirectUri: string;
   codeChallenge: string;
@@ -321,7 +353,7 @@ export async function createAuthorizationCode(params: {
 }) {
   const code = randomToken('deft_oac');
   const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
-  await db.insert(oauthAuthorizationCodes).values({
+  await withApprovalScopeGuard(params, tx => tx.insert(oauthAuthorizationCodes).values({
     code_hash: sha256(code),
     org_id: params.orgId,
     user_id: params.userId,
@@ -332,7 +364,7 @@ export async function createAuthorizationCode(params: {
     resource: params.resource,
     scopes: params.scopes,
     expires_at: expiresAt,
-  });
+  }));
   await auditOAuth({
     orgId: params.orgId,
     userId: params.userId,
@@ -373,21 +405,22 @@ export async function exchangeAuthorizationCode(params: {
 
   // Spend the code in one statement, so two requests that arrive together
   // cannot both pass the check above: only one of them gets the row back.
-  const [spent] = await db.update(oauthAuthorizationCodes)
-    .set({ used_at: new Date() })
-    .where(and(eq(oauthAuthorizationCodes.id, row.id), isNull(oauthAuthorizationCodes.used_at)))
-    .returning({ id: oauthAuthorizationCodes.id });
-  if (!spent) throw new OAuthMcpError(400, 'invalid_grant', 'Authorization code already used');
   const client = await getOAuthClient(row.client_id);
-  const connectorProfile = profileForScopes(row.scopes);
-  const [grant] = await db.insert(oauthGrants).values({
-    org_id: row.org_id,
-    user_id: row.user_id,
-    client_id: row.client_id,
-    app_name: client?.client_name ?? 'Remote AI app',
-    connector_profile: connectorProfile,
-    scopes: row.scopes,
-  }).returning();
+  const [grant] = await withApprovalScopeGuard({ orgId: row.org_id, userId: row.user_id, scopes: row.scopes }, async tx => {
+    const [spent] = await tx.update(oauthAuthorizationCodes)
+      .set({ used_at: new Date() })
+      .where(and(eq(oauthAuthorizationCodes.id, row.id), isNull(oauthAuthorizationCodes.used_at)))
+      .returning({ id: oauthAuthorizationCodes.id });
+    if (!spent) throw new OAuthMcpError(400, 'invalid_grant', 'Authorization code already used');
+    return tx.insert(oauthGrants).values({
+      org_id: row.org_id,
+      user_id: row.user_id,
+      client_id: row.client_id,
+      app_name: client?.client_name ?? 'Remote AI app',
+      connector_profile: profileForScopes(row.scopes),
+      scopes: row.scopes,
+    }).returning();
+  });
   if (!grant) throw new OAuthMcpError(500, 'server_error', 'Failed to create OAuth grant');
   return issueTokensForGrant(grant.id, row.org_id, row.user_id, row.client_id, row.resource, row.scopes);
 }
@@ -405,7 +438,7 @@ export async function issueTokensForGrant(
   const refreshToken = randomToken('deft_ort');
   const accessExpiresAt = new Date(Date.now() + 60 * 60 * 1000);
   const refreshExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-  await db.insert(oauthAccessTokens).values({
+  await withApprovalScopeGuard({ orgId, userId, scopes }, tx => tx.insert(oauthAccessTokens).values({
     token_hash: sha256(accessToken),
     grant_id: grantId,
     org_id: orgId,
@@ -414,7 +447,7 @@ export async function issueTokensForGrant(
     resource,
     scopes,
     expires_at: accessExpiresAt,
-  });
+  }));
   await db.insert(oauthRefreshTokens).values({
     token_hash: sha256(refreshToken),
     grant_id: grantId,
@@ -536,7 +569,7 @@ async function finishOAuthAccessToken(
     user_id: row.user_id,
     role: row.role,
     client_id: row.client_id,
-    scopes: row.scopes,
+    scopes: personalScopesForRole(row.scopes, row.role),
     connector_profile: row.profile as ConnectorProfile,
   };
 }

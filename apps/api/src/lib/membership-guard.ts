@@ -1,5 +1,5 @@
-import { and, eq, isNull } from 'drizzle-orm';
-import { invites, orgMembers, users } from '@deft/db/schema';
+import { and, arrayOverlaps, eq, isNull } from 'drizzle-orm';
+import { invites, mcpTokens, oauthAuthorizationCodes, oauthGrants, orgMembers, users } from '@deft/db/schema';
 import { orgMemberPrivilegeHistory } from '@deft/db/two-step';
 import type { db } from './db.js';
 
@@ -169,6 +169,25 @@ export async function recordMembershipChange(
   if (!roleChanges && !activeChanges) return account.password_version;
   const next = account.password_version + 1;
   await tx.update(users).set({ password_version: next }).where(eq(users.id, input.targetUserId));
+  if (roleChanges && membership.role === 'guest') {
+    // Workspace write also lets a member decide approvals. Require fresh
+    // consent on promotion, including for legacy tokens and unspent codes.
+    // Both access and refresh tokens require a live grant.
+    const approvals = ['approve:actions', 'write:workspace'];
+    const now = new Date();
+    await tx.update(mcpTokens).set({ revoked_at: now, updated_at: now }).where(and(
+      eq(mcpTokens.org_id, input.orgId), eq(mcpTokens.user_id, input.targetUserId), eq(mcpTokens.principal_kind, 'human'),
+      isNull(mcpTokens.revoked_at), arrayOverlaps(mcpTokens.scopes, approvals),
+    ));
+    await tx.update(oauthAuthorizationCodes).set({ used_at: now }).where(and(
+      eq(oauthAuthorizationCodes.org_id, input.orgId), eq(oauthAuthorizationCodes.user_id, input.targetUserId),
+      isNull(oauthAuthorizationCodes.used_at), arrayOverlaps(oauthAuthorizationCodes.scopes, approvals),
+    ));
+    await tx.update(oauthGrants).set({ revoked_at: now, updated_at: now }).where(and(
+      eq(oauthGrants.org_id, input.orgId), eq(oauthGrants.user_id, input.targetUserId),
+      isNull(oauthGrants.revoked_at), arrayOverlaps(oauthGrants.scopes, approvals),
+    ));
+  }
   if (privilegedRole(membership.role) || privilegedRole(input.change.role)) {
     await recordPrivilege(tx, { orgId: input.orgId, userId: input.targetUserId, generation: next });
   }

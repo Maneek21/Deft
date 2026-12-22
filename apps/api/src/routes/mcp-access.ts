@@ -5,6 +5,7 @@ import { and, desc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { mcpTokens, oauthAccessTokens, oauthAuditEvents, oauthGrants } from '@deft/db/schema';
 import { issuePersonalMcpToken } from '../lib/mcp-token.js';
+import { OAuthMcpError, personalScopesForRole } from '../lib/oauth-mcp.js';
 import { enrichOAuthAuditActions } from '../lib/oauth-audit-receipts.js';
 
 export const mcpAccessRoutes = new Hono();
@@ -268,7 +269,7 @@ mcpAccessRoutes.get('/tokens', async (c) => {
     tokens,
     is_guest: isGuest,
     mcp_endpoint_url: endpointUrl(),
-    allowed_scopes: ALLOWED_SCOPES,
+    allowed_scopes: personalScopesForRole(ALLOWED_SCOPES, user.role),
     diagnostics,
   });
 });
@@ -364,13 +365,22 @@ mcpAccessRoutes.post('/tokens', async (c) => {
   if (!parsed.success) {
     return c.json({ error: 'Check the connection name and choose at least one supported permission.', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
   }
-  const issued = await issuePersonalMcpToken({
-    orgId: user.org_id,
-    userId: user.id,
-    createdBy: user.id,
-    name: parsed.data.name,
-    scopes: parsed.data.scopes,
-  });
+  const scopes = personalScopesForRole(parsed.data.scopes, user.role);
+  if (!scopes.length) return c.json({ error: 'Choose a permission available to your workspace role.', code: 'VALIDATION_ERROR' }, 400);
+  let issued;
+  try {
+    issued = await issuePersonalMcpToken({
+      orgId: user.org_id,
+      userId: user.id,
+      roleAtConsent: user.role ?? 'guest',
+      createdBy: user.id,
+      name: parsed.data.name,
+      scopes,
+    });
+  } catch (error) {
+    if (error instanceof OAuthMcpError) return c.json({ error: error.message, code: 'VALIDATION_ERROR' }, 400);
+    throw error;
+  }
   await db.insert(oauthAuditEvents).values({
     org_id: user.org_id,
     user_id: user.id,
@@ -380,7 +390,7 @@ mcpAccessRoutes.post('/tokens', async (c) => {
       principal_kind: 'human',
       token_id: issued.tokenId,
       token_name: parsed.data.name,
-      scopes: parsed.data.scopes,
+      scopes,
       surface: 'mcp-access',
     },
   });
@@ -389,7 +399,7 @@ mcpAccessRoutes.post('/tokens', async (c) => {
     token_id: issued.tokenId,
     token_prefix: issued.prefix,
     mcp_endpoint_url: endpointUrl(),
-    scopes: parsed.data.scopes,
+    scopes,
   }, 201);
 });
 

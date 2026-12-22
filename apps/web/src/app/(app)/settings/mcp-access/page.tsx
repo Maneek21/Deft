@@ -638,8 +638,8 @@ export default function McpAccessPage() {
     if (accessPreset === 'work') return COLLABORATE_SCOPES;
     if (accessPreset === 'apps') return APP_WORK_SCOPES;
     if (accessPreset === 'operate') return ALL_SCOPES;
-    return customScopes;
-  }, [accessPreset, customScopes]);
+    return guest === false ? customScopes : customScopes.filter(scope => scope !== 'approve:actions');
+  }, [accessPreset, customScopes, guest]);
 
   const load = useCallback(async () => {
     const request = ++loadRequest.current;
@@ -1505,15 +1505,16 @@ export default function McpAccessPage() {
                   {accessPreset === 'custom' ? (
                     <div className="divide-y" style={border}>
                       {AVAILABLE_SCOPES.map((scope) => {
-                        const included = includedScopeHelp(scope, customScopes, guest === true);
+                        const included = includedScopeHelp(scope, customScopes, guest !== false);
+                        const disabled = !!included || (scope === 'approve:actions' && guest !== false);
                         return (
-                          <label key={scope} className={`flex items-start gap-3 py-3 text-sm leading-5 ${included ? '' : 'cursor-pointer'}`}>
+                          <label key={scope} className={`flex items-start gap-3 py-3 text-sm leading-5 ${disabled ? '' : 'cursor-pointer'}`}>
                             <input
                               type="checkbox"
                               aria-labelledby={`${permissionId}-label-${scope}`}
                               aria-describedby={`${permissionId}-scope-${scope}`}
-                              disabled={!!included}
-                              checked={!!included || customScopes.includes(scope)}
+                              disabled={disabled}
+                              checked={!!included || selectedScopes.includes(scope)}
                               onChange={() => toggleCustomScope(scope)}
                               className="mt-1 shrink-0"
                             />
