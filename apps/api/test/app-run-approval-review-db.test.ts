@@ -186,6 +186,25 @@ const restoreEmployee = () => f.client.query('UPDATE agent_employees SET daily_a
 const setRequesterActive = (active: boolean) => f.client.query(
   'UPDATE org_members SET is_active = $3 WHERE org_id = $1 AND user_id = $2', [f.orgId, f.requesterId, active]);
 
+test('an external App Run stays pending until the MCP reviewer has both invocation and workspace write', { skip: !canRun }, async () => {
+  const { humanApprovalApprove } = await import('../src/lib/mcp-tools/human.js');
+  const { runId, actionId } = await pendingRun();
+  const approve = (scopes: string[]) => humanApprovalApprove({ action_id: actionId }, {
+    org_id: f.orgId, user_id: f.requesterId, token_id: randomUUID(), role: 'member', scopes,
+  });
+  const before = await runState(runId);
+  for (const extra of [[], ['write:workspace'], ['invoke:apps']]) {
+    const result = await approve(['read:workspace', 'approve:actions', ...extra]);
+    assert.equal(result.isError, true);
+    assert.deepEqual(await runState(runId), before);
+    const { rows } = await f.client.query('SELECT approval_status FROM agent_actions WHERE org_id = $1 AND id = $2', [f.orgId, actionId]);
+    assert.equal(rows[0].approval_status, 'pending');
+  }
+  const result = await approve(['read:workspace', 'write:workspace', 'invoke:apps']);
+  assert.notEqual(result.isError, true, JSON.stringify(result.content));
+  assert.equal((await runState(runId)).release, 'approved');
+});
+
 test('App Run flags equal the endpoint decision for each viewer', { skip: !canRun, timeout: 900_000 }, async () => {
   await checkCase('requester, open run', f.requesterId, none, { approve: true, reject: true });
   // The requester is an active human member, so the gate leaves owners/admins out.

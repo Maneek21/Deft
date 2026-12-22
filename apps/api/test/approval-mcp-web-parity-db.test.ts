@@ -285,9 +285,11 @@ test('P6: a record-mirror nomination cannot be approved over MCP', { skip: !url 
     account_ref: 'account_1', installation_id: randomUUID(), policy_digest: `sha256:${'b'.repeat(64)}` };
   await q(`INSERT INTO agent_actions (id, org_id, user_id, source, action, params, approval_tier, approval_status)
      VALUES ($1, $2, $3, 'app_record_mirror', 'app_record_mirror_nominate', $4::jsonb, 'full', 'pending')`, [id, orgId, bob, JSON.stringify(params)]);
-  const r = await human.humanApprovalApprove({ action_id: id }, ctx(bob));
+  const narrow = await human.humanApprovalApprove({ action_id: id }, ctx(bob));
+  assert.equal(text(narrow), 'Approval not found');
+  const r = await human.humanApprovalApprove({ action_id: id }, { ...ctx(bob), scopes: [...ctx(bob).scopes, 'write:modules'] });
   assert.equal(r.isError, true);
-  // Refused for want of a web session, before anything else is checked.
+  // Even a sufficiently scoped connection still needs a web session.
   assert.match(text(r), /FORBIDDEN: Approve this request in Deft/);
   assert.equal((await row(id)).approval_status, 'pending');
 });
