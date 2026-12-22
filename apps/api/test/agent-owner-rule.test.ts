@@ -57,7 +57,6 @@ const inventory: Record<string, Read[]> = {
   ],
   // Ambiguous aliases in unrelated queries. Keep these exceptions local.
   'routes/spaces.ts': [['existing.created_by', 'Space creator.'], ['space.created_by === user.id', 'Space visibility.'], ['created_by === user.id', 'Room management.', 2]],
-  'routes/projects.ts': [['t.created_by', 'Task author display.', 2]],
   'lib/drive-files.ts': [['row.created_by', 'File and version authors.', 2]],
   'lib/drives-move/placement.ts': [['created_by = ${authorId}', 'Folder creator.'], ['d.createdBy', 'Document author.'], ['v.createdBy', 'Version author.']],
   'lib/app-integration-destination-runtime.ts': [['row.created_by', 'Document move actor.']],
