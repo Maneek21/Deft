@@ -169,10 +169,12 @@ test('dashboard recent_decisions and attention enforce visibleWikiPageCondition 
       assert.equal(decRes.status, 200);
       const decisions = (await decRes.json()) as any;
 
+      // A guest reads no company (org) page that did not come out of one of
+      // their own rooms, so the org decision is hidden from them too.
       const expected = (
         id === owner
           ? [orgDecision, personalDecision, spaceDecision, emailUserDecision, appCaptureDecision]
-          : [orgDecision]
+          : id === guest ? [] : [orgDecision]
       ).sort();
 
       assert.deepEqual(
@@ -195,15 +197,17 @@ test('dashboard recent_decisions and attention enforce visibleWikiPageCondition 
 
       const rawPayload = JSON.stringify(dashboard);
       if (id !== owner) {
-        for (const secret of hiddenFromNonOwner) {
+        const hidden = id === guest ? pageSpecs : hiddenFromNonOwner;
+        for (const secret of hidden) {
           assert.ok(!rawPayload.includes(secret.id), `${role}: leaked id of ${secret.slug}`);
           assert.ok(!rawPayload.includes(secret.title), `${role}: leaked title of ${secret.slug}`);
           assert.ok(!rawPayload.includes(secret.slug), `${role}: leaked slug of ${secret.slug}`);
           assert.ok(!rawPayload.includes(secret.summary), `${role}: leaked summary of ${secret.slug}`);
         }
-        assert.ok(
+        assert.equal(
           dashboard.recent_decisions.some((d: any) => d.id === orgDecision),
-          `${role}: must still see org-visible decision`,
+          id !== guest,
+          `${role}: org decision visible only to a full member`,
         );
       } else {
         assert.ok(!rawPayload.includes(appTransferArchivedDecision), 'owner: archived routed decision must not appear');

@@ -1,3 +1,4 @@
+import { personalWorkAllowedSql } from './agent-personal-work.js';
 import {
   APP_RUN_CONTRACT_VERSIONS,
   AppRunSafeOutcomeSchema,
@@ -151,8 +152,13 @@ export class PostgresAppRunApprovalResolver {
         if (requiresWebGuard && !finalGuard) throw new AppRunError('APP_RUN_ACCESS_DENIED');
       }
       // Reviewed Runtime/native releases belong to their selected human owner.
-      // Generic MCP employee Runs retain the existing workspace approval path.
-      if (appRunOwnerRefuses('approve', run, action.user_id, approverUserId)) {
+      // A generic employee release also needs its personal owner's authority.
+      const mayDirectEmployee = run.execution_actor_type !== 'agent_employee'
+        || Boolean((await tx.select({ id: agentEmployees.id }).from(agentEmployees).where(and(
+          eq(agentEmployees.org_id, action.org_id), eq(agentEmployees.id, run.execution_actor_id),
+          personalWorkAllowedSql({ kind: 'operator', orgId: action.org_id, employeeId: run.execution_actor_id, actor: approverUserId }),
+        )))[0]);
+      if (appRunOwnerRefuses('approve', run, action.user_id, approverUserId, mayDirectEmployee)) {
         return { status: 'error', code: 'NOT_FOUND', message: 'App Run approval was not found' };
       }
 
@@ -197,32 +203,7 @@ export class PostgresAppRunApprovalResolver {
         step === 'stale'
         || !await this.liveAuthorization.authorizeApprovalInTransaction(tx, run, approvalNow)
       ) {
-        const now = approvalNow;
-        await this.#markExpired(tx, action.id);
-        if (run.state === 'pending_approval') {
-          run = await this.repository.transition(tx, {
-            run,
-            state: 'expired',
-            actor: { actor_type: 'human', user_id: approverUserId },
-            now,
-            event_type: 'approval_resolved',
-            error_code: 'APP_RUN_AUTHORIZATION_STALE',
-            safe_outcome: AppRunSafeOutcomeSchema.parse({
-              success: false,
-              provider_call_attempted: false,
-              result_status: 'unavailable',
-              error_code: 'APP_RUN_AUTHORIZATION_STALE',
-            }),
-          });
-          await this.#writeApprovalReceipt(
-            tx,
-            action.id,
-            run,
-            { actor_type: 'human', user_id: approverUserId },
-            'expired',
-            run.terminal_at ?? now,
-          );
-        }
+        await this.#expireForAccessChange(tx, action.id, run, approverUserId, approvalNow);
         return { status: 'error', code: 'INVALID_STATE', message: 'App Run authorization changed before approval' };
       }
 
@@ -350,11 +331,43 @@ export class PostgresAppRunApprovalResolver {
     }).where(eq(agentActions.id, actionId));
   }
 
-  async #markExpired(tx: AppRunTransaction, actionId: string): Promise<void> {
+  /** The caller holds the pending approval row, in the same order as approve. */
+  async expireOnTakeoverInTx(
+    tx: AppRunTransaction,
+    action: Pick<typeof agentActions.$inferSelect, 'id' | 'org_id' | 'app_run_id'>,
+    userId: string,
+    reason: string,
+  ) {
+    const run = action.app_run_id ? await this.repository.lockRun(tx, action.org_id, action.app_run_id) : null;
+    await this.#expireForAccessChange(tx, action.id, run, userId, this.now(), reason);
+  }
+
+  async #expireForAccessChange(tx: AppRunTransaction, actionId: string, run: AppRunSafeView | null, userId: string, now: Date, reason?: string) {
+    await this.#markExpired(tx, actionId, reason);
+    if (run?.state !== 'pending_approval') return;
+    const actor = { actor_type: 'human', user_id: userId } as const;
+    const expired = await this.repository.transition(tx, {
+      run,
+      state: 'expired',
+      actor,
+      now,
+      event_type: 'approval_resolved',
+      error_code: 'APP_RUN_AUTHORIZATION_STALE',
+      safe_outcome: AppRunSafeOutcomeSchema.parse({
+        success: false,
+        provider_call_attempted: false,
+        result_status: 'unavailable',
+        error_code: 'APP_RUN_AUTHORIZATION_STALE',
+      }),
+    });
+    await this.#writeApprovalReceipt(tx, actionId, expired, actor, 'expired', expired.terminal_at ?? now);
+  }
+
+  async #markExpired(tx: AppRunTransaction, actionId: string, reason = 'App Run authorization changed before approval'): Promise<void> {
     await tx.update(agentActions).set({
       approval_status: 'expired',
       result: null,
-      error: 'App Run authorization changed before approval',
+      error: reason,
       updated_at: this.now(),
     }).where(eq(agentActions.id, actionId));
   }

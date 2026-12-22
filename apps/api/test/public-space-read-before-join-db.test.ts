@@ -459,7 +459,9 @@ test('saved messages, task sources/references, wiki citations and native display
   // The project belongs to a room the guest is in, so the guest reads the task
   // (a guest sees only the tasks of their projects, lib/task-visibility.ts).
   await client!.query('INSERT INTO project_spaces(id,project_id,space_id) VALUES($1,$2,$3)', [randomUUID(), project, S.own]);
-  await client!.query(`INSERT INTO wiki_pages(id,org_id,title,slug,type,scope,user_id,content) VALUES($1,$2,'Public citations',$3,'decision','org',$4,'{}')`, [page, orgId, `pub-${page}`, ids.creator]);
+  // The org wiki page originated in a room the guest is in, so the guest can open
+  // the page and this assertion exercises public read authority on its citations.
+  await client!.query(`INSERT INTO wiki_pages(id,org_id,title,slug,type,scope,user_id,origin_space_id,content) VALUES($1,$2,'Public citations',$3,'decision','org',$4,$5,'{}')`, [page, orgId, `pub-${page}`, ids.creator, S.own]);
   for (const message of [M.pub, M.priv]) {
     await client!.query(`INSERT INTO cross_references(id,org_id,source_type,source_id,target_type,target_id,created_by) VALUES($1,$2,'message',$3,'task',$4,$5)`, [randomUUID(), orgId, message, task, ids.creator]);
     await client!.query(`INSERT INTO wiki_citations(id,org_id,page_id,source_type,source_id,excerpt) VALUES($1,$2,$3,'message',$4,$5)`, [randomUUID(), orgId, page, message, `${TOKEN} cited ${message}`]);

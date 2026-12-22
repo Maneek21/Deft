@@ -1,3 +1,5 @@
+import { personalWorkAllowedSql } from '../lib/agent-personal-work.js';
+import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { postgresTextSchema } from '../lib/input-text.js';
@@ -11,6 +13,7 @@ import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../lib/people-visibility.js';
 import { cancelPendingScheduledMessagesForSpace } from '../lib/scheduled-message-cancel.js';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
+import { closeStoppedAgentWorkInTx, finishStoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { lockRoomAccessChange } from '../lib/room-access-lock.js';
 import { applyAccessLossInTx, finishAccessLoss } from '../lib/document-access-change.js';
 import { parseSharedCursor, spaceDocuments } from '../lib/chat-documents.js';
@@ -20,6 +23,7 @@ import { DocumentRefusal } from '../lib/documents.js';
 import { jsonBody } from '../lib/request-body.js';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
 import { markChatMentionsSeen } from '../lib/chat-mention-seen.js';
+import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
 
 export const spaceRoutes = new Hono();
 
@@ -49,13 +53,16 @@ async function canSeeSpaceForCreatorRoute(space: { id: string; created_by: strin
  * worker while the worker waits on the membership row.
  */
 async function removeSpaceMember(orgId: string, spaceId: string, userId: string) {
-  const { removed, closedActions, documentLoss } = await db.transaction(async (tx) => {
+  const { removed, closedActions, documentLoss, stoppedWork } = await db.transaction(async (tx) => {
     // DFX2: the person's room-access lock first (lib/room-access-lock.ts).
     await lockRoomAccessChange(tx, orgId, userId);
     const removed = await tx.delete(spaceMembers)
       .where(and(eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, userId)))
       .returning();
     await cancelPendingScheduledMessagesForSpace(tx, { orgId, spaceId, userId });
+    // Removing the seat changes visibility immediately. Lock agents and their
+    // requests before the room and document hooks take proposal locks.
+    const stoppedWork = removed.length ? await closeStoppedAgentWorkInTx(tx, { orgId, askerId: userId, removedFromSpaceId: spaceId }) : null;
     // DFX2: their pending assistant actions from this room close with a
     // reason, committed with the removal.
     const closedActions = removed.length ? await closeLostRoomActionsInTx(tx, { orgId, requesterId: userId }) : [];
@@ -63,10 +70,12 @@ async function removeSpaceMember(orgId: string, spaceId: string, userId: string)
     // memberships, links, shares) leaves with the person, in this transaction.
     const change = { orgId, spaceId, userIds: [userId] };
     const documentLoss = removed.length ? { change, result: await applyAccessLossInTx(tx, change) } : null;
-    return { removed, closedActions, documentLoss };
+    return { removed, closedActions, documentLoss, stoppedWork };
   });
   // Receipts and attention items (never throws; the sweep repairs a failure).
+  if (removed.length) await refreshDeliveryLines(orgId, { spaceId, userId });
   await finishLostRoomCancellations(orgId, closedActions);
+  if (stoppedWork) await finishStoppedAgentWork(stoppedWork);
   if (documentLoss) await finishAccessLoss(documentLoss.change, documentLoss.result);
   return removed;
 }
@@ -134,7 +143,9 @@ spaceRoutes.post('/', async (c) => {
       // A guest may start a conversation only with people they can already
       // see; anyone else is answered like an unknown id (lib/people-visibility.ts).
       const viewer = await peopleViewer(user.org_id, user.id);
-      const visibleTargets = await db.select({ id: users.id })
+      const visibleTargets = await db.select({ id: users.id,
+        mayInvite: personalWorkAllowedSql({ kind: 'seat', orgId: user.org_id, actor: user.id, userId: users.id }),
+      })
         .from(orgMembers)
         .innerJoin(users, eq(orgMembers.user_id, users.id))
         .where(and(
@@ -148,6 +159,9 @@ spaceRoutes.post('/', async (c) => {
         return c.json({ error: 'All DM members must be active members of this org', code: 'INVALID_MEMBER' }, 400);
       }
 
+      if (visibleTargets.some(row => !row.mayInvite)) {
+        return c.json({ error: 'Only the owner of this personal agent can send it work.', code: 'FORBIDDEN' }, 403);
+      }
       // 1:1 dm requires exactly the caller + one other; group_dm requires >= 3 members.
       const expectedSize = targetSet.size;
       const candidateSpaces = await db.select({ space_id: spaceMembers.space_id })
@@ -335,6 +349,7 @@ spaceRoutes.get('/unread', async (c) => {
           eq(messages.space_id, s.space_id),
           sql`${messages.created_at} > ${roomReadMarker(user.id)}`,
           eq(messages.is_deleted, false),
+          isConversationMessageSql(messages.metadata),
           sql`${messages.user_id} != ${user.id}`,
           sql`${messages.parent_id} IS NULL`,
         ));
@@ -700,7 +715,9 @@ spaceRoutes.post('/:id/members', async (c) => {
     // A guest may add only people they can already see; anyone else is
     // answered like an unknown id (lib/people-visibility.ts).
     const viewer = await peopleViewer(user.org_id, user.id);
-    const [targetMember] = await db.select({ id: users.id })
+    const [targetMember] = await db.select({ id: users.id,
+        mayInvite: personalWorkAllowedSql({ kind: 'seat', orgId: user.org_id, actor: user.id, userId: users.id }),
+      })
       .from(orgMembers)
       .innerJoin(users, eq(orgMembers.user_id, users.id))
       .where(and(
@@ -714,6 +731,8 @@ spaceRoutes.post('/:id/members', async (c) => {
     if (!targetMember) {
       return c.json({ error: 'Member not found or inactive', code: 'MEMBER_NOT_FOUND' }, 404);
     }
+
+    if (!targetMember.mayInvite) return c.json({ error: 'Only the owner of this personal agent can send it work.', code: 'FORBIDDEN' }, 403);
 
     // Check if already a member
     const [existing] = await db.select()

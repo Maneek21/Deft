@@ -1,5 +1,7 @@
 // Frozen reference from origin/master (6690aa1c384affc16d79bd8d2bb15c92ee82d46c).
 // Refreshed from master: includes #913's splitNativeMentionSegments and leading-">" label guard.
+// Updated for whole Unicode handles in conversational text. Keep the reference
+// independent of the production handle scanner and legacy marker iterator.
 export type AgentMentionIdentity = {
   userId: string;
   name: string;
@@ -15,7 +17,59 @@ export type PlainAgentMentionResolution = {
 };
 
 /** A plain mention token: `@` plus a maximal run of these characters. */
-const TOKEN = /^[a-z0-9_-]+$/;
+const TOKEN = /^[\p{L}\p{M}\p{N}_-]+$/u;
+
+/** Check each complete word in context without relying on the live handle pattern. */
+function plainHandleAt(text: string, offset: number, length: number): boolean {
+  const before = text.slice(0, offset);
+  const after = text.slice(offset + length);
+  if (/^[/@]|^\.[\p{L}\p{M}\p{N}]/u.test(after)) return false;
+  if (before.endsWith('<')) return after.startsWith('>');
+  if (before.endsWith('-')) {
+    const previous = before.lastIndexOf('@');
+    return previous >= 0 && !/[\p{L}\p{M}\p{N}_@.+<-]$/u.test(before.slice(0, previous))
+      && /^[\p{L}_][\p{L}\p{M}\p{N}_-]*-$/u.test(before.slice(previous + 1));
+  }
+  return !/[\p{L}\p{M}\p{N}_@.+]$/u.test(before);
+}
+
+// Walk delimiters and lines independently of conversationText. Each character
+// position must still refer to the original UTF-16 offset of a possible handle.
+function unquotedText(text: string): string {
+  const chars = text.split('');
+  const tags = /<(blockquote|pre|code|q)\b[^>]*>/gi;
+  for (let tag; (tag = tags.exec(text));) {
+    const close = new RegExp('</' + tag[1] + '\\s*>', 'gi');
+    close.lastIndex = tags.lastIndex;
+    tags.lastIndex = close.test(text) ? close.lastIndex : text.length;
+    chars.fill(' ', tag.index, tags.lastIndex);
+  }
+  const prose = chars.join('');
+  const ticks = /```|~~~|`/g;
+  for (let tick; (tick = ticks.exec(prose));) {
+    const end = prose.indexOf(tick[0], ticks.lastIndex);
+    if (tick[0] === '`' && (end < 0 || prose.slice(ticks.lastIndex, end).includes('\n'))) continue;
+    ticks.lastIndex = end < 0 ? prose.length : end + tick[0].length;
+    chars.fill(' ', tick.index, ticks.lastIndex);
+  }
+  let forwarded = false;
+  return chars.join('').split('\n').map(line => {
+    const start = line.trimStart();
+    const heading = start.replace(/^-+/, '').trimStart().toLowerCase();
+    forwarded ||= heading.startsWith('begin forwarded message:') || /^forwarded message\s*[-:]/.test(heading)
+      || /^original message\s*-/.test(heading);
+    if (forwarded || start.startsWith('>') || start.startsWith('&gt;')) return ' '.repeat(line.length);
+    const visible = line.split('');
+    for (let i = 0; i < line.length; i++) {
+      if (line[i] !== '"' && line[i] !== '“') continue;
+      const end = line.indexOf(line[i] === '"' ? '"' : '”', i + 1);
+      if (end < 0) continue;
+      if (line[i - 1] !== '=') visible.fill(' ', i, end + 1);
+      i = end;
+    }
+    return visible.join('');
+  }).join('\n');
+}
 
 /** The exact handles an agent answers to: its slug, and its display name
  * when the whole name is one token. */
@@ -107,7 +161,10 @@ export function frozenNormalizePlainAgentMentions(
   const ambiguousAliases = new Set<string>();
   const normalized = segments.map((segment, index) => {
     if (index % 2 === 1 || stripNativeMentionAtoms(segment) === '') return segment;
-    return segment.replace(/(?<![a-z0-9_])@([a-z0-9_-]+)/gi, (match, token: string, offset: number) => {
+    const spoken = unquotedText(segment);
+    const outsideMarkers = segment.replace(/<@[^|>]+\|[^>]+>/g, marker => ' '.repeat(marker.length));
+    return segment.replace(/@([\p{L}_][\p{L}\p{M}\p{N}_-]*)/gu, (match, token: string, offset: number) => {
+      if (spoken[offset] !== '@' || outsideMarkers[offset] !== '@' || !plainHandleAt(segment, offset, match.length)) return match;
       const owners = ownersByAlias.get(token.toLowerCase());
       if (!owners) return match;
       if (owners.size !== 1) {

@@ -150,6 +150,9 @@ export function ProjectSettingsModal({ project, onClose, onUpdated }: Props) {
 
   const busy = saving || archiving || deleting;
 
+  // A guest changes nothing about a project (the API refuses them).
+  if (user?.role === 'guest') return null;
+
   return (
     <>
       <AppDialog

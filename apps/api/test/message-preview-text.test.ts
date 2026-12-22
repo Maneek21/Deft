@@ -132,3 +132,16 @@ test('many previews in one call: null stays null, and each is its own', async ()
   const shown = await messagePreviewTexts(reader, [null, 'Hi', 'g'.repeat(100), `${token} there`], UNREAD, named('Ann'));
   assert.deepEqual(shown, [null, 'Hi', `${'g'.repeat(79)}…`, '@Ann there']);
 });
+
+test('push and unread previews strip HTML tags and keep type arguments', async () => {
+  const content = 'Read<STRONG>this</STRONG><BR>next<button disabled>item</button> Array<string> Map<K, V> Promise<void>';
+  const expected = 'Readthis nextitem Array<string> Map<K, V> Promise<void>';
+  assert.equal(await unread(content), expected);
+  assert.equal(await alertMessageText(reader, content, nobody), expected);
+});
+
+test('push and unread previews preserve nested and PascalCase type arguments', async () => {
+  const content = 'Check Array<Map<K, V>>, Map<A, B>, Array<Object> and List<Header>.';
+  assert.equal(await unread(content), content);
+  assert.equal(await alertMessageText(reader, content, nobody), content);
+});

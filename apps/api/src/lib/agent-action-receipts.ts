@@ -1,9 +1,10 @@
 // The receipt of an agent's action: who approved it, when it ran, who undid
-// it, and whether it can be undone now. Also the one check of what an undo
-// would throw away, which the undo route runs on locked rows and a receipt
-// runs without locks, so the screen offers Undo only where the route would
-// accept it.
-import { and, eq, exists, gte, inArray, isNull, like, ne, not, or, sql } from 'drizzle-orm';
+// it, and whether it can be undone now; or who dismissed it. Also the one
+// check of what an undo would throw away, which the undo route runs on locked
+// rows and a receipt runs without locks, so the screen offers Undo only where
+// the route would accept it.
+import { writableTaskCondition } from './deleted-project.js';
+import { and, eq, exists, gte, inArray, isNull, like, ne, not, or, sql, type SQL } from 'drizzle-orm';
 import {
   actionReceipts as signedReceipts, agentActions, agentEmployees, auditLog, crossReferences, files, messages, projects, taskActivity, taskAssignees,
   taskAttachments, taskComments, taskLabels, taskReactions, taskRelationships, tasks, taskWatchers, users, wikiCitations,
@@ -109,7 +110,7 @@ export async function checkUndo(executor: Executor, kind: UndoKind, action: Undo
       const written = record(action.after_state).status;
       if (typeof written !== 'string') return conflict('This action did not record the status it set, so it cannot be undone safely.');
       const [task] = await tasksById(executor, orgId, [taskId], lock);
-      if (!task || task.is_deleted) return conflict('The task was already deleted.');
+      if (!task || !task.writable) return conflict('This task is no longer available.');
       const history = await fieldSince(executor, action, taskId, ['status']);
       if (history === 'unknown') return NO_HISTORY;
       return task.status === written && history === 'same'
@@ -125,7 +126,7 @@ export async function checkUndo(executor: Executor, kind: UndoKind, action: Undo
       const [task] = await tasksById(executor, orgId, [taskId], lock);
       const handed = await handedToAgent(executor, [{ id: taskId, assignee_id: written }]);
       if (handed) return handed;
-      if (!task || task.is_deleted) return conflict('The task was already deleted.');
+      if (!task || !task.writable) return conflict('This task is no longer available.');
       const history = await fieldSince(executor, action, taskId, ['assignee', 'assignee_id']);
       if (history === 'unknown') return NO_HISTORY;
       return task.assignee_id === written && history === 'same'
@@ -166,13 +167,13 @@ async function checkCreatedTask(
     .filter((id): id is string => id !== null && id !== taskId);
   const made = await tasksById(executor, orgId, [taskId, ...recorded], lock);
   const task = made.find((row) => row.id === taskId);
-  if (!task || task.is_deleted) return conflict('The task was already deleted.');
+  if (!task || !task.writable) return conflict('This task is no longer available.');
   // Only what would go with it: a recorded id that is no part of this task is not this action's to speak of.
   const handed = await handedToAgent(executor, made.filter((row) => row.id === taskId || row.parent_task_id === taskId));
   if (handed) return handed;
 
   // Undo takes the task with every part it was made with, so a part somebody already deleted is theirs to keep deleted.
-  if (made.some((row) => row.is_deleted)) return conflict('A subtask of this task has been deleted since.');
+  if (made.some((row) => !row.writable)) return conflict('A subtask is no longer available.');
 
   const ids = made.map((row) => row.id);
   const [comment] = await executor.select({ id: taskComments.id }).from(taskComments)
@@ -242,7 +243,7 @@ function tasksById(executor: Executor, orgId: string, taskIds: readonly string[]
     parent_task_id: tasks.parent_task_id,
     status: tasks.status,
     assignee_id: tasks.assignee_id,
-    is_deleted: tasks.is_deleted,
+    writable: writableTaskCondition(),
     // In the database: a JavaScript date drops what is below a millisecond.
     changed: sql<boolean>`${tasks.updated_at} IS DISTINCT FROM ${tasks.created_at}`,
   }).from(tasks).where(and(inArray(tasks.id, [...taskIds]), eq(tasks.org_id, orgId))).orderBy(tasks.id);
@@ -280,7 +281,7 @@ export async function undoRefusalText(viewer: Viewer, refused: { message: string
 
 // ── The receipt ──
 
-/** What was done. Null in an answer when the action failed: its row says why. */
+/** What was done, or that it was dismissed. Null in an answer when the action failed: its row says why. */
 export type ActionReceipt = {
   /** Null when it ran without approval, or nobody was recorded. */
   approved_by_name: string | null;
@@ -295,15 +296,36 @@ export type ActionReceipt = {
   undo_until: string | null;
   /** The agent the task went to, which may have started on it: "an agent" to a reader who cannot see it or open the task. Null when none did. */
   handed_to_name: string | null;
+  /** Of a proposal that a person dismissed: nothing was done. Null for one Deft withdrew itself. */
+  dismissed_by_name: string | null;
+  dismissed_at: string | null;
 };
 
 type Viewer = { id: string; org_id: string; role?: string };
 
 /**
+ * Who dismissed the rejected action `alias` and when, as one row or none:
+ * their decision on it, or its signed receipt where that is all there is (a
+ * suggested edit rejected in its document). The reason they gave stays out.
+ */
+export function dismissalSql(alias: string): SQL {
+  const action = (name: string) => sql.raw(`${alias}.${name}`);
+  return sql`(SELECT decided.user_id, decided.at FROM (
+      SELECT reviewer.user_id, reviewer.decided_at AS at FROM agent_action_approvers reviewer
+      WHERE reviewer.action_id = ${action('id')} AND reviewer.org_id = ${action('org_id')}
+        AND reviewer.decision = 'rejected' AND reviewer.decided_at IS NOT NULL
+      UNION ALL
+      SELECT signed.approver_id, signed.signed_at FROM action_receipts signed
+      WHERE signed.action_id = ${action('id')} AND signed.org_id = ${action('org_id')}
+        AND signed.decision = 'rejected' AND signed.approver_id IS NOT NULL
+    ) decided ORDER BY decided.at LIMIT 1)`;
+}
+
+/**
  * The receipt of each of these actions, for this reader, read from the stored
  * action by its id. The caller decides which actions the reader may see; an
  * action outside the reader's workspace is absent. So is one that failed: a
- * receipt says that something was done.
+ * receipt says that something was done, or that somebody dismissed it.
  */
 export async function agentActionReceipts(viewer: Viewer, actionIds: readonly string[]): Promise<Map<string, ActionReceipt>> {
   const ids = [...new Set(actionIds)];
@@ -311,16 +333,21 @@ export async function agentActionReceipts(viewer: Viewer, actionIds: readonly st
   const rows = await db.select({
     action: agentActions,
     employee: { slug: agentEmployees.slug, runtime_kind: agentEmployees.runtime_kind, is_byoa: agentEmployees.is_byoa },
+    dismissed_by: sql<string | null>`dismissal.user_id`,
+    dismissed_at: sql<Date | null>`dismissal.at`.mapWith(agentActions.executed_at),
   })
     .from(agentActions)
     .leftJoin(agentEmployees, and(eq(agentEmployees.id, agentActions.agent_employee_id), eq(agentEmployees.org_id, agentActions.org_id)))
-    .where(and(inArray(agentActions.id, ids), eq(agentActions.org_id, viewer.org_id), isNull(agentActions.error)));
-  const actions = rows.map((row) => ({ ...row.action, employee: row.employee }));
+    .leftJoin(sql`LATERAL ${dismissalSql('agent_actions')} dismissal`, eq(agentActions.approval_status, 'rejected'))
+    // The error of a rejected action is the reason somebody gave, not a failure.
+    .where(and(inArray(agentActions.id, ids), eq(agentActions.org_id, viewer.org_id), or(isNull(agentActions.error), eq(agentActions.approval_status, 'rejected'))));
+  const actions = rows.map(({ action, ...row }) => ({ ...action, ...row }));
 
   const { approvers, approved } = await approversOf(viewer.org_id, actions);
   const undoers = await undoersOf(viewer.org_id, actions);
   const agents = await agentsHanded(viewer, actions);
-  const nameOf = await namesFor(viewer, [...approvers.values(), ...undoers.values(), ...[...agents.values()].map(({ agent }) => agent)]);
+  const nameOf = await namesFor(viewer, [...approvers.values(), ...undoers.values(), ...[...agents.values()].map(({ agent }) => agent),
+    ...actions.flatMap(({ dismissed_by }) => dismissed_by ?? [])]);
   const now = Date.now();
   const undoable = new Set<string>();
   // Few: only what Defty did in the last five minutes is looked at.
@@ -337,12 +364,15 @@ export async function agentActionReceipts(viewer: Viewer, actionIds: readonly st
     return [action.id, {
       approved_by_name: nameOf(approvers.get(action.id)),
       ran_without_approval: action.approval_status === 'approved' && action.executed_at !== null && !approved.has(action.id),
-      executed_at: action.executed_at?.toISOString() ?? null,
+      // Some rejected actions carry the time they were closed there.
+      executed_at: action.approval_status === 'rejected' ? null : action.executed_at?.toISOString() ?? null,
       undone_at: action.undone_at?.toISOString() ?? null,
       undone_by_name: nameOf(undoers.get(action.id)),
       can_undo: canUndo,
       undo_until: canUndo ? new Date(action.executed_at!.getTime() + UNDO_OFFER_MS).toISOString() : null,
       handed_to_name: handed && (!handed.open || agent === HIDDEN_PERSON_NAME) ? 'an agent' : agent,
+      dismissed_by_name: nameOf(action.dismissed_by ?? undefined),
+      dismissed_at: action.dismissed_at?.toISOString() ?? null,
     }];
   }));
 }

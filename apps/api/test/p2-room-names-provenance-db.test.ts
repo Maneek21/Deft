@@ -162,6 +162,12 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
   const archivedOriginSlug = `p2-archived-origin-${run}`;
   const privOriginDecisionId = randomUUID();
   const privOriginDecisionSlug = `p2-priv-origin-decision-${run}`;
+  const guestPrivAuthorPageId = randomUUID();
+  const guestPrivAuthorSlug = `p2-guest-priv-author-${run}`;
+  const guestSharedAuthorPageId = randomUUID();
+  const guestSharedAuthorSlug = `p2-guest-shared-author-${run}`;
+  const guestOriginDecisionId = randomUUID();
+  const guestOriginDecisionSlug = `p2-guest-origin-decision-${run}`;
 
   try {
     await c.query(
@@ -299,6 +305,50 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
       );
     };
 
+    // Guest-readable org fixtures (origin_space_id = guestSpaceId) inserted first so
+    // the 4 primary org fixtures stay inside platform_context's 5-snippet recency window.
+    await insertWikiPage({
+      id: guestPrivAuthorPageId,
+      scope: 'org',
+      type: 'fact',
+      spaceId: privSpaceId,
+      originSpaceId: guestSpaceId,
+      originMessageId: privMsgId,
+      originUserId: privAuthor.id,
+      userId: privAuthor.id,
+      title: `Guest Room Policy Hidden Author ${run}`,
+      slug: guestPrivAuthorSlug,
+      content: `Guest room policy hidden author tokenguestrunway${run}`,
+    });
+
+    await insertWikiPage({
+      id: guestSharedAuthorPageId,
+      scope: 'org',
+      type: 'fact',
+      spaceId: pubSpaceId,
+      originSpaceId: guestSpaceId,
+      originMessageId: pubMsgId,
+      originUserId: sharedAuthor.id,
+      userId: sharedAuthor.id,
+      title: `Guest Room Shared Author Guide ${run}`,
+      slug: guestSharedAuthorSlug,
+      content: `Guest room shared author guide tokenguestshared${run}`,
+    });
+
+    await insertWikiPage({
+      id: guestOriginDecisionId,
+      scope: 'org',
+      type: 'decision',
+      spaceId: privSpaceId,
+      originSpaceId: guestSpaceId,
+      originMessageId: privMsgId,
+      originUserId: privAuthor.id,
+      userId: privAuthor.id,
+      title: `Guest Room Org Decision ${run}`,
+      slug: guestOriginDecisionSlug,
+      content: `Org decision originating in guest room ${run}`,
+    });
+
     await insertWikiPage({
       id: privOriginPageId,
       scope: 'org',
@@ -373,10 +423,14 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
     await c.query(
       `INSERT INTO wiki_citations (id, org_id, page_id, source_type, source_id, source_space_id, source_user_id, excerpt, created_at)
        VALUES
-         ($1, $4, $5, 'message', $6, $7, $8, 'Private excerpt', NOW()),
-         ($2, $4, $9, 'message', $10, $11, $12, 'Public excerpt', NOW()),
-         ($3, $4, $13, 'message', $14, $15, $8, 'Archived excerpt', NOW())`,
+         ($1, $6, $7, 'message', $8, $9, $10, 'Private excerpt', NOW()),
+         ($2, $6, $11, 'message', $12, $13, $14, 'Public excerpt', NOW()),
+         ($3, $6, $15, 'message', $16, $17, $10, 'Archived excerpt', NOW()),
+         ($4, $6, $18, 'message', $8, $9, $10, 'Guest room private excerpt', NOW()),
+         ($5, $6, $19, 'message', $12, $13, $14, 'Guest room public excerpt', NOW())`,
       [
+        randomUUID(),
+        randomUUID(),
         randomUUID(),
         randomUUID(),
         randomUUID(),
@@ -392,6 +446,8 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
         archivedOriginPageId,
         archivedPubMsgId,
         archivedPubSpaceId,
+        guestPrivAuthorPageId,
+        guestSharedAuthorPageId,
       ],
     );
 
@@ -401,21 +457,33 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
        VALUES ($1, $2, $3, $4, 'related', NOW())`,
       [randomUUID(), orgId, privOriginPageId, privSpaceOnlyPageId],
     );
+    // Links both ways between the guest-readable org page and the private
+    // room's page, which the guest cannot open: the guest's link views must
+    // drop both, while a member of the private room sees both.
+    await c.query(
+      `INSERT INTO wiki_links (id, org_id, source_page_id, target_page_id, context, created_at)
+       VALUES ($1, $3, $4, $5, 'related', NOW()), ($2, $3, $5, $4, 'related', NOW())`,
+      [randomUUID(), randomUUID(), orgId, guestPrivAuthorPageId, privSpaceOnlyPageId],
+    );
 
     // Ops log rows:
     // (a) create log embedding mixed readable public space_id + private origin_space_id/origin_space_name + private source_message_id
     // (b) contradiction between org page and hidden private page
+    // (c) update log on the guest-readable org page to verify guest ops-log redaction
     const contradictionDesc = `Secret runway contradicts private board deck ${run}`;
     await c.query(
       `INSERT INTO wiki_ops_log (id, org_id, operation, page_id, details, performed_by, created_at)
        VALUES
-         ($1, $3, 'create', $4, $5::jsonb, $6, NOW()),
-         ($2, $3, 'contradiction', $4, $7::jsonb, 'system', NOW())`,
+         ($1, $4, 'create', $5, $7::jsonb, $8, NOW()),
+         ($2, $4, 'contradiction', $5, $9::jsonb, 'system', NOW()),
+         ($3, $4, 'update', $6, $7::jsonb, $8, NOW())`,
       [
+        randomUUID(),
         randomUUID(),
         randomUUID(),
         orgId,
         privOriginPageId,
+        guestPrivAuthorPageId,
         JSON.stringify({
           source_message_id: privMsgId,
           space_id: pubSpaceId,
@@ -434,11 +502,10 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
       ],
     );
 
-    // 1) Outsiders (ownerOutside, memberOutside, guest) must NEVER see private room name, IDs, or hidden counts
+    // 1) Non-guest outsiders (ownerOutside, memberOutside) must NEVER see private room name, IDs, or hidden counts
     for (const [label, viewer] of [
       ['ownerOutside', ownerOutside],
       ['memberOutside', memberOutside],
-      ['guest', guest],
     ] as const) {
       const listRes = await reqJson(app, viewer, 'GET', '/api/wiki?limit=50');
       assert.equal(listRes.status, 200, `${label} GET /api/wiki status`);
@@ -568,13 +635,8 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
       assert.equal(createLog.details.source_message_id, null, `${label} log source_message_id must be null`);
       assert.equal(createLog.details.origin_space_id, null, `${label} log origin_space_id must be null`);
       assert.equal(createLog.details.origin_space_name, null, `${label} log origin_space_name must be null`);
-      if (label === 'guest') {
-        assert.equal(createLog.details.space_id, null, 'guest log unjoined public space_id must be null');
-        assert.equal(createLog.details.space_name, null, 'guest log unjoined public space_name must be null');
-      } else {
-        assert.equal(createLog.details.space_id, pubSpaceId, `${label} log readable public space_id preserved`);
-        assert.equal(createLog.details.space_name, pubRoomName, `${label} log readable public space_name preserved`);
-      }
+      assert.equal(createLog.details.space_id, pubSpaceId, `${label} log readable public space_id preserved`);
+      assert.equal(createLog.details.space_name, pubRoomName, `${label} log readable public space_name preserved`);
 
       const contraRes = await reqJson(app, viewer, 'GET', '/api/wiki/contradictions');
       assert.equal(contraRes.status, 200, `${label} GET /api/wiki/contradictions status`);
@@ -626,25 +688,119 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
     assert.ok(!cachedText.includes(privMsgId), 'cached platform_context leaked revoked privMsgId');
 
     // 2) Guest-specific checks:
-    //    - Guest cannot read unjoined public room -> pubOriginPage room name & IDs are NULL
+    //    - Unrelated org pages (from private, archived, or unjoined public rooms) stay hidden
+    //    - Guest-readable org pages (origin_space_id = guestSpaceId) still redact unreadable rooms, messages, citations, and non-shared authors
     //    - Guest cannot see hidden author (privAuthor), CAN see shared author (sharedAuthor)
     {
+      const listGuest = await reqJson(app, guest, 'GET', '/api/wiki?limit=50');
+      assert.equal(listGuest.status, 200, 'guest GET /api/wiki status');
+      for (const secret of [privSpaceId, privMsgId, privRoomName, archivedPubSpaceId, archivedPubMsgId, pubSpaceId, pubMsgId, pubRoomName]) {
+        assert.ok(!listGuest.text.includes(secret), `guest GET /api/wiki leaked ${secret}`);
+      }
+      for (const hiddenId of [privOriginPageId, pubOriginPageId, archivedOriginPageId]) {
+        assert.equal(listGuest.json.pages.find((p: any) => p.id === hiddenId), undefined, `guest must not see unrelated org page ${hiddenId}`);
+      }
+      const guestPageInList = listGuest.json.pages.find((p: any) => p.id === guestPrivAuthorPageId);
+      assert.ok(guestPageInList, 'guest should see org page originating in shared room');
+      assert.equal(guestPageInList.space_id, null, 'guest GET /api/wiki space_id must be null');
+      assert.equal(guestPageInList.origin_space_id, guestSpaceId, 'guest GET /api/wiki origin_space_id preserved for shared room');
+      assert.equal(guestPageInList.origin_message_id, null, 'guest GET /api/wiki origin_message_id must be null');
+      assert.equal(guestPageInList.link_count, 0, 'guest GET /api/wiki link_count must exclude hidden pages');
+
+      // The same page's links are real: a member of the private room sees both.
+      const listPrivForGuestPage = await reqJson(app, privMember, 'GET', '/api/wiki?limit=50');
+      assert.equal(listPrivForGuestPage.status, 200);
+      assert.equal(
+        listPrivForGuestPage.json.pages.find((p: any) => p.id === guestPrivAuthorPageId)?.link_count, 2,
+        'private-room member sees both links of the guest-readable page',
+      );
+      const privSlugForGuestPage = await reqJson(app, privMember, 'GET', `/api/wiki/${guestPrivAuthorSlug}`);
+      assert.equal(privSlugForGuestPage.status, 200);
+      assert.equal(privSlugForGuestPage.json.linked_pages.length, 1, 'private-room member sees the outgoing link');
+      assert.equal(privSlugForGuestPage.json.backlinks.length, 1, 'private-room member sees the incoming link');
+
+      assert.equal((await reqJson(app, guest, 'GET', `/api/wiki/${privOriginSlug}`)).status, 404, 'guest cannot open unrelated private-origin org page');
+      assert.equal((await reqJson(app, guest, 'GET', `/api/wiki/${pubOriginSlug}`)).status, 404, 'guest cannot open unrelated public-origin org page');
+
+      const guestSlugRes = await reqJson(app, guest, 'GET', `/api/wiki/${guestPrivAuthorSlug}`);
+      assert.equal(guestSlugRes.status, 200, 'guest GET /api/wiki/:slug status for shared-room org page');
+      assert.ok(!guestSlugRes.text.includes(privSpaceId), 'guest slug leaked privSpaceId');
+      assert.ok(!guestSlugRes.text.includes(privMsgId), 'guest slug leaked privMsgId');
+      assert.equal(guestSlugRes.json.space_id, null);
+      assert.equal(guestSlugRes.json.origin_space_id, guestSpaceId);
+      assert.equal(guestSlugRes.json.origin_message_id, null);
+      assert.equal(guestSlugRes.json.citations.length, 0, 'guest slug citations must exclude private citation');
+      assert.equal(guestSlugRes.json.linked_pages.length, 0, 'guest slug linked_pages must exclude the private room page');
+      assert.equal(guestSlugRes.json.backlinks.length, 0, 'guest slug backlinks must exclude the private room page');
+      assert.ok(!guestSlugRes.text.includes(privSpaceOnlyPageId), 'guest slug leaked the private room page');
+
+      const exportGuest = await reqJson(app, guest, 'GET', '/api/wiki/export?format=json');
+      assert.equal(exportGuest.status, 200, 'guest GET /api/wiki/export status');
+      assert.ok(!exportGuest.text.includes(privSpaceId));
+      assert.ok(!exportGuest.text.includes(privMsgId));
+      assert.ok(!exportGuest.text.includes(archivedPubSpaceId));
+      assert.equal(exportGuest.json.pages.find((p: any) => p.id === privOriginPageId), undefined);
+      const exportedGuest = exportGuest.json.pages.find((p: any) => p.id === guestPrivAuthorPageId);
+      assert.ok(exportedGuest);
+      assert.equal(exportedGuest.space_id, null);
+      assert.equal(exportedGuest.origin_space_id, guestSpaceId);
+      assert.equal(exportedGuest.origin_message_id, null);
+
+      const askGuest = await reqJson(app, guest, 'POST', '/api/wiki/ask', { query: `tokenguestrunway${run}` });
+      assert.equal(askGuest.status, 200);
+      assert.ok(!askGuest.text.includes(privSpaceId));
+      assert.ok(!askGuest.text.includes(privMsgId));
+      const askSource = askGuest.json.sources.find((s: any) => s.source_id === guestPrivAuthorPageId);
+      assert.ok(askSource, 'guest ask should find shared-room org page');
+      assert.equal(askSource.space_id, null);
+      assert.equal(askSource.origin_space_id, guestSpaceId);
+      assert.equal(askSource.origin_message_id, null);
+
+      const decGuest = await reqJson(app, guest, 'GET', '/api/decisions');
+      assert.equal(decGuest.status, 200);
+      assert.ok(!decGuest.text.includes(privSpaceId));
+      assert.equal(decGuest.json.decisions.find((d: any) => d.id === privOriginDecisionId), undefined, 'guest must not see unrelated org decision');
+      const decGuestRow = decGuest.json.decisions.find((d: any) => d.id === guestOriginDecisionId);
+      assert.ok(decGuestRow, 'guest should see shared-room org decision');
+      assert.equal(decGuestRow.space_id, null);
+      assert.equal((await reqJson(app, guest, 'GET', `/api/decisions/${privOriginDecisionId}`)).status, 404);
+      const decGuestSingle = await reqJson(app, guest, 'GET', `/api/decisions/${guestOriginDecisionId}`);
+      assert.equal(decGuestSingle.status, 200);
+      assert.equal(decGuestSingle.json.space_id, null);
+
+      const decGuestProbe = await reqJson(app, guest, 'GET', `/api/decisions?space_id=${privSpaceId}`);
+      assert.equal(decGuestProbe.status, 200);
+      assert.equal(decGuestProbe.json.decisions.length, 0);
+
       const kGuest = await reqJson(app, guest, 'GET', '/api/knowledge?limit=50');
       assert.equal(kGuest.status, 200);
+      assert.ok(!kGuest.text.includes(privSpaceId), 'guest GET /api/knowledge leaked privSpaceId');
+      assert.ok(!kGuest.text.includes(privMsgId), 'guest GET /api/knowledge leaked privMsgId');
+      assert.ok(!kGuest.text.includes(privRoomName), 'guest GET /api/knowledge leaked privRoomName');
       assert.ok(!kGuest.text.includes(pubSpaceId), 'guest GET /api/knowledge leaked unjoined pubSpaceId');
       assert.ok(!kGuest.text.includes(pubMsgId), 'guest GET /api/knowledge leaked unjoined pubMsgId');
       assert.ok(!kGuest.text.includes(pubRoomName), 'guest GET /api/knowledge leaked unjoined pubRoomName');
       assert.ok(!kGuest.text.includes(privAuthor.name), 'guest GET /api/knowledge leaked hidden author_name');
       assert.ok(!kGuest.text.includes(privAuthor.id), 'guest GET /api/knowledge leaked hidden origin_user_id');
 
-      const guestPrivEntry = kGuest.json.entries.find((e: any) => e.id === privOriginPageId);
+      assert.equal(kGuest.json.entries.find((e: any) => e.id === privOriginPageId), undefined);
+      assert.equal(kGuest.json.entries.find((e: any) => e.id === pubOriginPageId), undefined);
+
+      const guestPrivEntry = kGuest.json.entries.find((e: any) => e.id === guestPrivAuthorPageId);
+      assert.ok(guestPrivEntry, 'guest should see shared-room org page with hidden author');
+      assert.equal(guestPrivEntry.space_id, null);
+      assert.equal(guestPrivEntry.origin_space_id, guestSpaceId);
+      assert.equal(guestPrivEntry.origin_message_id, null);
+      assert.equal(guestPrivEntry.source_space_id, null);
+      assert.equal(guestPrivEntry.source_message_id, null);
+      assert.equal(guestPrivEntry.space_name, null);
       assert.equal(guestPrivEntry.author_name, null, 'guest must not see hidden author_name');
       assert.equal(guestPrivEntry.origin_user_id, null, 'guest must not see hidden origin_user_id');
 
-      const guestPubEntry = kGuest.json.entries.find((e: any) => e.id === pubOriginPageId);
-      assert.ok(guestPubEntry, 'guest should see org page from public room');
+      const guestPubEntry = kGuest.json.entries.find((e: any) => e.id === guestSharedAuthorPageId);
+      assert.ok(guestPubEntry, 'guest should see shared-room org page with shared author');
       assert.equal(guestPubEntry.space_id, null, 'guest must not see unjoined public space_id');
-      assert.equal(guestPubEntry.origin_space_id, null, 'guest must not see unjoined public origin_space_id');
+      assert.equal(guestPubEntry.origin_space_id, guestSpaceId, 'guest origin_space_id preserved for shared room');
       assert.equal(guestPubEntry.origin_message_id, null, 'guest must not see unjoined public origin_message_id');
       assert.equal(guestPubEntry.source_space_id, null, 'guest must not see unjoined public source_space_id');
       assert.equal(guestPubEntry.source_message_id, null, 'guest must not see unjoined public source_message_id');
@@ -653,9 +809,66 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
 
       const graphGuest = await reqJson(app, guest, 'GET', '/api/wiki/graph');
       assert.equal(graphGuest.status, 200);
-      const guestPubNode = graphGuest.json.nodes.find((n: any) => n.id === pubOriginPageId);
-      assert.equal(guestPubNode.origin_space_name, null, 'guest must not see unjoined public origin_space_name');
+      assert.ok(!graphGuest.text.includes(privSpaceId));
+      assert.ok(!graphGuest.text.includes(privRoomName));
+      assert.ok(!graphGuest.text.includes(pubRoomName));
+      assert.ok(!graphGuest.text.includes(archivedPubRoomName));
+      assert.equal(graphGuest.json.nodes.find((n: any) => n.id === privOriginPageId), undefined);
+      assert.equal(graphGuest.json.nodes.find((n: any) => n.id === pubOriginPageId), undefined);
+      const guestPubNode = graphGuest.json.nodes.find((n: any) => n.id === guestSharedAuthorPageId);
+      assert.ok(guestPubNode);
+      assert.equal(guestPubNode.space_id, null);
+      assert.equal(guestPubNode.origin_space_id, guestSpaceId);
+      assert.equal(guestPubNode.origin_space_name, guestRoomName);
       assert.equal(guestPubNode.citation_count, 0, 'guest citation_count must exclude unjoined public room citation');
+
+      const logGuest = await reqJson(app, guest, 'GET', '/api/wiki/log');
+      assert.equal(logGuest.status, 200);
+      assert.ok(!logGuest.text.includes(privMsgId));
+      assert.ok(!logGuest.text.includes(privSpaceId));
+      assert.ok(!logGuest.text.includes(privRoomName));
+      assert.ok(!logGuest.text.includes(pubSpaceId));
+      assert.ok(!logGuest.text.includes(pubRoomName));
+      assert.ok(!logGuest.text.includes(privSpaceOnlyPageId));
+      assert.ok(!logGuest.text.includes(contradictionDesc));
+      const guestUpdateLog = logGuest.json.entries.find((e: any) => e.page_id === guestPrivAuthorPageId && e.operation === 'update');
+      assert.ok(guestUpdateLog, 'guest should see ops log for shared-room org page');
+      assert.equal(guestUpdateLog.details.source_message_id, null);
+      assert.equal(guestUpdateLog.details.origin_space_id, null);
+      assert.equal(guestUpdateLog.details.origin_space_name, null);
+      assert.equal(guestUpdateLog.details.space_id, null, 'guest log unjoined public space_id must be null');
+      assert.equal(guestUpdateLog.details.space_name, null, 'guest log unjoined public space_name must be null');
+
+      const guestSearch = await reqJson(app, guest, 'GET', `/api/spaces/knowledge/search?q=tokenguestrunway${run}`);
+      assert.equal(guestSearch.status, 200);
+      assert.ok(!guestSearch.text.includes(privSpaceId));
+      assert.ok(!guestSearch.text.includes(privMsgId));
+
+      const guestStats = await reqJson(app, guest, 'GET', '/api/wiki/stats');
+      assert.equal(guestStats.status, 200);
+      assert.equal(guestStats.json.total_links, 0);
+
+      const guestContra = await reqJson(app, guest, 'GET', '/api/wiki/contradictions');
+      assert.equal(guestContra.status, 200);
+      assert.equal(guestContra.json.contradictions.length, 0);
+
+      const guestDoctor = await reqJson(app, guest, 'GET', '/api/wiki/doctor');
+      assert.equal(guestDoctor.status, 200);
+      assert.equal(guestDoctor.json.summary.contradictions, 0);
+      assert.equal(guestDoctor.json.issues.contradictions.length, 0);
+
+      const guestMcp = await humanMemoryRecall(
+        { query: `tokenguestrunway${run}` },
+        { org_id: orgId, user_id: guest.id, role: guest.role, scopes: ['read:wiki'] } as any,
+      );
+      const guestMcpText = guestMcp.content.map((p: any) => p.text ?? '').join('\n');
+      assert.ok(!guestMcpText.includes(privSpaceId));
+      assert.ok(!guestMcpText.includes(privMsgId));
+
+      const guestDefty = await executeToolCall('search_knowledge', { query: `tokenguestrunway${run}` }, orgId, guest.id);
+      const guestDeftyText = JSON.stringify(guestDefty.result);
+      assert.ok(!guestDeftyText.includes(privRoomName));
+      assert.ok(!guestDeftyText.includes(privSpaceId));
     }
 
     // 3) Positive path: unjoined non-guest (memberOutside) DOES see unarchived public room provenance (D-003)
@@ -719,7 +932,7 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
 
       const statsPriv = await reqJson(app, privMember, 'GET', '/api/wiki/stats');
       assert.equal(statsPriv.status, 200);
-      assert.equal(statsPriv.json.total_links, 1);
+      assert.equal(statsPriv.json.total_links, 3);
 
       const deftyPriv = await executeToolCall('search_knowledge', { query: `tokenrunway${run}` }, orgId, privMember.id);
       const deftyPrivHit = (deftyPriv.result as any[]).find((k) => k.id === privOriginPageId);
@@ -897,14 +1110,14 @@ test('P2 (027): cross-references resolve decision edges both ways and filter hid
       ],
     );
 
-    // Three decisions: org-visible, private-space hidden, soft-deleted
+    // Three decisions: org-visible (originating in guestSpaceId so guests also read it), private-space hidden, soft-deleted
     await c.query(
       `INSERT INTO wiki_pages
-         (id, org_id, scope, type, space_id, title, slug, content, confidence, version, is_deleted, created_at, updated_at)
+         (id, org_id, scope, type, space_id, origin_space_id, title, slug, content, confidence, version, is_deleted, created_at, updated_at)
        VALUES
-         ($1, $4, 'org', 'decision', NULL, $5, $6, $7, 0.9, 1, false, NOW(), NOW()),
-         ($2, $4, 'space', 'decision', $8, $9, $10, $11, 0.9, 1, false, NOW(), NOW()),
-         ($3, $4, 'org', 'decision', NULL, $12, $13, $14, 0.9, 1, true, NOW(), NOW())`,
+         ($1, $4, 'org', 'decision', NULL, $15, $5, $6, $7, 0.9, 1, false, NOW(), NOW()),
+         ($2, $4, 'space', 'decision', $8, NULL, $9, $10, $11, 0.9, 1, false, NOW(), NOW()),
+         ($3, $4, 'org', 'decision', NULL, NULL, $12, $13, $14, 0.9, 1, true, NOW(), NOW())`,
       [
         visibleDecisionId,
         hiddenDecisionId,
@@ -920,6 +1133,7 @@ test('P2 (027): cross-references resolve decision edges both ways and filter hid
         `Deleted Decision ${run}`,
         `deleted-decision-${run}`,
         `Deleted decision body ${run}`,
+        guestSpaceId,
       ],
     );
 
@@ -1065,9 +1279,11 @@ test('P2 (SPEED1): 50-entry page preserves identical D-003 guarded values with u
   const privSpaceId = randomUUID();
   const pubSpaceId = randomUUID();
   const archivedPubSpaceId = randomUUID();
+  const guestSpaceId = randomUUID();
   const privRoomName = `P50 Private Room ${run}`;
   const pubRoomName = `P50 Public Room ${run}`;
   const archivedRoomName = `P50 Archived Room ${run}`;
+  const guestRoomName = `P50 Guest Room ${run}`;
   const privMsgId = randomUUID();
   const pubMsgId = randomUUID();
   const archivedMsgId = randomUUID();
@@ -1165,17 +1381,11 @@ test('P2 (SPEED1): 50-entry page preserves identical D-003 guarded values with u
     assert.ok(!kOwner.text.includes(privSpaceId));
     assert.ok(!kOwner.text.includes(privRoomName));
 
-    const kGuest = await reqJson(app, guest, 'GET', '/api/knowledge?limit=50');
-    assert.equal(kGuest.status, 200);
-    assert.equal(kGuest.json.entries.length, 50);
-    for (const entry of kGuest.json.entries) {
-      assert.equal(entry.space_id, null);
-      assert.equal(entry.origin_space_id, null);
-      assert.equal(entry.origin_message_id, null);
-      assert.equal(entry.source_space_id, null);
-      assert.equal(entry.source_message_id, null);
-      assert.equal(entry.space_name, null);
-      assert.equal(entry.author_name, null);
+    const kGuestEmpty = await reqJson(app, guest, 'GET', '/api/knowledge?limit=50');
+    assert.equal(kGuestEmpty.status, 200);
+    assert.equal(kGuestEmpty.json.entries.length, 0, 'unrelated org pages must stay hidden from guest');
+    for (const secret of [privSpaceId, pubSpaceId, archivedPubSpaceId, privMsgId, pubMsgId, archivedMsgId, privRoomName, pubRoomName, archivedRoomName]) {
+      assert.ok(!kGuestEmpty.text.includes(secret), `guest empty GET /api/knowledge leaked ${secret}`);
     }
 
     const graphPriv = await reqJson(app, privMember, 'GET', '/api/wiki/graph?limit=50');
@@ -1195,11 +1405,50 @@ test('P2 (SPEED1): 50-entry page preserves identical D-003 guarded values with u
     assert.equal(wikiOut.json.pages.length, 50);
     assert.ok(!wikiOut.text.includes(privSpaceId));
     assert.ok(!wikiOut.text.includes(archivedPubSpaceId));
+
+    // Add a guest-shared room + org page originating there so guest redaction stays exercised on readable entries
+    await c.query(
+      `INSERT INTO spaces (id, org_id, name, type, is_archived, created_at, updated_at)
+       VALUES ($1, $2, $3, 'private', false, NOW(), NOW())`,
+      [guestSpaceId, orgId, guestRoomName],
+    );
+    await c.query(
+      `INSERT INTO space_members (id, space_id, user_id, is_muted, notification_level, joined_at)
+       VALUES ($1, $2, $3, false, 'all', NOW())`,
+      [randomUUID(), guestSpaceId, guest.id],
+    );
+    const guestPageId = randomUUID();
+    await c.query(
+      `INSERT INTO wiki_pages
+         (id, org_id, scope, type, space_id, origin_space_id, origin_message_id, origin_user_id, user_id,
+          title, slug, content, confidence, version, is_deleted, created_at, updated_at)
+       VALUES
+         ($1, $2, 'org', 'fact', $3, $4, $5, $6, $6, $7, $8, $9, 0.9, 1, false, NOW(), NOW())`,
+      [guestPageId, orgId, privSpaceId, guestSpaceId, privMsgId, privMember.id, `Guest Page ${run}`, `p50-guest-page-${run}`, `Guest Body ${run}`],
+    );
+    await c.query(
+      `INSERT INTO wiki_citations (id, org_id, page_id, source_type, source_id, source_space_id, source_user_id, excerpt, created_at)
+       VALUES ($1, $2, $3, 'message', $4, $5, $6, 'excerpt', NOW())`,
+      [randomUUID(), orgId, guestPageId, privMsgId, privSpaceId, privMember.id],
+    );
+
+    const kGuest = await reqJson(app, guest, 'GET', '/api/knowledge?limit=50');
+    assert.equal(kGuest.status, 200);
+    assert.equal(kGuest.json.entries.length, 1);
+    const guestEntry = kGuest.json.entries[0];
+    assert.equal(guestEntry.id, guestPageId);
+    assert.equal(guestEntry.space_id, null);
+    assert.equal(guestEntry.origin_space_id, guestSpaceId);
+    assert.equal(guestEntry.origin_message_id, null);
+    assert.equal(guestEntry.source_space_id, null);
+    assert.equal(guestEntry.source_message_id, null);
+    assert.equal(guestEntry.space_name, null);
+    assert.equal(guestEntry.author_name, null);
   } finally {
     await c.query(`DELETE FROM wiki_citations WHERE org_id = $1`, [orgId]);
     await c.query(`DELETE FROM wiki_pages WHERE org_id = $1`, [orgId]);
     await c.query(`DELETE FROM messages WHERE org_id = $1`, [orgId]);
-    await c.query(`DELETE FROM space_members WHERE space_id = ANY($1)`, [[privSpaceId, pubSpaceId, archivedPubSpaceId]]);
+    await c.query(`DELETE FROM space_members WHERE space_id = ANY($1)`, [[privSpaceId, pubSpaceId, archivedPubSpaceId, guestSpaceId]]);
     await c.query(`DELETE FROM spaces WHERE org_id = $1`, [orgId]);
     await c.query(`DELETE FROM org_members WHERE org_id = $1`, [orgId]);
     await c.query(`DELETE FROM orgs WHERE id = $1`, [orgId]);

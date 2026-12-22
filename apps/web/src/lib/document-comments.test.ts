@@ -44,6 +44,13 @@ test('6b final review I2: a person picked in the composer is stored as their nat
   assert.deepEqual(commentBodyFromText('Ping @Mia Rao'), { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Ping @Mia Rao' }] }] });
 });
 
+test('a dash before a name does not make it a mention in a comment', () => {
+  for (const text of ['@one-@two', 'user@domain-@two', 'foo-@one-@two', '@@one-@two']) {
+    const two = { id: 'u-two', name: 'two', from: text.lastIndexOf('@'), to: text.length };
+    assert.deepEqual(commentBodyFromText(text, [two]), commentBodyFromText(text), text);
+  }
+});
+
 // N1: two visible people share a display name. Each pick stays tied to its own text, not to the name.
 const ANN_ONE = { id: 'u-ann-1', name: 'Ann Lee' };
 const ANN_TWO = { id: 'u-ann-2', name: 'Ann Lee' };

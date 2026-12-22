@@ -6,7 +6,8 @@ import {
   prepareDocumentSend,
   sanitizeDocumentSendParams,
 } from '../document-send.js';
-import { citedMessageRefusal } from './cited-message.js';
+import { conversationRetry } from './room-reads.js';
+import { citedMessageError, citedMessageRefusal } from './cited-message.js';
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
@@ -39,7 +40,7 @@ export async function documentSend(args: DocumentSendArgs, ctx: ToolContext): Pr
     if (!employee) return errorResult('document_send: employee is inactive or unavailable');
     if (typeof args.source_message_id === 'string' && args.source_message_id.trim()) {
       const refusal = await citedMessageRefusal(ctx, args.source_message_id.trim());
-      if (refusal) return errorResult(`document_send: ${refusal}`);
+      if (refusal) return citedMessageError(refusal, 'document_send');
     }
 
     const prepared = await prepareDocumentSend({
@@ -48,8 +49,9 @@ export async function documentSend(args: DocumentSendArgs, ctx: ToolContext): Pr
       actorUserId: employee.user_id,
       employeeId: ctx.employee_id,
     });
+    const { idempotencyKey } = conversationRetry(ctx.room, prepared.idempotency_key);
     const queued = await db.transaction(async (tx) => {
-      const lockKey = `${ctx.org_id}:${ctx.employee_id}:${prepared.idempotency_key}`;
+      const lockKey = `${ctx.org_id}:${ctx.employee_id}:${idempotencyKey}`;
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
       const [existing] = await tx.select({
         id: agentActions.id,
@@ -61,7 +63,7 @@ export async function documentSend(args: DocumentSendArgs, ctx: ToolContext): Pr
         eq(agentActions.action, DOCUMENT_SEND_ACTION),
         inArray(agentActions.approval_status, ['pending', 'approved']),
         sql`(${agentActions.message_id} IS NOT NULL OR ${agentActions.approval_status} = 'approved')`,
-        sql`${agentActions.params}->>'idempotency_key' = ${prepared.idempotency_key}`,
+        sql`${agentActions.params}->>'idempotency_key' = ${idempotencyKey}`,
       )).limit(1);
       if (existing) {
         const existingDigest = existing.params && typeof existing.params === 'object' && !Array.isArray(existing.params)
@@ -73,6 +75,7 @@ export async function documentSend(args: DocumentSendArgs, ctx: ToolContext): Pr
         return { ...existing, idempotent: true };
       }
 
+      if (ctx.replayOnly) return null;
       const [created] = await tx.insert(agentActions).values({
         org_id: ctx.org_id,
         user_id: employee.user_id,
@@ -85,7 +88,7 @@ export async function documentSend(args: DocumentSendArgs, ctx: ToolContext): Pr
         message_id: prepared.source_message_id,
         source: 'mcp',
         action: DOCUMENT_SEND_ACTION,
-        params: prepared,
+        params: { ...prepared, idempotency_key: idempotencyKey },
         approval_tier: 'full',
         approval_status: 'pending',
       }).returning({
@@ -97,7 +100,8 @@ export async function documentSend(args: DocumentSendArgs, ctx: ToolContext): Pr
       return { ...created, idempotent: false };
     });
 
-    await raiseApprovalAttention(ctx.org_id, queued.id);
+    if (!queued) return errorResult(ctx.replayOnly!);
+    if (!ctx.replayOnly) await raiseApprovalAttention(ctx.org_id, queued.id);
     return textResult({
       status: queued.approval_status,
       action_id: queued.id,
@@ -105,7 +109,9 @@ export async function documentSend(args: DocumentSendArgs, ctx: ToolContext): Pr
       message: queued.approval_status === 'approved'
         ? 'This exact document send was already approved.'
         : 'Document send is pending full human review. No file or message has been created yet.',
-      preview: sanitizeDocumentSendParams(queued.params),
+      // The matching digest binds the file, source and target. Use the
+      // freshly checked draft in a room, including the caller's original key.
+      preview: sanitizeDocumentSendParams(ctx.room ? prepared : queued.params),
     });
   } catch (error) {
     return errorResult(`document_send: ${error instanceof Error ? error.message : String(error)}`);

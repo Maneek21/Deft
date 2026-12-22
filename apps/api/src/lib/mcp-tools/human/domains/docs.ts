@@ -234,7 +234,7 @@ export async function humanNoteUpdate(args: Record<string, unknown>, ctx: HumanT
     const updated = await readNoteDocument(ctx.org_id, ctx.user_id, documentId);
     // A content change left as a suggestion changed nothing yet: `updated` says whether the note changed now.
     const changedNow = landing === null || landing.landing === 'direct' || changes.some((field) => field !== 'content');
-    return updated ? textResult({ updated: changedNow, ...(landing ?? {}), note: { ...updated, document_id: updated.id }, url: updated.url })
+    return updated ? textResult({ updated: changedNow, ...(landing ?? {}), document_id: updated.id, note: { ...updated, document_id: updated.id }, url: updated.url })
       : errorResult('Note not found or not visible');
   }, { storedAs: noteAnswerReference, replay: noteAnswerReplay(ctx) });
 }
@@ -253,7 +253,9 @@ export async function humanNoteArchive(args: Record<string, unknown>, ctx: Human
       if (error instanceof DocumentRefusal) return errorResult(error.status === 404 ? 'Note not found or not visible' : error.message);
       throw error;
     }
-    return textResult({ archived: true, note: { id: documentId, document_id: documentId, title: current.title } });
+    const receipt = textResult({ archived: true, note: { id: documentId, document_id: documentId, title: current.title } });
+    // After deletion there is no authorized read of the old title on retry.
+    return typeof args.idempotency_key === 'string' && args.idempotency_key.trim() ? receipt : noteAnswerReference(receipt);
   }, { storedAs: noteAnswerReference, replay: noteAnswerReplay(ctx) });
 }
 

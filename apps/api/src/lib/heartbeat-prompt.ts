@@ -20,6 +20,7 @@
  * idempotency + loop detection — the normalization excludes the real
  * timestamp so two identical ticks hash identically.
  */
+import { personalWorkAllowedSql } from './agent-personal-work.js';
 import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { messageAuthorForAgents } from './message-author-for-agents.js';
 import crypto from 'node:crypto';
@@ -144,7 +145,9 @@ export async function buildHeartbeatPrompt(
     })
     .from(agentEmployeeSkills)
     .innerJoin(skills, eq(skills.id, agentEmployeeSkills.skill_id))
-    .where(eq(agentEmployeeSkills.agent_employee_id, employee.id))
+    // Older installations may point at an org skill controlled elsewhere.
+    .where(and(eq(agentEmployeeSkills.agent_employee_id, employee.id), eq(skills.is_deleted, false),
+      or(eq(skills.org_id, employee.org_id), and(isNull(skills.org_id), inArray(skills.source, ['bundled', 'marketplace'])))))
     .orderBy(asc(skills.created_at), asc(skills.slug));
 
   // Skill rows saved before the skill text rules ran on save are cleaned
@@ -196,6 +199,7 @@ export async function buildHeartbeatPrompt(
         .where(
           and(
             eq(messages.org_id, employee.org_id),
+            personalWorkAllowedSql({ kind: 'message', orgId: employee.org_id, employeeId, author: messages.user_id }),
             eq(messages.is_deleted, false),
             inArray(messages.space_id, spaceIds),
             // Only rooms the employee can read today, not every configured id.
@@ -220,6 +224,7 @@ export async function buildHeartbeatPrompt(
         eq(tasks.org_id, employee.org_id),
         eq(tasks.is_deleted, false),
         eq(tasks.assignee_id, employee.user_id),
+        personalWorkAllowedSql({ kind: 'assignment', orgId: employee.org_id, employeeId, task: tasks.id }),
         or(
           eq(tasks.status, 'backlog'),
           eq(tasks.status, 'todo'),

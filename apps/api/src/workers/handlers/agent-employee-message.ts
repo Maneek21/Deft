@@ -1,26 +1,23 @@
 import { logId } from '../../lib/log-metadata.js';
-import { emitCurrentMessageToSpaceViewers } from '../../lib/agent-message-run-details.js';
 // Handler: agent-employee-message — processes DMs and @mentions directed at agent employees.
 //
 // Every agent_employees row is BYOA. Deft publishes durable Agent Channel
 // events for live runtimes and also keeps a pending `agent_actions` fallback
 // so pull-only MCP clients can discover the work through `fetch_unread`.
 import type { JobData } from '../types.js';
+import { deliveryStillOpen } from '../employee-delivery.js';
 import { db } from '../../lib/db.js';
 import {
   agentActions,
-  agentChannelConnections,
   agentEmployees,
   messages,
-  notifications,
   orgMembers,
   users,
 } from '@deft/db/schema';
-import { eq, and, lte, sql } from 'drizzle-orm';
+import { eq, and } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
-import { getIO } from '../../socket.js';
-import { ensureDeftyMembership } from '../../lib/ensure-defty-membership.js';
 import { publishAgentChannelEvent } from '../../lib/agent-channel.js';
+import { refreshDeliveryLine } from '../../lib/agent-delivery-line.js';
 import { employeeCanAccessSpace } from '../../lib/mcp-tools/employee-space-access.js';
 import {
   loadMessageAttachmentRecords,
@@ -33,83 +30,12 @@ interface AgentEmployeeMessageData {
   orgId: string;
   employeeId: string;
   isDM: boolean;
-}
-
-type AgentChannelState = {
-  id?: string;
-  status: string;
-  last_seen_at: Date | null;
-} | null;
-
-export function describeAgentDelivery(
-  employeeName: string,
-  connection: AgentChannelState,
-  now = Date.now(),
-  lastMcpCallAt: Date | null = null,
-) {
-  // Pull-only clients may have no channel. An explicit disconnect still takes precedence.
-  const lastSeenAt = Math.max(connection?.last_seen_at?.getTime() ?? 0, lastMcpCallAt?.getTime() ?? 0);
-  const isLive = (!connection || connection.status === 'connected') && lastSeenAt > 0 && now - lastSeenAt < 5 * 60_000;
-  if (isLive) {
-    return {
-      state: 'sent' as const,
-      content: `Sent to ${employeeName}. They will reply here when they pick it up.`,
-    };
-  }
-  if (lastSeenAt) {
-    return {
-      state: 'queued' as const,
-      content: `Queued for ${employeeName}. Their runtime is offline; Deft will deliver this when it reconnects.`,
-    };
-  }
-  return {
-    state: 'queued' as const,
-    content: `Queued for ${employeeName}. Connect their runtime to deliver it.`,
-  };
-}
-
-async function notifyAdminsOfQueuedRuntime(orgId: string, employeeId: string, employeeName: string) {
-  const admins = await db
-    .select({ userId: orgMembers.user_id })
-    .from(orgMembers)
-    .where(and(
-      eq(orgMembers.org_id, orgId),
-      eq(orgMembers.is_active, true),
-      sql`${orgMembers.role} IN ('owner', 'admin')`,
-    ));
-
-  for (const admin of admins) {
-    const [recent] = await db
-      .select({ id: notifications.id })
-      .from(notifications)
-      .where(and(
-        eq(notifications.org_id, orgId),
-        eq(notifications.user_id, admin.userId),
-        eq(notifications.type, 'system'),
-        sql`${notifications.metadata}->>'subtype' = 'agent_runtime_offline'`,
-        sql`${notifications.metadata}->>'agent_employee_id' = ${employeeId}`,
-        sql`${notifications.created_at} > now() - interval '24 hours'`,
-      ))
-      .limit(1);
-    if (recent) continue;
-
-    await db.insert(notifications).values({
-      org_id: orgId,
-      user_id: admin.userId,
-      type: 'system',
-      title: `${employeeName} is offline`,
-      body: 'New work is queued and will be delivered when the runtime reconnects.',
-      link: `/settings/agent-employees/${employeeId}/developer`,
-      metadata: {
-        subtype: 'agent_runtime_offline',
-        agent_employee_id: employeeId,
-      },
-    });
-  }
+  /** Woken by a reply in a thread it answered in before, not by a mention. */
+  followed?: boolean;
 }
 
 export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
-  const { messageId, spaceId, orgId, employeeId, isDM } = job.data as AgentEmployeeMessageData;
+  const { messageId, spaceId, orgId, employeeId, isDM, followed } = job.data as AgentEmployeeMessageData;
 
   console.log(`[agent-employee-message] Processing <redacted> for employee ${logId(employeeId)} in space ${logId(spaceId)}`);
 
@@ -133,18 +59,18 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
     .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, triggerMsg.user_id), eq(orgMembers.is_active, true)))
     .limit(1);
 
-  // 1. Load employee and verify it's active
+  // A direct question can wait through a pause. Only an active agent can take it.
   const [employee] = await db.select()
     .from(agentEmployees)
-    .where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_active, true),
+    .where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_deleted, false),
       employeeNotPostingOnlyCondition()))
     .limit(1);
 
   if (!employee) {
-    console.warn(`[agent-employee-message] Employee ${logId(employeeId)} not found or inactive, skipping`);
+    console.warn(`[agent-employee-message] Employee ${logId(employeeId)} not found, skipping`);
     return;
   }
-  if (!(await employeeCanAccessSpace(employeeId, orgId, spaceId))) {
+  if (!(await employeeCanAccessSpace(employeeId, orgId, spaceId, { forDeliveryNotice: true }))) {
     console.warn(`[agent-employee-message] Employee ${logId(employeeId)} cannot access space ${logId(spaceId)}, skipping`);
     return;
   }
@@ -152,126 +78,73 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
   // Queue a pull fallback and publish the same work to the durable live
   // channel. A runtime may consume either path; terminal channel handling
   // closes the linked fallback row so Inbox does not retain phantom work.
+  let eventId: string;
   try {
     const attachmentRecords = await loadMessageAttachmentRecords({ messageId, orgId });
     const attachmentManifests = await manifestsForRecords(attachmentRecords);
-    const [actionRow] = await db.insert(agentActions).values({
-      org_id: orgId,
-      user_id: author!.id,
-      agent_employee_id: employeeId,
-      message_id: messageId,
-      source: 'mention',
-      action: 'chat_mention',
-      params: {
-        message_id: messageId,
-        space_id: spaceId,
-        author_name: author!.name,
-        content: triggerMsg.content,
-        is_dm: isDM,
-        attachments: attachmentManifests,
-      },
-      approval_tier: 'auto',
-      approval_status: 'pending',
-    }).returning({ id: agentActions.id });
+    const candidateActionId = crypto.randomUUID();
+    const queued = await db.transaction(async tx => {
+      if (!await deliveryStillOpen(tx, job, orgId, employee.user_id)) return false;
+      const replyThreadId = isDM
+        ? (triggerMsg.parent_id ?? null)
+        : (triggerMsg.parent_id ?? messageId);
 
-    const replyThreadId = isDM
-      ? (triggerMsg.parent_id ?? null)
-      : (triggerMsg.parent_id ?? messageId);
-
-    await publishAgentChannelEvent({
-      orgId,
-      employeeId,
-      kind: 'message.created',
-      sourceKind: 'message',
-      sourceId: messageId,
-      spaceId,
-      threadId: replyThreadId,
-      actorUserId: author!.id,
-      idempotencyKey: `message:${messageId}:employee:${employeeId}`,
-      payload: {
-        message_id: messageId,
-        space_id: spaceId,
-        parent_id: triggerMsg.parent_id ?? null,
-        reply_thread_id: replyThreadId,
-        author_id: author!.id,
-        author_name: author!.name,
-        author_role: authorMembership?.role ?? null,
-        content: triggerMsg.content,
-        is_dm: isDM,
-        attachments: attachmentManifests,
-        pending_action_id: actionRow?.id ?? null,
-      },
-    });
-  } catch (err) {
-    console.error(`[agent-employee-message] failed to queue BYOA mention for ${logId(employeeId)}:`
-    );
-  }
-
-  // Post a subtle system note so the human knows the mention landed.
-  // Authored by the Defty system user, not the BYOA agent itself —
-  // this is a platform notice rendered as a centered pill via
-  // `metadata.kind === 'system_note'` (no avatar, no author block).
-  try {
-    const io = getIO();
-    const deftyUserId = await ensureDeftyMembership(orgId);
-    const [connection] = await db
-      .select({
-        id: agentChannelConnections.id,
-        status: agentChannelConnections.status,
-        last_seen_at: agentChannelConnections.last_seen_at,
-      })
-      .from(agentChannelConnections)
-      .where(and(
-        eq(agentChannelConnections.org_id, orgId),
-        eq(agentChannelConnections.agent_employee_id, employeeId),
-      ))
-      .limit(1);
-    const delivery = describeAgentDelivery(employee.name, connection ?? null, Date.now(), employee.last_mcp_call_at);
-
-    if (delivery.state === 'queued') {
-      if (connection?.status === 'connected' && connection.id && connection.last_seen_at) {
-        await db.update(agentChannelConnections)
-          .set({ status: 'disconnected', last_error: 'Runtime contact timed out', updated_at: new Date() })
-          .where(and(
-            eq(agentChannelConnections.id, connection.id),
-            eq(agentChannelConnections.status, 'connected'),
-            lte(agentChannelConnections.last_seen_at, connection.last_seen_at),
-          ));
-      }
-      try {
-        await notifyAdminsOfQueuedRuntime(orgId, employeeId, employee.name);
-      } catch (alertError) {
-        console.warn('[agent-employee-message] offline runtime alert failed:'
-        );
-      }
-    }
-
-    const [sysMsg] = await db
-      .insert(messages)
-      .values({
+      const published = await publishAgentChannelEvent({
+        executor: tx,
+        orgId,
+        employeeId,
+        kind: 'message.created',
+        sourceKind: 'message',
+        sourceId: messageId,
+        spaceId,
+        threadId: replyThreadId,
+        actorUserId: author!.id,
+        idempotencyKey: `message:${messageId}:employee:${employeeId}`,
+        payload: {
+          message_id: messageId,
+          space_id: spaceId,
+          parent_id: triggerMsg.parent_id ?? null,
+          reply_thread_id: replyThreadId,
+          author_id: author!.id,
+          author_name: author!.name,
+          author_role: authorMembership?.role ?? null,
+          content: triggerMsg.content,
+          is_dm: isDM,
+          ...(followed ? { followed: true } : {}),
+          attachments: attachmentManifests,
+          pending_action_id: candidateActionId,
+        },
+      });
+      if (!published.created || !published.event) return published.event?.id ?? null;
+      await tx.insert(agentActions).values({
+        id: candidateActionId,
+        channel_event_id: published.event.id,
         org_id: orgId,
-        space_id: spaceId,
-        user_id: deftyUserId,
-        content: delivery.content,
-        parent_id: triggerMsg.parent_id ?? null,
-        metadata: {
-          kind: 'system_note',
-          subtype: 'byoa_mention_received',
-          agent_employee_id: employeeId,
-          wake_mode: employee.wake_mode,
-          delivery_state: delivery.state,
-          channel_status: connection?.status ?? 'never_connected',
-          channel_last_seen_at: connection?.last_seen_at ?? null,
-          last_mcp_call_at: employee.last_mcp_call_at,
-          last_heartbeat_at: employee.last_heartbeat_at,
-        } as never,
-      })
-      .returning();
-    if (sysMsg && io) {
-      await emitCurrentMessageToSpaceViewers(io, spaceId, 'message:new', sysMsg);
-    }
+        user_id: author!.id,
+        agent_employee_id: employeeId,
+        message_id: messageId,
+        source: 'mention',
+        action: 'chat_mention',
+        params: {
+          message_id: messageId,
+          space_id: spaceId,
+          author_name: author!.name,
+          content: triggerMsg.content,
+          is_dm: isDM,
+          attachments: attachmentManifests,
+        },
+        approval_tier: 'auto',
+        approval_status: 'pending',
+      });
+      return published.event.id;
+    });
+    if (!queued) return;
+    eventId = queued;
   } catch (err) {
-    console.warn(`[agent-employee-message] BYOA system-note post failed:`
-    );
+    console.error(`[agent-employee-message] failed to queue BYOA mention for ${logId(employeeId)}`);
+    throw err;
   }
+
+  // Retry after a crash between committing the event and writing its line.
+  await refreshDeliveryLine(eventId);
 }

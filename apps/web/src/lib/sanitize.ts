@@ -235,8 +235,37 @@ export function sanitizeInlineStyle(raw: string): string {
   return kept.join(';');
 }
 
-function normalizeStyle(element: Element): void {
-  const cleaned = sanitizeInlineStyle(element.getAttribute('style') ?? '');
+/**
+ * All that a task preview keeps of an imported inline style: bold, italic, underline and strike-through, and that a
+ * `<b>` is not bold (Google Docs puts the whole text in one). Written anew from the names of these looks, so nothing
+ * else of the source, an address included, reaches the page.
+ */
+function taskTextStyle(element: Element): string {
+  const raw = element.getAttribute('style') ?? '';
+  if (raw.length > MAX_STYLE_LENGTH) return '';
+  const boldTag = element.localName === 'b' || element.localName === 'strong';
+  let weight = '';
+  let slant = '';
+  let line = '';
+  for (const declaration of raw.toLowerCase().split(';')) {
+    const colon = declaration.indexOf(':');
+    const property = declaration.slice(0, colon).trim();
+    const value = declaration.slice(colon + 1).trim();
+    if (property === 'font-weight') {
+      weight = /^(?:bold|bolder|[6-9]00)$/.test(value) ? 'font-weight:bold'
+        : boldTag && /^(?:normal|[1-5]00)$/.test(value) ? 'font-weight:normal' : '';
+    } else if (property === 'font-style') {
+      slant = value === 'italic' || value === 'oblique' ? 'font-style:italic' : '';
+    } else if (property === 'text-decoration') {
+      const lines = ['underline', 'line-through'].filter(name => value.split(/\s+/).includes(name));
+      line = lines.length ? `text-decoration:${lines.join(' ')}` : '';
+    }
+  }
+  return [weight, slant, line].filter(Boolean).join(';');
+}
+
+function normalizeStyle(element: Element, task: boolean): void {
+  const cleaned = task ? taskTextStyle(element) : sanitizeInlineStyle(element.getAttribute('style') ?? '');
   if (cleaned) element.setAttribute('style', cleaned);
   else element.removeAttribute('style');
 }
@@ -249,6 +278,51 @@ function normalizeColwidth(element: Element): void {
   }
 }
 
+// Task HTML also comes from imports. The editor writes these classes and no
+// others. Other app classes can hide content or position it over the UI.
+const TASK_CLASSES: Record<string, string[]> = {
+  div: ['deft-callout', 'deft-callout-body', 'deft-toggle-content'],
+  span: ['deft-callout-emoji'],
+  details: ['deft-toggle'],
+  summary: ['deft-toggle-summary'],
+  pre: ['deft-code-block'],
+  code: ['deft-inline-code'],
+};
+
+function normalizeTaskPreview(fragment: DocumentFragment, origin: string | null) {
+  for (const element of fragment.querySelectorAll('[class]')) {
+    const allowed = TASK_CLASSES[element.localName];
+    const classes = element.className.split(/\s+/).filter(name => allowed?.includes(name));
+    if (classes.length) element.setAttribute('class', classes.join(' '));
+    else element.removeAttribute('class');
+  }
+  for (const image of fragment.querySelectorAll('img')) {
+    const src = image.getAttribute('src')?.trim();
+    if (src && origin && !src.startsWith('//')) {
+      try {
+        const url = new URL(src, origin);
+        if ((url.protocol === 'http:' || url.protocol === 'https:') && url.origin === origin) continue;
+      } catch { /* Show the description of the image instead. */ }
+    }
+    const alt = image.getAttribute('alt')?.trim();
+    image.parentNode?.replaceChild(fragment.ownerDocument.createTextNode(alt ? '[Image] ' + alt : '[Image]'), image);
+  }
+
+  // An imported callout may omit the wrappers the editor normally writes.
+  for (const callout of fragment.querySelectorAll('div[data-callout]')) {
+    callout.classList.add('deft-callout');
+    if (Array.from(callout.children).some(child => child.classList.contains('deft-callout-emoji'))) continue;
+    const emoji = fragment.ownerDocument.createElement('span');
+    emoji.className = 'deft-callout-emoji';
+    emoji.textContent = callout.getAttribute('data-emoji') || '💡';
+    const body = fragment.ownerDocument.createElement('div');
+    body.className = 'deft-callout-body';
+    Array.from(callout.childNodes).forEach(child => body.appendChild(child));
+    callout.appendChild(emoji);
+    callout.appendChild(body);
+  }
+}
+
 // ── Entry point ──────────────────────────────────────────────────────────
 
 /**
@@ -256,24 +330,30 @@ function normalizeColwidth(element: Element): void {
  * is available (for example during a server render). `domWindow` lets
  * tests supply a window.
  */
-export function sanitizeHtml(dirty: string, domWindow?: SanitizeWindowLike): string {
+export function sanitizeHtml(dirty: string, domWindow?: SanitizeWindowLike, mode?: 'task-description'): string {
   if (typeof dirty !== 'string') return '';
   const win: SanitizeWindowLike | undefined = domWindow ?? (typeof window !== 'undefined' ? window : undefined);
   if (!win) return '';
   const purifier = purifierFor(win);
   if (!purifier.isSupported) return '';
 
+  const task = mode === 'task-description';
   const fragment = purifier.sanitize(dirty, {
-    ALLOWED_TAGS,
-    ALLOWED_ATTR,
+    ALLOWED_TAGS: task ? [...ALLOWED_TAGS, 'details', 'summary', 'figure', 'figcaption', 'kbd', 's', 'u', 'q', 'cite', 'samp', 'ins',
+      'time', 'small', 'abbr', 'dl', 'dt', 'dd', 'caption', 'tfoot', 'b', 'i', 'strike',
+      'article', 'section', 'aside', 'header', 'footer', 'main', 'address'] : ALLOWED_TAGS,
+    ALLOWED_ATTR: task ? [...ALLOWED_ATTR, 'open', 'data-callout', 'data-emoji', 'loading', 'decoding',
+      'scope', 'datetime', 'aria-label'] : ALLOWED_ATTR,
+    ALLOW_ARIA_ATTR: !task,
     ALLOW_DATA_ATTR: false,
     RETURN_DOM_FRAGMENT: true,
   });
   if (!fragment) return '';
 
-  fragment.querySelectorAll('[style]').forEach(normalizeStyle);
+  fragment.querySelectorAll('[style]').forEach(element => normalizeStyle(element, task));
   fragment.querySelectorAll('[colwidth]').forEach(normalizeColwidth);
   const currentOrigin = httpOrigin(win.location?.origin);
+  if (task) normalizeTaskPreview(fragment, currentOrigin);
   fragment.querySelectorAll('a').forEach(anchor => normalizeLink(anchor, currentOrigin));
 
   const container = win.document.createElement('div');

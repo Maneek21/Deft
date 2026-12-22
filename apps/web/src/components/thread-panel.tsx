@@ -10,6 +10,7 @@ import { formatChatInline } from '@/lib/chat-links';
 import { Fragment, useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { agentAccessNotice, sayAgentsNotInRoom } from '@/lib/agent-access';
 import { tryChatWrite } from '@/lib/chat-write';
 import { runThreadSlashCommand, THREAD_SLASH_COMMANDS } from '@/lib/quick-actions';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
@@ -25,6 +26,7 @@ import { spaceJoined, watchCatchUp, type CatchUpResult } from '@/lib/space-socke
 import { useAuth } from '@/lib/auth-context';
 import { chatDraftKey } from '@/lib/chat-drafts';
 import { X, Smile, ArrowLeft, FileText, MoreHorizontal, BookOpen } from 'lucide-react';
+import { localDeliveryTime } from '@/lib/message-presentation';
 import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
 import { RichComposer } from './rich-composer';
@@ -53,7 +55,7 @@ import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { CALL_ROOM } from '@/lib/bottom-dock';
 import { useAgentStates, useAgentUserIds } from '@/hooks/use-agent-states';
-import { isAgentEmployeeAction, isDrawnChatMessage, placeActions, placementKey, type PlacedAction } from '@/lib/approval-place';
+import { isAgentEmployeeAction, isDrawnChatMessage, isGoneNotice, placeActions, placementKey, type PlacedAction } from '@/lib/approval-place';
 import { useSteadyReading } from '@/hooks/use-steady-reading';
 import { useHeldPlacement } from '@/hooks/use-held-placement';
 import { useCommitPlacedUnder, useReservedReplies } from '@/hooks/use-reserved-replies';
@@ -307,6 +309,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const router = useRouter();
   const [replies, setReplies] = useState<Message[]>([]);
+  // A line about a request that Deft took away again leaves nothing behind.
+  const shownReplies = useMemo(() => replies.filter((reply) => !isGoneNotice(reply)), [replies]);
   // The green dot (170), read as the channel reads it: the thread's own messages, so a reply captured as Knowledge shows it too.
   const knowledgeMessageIds = useMemo(() => [shownParent, ...replies].filter((m) => !m.is_deleted).map((m) => m.id), [shownParent, replies]);
   const { marks: knowledgeMarks, refresh: refreshKnowledgeDots } = useMessageKnowledge(spaceId, knowledgeMessageIds);
@@ -659,7 +663,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   // Escape closes the thread; a menu, a dialog or a picture open above it closes first.
   useOverlayDismiss({ open: true, onClose: closeThread, refs: [panelRef], closeOnOutside: false, closeOnEscape: !lightboxSrc });
 
-  const handleRichSend = async (html: string, _text: string) => {
+  const handleRichSend = async (html: string, text: string) => {
     const requestMessageId = messageId;
     const pendingFilesToSend = [...pendingFiles];
     const body = {
@@ -677,6 +681,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     }
     const createdReply = await response.json() as Message;
     intent.acknowledgeSuccess(intentKey);
+    const accessLine = agentAccessNotice(createdReply);
+    if (accessLine) toast({ message: accessLine, tone: 'error' });
+    void sayAgentsNotInRoom(createdReply, spaceId, toast, { text, html, members: orgMembers });
     if (activeMessageIdRef.current !== requestMessageId) return;
     const sentFileIds = new Set(pendingFilesToSend.map((file) => file.id));
     setPendingFiles((current) => current.filter((file) => !sentFileIds.has(file.id)));
@@ -775,7 +782,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
             <AgentActionCard
               action={action}
               variant="compact"
-              onApprove={() => decide(sourceId, action, 'approve', refreshApprovals)}
+              onApprove={(mark) => decide(sourceId, action, 'approve', refreshApprovals, mark)}
               onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
               keepIn={sourceId}
               onInUse={(inUse) => reportInUse(action.id, inUse)}
@@ -799,7 +806,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     const sender = messageSender(msg, deftyUserId);
     const settledNote = isParent ? undefined : settledNotes.get(msg.id);
     const legacyContent = parseLegacyFileMarkers(msg.content);
-    const displayContent = inlineApprovalDisplayContent(msg, legacyContent.text, pendingByMessage);
+    const displayContent = localDeliveryTime(inlineApprovalDisplayContent(msg, legacyContent.text, pendingByMessage), msg.metadata);
     const messageFiles = [...(msg.files ?? []), ...legacyContent.files];
     const hasFiles = Boolean(msg.file_ids?.length || messageFiles.length);
     const knowledgeMark = msg.is_deleted ? null : knowledgeMarks[msg.id];
@@ -1028,10 +1035,10 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
             )}
 
             {/* Reply count */}
-            {replies.length > 0 && (
+            {shownReplies.length > 0 && (
               <div className="flex items-center justify-center py-3">
                 <span className="deft-num text-[12px] font-semibold" style={{ color: 'var(--outline)' }}>
-                  {replies.length} {replies.length === 1 ? 'reply' : 'replies'}
+                  {shownReplies.length} {shownReplies.length === 1 ? 'reply' : 'replies'}
                 </span>
               </div>
             )}
@@ -1050,7 +1057,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
             )}
 
             {/* Replies */}
-            {replies.map((reply) => (
+            {shownReplies.map((reply) => (
               <div key={reply.id} data-thread-reply={reply.id}>{renderMessage(reply)}</div>
             ))}
             <div ref={repliesEndRef} className={CALL_ROOM} />

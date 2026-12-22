@@ -64,6 +64,14 @@ test('Appearance is in Your account after Documents, for every role, guests incl
   }
 });
 
+test('looking for claude, codex or agent finds the page they are set up on, for those who may open it', () => {
+  const found = (role: 'owner' | 'admin' | 'member' | 'guest', word: string) => getSettingsNavGroups(role).flatMap((group) => group.items)
+    .some((item) => item.href === '/settings/agent-employees' && `${item.name} ${item.description}`.toLowerCase().includes(word));
+  for (const word of ['claude', 'codex', 'agent']) {
+    assert.deepEqual([found('owner', word), found('admin', word), found('member', word), found('guest', word)], [true, true, false, false], word);
+  }
+});
+
 test('nested settings routes keep their parent navigation item active', () => {
   assert.equal(isSettingsItemActive('/settings/agent-employees/create', '/settings/agent-employees'), true);
   assert.equal(isSettingsItemActive('/settings/profile', '/settings'), false);

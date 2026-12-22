@@ -91,6 +91,20 @@ const SPACES = { body: { spaces: [
   { id: 'a', name: 'orchard', member_count: 3, topic: 'Fruit', is_member: false }, { id: 'b', name: 'garden', member_count: 1, is_member: true },
 ] } };
 
+test('New message shows an unavailable agent with whom to ask and cannot select it', async (t) => {
+  const f = await open(t, 'CreateDmModal', { 'GET /api/members': { body: [
+    ...PEOPLE.body, { id: 'robin', name: 'Robin', kind: 'agent', agent_can_invoke: false, agent_ask_for_access: 'Ask Dana for access' },
+  ] } });
+  await f.until(() => f.text().includes('Robin'), 'people loaded');
+  const robin = f.buttons().find((b) => b.textContent.includes('Robin'));
+  assert.equal(robin.disabled, true);
+  assert.match(robin.textContent, /Ask Dana for access/);
+  robin.click();
+  await f.wait();
+  assert.equal(f.buttons().find((b) => b.classList.contains('deft-btn-primary')).disabled, true);
+  assert.equal(f.buttons().find((b) => b.textContent.includes('Forge')).disabled, false);
+});
+
 test('every dialog has a name, named buttons and at most one solid button, and closes with Escape', async (t) => {
   const answers = { 'GET /api/members': PEOPLE, 'GET /api/spaces/browse': SPACES };
   for (const [name, title] of [['CreateSpaceModal', 'Create a space'], ['BrowseSpacesModal', 'Browse spaces'], ['CreateDmModal', 'New message'],
@@ -173,7 +187,7 @@ test('people and agents are picked for a message, and taken out again by name', 
   await f.until(() => rahul().getAttribute('aria-pressed') === 'false', 'and not any more');
 });
 
-test('the members panel: someone else can be removed, and an agent joins only after its access is shown', async (t) => {
+test('the members panel: someone else can be removed, and an agent joins after one plain question', async (t) => {
   const f = await open(t, 'Members', {
     'GET /api/spaces/s1/members': { body: [{ id: 'u-priya', name: 'Priya Shah', email: 'priya@deft.test', kind: 'human' }, { id: 'u-rahul', name: 'Rahul Mehta', email: 'rahul@deft.test', kind: 'human' }] },
     'GET /api/members': PEOPLE,
@@ -186,7 +200,11 @@ test('the members panel: someone else can be removed, and an agent joins only af
   f.button('Add Forge agent').click();
   const second = () => f.window.document.querySelector('[data-testid="agent-space-add-disclosure"]');
   await f.until(second, 'what it may do');
-  assert.match(second().textContent, /Can auto-run low-risk actions.*Unhealthy/s);
+  const question = second().closest('[role="dialog"]');
+  assert.equal(f.window.document.getElementById(question.getAttribute('aria-labelledby')).textContent, 'Add Forge to #launch?');
+  assert.match(second().textContent, /Forge will be able to read the messages in #launch and to write there\. It answers when someone who may use it mentions it\./);
+  assert.match(second().textContent, /It is stopped now, so it will not answer yet\./);
+  assert.doesNotMatch(question.textContent, /granted|fetch_unread|Certification|Trust|heartbeat|MCP|Unhealthy|Unknown|Never/i, 'nothing is said to be done before it is, and nothing from the inside');
   f.window.document.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await f.until(() => !second(), 'Escape closes that one alone');
   assert.equal(f.named(), 'Members');

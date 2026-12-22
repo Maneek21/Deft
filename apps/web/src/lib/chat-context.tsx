@@ -37,11 +37,14 @@ type ThreadMessage = {
   file_ids?: string[];
 };
 
-type OrgMember = {
+export type OrgMember = {
   id: string;
   name: string;
   email: string;
   kind?: 'human' | 'agent' | 'system';
+  role?: string;
+  agent_slug?: string | null;
+  agent_handle_aliases?: string[] | null;
   avatar_url: string | null;
   status_emoji?: string | null;
   status_text?: string | null;
@@ -68,6 +71,9 @@ type ChatContextType = {
   markSpaceRead: (spaceId: string, through?: string) => void;
   refreshSpaces: () => void;
   orgMembers: OrgMember[];
+  /** A missing handle is meaningful only after a successful member lookup. */
+  orgMembersLoaded?: boolean;
+  refreshOrgMembers?: () => void;
   /** Opens (or reuses) a DM and selects it. Resolves true only when it opened. */
   openDmWith: (memberId: string, memberName?: string) => Promise<boolean>;
   startHuddle?: (spaceId: string) => Promise<void>;

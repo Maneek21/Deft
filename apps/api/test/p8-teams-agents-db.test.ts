@@ -19,7 +19,9 @@ import pg from 'pg';
 import { db, closeDb } from '../src/lib/db.js';
 import { teamRoutes } from '../src/routes/teams.js';
 import { groupRoutes } from '../src/routes/groups.js';
+import { agentRoutes } from '../src/routes/agent.js';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
+import { memberRoutes } from '../src/routes/members.js';
 import { getTeamProfile, getTeamContext, listTeamSummaries } from '../src/lib/mcp-tools/team-context.js';
 import { getAgentChannelPrincipal, touchAgentChannelConnection } from '../src/lib/agent-channel.js';
 import { handleAgentEmployeeHeartbeat } from '../src/workers/handlers/agent-employee-heartbeat.js';
@@ -101,9 +103,11 @@ function makeApp(userId: string) {
     } as any);
     await next();
   });
+  app.route('/api/members', memberRoutes);
   app.route('/api/teams', teamRoutes);
   app.route('/api/groups', groupRoutes);
   app.route('/api/agent-employees', agentEmployeeRoutes);
+  app.route('/api/agent', agentRoutes);
   return app;
 }
 
@@ -414,7 +418,47 @@ test('018 Team wiki_page: attach rejects hidden private-space, personal, and rou
   }
 });
 
-test('020 Employee sub-routes & costs: hidden employee returns 404 on all 4 sub-routes for guests; cost fields null for guests only', async () => {
+test('member picker gives only viewer-specific invocation permission for visible agents', async () => {
+  const policy = { preset: 'private', allowed_user_ids: [MEMBER_VISIBLE_ID], allowed_team_ids: [] };
+  await client.query('UPDATE agent_employees SET heartbeat_overrides=$1 WHERE id=$2',
+    [JSON.stringify({ access_policy: policy }), VISIBLE_EMPLOYEE_ID]);
+  try {
+    for (const [viewer, allowed] of [[GUEST_SHARED_ID, false], [MEMBER_VISIBLE_ID, true], [ADMIN_ID, false], [OWNER_ID, true]] as const) {
+      const res = await makeApp(viewer).request('/api/members');
+      assert.equal(res.status, 200);
+      const rows = await res.json() as Array<Record<string, unknown>>;
+      if (viewer === GUEST_SHARED_ID) assert.ok(!rows.some(row => row.id === HIDDEN_AGENT_USER_ID));
+      const visible = rows.find(row => row.id === VISIBLE_AGENT_USER_ID);
+      assert.equal(visible?.agent_can_invoke, allowed);
+      assert.doesNotMatch(JSON.stringify(visible), /allowed_user_ids|allowed_team_ids|agent_creator|heartbeat_overrides/);
+    }
+  } finally {
+    await client.query('UPDATE agent_employees SET heartbeat_overrides=null WHERE id=$1', [VISIBLE_EMPLOYEE_ID]);
+  }
+});
+
+test('managers keep the receipt of a stopped agent without becoming its reviewer', async () => {
+  // Another member requested this action. The receipt records a decision,
+  // while the action itself remains outside the manager's review queue.
+  const action = `/api/agent/actions/${HIDDEN_ACTION_ID}`;
+  const turn = `/api/agent-employees/${HIDDEN_EMPLOYEE_ID}/turns/${HIDDEN_TURN_ID}`;
+  for (const uid of [ADMIN_ID, OWNER_ID, MEMBER_HIDDEN_ID, MEMBER_VISIBLE_ID, GUEST_SHARED_ID]) {
+    const app = makeApp(uid);
+    const manager = uid === ADMIN_ID || uid === OWNER_ID;
+    if (manager) assert.equal((await app.request(action)).status, 404, 'receipt access does not grant proposal access');
+    const allowed = manager || uid === MEMBER_HIDDEN_ID;
+    for (const path of [`${turn}/receipt`, `${action}/receipt`]) {
+      const res = await app.request(path);
+      assert.equal(res.status, allowed ? 200 : 404, `${ROLES[uid]} reading ${path}`);
+      if (allowed) {
+        const body = await res.json() as { receipt: { id: string } };
+        assert.equal(body.receipt.id, HIDDEN_RECEIPT_ID);
+      }
+    }
+  }
+});
+
+test('020 Employee sub-routes & costs: hidden employee returns 404 on all 4 sub-routes for guests; only managers can read usage', async () => {
   const hiddenSubRoutes = [
     `/api/agent-employees/${HIDDEN_EMPLOYEE_ID}/turns`,
     `/api/agent-employees/${HIDDEN_EMPLOYEE_ID}/heartbeats`,
@@ -430,44 +474,34 @@ test('020 Employee sub-routes & costs: hidden employee returns 404 on all 4 sub-
     assert.equal(body.error, 'Agent employee not found', `${path} must answer like a missing employee`);
   }
 
-  // Non-guests keep 200 on all 4 sub-routes (owner sees any org action receipt; member sees turns/heartbeats/activity)
+  // Owners can read all four. Members can read turns and activity.
   for (const path of hiddenSubRoutes) {
     const res = await makeApp(OWNER_ID).request(path);
     assert.equal(res.status, 200, `owner must still read ${path}, got ${res.status}`);
   }
   for (const path of [
     `/api/agent-employees/${HIDDEN_EMPLOYEE_ID}/turns`,
-    `/api/agent-employees/${HIDDEN_EMPLOYEE_ID}/heartbeats`,
     `/api/agent-employees/${HIDDEN_EMPLOYEE_ID}/activity`,
   ]) {
     const res = await makeApp(MEMBER_VISIBLE_ID).request(path);
     assert.equal(res.status, 200, `member must still read ${path}, got ${res.status}`);
   }
 
-  // Guest who DOES share a space with VISIBLE_EMPLOYEE_ID can read turns, heartbeats, activity
+  // Guest who DOES share a space with VISIBLE_EMPLOYEE_ID can read turns and activity
   for (const path of [
     `/api/agent-employees/${VISIBLE_EMPLOYEE_ID}/turns`,
-    `/api/agent-employees/${VISIBLE_EMPLOYEE_ID}/heartbeats`,
     `/api/agent-employees/${VISIBLE_EMPLOYEE_ID}/activity`,
   ]) {
     const res = await makeApp(GUEST_SHARED_ID).request(path);
     assert.equal(res.status, 200, `shared guest should read visible employee ${path}`);
   }
 
-  // Heartbeats cost_cents and cost_summary_24h: null for guests, populated for member/admin/owner
-  const guestHb = await makeApp(GUEST_SHARED_ID).request(`/api/agent-employees/${VISIBLE_EMPLOYEE_ID}/heartbeats`);
-  assert.equal(guestHb.status, 200);
-  const guestHbBody = (await guestHb.json()) as {
-    turns: Array<{ cost_cents: number | null }>;
-    cost_summary_24h: unknown;
-  };
-  assert.ok(guestHbBody.turns.length >= 1);
-  for (const turn of guestHbBody.turns) {
-    assert.equal(turn.cost_cents, null, 'guest must see cost_cents: null');
+  for (const uid of [GUEST_SHARED_ID, MEMBER_VISIBLE_ID]) {
+    const res = await makeApp(uid).request(`/api/agent-employees/${VISIBLE_EMPLOYEE_ID}/heartbeats`);
+    assert.equal(res.status, 403);
   }
-  assert.equal(guestHbBody.cost_summary_24h, null, 'guest must see cost_summary_24h: null');
 
-  for (const uid of [MEMBER_VISIBLE_ID, ADMIN_ID, OWNER_ID]) {
+  for (const uid of [ADMIN_ID, OWNER_ID]) {
     const res = await makeApp(uid).request(`/api/agent-employees/${VISIBLE_EMPLOYEE_ID}/heartbeats`);
     assert.equal(res.status, 200);
     const body = (await res.json()) as {

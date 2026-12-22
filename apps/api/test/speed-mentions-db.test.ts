@@ -45,8 +45,8 @@ const flagBefore = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
 const setFlag = (on: boolean) => { process.env.DEFT_NATIVE_MENTIONS_ENABLED = on ? 'true' : 'false'; };
 
 // ---------------------------------------------------------------------------
-// The resolver before this change, verbatim (with loadNativeSource's wiki page
-// branch and employeeBoundary inlined as they were).
+// The one-at-a-time resolver, with the same display-name rule as the
+// batched lookup. A legacy Defty without a live employee keeps its user name.
 // ---------------------------------------------------------------------------
 const canonicalDeftySql = sql`(ae.runtime_kind = ${DEFTY_SYSTEM_RUNTIME_KIND} AND ae.slug = ${DEFTY_SYSTEM_EMPLOYEE_SLUG} AND ae.is_byoa = false)`;
 const rows = <T extends Record<string, unknown>>(result: unknown): T[] =>
@@ -94,12 +94,14 @@ async function resolveNativeMentionsBase(ctx: NativeMentionContext, refs: Native
   return Promise.all(refs.map(async ref => {
     let row: Record<string, unknown> | undefined;
     if (ref.resource_type === 'person') {
-      row = rows(await db.execute(sql`SELECT u.name AS label, u.avatar_url, u.kind, u.title AS description
+      row = rows(await db.execute(sql`SELECT CASE WHEN u.kind = 'agent' AND ae.is_deleted = false
+          THEN coalesce(nullif(btrim(ae.name), ''), u.name) ELSE u.name END AS label,
+          u.avatar_url, u.kind, u.title AS description
         FROM users u JOIN org_members om ON om.user_id = u.id
         LEFT JOIN agent_employees ae ON ae.user_id = u.id AND ae.org_id = om.org_id
         WHERE om.org_id = ${ctx.orgId} AND om.is_active = true AND u.id = ${ref.resource_id}
           AND ${personVisibleSql(viewer, sql`u.id`)}
-          AND (u.kind <> 'agent' OR (ae.is_active = true AND (ae.is_deleted = false OR ${canonicalDeftySql}))) LIMIT 1`))[0];
+          AND (u.kind <> 'agent' OR ae.is_deleted = false OR ${canonicalDeftySql}) LIMIT 1`))[0];
     } else if (ref.resource_type === 'task') {
       row = rows(await db.execute(sql`SELECT p.prefix || '-' || t.number || ' · ' || t.title AS label,
         '/tasks?task=' || t.id AS href, t.project_id
@@ -159,7 +161,9 @@ before(async () => {
   ids.defty = await fx.addPerson({ kind: 'agent', agentEmployeeId: deftyEmployee });
   ids.agentNoEmployee = await fx.addPerson({ kind: 'agent' });
   ids.deactivated = await fx.addPerson({ active: false });
-  await q(`UPDATE agent_employees SET project_ids = ARRAY[$2]::text[], space_ids = ARRAY[$3]::text[] WHERE id = $1`,
+  // Keep the account and employee names different so we can tell which one a mention uses.
+  await q(`UPDATE users SET name = 'System account' WHERE id = $1`, [ids.defty]);
+  await q(`UPDATE agent_employees SET name = 'Project helper', project_ids = ARRAY[$2]::text[], space_ids = ARRAY[$3]::text[] WHERE id = $1`,
     [restrictedEmployee, P.projA, fx.spaces.team]);
   await q(`UPDATE agent_employees SET is_active = false WHERE id = $1`, [inactiveEmployee]);
   await q(`UPDATE agent_employees SET is_deleted = true WHERE id = $1`, [deletedEmployee]);
@@ -334,10 +338,13 @@ test('the fixture reaches every rule it is meant to (checked on the new answers)
     return (name: string) => stateOf(shown, refs[name]!);
   };
   const member = await states('member');
-  for (const name of ['member2', 'agentUser', 'defty', 'taskA', 'taskB', 'docWorkspace', 'docBlank', 'wikiOrg', 'wikiTeam', 'wikiMine']) {
+  const agents = await resolveNativeMentions(viewers.member!, [refs.agentUser!, refs.agentRestricted!, refs.defty!]);
+  assert.deepEqual(agents.map(row => row.label), ['Agent', 'Project helper', 'System account'],
+    'live employees use their own names and a deleted system employee retains the account name');
+  for (const name of ['member2', 'agentUser', 'agentInactive', 'defty', 'taskA', 'taskB', 'docWorkspace', 'docBlank', 'wikiOrg', 'wikiTeam', 'wikiMine']) {
     assert.equal(member(name), 'available', `member sees ${name}`);
   }
-  for (const name of ['outsider', 'deactivated', 'agentInactive', 'agentDeleted', 'agentNoEmployee', 'personUnknown',
+  for (const name of ['outsider', 'deactivated', 'agentDeleted', 'agentNoEmployee', 'personUnknown',
     'taskRestricted', 'taskDeleted', 'taskInDeletedProject', 'taskOtherOrg', 'taskUnknown',
     'docPrivate', 'docDeleted', 'docOtherOrg', 'docUnknown', 'wikiOther', 'wikiDeleted', 'wikiOtherOrg', 'wikiUnknown']) {
     assert.equal(member(name), 'unavailable', `member does not see ${name}`);

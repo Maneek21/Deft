@@ -13,11 +13,13 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { Hono } from 'hono';
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import { jobQueue, messages, notifications, orgMembers, orgs, spaceMembers, spaces, users } from '@deft/db/schema';
-import { db } from '../src/lib/db.js';
+import { oauthAuditEvents, jobQueue, messages, notifications, orgMembers, orgs, spaceMembers, spaces, users } from '@deft/db/schema';
+import { db, withDbAdvisoryLease } from '../src/lib/db.js';
 import { DEFTY_EMAIL, ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
 import { setOrgAPIKey } from '../src/lib/org-ai-config.js';
-import { humanSendMessage, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
+import { withIdempotency } from '../src/lib/mcp-tools/human/idempotency.js';
+import { errorResult, textResult } from '../src/lib/mcp-tools/types.js';
+import { humanMessagePost, humanSendMessage, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
 
 const orgId = randomUUID();
 const humanId = randomUUID();
@@ -159,4 +161,94 @@ test('P1: concurrent engaged-thread posts all commit with the ordinary pool', as
     new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('posts did not commit within 30s (pool exhausted)')), 30_000); }),
   ]).finally(() => clearTimeout(timer));
   assert.deepEqual(statuses, roots.map(() => 201));
+});
+
+const mcpContext: HumanToolContext = {
+  org_id: orgId, user_id: humanId, client_id: randomUUID(), role: 'owner',
+  scopes: ['read:workspace', 'read:messages', 'write:messages'],
+};
+
+test('eight duplicate chat pairs commit eight messages and receipts while approval and plan leases are held', { timeout: 30_000 }, async () => {
+  const contents = Array.from({ length: 8 }, () => randomUUID());
+  const outer = await withDbAdvisoryLease(`approval:${orgId}`, { wait: false }, async () => {
+    const inner = await withDbAdvisoryLease(`plan:${orgId}`, { wait: false }, async () => {
+      await Promise.all(contents.map(async (content, i) => {
+        const args = { space_id: spaceId, content, idempotency_key: i < 4 ? randomUUID() : undefined };
+        const send = i % 2 ? humanMessagePost : humanSendMessage;
+        const pair = await Promise.all([send(args, mcpContext), send(args, mcpContext)]);
+        for (const result of pair) assert.ok(!result.isError, result.content[0]?.text);
+        assert.equal(JSON.parse(pair[0].content[0]!.text).id, JSON.parse(pair[1].content[0]!.text).id);
+      }));
+    });
+    assert.ok(inner.acquired);
+  });
+  assert.ok(outer.acquired);
+  const writes = await db.select().from(messages).where(and(eq(messages.org_id, orgId), inArray(messages.content, contents)));
+  assert.equal(writes.length, 8);
+  const events = await db.select().from(oauthAuditEvents).where(eq(oauthAuditEvents.client_id, mcpContext.client_id!));
+  assert.equal(events.length, 8);
+  assert.ok(events.every(e => e.event === 'mcp_idempotency_result'));
+});
+
+test('errors, thrown writes and unsettled answers release reservations and expired fallback receipts allow new writes', async () => {
+  const ctx = { ...mcpContext, client_id: randomUUID() };
+  const args = { space_id: spaceId, content: randomUUID() };
+  await assert.rejects(withIdempotency('message_post', args, ctx, async () => { throw new Error('abort'); }), /abort/);
+  const failed = await withIdempotency('message_post', args, ctx, async () => errorResult('failed'));
+  assert.equal(failed.isError, true);
+  await withIdempotency('message_post', args, ctx, async () => textResult({}), { store: async () => false });
+  const rows = () => db.select().from(oauthAuditEvents).where(eq(oauthAuditEvents.client_id, ctx.client_id));
+  assert.equal((await rows()).length, 0);
+  const first = await humanMessagePost(args, ctx);
+  assert.ok(!first.isError);
+  await db.update(oauthAuditEvents).set({ created_at: new Date(Date.now() - 125_000) })
+    .where(eq(oauthAuditEvents.client_id, ctx.client_id));
+  const second = await humanMessagePost(args, ctx);
+  assert.ok(!second.isError);
+  assert.notEqual(JSON.parse(first.content[0]!.text).id, JSON.parse(second.content[0]!.text).id);
+  assert.equal((await rows()).length, 2);
+});
+
+test('an expired reservation cannot commit a message over a live retry or its completed receipt', async () => {
+  for (const finishRetryFirst of [true, false]) {
+    const ctx = { ...mcpContext, client_id: randomUUID() };
+    const args = { space_id: spaceId, content: randomUUID(), idempotency_key: randomUUID() };
+    const originalReady = Promise.withResolvers<void>();
+    const retryReady = Promise.withResolvers<void>();
+    const allowOriginal = Promise.withResolvers<void>();
+    const allowRetry = Promise.withResolvers<void>();
+    const post = (ready: typeof originalReady, gate: typeof originalReady) =>
+      withIdempotency('message_post', args, ctx, save => db.transaction(async tx => {
+        const id = randomUUID();
+        ready.resolve();
+        await gate.promise;
+        await tx.insert(messages).values({ id, org_id: orgId, user_id: humanId, space_id: spaceId, content: args.content });
+        const result = textResult({ id });
+        await save(tx, result);
+        return result;
+      }));
+
+    const original = post(originalReady, allowOriginal);
+    await originalReady.promise;
+    await db.update(oauthAuditEvents).set({ created_at: new Date(Date.now() - 125_000) })
+      .where(and(eq(oauthAuditEvents.org_id, orgId), eq(oauthAuditEvents.client_id, ctx.client_id)));
+    const retry = post(retryReady, allowRetry);
+    await retryReady.promise;
+    if (finishRetryFirst) {
+      allowRetry.resolve();
+      await retry;
+    }
+    allowOriginal.resolve();
+    const lost = await original;
+    allowRetry.resolve();
+    const winner = await retry;
+    if (finishRetryFirst) assert.deepEqual(lost.content, winner.content);
+    else assert.match(lost.content[0]!.text, /in_progress/);
+    const posted = await db.select({ id: messages.id }).from(messages)
+      .where(and(eq(messages.org_id, orgId), eq(messages.content, args.content)));
+    assert.deepEqual(posted, [JSON.parse(winner.content[0]!.text)]);
+    const receipts = await db.select({ event: oauthAuditEvents.event }).from(oauthAuditEvents)
+      .where(and(eq(oauthAuditEvents.org_id, orgId), eq(oauthAuditEvents.client_id, ctx.client_id)));
+    assert.deepEqual(receipts, [{ event: 'mcp_idempotency_result' }]);
+  }
 });

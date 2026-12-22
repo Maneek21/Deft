@@ -6,6 +6,7 @@ import { db } from './db.js';
 import { OBSERVE_CHAT_MESSAGE_JOB, markObservationFailedFromJobData } from './chat-observation.js';
 import { queueWakeNotify, queueWakeReplyRelease } from './queue-wake-sql.js';
 import { reportQueueNext } from './queue-wake.js';
+import { logJobName } from './log-metadata.js';
 
 export const QUEUE_NAMES = {
   AGENT_JOBS: 'agent-jobs',
@@ -415,18 +416,28 @@ export async function failJob(
       error,
     });
   }
-  if (row.status === 'failed') await noticeFailedAgentReply(row);
+  if (row.status === 'failed') await noticeFailedAgentWork(row);
   return true;
 }
 
-/** A reply job that failed for good tells its requester once (defty-wake.ts). */
-async function noticeFailedAgentReply(row: Record<string, unknown>): Promise<void> {
-  if (row.name !== 'agent-reply') return;
+/**
+ * Work that failed for good is not lost in silence: a reply job tells its
+ * requester once (defty-wake.ts), and a task that never reached its agent
+ * says so in its own activity (workers/handlers/agent-employee-task.ts).
+ */
+async function noticeFailedAgentWork(row: Record<string, unknown>): Promise<void> {
+  if (row.name !== 'agent-reply' && row.name !== 'agent-employee-task') return;
   try {
-    const { postDeftyReplyFailureNotice } = await import('./defty-wake.js');
-    await postDeftyReplyFailureNotice(typeof row.data === 'string' ? JSON.parse(row.data) : row.data);
+    const data = typeof row.data === 'string' ? JSON.parse(row.data) : row.data;
+    if (row.name === 'agent-reply') {
+      const { postDeftyReplyFailureNotice } = await import('./defty-wake.js');
+      await postDeftyReplyFailureNotice(data);
+    } else {
+      const { showFailedTaskHandOver } = await import('../workers/handlers/agent-employee-task.js');
+      await showFailedTaskHandOver(data);
+    }
   } catch (err) {
-    console.warn('[queues] agent-reply failure notice not posted');
+    console.warn(`[queues] ${logJobName(row.name)} failure notice not posted`);
   }
 }
 
@@ -471,9 +482,9 @@ export async function ensureCronJob(
   jobName: string,
   cronKey: string,
   data?: Record<string, unknown>,
-  delay?: number,
+  delay?: number | Date,
 ): Promise<void> {
-  const delayMs = Math.max(0, delay ?? 0);
+  const runAt = delay instanceof Date ? sql`${delay.toISOString()}::timestamptz` : sql`now() + (${Math.max(0, delay ?? 0)} * interval '1 millisecond')`;
   await db.execute(sql`
     WITH registered AS (
     INSERT INTO job_queue (
@@ -485,7 +496,7 @@ export async function ensureCronJob(
       ${JSON.stringify(data ?? {})}::jsonb,
       'pending',
       2,
-      now() + (${delayMs} * interval '1 millisecond'),
+      ${runAt},
       ${cronKey}
     )
     ON CONFLICT DO NOTHING
@@ -526,7 +537,7 @@ export async function cleanupStaleJobs(): Promise<number> {
   `);
   const rows = resultRows(result);
   for (const row of rows) {
-    if (row.status === 'failed') await noticeFailedAgentReply(row);
+    if (row.status === 'failed') await noticeFailedAgentWork(row);
     if (row.name !== OBSERVE_CHAT_MESSAGE_JOB) continue;
     await markObservationFailedFromJobData({
       data: typeof row.data === 'string' ? JSON.parse(row.data) : row.data,

@@ -104,7 +104,7 @@ function checkedRole(min: DocRole): DocRole {
  * the condition asked at full, edit, comment and view in turn. CASE stops at
  * the first that holds, and each EXISTS at its first matching grant.
  */
-function highestRoleSql(visibleAt: (min: DocRole) => SQL): SQL {
+export function highestRoleSql(visibleAt: (min: DocRole) => SQL): SQL {
   return sql`SELECT CASE ${sql.join(DOC_ROLES.map((role) => sql`WHEN ${visibleAt(role)} THEN ${sql.raw(`'${role}'`)}`), sql` `)} END AS role`;
 }
 
@@ -311,12 +311,13 @@ function anyGrant(groups: GrantGroup[], min: DocRole, filter?: (role: SQL) => SQ
  * `users.agent_employee_id` names, as provisioning records it) belongs to
  * that workspace and user and is active and not deleted. Another employee
  * row naming the same user counts for nothing, and so does a user of any
- * other kind. Every branch needs it.
+ * other kind. Every branch needs it. Only when checking the grants behind
+ * a proposal for a human reader can the named employee be inactive.
  *
  * `userId` and `orgId` are parameters, `access_target` columns or another
  * alias that isn't `access_*`: never caller SQL (see accessDrive).
  */
-function activeActorSql(userId: UserRef, orgId: OrgRef): SQL {
+function activeActorSql(userId: UserRef, orgId: OrgRef, reviewedEmployeeId?: SQL): SQL {
   return sql`EXISTS (SELECT 1 FROM org_members access_actor
     JOIN users access_actor_user ON access_actor_user.id = access_actor.user_id
     WHERE access_actor.org_id = ${orgId} AND access_actor.user_id = ${userId} AND access_actor.is_active = true
@@ -324,7 +325,10 @@ function activeActorSql(userId: UserRef, orgId: OrgRef): SQL {
         AND EXISTS (SELECT 1 FROM agent_employees access_actor_employee
           WHERE access_actor_employee.id = access_actor_user.agent_employee_id
             AND access_actor_employee.org_id = access_actor.org_id AND access_actor_employee.user_id = access_actor.user_id
-            AND access_actor_employee.is_active = true AND access_actor_employee.is_deleted = false))))`;
+            AND ${reviewedEmployeeId
+              ? sql`(access_actor_employee.id = ${reviewedEmployeeId} OR
+                     (access_actor_employee.is_active = true AND access_actor_employee.is_deleted = false))`
+              : sql`access_actor_employee.is_active = true AND access_actor_employee.is_deleted = false`}))))`;
 }
 
 /** The access rule for the document row `documentId` in the drive row `access_drive`, given the actor check is made. */
@@ -345,7 +349,9 @@ function documentGrants(userId: UserRef, documentId: SQL): GrantGroup[] {
  * row: view where it is true, edit where it isn't, in one copy of the
  * grants (visibleDocumentIdViewOrEditSql).
  */
-function documentIdVisibleSql(userId: UserRef, orgId: OrgRef, documentId: SQL, min: DocRole, viewSuffices?: SQL): SQL {
+function documentIdVisibleSql(
+  userId: UserRef, orgId: OrgRef, documentId: SQL, min: DocRole, viewSuffices?: SQL, reviewedEmployeeId?: SQL,
+): SQL {
   const user = sql.raw('access_target.user_id');
   const floor = viewSuffices === undefined ? undefined
     : (role: SQL) => sql` AND (access_target.view_suffices OR ${role} IN (${rolesAtLeastList('edit')}))`;
@@ -355,7 +361,7 @@ function documentIdVisibleSql(userId: UserRef, orgId: OrgRef, documentId: SQL, m
     JOIN documents access_doc ON access_doc.id = access_target.id AND access_doc.org_id = access_target.org_id
     JOIN drives access_drive ON access_drive.id = access_doc.drive_id AND access_drive.org_id = access_doc.org_id
     WHERE access_doc.is_deleted = false AND access_drive.is_deleted = false${andSpreadsheetsHiddenSql(sql.raw('access_doc.kind'))}
-      AND ${activeActorSql(user, sql.raw('access_target.org_id'))}
+      AND ${activeActorSql(user, sql.raw('access_target.org_id'), reviewedEmployeeId)}
       AND ${anyGrant(documentGrants(user, sql.raw('access_doc.id')), checkedRole(min), floor)})`;
 }
 
@@ -383,6 +389,15 @@ export function visibleDocumentCondition(userId: string, orgId: string, min: Doc
  */
 export function visibleDocumentIdSql(userId: string | SQL, orgId: OrgRef, documentId: SQL, min: DocRole = 'view'): SQL {
   return documentIdVisibleSql(userId, orgId, documentId, min);
+}
+
+/**
+ * For human review of an existing proposal only. Check both viewers' current
+ * grants, allowing the proposing employee alone to be paused or removed.
+ * This never authorizes opening a document as that employee.
+ */
+export function visibleDocumentProposalSourceSql(viewer: SQL, orgId: SQL, documentId: SQL, employeeId: SQL): SQL {
+  return documentIdVisibleSql(viewer, orgId, documentId, 'view', undefined, employeeId);
 }
 
 /**

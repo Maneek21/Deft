@@ -4,9 +4,10 @@
   "private": true,
   "license": "AGPL-3.0-only",
   "scripts": {
-    "dev": "node scripts/pdf-viewer/build.mjs && next dev --webpack --port 3000",
-    "build": "node scripts/pdf-viewer/build.mjs && next build --webpack",
+    "dev": "node scripts/pdf-viewer/build.mjs && node scripts/agent-bridge/build.mjs && next dev --webpack --port 3000",
+    "build": "node scripts/pdf-viewer/build.mjs && node scripts/agent-bridge/build.mjs && next build --webpack",
     "pdf-viewer:build": "node scripts/pdf-viewer/build.mjs",
+    "agent-bridge:build": "node scripts/agent-bridge/build.mjs",
     "start": "next start",
     "lint": "node --test scripts/eslint-compat.test.mjs && eslint . --quiet",
     "lint:report": "eslint .",

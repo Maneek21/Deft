@@ -12,6 +12,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { api } from '@/lib/api';
+import { send } from '@/lib/settings-request';
 import {
   ArrowLeft,
   Loader2,
@@ -71,7 +72,7 @@ export default function SkillDetailPage() {
   const [agentConfigText, setAgentConfigText] = useState('{}');
   const [projectConfigText, setProjectConfigText] = useState('{}');
   const [editError, setEditError] = useState<string | null>(null);
-  const [deleteError, setDeleteError] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
 
@@ -85,7 +86,7 @@ export default function SkillDetailPage() {
       setNotFound(false);
       setStats(null);
       setEditError(null);
-      setDeleteError(false);
+      setDeleteError(null);
       setSaved(false);
       setAskDelete(false);
       try {
@@ -162,14 +163,10 @@ export default function SkillDetailPage() {
   const handleDelete = async () => {
     if (!skill) return;
     setAskDelete(false);
-    setDeleteError(false);
-    try {
-      const res = await api.delete(`/api/skills/${skill.id}`);
-      if (res.ok) router.push('/skills');
-      else setDeleteError(true);
-    } catch {
-      setDeleteError(true);
-    }
+    setDeleteError(null);
+    const answer = await send(api.delete(`/api/skills/${skill.id}`));
+    if (answer.ok) router.push('/skills');
+    else setDeleteError(answer.reason);
   };
 
   // 16 px on a phone, so it does not zoom; a read-only box sits in a well with a hairline.
@@ -243,7 +240,7 @@ export default function SkillDetailPage() {
         </div>
 
         {deleteError && (
-          <p role="alert" className="!mt-2 text-right text-[12px]" style={{ color: 'var(--error)' }}>This skill could not be deleted.</p>
+          <p role="alert" className="!mt-2 text-right text-[12px]" style={{ color: 'var(--error)' }}>{deleteError}</p>
         )}
 
         {/* Stats + token indicator */}
@@ -388,7 +385,7 @@ export default function SkillDetailPage() {
       {askDelete && (
         <ConfirmDialog
           title="Delete this skill?"
-          message={`${skill.name}: installs will be preserved but no new agents can add it.`}
+          message={`${skill.name} leaves the skill list, and agents that have it stop using it.`}
           confirmLabel="Delete"
           danger
           onConfirm={() => void handleDelete()}

@@ -21,7 +21,7 @@ import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { eq, and, or, isNull, ne, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { AgentSetGrew, manageAgents } from '../lib/agent-management.js';
+import { AgentSetGrew, type AgentManagementRefusal, type AgentManagementTx, manageAgents, type ManagementActor, PERSONAL_AGENT_CHANGE_REFUSAL } from '../lib/agent-management.js';
 import { applySkillTextRulesToWrite, sanitizeSkillForRead } from '../lib/skill-sanitizer.js';
 import {
   skills,
@@ -286,6 +286,46 @@ skillsRoutes.get('/:slug/stats', async (c) => {
 // `agent_employee_skills` junction may return as a capability-scoping
 // feature; when it does it lives behind its own focused endpoint.
 
+/**
+ * A write to an org skill, holding every agent it is installed on. Installed
+ * config is read live for triggers and heartbeat instructions, so the write
+ * manages each of those agents, even a paused one.
+ */
+async function manageInstalledAgents<T>(actor: ManagementActor, skillId: string, work: (tx: AgentManagementTx) => Promise<T>) {
+  const installed = async (reader: Pick<typeof db, 'select'>) => (await reader
+    .select({ id: agentEmployees.id })
+    .from(agentEmployeeSkills)
+    .innerJoin(agentEmployees, eq(agentEmployees.id, agentEmployeeSkills.agent_employee_id))
+    .where(and(eq(agentEmployeeSkills.skill_id, skillId), eq(agentEmployees.org_id, actor.orgId),
+      eq(agentEmployees.is_deleted, false))))
+    .map((row) => row.id);
+  let employeeIds = await installed(db);
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await manageAgents(actor, employeeIds, async (tx) => {
+        // Serialize with installs before rechecking the complete set.
+        await tx.select({ id: skills.id }).from(skills)
+          .where(and(eq(skills.id, skillId), eq(skills.org_id, actor.orgId))).for('update');
+        const current = await installed(tx);
+        if (current.some((employeeId) => !employeeIds.includes(employeeId))) {
+          throw new AgentSetGrew([...employeeIds, ...current]);
+        }
+        return work(tx);
+      });
+    } catch (err) {
+      if (!(err instanceof AgentSetGrew) || attempt >= 3) throw err;
+      employeeIds = err.employeeIds;
+    }
+  }
+}
+
+/** An agent that has the skill refused: the person is looking at the skill, so say which agent and why. */
+function installedAgentRefusal(refused: AgentManagementRefusal, act: 'change' | 'delete'): string {
+  if (refused.code === 'OWNER_LEFT') return 'This skill is installed on an agent whose owner has left. An owner or admin of the workspace has to take that agent over first.';
+  if (refused.error === PERSONAL_AGENT_CHANGE_REFUSAL) return `This skill is installed on someone’s personal agent. Only that agent’s owner can ${act} it.`;
+  return refused.error;
+}
+
 // ─── PATCH /:id — edit (org skills only, must be caller's org) ────────
 skillsRoutes.patch('/:id', async (c) => {
   const refused = refuseGuestSkillWrite(c);
@@ -345,43 +385,17 @@ skillsRoutes.patch('/:id', async (c) => {
       return c.json(sanitizeSkillForRead(existing));
     }
 
-    if (data.agent_config !== undefined) {
-      // Installed config is read live for triggers and heartbeat instructions:
-      // changing it manages every installed employee, even a paused one.
-      const installed = async (reader: Pick<typeof db, 'select'>) => (await reader
-        .select({ id: agentEmployees.id })
-        .from(agentEmployeeSkills)
-        .innerJoin(agentEmployees, eq(agentEmployees.id, agentEmployeeSkills.agent_employee_id))
-        .where(and(eq(agentEmployeeSkills.skill_id, id), eq(agentEmployees.org_id, user.org_id))))
-        .map((row) => row.id);
-      let employeeIds = await installed(db);
-      for (let attempt = 1; ; attempt += 1) {
-        try {
-          const managed = await manageAgents({ userId: user.id, orgId: user.org_id }, employeeIds, async (tx) => {
-            const current = await installed(tx);
-            if (current.some((employeeId) => !employeeIds.includes(employeeId))) {
-              throw new AgentSetGrew([...employeeIds, ...current]);
-            }
-            const [updated] = await tx.update(skills).set(updates)
-              .where(and(eq(skills.id, id), eq(skills.org_id, user.org_id))).returning();
-            return updated;
-          });
-          if (!managed.ok) return c.json({ error: managed.error, code: managed.code }, managed.status);
-          return c.json(managed.value ? sanitizeSkillForRead(managed.value) : managed.value);
-        } catch (err) {
-          if (!(err instanceof AgentSetGrew) || attempt >= 3) throw err;
-          employeeIds = err.employeeIds;
-        }
-      }
-    }
-
-    const [updated] = await db
-      .update(skills)
-      .set(updates)
-      .where(eq(skills.id, id))
-      .returning();
-
-    return c.json(updated ? sanitizeSkillForRead(updated) : updated);
+    const managed = await manageInstalledAgents({
+      userId: user.id, orgId: user.org_id, changes: { skill: updates },
+      memberAccess: data.agent_config === undefined ? 'skillMetadata' : 'skill',
+      requiresOwner: data.agent_config !== undefined,
+    }, id, async (tx) => {
+      const [updated] = await tx.update(skills).set(updates)
+        .where(and(eq(skills.id, id), eq(skills.org_id, user.org_id))).returning();
+      return updated;
+    });
+    if (!managed.ok) return c.json({ error: installedAgentRefusal(managed, 'change'), code: managed.code }, managed.status);
+    return c.json(managed.value ? sanitizeSkillForRead(managed.value) : managed.value);
   } catch (err) {
     console.error('Failed to update skill:');
     return c.json({ error: 'Failed to update skill', code: 'INTERNAL_ERROR' }, 500);
@@ -414,10 +428,12 @@ skillsRoutes.delete('/:id', async (c) => {
       );
     }
 
-    await db
-      .update(skills)
-      .set({ is_deleted: true })
-      .where(eq(skills.id, id));
+    // Any member deletes one, as they edit its name; deleting it takes it from
+    // every agent it is installed on, so a personal agent's owner decides.
+    const managed = await manageInstalledAgents({
+      userId: user.id, orgId: user.org_id, changes: { skill: { is_deleted: true } }, memberAccess: 'skillMetadata',
+    }, id, (tx) => tx.update(skills).set({ is_deleted: true }).where(and(eq(skills.id, id), eq(skills.org_id, user.org_id))));
+    if (!managed.ok) return c.json({ error: installedAgentRefusal(managed, 'delete'), code: managed.code }, managed.status);
 
     return c.json({ success: true });
   } catch (err) {

@@ -22,6 +22,30 @@ test('plain text counts only as a word of its own', () => {
   }
 });
 
+test('literal Markdown type arguments separate broadcast words on either side', () => {
+  const here = { here: true, all: false };
+  const all = { here: false, all: true };
+  for (const text of ['@here<Value>next', '@Here<t>0', '@here<v>l']) {
+    assert.deepEqual(parseBroadcast(text), here, text);
+  }
+  for (const text of ['Array<string>@all', 'Map<number>@channel', 'o<r>@all', 'l<h>@all']) {
+    assert.deepEqual(parseBroadcast(text), all, text);
+  }
+  assert.deepEqual(parseMentions('Check @here<T>now and Array<string>@channel'), { userIds: [], here: true, all: true });
+  for (const text of ['user<em>@all</em>', '<p>Array<string>@all</p>', '`Array<string>@all`', '@he<T>re']) {
+    assert.deepEqual(parseBroadcast(text), none, text);
+  }
+});
+
+test('only a completed inline link hides the raw tag in its label', () => {
+  const all = { here: false, all: true };
+  assert.deepEqual(parseBroadcast('[Array<string>@all](/tasks)'), none);
+  assert.deepEqual(parseBroadcast('[Array<string>@all]'), all);
+  assert.deepEqual(parseBroadcast('[Array<string>@all][tasks]\n\n[tasks]: /tasks'), all);
+  assert.deepEqual(parseBroadcast('![Array<string>@all](/photo) [Map<number>@here](/tasks)'), none);
+  assert.deepEqual(parseBroadcast('Array<string>@all and [Map<number>@here](/tasks)'), all);
+});
+
 test('code never broadcasts', () => {
   for (const text of ['type `@all` to ping', '```\n@all\n```', '<code>@here</code>', '<pre><code>@all</code></pre>', '<pre>@all</pre>']) {
     assert.deepEqual(parseBroadcast(text), none, text);
@@ -76,4 +100,32 @@ test('code inside a blockquote is still code; CRLF fences close', () => {
   }
   assert.deepEqual(parseBroadcast('> heads up @all'), { here: false, all: true });
   assert.deepEqual(parseBroadcast('```\r\n@here\r\n```\r\n@all'), { here: false, all: true });
+});
+
+test('inline HTML elements do not separate a broadcast handle from a word', () => {
+  for (const tag of ['STRONG', 'section', 'SECTION', 'iframe sandbox', 'button disabled']) {
+    assert.deepEqual(parseBroadcast(`word<${tag}>@all`), none, tag);
+    assert.deepEqual(parseBroadcast(`@here<${tag}>now`), none, tag);
+  }
+  assert.deepEqual(parseBroadcast('word<BR>@all'), { here: false, all: true });
+});
+
+test('a PascalCase type separates a broadcast from a word unless it is paired markup', () => {
+  assert.deepEqual(parseBroadcast('word<Section>@all'), { here: false, all: true });
+  assert.deepEqual(parseBroadcast('@here<Section>now'), { here: true, all: false });
+  assert.deepEqual(parseBroadcast('word<Section>@all</Section>'), none);
+  assert.deepEqual(parseBroadcast('@here<Section>now</Section>'), none);
+});
+
+test('underscores in the last two host labels leave code and emphasis in effect', () => {
+  for (const text of ['http://a_b` @here`', 'https://a_b.example` @here`', 'http://a.b_c/path` @here`',
+    'www.a_b.example` @here`', 'www._` @here`']) {
+    assert.deepEqual(parseBroadcast(text), none, text);
+  }
+  for (const text of ['http://l_]_| @all_', '_@all www.a_@', '_@all www._@', 'a@.http://a]_| @all_']) {
+    assert.deepEqual(parseBroadcast(text), { here: false, all: true }, text);
+  }
+  for (const text of ['http://a_b.docs.example` @here`', 'https://docs.example/a_b` @here`', 'www.a.b` @here`']) {
+    assert.deepEqual(parseBroadcast(text), { here: true, all: false }, text);
+  }
 });

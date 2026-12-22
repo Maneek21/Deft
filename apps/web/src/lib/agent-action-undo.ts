@@ -19,6 +19,9 @@ export type AgentActionReceipt = {
   undo_until: string | null;
   /** The agent the task went to. Absent from a server that does not say. */
   handed_to_name?: string | null;
+  /** A proposal that was dismissed, by whom and when: nothing was done. Absent from a server that does not say. */
+  dismissed_by_name?: string | null;
+  dismissed_at?: string | null;
 };
 
 export type UndoResult = { ok: true } | { ok: false; message: string };

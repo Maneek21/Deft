@@ -1,3 +1,4 @@
+import { taskLinkRefusal } from '../lib/deleted-project.js';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { boundedTextIdSchema, projectNameSchema } from '../lib/input-text.js';
@@ -11,17 +12,28 @@ import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js';
 import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { noticeSenderName, peopleViewer } from '../lib/people-visibility.js';
-import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
+import { projectOrder } from '../lib/project-order.js';
+import { canAddTasksToProjectSql, projectAliasColumns, projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
+import { taskAddRefusal } from '../lib/resolve-project-target.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/project-lead.js';
-import { projectLifecycleRefusal, projectLifecycleWriteCondition } from '../lib/project-lifecycle.js';
+import { personalAccountRefusal } from '../lib/agent-management.js';
+import { GUEST_PROJECT_EDIT_REFUSAL, projectLifecycleRefusal, projectLifecycleWriteCondition } from '../lib/project-lifecycle.js';
 import { withoutHiddenParent } from '../lib/task-parent-projection.js';
 import {
   getProjectResolvedConfig,
 } from '../lib/project-resolved-config.js';
 import { reserveNextTaskNumber } from '../lib/task-numbering.js';
-import { resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
+import { assigneeRefusal, resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
+import { taskDispatchNotice, type TaskDispatchNotice } from '../lib/agent-access-hint.js';
 import { dispatchAgentEmployeeTask } from '../lib/dispatch-agent-task.js';
+import {
+  persistTaskDispatchNoticeIfCurrent,
+  readTaskDispatchNotice,
+  stripReservedAssignmentRevisionKey,
+  withTaskAssignmentRevision,
+  withoutTaskAssignmentMetadata,
+} from '../lib/task-assignment-revision.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
 
 export const projectRoutes = new Hono();
@@ -29,12 +41,14 @@ export const projectRoutes = new Hono();
 // GET /api/projects — list all projects for current org
 // Query flags:
 //   ?include_archived=true  — include is_archived=true rows (default: exclude)
+//   ?space_id=…             — add linked_to_space: the project is linked to that chat, which the reader is in
 // Soft-deleted rows (is_deleted=true) are always excluded from this endpoint.
 // See GET /api/projects/recently-deleted for the 7-day recovery window.
 projectRoutes.get('/', async (c) => {
   try {
     const user = c.get('user');
     const includeArchived = c.req.query('include_archived') === 'true';
+    const spaceId = c.req.query('space_id');
     // A guest is not shown a project's task counter (it counts every task ever
     // made there, including those hidden from them: lib/task-visibility.ts).
     const guest = (await peopleViewer(user.org_id, user.id)).guest;
@@ -57,6 +71,7 @@ projectRoutes.get('/', async (c) => {
       icon: projects.icon,
       color: projects.color,
       lead_id: projects.lead_id,
+      can_add_tasks: canAddTasksToProjectSql(user.id, projectAliasColumns('projects')),
       task_counter: guest ? sql<number | null>`NULL::int` : projects.task_counter,
       total_tasks: sql<number>`(
         select count(*)::int from "tasks"
@@ -73,9 +88,15 @@ projectRoutes.get('/', async (c) => {
       )`.as('done_tasks'),
       is_archived: projects.is_archived,
       created_at: projects.created_at,
+      ...(spaceId ? { linked_to_space: sql<boolean>`EXISTS (
+        SELECT 1 FROM project_spaces link
+        JOIN space_members reader ON reader.space_id = link.space_id AND reader.user_id = ${user.id}
+        WHERE link.project_id = "projects"."id" AND link.space_id = ${spaceId}
+      )` } : {}),
     })
       .from(projects)
-      .where(and(...conditions));
+      .where(and(...conditions))
+      .orderBy(...projectOrder);
 
     return c.json(result);
   } catch (err) {
@@ -156,6 +177,8 @@ projectRoutes.post('/', async (c) => {
     if (lead_id && !(await isActiveProjectLead(user.org_id, lead_id))) {
       return c.json({ error: 'The lead must be an active member of this workspace', code: 'VALIDATION_ERROR' }, 400);
     }
+    const personal = lead_id ? await personalAccountRefusal(db, user.org_id, [lead_id], user.id, 'project') : null;
+    if (personal) return c.json({ error: personal, code: 'FORBIDDEN' }, 403);
 
     // Ensure prefix is uppercase
     const uppercasePrefix = prefix.toUpperCase();
@@ -374,14 +397,18 @@ projectRoutes.patch('/:id', async (c) => {
     if (leadChanging) {
       const refusal = await projectLeadChangeRefusal(user.org_id, user.id, existing.lead_id);
       if (refusal) return c.json(refusal, 403);
-      // The new lead is an active member of this workspace.
+      // The new lead is an active member of this workspace, and a personal agent only by its owner's choice.
       if (updates.lead_id) {
         if (!(await isActiveProjectLead(user.org_id, updates.lead_id))) return c.json({ error: 'The lead must be an active member of this workspace', code: 'VALIDATION_ERROR' }, 400);
+        const personal = await personalAccountRefusal(db, user.org_id, [updates.lead_id], user.id, 'project');
+        if (personal) return c.json({ error: personal, code: 'FORBIDDEN' }, 403);
       }
     }
     if (Object.keys(updates).length === 0) {
       return c.json(guestEditor ? { ...existing, task_counter: null } : existing);
     }
+    // A guest who gets here is changing the project's details.
+    if (guestEditor) return c.json(GUEST_PROJECT_EDIT_REFUSAL, 403);
 
     const [updated] = await db.update(projects)
       .set(updates)
@@ -398,7 +425,7 @@ projectRoutes.patch('/:id', async (c) => {
       return c.json({ error: leadChanging ? 'The project lead changed meanwhile; reload and try again' : 'The project changed meanwhile; reload and try again', code: 'CONFLICT' }, 409);
     }
 
-    return c.json(guestEditor ? { ...updated, task_counter: null } : updated);
+    return c.json(updated);
   } catch (err) {
     console.error('Failed to update project:');
     return c.json({ error: 'Failed to update project', code: 'INTERNAL_ERROR' }, 500);
@@ -698,10 +725,13 @@ projectRoutes.post('/:id/tasks', async (c) => {
     if (!project) {
       return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);
     }
+    const refusal = await taskAddRefusal(user.org_id, user.id, projectId);
+    if (refusal) return c.json(refusal, 403);
 
     const assigneeId = await validateAssignableAssigneeId(parsed.data.assignee_id, user.org_id, user.id);
     if (parsed.data.assignee_id !== undefined && assigneeId === undefined) {
-      return c.json({ error: 'Assignee must be an active user or healthy agent in this organization', code: 'INVALID_ASSIGNEE' }, 400);
+      const refusal = await assigneeRefusal(parsed.data.assignee_id, user.org_id, { visibleTo: user.id });
+      return c.json(refusal.body, refusal.status);
     }
 
     if (parsed.data.source_message_id && !await loadMessageForMember(parsed.data.source_message_id, user.id, user.org_id)) {
@@ -712,17 +742,20 @@ projectRoutes.post('/:id/tasks', async (c) => {
     // (lib/task-visibility.ts). A missing task, another
     // workspace's task and a hidden one all answer like an unknown task.
     if (parsed.data.parent_task_id) {
-      const [parent] = await db.select({ id: tasks.id })
-        .from(tasks)
-        .where(and(eq(tasks.id, parsed.data.parent_task_id), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false),
-          visibleTaskSql(user.id)))
-        .limit(1);
-      if (!parent) return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
+      const refusal = await taskLinkRefusal(parsed.data.parent_task_id, user.org_id, user.id);
+      if (refusal) return c.json(refusal.body, refusal.status);
     }
 
+    const initialAssignmentRevisionId = assigneeId ? globalThis.crypto.randomUUID() : null;
+    const rawMetadata = stripReservedAssignmentRevisionKey(parsed.data.metadata ?? undefined);
+    const createMetadata = initialAssignmentRevisionId
+      ? withTaskAssignmentRevision(rawMetadata, initialAssignmentRevisionId)
+      : rawMetadata;
+
+    const requestKey = nativeCreateKey(c.req.header('Idempotency-Key'));
     const { value: task, replayed } = await nativeCreate({
       orgId: user.org_id, userId: user.id, operation: `task:${projectId}`,
-      key: nativeCreateKey(c.req.header('Idempotency-Key')), payload: parsed.data,
+      key: requestKey, payload: parsed.data,
       replay: async (tx, id) => (await tx.select().from(tasks).where(and(eq(tasks.id, id), eq(tasks.org_id, user.org_id), eq(tasks.project_id, projectId), eq(tasks.created_by, user.id), eq(tasks.is_deleted, false))).limit(1))[0],
       create: async (tx) => {
       const taskNumber = await reserveNextTaskNumber({
@@ -745,7 +778,7 @@ projectRoutes.post('/:id/tasks', async (c) => {
         sort_order: parsed.data.sort_order ?? 0,
         source_message_id: parsed.data.source_message_id || undefined,
         parent_task_id: parsed.data.parent_task_id || undefined,
-        metadata: parsed.data.metadata ?? undefined,
+        metadata: createMetadata ?? undefined,
       }).returning();
 
       // Create activity log entry
@@ -764,7 +797,18 @@ projectRoutes.post('/:id/tasks', async (c) => {
 
         return task!;
     } });
-    if (replayed) return c.json({ ...(await withoutHiddenParent(task, user.org_id, user.id)), project_prefix: project.prefix, project_name: project.name }, 201);
+    if (replayed) {
+      const replayedTask = await withoutHiddenParent(task, user.org_id, user.id);
+      const replayedNotice = await taskDispatchNotice(readTaskDispatchNotice(task.metadata), {
+        orgId: user.org_id, assignedBy: user.id, assigneeUserId: task.assignee_id, replay: true,
+      });
+      return c.json({
+        ...replayedTask,
+        project_prefix: project.prefix,
+        project_name: project.name,
+        ...(replayedNotice ? { agent_dispatch_notice: replayedNotice } : {}),
+      }, 201);
+    }
     const taskNumber = task.number;
 
     // Members reload task content through the audience-checked reads.
@@ -791,15 +835,21 @@ projectRoutes.post('/:id/tasks', async (c) => {
     }
 
     // The primary web task-creation flow uses this project-scoped route.
-    // Keep agent-employee handoff behavior aligned with POST /api/tasks so a
-    // task assigned in the UI wakes the connected runtime immediately.
+    // Keep agent-employee handoff behavior and non-breaking dispatch notices
+    // aligned with POST /api/tasks so callers learn when an agent assignment
+    // was saved without queuing work.
+    let agentDispatchNotice: TaskDispatchNotice | null = null;
     if (task!.assignee_id) {
-      await dispatchAgentEmployeeTask({
+      const agentDispatch = await dispatchAgentEmployeeTask({
         taskId: task!.id,
         orgId: user.org_id,
         assigneeUserId: task!.assignee_id,
         assignedBy: user.id,
+        ...(initialAssignmentRevisionId
+          ? { assignmentRevisionId: initialAssignmentRevisionId, persistedRevision: true }
+          : {}),
       });
+      agentDispatchNotice = await taskDispatchNotice(agentDispatch, { orgId: user.org_id, assignedBy: user.id, assigneeUserId: task!.assignee_id });
     }
 
     // Enqueue duplicate detection job
@@ -814,10 +864,25 @@ projectRoutes.post('/:id/tasks', async (c) => {
       console.error('Failed to enqueue duplicate-detect:');
     }
 
+    if (requestKey && agentDispatchNotice && task.assignee_id && initialAssignmentRevisionId) {
+      try {
+        await persistTaskDispatchNoticeIfCurrent({
+          taskId: task.id,
+          orgId: user.org_id,
+          expectedAssigneeUserId: task.assignee_id,
+          expectedAssignmentRevisionId: initialAssignmentRevisionId,
+          notice: agentDispatchNotice,
+        });
+      } catch {
+        console.error('Failed to persist agent dispatch notice on project task creation.');
+      }
+    }
+
     return c.json({
-      ...task,
+      ...withoutTaskAssignmentMetadata(task),
       project_prefix: project.prefix,
       project_name: project.name,
+      ...(agentDispatchNotice ? { agent_dispatch_notice: agentDispatchNotice } : {}),
     }, 201);
   } catch (err) {
     if (err instanceof NativeCreateError) return c.json({ error: err.message, code: err.code }, err.status);

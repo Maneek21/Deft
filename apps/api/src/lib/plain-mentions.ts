@@ -36,6 +36,7 @@ export function plainMentionIds(text: string, people: NamedPerson[]): string[] {
     if (read.has(typed)) continue;
     read.add(typed);
     const token = TOKEN.exec(typed)![0].replace(/[.\-]+$/, '');
+    if (typed[token.length] === '/' || /^\d+(?:am|pm)$/i.test(token)) continue;
     if (ids.has(token)) { meant.add(token); continue; }
     const lower = typed.toLowerCase();
     const full = known.filter(({ name }) => name && lower.startsWith(name) && NAME_END.test(lower.slice(name.length)));

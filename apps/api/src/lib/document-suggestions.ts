@@ -109,6 +109,7 @@ import { documents, documentSuggestions, documentVersions, type DocumentSuggesti
 import { blockHash, topLevelBlocks } from '@deft/doc-schema';
 import { deriveContent, type JSONContent } from '../collab/persistence.js';
 import { readCurrentDocument } from '../collab/server.js';
+import type { ApprovalResolverResult } from './agent-approval-resolver.js';
 import { loadActionRequesterIds, requesterActionColumns, type RequesterActionRow } from './agent-action-requester.js';
 import { resolveAttentionBySource, syncNotificationToAttention } from './attention.js';
 import { db, writeUnderDbAdvisoryLease, type DbAdvisoryLease } from './db.js';
@@ -143,7 +144,7 @@ import { createVersionInTx, HIDDEN_PERSON_NAME, isGuest } from './document-versi
 import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused } from './document-writer.js';
 import { requesterKeepsSourceRoomsSql } from './module-action-visibility.js';
-import { currentAgentActionSourceAuthoritySql } from './agent-channel-authority.js';
+import { actionAskerAuthoritySql, ASKER_LOST_ACCESS_REASON, askerAuthoritySql, currentAgentActionSourceAuthoritySql } from './agent-channel-authority.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
 import { markWorkIntentsExpiredForActions } from './work-intents.js';
 
@@ -460,6 +461,23 @@ export async function syncSuggestionWithAction(tx: Tx, actionId: string, status:
   }).where(and(eq(documentSuggestions.action_id, actionId), inArray(documentSuggestions.status, OPEN_STATUSES), owned));
 }
 
+/** Bulk sibling of `syncSuggestionWithAction` for terminal closes of many actions in one statement. */
+export async function syncSuggestionsWithActions(
+  tx: Tx,
+  actionIds: readonly string[],
+  status: 'rejected' | 'expired' | 'cancelled',
+): Promise<void> {
+  if (actionIds.length === 0) return;
+  const now = new Date();
+  await tx.update(documentSuggestions).set({
+    status,
+    claim_token: null,
+    resolved_at: now,
+    resolved_by: status === 'rejected' ? sql<string>`${documentSuggestions.asker_user_id}` : null,
+    updated_at: now,
+  }).where(and(inArray(documentSuggestions.action_id, [...actionIds]), inArray(documentSuggestions.status, OPEN_STATUSES)));
+}
+
 /**
  * The claim `claimToken` back to pending, its choice and token dropped, while
  * its action is still pending (its approval never started): only the
@@ -771,8 +789,26 @@ async function employeeSuggestionRefusal(orgId: string, actionId: string, employ
     currentAgentActionSourceAuthoritySql('agent_actions', sql`${s.asker_user_id}`),
   )).limit(1);
   if (!current) return SUGGESTION_SOURCE_LOST_REASON;
+  if (holdWorkItem) {
+    // Follow the shared lock order (agent -> events -> actions): holding the
+    // agent row FOR SHARE serializes with an access change before checking the
+    // asker's current access inside the write transaction.
+    await executor.execute(sql`SELECT id FROM agent_employees WHERE id = ${employeeId} AND org_id = ${orgId} FOR SHARE`);
+  }
   const workItemId = isRecord(params) && typeof params.work_item_id === 'string' ? params.work_item_id : null;
   if (!workItemId || await workItemCancelled(orgId, employeeId, workItemId, executor, holdWorkItem)) return SUGGESTION_WORK_ITEM_CANCELLED_REASON;
+  const [askerAllowed] = await executor.select({ id: agentActions.id }).from(agentActions).where(and(
+    eq(agentActions.id, actionId), eq(agentActions.org_id, orgId),
+    actionAskerAuthoritySql('agent_actions'),
+    sql`(EXISTS (SELECT 1 FROM agent_actions work_item
+        WHERE work_item.id = ${workItemId} AND work_item.org_id = ${orgId} AND work_item.agent_employee_id = ${employeeId}
+          AND ${actionAskerAuthoritySql('work_item')})
+      OR EXISTS (SELECT 1 FROM agent_channel_events work_event
+        WHERE work_event.id = ${workItemId} AND work_event.org_id = ${orgId} AND work_event.agent_employee_id = ${employeeId}
+          AND work_event.kind IN ('message.created', 'task.assigned', 'task.commented', 'document.commented')
+          AND ${askerAuthoritySql(sql`work_event.id`)}))`,
+  )).limit(1);
+  if (!askerAllowed) return ASKER_LOST_ACCESS_REASON;
   if (!roleAtLeast(await documentRoleFor(s.agent_user_id, orgId, s.document_id, executor), 'edit')) return SUGGESTION_AGENT_ACCESS_LOST_REASON;
   return null;
 }
@@ -791,33 +827,43 @@ class EmployeeSuggestionRefusedInWrite extends Error {
  * lost source room is the source-authority check's), and neither is a
  * completed work item (I1).
  *
- * `hold` (M8 consult S-F2, inside the apply's write): the work item row, then
- * its events, are read FOR SHARE and held until the write commits (consult
- * confirm S-F2: an event is cancelled before its work item is, by
- * routes/agent-channel.ts's ack, so the event is fenced too). A cancellation
- * in flight is waited for and then seen; one that comes later waits for the
- * commit. The order is the work item, then its events (by id). Nothing takes
- * them the other way round in one transaction: the ack updates the event and
- * then the work item in two statements of their own, never holding one while
- * it waits for the other, and an operator's cancellation updates the event
- * alone.
+ * `hold` (M8 consult S-F2, inside the apply's write): the work item's events,
+ * then its row, are read FOR SHARE and held until the write commits. A
+ * cancellation in flight is waited for and then seen; one that comes later
+ * waits for the commit. The order is the events (by id), then the work item:
+ * the order an acknowledgement (routes/agent-channel.ts), a cancelled lease
+ * (lib/agent-work-lease.ts) and work stopped by an access change
+ * (lib/agent-stopped-work.ts) take them in, each in one transaction.
  */
 async function workItemCancelled(orgId: string, employeeId: string, workItemId: string, executor: Tx | typeof db = db, hold = false): Promise<boolean> {
   const lock = hold ? sql` FOR SHARE` : sql``;
-  const item = await executor.execute(sql`SELECT work_item.channel_event_id,
-      (work_item.approval_status = 'rejected' OR coalesce(work_item.result->>'work_outcome', '') = 'cancelled') AS cancelled
-    FROM agent_actions work_item
-    WHERE work_item.id = ${workItemId} AND work_item.org_id = ${orgId} AND work_item.agent_employee_id = ${employeeId}
-      AND work_item.action IN ('chat_mention', 'task_assigned')
-    LIMIT 1${lock}`);
-  const row = item.rows[0] as { channel_event_id?: string | null; cancelled?: unknown } | undefined;
-  if (!row || row.cancelled !== false) return true;
-  const events = await executor.execute(sql`SELECT work_event.status
+  const events = await executor.execute(sql`SELECT work_event.id, work_event.kind, work_event.status, work_event.payload->>'pending_action_id' AS pending_action_id
     FROM agent_channel_events work_event
     WHERE work_event.org_id = ${orgId} AND work_event.agent_employee_id = ${employeeId}
-      AND (work_event.id = ${row.channel_event_id ?? null} OR work_event.payload->>'pending_action_id' = ${workItemId})
+      AND (work_event.id = ${workItemId}
+        OR work_event.payload->>'pending_action_id' = ${workItemId}
+        OR work_event.id = (SELECT linked.channel_event_id
+          FROM agent_actions linked WHERE linked.id = ${workItemId} AND linked.org_id = ${orgId} AND linked.agent_employee_id = ${employeeId}))
     ORDER BY work_event.id${lock}`);
-  return (events.rows as Array<{ status?: unknown }>).some((event) => event.status === 'cancelled');
+  const eventRows = events.rows as Array<{ id?: unknown; kind?: unknown; status?: unknown; pending_action_id?: unknown }>;
+  if (eventRows.some((event) => event.status === 'cancelled')) return true;
+  const directEvent = eventRows.find((event) =>
+    event.id === workItemId
+    && typeof event.kind === 'string'
+    && ['message.created', 'task.assigned', 'task.commented', 'document.commented'].includes(event.kind),
+  );
+  const actionLookupId = directEvent && typeof directEvent.pending_action_id === 'string' && directEvent.pending_action_id.trim()
+    ? directEvent.pending_action_id.trim()
+    : workItemId;
+  const item = await executor.execute(sql`SELECT
+      (work_item.approval_status = 'rejected' OR coalesce(work_item.result->>'work_outcome', '') = 'cancelled') AS cancelled
+    FROM agent_actions work_item
+    WHERE work_item.id = ${actionLookupId} AND work_item.org_id = ${orgId} AND work_item.agent_employee_id = ${employeeId}
+      AND work_item.action IN ('chat_mention', 'task_assigned')
+    LIMIT 1${lock}`);
+  const row = item.rows[0] as { cancelled?: unknown } | undefined;
+  if (row) return row.cancelled !== false;
+  return !directEvent;
 }
 
 /** Thrown inside the write when the suggestion stopped being claimed (it was cancelled meanwhile): the write rolls back. */
@@ -837,7 +883,7 @@ async function editingAgentUserId(orgId: string, agentEmployeeId: string | null)
 }
 
 /** Where a direct edit lands when it is decided again inside the write (M7's chatEditLandingInTx). */
-export type DirectEditLanding = { landing: 'direct' | 'suggest' | 'refuse'; reason: string };
+export type DirectEditLanding = { landing: 'direct' | 'suggest' | 'refuse'; reason: string; error?: string };
 
 /** The chat exception's direct edit, as the runner hands it to the executor (never stored). */
 export type DirectDocumentEdit = {
@@ -871,6 +917,7 @@ export const DIRECT_EDIT_CANCELLED = 'Cancelled: the request ended before this e
 /** The error a landing decided again inside the write gives when it refuses. */
 function recheckRefusal(landing: DirectEditLanding): string {
   if (landing.reason === 'cancelled') return DIRECT_EDIT_CANCELLED;
+  if (landing.reason === 'stopped' && landing.error) return landing.error;
   return landing.reason === 'unprompted' ? 'Nobody asked for this edit, so I can only comment' : 'You can only comment on this document';
 }
 
@@ -1384,15 +1431,31 @@ export async function reviewSuggestion(i: { orgId: string; suggestionId: string;
 }
 
 /** The approval resolver's answer as a refusal of the route: the action stayed pending, or was settled by someone else. */
-function refusalOf(result: { status: string; code?: string; message?: string }): Error {
+async function refusalOf(result: ApprovalResolverResult, row: SuggestionRow): Promise<Error> {
   if (result.status !== 'error') return resolving();
+  // Only the verified asker with current document access reaches this point.
+  // Expiry can race the decision, or predate the suggestion repair job.
+  if (result.code === 'NOT_FOUND' || result.code === 'FORBIDDEN' || result.code === 'NOT_AUTHORIZED') {
+    const [action] = await db.select({ approval_status: agentActions.approval_status }).from(agentActions)
+      .where(and(eq(agentActions.org_id, row.org_id), eq(agentActions.id, row.action_id))).limit(1);
+    if (action?.approval_status === 'expired') return resolving();
+  }
+  // These codes also cover reviewer checks and internal diagnostics. Only
+  // the employee policy check supplies a message intended for this review.
+  if ('employeeRefusal' in result && result.employeeRefusal) {
+    return new DocumentRefusal(result.code === 'FORBIDDEN' ? 403 : 409, result.code, result.message);
+  }
   switch (result.code) {
     case 'REVIEW_IN_DOCUMENT': return new DocumentRefusal(409, 'REVIEW_IN_DOCUMENT', REVIEW_IN_DOCUMENT_MESSAGE);
     case 'REVISION_CHANGED': return new DocumentRefusal(409, 'REVISION_CHANGED', REVISION_CHANGED_MESSAGE);
     case 'NOTHING_TO_APPLY': return new DocumentRefusal(409, 'NOTHING_TO_APPLY', NOTHING_TO_APPLY_MESSAGE);
     case 'BUSY': return new DocumentWriteRefused('BUSY');
     case 'NOT_REQUESTER': return notRequester();
+    case 'EMPLOYEE_MISSING':
+    case 'INVALID_STATE': return new DocumentRefusal(409, result.code, 'This edit cannot be applied right now');
+    case 'NOT_AUTHORIZED':
     case 'FORBIDDEN': return new DocumentRefusal(403, 'FORBIDDEN', 'You can no longer act on this suggestion');
+    case 'NOT_FOUND':
     case 'FEATURE_DISABLED': return notFound();
     case 'EXECUTE_FAILED': return new DocumentRefusal(409, 'SUGGESTION_NOT_APPLIED', 'This suggestion could not be applied, so it was closed. Ask again for a new one.');
     default: return resolving();
@@ -1447,7 +1510,7 @@ export async function applySuggestion(i: { orgId: string; suggestionId: string; 
     }
     throw resolving();
   }
-  throw refusalOf(result);
+  throw await refusalOf(result, row);
 }
 
 /** Rejects the asker's pending suggestion through rejectAction (404 and 403 as askersSuggestion; 409 once it is settled). */
@@ -1457,7 +1520,7 @@ export async function rejectSuggestion(i: { orgId: string; suggestionId: string;
   const { rejectAction } = await import('./agent-approval-resolver.js');
   const result = await rejectAction(row.action_id, i.userId);
   if (result.status === 'rejected' && !result.decidedElsewhere) return;
-  throw refusalOf(result);
+  throw await refusalOf(result, row);
 }
 
 // ---------------------------------------------------------------------------

@@ -6,6 +6,7 @@ import {
   parseSupportedDeftModuleManifestJson as parseDeftModuleManifestJson,
   type DeftModuleManifest,
 } from '@deft/shared/modules';
+import { askForAccess } from './agent-access';
 import {
   cleanIssueText,
   formatManifestError,
@@ -279,6 +280,8 @@ export type ModuleMember = {
   email: string | null;
   avatarUrl: string | null;
   isGuest: boolean;
+  /** An agent this person may not use: whom to ask. */
+  askForAccess?: string;
 };
 
 export type ModuleRecordSort = {
@@ -730,12 +733,14 @@ export function normalizeModuleMembersResponse(value: unknown): ModuleMember[] {
     const member = asRecord(candidate);
     const id = asString(member.id);
     if (!id) return [];
+    const ask = askForAccess({ agent_can_invoke: member.agent_can_invoke === false ? false : undefined, agent_ask_for_access: asString(member.agent_ask_for_access) });
     return [{
       id,
       name: asString(member.name) ?? asString(member.email) ?? 'Unnamed member',
       email: asString(member.email),
       avatarUrl: asString(member.avatar_url) ?? asString(member.avatarUrl),
       isGuest: asString(member.role) === 'guest',
+      ...(ask ? { askForAccess: ask } : {}),
     }];
   });
 }

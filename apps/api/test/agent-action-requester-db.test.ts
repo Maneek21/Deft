@@ -233,16 +233,24 @@ test('each legitimate requester keeps review of their action', { skip: !canRun, 
   const foreignCapture = await pendingAction({ source: 'defty_capture', userId: shadowId, params: { source_user_id: foreignAdminId } });
   await syncApprovalToAttention(await loadAction(foreignCapture), { deliver: false });
   assert.deepEqual(await approverIds(foreignCapture), [f.adminId]);
-  // A Defty reply and an approval requested by an external agent for its creator: the action's own user.
-  for (const spec of [{ source: 'mention', userId: f.requesterId }, { source: 'mcp', userId: f.requesterId, employee: true }]) {
-    const actionId = await pendingAction(spec);
-    await syncApprovalToAttention(await loadAction(actionId), { deliver: false });
-    assert.deepEqual(await approverIds(actionId), [f.requesterId], spec.source);
-    assert.equal(await routeAccepts(f.requesterId, actionId, 'reject'), true, spec.source);
+  const reply = await pendingAction({ source: 'mention', userId: f.requesterId });
+  await syncApprovalToAttention(await loadAction(reply), { deliver: false });
+  assert.deepEqual(await approverIds(reply), [f.requesterId]);
+  assert.equal(await routeAccepts(f.requesterId, reply, 'reject'), true);
+});
+
+test('neither a guest nor an employee creator substitutes for an eligible asker', { skip: !canRun }, async () => {
+  const { syncApprovalToAttention } = await import('../src/lib/attention.js');
+  for (const spec of [
+    { source: 'mention', userId: guestId },
+    { source: 'mcp', userId: f.requesterId, employee: true, params: { requested_by_agent: 'agent' } },
+  ]) {
+    const id = await pendingAction(spec);
+    await syncApprovalToAttention(await loadAction(id), { deliver: false });
+    assert.deepEqual(await approverIds(id), [f.adminId], spec.source);
+    assert.equal(await routeAccepts(spec.userId, id, 'reject'), false);
+    assert.equal(await routeAccepts(f.adminId, id, 'reject'), true);
   }
-  // A guest's own Defty reply stays theirs.
-  const guestOwn = await pendingAction({ source: 'mention', userId: guestId });
-  assert.equal(await routeAccepts(guestId, guestOwn, 'reject'), true, 'guest own reply');
 });
 
 /** The capture rule as written before it moved into SQL alone: the expected answers below. */

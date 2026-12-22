@@ -21,6 +21,7 @@ const waiting = (id = 'a1'): AgentAction => ({ id, action: 'post_message', param
 type Reply = { status?: number; body?: unknown; text?: string } | 'broken';
 const realFetch = globalThis.fetch;
 let asked: string[] = [];
+let sent: unknown;
 let posts: Reply = 'broken';
 let reads: Reply = 'broken';
 let person = 0;
@@ -30,6 +31,7 @@ beforeEach(() => {
   globalThis.fetch = async (input, init) => {
     const method = init?.method ?? 'GET';
     asked.push(`${method} ${String(input).replace(/^https?:\/\/[^/]+/, '')}`);
+    if (method === 'POST') sent = JSON.parse(String(init?.body ?? '{}'));
     const reply = method === 'POST' ? posts : reads;
     if (reply === 'broken') throw new TypeError('network');
     return new Response(reply.text ?? JSON.stringify(reply.body), { status: reply.status ?? 200 });
@@ -47,6 +49,22 @@ test('the answer as the server really sends it keeps the receipt, with its Undo'
   assert.deepEqual(kept?.receipt, RECEIPT);
   assert.deepEqual(kept?.result, RAN.result);
   assert.deepEqual(asked, ['POST /api/agent/actions/a1/approve'], 'one request, nothing read again');
+});
+
+test('a lost reply never confirms an edit and only the warned card can send its mark back', async () => {
+  const action = { ...waiting(), action: 'task_update' };
+  reads = { body: row({ approval_status: 'pending', executed_at: null }) };
+  const lost = await decideApproval('needs_you', action, 'approve');
+  assert.equal(lost.status, 'pending');
+  posts = { status: 409, body: { code: 'TASK_CHANGED', error: 'This task was edited.', task_change_mark: 'shown' } };
+  await assert.rejects(decideApproval('needs_you', action, 'approve'), { message: 'This task was edited.', mark: 'shown' });
+  assert.deepEqual(sent, {});
+  assert.deepEqual(keptActions(), []);
+  await assert.rejects(decideApproval('room', action, 'approve'), /This task was edited/);
+  assert.deepEqual(sent, {});
+  posts = { body: RAN };
+  await decideApproval('needs_you', action, 'approve', 'shown');
+  assert.deepEqual(sent, { task_change_mark: 'shown' });
 });
 
 test('a dismissal leaves nothing behind, and a failure keeps its reason', async () => {

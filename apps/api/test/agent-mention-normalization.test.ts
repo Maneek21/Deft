@@ -43,6 +43,17 @@ test('does not resolve email fragments or fuzzy names', () => {
   assert.equal(normalizePlainAgentMentions(content, agents).content, content);
 });
 
+test('a handle can use any alphabet and leaves quoted examples and package names intact', () => {
+  const aliases = ['müller', 'josé', 'राहुल', '凯', 'types', '3pm'];
+  const agents = aliases.map(name => ({ userId: name, name, slug: name }));
+  for (const name of aliases.slice(0, 4)) {
+    assert.deepEqual(normalizePlainAgentMentions(`please @${name} check`, agents).resolvedUserIds, [name]);
+  }
+  const content = 'Please upgrade @types/node @3pm, me@müller.com\n> @josé\n`@凯` <blockquote>@राहुल</blockquote>';
+  assert.equal(normalizePlainAgentMentions(content, agents).content, content);
+  assert.equal(normalizePlainAgentMentions('> @josé\n@josé please check', agents).content, '> @josé\n<@josé|josé> please check');
+});
+
 test('flags ambiguous aliases instead of choosing an employee', () => {
   const result = normalizePlainAgentMentions('@Rita take this', [
     { userId: 'rita-one', name: 'Rita', slug: 'rita-ops' },

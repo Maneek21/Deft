@@ -85,7 +85,10 @@ export async function checkAiKey(provider: KeyedAiProvider, key: string): Promis
  */
 export function usesCustomAiAddress(
   provider: KeyedAiProvider,
-  config: { ai_models?: OrgAIConfigStored['ai_models']; embed?: { base_url?: string | null } },
+  config: {
+    ai_models?: OrgAIConfigStored['ai_models'];
+    embed?: { base_url?: string | null };
+  },
 ): boolean {
   if (isHostedMode()) return false;
   if (Object.values(config.ai_models ?? {}).some((route) => route?.provider === provider && isCustomAiProviderAddress(provider, route.baseUrl))) return true;

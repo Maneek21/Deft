@@ -12,6 +12,8 @@ import {
 import { eq, and, inArray, asc, ne, sql, type SQL } from 'drizzle-orm';
 import crypto from 'node:crypto';
 import { decrypt } from '../lib/encryption.js';
+import { logId } from '../lib/log-metadata.js';
+import { spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
 
 // Task 5.6 — `PREFIX-N` references in a merged PR's title, body and branch.
 // The parser is shared with the task page's "Copy branch name"
@@ -31,6 +33,8 @@ interface MergedPRInput {
   url: string | null;
   /** The PR's branch (e.g. `REF-12-repaint-the-hull`, as "Copy branch name" gives it); may be null. */
   head_branch?: string | null;
+  /** Whose GitHub connection reported it. */
+  connected_by?: string | null;
 }
 
 interface MergedPRCloseResult {
@@ -105,6 +109,9 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
         number: tasks.number,
         status: tasks.status,
         prefix: projects.prefix,
+        created_by: tasks.created_by,
+        metadata: tasks.metadata,
+        recurrence: tasks.recurrence,
       })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))
@@ -115,6 +122,7 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
           eq(projects.prefix, prefix),
           inArray(tasks.number, numbers),
           eq(tasks.is_deleted, false),
+          eq(projects.is_deleted, false),
         ),
       );
 
@@ -151,6 +159,14 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
       });
 
       result.closed_task_ids.push(task.id);
+      try {
+        // The account above only signs the change. GitHub does not say who in the
+        // workspace merged it, so it counts for the person whose connection it is.
+        await spawnNextRecurringTaskIfNeeded({ task, nextStatus: 'done', actorUserId, finishedBy: { assignedBy: input.connected_by } });
+      } catch {
+        // This task stays closed, and the pull request's other tasks still close.
+        console.error('[github-sync] could not make the next repeating task', logId(task.id));
+      }
     }
   }
 
@@ -447,6 +463,7 @@ async function runGitHubSync(
               body: pr.body ?? null,
               url: pr.html_url ?? null,
               head_branch: pr.head?.ref ?? null,
+              connected_by: account.user_id,
             });
           } catch (err) {
             const msg = err instanceof Error ? err.message : 'Unknown error';

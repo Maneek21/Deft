@@ -10,6 +10,7 @@
  * `agent_employees` row and never participates in bearer auth. Every row in
  * `agent_employees` is a BYOA agent.
  */
+import type { prepareEmployeeApiKey } from './agent-token-material.js';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { eq, and, isNotNull, isNull, notExists, sql } from 'drizzle-orm';
@@ -17,7 +18,7 @@ import { db } from './db.js';
 import { lastUseUpdate } from './headless-auth-last-use.js';
 import { agentEmployees, mcpTokens, orgMembers } from '@deft/db/schema';
 import type { TrustLevel } from './mcp-tools/types.js';
-import { OAuthMcpError, resolveOAuthAccessToken, resolveUnambiguousOAuthToken } from './oauth-mcp.js';
+import { OAuthMcpError, personalScopesForRole, resolveOAuthAccessToken, resolveUnambiguousOAuthToken, withApprovalScopeGuard } from './oauth-mcp.js';
 import { VerifiedBearerCache, firstMatchInOrder, verifiedBearerKey } from './verified-bearer-cache.js';
 
 const BCRYPT_ROUNDS = 10;
@@ -189,6 +190,7 @@ export type IssuedEmployeeMcpToken = Readonly<{
 export type DbExecutor = Pick<typeof db, 'select' | 'insert' | 'update' | 'delete' | 'transaction'>;
 
 export async function issueScopedEmployeeMcpToken(params: {
+  prepared?: Awaited<ReturnType<typeof prepareEmployeeApiKey>>;
   /** Run inside this transaction (a savepoint) instead of a new connection. */
   executor?: DbExecutor;
   orgId: string;
@@ -213,10 +215,10 @@ export async function issueScopedEmployeeMcpToken(params: {
   // the App operation. First-class employee credentials therefore always
   // carry the base module-read scope, while every App scope remains opt-in.
   const scopes: EmployeeMcpScope[] = ['read:modules', ...requestedResourceScopes, ...requestedAppScopes];
-  const raw = params.rawToken ?? randomBytes(32).toString('base64url');
+  const raw = params.prepared?.raw ?? params.rawToken ?? randomBytes(32).toString('base64url');
   if (raw.length < 16) throw new Error('issueScopedEmployeeMcpToken: token is too short');
   const prefix = raw.slice(0, 18);
-  const tokenHash = await bcrypt.hash(raw, params.bcryptRounds ?? BCRYPT_ROUNDS);
+  const tokenHash = params.prepared?.hash ?? await bcrypt.hash(raw, params.bcryptRounds ?? BCRYPT_ROUNDS);
   const now = new Date();
 
   return (params.executor ?? db).transaction(async (tx) => {
@@ -296,6 +298,7 @@ export async function issueEmployeeToken(
 export async function issuePersonalMcpToken(params: {
   orgId: string;
   userId: string;
+  roleAtConsent?: string;
   name: string;
   scopes: string[];
   createdBy: string;
@@ -304,7 +307,7 @@ export async function issuePersonalMcpToken(params: {
   const raw = `deft_mcp_${secret}`;
   const prefix = raw.slice(0, 18);
   const hash = await bcrypt.hash(raw, BCRYPT_ROUNDS);
-  const [row] = await db
+  const [row] = await withApprovalScopeGuard(params, tx => tx
     .insert(mcpTokens)
     .values({
       org_id: params.orgId,
@@ -316,7 +319,7 @@ export async function issuePersonalMcpToken(params: {
       scopes: params.scopes,
       created_by: params.createdBy,
     })
-    .returning({ id: mcpTokens.id });
+    .returning({ id: mcpTokens.id }));
   if (!row?.id) throw new Error('issuePersonalMcpToken: insert returned no row');
   return { raw, prefix, tokenId: row.id };
 }
@@ -585,13 +588,13 @@ export async function resolveMcpPrincipal(bearer: string, clientSource?: ClientS
           org_id: row.org_id,
           user_id: matched.user_id,
           role: member.role as McpHumanPrincipal['role'],
-          scopes: row.scopes ?? [],
+          scopes: personalScopesForRole(row.scopes ?? [], member.role),
         };
         firstClassAuthentications.set(human, Object.freeze({
           token_id: row.id, org_id: row.org_id, principal_kind: 'human', user_id: matched.user_id,
           employee_id: null, token_authorization_version: row.authorization_version,
           token_hash_digest: createHash('sha256').update(row.token_hash).digest('hex'),
-          scopes: Object.freeze([...(row.scopes ?? [])].sort()), employee_authorization_version: null,
+          scopes: Object.freeze([...human.scopes].sort()), employee_authorization_version: null,
           membership_authorization_version: member.authorization_version,
         }));
         principal = human;

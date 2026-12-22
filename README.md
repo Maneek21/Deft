@@ -20,7 +20,9 @@ Capture a team discussion into knowledge, ask Defty to propose a task using that
 
 ## Quick start with Docker
 
-Use the prebuilt [v0.3.0-preview.170 release](https://github.com/Maneek21/Deft/releases/tag/v0.3.0-preview.170), the latest published prerelease, for evaluation. It targets **Linux amd64** and needs Docker Desktop or Docker Engine with Compose v2. An AI provider is optional. No source build, Node.js, or pnpm is needed for this path.
+This example pins the [v0.3.0-preview.170 release](https://github.com/Maneek21/Deft/releases/tag/v0.3.0-preview.170). For preview.171, use the Compose files, environment template and image digest from [the matching release](https://github.com/Maneek21/Deft/releases) together. See the [upgrade notes](docs/self-hosting.md#upgrading) for changes to guest and agent access.
+
+The prebuilt image targets **Linux amd64** and needs Docker Desktop or Docker Engine with Compose v2. An AI provider is optional. No source build, Node.js, or pnpm is needed for this path.
 
 Download `docker-compose.yml`, `compose.prod.yml`, `compose.release.yml`, and `default.env.example` from that release into a **new directory**. In Bash (macOS, Linux, or Git Bash on Windows):
 
@@ -34,7 +36,7 @@ openssl rand -hex 32  # ENCRYPTION_KEY
 
 Paste each independently generated secret into its corresponding `.env` variable. All four are required for Docker, including local evaluation. Keep the encryption key with your backups. Leave AI keys empty and `OLLAMA_URL` commented unless you intend to configure a provider.
 
-Add this pinned release image to `.env`:
+Set `DEFT_IMAGE` in `.env` to the image digest for your release. This example is for **preview.170 only**.
 
 ```dotenv
 DEFT_IMAGE=ghcr.io/maneek21/deft@sha256:0cf3fd8754ba674f885978a31709653ba72a99b52dfa7b4996499e764c3a7d00
@@ -90,13 +92,13 @@ Optional video chapters: [Knowledge capture — 1:09](https://youtu.be/7z9EH4c9k
 - Knowledge pages, decisions and a map that explains how pages are connected
 - Native calendar events plus read-only ICS subscriptions
 - Home widgets, Notifications, people, teams, roles and profiles
-- Light, Dark or Match system and six highlight colours in **Settings → Appearance**
+- Light, Dark or Match system with eleven accent colours or a custom colour in **Settings → Appearance**
 
 ### A work record agents can use safely
 
 - Built-in Defty workflows for workspace questions and governed native actions
 - Personal MCP access for Codex, Claude, ChatGPT, and streamable HTTP MCP clients
-- Agent employees that can participate in channels, receive assignments, and use Deft tools
+- [Claude Code and Codex agents](docs/agent-bridge.md) that answer mentions, thread replies, task assignments and comments in Deft
 - Native task, message, wiki, note, calendar, member, team, and context-packet tools
 - Approval tiers, trust levels, token scopes, revocation, activity history, and action receipts
 - Provider-neutral AI configuration: OpenAI, Anthropic, OpenRouter, OpenAI-compatible endpoints, or local Ollama-style providers
@@ -109,7 +111,7 @@ Modules add domain records, relationships, and native views. Apps package Module
 
 The bundled **Contacts** module is the first example of this model. The goal is not to turn Deft's core into every application a company might need, but to let new capabilities live on the same shared substrate instead of becoming another disconnected system.
 
-See [Deft, App Kit and domain App boundaries](docs/app-boundaries.md) for authoring contracts, permissions and execution limits. The Apps developer preview exposes generic Protocol 7 forms, external Runtime and source contracts. [Standalone Email](https://github.com/Maneek21/deft-email) is the reference implementation. Host v0.3.0-preview.170 is published with the Apps-enabled browser profile and Author Kit 0.1.0-alpha.43. Follow the [connected App author guide](docs/connected-app-author-guide.md) and the `compatibility.json` attached to the Email release you install, which names the Host version it requires. Use an explicitly Apps-enabled preview image; enabling runtime variables cannot turn on browser features omitted at build time. This is an operator-managed developer preview, not a production Gmail replacement.
+See [Deft, App Kit and domain App boundaries](docs/app-boundaries.md) for authoring contracts, permissions and execution limits. The Apps developer preview exposes generic Protocol 7 forms, external Runtime and source contracts. [Standalone Email](https://github.com/Maneek21/deft-email) is the reference implementation. Host v0.3.0-preview.171 uses the Apps-enabled browser profile and Author Kit 0.1.0-alpha.43. Follow the [connected App author guide](docs/connected-app-author-guide.md) and the `compatibility.json` attached to the Email release you install, which names the Host version it requires. Use an explicitly Apps-enabled preview image; enabling runtime variables cannot turn on browser features omitted at build time. This is an operator-managed developer preview, not a production Gmail replacement.
 
 ## Product surfaces
 
@@ -148,7 +150,9 @@ Use **Drive** to find recent documents, spreadsheets and files. Filter by type o
 
 ### Connect the AI app you already use
 
-Open **Settings → Personal AI connections** and select your client. Personal connections act as that user, inherit their access boundaries, expose explicit scopes, and can be revoked.
+Open **Settings → Personal AI connections** and select your client. It acts as you, within the permissions you grant. Deft offers no approval tools to guests' AI apps. Members, admins and owners can grant `approve:actions` to decide proposals from the app. `write:workspace` also includes this permission. Approving an App Run requires both `invoke:apps` and `write:workspace`.
+
+To get replies inside Deft, a workspace owner or admin can [connect an agent](docs/agent-bridge.md). New agents start **Private**. Agents running on a person's own Claude Code or Codex answer only their owner and cannot be shared.
 
 ## Why Deft is different
 

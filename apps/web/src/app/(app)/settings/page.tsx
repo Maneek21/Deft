@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { PersonAvatar } from '@/components/person-avatar';
 import Link from 'next/link';
 import { useTheme } from '@/components/theme-provider';
@@ -34,6 +34,11 @@ export default function SettingsPage() {
   const { theme, setMode } = useTheme();
   const { user, org } = useAuth();
   const [query, setQuery] = useState('');
+  // Set when an admin-only page sent the reader here (settings/members/admin-only-route.tsx).
+  const [unavailable, setUnavailable] = useState(false);
+  useEffect(() => {
+    setUnavailable(new URLSearchParams(window.location.search).get('unavailable') === '1');
+  }, []);
   const isAdmin = user?.role === 'owner' || user?.role === 'admin';
   const groups = getSettingsNavGroups(user?.role ?? 'member');
   const availableItems = groups.flatMap((group) => group.items);
@@ -59,6 +64,12 @@ export default function SettingsPage() {
             Manage your account and the parts of the workspace you are responsible for.
           </p>
         </header>
+
+        {unavailable && (
+          <p role="status" data-testid="settings-page-not-available" className="mb-4 text-[13px]" style={{ color: 'var(--text-secondary)' }}>
+            That page is not available.
+          </p>
+        )}
 
         <div className="relative mb-6">
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-tertiary)' }} />

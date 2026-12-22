@@ -3,6 +3,7 @@ import test, { after, before } from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { agentSetupCode } from '../lib/agent-bridge-setup';
 
 // Screen fixes, batch 1 (170), mounted in Chromium: the real pages inside the real AuthProvider, the network replaced.
 // - An agent's Developer page: a key the agent never used is made with words for a first connection; replacing one
@@ -41,7 +42,7 @@ createRoot(document.getElementById('root')).render(createElement(SWRConfig, { va
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent',
     banner: { js: 'var process = { env: {} };' },
     alias: { '@': path.join(web, 'src') },
-    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': '"http://127.0.0.1"' },
+    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': '"http://127.0.0.1"', 'process.env.NEXT_PUBLIC_AGENT_BRIDGE_FILE': '"deft-agent-bridge-1.2.3.tgz"' },
     plugins: [{
       name: 'next-stubs',
       setup(b: any) {
@@ -132,13 +133,14 @@ function developer(viewer: Viewer, { ownerOnly = false, connected = false, emplo
   };
 }
 
+const REFUSED = 'You are no longer an admin of this workspace.';
 const NEW_KEY = { api_key: 'deft_new_key_for_test', mcp_endpoint_url: 'http://127.0.0.1/mcp', mcp_scopes: [], employee: { id: 'e1', slug: 'harbor' } };
 const NEW_CHANNEL_KEY = { channel_key: 'dch_new_key_for_test', channel_endpoint_url: 'http://127.0.0.1/channel', channel_token_prefix: 'dch_nw', employee: { id: 'e1', slug: 'harbor' } };
 
 function developerApi(payload: unknown, { refuse = false } = {}) {
   return (method: string, p: string): Answer => {
     if (method === 'GET' && p === '/api/agent-employees/e1/developer') return { body: payload };
-    if (method === 'POST' && p === '/api/agent-employees/e1/regenerate-token') return refuse ? { status: 403, body: { error: 'Forbidden', code: 'FORBIDDEN' } } : { body: NEW_KEY };
+    if (method === 'POST' && p === '/api/agent-employees/e1/regenerate-token') return refuse ? { status: 403, body: { error: REFUSED, code: 'FORBIDDEN' } } : { body: NEW_KEY };
     if (method === 'POST' && p === '/api/agent-employees/e1/regenerate-channel-token') return { body: NEW_CHANNEL_KEY };
     return undefined;
   };
@@ -158,6 +160,43 @@ test('U1: an agent that never connected is offered a key for its first connectio
   await tab.getByText('deft_new_key_for_test', { exact: true }).waitFor();
   assert.equal(await tab.getByRole('dialog').count(), 0, 'nothing to confirm: no connection is cut');
   assert.deepEqual(sent.map((s) => s.path), ['/api/agent-employees/e1/regenerate-token']);
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+test('An @claude agent is started from here: a setup code of two new keys, one command, and a question before the old code stops', async () => {
+  const payload = developer('admin', { connected: true, employee: { runtime_kind: 'claude_code', slug: 'claude', name: 'Claude' } });
+  payload.mcp_endpoint_url = 'http://127.0.0.1/api/mcp/v1';
+  payload.channel_endpoint_url = 'http://127.0.0.1/api/agent-channel/v1';
+  const keys = { mcp: `deft_${'0f'.repeat(32)}`, channel: `deft_ch_${'k'.repeat(43)}` };
+  const { tab, sent, errors } = await mount(await developerPage(), 'admin', { id: 'e1' }, (method, p) => {
+    if (method === 'GET') return { body: payload };
+    if (p.endsWith('/regenerate-token')) return { body: { ...NEW_KEY, api_key: keys.mcp, mcp_endpoint_url: payload.mcp_endpoint_url } };
+    if (p.endsWith('/regenerate-channel-token')) return { body: { ...NEW_CHANNEL_KEY, channel_key: keys.channel, channel_endpoint_url: payload.channel_endpoint_url } };
+    return undefined;
+  });
+  await tab.evaluate("Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text) => { window.__copied = text; } } })");
+  await tab.getByRole('heading', { name: 'Start Claude on your computer' }).waitFor();
+  // Both systems' commands are one press away, whichever computer this is.
+  await tab.getByRole('tab', { name: 'Mac or Linux' }).click();
+  await tab.getByText('npx -y http://127.0.0.1/downloads/deft-agent-bridge-1.2.3.tgz --claude-code --agent claude@127.0.0.1', { exact: true }).waitFor();
+  await tab.getByRole('tab', { name: 'Windows' }).click();
+  await tab.getByText('npx.cmd -y http://127.0.0.1/downloads/deft-agent-bridge-1.2.3.tgz --claude-code --agent claude@127.0.0.1', { exact: true }).waitFor();
+  assert.equal(await tab.getByRole('button', { name: 'Copy setup code' }).count(), 0, 'Deft does not keep the keys, so there is no code to copy yet');
+
+  await tab.getByRole('button', { name: 'Make a new setup code', exact: true }).click();
+  const question = tab.getByRole('dialog');
+  await question.getByText(/The code Claude uses now stops working at once/).waitFor();
+  assert.deepEqual(sent, [] as Sent[], 'nothing happens before the answer');
+  await question.getByRole('button', { name: 'Make new code', exact: true }).click();
+  const copyCode = tab.getByRole('button', { name: 'Copy setup code', exact: true });
+  await copyCode.waitFor();
+  assert.deepEqual(sent.map((s) => s.path), ['/api/agent-employees/e1/regenerate-token', '/api/agent-employees/e1/regenerate-channel-token']);
+  await tab.waitForFunction(() => document.activeElement?.textContent === 'Copy setup code');
+  await copyCode.click();
+  assert.equal(await tab.evaluate(() => (window as any).__copied), agentSetupCode({
+    kind: 'claude_code', name: 'Claude', slug: 'claude', mcpUrl: payload.mcp_endpoint_url, channelUrl: payload.channel_endpoint_url,
+  }, keys));
   assert.deepEqual(errors, []);
   await tab.close();
 });
@@ -213,7 +252,7 @@ test('U1: a refused new key leaves focus on its button, with the reason said', a
   const regenerate = tab.getByRole('button', { name: 'Regenerate', exact: true }).first();
   await regenerate.click();
   await tab.getByRole('dialog').getByRole('button', { name: 'Make new key' }).click();
-  await tab.getByRole('alert').filter({ hasText: 'Only org owners or admins can regenerate this token.' }).waitFor();
+  await tab.getByRole('alert').filter({ hasText: REFUSED }).waitFor();
   assert.deepEqual(sent.map((s) => s.path), ['/api/agent-employees/e1/regenerate-token']);
   await tab.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Regenerate');
   assert.equal(await regenerate.evaluate((element: Element) => element === document.activeElement), true, 'focus is on the button that was pressed');
@@ -350,7 +389,7 @@ test('H: a second new key that is refused puts focus on the button that asked, n
   const { tab, errors } = await mount(await developerPage(), 'admin', { id: 'e1' }, (method, p) => {
     if (method === 'POST' && p === '/api/agent-employees/e1/regenerate-token') {
       calls += 1;
-      if (calls > 1) return { status: 403, body: { error: 'Forbidden', code: 'FORBIDDEN' } };
+      if (calls > 1) return { status: 403, body: { error: REFUSED, code: 'FORBIDDEN' } };
     }
     return base(method, p);
   });
@@ -362,7 +401,7 @@ test('H: a second new key that is refused puts focus on the button that asked, n
   // The first key's Copy is still there; the second is refused.
   await regenerate.click();
   await tab.getByRole('dialog').getByRole('button', { name: 'Make new key' }).click();
-  await tab.getByRole('alert').filter({ hasText: 'Only org owners or admins can regenerate this token.' }).waitFor();
+  await tab.getByRole('alert').filter({ hasText: REFUSED }).waitFor();
   await tab.waitForFunction(() => document.activeElement !== document.body && !document.activeElement?.closest('[role="dialog"]'));
   await tab.waitForTimeout(200);
   const focused = await tab.evaluate(() => document.activeElement!.textContent!.trim());

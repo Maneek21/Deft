@@ -55,12 +55,12 @@ export function readChatDraft(key: string | null): JSONContent | null {
 let owner: string | null = null;
 
 /** Keeps `doc` for this key; an empty composer or a draft over the size cap removes it. */
-export function writeChatDraft(key: string | null, doc: JSONContent | null): void {
+export function writeChatDraft(key: string | null, doc: JSONContent | null, maxBytes = CHAT_DRAFT_MAX_BYTES): void {
   const store = tabStorage();
   if (!key || !store || (doc && !(owner && key.startsWith(owner)))) return;
   try {
     const raw = doc ? JSON.stringify({ v: 1, savedAt: Date.now(), doc } satisfies Stored) : '';
-    if (!raw || new TextEncoder().encode(raw).byteLength > CHAT_DRAFT_MAX_BYTES) return store.removeItem(key);
+    if (!raw || new TextEncoder().encode(raw).byteLength > maxBytes) return store.removeItem(key);
     const others = draftKeys(store).filter((k) => k !== key);
     others.slice(0, Math.max(0, others.length - (CHAT_DRAFT_MAX_COUNT - 1))).forEach((k) => store.removeItem(k));
     try {

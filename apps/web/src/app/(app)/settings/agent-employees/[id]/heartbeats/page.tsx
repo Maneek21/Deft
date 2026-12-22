@@ -5,7 +5,12 @@ import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { api } from '@/lib/api';
-import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { useAuth } from '@/lib/auth-context';
+import type { AgentContact } from '@/lib/agent-bridge-setup';
+import { useSetupCodeNote } from '@/hooks/use-agent-states';
+import { bringIntoView, send } from '@/lib/settings-request';
+import { AgentOwnerLeft } from '@/components/agent-owner-left';
+import { OWNER_ONLY_AGENT_NOTE, othersPersonalAgentNote, type AgentManagement, type PersonalAgentFacts } from '@/lib/agent-management';
 import { atDailyLimit, DAILY_LIMIT_REACHED, resetCountQuestion } from '@/lib/agent-daily-limit';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { ArrowLeft, Activity, ChevronDown, ChevronRight } from 'lucide-react';
@@ -29,7 +34,7 @@ type HeartbeatTurn = {
 
 type CostSummary = HeartbeatCostSummary;
 
-type EmployeeSummary = {
+type EmployeeSummary = PersonalAgentFacts & AgentContact & {
   id: string;
   name: string;
   daily_action_count: number;
@@ -37,16 +42,17 @@ type EmployeeSummary = {
   unhealthy: boolean;
   unhealthy_reason: string | null;
   management?: AgentManagement;
+  is_active: boolean;
 };
 
 const OUTCOME_LABELS: Record<string, { label: string; tone: string }> = {
   queued: { label: 'Queued', tone: 'text-[var(--status-neutral-fg)] bg-[var(--status-neutral-bg)] border-transparent' },
-  dispatched: { label: 'Dispatched', tone: 'text-[var(--status-done-fg)] bg-[var(--status-done-bg)] border-transparent' },
-  no_op: { label: 'No-op', tone: 'text-[var(--status-neutral-fg)] bg-[var(--status-neutral-bg)] border-transparent' },
-  skipped_budget: { label: 'Skipped (budget)', tone: 'text-[var(--status-review-fg)] bg-[var(--status-review-bg)] border-transparent' },
-  skipped_idempotent: { label: 'Skipped (idempotent)', tone: 'text-[var(--status-neutral-fg)] bg-[var(--status-neutral-bg)] border-transparent' },
-  skipped_unhealthy: { label: 'Skipped (unhealthy)', tone: 'text-[var(--status-blocked-fg)] bg-[var(--status-blocked-bg)] border-transparent' },
-  skipped_disconnected: { label: 'Skipped (disconnected)', tone: 'text-[var(--status-blocked-fg)] bg-[var(--status-blocked-bg)] border-transparent' },
+  dispatched: { label: 'Sent', tone: 'text-[var(--status-done-fg)] bg-[var(--status-done-bg)] border-transparent' },
+  no_op: { label: 'No action needed', tone: 'text-[var(--status-neutral-fg)] bg-[var(--status-neutral-bg)] border-transparent' },
+  skipped_budget: { label: 'Spending limit reached', tone: 'text-[var(--status-review-fg)] bg-[var(--status-review-bg)] border-transparent' },
+  skipped_idempotent: { label: 'Already handled', tone: 'text-[var(--status-neutral-fg)] bg-[var(--status-neutral-bg)] border-transparent' },
+  skipped_unhealthy: { label: 'Agent stopped', tone: 'text-[var(--status-blocked-fg)] bg-[var(--status-blocked-bg)] border-transparent' },
+  skipped_disconnected: { label: 'Not connected', tone: 'text-[var(--status-blocked-fg)] bg-[var(--status-blocked-bg)] border-transparent' },
   error: { label: 'Error', tone: 'text-[var(--status-blocked-fg)] bg-[var(--status-blocked-bg)] border-transparent' },
 };
 
@@ -62,6 +68,7 @@ function fmtWhen(iso: string): string {
 export default function HeartbeatsPage() {
   const params = useParams<{ id: string }>();
   const id = params?.id;
+  const { user } = useAuth();
   const [turns, setTurns] = useState<HeartbeatTurn[]>([]);
   const [summary, setSummary] = useState<CostSummary | null>(null);
   const [employee, setEmployee] = useState<EmployeeSummary | null>(null);
@@ -70,6 +77,8 @@ export default function HeartbeatsPage() {
   const [filterOutcome, setFilterOutcome] = useState<string>('all');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [markHealing, setMarkHealing] = useState(false);
+  // Why a restart or a reset was refused, said under its button.
+  const [actionError, setActionError] = useState<string | null>(null);
   const [resettingBudget, setResettingBudget] = useState(false);
   // The reset asks first; Cancel sends nothing.
   const [confirmReset, setConfirmReset] = useState(false);
@@ -80,6 +89,7 @@ export default function HeartbeatsPage() {
     if (!id) return;
     setLoading(true);
     setError(null);
+    setActionError(null);
     try {
       const qs = new URLSearchParams({ limit: '100' });
       if (filterOutcome !== 'all') qs.set('outcome', filterOutcome);
@@ -88,12 +98,17 @@ export default function HeartbeatsPage() {
         api.get(`/api/agent-employees/${id}`),
       ]);
       if (!turnsRes.ok) {
+        setTurns([]);
+        setSummary(null);
+        setEmployee(null);
+        setConfirmReset(false);
         const body = await turnsRes.json().catch(() => ({}));
         throw new Error(body.error ?? `Request failed with ${turnsRes.status}`);
       }
       const data = await turnsRes.json();
       setTurns(data.turns ?? []);
       setSummary(data.cost_summary_24h ?? null);
+      if (!empRes.ok) setEmployee(null);
       if (empRes.ok) {
         const emp = await empRes.json();
         setEmployee({
@@ -104,6 +119,11 @@ export default function HeartbeatsPage() {
           unhealthy: !!emp.unhealthy,
           unhealthy_reason: emp.unhealthy_reason ?? null,
           management: emp.management,
+          is_active: emp.is_active,
+          owner_left: emp.owner_left,
+          runtime_kind: emp.runtime_kind,
+          access_profile: emp.access_profile,
+          last_mcp_call_at: emp.last_mcp_call_at,
         });
       }
     } catch (err) {
@@ -120,21 +140,12 @@ export default function HeartbeatsPage() {
   const resetCount = async () => {
     if (!id) return false;
     setResettingBudget(true);
-    setError(null);
-    try {
-      const response = await api.post(`/api/agent-employees/${id}/action-budget/reset`, {});
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({}));
-        throw new Error(body.error ?? `Request failed with ${response.status}`);
-      }
-      await load();
-      return true;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      return false;
-    } finally {
-      setResettingBudget(false);
-    }
+    setActionError(null);
+    const answer = await send(api.post(`/api/agent-employees/${id}/action-budget/reset`, {}));
+    if (answer.ok) await load();
+    else setActionError(answer.reason);
+    setResettingBudget(false);
+    return answer.ok;
   };
   // After a confirmed reset, once the request has settled, focus goes where the person can go on: "Today's usage",
   // whose count it changed; the reset button again if it failed (or "Today's usage" if that button is gone). The
@@ -149,6 +160,9 @@ export default function HeartbeatsPage() {
     const button = resetButton.current;
     (!refocus.done && button && button.isConnected && !button.disabled ? button : usageHeading.current)?.focus();
   }, [refocus]);
+  const personalNote = employee && othersPersonalAgentNote(employee, user?.id);
+  const startNote = useSetupCodeNote(employee);
+  const canManageUsage = !employee?.owner_left && !personalNote && employee?.management?.can_manage;
   const limitReached = employee ? atDailyLimit(employee.daily_action_count, employee.max_daily_actions) : false;
   const question = employee ? resetCountQuestion(employee.name, employee.max_daily_actions) : null;
 
@@ -197,8 +211,9 @@ export default function HeartbeatsPage() {
             {employee ? `Usage for ${employee.name}` : 'Usage'}
           </h1>
           <p className="text-sm text-[var(--on-surface-variant)] mt-1">
-            Autonomous wake-ups — one row per scheduled heartbeat tick.
+            Each row shows what happened at a scheduled check.
           </p>
+          {startNote && <p className="mt-2 text-sm text-[var(--on-surface)]">{startNote}</p>}
         </div>
         <select
           value={filterOutcome}
@@ -208,15 +223,16 @@ export default function HeartbeatsPage() {
         >
           <option value="all">All outcomes</option>
           <option value="queued">Queued</option>
-          <option value="skipped_budget">Skipped (budget)</option>
-          <option value="skipped_idempotent">Skipped (idempotent)</option>
-          <option value="skipped_unhealthy">Skipped (unhealthy)</option>
+          <option value="skipped_budget">Spending limit reached</option>
+          <option value="skipped_idempotent">Already handled</option>
+          <option value="skipped_unhealthy">Agent stopped</option>
           <option value="error">Error</option>
         </select>
       </div>
 
       {employee && (
         <div className="deft-soft-card p-4 mb-4">
+          <AgentOwnerLeft agent={employee} onChanged={load} className="mb-3" />
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <h2 ref={usageHeading} tabIndex={-1} className="text-sm font-medium text-[var(--on-surface)] focus:outline-none focus-visible:outline-none">
               Today&apos;s usage
@@ -227,10 +243,10 @@ export default function HeartbeatsPage() {
                   {DAILY_LIMIT_REACHED}
                 </span>
               )}
-              {!canManageAgent(employee.management) && (
+              {employee.management?.owner_only && !employee.management.can_manage && (
                 <span className="text-xs text-[var(--outline)]" title={OWNER_ONLY_AGENT_NOTE}>Owner only</span>
               )}
-              {canManageAgent(employee.management) && employee.daily_action_count > 0 && (
+              {canManageUsage && employee.daily_action_count > 0 && (
                 <button
                   type="button"
                   ref={resetButton}
@@ -241,16 +257,21 @@ export default function HeartbeatsPage() {
                   {resettingBudget ? 'Resetting...' : 'Reset action count'}
                 </button>
               )}
-              {canManageAgent(employee.management) && employee.unhealthy && (
+              {canManageUsage && employee.unhealthy && (
                 <button
                   disabled={markHealing}
                   onClick={async () => {
                     if (!id) return;
                     setMarkHealing(true);
+                    setActionError(null);
                     try {
-                      await api.patch(`/api/agent-employees/${id}`, {
+                      const result = await send(api.patch(`/api/agent-employees/${id}`, {
                         mark_healthy: true,
-                      });
+                      }));
+                      if (!result.ok) {
+                        setActionError(result.reason);
+                        return;
+                      }
                       await load();
                     } finally {
                       setMarkHealing(false);
@@ -258,15 +279,22 @@ export default function HeartbeatsPage() {
                   }}
                   className="deft-btn deft-btn-secondary deft-btn-sm"
                 >
-                  {markHealing ? 'Clearing...' : 'Mark healthy'}
+                  {markHealing ? 'Restarting...' : 'Restart'}
                 </button>
               )}
             </div>
           </div>
+          {personalNote && !employee.owner_left && employee.management?.can_manage && (
+            <p className="mb-3 text-xs text-[var(--on-surface-variant)]">{personalNote}</p>
+          )}
+          {actionError && (
+            <div role="alert" ref={bringIntoView} className="mb-3 text-sm text-[var(--danger)] [overflow-wrap:anywhere]">
+              {actionError}
+            </div>
+          )}
           {employee.unhealthy && (
             <div className="mb-3 text-xs rounded-[10px] bg-[var(--danger-subtle)] px-3 py-2 text-[var(--on-surface)] [overflow-wrap:anywhere]">
-              Circuit breaker tripped
-              {employee.unhealthy_reason ? `: ${employee.unhealthy_reason}` : '.'}
+              {`Stopped${employee.unhealthy_reason ? `: ${employee.unhealthy_reason}` : ''}. It can read but not change anything until ${personalNote ? 'its owner' : 'an owner or admin'} restarts it.`}
             </div>
           )}
           <div className="grid grid-cols-1 gap-3">
@@ -282,7 +310,7 @@ export default function HeartbeatsPage() {
 
       {summary && <HeartbeatSummaryTiles summary={summary} />}
 
-      {loading && <div className="text-sm text-[var(--outline)]">Loading heartbeats...</div>}
+      {loading && <div className="text-sm text-[var(--outline)]">Loading usage…</div>}
       {error && (
         <div role="alert" className="rounded-xl bg-[var(--danger-subtle)] p-3 text-sm text-[var(--on-surface)]">
           {error}
@@ -291,7 +319,7 @@ export default function HeartbeatsPage() {
 
       {!loading && !error && turns.length === 0 && (
         <div className="border border-dashed border-[var(--outline-variant)] rounded-2xl p-12 text-center text-sm text-[var(--outline)]">
-          No heartbeat turns yet. They will appear here after the next scheduled tick.
+          No checks yet. The next scheduled check will appear here.
         </div>
       )}
 
@@ -324,18 +352,18 @@ export default function HeartbeatsPage() {
                   </span>
                 </div>
                 <div className="flex items-center gap-4 text-xs text-[var(--outline)]">
-                  <span>cadence: {t.cadence_minutes}m</span>
+                  <span>Every {t.cadence_minutes} min</span>
                   <span>{fmtCost(t.cost_cents)}</span>
                 </div>
               </button>
               {isOpen && (
                 <div className="border-t border-[var(--outline-variant)] px-4 py-3 bg-[var(--surface-container-low)] space-y-2">
                   <div className="text-xs text-[var(--outline)]">
-                    prompt_sha: <span className="font-mono">{t.prompt_sha}</span>
+                    Instructions version <span className="font-mono">{t.prompt_sha}</span>
                   </div>
                   {t.outcome_reason && (
                     <div className="text-xs text-[var(--on-surface-variant)]">
-                      <span className="text-[var(--outline)]">reason:</span> {t.outcome_reason}
+                      <span className="text-[var(--outline)]">Reason</span> {t.outcome_reason}
                     </div>
                   )}
                   {t.summary_hidden && !t.summary && (
@@ -343,7 +371,7 @@ export default function HeartbeatsPage() {
                   )}
                   {t.summary && (
                     <div className="text-xs">
-                      <div className="text-[var(--outline)] mb-1">summary:</div>
+                      <div className="text-[var(--outline)] mb-1">Summary</div>
                       <pre className="whitespace-pre-wrap text-[var(--on-surface)] text-xs bg-[var(--surface)] border border-[var(--outline-variant)] rounded p-2 overflow-x-auto">
                         {t.summary}
                       </pre>

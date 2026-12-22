@@ -24,7 +24,8 @@ test('personal discovery describes the work that still needs Deft, even for admi
     assert.deepEqual(capabilities.granted_scopes, scopes);
     assert.equal(capabilities.role, 'admin');
     assert.match(capabilities.guidance, /ask.*updates/i);
-    for (const gap of [/chat/i, /who can open an existing document/i, /uploads/i, /invitations/i, /membership/i]) {
+    assert.doesNotMatch(capabilities.ui_only.join(' '), /uploads/i);
+    for (const gap of [/chat/i, /who can open an existing document/i, /invitations/i, /membership/i]) {
       assert.match(capabilities.ui_only.join(' '), gap);
     }
     for (const name of references(capabilities.guidance)) {

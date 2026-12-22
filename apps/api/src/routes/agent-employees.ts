@@ -1,15 +1,32 @@
+import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
+import { prepareEmployeeApiKey, prepareRotatedToken } from '../lib/agent-token-material.js';
+import { publicApiBase } from '../lib/public-api-base.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
-import { eq, and, desc, sql, or, isNull, asc, gte, lt, inArray, notInArray } from 'drizzle-orm';
-import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
+import { getTableColumns, eq, and, desc, sql, or, isNull, isNotNull, asc, gte, lt, inArray, not, notInArray } from 'drizzle-orm';
+import { isGuestRole, peopleViewer, personVisibleSql, type PeopleViewer } from '../lib/people-visibility.js';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
 import { heldDocumentScopesInTx, isDocumentScope, readDocumentAccess, setDocumentAccessInTx } from '../lib/agent-document-access.js';
-import { AgentSetGrew, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, type AgentManagementRefusal } from '../lib/agent-management.js';
+import { AgentSetGrew, agentOwnerLeftSql, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, refuseAgentManagement, requireCurrentOwner, type AgentManagementRefusal, type AgentManagementTx } from '../lib/agent-management.js';
+import {
+  AGENT_ACCESS_PRESETS,
+  canActorInvokeEmployee,
+  describeAgentOperatorProfile,
+  mergeAccessPolicyIntoHeartbeatOverrides,
+  normalizeAgentAccessPolicy,
+  previewAccessPresetTransition,
+  readAgentAccessPolicy,
+  type AgentAccessEmployeeShape,
+  type AgentAccessPolicy,
+} from '../lib/agent-access-policy.js';
+import { sanitizeHandleAliases } from '../lib/mention-handle-routing.js';
+import { isReservedAgentHandle } from '../lib/agent-mention-normalization.js';
+import { agentNameSchema, baseSlugForName, NAME_TAKEN, workspaceAgentNames } from '../lib/agent-names.js';
 import { POST_MESSAGES_ONLY_MARKER, isPostMessagesOnly, unknownReservedDisabledTool } from '../lib/agent-posting-only.js';
 import { lockMembership, recordMembershipChange } from '../lib/membership-guard.js';
-import { accessLossInTx, finishAccessLoss } from '../lib/document-access-change.js';
-import { emitDocumentAccessChanged } from '../lib/document-access-events.js';
+import { accessLossInTx } from '../lib/document-access-change.js';
+import { changeAgentState, syncAgentAccountName } from '../lib/agent-state.js';
 import { endDriveAccessOnDepartureInTx, finishDriveLosses } from '../lib/drives.js';
 import { reviewableApprovalCountsByEmployee } from '../lib/pending-approval-audience.js';
 import { hermesBundleAvailability, type HermesBundleAvailability } from '../lib/hermes-release.js';
@@ -45,13 +62,13 @@ import {
   agentWebhooks,
   mcpTokens,
   projects,
+  teams,
   mcpConnections,
   moduleInstallations,
   wikiMemorySyncs,
   wikiPages,
 } from '@deft/db/schema';
-import { actionContentVisibleSql, redactReceiptContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
-import { visibleCaptureActionSql } from '../lib/agent-action-visibility.js';
+import { actionContentVisibleSql, redactReceiptContent, visibleReceiptActionSql } from '../lib/module-action-visibility.js';
 import type { SkillAgentConfig } from '../lib/skill-config.js';
 import {
   AGENT_CHANNEL_PROTOCOL_VERSION,
@@ -66,11 +83,20 @@ import { terminalizePendingModuleActions } from '../lib/module-action-terminaliz
 import { MODULE_WRITE_ACTION_NAMES } from '../lib/module-action-visibility.js';
 import { summarizeAgentChannelLifecycle, summarizeAgentChannelMetrics } from '../lib/agent-channel-lifecycle.js';
 import { loadAgentActivity, readableEventTextIds, readableRecordIds, sessionTurnContentVisibleSql } from '../lib/agent-activity.js';
-import { describeAgentRuntimeRecovery } from '../lib/agent-runtime-recovery.js';
+import { describeAgentRuntimeRecovery, isOwnAgent } from '../lib/agent-runtime-recovery.js';
+import { agentProgramStatuses } from '../lib/agent-program-status.js';
+import { currentDailyUsage } from '../lib/agent-daily-limit.js';
+import { agentDiagnosticsVisibleSql, agentForViewer } from '../lib/agent-diagnostics.js';
+import { personalEmployeeSql, personalProgramOf, resetPersonalProgram, takeOverFromEarlierProgram } from '../lib/agent-personal-program.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
+import { currentAgentOwnerId, currentEmployeeOwnerSql } from '../lib/agent-owner-rule.js';
+import { agentsWhoseOwnerLeft, takeOverAgent } from '../lib/agent-ownership.js';
+import { closeStoppedAgentWorkInTx, countRequestsStoppedBy, finishStoppedAgentWork, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
+import { ASKER_LOST_ACCESS_REASON, askerAuthoritySql } from '../lib/agent-channel-authority.js';
 import { generateReceipt } from '../lib/receipts.js';
 import { invalidatePlatformContextCacheFor } from '../lib/mcp-tools/context.js';
+import { DOCUMENT_EDIT_ACTION, syncSuggestionsWithActions } from '../lib/document-suggestions.js';
 import { isDraftTextAction, receiptForViewer, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from '../lib/document-draft-params.js';
 import { PROGRESS_STATUSES } from '../lib/mcp-tools/cooperative.js';
 import {
@@ -93,17 +119,25 @@ type EmployeeRowView<T> = Omit<T, 'mcp_token_hash' | 'system_prompt'> & { system
  * leaves the server. The system prompt goes only to owners, admins and the
  * person who created the employee; everyone else gets the rest of the row.
  */
-function employeeForViewer<T extends object>(row: T, viewer: { id: string; role?: string | null }): EmployeeRowView<T> {
+function employeeForViewer<T extends object>(row: T, viewer: { id: string; role?: string | null }, ownerLeft = false): EmployeeRowView<T> {
   const visible: Record<string, unknown> = { ...(row as unknown as Record<string, unknown>) };
   delete visible.mcp_token_hash;
-  if (!canSeeEmployeePrompt(row, viewer)) delete visible.system_prompt;
+  if (visible.heartbeat_overrides && typeof visible.heartbeat_overrides === 'object' && !Array.isArray(visible.heartbeat_overrides)) {
+    const {
+      owner_left: _internal, trigger_owners: _triggerOwners,
+      heartbeat_owner: _heartbeatOwner, heartbeat_revision: _heartbeatRevision, ...settings
+    } = visible.heartbeat_overrides as Record<string, unknown>;
+    visible.heartbeat_overrides = isOwnAgent((row as AgentAccessEmployeeShape).runtime_kind)
+      ? mergeAccessPolicyIntoHeartbeatOverrides(settings, { preset: 'private' })
+      : settings;
+  }
+  if (!canSeeEmployeePrompt(row, viewer, ownerLeft)) delete visible.system_prompt;
   return visible as unknown as EmployeeRowView<T>;
 }
 
 /** Owners, admins and the person who created the employee may see (or copy) its system prompt. */
-function canSeeEmployeePrompt(row: object, viewer: { id: string; role?: string | null }): boolean {
-  const createdBy = (row as { created_by?: unknown }).created_by;
-  return viewer.role === 'owner' || viewer.role === 'admin' || (typeof createdBy === 'string' && createdBy === viewer.id);
+function canSeeEmployeePrompt(row: object, viewer: { id: string; role?: string | null }, ownerLeft: boolean): boolean {
+  return viewer.role === 'owner' || viewer.role === 'admin' || (!isGuestRole(viewer.role) && currentAgentOwnerId(row, ownerLeft) === viewer.id);
 }
 
 // ═══ TEMPLATES ═══
@@ -140,11 +174,41 @@ agentEmployeeRoutes.get('/templates', async (c) => {
   return c.json(mapped);
 });
 
+function employeeReadFields(user: { org_id: string; id: string; role?: string | null }) {
+  // Managers keep the diagnostics they already see in settings. Personal
+  // programs still withhold private usage from other viewers in the list.
+  return {
+    ...getTableColumns(agentEmployees), ...currentDailyUsage, ownerLeft: agentOwnerLeftSql(user.org_id),
+    canUse: user.role === 'owner' || user.role === 'admin' ? sql<boolean>`true` : agentDiagnosticsVisibleSql(user.org_id, user.id),
+  };
+}
+
+/** Names of the people who own these agents: active members this viewer may see. */
+async function agentOwnerNames(viewer: PeopleViewer, orgId: string, employees: Array<{ created_by: string | null }>): Promise<Map<string, string>> {
+  const ownerIds = [...new Set(employees.flatMap((employee) => employee.created_by ?? []))];
+  if (ownerIds.length === 0) return new Map();
+  const owners = await db
+    .select({ id: users.id, name: users.name })
+    .from(orgMembers)
+    .innerJoin(users, eq(users.id, orgMembers.user_id))
+    .where(and(
+      eq(orgMembers.org_id, orgId),
+      eq(orgMembers.is_active, true),
+      inArray(orgMembers.user_id, ownerIds),
+      personVisibleSql(viewer, orgMembers.user_id),
+    ));
+  return new Map(owners.map((owner) => [owner.id, owner.name]));
+}
+
+function namedAgentProfile(employee: AgentAccessEmployeeShape, ownerLeft: boolean, names: Map<string, string>) {
+  const profile = describeAgentOperatorProfile(employee, ownerLeft);
+  return { ...profile, owner_name: names.get(profile.owner_user_id ?? '') ?? null };
+}
+
 // GET / — list org's agent employees
 // Phase 6.5 — supports `?expand=stats` to enrich each row with pending
 // action counts, 24h session turn counts, last turn timestamp, and 24h
-// avg latency. Existing callers (UI + tests) that don't pass the query
-// continue to get the bare row shape.
+// avg latency. Chat reads the same program status without the extra stats.
 agentEmployeeRoutes.get('/', async (c) => {
   try {
     const user = c.get('user');
@@ -154,8 +218,8 @@ agentEmployeeRoutes.get('/', async (c) => {
     // a space with (lib/people-visibility.ts).
     const viewer = await peopleViewer(user.org_id, user.id);
 
-    const employees = await db
-      .select()
+    const rows = await db
+      .select(employeeReadFields(user))
       .from(agentEmployees)
       .where(
         and(
@@ -168,12 +232,48 @@ agentEmployeeRoutes.get('/', async (c) => {
       // Whether the fleet page shows Pause, Resume and Delete to this viewer.
       .then(async (rows) => {
         const ownerOnly = rows.length > 0 ? await ownerOnlyAgentUsers(user.org_id) : new Set<string>();
-        return rows.map((row) => ({ ...employeeForViewer(row, user), management: managementFor(user.role, ownerOnly.has(row.user_id)) }));
+        const ownerNames = await agentOwnerNames(viewer, user.org_id, rows);
+        const manager = user.role === 'owner' || user.role === 'admin';
+        return rows.map(({ ownerLeft, ...row }) => ({
+          ...employeeForViewer(row, user, ownerLeft),
+          management: managementFor(user.role, ownerOnly.has(row.user_id)),
+          ...(manager && { owner_left: ownerLeft }),
+          access_profile: namedAgentProfile(row, ownerLeft, ownerNames),
+        }));
       });
 
-    if (!wantsStats || employees.length === 0) {
-      return c.json(employees);
-    }
+    if (!rows.length || (!wantsStats && !rows.some(row => isOwnAgent(row.runtime_kind)))) return c.json(rows.map(agentForViewer));
+
+    const channelRows = await db
+      .select({
+        employee_id: agentChannelConnections.agent_employee_id,
+        status: agentChannelConnections.status,
+        last_seen_at: agentChannelConnections.last_seen_at,
+        last_error: agentChannelConnections.last_error,
+        metadata: agentChannelConnections.metadata,
+      })
+      .from(agentChannelConnections)
+      .where(eq(agentChannelConnections.org_id, user.org_id));
+    const channelMap = new Map(channelRows.map((row) => [row.employee_id, row]));
+    const programs = await agentProgramStatuses(user.org_id, user.id, rows.map((employee) => ({
+      employee, connection: channelMap.get(employee.id),
+      ownerId: employee.access_profile.owner_user_id, ownerName: employee.access_profile.owner_name,
+    })));
+    const employees = rows.map(row => {
+      const program = programs.get(row.id);
+      if (!program) return row;
+      return {
+        ...row,
+        program_status: program.recovery,
+        program_access: program.access,
+        viewer_can_use: program.viewerCanUse,
+        ...(!program.viewerCanUse && {
+          daily_action_count: undefined, max_daily_actions: undefined,
+          daily_cost_cents: undefined, daily_budget_cents: undefined,
+        }),
+      };
+    });
+    if (!wantsStats) return c.json(employees.map(agentForViewer));
 
     // Pending approvals of each employee that this viewer can review.
     const pendingMap = await reviewableApprovalCountsByEmployee(user);
@@ -216,17 +316,6 @@ agentEmployeeRoutes.get('/', async (c) => {
     for (const r of ((lastTurnOverall as any).rows ?? lastTurnOverall) as any[]) {
       if (r.employee_id) lastTurnMap.set(r.employee_id, r.last_turn_at ?? null);
     }
-
-    const channelRows = await db
-      .select({
-        employee_id: agentChannelConnections.agent_employee_id,
-        status: agentChannelConnections.status,
-        last_seen_at: agentChannelConnections.last_seen_at,
-        last_error: agentChannelConnections.last_error,
-      })
-      .from(agentChannelConnections)
-      .where(eq(agentChannelConnections.org_id, user.org_id));
-    const channelMap = new Map(channelRows.map((row) => [row.employee_id, row]));
 
     const skillStats = await db.execute(sql`
       SELECT
@@ -272,7 +361,7 @@ agentEmployeeRoutes.get('/', async (c) => {
       };
     });
 
-    return c.json(enriched);
+    return c.json(enriched.map(agentForViewer));
   } catch (err) {
     console.error('Failed to list agent employees:');
     return c.json({ error: 'Failed to list agent employees', code: 'INTERNAL_ERROR' }, 500);
@@ -400,16 +489,23 @@ agentEmployeeRoutes.get('/:id/heartbeats', async (c) => {
 
     const viewer = await peopleViewer(user.org_id, user.id);
     const [existing] = await db
-      .select({ id: agentEmployees.id, org_id: agentEmployees.org_id })
+      .select({ userId: agentEmployees.user_id })
       .from(agentEmployees)
       .where(and(
         eq(agentEmployees.id, id),
         eq(agentEmployees.org_id, user.org_id),
+        eq(agentEmployees.is_deleted, false),
         personVisibleSql(viewer, agentEmployees.user_id),
       ))
       .limit(1);
     if (!existing) {
       return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
+    }
+
+    const role = await getOrgRole(user.id, user.org_id);
+    const management = await agentManagementView({ userId: user.id, orgId: user.org_id, role }, existing.userId);
+    if (!management.can_manage) {
+      return c.json({ error: 'Only people who can manage this agent can see its usage.', code: 'FORBIDDEN' }, 403);
     }
 
     const limitRaw = c.req.query('limit');
@@ -423,7 +519,7 @@ agentEmployeeRoutes.get('/:id/heartbeats', async (c) => {
     }
     const outcome = c.req.query('outcome');
 
-    const conds = [eq(agentHeartbeatTurns.agent_employee_id, id)];
+    const conds = [eq(agentHeartbeatTurns.org_id, user.org_id), eq(agentHeartbeatTurns.agent_employee_id, id)];
     if (outcome) conds.push(eq(agentHeartbeatTurns.outcome, outcome));
 
     const turns = await db
@@ -445,41 +541,30 @@ agentEmployeeRoutes.get('/:id/heartbeats', async (c) => {
       .orderBy(desc(agentHeartbeatTurns.fired_at))
       .limit(limit);
 
-    // Cost summary — sum of cost_cents over the last 24h (null for guests).
-    const [costSummary] = viewer.guest
-      ? [null]
-      : await db
-          .select({
-            total_cents: sql<number>`COALESCE(SUM(${agentHeartbeatTurns.cost_cents}), 0)::int`,
-            total_actions: sql<number>`COALESCE(SUM(${agentHeartbeatTurns.action_count}), 0)::int`,
-            turn_count: sql<number>`COUNT(*)::int`,
-          })
-          .from(agentHeartbeatTurns)
-          .where(
-            and(
-              eq(agentHeartbeatTurns.agent_employee_id, id),
-              sql`${agentHeartbeatTurns.fired_at} > NOW() - INTERVAL '24 hours'`,
-            ),
-          );
+    const [costSummary] = await db
+      .select({
+        total_cents: sql<number>`COALESCE(SUM(${agentHeartbeatTurns.cost_cents}), 0)::int`,
+        total_actions: sql<number>`COALESCE(SUM(${agentHeartbeatTurns.action_count}), 0)::int`,
+        turn_count: sql<number>`COUNT(*)::int`,
+      })
+      .from(agentHeartbeatTurns)
+      .where(
+        and(
+          eq(agentHeartbeatTurns.org_id, user.org_id),
+          eq(agentHeartbeatTurns.agent_employee_id, id),
+          sql`${agentHeartbeatTurns.fired_at} > NOW() - INTERVAL '24 hours'`,
+        ),
+      );
 
-    // The summary (a slice of the heartbeat prompt, which carries the
-    // employee's tasks and room messages) and the outcome reason (dispatcher
-    // errors, health reasons) are operator diagnostics for owners/admins.
-    // W2-FIX-006: the summary carries room messages and tasks of rooms the
-    // viewer may not read, and names no room, so nobody receives it here.
-    const canSeeDiagnostics = user.role === 'owner' || user.role === 'admin';
+    // A summary may include messages from rooms even a manager cannot read.
     return c.json({
       turns: turns.map((turn) => ({
         ...turn,
-        cost_cents: viewer.guest ? null : turn.cost_cents,
         summary: null,
-        outcome_reason: canSeeDiagnostics ? turn.outcome_reason : null,
         ...(turn.summary ? { summary_hidden: true as const } : {}),
       })),
       limit,
-      cost_summary_24h: viewer.guest
-        ? null
-        : (costSummary ?? { total_cents: 0, total_actions: 0, turn_count: 0 }),
+      cost_summary_24h: costSummary ?? { total_cents: 0, total_actions: 0, turn_count: 0 },
     });
   } catch (err) {
     console.error('Failed to list heartbeat turns:');
@@ -522,10 +607,9 @@ agentEmployeeRoutes.get('/:id/turns/:turn_id/receipt', async (c) => {
       .select({
         id: agentSessionTurns.id,
         employee_id: agentSessionTurns.employee_id,
-        created_at: agentSessionTurns.created_at,
       })
       .from(agentSessionTurns)
-      .where(eq(agentSessionTurns.id, turnId))
+      .where(and(eq(agentSessionTurns.id, turnId), eq(agentSessionTurns.org_id, user.org_id)))
       .limit(1);
     if (!turn || turn.employee_id !== id) {
       return c.json({ error: 'Turn not found', code: 'NOT_FOUND' }, 404);
@@ -533,18 +617,19 @@ agentEmployeeRoutes.get('/:id/turns/:turn_id/receipt', async (c) => {
 
     // Find the most recent agent_actions row for this employee where the
     // receipt landed within a small window around the turn.
-    // Only receipts of actions in the caller's current action audience (shared
-    // rule), filtered before LIMIT so a newer hidden receipt never shadows one.
+    // Filter by the same audience as the direct receipt route before LIMIT
+    // so a newer hidden receipt never shadows a visible one.
     const rows = await db.execute(sql`
       SELECT r.*, ${actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id })} AS content_visible
       FROM action_receipts r
-      JOIN agent_actions ON agent_actions.id = r.action_id
+      JOIN agent_actions ON agent_actions.id = r.action_id AND agent_actions.org_id = r.org_id
+      JOIN agent_session_turns turn ON turn.id = ${turn.id} AND turn.org_id = r.org_id
+        AND turn.employee_id = agent_actions.agent_employee_id
       WHERE agent_actions.agent_employee_id = ${id}
         AND agent_actions.org_id = ${user.org_id}
-        AND ${visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id })}
-        AND ${visibleCaptureActionSql({ id: user.id, org_id: user.org_id })}
-        AND r.created_at BETWEEN ${turn.created_at}::timestamp - interval '5 seconds'
-                             AND ${turn.created_at}::timestamp + interval '30 seconds'
+        AND ${visibleReceiptActionSql(user)}
+        AND r.created_at BETWEEN turn.created_at - interval '5 seconds'
+                             AND turn.created_at + interval '30 seconds'
       ORDER BY r.created_at DESC
       LIMIT 1
     `);
@@ -574,19 +659,26 @@ agentEmployeeRoutes.get('/:id', async (c) => {
     // A guest reaches only agents they share a space with (lib/people-visibility.ts).
     const viewer = await peopleViewer(user.org_id, user.id);
 
-    const [employee] = await db
-      .select()
+    const [found] = await db
+      .select(employeeReadFields(user))
       .from(agentEmployees)
       .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), personVisibleSql(viewer, agentEmployees.user_id)))
       .limit(1);
 
-    if (!employee) {
+    if (!found) {
       return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
     }
 
+    const { ownerLeft, ...employee } = found;
     // Whether the settings page shows management controls to this viewer.
     const management = await agentManagementView({ userId: user.id, orgId: user.org_id, role: user.role }, employee.user_id);
-    return c.json({ ...employeeForViewer(employee, user), management });
+    const ownerNames = await agentOwnerNames(viewer, user.org_id, [employee]);
+    return c.json({
+      ...agentForViewer(employeeForViewer(employee, user, ownerLeft)),
+      management,
+      ...((user.role === 'owner' || user.role === 'admin') && { owner_left: ownerLeft }),
+      access_profile: namedAgentProfile(employee, ownerLeft, ownerNames),
+    });
   } catch (err) {
     console.error('Failed to get agent employee:');
     return c.json({ error: 'Failed to get agent employee', code: 'INTERNAL_ERROR' }, 500);
@@ -619,11 +711,14 @@ const employeeMcpResourceScopesSchema = z.array(z.enum(EMPLOYEE_MCP_RESOURCE_SCO
   .max(EMPLOYEE_MCP_RESOURCE_SCOPES.length)
   .default([]);
 
+// The settings pages show the top-level error when a name is refused.
+function invalidAgentInput(c: Context, error: z.ZodError) {
+  const name = error.issues.find(issue => issue.path[0] === 'name');
+  return c.json({ error: name?.message ?? 'Invalid input', code: 'VALIDATION_ERROR', details: error.flatten() }, 400);
+}
+
 const createSchema = z.object({
-  name: z.string().min(1).max(100).refine(
-    (name) => !isReservedDeftyEmployeeSlug(baseSlugForName(name)),
-    { message: 'defty-system is reserved for Deft internal use' },
-  ),
+  name: agentNameSchema,
   role: z.enum(AGENT_EMPLOYEE_ROLES),
   runtime_kind: externalRuntimeKindSchema.optional(),
   job_title: z.string().min(1).max(120).optional(),
@@ -648,7 +743,45 @@ const createSchema = z.object({
   // historical App-blind employee credential contract.
   mcp_app_scopes: employeeMcpAppScopesSchema,
   mcp_resource_scopes: employeeMcpResourceScopesSchema,
+  access_preset: z.enum(['private', 'team', 'workspace']).optional(),
+  access_policy: z.object({
+    preset: z.enum(['private', 'team', 'workspace']),
+    allowed_user_ids: z.array(z.string()).optional(),
+    allowed_team_ids: z.array(z.string()).optional(),
+  }).optional(),
+  handle_aliases: z.array(z.string().trim().min(1).max(64)).max(10).optional(),
 });
+
+/**
+ * Build the initial `heartbeat_overrides` JSON written atomically inside the
+ * `POST /api/agent-employees` creation transaction.
+ *
+ * New employees always default explicitly to `preset: 'private'` so a failed
+ * follow-up request or interrupted browser session can never leave a freshly
+ * created agent workspace-invocable. Existing legacy employees without an
+ * explicit `access_policy` remain unaffected.
+ */
+export function buildInitialEmployeeHeartbeatOverrides(input: {
+  access_preset?: 'private' | 'team' | 'workspace';
+  access_policy?: AgentAccessPolicy;
+  handle_aliases?: string[];
+}): Record<string, unknown> {
+  const requestedPolicy: AgentAccessPolicy = input.access_policy ?? {
+    preset: input.access_preset ?? 'private',
+    allowed_user_ids: [],
+    allowed_team_ids: [],
+  };
+  const normalizedPolicy = normalizeAgentAccessPolicy(requestedPolicy);
+  const base = mergeAccessPolicyIntoHeartbeatOverrides(null, normalizedPolicy);
+  const aliases = sanitizeHandleAliases(input.handle_aliases);
+  if (aliases.length > 0) {
+    return {
+      ...base,
+      handle_aliases: aliases,
+    };
+  }
+  return base;
+}
 
 function roleToTitle(role: string): string {
   return role
@@ -657,58 +790,25 @@ function roleToTitle(role: string): string {
     .join(' ');
 }
 
-function baseSlugForName(name: string): string {
-  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'agent';
-}
-
-async function uniqueEmployeeSlug(
-  orgId: string,
-  name: string,
-  executor: Pick<typeof db, 'select'> = db,
-): Promise<string> {
-  const base = baseSlugForName(name);
-  let candidate = isReservedDeftyEmployeeSlug(base) ? `${base}-2` : base;
-  let attempt = candidate === base ? 1 : 2;
-
-  while (attempt < 100) {
-    const [exists] = await executor
-      .select({ id: agentEmployees.id })
-      .from(agentEmployees)
-      .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.slug, candidate)))
-      .limit(1);
-    if (!exists) return candidate;
-    attempt += 1;
-    candidate = `${base}-${attempt}`;
+function uniqueEmployeeSlug(base: string, taken: (slug: string) => boolean): string {
+  if (!taken(base)) return base;
+  for (let attempt = 2; attempt <= 100; attempt++) {
+    const candidate = `${base}-${attempt}`;
+    if (!taken(candidate)) return candidate;
   }
-
-  return `${base}-${crypto.randomUUID().replace(/-/g, '').slice(0, 8)}`;
+  return `${base}-${crypto.randomUUID()}`;
 }
 
 function mcpEndpointUrl(): string {
-  const apiBase =
-    process.env.PUBLIC_API_BASE_URL ??
-    process.env.NEXT_PUBLIC_API_URL ??
-    process.env.API_BASE_URL ??
-    'http://localhost:3001';
-  return `${apiBase.replace(/\/$/, '')}/api/mcp/v1`;
+  return `${publicApiBase()}/api/mcp/v1`;
 }
 
 function hermesMcpEndpointUrl(): string {
-  const apiBase =
-    process.env.PUBLIC_API_BASE_URL ??
-    process.env.NEXT_PUBLIC_API_URL ??
-    process.env.API_BASE_URL ??
-    'http://localhost:3001';
-  return `${apiBase.replace(/\/$/, '')}/api/mcp/hermes/v1`;
+  return `${publicApiBase()}/api/mcp/hermes/v1`;
 }
 
 function agentChannelEndpointUrl(): string {
-  const apiBase =
-    process.env.PUBLIC_API_BASE_URL ??
-    process.env.NEXT_PUBLIC_API_URL ??
-    process.env.API_BASE_URL ??
-    'http://localhost:3001';
-  return `${apiBase.replace(/\/$/, '')}/api/agent-channel/v1`;
+  return `${publicApiBase()}/api/agent-channel/v1`;
 }
 
 export const HERMES_INTEGRATION_VERSION = '0.5.1';
@@ -1298,7 +1398,7 @@ function buildCertificationPrompt(
   return [
     `You are ${employee.name}, a BYOA employee in Deft.`,
     prefixNote,
-    `Use caller_employee_slug exactly as "${employee.slug}" on every Deft MCP tool call.`,
+    `Your employee identity ("${employee.slug}") is bound automatically by Deft from your MCP bearer token.`,
     `Call these tools now: ${toolNames.join(', ')}.`,
     `When ${runtimeToolName(runtimeKind, 'task_query')} returns a task, confirm it includes allowed_next_statuses; do not mutate the task.`,
     `When ${runtimeToolName(runtimeKind, 'module_list')} returns an enabled module, call ${runtimeToolName(runtimeKind, 'module_schema_get')} for it and inspect the exact create/update input schemas and collection examples; do not create or update a record. An empty module list is valid.`,
@@ -1438,6 +1538,44 @@ export function buildRuntimeSetup(
     };
   }
 
+  if (isOwnAgent(runtimeKind)) {
+    const isClaude = runtimeKind === 'claude_code';
+    const program = isClaude ? 'Claude Code' : 'Codex';
+    const subscriptionNote = `${employee.name} runs on its owner's own ${isClaude ? 'Claude' : 'ChatGPT'} plan, so it answers only its owner.`;
+    return {
+      runtime_kind: runtimeKind,
+      tool_server_name: 'deft',
+      channel_protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
+      channel_capabilities: [...AGENT_CHANNEL_CAPABILITIES],
+      integration_version: null,
+      integration_bundle_url: null,
+      integration_bundle_status: null,
+      integration_bundle_detail: null,
+      mcp_endpoint_url: endpoint,
+      channel_endpoint_url: channelEndpoint,
+      tool_name_style: 'bare',
+      tool_call_names: [...CERTIFICATION_REQUIRED_TOOLS],
+      setup_steps: [
+        `Use a computer where ${program} is signed in. It needs Node.js 20 or newer.`,
+        'Run the start command from this agent\'s Developer page in a terminal there.',
+        'Paste the setup code from the same page when it asks. Next time, the same command starts without asking.',
+        `Leave that window open: ${employee.name} answers while it runs.`,
+        subscriptionNote,
+      ],
+      // The start command names a file the web app serves, so the Developer page writes it (lib/agent-bridge-setup.ts).
+      commands: [],
+      config_snippet: null,
+      bridge_script: null,
+      certification_prompt: certificationPrompt,
+      troubleshooting: [
+        'If Deft no longer accepts the setup code, make a new one on the Developer page, run the command again, and paste it. A new code stops the old one at once.',
+        `If ${employee.name} says ${program} is not signed in, open ${program} on that computer and sign in again.`,
+        `To remove ${employee.name} and its keys from a computer, run the same command there with --forget ${employee.slug} in place of the options after the address.`,
+        subscriptionNote,
+      ],
+    };
+  }
+
   return {
     runtime_kind: runtimeKind,
     tool_server_name: null,
@@ -1454,7 +1592,7 @@ export function buildRuntimeSetup(
     setup_steps: [
       'Connect the runtime to the Deft MCP endpoint with its bearer token.',
       'Connect the runtime to the Deft Agent Channel endpoint with its channel token for live message/task delivery.',
-      'Pass caller_employee_slug on every Deft MCP tool call.',
+      'Deft binds your employee identity automatically from the employee MCP bearer token.',
       'Use memory_recall for Deft wiki context; wiki_search is accepted as a compatibility alias.',
       'Run certification before assigning real work.',
     ],
@@ -1464,7 +1602,7 @@ export function buildRuntimeSetup(
     certification_prompt: certificationPrompt,
     troubleshooting: [
       'If the MCP endpoint is reachable but certification is pending, check whether the runtime actually called the required tools.',
-      'If every call fails with caller slug errors, verify caller_employee_slug matches the employee slug exactly.',
+      'If calls fail with authentication errors, verify you are using this employee\'s own MCP bearer token.',
       'Use memory_recall for wiki context; wiki_search exists only for compatibility with older/native wording.',
     ],
   };
@@ -1478,7 +1616,7 @@ function certificationInstructions(
   const required = setup.tool_call_names.join(', ');
   return [
     `Connect the runtime to ${mcpEndpointUrl()} with its bearer token.`,
-    `Use caller_employee_slug exactly as "${employee.slug}" on every tool call.`,
+    `Deft automatically binds your employee identity ("${employee.slug}") from this employee's MCP bearer token.`,
     `Run these Deft MCP tools: ${required}.`,
     `Include this exact challenge nonce in record_conversation_turn and record_decision: ${nonce}.`,
     'For task_query, search for any active task or request a small list, and confirm returned tasks expose allowed_next_statuses. Do not mutate task state during certification.',
@@ -1708,6 +1846,7 @@ async function cancelPendingCertification(orgId: string, employeeId: string, rea
 
 async function issueMcpToken({
   executor = db,
+  prepared,
   orgId,
   employeeId,
   employeeName,
@@ -1718,6 +1857,7 @@ async function issueMcpToken({
 }: {
   /** The choke point's transaction (lib/agent-management.ts), or a new connection. */
   executor?: DbExecutor;
+  prepared?: Awaited<ReturnType<typeof prepareEmployeeApiKey>>;
   orgId: string;
   employeeId: string;
   employeeName: string;
@@ -1726,8 +1866,8 @@ async function issueMcpToken({
   resourceScopes?: readonly EmployeeMcpResourceScope[];
   deactivateExisting?: boolean;
 }): Promise<{ raw: string; tokenId: string; scopes: readonly EmployeeMcpScope[] }> {
-  const keyId = crypto.randomBytes(32).toString('hex');
-  const rawApiKey = `deft_${keyId}`;
+  const key = prepared ?? await prepareEmployeeApiKey();
+  const rawApiKey = key.raw;
   const keyPrefix = rawApiKey.slice(0, 12);
 
   const issued = await issueScopedEmployeeMcpToken({
@@ -1736,11 +1876,10 @@ async function issueMcpToken({
     employeeId,
     name: `${employeeName} MCP token`,
     createdBy,
-    rawToken: rawApiKey,
+    prepared: key,
     scopes: appScopes,
     resourceScopes,
     revokeExisting: deactivateExisting,
-    bcryptRounds: 12,
   });
 
   if (deactivateExisting) {
@@ -1767,7 +1906,8 @@ async function installRequiredWorkspaceSkill(employeeId: string) {
   const [workspaceSkill] = await db
     .select({ id: skills.id, version: skills.version })
     .from(skills)
-    .where(and(eq(skills.slug, 'deft-workspace'), eq(skills.is_deleted, false)))
+    .where(and(eq(skills.source, 'bundled'), isNull(skills.org_id),
+      eq(skills.slug, 'deft-workspace'), eq(skills.is_deleted, false)))
     .limit(1);
   if (!workspaceSkill) {
     console.warn('[agent-employees] bundled deft-workspace skill is not seeded');
@@ -1784,6 +1924,29 @@ async function installRequiredWorkspaceSkill(employeeId: string) {
   return true;
 }
 
+// A new schedule must not release previously queued prompts. The worker
+// copies only the revision to a tick, never the owner's identity.
+function resetAdapterSettings(overrides: unknown) {
+  const settings = heartbeatSettings(overrides, null);
+  delete settings.trigger_owners;
+  return settings;
+}
+
+function heartbeatSettings(overrides: unknown, ownerId: string | null) {
+  // A malformed access policy must stay private when its schedule is repaired.
+  const settings: Record<string, unknown> = overrides == null ? {}
+    : typeof overrides === 'object' && !Array.isArray(overrides) ? { ...overrides }
+    : mergeAccessPolicyIntoHeartbeatOverrides(null, { preset: 'private' });
+  if (ownerId) {
+    settings.heartbeat_owner = ownerId;
+    settings.heartbeat_revision = crypto.randomUUID();
+  } else {
+    delete settings.heartbeat_owner;
+    delete settings.heartbeat_revision;
+  }
+  return settings;
+}
+
 agentEmployeeRoutes.post('/', async (c) => {
   try {
     const authorizationError = await requireOwnerOrAdmin(c);
@@ -1793,11 +1956,11 @@ agentEmployeeRoutes.post('/', async (c) => {
     const body = await c.req.json();
     const parsed = createSchema.safeParse(body);
 
-    if (!parsed.success) {
-      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
-    }
+    if (!parsed.success) return invalidAgentInput(c, parsed.error);
 
     const data = parsed.data;
+    checkPersonalAccess({ runtime_kind: data.runtime_kind, created_by: currentUser.id },
+      data.access_policy ?? { preset: data.access_preset ?? 'private' });
     const disabledToolsError = disabledToolsSettingError(data.disabled_tools);
     if (disabledToolsError) {
       return c.json({ error: disabledToolsError, code: 'VALIDATION_ERROR' }, 400);
@@ -1805,7 +1968,7 @@ agentEmployeeRoutes.post('/', async (c) => {
 
     // The references are checked, and the agent, its membership, its channel
     // joins and its row are written, in one transaction.
-    let created: { agentUser: typeof users.$inferSelect; employee: typeof agentEmployees.$inferSelect };
+    let created: { agentUser: typeof users.$inferSelect; employee: typeof agentEmployees.$inferSelect } | null;
     try {
       created = await db.transaction(async (tx) => {
         const invalidReference = await validateAgentTenantReferences({
@@ -1817,6 +1980,10 @@ agentEmployeeRoutes.post('/', async (c) => {
           executor: tx,
         });
         if (invalidReference) throw new SettingRefused(invalidReference);
+
+        const names = await workspaceAgentNames(tx, currentUser.org_id);
+        if (names.taken(data.name) || sanitizeHandleAliases(data.handle_aliases).some(names.taken)) return null;
+        const slug = uniqueEmployeeSlug(baseSlugForName(data.name) || 'agent', names.slugTaken);
 
         // 1. Create user record with is_agent: true
         const title = data.job_title?.trim() || roleToTitle(data.role);
@@ -1863,8 +2030,13 @@ agentEmployeeRoutes.post('/', async (c) => {
             .onConflictDoNothing();
         }
 
-        // 4. Create agent_employees record
-        const slug = await uniqueEmployeeSlug(currentUser.org_id, data.name, tx);
+        // 4. Create agent_employees record with explicit initial access_policy
+        // (Private by default) persisted atomically inside the transaction.
+        const initialHeartbeatOverrides = buildInitialEmployeeHeartbeatOverrides({
+          access_preset: data.access_preset,
+          access_policy: data.access_policy,
+          handle_aliases: data.handle_aliases,
+        });
 
         const [employee] = await tx
           .insert(agentEmployees)
@@ -1892,6 +2064,8 @@ agentEmployeeRoutes.post('/', async (c) => {
             heartbeat_enabled: data.heartbeat_enabled,
             heartbeat_interval_min: data.heartbeat_interval_min,
             heartbeat_config: data.heartbeat_config || null,
+            heartbeat_overrides: isOwnAgent(data.runtime_kind) && data.heartbeat_enabled
+              ? heartbeatSettings(initialHeartbeatOverrides, currentUser.id) : initialHeartbeatOverrides,
             created_by: currentUser.id,
           })
           .returning();
@@ -1907,6 +2081,7 @@ agentEmployeeRoutes.post('/', async (c) => {
       if (err instanceof SettingRefused) return c.json({ error: err.message, code: 'VALIDATION_ERROR' }, 400);
       throw err;
     }
+    if (!created) return managementRefused(c, NAME_TAKEN);
     const { agentUser, employee } = created;
 
     await installRequiredWorkspaceSkill(employee!.id);
@@ -1920,7 +2095,7 @@ agentEmployeeRoutes.post('/', async (c) => {
     // have promoted it since: its first keys go through the choke point too
     // (lib/agent-management.ts). If it is now owner-only, the agent stays
     // created without keys and the owner issues them.
-    const firstKeys = await manageAgent({ userId: currentUser.id, orgId: currentUser.org_id }, employee!.id, async (tx) => ({
+    const firstKeys = await manageAgent({ userId: currentUser.id, changes: { createKeys: true }, orgId: currentUser.org_id, requiresOwner: true }, employee!.id, async (tx) => ({
       issuedMcpToken: await issueMcpToken({
         executor: tx,
         orgId: currentUser.org_id,
@@ -1949,12 +2124,14 @@ agentEmployeeRoutes.post('/', async (c) => {
         api_key: issuedMcpToken.raw,
         mcp_token_id: issuedMcpToken.tokenId,
         mcp_scopes: issuedMcpToken.scopes,
+        canonical_mcp_url: mcpEndpointUrl(),
         channel_key: channelToken.raw,
         channel_endpoint_url: agentChannelEndpointUrl(),
       },
       201,
     );
   } catch (err) {
+    if (err instanceof PersonalAgentOnly) return personalAgentRefused(c, err);
     console.error('Failed to create agent employee:');
     return c.json({ error: 'Failed to create agent employee', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -1963,7 +2140,7 @@ agentEmployeeRoutes.post('/', async (c) => {
 // ═══ UPDATE ═══
 
 const updateSchema = z.object({
-  name: z.string().min(1).max(100).optional(),
+  name: agentNameSchema.optional(),
   runtime_kind: externalRuntimeKindSchema.optional(),
   job_title: z.string().min(1).max(120).nullable().optional(),
   wake_mode: z.enum(['manual', 'polling', 'webhook', 'external_chat']).optional(),
@@ -1996,9 +2173,7 @@ agentEmployeeRoutes.put('/:id', async (c) => {
     const body = await c.req.json();
     const parsed = updateSchema.safeParse(body);
 
-    if (!parsed.success) {
-      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
-    }
+    if (!parsed.success) return invalidAgentInput(c, parsed.error);
 
     const [existing] = await db
       .select()
@@ -2043,7 +2218,49 @@ agentEmployeeRoutes.put('/:id', async (c) => {
 
     let managed: Awaited<ReturnType<typeof manageAgent<typeof agentEmployees.$inferSelect | undefined>>>;
     try {
-      managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+      managed = await manageAgent({ userId: user.id, changes: updates, orgId: user.org_id, requiresOwner: false }, id, async (tx, agent) => {
+        const personal = agent.personal || isOwnAgent(data.runtime_kind);
+        const editsSchedule = data.heartbeat_interval_min !== undefined || data.heartbeat_config !== undefined;
+        const savesHeartbeat = editsSchedule || data.heartbeat_enabled !== undefined;
+        if (agent.ownerLeft || data.runtime_kind !== undefined || savesHeartbeat || (personal && data.system_prompt !== undefined)) {
+          // Serialize both directions of a runtime change with sharing and token rotation.
+          const [current] = await tx.select().from(agentEmployees)
+            .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
+            .for('no key update');
+          if (!current) return undefined;
+          const changesInstructions =
+            (data.system_prompt !== undefined && data.system_prompt !== current.system_prompt) ||
+            (data.heartbeat_config !== undefined && data.heartbeat_config !== current.heartbeat_config) ||
+            (data.heartbeat_enabled && !current.heartbeat_enabled);
+          // Only an owner's explicit save authorizes a legacy schedule. A
+          // manager sending unchanged settings must not validate it for them.
+          if (savesHeartbeat && (!personal || agent.ownedByActor || data.heartbeat_enabled === false)) {
+            updates.heartbeat_overrides = heartbeatSettings(current.heartbeat_overrides,
+              personal && (data.heartbeat_enabled ?? current.heartbeat_enabled) ? user.id : null);
+          }
+          if (data.runtime_kind !== undefined && data.runtime_kind !== current.runtime_kind) {
+            if (isOwnAgent(current.runtime_kind) && !isOwnAgent(data.runtime_kind)) {
+              throw new PersonalAgentOnly(current, agent.ownerLeft);
+            }
+            checkPersonalAccess({ ...current, runtime_kind: data.runtime_kind }, readAgentAccessPolicy(current), agent.ownerLeft);
+          }
+          if (agent.ownerLeft) {
+            const adds = (next: string[] | null | undefined, previous: string[] | null) =>
+              next?.some(value => !previous?.includes(value));
+            if (changesInstructions ||
+              (data.wake_mode !== undefined && data.wake_mode !== 'manual' && data.wake_mode !== current.wake_mode) ||
+              (data.max_daily_actions !== undefined && data.max_daily_actions > current.max_daily_actions) ||
+              (data.heartbeat_interval_min !== undefined && data.heartbeat_interval_min < current.heartbeat_interval_min) ||
+              adds(data.space_ids, current.space_ids) ||
+              (current.space_ids?.length && data.space_ids !== undefined && !data.space_ids?.length) ||
+              adds(data.mcp_connection_ids, current.mcp_connection_ids) ||
+              (current.project_ids?.length && data.project_ids !== undefined &&
+                (!data.project_ids?.length || adds(data.project_ids, current.project_ids))) ||
+              (data.disabled_tools !== undefined && adds(current.disabled_tools, data.disabled_tools ?? null))) {
+              requireCurrentOwner(agent);
+            }
+          }
+        }
         // The references are checked on the same transaction as the write.
         const invalidReference = await validateAgentTenantReferences({
           orgId: user.org_id,
@@ -2068,12 +2285,9 @@ agentEmployeeRoutes.put('/:id', async (c) => {
             await tx.insert(spaceMembers).values({ space_id: spaceId, user_id: row.user_id }).onConflictDoNothing();
           }
         }
-        // Also update the user name if changed
-        if (data.name) {
-          await tx.update(users).set({ name: data.name }).where(eq(users.id, existing.user_id));
-        }
-        if (data.job_title !== undefined) {
-          await tx.update(users).set({ title: data.job_title ?? roleToTitle(existing.role) }).where(eq(users.id, existing.user_id));
+        if (row && data.name !== undefined) await syncAgentAccountName(tx, row, agent.ownerLeft);
+        if (row && data.job_title !== undefined) {
+          await tx.update(users).set({ title: data.job_title ?? roleToTitle(row.role) }).where(eq(users.id, row.user_id));
         }
         return row;
       });
@@ -2085,8 +2299,11 @@ agentEmployeeRoutes.put('/:id', async (c) => {
     if (data.project_ids !== undefined) {
       invalidatePlatformContextCacheFor(id);
     }
+    // What waited for a higher limit goes out now, and the lines under those questions say so.
+    if (data.name !== undefined || data.max_daily_actions !== undefined) await refreshDeliveryLines(user.org_id, { employeeId: id });
     return c.json(employeeForViewer(managed.value!, user));
   } catch (err) {
+    if (err instanceof PersonalAgentOnly) return personalAgentRefused(c, err);
     console.error('Failed to update agent employee:');
     return c.json({ error: 'Failed to update agent employee', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -2116,7 +2333,7 @@ const patchSchema = z.object({
    * flow. Deft-side config only. The agent's own markdown files (SOUL.md
    * etc.) live in the operator's BYOA runtime and are edited there.
    */
-  name: z.string().min(1).max(100).optional(),
+  name: agentNameSchema.optional(),
   avatar_url: z.string().url().nullable().optional(),
   starter_prompts: z.array(z.string().min(1).max(500)).max(6).optional(),
   expertise_description: z.string().max(500).nullable().optional(),
@@ -2137,6 +2354,38 @@ async function getOrgRole(userId: string, orgId: string): Promise<string | null>
   return m?.role ?? null;
 }
 
+/**
+ * May this person change an agent's settings? An owner or admin: yes. The
+ * person who created it, while an active member and not a guest: what it is
+ * called and says about itself, not the rest (`adminOnly`). Anyone else: no,
+ * and someone who may not see the agent gets the answer for one that does not
+ * exist. Returns the refusal, or null. With `lock` the person's own
+ * membership stays as it is until the caller's transaction ends.
+ */
+async function agentSettingsRefusal(
+  reader: Pick<typeof db, 'select'>, person: { id: string; org_id: string }, employeeId: string,
+  { adminOnly, lock = false }: { adminOnly: boolean; lock?: boolean },
+): Promise<AgentManagementRefusal | null> {
+  const membership = reader.select({ role: orgMembers.role }).from(orgMembers).where(and(
+    eq(orgMembers.user_id, person.id), eq(orgMembers.org_id, person.org_id), eq(orgMembers.is_active, true),
+  )).limit(1);
+  const [member] = await (lock ? membership.for('share') : membership);
+  if (member?.role === 'owner' || member?.role === 'admin') return null;
+  const viewer = { orgId: person.org_id, userId: person.id, guest: isGuestRole(member?.role) };
+  const [agent] = await reader.select({ ownerId: currentEmployeeOwnerSql(person.org_id) }).from(agentEmployees).where(and(
+    eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, person.org_id), personVisibleSql(viewer, agentEmployees.user_id),
+  )).limit(1);
+  if (!agent) return { status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' };
+  if (!adminOnly && !viewer.guest && agent.ownerId === person.id) return null;
+  return {
+    status: 403, code: 'FORBIDDEN',
+    error: adminOnly ? 'Only owners and admins can change this setting' : 'Only owners, admins or the person who created this agent can change it',
+  };
+}
+
+/** What the settings pages of an agent that somebody removed are told, so they can say it. */
+const REMOVED_AGENT = { error: 'This agent was removed from Deft.', code: 'AGENT_REMOVED' };
+
 async function requireOwnerOrAdmin(c: Context): Promise<Response | null> {
   const user = c.get('user') as { id: string; org_id: string };
   const role = await getOrgRole(user.id, user.org_id);
@@ -2152,6 +2401,35 @@ async function requireOwnerOrAdmin(c: Context): Promise<Response | null> {
 
 /** A refusal of a setting raised inside the transaction that writes it. */
 class SettingRefused extends Error {}
+class PersonalProgramRunning extends Error {}
+class PersonalAgentOnly extends Error {
+  readonly ownerId: string | null;
+  readonly plan: string;
+  constructor(employee: AgentAccessEmployeeShape, ownerLeft: boolean) {
+    super('This agent answers only its owner.');
+    this.ownerId = currentAgentOwnerId(employee, ownerLeft);
+    this.plan = employee.runtime_kind === 'claude_code' ? 'Claude' : 'ChatGPT';
+  }
+}
+
+function sharesAgent(policy: AgentAccessPolicy) {
+  return policy.preset !== 'private' || !!policy.allowed_user_ids?.length || !!policy.allowed_team_ids?.length;
+}
+
+function checkPersonalAccess(employee: AgentAccessEmployeeShape, policy: AgentAccessPolicy, ownerLeft = false) {
+  if (isOwnAgent(employee.runtime_kind) && sharesAgent(policy)) throw new PersonalAgentOnly(employee, ownerLeft);
+}
+
+async function personalAgentRefused(c: Context, { ownerId, plan }: PersonalAgentOnly) {
+  const user = c.get('user');
+  const names = ownerId && ownerId !== user.id
+    ? await agentOwnerNames(await peopleViewer(user.org_id, user.id), user.org_id, [{ created_by: ownerId }]) : null;
+  const owner = names?.get(ownerId ?? '') ?? 'its owner';
+  const error = ownerId === user.id
+    ? `Only you can use it, because it runs on your own ${plan} plan.`
+    : `Only ${owner} can use it, because it runs on ${owner}’s own ${plan} plan.`;
+  return c.json({ error, code: 'PERSONAL_PROGRAM_OWNER_ONLY' }, 409);
+}
 
 /**
  * The `disabled_tools` entries the server accepts: tool names, plus Deft's one
@@ -2266,12 +2544,7 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
     const id = c.req.param('id');
     const body = await c.req.json().catch(() => ({}));
     const parsed = patchSchema.safeParse(body);
-    if (!parsed.success) {
-      return c.json(
-        { error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() },
-        400,
-      );
-    }
+    if (!parsed.success) return invalidAgentInput(c, parsed.error);
 
     const [existing] = await db
       .select()
@@ -2282,51 +2555,30 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
       return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
     }
 
-    // Any destructive field flips (trust_level in Phase 10, cadence +
-    // mark_healthy in Phase 8) require `owner` or `admin` on the caller's
-    // org_members row.
-    const needsAdmin =
+    // What the agent may do, how often it wakes and whether it runs belong to
+    // owners and admins; its creator may change the rest. Decided again under
+    // the lock below.
+    const adminOnly =
       parsed.data.trust_level !== undefined ||
       parsed.data.max_daily_actions !== undefined ||
       parsed.data.heartbeat_cadence_minutes !== undefined ||
+      parsed.data.heartbeat_enabled !== undefined ||
       parsed.data.mark_healthy === true;
-    if (needsAdmin) {
-      const role = await getOrgRole(user.id, user.org_id);
-      if (role !== 'owner' && role !== 'admin') {
-        return c.json(
-          { error: 'Only owners or admins can change this field', code: 'FORBIDDEN' },
-          403,
-        );
-      }
-    }
+    const refusal = await agentSettingsRefusal(db, user, id, { adminOnly });
+    if (refusal) return managementRefused(c, refusal);
 
     const updates: Record<string, any> = {};
     if (parsed.data.trust_level !== undefined) updates.trust_level = parsed.data.trust_level;
 
     // Task 8.3 — cadence override. Write both the top-level column (so the
     // heartbeat due-filter SQL picks it up) AND mirror into the overrides
-    // blob (so the prompt builder + scheduler can find it there).
+    // blob (merged inside manageAgent on the locked row so concurrent
+    // heartbeat_overrides updates such as access-preset are never clobbered).
     if (parsed.data.heartbeat_cadence_minutes !== undefined) {
       updates.heartbeat_interval_min = parsed.data.heartbeat_cadence_minutes;
-      const prev = (existing.heartbeat_overrides ?? {}) as Record<string, unknown>;
-      updates.heartbeat_overrides = {
-        ...prev,
-        cadence_minutes: parsed.data.heartbeat_cadence_minutes,
-      };
     }
 
-    // Task 8.5 — "mark healthy" clears the circuit breaker. Column names
-    // are optional (added in migration 0044) but drizzle's update set
-    // will tolerate writing to them even when not typed, so we use sql
-    // fragments to stay forward-compatible.
-    if (parsed.data.mark_healthy === true) {
-      // The actual column writes happen via raw SQL below so this branch
-      // also lands pre-migration without a typecheck miss.
-    }
-
-    // Block 0.3 — identity + behavior fields. No role gating because
-    // these are per-employee cosmetic / configuration rather than
-    // destructive admin flips.
+    // Block 0.3 — identity + behavior fields.
     if (parsed.data.name !== undefined) updates.name = parsed.data.name;
     if (parsed.data.avatar_url !== undefined) updates.avatar_url = parsed.data.avatar_url;
     if (parsed.data.starter_prompts !== undefined) updates.starter_prompts = parsed.data.starter_prompts;
@@ -2334,30 +2586,35 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
     if (parsed.data.max_daily_actions !== undefined) updates.max_daily_actions = parsed.data.max_daily_actions;
     if (parsed.data.heartbeat_enabled !== undefined) updates.heartbeat_enabled = parsed.data.heartbeat_enabled;
 
-    if (Object.keys(updates).length === 0 && !parsed.data.mark_healthy) {
-      return c.json(employeeForViewer(existing, user));
-    }
-
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
-      let row = existing;
-      if (Object.keys(updates).length > 0) {
-        const [changed] = await tx
-          .update(agentEmployees)
-          .set(updates)
-          .where(eq(agentEmployees.id, id))
-          .returning();
-        if (changed) row = changed;
+    const managed = await changeAgentState({
+      userId: user.id, changes: updates, orgId: user.org_id, memberAccess: adminOnly ? undefined : 'creator',
+    }, id, parsed.data.mark_healthy ? 'healthy' : undefined, async (tx, agent) => {
+      const refused = await agentSettingsRefusal(tx, user, id, { adminOnly, lock: true });
+      if (refused) refuseAgentManagement(refused);
+      if (agent.ownerLeft) {
+        const [current] = await tx.select().from(agentEmployees)
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)));
+        if (!current) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
+        const rank = { conservative: 0, standard: 1, autonomous: 2 };
+        const next = parsed.data;
+        if ((next.heartbeat_enabled && !current.heartbeat_enabled) ||
+          (next.heartbeat_cadence_minutes !== undefined && next.heartbeat_cadence_minutes < current.heartbeat_interval_min) ||
+          (next.trust_level && rank[next.trust_level] > rank[current.trust_level]) ||
+          (next.max_daily_actions !== undefined && next.max_daily_actions > current.max_daily_actions)) requireCurrentOwner(agent);
       }
-      if (parsed.data.mark_healthy === true) {
-        // Idempotent — clears the unhealthy flag regardless of current state.
-        const [healthy] = await tx
-          .update(agentEmployees)
-          .set({ unhealthy: false, unhealthy_reason: null })
-          .where(eq(agentEmployees.id, id))
-          .returning();
-        if (healthy) row = healthy;
+      const txUpdates: Record<string, any> = { ...updates };
+      if (parsed.data.heartbeat_cadence_minutes !== undefined || parsed.data.heartbeat_enabled !== undefined) {
+        const [current] = await tx
+          .select({ heartbeat_overrides: agentEmployees.heartbeat_overrides, heartbeat_enabled: agentEmployees.heartbeat_enabled })
+          .from(agentEmployees)
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
+          .limit(1);
+        const settings = heartbeatSettings(current?.heartbeat_overrides,
+          agent.personal && (parsed.data.heartbeat_enabled ?? current?.heartbeat_enabled) ? user.id : null);
+        if (parsed.data.heartbeat_cadence_minutes !== undefined) settings.cadence_minutes = parsed.data.heartbeat_cadence_minutes;
+        txUpdates.heartbeat_overrides = settings;
       }
-      return row;
+      return txUpdates;
     });
     if (!managed.ok) return managementRefused(c, managed);
     const updated = managed.value;
@@ -2389,10 +2646,10 @@ agentEmployeeRoutes.post('/:id/action-budget/reset', async (c) => {
     const user = c.get('user');
     const employeeId = c.req.param('id');
     const now = new Date();
-    const managedReset = await manageAgent({ userId: user.id, orgId: user.org_id }, employeeId, async (tx) => {
+    const managedReset = await manageAgent({ userId: user.id, changes: { resetBudget: true }, orgId: user.org_id, requiresOwner: true }, employeeId, async (tx) => {
       const [employee] = await tx.select({
         id: agentEmployees.id,
-        daily_action_count: agentEmployees.daily_action_count,
+        daily_action_count: currentDailyUsage.daily_action_count,
         max_daily_actions: agentEmployees.max_daily_actions,
       }).from(agentEmployees).where(and(
         eq(agentEmployees.id, employeeId),
@@ -2406,6 +2663,7 @@ agentEmployeeRoutes.post('/:id/action-budget/reset', async (c) => {
 
       await tx.update(agentEmployees).set({
         daily_action_count: 0,
+        daily_action_reset_at: sql`clock_timestamp() AT TIME ZONE 'UTC'`,
         updated_at: now,
       }).where(and(
         eq(agentEmployees.id, employeeId),
@@ -2458,6 +2716,7 @@ agentEmployeeRoutes.post('/:id/action-budget/reset', async (c) => {
         },
       });
     }
+    await refreshDeliveryLines(user.org_id, employeeId);
 
     return c.json({
       ok: true,
@@ -2511,7 +2770,16 @@ agentEmployeeRoutes.post('/:id/reassign-trigger', async (c) => {
 
     const { trigger_kind, skill_id } = parsed.data;
 
-    // 1. Load + org-scope the target employee.
+    // 1. Admin/owner gate — reassignment rewrites another agent's claims.
+    const role = await getOrgRole(user.id, user.org_id);
+    if (role !== 'owner' && role !== 'admin') {
+      return c.json(
+        { error: 'Only owners or admins can reassign triggers', code: 'FORBIDDEN' },
+        403,
+      );
+    }
+
+    // 2. Load + org-scope the target employee.
     const [target] = await db
       .select()
       .from(agentEmployees)
@@ -2523,20 +2791,12 @@ agentEmployeeRoutes.post('/:id/reassign-trigger', async (c) => {
       return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
     }
 
-    // 2. Admin/owner gate — reassignment rewrites another agent's claims.
-    const role = await getOrgRole(user.id, user.org_id);
-    if (role !== 'owner' && role !== 'admin') {
-      return c.json(
-        { error: 'Only owners or admins can reassign triggers', code: 'FORBIDDEN' },
-        403,
-      );
-    }
-
-    // 3. Load the skill being installed.
+    // Only install skills whose instructions this workspace can manage, or a global bundle.
     const [skill] = await db
       .select()
       .from(skills)
-      .where(eq(skills.id, skill_id))
+      .where(and(eq(skills.id, skill_id), eq(skills.is_deleted, false),
+        or(eq(skills.org_id, user.org_id), and(isNull(skills.org_id), inArray(skills.source, ['bundled', 'marketplace'])))))
       .limit(1);
     if (!skill) {
       return c.json({ error: 'Skill not found', code: 'NOT_FOUND' }, 404);
@@ -2566,7 +2826,7 @@ agentEmployeeRoutes.post('/:id/reassign-trigger', async (c) => {
     // 4. Reassign in a transaction: strip trigger_kind from every other
     //    active employee in this org, install skill on target, and union
     //    any remaining skill triggers into the target's inline column.
-    const actor = { userId: user.id, orgId: user.org_id };
+    const actor = { userId: user.id, changes: { trigger_subscriptions: trigger_kind }, orgId: user.org_id, startsWorkFor: targetEmployeeId };
     // Taking the trigger from a peer manages that peer too. Every agent
     // involved is locked and decided in one id-ordered pass (manageAgents),
     // so two reassignments with different targets cannot deadlock.
@@ -2588,7 +2848,8 @@ agentEmployeeRoutes.post('/:id/reassign-trigger', async (c) => {
     let expectedLosers = (await holders(db)).map((peer) => peer.id);
     for (let attempt = 1; ; attempt += 1) {
       try {
-        const managedTarget = await manageAgents(actor, [targetEmployeeId, ...expectedLosers], async (tx) => {
+        const managedTarget = await manageAgents(actor, [targetEmployeeId, ...expectedLosers], async (tx, agents) => {
+          const target = agents.find(agent => agent.employeeId === targetEmployeeId)!;
           // Strip the trigger from peers (inline column only — skill-owned
           // triggers would require uninstalling the skill, which is a separate
           // user flow), as they stand under the locks.
@@ -2600,7 +2861,10 @@ agentEmployeeRoutes.post('/:id/reassign-trigger', async (c) => {
             const next = claims.filter((t) => t !== trigger_kind);
             await tx
               .update(agentEmployees)
-              .set({ trigger_subscriptions: next.length > 0 ? next : null })
+              .set({
+                trigger_subscriptions: next.length > 0 ? next : null,
+                heartbeat_overrides: sql`${agentEmployees.heartbeat_overrides} #- array['trigger_owners', ${trigger_kind}]::text[]`,
+              })
               .where(eq(agentEmployees.id, peer.id));
           }
 
@@ -2623,9 +2887,10 @@ agentEmployeeRoutes.post('/:id/reassign-trigger', async (c) => {
           const [current] = await tx.select({ trigger_subscriptions: agentEmployees.trigger_subscriptions })
             .from(agentEmployees).where(eq(agentEmployees.id, targetEmployeeId)).limit(1);
           const existingClaims = current?.trigger_subscriptions ?? [];
-          const mergedClaims = Array.from(
-            new Set([...existingClaims, ...skillTriggers]),
-          );
+          // Installing a skill is not consent to send all of its work to a
+          // personal program. Remember who explicitly chose this one kind.
+          const additions = target.personal ? [trigger_kind] : skillTriggers;
+          const mergedClaims = Array.from(new Set([...existingClaims, ...additions]));
 
           // capability_packs column was dropped (PR 4 C); pack membership is now
           // derived at runtime from installed skills' agent_config.capability_packs.
@@ -2633,6 +2898,11 @@ agentEmployeeRoutes.post('/:id/reassign-trigger', async (c) => {
             .update(agentEmployees)
             .set({
               trigger_subscriptions: mergedClaims,
+              ...(target.personal && {
+                heartbeat_overrides: sql`jsonb_set(coalesce(${agentEmployees.heartbeat_overrides}, '{}'::jsonb),
+                  '{trigger_owners}', coalesce(${agentEmployees.heartbeat_overrides}->'trigger_owners', '{}'::jsonb)
+                    || ${JSON.stringify({ [trigger_kind]: user.id })}::jsonb)`,
+              }),
             })
             .where(eq(agentEmployees.id, targetEmployeeId))
             .returning();
@@ -2665,16 +2935,6 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
     const user = c.get('user');
     const id = c.req.param('id');
 
-    const [existing] = await db
-      .select()
-      .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
-      .limit(1);
-
-    if (!existing) {
-      return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
-    }
-
     // Phase 10 — Settings page gates this behind ConfirmDangerous (user
     // types the slug). owner/admin only on the destructive path.
     const role = await getOrgRole(user.id, user.org_id);
@@ -2685,13 +2945,24 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
       );
     }
 
+    const [existing] = await db
+      .select()
+      .from(agentEmployees)
+      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
+      .limit(1);
+
+    if (!existing) {
+      return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
+    }
+
     // Soft-delete: is_deleted=true + deleted_at. List endpoints filter
     // is_deleted=false so the row disappears from the UI. The shadow user
     // is flipped out of is_agent so cross-references don't spuriously
     // render it as a real employee.
     // The agent's membership ends on the membership locked path
     // (lib/membership-guard.ts), under the choke point's locks.
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+    const managed = await manageAgent({ userId: user.id, changes: { deleteAgent: true }, orgId: user.org_id, requiresOwner: false, retireAccount: true }, id, async (tx, agent) => {
+      if (!agent.userId) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
       // A clone shares its source's user (POST /:id/clone). While another
       // employee still names that user, the user stays in the workspace and
       // keeps its personal drive: only this employee goes. manageAgent holds
@@ -2708,20 +2979,20 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
       // dispatch of tasks assigned to the user (lib/dispatch-agent-task.ts).
       const [heir] = await tx.select({ id: agentEmployees.id, is_active: agentEmployees.is_active }).from(agentEmployees)
         .where(and(
-          eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.user_id, existing.user_id), eq(agentEmployees.is_deleted, false),
+          eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.user_id, agent.userId), eq(agentEmployees.is_deleted, false),
           sql`${agentEmployees.id} <> ${id}`,
         ))
         .orderBy(desc(agentEmployees.is_active), asc(agentEmployees.created_at), asc(agentEmployees.id))
         .limit(1);
       if (heir) {
         await tx.update(agentEmployees).set({ is_active: false, is_deleted: true, deleted_at: new Date() }).where(eq(agentEmployees.id, id));
-        const [shared] = await tx.select({ agent_employee_id: users.agent_employee_id }).from(users).where(eq(users.id, existing.user_id)).limit(1);
+        const [shared] = await tx.select({ agent_employee_id: users.agent_employee_id }).from(users).where(eq(users.id, agent.userId)).limit(1);
         if (shared?.agent_employee_id !== id) return [];
-        await tx.update(users).set({ agent_employee_id: heir.id }).where(eq(users.id, existing.user_id));
-        return heir.is_active ? [] : [await accessLossInTx(tx, { orgId: user.org_id, userIds: [existing.user_id] })];
+        await tx.update(users).set({ agent_employee_id: heir.id }).where(eq(users.id, agent.userId));
+        return heir.is_active ? [] : [await accessLossInTx(tx, { orgId: user.org_id, userIds: [agent.userId] })];
       }
-      const locked = await lockMembership(tx, { orgId: user.org_id, targetUserId: existing.user_id });
-      await recordMembershipChange(tx, { orgId: user.org_id, targetUserId: existing.user_id, locked, change: { isActive: false } });
+      const locked = await lockMembership(tx, { orgId: user.org_id, targetUserId: agent.userId });
+      await recordMembershipChange(tx, { orgId: user.org_id, targetUserId: agent.userId, locked, change: { isActive: false } });
       const removedAt = new Date();
       await tx
         .update(agentEmployees)
@@ -2733,24 +3004,25 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
       // like any revoked key. (Web sessions and OAuth tokens need an active
       // membership, which ends above.)
       await tx.update(apiKeys).set({ is_active: false, updated_at: removedAt })
-        .where(and(eq(apiKeys.org_id, user.org_id), or(eq(apiKeys.agent_employee_id, id), eq(apiKeys.created_by, existing.user_id)), eq(apiKeys.is_active, true)));
+        .where(and(eq(apiKeys.org_id, user.org_id), or(eq(apiKeys.agent_employee_id, id), eq(apiKeys.created_by, agent.userId)), eq(apiKeys.is_active, true)));
       await tx.update(mcpTokens).set({ revoked_at: removedAt, updated_at: removedAt })
-        .where(and(eq(mcpTokens.org_id, user.org_id), or(eq(mcpTokens.agent_employee_id, id), eq(mcpTokens.user_id, existing.user_id)), isNull(mcpTokens.revoked_at)));
+        .where(and(eq(mcpTokens.org_id, user.org_id), or(eq(mcpTokens.agent_employee_id, id), eq(mcpTokens.user_id, agent.userId)), isNull(mcpTokens.revoked_at)));
       await tx.update(agentChannelTokens).set({ is_active: false, revoked_at: removedAt })
         .where(and(eq(agentChannelTokens.org_id, user.org_id), eq(agentChannelTokens.agent_employee_id, id), eq(agentChannelTokens.is_active, true)));
       await tx.update(agentWebhooks).set({ enabled: false, updated_at: removedAt })
         .where(and(eq(agentWebhooks.org_id, user.org_id), eq(agentWebhooks.agent_employee_id, id)));
-      await tx.update(users).set({ is_agent: false }).where(eq(users.id, existing.user_id));
+      await tx.update(users).set({ is_agent: false }).where(eq(users.id, agent.userId));
       await tx
         .update(orgMembers)
         .set({ is_active: false, updated_at: new Date() })
-        .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, existing.user_id)));
+        .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, agent.userId)));
       // Drives and documents (rules C3 and C5): the agent leaves the
       // workspace, through the same departure seam as a removed member, which
       // freezes its personal drive.
-      return endDriveAccessOnDepartureInTx(tx, user.org_id, existing.user_id);
+      return endDriveAccessOnDepartureInTx(tx, user.org_id, agent.userId);
     });
     if (!managed.ok) return managementRefused(c, managed);
+    await refreshDeliveryLines(user.org_id, { employeeId: id });
     await finishDriveLosses(managed.value);
 
     // Module proposals temporarily contain record values for review. Close
@@ -2778,6 +3050,7 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
           ),
         )
         .returning({ id: agentActions.id, action: agentActions.action, params: agentActions.params });
+      await syncSuggestionsWithActions(tx, rows.filter(row => row.action === DOCUMENT_EDIT_ACTION).map(row => row.id), 'cancelled');
       // M7 fix round 3 (I3): an expired document draft's approval items name nothing, in this commit.
       await scrubDocumentDraftItems(tx, rows.filter((row) => isDraftTextAction(row.action)).map((row) => row.id));
       return rows.map(({ id: actionId, params }) => ({ id: actionId, params }));
@@ -2811,25 +3084,8 @@ agentEmployeeRoutes.post('/:id/pause', async (c) => {
       return c.json({ error: 'Only owners or admins can pause agent employees', code: 'FORBIDDEN' }, 403);
     }
 
-    const [existing] = await db
-      .select()
-      .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
-      .limit(1);
-
-    if (!existing) {
-      return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
-    }
-
-    // A paused agent holds no drive or document access (lib/document-access.ts
-    // needs an active employee): the access-loss path, rule C3.
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
-      await tx.update(agentEmployees).set({ is_active: false }).where(eq(agentEmployees.id, id));
-      return accessLossInTx(tx, { orgId: user.org_id, userIds: [existing.user_id] });
-    });
+    const managed = await changeAgentState({ userId: user.id, orgId: user.org_id }, id, 'paused');
     if (!managed.ok) return managementRefused(c, managed);
-    await finishAccessLoss(managed.value.change, managed.value.result);
-
     return c.json({ success: true, is_active: false });
   } catch (err) {
     console.error('Failed to pause agent employee:');
@@ -2849,26 +3105,37 @@ agentEmployeeRoutes.post('/:id/resume', async (c) => {
       return c.json({ error: 'Only owners or admins can resume agent employees', code: 'FORBIDDEN' }, 403);
     }
 
-    const [existing] = await db
-      .select()
-      .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
-      .limit(1);
-
-    if (!existing) {
-      return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
-    }
-
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, (tx) =>
-      tx.update(agentEmployees).set({ is_active: true }).where(eq(agentEmployees.id, id)));
+    const managed = await changeAgentState({ userId: user.id, orgId: user.org_id }, id, 'active');
     if (!managed.ok) return managementRefused(c, managed);
-    // Resuming takes nothing away: live document connections re-check (rule C3).
-    emitDocumentAccessChanged({ orgId: user.org_id, userIds: [existing.user_id] });
-
     return c.json({ success: true, is_active: true });
   } catch (err) {
     console.error('Failed to resume agent employee:');
     return c.json({ error: 'Failed to resume agent employee', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
+// ═══ TAKE OVER ═══
+
+// An owner or admin becomes the owner of an agent whose owner has left. It
+// stays paused, with no key, until they resume it and make a new one.
+agentEmployeeRoutes.post('/:id/take-over', async (c) => {
+  try {
+    const authorizationError = await requireOwnerOrAdmin(c);
+    if (authorizationError) return authorizationError;
+    const user = c.get('user');
+    const managed = await takeOverAgent({ userId: user.id, orgId: user.org_id }, c.req.param('id'));
+    if (!managed.ok) return managementRefused(c, managed);
+    if (!managed.value.taken) {
+      return c.json({ error: 'Its owner is still in this workspace', code: 'OWNER_ACTIVE' }, 409);
+    }
+    invalidatePlatformContextCacheFor(managed.agent.employeeId);
+    await finishStoppedAgentWork(managed.value.stopped);
+    await refreshDeliveryLines(user.org_id, { employeeId: c.req.param('id') });
+    await finishDriveLosses(managed.value.documentLosses);
+    return c.json({ success: true, is_active: false, rooms_left: managed.value.roomsLeft });
+  } catch (err) {
+    console.error('Failed to take over agent employee:');
+    return c.json({ error: 'Failed to take over agent employee', code: 'INTERNAL_ERROR' }, 500);
   }
 });
 
@@ -2921,9 +3188,12 @@ agentEmployeeRoutes.post('/:id/channel-events/:eventId/retry', async (c) => {
   if (event.status !== 'failed' && event.status !== 'cancelled') {
     return c.json({ error: 'Only failed or cancelled deliveries can be retried', code: 'INVALID_STATE' }, 409);
   }
+  if (event.status === 'cancelled' && event.error === ASKER_LOST_ACCESS_REASON) {
+    return c.json({ error: 'Stopped requests cannot be sent again', code: 'STOPPED_REQUEST' }, 409);
+  }
 
   // Re-delivering an event wakes the agent: the choke point decides.
-  const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, (tx) => tx.update(agentChannelEvents).set({
+  const managed = await manageAgent({ userId: user.id, changes: { retry: true }, orgId: user.org_id, startsWorkFor: id }, id, (tx) => tx.update(agentChannelEvents).set({
     status: 'pending',
     delivered_at: null,
     acked_at: null,
@@ -2944,12 +3214,15 @@ agentEmployeeRoutes.post('/:id/channel-events/:eventId/retry', async (c) => {
     eq(agentChannelEvents.agent_employee_id, id),
     eq(agentChannelEvents.org_id, user.org_id),
     or(eq(agentChannelEvents.status, 'failed'), eq(agentChannelEvents.status, 'cancelled')),
+    sql`${agentChannelEvents.error} is distinct from ${ASKER_LOST_ACCESS_REASON}`,
+    askerAuthoritySql(agentChannelEvents.id),
   )).returning());
   if (!managed.ok) return managementRefused(c, managed);
   const [updated] = managed.value;
   if (!updated) {
-    return c.json({ error: 'Delivery state changed before it could be retried', code: 'INVALID_STATE' }, 409);
+    return c.json({ error: 'This request cannot be sent again', code: 'INVALID_STATE' }, 409);
   }
+  if (updated.kind === 'message.created') await refreshDeliveryLines(user.org_id, { eventIds: [eventId], retry: true });
   return c.json({ event: updated });
 });
 
@@ -2972,7 +3245,7 @@ agentEmployeeRoutes.post('/:id/channel-events/:eventId/cancel', async (c) => {
     return c.json({ error: 'Terminal deliveries cannot be cancelled', code: 'INVALID_STATE' }, 409);
   }
 
-  const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, (tx) => tx.update(agentChannelEvents).set({
+  const managed = await manageAgent({ userId: user.id, changes: { cancel: true }, orgId: user.org_id, requiresOwner: false }, id, (tx) => tx.update(agentChannelEvents).set({
     status: 'cancelled',
     error: 'Cancelled by an operator',
     failed_at: new Date(),
@@ -2998,6 +3271,7 @@ agentEmployeeRoutes.post('/:id/channel-events/:eventId/cancel', async (c) => {
   if (!updated) {
     return c.json({ error: 'Delivery state changed before it could be cancelled', code: 'INVALID_STATE' }, 409);
   }
+  if (updated.kind === 'message.created') await refreshDeliveryLines(user.org_id, { eventIds: [eventId] });
   return c.json({ event: updated });
 });
 
@@ -3088,7 +3362,7 @@ agentEmployeeRoutes.post('/:id/onboarding-preflight', async (c) => {
     return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
   }
 
-  const [employee] = await db.select().from(agentEmployees)
+  const [employee] = await db.select({ ...getTableColumns(agentEmployees), ...currentDailyUsage }).from(agentEmployees)
     .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id))).limit(1);
   if (!employee || employee.is_deleted) {
     return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
@@ -3122,11 +3396,12 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
     const id = c.req.param('id');
 
     const [employee] = await db
-      .select()
+      .select({ ...getTableColumns(agentEmployees), ...currentDailyUsage })
       .from(agentEmployees)
       .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
       .limit(1);
     if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
+    if (employee.is_deleted) return c.json(REMOVED_AGENT, 404);
 
     const [latestChallenge] = await db
       .select()
@@ -3252,12 +3527,24 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
         })
       : null;
 
+    const ownerLeft = (await agentsWhoseOwnerLeft(user.org_id, [employee])).has(employee.id);
+    const ownerId = currentAgentOwnerId(employee, ownerLeft);
+    const ownerNames = ownerId && isOwnAgent(employee.runtime_kind) && ownerId !== user.id
+      ? await agentOwnerNames(await peopleViewer(user.org_id, user.id), user.org_id, [employee]) : null;
+    const program = (await agentProgramStatuses(user.org_id, user.id, [{
+      employee, connection: channelConnection, ownerId, ownerName: ownerNames?.get(ownerId ?? ''),
+    }])).get(id);
+    const viewerCanUse = program?.viewerCanUse ?? await canActorInvokeEmployee(user.org_id, employee, user.id);
+
     return c.json({
       // Whether this tab shows key, certification and delivery controls to this viewer.
       management: await agentManagementView({ userId: user.id, orgId: user.org_id, role: user.role }, employee.user_id),
       employee: {
         id: employee.id,
+        is_active: employee.is_active,
+        owner_left: ownerLeft,
         slug: employee.slug,
+        user_id: employee.user_id,
         name: employee.name,
         runtime_kind: employee.runtime_kind,
         job_title: employee.job_title,
@@ -3323,12 +3610,13 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
       channel_endpoint_url: agentChannelEndpointUrl(),
       channel_token_masked: activeChannelToken ? `${activeChannelToken.token_prefix}********` : null,
       channel_token: null,
+      viewer_can_use: viewerCanUse,
       channel: {
         protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
         connection: channelConnection ? { ...channelConnection, last_error: null, has_error: Boolean(channelConnection.last_error) } : null,
         token: activeChannelToken ?? null,
-        queue: {
-          pending: channelQueue.pending ?? 0,
+        queue: program && !viewerCanUse ? undefined : {
+          pending: program?.pending ?? channelQueue.pending ?? 0,
           delivered: channelQueue.delivered ?? 0,
           acknowledged: channelQueue.acknowledged ?? 0,
           running: channelQueue.running ?? 0,
@@ -3337,8 +3625,12 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
           failed: channelQueue.failed ?? 0,
           cancelled: channelQueue.cancelled ?? 0,
         },
-        metrics: summarizeAgentChannelMetrics(recentChannelEvents),
-        recovery: describeAgentRuntimeRecovery({
+        metrics: program && !viewerCanUse ? undefined : summarizeAgentChannelMetrics(recentChannelEvents),
+        recovery: program?.recovery ?? describeAgentRuntimeRecovery({
+          runtimeKind: employee.runtime_kind,
+          name: employee.name,
+          isActive: employee.is_active,
+          unhealthy: employee.unhealthy,
           hasChannelToken: Boolean(activeChannelToken),
           connectionStatus: channelConnection?.status,
           lastSeenAt: channelConnection?.last_seen_at,
@@ -3354,7 +3646,173 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
   }
 });
 
-// ─── Block 3.1 — POST /:id/clone  → duplicates an employee ────────────
+const CHANNEL_TEST_CHALLENGE_TTL_MS = 10 * 60 * 1000;
+const CHANNEL_TEST_ACTIVE_STATUSES = ['pending', 'delivered', 'acknowledged', 'running'] as const;
+const channelTestStartSchema = z.object({
+  force: z.boolean().optional().default(false),
+});
+
+function isReusableChannelTestEvent(
+  candidate: typeof agentChannelEvents.$inferSelect,
+  operatorUserId: string,
+  nowMs: number,
+): { spaceId: string; nonce: string } | null {
+  if (candidate.source_kind !== 'certification' || candidate.kind !== 'certification.challenge') {
+    return null;
+  }
+  if (!CHANNEL_TEST_ACTIVE_STATUSES.includes(candidate.status as (typeof CHANNEL_TEST_ACTIVE_STATUSES)[number])) {
+    return null;
+  }
+  if (typeof candidate.idempotency_key !== 'string' || !candidate.idempotency_key.startsWith('channel-certification:')) {
+    return null;
+  }
+  const payload = candidate.payload && typeof candidate.payload === 'object'
+    ? candidate.payload as Record<string, unknown>
+    : {};
+  const requestedBy =
+    typeof payload.requested_by_user_id === 'string'
+      ? payload.requested_by_user_id
+      : typeof payload.operator_user_id === 'string'
+        ? payload.operator_user_id
+        : typeof candidate.actor_user_id === 'string'
+          ? candidate.actor_user_id
+          : null;
+  if (requestedBy !== operatorUserId) return null;
+
+  const expiresAtMs = payload.expires_at instanceof Date
+    ? payload.expires_at.getTime()
+    : typeof payload.expires_at === 'string'
+      ? Date.parse(payload.expires_at)
+      : Number.NaN;
+  if (Number.isFinite(expiresAtMs)) {
+    if (expiresAtMs <= nowMs) return null;
+  } else {
+    const createdAtMs = candidate.created_at instanceof Date
+      ? candidate.created_at.getTime()
+      : typeof candidate.created_at === 'string'
+        ? Date.parse(candidate.created_at)
+        : Number.NaN;
+    if (!Number.isFinite(createdAtMs) || createdAtMs + CHANNEL_TEST_CHALLENGE_TTL_MS <= nowMs) {
+      return null;
+    }
+  }
+
+  const spaceId = typeof candidate.space_id === 'string' ? candidate.space_id.trim() : '';
+  const nonce =
+    (typeof payload.nonce === 'string' && payload.nonce.trim())
+    || (typeof payload.expected_reply_contains === 'string' && payload.expected_reply_contains.trim())
+    || '';
+  if (!spaceId || !nonce) return null;
+  return { spaceId, nonce };
+}
+
+async function findActiveChannelTestEvent(
+  executor: Pick<typeof db, 'select'>,
+  params: {
+    orgId: string;
+    employeeId: string;
+    operatorUserId: string;
+    agentUserId: string;
+    nowMs: number;
+  },
+) {
+  const candidates = await executor
+    .select()
+    .from(agentChannelEvents)
+    .where(and(
+      eq(agentChannelEvents.org_id, params.orgId),
+      eq(agentChannelEvents.agent_employee_id, params.employeeId),
+      eq(agentChannelEvents.source_kind, 'certification'),
+      eq(agentChannelEvents.kind, 'certification.challenge'),
+      inArray(agentChannelEvents.status, [...CHANNEL_TEST_ACTIVE_STATUSES]),
+      isNotNull(agentChannelEvents.space_id),
+      sql`${agentChannelEvents.idempotency_key} LIKE 'channel-certification:%'`,
+      sql`(
+        ${agentChannelEvents.payload}->>'requested_by_user_id' = ${params.operatorUserId}
+        OR ${agentChannelEvents.payload}->>'operator_user_id' = ${params.operatorUserId}
+        OR (
+          ${agentChannelEvents.payload}->>'requested_by_user_id' IS NULL
+          AND ${agentChannelEvents.payload}->>'operator_user_id' IS NULL
+          AND ${agentChannelEvents.actor_user_id} = ${params.operatorUserId}
+        )
+      )`,
+      sql`EXISTS (
+        SELECT 1 FROM ${spaces} s
+        WHERE s.id = ${agentChannelEvents.space_id}
+          AND s.org_id = ${params.orgId}
+          AND s.type = 'agent_conversation'
+          AND s.is_archived = false
+          AND EXISTS (
+            SELECT 1 FROM ${spaceMembers} sm
+            WHERE sm.space_id = s.id
+              AND sm.user_id = ${params.operatorUserId}
+          )
+          AND EXISTS (
+            SELECT 1 FROM ${spaceMembers} sm
+            WHERE sm.space_id = s.id
+              AND sm.user_id = ${params.agentUserId}
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ${spaceMembers} sm
+            WHERE sm.space_id = s.id
+              AND sm.user_id NOT IN (${params.operatorUserId}, ${params.agentUserId})
+          )
+      )`,
+    ))
+    .orderBy(desc(agentChannelEvents.created_at))
+    .limit(20);
+
+  for (const candidate of candidates) {
+    const reusable = isReusableChannelTestEvent(candidate, params.operatorUserId, params.nowMs);
+    if (reusable) {
+      return { event: candidate, spaceId: reusable.spaceId, nonce: reusable.nonce };
+    }
+  }
+  return null;
+}
+
+async function findExistingPrivateChannelTestSpace(
+  executor: Pick<typeof db, 'select'>,
+  params: {
+    orgId: string;
+    operatorUserId: string;
+    agentUserId: string;
+    title: string;
+  },
+) {
+  const [existing] = await executor
+    .select({ id: spaces.id })
+    .from(spaces)
+    .where(and(
+      eq(spaces.org_id, params.orgId),
+      eq(spaces.type, 'agent_conversation'),
+      eq(spaces.is_archived, false),
+      eq(spaces.created_by, params.operatorUserId),
+      or(
+        eq(spaces.name, params.title),
+        sql`${spaces.name} LIKE '% channel test'`,
+      ),
+      sql`EXISTS (
+        SELECT 1 FROM ${spaceMembers} sm
+        WHERE sm.space_id = ${spaces.id}
+          AND sm.user_id = ${params.operatorUserId}
+      )`,
+      sql`EXISTS (
+        SELECT 1 FROM ${spaceMembers} sm
+        WHERE sm.space_id = ${spaces.id}
+          AND sm.user_id = ${params.agentUserId}
+      )`,
+      sql`NOT EXISTS (
+        SELECT 1 FROM ${spaceMembers} sm
+        WHERE sm.space_id = ${spaces.id}
+          AND sm.user_id NOT IN (${params.operatorUserId}, ${params.agentUserId})
+      )`,
+    ))
+    .orderBy(desc(spaces.created_at))
+    .limit(1);
+  return existing ?? null;
+}
+
 agentEmployeeRoutes.post('/:id/channel-test/start', async (c) => {
   try {
     const authorizationError = await requireOwnerOrAdmin(c);
@@ -3363,6 +3821,13 @@ agentEmployeeRoutes.post('/:id/channel-test/start', async (c) => {
     const user = c.get('user');
     const id = c.req.param('id');
 
+    const rawBody = await c.req.json().catch(() => ({}));
+    const parsedBody = channelTestStartSchema.safeParse(rawBody && typeof rawBody === 'object' ? rawBody : {});
+    if (!parsedBody.success) {
+      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsedBody.error.flatten() }, 400);
+    }
+    const force = parsedBody.data.force;
+
     const [employee] = await db
       .select()
       .from(agentEmployees)
@@ -3370,32 +3835,96 @@ agentEmployeeRoutes.post('/:id/channel-test/start', async (c) => {
       .limit(1);
     if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
 
-    const nonce = `deft-channel-${employee.slug}-${crypto.randomBytes(4).toString('hex')}`;
-    // A test event wakes the agent: the choke point decides.
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id, (tx) => publishAgentChannelEvent({
-      executor: tx,
-      orgId: user.org_id,
-      employeeId: employee.id,
-      kind: 'certification.challenge',
-      sourceKind: 'certification',
-      sourceId: id,
-      actorUserId: user.id,
-      idempotencyKey: `channel-certification:${nonce}`,
-      payload: {
+    const channelTestTitle = `${employee.name} channel test`;
+    // A test event wakes the agent: the choke point decides, and the reply
+    // lands in a reusable private conversation scoped to the initiating
+    // operator and this employee so /api/agent-channel/v1/reply has a real destination.
+    const managed = await manageAgent({
+      userId: user.id, changes: { channelTest: true }, orgId: user.org_id, startsWorkFor: employee.id,
+    }, employee.id, async (tx, agent) => {
+      if (!agent.userId) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
+      const nowMs = Date.now();
+      if (!force) {
+        const existingChallenge = await findActiveChannelTestEvent(tx, {
+          orgId: user.org_id,
+          employeeId: employee.id,
+          operatorUserId: user.id,
+          agentUserId: agent.userId,
+          nowMs,
+        });
+        if (existingChallenge) {
+          return {
+            event: existingChallenge.event,
+            created: false,
+            reused: true as const,
+            nonce: existingChallenge.nonce,
+            conversationId: existingChallenge.spaceId,
+          };
+        }
+      }
+
+      const existingSpace = await findExistingPrivateChannelTestSpace(tx, {
+        orgId: user.org_id,
+        operatorUserId: user.id,
+        agentUserId: agent.userId,
+        title: channelTestTitle,
+      });
+      const conversationId = existingSpace?.id ?? crypto.randomUUID();
+      if (!existingSpace) {
+        await ensureAgentConversationSpace({
+          executor: tx,
+          orgId: user.org_id,
+          userId: user.id,
+          agentUserId: agent.userId,
+          conversationId,
+          title: channelTestTitle,
+        });
+      }
+
+      const nonce = `deft-channel-${employee.slug}-${crypto.randomBytes(4).toString('hex')}`;
+      const expiresAt = new Date(nowMs + CHANNEL_TEST_CHALLENGE_TTL_MS).toISOString();
+      const published = await publishAgentChannelEvent({
+        executor: tx,
+        orgId: user.org_id,
+        employeeId: employee.id,
+        kind: 'certification.challenge',
+        sourceKind: 'certification',
+        sourceId: conversationId,
+        spaceId: conversationId,
+        actorUserId: user.id,
+        idempotencyKey: `channel-certification:${nonce}`,
+        payload: {
+          nonce,
+          employee_slug: employee.slug,
+          is_dm: true,
+          parent_id: null,
+          space_id: conversationId,
+          requested_by_user_id: user.id,
+          expires_at: expiresAt,
+          instruction: 'Acknowledge this event, then reply through /api/agent-channel/v1/reply with the nonce in the message.',
+          expected_reply_contains: nonce,
+        },
+      });
+      return {
+        event: published.event,
+        created: published.created,
+        reused: false as const,
         nonce,
-        employee_slug: employee.slug,
-        instruction: 'Acknowledge this event, then reply through /api/agent-channel/v1/reply with the nonce in the message.',
-        expected_reply_contains: nonce,
-      },
-    }));
+        conversationId,
+      };
+    });
     if (!managed.ok) return managementRefused(c, managed);
-    const { event, created } = managed.value;
+    const { event, created, reused, nonce, conversationId } = managed.value;
 
     return c.json({
       ok: true,
       created,
+      reused,
+      event_id: event?.id ?? null,
       event,
       nonce,
+      conversation_id: conversationId,
+      space_id: conversationId,
       channel_endpoint_url: agentChannelEndpointUrl(),
       instructions: [
         `Connect with Authorization: Bearer <channel-token> at ${agentChannelEndpointUrl()}.`,
@@ -3403,7 +3932,7 @@ agentEmployeeRoutes.post('/:id/channel-test/start', async (c) => {
         `POST /ack with event_id ${event?.id ?? '<event-id>'}.`,
         `POST /reply with the same event_id and content containing ${nonce}.`,
       ],
-    }, 201);
+    }, reused ? 200 : 201);
   } catch (err) {
     console.error('Failed to start channel test:');
     return c.json({ error: 'Failed to start channel test', code: 'INTERNAL_ERROR' }, 500);
@@ -3432,13 +3961,6 @@ agentEmployeeRoutes.post('/:id/certification/start', async (c) => {
     const preflight = runtimeKindOf(employee) === 'hermes'
       ? await loadAgentOnboardingPreflight(user.org_id, employee, preflightInput.data)
       : null;
-    if (preflight && !preflight.ready) {
-      return c.json({
-        error: 'Hermes onboarding preflight failed. Resolve the failed checks before certification.',
-        code: 'ONBOARDING_PREFLIGHT_FAILED',
-        preflight,
-      }, 409);
-    }
     const [currentConnection] = await db.select({ metadata: agentChannelConnections.metadata })
       .from(agentChannelConnections)
       .where(and(eq(agentChannelConnections.agent_employee_id, employee.id), eq(agentChannelConnections.org_id, user.org_id)))
@@ -3451,7 +3973,11 @@ agentEmployeeRoutes.post('/:id/certification/start', async (c) => {
       : 0;
 
     const nonce = `deft-cert-${employee.slug}-${crypto.randomBytes(6).toString('hex')}`;
-    const started = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id, async (tx) => {
+    const started = await manageAgent({
+      userId: user.id, changes: { certification: true }, orgId: user.org_id, startsWorkFor: employee.id,
+    }, employee.id, async (tx, agent) => {
+      if (!agent.userId) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
+      if (preflight && !preflight.ready) return null;
       await cancelPendingCertification(user.org_id, employee.id, 'Superseded by a new certification challenge', tx);
       const [challenge] = await tx
         .insert(agentCertificationChallenges)
@@ -3469,7 +3995,7 @@ agentEmployeeRoutes.post('/:id/certification/start', async (c) => {
         executor: tx,
         orgId: user.org_id,
         userId: user.id,
-        agentUserId: employee.user_id,
+        agentUserId: agent.userId,
         conversationId: challenge.id,
         title: `${employee.name} onboarding check`,
       });
@@ -3502,6 +4028,13 @@ agentEmployeeRoutes.post('/:id/certification/start', async (c) => {
       return { challenge, channelEvent };
     });
     if (!started.ok) return managementRefused(c, started);
+    if (!started.value) {
+      return c.json({
+        error: 'Hermes onboarding preflight failed. Resolve the failed checks before certification.',
+        code: 'ONBOARDING_PREFLIGHT_FAILED',
+        preflight,
+      }, 409);
+    }
     const { challenge, channelEvent } = started.value;
 
     return c.json({
@@ -3617,6 +4150,8 @@ agentEmployeeRoutes.post('/:id/certification/check', async (c) => {
       .orderBy(desc(agentCertificationChallenges.created_at))
       .limit(1);
     if (!challenge) {
+      const allowed = await manageAgent({ userId: user.id, changes: { certification: true }, orgId: user.org_id, requiresOwner: true }, id, async () => undefined);
+      if (!allowed.ok) return managementRefused(c, allowed);
       return c.json({ error: 'No certification challenge has been started', code: 'NO_CHALLENGE' }, 404);
     }
 
@@ -3651,26 +4186,6 @@ agentEmployeeRoutes.post('/:id/certification/check', async (c) => {
       restartProofCompleted,
       completed,
     } = challengeEvidence;
-    if (baseCompleted && restartDetected && !restartProofEventSeen) {
-      await publishAgentChannelEvent({
-        orgId: user.org_id,
-        employeeId: employee.id,
-        kind: 'certification.restart_proof',
-        sourceKind: 'certification',
-        sourceId: challenge.id,
-        spaceId: challenge.id,
-        actorUserId: user.id,
-        idempotencyKey: `employee-certification-restart:${challenge.id}`,
-        payload: {
-          nonce: challenge.nonce,
-          employee_slug: employee.slug,
-          is_dm: true,
-          parent_id: null,
-          certification_prompt: `This is the post-restart persistence check. Process this fresh assignment, call mcp_deft_ping_alive, record a decision containing the exact nonce ${challenge.nonce}, and reply with that exact nonce.`,
-          expected_reply_contains: challenge.nonce,
-        },
-      });
-    }
     const stages = buildCertificationStages({
       employee,
       missingTools,
@@ -3707,7 +4222,28 @@ agentEmployeeRoutes.post('/:id/certification/check', async (c) => {
     });
 
     // Recording the result changes the agent's certification: the choke point decides.
-    const recorded = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+    const recorded = await manageAgent({ userId: user.id, changes: { certification: true }, orgId: user.org_id, requiresOwner: true }, id, async (tx) => {
+      if (baseCompleted && restartDetected && !restartProofEventSeen) {
+        await publishAgentChannelEvent({
+          executor: tx,
+          orgId: user.org_id,
+          employeeId: employee.id,
+          kind: 'certification.restart_proof',
+          sourceKind: 'certification',
+          sourceId: challenge.id,
+          spaceId: challenge.id,
+          actorUserId: user.id,
+          idempotencyKey: `employee-certification-restart:${challenge.id}`,
+          payload: {
+            nonce: challenge.nonce,
+            employee_slug: employee.slug,
+            is_dm: true,
+            parent_id: null,
+            certification_prompt: `This is the post-restart persistence check. Process this fresh assignment, call mcp_deft_ping_alive, record a decision containing the exact nonce ${challenge.nonce}, and reply with that exact nonce.`,
+            expected_reply_contains: challenge.nonce,
+          },
+        });
+      }
       if (completed && challenge.status !== 'completed') {
         const now = new Date();
         const [completedChallenge] = await tx
@@ -3799,7 +4335,7 @@ agentEmployeeRoutes.post('/:id/certification/reset', async (c) => {
       .limit(1);
     if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
 
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+    const managed = await manageAgent({ userId: user.id, changes: { resetCertification: true }, orgId: user.org_id, requiresOwner: false }, id, async (tx) => {
       await cancelPendingCertification(user.org_id, id, 'Reset by operator', tx);
       await tx
         .update(agentEmployees)
@@ -3823,6 +4359,17 @@ const regenerateMcpTokenSchema = z.strictObject({
   keep_document_access: z.boolean().default(false),
 });
 
+/** Read after management authorization and keep the row locked through issuance. */
+async function employeeForNewKey(tx: AgentManagementTx, orgId: string, id: string) {
+  const [employee] = await tx.select({
+    id: agentEmployees.id, name: agentEmployees.name, slug: agentEmployees.slug, is_deleted: agentEmployees.is_deleted,
+  }).from(agentEmployees)
+    .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, orgId)))
+    .for('no key update');
+  if (!employee) refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
+  return employee.is_deleted ? null : { id: employee.id, name: employee.name, slug: employee.slug };
+}
+
 agentEmployeeRoutes.post('/:id/regenerate-token', async (c) => {
   try {
     const authorizationError = await requireOwnerOrAdmin(c);
@@ -3835,37 +4382,35 @@ agentEmployeeRoutes.post('/:id/regenerate-token', async (c) => {
       return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
     }
 
-    const [employee] = await db
-      .select()
-      .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
-      .limit(1);
-    if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
-
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id, async (tx) => issueMcpToken({
-      executor: tx,
-      orgId: user.org_id,
-      employeeId: employee.id,
-      employeeName: employee.name,
-      createdBy: user.id,
-      appScopes: parsed.data.mcp_app_scopes,
-      resourceScopes: parsed.data.keep_document_access
-        ? [
-          ...parsed.data.mcp_resource_scopes.filter((scope) => !isDocumentScope(scope)),
-          ...await heldDocumentScopesInTx(tx, user.org_id, employee.id),
-        ]
-        : parsed.data.mcp_resource_scopes,
-      deactivateExisting: true,
-    }));
+    // Keep bcrypt off the pool while concurrent rotations wait for the same account locks.
+    const prepared = await prepareRotatedToken('mcp');
+    const managed = await manageAgent({ userId: user.id, changes: { rotateToken: true }, orgId: user.org_id, requiresOwner: true }, id, async (tx) => {
+      const employee = await employeeForNewKey(tx, user.org_id, id);
+      if (!employee) return null;
+      const issuedMcpToken = await issueMcpToken({
+        executor: tx,
+        prepared,
+        orgId: user.org_id,
+        employeeId: employee.id,
+        employeeName: employee.name,
+        createdBy: user.id,
+        appScopes: parsed.data.mcp_app_scopes,
+        resourceScopes: parsed.data.keep_document_access
+          ? [
+            ...parsed.data.mcp_resource_scopes.filter((scope) => !isDocumentScope(scope)),
+            ...await heldDocumentScopesInTx(tx, user.org_id, employee.id),
+          ]
+          : parsed.data.mcp_resource_scopes,
+        deactivateExisting: true,
+      });
+      return { employee, issuedMcpToken };
+    });
     if (!managed.ok) return managementRefused(c, managed);
-    const issuedMcpToken = managed.value;
+    if (!managed.value) return c.json(REMOVED_AGENT, 404);
+    const { employee, issuedMcpToken } = managed.value;
 
     return c.json({
-      employee: {
-        id: employee.id,
-        slug: employee.slug,
-        name: employee.name,
-      },
+      employee,
       mcp_endpoint_url: mcpEndpointUrl(),
       api_key: issuedMcpToken.raw,
       mcp_token_id: issuedMcpToken.tokenId,
@@ -3895,21 +4440,227 @@ agentEmployeeRoutes.patch('/:id/document-access', async (c) => {
       return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
     }
 
-    const [employee] = await db
-      .select({ id: agentEmployees.id })
-      .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.is_deleted, false)))
-      .limit(1);
-    if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
-
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id,
-      (tx) => setDocumentAccessInTx(tx, user.org_id, employee.id, parsed.data));
+    const managed = await manageAgent({ userId: user.id, changes: { documentAccess: true }, orgId: user.org_id, requiresOwner: false }, id, async (tx, agent) => {
+      const [employee] = await tx.select({ removed: agentEmployees.is_deleted }).from(agentEmployees)
+        .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id))).for('update');
+      if (!employee || employee.removed) return null;
+      return setDocumentAccessInTx(tx, user.org_id, id, parsed.data, agent);
+    });
     if (!managed.ok) return managementRefused(c, managed);
+    if (!managed.value) return c.json(REMOVED_AGENT, 404);
     // With no live token there is nothing to change: `token: false` says so (the Developer page asks for a token first).
     return c.json({ document_access: managed.value });
   } catch (err) {
     console.error('Failed to change agent document access:');
     return c.json({ error: 'Failed to change document access', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
+const accessPresetSchema = z.object({
+  preset: z.enum(AGENT_ACCESS_PRESETS),
+  allowed_user_ids: z.array(z.string().min(1)).optional(),
+  allowed_team_ids: z.array(z.string().min(1)).optional(),
+  project_ids: z.array(z.string().min(1)).nullable().optional(),
+  dry_run: z.boolean().optional(),
+});
+
+async function validateAccessPresetReferences(params: {
+  orgId: string;
+  allowedUserIds?: string[];
+  allowedTeamIds?: string[];
+  projectIds?: string[] | null;
+  executor?: Pick<typeof db, 'select'>;
+}): Promise<string | null> {
+  const executor = params.executor ?? db;
+
+  const allowedUserIds = [...new Set(params.allowedUserIds ?? [])];
+  if (allowedUserIds.length > 0) {
+    const rows = await executor
+      .select({ user_id: orgMembers.user_id })
+      .from(orgMembers)
+      .where(and(
+        eq(orgMembers.org_id, params.orgId),
+        eq(orgMembers.is_active, true),
+        inArray(orgMembers.user_id, allowedUserIds),
+      ));
+    if (rows.length !== allowedUserIds.length) {
+      return 'Every allowed_user_id must belong to an active member of this organization';
+    }
+  }
+
+  const allowedTeamIds = [...new Set(params.allowedTeamIds ?? [])];
+  if (allowedTeamIds.length > 0) {
+    const rows = await executor
+      .select({ id: teams.id })
+      .from(teams)
+      .where(and(
+        eq(teams.org_id, params.orgId),
+        eq(teams.is_archived, false),
+        inArray(teams.id, allowedTeamIds),
+      ));
+    if (rows.length !== allowedTeamIds.length) {
+      return 'Every allowed_team_id must reference an active team in this organization';
+    }
+  }
+
+  const projectIds = [...new Set(params.projectIds ?? [])];
+  if (projectIds.length > 0) {
+    const rows = await executor
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(
+        eq(projects.org_id, params.orgId),
+        eq(projects.is_archived, false),
+        eq(projects.is_deleted, false),
+        inArray(projects.id, projectIds),
+      ));
+    if (rows.length !== projectIds.length) {
+      return 'Every project_id must reference an active project in this organization';
+    }
+  }
+
+  return null;
+}
+
+// PUT /api/agent-employees/:id/access-preset — update shared agent invoke preset
+// (private / team / workspace) with optional dry_run diff preview. Preserves
+// existing heartbeat_overrides keys (checklist, cadence_minutes) and never
+// silently widens project_ids or space_ids when omitted.
+agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
+  try {
+    const authorizationError = await requireOwnerOrAdmin(c);
+    if (authorizationError) return authorizationError;
+
+    const user = c.get('user');
+    const id = c.req.param('id');
+    const parsed = accessPresetSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
+    }
+
+    const data = parsed.data;
+    const nextPolicy: AgentAccessPolicy = {
+      preset: data.preset,
+      allowed_user_ids: data.allowed_user_ids,
+      allowed_team_ids: data.allowed_team_ids,
+    };
+
+    if (data.dry_run) {
+      const [existing] = await db
+        .select()
+        .from(agentEmployees)
+        .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.is_deleted, false)))
+        .limit(1);
+      if (!existing) {
+        return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
+      }
+      const invalidReference = await validateAccessPresetReferences({
+        orgId: user.org_id,
+        allowedUserIds: data.allowed_user_ids,
+        allowedTeamIds: data.allowed_team_ids,
+        projectIds: data.project_ids,
+        executor: db,
+      });
+      if (invalidReference) {
+        return c.json({ error: invalidReference, code: 'VALIDATION_ERROR' }, 400);
+      }
+      checkPersonalAccess(existing, nextPolicy);
+      const preview = previewAccessPresetTransition(existing, nextPolicy, data.project_ids);
+      const requestsStopped = await countRequestsStoppedBy(
+        db, user.org_id, existing.id, mergeAccessPolicyIntoHeartbeatOverrides(existing.heartbeat_overrides, nextPolicy),
+      );
+      return c.json({ dry_run: true, preview: { ...preview, requests_stopped: requestsStopped } });
+    }
+
+    let managed: Awaited<ReturnType<typeof manageAgent<{
+      updated: typeof agentEmployees.$inferSelect;
+      preview: ReturnType<typeof previewAccessPresetTransition>;
+      stopped: StoppedAgentWork;
+    }>>>;
+    try {
+      managed = await manageAgent({ userId: user.id, changes: { accessPreset: true }, orgId: user.org_id, requiresOwner: false }, id, async (tx, agent) => {
+        const [current] = await tx
+          .select()
+          .from(agentEmployees)
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.is_deleted, false)))
+          .limit(1)
+          .for('no key update');
+        if (!current) {
+          refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
+        }
+
+        const invalidReference = await validateAccessPresetReferences({
+          orgId: user.org_id,
+          allowedUserIds: data.allowed_user_ids,
+          allowedTeamIds: data.allowed_team_ids,
+          projectIds: data.project_ids,
+          executor: tx,
+        });
+        if (invalidReference) throw new SettingRefused(invalidReference);
+
+        checkPersonalAccess(current, nextPolicy, agent.ownerLeft);
+        const sharing = sharesAgent(normalizeAgentAccessPolicy(nextPolicy));
+        if (sharing) {
+          const agent = { org_id: user.org_id, employee_id: id };
+          const program = await personalProgramOf(agent, tx);
+          if (program?.running) throw new PersonalProgramRunning();
+          await resetPersonalProgram(tx, agent);
+        }
+
+        const preview = previewAccessPresetTransition(current, nextPolicy, data.project_ids);
+        const { current: before, proposed: after } = preview;
+        if ((before.preset !== 'workspace' && (
+          after.preset === 'workspace' ||
+          after.allowed_user_ids.some(person => !before.allowed_user_ids.includes(person)) ||
+          (after.preset === 'team' && after.allowed_team_ids.some(team => before.preset !== 'team' || !before.allowed_team_ids.includes(team)))
+        )) || (!before.legacy_broad_project_access && (
+          after.legacy_broad_project_access || after.project_ids?.some(project => !before.project_ids?.includes(project))
+        ))) requireCurrentOwner(agent);
+        const mergedOverrides = mergeAccessPolicyIntoHeartbeatOverrides(current.heartbeat_overrides, nextPolicy);
+        const updates: Partial<typeof agentEmployees.$inferInsert> = {
+          heartbeat_overrides: sharing && agent.personal ? resetAdapterSettings(mergedOverrides) : mergedOverrides,
+          ...(sharing && agent.personal ? { heartbeat_enabled: false } : {}),
+        };
+        if (data.project_ids !== undefined) {
+          updates.project_ids = data.project_ids === null ? null : [...new Set(data.project_ids)];
+        }
+
+        const [updated] = await tx
+          .update(agentEmployees)
+          .set(updates)
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
+          .returning();
+        const stopped = await closeStoppedAgentWorkInTx(tx, { orgId: user.org_id, employeeId: id });
+
+        return {
+          updated: updated ?? { ...current, ...updates },
+          preview,
+          stopped,
+        };
+      });
+    } catch (err) {
+      if (err instanceof PersonalProgramRunning) {
+        return c.json({ error: 'Close the program running this agent before sharing it.', code: 'PERSONAL_PROGRAM_RUNNING' }, 409);
+      }
+      if (err instanceof SettingRefused) return c.json({ error: err.message, code: 'VALIDATION_ERROR' }, 400);
+      throw err;
+    }
+
+    if (!managed.ok) return managementRefused(c, managed);
+    await finishStoppedAgentWork(managed.value.stopped);
+    if (data.project_ids !== undefined) {
+      invalidatePlatformContextCacheFor(id);
+    }
+
+    return c.json({
+      ok: true,
+      access_profile: describeAgentOperatorProfile(managed.value.updated, managed.agent.ownerLeft),
+      preview: { ...managed.value.preview, requests_stopped: managed.value.stopped.requests },
+    });
+  } catch (err) {
+    if (err instanceof PersonalAgentOnly) return personalAgentRefused(c, err);
+    console.error('Failed to update agent access preset:');
+    return c.json({ error: 'Failed to update agent access preset', code: 'INTERNAL_ERROR' }, 500);
   }
 });
 
@@ -3921,30 +4672,40 @@ agentEmployeeRoutes.post('/:id/regenerate-channel-token', async (c) => {
     const user = c.get('user');
     const id = c.req.param('id');
 
-    const [employee] = await db
-      .select()
-      .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
-      .limit(1);
-    if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
-
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id, (tx) => issueAgentChannelToken({
-      executor: tx,
-      orgId: user.org_id,
-      employeeId: employee.id,
-      employeeName: employee.name,
-      createdBy: user.id,
-      deactivateExisting: true,
-    }));
+    // Keep bcrypt off the pool while concurrent rotations wait for the same account locks.
+    const prepared = await prepareRotatedToken('channel');
+    const managed = await manageAgent({ userId: user.id, changes: { rotateChannelToken: true }, orgId: user.org_id, requiresOwner: true }, id, async (tx, managedAgent) => {
+      const employee = await employeeForNewKey(tx, user.org_id, id);
+      if (!employee) return null;
+      const channelToken = await issueAgentChannelToken({
+        executor: tx,
+        prepared,
+        orgId: user.org_id,
+        employeeId: employee.id,
+        employeeName: employee.name,
+        createdBy: user.id,
+        deactivateExisting: true,
+      });
+      const agent = { org_id: user.org_id, employee_id: id };
+      await takeOverFromEarlierProgram(tx, agent, null);
+      await resetPersonalProgram(tx, agent);
+      // A custom adapter can now be managed as shared. Its private tick
+      // must not survive loss of the personal program marker.
+      if (managedAgent.personal) {
+        await tx.update(agentEmployees).set({
+          heartbeat_enabled: false,
+          heartbeat_overrides: sql`${agentEmployees.heartbeat_overrides} - 'heartbeat_owner' - 'heartbeat_revision' - 'trigger_owners'`,
+        }).where(and(eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.id, id),
+          not(personalEmployeeSql())));
+      }
+      return { employee, channelToken };
+    });
     if (!managed.ok) return managementRefused(c, managed);
-    const channelToken = managed.value;
+    if (!managed.value) return c.json(REMOVED_AGENT, 404);
+    const { employee, channelToken } = managed.value;
 
     return c.json({
-      employee: {
-        id: employee.id,
-        slug: employee.slug,
-        name: employee.name,
-      },
+      employee,
       channel_endpoint_url: agentChannelEndpointUrl(),
       channel_key: channelToken.raw,
       channel_token_prefix: channelToken.prefix,
@@ -3964,16 +4725,14 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
     const id = c.req.param('id');
     const body = await c.req.json().catch(() => ({}));
     const cloneSchema = z.object({
-      name: z.string().min(1).max(200).optional(),
+      name: agentNameSchema.optional(),
       slug: z.string().min(2).max(64).regex(/^[a-z0-9-]+$/).refine(
-        (slug) => !isReservedDeftyEmployeeSlug(slug),
-        { message: 'defty-system is reserved for Deft internal use' },
+        (slug) => !isReservedAgentHandle(slug),
+        { message: 'That handle is reserved. Choose another handle.' },
       ).optional(),
     });
     const parsed = cloneSchema.safeParse(body);
-    if (!parsed.success) {
-      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
-    }
+    if (!parsed.success) return invalidAgentInput(c, parsed.error);
 
     const [source] = await db
       .select()
@@ -3988,22 +4747,7 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
       return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
     }
 
-    // Build a fresh slug: caller override → sourceSlug-copy → -copy-2, etc.
-    let candidate = parsed.data.slug ?? `${source.slug}-copy`;
-    let attempt = 1;
-    while (attempt < 50) {
-      const [exists] = await db
-        .select({ id: agentEmployees.id })
-        .from(agentEmployees)
-        .where(and(eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.slug, candidate)))
-        .limit(1);
-      if (!exists) break;
-      attempt += 1;
-      candidate = `${source.slug}-copy-${attempt}`;
-    }
-
     const newId = crypto.randomUUID();
-    const newName = parsed.data.name ?? `${source.name} (copy)`;
     // Cloning copies the source's configuration, so it is managing the
     // source (lib/agent-management.ts). Since M8 (the F4 consult's
     // carry-forward) a new clone gets its own user and membership, as a new
@@ -4012,7 +4756,7 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
     // channels that this admin may list (not its DMs). Clones made before
     // share their source's user; document tools refuse them
     // (lib/mcp-tools/documents.ts).
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+    const managed = await manageAgent({ userId: user.id, changes: { clone: true }, orgId: user.org_id, requiresOwner: true }, id, async (tx) => {
       // The source as it is now, on this transaction: a change saved since
       // the read above (its tools or channels) is what the clone copies.
       const [live] = await tx
@@ -4021,6 +4765,12 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
         .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
         .limit(1);
       if (!live) throw new SettingRefused('Agent employee not found');
+      const names = await workspaceAgentNames(tx, user.org_id);
+      if (parsed.data.slug && names.taken(parsed.data.slug)) refuseAgentManagement(NAME_TAKEN);
+      const candidate = uniqueEmployeeSlug(parsed.data.slug ?? `${live.slug}-copy`, names.slugTaken);
+      let copy = `${live.name.trim()} (copy)`;
+      for (let n = 2; !parsed.data.name && n <= 100 && names.taken(copy); n++) copy = `${live.name.trim()} (copy ${n})`;
+      const newName = names.requireName(parsed.data.name ?? copy);
       const postingOnly = isPostMessagesOnly(live.disabled_tools);
       // A "Post messages only" clone gets the source's listed channels that
       // this admin may list (lib/agent-posting-only.ts), and joins only those.
@@ -4040,7 +4790,7 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
       const rooms = listed ?? [...await listableChannelIds(tx, user.org_id, user.id, (await tx
         .select({ id: spaceMembers.space_id })
         .from(spaceMembers)
-        .where(eq(spaceMembers.user_id, source.user_id))).map((room) => room.id))];
+        .where(eq(spaceMembers.user_id, live.user_id))).map((room) => room.id))];
       for (const spaceId of rooms) {
         await tx.insert(spaceMembers).values({ space_id: spaceId, user_id: cloneUser!.id }).onConflictDoNothing();
       }
@@ -4068,9 +4818,11 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
           starter_prompts: live.starter_prompts,
           trust_level: live.trust_level,
           max_daily_actions: live.max_daily_actions,
-          heartbeat_enabled: live.heartbeat_enabled,
+          // A personal copy starts without its source's authorization.
+          heartbeat_enabled: isOwnAgent(live.runtime_kind) ? false : live.heartbeat_enabled,
           heartbeat_interval_min: live.heartbeat_interval_min,
           heartbeat_config: live.heartbeat_config,
+          heartbeat_overrides: buildInitialEmployeeHeartbeatOverrides({}),
           daily_budget_cents: live.daily_budget_cents,
           trigger_subscriptions: live.trigger_subscriptions,
           // capability_packs column dropped (PR 4 C); not carried into the clone.
@@ -4119,65 +4871,67 @@ agentEmployeeRoutes.post('/:id/save-as-template', async (c) => {
     const body = await c.req.json().catch(() => ({}));
     const saveSchema = z.object({
       slug: z.string().min(2).max(64).regex(/^[a-z0-9-]+$/),
-      name: z.string().min(1).max(200),
+      name: agentNameSchema,
       description: z.string().min(1).max(1000),
       version: z.string().regex(/^\d+\.\d+\.\d+$/).default('1.0.0'),
     });
     const parsed = saveSchema.safeParse(body);
-    if (!parsed.success) {
-      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
-    }
+    if (!parsed.success) return invalidAgentInput(c, parsed.error);
 
-    const [source] = await db
-      .select()
-      .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
-      .limit(1);
-    if (!source) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
     // The template copies the system prompt, so only someone who may see it can save one.
-    if (!canSeeEmployeePrompt(source, user)) {
-      return c.json({ error: 'Only owners, admins or the person who created this employee can save it as a template', code: 'FORBIDDEN' }, 403);
-    }
+    const refusal = await agentSettingsRefusal(db, user, id, { adminOnly: false });
+    if (refusal) return managementRefused(c, refusal);
 
-    // Pull linked skills for defaults
-    const joined = await db
-      .select({ slug: skills.slug })
-      .from(agentEmployeeSkills)
-      .innerJoin(skills, eq(skills.id, agentEmployeeSkills.skill_id))
-      .where(eq(agentEmployeeSkills.agent_employee_id, id));
-
-    const templateId = crypto.randomUUID();
     try {
-      const [inserted] = await db
-        .insert(agentEmployeeTemplates)
-        .values({
-          id: templateId,
-          org_id: user.org_id,
-          slug: parsed.data.slug,
-          name: parsed.data.name,
-          description: parsed.data.description,
-          version: parsed.data.version,
-          role: source.role,
-          // Bootstrap markdown: minimal stubs so the wizard can instantiate.
-          soul_md: `# ${parsed.data.name}\n\n${source.system_prompt ?? ''}`,
-          agents_md: '# AGENTS\nCall platform_context first.',
-          user_md_template: `# USER\nOrg: {{org_name}}`,
-          tools_md: '# TOOLS',
-          default_tools: [],
-          // capability_packs column dropped (PR 4 C); templates start with no
-          // pre-set packs — the wizard lets the user configure them post-save.
-          default_capability_packs: [],
-          default_trust_level: source.trust_level,
-          default_trigger_subscriptions: source.trigger_subscriptions ?? [],
-          model_recommendation: 'anthropic/claude-sonnet-4-6',
-          source: 'user',
-          source_attribution: `Saved by ${user.email ?? user.id} from employee ${source.slug}`,
-          is_public: false,
-          created_by: user.id,
-        })
-        .returning();
+      const managed = await manageAgent({ userId: user.id, changes: { saveTemplate: true }, orgId: user.org_id, memberAccess: 'creator', requiresOwner: false }, id, async (tx) => {
+        const [source] = await tx
+          .select()
+          .from(agentEmployees)
+          .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
+          .limit(1);
+        if (!source) refuseAgentManagement({ error: 'Agent employee not found', code: 'NOT_FOUND', status: 404 });
+        const names = await workspaceAgentNames(tx, user.org_id, source);
+        names.requireName(parsed.data.name);
+        // Pull linked skills for defaults
+        const joined = await tx
+          .select({ slug: skills.slug })
+          .from(agentEmployeeSkills)
+          .innerJoin(skills, eq(skills.id, agentEmployeeSkills.skill_id))
+          .where(eq(agentEmployeeSkills.agent_employee_id, id));
 
-      return c.json({ template: inserted, source_employee_id: id, linked_skill_slugs: joined.map((j) => j.slug) }, 201);
+        const [inserted] = await tx
+          .insert(agentEmployeeTemplates)
+          .values({
+            id: crypto.randomUUID(),
+            org_id: user.org_id,
+            slug: parsed.data.slug,
+            name: parsed.data.name,
+            description: parsed.data.description,
+            version: parsed.data.version,
+            role: source.role,
+            // Bootstrap markdown: minimal stubs so the wizard can instantiate.
+            soul_md: `# ${parsed.data.name}\n\n${source.system_prompt ?? ''}`,
+            agents_md: '# AGENTS\nCall platform_context first.',
+            user_md_template: `# USER\nOrg: {{org_name}}`,
+            tools_md: '# TOOLS',
+            default_tools: [],
+            // capability_packs column dropped (PR 4 C); templates start with no
+            // pre-set packs — the wizard lets the user configure them post-save.
+            default_capability_packs: [],
+            default_trust_level: source.trust_level,
+            default_trigger_subscriptions: source.trigger_subscriptions ?? [],
+            model_recommendation: 'anthropic/claude-sonnet-4-6',
+            source: 'user',
+            source_attribution: `Saved by ${user.email ?? user.id} from employee ${source.slug}`,
+            is_public: false,
+            created_by: user.id,
+          })
+          .returning();
+
+        return { template: inserted, source_employee_id: id, linked_skill_slugs: joined.map((j) => j.slug) };
+      });
+      if (!managed.ok) return managementRefused(c, managed);
+      return c.json(managed.value, 201);
     } catch (err) {
       const pgCode = (err as any)?.code ?? (err as any)?.cause?.code;
       if (pgCode === '23505') {

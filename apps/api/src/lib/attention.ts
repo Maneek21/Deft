@@ -29,7 +29,7 @@ import { sheetsEnabled } from './sheets-enabled.js';
 import { DOCUMENT_DRAFT_ACTION, DOCUMENT_DRAFT_ITEM_BODY, documentTextHiddenFrom, draftItemBodySql, EDIT_SUMMARY_HIDDEN, isDraftTextAction } from './document-draft-params.js';
 import { isDestructiveAction } from './agent-approval.js';
 import { EXPIRED_SUGGESTION_SUBTYPE, type AnyNotificationType } from './notification-types.js';
-import { actionReviewerCandidateSql, loadActionReviewers } from './agent-action-requester.js';
+import { actionReviewerCandidateSql, loadActionReviewers, withActionRequesterSql } from './agent-action-requester.js';
 import {
   currentRoleReviewableActionSql, EVERY_REVIEW_GATE_ACTION, readReviewGateScope, type ReviewGateScope,
 } from './agent-action-review-gate.js';
@@ -154,13 +154,25 @@ const SOURCE_TYPE_ACCESS: Partial<Record<AttentionSourceType,
   // The gate as the value of a lookup by primary key, not inside EXISTS:
   // PostgreSQL plans an EXISTS here twice (per row, and hashed over every
   // action), which doubled the review gate's planning memory.
-  agent_action: (userId, sourceTypes) => sql`COALESCE((
-        SELECT ${currentRoleReviewableActionSql(userId, approvalGateScope(sourceTypes))}
+  agent_action: (userId, sourceTypes) => {
+    const allowed = isReadScope(sourceTypes) && sourceTypes[reviewedItems];
+    if (allowed) return sql`(${attentionItems.user_id} = ${userId}
+      AND ${attentionItems.id} = ANY(${sql.param(allowed)}::text[]))`;
+    return approvalItemSql(sql`${userId}`, approvalGateScope(sourceTypes));
+  },
+};
+
+function approvalItemSql(userId: SQL, scope: ReviewGateScope): SQL {
+  return sql`COALESCE((
+        SELECT ${currentRoleReviewableActionSql(userId, scope)}
         FROM ${agentActions}
         WHERE ${agentActions.id} = ${attentionItems.source_id}
           AND ${agentActions.org_id} = ${attentionItems.org_id}
-      ), false)`,
-};
+      ), false)`;
+}
+
+/** Only a read on the same snapshot can supply the items their owners may review. */
+const reviewedItems = Symbol('reviewedItems');
 
 /** The source types with an access rule of their own. */
 export const ATTENTION_SOURCE_TYPES_WITH_ACCESS_RULE: readonly string[] = Object.keys(SOURCE_TYPE_ACCESS);
@@ -170,7 +182,12 @@ export const ATTENTION_SOURCE_TYPES_WITH_ACCESS_RULE: readonly string[] = Object
  * of the rows, and the review gate's scope for the actions of the approval
  * items among them (`ReviewGateScope`), kept apart from the types.
  */
-export type AttentionReadScope = Readonly<{ types: readonly string[]; approvals: ReviewGateScope }>;
+export type AttentionReadScope = Readonly<{
+  types: readonly string[];
+  approvals: ReviewGateScope;
+  [reviewedItems]?: readonly string[];
+  noLegacyNotices?: true;
+}>;
 
 /**
  * Which rows a visibility condition must cover: `'all'`, the types of the
@@ -251,7 +268,7 @@ export function visibleAttentionCondition(userId: string, sourceTypes: Attention
   }
   return sql<boolean>`(
     (${attentionItems.metadata}->>'legacy_notification_id' IS NULL OR
-      ${notice.condition})
+      ${isReadScope(sourceTypes) && sourceTypes.noLegacyNotices ? sql`false` : notice.condition})
     AND (
     ${attentionItems.source_type} NOT IN (${typeList(ruled)})
     ${sql.join(branches, sql` `)}
@@ -330,18 +347,43 @@ export type AttentionTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export async function readAttentionWithSourceTypes<T>(
   where: SQL | undefined,
   read: (tx: AttentionTx, sourceTypes: AttentionReadScope) => Promise<T>,
+  // Only for a page ordered by last_event_at DESC, id DESC. Include its lookahead.
+  pageSize?: number,
 ): Promise<T> {
   if (!where) throw new Error('readAttentionWithSourceTypes needs a filter');
   return db.transaction(async (tx) => {
-    const rows = await tx.selectDistinct({ source_type: attentionItems.source_type }).from(attentionItems).where(where);
-    const types = rows.map((row) => row.source_type);
+    const rows = await tx.selectDistinct({
+      source_type: attentionItems.source_type,
+      legacy: sql<boolean>`${attentionItems.metadata}->>'legacy_notification_id' IS NOT NULL`,
+    }).from(attentionItems).where(where);
+    const types = attentionSourceTypesOf(rows);
     const approvals = types.includes('agent_action')
       ? await readReviewGateScope(tx, sql`FROM ${attentionItems}
         JOIN ${agentActions} approval_action
           ON approval_action.id = ${attentionItems.source_id} AND approval_action.org_id = ${attentionItems.org_id}
         WHERE ${where} AND ${attentionItems.source_type} = 'agent_action'`, 'approval_action')
       : EVERY_REVIEW_GATE_ACTION;
-    return read(tx, Object.freeze({ types, approvals }));
+    if (!types.includes('agent_action') || !approvals.employeeActions) {
+      return read(tx, Object.freeze({ types, approvals }));
+    }
+    // Counts and other unbounded reads keep the gate inside SQL. Never send
+    // the viewer's entire set of approval ids to the app and back. A legacy
+    // notice can independently hide an approval, so keep those checks in the
+    // same filter when any approval here comes from a notice.
+    const scope = rows.some(row => row.legacy) ? { types, approvals } : { types, approvals, noLegacyNotices: true as const };
+    if (!pageSize || rows.some(row => row.source_type === 'agent_action' && row.legacy)) {
+      return read(tx, Object.freeze(scope));
+    }
+    // The first N visible items cannot contain an approval after the first
+    // N visible approvals. Sort before the gate so even a page spanning both
+    // lanes can stop checking access once it has that many.
+    const ordered = tx.select().from(attentionItems).where(and(where, eq(attentionItems.source_type, 'agent_action')))
+      .orderBy(desc(attentionItems.last_event_at), desc(attentionItems.id))
+      .offset(sql`0` as unknown as number).as('attention_items');
+    const items = await tx.select({ id: ordered.id }).from(ordered)
+      .where(approvalItemSql(sql`${ordered.user_id}`, approvals))
+      .orderBy(desc(ordered.last_event_at), desc(ordered.id)).limit(pageSize);
+    return read(tx, Object.freeze({ ...scope, [reviewedItems]: Object.freeze(items.map(item => item.id)) }));
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 }
 
@@ -1382,20 +1424,21 @@ export async function ensureAttentionBackfillForUser(params: { orgId: string; us
     eq(agentActions.approval_status, 'pending'),
     inArray(agentActions.approval_tier, ['quick', 'full']),
   );
-  const candidate = sql`(${actionReviewerCandidateSql(params.userId, params.orgId)}
+  const candidate = (requester?: SQL) => sql`(${actionReviewerCandidateSql(params.userId, params.orgId, requester)}
     AND NOT EXISTS (SELECT 1 FROM ${attentionEvents} raised
       WHERE raised.org_id = ${agentActions.org_id} AND raised.user_id = ${params.userId}
         AND raised.event_type = 'source_event'
         AND raised.source_event_id = 'approval-requested:' || ${agentActions.id}))`;
   const [firstCandidate] = await db.select({ id: agentActions.id }).from(agentActions)
-    .where(and(awaitingApproval, candidate)).limit(1);
+    .where(and(awaitingApproval, candidate())).limit(1);
   const pendingActions = !firstCandidate ? [] : await db
     .select()
     .from(agentActions)
     .where(and(
       awaitingApproval,
       // CASE fixes the order: the review check runs after the candidate test.
-      sql`(CASE WHEN ${candidate} THEN ${currentApprovalRecipientSql(params.userId)} ELSE false END)`,
+      withActionRequesterSql((requester) => sql`(CASE WHEN ${candidate(requester.id)}
+        THEN ${currentRoleReviewableActionSql(params.userId, undefined, requester)} ELSE false END)`),
     ))
     .orderBy(desc(agentActions.created_at))
     .limit(100);
@@ -1574,4 +1617,50 @@ export async function resolveAttentionBySource(params: {
     resolution: params.resolution,
     actorUserId: params.actorUserId,
   })));
+}
+
+/** Bulk sibling of `resolveAttentionBySource` for resolving many sources in one statement. */
+export async function resolveAttentionBySources(params: {
+  orgId: string;
+  sourceType: string;
+  sourceIds: readonly string[];
+  resolution: string;
+  actorUserId?: string;
+  excludeKind?: string;
+}) {
+  if (params.sourceIds.length === 0) return [];
+  const openStates: AttentionState[] = ['open_unseen', 'open_seen', 'acknowledged', 'snoozed'];
+  const now = new Date();
+  const resolved = await db
+    .update(attentionItems)
+    .set({
+      state: 'resolved',
+      seen_at: sql`COALESCE(${attentionItems.seen_at}, ${now})`,
+      snoozed_until: null,
+      resolved_at: now,
+      resolution: params.resolution,
+      body: draftItemBodySql(),
+      version: sql`${attentionItems.version} + 1`,
+      updated_at: now,
+    })
+    .where(and(
+      eq(attentionItems.org_id, params.orgId),
+      eq(attentionItems.source_type, params.sourceType),
+      inArray(attentionItems.source_id, [...params.sourceIds]),
+      ...(params.excludeKind ? [ne(attentionItems.kind, params.excludeKind)] : []),
+      inArray(attentionItems.state, openStates),
+    ))
+    .returning();
+  if (resolved.length === 0) return [];
+  await db.insert(attentionEvents).values(resolved.map((item) => ({
+    org_id: item.org_id,
+    attention_item_id: item.id,
+    user_id: item.user_id,
+    event_type: 'resolved',
+    source_event_id: `transition:${item.id}:${item.version}:resolved:${now.getTime()}`,
+    actor_user_id: params.actorUserId ?? item.user_id,
+    payload: { resolution: params.resolution, snoozed_until: null },
+  })));
+  await Promise.all(resolved.map((item) => emitAttention('attention:updated', item)));
+  return resolved;
 }

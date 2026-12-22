@@ -1,0 +1,156 @@
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Hono } from 'hono';
+import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
+import { oauthWellKnownRoutes } from '../src/routes/oauth-mcp.js';
+import { canonicalizeOAuthMcpResource } from '../src/lib/oauth-mcp.js';
+import { HUMAN_TOOLS, HUMAN_READ_TOOLS, HUMAN_WRITE_TOOLS } from '../src/lib/mcp-tools/human/registry.js';
+import {
+  CORE_HUMAN_TOOL_NAMES,
+  WORK_HUMAN_TOOL_NAMES,
+  filterHumanCatalogByProfile,
+  parseMcpToolProfile,
+} from '../src/lib/mcp-tool-profiles.js';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const apiIndexSource = readFileSync(resolve(here, '..', 'src', 'index.ts'), 'utf8');
+const mcpAccessPageSource = readFileSync(
+  resolve(here, '..', '..', 'web', 'src', 'app', '(app)', 'settings', 'mcp-access', 'page.tsx'),
+  'utf8',
+);
+
+function createApp() {
+  const app = new Hono();
+  app.route('/api/mcp/v1', mcpServerV1Routes);
+  app.route('/.well-known', oauthWellKnownRoutes);
+  return app;
+}
+
+describe('direct Personal MCP interop and discovery', () => {
+  test('GET and DELETE on /api/mcp/v1 return honest 405 Method Not Allowed with Allow: POST', async () => {
+    const app = createApp();
+
+    const getRes = await app.request('/api/mcp/v1', { method: 'GET' });
+    assert.equal(getRes.status, 405);
+    assert.equal(getRes.headers.get('Allow'), 'POST');
+    assert.equal(((await getRes.json()) as any).error.code, 'method_not_allowed');
+
+    // Stateless endpoint must not fabricate a 204 session teardown.
+    const delRes = await app.request('/api/mcp/v1', { method: 'DELETE' });
+    assert.equal(delRes.status, 405);
+    assert.equal(delRes.headers.get('Allow'), 'POST');
+    assert.equal(((await delRes.json()) as any).error.code, 'method_not_allowed');
+  });
+
+  test('every other method on /api/mcp/v1 answers 405 with Allow: POST too, not a sign-in error', async () => {
+    const app = createApp();
+    // What follows in the server: everything else under /api asks for a sign-in.
+    app.use('/api/*', async (c) => c.json({ error: 'Unauthorized' }, 401));
+    for (const method of ['PUT', 'PATCH', 'HEAD', 'REPORT']) {
+      const res = await app.request('/api/mcp/v1', { method, ...(method === 'PUT' || method === 'PATCH' ? { body: '{}', headers: { 'content-type': 'application/json' } } : {}) });
+      assert.equal(res.status, 405, method);
+      assert.equal(res.headers.get('Allow'), 'POST', method);
+      if (method !== 'HEAD') assert.equal(((await res.json()) as any).error.code, 'method_not_allowed', method);
+    }
+    assert.notEqual((await app.request('/api/mcp/v1', { method: 'POST', body: '{}', headers: { 'content-type': 'application/json' } })).status, 405);
+  });
+
+  test('RFC 9728 protected resource metadata serves root and path-specific MCP routes', async () => {
+    const app = createApp();
+
+    const rootRes = await app.request('/.well-known/oauth-protected-resource');
+    assert.equal(rootRes.status, 200);
+    const rootJson = await rootRes.json() as Record<string, any>;
+
+    const v1Res = await app.request('/.well-known/oauth-protected-resource/api/mcp/v1');
+    assert.equal(v1Res.status, 200);
+    const v1Json = await v1Res.json() as Record<string, any>;
+    assert.deepEqual(v1Json, rootJson);
+    assert.ok(String(v1Json.resource).endsWith('/api/mcp/v1'));
+    assert.deepEqual(v1Json.token_endpoint_auth_methods_supported, ['none']);
+
+    const hermesRes = await app.request('/.well-known/oauth-protected-resource/api/mcp/hermes/v1');
+    assert.equal(hermesRes.status, 200);
+    const hermesJson = await hermesRes.json() as Record<string, any>;
+    assert.ok(String(hermesJson.resource).endsWith('/api/mcp/hermes/v1'));
+    assert.deepEqual(hermesJson.authorization_servers, rootJson.authorization_servers);
+  });
+
+  test('focused toolset profiles contain only real tools and never expand authorization', () => {
+    assert.equal(parseMcpToolProfile(undefined), 'full');
+    assert.equal(parseMcpToolProfile('core'), 'core');
+    assert.equal(parseMcpToolProfile('WORK'), 'work');
+    assert.equal(parseMcpToolProfile('unknown'), 'full');
+
+    // Every tool named in core/work presets must exist in HUMAN_TOOLS.
+    for (const name of CORE_HUMAN_TOOL_NAMES) {
+      assert.ok(name in HUMAN_TOOLS, `CORE_HUMAN_TOOL_NAMES contains unknown tool: ${name}`);
+    }
+    for (const name of WORK_HUMAN_TOOL_NAMES) {
+      assert.ok(name in HUMAN_TOOLS, `WORK_HUMAN_TOOL_NAMES contains unknown tool: ${name}`);
+    }
+    assert.ok(CORE_HUMAN_TOOL_NAMES.size <= 35, 'core preset should remain compact');
+    assert.ok(WORK_HUMAN_TOOL_NAMES.size > CORE_HUMAN_TOOL_NAMES.size);
+
+    const allTools = Object.keys(HUMAN_TOOLS).map((name) => ({ name }));
+    const coreFiltered = filterHumanCatalogByProfile(allTools, 'core');
+    const workFiltered = filterHumanCatalogByProfile(allTools, 'work');
+    const fullFiltered = filterHumanCatalogByProfile(allTools, 'full');
+    assert.equal(coreFiltered.length, CORE_HUMAN_TOOL_NAMES.size);
+    assert.equal(workFiltered.length, WORK_HUMAN_TOOL_NAMES.size);
+    assert.equal(fullFiltered.length, allTools.length);
+
+    // Filtering a read-only authorized catalog must never leak write tools.
+    const readOnlyAuthorized = [...HUMAN_READ_TOOLS].map((name) => ({ name }));
+    const readOnlyCore = filterHumanCatalogByProfile(readOnlyAuthorized, 'core');
+    for (const tool of readOnlyCore) {
+      assert.equal(HUMAN_WRITE_TOOLS.has(tool.name), false, `write tool leaked into read-only core: ${tool.name}`);
+    }
+  });
+
+  test('CORS exposeHeaders includes WWW-Authenticate and Mcp-Session-Id', () => {
+    assert.match(apiIndexSource, /WWW-Authenticate/);
+    assert.match(apiIndexSource, /Mcp-Session-Id/);
+  });
+
+  test('Personal AI connections lists the six clients and explains that connections do not answer mentions', () => {
+    for (const required of [
+      "name: 'ChatGPT web'",
+      "name: 'ChatGPT desktop'",
+      "name: 'Claude Desktop'",
+      "name: 'Cursor / Grok Build editor'",
+      "name: 'Grok Build terminal'",
+      "name: 'T3 Code'",
+      'This connection does not answer @mentions in Deft.',
+    ]) {
+      assert.ok(
+        mcpAccessPageSource.includes(required),
+        `mcp-access/page.tsx missing expected onboarding content: ${required}`,
+      );
+    }
+  });
+
+  test('OAuth resource canonicalization accepts canonical and valid ?profile=core|work|full URLs while rejecting unknown params or origins', () => {
+    const canonical = 'https://workspace.example.test/api/mcp/v1';
+
+    assert.equal(canonicalizeOAuthMcpResource(undefined, canonical), canonical);
+    assert.equal(canonicalizeOAuthMcpResource(canonical, canonical), canonical);
+    assert.equal(canonicalizeOAuthMcpResource(`${canonical}?profile=core`, canonical), canonical);
+    assert.equal(canonicalizeOAuthMcpResource(`${canonical}?profile=work`, canonical), canonical);
+    assert.equal(canonicalizeOAuthMcpResource(`${canonical}?profile=full`, canonical), canonical);
+
+    // Reject unknown profiles, extra query params, fragments (including empty trailing #), credentials, paths, and foreign origins
+    assert.equal(canonicalizeOAuthMcpResource(`${canonical}?profile=admin`, canonical), null);
+    assert.equal(canonicalizeOAuthMcpResource(`${canonical}?profile=core&extra=1`, canonical), null);
+    assert.equal(canonicalizeOAuthMcpResource(`${canonical}?foo=bar`, canonical), null);
+    assert.equal(canonicalizeOAuthMcpResource(`${canonical}#frag`, canonical), null);
+    assert.equal(canonicalizeOAuthMcpResource(`${canonical}#`, canonical), null);
+    assert.equal(canonicalizeOAuthMcpResource(`${canonical}?profile=core#`, canonical), null);
+    assert.equal(canonicalizeOAuthMcpResource('https://user:pass@workspace.example.test/api/mcp/v1?profile=core', canonical), null);
+    assert.equal(canonicalizeOAuthMcpResource('https://evil.example.test/api/mcp/v1?profile=core', canonical), null);
+    assert.equal(canonicalizeOAuthMcpResource('https://workspace.example.test/api/mcp/v2?profile=core', canonical), null);
+  });
+});

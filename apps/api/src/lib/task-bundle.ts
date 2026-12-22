@@ -1,11 +1,17 @@
+import type { DeftyAudience } from './defty-audience.js';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { db } from './db.js';
 import { saveAgentMentions, type AgentMentionResult } from './native-mentions.js';
 import { tasks, taskActivity, projects, taskRelationships } from '@deft/db/schema';
+import { isRichText, taskDescriptionHtml } from '@deft/shared/rich-text';
 import { reserveTaskNumberRange } from './task-numbering.js';
-import { resolveAssigneeWithMatches } from './resolve-assignee.js';
-import { currentAgentChannelEventAuthoritySql } from './agent-channel-authority.js';
+import { AssigneeRefusedError, resolveAssigneeWithMatches } from './resolve-assignee.js';
+import { agentMayActOnEventSql } from './agent-channel-authority.js';
 import { isTaskPriority, taskPriorityError, type TaskPriority } from './task-priority.js';
+import {
+  readTaskAssignmentRevisionId,
+  withTaskAssignmentRevision,
+} from './task-assignment-revision.js';
 
 const MAX_SUBTASKS_PER_DRAFT = 20;
 
@@ -38,14 +44,19 @@ export type CreatedTaskSummary = {
   source_message_id: string | null;
   created_at: Date;
   parent_task_id: string | null;
+  assignment_revision_id?: string | null;
 };
 
 export type TaskBundleCreateParams = {
+  audience?: DeftyAudience;
   orgId: string;
   projectId: string;
   projectPrefix: string;
   projectName?: string | null;
   createdBy: string;
+  /** Who asked, when an agent creates it (resolve-assignee.ts). Subtasks are assigned in their name. */
+  assignedBy?: string | null;
+  askedBy?: readonly string[];
   title: string;
   description?: string | null;
   priority?: TaskPriority | string | null;
@@ -88,8 +99,8 @@ export function normalizeTaskDescriptionForStorage(description: unknown): string
   if (typeof description !== 'string') return null;
   const trimmed = description.trim();
   if (!trimmed) return null;
-  if (/<(p|ul|ol|li|h[1-6]|blockquote|pre|div|br)\b/i.test(trimmed)) {
-    return trimmed;
+  if (isRichText(trimmed)) {
+    return taskDescriptionHtml(trimmed);
   }
 
   const blocks: string[] = [];
@@ -99,7 +110,7 @@ export function normalizeTaskDescriptionForStorage(description: unknown): string
 
   const flushParagraph = () => {
     if (paragraphLines.length === 0) return;
-    blocks.push(`<p>${escapeHtml(paragraphLines.join(' ').replace(/\s+/g, ' ').trim())}</p>`);
+    blocks.push(`<p>${paragraphLines.map((line) => escapeHtml(line.replace(/\s+/g, ' '))).join('<br>')}</p>`);
     paragraphLines = [];
   };
   const flushList = () => {
@@ -188,7 +199,11 @@ export async function createTaskBundle(params: TaskBundleCreateParams): Promise<
     .limit(1);
   if (!project) throw new Error('task_create: project not found');
 
-  const subtasks = await normalizeSubtasksForOrg(params.subtasks, params.orgId, params.priority, params.createdBy);
+  // A guest who creates it names only people who share a space with them.
+  const subtasks = await normalizeSubtasksForOrg(params.subtasks, params.orgId, params.priority, {
+    visibleTo: params.createdBy, audience: params.audience,
+    assignedBy: params.assignedBy, askedBy: params.askedBy, approvedIn: params.actionId,
+  });
   const count = 1 + subtasks.length;
   const created = await db.transaction(async (tx) => {
     // One agent action creates at most one bundle. A retry of an action
@@ -217,6 +232,7 @@ export async function createTaskBundle(params: TaskBundleCreateParams): Promise<
       executor: tx as any,
     });
 
+    const parentAssignmentRevisionId = params.assigneeId ? globalThis.crypto.randomUUID() : null;
     const [parent] = await tx
       .insert(tasks)
       .values({
@@ -233,6 +249,9 @@ export async function createTaskBundle(params: TaskBundleCreateParams): Promise<
         start_date: normalizeDate(params.startDate),
         estimation: normalizeOptionalString(params.estimation),
         source_message_id: params.sourceMessageId ?? null,
+        ...(parentAssignmentRevisionId
+          ? { metadata: withTaskAssignmentRevision(null, parentAssignmentRevisionId) }
+          : {}),
       })
       .returning();
 
@@ -241,6 +260,7 @@ export async function createTaskBundle(params: TaskBundleCreateParams): Promise<
     const childRows: Array<typeof tasks.$inferSelect> = [];
     for (let index = 0; index < subtasks.length; index += 1) {
       const subtask = subtasks[index]!;
+      const childAssignmentRevisionId = subtask.assigneeId ? globalThis.crypto.randomUUID() : null;
       const [child] = await tx
         .insert(tasks)
         .values({
@@ -258,6 +278,9 @@ export async function createTaskBundle(params: TaskBundleCreateParams): Promise<
           start_date: subtask.startDate,
           estimation: subtask.estimation,
           source_message_id: params.sourceMessageId ?? null,
+          ...(childAssignmentRevisionId
+            ? { metadata: withTaskAssignmentRevision(null, childAssignmentRevisionId) }
+            : {}),
         })
         .returning();
       if (child) childRows.push(child);
@@ -292,7 +315,7 @@ export async function createTaskBundle(params: TaskBundleCreateParams): Promise<
         sql`exists (select 1 from agent_channel_events source_event
           where source_event.id = ${params.sourceChannelEventId} and source_event.org_id = ${params.orgId}
             and source_event.agent_employee_id = ${params.actingAgentEmployeeId ?? null}
-            and ${currentAgentChannelEventAuthoritySql(sql`source_event.id`)})`,
+            and ${agentMayActOnEventSql(sql`source_event.id`)})`,
       )).returning({ id: tasks.id });
       if (!authorized) throw new Error('task_create: source is no longer accessible');
     }
@@ -403,9 +426,8 @@ export function validateTaskBundleSubtasks(subtasks: unknown): void {
 async function normalizeSubtasksForOrg(
   subtasks: TaskBundleSubtaskInput[] | null | undefined,
   orgId: string,
-  inheritedPriority?: string | null,
-  /** The creator: a guest names only people who share a space with them. */
-  createdBy?: string,
+  inheritedPriority: string | null | undefined,
+  assigning: Parameters<typeof resolveAssigneeWithMatches>[2],
 ): Promise<NormalizedSubtask[]> {
   const normalized = normalizeSubtaskInputs(subtasks);
   const result: NormalizedSubtask[] = [];
@@ -413,8 +435,9 @@ async function normalizeSubtasksForOrg(
     let assigneeId: string | null = null;
     const assigneeLookup = normalizeOptionalString(subtask.assignee_id) ?? normalizeOptionalString(subtask.assignee_name);
     if (assigneeLookup) {
-      const resolved = await resolveAssigneeWithMatches(assigneeLookup, orgId, { visibleTo: createdBy });
+      const resolved = await resolveAssigneeWithMatches(assigneeLookup, orgId, assigning);
       if (!resolved.ok) {
+        if (resolved.refusal) throw AssigneeRefusedError.because(resolved.refusal);
         if (resolved.ambiguous) {
           throw new Error(
             `task_create: ambiguous subtask assignee "${assigneeLookup}". Matches: ${resolved.matches
@@ -478,6 +501,9 @@ function toCreatedTaskSummary(task: typeof tasks.$inferSelect, prefix: string): 
     source_message_id: task.source_message_id,
     created_at: task.created_at,
     parent_task_id: task.parent_task_id,
+    ...(readTaskAssignmentRevisionId(task.metadata)
+      ? { assignment_revision_id: readTaskAssignmentRevisionId(task.metadata) }
+      : {}),
   };
 }
 

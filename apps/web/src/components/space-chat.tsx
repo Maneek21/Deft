@@ -12,6 +12,7 @@ import { supportsChatBroadcasts } from '@/lib/mention-suggestions';
 import React, { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { agentAccessNotice, onAddAgentToRoom, sayAgentsNotInRoom } from '@/lib/agent-access';
 import { tryChatWrite } from '@/lib/chat-write';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { createNoteInChat, deftyOpenProblem, openDeftyDmOutcome } from '@/lib/quick-actions';
@@ -65,7 +66,7 @@ import { Lightbox } from './lightbox';
 import { EmptyState } from './empty-state';
 import { RichComposer, SCHEDULE_WITH_DOCUMENTS } from './rich-composer';
 import { SpaceMembersPanel } from './space-members-panel';
-import { TaskQuickCreate } from './task-quick-create';
+import { TaskFromChat } from './task-from-chat';
 import { PinnedBar } from './pinned-messages';
 import { MenuKeys, moveInToolbar } from './message-tools';
 import { SidePanelPlace, type PanelLies } from './side-panel-place';
@@ -123,7 +124,9 @@ import {
   approvalContinuationMessageBody,
 } from '@/lib/approval-continuation';
 import { stripHtml } from '@/lib/strip-html';
-import { isTrustedSystemMessage, serializeQuotedMessage } from '@/lib/message-presentation';
+import { messageTaskText } from '@/lib/message-task-text';
+import { resolveNativeReference } from '@/lib/native-mentions';
+import { isTrustedSystemMessage, localDeliveryTime, serializeQuotedMessage } from '@/lib/message-presentation';
 import { noteEmployeeIds, oneToOneDmAgent, settledAgentNotes, type NoteRoom, type NoteRoomMember } from '@/lib/settled-agent-note';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { NativeMention } from '@/lib/editor/native-mention-extension';
@@ -587,6 +590,9 @@ export function SpaceChat({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const moreButtonRef = useRef<HTMLButtonElement>(null);
   const [showMembers, setShowMembers] = useState(false);
+  /** The agent the members panel opens to add, after a message it could not see. */
+  const [agentToAdd, setAgentToAdd] = useState<string | null>(null);
+  useEffect(() => onAddAgentToRoom(spaceId, (userId) => { setAgentToAdd(userId); setShowMembers(true); }), [spaceId]);
   const [showKnowledge, setShowKnowledge] = useState(false);
   const [knowledgeLies, setKnowledgeLies] = useState<PanelLies>('beside');
   const [mobileActionMsg, setMobileActionMsg] = useState<Message | null>(null);
@@ -601,8 +607,8 @@ export function SpaceChat({
   const listEnd = useKeepAtEnd(scrollContainerRef, listContentRef, (away) => setShowJumpToLatest(away > 200));
   const previousSpaceIdRef = useRef(spaceId);
   const messageIntentRef = useRef<{ spaceId: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
+  const taskRequest = useRef(0);
   const [createTaskMsg, setCreateTaskMsg] = useState<{ title: string; description: string; messageId: string } | null>(null);
-  const [defaultProjectId, setDefaultProjectId] = useState<string | null>(null);
   const [recapSummary, setRecapSummary] = useState<string | null>(null);
   const [recapLoading, setRecapLoading] = useState(false);
   const [showScheduled, setShowScheduled] = useState(false);
@@ -765,20 +771,16 @@ export function SpaceChat({
 
   const plainMessageText = (content: string) => stripHtml(content);
 
-  const openTaskFromMessage = (msg: Message) => {
-    let title = stripHtml(msg.content.replace(/<@[^>]+>/g, ' '))
-      .replace(/\[\[file:[^\]]+\]\]/g, '')
-      .replace(/\*\*|__|~~|`|#/g, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    const sentenceEnd = title.search(/[.!?](\s|$)/);
-    if (sentenceEnd > 0 && sentenceEnd < 80) {
-      title = title.slice(0, sentenceEnd + 1);
-    } else if (title.length > 80) {
-      title = (title.slice(0, title.lastIndexOf(' ', 80)) || title.slice(0, 80)) + '...';
-    }
-    const description = `<blockquote>${msg.content}</blockquote><p><em>Created from chat in #${spaceName}</em></p>`;
-    setCreateTaskMsg({ title: title || 'New task', description, messageId: msg.id });
+  const openTaskFromMessage = async (msg: Message) => {
+    const request = ++taskRequest.current;
+    const { title, text } = await messageTaskText(msg.content, async (ref) => {
+      const { state, label } = await resolveNativeReference(ref);
+      return state === 'available' ? label : null;
+    });
+    // The person may have gone to another chat while the names were read.
+    if (request !== taskRequest.current || previousSpaceIdRef.current !== spaceId) return;
+    const from = spaceType === 'dm' || spaceType === 'group_dm' ? 'Created from a direct message' : `Created from chat in #${spaceName}`;
+    setCreateTaskMsg({ title, description: text ? `${text}\n\n${from}` : from, messageId: msg.id });
   };
 
   const markUnread = async (messageId: string) => {
@@ -924,6 +926,7 @@ export function SpaceChat({
   useEffect(() => {
     if (previousSpaceIdRef.current === spaceId) return;
     previousSpaceIdRef.current = spaceId;
+    ++taskRequest.current;
 
     setRenamingSpace(false);
     setThreadMessage(null);
@@ -1000,19 +1003,6 @@ export function SpaceChat({
       if (rereadMemberCount.current === read) rereadMemberCount.current = () => {};
     };
   }, [spaceId, beginMemberCountRead, beginMemberListRead]);
-
-  // Fetch default project for task creation
-  useEffect(() => {
-    if (!createTaskMsg || defaultProjectId) return;
-    async function loadProject() {
-      const res = await api.get('/api/projects');
-      if (res.ok) {
-        const data = await res.json();
-        if (data.length > 0) setDefaultProjectId(data[0].id);
-      }
-    }
-    loadProject();
-  }, [createTaskMsg, defaultProjectId]);
 
   const scrollToBottom = useCallback(() => {
     listEnd.toEnd();
@@ -1265,8 +1255,8 @@ export function SpaceChat({
       }
       onNew(msg);
     };
-    const onThreadUpdated = (data: { parent_id: string; reply_count: number; latest_reply_at: string }) => {
-      live({ type: 'thread_updated', parent_id: data.parent_id, reply_count: data.reply_count, latest_reply_at: data.latest_reply_at });
+    const onThreadUpdated = (data: { parent_id: string; reply_count: number; latest_reply_at: string | null; removed_reply_at?: string }) => {
+      live({ type: 'thread_updated', parent_id: data.parent_id, reply_count: data.reply_count, latest_reply_at: data.latest_reply_at, removed_reply_at: data.removed_reply_at });
     };
     const onEdited = (msg: { id: string; content: string; edited_at: string | null; metadata?: unknown }) => {
       live({ type: 'edited', id: msg.id, content: msg.content, edited_at: msg.edited_at, metadata: msg.metadata });
@@ -1469,6 +1459,9 @@ export function SpaceChat({
     }
     const createdMessage = await response.json() as Message;
     intent.acknowledgeSuccess(intentKey);
+    const accessLine = agentAccessNotice(createdMessage);
+    if (accessLine) sayFailed(accessLine);
+    void sayAgentsNotInRoom(createdMessage, requestSpaceId, toast, { text, html, members: orgMembers });
     if (activeSpaceIdRef.current !== requestSpaceId) return;
     const sentFileIds = new Set(pendingFilesToSend.map((file) => file.id));
     setPendingFiles((current) => current.filter((file) => !sentFileIds.has(file.id)));
@@ -1673,7 +1666,7 @@ export function SpaceChat({
             }}
             pinsRef={pinsButtonRef}
             memberCount={memberCount?.spaceId === spaceId ? memberCount.count : null}
-            onMembers={() => setShowMembers(true)}
+            onMembers={() => { setAgentToAdd(null); setShowMembers(true); }}
             notifyLevel={notifyLevel}
             onNotifyLevel={(level) => {
               void levels.save(spaceId, currentSpace, { level }, refreshSpaces)
@@ -1741,6 +1734,8 @@ export function SpaceChat({
         <NoticeSlot listRef={scrollContainerRef} />
         {showMembers && (
           <SpaceMembersPanel
+            key={agentToAdd ?? ''}
+            agentToAdd={agentToAdd}
             spaceId={spaceId}
             spaceName={spaceName}
             spaceType={spaceType}
@@ -1888,7 +1883,7 @@ export function SpaceChat({
                     >
                       {settledNote
                         ? <span className="message-content">{settledNote}</span>
-                        : renderContent(displayContentForMessage(msg), broadcasts, false)}
+                        : renderContent(localDeliveryTime(displayContentForMessage(msg), msgMeta), broadcasts, false)}
                     </span>
                   </div>
                 )}
@@ -2001,26 +1996,7 @@ export function SpaceChat({
                         tabIndex={-1}
                         className="deft-icon-button"
                         title="Create task"
-                        onClick={() => {
-                          // Strip mention/file markers, then use the shared
-                          // parser so quoted ">" characters cannot evade tag handling.
-                          let title = stripHtml(msg.content
-                            .replace(/<@[^>]+>/g, ' ')
-                            .replace(/\[\[file:[^\]]+\]\]/g, ' '))
-                            .replace(/\*\*|__|~~|`|#/g, '') // strip markdown
-                            .replace(/\s+/g, ' ') // collapse whitespace
-                            .trim();
-                          // Take first sentence from the beginning of the message
-                          const sentenceEnd = title.search(/[.!?](\s|$)/);
-                          if (sentenceEnd > 0 && sentenceEnd < 80) {
-                            title = title.slice(0, sentenceEnd + 1);
-                          } else if (title.length > 80) {
-                            title = (title.slice(0, title.lastIndexOf(' ', 80)) || title.slice(0, 80)) + '...';
-                          }
-                          // Build description with source attribution
-                          const description = `<blockquote>${msg.content}</blockquote><p><em>Created from chat in #${spaceName}</em></p>`;
-                          setCreateTaskMsg({ title, description, messageId: msg.id });
-                        }}
+                        onClick={() => void openTaskFromMessage(msg)}
                       >
                         <CheckSquare size={16} strokeWidth={1.5} />
                       </button>
@@ -2239,7 +2215,7 @@ export function SpaceChat({
                                 <AgentActionCard
                                   action={action}
                                   variant="compact"
-                                  onApprove={() => decide(sourceId, action, 'approve', refreshApprovals)}
+                                  onApprove={(mark) => decide(sourceId, action, 'approve', refreshApprovals, mark)}
                                   onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
                                   keepIn={sourceId}
                                   onInUse={(inUse) => reportInUse(action.id, inUse)}
@@ -2409,7 +2385,7 @@ export function SpaceChat({
                                 <AgentActionCard
                                   action={action}
                                   variant="compact"
-                                  onApprove={() => decide(sourceId, action, 'approve', refreshApprovals)}
+                                  onApprove={(mark) => decide(sourceId, action, 'approve', refreshApprovals, mark)}
                                   onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
                                   keepIn={sourceId}
                                   onInUse={(inUse) => reportInUse(action.id, inUse)}
@@ -2534,6 +2510,7 @@ export function SpaceChat({
           onSlashCommand={async (command, args) => {
             switch (command) {
               case 'task':
+                ++taskRequest.current;
                 setCreateTaskMsg({ title: args || 'New task', description: '', messageId: '' });
                 break;
 
@@ -2637,16 +2614,7 @@ export function SpaceChat({
         {showScheduled && <ScheduledPanel onClose={() => setShowScheduled(false)} />}
 
         {/* Create task from message */}
-        {createTaskMsg && defaultProjectId && (
-          <TaskQuickCreate
-            projectId={defaultProjectId}
-            initialTitle={createTaskMsg.title}
-            initialDescription={createTaskMsg.description}
-            sourceMessageId={createTaskMsg.messageId}
-            onClose={() => setCreateTaskMsg(null)}
-            onCreated={() => { setCreateTaskMsg(null); say('Task created'); }}
-          />
-        )}
+        {createTaskMsg && <TaskFromChat key={createTaskMsg.messageId} spaceId={spaceId} {...createTaskMsg} onClose={() => { ++taskRequest.current; setCreateTaskMsg(null); }} />}
 
         {/* Lightbox */}
         {lightboxSrc && (
@@ -2696,7 +2664,7 @@ export function SpaceChat({
               icon={<CheckSquare size={18} strokeWidth={1.7} />}
               label="Create task"
               onClick={() => {
-                openTaskFromMessage(mobileActionMsg);
+                void openTaskFromMessage(mobileActionMsg);
                 setMobileActionMsg(null);
               }}
             />

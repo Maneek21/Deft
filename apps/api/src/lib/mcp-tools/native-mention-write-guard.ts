@@ -20,5 +20,5 @@ export async function employeeMentionWriteError(operation: string, args: Record<
   if (isPostMessagesOnly(employee?.disabled_tools)) return 'Native references are not allowed for this employee.';
   const access = await loadEmployeeProjectAccess(ctx);
   if (!access.resolved) return 'Native references require an active bound employee.';
-  return validateAgentMentionRefs({ orgId: ctx.org_id, userId: access.userId, employeeId: ctx.employee_id }, refs, ctx.token_id ? ctx.scopes ?? [] : undefined);
+  return validateAgentMentionRefs({ orgId: ctx.org_id, userId: access.userId, employeeId: ctx.employee_id, audience: ctx.room?.audience }, refs, ctx.token_id ? ctx.scopes ?? [] : undefined);
 }

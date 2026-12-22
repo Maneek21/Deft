@@ -1,4 +1,7 @@
+import { ownAgentKind } from './agent-bridge-setup';
+
 export type AgentEmployeeHealth = {
+  runtime_kind?: string | null;
   is_active?: boolean;
   unhealthy?: boolean;
   unhealthy_reason?: string | null;
@@ -11,6 +14,8 @@ export type AgentEmployeeHealth = {
   channel_last_seen_at?: string | null;
   channel_status?: string | null;
   required_workspace_skill_installed?: boolean;
+  program_status?: { state: string; title: string; detail: string };
+  program_access?: 'private' | 'team' | 'workspace';
 };
 
 export type AgentEmployeeLifecycle = {
@@ -41,13 +46,56 @@ export function formatAgentAge(value?: string | null, now = Date.now()) {
 }
 
 export function latestAgentContact(emp: AgentEmployeeHealth) {
+  if (ownAgentKind(emp.runtime_kind)) return emp.channel_last_seen_at ?? null;
   const values = [emp.last_mcp_call_at, emp.last_heartbeat_at, emp.channel_last_seen_at];
   const timestamp = latestTime(...values);
   if (!timestamp) return null;
   return values.find((value) => validTime(value) === timestamp) ?? null;
 }
 
+/** The server decides whether this viewer would get an answer. This page only formats that decision. */
+const PROGRAM_LABELS = {
+  removed: ['Removed', 'gray'],
+  paused: ['Paused', 'gray'],
+  stopped: ['Stopped', 'red'],
+  posting_only: ['Post messages only', 'gray'],
+  daily_limit: ['Daily limit reached', 'amber'],
+  over_budget: ['Over budget', 'amber'],
+  signed_out: ['Signed out', 'amber'],
+  not_installed: ['Not installed', 'amber'],
+  offline: ['Offline', 'gray'],
+  setup_required: ['Not started', 'amber'],
+  backlogged: ['Waiting', 'amber'],
+  restricted: ['Private', 'gray'],
+  working: ['Working', 'blue'],
+  ready: ['Online', 'green'],
+} as const satisfies Record<string, readonly [string, AgentEmployeeLifecycle['tone']]>;
+
+export function programDisplay(agent: Pick<AgentEmployeeHealth, 'program_status' | 'program_access'>) {
+  const state = agent.program_status?.state;
+  if (state === 'restricted' && agent.program_access === 'team') return ['Team', 'gray'] as const;
+  return state && Object.hasOwn(PROGRAM_LABELS, state) ? PROGRAM_LABELS[state as keyof typeof PROGRAM_LABELS] : null;
+}
+
+function ownAgentLifecycle(emp: AgentEmployeeHealth): AgentEmployeeLifecycle {
+  const status = emp.program_status;
+  const display = programDisplay(emp);
+  if (!status || !display) return { label: 'Status unavailable', detail: 'Open the Developer page for details.', tone: 'gray' };
+  const [label, tone] = display;
+  const detail = status.state === 'backlogged' ? `${status.title}. ${status.detail}` : status.detail;
+  return { label, detail, tone };
+}
+
+function approvalWaiting(count: number): AgentEmployeeLifecycle {
+  return { label: 'Approval waiting', detail: `${count} action${count === 1 ? ' needs' : 's need'} review`, tone: 'amber' };
+}
+
+function working(workAt: number, now: number): AgentEmployeeLifecycle {
+  return { label: 'Working', detail: `activity ${formatAgentAge(new Date(workAt).toISOString(), now)}`, tone: 'green' };
+}
+
 export function agentEmployeeLifecycle(emp: AgentEmployeeHealth, now = Date.now()): AgentEmployeeLifecycle {
+  if (ownAgentKind(emp.runtime_kind)) return ownAgentLifecycle(emp);
   if (emp.unhealthy || emp.channel_status === 'error' || emp.channel_status === 'degraded') {
     return {
       label: 'Needs attention',
@@ -95,17 +143,8 @@ export function agentEmployeeLifecycle(emp: AgentEmployeeHealth, now = Date.now(
     }
   }
 
-  if ((emp.pending_action_count ?? 0) > 0) {
-    return {
-      label: 'Approval waiting',
-      detail: `${emp.pending_action_count} action${emp.pending_action_count === 1 ? '' : 's'} need review`,
-      tone: 'amber',
-    };
-  }
-
-  if (workAge < 15 * 60_000) {
-    return { label: 'Working', detail: `activity ${formatAgentAge(new Date(workAt).toISOString(), now)}`, tone: 'green' };
-  }
+  if ((emp.pending_action_count ?? 0) > 0) return approvalWaiting(emp.pending_action_count!);
+  if (workAge < 15 * 60_000) return working(workAt, now);
   if (contactAge < 5 * 60_000) {
     return { label: 'Online', detail: 'runtime connected and ready', tone: 'green' };
   }
@@ -116,6 +155,7 @@ export function agentEmployeeLifecycle(emp: AgentEmployeeHealth, now = Date.now(
 }
 
 export function agentConnectionStatus(emp: AgentEmployeeHealth, now = Date.now()) {
+  if (ownAgentKind(emp.runtime_kind)) return ownAgentLifecycle(emp);
   const contact = latestAgentContact(emp);
   if (emp.channel_status === 'disconnected') {
     return {

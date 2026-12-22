@@ -20,6 +20,7 @@ import {
 } from '../attachment-manifests.js';
 import { answerImageAttachmentQuestion } from '../attachment-vision.js';
 import { visibleTaskCondition } from '../task-visibility.js';
+import { roomReadableByAudience, taskVisibleToAudienceSql } from '../defty-audience.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
 import {
   employeeProjectAccessAllows,
@@ -43,7 +44,7 @@ export type AttachmentReadArgs = {
   question?: string;
 };
 
-async function canReadMessage(messageId: string, ctx: ToolContext): Promise<boolean> {
+export async function canReadMessage(messageId: string, ctx: ToolContext): Promise<boolean> {
   const [message] = await db.select({ space_id: messages.space_id })
     .from(messages)
     .where(and(
@@ -52,13 +53,15 @@ async function canReadMessage(messageId: string, ctx: ToolContext): Promise<bool
       eq(messages.is_deleted, false),
     ))
     .limit(1);
-  return Boolean(message && await employeeCanAccessSpace(ctx.employee_id, ctx.org_id, message.space_id));
+  return Boolean(message && await employeeCanAccessSpace(ctx.employee_id, ctx.org_id, message.space_id)
+    && await roomReadableByAudience(ctx.room?.audience, message.space_id));
 }
 
-async function canReadTask(taskId: string, ctx: ToolContext): Promise<boolean> {
-  const access = await loadEmployeeProjectAccess(ctx);
+/** Pass the transaction as `executor` from inside one: a second pooled connection must not be waited for there. */
+export async function canReadTask(taskId: string, ctx: ToolContext, executor: Pick<typeof db, 'select'> = db): Promise<boolean> {
+  const access = await loadEmployeeProjectAccess(ctx, executor);
   if (!access.resolved) return false;
-  const [task] = await db.select({ project_id: tasks.project_id })
+  const [task] = await executor.select({ project_id: tasks.project_id })
     .from(tasks)
     .innerJoin(projects, and(
       eq(projects.id, tasks.project_id),
@@ -70,6 +73,7 @@ async function canReadTask(taskId: string, ctx: ToolContext): Promise<boolean> {
       eq(tasks.is_deleted, false),
       eq(projects.is_deleted, false),
       visibleTaskCondition(access.userId),
+      taskVisibleToAudienceSql(ctx.room?.audience),
     ))
     .limit(1);
   return Boolean(task && employeeProjectAccessAllows(access, task.project_id));

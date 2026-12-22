@@ -40,3 +40,8 @@ test('toPlainText preserves inline word boundaries and canonical mentions', () =
   );
   assert.equal(toPlainText('hel<em>lo</em>'), 'hello');
 });
+
+test('a type in a plain preview keeps its brackets', () => {
+  assert.equal(toPlainText('Return Array<string>'), 'Return Array<string>');
+  assert.equal(toPlainText('<p>Return Array&lt;string&gt;</p>'), 'Return Array<string>');
+});

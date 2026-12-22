@@ -1,10 +1,10 @@
-// Task rows as a guest may see them: a parent task hidden from the guest is
-// not named, not even by id (task-visibility.ts). Owners, admins and members
-// get their rows unchanged.
+// Public task rows omit assignment internals for everyone. A parent task hidden
+// from a guest is also omitted, even its id (task-visibility.ts).
 import { and, eq, inArray } from 'drizzle-orm';
 import { projects, tasks } from '@deft/db/schema';
 import { db } from './db.js';
 import { peopleViewer } from './people-visibility.js';
+import { withoutTaskAssignmentMetadata } from './task-assignment-revision.js';
 import { visibleTaskCondition } from './task-visibility.js';
 
 /**
@@ -18,14 +18,14 @@ export async function withoutHiddenParents<T extends { parent_task_id?: string |
   userId: string,
 ): Promise<T[]> {
   const parentIds = [...new Set(rows.map((row) => row.parent_task_id).filter((id): id is string => typeof id === 'string' && id.length > 0))];
-  if (parentIds.length === 0) return [...rows];
-  if (!(await peopleViewer(orgId, userId)).guest) return [...rows];
+  const projected = rows.map(withoutTaskAssignmentMetadata);
+  if (parentIds.length === 0 || !(await peopleViewer(orgId, userId)).guest) return projected;
   const visible = new Set((await db.select({ id: tasks.id })
     .from(tasks)
     .innerJoin(projects, eq(projects.id, tasks.project_id))
     .where(and(inArray(tasks.id, parentIds), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false), visibleTaskCondition(userId))))
     .map((row) => row.id));
-  return rows.map((row) => (row.parent_task_id && !visible.has(row.parent_task_id) ? { ...row, parent_task_id: null } : row));
+  return projected.map((row) => (row.parent_task_id && !visible.has(row.parent_task_id) ? { ...row, parent_task_id: null } : row));
 }
 
 /** One row (see `withoutHiddenParents`). */

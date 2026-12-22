@@ -39,7 +39,7 @@ import {
   consumeAgentDailyActionBudget,
 } from '../agent-tool-policy.js';
 import { errorResult, textResult, type ToolContext, type ToolResult } from './types.js';
-import { verifiedCitedMessage } from './cited-message.js';
+import { citedMessageError, verifiedCitedMessage } from './cited-message.js';
 import {
   agentModuleActionClaimKey,
   agentModuleExecutionLockKey,
@@ -195,12 +195,12 @@ export async function projectModuleMcpReadResult(
   return output;
 }
 
-export async function executeModuleMcpOperationForActor(operation: ModuleOperationName, actor: ModuleActor, input: unknown): Promise<ToolResult> {
+export async function executeModuleMcpOperationForActor(operation: ModuleOperationName, actor: ModuleActor, input: unknown, room?: ToolContext['room']): Promise<ToolResult> {
   if (!isModuleReadOperation(operation)) return textResult(await executeModuleOperationForActor(operation, actor, input));
   return projectModuleMcpReadResult(
     operation,
     actor,
-    await executeModuleReadOperation(actor, operation, input),
+    await executeModuleReadOperation(actor, operation, input, room?.audience),
   );
 }
 
@@ -944,7 +944,7 @@ async function employeeModuleOperation(
       return errorResult(`${operation} requires idempotency_key for retry-safe MCP writes`);
     }
     const cited = isWrite ? await verifiedCitedMessage(ctx, citation) : { messageId: null };
-    if ('refusal' in cited) return errorResult(`${operation}: ${cited.refusal}`);
+    if ('refusal' in cited) return citedMessageError(cited.refusal, operation);
     const messageOption = cited.messageId ? { messageId: cited.messageId } : {};
     const actor = employeeModuleActor({
       orgId: ctx.org_id,
@@ -978,7 +978,7 @@ async function employeeModuleOperation(
       return textResult(MODULE_OPERATION_RESULT_SCHEMAS.module_record_bulk_create.parse(execution.result));
     }
     if (MODULE_OPERATION_DEFINITIONS[operation].mode === 'read') {
-      return await executeModuleMcpOperationForActor(operation, actor, input);
+      return await executeModuleMcpOperationForActor(operation, actor, input, ctx.room);
     }
     if (!shouldAutoExecute(operation, ctx.trust_level, input)) {
       return await queueModuleMutation(operation, input, ctx, cited.messageId);

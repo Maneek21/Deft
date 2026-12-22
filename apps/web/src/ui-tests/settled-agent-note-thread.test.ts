@@ -91,3 +91,34 @@ test('a group DM thread keeps the note as written', async () => {
   assert.ok(mounted.document.body.textContent.includes(QUEUED));
   assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
 });
+
+/** The line the server keeps up to date (171): it says itself what is true, and leaves nothing behind. */
+const LINE = row('d1', 'agent-line:1', 'u-defty', 'Defty', 'agent', 6, 'Sent to Forge. The answer comes in this thread.', { ...NOTE_META, delivery_state: 'waiting' }, 'root');
+
+test('a line the server keeps changes in place in the thread, and goes with the answer', async () => {
+  const mounted = await openThread([ASK, { ...NOTE, id: 'old' }]);
+  const text = () => mounted.document.body.textContent as string;
+  mounted.window.__deftDeliver('message:new', LINE);
+  await until(mounted, () => text().includes(LINE.content), 'the line');
+  const place = mounted.document.querySelector('[data-thread-reply="agent-line:1"]');
+  assert.ok(place.textContent.includes('Defty'), 'with a name');
+
+  mounted.window.__deftDeliver('message:edited', { ...LINE, content: 'Forge is working on it.', metadata: { ...LINE.metadata, delivery_state: 'working' } });
+  await until(mounted, () => text().includes('Forge is working on it.'), 'the new words');
+  assert.ok(!text().includes(LINE.content));
+  assert.equal(mounted.document.querySelector('[data-thread-reply="agent-line:1"]'), place, 'the same row');
+
+  mounted.window.__deftDeliver('message:new', REPLY);
+  mounted.window.__deftDeliver('message:deleted', { id: 'agent-line:1', space_id: 'd1' });
+  await until(mounted, () => mounted.document.querySelector('[data-thread-reply="agent-line:1"]') === null, 'the line goes');
+  assert.ok(!text().includes('Forge is working on it.'));
+  assert.ok(!/deleted/i.test(text()), 'and leaves no word about a deleted message');
+  assert.match(text(), /3 replies/, 'the count is what is shown: the question, the old note and the answer');
+  assert.equal(mounted.problems.length, 0, mounted.problems.join('\n'));
+});
+
+test('reopened later, the thread shows no trace of a line that has gone', async () => {
+  const mounted = await openThread([ASK, NOTE, { ...LINE, is_deleted: true, content: '', metadata: { kind: 'system_note' } }, REPLY]);
+  assert.equal(mounted.document.querySelector('[data-thread-reply="agent-line:1"]'), null);
+  assert.ok(!/deleted/i.test(mounted.document.body.textContent));
+});

@@ -1,3 +1,5 @@
+import { personalWorkAllowedSql } from '../../lib/agent-personal-work.js';
+import { writableTaskCondition } from '../../lib/deleted-project.js';
 import { logId, logNumber } from '../../lib/log-metadata.js';
 // Handler: workflow-execute — runs a single workflow_rule's actions against
 // a task. Enqueued by task PATCH when a status change matches a stored
@@ -21,6 +23,7 @@ import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared'
 import { emitToUser } from '../../socket.js';
 import { createNotificationIfAllowed } from '../../lib/notification-policy.js';
 import { guestTaskScopeSql, unrestrictedTaskCondition, visibleTaskSql } from '../../lib/task-visibility.js';
+import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../../lib/task-assignment-revision.js';
 
 interface WorkflowExecuteJobData {
   workflow_id: string;
@@ -62,7 +65,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
   if (!rule || !rule.is_active) return;
 
   const [task] = await db.select().from(tasks)
-    .where(and(eq(tasks.id, task_id), eq(tasks.org_id, rule.org_id))).limit(1);
+    .where(and(eq(tasks.id, task_id), eq(tasks.org_id, rule.org_id), writableTaskCondition())).limit(1);
   if (!task) return;
 
   if (!actor_user_id || !(await isActiveMember(rule.org_id, actor_user_id))) {
@@ -123,9 +126,23 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
           // theirs alone to write) never grants that on a
           // restricted task: it assigns one only to someone who may already
           // see it, checked in the same statement (lib/task-visibility.ts).
+          // Decide against the live database row via `assignee_id IS DISTINCT FROM`
+          // so overlapping same-owner edits and composite workflow rules with
+          // multiple `assign_to` actions always reflect the current owner (leaving
+          // pending work intact on no-ops and advancing on real changes).
+          // Workflow rules intentionally remain saved-only (no automatic agent loop).
           const [assigned] = await db.update(tasks)
-            .set({ assignee_id: action.user_id, updated_at: new Date() })
-            .where(and(eq(tasks.id, task.id), or(unrestrictedTaskCondition(), visibleTaskSql(action.user_id))))
+            .set({
+              assignee_id: action.user_id,
+              updated_at: new Date(),
+              metadata: buildConditionalTaskAssignmentRevisionMetadataSql(
+                action.user_id,
+                globalThis.crypto.randomUUID(),
+              ),
+            })
+            .where(and(eq(tasks.id, task.id), eq(tasks.org_id, rule.org_id), writableTaskCondition(),
+              personalWorkAllowedSql({ kind: 'seat', orgId: rule.org_id, actor: rule.created_by, userId: action.user_id }),
+              or(unrestrictedTaskCondition(), visibleTaskSql(action.user_id))))
             .returning({ id: tasks.id });
           if (!assigned) { results.push({ kind: 'assign_to', ok: false, error: 'assignee may not see the task' }); break; }
           results.push({ kind: 'assign_to', ok: true });
@@ -192,7 +209,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                 assignee_id: tasks.assignee_id,
               })
               .from(tasks)
-              .where(and(eq(tasks.id, edge.dependent_id), eq(tasks.org_id, rule.org_id)))
+              .where(and(eq(tasks.id, edge.dependent_id), eq(tasks.org_id, rule.org_id), writableTaskCondition()))
               .limit(1);
             if (!dep || !dep.assignee_id) continue;
             if (dep.status === 'done' || dep.status === 'cancelled') continue;

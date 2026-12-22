@@ -5,7 +5,6 @@ import {
   DndContext,
   DragOverlay,
   closestCorners,
-  pointerWithin,
   PointerSensor,
   useSensor,
   useSensors,
@@ -246,13 +245,37 @@ export function TaskBoard({
     scrollToColumn(id);
   }, [COLUMNS, columnTasks, folded, isMobile, tasks.length, scrollToColumn]);
 
-  // A folded column is a narrow, tall strip: measured by its corners it always loses to the card beside it, so the
-  // pointer being over it is what counts.
-  const collisionDetection = useCallback<CollisionDetection>((args) => {
-    const strips = pointerWithin(args).filter((hit) => folded.has(String(hit.id)));
-    if (strips.length > 0) return strips;
-    return closestCorners({ ...args, droppableContainers: args.droppableContainers.filter((c) => !folded.has(String(c.id))) });
-  }, [folded]);
+  // A card goes to the column under the pointer, or the nearest one between two of them, and there beside the nearest
+  // card. Measured by corners alone, an empty column and a folded strip lose to a card in the column beside them; that
+  // rule is only for a drag without a pointer.
+  const collisionDetection: CollisionDetection = (args) => {
+    const unfolded = args.droppableContainers.filter((c) => !folded.has(String(c.id)));
+    const board = scrollRef.current?.getBoundingClientRect();
+    if (!args.pointerCoordinates || !board) return closestCorners({ ...args, droppableContainers: unfolded });
+    const { x, y } = args.pointerCoordinates;
+    const scroller = scrollRef.current;
+    // Hit-test the uncovered board, including gaps between columns. The drag preview
+    // is transparent to pointer events so an open task above the board wins.
+    if (!scroller?.contains(document.elementFromPoint(x, y))) return [];
+    let under: string | undefined;
+    let nearest = Infinity;
+    for (const { id } of COLUMNS) {
+      const box = args.droppableRects.get(id);
+      if (!box) continue;
+      const left = Math.max(box.left, board.left), right = Math.min(box.right, board.right);
+      if (right <= left) continue;
+      const distance = Math.max(left - x, x - right, 0);
+      if (distance >= nearest) continue;
+      const inside = Math.min(right - 0.5, Math.max(left + 0.5, x));
+      if (!scroller.contains(document.elementFromPoint(inside, y))) continue;
+      nearest = distance;
+      under = id;
+    }
+    if (!under) return [];
+    const items = columnTasks[under]!;
+    const cards = folded.has(under) ? [] : unfolded.filter((c) => items.some((task) => task.id === c.id));
+    return cards.length ? closestCorners({ ...args, droppableContainers: cards }) : [{ id: under }];
+  };
 
   const activeTask = activeId ? tasks.find((t) => t?.id === activeId) : null;
 
@@ -360,7 +383,7 @@ export function TaskBoard({
         </div>
       </div>
 
-      <DragOverlay>
+      <DragOverlay style={{ pointerEvents: 'none' }}>
         {activeTask ? (
           <TaskCard
             task={activeTask}

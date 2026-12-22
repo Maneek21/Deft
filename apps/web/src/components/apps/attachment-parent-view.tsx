@@ -92,7 +92,7 @@ function OwnerView({bindingId,projectionId,compact}:{bindingId:string;projection
           <div className="flex flex-wrap gap-3">{APP_PRIVATE_SHARING_ENABLED&&<Link className={button} href={`/app-resources/share/${encodeURIComponent(visibleParent.ref.provider.provider_instance_id)}/${encodeURIComponent(visibleParent.ref.resource_type)}/${encodeURIComponent(visibleParent.ref.resource_id)}`}>Review sharing with a person</Link>}
           {APP_PRIVATE_MCP_ENABLED&&<Link className={button} href={`/app-resources/mcp/${encodeURIComponent(visibleParent.ref.provider.provider_instance_id)}/${encodeURIComponent(visibleParent.ref.resource_type)}/${encodeURIComponent(visibleParent.ref.resource_id)}`}>Review assistant access</Link>}</div>
         </section>}
-        {task&&project&&<TaskQuickCreate projectId={project} initialDescription={`<p><a href="${sourcePath}">Saved App source</a></p>`} onClose={()=>setTask(false)} onCreated={()=>{setTask(false);router.push(`/tasks?project=${encodeURIComponent(project)}`);}}/>}
+        {task&&project&&sourcePath&&<TaskQuickCreate projectId={project} sourceLink={{href:sourcePath,label:'Saved App source'}} onClose={()=>setTask(false)} onCreated={(result)=>{setTask(false);if(result?.agentDispatchNotice?.message){setNotice(result.agentDispatchNotice.message);return;}router.push(`/tasks?project=${encodeURIComponent(project)}`);}}/>}
       </>}
     </div></div>;
 }

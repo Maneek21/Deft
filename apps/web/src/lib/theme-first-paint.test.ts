@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { HIGHLIGHTS } from '@deft/shared';
+import { customTones, keptForm } from './custom-highlight';
 import {
   applyThemeClass, currentMode, currentTheme, DEFAULT_MODE, HIGHLIGHT_STORAGE_KEY, isPublicPath, PUBLIC_PATHS,
   resolveTheme, storedHighlight, storedMode, THEME_FIRST_PAINT_SCRIPT, THEME_FIRST_PAINT_SCRIPT_CSP_SOURCE,
@@ -17,7 +18,10 @@ const source = (relative: string) => readFileSync(fileURLToPath(new URL(relative
 function root(classes: string[] = []) {
   const set = new Set(classes);
   const attributes = new Map<string, string>();
+  const variables = new Map<string, string>();
   return {
+    variables: () => Object.fromEntries(variables),
+    style: { setProperty: (name: string, value: string) => { variables.set(name, String(value)); } },
     classes: () => [...set].sort(),
     attributes: () => Object.fromEntries(attributes),
     getAttribute: (name: string) => attributes.get(name) ?? null,
@@ -48,7 +52,8 @@ function runScript(globals: Record<string, unknown>, classes: string[] = []) {
   // Property descriptors, not a spread: a spread would read a getter once here and drop one that is not enumerable.
   const sandbox = Object.defineProperties({ document: { documentElement: html } }, Object.getOwnPropertyDescriptors(globals));
   vm.runInNewContext(THEME_FIRST_PAINT_SCRIPT, sandbox);
-  return { classes: html.classes(), attributes: html.attributes() };
+  const variables = html.variables();
+  return { classes: html.classes(), attributes: html.attributes(), ...(Object.keys(variables).length > 0 && { variables }) };
 }
 
 function paint({ mode, accent, signedIn = false, path = '/chat', dark = false }: Case) {
@@ -76,6 +81,14 @@ test('every highlight a person can pick is painted for a signed-in person', () =
   }
 });
 
+test('a colour of one\'s own is painted with all its values, in light, dark and match system', () => {
+  const variables = customTones('#DC4D21');
+  for (const [mode, dark, theme] of [['light', true, 'light'], ['dark', false, 'dark'], ['system', true, 'dark'], ['system', false, 'light']] as const) {
+    assert.deepEqual(paint({ mode, dark, accent: keptForm('#DC4D21'), signedIn: true }),
+      { classes: [theme], attributes: { 'data-mode': mode, 'data-accent': '#DC4D21' }, variables }, `${mode} ${dark}`);
+  }
+});
+
 test('public pages and signed-out browsers are always violet', () => {
   for (const path of PUBLIC_PATHS) {
     assert.deepEqual(paint({ mode: 'light', accent: 'moss', signedIn: true, path }),
@@ -84,6 +97,9 @@ test('public pages and signed-out browsers are always violet', () => {
   assert.deepEqual(paint({ mode: 'light', accent: 'moss', signedIn: true, path: '/invite/abc123' }).attributes, { 'data-mode': 'light' });
   assert.deepEqual(paint({ mode: 'light', accent: 'moss', signedIn: false }),
     { classes: ['light'], attributes: { 'data-mode': 'light' } });
+  for (const own of [{ signedIn: true, path: '/login' }, { signedIn: true, path: '/invite/abc123' }, { signedIn: false }]) {
+    assert.deepEqual(paint({ mode: 'light', accent: keptForm('#DC4D21'), ...own }), { classes: ['light'], attributes: { 'data-mode': 'light' } });
+  }
 });
 
 test('a public page is matched on the whole first part of the address', () => {
@@ -139,7 +155,13 @@ test('storage that cannot be read gives the default mode and no highlight', () =
 });
 
 test('a value that is not a highlight or a mode never reaches <html>', () => {
-  for (const accent of ['clay', '"><script>', '__proto__', '', 'Moss', 'moss blue', 'constructor']) {
+  const kept = keptForm('#DC4D21');
+  for (const accent of ['clay', '"><script>', '__proto__', '', 'Moss', 'moss blue', 'constructor', 'moss\n',
+    // A colour of one's own only in the exact form it is kept in: the HEX and its ten values.
+    '#DC4D21', '#dc4d21', '#FFF', '#GGGGGG', 'red', kept.toLowerCase(), ` ${kept}`, `${kept} `, `${kept}\n`, `${kept} #000000`, `${kept};`,
+    kept.slice(0, -8), kept.replaceAll(' ', '  '), kept.replaceAll(' ', '\n'), `moss ${kept}`, kept.replace(/#\w+$/, 'url(//x.y/z)'),
+    kept.replace(/#\w+$/, 'var(--a)'), kept.replace(/ #\w+/, ' #000000;background:url(//x.y/z)'), kept.replace(/^#\w+/, 'expression(1)'),
+    `${kept}"><img src=x onerror=alert(1)>`, kept.repeat(500)]) {
     assert.deepEqual(paint({ mode: 'light', accent, signedIn: true }),
       { classes: ['light'], attributes: { 'data-mode': 'light' } }, JSON.stringify(accent));
   }
@@ -192,7 +214,8 @@ test('stored choices are read only when they are known, and never throw', () => 
   for (const mode of ['light', 'dark', 'system']) assert.equal(storedMode(storageWith({ [THEME_STORAGE_KEY]: mode })), mode);
   for (const value of ['', 'auto', 'LIGHT']) assert.equal(storedMode(storageWith({ [THEME_STORAGE_KEY]: value })), null);
   for (const accent of HIGHLIGHTS) assert.equal(storedHighlight(storageWith({ [HIGHLIGHT_STORAGE_KEY]: accent })), accent);
-  for (const value of ['', 'clay', 'toString']) assert.equal(storedHighlight(storageWith({ [HIGHLIGHT_STORAGE_KEY]: value })), null);
+  assert.equal(storedHighlight(storageWith({ [HIGHLIGHT_STORAGE_KEY]: keptForm('#DC4D21') })), '#DC4D21');
+  for (const value of ['', 'clay', 'toString', '#DC4D21', `${keptForm('#DC4D21')} `, keptForm('#DC4D21').toLowerCase()]) assert.equal(storedHighlight(storageWith({ [HIGHLIGHT_STORAGE_KEY]: value })), null);
   for (const read of [storedMode, storedHighlight]) {
     assert.equal(read(storageWith({})), null);
     assert.equal(read(storageThatThrows), null);
@@ -231,4 +254,10 @@ test('the script and the provider agree on the keys, the names and what counts a
       assert.equal(byScript.attributes['data-mode'], currentMode(root(), entries), `${stored}`);
     }
   }
+});
+
+test('the check of the production build looks at every highlight, and at one colour of a person\'s own as it is kept', () => {
+  const check = source('../../../../scripts/theme-first-paint-check.mjs');
+  assert.ok(check.includes(`const HIGHLIGHTS = [${HIGHLIGHTS.map((name) => `'${name}'`).join(', ')}];`));
+  assert.ok(check.includes(`const OWN = '${keptForm('#DC4D21')}';`));
 });

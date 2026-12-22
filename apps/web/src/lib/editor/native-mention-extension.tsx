@@ -20,9 +20,11 @@ function View({ node }: NodeViewProps) {
 /**
  * `broadcasts: false` (a direct message or group DM, M2): the chat list offers no @here or @all.
  * `onPersonTagged`: told each person the list inserts, for the note on who won't be told (M2).
+ * `spaceId`: the room being written in, so that the list marks an agent that is not in it.
  */
 export const NativeMention = Node.create<{
   onMenuStateChange?: (open: boolean) => void; surface?: EditorSurface; broadcasts?: boolean; onPersonTagged?: (id: string) => void;
+  spaceId?: () => string | null | undefined;
 }>({
   name: 'nativeMention', group: 'inline', inline: true, atom: true, selectable: false,
   addOptions: () => ({}),
@@ -55,17 +57,20 @@ export const NativeMention = Node.create<{
       allow: ({ state }) => nativeMentionsAvailable() && this.editor.isEditable
         && !this.editor.isActive('code') && !this.editor.isActive('codeBlock')
         && !this.editor.isActive('blockquote') && state.selection.empty,
-      items: async ({ query }) => {
+      items: async ({ query, signal }) => {
         searchError = undefined;
         try {
-          const items = await searchNativeReferences(query);
+          const items = await searchNativeReferences(query, this.options.spaceId?.());
           if (this.options.surface === 'chat') {
             for (const broadcast of broadcastMentionOptions(query, { directMessage: this.options.broadcasts === false })) {
               items.push({ ref: nativeMentionRef('person', broadcast), state: 'available', label: '@' + broadcast, group: 'Channel', broadcast });
             }
           }
           return items;
-        } catch (error) { searchError = error instanceof Error ? error.message : 'Could not load references'; return []; }
+        } catch (error) {
+          if (!signal.aborted) searchError = error instanceof Error ? error.message : 'Could not load references';
+          return [];
+        }
       },
       command: ({ editor, range, props }) => {
         if (props.broadcast) { editor.chain().focus().insertContentAt(range, '@' + props.broadcast + ' ').run(); return; }
@@ -79,16 +84,14 @@ export const NativeMention = Node.create<{
         let popup: Instance[] = [];
         let sizeObserver: ResizeObserver | null = null;
         let rowObserver: MutationObserver | null = null;
-        const update = (props: SuggestionProps<NativeProjection, NativeProjection>, loading: boolean) => {
-          renderer?.updateProps({ items: props.items, command: props.command, loading, error: loading ? undefined : searchError });
-          if (props.clientRect) popup[0]?.setProps({ getReferenceClientRect: props.clientRect as () => DOMRect });
-        };
+        const popupProps = ({ items, command, query, loading }: SuggestionProps<NativeProjection, NativeProjection>): NativeMentionPopupProps => ({
+          items, command, loading, error: loading ? undefined : searchError,
+          query: this.options.surface === 'chat' ? query : undefined, onTakesKeys: onMenuStateChange,
+        });
         return {
           onBeforeStart: () => onMenuStateChange?.(true),
           onStart: props => {
-            onMenuStateChange?.(true);
-            renderer = new ReactRenderer(NativeMentionPopup, { editor: props.editor,
-              props: { items: props.items, command: props.command, loading: false, error: searchError } });
+            renderer = new ReactRenderer(NativeMentionPopup, { editor: props.editor, props: popupProps(props) });
             if (props.clientRect) popup = tippy('body', { getReferenceClientRect: props.clientRect as () => DOMRect,
               appendTo: () => document.body, content: renderer.element, interactive: true,
               showOnCreate: true, trigger: 'manual', placement: 'top-start', animation: false, arrow: false,
@@ -104,10 +107,12 @@ export const NativeMention = Node.create<{
             rowObserver.observe(element, { childList: true, subtree: true, characterData: true });
             endOnWholeRow(element);
           },
-          onBeforeUpdate: props => update(props, true),
-          onUpdate: props => update(props, false),
+          onUpdate: props => {
+            renderer?.updateProps(popupProps(props));
+            if (props.clientRect) popup[0]?.setProps({ getReferenceClientRect: props.clientRect as () => DOMRect });
+          },
           onKeyDown: ({ event }) => {
-            if (event.key === 'Escape') { exitSuggestion(this.editor.view, pluginKey); return true; }
+            if (event.key === 'Escape') { event.stopPropagation(); exitSuggestion(this.editor.view, pluginKey); return true; }
             return renderer?.ref?.onKeyDown(event) ?? event.key === 'Enter';
           },
           onExit: () => { onMenuStateChange?.(false); sizeObserver?.disconnect(); rowObserver?.disconnect(); popup[0]?.destroy(); renderer?.destroy(); },

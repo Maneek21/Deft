@@ -294,6 +294,8 @@ export function RichComposer({
 
   // The @ list tells the note who it inserted; set once the editor exists (below).
   const personTaggedRef = useRef<(id: string) => void>(() => {});
+  const mentionSpaceRef = useRef(spaceId);
+  mentionSpaceRef.current = spaceId;
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [
@@ -305,6 +307,7 @@ export function RichComposer({
         onMenuStateChange: (open) => { slashMenuOpenRef.current = open; },
         nativeMentionBroadcasts: broadcasts,
         onPersonTagged: (id) => personTaggedRef.current(id),
+        mentionSpaceId: () => mentionSpaceRef.current,
       }),
       Link.configure({
         openOnClick: false,
@@ -334,7 +337,8 @@ export function RichComposer({
           event.stopPropagation();
           return false;
         }
-        if (event.key === 'Escape' && autocompleteTakesKeysRef.current()) {
+        // A mention popup can contain only setup help, with no selectable rows.
+        if (event.key === 'Escape' && (showMentionsRef.current || autocompleteTakesKeysRef.current())) {
           event.stopPropagation();
           setMentionsOpen(false);
           setTaskAutocompleteOpen(false);

@@ -24,6 +24,7 @@ import { mappedTargetIds } from '../legacy-notes.js';
 import { publicSpaceVisibleSql } from '../space-visibility.js';
 import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonIds, type PeopleViewer } from '../people-visibility.js';
 import { projectHiddenFromGuestSql, visibleProjectSql } from '../project-visibility.js';
+import { peopleVisibleToAudience, teamVisibleToAudienceSql, type DeftyAudience } from '../defty-audience.js';
 import { errorResult, textResult, type ToolContext, type ToolResult } from './types.js';
 import {
   loadEmployeeProjectAccess,
@@ -38,6 +39,8 @@ export type TeamAccessContext = {
   can_read_messages?: boolean;
   can_read_wiki?: boolean;
   employee_project_access?: EmployeeProjectAccess;
+  /** Only teams every one of these readers can see (an employee's ctx.room). */
+  audience?: DeftyAudience;
 };
 
 type TeamToolArgs = {
@@ -110,6 +113,7 @@ export async function teamAccessForEmployee(
     user_id: access.userId,
     role: 'member',
     employee_project_access: access,
+    audience: ctx.room?.audience,
   };
 }
 
@@ -173,7 +177,7 @@ export async function listTeamSummaries(
 ): Promise<TeamListRow[]> {
   const limit = clampLimit(args.limit, 50, 100);
   const userId = access.user_id ?? '__no_user__';
-  const conditions = [eq(teams.org_id, access.org_id)];
+  const conditions = [eq(teams.org_id, access.org_id), teamVisibleToAudienceSql(access.audience)];
   if (!args.include_archived) conditions.push(eq(teams.is_archived, false));
   const query = args.query?.trim();
   if (query) {
@@ -233,13 +237,15 @@ export async function listTeamSummaries(
   const visible = rows.filter((row) => canSeeTeam(access, row)).slice(0, limit);
   const counts = await resourceCounts(access, visible.map((row) => row.id));
   const people = await visiblePeopleFor(access);
+  const shownLeads = await peopleVisibleToAudience(access.audience, visible.flatMap((row) => (row.lead_user_id ? [row.lead_user_id] : [])));
+  const leadShown = (id: string | null) => canSeePerson(people, id) && canSeePerson(shownLeads, id);
   return visible.map((row) => {
     const resourcesByType = counts.get(row.id) ?? {};
     return {
       ...row,
       // A guest is not told the name or id of a lead they share no space with.
-      lead_user_id: canSeePerson(people, row.lead_user_id) ? row.lead_user_id : null,
-      lead_name: canSeePerson(people, row.lead_user_id) ? row.lead_name : null,
+      lead_user_id: leadShown(row.lead_user_id) ? row.lead_user_id : null,
+      lead_name: leadShown(row.lead_user_id) ? row.lead_name : null,
       resource_count: Object.values(resourcesByType).reduce((sum, value) => sum + value, 0),
       resources_by_type: resourcesByType,
     };

@@ -7,6 +7,10 @@ export type NativeProjection = {
   ref: NativeMentionRef; state: 'available' | 'unavailable'; label?: string; href?: string;
   group?: 'People' | 'Agents' | 'Tasks' | 'Wikis' | 'Documents' | 'Channel'; avatar_url?: string | null; description?: string | null;
   broadcast?: 'here' | 'all';
+  /** An agent this person may not use: whom to ask. It is shown, and cannot be picked. */
+  ask_for_access?: string;
+  /** An agent that is not in the room the reference is written in: it can be picked, and will not see it. */
+  not_in_room?: boolean;
 };
 export function nativeMentionSessionKey() {
   if (typeof window === 'undefined') return '';
@@ -48,9 +52,9 @@ export function useNativeMentionsCapability() {
   }, []);
   return enabled;
 }
-export async function searchNativeReferences(query: string): Promise<NativeProjection[]> {
+export async function searchNativeReferences(query: string, spaceId?: string | null): Promise<NativeProjection[]> {
   const key = nativeMentionSessionKey();
-  const r = await api.get('/api/native-mentions/search?q=' + encodeURIComponent(query));
+  const r = await api.get('/api/native-mentions/search?q=' + encodeURIComponent(query) + (spaceId ? '&space_id=' + encodeURIComponent(spaceId) : ''));
   if (!r.ok) throw new Error('Could not load references. Try typing again.');
   const result = await r.json();
   return nativeMentionSessionKey() === key ? result.items : [];

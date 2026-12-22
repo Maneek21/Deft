@@ -20,6 +20,7 @@ import type { ToolContext, ToolResult } from './types.js';
 import { textResult, errorResult } from './types.js';
 import { executeToolCall } from '../agent-context.js';
 import { and, eq, ilike, inArray } from 'drizzle-orm';
+import { projectVisibleToAudienceSql } from '../defty-audience.js';
 import { projects, tasks } from '@deft/db/schema';
 import { db } from '../db.js';
 import {
@@ -81,6 +82,7 @@ async function resolveProgressProject(
   const conditions = [
     eq(projects.org_id, ctx.org_id),
     eq(projects.is_deleted, false),
+    projectVisibleToAudienceSql(ctx.room?.audience),
   ];
   if (args.project_id) conditions.push(eq(projects.id, args.project_id));
   else if (args.project_identifier) conditions.push(eq(projects.prefix, args.project_identifier));
@@ -116,6 +118,8 @@ export async function taskDetail(args: {
     access.userId,
     undefined,
     ctx.employee_id,
+    undefined,
+    ctx.room?.audience,
   );
   return serialize(result);
 }
@@ -142,6 +146,8 @@ export async function messagesSearch(args: {
     access.userId,
     undefined,
     ctx.employee_id,
+    undefined,
+    ctx.room?.audience,
   );
   return serialize(result);
 }
@@ -163,6 +169,8 @@ export async function projectProgress(args: {
     access.userId,
     undefined,
     ctx.employee_id,
+    undefined,
+    ctx.room?.audience,
   );
   return serialize(result);
 }
@@ -183,6 +191,8 @@ export async function teamWorkload(args: {
     access.userId,
     undefined,
     ctx.employee_id,
+    undefined,
+    ctx.room?.audience,
   );
   return serialize(result);
 }

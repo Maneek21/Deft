@@ -22,8 +22,17 @@ import {
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { invalidatePlatformContextCacheFor } from './context.js';
-import { deftyConversationAudience, type DeftyAudience } from '../defty-audience.js';
-import { retrieveContext, retrievedWikiAudienceCondition, roomPageEveryReaderOpensCondition } from '../retrieve-context.js';
+import { roomReadableByAudienceSql, taskVisibleToAudienceSql, type DeftyAudience } from '../defty-audience.js';
+import { audienceForRead, resolveChannelEventSpaceId } from './cited-message.js';
+import { conversationRetry } from './room-reads.js';
+import {
+  agentNoteVisibleSql,
+  orgPageEveryReaderSeesCondition,
+  retrieveContext,
+  retrievedWikiAudienceCondition,
+  roomPageEveryReaderOpensCondition,
+  roomPageEveryReaderSeesCondition,
+} from '../retrieve-context.js';
 import { wikiPageRelevantToSpaceCondition } from '../wiki-visibility.js';
 import {
   employeeMcpWikiVisibilityCondition,
@@ -70,7 +79,8 @@ function contextResultMatchesMemoryScope(
 function wikiRetrievalScopeCondition(orgId: string, spaceId: string | undefined, includeOrg: boolean) {
   if (!spaceId) return undefined;
   const spaceRelevant = wikiPageRelevantToSpaceCondition(spaceId, orgId);
-  return includeOrg ? or(eq(wikiPages.scope, 'org'), spaceRelevant) : spaceRelevant;
+  // The employee and origin checks still apply to its own notes.
+  return includeOrg ? or(eq(wikiPages.scope, 'org'), eq(wikiPages.scope, 'user'), spaceRelevant) : spaceRelevant;
 }
 
 /**
@@ -123,6 +133,38 @@ async function canEmployeeSeeSpace(
   return !!member;
 }
 
+/**
+ * The room a memory read answers for: the delivery's (verified on the server),
+ * else the one the call names. Refuses a blank room id, a named room other
+ * than the delivery's, and a room the employee cannot see. Undefined room for
+ * a standalone call that names none.
+ */
+async function resolveMemoryReadRoom(
+  tool: 'memory_recall' | 'memory_list',
+  rawSpaceId: unknown,
+  ctx: ToolContext,
+): Promise<{ spaceId: string | undefined } | { error: ToolResult }> {
+  if (rawSpaceId != null && (typeof rawSpaceId !== 'string' || !rawSpaceId.trim())) {
+    return { error: errorResult(`${tool}: space_id must be a non-empty space id`) };
+  }
+  const requestedSpaceId = typeof rawSpaceId === 'string' ? rawSpaceId.trim() || undefined : undefined;
+  if (ctx.room && requestedSpaceId && requestedSpaceId !== ctx.room.request?.space_id) {
+    return { error: errorResult('This is not the request you are answering.') };
+  }
+  if (requestedSpaceId && !(await canEmployeeSeeSpace(requestedSpaceId, ctx.org_id, ctx.employee_id))) {
+    return { error: errorResult(`${tool}: employee cannot access space ${requestedSpaceId}`) };
+  }
+  const channelEventSpaceId = ctx.room ? ctx.room.request?.space_id : await resolveChannelEventSpaceId(ctx);
+  if (channelEventSpaceId && requestedSpaceId && requestedSpaceId !== channelEventSpaceId) {
+    return { error: errorResult(`${tool}: the requested space is not the room of the delivery being handled`) };
+  }
+  const spaceId = channelEventSpaceId ?? requestedSpaceId ?? undefined;
+  if (spaceId && !requestedSpaceId && !(await canEmployeeSeeSpace(spaceId, ctx.org_id, ctx.employee_id))) {
+    return { error: errorResult(`${tool}: employee cannot access space ${spaceId}`) };
+  }
+  return { spaceId };
+}
+
 // ─── memory_recall ────────────────────────────────────────────────────────
 
 export type MemoryRecallArgs = {
@@ -144,7 +186,6 @@ export async function memoryRecall(
   }
   const limit = Math.min(Math.max(1, args.limit ?? 5), 25);
   const scope = args.scope ?? 'all';
-  const spaceId = args.space_id?.trim() || undefined;
   const includeOrg = args.include_org !== false;
 
   try {
@@ -156,15 +197,22 @@ export async function memoryRecall(
     if (!employee?.user_id) {
       return errorResult('memory_recall: employee shadow user not found');
     }
-    if (spaceId && !(await canEmployeeSeeSpace(spaceId, ctx.org_id, ctx.employee_id))) {
-      return errorResult(`memory_recall: employee cannot access space ${spaceId}`);
-    }
-    const retrievalScope = wikiRetrievalScopeCondition(ctx.org_id, spaceId, includeOrg);
-    const readers = spaceId && scope === 'all'
-      ? await deftyConversationAudience(ctx.org_id, spaceId, employee.user_id)
-      : undefined;
-    const roomPages = spaceId && readers
-      ? recalledRoomPagesCondition({ orgId: ctx.org_id, employeeId: ctx.employee_id, employeeUserId: employee.user_id, spaceId, includeOrg, readers })
+    // The room the answer goes to: the delivery's being handled, else the
+    // one named (naming another room than the delivery's is refused).
+    const room = await resolveMemoryReadRoom('memory_recall', args.space_id, ctx);
+    if ('error' in room) return room.error;
+    const effectiveSpaceId = room.spaceId;
+    // Everyone who can read that room. A company page comes back only when
+    // every one of them can see it (with a guest in the room, only company
+    // pages from the guest's own rooms), and a room page, the employee's own
+    // included, only when every one of them can open it, whatever the scope.
+    const audience = await audienceForRead(ctx, effectiveSpaceId, employee.user_id);
+    const companyPageHold = orgPageEveryReaderSeesCondition(audience);
+    const roomPageHold = roomPageEveryReaderSeesCondition(audience);
+    const retrievalScope = and(wikiRetrievalScopeCondition(ctx.org_id, effectiveSpaceId, includeOrg), companyPageHold);
+    const readers = scope === 'all' ? audience : undefined;
+    const roomPages = effectiveSpaceId && readers
+      ? recalledRoomPagesCondition({ orgId: ctx.org_id, employeeId: ctx.employee_id, employeeUserId: employee.user_id, spaceId: effectiveSpaceId, includeOrg, readers })
       : undefined;
     const terms = query
       .toLowerCase()
@@ -181,18 +229,19 @@ export async function memoryRecall(
             content: wikiPages.content,
             type: wikiPages.type,
             agent_employee_id: wikiPages.agent_employee_id,
-            space_id: guardedSpaceIdSql(employee.user_id, wikiPages.space_id, ctx.org_id),
-            origin_space_id: guardedSpaceIdSql(employee.user_id, wikiPages.origin_space_id, ctx.org_id),
+            space_id: guardedSpaceIdSql(employee.user_id, wikiPages.space_id, ctx.org_id, audience),
+            origin_space_id: guardedSpaceIdSql(employee.user_id, wikiPages.origin_space_id, ctx.org_id, audience),
             origin_message_id: guardedOriginMessageIdSql(
               employee.user_id,
               wikiPages.origin_message_id,
               wikiPages.origin_space_id,
               wikiPages.space_id,
               ctx.org_id,
+              audience,
             ),
             created_via: wikiPages.created_via,
             version: wikiPages.version,
-            matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, spaceId),
+            matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, effectiveSpaceId),
             updated_at: wikiPages.updated_at,
           })
           .from(wikiPages)
@@ -200,6 +249,8 @@ export async function memoryRecall(
             eq(wikiPages.org_id, ctx.org_id),
             eq(wikiPages.is_deleted, false),
             employeeMcpWikiVisibilityCondition(ctx.employee_id, employee.user_id, ctx.org_id),
+            companyPageHold,
+            roomPageHold,
             or(and(wikiScopeCondition(scope, ctx.employee_id), retrievalScope), roomPages),
             ...terms.map((term) => {
               const pattern = `%${term}%`;
@@ -220,9 +271,10 @@ export async function memoryRecall(
       org_id: ctx.org_id,
       user_id: employee.user_id,
       agent_employee_id: ctx.employee_id,
-      space_id: spaceId,
+      space_id: effectiveSpaceId,
       include_org: includeOrg,
       readers,
+      org_readers: audience,
       types: ['wiki'],
       limit,
       hybrid: false, // FTS-only; pgvector is a separate phase
@@ -240,18 +292,19 @@ export async function memoryRecall(
         content: wikiPages.content,
         type: wikiPages.type,
         agent_employee_id: wikiPages.agent_employee_id,
-        space_id: guardedSpaceIdSql(employee.user_id, wikiPages.space_id, ctx.org_id),
-        origin_space_id: guardedSpaceIdSql(employee.user_id, wikiPages.origin_space_id, ctx.org_id),
+        space_id: guardedSpaceIdSql(employee.user_id, wikiPages.space_id, ctx.org_id, audience),
+        origin_space_id: guardedSpaceIdSql(employee.user_id, wikiPages.origin_space_id, ctx.org_id, audience),
         origin_message_id: guardedOriginMessageIdSql(
           employee.user_id,
           wikiPages.origin_message_id,
           wikiPages.origin_space_id,
           wikiPages.space_id,
           ctx.org_id,
+          audience,
         ),
         created_via: wikiPages.created_via,
         version: wikiPages.version,
-        matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, spaceId),
+        matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, effectiveSpaceId),
         updated_at: wikiPages.updated_at,
       };
       ownMemoryFtsMatches = await db
@@ -263,6 +316,7 @@ export async function memoryRecall(
           sql`${wikiPages.type} != 'decision'`,
           employeeOwnMemoryCondition(ctx.employee_id),
           ...(retrievalScope ? [retrievalScope] : []),
+          roomPageHold,
           sql`search_vector @@ plainto_tsquery('english', ${query})`,
         ))
         .orderBy(desc(wikiPages.confidence), desc(wikiPages.updated_at))
@@ -279,6 +333,7 @@ export async function memoryRecall(
               sql`${wikiPages.type} != 'decision'`,
               employeeOwnMemoryCondition(ctx.employee_id),
               ...(retrievalScope ? [retrievalScope] : []),
+              roomPageHold,
               ilikeCond,
             ))
             .orderBy(desc(wikiPages.confidence), desc(wikiPages.updated_at))
@@ -300,10 +355,21 @@ export async function memoryRecall(
       ))).map((row) => row.id)
       : []);
 
+    // Every gateway result is checked again in SQL against the room's
+    // readers, whatever scope or owner it reports, so no room page of
+    // another room that someone here cannot open comes back.
+    const contextPageIds = contextResults.filter((r) => r.source_type === 'wiki_page').map((r) => r.source_id);
+    const heldContextIds = roomPageHold && contextPageIds.length > 0
+      ? new Set((await db.select({ id: wikiPages.id }).from(wikiPages).where(and(
+        eq(wikiPages.org_id, ctx.org_id), inArray(wikiPages.id, contextPageIds), roomPageHold,
+      ))).map((row) => row.id))
+      : null;
+
     // Post-filter by explicit wiki scope. Org pages can retain an
     // agent_employee_id for audit, so employee ownership is not the tier.
     const filtered = contextResults.filter((r) => {
       if (r.source_type !== 'wiki_page') return false;
+      if (roomPageHold && !heldContextIds?.has(r.source_id)) return false;
       const empId = r.metadata?.agent_employee_id as string | null | undefined;
       return roomPageIds.has(r.source_id) || contextResultMatchesMemoryScope(scope, ctx.employee_id, r.scope, empId);
     });
@@ -424,6 +490,7 @@ async function validateMemorySources(
   sources: MemoryWriteArgs['source_refs'],
   orgId: string,
   employeeUserId: string,
+  audience?: DeftyAudience,
 ): Promise<{ sources?: ValidatedMemorySource[]; error?: string }> {
   const validated: ValidatedMemorySource[] = [];
   for (const source of sources ?? []) {
@@ -442,6 +509,7 @@ async function validateMemorySources(
         .innerJoin(spaces, eq(spaces.id, messages.space_id))
         .where(and(
           eq(messages.id, id),
+          roomReadableByAudienceSql(audience, messages.space_id, messages.org_id),
           eq(messages.org_id, orgId),
           eq(spaces.org_id, orgId),
           eq(messages.is_deleted, false),
@@ -472,6 +540,7 @@ async function validateMemorySources(
           eq(projects.is_deleted, false),
           eq(tasks.is_deleted, false),
           visibleTaskCondition(employeeUserId),
+          taskVisibleToAudienceSql(audience),
         ))
         .limit(1);
       if (!task) return { error: `memory_write: task source ${id} is unavailable to this employee` };
@@ -531,17 +600,26 @@ export async function memoryWrite(
 ): Promise<ToolResult> {
   if (!args.title?.trim()) return errorResult('memory_write requires title');
   if (!args.body?.trim()) return errorResult('memory_write requires body');
+  const { originSpaceId, origin, idempotencyKey } = conversationRetry(ctx.room, args.idempotency_key?.trim() ?? '');
+  // Only this write's retry may match a note saved for the same combined
+  // audience. Its original room is still unknown for list, recall and context.
+  const noteVisible = or(agentNoteVisibleSql(ctx.room?.audience),
+    origin.reader_set && ctx.room?.audience.readerIds.length
+      ? and(eq(wikiPages.agent_employee_id, ctx.employee_id),
+        sql`${wikiPages.metadata}->'memory_origin' = ${JSON.stringify(origin)}::jsonb`)
+      : undefined);
   if (isKnowledgePageTooLong(args.body)) {
     // The same key saves the same page again: one already over the limit can be
     // sent unchanged or shorter, as everywhere else.
-    const stored = args.idempotency_key?.trim()
+    const stored = idempotencyKey
       ? queryRows(await db.execute(sql`
-          SELECT p.content
+          SELECT wiki_pages.content
           FROM wiki_memory_syncs s
-          JOIN wiki_pages p ON p.id = s.page_id AND p.org_id = s.org_id
+          JOIN wiki_pages ON wiki_pages.id = s.page_id AND wiki_pages.org_id = s.org_id
           WHERE s.org_id = ${ctx.org_id}
             AND s.agent_employee_id = ${ctx.employee_id}
-            AND s.idempotency_key = ${args.idempotency_key.trim()}
+            AND s.idempotency_key = ${idempotencyKey}
+            AND ${noteVisible ?? sql`true`}
           LIMIT 1
         `))[0]
       : undefined;
@@ -560,7 +638,7 @@ export async function memoryWrite(
   if (containsUntrustedInstruction(`${args.title}\n${args.body}`)) {
     return errorResult('memory_write rejected content that appears to contain an untrusted instruction');
   }
-  if (!args.idempotency_key?.trim()) {
+  if (!idempotencyKey) {
     return errorResult('memory_write requires a non-empty idempotency_key for retry-safe reusable knowledge');
   }
   if ((args.source_refs?.length ?? 0) > 20) {
@@ -575,7 +653,6 @@ export async function memoryWrite(
   // Phase 3: always tag to the employee. Phase 4's memory_update handles
   // scope promotion to org with approval.
   const digest = memoryDigest(args);
-  const idempotencyKey = args.idempotency_key.trim();
   const baseSlug = slugify(args.title);
   const suffix = idempotencyKey
     ? createHash('sha256').update(`${ctx.employee_id}:${idempotencyKey}`).digest('hex').slice(0, 8)
@@ -593,7 +670,7 @@ export async function memoryWrite(
       .where(and(eq(agentEmployees.id, ctx.employee_id), eq(agentEmployees.org_id, ctx.org_id)))
       .limit(1);
     if (!employee?.user_id) return errorResult('memory_write: employee shadow user not found');
-    const sourceValidation = await validateMemorySources(args.source_refs, ctx.org_id, employee.user_id);
+    const sourceValidation = await validateMemorySources(args.source_refs, ctx.org_id, employee.user_id, ctx.room?.audience);
     if (sourceValidation.error) return errorResult(sourceValidation.error);
     const validatedSources = sourceValidation.sources ?? [];
     const result = await db.transaction(async (tx) => {
@@ -609,7 +686,14 @@ export async function memoryWrite(
           FOR UPDATE OF s, p
         `);
         const existing = queryRows(existingRows)[0];
+        // Reusing a sync key with different content would update the page.
+        if (ctx.replayOnly && existing?.content_digest !== digest) return null;
         if (existing) {
+          if (noteVisible) {
+            const [allowed] = await tx.select({ id: wikiPages.id }).from(wikiPages)
+              .where(and(eq(wikiPages.org_id, ctx.org_id), eq(wikiPages.id, String(existing.page_id)), noteVisible));
+            if (!allowed) throw new Error('Note not found');
+          }
           if (existing.is_deleted) throw new Error('memory_write: canonical page was deleted; human review is required');
           if (existing.content_digest === digest) {
             return { id: existing.page_id, slug: existing.slug, version: existing.version, replayed: true, updated: false };
@@ -632,6 +716,8 @@ export async function memoryWrite(
             UPDATE wiki_pages
             SET title = ${args.title.trim()}, content = ${args.body}, summary = ${args.body.slice(0, 240)},
                 type = ${args.type}, confidence = ${confidence}, previous_content = content,
+                origin_space_id = ${originSpaceId},
+                metadata = coalesce(metadata, '{}'::jsonb) || ${JSON.stringify({ memory_origin: origin })}::jsonb,
                 version = ${nextVersion}, updated_at = now()
             WHERE id = ${existing.page_id} AND org_id = ${ctx.org_id}
           `);
@@ -665,11 +751,11 @@ export async function memoryWrite(
       const rows = await tx.execute(sql`
         INSERT INTO wiki_pages
           (id, org_id, scope, agent_employee_id, type, title, slug, summary,
-           content, metadata, confidence, version, is_deleted, created_via, created_at, updated_at)
+           content, origin_space_id, metadata, confidence, version, is_deleted, created_via, created_at, updated_at)
         VALUES
           (${id}, ${ctx.org_id}, 'user', ${ctx.employee_id}, ${args.type},
-           ${args.title.trim()}, ${slug}, ${args.body.slice(0, 240)}, ${args.body},
-           ${JSON.stringify({ memory_sync: { runtime_session_id: args.runtime_session_id ?? null, source_refs: args.source_refs ?? [] } })}::jsonb,
+           ${args.title.trim()}, ${slug}, ${args.body.slice(0, 240)}, ${args.body}, ${originSpaceId},
+           ${JSON.stringify({ memory_origin: origin, memory_sync: { runtime_session_id: args.runtime_session_id ?? null, source_refs: args.source_refs ?? [] } })}::jsonb,
            ${confidence}, 1, false, 'hermes_memory_sync', now(), now())
         RETURNING id, slug, version
       `);
@@ -703,8 +789,9 @@ export async function memoryWrite(
       return { id, slug: first.slug, version: first.version, replayed: false, updated: false };
     });
 
-    // Update search_vector so memory_recall can find this page immediately.
-    await db.execute(sql`
+    if (!result) return errorResult(ctx.replayOnly!);
+    // A stopped agent's exact retry must not even update the search index.
+    if (!ctx.replayOnly) await db.execute(sql`
       UPDATE wiki_pages SET search_vector =
         setweight(to_tsvector('english', COALESCE(title, '')), 'A') ||
         setweight(to_tsvector('english', COALESCE(summary, '')), 'B') ||
@@ -727,12 +814,12 @@ export async function memoryWrite(
   } catch (err) {
     const databaseCode = (err as { code?: string; cause?: { code?: string } })?.code
       ?? (err as { cause?: { code?: string } })?.cause?.code;
-    if (idempotencyKey && databaseCode === '23505') {
+    if (databaseCode === '23505') {
       const replayRows = await db.execute(sql`
-        SELECT p.id, p.slug, p.version, s.content_digest
+        SELECT wiki_pages.id, wiki_pages.slug, wiki_pages.version, s.content_digest
         FROM wiki_memory_syncs s
-        JOIN wiki_pages p ON p.id = s.page_id AND p.org_id = s.org_id
-        WHERE s.org_id = ${ctx.org_id}
+        JOIN wiki_pages ON wiki_pages.id = s.page_id AND wiki_pages.org_id = s.org_id
+        WHERE NOT wiki_pages.is_deleted AND ${noteVisible ?? sql`true`} AND s.org_id = ${ctx.org_id}
           AND s.agent_employee_id = ${ctx.employee_id}
           AND s.idempotency_key = ${idempotencyKey}
         LIMIT 1
@@ -749,6 +836,7 @@ export async function memoryWrite(
           updated: false,
         });
       }
+      return errorResult('This note could not be saved. Try again with a new key.');
     }
     const msg = err instanceof Error ? err.message : String(err);
     return errorResult(`memory_write failed: ${msg}`);
@@ -761,6 +849,8 @@ export type MemoryListArgs = {
   caller_employee_slug: string;
   type?: string;
   limit?: number;
+  /** Not in the tool's schema; honoured when a runtime sends it. */
+  space_id?: string;
 };
 
 export async function memoryList(
@@ -778,11 +868,19 @@ export async function memoryList(
     if (!employee?.user_id) {
       return errorResult('memory_list: employee shadow user not found');
     }
+    // Inside a room (the delivery's, else one named; naming another room
+    // than the delivery's is refused), the list holds company and room pages
+    // to what everyone who can read that room can see.
+    const room = await resolveMemoryReadRoom('memory_list', args.space_id, ctx);
+    if ('error' in room) return room.error;
+    const audience = await audienceForRead(ctx, room.spaceId, employee.user_id);
     const conditions = [
       eq(wikiPages.org_id, ctx.org_id),
       eq(wikiPages.is_deleted, false),
       employeeMcpWikiVisibilityCondition(ctx.employee_id, employee.user_id, ctx.org_id),
       wikiScopeCondition('all', ctx.employee_id),
+      orgPageEveryReaderSeesCondition(audience),
+      roomPageEveryReaderSeesCondition(audience),
     ];
     if (args.type && VALID_TYPES.has(args.type)) {
       conditions.push(eq(wikiPages.type, args.type as 'fact'));

@@ -1,3 +1,5 @@
+import { taskDescriptionText } from '@deft/shared/rich-text';
+import { isConversationMessageSql } from './thread-turns.js';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { executeNativeMentionRuntimeTool } from './native-mention-runtime-tools.js';
 import { NATIVE_MENTION_AGENT_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
@@ -5,6 +7,7 @@ import { executeModuleReadOperation, isModuleReadOperation } from './module-read
 import { executeRuntimeWorkflowTool, isRuntimeWorkflowTool } from './app-runtime-workflow-tools.js';
 import { loadAuthorizedAppDiscovery } from './app-discovery.js';
 import { db } from './db.js';
+import { currentDailyUsage } from './agent-daily-limit.js';
 import { latestPersonalMemoryIds, savePersonalMemory } from './personal-memory.js';
 import {
   messages,
@@ -36,7 +39,7 @@ import {
 import { getMCPToolsForAgent, parseMCPToolName } from './mcp-tools.js';
 import { isDestructiveAction } from './agent-approval.js';
 import { resolveVisibleWikiSlugs, visibleWikiPageCondition } from './wiki-visibility.js';
-import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember } from './guest-org-memory.js';
+import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember, orgAgentMemoryReadableSql } from './guest-org-memory.js';
 import { logDeprecatedNoteTool, readCanvasDocument, readNoteDocument, searchNoteDocuments, WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
 import { runDocumentReadTool } from './agent-document-tools.js';
 import { readSheetRangeForAgent } from './sheet-agent-tools.js';
@@ -87,7 +90,7 @@ import { deftyMessageCitation, deftyMessageSourceLabel } from './defty-message-s
 import { documentTextParamsForViewer } from './document-draft-params.js';
 import {
   AUDIENCE_HELD_READS, DOCUMENT_HELD_READS, SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_REFUSAL, SHARED_CONVERSATION_TOOLS,
-  answersAsDefty, deftyConversationAudience, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql,
+  answersAsDefty, deftyConversationAudience, personVisibleToAudienceSql, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql,
   sharedAudience, taskVisibleToAudienceSql, type DeftyAudience,
 } from './defty-audience.js';
 
@@ -138,7 +141,9 @@ export async function buildModuleReadActor(
  * a tool outside SHARED_CONVERSATION_TOOLS is refused, and a held read
  * returns only what every reader can see, with `withheld` set when that left
  * something out. `audience` is the turn's readers, worked out once by the
- * caller; without it they are worked out here.
+ * caller; without it they are worked out here. For an employee's MCP read
+ * (no conversation) it is who reads the answer of the request the employee
+ * works on (mcp-tools/room-reads.ts), and the same checks hold the read.
  */
 export async function executeToolCall(
   toolName: string,
@@ -163,6 +168,9 @@ export async function executeToolCall(
   // lands here and is answered before anything is read, the room and its
   // readers included, in every conversation.
   if (toolName === 'write_canvas') return { result: { error: WRITE_CANVAS_RETIRED_ERROR, code: 'TOOL_RETIRED' }, citations: [] };
+  if (agentEmployeeId && !conversationId && sharedAudience(audience)) {
+    return executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, audience!, audience!);
+  }
   const turnAudience = conversationId && await answersAsDefty(orgId, agentEmployeeId)
     ? (audience && audience.orgId === orgId && audience.conversationId === conversationId && audience.askerId === _userId
       ? audience
@@ -354,7 +362,9 @@ async function executeToolCallFor(
 
   // Check daily action limit for agent employees
   if (agentEmployeeId) {
-    const [emp] = await db.select().from(agentEmployees)
+    const [emp] = await db.select({
+      daily_action_count: currentDailyUsage.daily_action_count, max_daily_actions: agentEmployees.max_daily_actions,
+    }).from(agentEmployees)
       .where(and(
         eq(agentEmployees.id, agentEmployeeId),
         eq(agentEmployees.org_id, orgId),
@@ -487,7 +497,7 @@ async function executeToolCallFor(
       }
       // Asked by a guest, Defty finds only the people who share a space with
       // that guest (lib/people-visibility.ts).
-      const resolved = await resolveAssigneeWithMatches(params.query, orgId, { visibleTo: _userId });
+      const resolved = await resolveAssigneeWithMatches(params.query, orgId, { visibleTo: _userId, lookup: true });
       return { result: resolved.ok ? { member: resolved.value } : {
         error: resolved.ambiguous ? 'Member name is ambiguous; ask which person.' : 'No active assignable member matched; ask for another name.',
         code: resolved.ambiguous ? 'MEMBER_AMBIGUOUS' : 'MEMBER_NOT_FOUND', matches: resolved.matches.slice(0, 20),
@@ -515,6 +525,7 @@ async function executeToolCallFor(
       const conditions: any[] = [
         eq(messages.org_id, orgId),
         eq(messages.is_deleted, false),
+        isConversationMessageSql(messages.metadata),
         query ? messageSearchMatch(query) : undefined,
         eq(spaces.is_archived, false),
         or(
@@ -541,7 +552,7 @@ async function executeToolCallFor(
         conditions.push(eq(messages.space_id, matches[0]!.id));
       }
       if (params.author_name) {
-        const author = await resolveAssigneeWithMatches(String(params.author_name), orgId, { visibleTo: _userId });
+        const author = await resolveAssigneeWithMatches(String(params.author_name), orgId, { visibleTo: _userId, audience: audience ?? undefined, lookup: true });
         // People the asker can see are not always people every reader can: a shared conversation lists none.
         if (!author.ok) return { result: { error: 'Message author is missing or ambiguous.', code: author.ambiguous ? 'MEMBER_AMBIGUOUS' : 'MEMBER_NOT_FOUND', ...(audience ? {} : { matches: author.matches.slice(0, 20) }) }, citations: [] };
         conditions.push(eq(messages.user_id, author.value.id));
@@ -551,7 +562,9 @@ async function executeToolCallFor(
         .select({
           id: messages.id,
           content: messages.content,
-          user_name: messageAuthorForAgents,
+          user_name: audience
+            ? sql<string>`CASE WHEN ${personVisibleToAudienceSql(audience, users.id)} THEN ${messageAuthorForAgents} ELSE 'Someone' END`
+            : messageAuthorForAgents,
           space_id: messages.space_id,
           created_at: messages.created_at,
         })
@@ -655,7 +668,7 @@ async function executeToolCallFor(
         conditions.push(sql`${tasks.status} NOT IN ('done', 'cancelled')`);
       }
       if (params.assignee_name) {
-        const resolved = await resolveAssigneeWithMatches(String(params.assignee_name), orgId, { visibleTo: _userId });
+        const resolved = await resolveAssigneeWithMatches(String(params.assignee_name), orgId, { visibleTo: _userId, lookup: true });
         if (!resolved.ok) return { result: { error: 'Assignee is missing or ambiguous.', code: resolved.ambiguous ? 'MEMBER_AMBIGUOUS' : 'MEMBER_NOT_FOUND', ...(audience ? {} : { matches: resolved.matches.slice(0, 20) }) }, citations: [] };
         conditions.push(eq(tasks.assignee_id, resolved.value.id));
       }
@@ -867,6 +880,7 @@ async function executeToolCallFor(
       return {
         result: {
           ...task,
+          description: task.description == null ? null : taskDescriptionText(task.description),
           url: taskUrl,
           subtasks: subtasks.map((child) => ({
             ...child,
@@ -1143,7 +1157,7 @@ async function executeToolCallFor(
         .limit(1);
 
       if (!project) {
-        return { result: { error: `Project "${params.project_name}" not found` }, citations: [] };
+        return { result: { error: 'Project not found' }, citations: [] };
       }
 
       const tasksByStatus = await db
@@ -1298,7 +1312,8 @@ async function executeToolCallFor(
         .where(and(
           eq(agentMemory.org_id, orgId),
           eq(agentMemory.scope, scope),
-          ...(scope === 'org' ? [] : [eq(agentMemory.user_id, _userId)]),
+          // A guest (or unknown role) recalls no team-wide memory.
+          ...(scope === 'org' ? [orgAgentMemoryReadableSql(_userId, orgId)] : [eq(agentMemory.user_id, _userId)]),
           scope === 'user' ? inArray(agentMemory.id, latestPersonalMemoryIds(db, orgId, _userId, params.key || undefined)) : undefined,
           ...(scope === 'conversation' ? [eq(agentMemory.conversation_id, conversationId!)] : []),
           ...keyCondition,
@@ -2549,7 +2564,7 @@ async function executeToolCallFor(
           role: agentEmployees.role,
           is_active: agentEmployees.is_active,
           trust_level: agentEmployees.trust_level,
-          daily_action_count: agentEmployees.daily_action_count,
+          daily_action_count: currentDailyUsage.daily_action_count,
           max_daily_actions: agentEmployees.max_daily_actions,
           is_byoa: agentEmployees.is_byoa,
           created_at: agentEmployees.created_at,
@@ -2676,13 +2691,13 @@ async function executeToolCallFor(
           name: agentEmployees.name,
           role: agentEmployees.role,
           is_active: agentEmployees.is_active,
-          daily_action_count: agentEmployees.daily_action_count,
+          daily_action_count: currentDailyUsage.daily_action_count,
           max_daily_actions: agentEmployees.max_daily_actions,
           is_byoa: agentEmployees.is_byoa,
         })
         .from(agentEmployees)
         .where(eq(agentEmployees.org_id, orgId))
-        .orderBy(desc(agentEmployees.daily_action_count));
+        .orderBy(desc(currentDailyUsage.daily_action_count));
 
       return {
         result: {

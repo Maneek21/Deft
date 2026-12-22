@@ -6,6 +6,7 @@ import { getAppRunRuntime } from './app-run-runtime.js';
 import { AppPrivateMcpService } from './app-private-mcp-service.js';
 import { PRIVATE_MCP_TOOL_NAMES, PRIVATE_MCP_WIRE_LIMITS, PrivateMcpReadInput, PrivateMcpCiteInput } from './app-private-mcp-contract.js';
 import type { ToolResult } from './mcp-tools/types.js';
+import { loadRoomReads, roomLookupRefusal } from './mcp-tools/room-reads.js';
 import { PrivateResourceAccessError } from './app-resource-access-contract.js';
 
 export function isPrivateMcpTool(name: string): name is typeof PRIVATE_MCP_TOOL_NAMES[number] {
@@ -33,12 +34,19 @@ export function privateMcpCatalog(principal: ResolvedMcpPrincipal) {
 
 /** Private branch returns after its own in-transaction audit/final authority.
  * Generic dispatch must not add an audit await after this result. */
-export async function dispatchPrivateMcpTool(principal: ResolvedMcpPrincipal, name: typeof PRIVATE_MCP_TOOL_NAMES[number], raw: unknown, signal: AbortSignal): Promise<ToolResult> {
+export async function dispatchPrivateMcpTool(principal: ResolvedMcpPrincipal, name: typeof PRIVATE_MCP_TOOL_NAMES[number], raw: unknown, signal: AbortSignal, namedEventId?: string): Promise<ToolResult> {
   // The same rule as privateMcpCatalog, before any grant, checkpoint or cursor
   // is read, so a disabled tool says nothing about the App's state.
   if (principal.kind === 'agent' && principal.gateway_employees.some(employee =>
     isAgentToolDisabled(employee.disabled_tools, name, {}, { source: 'external' }))) {
     return { isError: true, content: [{ type: 'text', text: `Tool '${name}' is disabled for this agent employee` }] };
+  }
+  // Approved for this credential, not for whoever reads the room it is working in.
+  if (principal.kind === 'agent') {
+    for (const employee of principal.gateway_employees) {
+      const refusal = roomLookupRefusal(name, await loadRoomReads({ org_id: principal.org_id, employee_id: employee.employee_id, named_event_id: namedEventId }));
+      if (refusal) return { isError: true, content: [{ type: 'text', text: refusal }] };
+    }
   }
   try {
     if (Buffer.byteLength(JSON.stringify(raw)) > PRIVATE_MCP_WIRE_LIMITS.input_bytes) throw new Error('Invalid private MCP arguments');

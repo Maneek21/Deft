@@ -1,4 +1,4 @@
-export type AgentRuntimeId = 'codex' | 'openclaw' | 'hermes' | 'claude_desktop' | 'custom_mcp' | 'deft_managed_later';
+export type AgentRuntimeId = 'claude_code' | 'codex' | 'custom_mcp' | 'openclaw' | 'hermes';
 
 export type AgentRuntime = {
   id: AgentRuntimeId;
@@ -14,35 +14,78 @@ export type AgentRuntime = {
   certificationTools: string[];
   caveats: string[];
   ownsIdentity: boolean;
-  disabled?: boolean;
-  disabledReason?: string;
+  advanced?: boolean;
 };
 
 export const AGENT_RUNTIMES: AgentRuntime[] = [
   {
-    id: 'codex',
-    name: 'I already have Codex running',
-    description: 'Connect a Codex-style coding/workspace agent with its own instructions.',
-    defaultName: 'Codex QA',
-    defaultRole: 'qa_engineer',
-    defaultJobTitle: 'QA Engineer',
-    defaultExpertise: 'Repo-aware task execution, testing, and workflow follow-through',
-    defaultWakeMode: 'manual',
-    transports: ['MCP streamable HTTP'],
+    id: 'claude_code',
+    name: 'Claude (Personal Claude Code CLI)',
+    description: 'Your own @claude: it answers from your computer with the Claude Code you are signed in to. Only you can use it.',
+    defaultName: 'Claude',
+    defaultRole: 'custom',
+    defaultJobTitle: 'Claude Runtime Agent',
+    defaultExpertise: 'Personal channel replies, task execution, and workspace workflows via your local Claude Code CLI',
+    defaultWakeMode: 'polling',
+    transports: ['@deft/agent-bridge (Agent Channel v2)', 'MCP streamable HTTP'],
     setupNotes: [
-      'Add Deft as an MCP server in the Codex runtime.',
-      'Tell the runtime its Deft caller slug after connection.',
-      'Use memory_recall for Deft wiki context; wiki_search is accepted as a compatibility alias.',
-      'Run certification from the Developer tab before assigning work.',
+      'You need a computer with Node.js 20 or newer where Claude Code is signed in.',
+      'After you press Create, run one command on that computer and paste the setup code when it asks.',
+      'It answers while that window is open.',
     ],
     certificationTools: ['platform_context', 'task_query', 'ping_alive', 'record_conversation_turn', 'record_decision'],
-    caveats: ['Codex owns its own system instructions; Deft should store the job title and trust policy only.'],
+    caveats: [
+      'Personal subscriptions are strictly owner-only: non-owner triggers are refused locally by default. Team-shared or SDK-hosted agents require commercial API keys (there is no Agent SDK subscription plan).',
+      'It answers only while its window is open on your computer.',
+    ],
     ownsIdentity: true,
   },
   {
+    id: 'codex',
+    name: 'ChatGPT / Codex (Personal Codex CLI)',
+    description: 'Your own @codex: it answers from your computer with the Codex you are signed in to. Only you can use it.',
+    defaultName: 'Codex',
+    defaultRole: 'custom',
+    defaultJobTitle: 'Codex Runtime Agent',
+    defaultExpertise: 'Personal repo-aware task execution, channel replies, and workflow follow-through via your local Codex CLI',
+    defaultWakeMode: 'polling',
+    transports: ['@deft/agent-bridge (Agent Channel v2)', 'MCP streamable HTTP'],
+    setupNotes: [
+      'You need a computer with Node.js 20 or newer where Codex is signed in.',
+      'After you press Create, run one command on that computer and paste the setup code when it asks.',
+      'It answers while that window is open.',
+    ],
+    certificationTools: ['platform_context', 'task_query', 'ping_alive', 'record_conversation_turn', 'record_decision'],
+    caveats: [
+      'Personal subscriptions are strictly owner-only: honors owner-only terms for personal ChatGPT / Codex usage. Team-shared deployments require commercial API keys or an authorized workspace plan.',
+      'It answers only while its window is open on your computer.',
+    ],
+    ownsIdentity: true,
+  },
+  {
+    id: 'custom_mcp',
+    name: 'Custom Agent (@deft/agent-bridge or Streamable HTTP MCP)',
+    description: 'Connect any custom agent loop, internal service, or vendor-neutral MCP runtime.',
+    defaultName: 'Workspace Agent',
+    defaultRole: 'custom',
+    defaultJobTitle: 'Workspace Agent',
+    defaultExpertise: 'Workspace actions through @deft/agent-bridge and Deft MCP tools',
+    defaultWakeMode: 'polling',
+    transports: ['@deft/agent-bridge (Agent Channel v2)', 'MCP streamable HTTP'],
+    setupNotes: [
+      'Connect via @deft/agent-bridge (Agent Channel v2) for automatic @mention and task delivery, or connect to Deft MCP over Streamable HTTP with the bearer token.',
+      'Deft binds your agent identity automatically from its employee MCP bearer token.',
+      'Use memory_recall for Deft wiki context; wiki_search is accepted as a compatibility alias.',
+      'Run certification from the Developer tab before adding the agent to team workflows.',
+    ],
+    certificationTools: ['platform_context', 'task_query', 'ping_alive', 'record_conversation_turn', 'record_decision'],
+    caveats: ['Custom runtimes implement their own execution loop, scheduling, and prompt discipline.'],
+    ownsIdentity: false,
+  },
+  {
     id: 'openclaw',
-    name: 'I already have OpenClaw running',
-    description: 'Connect an existing long-running OpenClaw runtime as an employee.',
+    name: 'OpenClaw (existing external runtime)',
+    description: 'Connect an existing long-running OpenClaw runtime as a connected agent.',
     defaultName: 'OpenClaw',
     defaultRole: 'custom',
     defaultJobTitle: 'Autonomous Agent Employee',
@@ -50,22 +93,23 @@ export const AGENT_RUNTIMES: AgentRuntime[] = [
     defaultWakeMode: 'polling',
     transports: ['MCP streamable HTTP', 'External scheduler'],
     setupNotes: [
-      'Assume the customer already has an OpenClaw runtime running.',
+      'Assume you already have an OpenClaw runtime running.',
       'Add Deft MCP endpoint and bearer token to the existing OpenClaw tool config.',
-      'Keep OpenClaw identity prompts in OpenClaw; use Deft for employee record, trust, and certification.',
+      'Keep OpenClaw identity prompts in OpenClaw; use Deft for agent record, trust, and certification.',
       'Use memory_recall for Deft wiki context; wiki_search is accepted as a compatibility alias.',
       'Use certification to prove OpenClaw can read context, query tasks, ping alive, and report decisions.',
     ],
     certificationTools: ['platform_context', 'task_query', 'ping_alive', 'record_conversation_turn', 'record_decision'],
     caveats: [
-      'OpenClaw may need explicit instruction to include caller_employee_slug on every tool call.',
-      'Do not ask OpenClaw to rewrite its SOUL/identity during onboarding unless the customer wants that.',
+      'Deft binds employee identity automatically from the employee MCP bearer token; keep one token per employee.',
+      'Do not ask OpenClaw to rewrite its SOUL/identity during onboarding unless requested.',
     ],
     ownsIdentity: true,
+    advanced: true,
   },
   {
     id: 'hermes',
-    name: 'I already have Hermes running',
+    name: 'Hermes (existing external runtime)',
     description: 'Connect an existing Hermes runtime with its own voice and role prompt.',
     defaultName: 'Hermes',
     defaultRole: 'executive_assistant',
@@ -89,69 +133,29 @@ export const AGENT_RUNTIMES: AgentRuntime[] = [
       'The legacy Node bridge is rollback-only; never run it alongside deft-platform for the same employee.',
     ],
     ownsIdentity: true,
-  },
-  {
-    id: 'claude_desktop',
-    name: 'Claude Desktop',
-    description: 'A local MCP client for supervised workspace help.',
-    defaultName: 'Claude Desktop',
-    defaultRole: 'custom',
-    defaultJobTitle: 'Workspace Assistant',
-    defaultExpertise: 'Human-in-the-loop workspace assistance through MCP',
-    defaultWakeMode: 'manual',
-    transports: ['MCP streamable HTTP'],
-    setupNotes: [
-      'Paste the Deft MCP config into Claude Desktop.',
-      'Restart the client after config changes.',
-      'Certification is human-triggered because Claude Desktop is not a background worker.',
-    ],
-    certificationTools: ['platform_context', 'task_query', 'ping_alive', 'record_conversation_turn', 'record_decision'],
-    caveats: ['Claude Desktop acts when a human prompts it; it is not a scheduled employee by itself.'],
-    ownsIdentity: true,
-  },
-  {
-    id: 'custom_mcp',
-    name: 'I have a generic MCP agent',
-    description: 'Connect any MCP-compatible agent loop or internal runtime.',
-    defaultName: 'Workspace Agent',
-    defaultRole: 'custom',
-    defaultJobTitle: 'Workspace Agent',
-    defaultExpertise: 'Workspace actions through Deft MCP tools',
-    defaultWakeMode: 'manual',
-    transports: ['MCP streamable HTTP'],
-    setupNotes: [
-      'Connect to Deft MCP over HTTP with the bearer token.',
-      'Pass caller_employee_slug on each tool call.',
-      'Use memory_recall for Deft wiki context; wiki_search is accepted as a compatibility alias.',
-      'Run certification before adding the employee to real workflows.',
-    ],
-    certificationTools: ['platform_context', 'task_query', 'ping_alive', 'record_conversation_turn', 'record_decision'],
-    caveats: ['Custom runtimes must implement their own loop, scheduling, and prompt discipline.'],
-    ownsIdentity: false,
-  },
-  {
-    id: 'deft_managed_later',
-    name: 'I want Deft to manage the runtime',
-    description: 'Coming later: Deft-provisioned hosted or local employees.',
-    defaultName: 'Managed Agent',
-    defaultRole: 'custom',
-    defaultJobTitle: 'Managed Agent',
-    defaultExpertise: 'Deft-managed runtime',
-    defaultWakeMode: 'polling',
-    transports: ['Deft-managed runtime'],
-    setupNotes: [
-      'This mode is not available yet.',
-      'For this pilot, start with an already-running Codex, OpenClaw, Hermes, Claude Desktop, or MCP runtime.',
-    ],
-    certificationTools: [],
-    caveats: ['Managed runtime provisioning is outside the current BYOA pilot path.'],
-    ownsIdentity: false,
-    disabled: true,
-    disabledReason: 'Coming later',
+    advanced: true,
   },
 ];
 
-export function getRuntimeById(id: AgentRuntimeId): AgentRuntime {
+// Product names, spelled as their makers spell them.
+const RUNTIME_NAMES: Record<string, string> = {
+  claude_code: 'Claude Code',
+  codex: 'Codex',
+  chatgpt: 'ChatGPT',
+  cursor: 'Cursor',
+  openclaw: 'OpenClaw',
+  hermes: 'Hermes',
+  custom_mcp: 'Custom MCP',
+};
+
+/** The short name of the program an agent runs in. */
+export function runtimeLabel(value: string | null | undefined): string {
+  if (!value) return 'Custom MCP';
+  if (RUNTIME_NAMES[value]) return RUNTIME_NAMES[value];
+  return value.replace(/_/g, ' ').replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+export function getRuntimeById(id: AgentRuntimeId | string): AgentRuntime {
   const runtime = AGENT_RUNTIMES.find((candidate) => candidate.id === id);
-  return runtime && !runtime.disabled ? runtime : AGENT_RUNTIMES[0];
+  return runtime ?? AGENT_RUNTIMES[0]!;
 }

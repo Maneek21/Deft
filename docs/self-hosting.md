@@ -32,7 +32,10 @@ Redis and BullMQ are not runtime dependencies. See the
 | AI provider | Optional; configure later from Settings -> AI configuration |
 
 Start with 2 vCPU / 4 GB RAM for a small evaluation and measure resource use on
-your workload. This is a starting configuration, not a capacity guarantee.
+your workload. Capacity depends on your hardware and how people use Deft.
+In a test with two shared CPUs, 12 people worked at once without errors.
+With about 25 people active at once, Deft slowed down sharply after a few
+minutes. Give a busy workspace more CPU.
 Commands below use Bash; Windows users can use Git Bash with Docker Desktop.
 
 ## First Boot
@@ -72,17 +75,20 @@ for **all four** required secrets: `POSTGRES_PASSWORD`, `JWT_SECRET`,
 `JWT_REFRESH_SECRET`, and `ENCRYPTION_KEY`. Production startup requires distinct
 JWT signing keys of at least 32 characters, rejects known template/default values
 and surrounding whitespace, and preserves accepted key bytes exactly. Docker
-runs in production mode even on localhost. Set the image in `.env` (the tag has no leading `v`):
+runs in production mode even on localhost. Set the image in `.env` to match
+the release you downloaded. For preview.171 the tag has no leading `v`.
 
 ```bash
-DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.170
+DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.171
 ```
 
 For another host or port, set `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_API_URL`,
 and `NEXT_PUBLIC_WS_URL` to the browser-reachable URLs first. Keep their defaults
 for localhost ports 3000/3001. Leave provider keys empty for a basic evaluation.
 
-Host `v0.3.0-preview.123` pins the reviewed PostgreSQL 16.15 / pgvector 0.8.6 image in `docker-compose.yml`. Keep that immutable database image with this preview's deployment assets: fresh initialization and upgrade lineage checks include PostgreSQL and extension versions, so a floating `pg16` tag can produce an unrecognized catalog.
+Keep the database image pinned in your release's `docker-compose.yml`.
+Deft checks the PostgreSQL and extension versions during installation and
+upgrades. A floating `pg16` tag can point to a version it does not recognise.
 
 Use the release overlay in every application/tool command:
 
@@ -137,9 +143,8 @@ SBOM and corresponding source. Then set `DEFT_IMAGE` to the immutable
 Versioned release upgrades begin at `v0.2.0-preview.1` and use the dedicated
 `upgrade` service described below.
 
-Preview.15 is a core release and carries no new Hermes certification or
-integration bundle; a configured employee identity is not proof of a running
-external runtime.
+Preview.171 is a core release. It includes no Hermes bundle and makes no
+Hermes compatibility claim.
 
 ### Source checkout: bootstrap wrapper
 
@@ -394,7 +399,7 @@ an owner or admin), but only the owner can change, remove, re-invite or recover 
 person who is or was an owner or admin, a pending admin invite included. The same
 applies to an agent that is or was an owner or admin: only the owner resets its
 keys, manages its API keys and webhooks, pauses or resumes it, or edits, clones or
-deletes it. Admins manage member-level agents as before.
+deletes it. Admins can manage member-level agents.
 
 If the owner has forgotten their password, an operator with shell access to the
 server prints a one-time recovery URL (valid 24 hours):
@@ -417,8 +422,8 @@ Defty is seeded by `docker compose run --rm init`. It becomes active once a
 usable AI provider is configured. Without a provider, Defty and AI features stay
 off while chat, tasks, notes, calendar, wiki, and the dashboard continue to work.
 
-Human employees can connect personal AI clients through Settings -> Personal AI connections.
-Create a personal token, choose read-only or write-enabled scopes, and paste the
+In **Settings → Personal AI connections**, select your AI client.
+Create a personal token, choose the permissions it needs, and paste the
 generated streamable HTTP MCP config into Claude Desktop, Claude Code, ChatGPT
 MCP clients, or any compatible MCP runtime. Personal tokens act as the user who
 created them. Writes create tasks, messages, and wiki pages under that user's
@@ -439,6 +444,13 @@ Deft exposes a streamable HTTP MCP endpoint at:
 https://your-domain.com/api/mcp/v1
 ```
 
+Use `POST`. Other methods return `405 Method Not Allowed` with `Allow: POST`.
+Quick setup uses `?profile=full` so the client can see all tools you allow.
+For a shorter list, choose `?profile=core` or `?profile=work` in connection
+details. Both shorter lists omit wiki edits and App records. Profiles never grant permissions. The
+[client compatibility matrix](mcp-client-compatibility-matrix.md) separates
+server checks from tests with each live client.
+
 For remote AI apps that support OAuth MCP, use the public endpoint and Deft's
 OAuth discovery metadata:
 
@@ -449,6 +461,13 @@ https://your-domain.com/.well-known/oauth-authorization-server
 
 For clients that support HTTP MCP but do not complete OAuth, create a personal
 token in Settings -> Personal AI connections and use it as a bearer token.
+For Claude Code, replace the domain and token placeholder in this example.
+Keep the server name and URL before `--header` because Claude Code treats
+the values that follow it as headers.
+
+```sh
+claude mcp add --transport http --scope user deft "https://your-domain.com/api/mcp/v1?profile=full" --header "Authorization: Bearer <paste-token-here>"
+```
 
 | Client | Status | Recommended setup |
 |---|---|---|
@@ -467,7 +486,22 @@ use `read:apps`, `invoke:apps`, and `read:app-runs`. The broad workspace scope c
 inbox state, approvals, projects, saved views, and owner/admin-only agent state;
 it does not expose secrets or member administration.
 
-Bring-your-own-agent employees connect through MCP:
+### Connect an agent that answers in Deft
+
+Only workspace owners and admins can create agents. For Claude Code or
+Codex, follow the [bridge setup](agent-bridge.md). Run the command from
+**Settings → Agent employees → Connect external agent** on the signed-in
+computer and enter the setup code when prompted. Reverse proxies must send
+`/downloads/` to the web app so it can serve the matching bridge.
+
+New agents start **Private**. An agent running on a person's own Claude Code
+or Codex answers only its owner, even if it was shared before the upgrade.
+**Agent access** explains why you can't share it. For other agents, it shows
+who gains or loses access before you share with a team or the workspace.
+Check the [limits on what an agent can read](agent-bridge.md#what-it-can-read-in-deft)
+before asking about private information in a room or document comment.
+
+For another runtime, connect its tools through MCP.
 
 ```text
 POST https://your-domain.com/api/mcp/v1
@@ -488,9 +522,16 @@ semi-autonomous runtime should show up as a shared coworker in Deft.
 Personal ChatGPT and other MCP connections act as the authorizing user. Scopes
 limit available tools; handlers also enforce the user's organization, role,
 membership, and resource access. Personal native writes execute under that user
-and do **not** automatically enter the Agent Employee approval queue. A personal
-client with `write:workspace` can also exercise the user's permitted approval
-actions, so grant that scope deliberately.
+and do **not** automatically enter the Agent Employee approval queue.
+Deft offers no approval tools to guests' AI apps. For other users,
+`read:workspace` lets a client list and read approvals. Grant `approve:actions`
+to let it approve or reject proposals the user may decide. `write:workspace`
+also grants this permission. Approving an App Run requires both `invoke:apps`
+and `write:workspace`. When a guest becomes a member, reconnect any AI app
+they linked as a guest with `approve:actions` or `write:workspace`.
+
+If your AI app stops waiting for an answer, Deft may still make the change.
+Check the result before asking again.
 
 Defty and Agent Employees use agent identities. The API routes governed writes
 through tool tiers and trust policy, then resolves required approvals on the
@@ -502,16 +543,19 @@ always wait for approval. Individual workflows can require stricter review.
 Task creation is normally `quick`; posting a message is `full`. A task proposal
 in the walkthrough is not a promise that every configured task write pauses.
 
-Defty asks before creating tasks or posting messages in chat. An existing document can receive a direct, non-destructive edit at Standard or Autonomous trust when the requester can edit, their request or setting allows it and the drive accepts direct edits. Otherwise the edit is a suggestion for the requester to review. Workspace trust also governs approved plans and background work. An agent employee's own chat messages (post,
-reply, direct message) run without approval at every trust level, within guard
-rails: space membership and visibility, the reply-storm detector, the daily action
-cap, and the unhealthy (circuit breaker) state, in which the message waits for
-approval over MCP or is refused on the Agent Channel. Everything else an employee writes follows that employee's own
-trust level. Passive task-candidate extraction from chat is disabled by default; operators can enable it with `DEFT_ENABLE_BACKGROUND_TASK_CAPTURE=1`. Defty does not manage agent employees, connections or triggers. A connected tool that declares itself
+Defty asks before creating tasks or posting messages in chat. An existing document can receive a direct, non-destructive edit at Standard or Autonomous trust when the requester can edit, their request or setting allows it and the drive accepts direct edits. Otherwise the edit is a suggestion for the requester to review. Workspace trust also governs approved plans and background work.
+
+An agent employee can normally post, reply and send direct messages without
+approval at any trust level. Room membership, visibility, limits on repeated
+replies and the daily action cap still apply. If Deft stops the agent after
+repeated errors, it can read but cannot make changes until a workspace owner
+or admin restarts it. Other writes follow the agent's own trust level.
+
+Passive task-candidate extraction from chat is disabled by default; operators can enable it with `DEFT_ENABLE_BACKGROUND_TASK_CAPTURE=1`. Defty does not manage agent employees, connections or triggers. A connected tool that declares itself
 destructive always needs approval. Only an action's requester, or an owner or
 admin who still has access to the target, can undo it.
 
-An agent action is reviewed by the member who requested it. Owners and admins review when there is no active human requester; they read another active member's request in activity and history. An approver assignment makes a member a reviewer only when this rule does. The approval list in Notifications and its counts, Attention and the personal MCP approval tools use this rule for the approvals they list and count.
+The person who asked decides on an agent's proposal. An owner or admin with access steps in only when nobody asked or the requester cannot decide. Guests can see their own proposals but cannot approve or reject them. Assigning an approver does not override this rule. Notifications, Attention and the personal MCP tools use the same rule to list and count approvals.
 
 An agent employee can cite the chat message it answers in a proposal
 (`source_message_id`, or `params.source_message_id` for `request_human_approval`);
@@ -520,8 +564,10 @@ addressed the employee with it, the proposal is not tied to another delivery or
 room and is made within 24 hours, and the author is now an active human member,
 not a guest, who can read the room, the author reviews it. Personal MCP approval tools follow the same rule as the web.
 A wiki proposal that cites a message from a room the page does not take its
-sources from is refused when proposed (`WIKI_SOURCE_MESSAGE_ROOM`). Agent
-webhooks are managed by owners and admins.
+sources from is refused when proposed (`WIKI_SOURCE_MESSAGE_ROOM`). Workspace
+owners and admins manage agent webhooks. If an agent runs on a person's own
+Claude Code or Codex, only that person can set up its triggers, webhooks and
+scheduled work or start a connection test or certification.
 
 Requests under `/api` need a web session (CORS preflight is answered by the CORS
 policy) unless the path is one of the
@@ -563,10 +609,10 @@ the resulting record and operational logs when reconciling an uncertain result.
 
 ### Knowledge and AI data flow
 
-Knowledge capture stores durable wiki records and source citations. Visibility
-is scoped to the organization and, for restricted pages, the owner or space
-membership. A source link is evidence to inspect, not a guarantee that an AI
-summary is correct. Correct the durable knowledge record as well as the source
+Knowledge capture stores durable wiki records and source citations. Access
+depends on the workspace and, for restricted pages, ownership or room
+membership. Guests see company Knowledge only from their own rooms.
+Check the source before relying on an AI summary. Correct the durable knowledge record as well as the source
 when needed; do not assume editing a chat message rewrites every derived page or
 already-created task. Wiki editing and version history support human correction.
 
@@ -775,12 +821,11 @@ prerelease versions (see [RELEASING.md](../RELEASING.md)).
 Setting these variables when a container starts does not change a built image.
 To change them, use a published image built with the profile you want, or
 rebuild. With Compose, set the three variables in `.env` and run
-`docker compose build`. Compose passes only these three to the build
-(`Dockerfile` has no build argument for the other `NEXT_PUBLIC_FEATURE_APP_*`
-flags). `NEXT_PUBLIC_FEATURE_APP_PRIVATE_SHARING` and
-`NEXT_PUBLIC_FEATURE_APP_PRIVATE_MCP` are read by the web app, but the
-`Dockerfile` does not declare them: a Docker build needs them added there first. `NEXT_PUBLIC_FEATURE_APP_PRIVATE_DEFTY` has no effect in this
-release.
+`docker compose build`. Compose passes only these three to the build. The
+`Dockerfile` also declares `NEXT_PUBLIC_FEATURE_APP_PRIVATE_SHARING` and
+`NEXT_PUBLIC_FEATURE_APP_PRIVATE_MCP`, off by default: pass them with
+`docker build --build-arg`. `NEXT_PUBLIC_FEATURE_APP_PRIVATE_DEFTY` has no
+effect in this release.
 
 **2. The server flags.** The repository does not define one complete server
 set for the preview. The Email developer preview documents its own server
@@ -1153,7 +1198,38 @@ configuration backups for recovery.
 
 ## Upgrading
 
-Preview.170 adds two tables, `user_appearance` and `doc_folder_links`. Use the upgrade flow below before starting the new app. After upgrading, check that `/health` reports `0.3.0-preview.170.1` for both `schema_head` and `schema_applied`. Review the [worker and request settings](#job-notifications-imports-and-request-limits) if you limit database connections or pass MCP through a proxy.
+### Moving from 170 to 171
+
+Use the upgrade flow below. When upgrading from 170, `pnpm db:upgrade`
+makes no database changes. Check that `/health` reports `0.3.0-preview.171` as the release
+and `0.3.0-preview.170.1` for both `schema_head` and `schema_applied`.
+
+- Tell guests they will see company Knowledge only from their own rooms.
+  They can add tasks only to projects they lead or that link to their rooms.
+  They can no longer change project names, descriptions, icons or colours.
+- Check **Settings → Agent employees** for **Its owner has left**. Agents
+  whose owner left before the upgrade can still be running. Choose **Pause**
+  or **Take over**. From 171, removing someone pauses their agents and revokes
+  their keys. After a takeover, issue new keys before reconnecting.
+- Existing agents keep their names. If a name is blank, reserved (such as
+  Defty) or already in use, an owner or admin must rename the agent before
+  choosing **Take over**.
+- The person who asked now decides on the proposal. Owners and admins step
+  in only when that person cannot decide or nobody asked. Guests cannot
+  approve or reject proposals.
+- `DEFT_MCP_COMPACT_PROFILES` defaults to on. Turn it off to restore the full tool list.
+- `DEFT_AGENT_THREAD_FOLLOW` defaults to on. Turn it off to require explicit mentions in threads.
+- `DEFT_EXTERNAL_DECISION_CARDS` defaults to off. Turn it on to accept decision cards from connected agents. See the [switches and their effects](mcp-client-compatibility-matrix.md#3-feature--rollback-flags).
+
+**Going back to 170.** Pause **Private** and **Team** agents first. Version
+170 delivers mentions from anyone to those agents. Guests regain access to
+company Knowledge. Agents paused because their owner left stay paused.
+People who picked a new accent colour see violet until they return to 171.
+
+### Upgrade procedure
+
+Review the [worker and request settings](#job-notifications-imports-and-request-limits)
+if you limit database connections or pass MCP through a proxy.
 
 The first supported versioned schema baseline is `v0.2.0-preview.1`. The
 upgrader fingerprints an untracked database before adopting that baseline,

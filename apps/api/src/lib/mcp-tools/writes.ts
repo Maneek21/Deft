@@ -1,3 +1,4 @@
+import { isConversationMessageSql } from '../thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../agent-message-run-details.js';
 /**
  * Phase 4 — task_create, task_update, message_post MCP tools.
@@ -25,11 +26,14 @@ import { db } from '../db.js';
 import { saveAgentMentions, type AgentMentionResult } from '../native-mentions.js';
 import { employeeMentionWriteError } from './native-mention-write-guard.js';
 import { agentMentionWriteRefs } from '../native-mention-agent-writes.js';
+import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../task-assignment-revision.js';
+import { recordManualAnswer } from '../agent-delivery-line.js';
 import {
   tasks,
   taskComments,
   messages,
   agentActions,
+  agentChannelEvents,
   agentEmployees,
   projects,
   spaces,
@@ -57,7 +61,10 @@ import {
 } from '../employee-chat-post-guard.js';
 import { getProjectResolvedConfig } from '../project-resolved-config.js';
 import { allowedNextStatuses, isValidTransition } from '../task-status-machine.js';
+import { spawnNextRecurringTaskIfNeeded } from '../task-recurrence-service.js';
 import { enqueue, QUEUE_NAMES } from '../queues.js';
+import { canAddTasksToProjectSql } from '../project-visibility.js';
+import { projectVisibleToAudienceSql, taskVisibleToAudienceSql } from '../defty-audience.js';
 import { resolveAssigneeWithMatches } from '../resolve-assignee.js';
 import { createTaskBundle, validateTaskBundleSubtasks, type TaskBundleSubtaskInput } from '../task-bundle.js';
 import { isTaskStatus, taskPriorityError } from '../task-priority.js';
@@ -65,10 +72,11 @@ import { visibleTaskCondition } from '../task-visibility.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
 import { threadRootId } from '../thread-root.js';
 import { isPostMessagesOnly, postingOnlyWriteAllowedSql } from '../agent-posting-only.js';
-import { verifiedCitedMessage } from './cited-message.js';
-import { currentAgentChannelEventAuthoritySql, currentEmployeeSpaceAuthoritySql } from '../agent-channel-authority.js';
+import { citedMessageError, verifiedCitedMessage } from './cited-message.js';
+import { agentMayActOnEventSql, currentEmployeeSpaceAuthoritySql } from '../agent-channel-authority.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG } from '../ensure-defty-membership.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
+import { editedSince, taskBasisValues, taskEditedRefusal, type TaskBasis, type TaskReview } from '../task-proposal-basis.js';
 import {
   employeeProjectAccessAllows,
   loadEmployeeProjectAccess,
@@ -158,9 +166,8 @@ const QUEUE_MESSAGE =
 //   - the canonical Defty system employee or any defty_system runtime row
 //     (Defty in chat stays approval-only);
 //   - an employee that is inactive or deleted (refused by the shared guard).
-// An employee marked unhealthy by the circuit breaker never posts on its
-// own, at ANY trust level including Autonomous: it falls back to the
-// approval queue. Every guard rail lives in the shared
+// An employee that was stopped (`unhealthy`) is refused at every trust level.
+// Every guard rail lives in the shared
 // lib/employee-chat-post-guard.ts (also used by the Agent Channel reply and
 // the legacy /mcp/call post): reply-storm detector, health, active/deleted,
 // and the daily action cap (for MCP v1 charged in mcp-server-v1
@@ -176,12 +183,10 @@ function employeeOwnChatMessageAutoExecutes(
   toolName: 'send_message' | 'message_post',
   args: Record<string, unknown>,
   ctx: ToolContext,
-  guard: { poster: EmployeeChatPoster; requiresApproval: boolean },
+  guard: { poster: EmployeeChatPoster },
 ): boolean {
   // Defty keeps its unchanged trust gate (Defty in chat stays approval-only).
   if (guard.poster.isDefty) return shouldAutoExecute(toolName, ctx.trust_level);
-  // Circuit breaker: never post on its own, whatever the trust level.
-  if (guard.requiresApproval) return false;
   if (shouldAutoExecute(toolName, ctx.trust_level)) return true;
   const allowedKeys = EMPLOYEE_OWN_CHAT_MESSAGE_ARG_KEYS[toolName];
   if (Object.keys(args).some((key) => !allowedKeys.has(key))) return false;
@@ -191,19 +196,6 @@ function employeeOwnChatMessageAutoExecutes(
 
 /** Same DM rule as the human DM route (routes/spaces.ts): the other person
  * must be an active member of this workspace. */
-/**
- * The calling agent employee's own user id. Assignee lookups pass it as
- * visibleTo, so an agent an owner made a guest matches and names only the
- * people who share a space with it (lib/people-visibility.ts).
- */
-async function employeeUserId(ctx: ToolContext): Promise<string | undefined> {
-  const [employee] = await db.select({ user_id: agentEmployees.user_id })
-    .from(agentEmployees)
-    .where(and(eq(agentEmployees.id, ctx.employee_id), eq(agentEmployees.org_id, ctx.org_id)))
-    .limit(1);
-  return employee?.user_id ?? undefined;
-}
-
 async function isActiveOrgMember(orgId: string, userId: string): Promise<boolean> {
   const [member] = await db
     .select({ id: orgMembers.id })
@@ -241,6 +233,7 @@ async function queueAction(
       source: 'mcp',
       action: toolName,
       params: args,
+      ...await taskBasisValues(db, toolName, args, ctx.org_id),
       approval_tier: getApprovalTier(toolName),
       approval_status: 'pending',
     })
@@ -262,10 +255,16 @@ async function getShadowUserId(employeeId: string): Promise<string | null> {
 
 // ─── cross-tenant scope guards (Phase 12 code-review fix) ─────────────────
 
+function taskProjectCondition(room?: ToolContext['room']) {
+  return and(projectVisibleToAudienceSql(room?.audience),
+    ...(room?.requesterIds ?? []).map(userId => canAddTasksToProjectSql(userId)));
+}
+
 /** Resolves a project_id only if it belongs to the caller's org. */
 async function verifyProjectInOrg(
   projectId: string,
   orgId: string,
+  room?: ToolContext['room'],
 ): Promise<boolean> {
   const [row] = await db
     .select({ id: projects.id })
@@ -274,6 +273,7 @@ async function verifyProjectInOrg(
       eq(projects.id, projectId),
       eq(projects.org_id, orgId),
       eq(projects.is_archived, false),
+      taskProjectCondition(room),
       eq(projects.is_deleted, false),
     ))
     .limit(1);
@@ -319,6 +319,7 @@ async function loadAccessibleTaskForEmployee(
       eq(projects.org_id, ctx.org_id),
       eq(projects.is_deleted, false),
       visibleTaskCondition(access.userId),
+      taskVisibleToAudienceSql(ctx.room?.audience),
       access.unrestricted ? undefined : inArray(tasks.project_id, access.projectIds),
     ))
     .limit(1);
@@ -447,12 +448,12 @@ export async function executeTaskCreate(
     if (projectId) {
       if (
         !employeeProjectAccessAllows(projectAccess, projectId)
-        || !(await verifyProjectInOrg(projectId, ctx.org_id))
+        || !(await verifyProjectInOrg(projectId, ctx.org_id, ctx.room))
       ) {
         return errorResult('task_create: project not found');
       }
     } else {
-      projectId = await defaultTaskProjectId(ctx.org_id, projectAccess);
+      projectId = await defaultTaskProjectId(ctx.org_id, projectAccess, taskProjectCondition(ctx.room));
       if (!projectId) return errorResult('task_create: no project available in org');
     }
 
@@ -480,18 +481,22 @@ export async function executeTaskCreate(
       }
     }
 
+    // Whoever asked for the task, or approved it, assigns it.
+    const assigning = { assignedBy: opts?.sourceReaderUserId, askedBy: ctx.room?.requesterIds };
+    const assigningAs = { ...assigning, visibleTo: shadowUserId, audience: ctx.room?.audience, approvedIn: opts?.actionId };
     let assigneeId: string | null = null;
     if (args.assignee_id?.trim()) {
-      const resolved = await resolveAssigneeWithMatches(args.assignee_id, ctx.org_id, { visibleTo: await employeeUserId(ctx) });
+      const resolved = await resolveAssigneeWithMatches(args.assignee_id, ctx.org_id, assigningAs);
       if (!resolved.ok) {
         return errorResult(
-          `task_create: assignee_id ${args.assignee_id} not found in caller's org`,
+          `task_create: ${resolved.refusal ?? `assignee_id ${args.assignee_id} not found in caller's org`}`,
         );
       }
       assigneeId = resolved.value.id;
     } else if (args.assignee_name?.trim()) {
-      const resolved = await resolveAssigneeWithMatches(args.assignee_name, ctx.org_id, { visibleTo: await employeeUserId(ctx) });
+      const resolved = await resolveAssigneeWithMatches(args.assignee_name, ctx.org_id, assigningAs);
       if (!resolved.ok) {
+        if (resolved.refusal) return errorResult(`task_create: ${resolved.refusal}`);
         if (resolved.ambiguous) {
           return errorResult(
             `task_create: ambiguous assignee "${args.assignee_name}". Matches: ${resolved.matches
@@ -519,6 +524,7 @@ export async function executeTaskCreate(
       projectPrefix: project.prefix,
       projectName: project.name,
       createdBy: shadowUserId,
+      ...assigning,
       title: args.title.trim(),
       description: args.description,
       priority,
@@ -530,6 +536,7 @@ export async function executeTaskCreate(
       sourceChannelEventId: ctx.channel_event_id ?? null,
       actionId: opts?.actionId ?? null,
       actingAgentEmployeeId: ctx.employee_id,
+      audience: ctx.room?.audience,
       subtasks: Array.isArray(args.subtasks) ? args.subtasks : null,
     });
     const task = bundle.parent;
@@ -568,7 +575,7 @@ export async function executeTaskCreate(
       assignee_id: task.assignee_id,
       source_message_id: task.source_message_id,
       created_at: task.created_at,
-      subtasks: bundle.subtasks,
+      subtasks: bundle.subtasks.map(({ assignment_revision_id: _rev, ...rest }) => rest),
       ...(bundle.skipped_mention_names ? { skipped_mention_names: bundle.skipped_mention_names } : {}),
     };
 
@@ -615,13 +622,13 @@ export async function projectForNewTask(
   const named = typeof requested === 'string' ? requested : null;
   if (
     !access.resolved
-    || (requested && (!named || !employeeProjectAccessAllows(access, named) || !(await verifyProjectInOrg(named, ctx.org_id))))
+    || (requested && (!named || !employeeProjectAccessAllows(access, named) || !(await verifyProjectInOrg(named, ctx.org_id, ctx.room))))
   ) {
     return { refusal: 'task_create: project not found' };
   }
   // With no project the task could only fail after someone approved it, so the
   // agent hears about it now and nothing reaches the Inbox.
-  const projectId = named || await defaultTaskProjectId(ctx.org_id, access);
+  const projectId = named || await defaultTaskProjectId(ctx.org_id, access, taskProjectCondition(ctx.room));
   return projectId ? { projectId } : { refusal: noTaskProjectMessage(access) };
 }
 
@@ -637,7 +644,7 @@ export async function taskCreate(
   const argsError = taskCreateArgsError(args);
   if (argsError) return errorResult(argsError);
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
-  if ('refusal' in cited) return errorResult(`task_create: ${cited.refusal}`);
+  if ('refusal' in cited) return citedMessageError(cited.refusal, 'task_create');
 
   const project = await projectForNewTask(ctx, args.project_id);
   if ('refusal' in project) return errorResult(project.refusal);
@@ -646,7 +653,7 @@ export async function taskCreate(
     return queueAction('task_create', { ...args, project_id: project.projectId } as Record<string, unknown>, ctx, cited.messageId);
   }
 
-  return executeTaskCreate(args, ctx, { citedMessageId: cited.deliveredId });
+  return executeTaskCreate({ ...args, project_id: project.projectId }, ctx, { citedMessageId: cited.deliveredId });
 }
 
 // ─── task_update ──────────────────────────────────────────────────────────
@@ -679,7 +686,12 @@ function parseDueDate(value: string | null | undefined): Date | null | undefined
 export async function executeTaskUpdate(
   args: TaskUpdateArgs,
   ctx: ToolContext,
-  opts?: { skipReceipt?: boolean; actionId?: string | null; commentId?: string; sourceReaderUserId?: string | null; citedMessageId?: string | null },
+  opts?: {
+    skipReceipt?: boolean; actionId?: string | null; commentId?: string; sourceReaderUserId?: string | null; citedMessageId?: string | null;
+    /** The values an approved proposal was based on: a field edited since is not overwritten. */
+    basis?: TaskBasis | null;
+    review?: TaskReview;
+  },
 ): Promise<ToolResult> {
   if (!args.task_id) return errorResult('task_update requires task_id');
   if (!args.patch || Object.keys(args.patch).length === 0) {
@@ -694,7 +706,7 @@ export async function executeTaskUpdate(
   if (referenceError) return errorResult(referenceError);
 
   try {
-    const patch = args.patch;
+    const patch = { ...args.patch };
     const update: Record<string, unknown> = {};
     let createdCommentId: string | null = null;
     const activityEntries: {
@@ -708,7 +720,7 @@ export async function executeTaskUpdate(
     // A capture action changes only a task its source message author can see.
     if (!accessible || (opts?.sourceReaderUserId
       && !(await taskVisibleToUser(accessible.task.id, opts.sourceReaderUserId, ctx.org_id)))) {
-      return errorResult(`task_update: task ${args.task_id} not found`);
+      return errorResult(ctx.room ? 'Task not found' : `task_update: task ${args.task_id} not found`);
     }
     const sourceMessageId = (args as { source_message_id?: unknown }).source_message_id;
     if (opts?.sourceReaderUserId && typeof sourceMessageId === 'string' && sourceMessageId.trim()
@@ -716,9 +728,26 @@ export async function executeTaskUpdate(
       return errorResult(`task_update: source_message_id ${sourceMessageId} is not readable in caller's org`);
     }
     const { task: existingTask, userId: shadowUserId } = accessible;
+    // Whoever asked for the change, or approved it, gives the work in it.
+    const giver = { visibleTo: shadowUserId, assignedBy: opts?.sourceReaderUserId, askedBy: ctx.room?.requesterIds, approvedIn: opts?.actionId };
+    // Compare and write the same user id, including when the proposal used a name or email.
+    if (patch.assignee_id) {
+      const resolved = await resolveAssigneeWithMatches(patch.assignee_id, ctx.org_id, {
+        ...giver, audience: ctx.room?.audience, matchEmail: true, keeps: existingTask.assignee_id,
+      });
+      if (!resolved.ok) return errorResult(`task_update: ${resolved.refusal ?? `assignee_id ${patch.assignee_id} not found in caller's org`}`);
+      patch.assignee_id = resolved.value.id;
+    }
+    const refuseIfEdited = async (current: typeof existingTask): Promise<ToolResult | null> => {
+      const fields = editedSince(opts?.basis, current, patch, opts?.review);
+      if (fields.length === 0) return null;
+      if (!opts?.review) return errorResult('This task was edited. Review it before approving.');
+      const refusal = await taskEditedRefusal(ctx.org_id, fields, current, patch, opts.review);
+      return { ...errorResult(refusal.message), structuredContent: refusal };
+    };
+    const editedAlready = await refuseIfEdited(existingTask);
+    if (editedAlready) return editedAlready;
 
-    if (typeof patch.title === 'string') update.title = patch.title;
-    if (typeof patch.description === 'string') update.description = patch.description;
     if (patch.status !== undefined && !isTaskStatus(patch.status)) {
       const resolvedConfig = await getProjectResolvedConfig(existingTask.project_id);
       return errorResult(JSON.stringify({
@@ -729,16 +758,17 @@ export async function executeTaskUpdate(
         allowed_next_statuses: allowedNextStatuses(existingTask.status, resolvedConfig),
       }));
     }
+    let resolvedStatusConfig: Awaited<ReturnType<typeof getProjectResolvedConfig>> | null = null;
     if (patch.status && isTaskStatus(patch.status)) {
       if (patch.status !== existingTask.status) {
-        const resolvedConfig = await getProjectResolvedConfig(existingTask.project_id);
-        if (!isValidTransition(existingTask.status, patch.status, resolvedConfig)) {
+        resolvedStatusConfig = await getProjectResolvedConfig(existingTask.project_id);
+        if (!isValidTransition(existingTask.status, patch.status, resolvedStatusConfig)) {
           return errorResult(JSON.stringify({
             error: 'task_update: invalid status transition',
             code: 'INVALID_TRANSITION',
             current_status: existingTask.status,
             requested_status: patch.status,
-            allowed_next_statuses: allowedNextStatuses(existingTask.status, resolvedConfig),
+            allowed_next_statuses: allowedNextStatuses(existingTask.status, resolvedStatusConfig),
           }));
         }
         update.status = patch.status;
@@ -763,16 +793,17 @@ export async function executeTaskUpdate(
     }
     if (patch.assignee_id !== undefined) {
       const assigneeId = patch.assignee_id || null;
-      if (assigneeId) {
-        const resolved = await resolveAssigneeWithMatches(assigneeId, ctx.org_id, { visibleTo: await employeeUserId(ctx) });
-        if (!resolved.ok) {
-          return errorResult(
-            `task_update: assignee_id ${assigneeId} not found in caller's org`,
-          );
-        }
-      }
       if (assigneeId !== existingTask.assignee_id) {
         update.assignee_id = assigneeId;
+        // Advance the assignment revision atomically ONLY if the live DB row's
+        // current assignee_id is distinct from `assigneeId` (including NULL), so
+        // an overlapping human assignment to the same agent is never invalidated.
+        // Employee MCP writes intentionally remain saved-only (no automatic
+        // agent-to-agent task dispatch loop).
+        update.metadata = buildConditionalTaskAssignmentRevisionMetadataSql(
+          assigneeId,
+          globalThis.crypto.randomUUID(),
+        );
         activityEntries.push({
           action: 'assigned',
           field: 'assignee_id',
@@ -799,6 +830,7 @@ export async function executeTaskUpdate(
       }
     }
     if (typeof patch.title === 'string' && patch.title !== existingTask.title) {
+      update.title = patch.title;
       activityEntries.push({
         action: 'title_changed',
         field: 'title',
@@ -810,6 +842,7 @@ export async function executeTaskUpdate(
       typeof patch.description === 'string' &&
       patch.description !== (existingTask.description ?? '')
     ) {
+      update.description = patch.description;
       activityEntries.push({
         action: 'description_changed',
         field: 'description',
@@ -820,38 +853,127 @@ export async function executeTaskUpdate(
 
     if (Object.keys(update).length === 0) {
       const comment = typeof patch.comment === 'string' ? patch.comment.trim() : '';
-      if (!comment) {
+      const validField = typeof patch.title === 'string' || typeof patch.description === 'string'
+        || patch.status !== undefined || patch.priority !== undefined || patch.due_date !== undefined || patch.assignee_id !== undefined;
+      if (!comment && !validField) {
         return errorResult('task_update: no valid fields in patch');
       }
     }
 
     const write = (executor: Pick<typeof db, 'update'>) => executor.update(tasks)
       .set(update)
-      .where(and(eq(tasks.id, args.task_id), eq(tasks.org_id, ctx.org_id),
-        ctx.channel_event_id ? currentAgentChannelEventAuthoritySql(sql`${ctx.channel_event_id}`) : sql`true`))
+      .where(and(eq(tasks.id, args.task_id), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false),
+        ctx.channel_event_id ? agentMayActOnEventSql(sql`${ctx.channel_event_id}`) : sql`true`))
       .returning();
     let notices: AgentMentionResult = {};
-    const [row] = typeof update.description === 'string'
-      ? await db.transaction(async tx => {
-        const [before] = await tx.select({ description: tasks.description }).from(tasks)
-          .where(and(eq(tasks.id, args.task_id), eq(tasks.org_id, ctx.org_id))).for('update');
-        if (!before) return [];
-        const saved = await write(tx);
-        if (saved[0]) notices = await saveAgentMentions(tx, ctx.org_id, ctx.employee_id, [{
-          kind: 'task', id: saved[0].id, previous: before.description, content: saved[0].description,
-        }]);
-        return saved;
-      })
-      : Object.keys(update).length > 0 ? await write(db) : [existingTask];
+    let statusActuallyChanged = false;
+    let committedNextStatus: string | null = null;
+    const invalidStatusTransition: { value: { current_status: string; requested_status: string; allowed_next_statuses: string[] } | null } = { value: null };
+    let updatedRow: typeof tasks.$inferSelect | null = null;
+    let row: (typeof tasks.$inferSelect | typeof existingTask) | null = null;
+    const editedMeanwhile: { task: typeof tasks.$inferSelect | null } = { task: null };
 
-    if (!row) return errorResult(`task_update: task ${args.task_id} not found`);
+    if (typeof update.description === 'string' || typeof update.status === 'string' || (opts?.basis && Object.keys(update).length > 0)) {
+      const txResult = await db.transaction(async (tx) => {
+        const lockQuery = tx.select().from(tasks)
+          .where(and(eq(tasks.id, args.task_id), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)));
+        const [before] = typeof (lockQuery as { for?: unknown }).for === 'function'
+          ? await (lockQuery as { for: (mode: 'update') => Promise<Array<typeof tasks.$inferSelect>> }).for('update')
+          : await lockQuery;
+        if (!before || before.is_deleted) return { row: null, updated: null };
+        // An edit that was being saved while this waited for the row.
+        if (editedSince(opts?.basis, before, patch, opts?.review).length > 0) {
+          editedMeanwhile.task = before;
+          return { row: null, updated: null };
+        }
+
+        if (typeof update.status === 'string') {
+          const requestedStatus = update.status;
+          if (requestedStatus === before.status) {
+            delete update.status;
+            statusActuallyChanged = false;
+            const statusIdx = activityEntries.findIndex((entry) => entry.action === 'status_changed' && entry.field === 'status');
+            if (statusIdx >= 0) activityEntries.splice(statusIdx, 1);
+          } else if (resolvedStatusConfig && !isValidTransition(before.status, requestedStatus, resolvedStatusConfig)) {
+            invalidStatusTransition.value = {
+              current_status: before.status,
+              requested_status: requestedStatus,
+              allowed_next_statuses: allowedNextStatuses(before.status, resolvedStatusConfig),
+            };
+            return { row: null, updated: null };
+          } else {
+            statusActuallyChanged = true;
+            committedNextStatus = requestedStatus;
+            const statusEntry = activityEntries.find((entry) => entry.action === 'status_changed' && entry.field === 'status');
+            if (statusEntry) statusEntry.old_value = before.status;
+          }
+        }
+        // A teammate may have made the same edit while this write waited for the row.
+        for (const field of ['title', 'description', 'priority', 'due_date'] as const) {
+          if (!(field in update)) continue;
+          const previous = before[field];
+          const oldValue = previous instanceof Date ? previous.toISOString() : previous;
+          const next = update[field];
+          const newValue = next instanceof Date ? next.toISOString() : next;
+          const entry = activityEntries.find((item) => item.field === field);
+          if ((oldValue ?? '') === (newValue ?? '')) {
+            delete update[field];
+            if (entry) activityEntries.splice(activityEntries.indexOf(entry), 1);
+          } else if (entry) {
+            entry.old_value = oldValue;
+          }
+        }
+        if ('assignee_id' in update) {
+          if (update.assignee_id === before.assignee_id) {
+            delete update.assignee_id;
+            delete update.metadata;
+            const assignedIdx = activityEntries.findIndex((entry) => entry.action === 'assigned' && entry.field === 'assignee_id');
+            if (assignedIdx >= 0) activityEntries.splice(assignedIdx, 1);
+          } else {
+            const assignedEntry = activityEntries.find((entry) => entry.action === 'assigned' && entry.field === 'assignee_id');
+            if (assignedEntry) assignedEntry.old_value = before.assignee_id ?? null;
+          }
+        }
+        if (Object.keys(update).length === 0) {
+          return { row: before, updated: null };
+        }
+        const saved = await write(tx);
+        if (!saved[0]) return { row: null, updated: null };
+        if (typeof update.description === 'string') {
+          notices = await saveAgentMentions(tx, ctx.org_id, ctx.employee_id, [{
+            kind: 'task', id: saved[0].id, previous: before.description, content: saved[0].description,
+          }]);
+        }
+        return { row: saved[0], updated: saved[0] };
+      });
+      const refused = editedMeanwhile.task && await refuseIfEdited(editedMeanwhile.task);
+      if (refused) return refused;
+      if (invalidStatusTransition.value) {
+        return errorResult(JSON.stringify({
+          error: 'task_update: invalid status transition',
+          code: 'INVALID_TRANSITION',
+          ...invalidStatusTransition.value,
+        }));
+      }
+      row = txResult.row;
+      updatedRow = txResult.updated;
+    } else if (Object.keys(update).length > 0) {
+      const updatedRows = await write(db);
+      updatedRow = updatedRows[0] ?? null;
+      row = updatedRow;
+    } else {
+      row = existingTask;
+    }
+
+    if (!row) return errorResult(ctx.room ? 'Task not found' : `task_update: task ${args.task_id} not found`);
 
     const comment = typeof patch.comment === 'string' ? patch.comment.trim() : '';
     if (comment) {
       const commentId = opts?.commentId ?? crypto.randomUUID();
       const inserted = await db.execute<{ id: string }>(sql`insert into task_comments (id, org_id, task_id, user_id, content)
         select ${commentId}, ${ctx.org_id}, ${args.task_id}, ${shadowUserId}, ${comment}
-        where ${ctx.channel_event_id ? currentAgentChannelEventAuthoritySql(sql`${ctx.channel_event_id}`) : sql`true`}
+        where exists (select 1 from tasks t where t.id = ${args.task_id} and t.org_id = ${ctx.org_id} and t.is_deleted = false)
+          and ${ctx.channel_event_id ? agentMayActOnEventSql(sql`${ctx.channel_event_id}`) : sql`true`}
         returning id`);
       const commentRow = inserted.rows[0];
       if (!commentRow) return errorResult('task_update: source is no longer accessible');
@@ -880,7 +1002,14 @@ export async function executeTaskUpdate(
       );
     }
 
-    if (update.status && update.status !== existingTask.status) {
+    if (updatedRow && statusActuallyChanged && committedNextStatus) {
+      await spawnNextRecurringTaskIfNeeded({
+        task: updatedRow,
+        nextStatus: committedNextStatus,
+        actorUserId: shadowUserId,
+        finishedBy: giver,
+      });
+
       try {
         const matchingRules = await db
           .select({ id: workflowRules.id, trigger_config: workflowRules.trigger_config })
@@ -894,7 +1023,7 @@ export async function executeTaskUpdate(
         for (const rule of matchingRules) {
           const cfg = (rule.trigger_config ?? {}) as Record<string, unknown>;
           const toStatus = (cfg as any).to_status;
-          if (toStatus && toStatus !== update.status) continue;
+          if (toStatus && toStatus !== committedNextStatus) continue;
           await enqueue(QUEUE_NAMES.AGENT_JOBS, 'workflow-execute', {
             workflow_id: rule.id,
             task_id: args.task_id,
@@ -916,6 +1045,10 @@ export async function executeTaskUpdate(
       } catch {
         // Socket broadcast is best-effort in tests and headless workers.
       }
+    }
+    if (updatedRow && typeof update.description === 'string') {
+      const { emitOrgTaskEvent } = await import('../../socket.js');
+      emitOrgTaskEvent(ctx.org_id, 'task:description_changed', { id: updatedRow.id, project_id: updatedRow.project_id });
     }
 
     invalidatePlatformContextCacheFor(ctx.employee_id);
@@ -964,6 +1097,26 @@ export async function executeTaskUpdate(
   }
 }
 
+export async function taskReplyCommentRefusal(
+  args: { task_id?: unknown; patch?: unknown }, ctx: ToolContext,
+): Promise<ToolResult | null> {
+  // The channel posts the reply itself through executeTaskUpdate. A second
+  // comment here would either appear twice or become a duplicate approval.
+  const comment = (args.patch as { comment?: unknown } | undefined)?.comment;
+  if (ctx.channel_event_id && typeof args.task_id === 'string' && typeof comment === 'string' && comment.trim()) {
+    const [reply] = await db.select({ id: agentChannelEvents.id }).from(agentChannelEvents).where(and(
+      eq(agentChannelEvents.org_id, ctx.org_id),
+      eq(agentChannelEvents.agent_employee_id, ctx.employee_id),
+      eq(agentChannelEvents.id, ctx.channel_event_id),
+      eq(agentChannelEvents.source_kind, 'task'),
+      eq(agentChannelEvents.source_id, args.task_id),
+      inArray(agentChannelEvents.kind, ['task.assigned', 'task.commented']),
+    )).limit(1);
+    if (reply) return errorResult('Deft posts your reply as the comment on this task. Put the comment in your final reply. Send any other changes again without the comment.');
+  }
+  return null;
+}
+
 // Trust-gating verified by apps/api/test/task-update-trust.test.ts
 export async function taskUpdate(
   args: TaskUpdateArgs,
@@ -979,11 +1132,14 @@ export async function taskUpdate(
   const updatePriorityError = taskPriorityError(args.patch.priority);
   if (updatePriorityError) return errorResult(`task_update: ${updatePriorityError}`);
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
-  if ('refusal' in cited) return errorResult(`task_update: ${cited.refusal}`);
+  if ('refusal' in cited) return citedMessageError(cited.refusal, 'task_update');
 
   if (!(await loadAccessibleTaskForEmployee(args.task_id, ctx))) {
-    return errorResult(`task_update: task ${args.task_id} not found`);
+    return errorResult(ctx.room ? 'Task not found' : `task_update: task ${args.task_id} not found`);
   }
+
+  const duplicate = await taskReplyCommentRefusal(args, ctx);
+  if (duplicate) return duplicate;
 
   if (!shouldAutoExecute('task_update', ctx.trust_level)) {
     return queueAction('task_update', args as Record<string, unknown>, ctx, cited.messageId);
@@ -1006,7 +1162,7 @@ export type MessagePostArgs = {
 export async function executeMessagePost(
   args: MessagePostArgs,
   ctx: ToolContext,
-  opts?: { skipReceipt?: boolean; citedMessageId?: string | null },
+  opts?: { manual?: boolean; skipReceipt?: boolean; citedMessageId?: string | null },
 ): Promise<ToolResult> {
   if (!args.space_id) return errorResult('message_post requires space_id');
   if (!args.content?.trim()) return errorResult('message_post requires content');
@@ -1047,7 +1203,9 @@ export async function executeMessagePost(
     const messageId = crypto.randomUUID();
     const inserted = await db.execute(sql`insert into messages (id, org_id, space_id, user_id, content, parent_id)
       select ${messageId}, ${ctx.org_id}, ${args.space_id}, ${shadowUserId}, ${args.content}, ${parentId}
-      where ${postingOnlyWriteAllowedSql(sql`${ctx.org_id}`, sql`${ctx.employee_id}`, sql`${args.space_id}`)}
+      where ${currentEmployeeSpaceAuthoritySql(sql`${ctx.org_id}`, sql`${ctx.employee_id}`, sql`${args.space_id}`)}
+        and ${ctx.channel_event_id ? agentMayActOnEventSql(sql`${ctx.channel_event_id}`) : sql`true`}
+        and ${postingOnlyWriteAllowedSql(sql`${ctx.org_id}`, sql`${ctx.employee_id}`, sql`${args.space_id}`)}
       returning id`);
     const insertedRows = Array.isArray(inserted) ? inserted : (inserted as { rows?: unknown[] }).rows ?? [];
     if (insertedRows.length === 0) {
@@ -1100,6 +1258,7 @@ export async function executeMessagePost(
       }
     }
 
+    if (opts?.manual) await recordManualAnswer(ctx, row!.id, args.source_message_id);
     return textResult(resultPayload);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -1118,7 +1277,7 @@ export async function messagePost(
   const postingOnlyRefusal = await postingOnlyTargetRefusal('message_post', args as Record<string, unknown>, ctx);
   if (postingOnlyRefusal) return errorResult(postingOnlyRefusal);
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
-  if ('refusal' in cited) return errorResult(`message_post: ${cited.refusal}`);
+  if ('refusal' in cited) return citedMessageError(cited.refusal, 'message_post');
 
   // Shared guard rails (storm detector for thread replies, active/deleted,
   // circuit breaker). The daily action cap was charged by dispatchTool.
@@ -1126,7 +1285,6 @@ export async function messagePost(
     orgId: ctx.org_id,
     employeeId: ctx.employee_id,
     parentId: args.parent_id ?? null,
-    onUnhealthy: 'queue',
   });
   if (!guard.ok) return errorResult(employeeChatPostToolError(guard));
 
@@ -1134,7 +1292,7 @@ export async function messagePost(
     return queueAction('message_post', args as Record<string, unknown>, ctx, cited.messageId);
   }
 
-  return executeMessagePost(args, ctx, { citedMessageId: cited.deliveredId });
+  return executeMessagePost(args, ctx, { manual: !ctx.runtime_request_key, citedMessageId: cited.deliveredId });
 }
 
 /**
@@ -1167,29 +1325,32 @@ export async function postingOnlyTargetRefusal(
   try { referenceCount = agentMentionWriteRefs(tool, args).length; } catch { referenceCount = 1; }
   if (referenceCount > 0) return `${tool}: references are not allowed for this employee`;
   const str = (value: unknown) => (typeof value === 'string' && value ? value : null);
-  const target = (args.target && typeof args.target === 'object' ? args.target : {}) as Record<string, unknown>;
   let spaceId: string | null;
   if (tool === 'message_post') {
     spaceId = str(args.space_id);
-  } else if (str(target.space_id) ?? (args.target ? null : str(args.space_id))) {
-    spaceId = str(target.space_id) ?? str(args.space_id);
-  } else if (str(target.thread_id) ?? (args.target ? null : str(args.thread_id))) {
-    const threadId = (str(target.thread_id) ?? str(args.thread_id))!;
-    const [parent] = await db
-      .select({ space_id: messages.space_id })
-      .from(messages)
-      .where(and(eq(messages.id, threadId), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false)))
-      .limit(1);
-    // A thread outside its channels is answered exactly like a missing one,
-    // so the answer names no room and says nothing about the message.
-    if (!parent || !(await employeeCanAccessSpace(ctx.employee_id, ctx.org_id, parent.space_id))) {
-      return `${tool}: thread_id not found`;
-    }
-    return null;
-  } else if (str(target.user_id) ?? (args.target ? null : str(args.user_id))) {
-    return `${tool}: direct messages are not accessible to this employee`;
   } else {
-    return null; // the tool's own argument check answers
+    const parsedTarget = parseSendMessageTarget(args);
+    if ('error' in parsedTarget) {
+      return parsedTarget.error === SEND_MESSAGE_SINGLE_TARGET_ERROR ? parsedTarget.error : null;
+    }
+    if ('space_id' in parsedTarget.target) {
+      spaceId = parsedTarget.target.space_id;
+    } else if ('thread_id' in parsedTarget.target) {
+      const threadId = parsedTarget.target.thread_id;
+      const [parent] = await db
+        .select({ space_id: messages.space_id })
+        .from(messages)
+        .where(and(eq(messages.id, threadId), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false)))
+        .limit(1);
+      // A thread outside its channels is answered exactly like a missing one,
+      // so the answer names no room and says nothing about the message.
+      if (!parent || !(await employeeCanAccessSpace(ctx.employee_id, ctx.org_id, parent.space_id))) {
+        return `${tool}: thread_id not found`;
+      }
+      return null;
+    } else {
+      return `${tool}: direct messages are not accessible to this employee`;
+    }
   }
   if (!spaceId) return null;
   if (!(await employeeCanAccessSpace(ctx.employee_id, ctx.org_id, spaceId))) {
@@ -1223,9 +1384,51 @@ export type SendMessageArgs = {
  *   - { user_id }    — DM target user; creates DM space if missing
  *
  * Tier 'full', but the employee's own plain post runs without approval at
- * every trust level (employeeOwnChatMessageAutoExecutes); unhealthy
- * employees, Defty and unexpected arguments keep the trust gate.
+ * every trust level (employeeOwnChatMessageAutoExecutes); Defty and
+ * unexpected arguments keep the trust gate, and a stopped employee is refused.
  */
+export const SEND_MESSAGE_SINGLE_TARGET_ERROR =
+  'send_message: name only one place (space_id, thread_id, or user_id)';
+const SEND_MESSAGE_TARGET_SHAPE_ERROR =
+  'send_message: target must be an object like { space_id }, { thread_id }, or { user_id }';
+
+function nonEmptyTargetId(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function parseSendMessageTarget(
+  args: Record<string, unknown>,
+): { target: SendMessageTarget } | { error: string } {
+  const topLevel: SendMessageTarget[] = [];
+  const topSpace = nonEmptyTargetId(args.space_id);
+  const topThread = nonEmptyTargetId(args.thread_id);
+  const topUser = nonEmptyTargetId(args.user_id);
+  if (topSpace) topLevel.push({ space_id: topSpace });
+  if (topThread) topLevel.push({ thread_id: topThread });
+  if (topUser) topLevel.push({ user_id: topUser });
+
+  if (args.target !== undefined) {
+    if (!args.target || typeof args.target !== 'object' || Array.isArray(args.target)) {
+      return { error: SEND_MESSAGE_TARGET_SHAPE_ERROR };
+    }
+    const rawTarget = args.target as Record<string, unknown>;
+    const nested: SendMessageTarget[] = [];
+    const spaceId = nonEmptyTargetId(rawTarget.space_id);
+    const threadId = nonEmptyTargetId(rawTarget.thread_id);
+    const userId = nonEmptyTargetId(rawTarget.user_id);
+    if (spaceId) nested.push({ space_id: spaceId });
+    if (threadId) nested.push({ thread_id: threadId });
+    if (userId) nested.push({ user_id: userId });
+    if (!nested.length) return { error: SEND_MESSAGE_TARGET_SHAPE_ERROR };
+    if (nested.length > 1 || topLevel.length > 0) return { error: SEND_MESSAGE_SINGLE_TARGET_ERROR };
+    return { target: nested[0]! };
+  }
+
+  if (topLevel.length > 1) return { error: SEND_MESSAGE_SINGLE_TARGET_ERROR };
+  if (topLevel.length === 1) return { target: topLevel[0]! };
+  return { error: 'send_message: target must include space_id, thread_id, or user_id' };
+}
+
 export async function sendMessage(
   args: SendMessageArgs,
   ctx: ToolContext,
@@ -1234,17 +1437,15 @@ export async function sendMessage(
   if (typeof args.content !== 'string' || !args.content.trim()) return errorResult('send_message requires content');
 
   const { content } = args;
-  const target = args.target
-    ?? (args.space_id ? { space_id: args.space_id } : null)
-    ?? (args.thread_id ? { thread_id: args.thread_id } : null)
-    ?? (args.user_id ? { user_id: args.user_id } : null);
-  if (!target) {
-    return errorResult('send_message: target must include space_id, thread_id, or user_id');
+  const parsedTarget = parseSendMessageTarget(args as Record<string, unknown>);
+  if ('error' in parsedTarget) {
+    return errorResult(parsedTarget.error);
   }
+  const target = parsedTarget.target;
   const postingOnlyRefusal = await postingOnlyTargetRefusal('send_message', args as Record<string, unknown>, ctx);
   if (postingOnlyRefusal) return errorResult(postingOnlyRefusal);
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
-  if ('refusal' in cited) return errorResult(`send_message: ${cited.refusal}`);
+  if ('refusal' in cited) return citedMessageError(cited.refusal, 'send_message');
 
   // Shared guard rails before any side effect (a DM space is created below):
   // storm detector for thread replies, active/deleted, circuit breaker. The
@@ -1253,7 +1454,6 @@ export async function sendMessage(
     orgId: ctx.org_id,
     employeeId: ctx.employee_id,
     parentId: 'thread_id' in target ? target.thread_id : null,
-    onUnhealthy: 'queue',
   });
   if (!guard.ok) return errorResult(employeeChatPostToolError(guard));
 
@@ -1306,7 +1506,9 @@ export async function sendMessage(
     );
   }
 
-  return executeSendMessage({ orgId: ctx.org_id, spaceId, content, parentId, ctx }, { citedMessageId: cited.deliveredId });
+  return executeSendMessage({ orgId: ctx.org_id, spaceId, content, parentId, ctx }, {
+    citedMessageId: cited.deliveredId, manual: !ctx.runtime_request_key, source: args.source_message_id,
+  });
 }
 
 export async function executeSendMessage(opts: {
@@ -1316,7 +1518,7 @@ export async function executeSendMessage(opts: {
   parentId: string | null;
   ctx: ToolContext;
   messageId?: string;
-}, execOpts?: { skipReceipt?: boolean; citedMessageId?: string | null }): Promise<ToolResult> {
+}, execOpts?: { manual?: boolean; source?: string | null; skipReceipt?: boolean; citedMessageId?: string | null }): Promise<ToolResult> {
   const { orgId, spaceId, content, ctx } = opts;
   let parentId = opts.parentId;
   const referenceError = await employeeMentionWriteError('send_message', { content }, ctx);
@@ -1347,7 +1549,7 @@ export async function executeSendMessage(opts: {
             and internal_employee.is_active = true and internal_employee.runtime_kind = 'defty_system'
             and internal_employee.slug = ${DEFTY_SYSTEM_EMPLOYEE_SLUG} and internal_employee.is_byoa = false
             and internal_space.type = 'public' and internal_space.is_archived = false))
-        and ${ctx.channel_event_id ? currentAgentChannelEventAuthoritySql(sql`${ctx.channel_event_id}`) : sql`true`}
+        and ${ctx.channel_event_id ? agentMayActOnEventSql(sql`${ctx.channel_event_id}`) : sql`true`}
         and ${postingOnlyWriteAllowedSql(sql`${orgId}`, sql`${ctx.employee_id}`, sql`${spaceId}`)}
       returning id`);
     const insertedRows = Array.isArray(inserted) ? inserted : (inserted as { rows?: unknown[] }).rows ?? [];
@@ -1381,7 +1583,7 @@ export async function executeSendMessage(opts: {
               latest: sql<string>`to_char(max(${messages.created_at}), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
             })
             .from(messages)
-            .where(and(eq(messages.parent_id, parentId), eq(messages.is_deleted, false)));
+            .where(and(eq(messages.parent_id, parentId), eq(messages.is_deleted, false), isConversationMessageSql(messages.metadata)));
           io.to(`space:${spaceId}`).emit('thread:updated', {
             parent_id: parentId,
             reply_count: replyStats?.count ?? 1,
@@ -1427,6 +1629,7 @@ export async function executeSendMessage(opts: {
       }
     }
 
+    if (execOpts?.manual) await recordManualAnswer(ctx, row!.id, execOpts.source);
     return textResult(resultPayload);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

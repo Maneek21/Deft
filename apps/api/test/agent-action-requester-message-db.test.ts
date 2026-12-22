@@ -18,6 +18,7 @@ import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
 
 import { agentRoutes } from '../src/routes/agent.js';
+import type { ToolResult } from '../src/lib/mcp-tools/types.js';
 import { inboxRoutes } from '../src/routes/inbox.js';
 import {
   durabilityDatabaseUrl,
@@ -213,6 +214,153 @@ after(async () => {
   await f.teardown();
 });
 
+async function queuedMention(employeeUserId: string) {
+  const { dispatchAgentEmployeeMessage } = await import('../src/lib/dispatch-agent-message.js');
+  const messageId = randomUUID();
+  const content = `<@${employeeUserId}|Agent> Please post the reminder after I approve it.`;
+  await f.client.query('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5)',
+    [messageId, f.orgId, room, bob, content]);
+  const dispatch = await dispatchAgentEmployeeMessage({
+    orgId: f.orgId, spaceId: room, messageId, actorUserId: bob, content, throwOnFailure: true,
+  });
+  assert.deepEqual(dispatch.queuedEmployeeIds, [employeeUserId === shadowE ? employeeE : employeeF]);
+  return messageId;
+}
+
+async function askToPost(messageId: string) {
+  const { requestHumanApproval } = await import('../src/lib/mcp-tools/cooperative.js');
+  return requestHumanApproval({
+    action: 'message_post', summary: 'Post the reminder',
+    params: { space_id: room, content: `Private reminder ${messageId}`, source_message_id: messageId },
+  }, { org_id: f.orgId, employee_id: employeeE, employee_slug: 'agent', trust_level: 'conservative' });
+}
+
+async function assertWaitingForDelivery(result: ToolResult) {
+  const { presentMcpToolResult } = await import('../src/routes/mcp-server-v1.js');
+  assert.equal(result.isError, true);
+  assert.match(result.content[0]!.text, /collect.*work.*try again/i);
+  assert.equal(result.structuredContent?.code, 'MESSAGE_DELIVERY_PENDING');
+  assert.equal(result.structuredContent?.retryable, true);
+  const hermes = presentMcpToolResult(result, 'hermes');
+  assert.equal(hermes.structuredContent?.retryable, true);
+  assert.doesNotMatch(hermes.content[0]!.text, /do not .*retry/i);
+}
+
+async function startDelivery(messageId: string) {
+  const { handleAgentEmployeeMessage } = await import('../src/workers/handlers/agent-employee-message.js');
+  const job = (await f.client.query(
+    `SELECT id, name, data, status FROM job_queue WHERE org_id = $1 AND name = 'agent-employee-message'
+      AND data->>'messageId' = $2 AND data->>'employeeId' = $3`, [f.orgId, messageId, employeeE],
+  )).rows[0];
+  assert.equal(job.status, 'pending');
+  const lockToken = randomUUID();
+  await f.client.query("UPDATE job_queue SET status = 'running', lock_token = $2 WHERE id = $1", [job.id, lockToken]);
+  return () => handleAgentEmployeeMessage({ ...job, lockToken, attempts: 1 });
+}
+
+test('a cited mention waits for delivery before its first approval can be proposed', { skip: !canRun }, async () => {
+  const messageId = await queuedMention(shadowE);
+  const deliveries = () => f.client.query(
+    `SELECT id FROM agent_channel_events WHERE org_id = $1 AND agent_employee_id = $2 AND source_id = $3`,
+    [f.orgId, employeeE, messageId],
+  );
+  assert.equal((await deliveries()).rowCount, 0);
+  const first = await askToPost(messageId);
+  const deliver = await startDelivery(messageId);
+  const during = await askToPost(messageId);
+  const proposals = await f.client.query(
+    `SELECT id FROM agent_actions WHERE org_id = $1 AND agent_employee_id = $2 AND message_id = $3 AND action = 'message_post'`,
+    [f.orgId, employeeE, messageId],
+  );
+  await deliver();
+  assert.equal((await deliveries()).rowCount, 1);
+  assert.equal(proposals.rowCount, 0, 'no early approval may reach the admin fallback');
+  await assertWaitingForDelivery(first);
+  await assertWaitingForDelivery(during);
+
+  // The worker has published the delivery, even though it still holds the job.
+  const retry = await askToPost(messageId);
+  assert.equal(retry.isError, false, retry.content[0]?.text);
+  const id = JSON.parse(retry.content[0]!.text).action_id;
+  await assertBoundTo(id, bob, 'first accepted proposal', true);
+  const notified = await f.client.query(
+    "SELECT user_id FROM attention_items WHERE org_id = $1 AND source_type = 'agent_action' AND source_id = $2", [f.orgId, id],
+  );
+  assert.deepEqual(notified.rows, [{ user_id: bob }]);
+});
+
+test('a task proposal citing the queued request also waits for delivery', { skip: !canRun }, async () => {
+  const { taskCreate } = await import('../src/lib/mcp-tools/writes.js');
+  const messageId = await queuedMention(shadowE);
+  const ask = () => taskCreate({
+    caller_employee_slug: 'agent', title: 'Review the reminder', project_id: f.projectId, source_message_id: messageId,
+  }, { org_id: f.orgId, employee_id: employeeE, employee_slug: 'agent', trust_level: 'conservative' });
+  await assertWaitingForDelivery(await ask());
+  const rows = await f.client.query(
+    'SELECT id FROM agent_actions WHERE org_id = $1 AND agent_employee_id = $2 AND message_id = $3',
+    [f.orgId, employeeE, messageId],
+  );
+  assert.equal(rows.rowCount, 0);
+  const deliver = await startDelivery(messageId);
+  await deliver();
+  const retry = await ask();
+  assert.equal(retry.isError, false, retry.content[0]?.text);
+  await assertBoundTo(JSON.parse(retry.content[0]!.text).approval_id, bob, 'task after delivery');
+});
+
+test('an external decision citing the queued request also waits for delivery', { skip: !canRun }, async () => {
+  const { requestExternalDecisionTool } = await import('../src/lib/external-decisions.js');
+  const messageId = await queuedMention(shadowE);
+  const enabled = process.env.DEFT_EXTERNAL_DECISION_CARDS;
+  process.env.DEFT_EXTERNAL_DECISION_CARDS = 'true';
+  try {
+    const ask = () => requestExternalDecisionTool({
+      external_system: 'calendar', external_operation: 'update', summary: 'Move meeting',
+      target_ref: 'event-1', pin_target_ref_only: true, expires_at: new Date(Date.now() + 3600000).toISOString(),
+      message_id: messageId, space_id: room,
+    }, { org_id: f.orgId, employee_id: employeeE, employee_slug: 'agent', trust_level: 'conservative' }, {
+      // The application clock may lag the database that timestamps deliveries.
+      now: () => new Date(Date.now() - 5_000),
+    });
+    await assertWaitingForDelivery(await ask());
+    const deliver = await startDelivery(messageId);
+    await deliver();
+    const retry = await ask();
+    assert.equal(retry.isError, false, retry.content[0]?.text);
+    await assertBoundTo(JSON.parse(retry.content[0]!.text).decision_id, bob, 'decision after delivery');
+  } finally {
+    if (enabled === undefined) delete process.env.DEFT_EXTERNAL_DECISION_CARDS;
+    else process.env.DEFT_EXTERNAL_DECISION_CARDS = enabled;
+  }
+});
+
+test('a private message queued for another employee never names its author as the asker', { skip: !canRun }, async () => {
+  const messageId = await queuedMention(shadowF);
+  const result = await askToPost(messageId);
+  assert.equal(result.isError, false, result.content[0]?.text);
+  const id = JSON.parse(result.content[0]!.text).action_id;
+  await assertUnbound(id, 'different employee');
+  assert.equal(await reviews(inRoomAdmin, id), true);
+  assert.equal(await reviews(outsideAdmin, id), false);
+  const get = (userId: string, path: string) => app.request(path, { headers: { 'x-test-user': userId } });
+  const inside = await get(inRoomAdmin, '/api/agent/actions/' + id);
+  assert.equal(inside.status, 200);
+  assert.ok((await inside.text()).includes('Private reminder ' + messageId));
+  const outside = await get(outsideAdmin, '/api/agent/actions/' + id);
+  assert.equal(outside.status, 404);
+  assert.ok(!(await outside.text()).includes(messageId));
+  for (const path of ['/api/agent/actions/recent?limit=50', '/api/agent/actions/pending', '/api/inbox?kind=pending_approval']) {
+    const response = await get(outsideAdmin, path);
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.ok(!body.includes(id) && !body.includes(messageId), path);
+  }
+  const items = await f.client.query(
+    "SELECT user_id FROM attention_items WHERE org_id = $1 AND source_type = 'agent_action' AND source_id = $2", [f.orgId, id],
+  );
+  assert.deepEqual(items.rows, [{ user_id: inRoomAdmin }]);
+});
+
 test('a member who messaged an employee in a DM or a private room reviews the proposal that cites it', { skip: !canRun, timeout: 900_000 }, async () => {
   const dm = await addressed(bob, dmSpace, employeeE, true);
   assert.ok(dm.eventId, 'the worker records the delivery');
@@ -354,12 +502,12 @@ test('an archived room, a non-human author, a mismatched event and Defty never b
   assert.equal(await requesterOf(deftyAction), deftyShadow, 'Defty does not bind');
 });
 
-test('a public room binds only while the employee is a member of it', { skip: !canRun, timeout: 900_000 }, async () => {
+test('a public room binds the asker with or without an employee seat', { skip: !canRun, timeout: 900_000 }, async () => {
   const publicRoom = await addSpace('public', [bob]);
   const mention = await addressed(bob, publicRoom, employeeE);
   assert.ok(mention.eventId, 'public rooms are delivered without membership');
   const actionId = await propose({ messageId: mention.messageId });
-  assert.equal(await requesterOf(actionId), shadowE, 'not bound without membership');
+  await assertBoundTo(actionId, bob, 'public room without membership');
   await f.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), publicRoom, shadowE]);
   assert.equal(await requesterOf(actionId), bob, 'bound with membership');
   await f.client.query('DELETE FROM space_members WHERE space_id = $1', [publicRoom]);
@@ -402,7 +550,7 @@ test('an employee\'s call citing a message other than the delivery it handles is
   await assertBoundTo(JSON.parse(polled.content[0]!.text).action_id as string, alice, 'poll-mode approval request');
 });
 
-test('the batch loader and the SQL rule agree for every action here, and the employee\'s creator keeps uncited requests', { skip: !canRun, timeout: 300_000 }, async () => {
+test('the batch loader and the SQL rule agree for every action here, and admins review uncited requests', { skip: !canRun, timeout: 300_000 }, async () => {
   const { db } = await import('../src/lib/db.js');
   const { sql } = await import('drizzle-orm');
   const { actionRequesterIdSql, loadActionRequesterIds } = await import('../src/lib/agent-action-requester.js');
@@ -413,11 +561,14 @@ test('the batch loader and the SQL rule agree for every action here, and the emp
   assert.ok(inSql.length > 10);
   for (const row of inSql) assert.equal(loaded.get(row.id), row.requester, row.id);
 
-  // An approval request citing no message stays with the employee's creator.
+  // An uncited request has no human asker.
   const { requestHumanApproval } = await import('../src/lib/mcp-tools/cooperative.js');
   const uncited = await requestHumanApproval({
     action: 'task_create', summary: 'Track it', params: { title: 'R4 uncited', project_id: f.projectId },
   } as any, { org_id: f.orgId, employee_id: employeeE, employee_slug: 'r4-e', trust_level: 'conservative' } as any);
   assert.equal(uncited.isError, false, uncited.content[0]?.text);
-  assert.equal(await requesterOf(JSON.parse(uncited.content[0]!.text).action_id as string), f.adminId);
+  const id = JSON.parse(uncited.content[0]!.text).action_id as string;
+  assert.equal((await loadAction(id)).user_id, shadowE);
+  assert.equal(await requesterOf(id), shadowE);
+  assert.deepEqual((await reviewersOf(id)).sort(), [outsideAdmin, inRoomAdmin].sort());
 });

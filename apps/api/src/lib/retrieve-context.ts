@@ -1,3 +1,4 @@
+import { taskDescriptionText } from '@deft/shared/rich-text';
 /**
  * Task 1.1 — unified retrieval gateway.
  * Task 1.2 — hybrid FTS + pgvector ranking.
@@ -11,6 +12,7 @@
 
 import { eq, and, or, sql, inArray, ilike, isNotNull, type SQL } from 'drizzle-orm';
 import { db } from './db.js';
+import { currentAgentOwnerSql } from './agent-owner-rule.js';
 import { latestPersonalMemoryIds } from './personal-memory.js';
 import { wikiPages, agentMemory, tasks, spaceMembers, spaces, projects, agentEmployees, orgMembers } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
@@ -32,7 +34,9 @@ import {
   type ModuleReadDiagnostic,
 } from './resource-search-service.js';
 import { isAgentToolDisabled } from './agent-tool-policy.js';
-import { wikiPageVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
+import { taskAliasColumns } from './task-visibility.js';
+import { documentVisibleToAudienceSql, roomReadableByAudienceSql, taskVisibleToAudienceSql, orgAgentMemoryVisibleToAudienceSql, sharedAudience, wikiPageVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
+import { orgAgentMemoryReadableSql } from './guest-org-memory.js';
 import { emailKnowledgeAudienceCondition, EMAIL_KNOWLEDGE_ORIGIN } from './email-knowledge-visibility.js';
 
 // ─── Public types ─────────────────────────────────────────────────────────────
@@ -64,6 +68,14 @@ export interface RetrieveContextParams {
    * rooms that everyone who can read the conversation can open.
    */
   readers?: DeftyAudience;
+  /**
+   * Everyone who can read the conversation the answer is posted in, for
+   * company (scope 'org') pages and decisions only: a company page comes back
+   * only when every one of them can see it (a guest sees only those from
+   * their own rooms). Defaults to `readers`. Unlike `readers`, it never widens
+   * the search to other rooms' pages.
+   */
+  org_readers?: DeftyAudience;
   types?: Array<'wiki' | 'memory' | 'notes' | 'decisions' | 'tasks' | 'modules'>;
   limit?: number;
   /**
@@ -178,6 +190,51 @@ function wikiRetrievalScopeCondition(orgId: string, spaceId: string | undefined,
     : spaceRelevant;
 }
 
+/**
+ * Holds company (scope 'org') pages, decisions included, to those everyone
+ * who can read the conversation can see; every other page passes. Undefined
+ * when the conversation is not shared (nothing to hold).
+ */
+export function orgPageEveryReaderSeesCondition(readers: DeftyAudience | null | undefined): SQL | undefined {
+  if (!sharedAudience(readers)) return undefined;
+  return sql`(${wikiPages.scope} IS DISTINCT FROM 'org' OR ${wikiPageVisibleToAudienceSql(readers)})`;
+}
+
+/** Employee notes travel only where their original conversation can be read.
+ * Older notes and unbound saves have no known origin. Only the owner and the
+ * employee itself can be readers then. The origin is recorded by the server. */
+export function agentNoteVisibleSql(readers: DeftyAudience | null | undefined): SQL | undefined {
+  const held = sharedAudience(readers);
+  if (!held) return undefined;
+  const task = sql`${wikiPages.metadata}->'memory_origin'->>'task_id'`;
+  const document = sql`${wikiPages.metadata}->'memory_origin'->>'document_id'`;
+  return sql`(${wikiPages.scope} IS DISTINCT FROM 'user' OR ${wikiPages.agent_employee_id} IS NULL OR CASE
+    WHEN ${wikiPages.origin_space_id} IS NOT NULL THEN ${roomReadableByAudienceSql(held, wikiPages.origin_space_id, wikiPages.org_id)}
+    WHEN ${document} IS NOT NULL THEN ${documentVisibleToAudienceSql(held, document)}
+    WHEN ${task} IS NOT NULL THEN EXISTS (SELECT 1 FROM tasks memory_task
+      WHERE memory_task.org_id = ${held.orgId} AND memory_task.id = ${task} AND NOT memory_task.is_deleted
+        AND ${taskVisibleToAudienceSql(held, taskAliasColumns('memory_task'))})
+    ELSE EXISTS (SELECT 1 FROM agent_employees note_owner
+      WHERE note_owner.org_id = ${held.orgId} AND note_owner.id = ${wikiPages.agent_employee_id}
+        AND ${held.readerIds.length > 0}
+        AND ${sql.param(held.readerIds)}::text[] <@ ARRAY[note_owner.user_id, ${currentAgentOwnerSql({
+            orgId: sql`note_owner.org_id`, ownerId: sql`note_owner.created_by`, overrides: sql`note_owner.heartbeat_overrides`,
+          })}]::text[])
+    END)`;
+}
+
+/**
+ * Holds room (scope 'space') pages to those everyone who can read the
+ * conversation can see, the employee's own included; every other page passes.
+ * The room's own pages pass for its readers, guests included. Undefined when
+ * the conversation is not shared (nothing to hold).
+ */
+export function roomPageEveryReaderSeesCondition(readers: DeftyAudience | null | undefined): SQL | undefined {
+  if (!sharedAudience(readers)) return undefined;
+  return and(agentNoteVisibleSql(readers),
+    sql`(${wikiPages.scope} IS DISTINCT FROM 'space' OR ${wikiPageVisibleToAudienceSql(readers)})`);
+}
+
 /** A room's Knowledge page that everyone who can read the conversation can open. */
 export function roomPageEveryReaderOpensCondition(readers: DeftyAudience) {
   return and(eq(wikiPages.scope, 'space'), isNotNull(wikiPages.space_id), wikiPageVisibleToAudienceSql(readers));
@@ -278,7 +335,13 @@ export function startContextEmbedding(params: Pick<RetrieveContextParams, 'query
  * and is removed when the branches are merged, where a separate statement
  * removed it before. Nothing of it leaves retrieveContext.
  */
-type AudienceCheck = { readonly condition: SQL; readonly permitted: Set<string> };
+type AudienceCheck = {
+  readonly readers?: DeftyAudience;
+  readonly condition: SQL;
+  readonly permitted: Set<string>;
+  /** orgPageEveryReaderSeesCondition: a filter on every wiki and decision read. */
+  readonly companyPageHold?: SQL;
+};
 
 function audienceColumn(audience: AudienceCheck) {
   return sql<boolean>`coalesce((${audience.condition}), false)`;
@@ -323,8 +386,8 @@ async function runWikiQuery(
 ) {
   const permitted = audienceColumn(audience);
   const retrievalScope = wikiRetrievalScopeCondition(org_id, space_id, include_org, readers);
-  const guardedSpaceId = user_id ? guardedSpaceIdSql(user_id, wikiPages.space_id, org_id) : wikiPages.space_id;
-  const guardedOriginSpaceId = user_id ? guardedSpaceIdSql(user_id, wikiPages.origin_space_id, org_id) : wikiPages.origin_space_id;
+  const guardedSpaceId = user_id ? guardedSpaceIdSql(user_id, wikiPages.space_id, org_id, audience.readers) : wikiPages.space_id;
+  const guardedOriginSpaceId = user_id ? guardedSpaceIdSql(user_id, wikiPages.origin_space_id, org_id, audience.readers) : wikiPages.origin_space_id;
   const guardedOriginMessageId = user_id
     ? guardedOriginMessageIdSql(
       user_id,
@@ -332,6 +395,7 @@ async function runWikiQuery(
       wikiPages.origin_space_id,
       wikiPages.space_id,
       org_id,
+      audience.readers,
     )
     : wikiPages.origin_message_id;
 
@@ -365,6 +429,7 @@ async function runWikiQuery(
             eq(wikiPages.is_deleted, false),
             sql`${wikiPages.type} != 'decision'`,
             ...(user_id ? [visibleWikiPageCondition(user_id)] : []),
+            audience.companyPageHold,
             employeeWikiCondition(agent_employee_id),
             ...(retrievalScope ? [retrievalScope] : []),
             sql`search_vector @@ plainto_tsquery('english', ${forFTS})`,
@@ -401,6 +466,7 @@ async function runWikiQuery(
             eq(wikiPages.is_deleted, false),
             sql`${wikiPages.type} != 'decision'`,
             ...(user_id ? [visibleWikiPageCondition(user_id)] : []),
+            audience.companyPageHold,
             retrievalScope ?? or(eq(wikiPages.scope, 'org'), ...(user_id ? [and(eq(wikiPages.created_via, EMAIL_KNOWLEDGE_ORIGIN), eq(wikiPages.user_id, user_id), eq(wikiPages.scope, 'user'))] : [])),
             sql`search_vector @@ plainto_tsquery('english', ${forFTS})`,
           ),
@@ -441,6 +507,7 @@ async function runWikiQuery(
         eq(wikiPages.is_deleted, false),
         sql`${wikiPages.type} != 'decision'`,
         ...(user_id ? [visibleWikiPageCondition(user_id)] : []),
+        audience.companyPageHold,
         ...(retrievalScope ? [retrievalScope] : []),
         sql`search_vector @@ plainto_tsquery('english', ${forFTS})`,
       ),
@@ -676,6 +743,7 @@ async function fetchWikiIlike(
     eq(wikiPages.is_deleted, false),
     sql`${wikiPages.type} != 'decision'`,
     ...(user_id ? [visibleWikiPageCondition(user_id)] : []),
+    audience.companyPageHold,
     or(...matchClauses),
   ];
 
@@ -688,8 +756,8 @@ async function fetchWikiIlike(
     scope: wikiPages.scope,
     confidence: wikiPages.confidence,
     type: wikiPages.type,
-    space_id: user_id ? guardedSpaceIdSql(user_id, wikiPages.space_id, org_id) : wikiPages.space_id,
-    origin_space_id: user_id ? guardedSpaceIdSql(user_id, wikiPages.origin_space_id, org_id) : wikiPages.origin_space_id,
+    space_id: user_id ? guardedSpaceIdSql(user_id, wikiPages.space_id, org_id, audience.readers) : wikiPages.space_id,
+    origin_space_id: user_id ? guardedSpaceIdSql(user_id, wikiPages.origin_space_id, org_id, audience.readers) : wikiPages.origin_space_id,
     origin_message_id: user_id
       ? guardedOriginMessageIdSql(
         user_id,
@@ -697,6 +765,7 @@ async function fetchWikiIlike(
         wikiPages.origin_space_id,
         wikiPages.space_id,
         org_id,
+        audience.readers,
       )
       : wikiPages.origin_message_id,
     created_via: wikiPages.created_via,
@@ -813,6 +882,7 @@ async function fetchDecisions(
           eq(wikiPages.is_deleted, false),
           eq(wikiPages.type, 'decision'),
           ...(user_id ? [visibleWikiPageCondition(user_id)] : []),
+          audience.companyPageHold,
           scopeCondition,
           matchCondition,
         ),
@@ -893,10 +963,12 @@ async function fetchMemory(
   forIlike: string,
   words: string[],
   limit: number,
+  readers?: DeftyAudience,
 ): Promise<ContextResult[]> {
   try {
     // Build scope conditions.
-    // Always include org-level memories for this org.
+    // Org-level memories for this org, unless the asker (or anyone else who
+    // reads the answer) has the limited view: a guest reads no org memory.
     //
     // PERF HAZARD: agent_memory has no index on (org_id, scope), so org-scope
     // reads are full-table scans. Acceptable while the table is small, but a
@@ -907,6 +979,8 @@ async function fetchMemory(
       and(
         eq(agentMemory.scope, 'org'),
         eq(agentMemory.org_id, org_id),
+        user_id ? orgAgentMemoryReadableSql(user_id, org_id) : undefined,
+        orgAgentMemoryVisibleToAudienceSql(readers),
       ),
     ];
 
@@ -1083,7 +1157,7 @@ async function fetchTasks(
       source_type: 'task' as ContextSource,
       source_id: row.id,
       title: row.title,
-      content: row.description ?? '',
+      content: taskDescriptionText(row.description),
       score: clampScore(row.rawScore ?? 0),
       metadata: {
         status: row.status,
@@ -1282,6 +1356,7 @@ export async function retrieveContextWithDiagnostics(
     space_id,
     include_org = true,
     readers,
+    org_readers = readers,
     types = ['wiki', 'memory', 'notes', 'decisions', 'tasks', 'modules'],
     limit = 10,
     hybrid = true,
@@ -1314,14 +1389,18 @@ export async function retrieveContextWithDiagnostics(
   // paths together, including callers that only provide a conversation id.
   // Read with each wiki and decision row (AudienceCheck), applied at the merge.
   const audience: AudienceCheck = {
+    readers: org_readers,
     condition: retrievedWikiAudienceCondition(org_id, user_id, space_id ?? conversation_id, agent_employee_id) ?? sql`true`,
     permitted: new Set<string>(),
+    // A company page or decision comes back only when everyone who reads the
+    // answer can see it: in a room with a guest, only those from the guest's rooms.
+    companyPageHold: and(orgPageEveryReaderSeesCondition(org_readers), agentNoteVisibleSql(org_readers)),
   };
 
   // 4. The branches that do not rank by vector start now, while the
   //    embedding is on its way; each returns its own array.
   const memoryBranch = types.includes('memory')
-    ? read(() => fetchMemory(org_id, user_id, conversation_id, forIlike, words, limit))
+    ? read(() => fetchMemory(org_id, user_id, conversation_id, forIlike, words, limit, org_readers))
     : Promise.resolve([]);
 
   // 5. Notes branch, which reads documents (F15): with user_id, the

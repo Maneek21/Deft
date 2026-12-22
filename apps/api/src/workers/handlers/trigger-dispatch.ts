@@ -21,10 +21,12 @@
  * a separate cron per kind. Webhook/event kinds are enqueued with a
  * payload and the handler dispatches immediately.
  */
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
+import { acceptsTriggerSql } from '../../lib/agent-trigger-authority.js';
 import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
+import { currentDailyUsage } from '../../lib/agent-daily-limit.js';
 import {
   agentEmployees,
   agentEmployeeSkills,
@@ -143,16 +145,18 @@ async function fanOutTrigger(params: {
       slug: agentEmployees.slug,
       org_id: agentEmployees.org_id,
       unhealthy: agentEmployees.unhealthy,
-      daily_action_count: agentEmployees.daily_action_count,
+      ...currentDailyUsage,
       max_daily_actions: agentEmployees.max_daily_actions,
-      daily_cost_cents: agentEmployees.daily_cost_cents,
       daily_budget_cents: agentEmployees.daily_budget_cents,
       trigger_subscriptions: agentEmployees.trigger_subscriptions,
     })
     .from(agentEmployees)
-    .where(orgId
-      ? and(eq(agentEmployees.is_active, true), employeeNotPostingOnlyCondition(), eq(agentEmployees.org_id, orgId))
-      : and(eq(agentEmployees.is_active, true), employeeNotPostingOnlyCondition()));
+    .where(and(
+      eq(agentEmployees.is_active, true),
+      employeeNotPostingOnlyCondition(),
+      acceptsTriggerSql({ kind: triggerKind, context: sql`(${JSON.stringify(context)}::jsonb)` }),
+      orgId ? eq(agentEmployees.org_id, orgId) : undefined,
+    ));
 
   if (employees.length === 0) return;
 
@@ -163,7 +167,9 @@ async function fanOutTrigger(params: {
       agent_config: skills.agent_config,
     })
     .from(agentEmployeeSkills)
-    .innerJoin(skills, eq(skills.id, agentEmployeeSkills.skill_id))
+    .innerJoin(agentEmployees, eq(agentEmployees.id, agentEmployeeSkills.agent_employee_id))
+    .innerJoin(skills, and(eq(skills.id, agentEmployeeSkills.skill_id), eq(skills.is_deleted, false),
+      or(eq(skills.org_id, agentEmployees.org_id), and(isNull(skills.org_id), inArray(skills.source, ['bundled', 'marketplace'])))))
     .where(inArray(agentEmployeeSkills.agent_employee_id, employeeIds));
 
   const skillTriggersByEmp = new Map<string, Set<string>>();

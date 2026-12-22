@@ -54,3 +54,28 @@ test('wiki fragments remain links and external chat links retain safe new-tab be
   assert.match(chat, /href="https:\/\/example.test\/page" target="_blank" rel="noopener noreferrer"/);
   assert.doesNotMatch(chat, /href="\/\/example.test"/);
 });
+
+test('Knowledge and chat show type arguments alongside Markdown formatting', () => {
+  for (const chat of [false, true]) {
+    const html = renderToStaticMarkup(<NativeMentionMarkdown chat={chat}
+      content={'**Verify** Array<string> when 3 < 5. 键盘优先 🌿 Read Map<number> and `Array<T>`.'} />);
+    assert.match(html, /<strong>Verify<\/strong> Array&lt;string&gt; when 3 &lt; 5\. 键盘优先 🌿 Read Map&lt;number&gt; and <code>Array&lt;T&gt;<\/code>/);
+  }
+});
+
+test('Knowledge and chat hide HTML elements but display literal generic types', () => {
+  for (const chat of [false, true]) {
+    const content = 'Read<STRONG>this</STRONG> and<section>that</section> then<iframe sandbox>more</iframe> and<button disabled>done</button>. Array<string> Map<K, V> Promise<void>';
+    const html = renderToStaticMarkup(<NativeMentionMarkdown chat={chat} content={content} />);
+    assert.equal(html, '<p>Readthis andthat thenmore anddone. Array&lt;string&gt; Map&lt;K, V&gt; Promise&lt;void&gt;</p>');
+  }
+});
+
+test('Knowledge and chat keep nested and PascalCase type arguments as text', () => {
+  const content = 'Array<Map<K, V>> Vec<Option<Result<T, E>>> Pair<Array<A>, V> Map<A, B> Array<Object> List<Header> Box<Code> Ref<Button>';
+  for (const chat of [false, true]) {
+    const html = renderToStaticMarkup(<NativeMentionMarkdown chat={chat} content={content} />);
+    assert.equal(html, '<p>' + content.replaceAll('<', '&lt;').replaceAll('>', '&gt;') + '</p>');
+    assert.equal(renderToStaticMarkup(<NativeMentionMarkdown chat={chat} content="Read<Strong>this</Strong> now." />), '<p>Readthis now.</p>');
+  }
+});

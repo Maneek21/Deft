@@ -1,17 +1,23 @@
 'use client';
 
-import { useState, useEffect, useId } from 'react';
+import { useState, useEffect, useId, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
+import { useChatContext } from '@/lib/chat-context';
 import { AGENT_RUNTIMES, type AgentRuntimeId, getRuntimeById } from '@/lib/agent-runtime-catalog';
+import { ownAgentAnswersOnly, ownAgentKind, setupCodeNote } from '@/lib/agent-bridge-setup';
 import {
   DOCUMENT_ACCESS_LABELS, documentAccessScopes, NO_DOCUMENT_ACCESS, toggleDocumentAccess, type DocumentAccess,
 } from '@/lib/agent-document-access';
 import { accessCreateFields, fetchChannelChoices, type ChannelChoice } from '@/lib/agent-posting-only';
+import { AgentBridgeSetup } from '@/components/agent-bridge-setup';
+import { AgentAccessEnded, AgentConnectionNote } from '@/components/agent-connection-note';
+import { AgentRemoved } from '@/components/agent-removed';
 import { PostingChannelList } from '@/components/agent-employee-access-form';
 import { AppDialog } from '@/components/overlay-primitives';
 import { PersonAvatar } from '@/components/person-avatar';
-import { ArrowLeft, ArrowRight, Check, X, Copy, Bot } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, ChevronDown, X, Copy, Bot } from 'lucide-react';
 
 const ROLES = [
   { value: 'project_manager', label: 'Project Manager' },
@@ -51,12 +57,37 @@ type Template = {
   heartbeat_config?: string;
 };
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
-const MCP_ENDPOINT = `${API_BASE}/api/mcp/v1`;
-const CHANNEL_ENDPOINT = `${API_BASE}/api/agent-channel/v1`;
-
 export default function CreateAgentEmployeePage() {
+  const { user } = useAuth();
+  return user?.role === 'owner' || user?.role === 'admin' ? <CreateAgentForm /> : <WhomToAsk />;
+}
+
+/** In place of the form for someone Deft would refuse at the end of it. */
+function WhomToAsk() {
+  const [names, setNames] = useState<string[] | null>(null);
+  useEffect(() => {
+    api.get('/api/members').then(async (res) => {
+      const people = (res.ok ? await res.json() : []) as Array<{ name: string; kind: string; role: string }>;
+      setNames(people.filter((person) => person.kind === 'human' && (person.role === 'owner' || person.role === 'admin'))
+        .sort((a, b) => Number(b.role === 'owner') - Number(a.role === 'owner'))
+        .slice(0, 3).map((person) => person.name));
+    }).catch(() => setNames([]));
+  }, []);
+  if (names === null) return null;
+  const ask = names.length > 0 ? new Intl.ListFormat('en', { type: 'disjunction' }).format(names) : 'one of them';
+  return (
+    <div className="p-6 max-w-[520px]">
+      <h1 className="deft-page-title text-[var(--on-surface)] mb-2">Connect an agent</h1>
+      <p role="status" className="deft-soft-card p-5 text-[13px] text-[var(--on-surface)]">
+        Only owners and admins can connect an agent. Ask {ask}.
+      </p>
+    </div>
+  );
+}
+
+function CreateAgentForm() {
   const router = useRouter();
+  const { refreshOrgMembers } = useChatContext();
 
   // Single-step BYOA wizard. We collect identity + trust level on one page,
   // POST to /api/agent-employees, then surface the API key + endpoint URL.
@@ -65,11 +96,12 @@ export default function CreateAgentEmployeePage() {
   const [error, setError] = useState('');
 
   // Identity
-  const [selectedRuntimeId, setSelectedRuntimeId] = useState<AgentRuntimeId>('codex');
+  const [selectedRuntimeId, setSelectedRuntimeId] = useState<AgentRuntimeId>('claude_code');
+  const [advancedRuntimesOpen, setAdvancedRuntimesOpen] = useState(false);
   const [name, setName] = useState('');
   const [role, setRole] = useState('');
   const [jobTitle, setJobTitle] = useState('');
-  const [wakeMode, setWakeMode] = useState<'manual' | 'polling' | 'webhook' | 'external_chat'>('manual');
+  const [wakeMode, setWakeMode] = useState<'manual' | 'polling' | 'webhook' | 'external_chat'>('polling');
   const fieldId = useId();
   const [expertiseDescription, setExpertiseDescription] = useState('');
   const [connectionNotes, setConnectionNotes] = useState('');
@@ -86,12 +118,22 @@ export default function CreateAgentEmployeePage() {
   const [postChannelsError, setPostChannelsError] = useState<string | null>(null);
 
   // Success modal
-  const [mcpModal, setMcpModal] = useState<{ apiKey: string; channelKey: string | null; employeeId: string } | null>(null);
+  const [mcpModal, setMcpModal] = useState<{ apiKey: string; channelKey: string | null; employeeId: string; name: string; slug: string; mcpUrl: string; channelUrl: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
   const [copiedChannelKey, setCopiedChannelKey] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [copiedChannelUrl, setCopiedChannelUrl] = useState(false);
   const [copiedConfig, setCopiedConfig] = useState(false);
+  const [removed, setRemoved] = useState(false);
+  const [accessEnded, setAccessEnded] = useState(false);
+  const endAccess = useCallback(() => {
+    setMcpModal(null);
+    setAccessEnded(true);
+  }, []);
+  const showRemoved = useCallback(() => {
+    setMcpModal(null);
+    setRemoved(true);
+  }, []);
 
   useEffect(() => {
     const runtime = getRuntimeById(selectedRuntimeId);
@@ -121,7 +163,10 @@ export default function CreateAgentEmployeePage() {
   };
 
   const selectedRuntime = getRuntimeById(selectedRuntimeId);
-  const canSubmit = name.trim().length > 0 && role.length > 0 && !selectedRuntime.disabled;
+  const primaryRuntimes = AGENT_RUNTIMES.filter((runtime) => !runtime.advanced);
+  const advancedRuntimes = AGENT_RUNTIMES.filter((runtime) => runtime.advanced);
+  const showAdvancedRuntimes = advancedRuntimesOpen || Boolean(selectedRuntime.advanced);
+  const canSubmit = name.trim().length > 0 && role.length > 0;
 
   useEffect(() => {
     if (!postOnly || postChannels !== null) return;
@@ -158,6 +203,7 @@ export default function CreateAgentEmployeePage() {
         connection_notes: connectionNotes.trim() || undefined,
         trust_level: trustLevel,
         max_daily_actions: maxDailyActions,
+        access_preset: 'private',
         mcp_resource_scopes: documentAccessScopes(documentAccess),
         ...accessCreateFields(postOnly, [...postSelected]),
         byoa_model_info: JSON.stringify({
@@ -172,10 +218,19 @@ export default function CreateAgentEmployeePage() {
         throw new Error(data.error || 'Failed to create agent employee');
       }
 
+      refreshOrgMembers?.();
       const data = await res.json();
 
       if (data.api_key) {
-        setMcpModal({ apiKey: data.api_key, channelKey: data.channel_key ?? null, employeeId: data.employee.id });
+        setMcpModal({
+          apiKey: data.api_key,
+          channelKey: data.channel_key ?? null,
+          employeeId: data.employee.id,
+          name: data.employee.name,
+          slug: data.employee.slug,
+          mcpUrl: data.canonical_mcp_url || data.mcp_endpoint_url || '<deft-api-url>/api/mcp/v1',
+          channelUrl: data.channel_endpoint_url || '<deft-api-url>/api/agent-channel/v1',
+        });
       } else {
         // Fallback — shouldn't happen now that every employee is BYOA.
         router.push('/settings/agent-employees');
@@ -186,6 +241,9 @@ export default function CreateAgentEmployeePage() {
       setSubmitting(false);
     }
   };
+
+  if (accessEnded) return <AgentAccessEnded />;
+  if (removed) return <AgentRemoved />;
 
   const closeConnected = () => {
     if (!mcpModal) return;
@@ -202,7 +260,8 @@ export default function CreateAgentEmployeePage() {
   };
 
   const handleCopyMcpUrl = () => {
-    navigator.clipboard.writeText(MCP_ENDPOINT);
+    if (!mcpModal) return;
+    navigator.clipboard.writeText(mcpModal.mcpUrl);
     setCopiedUrl(true);
     setTimeout(() => setCopiedUrl(false), 2000);
   };
@@ -216,7 +275,8 @@ export default function CreateAgentEmployeePage() {
   };
 
   const handleCopyChannelUrl = () => {
-    navigator.clipboard.writeText(CHANNEL_ENDPOINT);
+    if (!mcpModal) return;
+    navigator.clipboard.writeText(mcpModal.channelUrl);
     setCopiedChannelUrl(true);
     setTimeout(() => setCopiedChannelUrl(false), 2000);
   };
@@ -226,7 +286,7 @@ export default function CreateAgentEmployeePage() {
         {
           mcpServers: {
             deft: {
-              url: MCP_ENDPOINT,
+              url: mcpModal.mcpUrl,
               headers: {
                 Authorization: `Bearer ${mcpModal.apiKey}`,
               },
@@ -240,12 +300,15 @@ export default function CreateAgentEmployeePage() {
 
   const channelEnv = mcpModal
     ? [
-        `DEFT_CHANNEL_URL=${CHANNEL_ENDPOINT}`,
+        `DEFT_CHANNEL_URL=${mcpModal.channelUrl}`,
         `DEFT_CHANNEL_TOKEN=${mcpModal.channelKey ?? '<channel-token>'}`,
-        `DEFT_MCP_URL=${MCP_ENDPOINT}`,
+        `DEFT_MCP_URL=${mcpModal.mcpUrl}`,
         `DEFT_MCP_TOKEN=${mcpModal.apiKey}`,
       ].join('\n')
     : '';
+
+  // @claude and @codex are started with one command and a setup code; the separate keys below it are for anything else.
+  const ownAgent = ownAgentKind(selectedRuntimeId);
 
   const handleCopyMcpConfig = () => {
     if (!mcpConfig) return;
@@ -275,12 +338,10 @@ export default function CreateAgentEmployeePage() {
       </button>
 
       <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere] mb-2">
-        Connect Agent
+        Connect an agent
       </h1>
       <p className="text-[12px] mb-6" style={{ color: 'var(--on-surface-variant)' }}>
-        Pick the runtime you already operate. Deft will create the employee
-        record, issue MCP credentials, and show the exact endpoint to paste
-        into that runtime.
+        Put Claude, Codex, or a team agent on call in Deft. Each agent runs on your own runtime and replies as itself.
       </p>
 
       {error && (
@@ -295,24 +356,7 @@ export default function CreateAgentEmployeePage() {
           Runtime
         </h3>
         <div className="grid grid-cols-1 gap-2">
-          {AGENT_RUNTIMES.map((runtime) => {
-            const body = (
-              <>
-                <Bot size={15} className="mt-0.5 shrink-0 text-[var(--on-surface-variant)]" />
-                <span className="min-w-0">
-                  <span className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-[var(--on-surface)]">
-                    <span>{runtime.name}</span>
-                    {runtime.disabledReason && <span className="deft-chip">{runtime.disabledReason}</span>}
-                  </span>
-                  <span className="block text-[11px] mt-0.5 text-[var(--on-surface-variant)]">
-                    {runtime.description}
-                  </span>
-                </span>
-              </>
-            );
-            if (runtime.disabled) {
-              return <div key={runtime.id} className="flex items-start gap-3 p-3">{body}</div>;
-            }
+          {primaryRuntimes.map((runtime) => {
             const selected = selectedRuntimeId === runtime.id;
             return (
               <button
@@ -331,11 +375,70 @@ export default function CreateAgentEmployeePage() {
                   ? 'border-[var(--primary-container)] bg-[var(--bg-active)]'
                   : 'border-[var(--outline-variant)] hover:bg-[var(--bg-hover)]'}`}
               >
-                {body}
+                <Bot size={15} className="mt-0.5 shrink-0 text-[var(--on-surface-variant)]" />
+                <span className="min-w-0">
+                  <span className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-[var(--on-surface)]">
+                    <span>{runtime.name}</span>
+                  </span>
+                  <span className="block text-[11px] mt-0.5 text-[var(--on-surface-variant)]">
+                    {runtime.description}
+                  </span>
+                </span>
               </button>
             );
           })}
         </div>
+        {advancedRuntimes.length > 0 && (
+          <div className="mt-3 border-t border-[var(--ghost-border)] pt-3">
+            <button
+              type="button"
+              aria-expanded={showAdvancedRuntimes}
+              onClick={() => setAdvancedRuntimesOpen((open) => !open)}
+              className="flex w-full items-center justify-between gap-2 rounded-lg px-1 py-1.5 text-left text-[12px] font-medium text-[var(--on-surface-variant)] hover:text-[var(--on-surface)]"
+            >
+              <span>Existing external runtimes (OpenClaw, Hermes)</span>
+              <ChevronDown
+                size={14}
+                className={`shrink-0 transition-transform ${showAdvancedRuntimes ? 'rotate-180' : ''}`}
+              />
+            </button>
+            {showAdvancedRuntimes && (
+              <div className="mt-2 grid grid-cols-1 gap-2">
+                {advancedRuntimes.map((runtime) => {
+                  const selected = selectedRuntimeId === runtime.id;
+                  return (
+                    <button
+                      key={runtime.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => {
+                        setSelectedRuntimeId(runtime.id);
+                        setName(runtime.defaultName);
+                        setRole(runtime.defaultRole);
+                        setJobTitle(runtime.defaultJobTitle);
+                        setWakeMode(runtime.defaultWakeMode);
+                        setExpertiseDescription(runtime.defaultExpertise);
+                      }}
+                      className={`flex items-start gap-3 rounded-xl border p-3 text-left ${selected
+                        ? 'border-[var(--primary-container)] bg-[var(--bg-active)]'
+                        : 'border-[var(--outline-variant)] hover:bg-[var(--bg-hover)]'}`}
+                    >
+                      <Bot size={15} className="mt-0.5 shrink-0 text-[var(--on-surface-variant)]" />
+                      <span className="min-w-0">
+                        <span className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-[var(--on-surface)]">
+                          <span>{runtime.name}</span>
+                        </span>
+                        <span className="block text-[11px] mt-0.5 text-[var(--on-surface-variant)]">
+                          {runtime.description}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
         <div className="mt-4 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-3">
           <div className="text-[11px] font-medium mb-2" style={{ color: 'var(--on-surface-variant)' }}>
             Setup notes
@@ -433,6 +536,7 @@ export default function CreateAgentEmployeePage() {
           <option value="webhook">Webhook triggered</option>
           <option value="external_chat">External chat surface</option>
         </select>
+        {ownAgent && <p className="-mt-2 mb-4 text-[11px] text-[var(--on-surface-variant)]">{setupCodeNote({ runtime_kind: ownAgent })}</p>}
 
         <p className="deft-label block mb-2">Avatar</p>
         <div className="mb-4">
@@ -532,6 +636,17 @@ export default function CreateAgentEmployeePage() {
           className="deft-input w-32"
         />
 
+        <div className="mt-5 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-3">
+          <p className="text-[12px] font-medium text-[var(--on-surface)]">
+            {ownAgent ? 'Private' : 'Default sharing: Private'}
+          </p>
+          <p className="mt-1 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
+            {ownAgent
+              ? ownAgentAnswersOnly(ownAgent)
+              : 'New connected agents start Private, so only you can use them. You can share with a team or the whole workspace later on the agent’s Access page.'}
+          </p>
+        </div>
+
         <fieldset className="mt-5">
           <legend
             className="deft-label block mb-2"
@@ -608,7 +723,7 @@ export default function CreateAgentEmployeePage() {
       {/* MCP Success Modal */}
       {mcpModal && (
         <AppDialog
-          title="Agent Connected"
+          title={ownAgent ? `Start ${mcpModal.name}` : 'Agent created'}
           width={448}
           // The token is shown once: a stray click outside or Escape never takes it away.
           onClose={() => {}}
@@ -623,6 +738,17 @@ export default function CreateAgentEmployeePage() {
             </button>
           }
         >
+            {ownAgent && (
+              <>
+                <AgentConnectionNote employeeId={mcpModal.employeeId} onRemoved={showRemoved} onForbidden={endAccess} className="mb-4" />
+                <AgentBridgeSetup
+                  agent={{ kind: ownAgent, name: mcpModal.name, slug: mcpModal.slug, mcpUrl: mcpModal.mcpUrl, channelUrl: mcpModal.channelUrl }}
+                  keys={mcpModal.channelKey ? { mcp: mcpModal.apiKey, channel: mcpModal.channelKey } : null}
+                />
+              </>
+            )}
+            <details open={!ownAgent} className={ownAgent ? 'mt-5' : undefined}>
+            <summary className={ownAgent ? 'deft-control mb-4 cursor-pointer text-[12px]' : 'hidden'}>Keys and addresses for other programs</summary>
             <p className="text-[12px] mb-4" style={{ color: 'var(--on-surface-variant)' }}>
               Paste these credentials into your MCP client config. The bearer token is shown
               once — copy it now.
@@ -638,7 +764,7 @@ export default function CreateAgentEmployeePage() {
               className="flex items-center gap-2 px-3 py-2 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] font-mono mb-4"
             >
               <code className="text-[12px] flex-1 break-all" style={{ color: 'var(--on-surface)' }}>
-                {MCP_ENDPOINT}
+                {mcpModal.mcpUrl}
               </code>
               <button
                 type="button"
@@ -660,7 +786,7 @@ export default function CreateAgentEmployeePage() {
               className="flex items-center gap-2 px-3 py-2 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] font-mono mb-4"
             >
               <code className="text-[12px] flex-1 break-all" style={{ color: 'var(--on-surface)' }}>
-                {CHANNEL_ENDPOINT}
+                {mcpModal.channelUrl}
               </code>
               <button
                 type="button"
@@ -761,12 +887,12 @@ export default function CreateAgentEmployeePage() {
             </div>
 
             <p className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
-              In your MCP client config set{' '}
-              <code style={{ fontFamily: 'monospace' }}>url</code> to the endpoint above
-              and add an{' '}
-              <code style={{ fontFamily: 'monospace' }}>Authorization: Bearer &lt;token&gt;</code>{' '}
-              header. See the Deft docs for Claude Desktop and Claude Code examples.
+              Run <code style={{ fontFamily: 'monospace' }}>@deft/agent-bridge</code> with the Agent Channel
+              environment above, or set <code style={{ fontFamily: 'monospace' }}>url</code> and{' '}
+              <code style={{ fontFamily: 'monospace' }}>Authorization: Bearer &lt;token&gt;</code> in your MCP
+              runtime. Open the Developer tab for certification and runtime examples.
             </p>
+            </details>
         </AppDialog>
       )}
     </div>

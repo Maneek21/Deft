@@ -27,7 +27,7 @@ import {
   Users,
 } from 'lucide-react';
 import { api } from '@/lib/api';
-import { read } from '@/lib/settings-request';
+import { bringIntoView, read } from '@/lib/settings-request';
 import { LoadFailed } from '@/components/load-failed';
 import { priorityVisual } from '@/lib/task-visuals';
 import { useAuth } from '@/lib/auth-context';
@@ -916,7 +916,7 @@ export default function TeamsSettingsPage() {
                 )}
 
                 {actionError && (
-                  <div role="alert" className="rounded-xl bg-[var(--danger-subtle)] px-3 py-2 text-[12px] text-[var(--on-surface)]">
+                  <div role="alert" ref={bringIntoView} className="rounded-xl bg-[var(--danger-subtle)] px-3 py-2 text-[12px] text-[var(--on-surface)]">
                     {actionError}
                   </div>
                 )}

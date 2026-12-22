@@ -12,12 +12,15 @@ import { logNumber } from '../../lib/log-metadata.js';
 // UI.
 import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
+import { currentDailyUsage } from '../../lib/agent-daily-limit.js';
 import {
   agentActions,
   agentEmployees,
   agentHeartbeatTurns,
 } from '@deft/db/schema';
 import { eq, and, desc, gt, inArray, sql } from 'drizzle-orm';
+import { refreshDeliveryLines } from '../../lib/agent-delivery-line.js';
+import { acceptsHeartbeatSql } from '../../lib/agent-trigger-authority.js';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import { emitToVisiblePeople } from '../../socket.js';
 import { HEARTBEAT_PROMPT_FORMAT } from '../../lib/heartbeat-tick-scrub.js';
@@ -169,7 +172,9 @@ async function detectActionLoop(
       // it names the action kind, never the repeated title or message text.
       return {
         loop: true,
-        reason: `loop detected: 5 consecutive identical ${rows[0]!.action} actions`,
+        reason: (LOOP_TASK_WRITES as readonly string[]).includes(rows[0]!.action)
+          ? 'it created the same task 5 times in a row'
+          : 'it sent the same message 5 times in a row',
       };
     }
     return { loop: false };
@@ -180,21 +185,23 @@ async function detectActionLoop(
 }
 
 /** Atomically claim a due window so concurrent workers cannot queue duplicates. */
-async function claimHeartbeatWindow(employeeId: string): Promise<boolean> {
+async function claimHeartbeatWindow(employeeId: string, orgId: string) {
   const [claimed] = await db
     .update(agentEmployees)
     .set({ last_heartbeat_at: new Date() })
     .where(
       and(
         eq(agentEmployees.id, employeeId),
+        eq(agentEmployees.org_id, orgId),
         eq(agentEmployees.is_active, true),
         eq(agentEmployees.heartbeat_enabled, true),
+        acceptsHeartbeatSql(),
         employeeNotPostingOnlyCondition(),
         sql`(${agentEmployees.last_heartbeat_at} IS NULL OR ${agentEmployees.last_heartbeat_at} + (${agentEmployees.heartbeat_interval_min} || ' minutes')::interval < NOW())`,
       ),
     )
-    .returning({ id: agentEmployees.id });
-  return Boolean(claimed);
+    .returning({ revision: sql<string | null>`${agentEmployees.heartbeat_overrides}->>'heartbeat_revision'` });
+  return claimed;
 }
 
 export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void> {
@@ -202,12 +209,19 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
   // enabled and a due window is a candidate. The handler re-derives the
   // per-employee due set from `last_heartbeat_at + heartbeat_interval_min`.
   const dueEmployees = await db
-    .select()
+    .select({
+      id: agentEmployees.id, org_id: agentEmployees.org_id, user_id: agentEmployees.user_id,
+      heartbeat_interval_min: agentEmployees.heartbeat_interval_min,
+      unhealthy: agentEmployees.unhealthy, unhealthy_reason: agentEmployees.unhealthy_reason,
+      max_daily_actions: agentEmployees.max_daily_actions, daily_budget_cents: agentEmployees.daily_budget_cents,
+      ...currentDailyUsage,
+    })
     .from(agentEmployees)
     .where(
       and(
         eq(agentEmployees.is_active, true),
         eq(agentEmployees.heartbeat_enabled, true),
+        acceptsHeartbeatSql(),
         employeeNotPostingOnlyCondition(),
         sql`(${agentEmployees.last_heartbeat_at} IS NULL OR ${agentEmployees.last_heartbeat_at} + (${agentEmployees.heartbeat_interval_min} || ' minutes')::interval < NOW())`,
       ),
@@ -220,7 +234,8 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
     const cadenceMinutes = employee.heartbeat_interval_min;
 
     // The due scan is advisory; this update is the overlap lock.
-    if (!(await claimHeartbeatWindow(employee.id))) continue;
+    const claimed = await claimHeartbeatWindow(employee.id, employee.org_id);
+    if (!claimed) continue;
 
     // ─── Guard: unhealthy circuit breaker ───────────────────────────────
     if (employee.unhealthy) {
@@ -322,6 +337,7 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
             last_heartbeat_at: new Date(),
           })
           .where(eq(agentEmployees.id, employee.id));
+        await refreshDeliveryLines(employee.org_id, employee.id);
         console.warn("[heartbeat] <redacted>: <redacted>"
         );
         await logHeartbeatTurn({
@@ -350,6 +366,7 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
           action: 'heartbeat_tick',
           params: {
             heartbeat_prompt: prompt,
+            ...(claimed.revision && { heartbeat_revision: claimed.revision }),
             heartbeat_prompt_format: HEARTBEAT_PROMPT_FORMAT,
             due_at: dueAt,
           },

@@ -13,9 +13,12 @@ import { logId } from '../../lib/log-metadata.js';
  */
 import { eq, and, sql } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
+import { acceptsTriggerSql } from '../../lib/agent-trigger-authority.js';
 import type { JobData } from '../types.js';
+import { deliveryStillOpen } from '../employee-delivery.js';
 import { jobOrgId } from '../job-org.js';
 import { db } from '../../lib/db.js';
+import { currentDailyUsage } from '../../lib/agent-daily-limit.js';
 import { agentActions, agentEmployees, messages, spaces, tasks } from '@deft/db/schema';
 import { unrestrictedTaskCondition, visibleTaskSql } from '../../lib/task-visibility.js';
 import { currentEmployeeMessageAuthoritySql } from '../../lib/agent-channel-authority.js';
@@ -56,13 +59,21 @@ export async function handleEmployeeTrigger(job: JobData): Promise<void> {
 
   // 1. Load the employee from the job's org and verify it is active.
   const [employee] = await db
-    .select()
+    .select({
+      id: agentEmployees.id, org_id: agentEmployees.org_id, user_id: agentEmployees.user_id,
+      daily_action_count: currentDailyUsage.daily_action_count, max_daily_actions: agentEmployees.max_daily_actions,
+    })
     .from(agentEmployees)
     .where(and(
       eq(agentEmployees.id, employee_id),
       eq(agentEmployees.org_id, orgId),
       eq(agentEmployees.is_active, true),
       employeeNotPostingOnlyCondition(),
+      acceptsTriggerSql({
+        kind: trigger_kind,
+        context: sql`(${JSON.stringify(context ?? {})}::jsonb)`,
+        webhookSlug: typeof context?.webhook_slug === 'string' ? context.webhook_slug : undefined,
+      }),
     ))
     .limit(1);
 
@@ -124,24 +135,28 @@ export async function handleEmployeeTrigger(job: JobData): Promise<void> {
   // via `poll_pending_work`. Triggers don't need approval — they're
   // invitations to do work, so tier='auto'.
   try {
-    await db.insert(agentActions).values({
-      org_id: employee.org_id,
-      // Triggers fire without a human in the loop; attribute to the
-      // employee's shadow user so the action shows up under the agent
-      // in the audit log.
-      user_id: employee.user_id,
-      agent_employee_id: employee.id,
-      message_id: messageId,
-      source: 'trigger',
-      action: 'trigger_dispatch',
-      params: {
-        trigger_kind,
-        trigger_payload: payload,
-        goal,
-        target_space_id: target_space_id ?? null,
-      },
-      approval_tier: 'auto',
-      approval_status: 'pending',
+    await db.transaction(async tx => {
+      if (!await deliveryStillOpen(tx, job, orgId, employee.user_id)) return false;
+      await tx.insert(agentActions).values({
+        org_id: employee.org_id,
+        // Triggers fire without a human in the loop; attribute to the
+        // employee's shadow user so the action shows up under the agent
+        // in the audit log.
+        user_id: employee.user_id,
+        agent_employee_id: employee.id,
+        message_id: messageId,
+        source: 'trigger',
+        action: 'trigger_dispatch',
+        params: {
+          trigger_kind,
+          trigger_payload: payload,
+          goal,
+          target_space_id: target_space_id ?? null,
+        },
+        approval_tier: 'auto',
+        approval_status: 'pending',
+      });
+      return true;
     });
   } catch (err) {
     console.error("[employee-trigger] failed to queue <redacted> for <redacted>:"

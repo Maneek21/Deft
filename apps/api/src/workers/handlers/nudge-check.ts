@@ -1,3 +1,4 @@
+import { writableTaskCondition } from '../../lib/deleted-project.js';
 import { logId, logNumber } from '../../lib/log-metadata.js';
 // Handler: find overdue/stalled tasks and send nudges
 import type { JobData } from '../types.js';
@@ -14,6 +15,8 @@ import {
 } from '@deft/db/schema';
 import { eq, and, lt, sql, gte, inArray, isNotNull } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
+import { personalWorkAllowedSql } from '../../lib/agent-personal-work.js';
+import { acceptsTriggerSql } from '../../lib/agent-trigger-authority.js';
 import { emitToUser } from '../../socket.js';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
 import type { TriggerInvocation } from './employee-trigger.js';
@@ -40,6 +43,7 @@ export async function findNudgeEmployee(orgId: string, triggerKind: string) {
         eq(agentEmployees.org_id, orgId),
         eq(agentEmployees.is_active, true),
         employeeNotPostingOnlyCondition(),
+        acceptsTriggerSql({ kind: triggerKind }),
         sql`${triggerKind} = ANY(${agentEmployees.trigger_subscriptions})`,
       ),
     )
@@ -55,9 +59,13 @@ export async function findNudgeEmployee(orgId: string, triggerKind: string) {
  * action that the workspace's agent activity lists. For any other task the
  * nudge goes to the person instead, as when no employee is subscribed.
  */
-async function employeeMaySeeTask(taskId: string, employeeUserId: string): Promise<boolean> {
+async function employeeMaySeeTask(taskId: string, employeeUserId: string, triggerKind: string): Promise<boolean> {
   const [row] = await db.select({ id: tasks.id }).from(tasks)
-    .where(and(eq(tasks.id, taskId), visibleTaskSql(employeeUserId), unrestrictedTaskCondition()))
+    .where(and(eq(tasks.id, taskId), visibleTaskSql(employeeUserId), unrestrictedTaskCondition(),
+      sql`exists (select from ${agentEmployees} where ${agentEmployees.org_id} = ${tasks.org_id}
+        and ${agentEmployees.user_id} = ${employeeUserId} and ${acceptsTriggerSql({
+          kind: triggerKind, context: sql`jsonb_build_object('task_id', ${taskId}::text)`,
+        })})`))
     .limit(1);
   return Boolean(row);
 }
@@ -90,6 +98,12 @@ export async function postProactiveAgentComment(params: {
 }): Promise<void> {
   const { orgId, taskId, agentUserId, body } = params;
   try {
+    const [task] = await db.select({ id: tasks.id }).from(tasks)
+      .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition(),
+        // A nudge may be delivered for the owner's task. Never impersonate
+        // their personal program with a server-authored comment.
+        personalWorkAllowedSql({ kind: 'seat', orgId, userId: agentUserId, actor: null }))).limit(1);
+    if (!task) return;
     const since = new Date(Date.now() - PROACTIVE_COMMENT_WINDOW_MS);
     const existing = await db
       .select({ id: taskComments.id })
@@ -158,7 +172,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
       .innerJoin(projects, eq(tasks.project_id, projects.id))
       .where(
         and(
-          eq(tasks.is_deleted, false),
+          writableTaskCondition(),
           eq(tasks.status, 'in_progress'),
           lt(tasks.updated_at, fortyEightHoursAgo),
         ),
@@ -183,7 +197,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
       .innerJoin(projects, eq(tasks.project_id, projects.id))
       .where(
         and(
-          eq(tasks.is_deleted, false),
+          writableTaskCondition(),
           lt(tasks.due_date, twentyFourHoursFromNow),
           sql`${tasks.status} NOT IN ('done', 'cancelled')`,
         ),
@@ -205,7 +219,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
         stalledEmpByOrg.set(task.org_id, await findNudgeEmployee(task.org_id, NUDGE_STALLED_KIND));
       }
       const subscribed = stalledEmpByOrg.get(task.org_id);
-      if (subscribed && await employeeMaySeeTask(task.id, subscribed.user_id)) {
+      if (subscribed && await employeeMaySeeTask(task.id, subscribed.user_id, NUDGE_STALLED_KIND)) {
         const invocation: TriggerInvocation = {
           employee_id: subscribed.id,
           org_id: task.org_id,
@@ -257,7 +271,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
         overdueEmpByOrg.set(task.org_id, await findNudgeEmployee(task.org_id, NUDGE_OVERDUE_KIND));
       }
       const subscribed = overdueEmpByOrg.get(task.org_id);
-      if (subscribed && await employeeMaySeeTask(task.id, subscribed.user_id)) {
+      if (subscribed && await employeeMaySeeTask(task.id, subscribed.user_id, NUDGE_OVERDUE_KIND)) {
         const invocation: TriggerInvocation = {
           employee_id: subscribed.id,
           org_id: task.org_id,
@@ -321,7 +335,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
           gte(tasks.due_date, twentyFourHoursAgo),
           lt(tasks.due_date, twoDaysFromNow),
           sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-          eq(tasks.is_deleted, false),
+          writableTaskCondition(),
           isNotNull(tasks.assignee_id),
         ),
       );
@@ -482,7 +496,7 @@ export async function checkWorkloadImbalance(): Promise<void> {
       .innerJoin(users, eq(tasks.assignee_id, users.id))
       .where(
         and(
-          eq(tasks.is_deleted, false),
+          writableTaskCondition(),
           sql`${tasks.assignee_id} IS NOT NULL`,
           sql`${tasks.status} IN ('todo', 'in_progress', 'in_review')`,
           // The counts go to every owner and admin, so a task restricted to
@@ -609,7 +623,7 @@ export async function checkWorkloadImbalance(): Promise<void> {
               and(
                 eq(tasks.org_id, orgId),
                 eq(tasks.assignee_id, person.assignee_id),
-                eq(tasks.is_deleted, false),
+                writableTaskCondition(),
                 sql`${tasks.status} IN ('todo', 'in_progress', 'in_review')`,
               ),
             )

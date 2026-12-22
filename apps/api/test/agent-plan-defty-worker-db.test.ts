@@ -252,7 +252,10 @@ test('plan worker executes a native read for canonical soft-hidden Defty', { ski
 
 test('plan worker still denies inactive, noncanonical deleted, and cross-org employees', { skip: !canRun }, async () => {
   for (const employeeId of [inactiveEmployeeId, forgedEmployeeId, crossOrgEmployeeId]) {
-    const planId = await createApprovedPlan(employeeId);
+    await assert.rejects(createApprovedPlan(employeeId), /Agent employee is not available/);
+    // Reproduce a stored binding from before the employee became unavailable.
+    const planId = await createApprovedPlan((await ensureDeftyEmployee(orgId)).employeeId);
+    await client.query('UPDATE agent_plans SET agent_employee_id = $1 WHERE id = $2', [employeeId, planId]);
     await assert.rejects(
       handlePlanExecutor(planJob(planId)),
       /Plan agent employee is inactive, deleted, or outside this organization/,

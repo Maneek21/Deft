@@ -54,18 +54,36 @@ export function projectAliasColumns(alias: string): ProjectVisibilityColumns {
  * guest.
  */
 export function guestVisibleProjectSql(userId: string | SQLWrapper, project: ProjectVisibilityColumns = TABLE_COLUMNS): SQL {
-  return sql`(COALESCE(${project.leadId} = ${userId}, false)
-    OR COALESCE((SELECT true FROM ${projectSpaces} connected_link
-        JOIN ${spaceMembers} connected_space_member
-          ON connected_space_member.space_id = connected_link.space_id AND connected_space_member.user_id = ${userId}
-        JOIN ${spaces} connected_space ON connected_space.id = connected_link.space_id AND connected_space.org_id = ${project.orgId}
-        WHERE connected_link.project_id = ${project.id} LIMIT 1), false)
+  return sql`(${guestOwnProjectSql(userId, project)}
     OR COALESCE((SELECT true FROM ${tasks} connected_task
         WHERE connected_task.project_id = ${project.id}
           AND connected_task.org_id = ${project.orgId}
           AND connected_task.is_deleted = false
           AND ${visibleTaskSql(userId, taskAliasColumns('connected_task'))}
         LIMIT 1), false))`;
+}
+
+/** The projects shared with a guest themselves: linked to a room they are in, or theirs to lead. */
+function guestOwnProjectSql(userId: string | SQLWrapper, project: ProjectVisibilityColumns): SQL {
+  return sql`(COALESCE(${project.leadId} = ${userId}, false)
+    OR COALESCE((SELECT true FROM ${projectSpaces} connected_link
+        JOIN ${spaceMembers} connected_space_member
+          ON connected_space_member.space_id = connected_link.space_id AND connected_space_member.user_id = ${userId}
+        JOIN ${spaces} connected_space ON connected_space.id = connected_link.space_id AND connected_space.org_id = ${project.orgId}
+        WHERE connected_link.project_id = ${project.id} LIMIT 1), false))`;
+}
+
+/**
+ * True when `userId` may add a task to the project, in any way (a new task, a
+ * subtask, a copy, a template, one made from a message): always for an owner,
+ * admin, member or agent, and for a guest only in a project linked to one of
+ * their rooms or that they lead, never in one they see only through a task.
+ * Never NULL. A route that has found the project asks taskAddRefusal
+ * (resolve-project-target.ts), before it takes a task number.
+ */
+export function canAddTasksToProjectSql(userId: string | SQLWrapper, project: ProjectVisibilityColumns = TABLE_COLUMNS): SQL<boolean> {
+  return sql<boolean>`COALESCE((${fullWorkspaceViewSql(userId, project.orgId)}
+    OR ${guestOwnProjectSql(userId, project)}), false)`;
 }
 
 /**

@@ -135,12 +135,12 @@ async function proposePlan(): Promise<string> {
   return json(r).action_id;
 }
 
-/** A pending Defty `create_task` (an ordinary, non-resolver kind) requested by bob. */
-async function deftyTask(): Promise<string> {
+/** A pending Defty `create_task` (an ordinary, non-resolver kind). */
+async function deftyTask(requester = bob): Promise<string> {
   const id = randomUUID();
   await q(`INSERT INTO agent_actions (id, org_id, user_id, source, action, params, approval_tier, approval_status)
      VALUES ($1, $2, $3, 'mention', 'create_task', $4::jsonb, 'quick', 'pending')`,
-  [id, orgId, bob, JSON.stringify({ title: `Parity task ${id.slice(0, 6)}`, resolved_project_id: projectId })]);
+  [id, orgId, requester, JSON.stringify({ title: `Parity task ${id.slice(0, 6)}`, resolved_project_id: projectId })]);
   return id;
 }
 
@@ -285,9 +285,11 @@ test('P6: a record-mirror nomination cannot be approved over MCP', { skip: !url 
     account_ref: 'account_1', installation_id: randomUUID(), policy_digest: `sha256:${'b'.repeat(64)}` };
   await q(`INSERT INTO agent_actions (id, org_id, user_id, source, action, params, approval_tier, approval_status)
      VALUES ($1, $2, $3, 'app_record_mirror', 'app_record_mirror_nominate', $4::jsonb, 'full', 'pending')`, [id, orgId, bob, JSON.stringify(params)]);
-  const r = await human.humanApprovalApprove({ action_id: id }, ctx(bob));
+  const narrow = await human.humanApprovalApprove({ action_id: id }, ctx(bob));
+  assert.equal(text(narrow), 'Approval not found');
+  const r = await human.humanApprovalApprove({ action_id: id }, { ...ctx(bob), scopes: [...ctx(bob).scopes, 'write:modules'] });
   assert.equal(r.isError, true);
-  // Refused for want of a web session, before anything else is checked.
+  // Even a sufficiently scoped connection still needs a web session.
   assert.match(text(r), /FORBIDDEN: Approve this request in Deft/);
   assert.equal((await row(id)).approval_status, 'pending');
 });
@@ -525,4 +527,60 @@ test('B3: approving over MCP needs the scope of the action\'s own tool; rejectin
   const another = await deftyTask();
   const listed = json(await human.humanApprovalList({ status: 'pending' }, workspaceOnly)) as Array<{ id: string }>;
   assert.ok(listed.some((item) => item.id === another));
+});
+
+test('custom personal tokens list and enforce only the decisions and workspace writes they grant', { skip: !url }, async () => {
+  const { mcpAccessRoutes } = await import('../src/routes/mcp-access.js');
+  const { mcpServerV1Routes } = await import('../src/routes/mcp-server-v1.js');
+  const settings = new Hono();
+  settings.use('*', async (c, next) => {
+    c.set('user', { id: mallory, org_id: orgId, role: 'member' } as any);
+    await next();
+  });
+  settings.route('/api/mcp-access', mcpAccessRoutes);
+  const mcp = new Hono().route('/api/mcp/v1', mcpServerV1Routes);
+  for (const extra of [[], ['write:workspace'], ['approve:actions'], ['write:workspace', 'approve:actions']]) {
+    // The action itself needs write:tasks, independently of the decision permission.
+    const scopes = ['read:workspace', 'write:tasks', ...extra];
+    const issued = await settings.request('/api/mcp-access/tokens', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Task reviewer', scopes }),
+    });
+    assert.equal(issued.status, 201);
+    const grant = await issued.json() as { token: string; scopes: string[] };
+    assert.deepEqual(grant.scopes, scopes);
+    const rpc = async <T = ToolResult>(method: 'tools/list' | 'tools/call', params: Record<string, unknown> = {}): Promise<T> => {
+      const response = await mcp.request('/api/mcp/v1?profile=full', {
+        method: 'POST', headers: { authorization: `Bearer ${grant.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: randomUUID(), method, params }),
+      });
+      assert.equal(response.status, 200);
+      const body = await response.json() as { result: T };
+      return body.result;
+    };
+    const { tools } = await rpc<{ tools: { name: string }[] }>('tools/list');
+    const listed = new Set(tools.map(tool => tool.name));
+    const canWrite = extra.includes('write:workspace');
+    const canDecide = canWrite || extra.includes('approve:actions');
+    assert.equal(listed.has('inbox_mark_all_read'), canWrite);
+    const inbox = await rpc('tools/call', { name: 'inbox_mark_all_read', arguments: {} });
+    assert.equal(!!inbox.isError, !canWrite);
+    for (const [name, expected] of [['approval_approve', 'approved'], ['approval_reject', 'rejected']] as const) {
+      assert.equal(listed.has(name), canDecide);
+      const id = await deftyTask(mallory);
+      const result = await rpc('tools/call', { name, arguments: { action_id: id } });
+      if (canDecide) assert.notEqual(result.isError, true, text(result));
+      else assert.match(text(result), /Missing MCP scope/);
+      assert.equal((await row(id)).approval_status, canDecide ? expected : 'pending');
+    }
+    if (canDecide && !canWrite) {
+      for (const action of ['create_note', 'mcp__calendar__add_event']) {
+        const id = await deftyTask(mallory);
+        await q('UPDATE agent_actions SET action = $1 WHERE id = $2 AND org_id = $3', [action, id, orgId]);
+        const result = await rpc('tools/call', { name: 'approval_approve', arguments: { action_id: id } });
+        assert.equal(text(result), 'Approval not found');
+        assert.equal((await row(id)).approval_status, 'pending');
+      }
+    }
+  }
 });

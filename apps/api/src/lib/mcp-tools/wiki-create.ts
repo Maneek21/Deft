@@ -25,7 +25,7 @@ import {
 } from '../agent-approval.js';
 import { invalidatePlatformContextCacheFor } from './context.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
-import { verifiedCitedMessage } from './cited-message.js';
+import { citedMessageError, verifiedCitedMessage } from './cited-message.js';
 import { generateReceipt } from '../receipts.js';
 import { enqueue, QUEUE_NAMES } from '../queues.js';
 import { toPlainText } from '../plain-text.js';
@@ -51,6 +51,13 @@ const VALID_WIKI_TYPES = new Set([
   'fact',
 ]);
 const VALID_SCOPES = new Set(['org', 'space', 'user']);
+
+// Only memory_write assigns an employee note's origin. An update merges
+// other keys into the stored object without changing this field.
+function callerMetadata(metadata: Record<string, unknown> | null | undefined) {
+  const { memory_origin: _origin, ...rest } = metadata ?? {};
+  return rest;
+}
 
 export type WikiCreateArgs = {
   caller_employee_slug: string;
@@ -342,7 +349,7 @@ export async function executeWikiCreate(
       if (createAccessCheckedHook) await createAccessCheckedHook(tx);
 
       const metadata = {
-        ...(args.metadata && typeof args.metadata === 'object' ? args.metadata : {}),
+        ...callerMetadata(args.metadata),
         created_via: 'wiki_create',
         source_message_id: args.source_message_id ?? null,
         source_space_id: sourceSpaceId,
@@ -545,7 +552,7 @@ export async function wikiCreate(args: WikiCreateArgs, ctx: ToolContext): Promis
   // Before anything is queued, so nobody is asked to approve a page that cannot be saved.
   if (isKnowledgePageTooLong(args.content.trim())) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
-  if ('refusal' in cited) return errorResult(`wiki_create: ${cited.refusal}`);
+  if ('refusal' in cited) return citedMessageError(cited.refusal, 'wiki_create');
 
   if (!shouldAutoExecute('wiki_create', ctx.trust_level, args)) {
     const frozen = await wikiCreateProposalTarget(args, ctx.org_id, ctx.employee_id);
@@ -872,6 +879,28 @@ export async function executeWikiUpdate(
         if (spaceId !== (existingPage.space_id ?? null)) {
           update.space_id = spaceId;
           changedFields.push('space_id');
+          // A page leaving its room keeps that room as where it came from
+          // (as memory_update's promotion does). When a page moves into a
+          // different room, clear any prior room's origin and source message
+          // so the old room's guests cannot later inherit the new room's
+          // content; a source message never fills an empty origin (below).
+          if (spaceId === null && existingPage.space_id && !existingPage.origin_space_id) {
+            update.origin_space_id = existingPage.space_id;
+            changedFields.push('origin_space_id');
+          } else if (spaceId !== null) {
+            if (existingPage.origin_space_id && existingPage.origin_space_id !== spaceId) {
+              update.origin_space_id = null;
+              changedFields.push('origin_space_id');
+            }
+            if (
+              existingPage.origin_message_id
+              && ((existingPage.space_id && existingPage.space_id !== spaceId)
+                || (existingPage.origin_space_id && existingPage.origin_space_id !== spaceId))
+            ) {
+              update.origin_message_id = null;
+              changedFields.push('origin_message_id');
+            }
+          }
         }
       }
       if (typeof patch.confidence === 'number') {
@@ -894,7 +923,7 @@ export async function executeWikiUpdate(
       if (patch.metadata && typeof patch.metadata === 'object') {
         update.metadata = {
           ...((existingPage.metadata as Record<string, unknown> | null) ?? {}),
-          ...patch.metadata,
+          ...callerMetadata(patch.metadata),
           updated_via: 'wiki_update',
         };
         changedFields.push('metadata');
@@ -937,18 +966,9 @@ export async function executeWikiUpdate(
       }
       sourceUserId = sourceUserId ?? shadowUserId;
 
-      if (!existingPage.origin_space_id && sourceSpaceId) {
-        update.origin_space_id = sourceSpaceId;
-        changedFields.push('origin_space_id');
-      }
-      if (!existingPage.origin_message_id && args.source_message_id) {
-        update.origin_message_id = args.source_message_id;
-        changedFields.push('origin_message_id');
-      }
-      if (!existingPage.origin_user_id && sourceUserId) {
-        update.origin_user_id = sourceUserId;
-        changedFields.push('origin_user_id');
-      }
+      // Where a page came from is set once, when it is made; an update only
+      // adds a citation (below). A company page's origin room decides which
+      // guests read it, so a later source message never fills an empty origin.
 
       const nextVersion = (existingPage.version ?? 1) + 1;
       await tx.insert(wikiPageVersions).values({
@@ -1073,7 +1093,7 @@ export async function wikiUpdate(args: WikiUpdateArgs, ctx: ToolContext): Promis
     return errorResult('wiki_update requires a non-empty patch');
   }
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
-  if ('refusal' in cited) return errorResult(`wiki_update: ${cited.refusal}`);
+  if ('refusal' in cited) return citedMessageError(cited.refusal, 'wiki_update');
 
   if (!shouldAutoExecute('wiki_update', ctx.trust_level, args)) {
     const frozen = await wikiUpdateProposalTarget(args, ctx.org_id, ctx.employee_id);

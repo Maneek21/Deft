@@ -25,7 +25,7 @@ export const settingsNavGroups: SettingsNavGroup[] = [
       { name: 'Overview', href: '/settings', description: 'Find settings and change your appearance.' },
       { name: 'Profile', href: '/settings/profile', description: 'Identity, status, notifications, and security.' },
       { name: 'Documents', href: '/settings/documents', description: 'How agents edit documents you ask about.' },
-      { name: 'Appearance', href: '/settings/appearance', description: 'Light or dark, and your highlight colour.' },
+      { name: 'Appearance', href: '/settings/appearance', description: 'Light or dark, and your accent colour.' },
       { name: 'Personal AI connections', href: '/settings/mcp-access', description: 'Connect Codex, Claude or another AI client acting as you.' },
       { name: 'Calendar connections', href: '/settings/calendar', description: 'Manage your external calendar subscriptions and personal Deft feed.' },
     ],
@@ -45,7 +45,7 @@ export const settingsNavGroups: SettingsNavGroup[] = [
     label: 'Agents & AI',
     description: 'Shared agents, model configuration and workspace policy.',
     items: [
-      { name: 'Agent employees', href: '/settings/agent-employees', description: 'Manage shared agents, their access and runtime setup.', roles: ADMIN_ROLES },
+      { name: 'Agent employees', href: '/settings/agent-employees', description: 'Set up Claude, Codex and other agents, and choose who can use them.', roles: ADMIN_ROLES },
       { name: 'AI configuration', href: '/settings/ai', description: 'Configure model providers, search and voice features.', roles: ADMIN_ROLES },
       { name: 'Tool connections', href: '/settings/integrations', description: 'External MCP tool servers used by workspace agents and Apps.', roles: ADMIN_ROLES },
       { name: 'Policies & audit', href: '/settings/agent', description: 'Workspace trust defaults and action receipts.', roles: ADMIN_ROLES },

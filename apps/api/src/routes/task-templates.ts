@@ -17,8 +17,10 @@ import { and, eq, or, isNull } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { projects, tasks, taskActivity, taskTemplates } from '@deft/db/schema';
 import { emitOrgTaskEvent } from '../socket.js';
+import { ProjectDeletedError } from '../lib/deleted-project.js';
 import { reserveTaskNumberRange } from '../lib/task-numbering.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
+import { taskAddRefusal } from '../lib/resolve-project-target.js';
 
 export const taskTemplateRoutes = new Hono();
 
@@ -99,6 +101,8 @@ taskTemplateRoutes.post('/:id/apply-template', async (c) => {
     if (!project) {
       return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);
     }
+    const refusal = await taskAddRefusal(user.org_id, user.id, projectId);
+    if (refusal) return c.json(refusal, 403);
 
     // Fetch template from task_templates table (org-scoped).
     const [template] = await db
@@ -203,6 +207,7 @@ taskTemplateRoutes.post('/:id/apply-template', async (c) => {
       201,
     );
   } catch (err) {
+    if (err instanceof ProjectDeletedError) return c.json({ error: err.message, code: err.code }, err.status);
     console.error('Failed to apply template:');
     return c.json({ error: 'Failed to apply template', code: 'INTERNAL_ERROR' }, 500);
   }

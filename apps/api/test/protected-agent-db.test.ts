@@ -100,10 +100,11 @@ test('agents that are or were owner or admin are managed only by the owner', { s
   async function agent(state: State): Promise<AgentTarget> {
     const userId = randomUUID();
     const employeeId = randomUUID();
-    await db.insert(users).values({ id: userId, name: 'Table agent', email: `${userId}@agents.test`, kind: 'agent', is_agent: true, email_verified: true });
+    const name = `Table agent ${employeeId}`;
+    await db.insert(users).values({ id: userId, name, email: `${userId}@agents.test`, kind: 'agent', is_agent: true, email_verified: true });
     await db.insert(orgMembers).values({ org_id: orgId, user_id: userId, role: 'member' });
     await db.insert(agentEmployees).values({
-      id: employeeId, org_id: orgId, user_id: userId, name: 'Table agent', slug: `table-agent-${employeeId.slice(0, 8)}`,
+      id: employeeId, org_id: orgId, user_id: userId, name, slug: `table-agent-${employeeId.slice(0, 8)}`,
       role: 'project_manager', system_prompt: 'Fixture', trust_level: 'conservative', is_byoa: true, is_active: true, created_by: owner.id,
       daily_action_count: 7, trigger_subscriptions: [],
     });
@@ -152,6 +153,11 @@ test('agents that are or were owner or admin are managed only by the owner', { s
           // Reassigning takes the trigger from every other agent: start each case with no holder.
           if (op.route.includes('reassign-trigger')) await db.update(agentEmployees).set({ trigger_subscriptions: [] }).where(eq(agentEmployees.org_id, orgId));
           const target = await agent(state);
+          // Only an agent whose owner has left can be taken over.
+          if (op.route.includes('take-over')) {
+            const [departed] = await db.insert(users).values({ email: `departed-${target.employeeId}@test.invalid`, name: 'Departed' }).returning({ id: users.id });
+            await db.update(agentEmployees).set({ created_by: departed!.id }).where(eq(agentEmployees.id, target.employeeId));
+          }
           const before = await snapshot(target);
           const res = await op.run(target, call(actor), mcp(actor));
           const label = `${actor.role} / ${state} agent / ${op.route}: ${res.status} ${JSON.stringify(res.json).slice(0, 300)}`;
@@ -312,23 +318,35 @@ test('agents that are or were owner or admin are managed only by the owner', { s
     await db.update(agentEmployees).set({ daily_action_count: 100 }).where(eq(agentEmployees.id, target.employeeId));
     const holder = new pg.Client({ connectionString: databaseUrl! });
     await holder.connect();
-    const order: string[] = [];
+    // Receipts and delivery lines run after commit. Observe the database's
+    // wait chain while both transactions are live, independent of HTTP timing.
+    async function waiterBehind(blocker: number, message: string): Promise<number> {
+      for (let attempt = 0; attempt < 20; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        const { rows } = await holder.query<{ pid: number }>(
+          'SELECT pid FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid))', [blocker]);
+        if (rows.length) {
+          assert.equal(rows.length, 1, message);
+          return rows[0]!.pid;
+        }
+      }
+      assert.fail(message);
+    }
     try {
-      // Hold the agent's row so the reset waits after it has decided.
       await holder.query('BEGIN');
-      await holder.query('SELECT 1 FROM agent_employees WHERE id = $1 FOR UPDATE', [target.employeeId]);
-      const reset = call(admin)('POST', `/api/agent-employees/${target.employeeId}/action-budget/reset`, {}).then((r) => { order.push('reset'); return r; });
-      await new Promise((resolve) => setTimeout(resolve, 400));
-      const promotion = call(owner)('PATCH', `/api/members/${target.userId}`, { role: 'admin' }).then((r) => { order.push('promotion'); return r; });
-      await new Promise((resolve) => setTimeout(resolve, 400));
-      assert.deepEqual(order, [], 'the promotion waits for the reset’s locks');
+      const { rows } = await holder.query<{ pid: number }>(
+        'SELECT pg_backend_pid() AS pid FROM agent_employees WHERE id = $1 FOR UPDATE', [target.employeeId]);
+      const reset = call(admin)('POST', `/api/agent-employees/${target.employeeId}/action-budget/reset`, {});
+      const resetPid = await waiterBehind(rows[0]!.pid, 'the reset waits for the employee row');
+      const promotion = call(owner)('PATCH', `/api/members/${target.userId}`, { role: 'admin' });
+      await waiterBehind(resetPid, 'the promotion waits for the reset to release the account lock');
       await holder.query('COMMIT');
       const [resetResult, promotionResult] = await Promise.all([reset, promotion]);
-      // Serialized: the reset, decided while the agent was a member, commits
-      // first; the promotion follows. Never a reset after the promotion.
-      assert.deepEqual(order, ['reset', 'promotion']);
       assert.equal(resetResult.status, 200);
       assert.equal(promotionResult.status, 200);
+      const after = await snapshot(target);
+      assert.equal(after.employee!.daily_action_count, 0);
+      assert.equal(after.membership!.role, 'admin');
     } finally {
       await holder.end();
     }
@@ -383,5 +401,49 @@ test('agents that are or were owner or admin are managed only by the owner', { s
         call(owner)('POST', `/api/agent-employees/${id}/reassign-trigger`, { trigger_kind: 'member.joined', skill_id: skillId })));
       assert.deepEqual(results.map((r) => r.status), results.map(() => 200), JSON.stringify(results.map((r) => r.json)));
     }
+  });
+
+  /** These give the agent something to do; the others change it. */
+  const sendsWork = (route: string) => ['/retry', '/channel-test/start', '/certification/start', '/reassign-trigger', 'POST /api/agent-webhooks']
+    .some((end) => route.endsWith(end));
+
+  await t.test('a personal agent whose owner has left is taken over before anything else', async () => {
+    const failures: string[] = [];
+    for (const op of PROTECTED_AGENT_ROUTES) {
+      if (['/take-over', '/pause', '/cancel'].some((end) => op.route.endsWith(end)) || op.route.startsWith('MCP ') || op.route.includes('/members/')) continue;
+      const target = await agent('member');
+      await db.update(agentEmployees).set({ runtime_kind: 'codex', heartbeat_overrides: { owner_left: true } }).where(eq(agentEmployees.id, target.employeeId));
+      const before = await snapshot(target);
+      const res = await op.run(target, call(admin), mcp(admin));
+      if (res.status !== 409 || res.json.code !== 'OWNER_LEFT' || res.json.error !== 'Its owner has left. Take it over first.') {
+        failures.push(op.route + ' returned ' + res.status + ' ' + (res.json?.error ?? ''));
+      }
+      assert.deepEqual(await snapshot(target), before, op.route);
+    }
+    assert.deepEqual(failures, []);
+  });
+
+  await t.test('an admin can only stop someone else’s personal agent', async () => {
+    const failures: string[] = [];
+    for (const op of PROTECTED_AGENT_ROUTES) {
+      const target = await agent('member');
+      const takingOver = op.route.endsWith('/take-over');
+      await db.update(agentEmployees).set({ runtime_kind: 'codex', ...(takingOver ? { heartbeat_overrides: { owner_left: true } } : {}) })
+        .where(eq(agentEmployees.id, target.employeeId));
+      const before = await snapshot(target);
+      const res = await op.run(target, call(admin), mcp(admin));
+      const stopping = takingOver || op.route.endsWith('/pause') || op.route.endsWith('/cancel') || op.route.startsWith('MCP ');
+      // The account behind it is the owner's too, and the refusal says what an admin can do instead.
+      const refusal = op.route.includes('/members/')
+        ? 'Only the owner of this personal agent can change its role or remove it. You can pause it instead.'
+        : sendsWork(op.route) ? 'Only the owner of this personal agent can send it work.'
+          : 'Only the owner of this personal agent can change it. An owner or admin of the workspace can pause it.';
+      if (stopping ? res.status !== 200 : res.status !== 403 || res.json.error !== refusal) {
+        failures.push(op.route + ' returned ' + res.status + ' ' + (res.json?.error ?? ''));
+      } else if (!stopping) {
+        assert.deepEqual(await snapshot(target), before, op.route);
+      }
+    }
+    assert.deepEqual(failures, []);
   });
 });

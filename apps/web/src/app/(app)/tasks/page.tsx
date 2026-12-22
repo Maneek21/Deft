@@ -5,6 +5,7 @@ import { useAuth } from '@/lib/auth-context';
 import { api, isSameWebSession } from '@/lib/api';
 import { isCurrentTaskRoute, taskFiltersFromSearch, taskProjectHref, taskSurfaceHref } from '@/lib/task-surface-url';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
+import { rememberProject } from '@/lib/last-project';
 import { moduleRecordReturnHrefFromTask } from '@/lib/module-list-context';
 import { getSocket } from '@/lib/socket';
 import { createCoalescedRefetch, taskEventConcernsList, taskEventIds, type TaskEventPayload } from '@/lib/task-event-refetch';
@@ -13,7 +14,7 @@ import { TaskBoard } from '@/components/task-board';
 import { TaskTable } from '@/components/task-table';
 import { TaskDetail } from '@/components/task-detail';
 import { TaskFilters, type Filters } from '@/components/task-filters';
-import { TaskQuickCreate } from '@/components/task-quick-create';
+import { TaskQuickCreate, type TaskQuickCreateResult } from '@/components/task-quick-create';
 import { registerOpenTaskQuickCreate } from '@/lib/quick-actions';
 import { TaskCalendarView } from '@/components/task-calendar-view';
 import { ProjectDocsTab } from '@/components/documents/project-docs-tab';
@@ -52,6 +53,7 @@ import {
   type TaskSurfaceView,
   type TaskViewConfigV1,
 } from '@/lib/task-view-config';
+import { deletedProjectText, projectDeletedText } from '@/lib/deleted-project';
 import { dueDateKey, dueDateMatches } from '@/lib/due-date';
 import { getUserTimezone } from '@/lib/time';
 import { taskCountNote } from '@/lib/task-count-note';
@@ -99,6 +101,8 @@ type Project = {
   task_counter: number;
   total_tasks: number;
   done_tasks: number;
+  /** False where a guest sees the project only through a task (the API refuses a new one). */
+  can_add_tasks?: boolean;
 };
 
 type TaskPatch = Partial<Pick<Task, 'title' | 'status' | 'priority' | 'assignee_id' | 'due_date' | 'start_date' | 'estimation' | 'sort_order'>> & {
@@ -218,7 +222,7 @@ export default function TasksPage() {
     danger?: boolean;
     success: string;
   } | null>(null);
-  const [orgMembers, setOrgMembers] = useState<{ id: string; name: string; avatar_url: string | null; kind?: string | null }[]>([]);
+  const [orgMembers, setOrgMembers] = useState<{ id: string; name: string; avatar_url: string | null; kind?: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null }[]>([]);
   const [orgLabels, setOrgLabels] = useState<{ id: string; name: string; color: string }[]>([]);
   const toast = useToast();
   const [velocity, setVelocity] = useState<{ average: number } | null>(null);
@@ -356,6 +360,11 @@ export default function TasksPage() {
     if (!currentProjectId) window.history.replaceState(null, '', taskSurfaceHref(searchParams, { project: urlProject.id }));
   }, [currentProjectId, projects, searchParams, isMyTasksView, selectedProject?.id, linkAddress, linkAttempt, projectsAttempt, projectsRead]);
 
+  // A task made from a chat starts on the project that was open last.
+  useEffect(() => {
+    if (selectedProject && user && org) rememberProject({ orgId: org.id, userId: user.id }, selectedProject.id);
+  }, [selectedProject?.id, user?.id, org?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Load tasks when project changes (or for My Tasks view)
   const taskLoadSeqRef = useRef(0);
   // The table page being read or shown, so an event reload asks for the
@@ -490,7 +499,7 @@ export default function TasksPage() {
       const ids = new Set(taskEventIds(payload));
       if (ids.size === 0) return;
       setTasks((prev) => (prev.some((t) => ids.has(t.id)) ? prev.filter((t) => !ids.has(t.id)) : prev));
-      setSelectedTask((prev) => (prev && ids.has(prev.id) ? null : prev));
+      // TaskDetail handles the same event and stays open when there is a draft to copy.
       if (view === 'table') refetch.schedule();
     };
 
@@ -576,10 +585,24 @@ export default function TasksPage() {
         ? api.post('/api/tasks/bulk-delete', { task_ids: ids })
         : api.patch('/api/tasks/bulk', { task_ids: ids, updates: pendingBulkAction.updates })).catch(() => null);
       if (res?.ok) {
+        const bulkData = await res.json().catch(() => null) as {
+          agent_dispatch_notices?: Array<{ task_id?: string; message?: string }>;
+        } | null;
         setSelectedTaskIds(new Set());
         setSelectionMode(false);
         await loadTasks();
-        toast({ message: pendingBulkAction.success });
+        const notices = Array.isArray(bulkData?.agent_dispatch_notices) ? bulkData.agent_dispatch_notices : [];
+        if (notices.length > 0) {
+          const firstMessage = notices[0]?.message || 'The agent was not told about this task. Try again.';
+          toast({
+            message: notices.length === 1
+              ? firstMessage
+              : `${notices.length} tasks were assigned. ${firstMessage}`,
+            tone: 'error',
+          });
+        } else {
+          toast({ message: pendingBulkAction.success });
+        }
       } else {
         const error = await res?.json().catch(() => null) as { error?: string } | null | undefined;
         toast({ message: error?.error ?? 'Bulk action failed', tone: 'error' });
@@ -624,6 +647,7 @@ export default function TasksPage() {
       pastedCreateBatchRef.current = { projectId: selectedProject.id, identity, completed: new Set() };
     }
     const batch = pastedCreateBatchRef.current;
+    let projectDeleted: string | null = null;
     try {
       await Promise.allSettled(pastedTaskTitles.map(async (title, index) => {
         const scope = `${selectedProject.id}:${index}`;
@@ -635,6 +659,7 @@ export default function TasksPage() {
         entry.key = intentKey;
         const response = await api.post(`/api/projects/${selectedProject.id}/tasks`, body, { headers: { 'Idempotency-Key': intentKey } });
         if (response.ok) batch.completed.add(scope);
+        else projectDeleted ??= await deletedProjectText(response);
       }));
       const created = batch.completed.size;
       if (created === pastedTaskTitles.length) {
@@ -651,7 +676,7 @@ export default function TasksPage() {
       await loadTasks();
       toast(created === pastedTaskTitles.length
         ? { message: `${created} tasks created` }
-        : { message: `${created} of ${pastedTaskTitles.length} tasks created; retry to finish`, tone: 'error' });
+        : { message: projectDeleted ?? `${created} of ${pastedTaskTitles.length} tasks created; retry to finish`, tone: 'error' });
     } finally {
       setPasteCreating(false);
     }
@@ -867,21 +892,24 @@ export default function TasksPage() {
       if (selectedTask?.id === taskId) {
         setSelectedTask({ ...optimistic, ...updated });
       }
+      showAgentDispatchNotice(updated);
       return true;
     }
 
     setTasks((prev) => prev.map((task) => task.id === taskId ? previousTask : task));
     if (selectedTask?.id === taskId) setSelectedTask(previousTask);
 
+    let projectDeleted: string | null = null;
     let code = '';
     try {
       const body = await res?.json();
       code = typeof body?.code === 'string' ? body.code : '';
+      projectDeleted = projectDeletedText(body);
     } catch {}
 
     toast(code === 'TASK_STALE'
       ? { message: 'This task changed elsewhere. The latest version is being loaded.' }
-      : { message: 'Update failed. Your previous value was restored.', tone: 'error' });
+      : { message: projectDeleted ?? 'Update failed. Your previous value was restored.', tone: 'error' });
     if (code === 'TASK_STALE') await loadTasks();
     return false;
   };
@@ -951,9 +979,37 @@ export default function TasksPage() {
     });
   }, [setQuery]);
 
-  const handleTaskCreated = () => {
+  const showAgentDispatchNotice = (createdData?: Record<string, unknown> | null, explicitNotice?: { message: string } | null) => {
+    const rawNotice = explicitNotice ?? (createdData?.agent_dispatch_notice as { queued?: unknown; message?: unknown } | null | undefined);
+    const noticeMessage = rawNotice && typeof rawNotice.message === 'string' && rawNotice.message.trim()
+      ? rawNotice.message.trim()
+      : null;
+    if (!noticeMessage) return;
+    const createdTaskId = typeof createdData?.id === 'string' ? createdData.id : null;
+    toast({
+      message: noticeMessage,
+      tone: 'error',
+      ...(createdTaskId
+        ? {
+            action: {
+              label: 'Open task',
+              run: async () => {
+                const detailRes = await api.get(`/api/tasks/${createdTaskId}`);
+                if (!detailRes.ok) return;
+                const detail = taskFromDetail(await detailRes.json(), projects);
+                setSelectedTask(detail);
+                setQuery({ task: `${detail.project_prefix}-${detail.number}` });
+              },
+            },
+          }
+        : {}),
+    });
+  };
+
+  const handleTaskCreated = (result?: TaskQuickCreateResult) => {
     loadTasks();
     setQuickCreateOpen(false);
+    showAgentDispatchNotice(result?.task, result?.agentDispatchNotice ?? null);
   };
 
   const handleInlineCreate = async (title: string, defaults: Record<string, unknown>) => {
@@ -965,17 +1021,24 @@ export default function TasksPage() {
     const intent = inlineCreateIntentRef.current.intent;
     const intentKey = await intent.keyFor(body);
     const res = await api.post(`/api/projects/${selectedProject.id}/tasks`, body, { headers: { 'Idempotency-Key': intentKey } });
-    if (!res.ok) return false;
+    if (!res.ok) return await deletedProjectText(res) ?? false;
+    const createdData = await res.json().catch(() => null) as Record<string, unknown> | null;
     intent.acknowledgeSuccess(intentKey);
     await loadTasks();
+    showAgentDispatchNotice(createdData);
     return true;
   };
 
   const handleDuplicate = async (taskId: string) => {
     const res = await api.post(`/api/tasks/${taskId}/duplicate`);
     if (res.ok) {
+      const copy = await res.json().catch(() => null) as Record<string, unknown> | null;
       await loadTasks(); // refresh
+      showAgentDispatchNotice(copy);
+      return;
     }
+    const projectDeleted = await deletedProjectText(res);
+    if (projectDeleted) toast({ message: projectDeleted, tone: 'error' });
   };
 
   const handleDeleteTask = (taskId: string) => {
@@ -987,8 +1050,8 @@ export default function TasksPage() {
     if (!pendingDelete) return;
     const taskId = pendingDelete.id;
     setPendingDelete(null);
-    const deleted = await api.delete(`/api/tasks/${taskId}`).then((res) => res.ok, () => false);
-    if (!deleted) { toast({ message: 'The task was not deleted. Try again.', tone: 'error' }); return; }
+    const res = await api.delete(`/api/tasks/${taskId}`).catch(() => null);
+    if (!res?.ok) { toast({ message: await deletedProjectText(res) ?? 'The task was not deleted. Try again.', tone: 'error' }); return; }
     setTasks(prev => prev.filter(t => t.id !== taskId));
     if (selectedTask?.id === taskId) {
       setSelectedTask(null);
@@ -1036,12 +1099,12 @@ export default function TasksPage() {
   if (projects.length === 0 && !isMyTasksView) {
     return (
       <>
-        {/* Guests can't create projects (the API refuses with 403): they see the projects connected to their rooms and tasks. */}
+        {/* Guests can't create projects (the API refuses with 403): they see the projects they lead and those of their tasks. */}
         <EmptyState
           icon={<CheckSquare size={20} strokeWidth={1.5} aria-hidden="true" />}
           title={user?.role === 'guest' ? 'No projects shared with you yet' : 'Create a project to start tracking work'}
           description={user?.role === 'guest'
-            ? "Guests can't create projects; ask a member to add you to a project's space or share a task with you."
+            ? "Guests can't create projects. Ask a member to assign you a task or make you the lead of a project."
             : 'Projects organize your tasks into manageable workstreams.'}
           action={user?.role === 'guest' ? undefined : { label: 'Create project', onClick: () => setCreateProjectOpen(true) }}
         />
@@ -1067,6 +1130,8 @@ export default function TasksPage() {
   const note = noProject ? '' : taskLoad === 'error' ? 'Tasks could not load'
     : taskLoad === 'loading' ? 'Loading tasks'
       : `${taskCountNote(filteredTasks, total)}${filtered ? ', filtered' : ''}`;
+  const canAddTo = (project: Project | null | undefined) => project?.can_add_tasks !== false;
+  const canAddTasks = canAddTo(selectedProject);
   const openQuickCreate = () => {
     setQuickCreateStatus(undefined);
     setQuickCreateDueDate(undefined);
@@ -1080,7 +1145,7 @@ export default function TasksPage() {
       await loadTasks();
       toast({ message: `${data.count} task${data.count === 1 ? '' : 's'} created from "${template.name}"` });
     } else {
-      toast({ message: 'Failed to apply template', tone: 'error' });
+      toast({ message: await deletedProjectText(res) ?? 'Failed to apply template', tone: 'error' });
     }
   };
 
@@ -1139,7 +1204,7 @@ export default function TasksPage() {
 
           {!isMyTasksView && (
             <div className="flex flex-shrink-0 items-center gap-2 pt-0.5">
-              {selectedProject && (resolvedConfig?.task_templates?.length ?? 0) > 0 && (
+              {selectedProject && canAddTasks && (resolvedConfig?.task_templates?.length ?? 0) > 0 && (
                 <>
                   <button ref={templatesButtonRef} type="button" aria-haspopup="menu" aria-expanded={templatesDropdownOpen} onClick={() => setTemplatesDropdownOpen((open) => !open)} className="deft-btn deft-btn-secondary max-md:hidden">
                     Templates
@@ -1164,11 +1229,11 @@ export default function TasksPage() {
                   />
                 </>
               )}
-              <button type="button" disabled={noProject} onClick={() => setPasteCreateOpen(true)} className="deft-btn deft-btn-secondary max-md:hidden">Paste tasks</button>
-              <button type="button" disabled={noProject} onClick={openQuickCreate} className="deft-btn deft-btn-primary">
+              {canAddTasks && <button type="button" disabled={noProject} onClick={() => setPasteCreateOpen(true)} className="deft-btn deft-btn-secondary max-md:hidden">Paste tasks</button>}
+              {canAddTasks && <button type="button" disabled={noProject} onClick={openQuickCreate} className="deft-btn deft-btn-primary">
                 <Plus size={15} aria-hidden="true" />
                 New task
-              </button>
+              </button>}
             </div>
           )}
         </header>
@@ -1308,7 +1373,7 @@ export default function TasksPage() {
                       onTaskClick={handleTaskClick}
                       onMove={handleTaskPatch}
                       selectedTaskId={selectedTask?.id || null}
-                      onDuplicate={handleDuplicate}
+                      onDuplicate={canAddTo(projects.find((project) => project.prefix === group.prefix)) ? handleDuplicate : undefined}
                       onDelete={handleDeleteTask}
                       selectionMode={selectionMode}
                       selectedTaskIds={selectedTaskIds}
@@ -1344,9 +1409,9 @@ export default function TasksPage() {
                 projectPrefix={selectedProject?.prefix || ''}
                 onTaskClick={handleTaskClick}
                 onMove={handleTaskPatch}
-                onColumnAdd={handleColumnAdd}
+                onColumnAdd={canAddTasks ? handleColumnAdd : undefined}
                 selectedTaskId={selectedTask?.id || null}
-                onDuplicate={handleDuplicate}
+                onDuplicate={canAddTasks ? handleDuplicate : undefined}
                 onDelete={handleDeleteTask}
                 selectionMode={selectionMode}
                 selectedTaskIds={selectedTaskIds}
@@ -1372,7 +1437,7 @@ export default function TasksPage() {
                 priorityVocab={resolvedConfig?.priority_vocab}
                 viewConfig={currentViewConfig}
                 onViewConfigChange={setLayoutConfig}
-                onInlineCreate={handleInlineCreate}
+                onInlineCreate={canAddTasks ? handleInlineCreate : undefined}
                 pagination={tablePage.serverBacked ? {
                   page: tablePage.previousCursors.length + 1,
                   total: tablePage.total,
@@ -1391,11 +1456,11 @@ export default function TasksPage() {
                 projectPrefix={selectedProject?.prefix || ''}
                 hidePrefixIds={resolvedConfig?.hide_prefix_ids}
                 onTaskClick={handleTaskClick}
-                onAddOnDate={(iso) => {
+                onAddOnDate={canAddTasks ? (iso) => {
                   setQuickCreateStatus(undefined);
                   setQuickCreateDueDate(iso);
                   setQuickCreateOpen(true);
-                }}
+                } : undefined}
                 onTaskReschedule={(taskId, dueDate) => handleTaskPatch(taskId, { due_date: dueDate })}
               />
             ) : (
@@ -1428,6 +1493,7 @@ export default function TasksPage() {
           onClose={closeTaskDetail}
           onUpdated={handleTaskUpdated}
           onDuplicate={handleDuplicate}
+          canAddTasks={canAddTo(projects.find((project) => project.id === selectedTask.project_id))}
           onDelete={handleDeleteTask}
           onTaskNavigate={async (navTaskId: string) => {
             // Navigate to another task in the detail panel (subtask, parent, dependency)
@@ -1444,7 +1510,7 @@ export default function TasksPage() {
       )}
 
       {/* Quick create modal */}
-      {quickCreateOpen && selectedProject && !isMyTasksView && (
+      {quickCreateOpen && selectedProject && canAddTasks && !isMyTasksView && (
         <TaskQuickCreate
           projectId={selectedProject.id}
           defaultStatus={quickCreateStatus}

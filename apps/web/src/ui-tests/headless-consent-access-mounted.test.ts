@@ -100,6 +100,31 @@ test('a personal connection can keep just the checked task access on phone and l
         await page.getByRole('button', { name: 'Allow access' }).click();
         const expected = theme === 'dark' ? 'read:tasks' : 'read:tasks offline_access';
         await page.getByText('Submitted ' + expected, { exact: true }).waitFor();
+
+        const approval = page.getByRole('checkbox', { name: /approve:actions/ });
+        await page.getByRole('button', { name: 'Read only', exact: true }).click();
+        assert.ok(!await approval.isChecked() && await approval.isEnabled());
+        await tick('write:workspace');
+        assert.ok(await approval.isChecked(), 'workspace write includes approval decisions');
+        assert.ok(await approval.isDisabled(), 'an included permission cannot be turned off independently');
+        assert.match(await page.locator('label').filter({ has: approval }).innerText(), /included.*workspace write/i);
+        const count = await page.locator('input:checked').count();
+        assert.ok(await page.getByText(new RegExp('^' + count + ' of \\d+ permissions on$')).isVisible());
+        assert.ok(await page.getByRole('listitem').filter({ hasText: 'Manage inbox, approvals' }).isVisible());
+        await page.getByRole('button', { name: 'Allow access' }).click();
+        const submitted = page.getByText(/^Submitted .*write:workspace/);
+        await submitted.waitFor();
+        assert.doesNotMatch(await submitted.innerText(), /approve:actions/, 'the connector receives only the selected scopes');
+        await tick('write:workspace');
+        assert.ok(!await approval.isChecked() && await approval.isEnabled());
+        await tick('approve:actions');
+        await tick('write:workspace');
+        assert.ok(await approval.isChecked() && await approval.isDisabled());
+        await tick('write:workspace');
+        assert.ok(await approval.isChecked() && await approval.isEnabled(), 'an explicit approval choice survives');
+        await tick('approve:actions');
+        assert.ok(!await approval.isChecked());
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
         await page.close();
       }
     }

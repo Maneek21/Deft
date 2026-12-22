@@ -12,6 +12,8 @@
  * the HTTP layer catching.
  */
 
+import type { DeftyAudience } from '../defty-audience.js';
+
 export type TrustLevel = 'conservative' | 'standard' | 'autonomous';
 
 export type ToolContext = {
@@ -24,8 +26,29 @@ export type ToolContext = {
   /** Exact scopes captured from the first-class credential. */
   scopes?: string[];
   channel_event_id?: string;
+  /** True when channel_event_id was inferred from the write target rather than named or bound to an active run. */
+  channel_event_inferred?: boolean;
   runtime_request_key?: string;
+  /** Set by the server only. A stopped caller can read its stored answer but cannot start a write. */
+  replayOnly?: string;
+  /** The request the connection says the call is for (room-reads.ts REQUEST_HEADER). */
+  named_event_id?: string;
+  /** Who reads the answer of the request being worked on (room-reads.ts). Absent outside any request. */
+  room?: RoomReads;
 };
+
+export type RoomReads = Readonly<{
+  /** The verified request, when unambiguous. Never taken directly from a header. */
+  request?: { id: string; space_id: string | null; message_id: string | null; task_id: string | null; document_id: string | null; actor_user_id: string | null };
+  requesterIds?: string[];
+  /** Every read is held to these readers. */
+  audience: DeftyAudience;
+  /**
+   * Which lookups that cannot be held row by row still run: all of them when only the agent and
+   * its owner read, those every member of the workspace may make when no guest reads, else none.
+   */
+  lookups: 'all' | 'members' | 'none';
+}>;
 
 export type ToolTextContent = { type: 'text'; text: string };
 

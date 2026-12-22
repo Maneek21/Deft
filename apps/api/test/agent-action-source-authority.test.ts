@@ -37,8 +37,8 @@ before(async () => {
   for (const [id,type] of [[room,'private'],[publicRoom,'public']]) await client.query('INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,$1,$3,$4)', [id,org,type,owner]);
   for (const user of [owner,shadow]) await client.query('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(),room,user]);
   for (const [id,space] of [[message,room],[publicMessage,publicRoom]]) await client.query('INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,$5)', [id,org,space,owner,space===room?secret:'PUBLIC']);
-  await client.query(`INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,source_kind,source_id,space_id,idempotency_key,payload)
-    VALUES($1,$2,$3,'message.created','message',$4,$5,$1,$6::jsonb)`, [event,org,employee,message,room,JSON.stringify({content:secret})]);
+  await client.query(`INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,source_kind,source_id,space_id,actor_user_id,idempotency_key,payload)
+    VALUES($1,$2,$3,'message.created','message',$4,$5,$7,$1,$6::jsonb)`, [event,org,employee,message,room,JSON.stringify({content:secret}),owner]);
   await action(sourceAction,'message','approved'); await action(eventAction,'event','approved');
   await action(publicAction,'public'); await action(unboundAction,'unbound');
   await client.query(`INSERT INTO api_keys(id,org_id,agent_employee_id,name,key_hash,key_prefix,permissions,created_by)

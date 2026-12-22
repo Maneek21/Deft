@@ -2,7 +2,7 @@ import { and, eq, type SQL } from 'drizzle-orm';
 import { projectSpaces, projects, spaceMembers, spaces } from '@deft/db/schema';
 import { isWorkspaceGuest } from './connected-tool-access.js';
 import { db } from './db.js';
-import { visibleProjectSql } from './project-visibility.js';
+import { canAddTasksToProjectSql } from './project-visibility.js';
 
 export type ProjectTargetRow = {
   id: string;
@@ -120,12 +120,22 @@ async function noProjectMessage(orgId: string, requesterId?: string): Promise<st
   return requesterId && await isWorkspaceGuest(orgId, requesterId) ? NO_PROJECT_FOR_GUEST_TASK : NO_PROJECT_FOR_TASK;
 }
 
-/** Why `requesterId` cannot have any new task at all: they see no active project. Null when they see one. */
+/** Why `requesterId` cannot have any new task at all: there is no active project they may add one to. Null when there is one. */
 export async function noProjectForTask(orgId: string, requesterId: string): Promise<string | null> {
   const [project] = await db.select({ id: projects.id }).from(projects)
-    .where(and(eq(projects.org_id, orgId), eq(projects.is_archived, false), eq(projects.is_deleted, false), visibleProjectSql(requesterId)))
+    .where(and(eq(projects.org_id, orgId), eq(projects.is_archived, false), eq(projects.is_deleted, false), canAddTasksToProjectSql(requesterId)))
     .limit(1);
   return project ? null : noProjectMessage(orgId, requesterId);
+}
+
+/** The refusal when `userId` may not add a task to a project they can see (canAddTasksToProjectSql), else null. */
+export async function taskAddRefusal(orgId: string, userId: string, projectId: string): Promise<{ error: string; code: 'FORBIDDEN' } | null> {
+  const [allowed] = await db.select({ id: projects.id }).from(projects)
+    .where(and(eq(projects.id, projectId), eq(projects.org_id, orgId), canAddTasksToProjectSql(userId)))
+    .limit(1);
+  return allowed ? null : {
+    error: "Guests can add tasks only in a project shared with one of their rooms. Ask a member of the workspace to add this one.", code: 'FORBIDDEN',
+  };
 }
 
 export function resolveProjectTargetFromRows<T extends ProjectTargetRow>(
@@ -231,8 +241,8 @@ export async function resolveProjectTarget(
     })
     .from(projects)
     .where(and(eq(projects.org_id, orgId), eq(projects.is_archived, false), eq(projects.is_deleted, false),
-      // A guest requester resolves only connected projects (project-visibility.ts).
-      args.requesterId ? visibleProjectSql(args.requesterId) : undefined,
+      // A guest requester resolves only projects they may add a task to (project-visibility.ts).
+      args.requesterId ? canAddTasksToProjectSql(args.requesterId) : undefined,
       where));
   // Naming the project better cannot help when there is none to name.
   if (rows.length === 0 && !args.projectId) {

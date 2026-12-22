@@ -18,21 +18,23 @@ export function lowerTrustLevels(current: string): TrustLevel[] {
 export function EmployeeTrustActions({
   trustLevel,
   canEdit,
+  readOnlyNote = TRUST_READ_ONLY_NOTE,
   busy,
   onUpgrade,
   onLower,
 }: {
   trustLevel: string;
   canEdit: boolean;
+  readOnlyNote?: string;
   busy: boolean;
-  onUpgrade: () => void;
+  onUpgrade?: () => void;
   onLower: (level: TrustLevel) => void;
 }) {
   const label = isTrustLevel(trustLevel) ? trustLevelLabel(trustLevel) : trustLevel;
   const lower = canEdit ? lowerTrustLevels(trustLevel) : [];
   return (
     <div className="flex-1 min-w-0" data-testid="employee-trust-actions">
-      {canEdit && trustLevel !== 'autonomous' ? (
+      {canEdit && onUpgrade && trustLevel !== 'autonomous' ? (
         <button
           type="button"
           onClick={onUpgrade}
@@ -52,7 +54,7 @@ export function EmployeeTrustActions({
         </div>
       )}
       {!canEdit && (
-        <p className="mt-1.5 text-[11px]" style={{ color: 'var(--muted)' }}>{TRUST_READ_ONLY_NOTE}</p>
+        <p className="mt-1.5 text-[11px]" style={{ color: 'var(--muted)' }}>{readOnlyNote}</p>
       )}
       {lower.length > 0 && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] max-[720px]:mt-3 pointer-coarse:mt-3" style={{ color: 'var(--muted)' }}>

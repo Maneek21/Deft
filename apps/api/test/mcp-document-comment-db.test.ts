@@ -9,7 +9,7 @@
  *   by references only, and makes no second thread, action or notification,
  *   even when the two calls race.
  * - An employee comments as its own user, through its own grants and its
- *   trust; while it is unhealthy its comment waits for approval.
+ *   trust. A stopped employee posts and queues nothing.
  *
  *   pnpm --filter @deft/api test test/mcp-document-comment-db.test.ts
  */
@@ -235,9 +235,9 @@ test('document_comment: an employee comments as itself through its grants; a ret
   assert.equal(await noticeCount(thread.id), notices, 'no second notification');
 });
 
-test('document_comment: an unhealthy employee\'s comment waits for approval, and its retry replays the queued approval', { skip }, async () => {
+test('document_comment: a stopped employee can repeat a pending comment but cannot queue another', { skip }, async () => {
   const { agentUser } = fx.people;
-  await setTrust('autonomous', true);
+  await setTrust('conservative');
   try {
     const doc = await memberDocument('unhealthy');
     await fx.share(doc.id, { user: agentUser }, 'comment');
@@ -252,6 +252,10 @@ test('document_comment: an unhealthy employee\'s comment waits for approval, and
     assert.equal(thread.is_deleted, true, 'hidden until approved');
     assert.equal(await noticeCount(thread.id), 0, 'nobody told yet');
 
+    await setTrust('autonomous', true);
+    const stopped = await employee({ ...args, idempotency_key: `other-${run}` }, employeeCtx('autonomous'));
+    assert.equal(stopped.isError, true);
+    assert.match(stopped.text, /was stopped/);
     const again = await employee(args, employeeCtx('autonomous'));
     assert.equal(again.content.status, 'queued_for_approval', again.text);
     assert.equal(again.content.approval_id, action.id);
@@ -295,18 +299,18 @@ test('owner review (a): a person\'s MCP retry with the same key makes no second 
 });
 
 // ---------------------------------------------------------------------------
-// Owner review (e): the comment_on_document approval lifecycle. An unhealthy
+// Owner review (e): the comment_on_document approval lifecycle. A conservative
 // employee's comment waits for approval; its requester is the employee's own
 // user, an agent, so an owner or admin reviews it as the fallback.
 
 const previewPath = (actionId: string) => `/api/agent/actions/${actionId}/comment-preview`;
 
-/** An unhealthy employee's comment on a new document of the member's, waiting for approval: its action, document and words. */
+/** A conservative employee's comment on a new document of the member's, waiting for approval: its action, document and words. */
 async function queuedEmployeeComment(label: string) {
   const doc = await memberDocument(label);
   await fx.share(doc.id, { user: fx.people.agentUser }, 'comment');
   const phrase = token(`${label}words`);
-  await setTrust('autonomous', true);
+  await setTrust('conservative');
   try {
     const queued = await employee({ document_id: doc.id, body_markdown: `Please tighten ${phrase}`, idempotency_key: `${label}-${run}` },
       employeeCtx('autonomous'));

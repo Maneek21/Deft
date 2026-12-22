@@ -1,8 +1,10 @@
+import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { actionReviewerSql } from '../lib/agent-action-requester.js';
 import {canUndoAgentAction, visibleCaptureActionSql} from '../lib/agent-action-visibility.js';
 import { readReviewGateScope, reviewableActionSql, reviewsActionSql } from '../lib/agent-action-review-gate.js';
 import type { AppRunTransaction } from '../lib/app-run-repository.js';
+import { mayRunApprovedAction, personalWorkAllowedSql } from '../lib/agent-personal-work.js';
 import { reconcileApprovalReplyText } from '../lib/agent-approval-copy.js';
 import { emitMessageToSpaceViewers, projectMessagesForViewer } from '../lib/agent-message-run-details.js';
 import { Hono, type Context } from 'hono';
@@ -12,8 +14,9 @@ import { getModuleInstallation, getModuleRecord, humanModuleActor, listModuleRec
 import { parseModuleRecordResourceId } from '@deft/shared/modules';
 import { appHttpFailure } from './app-http-errors.js';
 import { randomUUID } from 'node:crypto';
-import { eq, and, asc, desc, gte, sql, inArray, isNotNull, isNull, notInArray, getTableColumns } from 'drizzle-orm';
+import { eq, and, asc, desc, sql, inArray, isNull, notInArray, getTableColumns } from 'drizzle-orm';
 import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
+import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
 import { ADVISORY_LEASE_ACQUIRE_TIMEOUT_MS, db, type DbAdvisoryLease } from '../lib/db.js';
 import {
   agentActions,
@@ -49,6 +52,7 @@ import {
 import { logAuditEvent } from '../lib/audit.js';
 import {
   approveAction as resolveApproveAction,
+  approvalEmployeeContext,
   APPROVAL_RESOLVER_ACTION_NAMES,
   isApprovalResolverAction,
   rejectAction as resolveRejectAction,
@@ -56,8 +60,10 @@ import {
   resumeApprovedModuleActionForMaintenance,
   sanitizeModuleActionParamsForReceipt,
   hasHumanMcpBulkProvenance,
+  viewerReviewAuthority,
 } from '../lib/agent-approval-resolver.js';
-import { checkUndo, undoKindFor, undoKindOf, undoRefusalText, withActionReceipts } from '../lib/agent-action-receipts.js';
+import { checkUndo, dismissalSql, undoKindFor, undoKindOf, undoRefusalText, withActionReceipts } from '../lib/agent-action-receipts.js';
+import { actionsInRoomSql } from '../lib/agent-action-placement.js';
 import { approvalReviewFacts, isConnectedToolAction, proposerWithoutEmployee, withApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { isSuggestionApprovalCode, NOT_REQUESTER_MESSAGE, suggestionReviewerRefusal } from '../lib/document-suggestions.js';
 import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION, commentWaitsForSpreadsheets, pendingCommentPreview } from '../lib/document-comments.js';
@@ -83,6 +89,7 @@ import {
   redactActionContent,
   redactReceiptContent,
   visibleModuleActionSql,
+  visibleReceiptActionSql,
 } from '../lib/module-action-visibility.js';
 import { canReadSpace } from '../lib/space-membership.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
@@ -114,7 +121,10 @@ export const agentRoutes = new Hono();
 async function maybePostApprovalConfirmation(params: {
   orgId: string;
   actionMessageId: string | null;
+  /** Who proposed the action. */
   actorUserId: string;
+  /** Who approved or rejected it: a personal agent speaks only after its owner's own decision. */
+  decidedByUserId: string;
   action?: string;
 }) {
   if (!params.actionMessageId) return;
@@ -130,12 +140,14 @@ async function maybePostApprovalConfirmation(params: {
       .select({
         id: messages.id,
         space_id: messages.space_id,
+        space_type: spaces.type,
         parent_id: messages.parent_id,
         user_id: messages.user_id,
         content: messages.content,
         metadata: messages.metadata,
       })
       .from(messages)
+      .innerJoin(spaces, eq(spaces.id, messages.space_id))
       .where(and(
         eq(messages.id, actionMessageId),
         eq(messages.org_id, params.orgId),
@@ -143,6 +155,8 @@ async function maybePostApprovalConfirmation(params: {
       ))
       .limit(1);
     if (!approvalMessage) return null;
+    // Said where an agent answers: in the thread of the request, and beside it only in a direct conversation.
+    const direct = approvalMessage.space_type !== 'public' && approvalMessage.space_type !== 'private';
 
     const [existingConfirmation] = await tx
       .select({ id: messages.id })
@@ -219,10 +233,12 @@ async function maybePostApprovalConfirmation(params: {
           .from(agentEmployees)
           .where(and(
             eq(agentEmployees.id, proposingEmployeeId),
+            personalWorkAllowedSql({ kind: 'operator', orgId: params.orgId, employeeId: proposingEmployeeId, actor: params.decidedByUserId }),
             eq(agentEmployees.org_id, params.orgId),
           ))
           .limit(1)
       : [];
+    if (proposingEmployeeId && !proposingEmployee) return null;
     const confirmationAuthorId = proposingEmployee?.user_id
       ?? approvalMessage.user_id
       ?? params.actorUserId;
@@ -238,7 +254,7 @@ async function maybePostApprovalConfirmation(params: {
         space_id: approvalMessage.space_id,
         user_id: confirmationAuthorId,
         content,
-        parent_id: approvalMessage.parent_id ?? null,
+        parent_id: approvalMessage.parent_id ?? (direct ? null : approvalMessage.id),
         metadata: {
           is_agent_reply: true,
           subtype: 'approval_confirmation',
@@ -292,6 +308,14 @@ async function maybePostApprovalConfirmation(params: {
       user_name: posted.actor?.name ?? 'Defty',
       user_avatar: posted.actor?.avatar_url ?? null,
     });
+    const { parent_id: parentId, space_id: spaceId } = posted.confirmation;
+    if (parentId) {
+      const [replies] = await db.select({
+        reply_count: sql<number>`count(*)::int`,
+        latest_reply_at: sql<string | null>`to_char(max(${messages.created_at}), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+      }).from(messages).where(and(eq(messages.parent_id, parentId), eq(messages.is_deleted, false), isConversationMessageSql(messages.metadata)));
+      io.to(`space:${spaceId}`).emit('thread:updated', { parent_id: parentId, ...replies });
+    }
   }
 }
 
@@ -739,8 +763,10 @@ agentRoutes.post('/conversations', async (c) => {
     // and, for a guest, only one they already share a space with
     // (lib/people-visibility.ts); any other is answered like an unknown id.
     const viewer = await peopleViewer(user.org_id, user.id);
-    const [emp] = await db.select({ user_id: agentEmployees.user_id })
-      .from(agentEmployees)
+    const [emp] = await db.select({
+      user_id: agentEmployees.user_id,
+      mayInvite: personalWorkAllowedSql({ kind: 'operator', orgId: user.org_id, employeeId: body.agent_employee_id, actor: user.id }),
+    }).from(agentEmployees)
       .where(and(
         eq(agentEmployees.id, body.agent_employee_id),
         eq(agentEmployees.org_id, user.org_id),
@@ -752,6 +778,7 @@ agentRoutes.post('/conversations', async (c) => {
     if (!emp) {
       return c.json({ error: 'Unknown agent employee', code: 'NOT_FOUND' }, 404);
     }
+    if (!emp.mayInvite) return c.json({ error: 'Only the owner of this personal agent can send it work.', code: 'FORBIDDEN' }, 403);
     agentUserId = emp.user_id;
   } else {
     agentUserId = await ensureDeftyMembership(user.org_id);
@@ -878,6 +905,17 @@ agentRoutes.get('/conversations/:id/messages', async (c) => {
 
 // ── Action approval / rejection / undo ──
 
+async function withReviewAuthority<T extends { id: string }>(
+  viewer: { id: string; org_id: string; role?: string },
+  rows: T[],
+) {
+  const flags = await viewerReviewAuthority(viewer, rows.map((row) => row.id));
+  return rows.map((row) => ({
+    ...row,
+    ...(flags.get(row.id) ?? { viewer_can_approve: false, viewer_can_reject: false }),
+  }));
+}
+
 // Phase 6.5 — Pending approvals list for the Settings → Agent pending
 // approvals section. Returns the current user's org's pending MCP-sourced
 // actions (the new employee-write kinds) plus the legacy Defty actions.
@@ -930,13 +968,13 @@ agentRoutes.get('/actions/pending', async (c) => {
   // The pending queue is reviewer-gated (the gate's room check included), so
   // this redacts nothing in practice; it keeps the one rule on every list.
   const rowsWithSources = (await attachSourceMessagePreviews(user, rows)).map(({ mcp_connection_id: _connection, ...row }) => redactActionContent(row));
-  return c.json({ actions: await withApprovalReviewFacts(user, rowsWithSources) });
+  return c.json({ actions: await withApprovalReviewFacts(user, await withReviewAuthority(user, rowsWithSources)) });
 });
 
 // P4-4 — Pending actions keyed by message, scoped to a space.
 // The SpaceChat component polls this to render inline approval cards
 // directly below the message that triggered the action.
-// Space membership is checked before returning any rows.
+// Use the room's current read audience, including public rooms.
 agentRoutes.get('/actions/pending-by-space', async (c) => {
   const user = c.get('user');
   const spaceId = c.req.query('space_id');
@@ -944,29 +982,12 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
     return c.json({ error: 'space_id required', code: 'VALIDATION_ERROR' }, 400);
   }
 
-  // Membership check — callers outside the space get an empty list (not a 403)
-  // so the polling loop doesn't error on transitions.
-  const [membership] = await db
-    .select({ id: spaceMembers.id })
-    .from(spaceMembers)
-    .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
-    .where(and(
-      eq(spaceMembers.space_id, spaceId),
-      eq(spaceMembers.user_id, user.id),
-      eq(spaces.org_id, user.org_id),
-    ))
-    .limit(1);
-  if (!membership) {
-    return c.json([], 200);
-  }
+  if (!(await canReadSpace(spaceId, user.id, user.org_id))) return c.json([]);
 
+  // The place alone; the usual reviewer gate below decides who sees the card.
   const pendingInRoom = sql`
-    FROM agent_actions a
-    JOIN messages msg ON msg.id = a.message_id
-    WHERE msg.space_id = ${spaceId}
-      AND msg.org_id = ${user.org_id}
-      AND a.org_id = ${user.org_id}
-      AND a.approval_status = 'pending'
+    FROM ${actionsInRoomSql(user.org_id, spaceId)}
+    WHERE a.approval_status = 'pending'
       AND a.approval_tier IN ('quick', 'full')
       AND a.source IS DISTINCT FROM 'defty_capture'
       AND (${user.role !== 'guest'} OR a.action NOT IN (
@@ -988,6 +1009,7 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
     return tx.execute(sql`
       SELECT
         a.*,
+        msg.id AS placement_message_id,
         -- The action stays listed when its source message was deleted; the text does not.
         CASE WHEN msg.is_deleted THEN NULL ELSE msg.content END AS source_message_content,
         msg.space_id AS source_message_space_id,
@@ -1003,7 +1025,8 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
 
   const normalizedRows = rows.rows.map((raw: any) => {
     // M7 fix round 3: a document draft's text only for the person who asked (a fallback reviewer sees its size).
-    const row = documentTextParamsForViewer(raw, user.id);
+    const { placement_message_id, ...action } = raw;
+    const row = documentTextParamsForViewer(action, user.id);
     const normalizeTimestamp = (value: unknown) => {
       if (value instanceof Date) return value.toISOString();
       if (typeof value !== 'string' || value.length === 0) return value;
@@ -1012,6 +1035,7 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
     };
     return {
       ...row,
+      message_id: placement_message_id,
       params: !isConnectedToolAction(row) && row.params && typeof row.params === 'object' && !Array.isArray(row.params)
         ? {
             ...row.params,
@@ -1027,7 +1051,7 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
     };
   });
 
-  return c.json(await withApprovalReviewFacts(user, normalizedRows as Array<{ id: string }>));
+  return c.json(await withApprovalReviewFacts(user, await withReviewAuthority(user, normalizedRows as Array<{ id: string }>)));
 });
 
 const settledBySpaceSchema = z.object({
@@ -1041,7 +1065,8 @@ const QUEUED_WORK_ACTIONS = ['chat_mention', 'heartbeat_tick', 'trigger_dispatch
 // The finished actions of a room, each with its receipt, so a receipt stays
 // with its message. For every reader of the room who may see the action at
 // all (`visibleActionSql`), not only for the person who reviewed it. A capture
-// is never listed in a room, as in pending-by-space.
+// is never listed in a room, as in pending-by-space. A proposal that somebody
+// dismissed is listed too, so a line of it stays where its card was.
 agentRoutes.get('/actions/settled-by-space', async (c) => {
   const user = c.get('user');
   const query = settledBySpaceSchema.safeParse({ space_id: c.req.query('space_id'), since: c.req.query('since') });
@@ -1052,10 +1077,25 @@ agentRoutes.get('/actions/settled-by-space', async (c) => {
   // An empty list rather than a 403, as in pending-by-space.
   if (!(await canReadSpace(spaceId, user.id, user.org_id))) return c.json([]);
 
+  // What was settled in this room, and when. Read before anything else (OFFSET 0), so that who may see an action is
+  // asked only of these. A failure is for the person who approved it, whose own screen keeps it: it is not something
+  // that was done. What an agent did by itself is listed only with a message it named, not with every answer it gave.
+  const settledInRoom = sql`(
+    SELECT a.id, msg.id AS message_id, dismissal.user_id AS dismissed_by,
+      CASE a.approval_status WHEN 'rejected' THEN dismissal.at ELSE a.executed_at END AS settled_at
+    FROM ${actionsInRoomSql(user.org_id, spaceId)}
+    LEFT JOIN LATERAL ${dismissalSql('a')} dismissal ON a.approval_status = 'rejected'
+    WHERE (a.approval_status = 'rejected' OR (a.approval_status = 'approved' AND a.error IS NULL
+        AND (a.message_id IS NOT NULL OR a.approved_by_user_id IS NOT NULL)))
+      AND a.source IS DISTINCT FROM 'defty_capture'
+      AND a.action NOT IN (${sql.join(QUEUED_WORK_ACTIONS.map((name) => sql`${name}`), sql`, `)})
+    OFFSET 0
+  ) placed`;
   const rows = await db
     .select({
       id: agentActions.id,
-      message_id: agentActions.message_id,
+      message_id: sql<string>`placed.message_id`,
+      dismissed_by: sql<string | null>`placed.dismissed_by`,
       user_id: agentActions.user_id,
       action: agentActions.action,
       params: agentActions.params,
@@ -1075,29 +1115,30 @@ agentRoutes.get('/actions/settled-by-space', async (c) => {
       viewer_can_approve: actionReviewerSql(sql`${user.id}`),
     })
     .from(agentActions)
-    .innerJoin(messages, and(eq(messages.id, agentActions.message_id), eq(messages.org_id, agentActions.org_id)))
+    .innerJoin(settledInRoom, eq(agentActions.id, sql`placed.id`))
     .leftJoin(agentEmployees, and(
       eq(agentActions.agent_employee_id, agentEmployees.id),
       eq(agentEmployees.org_id, user.org_id),
     ))
     .where(and(
       eq(agentActions.org_id, user.org_id),
-      eq(messages.space_id, spaceId),
-      eq(agentActions.approval_status, 'approved'),
-      // A failure is for the person who approved it, whose own screen keeps it: it is not something that was done.
-      isNull(agentActions.error),
-      since ? gte(agentActions.executed_at, new Date(since)) : isNotNull(agentActions.executed_at),
-      notInArray(agentActions.action, QUEUED_WORK_ACTIONS),
-      sql`${agentActions.source} IS DISTINCT FROM 'defty_capture'`,
+      since ? sql`placed.settled_at >= ${sql.param(new Date(since), agentActions.executed_at)}` : sql`placed.settled_at IS NOT NULL`,
       visibleActionSql(user),
     ))
-    .orderBy(desc(agentActions.executed_at), desc(agentActions.id))
+    .orderBy(sql`placed.settled_at DESC`, desc(agentActions.id))
     .limit(200);
 
   // The same hiding as the other lists: a draft's text only for the person who asked,
   // and D-003 last, so it always wins.
-  const shown = rows.map((row) => {
-    const { user_id: _requester, ...rest } = redactActionContent(documentTextParamsForViewer(row, user.id));
+  const shown = rows.map(({ dismissed_by: dismissedBy, ...row }) => {
+    const dismissed = row.approval_status === 'rejected';
+    // Others in the room never had a proposal that was dismissed. They read that there was one, not what it held.
+    const hadIt = !dismissed || row.viewer_can_approve || row.user_id === user.id || dismissedBy === user.id;
+    const { user_id: _requester, ...rest } = redactActionContent({
+      ...documentTextParamsForViewer(row, user.id), content_visible: hadIt ? row.content_visible : false,
+      // Of a dismissed one these hold the reason the reviewer gave.
+      ...(dismissed ? { result: null, error: null } : {}),
+    });
     return rest;
   });
   return c.json(await withActionReceipts(user, await withApprovalReviewFacts(user, shown)));
@@ -1128,6 +1169,7 @@ agentRoutes.get('/conversations/:id/trace.json', async (c) => {
     .where(and(
       eq(messages.space_id, convoId),
       eq(messages.org_id, user.org_id),
+      isConversationMessageSql(messages.metadata),
     ))
     .orderBy(asc(messages.created_at));
 
@@ -1358,7 +1400,8 @@ async function notReviewableAnswer(c: Context, user: ActionReviewer, actionId: s
 agentRoutes.post('/actions/:id/approve', async (c) => {
   const user = c.get('user');
   const actionId = c.req.param('id');
-  const response = await approveActionAsReviewer(c, user, actionId);
+  const body = await c.req.json().catch(() => null);
+  const response = await approveActionAsReviewer(c, user, actionId, body?.task_change_mark);
   if (!response.ok) return response;
   // What the card needs to say once it is approved, with the answer. The
   // action is done: when this cannot be read, the answer goes without it.
@@ -1373,7 +1416,7 @@ agentRoutes.post('/actions/:id/approve', async (c) => {
 });
 
 /** Approve an action for `user`: the web approve route and the personal MCP tool. */
-export async function approveActionAsReviewer(c: Context, user: ActionReviewer, actionId: string): Promise<Response> {
+export async function approveActionAsReviewer(c: Context, user: ActionReviewer, actionId: string, mark?: unknown): Promise<Response> {
   const [action] = await db
     .select()
     .from(agentActions)
@@ -1472,7 +1515,8 @@ export async function approveActionAsReviewer(c: Context, user: ActionReviewer, 
     }
     let result: Awaited<ReturnType<typeof resolveApproveAction>>;
     try {
-      result = await resolveApproveAction(actionId, user.id, { appRunFinalGuard: nativeGuard, ...(user.sid ? { humanWebSessionId: user.sid } : {}) });
+      const checked = z.string().length(24).safeParse(mark);
+      result = await resolveApproveAction(actionId, user.id, { ...(checked.success ? { taskChangeMark: checked.data } : {}), appRunFinalGuard: nativeGuard, ...(user.sid ? { humanWebSessionId: user.sid } : {}) });
     }
     catch (error) { return appHttpFailure(c, error, 'App Run', 'app-runs'); }
     if (result.status === 'error' && result.code === 'LEASE_LOST') {
@@ -1499,10 +1543,10 @@ export async function approveActionAsReviewer(c: Context, user: ActionReviewer, 
         result.code === 'NOT_FOUND' ? 404
         : result.code === 'FORBIDDEN' || result.code === 'NOT_REQUESTER' ? 403
         : result.code === 'BUSY' ? 503
-        : isSuggestionApprovalCode(result.code) ? 409
+        : isSuggestionApprovalCode(result.code) || result.code === 'TASK_CHANGED' ? 409
         : 400;
       return c.json(
-        { error: result.message, code: result.code },
+        { error: result.message, code: result.code, ...(result.code === 'TASK_CHANGED' ? { task_change_mark: result.task_change_mark } : {}) },
         statusCode,
       );
     }
@@ -1528,6 +1572,7 @@ export async function approveActionAsReviewer(c: Context, user: ActionReviewer, 
         orgId: user.org_id,
         actionMessageId: action.message_id,
         actorUserId: action.user_id,
+        decidedByUserId: user.id,
       });
     } catch (err) {
       console.warn('[agent-routes] Failed to post approval confirmation');
@@ -1635,7 +1680,7 @@ function settledApprovalResponse(c: Context, row: typeof agentActions.$inferSele
  * checked by the same predicate as the first read. Null when they are no
  * longer an active member of the org.
  */
-async function currentReviewerSql(user: { id: string; org_id: string }) {
+async function currentReviewerSql(user: { id: string; org_id: string }, purpose: 'review' | 'work' = 'review') {
   const [membership] = await db.select({ role: orgMembers.role }).from(orgMembers).where(and(
     eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true),
   )).limit(1);
@@ -1643,7 +1688,7 @@ async function currentReviewerSql(user: { id: string; org_id: string }) {
   // The role is re-read inside the statement that uses it, so a change after
   // the read above fails the decision instead of applying the older role.
   return and(
-    reviewableActionSql({ ...user, role: membership.role }),
+    reviewableActionSql({ ...user, role: membership.role }, undefined, undefined, purpose),
     sql`EXISTS (
       SELECT 1 FROM ${orgMembers} reviewer_membership
       WHERE reviewer_membership.org_id = ${user.org_id}
@@ -1705,10 +1750,16 @@ async function approveOrdinaryActionLeased(
     return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
   }
 
-  // The claim itself carries the review check, so a reviewer who loses the
-  // right before it runs leaves the action pending.
-  const reviewer = await currentReviewerSql(user);
+  const employee = await approvalEmployeeContext(current);
+  if (employee && 'status' in employee) {
+    return c.json({ error: employee.message, code: employee.code }, employee.code === 'FORBIDDEN' ? 403 : 400);
+  }
+
+  // Recheck the reviewer and the employee's live source authority in the
+  // claim itself, in case either lost access after the checks above.
+  const reviewer = await currentReviewerSql(user, 'work');
   if (!reviewer) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
+  if (!await mayRunApprovedAction(current, user.id)) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
   const token = await claimPendingApproval(current, user.id, reviewer);
   if (!token) {
     const winner = await loadReviewableAction(actionId, user);
@@ -1866,6 +1917,7 @@ export async function rejectActionAsReviewer(
         orgId: user.org_id,
         actionMessageId: action.message_id,
         actorUserId: action.user_id,
+        decidedByUserId: user.id,
       });
     } catch (err) {
       console.warn('[agent-routes] Failed to post approval confirmation');
@@ -1995,6 +2047,7 @@ export async function rejectActionAsReviewer(
       orgId: user.org_id,
       actionMessageId: action.message_id,
       actorUserId: action.user_id,
+      decidedByUserId: user.id,
       action: action.action,
     });
   } catch (err) {
@@ -2141,7 +2194,14 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
 
         case 'assign_task': {
           const oldAssigneeId = beforeState?.assignee_id ?? null;
-          await tx.update(tasks).set({ assignee_id: oldAssigneeId, updated_at: new Date() })
+          await tx.update(tasks).set({
+            assignee_id: oldAssigneeId,
+            updated_at: new Date(),
+            metadata: buildConditionalTaskAssignmentRevisionMetadataSql(
+              oldAssigneeId,
+              globalThis.crypto.randomUUID(),
+            ),
+          })
             .where(and(eq(tasks.id, targetId), eq(tasks.org_id, user.org_id)));
           await tx.insert(taskActivity).values({
             org_id: user.org_id,
@@ -2232,7 +2292,6 @@ agentRoutes.get('/actions/:id', async (c) => {
       // The action keeps how its App Run stood when it was approved; the run itself says how it ended.
       run_state: appRuns.state,
       content_visible: actionContentSql(user),
-      viewer_can_approve: actionReviewerSql(sql`${user.id}`),
       // Whether this reader made the decision that stands.
       decided_by_viewer: sql<boolean>`(${agentActions.approval_status} IN ('approved', 'rejected') AND (
         ${agentActions.approved_by_user_id} IS NOT DISTINCT FROM ${user.id}
@@ -2252,7 +2311,10 @@ agentRoutes.get('/actions/:id', async (c) => {
   const current = runState && stored.result && typeof stored.result === 'object'
     ? { ...stored, result: { ...stored.result, run_state: runState } } : stored;
   const { user_id: _requester, error, ...shown } = redactActionContent(documentTextParamsForViewer(current, user.id));
-  const [answer] = await withActionReceipts(user, await withApprovalReviewFacts(user, [{ ...shown, error: error ? clientSafeErrorText(error, `action ${row.action}`) : null }]));
+  const authorized = await withReviewAuthority(user, [{
+    ...shown, error: error ? clientSafeErrorText(error, `action ${row.action}`) : null,
+  }]);
+  const [answer] = await withActionReceipts(user, await withApprovalReviewFacts(user, authorized));
   return c.json(answer);
 });
 
@@ -2283,7 +2345,7 @@ agentRoutes.get('/actions/:id/receipt', async (c) => {
   const [visibleAction] = await db
     .select({ id: agentActions.id, content_visible: actionContentSql(user) })
     .from(agentActions)
-    .where(and(eq(agentActions.id, actionId), visibleActionSql(user)))
+    .where(and(eq(agentActions.id, actionId), visibleReceiptActionSql(user)))
     .limit(1);
   if (!visibleAction) {
     return c.json({ error: 'action not found', code: 'NOT_FOUND' }, 404);

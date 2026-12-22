@@ -4,7 +4,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import Link from 'next/link';
 import { Bot, Check, ChevronDown, Code2, Copy, Globe2, KeyRound, Plug, Wrench } from 'lucide-react';
 import { api } from '@/lib/api';
-import { appAccess, guestAppLabel, narrowerChoices } from '@/lib/oauth-access-preset';
+import { APPROVAL_ACCESS_LABEL, appAccess, guestAppLabel, includedScopeHelp, narrowerChoices } from '@/lib/oauth-access-preset';
 import { useSetPageContext } from '@/components/app-header-context';
 import { SettingsSteps } from '@/components/settings-steps';
 import styles from './page.module.css';
@@ -32,26 +32,111 @@ const COLLABORATE_SCOPES = [...READ_SCOPES, 'write:tasks', 'write:messages', 'wr
 const ALL_SCOPES = [...READ_SCOPES, ...WRITE_SCOPES];
 const APP_SCOPES = ['read:apps', 'invoke:apps', 'read:app-runs'];
 const APP_WORK_SCOPES = ['read:modules', 'write:modules', 'read:tasks', 'write:tasks', ...APP_SCOPES];
-const AVAILABLE_SCOPES = [...ALL_SCOPES, ...APP_SCOPES, 'read:app-private-resources'];
+const AVAILABLE_SCOPES = [...ALL_SCOPES, 'approve:actions', ...APP_SCOPES, 'read:app-private-resources'];
 
-type ClientId = 'codex' | 'claude-code' | 'claude-desktop' | 'remote-web' | 'headless' | 'custom' | 'agent-employee';
+type ClientId =
+  | 'claude-desktop'
+  | 'claude-code'
+  | 'remote-web'
+  | 'chatgpt-desktop'
+  | 'codex'
+  | 'cursor-grok-editor'
+  | 'grok-terminal'
+  | 't3-code'
+  | 'headless'
+  | 'custom';
 type AccessPreset = 'read' | 'work' | 'apps' | 'operate' | 'custom';
+type ClientCategoryId = 'claude' | 'chatgpt' | 'coding-ide-cli' | 'custom-mcp';
 
 type ClientOption = {
   id: ClientId;
+  category: ClientCategoryId;
   name: string;
   fit: string;
   detail: string;
-  setupKind: 'token' | 'oauth' | 'advanced' | 'agent';
+  setupKind: 'token' | 'oauth' | 'advanced';
   defaultPreset: AccessPreset;
   tokenName: string;
 };
 
+type ClientCategory = {
+  id: ClientCategoryId;
+  title: string;
+  summary: string;
+  featured?: boolean;
+};
+
+const CLIENT_CATEGORIES: ClientCategory[] = [
+  {
+    id: 'claude',
+    title: 'Claude',
+    summary: 'Connect Claude Desktop or Claude Code with your own Claude plan.',
+    featured: true,
+  },
+  {
+    id: 'chatgpt',
+    title: 'ChatGPT',
+    summary: 'Connect ChatGPT web, ChatGPT desktop, or Codex CLI with your own OpenAI plan.',
+    featured: true,
+  },
+  {
+    id: 'coding-ide-cli',
+    title: 'Coding tools',
+    summary: 'Connect Deft to your editor or terminal.',
+  },
+  {
+    id: 'custom-mcp',
+    title: 'Another app or a script',
+    summary: 'Connect anything else that supports MCP.',
+  },
+];
+
 const CLIENT_OPTIONS: ClientOption[] = [
   {
+    id: 'claude-desktop',
+    category: 'claude',
+    name: 'Claude Desktop',
+    fit: 'On your computer',
+    detail: 'Add Deft as a connector in your Claude account settings.',
+    setupKind: 'oauth',
+    defaultPreset: 'read',
+    tokenName: 'Claude Desktop',
+  },
+  {
+    id: 'claude-code',
+    category: 'claude',
+    name: 'Claude Code',
+    fit: 'In your terminal',
+    detail: 'Connect Claude Code with a personal token. Choose only the permissions you need.',
+    setupKind: 'token',
+    defaultPreset: 'work',
+    tokenName: 'Claude Code',
+  },
+  {
+    id: 'remote-web',
+    category: 'chatgpt',
+    name: 'ChatGPT web',
+    fit: 'In your browser',
+    detail: 'Add Deft in ChatGPT, if your account allows it. Some plans can only search and read.',
+    setupKind: 'oauth',
+    defaultPreset: 'read',
+    tokenName: 'ChatGPT web',
+  },
+  {
+    id: 'chatgpt-desktop',
+    category: 'chatgpt',
+    name: 'ChatGPT desktop',
+    fit: 'For Codex in the desktop app, not for ordinary chats',
+    detail: 'Add Deft in the settings of the desktop app. Ordinary ChatGPT chats need their own connection.',
+    setupKind: 'token',
+    defaultPreset: 'work',
+    tokenName: 'ChatGPT desktop',
+  },
+  {
     id: 'codex',
-    name: 'Codex',
-    fit: 'Recommended token setup',
+    category: 'chatgpt',
+    name: 'Codex CLI',
+    fit: 'In your terminal',
     detail:
       'Review messages and tasks. With write access, update wiki pages and post replies as yourself.',
     setupKind: 'token',
@@ -59,61 +144,55 @@ const CLIENT_OPTIONS: ClientOption[] = [
     tokenName: 'Codex',
   },
   {
-    id: 'claude-code',
-    name: 'Claude Code',
-    fit: 'Token setup',
-    detail: 'Connect Claude Code over HTTP with a personal token. Choose only the permissions you need.',
+    id: 'cursor-grok-editor',
+    category: 'coding-ide-cli',
+    name: 'Cursor / Grok Build editor',
+    fit: 'In your editor',
+    detail: 'Add Deft in your editor settings. Keep your token out of files you share.',
     setupKind: 'token',
     defaultPreset: 'work',
-    tokenName: 'Claude Code',
+    tokenName: 'Cursor / Grok Build editor',
   },
   {
-    id: 'claude-desktop',
-    name: 'Claude / Claude Desktop',
-    fit: 'Remote OAuth connector',
-    detail:
-      'Add Deft in Claude settings if your account allows custom connectors. Review the permissions in Deft when you connect.',
-    setupKind: 'oauth',
-    defaultPreset: 'read',
-    tokenName: 'Claude connector',
+    id: 'grok-terminal',
+    category: 'coding-ide-cli',
+    name: 'Grok Build terminal',
+    fit: 'In your terminal',
+    detail: 'Add Deft in the Grok Build terminal. Its settings are separate from the editor.',
+    setupKind: 'token',
+    defaultPreset: 'work',
+    tokenName: 'Grok Build terminal',
   },
   {
-    id: 'remote-web',
-    name: 'ChatGPT / hosted AI apps',
-    fit: 'Plan-dependent access',
-    detail:
-      'Check whether your account and workspace allow custom apps and write actions. Some accounts can only search and read.',
-    setupKind: 'oauth',
-    defaultPreset: 'read',
-    tokenName: 'Remote AI app',
+    id: 't3-code',
+    category: 'coding-ide-cli',
+    name: 'T3 Code',
+    fit: 'In its settings, under Tools',
+    detail: 'Add Deft in T3 Code, under Settings -> Tools.',
+    setupKind: 'token',
+    defaultPreset: 'work',
+    tokenName: 'T3 Code',
   },
   {
     id: 'headless',
-    name: 'Headless / automation',
-    fit: 'Workspace actions',
+    category: 'custom-mcp',
+    name: 'Script',
+    fit: 'Runs on its own, with your access',
     detail:
       'For scripts that check your inbox, manage projects or update calendar events. Some actions still need Deft.',
     setupKind: 'token',
     defaultPreset: 'operate',
-    tokenName: 'Headless operator',
+    tokenName: 'Script',
   },
   {
     id: 'custom',
+    category: 'custom-mcp',
     name: 'Custom MCP client',
-    fit: 'Advanced',
-    detail: 'For engineers wiring their own streamable HTTP MCP client, bearer token, or OAuth connector.',
+    fit: 'For an app you set up by hand',
+    detail: 'For an app you set up by hand.',
     setupKind: 'advanced',
     defaultPreset: 'custom',
     tokenName: 'Custom MCP client',
-  },
-  {
-    id: 'agent-employee',
-    name: 'Agent employee runtime',
-    fit: 'Different flow',
-    detail: 'Use this when the app should behave like a shared employee instead of acting as your personal user.',
-    setupKind: 'agent',
-    defaultPreset: 'work',
-    tokenName: 'Agent employee',
   },
 ];
 
@@ -229,6 +308,32 @@ type McpAccessHistory = {
   revoked_grants: RevokedOAuthGrant[];
 };
 
+type McpProfileCapability = {
+  profile: string;
+  label: string;
+  summary: string;
+  includes: string[];
+  omits: string[];
+};
+
+type PersonalMcpDiagnostics = {
+  canonical_mcp_url: string;
+  focused_core_url: string;
+  profile_urls?: {
+    core: string;
+    work: string;
+    full: string;
+  };
+  profile_capabilities?: McpProfileCapability[];
+  recovery_hints?: string[];
+  protected_resource_metadata_url: string;
+  path_protected_resource_metadata_url: string;
+  active_token_count: number;
+  active_oauth_grant_count: number;
+  last_used_at: string | null;
+  supported_profiles: string[];
+};
+
 function formatDate(value: string | null | undefined) {
   return value ? new Date(value).toLocaleString() : 'never';
 }
@@ -327,7 +432,16 @@ function clientById(id: ClientId) {
 }
 
 function clientIcon(id: ClientId) {
-  if (id === 'codex' || id === 'claude-code') return <Code2 size={16} />;
+  if (
+    id === 'codex'
+    || id === 'claude-code'
+    || id === 'chatgpt-desktop'
+    || id === 'cursor-grok-editor'
+    || id === 'grok-terminal'
+    || id === 't3-code'
+  ) {
+    return <Code2 size={16} />;
+  }
   if (id === 'claude-desktop' || id === 'remote-web') return <Globe2 size={16} />;
   if (id === 'headless' || id === 'custom') return <Wrench size={16} />;
   return <Bot size={16} />;
@@ -381,7 +495,7 @@ const pendingDetails: Record<Exclude<AccessPreset, 'custom'>, string> = {
 };
 
 function permissionLabel(scope: string, guest: boolean | null) {
-  if (guest === null && guestAppLabel(scope)) return 'App access depends on your verified workspace role.';
+  if (guest === null && guestAppLabel(scope)) return 'Access depends on your verified workspace role.';
   const restriction = guest && guestAppLabel(scope);
   if (restriction) return restriction;
   const labels: Record<string, string> = {
@@ -397,6 +511,7 @@ function permissionLabel(scope: string, guest: boolean | null) {
     'write:calendar': 'Create, update and cancel your Deft events',
     'write:modules': 'Create, update and archive App records. Bulk record creation needs approval in Deft.',
     'write:workspace': 'Create, trash and edit Drive documents. Edits may become suggestions. Manage inbox, approvals, projects and agents.',
+    'approve:actions': APPROVAL_ACCESS_LABEL,
     'read:apps': 'List and inspect App actions. Inspecting actions for specific records also needs read:modules.',
     'invoke:apps': 'Run record actions with read:modules, propose batches for review with read:apps or cancel unsent work in your batches with read:app-runs.',
     'read:app-runs': 'Read authorized App runs, results and your own batch status.',
@@ -467,15 +582,16 @@ export default function McpAccessPage() {
   const [remote, setRemote] = useState<RemoteReadiness | null>(null);
   const [grants, setGrants] = useState<OAuthGrant[]>([]);
   const [history, setHistory] = useState<McpAccessHistory | null>(null);
+  const [diagnostics, setDiagnostics] = useState<PersonalMcpDiagnostics | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [endpoint, setEndpoint] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [selectedClient, setSelectedClient] = useState<ClientId>('codex');
+  const [selectedClient, setSelectedClient] = useState<ClientId>('claude-code');
   const [accessPreset, setAccessPreset] = useState<AccessPreset>('work');
   const [customScopes, setCustomScopes] = useState<string[]>(READ_SCOPES);
-  const [tokenName, setTokenName] = useState('Codex');
+  const [tokenName, setTokenName] = useState('Claude Code');
   const [newToken, setNewToken] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -522,8 +638,8 @@ export default function McpAccessPage() {
     if (accessPreset === 'work') return COLLABORATE_SCOPES;
     if (accessPreset === 'apps') return APP_WORK_SCOPES;
     if (accessPreset === 'operate') return ALL_SCOPES;
-    return customScopes;
-  }, [accessPreset, customScopes]);
+    return guest === false ? customScopes : customScopes.filter(scope => scope !== 'approve:actions');
+  }, [accessPreset, customScopes, guest]);
 
   const load = useCallback(async () => {
     const request = ++loadRequest.current;
@@ -549,6 +665,7 @@ export default function McpAccessPage() {
       setGuest(typeof flag === 'boolean' ? flag : null);
       setTokens(tokenResult.value.tokens ?? []);
       setEndpoint(tokenResult.value.mcp_endpoint_url ?? '');
+      setDiagnostics(tokenResult.value.diagnostics ?? null);
     }
     setRemote(readinessResult.status === 'fulfilled' ? readinessResult.value : null);
     if (grantResult.status === 'fulfilled') setGrants(grantResult.value.grants ?? []);
@@ -649,17 +766,80 @@ export default function McpAccessPage() {
     }
   }
 
-  const endpointForConfig = endpoint || '<deft-api-url>/api/mcp/v1';
+  const endpointForConfig = diagnostics?.canonical_mcp_url || endpoint || '<deft-api-url>/api/mcp/v1';
+  // Even read-only setup includes App records. Compact profiles omit those
+  // and wiki edits, so let the actual grant determine the setup catalog.
+  const setupEndpointForConfig =
+    diagnostics?.profile_urls?.full ||
+    `${endpointForConfig}${endpointForConfig.includes('?') ? '&' : '?'}profile=full`;
   const tokenForConfig = newToken ?? '<paste-token-here>';
 
   const selectedSnippet = useMemo(() => {
+    const setupUrl = setupEndpointForConfig;
+    if (selectedClient === 'chatgpt-desktop') {
+      return {
+        title: 'ChatGPT desktop settings',
+        detail: 'Open Settings -> MCP servers -> Add server -> Streamable HTTP, enter these values, save, then restart the app.',
+        value: [
+          `Name: Deft`,
+          `Transport: Streamable HTTP`,
+          `URL: ${setupUrl}`,
+          `Header: Authorization: Bearer ${tokenForConfig}`,
+        ].join('\n'),
+      };
+    }
+    if (selectedClient === 'cursor-grok-editor') {
+      return {
+        title: 'Cursor / Grok Build user-level mcp.json',
+        detail: 'Add this to your user-level mcp.json. Never put it in a project folder you share.',
+        value: JSON.stringify(
+          {
+            mcpServers: {
+              deft: {
+                url: setupUrl,
+                headers: {
+                  Authorization: `Bearer ${tokenForConfig}`,
+                },
+              },
+            },
+          },
+          null,
+          2,
+        ),
+      };
+    }
+    if (selectedClient === 'grok-terminal') {
+      return {
+        title: 'Grok Build terminal settings',
+        detail: 'Add this in the Grok Build terminal, not in the editor settings.',
+        value: [
+          `# Store token in your terminal environment or secret store, never in git`,
+          `Server name: deft`,
+          `Transport: streamable-http`,
+          `URL: ${setupUrl}`,
+          `Header: Authorization: Bearer ${tokenForConfig}`,
+        ].join('\n'),
+      };
+    }
+    if (selectedClient === 't3-code') {
+      return {
+        title: 'T3 Code Settings -> Tools entry',
+        detail: 'Add Deft under Settings -> Tools, then start a new session to test it.',
+        value: [
+          `Server name: deft`,
+          `Transport: Streamable HTTP`,
+          `URL: ${setupUrl}`,
+          `Header: Authorization: Bearer ${tokenForConfig}`,
+        ].join('\n'),
+      };
+    }
     if (selectedClient === 'codex') {
       return {
         title: 'Codex config',
-        detail: 'Paste this into your Codex MCP server config.',
+        detail: 'Paste this into your Codex config file.',
         value: [
           '[mcp_servers.deft]',
-          `url = "${endpointForConfig}"`,
+          `url = "${setupUrl}"`,
           `http_headers = { Authorization = "Bearer ${tokenForConfig}" }`,
         ].join('\n'),
       };
@@ -667,19 +847,54 @@ export default function McpAccessPage() {
     if (selectedClient === 'claude-code') {
       return {
         title: 'Claude Code CLI',
-        detail:
-          'Run this in a terminal. Then use /mcp in Claude Code to verify the connection. Do not paste the token into a Claude chat.',
-        value: `claude mcp add --transport http --scope user --header "Authorization: Bearer ${tokenForConfig}" deft "${endpointForConfig}"`,
+        detail: 'Run this in a terminal, then use /mcp in Claude Code to check the connection. Do not paste the token into a Claude chat.',
+        value: `claude mcp add --transport http --scope user deft "${setupUrl}" --header "Authorization: Bearer ${tokenForConfig}"`,
       };
     }
     return {
-      title: 'Raw endpoint and bearer header',
-      detail: 'Use this when your client asks for the MCP URL and authorization header separately.',
-      value: [`MCP URL: ${endpointForConfig}`, `Authorization: Bearer ${tokenForConfig}`].join('\n'),
+      title: 'Address and token',
+      detail: 'Enter these where your app asks for the MCP URL and the authorization header.',
+      value: [
+        `MCP URL: ${setupUrl}`,
+        `Authorization: Bearer ${tokenForConfig}`,
+      ].join('\n'),
     };
-  }, [endpointForConfig, selectedClient, tokenForConfig]);
+  }, [selectedClient, setupEndpointForConfig, tokenForConfig]);
 
   const tokenSetupClient = selectedClientOption.setupKind === 'token' || selectedClientOption.setupKind === 'advanced';
+  const resolvedProfileUrls = useMemo(() => {
+    const baseUrl = diagnostics?.canonical_mcp_url || endpointForConfig;
+    return {
+      core: diagnostics?.profile_urls?.core ?? `${baseUrl}?profile=core`,
+      work: diagnostics?.profile_urls?.work ?? `${baseUrl}?profile=work`,
+      full: diagnostics?.profile_urls?.full ?? `${baseUrl}?profile=full`,
+    };
+  }, [diagnostics, endpointForConfig]);
+  const supportDiagnosticsJson = useMemo(() => {
+    if (!diagnostics) return null;
+    const profileUrls = diagnostics.profile_urls ?? {
+      core: diagnostics.focused_core_url,
+      work: `${diagnostics.canonical_mcp_url}?profile=work`,
+      full: `${diagnostics.canonical_mcp_url}?profile=full`,
+    };
+    return JSON.stringify(
+      {
+        canonical_mcp_url: diagnostics.canonical_mcp_url,
+        focused_core_url: diagnostics.focused_core_url,
+        profile_urls: profileUrls,
+        profile_capabilities: diagnostics.profile_capabilities ?? [],
+        recovery_hints: diagnostics.recovery_hints ?? [],
+        protected_resource_metadata_url: diagnostics.protected_resource_metadata_url,
+        path_protected_resource_metadata_url: diagnostics.path_protected_resource_metadata_url,
+        active_token_count: diagnostics.active_token_count,
+        active_oauth_grant_count: diagnostics.active_oauth_grant_count,
+        last_used_at: diagnostics.last_used_at,
+        supported_profiles: diagnostics.supported_profiles,
+      },
+      null,
+      2,
+    );
+  }, [diagnostics]);
   const issuedConnection = tokens.find((token) => token.id === issuedTokenId);
   const historyCount = (history?.revoked_tokens.length ?? 0) + (history?.revoked_grants.length ?? 0);
   const remoteRows: Array<[string, string | undefined]> = [
@@ -693,39 +908,42 @@ export default function McpAccessPage() {
   const isClaudeConnector = selectedClient === 'claude-desktop';
   const remoteSteps = isClaudeConnector
     ? [
-        'In Claude, open Settings or Customize -> Connectors. Do not paste MCP JSON or tokens into a chat.',
-        'Add a custom connector and use the Connector URL below.',
-        'Click Connect in Claude. Check the read permissions in Deft and select only the write permissions you need. If Claude requests read-only access, reconnect with a request for write access.',
-        'Enable the connector for the chat where Claude should use Deft tools.',
+        'In Claude, open Settings or Customize -> Connectors.',
+        'Add a custom connector with the address below. Claude connects from its own servers, so Deft must have a public address.',
+        'Click Connect in Claude, then review the permissions in Deft. It starts read-only unless you also grant write permissions.',
+        'Turn the connector on in a Claude chat and ask about your work. This connection does not answer @mentions in Deft.',
       ]
     : [
-        'In ChatGPT web, enable developer mode for an eligible account, then open Settings -> Apps -> Create.',
-        'Use the Connector URL below and choose OAuth authentication. Deft publishes the discovery metadata automatically.',
-        'Click Scan Tools and review permissions in Deft. If the app specifies no permissions, Deft starts read-only. Choose write permissions only if your account supports actions.',
-        "Enable the draft app in a new chat and test a read. If you allowed writes, review any confirmation before making a change.",
+        'In ChatGPT web, open Plugins. Some accounts show it under Settings -> Apps -> Create, with Developer Mode on.',
+        'Add Deft with the address below and choose OAuth as the way to sign in.',
+        'Let ChatGPT load the tools, then review the permissions in Deft. It starts read-only unless you also grant write permissions.',
+        'Start a new chat and ask about your work. This connection does not answer @mentions in Deft.',
       ];
+  const remoteSetupEndpointUrl = remote?.mcp_endpoint_url
+    ? `${remote.mcp_endpoint_url}${remote.mcp_endpoint_url.includes('?') ? '&' : '?'}profile=full`
+    : diagnostics ? setupEndpointForConfig : undefined;
   const claudeConnectorFields = [
     {
       label: 'Name',
       value: 'Deft',
       copyValue: 'Deft',
-      help: 'This is the display name Claude will show in its connector list.',
+      help: 'The name Claude shows in its list.',
     },
     {
       label: 'Remote MCP server URL',
-      value: remote?.mcp_endpoint_url ?? (loading ? 'Loading connector URL...' : 'Connector URL unavailable'),
-      copyValue: remote?.mcp_endpoint_url,
-      help: "Paste this into Claude's required URL field.",
+      value: remoteSetupEndpointUrl ?? (loading ? 'Loading connector URL...' : 'Connector URL unavailable'),
+      copyValue: remoteSetupEndpointUrl,
+      help: 'Paste this into the address field in Claude.',
     },
     {
       label: 'OAuth Client ID (optional)',
       value: 'Leave blank',
-      help: 'Deft supports dynamic client registration, so Claude should create its own client during Connect.',
+      help: 'Claude sets this up itself when you connect.',
     },
     {
       label: 'OAuth Client Secret (optional)',
       value: 'Leave blank',
-      help: 'Deft uses public-client OAuth with PKCE and token_endpoint_auth_method=none. No shared secret is needed.',
+      help: 'Deft does not use one.',
     },
   ];
 
@@ -809,7 +1027,7 @@ export default function McpAccessPage() {
         <header className="border-b pb-6 pt-7" style={border}>
           <h1 className="deft-page-title">Personal AI connections</h1>
           <p className="mt-2 text-sm leading-6" style={muted}>
-            Connect your AI apps to Deft. You control their access.
+            Use Claude, ChatGPT or another AI app with Deft. It runs on your own AI plan and can see and do only what you can.
           </p>
         </header>
         {error && !setupOpen && !confirmRevoke && (
@@ -836,7 +1054,8 @@ export default function McpAccessPage() {
                   <p className="mt-1 text-sm" style={muted}>
                     These apps act as you. Ask for updates each time. A read-only connection cannot make changes.
                     To request write access, reconnect with the permissions you need if your account allows it.
-                    Document edits may become suggestions. Use Deft for chat corrections, uploads, meeting invitations
+                    Document edits may become suggestions. Drive uploads need the Full profile and workspace write access.
+                    Use Deft for chat corrections, meeting invitations
                     and room membership, or to change who can open an existing document.
                   </p>
                 </div>
@@ -899,7 +1118,7 @@ export default function McpAccessPage() {
                       ? 'Try a different name or clear your search.'
                       : inventoryFailures.length
                         ? 'Refresh to try loading your connections again.'
-                        : 'Ask for updates each time. With read:workspace, the app can read your private Drive documents. With read:wiki, it can read your personal memory.'}
+                        : 'Ask for updates each time. Unless you choose less, the app can read your private Drive documents and your personal memory.'}
                   </p>
                   {connectionQuery.trim() && (
                     <button type="button" onClick={() => setConnectionQuery('')} className="mt-3 text-sm underline">
@@ -934,7 +1153,7 @@ export default function McpAccessPage() {
                           <h3 className="text-sm font-semibold">Access</h3>
                           <p className="mt-1 text-sm" style={muted}>
                             {accessSummary(connection.scopes, guest, true)}
-                            {connection.kind !== 'token' && ' The app can renew this connection even without offline_access. Revoke it here to stop access.'}
+                            {connection.kind !== 'token' && ' The app stays connected until you revoke it here.'}
                           </p>
                           <PermissionDetails guest={guest} scopes={connection.scopes} />
                         </div>
@@ -1084,7 +1303,7 @@ export default function McpAccessPage() {
               ← Your connections
             </button>
             <SettingsSteps
-              steps={selectedClientOption.setupKind === 'agent' ? setupSteps.slice(0, 3) : setupSteps}
+              steps={setupSteps}
               current={setupStep}
             />
             <h2
@@ -1103,7 +1322,7 @@ export default function McpAccessPage() {
             </h2>
             <p className="mb-7 mt-2 text-sm leading-6" style={muted}>
               {setupStep === 0
-                ? 'Choose an app. Ask for updates each time. Deft does not push updates to the app.'
+                ? 'Choose an app. Ask for updates each time: Deft does not send them by itself.'
                 : setupStep === 1
                   ? 'Choose the access this app needs. Reconnect to change permissions and refresh the tool list in your app.'
                   : setupStep === 2
@@ -1112,8 +1331,11 @@ export default function McpAccessPage() {
             </p>
             {setupStep < 2 && (
               <div className="mb-5 space-y-2 text-sm leading-6" style={muted}>
-                <p><code>read:workspace</code> includes your private Drive documents, notes and visible calendar event details, even without read:calendar. <code>read:wiki</code> includes your personal memory.</p>
-                <p>Guests cannot create projects or use App records. Only owners and admins can pause agents.</p>
+                <p>
+                  Unless you choose less, the app can read your private Drive documents, your notes, the details of
+                  calendar events you can see, and your personal memory.
+                </p>
+                {guest && <p>As a guest you can’t create projects or use App records.</p>}
               </div>
             )}
             {error && (
@@ -1133,36 +1355,85 @@ export default function McpAccessPage() {
             )}
 
             {setupStep === 0 && (
-              <div className="space-y-2">
-                {CLIENT_OPTIONS.map((client) => (
-                  <button
-                    key={client.id}
-                    type="button"
-                    disabled={busy || !!newToken}
-                    aria-pressed={selectedClient === client.id}
-                    onClick={() => chooseClient(client.id)}
-                    data-selected={selectedClient === client.id}
-                    className={`${styles.clientChoice} deft-list-row flex w-full items-center gap-3 border p-4 text-left disabled:opacity-60`}
-                    style={border}
-                  >
-                    <span style={{ color: 'var(--primary)' }}>{clientIcon(client.id)}</span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-sm font-semibold">{client.name}</span>
-                      <span className="mt-1 block text-xs leading-5" style={muted}>
-                        {client.setupKind === 'oauth'
-                          ? client.detail
-                          : client.setupKind === 'agent'
-                            ? 'A shared worker with its own workspace access.'
-                            : client.setupKind === 'advanced'
-                              ? 'Use a server URL and a personal token.'
-                              : 'Use a personal token and a configuration for this app.'}
-                      </span>
+              <div className="space-y-5">
+                <div className="grid gap-4 md:grid-cols-2">
+                  {CLIENT_CATEGORIES.map((category) => {
+                    const categoryClients = CLIENT_OPTIONS.filter((client) => client.category === category.id);
+                    return (
+                      <section
+                        key={category.id}
+                        aria-labelledby={`client-category-${category.id}`}
+                        data-client-category={category.id}
+                        className="flex flex-col rounded-xl border p-4"
+                        style={{
+                          ...border,
+                          background: category.featured ? 'var(--surface-container-low)' : 'transparent',
+                        }}
+                      >
+                        <div className="mb-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <h3 id={`client-category-${category.id}`} className="text-sm font-semibold">
+                              {category.title}
+                            </h3>
+                            {category.featured && (
+                              <span
+                                className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                                style={{ background: 'var(--bg-active)', color: 'var(--primary)' }}
+                              >
+                                Popular
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-xs leading-5" style={muted}>
+                            {category.summary}
+                          </p>
+                        </div>
+                        <div className="space-y-2">
+                          {categoryClients.map((client) => (
+                            <button
+                              key={client.id}
+                              type="button"
+                              disabled={busy || !!newToken}
+                              aria-pressed={selectedClient === client.id}
+                              onClick={() => chooseClient(client.id)}
+                              data-selected={selectedClient === client.id}
+                              className={`${styles.clientChoice} deft-list-row flex w-full items-start gap-3 rounded-lg border p-3 text-left disabled:opacity-60`}
+                              style={border}
+                            >
+                              <span className="mt-0.5 shrink-0" style={{ color: 'var(--primary)' }}>
+                                {clientIcon(client.id)}
+                              </span>
+                              <span className="min-w-0 flex-1">
+                                <span className="block text-sm font-semibold">{client.name}</span>
+                                <span className="mt-0.5 block text-xs leading-5" style={muted}>
+                                  {client.setupKind === 'oauth' ? client.detail : client.fit}
+                                </span>
+                              </span>
+                              {selectedClient === client.id && (
+                                <Check size={16} className="mt-0.5 shrink-0" style={{ color: 'var(--primary)' }} />
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                      </section>
+                    );
+                  })}
+                </div>
+
+                <div
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs leading-5"
+                  style={border}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Bot size={16} className="shrink-0" style={{ color: 'var(--primary)' }} />
+                    <span style={muted}>
+                      Want an <code>@mention</code>-able agent that replies on its own in channels and tasks?
                     </span>
-                    {selectedClient === client.id && (
-                      <Check size={16} className="shrink-0" style={{ color: 'var(--primary)' }} />
-                    )}
-                  </button>
-                ))}
+                  </div>
+                  <Link href="/settings/agent-employees/create" className="font-medium underline shrink-0">
+                    Connect an agent
+                  </Link>
+                </div>
               </div>
             )}
 
@@ -1233,22 +1504,30 @@ export default function McpAccessPage() {
                   )}
                   {accessPreset === 'custom' ? (
                     <div className="divide-y" style={border}>
-                      {AVAILABLE_SCOPES.map((scope) => (
-                        <label key={scope} className="flex cursor-pointer items-start gap-3 py-3 text-sm leading-5">
-                          <input
-                            type="checkbox"
-                            aria-labelledby={`${permissionId}-label-${scope}`}
-                            aria-describedby={`${permissionId}-scope-${scope}`}
-                            checked={customScopes.includes(scope)}
-                            onChange={() => toggleCustomScope(scope)}
-                            className="mt-1 shrink-0"
-                          />
-                          <span>
-                            <span id={`${permissionId}-label-${scope}`}>{permissionLabel(scope, guest)}</span>
-                            <code id={`${permissionId}-scope-${scope}`} className="block text-xs">{scope}</code>
-                          </span>
-                        </label>
-                      ))}
+                      {AVAILABLE_SCOPES.map((scope) => {
+                        const included = includedScopeHelp(scope, customScopes, guest !== false);
+                        const disabled = !!included || (scope === 'approve:actions' && guest !== false);
+                        return (
+                          <label key={scope} className={`flex items-start gap-3 py-3 text-sm leading-5 ${disabled ? '' : 'cursor-pointer'}`}>
+                            <input
+                              type="checkbox"
+                              aria-labelledby={`${permissionId}-label-${scope}`}
+                              aria-describedby={`${permissionId}-scope-${scope}`}
+                              disabled={disabled}
+                              checked={!!included || selectedScopes.includes(scope)}
+                              onChange={() => toggleCustomScope(scope)}
+                              className="mt-1 shrink-0"
+                            />
+                            <span>
+                              <span id={`${permissionId}-label-${scope}`}>
+                                {permissionLabel(scope, guest)}
+                                {included && <span className="mt-1 block font-medium">{included}</span>}
+                              </span>
+                              <code id={`${permissionId}-scope-${scope}`} className="block text-xs">{scope}</code>
+                            </span>
+                          </label>
+                        );
+                      })}
                       {selectedScopes.length === 0 && (
                         <p role="status" className="pt-3 text-sm" style={{ color: 'var(--danger)' }}>
                           Select at least one permission to continue.
@@ -1262,14 +1541,10 @@ export default function McpAccessPage() {
               ) : (
                 <div className="space-y-4 text-sm leading-6" style={muted}>
                   <p>
-                    {selectedClientOption.setupKind === 'agent'
-                      ? 'Shared employees have their own workspace access, policies and activity. Configure those in Agent employees.'
-                      : 'Your app will open Deft’s authorization screen. Review the requested permissions there before allowing access.'}
+                    Your app will open Deft’s authorization screen. Review the requested permissions there before allowing access.
                   </p>
                   <p>
-                    {selectedClientOption.setupKind === 'agent'
-                      ? 'Your personal token will not be used to represent a shared employee.'
-                      : 'The app can renew this connection even without offline_access. Revoke it from Your connections to stop access.'}
+                    The app stays connected until you revoke it under Your connections.
                   </p>
                 </div>
               ))}
@@ -1359,6 +1634,18 @@ export default function McpAccessPage() {
                   >
                     {selectedSnippet.value}
                   </pre>
+                  <p className="text-xs leading-5" style={muted}>
+                    Need a different address? Open{' '}
+                    <button
+                      type="button"
+                      className="underline font-medium"
+                      style={{ color: 'var(--on-surface)' }}
+                      onClick={() => setDetailsOpen(true)}
+                    >
+                      Details
+                    </button>{' '}
+                    below.
+                  </p>
                 </div>
                 {!tokenSaved && (
                   <p className="text-sm" style={muted}>
@@ -1391,8 +1678,8 @@ export default function McpAccessPage() {
                 ) : (
                   !remote.https_ready && (
                     <p role="status" className="rounded-lg border p-4 text-sm" style={border}>
-                      Your Deft server needs a public HTTPS address before a hosted app can connect. Ask your workspace
-                      administrator to configure it.
+                      Deft needs a public https address before this app can connect. Ask your workspace administrator to
+                      set one up.
                     </p>
                   )
                 )}
@@ -1425,18 +1712,20 @@ export default function McpAccessPage() {
                 ) : (
                   <div className="min-w-0 rounded-xl border p-4" style={border}>
                     <div className="flex items-center justify-between gap-3">
-                      <h3 className="text-sm font-medium">Connector URL</h3>
-                      {remote?.mcp_endpoint_url && (
+                      <h3 className="text-sm font-medium">
+                        Connector URL
+                      </h3>
+                      {remoteSetupEndpointUrl && (
                         <CopyControl
                           label="Connector URL"
-                          value={remote.mcp_endpoint_url}
+                          value={remoteSetupEndpointUrl}
                           copied={copied}
                           onCopy={copy}
                         />
                       )}
                     </div>
                     <p className="mt-3 break-all text-sm" style={muted}>
-                      {remote?.mcp_endpoint_url ?? 'Unavailable'}
+                      {remoteSetupEndpointUrl ?? 'Unavailable'}
                     </p>
                   </div>
                 )}
@@ -1444,13 +1733,6 @@ export default function McpAccessPage() {
                   Sign in through Deft’s authorization screen. Do not paste a personal token into a hosted AI chat.
                 </p>
               </div>
-            )}
-
-            {setupStep === 2 && selectedClientOption.setupKind === 'agent' && (
-              <p className="text-sm leading-6" style={muted}>
-                Continue in Agent employees to create or manage the shared worker, choose its access and configure its
-                runtime.
-              </p>
             )}
 
             {setupStep === 3 && (
@@ -1519,7 +1801,7 @@ export default function McpAccessPage() {
                     <li>Check the server URL and your app’s connection status.</li>
                     <li>
                       {tokenSetupClient
-                        ? 'Return to Connect and make sure the complete bearer token was copied into the configuration.'
+                        ? 'Return to Connect and make sure you copied the whole token into your app.'
                         : 'Finish authorization in your app, then refresh and select the new connection above.'}
                     </li>
                     <li>Check the permissions if the connection works but a specific action is denied.</li>
@@ -1537,11 +1819,7 @@ export default function McpAccessPage() {
               >
                 {setupStep === 0 ? 'Cancel' : 'Back'}
               </button>
-              {setupStep === 2 && selectedClientOption.setupKind === 'agent' ? (
-                <Link href="/settings/agent-employees" className="deft-btn deft-btn-primary">
-                  Open Agent employees
-                </Link>
-              ) : setupStep < 3 ? (
+              {setupStep < 3 ? (
                 <button
                   type="button"
                   disabled={
@@ -1576,53 +1854,210 @@ export default function McpAccessPage() {
         <section className="border-t pt-5" style={border}>
           <button
             type="button"
-            aria-expanded={advancedOpen}
-            onClick={() => setAdvancedOpen(!advancedOpen)}
+            aria-expanded={detailsOpen}
+            onClick={() => setDetailsOpen(!detailsOpen)}
             className="flex w-full items-center justify-between gap-3 py-2 text-left"
           >
             <span>
-              <span className="block text-sm font-semibold">Developer details</span>
+              <span className="block text-sm font-semibold">Details</span>
               <span className="mt-1 block text-xs" style={muted}>
-                Server endpoints, supported permissions and memory context.
+                Addresses and settings for developers, and a summary you can send to support.
               </span>
             </span>
-            <ChevronDown size={16} className={advancedOpen ? 'rotate-180' : ''} />
+            <ChevronDown size={16} className={detailsOpen ? 'rotate-180' : ''} />
           </button>
-          {advancedOpen && (
-            <div className="mt-4 space-y-5">
-              {loadFailures.includes('Connector settings') && (
-                <div role="alert" className="text-sm">
-                  <p>Connector metadata is unavailable.</p>
-                  <button type="button" disabled={loading} onClick={() => void load()} className="mt-2 underline">
-                    Retry loading metadata
-                  </button>
-                </div>
-              )}
-              {[['MCP endpoint', endpoint || undefined], ...remoteRows].map(([label, value]) => (
-                <div key={label} className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <h3 className="text-xs font-medium">{label}</h3>
-                    <code className="mt-1 block break-all text-xs" style={muted}>
-                      {value ?? 'Unavailable'}
-                    </code>
+          {detailsOpen && (
+            <div className="mt-4 space-y-4">
+              {!diagnostics ? (
+                <p role="status" className="text-sm" style={muted}>
+                  {loading ? 'Loading diagnostics…' : 'Connection diagnostics are unavailable. Use Refresh to retry.'}
+                </p>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <p className="text-xs leading-5" style={muted}>
+                      Safe to share with support — contains no tokens, secrets, or authorization headers.
+                    </p>
+                    {supportDiagnosticsJson && (
+                      <button
+                        type="button"
+                        aria-label="Copy diagnostics for support"
+                        onClick={() => void copy('connection diagnostics', supportDiagnosticsJson)}
+                        className="deft-btn deft-btn-secondary deft-btn-sm shrink-0"
+                      >
+                        {copied === 'connection diagnostics' ? <Check size={14} /> : <Copy size={14} />}
+                        <span role="status">
+                          {copied === 'connection diagnostics' ? 'Copied' : 'Copy for support'}
+                        </span>
+                      </button>
+                    )}
                   </div>
-                  {value && <CopyControl label={label!} value={value} copied={copied} onCopy={copy} />}
-                </div>
-              ))}
-              {remote?.scopes && <PermissionDetails guest={guest} scopes={remote.scopes} />}
-              <details className="text-sm">
-                <summary className="cursor-pointer font-medium">Memory context</summary>
-                <dl className="mt-3 space-y-3">
-                  {CONTEXT_PACKET_CARDS.map((card) => (
-                    <div key={card.title}>
-                      <dt className="font-medium">{card.title}</dt>
-                      <dd className="mt-1 leading-6" style={muted}>
-                        {card.detail}
-                      </dd>
+                  <dl className="grid gap-3 rounded-xl border p-4 text-xs sm:grid-cols-2" style={{ ...border, background: 'var(--surface-container-low)' }}>
+                    <div className="sm:col-span-2 flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <dt className="font-medium">Core profile URL (everyday tools)</dt>
+                        <dd className="mt-1 break-all font-mono" style={muted}>{resolvedProfileUrls.core}</dd>
+                      </div>
+                      <CopyControl label="Core profile URL" value={resolvedProfileUrls.core} copied={copied} onCopy={copy} />
                     </div>
-                  ))}
-                </dl>
-              </details>
+                    <div className="sm:col-span-2 flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <dt className="font-medium">Work profile URL (collaboration)</dt>
+                        <dd className="mt-1 break-all font-mono" style={muted}>{resolvedProfileUrls.work}</dd>
+                      </div>
+                      <CopyControl label="Work profile URL" value={resolvedProfileUrls.work} copied={copied} onCopy={copy} />
+                    </div>
+                    <div className="sm:col-span-2 flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <dt className="font-medium">Full profile URL (setup default, all granted tools)</dt>
+                        <dd className="mt-1 break-all font-mono" style={muted}>{resolvedProfileUrls.full}</dd>
+                        <dd className="mt-1.5 space-y-1 text-xs" style={muted}>
+                          <p>
+                            Approval decisions (<code>approval_approve</code> / <code>approval_reject</code>) require{' '}
+                            <code>?profile=full</code> and <code>approve:actions</code> (or legacy <code>write:workspace</code>).
+                          </p>
+                          <p>
+                            Binary Drive uploads (<code>drive_upload_prepare</code> / <code>drive_upload_finalize</code>) require{' '}
+                            <code>?profile=full</code> and <code>write:workspace</code>.
+                          </p>
+                        </dd>
+                      </div>
+                      <CopyControl label="Full profile URL" value={resolvedProfileUrls.full} copied={copied} onCopy={copy} />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <dt className="font-medium">Canonical MCP URL</dt>
+                      <dd className="mt-1 break-all font-mono" style={muted}>{diagnostics.canonical_mcp_url}</dd>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <dt className="font-medium">Protected resource metadata</dt>
+                      <dd className="mt-1 break-all font-mono" style={muted}>{diagnostics.protected_resource_metadata_url}</dd>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <dt className="font-medium">Path-specific protected resource metadata</dt>
+                      <dd className="mt-1 break-all font-mono" style={muted}>{diagnostics.path_protected_resource_metadata_url}</dd>
+                    </div>
+                    <div>
+                      <dt className="font-medium">Active personal tokens</dt>
+                      <dd className="mt-1" style={muted}>{diagnostics.active_token_count}</dd>
+                    </div>
+                    <div>
+                      <dt className="font-medium">Active OAuth grants</dt>
+                      <dd className="mt-1" style={muted}>{diagnostics.active_oauth_grant_count}</dd>
+                    </div>
+                    <div>
+                      <dt className="font-medium">Last used</dt>
+                      <dd className="mt-1" style={muted}>{formatDate(diagnostics.last_used_at)}</dd>
+                    </div>
+                    <div>
+                      <dt className="font-medium">Supported profiles</dt>
+                      <dd className="mt-1 font-mono" style={muted}>{diagnostics.supported_profiles.join(', ')}</dd>
+                    </div>
+                  </dl>
+                  {diagnostics.profile_capabilities && diagnostics.profile_capabilities.length > 0 && (
+                    <div
+                      className="space-y-3 rounded-xl border p-4 text-xs"
+                      style={{
+                        borderColor: 'var(--outline-variant)',
+                        background: 'var(--surface-container-low)',
+                        color: 'var(--on-surface)',
+                      }}
+                    >
+                      <div>
+                        <h3 className="text-xs font-semibold">Profile toolsets</h3>
+                        <p className="mt-1 leading-5" style={muted}>
+                          Profiles narrow the tool list shown to your client without expanding permissions. Approval
+                          decisions and binary Drive file uploads are available only on <code>?profile=full</code>.
+                        </p>
+                      </div>
+                      <div className="grid gap-3 md:grid-cols-3">
+                        {diagnostics.profile_capabilities.map((cap) => (
+                          <div
+                            key={cap.profile}
+                            className="space-y-2 rounded-lg border p-3"
+                            style={{ borderColor: 'var(--ghost-border)', background: 'var(--surface-container)' }}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold">{cap.label}</span>
+                              <code className="text-[11px]" style={{ color: 'var(--primary)' }}>
+                                ?profile={cap.profile}
+                              </code>
+                            </div>
+                            <p className="leading-5" style={muted}>{cap.summary}</p>
+                            <div>
+                              <span className="font-medium">Includes</span>
+                              <ul className="mt-1 list-disc space-y-1 pl-4 leading-5" style={muted}>
+                                {cap.includes.map((item) => (
+                                  <li key={item}>{item}</li>
+                                ))}
+                              </ul>
+                            </div>
+                            <div>
+                              <span className="font-medium">Intentionally omits</span>
+                              <ul className="mt-1 list-disc space-y-1 pl-4 leading-5" style={muted}>
+                                {cap.omits.map((item) => (
+                                  <li key={item}>{item}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {diagnostics.recovery_hints && diagnostics.recovery_hints.length > 0 && (
+                    <div
+                      className="space-y-2 rounded-xl border p-4 text-xs"
+                      style={{
+                        borderColor: 'var(--outline-variant)',
+                        background: 'var(--surface-container-low)',
+                        color: 'var(--on-surface)',
+                      }}
+                    >
+                      <h3 className="text-xs font-semibold">Troubleshooting and recovery</h3>
+                      <ul className="list-disc space-y-1.5 pl-4 leading-5" style={muted}>
+                        {diagnostics.recovery_hints.map((hint) => (
+                          <li key={hint}>{hint}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              )}
+              <div className="space-y-5 border-t pt-5" style={border}>
+                {loadFailures.includes('Connector settings') && (
+                  <div role="alert" className="text-sm">
+                    <p>Connector metadata is unavailable.</p>
+                    <button type="button" disabled={loading} onClick={() => void load()} className="mt-2 underline">
+                      Retry loading metadata
+                    </button>
+                  </div>
+                )}
+                {[['MCP endpoint', endpoint || undefined], ...remoteRows].map(([label, value]) => (
+                  <div key={label} className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <h3 className="text-xs font-medium">{label}</h3>
+                      <code className="mt-1 block break-all text-xs" style={muted}>
+                        {value ?? 'Unavailable'}
+                      </code>
+                    </div>
+                    {value && <CopyControl label={label!} value={value} copied={copied} onCopy={copy} />}
+                  </div>
+                ))}
+                {remote?.scopes && <PermissionDetails guest={guest} scopes={remote.scopes} />}
+                <details className="text-sm">
+                  <summary className="cursor-pointer font-medium">Memory context</summary>
+                  <dl className="mt-3 space-y-3">
+                    {CONTEXT_PACKET_CARDS.map((card) => (
+                      <div key={card.title}>
+                        <dt className="font-medium">{card.title}</dt>
+                        <dd className="mt-1 leading-6" style={muted}>
+                          {card.detail}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </details>
+              </div>
             </div>
           )}
         </section>

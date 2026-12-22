@@ -26,7 +26,7 @@ For Claude or ChatGPT, check whether your account and workspace allow custom con
 
 A personal connection acts as you within your permissions. Employee approval settings apply to employee actions. App approval policies still apply to personal connections. Bulk record creation proposals require approval in Deft before any records are created. Review them in **Notifications → Needs you**.
 
-Ask your assistant for updates each time. With the relevant read permissions it can list your tasks, search knowledge and read Drive documents you can open. With write access, it can reply to messages, manage tasks and draft documents. Document edits may become suggestions for review. Use Deft for chat corrections, uploads, meeting invitations and room membership, or to change who can open an existing document.
+Ask your assistant for updates each time. With the relevant read permissions it can list your tasks, search knowledge and read Drive documents you can open. With write access, it can reply to messages, manage tasks and draft documents. Document edits may become suggestions for review. Drive uploads need the Full profile and workspace write access. Use Deft for chat corrections, meeting invitations and room membership, or to change who can open an existing document.
 
 ## Build a Module
 

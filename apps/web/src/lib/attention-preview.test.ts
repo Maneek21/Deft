@@ -115,3 +115,7 @@ test('stays fast on 20,000-character hostile strings of repeated markers', () =>
   assert.equal(attentionPreview('~'.repeat(20_000)), '~'.repeat(2_000));
   assert.equal(attentionPreview('`'.repeat(20_000)), '`'.repeat(2_000));
 });
+
+test('Inbox previews keep type arguments beside emphasis and code', () => {
+  assert.equal(attentionPreview('**Check** Array<string> and `Map<number>` when 3 < 5'), 'Check Array<string> and Map<number> when 3 < 5');
+});

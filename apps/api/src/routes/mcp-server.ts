@@ -1,3 +1,4 @@
+import { runChargedTool } from '../lib/agent-daily-limit.js';
 import { Hono } from 'hono';
 import { eq, and, inArray, or, sql } from 'drizzle-orm';
 import bcrypt from 'bcryptjs';
@@ -186,7 +187,7 @@ async function legacyEmployeePostMessage(
   const content = typeof params.content === 'string' ? params.content : '';
   if (!content.trim()) return fail('post_message requires content');
 
-  const guard = await checkEmployeeChatPost({ orgId, employeeId, parentId: null, onUnhealthy: 'queue' });
+  const guard = await checkEmployeeChatPost({ orgId, employeeId, parentId: null });
   if (!guard.ok) return fail(employeeChatPostToolError(guard));
 
   // Resolve only among spaces this employee can access, so an inaccessible
@@ -222,10 +223,10 @@ async function legacyEmployeePostMessage(
     employee_slug: guard.poster.slug,
     trust_level: trustLevel,
   };
-  const toolResult = await messagePost(
+  const toolResult = await runChargedTool(orgId, employeeId, charge, () => messagePost(
     { caller_employee_slug: guard.poster.slug, space_id: resolved.space.id, content },
     ctx,
-  );
+  ));
   const text = toolResult.content[0]?.text ?? '';
   if (toolResult.isError) return fail(text || 'post_message failed');
   let parsed: Record<string, unknown> = {};

@@ -1,3 +1,4 @@
+import { inDeletedProject, PROJECT_DELETED } from '../lib/deleted-project.js';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { eq, and, ilike, sql, desc, inArray, getTableColumns } from 'drizzle-orm';
@@ -290,6 +291,9 @@ tagRoutes.post('/:id/apply', async (c) => {
   if (!entity || !await canSeeTagEntity(entity.type, entity.id, user)) {
     return c.json(ENTITY_NOT_FOUND, 404);
   }
+  if (entity.type === 'task' && await inDeletedProject([entity.id], user.org_id, user.id)) {
+    return c.json(PROJECT_DELETED, 409);
+  }
 
   // Upsert (ignore if already applied)
   try {
@@ -320,6 +324,9 @@ tagRoutes.delete('/:id/apply', async (c) => {
   const entity = await normalizeTagEntity(user, parsed.data.entity_type, parsed.data.entity_id);
   if (!entity || !await canSeeTagEntity(entity.type, entity.id, user)) {
     return c.json(ENTITY_NOT_FOUND, 404);
+  }
+  if (entity.type === 'task' && await inDeletedProject([entity.id], user.org_id, user.id)) {
+    return c.json(PROJECT_DELETED, 409);
   }
 
   await db.delete(entityTags)

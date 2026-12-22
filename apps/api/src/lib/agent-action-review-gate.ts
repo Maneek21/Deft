@@ -1,8 +1,9 @@
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { agentActionApprovers, agentActions, orgMembers } from '@deft/db/schema';
 import { db } from './db.js';
+import type { SourcePurpose } from './agent-channel-authority.js';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
-import { actionReviewerSql } from './agent-action-requester.js';
+import { actionReviewerSql, bindRequesterSql, boundRequester, type BoundRequester } from './agent-action-requester.js';
 import { canonicalDeftyActionSql, moduleRoleAudienceSql, sourceMessageRoomSql, visibleAgentActionSourceSql } from './module-action-visibility.js';
 
 type UserRef = string | SQL;
@@ -19,7 +20,12 @@ type UserRef = string | SQL;
  * on every other: read the kinds of the rows first, in the snapshot the gate
  * runs on (`reviewGateScopeOf`).
  */
-export type ReviewGateScope = Readonly<{ employeeActions: boolean; captures: boolean }>;
+export type ReviewGateScope = Readonly<{
+  employeeActions: boolean;
+  captures: boolean;
+  /** No employee action on this snapshot has a channel event to follow. */
+  noChannelEvents?: true;
+}>;
 
 /** Every action: the whole gate. */
 export const EVERY_REVIEW_GATE_ACTION: ReviewGateScope = Object.freeze({ employeeActions: true, captures: true });
@@ -48,9 +54,13 @@ export function captureActionSql(alias?: string): SQL<boolean> {
 }
 
 /** The scope covering rows whose kinds were read with `employeeActionSql` and `captureActionSql`. */
-export function reviewGateScopeOf(rows: ReadonlyArray<{ employee: unknown; capture: unknown }>): ReviewGateScope {
+type ReviewKind = { employee: unknown; capture: unknown; has_event?: unknown };
+
+export function reviewGateScopeOf(rows: ReadonlyArray<ReviewKind>): ReviewGateScope {
+  const employeeActions = rows.some((row) => row.employee !== false);
   return Object.freeze({
-    employeeActions: rows.some((row) => row.employee !== false),
+    employeeActions,
+    ...(employeeActions && rows.every(row => row.has_event === false) ? { noChannelEvents: true as const } : {}),
     captures: rows.some((row) => row.capture !== false),
   });
 }
@@ -65,8 +75,9 @@ export async function readReviewGateScope(
   fromWhere: SQL,
   alias = 'agent_actions',
 ): Promise<ReviewGateScope> {
-  const kinds = await tx.execute(sql`SELECT DISTINCT ${employeeActionSql(alias)} AS employee, ${captureActionSql(alias)} AS capture ${fromWhere}`);
-  return reviewGateScopeOf(kinds.rows as Array<{ employee: unknown; capture: unknown }>);
+  const kinds = await tx.execute(sql`SELECT DISTINCT ${employeeActionSql(alias)} AS employee, ${captureActionSql(alias)} AS capture,
+    ${actionColumn(alias, 'channel_event_id')} IS NOT NULL AS has_event ${fromWhere}`);
+  return reviewGateScopeOf(kinds.rows as ReviewKind[]);
 }
 
 /**
@@ -77,10 +88,13 @@ export async function readReviewGateScope(
  * them). For the actions it owns, the approval resolver adds its own
  * reviewer rule on top (see `viewerReviewAuthority`).
  */
-export function reviewableActionSql(user: { id: UserRef; org_id: UserRef; role?: string }, scope = EVERY_REVIEW_GATE_ACTION) {
+export function reviewableActionSql(
+  user: { id: UserRef; org_id: UserRef; role?: string }, scope = EVERY_REVIEW_GATE_ACTION,
+  knownRequester?: BoundRequester, purpose: SourcePurpose = 'review',
+) {
   return and(
     sql`${agentActions.org_id} = ${user.org_id}`,
-    reviewGateSql(user.id, moduleRoleAudienceSql(user.role, { userId: user.id, orgId: user.org_id }), scope),
+    reviewGateSql(user.id, (requester) => moduleRoleAudienceSql(user.role, { userId: user.id, orgId: user.org_id, requester }), scope, knownRequester, purpose),
   )!;
 }
 
@@ -89,8 +103,8 @@ export function reviewableActionSql(user: { id: UserRef; org_id: UserRef; role?:
  * capture, source and room checks and reviews it (`actionReviewAssignmentSql`).
  * For a caller that applies its own audience (a room's pending approvals).
  */
-export function reviewsActionSql(userId: UserRef, scope = EVERY_REVIEW_GATE_ACTION): SQL {
-  return reviewGateSql(userId, sql`true`, scope);
+export function reviewsActionSql(userId: UserRef, scope = EVERY_REVIEW_GATE_ACTION, requester?: BoundRequester): SQL {
+  return reviewGateSql(userId, () => sql`true`, scope, requester);
 }
 
 /**
@@ -100,7 +114,7 @@ export function reviewsActionSql(userId: UserRef, scope = EVERY_REVIEW_GATE_ACTI
 export function assigneeRoomSql(userId: SQL): SQL {
   return and(
     visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` }),
-    visibleAgentActionSourceSql({ userId }),
+    visibleAgentActionSourceSql({ userId, purpose: 'review' }),
     sourceMessageRoomSql(userId),
   )!;
 }
@@ -116,7 +130,9 @@ export function assigneeRoomSql(userId: SQL): SQL {
  * Written so PostgreSQL plans each check once. The user and the action's
  * assignees are the rows of one small list and "reviews and passes the
  * checks" is one column of it; OFFSET 0 keeps the planner from copying that
- * column into each place it is read. Composed directly (the checks for the
+ * column into each place it is read. Who asked for the action is one row too,
+ * which the module audience reads as well.
+ * Composed directly (the checks for the
  * user, then `actionReviewAssignmentSql`, which runs them again for the
  * assignees), the gate made a backend ~80 MB larger to plan (DBF3, release
  * 151), memory it kept until its connection closed: every Inbox item of an
@@ -131,21 +147,25 @@ export function assigneeRoomSql(userId: SQL): SQL {
  * A positive filter, like the rule it replaces: it may be false where that
  * rule was NULL, so never negate it.
  */
-function reviewGateSql(userId: UserRef, audience: SQL, scope: ReviewGateScope): SQL {
+function reviewGateSql(
+  userId: UserRef, audience: (requester: SQL) => SQL, scope: ReviewGateScope, knownRequester?: BoundRequester,
+  purpose: SourcePurpose = 'review',
+): SQL {
   const reader = sql.raw('gate_reader.user_id');
+  const bound = knownRequester ?? boundRequester('gate_requester');
   const reviews = and(
-    actionReviewerSql(reader),
+    actionReviewerSql(reader, undefined, bound.id, bound.personalOwner),
     scope.captures ? visibleCaptureActionSql({ id: reader, org_id: sql`${agentActions.org_id}` }) : undefined,
-    scope.employeeActions ? visibleAgentActionSourceSql({ userId: reader }) : undefined,
-    sourceMessageRoomSql(reader),
+    scope.employeeActions ? visibleAgentActionSourceSql({ userId: reader, bound, noChannelEvents: scope.noChannelEvents, purpose }) : undefined,
+    sourceMessageRoomSql(reader, 'reviewer'),
   )!;
   const excluded = [
     ...(scope.captures ? [] : [captureActionSql()]),
     ...(scope.employeeActions ? [] : [employeeActionSql()]),
   ];
-  const inScope = excluded.length ? sql` AND NOT (${sql.join(excluded, sql` OR `)})` : sql``;
+  const inScope = excluded.length ? sql`NOT (${sql.join(excluded, sql` OR `)}) AND ` : sql``;
   // The user's own row always exists, so each bool_or below is true or false.
-  return sql`(${audience}${inScope} AND COALESCE((
+  return sql`(${inScope}COALESCE((SELECT ${audience(bound.id)} AND (
     SELECT bool_or(gate_check.is_viewer AND gate_check.reviews)
       AND (bool_or(NOT gate_check.is_viewer AND gate_check.user_id = ${userId})
         OR NOT bool_or(NOT gate_check.is_viewer AND gate_check.reviews))
@@ -159,25 +179,22 @@ function reviewGateSql(userId: UserRef, audience: SQL, scope: ReviewGateScope): 
       ) gate_reader
       OFFSET 0
     ) gate_check
-  ), false))`;
+  )${knownRequester ? sql`` : sql` FROM ${bindRequesterSql('gate_requester', scope.employeeActions ? 'any' : 'defty')}`}), false))`;
 }
 
 /**
  * `reviewableActionSql` for the user's current active role in the action's
  * workspace, read inside the statement that uses it (Attention items).
  */
-export function currentRoleReviewableActionSql(userId: UserRef, scope = EVERY_REVIEW_GATE_ACTION): SQL {
-  const orgId = sql`${agentActions.org_id}`;
-  const hasRole = (roles: string[]) => sql`EXISTS (
-      SELECT 1 FROM org_members review_role
-      WHERE review_role.org_id = ${agentActions.org_id} AND review_role.user_id = ${userId}
-        AND review_role.is_active = true
-        AND review_role.role IN (${sql.join(roles.map((value) => sql`${value}`), sql`, `)})
-    )`;
-  // reviewableActionSql with the role read here; only the module audience depends on it.
-  return reviewGateSql(userId, sql`(${hasRole(['owner', 'admin'])}
-      OR (${hasRole(['member'])} AND ${moduleRoleAudienceSql('member', { userId, orgId })})
-      OR (${hasRole(['guest'])} AND ${moduleRoleAudienceSql('guest', { userId, orgId })}))`, scope);
+export function currentRoleReviewableActionSql(userId: UserRef, scope = EVERY_REVIEW_GATE_ACTION, knownRequester?: BoundRequester): SQL {
+  // Only owners, admins and the requester can pass actionReviewerSql. The
+  // first two always pass the module audience, and a member can only pass
+  // as the requester, which also satisfies both parts of that audience.
+  return reviewGateSql(userId, () => sql`EXISTS (
+    SELECT 1 FROM org_members review_role
+    WHERE review_role.org_id = ${agentActions.org_id} AND review_role.user_id = ${userId}
+      AND review_role.is_active = true AND review_role.role IN ('owner', 'admin', 'member')
+  )`, scope, knownRequester);
 }
 
 /**

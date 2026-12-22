@@ -31,9 +31,10 @@ test('approval expiry clears only hidden comments for newly expired comment acti
   mock.module('drizzle-orm', { namedExports: {
     and: (...conditions: Predicate[]) => (row: Row) => conditions.every((matches) => matches(row)),
     eq: ({ name }: { name: string }, value: unknown) => (row: Row) => row[name] === value,
+    isNull: ({ name }: { name: string }) => (row: Row) => row[name] === null,
     lt: ({ name }: { name: string }, value: Date) => (row: Row) => (row[name] as Date) < value,
     notInArray: ({ name }: { name: string }, values: unknown[]) => (row: Row) => !values.includes(row[name]),
-    asc: mock.fn(), inArray: mock.fn(), sql: mock.fn(),
+    asc: mock.fn(), desc: mock.fn(), ne: mock.fn(), inArray: mock.fn(), sql: mock.fn(),
   } });
   const tx = {
     update(table: unknown) {
@@ -59,13 +60,24 @@ test('approval expiry clears only hidden comments for newly expired comment acti
   }
   stub('db', { db: {
     transaction: (run: (executor: typeof tx) => Promise<unknown>) => run(tx),
-    select, selectDistinct: select, update: retention, delete: retention,
+    select, selectDistinct: select, delete: retention,
+    update: (table: unknown) => {
+      if (table !== agentActions) return retention(table);
+      // External decisions have a separate expiry pass outside the comment transaction.
+      return { set: () => ({ where: () => ({ returning: () => [] }) }) };
+    },
   } });
   stub('work-intents', { markWorkIntentsExpiredForActions: mock.fn() });
   stub('attention', { resolveApprovalItemsWithoutReviewer: mock.fn(), resolveAttentionBySource: mock.fn(), transitionAttentionItem: mock.fn() });
   stub('module-action-visibility', { MODULE_WRITE_ACTION_NAMES: [] });
   stub('module-action-terminalization', { terminalizePendingModuleActions: mock.fn() });
+  stub('thread-turns', { THREAD_TURN_LIMIT: 50 });
+  stub('employee-thread-follow', { commentFollowUserId: mock.fn() });
+  stub('agent-access-hint', { agentAccessNotice: mock.fn() });
+  stub('agent-channel-authority', { actionAskerAuthoritySql: mock.fn(), agentMayActOnEventSql: mock.fn(), ASKER_LOST_ACCESS_REASON: 'Access changed' });
+  stub('agent-stopped-work', { sweepStoppedAgentWork: mock.fn(async () => 0) });
   stub('lost-room-action-cancellation', { cancelLostRoomActions: mock.fn() });
+  stub('agent-document-comment-dispatch', { dispatchMentionedAgentsOnDocumentComment: mock.fn(), extractDocumentCommentAnchorMetadata: mock.fn() });
   stub('document-suggestions', { DOCUMENT_EDIT_ACTION: 'edit_document' });
   stub('document-draft-params', { isDraftTextAction: () => false, scrubDocumentDraftItems: mock.fn(), settledDocumentDraftParamsSql: mock.fn() });
   stub('sheets', { readCurrentSheet: mock.fn() });

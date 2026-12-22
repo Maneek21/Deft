@@ -242,24 +242,24 @@ async function sweep() {
 /** Recorded on the review rule as it stands; every change to these queries must keep it. */
 const INITIAL: Record<string, unknown> = {
   owner: {
-    attention: ['agent-requester-defty', 'assign-guest-on-departed', 'defty-plain-departed', 'employee-msg-pub', 'employee-sourceless', 'module-agent'],
-    attentionAll: ['agent-requester-defty', 'assign-guest-on-departed', 'defty-plain-departed', 'employee-msg-pub', 'employee-sourceless', 'module-agent'],
-    counts: [6, 6, 6],
-    inbox: ['agent-requester-defty', 'assign-guest-on-departed', 'defty-plain-departed', 'employee-msg-pub', 'employee-sourceless', 'mirror-member', 'mirror-peer', 'module-agent'],
+    attention: ['agent-requester-defty', 'assign-guest-on-departed', 'capture-guest-pub', 'defty-msg-guest-pub', 'defty-plain-departed', 'defty-plain-guest', 'employee-msg-pub', 'employee-sourceless', 'module-agent'],
+    attentionAll: ['agent-requester-defty', 'assign-guest-on-departed', 'capture-guest-pub', 'defty-msg-guest-pub', 'defty-plain-departed', 'defty-plain-guest', 'employee-msg-pub', 'employee-sourceless', 'module-agent'],
+    counts: [9, 9, 9],
+    inbox: ['agent-requester-defty', 'assign-guest-on-departed', 'defty-msg-guest-pub', 'defty-plain-departed', 'defty-plain-guest', 'employee-msg-pub', 'employee-sourceless', 'module-agent'],
     inboxCount: [8, 8],
-    employees: [5, 0],
-    team: 4,
-    stored: ['agent-requester-defty:open_unseen', 'assign-guest-on-departed:open_unseen', 'defty-plain-departed:open_unseen', 'employee-msg-pub:open_unseen', 'employee-sourceless:open_unseen', 'module-agent:open_unseen'],
+    employees: [3, 0],
+    team: 5,
+    stored: ['agent-requester-defty:open_unseen', 'assign-guest-on-departed:open_unseen', 'capture-guest-pub:open_unseen', 'defty-msg-guest-pub:open_unseen', 'defty-plain-departed:open_unseen', 'defty-plain-guest:open_unseen', 'employee-msg-pub:open_unseen', 'employee-sourceless:open_unseen', 'module-agent:open_unseen'],
   },
   admin: {
-    attention: ['agent-requester-defty', 'assign-admin-on-departed', 'assign-decided-admin', 'assign-guest-on-departed', 'assign-owner-outside-room', 'capture-departed-room', 'defty-msg-departed-room', 'defty-plain-departed', 'employee-msg-pub', 'employee-sourceless', 'module-agent'],
-    attentionAll: ['agent-requester-defty', 'assign-admin-on-departed', 'assign-decided-admin', 'assign-guest-on-departed', 'assign-owner-outside-room', 'capture-departed-room', 'defty-msg-departed-room', 'defty-plain-departed', 'employee-msg-pub', 'employee-sourceless', 'module-agent'],
-    counts: [11, 11, 11],
-    inbox: ['agent-requester-defty', 'assign-admin-on-departed', 'assign-decided-admin', 'assign-guest-on-departed', 'assign-owner-outside-room', 'defty-msg-departed-room', 'defty-plain-departed', 'employee-msg-pub', 'employee-sourceless', 'mirror-member', 'mirror-peer', 'module-agent'],
+    attention: ['agent-requester-defty', 'assign-admin-on-departed', 'assign-decided-admin', 'assign-guest-on-departed', 'assign-owner-outside-room', 'capture-departed-room', 'capture-guest-pub', 'defty-msg-departed-room', 'defty-msg-guest-pub', 'defty-plain-departed', 'defty-plain-guest', 'employee-msg-pub', 'employee-sourceless', 'module-agent'],
+    attentionAll: ['agent-requester-defty', 'assign-admin-on-departed', 'assign-decided-admin', 'assign-guest-on-departed', 'assign-owner-outside-room', 'capture-departed-room', 'capture-guest-pub', 'defty-msg-departed-room', 'defty-msg-guest-pub', 'defty-plain-departed', 'defty-plain-guest', 'employee-msg-pub', 'employee-sourceless', 'module-agent'],
+    counts: [14, 14, 14],
+    inbox: ['agent-requester-defty', 'assign-admin-on-departed', 'assign-decided-admin', 'assign-guest-on-departed', 'assign-owner-outside-room', 'defty-msg-departed-room', 'defty-msg-guest-pub', 'defty-plain-departed', 'defty-plain-guest', 'employee-msg-pub', 'employee-sourceless', 'module-agent'],
     inboxCount: [12, 12],
-    employees: [5, 0],
-    team: 9,
-    stored: ['agent-requester-defty:open_unseen', 'assign-admin-on-departed:open_unseen', 'assign-decided-admin:open_unseen', 'assign-guest-on-departed:open_unseen', 'assign-owner-outside-room:open_unseen', 'capture-departed-room:open_unseen', 'defty-msg-departed-room:open_unseen', 'defty-plain-departed:open_unseen', 'employee-msg-pub:open_unseen', 'employee-sourceless:open_unseen', 'module-agent:open_unseen'],
+    employees: [3, 0],
+    team: 10,
+    stored: ['agent-requester-defty:open_unseen', 'assign-admin-on-departed:open_unseen', 'assign-decided-admin:open_unseen', 'assign-guest-on-departed:open_unseen', 'assign-owner-outside-room:open_unseen', 'capture-departed-room:open_unseen', 'capture-guest-pub:open_unseen', 'defty-msg-departed-room:open_unseen', 'defty-msg-guest-pub:open_unseen', 'defty-plain-departed:open_unseen', 'defty-plain-guest:open_unseen', 'employee-msg-pub:open_unseen', 'employee-sourceless:open_unseen', 'module-agent:open_unseen'],
   },
   member: {
     attention: ['assign-member-self', 'assign-peer-on-member', 'capture-member-room', 'capture-no-room', 'capture-origin-member', 'defty-envelope-msg', 'defty-msg-member', 'defty-plain-member', 'employee-bound-member', 'employee-for-member', 'full-member', 'mirror-member', 'module-member'],
@@ -267,8 +267,8 @@ const INITIAL: Record<string, unknown> = {
     counts: [13, 13, 13],
     inbox: ['assign-member-self', 'assign-peer-on-member', 'defty-envelope-msg', 'defty-msg-member', 'defty-plain-member', 'employee-bound-member', 'employee-for-member', 'full-member', 'mirror-member', 'module-member'],
     inboxCount: [10, 10],
-    employees: [5, 1],
-    team: 14,
+    employees: [4, 1],
+    team: 13,
     stored: ['assign-member-self:open_unseen', 'assign-peer-on-member:open_unseen', 'capture-member-room:open_unseen', 'capture-no-room:open_unseen', 'capture-origin-member:open_unseen', 'defty-envelope-msg:open_unseen', 'defty-msg-member:open_unseen', 'defty-plain-member:open_unseen', 'employee-bound-member:open_unseen', 'employee-for-member:open_unseen', 'full-member:open_unseen', 'mirror-member:open_unseen', 'module-member:open_unseen'],
   },
   peer: {
@@ -277,19 +277,19 @@ const INITIAL: Record<string, unknown> = {
     counts: [2, 2, 2],
     inbox: ['mirror-peer'],
     inboxCount: [1, 1],
-    employees: [2, 0],
-    team: 3,
+    employees: [1, 0],
+    team: 2,
     stored: ['capture-peer-room:open_unseen', 'mirror-peer:open_unseen'],
   },
   guest: {
-    attention: ['capture-guest-pub', 'defty-msg-guest-pub', 'defty-plain-guest'],
-    attentionAll: ['capture-guest-pub', 'defty-msg-guest-pub', 'defty-plain-guest'],
-    counts: [3, 3, 3],
-    inbox: ['defty-msg-guest-pub', 'defty-plain-guest'],
-    inboxCount: [2, 2],
-    employees: [2, 0],
+    attention: [],
+    attentionAll: [],
+    counts: [0, 0, 0],
+    inbox: [],
+    inboxCount: [0, 0],
+    employees: [0, 0],
     team: null,
-    stored: ['capture-guest-pub:open_unseen', 'defty-msg-guest-pub:open_unseen', 'defty-plain-guest:open_unseen'],
+    stored: [],
   },
 };
 /** The member after leaving the private room and the maintenance sweep. */
@@ -299,8 +299,8 @@ const MEMBER_AFTER_LEAVE = {
     counts: [10, 10, 10],
     inbox: ['assign-member-self', 'assign-peer-on-member', 'defty-plain-member', 'employee-bound-member', 'employee-for-member', 'full-member', 'mirror-member', 'module-member'],
     inboxCount: [8, 8],
-    employees: [5, 0],
-    team: 11,
+    employees: [4, 0],
+    team: 10,
     stored: ['assign-member-self:open_unseen', 'assign-peer-on-member:open_unseen', 'capture-member-room:resolved', 'capture-no-room:open_unseen', 'capture-origin-member:open_unseen', 'defty-envelope-msg:resolved', 'defty-msg-member:resolved', 'defty-plain-member:open_unseen', 'employee-bound-member:open_unseen', 'employee-for-member:open_unseen', 'full-member:open_unseen', 'mirror-member:open_unseen', 'module-member:open_unseen'],
 };
 
@@ -381,11 +381,11 @@ test('PERF-B: a steady Attention poll runs the review check for the backfill onl
     const named = new Set<string>();
     const loops = new Map<string, number>();
     const walk = (node: any, main: boolean) => {
-      // The statement's own scan of agent_actions, outside any subquery.
-      if (main && node.Alias === 'agent_actions' && typeof node.Filter === 'string') {
-        const filter: string = node.Filter;
-        const check = reviewCheckIn(filter);
-        assert.ok(check, 'the filter holds the review check');
+      // The guarded check is in the scalar projection that binds the requester.
+      const filter: string = node.Alias === 'bound_requester' ? node.Output.join(' ')
+        : main && node.Alias === 'agent_actions' ? node.Filter ?? '' : '';
+      const check = reviewCheckIn(filter);
+      if (check) {
         const branch = fromCheck ? filter.slice(check.start, check.end) : filter;
         for (const match of branch.matchAll(/SubPlan (\d+)/g)) named.add(`SubPlan ${match[1]}`);
       }

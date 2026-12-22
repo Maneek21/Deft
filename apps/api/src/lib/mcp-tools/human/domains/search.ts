@@ -13,6 +13,7 @@ import { humanModuleActor, getModuleRecord } from '../../../module-service.js';
 import { searchAuthorizedModuleResources as searchModuleRecords } from '../../../resource-search-service.js';
 import { moduleOperationErrorResult } from '../../modules.js';
 import { projectMessagesForViewer } from '../../../agent-message-run-details.js';
+import { withoutTaskAssignmentMetadata } from '../../../task-assignment-revision.js';
 import {
   type HumanToolContext,
   hasScope,
@@ -173,7 +174,7 @@ export async function humanFetch(args: { id?: string }, ctx: HumanToolContext): 
     if (scopeError) return scopeError;
     if (!(await userCanSeeTask(ctx, rawId))) return errorResult('fetch: task not found');
     const [row] = await db.select().from(tasks).where(and(eq(tasks.org_id, ctx.org_id), eq(tasks.id, rawId), eq(tasks.is_deleted, false))).limit(1);
-    return row ? textResult(row) : errorResult('fetch: task not found');
+    return row ? textResult(withoutTaskAssignmentMetadata(row)) : errorResult('fetch: task not found');
   }
 
   if (kind === 'message') {

@@ -1,0 +1,338 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+// The real settings pages inside the real AuthProvider, mounted in Chromium:
+// an agent whose owner has left says so on the agents list and on its access
+// page, with Take over and Pause for someone who may manage it; the access
+// preview says how many waiting requests will stop; and removing a person
+// names the agents that stop and the number of keys that end.
+const web = fileURLToPath(new URL('../..', import.meta.url));
+const require = createRequire(path.join(web, 'package.json'));
+const { chromium } = require('playwright');
+const { build } = require('esbuild');
+
+const NEXT_STUBS: Record<string, string> = {
+  'next/navigation': 'export const usePathname = () => window.location.pathname; export const useParams = () => window.__params ?? {}; export const useSearchParams = () => new URLSearchParams(window.location.search); export const useRouter = () => ({ push() {}, replace() {}, refresh() {}, back() {}, prefetch() {} }); export const redirect = () => {};',
+  'next/link': "import { createElement } from 'react'; export default function Link({ href, children, prefetch, ...rest }) { return createElement('a', { href, ...rest }, children); }",
+  'next/image': "import { createElement } from 'react'; export default function Image({ priority, ...rest }) { return createElement('img', rest); }",
+};
+const token = `header.${Buffer.from(JSON.stringify({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' })).toString('base64url')}.signature`;
+
+async function bundle(entry: string): Promise<string> {
+  const out = await build({
+    stdin: {
+      contents: `import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import Page from ${JSON.stringify(path.join(web, entry))};
+import { AuthProvider } from ${JSON.stringify(path.join(web, 'src/lib/auth-context.tsx'))};
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Page)));`,
+      resolveDir: web,
+      loader: 'tsx',
+    },
+    bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
+    banner: { js: 'var process = { env: {} };' },
+    alias: { '@': path.join(web, 'src') },
+    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': '"http://127.0.0.1"' },
+    plugins: [{
+      name: 'next-stubs',
+      setup(b: any) {
+        b.onResolve({ filter: /^next\/(navigation|link|image)$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
+        b.onLoad({ filter: /.*/, namespace: 'next-stub' }, (args: any) => ({ contents: NEXT_STUBS[args.path], loader: 'js', resolveDir: web }));
+      },
+    }],
+  });
+  return out.outputFiles[0].text;
+}
+
+type Call = { method: string; path: string; body: any };
+/** Mounts a page. `answer` gives each API call its body, or an error as `[status, body]`. */
+async function mount(browser: any, script: string, role: string, params: Record<string, string>, answer: (call: Call) => unknown) {
+  const tab = await browser.newPage();
+  tab.setDefaultTimeout(8000);
+  const calls: Call[] = [];
+  await tab.route('**/*', (route: any) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin !== 'http://127.0.0.1') return route.abort();
+    if (url.pathname === '/page') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
+    if (url.pathname === '/api/auth/me') {
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ user: { id: 'viewer', name: 'Viewer', email: 'v@example.test', timezone: 'UTC', role }, org: { id: 'org', name: 'Org', slug: 'org' } }) });
+    }
+    const call: Call = { method: request.method(), path: url.pathname, body: request.postData() ? JSON.parse(request.postData()) : null };
+    if (call.method !== 'GET') calls.push(call);
+    const body = answer(call);
+    if (body === undefined) return route.abort();
+    const [status, json] = Array.isArray(body) && typeof body[0] === 'number' ? body : [200, body];
+    return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(json) });
+  });
+  await tab.goto('http://127.0.0.1/page');
+  await tab.evaluate(({ access, p }: { access: string; p: Record<string, string> }) => {
+    localStorage.setItem('deft-access-token', access);
+    localStorage.setItem('deft-refresh-token', access);
+    (window as any).__params = p;
+  }, { access: token, p: params });
+  await tab.addScriptTag({ content: script });
+  return { tab, calls };
+}
+const launch = () => chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+
+const agent = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
+  id, user_id: `user-${id}`, name, slug: id, role: 'project_manager', is_active: true, is_byoa: true, trust_level: 'standard',
+  max_daily_actions: 50, daily_action_count: 3, avatar_url: null, created_at: '2026-11-01T00:00:00Z', last_heartbeat_at: null,
+  last_mcp_call_at: null, last_work_outcome_at: null, byoa_model_info: null, heartbeat_enabled: false, heartbeat_interval_min: 30,
+  runtime_kind: 'custom', wake_mode: 'poll', certification_status: 'token_issued', unhealthy: false, unhealthy_reason: null,
+  management: { owner_only: false, can_manage: true }, owner_left: false, ...extra,
+});
+
+test('the agents list says that an agent’s owner has left, with Take over and Pause', async () => {
+  const page = await bundle('src/app/(app)/settings/agent-employees/page.tsx');
+  const browser = await launch();
+  try {
+    let list = [agent('robin', 'Robin', { owner_left: true }), agent('elder', 'Elder', { owner_left: true, is_active: false }), agent('wren', 'Wren')];
+    let refuse = true;
+    const { tab, calls } = await mount(browser, page, 'admin', {}, ({ method, path: at }) => {
+      if (at === '/api/agent-employees') return list;
+      if (method === 'POST' && at === '/api/agent-employees/robin/take-over') {
+        if (refuse) { refuse = false; return [409, { error: 'Its owner is still in this workspace', code: 'OWNER_ACTIVE' }]; }
+        list = [agent('robin', 'Robin', { is_active: false }), ...list.slice(1)];
+        return { success: true, is_active: false, rooms_left: 1 };
+      }
+      return undefined;
+    });
+    const notice = (id: string) => tab.locator(`[data-owner-left="${id}"]`);
+    await notice('robin').waitFor();
+    assert.equal(await tab.getByText('Its owner has left').count(), 2);
+    assert.equal(await notice('wren').count(), 0);
+    assert.match(await notice('robin').textContent(), /cannot resume until someone takes it over/);
+    assert.equal(await tab.getByRole('button', { name: 'Pause Robin now' }).count(), 1);
+    assert.equal(await tab.getByRole('button', { name: 'Pause Elder now' }).count(), 0, 'already paused');
+
+    assert.equal(await tab.getByRole('button', { name: 'Resume Elder' }).count(), 0);
+    assert.equal(await tab.getByRole('button', { name: 'Pause Robin', exact: true }).count(), 0);
+    // One press only asks; the second does it, and an error stays readable.
+    await tab.getByRole('button', { name: 'Take over Robin' }).click();
+    assert.match(await notice('robin').textContent(), /You become Robin’s owner\. It is paused, its keys stop working/);
+    assert.match(await notice('robin').textContent(), /private notes/);
+    assert.equal(calls.length, 0);
+    await notice('robin').getByRole('button', { name: 'Take over Robin' }).click();
+    await notice('robin').getByRole('alert').waitFor();
+    assert.equal(await notice('robin').getByRole('alert').textContent(), 'Its owner is still in this workspace');
+    await notice('robin').getByRole('button', { name: 'Take over Robin' }).click();
+    await notice('robin').waitFor({ state: 'detached' });
+    assert.equal(await tab.getByRole('button', { name: 'Resume Robin' }).count(), 1, 'the list shows it paused');
+    await tab.close();
+
+    // A member does not see the notice, even with an old server.
+    const member = await mount(browser, page, 'member', {}, ({ path: at }) => (at === '/api/agent-employees' ? [agent('robin', 'Robin', { owner_left: true, management: { owner_only: false, can_manage: false } })] : undefined));
+    await member.tab.getByText('Robin', { exact: true }).first().waitFor();
+    assert.equal(await member.tab.locator('[data-owner-left]').count(), 0);
+    assert.equal(await member.tab.locator('[data-owner-left] button').count(), 0);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('the access page says it too, pauses the agent, and says how many waiting requests a change will stop', async () => {
+  const page = await bundle('src/app/(app)/settings/agent-employees/[id]/access/page.tsx');
+  const browser = await launch();
+  try {
+    const profile = { preset: 'workspace', owner_user_id: 'gone', allowed_user_ids: [], allowed_team_ids: [], pickup_mode: 'listener', legacy_broad_project_access: false, last_verified_at: null, invoke_summary: '', resource_summary: '' };
+    let active = true, stopped = 3;
+    const { tab, calls } = await mount(browser, page, 'admin', { id: 'robin' }, ({ method, path: at, body }) => {
+      if (method === 'POST' && at === '/api/agent-employees/robin/pause') { active = false; return { success: true, is_active: false }; }
+      if (method === 'PUT' && at === '/api/agent-employees/robin/access-preset') {
+        const snapshot = (preset: string) => ({ preset, allowed_user_ids: [], allowed_team_ids: [], project_ids: null, space_ids: null, legacy_broad_project_access: false });
+        return { dry_run: true, preview: { current: snapshot('workspace'), proposed: snapshot(body.preset), warnings: [], changes_broad_project_access: false, requests_stopped: stopped } };
+      }
+      if (at === '/api/agent-employees/robin') return agent('robin', 'Robin', { is_active: active, owner_left: true, disabled_tools: [], space_ids: [], access_profile: profile });
+      if (at.startsWith('/api/')) return [];
+      return undefined;
+    });
+    await tab.getByText('Its owner has left').waitFor();
+    const privately = tab.locator('input[type="radio"][value="private"]');
+    await privately.check({ force: true });
+    await tab.getByRole('button', { name: 'Pause Robin now' }).click();
+    await tab.getByRole('button', { name: 'Pause Robin now' }).waitFor({ state: 'detached' });
+    assert.deepEqual(calls.map((call) => call.path), ['/api/agent-employees/robin/pause']);
+    assert.equal(await privately.isChecked(), true, 'a choice not saved yet stays');
+    assert.equal(await tab.getByRole('button', { name: 'Take over Robin' }).count(), 1);
+
+    const preview = async (text: string | null) => {
+      await tab.getByRole('button', { name: 'Preview changes' }).click();
+      await tab.locator('[data-access-preset-preview]').waitFor();
+      if (text) await tab.getByText(text, { exact: true }).waitFor();
+      else await tab.locator('[data-requests-stopped]').waitFor({ state: 'detached' });
+    };
+    await preview('3 waiting requests will stop.');
+    stopped = 1;
+    await preview('1 waiting request will stop.');
+    stopped = 0;
+    await preview(null);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a developer or webhook page offers takeover in place of new keys and webhooks', async () => {
+  const browser = await launch();
+  try {
+    for (const section of ['developer', 'webhooks']) {
+      const page = await bundle(`src/app/(app)/settings/agent-employees/[id]/${section}/page.tsx`);
+      const employee = agent('robin', 'Robin', { owner_left: true, is_active: false });
+      const { tab } = await mount(browser, page, 'admin', { id: 'robin' }, ({ path: at }) => {
+        if (at.endsWith('/developer')) return {
+          employee, management: employee.management,
+          mcp_endpoint_url: 'http://127.0.0.1/mcp', channel_endpoint_url: 'http://127.0.0.1/channel',
+          channel: { recovery: { action: 'send_channel_test' }, queue: { pending: 0, failed: 1 }, metrics: { sample_count: 0, delivery: {}, completion: {} } },
+          runtime_setup: { tool_call_names: [], setup_steps: [], commands: [], troubleshooting: [] },
+          document_access: { token: true, read: true, write: false },
+          diagnostics: {
+            activity: [], recent_mcp_calls: [], recent_cooperative_log: [],
+            recent_channel_events: [{ id: 'event', kind: 'mention', status: 'failed', delivery_count: 1, created_at: '2026-11-01T00:00:00Z' }],
+          },
+        };
+        if (at.endsWith('/robin')) return employee;
+        return { webhooks: [] };
+      });
+      await tab.getByRole('button', { name: 'Take over Robin' }).waitFor();
+      assert.equal(await tab.getByRole('button', { name: /key|generate|create webhook|send test event|retry|start certification/i }).count(), 0);
+      if (section === 'developer') {
+        await tab.getByText('Recent MCP calls', { exact: true }).waitFor();
+        await tab.getByText('Channel endpoint URL', { exact: true }).waitFor();
+        assert.match(await tab.locator('body').textContent(), /failed mention/);
+        assert.equal(await tab.getByRole('checkbox').first().isDisabled(), false);
+        assert.equal(await tab.getByRole('checkbox').last().isDisabled(), true);
+      }
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('an inactive API key points to takeover instead of offering to turn it on', async () => {
+  const page = await bundle('src/app/(app)/settings/api-access/page.tsx');
+  const browser = await launch();
+  try {
+    const employee = agent('robin', 'Robin', { owner_left: true, is_active: false });
+    const { tab } = await mount(browser, page, 'admin', {}, ({ path: at }) => {
+      if (at === '/api/agent-employees') return [employee];
+      if (at === '/api/api-keys') return [{
+        id: 'key', name: 'Reports', key_prefix: 'reports', agent_employee_id: employee.id, management: employee.management,
+        permissions: ['read:tasks'], is_active: false, request_count: 0, created_at: '2026-11-01T00:00:00Z',
+      }];
+      return undefined;
+    });
+    await tab.getByText('Reports', { exact: true }).first().waitFor();
+    assert.equal(await tab.getByRole('switch').count(), 0);
+    assert.equal(await tab.getByRole('link', { name: 'Take over' }).getAttribute('href'), '/settings/agent-employees/robin/access');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('removing a person names the agents that stop and counts every key that ends', async () => {
+  const page = await bundle('src/app/(app)/settings/members/page.tsx');
+  const browser = await launch();
+  try {
+    const member = (id: string, name: string, role: string) => ({
+      id, name, email: `${id}@example.test`, kind: 'human', avatar_url: null, title: null, profile_summary: null,
+      expertise_tags: [], timezone: 'UTC', status_emoji: null, status_text: null, last_seen_at: null, email_verified: true,
+      role, owner_only: false, is_active: true, joined_at: null, lifecycle_status: 'active', pending_invite_id: null, pending_invite_expires_at: null,
+      stats: { spaces: 0, assigned_tasks_open: 0, assigned_tasks_total: 0, led_projects: 0, wiki_pages: 0, active_mcp_tokens: 0, active_api_keys: 0, active_oauth_grants: 0 }, agent: null,
+    });
+    const people = [member('viewer', 'Viewer', 'owner'), member('leaver', 'Lena Leaver', 'member')];
+    const zero = { spaces: 0, teams: 0, groups: 0, primary_open_tasks: 0, secondary_task_assignments: 0, led_projects: 0, led_teams: 0, active_oauth_grants: 0 };
+    let agents = [{ id: 'elder', name: 'Elder', owner_only: true }, { id: 'robin', name: 'Robin', owner_only: false }];
+    const keys = { active_mcp_tokens: 3, active_api_keys: 1, active_channel_keys: 2 };
+    for (const [names, text] of [[agents, 'Robin will pause. You can take it over from the agents list. Elder will pause. Only the workspace owner can take it over.'], [agents.slice(1), 'Robin will pause. You can take it over from the agents list.'], [[], null]] as const) {
+      agents = [...names];
+      const { tab, calls } = await mount(browser, page, 'admin', {}, ({ path: at }) => {
+        if (at === '/api/members/directory') return { members: people, invites: [{ id: 'invite', status: 'pending', user_id: 'leaver', email: 'leaver@example.test', role: 'member' }], summary: { active: 2, pending: 0, inactive: 0, agents: 0 } };
+        if (at === '/api/members/seats') return { hosted: false };
+        if (at === '/api/members/leaver/offboarding-preview') {
+          return {
+            personal_drive_with_documents: false, cannot_hold_drive_ids: [],
+            revoke_now: { spaces: [], hidden_spaces: {}, teams: [], groups: [], secondary_task_assignments: 0, agents, ...keys, ...(agents.length === 1 ? { active_mcp_tokens: 0, active_channel_keys: 0 } : {}), active_oauth_grants: 0 },
+            needs_reassignment: { primary_open_tasks: [], hidden_primary_open_tasks: 0, led_projects: [], led_teams: [] },
+            counts: { ...zero, ...keys },
+          };
+        }
+        const detail = /^\/api\/members\/([^/]+)\/detail$/.exec(at);
+        if (detail) return { member: people.find((person) => person.id === detail[1]), spaces: [], open_tasks: [], led_projects: [], pending_invites: [], mcp_tokens: [], oauth_grants: [] };
+        return undefined;
+      });
+      await tab.getByRole('button', { name: /Lena Leaver/ }).first().click();
+      if (agents.length === 2) {
+        await tab.getByRole('button', { name: 'Member', exact: true }).click();
+        await tab.getByRole('button', { name: 'Guest', exact: true }).click();
+        const prompt = tab.getByRole('dialog');
+        await prompt.getByText(/Only the workspace owner can take it over/).waitFor();
+        assert.match(await prompt.textContent(), /Robin/);
+        await prompt.getByRole('button', { name: 'Cancel' }).click();
+        await tab.getByRole('button', { name: 'Revoke', exact: true }).click();
+        await prompt.getByText(/Robin/).waitFor();
+        assert.match(await prompt.textContent(), /Elder/);
+        await prompt.getByRole('button', { name: 'Cancel' }).click();
+        assert.equal(calls.length, 0);
+      }
+      await tab.getByRole('button', { name: 'Remove', exact: true }).click();
+      await tab.getByText(agents.length === 1 ? /Also revokes 1 key,/ : /Also revokes 6 keys,/).waitFor();
+      const line = tab.getByTestId('offboarding-agents');
+      assert.equal(await line.count() > 0 ? (await line.textContent()).trim() : null, text);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('agent settings explain why a protected agent has no takeover button', async () => {
+  const page = await bundle('src/app/(app)/settings/agent/page.tsx');
+  const browser = await launch();
+  try {
+    const protectedAgent = agent('elder', 'Elder', { owner_left: true, management: { owner_only: true, can_manage: false } });
+    const { tab } = await mount(browser, page, 'admin', {}, ({ path: at }) =>
+      at === '/api/agent-employees' ? [protectedAgent, agent('robin', 'Robin', { owner_left: true })] : []);
+    await tab.getByRole('button', { name: 'Take over Robin' }).waitFor();
+    assert.equal(await tab.getByRole('button', { name: 'Take over Elder' }).count(), 0);
+    assert.match(await tab.locator('[data-owner-left="elder"]').textContent(), /Only the workspace owner can take it over\./);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('an invite can be revoked if its member is missing or has since left', async () => {
+  const page = await bundle('src/app/(app)/settings/members/page.tsx');
+  const browser = await launch();
+  try {
+    for (const stale of [true, false]) {
+      const person = { id: 'leaver', name: 'Lena', email: 'leaver@example.test', kind: 'human', role: 'member', is_active: true,
+        lifecycle_status: 'active', expertise_tags: [], stats: { spaces: 0, assigned_tasks_open: 0, led_projects: 0 }, agent: null };
+      let revoked = false;
+      const { tab, calls } = await mount(browser, page, 'admin', {}, ({ path: at, method }) => {
+        if (at === '/api/members/directory') return {
+          members: stale ? [person] : [], invites: revoked ? [] : [{ id: 'invite', user_id: person.id, email: person.email, status: 'pending', role: 'member' }],
+          summary: { active: Number(stale), pending: 1, inactive: 0, agents: 0 },
+        };
+        if (at === '/api/members/seats') return { hosted: false };
+        if (at.endsWith('/offboarding-preview')) return [404, { error: 'Member not found' }];
+        if (at === '/api/members/invites/invite' && method === 'DELETE') {
+          revoked = true;
+          return { success: true };
+        }
+        return undefined;
+      });
+      const revoke = tab.getByRole('button', { name: 'Revoke', exact: true });
+      await revoke.click();
+      await revoke.waitFor({ state: 'detached' });
+      assert.deepEqual(calls.map(call => [call.method, call.path]), [['DELETE', '/api/members/invites/invite']]);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});

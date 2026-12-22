@@ -30,6 +30,7 @@ const NOT_MANAGEMENT: Record<string, { n: number; why: string }> = {
   'lib/mcp-token.ts|function issueEmployeeToken|issue mcp_tokens': { n: 1, why: 'only called by the operator script scripts/issue-token.ts (server shell access)' },
   // A person's own personal tokens, never an agent's.
   'lib/mcp-token.ts|function issuePersonalMcpToken|insert mcp_tokens': { n: 1, why: "a person's own personal MCP token (principal_kind human)" },
+  'lib/membership-guard.ts|function recordMembershipChange|update mcp_tokens': { n: 1, why: "a person's own tokens retired on promotion (user_id = promoted user, principal_kind human)" },
   'routes/mcp-access.ts|DELETE /tokens/:id|update mcp_tokens': { n: 1, why: "revokes the caller's own personal token only (user_id = caller, principal_kind human)" },
   // A credential being used: last-used stamps and counters.
   'lib/agent-channel.ts|function resolveAgentChannelBearer|update agent_channel_tokens': { n: 1, why: 'last_used_at when the agent itself authenticates' },
@@ -40,6 +41,7 @@ const NOT_MANAGEMENT: Record<string, { n: number; why: string }> = {
   'routes/agent-webhooks.ts|POST /:slug|update agent_webhooks': { n: 1, why: 'fire_count when an external system calls the HMAC-signed webhook' },
   // The agent acting itself, or charged for its own actions.
   'lib/agent-tool-policy.ts|function consumeAgentDailyActionBudget|update agent_employees': { n: 1, why: "charges the agent's own action against its budget" },
+  'lib/agent-daily-limit.ts|function returnDailyAction|update agent_employees': { n: 1, why: 'gives back the action of an answer that did nothing' },
   'lib/app-run-live-authorization.ts|module app-run-live-authorization.ts|update agent_employees': { n: 1, why: "reserves budget for the agent's own app run" },
   'lib/employee-chat-post-guard.ts|function chargeEmployeeChatPostOncePerAttempt|update agent_employees': { n: 1, why: "charges the agent's own chat post" },
   'lib/mcp-tools/cooperative.ts|function pingAlive|update agent_employees': { n: 1, why: 'the agent reporting itself alive' },
@@ -57,19 +59,34 @@ const NOT_MANAGEMENT: Record<string, { n: number; why: string }> = {
   // Creating a new agent: a new agent is never owner or admin.
   'routes/agent-employees.ts|POST /|insert agent_employees': { n: 1, why: 'creates a new member-level agent' },
   // Removing a member through Members: the membership locked path decides first.
-  'routes/members.ts|function endWorkspaceAccess|update mcp_tokens': { n: 2, why: 'removal, after authorizeMembershipOperation under lockMembership (lib/membership-guard.ts)' },
-  'routes/members.ts|function endWorkspaceAccess|update api_keys': { n: 2, why: 'removal, after authorizeMembershipOperation under lockMembership (lib/membership-guard.ts)' },
-  'routes/members.ts|function endWorkspaceAccess|update agent_channel_tokens': { n: 1, why: 'removal, after authorizeMembershipOperation under lockMembership (lib/membership-guard.ts)' },
-  'routes/members.ts|function endWorkspaceAccess|update agent_employees': { n: 1, why: 'removal, after authorizeMembershipOperation under lockMembership (lib/membership-guard.ts)' },
+  'routes/members.ts|function endWorkspaceAccess|update mcp_tokens': { n: 1, why: 'removal, after authorizeMembershipOperation under lockMembership (lib/membership-guard.ts)' },
+  'routes/members.ts|function endWorkspaceAccess|update api_keys': { n: 1, why: 'removal, after authorizeMembershipOperation under lockMembership (lib/membership-guard.ts)' },
+  // The same removal, for the agents the person owns and the keys they made. It takes the locks of the choke point itself.
+  'lib/agent-ownership.ts|function rememberDepartedOwnerInTx|update agent_employees': { n: 1, why: 'records a departure under the member and agent account locks, including on a legacy return' },
+  'lib/agent-ownership.ts|function endAgentsOfDepartedInTx|update agent_webhooks': { n: 1, why: 'disables webhooks made by a departing member under membership locks' },
+  'lib/agent-ownership.ts|function endAgentsOfDepartedInTx|update api_keys': { n: 1, why: 'ends agent keys made by a member becoming a guest under membership locks' },
+  'lib/agent-ownership.ts|function endAgentsOfDepartedInTx|update mcp_tokens': { n: 1, why: 'only called by endWorkspaceAccess (routes/members.ts) on its transaction' },
+  'lib/agent-ownership.ts|function endAgentsOfDepartedInTx|update agent_channel_tokens': { n: 1, why: 'only called by endWorkspaceAccess (routes/members.ts) on its transaction' },
+  'lib/agent-ownership.ts|function stopAgentsInTx|update mcp_tokens': { n: 1, why: 'helper; both callers (a removal, and taking over inside the choke point) run it under the locks of the agent on their transaction' },
+  'lib/agent-ownership.ts|function stopAgentsInTx|update api_keys': { n: 1, why: 'helper; both callers (a removal, and taking over inside the choke point) run it under the locks of the agent on their transaction' },
+  'lib/agent-ownership.ts|function stopAgentsInTx|update agent_channel_tokens': { n: 1, why: 'helper; both callers (a removal, and taking over inside the choke point) run it under the locks of the agent on their transaction' },
+  'lib/agent-ownership.ts|function stopAgentsInTx|update agent_webhooks': { n: 1, why: 'helper; both callers (a removal, and taking over inside the choke point) run it under the locks of the agent on their transaction' },
+  'lib/agent-ownership.ts|function stopAgentsInTx|update agent_employees': { n: 1, why: 'helper; both callers (a removal, and taking over inside the choke point) run it under the locks of the agent on their transaction' },
   // Waking and authority tables (agent_channel_events, agent_certification_challenges, agent_employee_skills).
   'lib/agent-channel.ts|function publishAgentChannelEvent|insert agent_channel_events': { n: 1, why: 'the event publisher; its operator-facing callers (channel-test, certification) are inside the choke point, the rest are workspace activity (mentions, assignments, triggers)' },
-  'lib/agent-channel.ts|function listPendingChannelEvents|update agent_channel_events': { n: 1, why: 'the agent claiming its own events over its channel key' },
+  'lib/agent-channel.ts|function claim|update agent_channel_events': { n: 1, why: 'listPendingChannelEvents leases only the authenticated agent’s eligible events to its polling worker' },
   'lib/agent-channel.ts|function renewAgentChannelEventLease|update agent_channel_events': { n: 1, why: 'the agent renewing the lease on its own event' },
+  'lib/agent-personal-program.ts|function takeOverFromEarlierProgram|update agent_channel_events': { n: 1, why: 'the agent, connecting over its own channel key, shortens the leases its own earlier program holds; it takes no event and changes no status' },
+  'lib/agent-work-lease.ts|function claimUnifiedWorkLease|update agent_channel_events': { n: 1, why: 'unified work-lease helper claiming the authenticated agent employee’s own event while enforcing active/authority guards' },
+  'lib/agent-work-lease.ts|function renewUnifiedWorkLease|update agent_channel_events': { n: 1, why: 'unified work-lease helper renewing the authenticated agent employee’s own active lease with fail-closed cutoff' },
+  'lib/agent-work-lease.ts|function closeExpiredRequests|update agent_channel_events': { n: 1, why: 'cancels unfinished requests six hours after autonomous acceptance and rejects their pending fallback work' },
+  'lib/agent-stopped-work.ts|function closeStoppedAgentWorkInTx|update agent_channel_events': { n: 1, why: 'closes waiting requests of people who may no longer ask the agent; it only ever cancels, and gives nobody anything' },
+  'lib/agent-work-lease.ts|function cancelUnifiedWorkLease|update agent_channel_events': { n: 1, why: 'unified work-lease helper cancelling the authenticated agent employee’s own claimed lease' },
   'routes/agent-channel.ts|function completeAutonomousReplyTransport|update agent_channel_events': { n: 1, why: 'the agent completing its own reply' },
   'routes/agent-channel.ts|POST /accept|update agent_channel_events': { n: 1, why: 'the agent accepting its own event over its channel key' },
   'routes/agent-channel.ts|POST /ack|update agent_channel_events': { n: 1, why: 'the agent acknowledging over its own channel key' },
-  'routes/agent-channel.ts|POST /reply|update agent_channel_events': { n: 2, why: 'the agent replying over its own channel key' },
-  'routes/agent-channel.ts|POST /status|update agent_channel_events': { n: 1, why: 'the agent reporting its own runtime status' },
+  'routes/agent-channel.ts|POST /reply|update agent_channel_events': { n: 3, why: 'the agent replying or releasing its own lease at the daily limit' },
+  'lib/agent-delivery-line.ts|function recordManualAnswer|update agent_channel_events': { n: 1, why: 'links a posted answer to a manual claim of the same agent' },
   'routes/agent-employees.ts|function cancelPendingCertification|update agent_certification_challenges': { n: 1, why: 'helper; both callers (certification start and reset) run it inside the choke point on its transaction' },
   'routes/agent-employees.ts|function cancelPendingCertification|update agent_channel_events': { n: 1, why: 'helper; both callers (certification start and reset) run it inside the choke point on its transaction' },
   'routes/agent-employees.ts|function installRequiredWorkspaceSkill|insert agent_employee_skills': { n: 1, why: 'only called by POST / for the new, member-level agent' },
@@ -160,5 +177,20 @@ test('the scan sees the writers reviewers slipped past it (round 1 of #544)', ()
     ]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the management lock checks every changed field against the personal stop list', async () => {
+  const { personalChangeAllowed } = await import('../src/lib/agent-management.js');
+  const other = { personal: true, ownedByActor: false, ownerLeft: false };
+  for (const changes of [{ is_active: false }, { heartbeat_enabled: false }, { unhealthy: true }, { cancel: true }]) {
+    assert.equal(personalChangeAllowed(other, changes), true);
+    assert.equal(personalChangeAllowed(other, { ...changes, new_setting: true }), false);
+  }
+  assert.equal(personalChangeAllowed({ ...other, ownerLeft: true }, { takeOver: true }), true);
+  for (const changes of [undefined, {}, { takeOver: true }, { unhealthy: false }, { heartbeat_enabled: true }, { is_active: true }]) {
+    assert.equal(personalChangeAllowed(other, changes), false);
+    assert.equal(personalChangeAllowed({ ...other, personal: false }, changes), true);
+    assert.equal(personalChangeAllowed({ ...other, ownedByActor: true }, changes), true);
   }
 });

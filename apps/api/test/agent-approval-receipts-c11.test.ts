@@ -37,7 +37,7 @@ test('C11: approving a task status change issues one signed receipt naming the a
     'SELECT COALESCE(max(number), 0) + 1 AS n FROM tasks WHERE project_id = $1', [f.projectId])).rows[0].n as number;
   await f.client.query(
     `INSERT INTO tasks (id, org_id, project_id, number, title, status, priority, created_by)
-     VALUES ($1, $2, $3, $4, $5, 'todo', 'p2', $6)`,
+     VALUES ($1, $2, $3, $4, $5, 'in_progress', 'p2', $6)`,
     [taskId, f.orgId, f.projectId, number, `c11 ${randomUUID()}`, f.requesterId],
   );
   const actionId = await f.insertAction({

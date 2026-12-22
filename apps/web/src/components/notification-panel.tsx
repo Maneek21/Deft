@@ -128,14 +128,14 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
   };
 
   // Its receipt, or the reason it failed, stays on screen after the refresh drops it.
-  const mutateApproval = (card: AgentAction, action: 'approve' | 'reject') => decide('needs_you', card, action, refresh);
+  const mutateApproval = (card: AgentAction, action: 'approve' | 'reject', mark?: string) => decide('needs_you', card, action, refresh, mark);
   /** An approval, and what was decided of it here, in one place: the card turns into its receipt. */
   const approvalRow = (id: string, card: AgentAction) => (
     <div key={id} data-approval="" data-notification={id} className="py-2">
       <AgentActionCard
         action={card}
         variant="compact"
-        onApprove={() => mutateApproval(card, 'approve')}
+        onApprove={(mark) => mutateApproval(card, 'approve', mark)}
         onReject={() => mutateApproval(card, 'reject')}
         keepIn="needs_you"
       />

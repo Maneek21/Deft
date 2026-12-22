@@ -2,9 +2,15 @@ export type AgentMentionIdentity = {
   userId: string;
   name: string;
   slug: string;
+  handleAliases?: string[];
+  ownedBySender?: boolean;
+  mayUse?: boolean;
 };
 import { stripNativeMentionAtoms } from '@deft/shared';
+import { HANDLE_TOKEN, replaceHandles } from './conversation-text.js';
 import { BROADCAST_HANDLES, isLeadingSignLabel } from './mentions.js';
+import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND, isDeftyAlias } from './defty-identity.js';
+import { agentNameSkeleton } from './display-name.js';
 
 export type PlainAgentMentionResolution = {
   content: string;
@@ -12,15 +18,41 @@ export type PlainAgentMentionResolution = {
   ambiguousAliases: string[];
 };
 
-/** A plain mention token: `@` plus a maximal run of these characters. */
-const TOKEN = /^[a-z0-9_-]+$/;
+const reservedHandles = new Set([
+  ...BROADCAST_HANDLES, DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND, 'system',
+].map(agentNameSkeleton));
+
+/** Apply this at read time too. Older employees can have reserved names or slugs. */
+export function isReservedAgentHandle(token: string) {
+  const key = agentNameSkeleton(token);
+  return reservedHandles.has(key) || isDeftyAlias(key);
+}
+
+/** A person may be addressed by first name even when their profile shows a full name. */
+export function humanMentionNames(name: string): string[] {
+  const full = name.trim();
+  const first = full.split(/\s+/, 1)[0]!;
+  return first === full ? [full] : [full, first];
+}
 
 /** The exact handles an agent answers to: its slug, and its display name
  * when the whole name is one token. */
-function aliasesForAgent(agent: AgentMentionIdentity) {
+export function aliasesForAgent(agent: AgentMentionIdentity) {
   return Array.from(new Set(
-    [agent.slug, agent.name].map((value) => value.trim().toLowerCase()).filter((value) => TOKEN.test(value) && !BROADCAST_HANDLES.includes(value)),
+    [agent.slug, agent.name, ...(agent.handleAliases ?? [])]
+      .map((value) => value.trim().toLowerCase())
+      .filter((value) => HANDLE_TOKEN.test(value) && !isReservedAgentHandle(value)),
   ));
+}
+
+/** Keep a sole denied match identifiable for the sender's private access notice.
+ * For a collision, only usable agents compete, and the sender's own take priority.
+ * A program being offline never changes who owns a handle. */
+export function preferredAgentMatches(matches: AgentMentionIdentity[]): AgentMentionIdentity[] {
+  if (matches.length <= 1) return matches;
+  const allowed = matches.filter((agent) => agent.mayUse !== false);
+  const own = allowed.filter((agent) => agent.ownedBySender);
+  return own.length ? own : allowed;
 }
 
 function splitNativeMentionSegments(content: string): string[] {
@@ -74,29 +106,27 @@ function splitNativeMentionSegments(content: string): string[] {
 /**
  * Turn exact, unambiguous plain-text agent handles into the canonical mention
  * marker used by chat. A token resolves only when, case-insensitively, it
- * equals one agent's slug or one-token display name and no other participant
- * (another agent, or a `competingTokens` entry) owns the same token; anything
- * else stays plain text. Native identity atoms are left as-is.
+ * matches one preferred agent and no human competes for the token.
+ * Native identity atoms are left as-is.
  */
 export function normalizePlainAgentMentions(
   content: string,
   agents: AgentMentionIdentity[],
   competingTokens: string[] = [],
 ): PlainAgentMentionResolution {
-  const ownersByAlias = new Map<string, Set<string>>();
-  const agentByUserId = new Map<string, AgentMentionIdentity>();
-  const addOwner = (alias: string, owner: string) => {
-    const owners = ownersByAlias.get(alias) ?? new Set<string>();
-    owners.add(owner);
-    ownersByAlias.set(alias, owners);
-  };
+  const ownersByAlias = new Map<string, Map<string, AgentMentionIdentity>>();
   for (const agent of agents) {
-    agentByUserId.set(agent.userId, agent);
-    for (const alias of aliasesForAgent(agent)) addOwner(alias, agent.userId);
+    for (const alias of aliasesForAgent(agent)) {
+      const owners = ownersByAlias.get(alias) ?? new Map<string, AgentMentionIdentity>();
+      owners.set(agent.userId, agent);
+      ownersByAlias.set(alias, owners);
+    }
   }
-  for (const token of competingTokens) {
-    const alias = token.trim().toLowerCase();
-    if (ownersByAlias.has(alias)) addOwner(alias, `competitor:${alias}`);
+  const competing = new Set(competingTokens.map((token) => token.trim().toLowerCase()));
+  const selected = new Map<string, AgentMentionIdentity | null>();
+  for (const [alias, owners] of ownersByAlias) {
+    const matches = preferredAgentMatches([...owners.values()]);
+    selected.set(alias, !competing.has(alias) && matches.length === 1 ? matches[0]! : null);
   }
 
   // Odd segments are native identity atoms and are never rewritten.
@@ -105,14 +135,13 @@ export function normalizePlainAgentMentions(
   const ambiguousAliases = new Set<string>();
   const normalized = segments.map((segment, index) => {
     if (index % 2 === 1 || stripNativeMentionAtoms(segment) === '') return segment;
-    return segment.replace(/(?<![a-z0-9_])@([a-z0-9_-]+)/gi, (match, token: string, offset: number) => {
-      const owners = ownersByAlias.get(token.toLowerCase());
-      if (!owners) return match;
-      if (owners.size !== 1) {
+    return replaceHandles(segment, (match, token: string, offset: number) => {
+      const agent = selected.get(token.toLowerCase());
+      if (agent === undefined) return match;
+      if (!agent) {
         ambiguousAliases.add(token.toLowerCase());
         return match;
       }
-      const agent = agentByUserId.get(Array.from(owners)[0]!)!;
       resolvedUserIds.add(agent.userId);
       // Keep the exact handle as the label if the display name would look
       // like an empty marker. The recipient is already known here.

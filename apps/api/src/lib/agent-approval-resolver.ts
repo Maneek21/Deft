@@ -140,9 +140,15 @@ import {
   type SuggestionClaim,
 } from './document-suggestions.js';
 import { COMMENT_ON_DOCUMENT_ACTION, commentWaitsForSpreadsheets } from './document-comments.js';
+import { taskBasisIn, taskEditedIn, type TaskBasis, type TaskReview } from './task-proposal-basis.js';
 import {
   APP_RUN_APPROVAL_ACTION,
 } from './app-run-approval-adapter.js';
+import {
+  EXTERNAL_DECISION_ACTION,
+  authorizeExternalDecision,
+  type AuthorizeExternalDecisionErrorCode,
+} from './external-decisions.js';
 import { getAppRunRuntime } from './app-run-runtime.js';
 import type { PostgresAppRunApprovalResolver } from './app-run-approval-adapter.js';
 import type { AppRunReviewRow } from './app-run-approval-review.js';
@@ -172,7 +178,11 @@ async function reviewerRecheckPoint(point: ReviewerRecheckPoint, actionId: strin
 async function appRunApprovalResolver(): Promise<PostgresAppRunApprovalResolver> {
   return appRunApprovalResolverForTest ?? (await getAppRunRuntime()).approvalResolver;
 }
-import { isAgentToolDisabled } from './agent-tool-policy.js';
+import { isAgentActionDisabled, stoppedAgentMessage } from './agent-tool-policy.js';
+import { deliveryLine } from './agent-delivery-line.js';
+import { mayRunApprovedAction } from './agent-personal-work.js';
+import { agentManagementView, agentOwnerLeftSql } from './agent-management.js';
+import { OWNER_LEFT_MESSAGE } from './agent-access-policy.js';
 import {
   MODULE_OPERATION_DEFINITIONS,
   MODULE_OPERATION_NAMES,
@@ -186,7 +196,7 @@ import {
 } from './module-service.js';
 import { resolveAttentionBySource } from './attention.js';
 import { publishAgentChannelEvent } from './agent-channel.js';
-import { currentAgentActionSourceAuthoritySql } from './agent-channel-authority.js';
+import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql, type SourcePurpose } from './agent-channel-authority.js';
 import { canonicalDeftyActionSql, isModuleWriteActionName, requesterKeepsSourceRoomsSql } from './module-action-visibility.js';
 import { terminalModuleActionParams as sharedTerminalModuleActionParams } from './module-action-terminalization.js';
 import { lockRoomAccessForClaim } from './room-access-lock.js';
@@ -203,12 +213,12 @@ export { sanitizeModuleActionParamsForReceipt };
  * and budgets; this predicate only owns the human approval handoff. */
 export function isApprovalResolverAction(action: string): boolean {
   // DOCUMENT_EDIT_ACTION: an agent's document edit suggestion (M6), which only its asker decides, here.
-  return action === 'email_send' || action === 'app_record_mirror_nominate' || action === APP_RUN_APPROVAL_ACTION || action === DOCUMENT_EDIT_ACTION || MCP_ACTION_KINDS.has(action);
+  return action === 'email_send' || action === 'app_record_mirror_nominate' || action === APP_RUN_APPROVAL_ACTION || action === DOCUMENT_EDIT_ACTION || action === EXTERNAL_DECISION_ACTION || MCP_ACTION_KINDS.has(action);
 }
 
 /** The action names `isApprovalResolverAction` accepts, for SQL filters. */
 export const APPROVAL_RESOLVER_ACTION_NAMES: readonly string[] = Object.freeze([
-  'email_send', 'app_record_mirror_nominate', APP_RUN_APPROVAL_ACTION, DOCUMENT_EDIT_ACTION, ...MCP_ACTION_KINDS,
+  'email_send', 'app_record_mirror_nominate', APP_RUN_APPROVAL_ACTION, DOCUMENT_EDIT_ACTION, EXTERNAL_DECISION_ACTION, ...MCP_ACTION_KINDS,
 ]);
 
 const MODULE_MUTATION_ACTIONS: ReadonlySet<string> = new Set(
@@ -221,6 +231,17 @@ function recordValue(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
     : {};
+}
+
+export function shouldSkipGenericApprovalResolution(row: {
+  action: string;
+  approval_status: string;
+}): boolean {
+  return (
+    row.action === APP_RUN_APPROVAL_ACTION
+    || (row.action === EXTERNAL_DECISION_ACTION && row.approval_status === 'approved')
+    || !['approved', 'rejected'].includes(row.approval_status)
+  );
 }
 
 async function publishApprovalResolution(actionId: string, actorUserId: string): Promise<void> {
@@ -242,11 +263,7 @@ async function publishApprovalResolution(actionId: string, actorUserId: string):
       .from(agentActions)
       .where(eq(agentActions.id, actionId))
       .limit(1);
-    if (
-      !row?.agent_employee_id
-      || row.action === APP_RUN_APPROVAL_ACTION
-      || !['approved', 'rejected'].includes(row.approval_status)
-    ) return;
+    if (!row?.agent_employee_id || shouldSkipGenericApprovalResolution(row)) return;
 
     const [employee] = await db
       .select({ runtime_kind: agentEmployees.runtime_kind })
@@ -675,10 +692,11 @@ async function expireModuleActionForEmployeePolicy(params: {
 
 export type ApprovalResolverError =
   | { status: 'error'; code: 'NOT_FOUND'; message: string }
-  | { status: 'error'; code: 'FORBIDDEN'; message: string }
-  | { status: 'error'; code: 'INVALID_STATE'; message: string }
+  /** Only the employee policy check writes guidance for the person reviewing a suggestion. */
+  | { status: 'error'; code: 'FORBIDDEN'; message: string; employeeRefusal?: true }
+  | { status: 'error'; code: 'INVALID_STATE'; message: string; employeeRefusal?: true }
+  | { status: 'error'; code: 'EMPLOYEE_MISSING'; message: string; employeeRefusal?: true }
   | { status: 'error'; code: 'UNSUPPORTED_ACTION'; message: string }
-  | { status: 'error'; code: 'EMPLOYEE_MISSING'; message: string }
   /** `refusalCode`: execution refused the write for a typed wiki proposal reason; the row is terminal. */
   | { status: 'error'; code: 'EXECUTE_FAILED'; message: string; refusalCode?: WikiProposalRefusalCode }
   /** This request's execution lease dropped: nothing was recorded and the
@@ -690,9 +708,15 @@ export type ApprovalResolverError =
    *  another apply came first, nothing chosen can be applied, or live editing
    *  is busy. */
   | { status: 'error'; code: SuggestionApprovalCode; message: string }
+  /** The task was edited after the agent proposed its change: nothing was written and the action is pending again. */
+  | { status: 'error'; code: 'TASK_CHANGED'; message: string; task_change_mark: string }
   /** Someone other than the asker, who can open the document, on a document
    *  edit suggestion: only the asker reviews it (403 on every path). */
-  | { status: 'error'; code: 'NOT_REQUESTER'; message: string };
+  | { status: 'error'; code: 'NOT_REQUESTER'; message: string }
+  /** Reviewer or source authority predicate failed at atomic commit time. */
+  | { status: 'error'; code: 'NOT_AUTHORIZED'; message: string }
+  /** Typed voluntary external-decision refusal (drift, expiry, snapshot, conflict). */
+  | { status: 'error'; code: AuthorizeExternalDecisionErrorCode; message: string };
 
 /**
  * `decidedElsewhere` is set when the row was already settled or another
@@ -706,14 +730,16 @@ export type ApprovalResolverResult =
   | ApprovalResolverSuccess
   | ApprovalResolverError;
 
-function actionSourceAuthoritySql(readerUserId?: string, scope: ReviewGateScope = EVERY_REVIEW_GATE_ACTION) {
+function actionSourceAuthoritySql(
+  readerUserId: string | undefined, purpose: SourcePurpose, scope: ReviewGateScope = EVERY_REVIEW_GATE_ACTION,
+) {
   // Internal Defty keeps its established human-source boundary. External
   // employee proposals use only durable source columns, never model arguments.
   // A part a scope leaves out is true on every action in that scope (its
   // first test), so it is not planned (ReviewGateScope).
   const employeeSource = scope.employeeActions
     ? sql`(${agentActions.agent_employee_id} is null or ${canonicalDeftyActionSql()}
-    or (${currentAgentActionSourceAuthoritySql('agent_actions', readerUserId ? sql`${readerUserId}` : undefined)}))`
+    or (${currentAgentActionSourceAuthoritySql('agent_actions', readerUserId ? sql`${readerUserId}` : undefined, undefined, false, purpose)}))`
     : sql`true`;
   const captureEvidence = scope.captures
     ? sql`(${agentActions.source} is distinct from 'defty_capture' or
@@ -723,9 +749,11 @@ function actionSourceAuthoritySql(readerUserId?: string, scope: ReviewGateScope 
   return sql`${employeeSource} and ${captureEvidence}`;
 }
 
-async function actionSourceIsCurrent(actionId: string, readerUserId?: string) {
+async function actionSourceIsCurrent(
+  actionId: string, readerUserId: string | undefined, purpose: SourcePurpose, alsoAsker = false,
+) {
   const [row] = await db.select({ id: agentActions.id }).from(agentActions)
-    .where(and(eq(agentActions.id, actionId), actionSourceAuthoritySql(readerUserId))).limit(1);
+    .where(and(eq(agentActions.id, actionId), actionSourceAuthoritySql(readerUserId, purpose), alsoAsker ? actionAskerAuthoritySql() : undefined)).limit(1);
   return Boolean(row);
 }
 
@@ -744,13 +772,14 @@ function decisionSourceSql(
   readerUserId: string | undefined,
   internal: boolean | undefined,
   pendingDecision: boolean,
+  purpose: SourcePurpose,
 ) {
   const requesterRooms = pendingDecision ? requesterKeepsSourceRoomsSql() : undefined;
   if (!internal || row.source !== CAPTURE_ACTION_SOURCE) {
-    return and(actionSourceAuthoritySql(readerUserId), requesterRooms)!;
+    return and(actionSourceAuthoritySql(readerUserId, purpose), requesterRooms)!;
   }
   return and(
-    actionSourceAuthoritySql(readerUserId),
+    actionSourceAuthoritySql(readerUserId, purpose),
     requesterRooms,
     visibleCaptureActionSql({ id: requesterId, org_id: row.org_id }),
   )!;
@@ -785,7 +814,7 @@ async function callerMayReceiveResult(
   internal: boolean | undefined,
 ): Promise<boolean> {
   await reviewerRecheckPoint('before_return', actionId);
-  if (internal) return actionSourceIsCurrent(actionId);
+  if (internal) return actionSourceIsCurrent(actionId, undefined, 'work');
   const [row] = await db.select().from(agentActions).where(eq(agentActions.id, actionId)).limit(1);
   if (!row) return false;
   if (hasOwnReviewerRule(row.action)) {
@@ -794,13 +823,17 @@ async function callerMayReceiveResult(
   } else if (!await reviewsActionNow(actionId, row.org_id, userId)) {
     return false;
   }
-  return actionSourceIsCurrent(actionId, userId);
+  return actionSourceIsCurrent(actionId, userId, 'review');
 }
 
 /** Results that say nothing about the action beyond its absence or a refusal. */
 function carriesNoActionContent(result: ApprovalResolverResult): boolean {
   return result.status === 'error'
-    && (result.code === 'NOT_FOUND' || result.code === 'FORBIDDEN' || result.code === 'LEASE_LOST' || result.code === 'NOT_REQUESTER');
+    && (result.code === 'NOT_FOUND'
+      || result.code === 'FORBIDDEN'
+      || result.code === 'LEASE_LOST'
+      || result.code === 'NOT_REQUESTER'
+      || result.code === 'NOT_AUTHORIZED');
 }
 
 /**
@@ -929,7 +962,7 @@ export async function viewerReviewAuthority(
         ...requesterActionColumns,
         action: agentActions.action,
         reviewable: sql<boolean>`coalesce((${reviewableActionSql(viewer, scope)}), false)`,
-        source_current: sql<boolean>`coalesce((${actionSourceAuthoritySql(viewer.id, scope)}), false)`,
+        source_current: sql<boolean>`coalesce((${actionSourceAuthoritySql(viewer.id, 'review', scope)}), false)`,
       })
       .from(agentActions)
       .where(these);
@@ -970,16 +1003,19 @@ export async function viewerReviewAuthority(
 }
 
 /** Look up the employee row for a queued action so we can rebuild ctx. */
-async function loadEmployeeForAction(employeeId: string) {
+async function loadEmployeeForAction(employeeId: string, orgId: string) {
   const [row] = await db
     .select({
       id: agentEmployees.id,
       org_id: agentEmployees.org_id,
+      user_id: agentEmployees.user_id,
+      name: agentEmployees.name,
       slug: agentEmployees.slug,
       trust_level: agentEmployees.trust_level,
       disabled_tools: agentEmployees.disabled_tools,
       unhealthy: agentEmployees.unhealthy,
       unhealthy_reason: agentEmployees.unhealthy_reason,
+      ownerLeft: agentOwnerLeftSql(orgId),
       is_active: agentEmployees.is_active,
       is_deleted: agentEmployees.is_deleted,
       runtime_kind: agentEmployees.runtime_kind,
@@ -1010,12 +1046,58 @@ function buildCtxFromEmployee(emp: {
   };
 }
 
+/** Check the proposing employee before any new decision, including approvals
+ * that have their own executor. Human proposals have no employee to check. */
+export async function approvalEmployeeContext(
+  row: typeof agentActions.$inferSelect,
+): Promise<ToolContext | ApprovalResolverError | null> {
+  if (!row.agent_employee_id) return null;
+  const emp = await loadEmployeeForAction(row.agent_employee_id, row.org_id);
+  if (emp && emp.org_id !== row.org_id) {
+    return { status: 'error', code: 'FORBIDDEN', message: 'This agent does not belong to this workspace.' };
+  }
+  const ctx = emp ? {
+    ...buildCtxFromEmployee(emp),
+    ...(row.channel_event_id ? { channel_event_id: row.channel_event_id } : {}),
+    ...(row.runtime_request_key ? { runtime_request_key: row.runtime_request_key } : {}),
+  } : null;
+  const isModule = MODULE_MUTATION_ACTIONS.has(row.action);
+  async function refuse(code: 'EMPLOYEE_MISSING' | 'INVALID_STATE' | 'FORBIDDEN', message: string): Promise<ApprovalResolverError> {
+    // Module proposals expire with a scrubbed record and receipt. Other
+    // proposals can still be declined or reviewed after the agent returns.
+    if (isModule) {
+      await expireModuleActionForEmployeePolicy({ row, reason: message, ctx });
+      return { status: 'error', code: 'INVALID_STATE', message, employeeRefusal: true };
+    }
+    return { status: 'error', code, message, employeeRefusal: true };
+  }
+
+  // Defty's system row is hidden from the employee list, but still runs.
+  if (!emp || (emp.is_deleted && emp.runtime_kind !== 'defty_system')) {
+    return refuse('EMPLOYEE_MISSING', 'This agent was removed. Ask another agent to do this.');
+  }
+  const stopped = emp.unhealthy && (isModule || emp.runtime_kind !== 'defty_system');
+  if (stopped || !emp.is_active) {
+    // Both restart and resume require a current owner, even on older active agents.
+    if (emp.ownerLeft) return refuse('EMPLOYEE_MISSING', OWNER_LEFT_MESSAGE);
+    const { owner_only } = await agentManagementView({ orgId: row.org_id, userId: row.user_id, role: null }, emp.user_id);
+    if (stopped) return refuse('INVALID_STATE', stoppedAgentMessage(emp.unhealthy_reason, emp.name, owner_only));
+    return refuse('EMPLOYEE_MISSING', deliveryLine(emp.name, 'paused', 'here', owner_only));
+  }
+  if (await isAgentActionDisabled(emp.disabled_tools, row.org_id, row.action, row.params)) {
+    const { owner_only } = await agentManagementView({ orgId: row.org_id, userId: row.user_id, role: null }, emp.user_id);
+    const manager = owner_only ? 'the workspace owner' : 'an owner or admin';
+    return refuse('FORBIDDEN', `This tool is disabled for ${emp.name}. Ask ${manager} to turn it on.`);
+  }
+  return ctx;
+}
+
 async function dispatchAction(
   actionName: string,
   params: Record<string, unknown>,
   ctx: ToolContext,
   actionId?: string,
-  dispatchOpts?: { sourceReaderUserId?: string | null; requesterUserId?: string },
+  dispatchOpts?: { sourceReaderUserId?: string | null; requesterUserId?: string; taskBasis?: TaskBasis | null; taskReview?: TaskReview },
 ): Promise<ToolResult> {
   // Phase 7 — skipReceipt=true: the approval resolver owns receipt
   // generation for approved actions (it knows the approver_id). The inner
@@ -1095,6 +1177,7 @@ async function dispatchAction(
     actionName,
     params,
     ctx.employee_slug,
+    'stored',
   );
   if (!normalized.ok) {
     return {
@@ -1114,7 +1197,7 @@ async function dispatchAction(
       return executeTaskUpdate(
         normalized.params as unknown as TaskUpdateArgs,
         ctx,
-        opts,
+        { ...opts, basis: dispatchOpts?.taskBasis, review: dispatchOpts?.taskReview },
       );
     case 'message_post':
       return executeMessagePost(
@@ -1185,6 +1268,7 @@ export async function approveAction(
     internal?: boolean;
     appRunFinalGuard?: (tx: AppRunTransaction) => Promise<void>;
     humanWebSessionId?: string;
+    taskChangeMark?: string;
     /** Set only by applySuggestion (lib/document-suggestions.ts): the asker's choice, which the claim under the lease takes. */
     suggestionClaim?: SuggestionClaim;
   } = {},
@@ -1234,6 +1318,7 @@ async function approveActionLocked(
     internal?: boolean;
     appRunFinalGuard?: (tx: AppRunTransaction) => Promise<void>;
     humanWebSessionId?: string;
+    taskChangeMark?: string;
     /** Maintenance resume of a decision already recorded under `approverUserId`. */
     resume?: boolean;
     suggestionClaim?: SuggestionClaim;
@@ -1287,17 +1372,26 @@ async function approveActionLocked(
   }
 
   const sourceReaderId = options.internal ? undefined : approverUserId;
-  const decisionSource = and(
-    decisionSourceSql(row, requesterId, sourceReaderId, options.internal, 
+  const decisionSourceFor = (purpose: SourcePurpose) => and(
+    decisionSourceSql(row, requesterId, sourceReaderId, options.internal,
       // Every decision that still executes: a pending one, and the resume or
       // retry of an approval that recorded no outcome (DFX3: nothing runs for
       // a requester who lost the room). Terminal rows keep their answers.
-      row.approval_status === 'pending' || (row.approval_status === 'approved' && row.executed_at === null)),
+      row.approval_status === 'pending' || (row.approval_status === 'approved' && row.executed_at === null), purpose),
     reviewerGuard,
   )!;
+  // A human can read a decision or learn why it cannot run. Any actual
+  // claim or dispatch below still requires the live employee's authority.
+  const decisionSource = decisionSourceFor('work');
+  const reviewSource = sourceReaderId ? decisionSourceFor('review') : decisionSource;
   const [sourceCurrent] = await db.select({ id: agentActions.id }).from(agentActions)
-    .where(and(eq(agentActions.id, actionId), decisionSource)).limit(1);
+    .where(and(eq(agentActions.id, actionId), reviewSource)).limit(1);
   if (!sourceCurrent) return sourceUnavailable();
+
+  const pendingCtx = row.approval_status === 'pending' ? await approvalEmployeeContext(row) : null;
+  if (pendingCtx && 'status' in pendingCtx) return pendingCtx;
+  if ((row.approval_status === 'pending' || resumesRecordedDecision)
+    && !await mayRunApprovedAction(row, resumesRecordedDecision ? row.approved_by_user_id : approverUserId)) return notReviewer();
 
   if (row.action === APP_RUN_APPROVAL_ACTION) {
     return (await appRunApprovalResolver()).approve(actionId, approverUserId, options.appRunFinalGuard);
@@ -1379,6 +1473,89 @@ async function approveActionLocked(
     return resolveRecordMirrorNominationAction(row, approverUserId, options);
   }
 
+  // Voluntary 4-state external decisions (accepted -> authorized -> reported -> verified).
+  // Deft never executes the external account call itself; authorization re-checks
+  // pinned target coordinates and expiry before issuing the authorization digest.
+  if (row.action === EXTERNAL_DECISION_ACTION) {
+    await reviewerRecheckPoint('before_decision', actionId);
+    const extraWhere: SQL[] = [
+      ...(reviewerGuard ? [reviewerGuard] : []),
+      ...(decisionSource ? [decisionSource] : []),
+    ];
+    const authResult = await authorizeExternalDecision({
+      orgId: row.org_id,
+      decisionId: row.id,
+      actorUserId: approverUserId,
+      extraWhere,
+    });
+    if (!authResult.ok) {
+      if (authResult.code === 'CONFLICT') {
+        const [winner] = await db
+          .select()
+          .from(agentActions)
+          .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, row.org_id)))
+          .limit(1);
+        if (winner?.approval_status === 'approved') {
+          return {
+            status: 'approved',
+            decidedElsewhere: true,
+            message: 'already approved (lost race)',
+            result: winner.result ?? undefined,
+          };
+        }
+        if (winner?.approval_status === 'rejected') {
+          return {
+            status: 'rejected',
+            decidedElsewhere: true,
+            message: 'already rejected (lost race)',
+          };
+        }
+        if (winner?.approval_status === 'expired') {
+          return {
+            status: 'error',
+            code: 'NOT_FOUND',
+            message: `action ${actionId} has expired`,
+          };
+        }
+        if (winner?.approval_status === 'pending') {
+          if (reviewerGuard) {
+            const [stillReviewer] = await db
+              .select({ id: agentActions.id })
+              .from(agentActions)
+              .where(and(eq(agentActions.id, actionId), reviewerGuard))
+              .limit(1);
+            if (!stillReviewer) {
+              return {
+                status: 'error',
+                code: 'NOT_AUTHORIZED',
+                message: 'only the reviewer of this action may decide it',
+              };
+            }
+          }
+          return {
+            status: 'error',
+            code: 'NOT_AUTHORIZED',
+            message: 'The action source is no longer available',
+          };
+        }
+        return {
+          status: 'error',
+          code: 'INVALID_STATE',
+          message: `action ${actionId} is no longer pending`,
+        };
+      }
+      return { status: 'error', code: authResult.code, message: authResult.reason };
+    }
+    await resolveAttentionBySource({
+      orgId: row.org_id,
+      sourceType: 'agent_action',
+      sourceId: row.id,
+      resolution: 'approved',
+      actorUserId: approverUserId,
+    }).catch(() => {});
+    return { status: 'approved', result: authResult.decision };
+  }
+
   // Retained native proposals remain audit records, never replacement sends.
   if(row.source==='native_email'||row.action==='email_send')return {status:'error',code:'UNSUPPORTED_ACTION',message:'The built-in mailbox action is retired'};
   // write_canvas is retired (CONN-A1): a row queued before it was is refused, and nothing is written.
@@ -1458,66 +1635,10 @@ async function approveActionLocked(
     }
   }
 
-  const emp = row.agent_employee_id ? await loadEmployeeForAction(row.agent_employee_id) : null;
-  if (row.agent_employee_id && !emp) {
-    if (isModuleMutation) {
-      const reason = 'Agent employee no longer exists; module action expired before approval';
-      await expireModuleActionForEmployeePolicy({ row, reason });
-      return { status: 'error', code: 'INVALID_STATE', message: reason };
-    }
-    return {
-      status: 'error',
-      code: 'EMPLOYEE_MISSING',
-      message: `agent_employee ${row.agent_employee_id} not found`,
-    };
-  }
-  if (emp && emp.org_id !== row.org_id) {
-    return {
-      status: 'error',
-      code: 'FORBIDDEN',
-      message: 'agent employee does not belong to the action org',
-    };
-  }
-
-  const ctx = emp ? {
-    ...buildCtxFromEmployee(emp),
-    ...(row.channel_event_id ? { channel_event_id: row.channel_event_id } : {}),
-    ...(row.runtime_request_key ? { runtime_request_key: row.runtime_request_key } : {}),
-  } : null;
-  const employeeOperational = emp
-    ? emp.is_active && (!emp.is_deleted || emp.runtime_kind === 'defty_system')
-    : false;
-  if (emp && !employeeOperational) {
-    if (isModuleMutation) {
-      const reason = 'Agent employee was paused or deleted; module action expired before approval';
-      await expireModuleActionForEmployeePolicy({ row, reason, ctx });
-      return { status: 'error', code: 'INVALID_STATE', message: reason };
-    }
-    return {
-      status: 'error',
-      code: 'EMPLOYEE_MISSING',
-      message: `agent_employee ${row.agent_employee_id} is inactive or deleted`,
-    };
-  }
-
-  if (emp?.unhealthy && isModuleMutation) {
-    const reason = `Agent employee became unhealthy before approval${emp.unhealthy_reason ? `: ${emp.unhealthy_reason}` : ''}`;
-    await expireModuleActionForEmployeePolicy({ row, reason, ctx });
-    return { status: 'error', code: 'INVALID_STATE', message: reason };
-  }
-
-  if (emp && isAgentToolDisabled(emp.disabled_tools, row.action)) {
-    if (isModuleMutation) {
-      const reason = `Tool '${row.action}' was disabled before approval`;
-      await expireModuleActionForEmployeePolicy({ row, reason, ctx });
-      return { status: 'error', code: 'INVALID_STATE', message: reason };
-    }
-    return {
-      status: 'error',
-      code: 'FORBIDDEN',
-      message: `tool '${row.action}' is disabled for this agent employee`,
-    };
-  }
+  // Recover a committed module result even if the employee later changed.
+  // Only an outstanding mutation needs permission to run now.
+  const ctx = resumesApprovedModule ? await approvalEmployeeContext(row) : pendingCtx;
+  if (ctx && 'status' in ctx) return ctx;
 
   if (isModuleMutation) {
     try {
@@ -1589,7 +1710,7 @@ async function approveActionLocked(
       const [winner] = await db
         .select()
         .from(agentActions)
-        .where(and(eq(agentActions.id, actionId), actionSourceAuthoritySql(sourceReaderId)))
+        .where(and(eq(agentActions.id, actionId), actionSourceAuthoritySql(sourceReaderId, sourceReaderId ? 'review' : 'work')))
         .limit(1);
       if (winner?.approval_status === 'approved') {
         if (isModuleMutation && winner.executed_at === null) {
@@ -1649,7 +1770,8 @@ async function approveActionLocked(
   try {
     const actionParams = (row.params ?? {}) as Record<string, unknown>;
     const sourceReaderUserId = captureSourceUserId(row);
-    if (!await actionSourceIsCurrent(actionId, sourceReaderId)) {
+    if (!await mayRunApprovedAction(row, resumesRecordedDecision ? row.approved_by_user_id : approverUserId)
+      || !await actionSourceIsCurrent(actionId, sourceReaderId, 'work', true)) {
       toolResult = { content: [{ type: 'text', text: sourceUnavailable().message }], isError: true };
     } else if (
       isNativeAction
@@ -1663,6 +1785,7 @@ async function approveActionLocked(
         row.user_id,
         {
           agentEmployeeId: row.agent_employee_id ?? undefined,
+          approvedByUserId: approverUserId,
           trustedHumanMcpPrincipal: hasHumanMcpBulkProvenance(row),
           // The edit suggestion this approval claimed: the executor writes only under it.
           ...(options.seen?.suggestionToken ? { suggestionClaimToken: options.seen.suggestionToken } : {}),
@@ -1684,7 +1807,10 @@ async function approveActionLocked(
         actionParams,
         ctx!,
         row.id,
-        { sourceReaderUserId, requesterUserId: row.user_id },
+        {
+          sourceReaderUserId, requesterUserId: row.user_id, taskBasis: taskBasisIn(row.before_state),
+          taskReview: { actionId, reviewerId: approverUserId, mark: options.taskChangeMark },
+        },
       );
     }
   } catch (err) {
@@ -1737,6 +1863,18 @@ async function approveActionLocked(
       const refused = suggestionRetryRefusal(suggestionRetry, options.suggestionClaim?.fromReview === true);
       return { status: 'error', code: refused.code, message: refused.message };
     }
+  }
+
+  // Return only our own claim. The proposal keeps its original basis for every reviewer.
+  const taskEdited = row.action === 'task_update' && isError && !caughtError ? taskEditedIn(toolResult.structuredContent) : null;
+  if (taskEdited) {
+    if (lease.lost) return leaseLost(actionId);
+    const [back] = await db.update(agentActions)
+      .set({ approval_status: 'pending', approved_at: row.approved_at, approved_by_user_id: row.approved_by_user_id, result: row.result })
+      .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, row.org_id), eq(agentActions.approval_status, 'approved'), ownsClaim(claimToken!)))
+      .returning({ id: agentActions.id });
+    if (!back) return leaseLost(actionId);
+    return { status: 'error', ...taskEdited };
   }
 
   const partialBulkResult = row.action === MODULE_RECORD_BULK_CREATE_ACTION
@@ -2093,7 +2231,7 @@ async function rejectActionOnce(
     if (!reviewable) return notReviewer();
   }
 
-  if (!await actionSourceIsCurrent(actionId, rejecterUserId)) return sourceUnavailable();
+  if (!await actionSourceIsCurrent(actionId, rejecterUserId, 'review')) return sourceUnavailable();
 
   if (row.action === APP_RUN_APPROVAL_ACTION) {
     return (await appRunApprovalResolver()).reject(actionId, rejecterUserId);
@@ -2120,7 +2258,7 @@ async function rejectActionOnce(
   }
 
   if (row.agent_employee_id) {
-    const emp = await loadEmployeeForAction(row.agent_employee_id);
+    const emp = await loadEmployeeForAction(row.agent_employee_id, row.org_id);
     if (!emp || emp.org_id !== row.org_id) {
       return {
         status: 'error',
@@ -2144,6 +2282,30 @@ async function rejectActionOnce(
     : isModuleTaskLink
       ? sanitizeModuleTaskLinkActionParamsForHistory(row.params)
       : null;
+  const rejectedExternalResult = row.action === EXTERNAL_DECISION_ACTION
+    ? (() => {
+        const existing = recordValue(row.result);
+        const existingHistory = Array.isArray(existing.history) ? existing.history : [];
+        const rejectedAt = new Date().toISOString();
+        return {
+          ...existing,
+          state: 'rejected',
+          verified: false,
+          rejected_by_user_id: rejecterUserId,
+          rejected_at: rejectedAt,
+          rejection_reason: rejectionReason,
+          history: [
+            ...existingHistory,
+            {
+              state: 'rejected',
+              at: rejectedAt,
+              actor: { kind: 'user', id: rejecterUserId },
+              ...(rejectionReason ? { detail: rejectionReason } : {}),
+            },
+          ],
+        };
+      })()
+    : null;
   await reviewerRecheckPoint('before_decision', actionId);
   const updated = await db.transaction(async (tx) => {
     const [claimed] = await tx
@@ -2152,6 +2314,7 @@ async function rejectActionOnce(
         approval_status: 'rejected',
         error: rejectionReason,
         ...(rejectedParams ? { params: rejectedParams } : {}),
+        ...(rejectedExternalResult ? { result: rejectedExternalResult } : {}),
       })
       .where(and(
         eq(agentActions.id, actionId),

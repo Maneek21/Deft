@@ -17,6 +17,13 @@ import { getActiveSessionCacheScope } from '@/lib/session-cache';
 
 export type ApprovalDecision = 'approve' | 'reject';
 
+/** Kept only by the card showing this warning, never by the shared decision cache. */
+export class TaskChangedError extends Error {
+  constructor(message: string, readonly actionId: string, readonly mark: string) {
+    super(message);
+  }
+}
+
 /** The server's answer, with what the card needs to say about it. `unknown`: nobody could read how it ended. */
 export type ApprovalAnswer = Record<string, unknown> & {
   status?: string;
@@ -256,12 +263,13 @@ export async function checkApproval(id: string): Promise<ApprovalAnswer> {
  * said when it refused. `group` is where the card is shown (an Inbox lane, a
  * message id), where what came of it stays.
  */
-export async function decideApproval(group: string, action: AgentAction, decision: ApprovalDecision): Promise<ApprovalAnswer> {
+export async function decideApproval(group: string, action: AgentAction, decision: ApprovalDecision, taskChangeMark?: string): Promise<ApprovalAnswer> {
   const scope = getActiveSessionCacheScope();
   const samePerson = () => { if (scope !== getActiveSessionCacheScope()) throw new Error('Someone else is signed in now.'); };
   let response: Response | null = null;
   // A request that broke off may have arrived all the same.
-  try { response = await api.post(`${path(action.id)}/${decision}`, {}); } catch { /* read again below */ }
+  const payload = decision === 'approve' && taskChangeMark ? { task_change_mark: taskChangeMark } : {};
+  try { response = await api.post(`${path(action.id)}/${decision}`, payload); } catch { /* read again below */ }
   const said: unknown = response ? await response.json().catch(() => null) : null;
   samePerson();
   const body: ApprovalAnswer | null = isRecord(said) ? said : null;
@@ -279,6 +287,9 @@ export async function decideApproval(group: string, action: AgentAction, decisio
   const finish = (answer: ApprovalAnswer): ApprovalAnswer => { keep(scope, group, action, answer); return answer; };
 
   if (response && !response.ok && typeof body?.error === 'string') {
+    if (body.code === 'TASK_CHANGED' && typeof body.task_change_mark === 'string') {
+      throw new TaskChangedError(body.error, action.id, body.task_change_mark);
+    }
     const broke = response.status >= 500;
     const now = broke || NO_LONGER_WAITING.includes(body.code) || response.status === 404 ? await reread() : null;
     if (now === null || now === 'gone' || now.approval_status === 'pending') throw new Error(body.error);

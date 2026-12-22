@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, arrayOverlaps, eq, inArray, isNull } from 'drizzle-orm';
 import { db } from './db.js';
 import { lastUseUpdate } from './headless-auth-last-use.js';
 import { appPublicUrl, mcpResourceUrl, oauthIssuerUrl } from './public-url.js';
@@ -13,6 +13,7 @@ import {
   oauthRefreshTokens,
   orgMembers,
   orgs,
+  users,
 } from '@deft/db/schema';
 
 export const REMOTE_MCP_READ_SCOPES = [
@@ -46,6 +47,7 @@ export const REMOTE_MCP_WRITE_SCOPES = [
   'write:calendar',
   'write:modules',
   'write:workspace',
+  'approve:actions',
 ] as const;
 
 // App actions and App Runs are deliberately additive. These scopes are
@@ -101,6 +103,45 @@ export class OAuthMcpError extends Error {
 
 export function sha256(value: string): string {
   return createHash('sha256').update(value).digest('hex');
+}
+
+function canReview(role: string | undefined) {
+  return role === 'owner' || role === 'admin' || role === 'member';
+}
+
+export function personalScopesForRole(scopes: readonly string[], role: string | undefined) {
+  return scopes.filter(scope => scope !== 'approve:actions' || canReview(role));
+}
+
+// Serialize approval-capable credentials with the guest promotion in
+// recordMembershipChange. A stale consent page must not mint a broader grant.
+export async function withApprovalScopeGuard<T>(
+  input: { orgId: string; userId: string; scopes: string[]; roleAtConsent?: string; grantId?: string },
+  issue: (tx: Pick<typeof db, 'insert' | 'update'>) => Promise<T>,
+): Promise<T> {
+  if (!input.scopes.some(scope => scope === 'approve:actions' || scope === 'write:workspace')) return issue(db);
+  return db.transaction(async tx => {
+    // Acquire the insert's foreign-key lock before the membership, in the
+    // same order as lockMembership takes them for a role change.
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, input.userId)).for('key share');
+    const [membership] = await tx.select({ role: orgMembers.role }).from(orgMembers).where(and(
+      eq(orgMembers.org_id, input.orgId), eq(orgMembers.user_id, input.userId), eq(orgMembers.is_active, true),
+    )).for('share');
+    if (!membership || (!canReview(membership.role) && input.scopes.includes('approve:actions'))
+      || (input.roleAtConsent !== undefined && canReview(input.roleAtConsent) !== canReview(membership.role))) {
+      throw new OAuthMcpError(400, 'invalid_scope', 'Review permissions again for your current workspace role.');
+    }
+    // An exchange or refresh may have read the grant before promotion.
+    // Keep it live under the membership lock until both token rows exist.
+    if (input.grantId) {
+      const [grant] = await tx.select({ id: oauthGrants.id }).from(oauthGrants).where(and(
+        eq(oauthGrants.id, input.grantId), eq(oauthGrants.org_id, input.orgId),
+        eq(oauthGrants.user_id, input.userId), isNull(oauthGrants.revoked_at),
+      )).for('share');
+      if (!grant) throw new OAuthMcpError(400, 'invalid_grant', 'OAuth grant revoked');
+    }
+    return issue(tx);
+  });
 }
 
 export function randomToken(prefix: string): string {
@@ -240,6 +281,46 @@ export async function getOAuthClient(clientId: string) {
   return client ?? null;
 }
 
+const ALLOWED_OAUTH_MCP_PROFILES = new Set(['core', 'work', 'full']);
+
+/**
+ * Canonicalize an RFC 8707 `resource` parameter for Deft's Personal MCP OAuth
+ * server. Clients configured with a focused profile URL (e.g.
+ * `https://host/api/mcp/v1?profile=core`) may echo that URL as `resource`.
+ * Accept exact canonical matches or a single valid `profile=core|work|full`
+ * query parameter on the exact same origin and pathname, returning the
+ * canonical resource URL. Return `null` for any other path, origin, credential,
+ * fragment, or query parameter.
+ */
+export function canonicalizeOAuthMcpResource(
+  rawResource: string | null | undefined,
+  canonicalUrl: string = mcpResourceUrl(),
+): string | null {
+  if (!rawResource) return canonicalUrl;
+  const trimmed = rawResource.trim();
+  if (!trimmed) return canonicalUrl;
+  if (trimmed.includes('#')) return null;
+  if (trimmed === canonicalUrl) return canonicalUrl;
+  try {
+    const candidate = new URL(trimmed);
+    const canonical = new URL(canonicalUrl);
+    if (candidate.username || candidate.password || candidate.hash) return null;
+    if (candidate.origin !== canonical.origin) return null;
+    if (candidate.pathname !== canonical.pathname) return null;
+    const entries = Array.from(candidate.searchParams.entries());
+    if (entries.length === 0) return canonicalUrl;
+    if (entries.length === 1 && entries[0]![0] === 'profile') {
+      const profile = entries[0]![1].trim().toLowerCase();
+      if (ALLOWED_OAUTH_MCP_PROFILES.has(profile)) {
+        return canonicalUrl;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function validateAuthorizeRequest(params: {
   clientId: string;
   redirectUri: string;
@@ -261,8 +342,8 @@ export async function validateAuthorizeRequest(params: {
   }
   // A client stored before the redirect rule may still hold one it breaks.
   assertSafeRedirectUri(params.redirectUri, 'invalid_redirect_uri');
-  const resource = params.resource || mcpResourceUrl();
-  if (resource !== mcpResourceUrl()) {
+  const resource = canonicalizeOAuthMcpResource(params.resource);
+  if (!resource) {
     throw new OAuthMcpError(400, 'invalid_target', 'resource does not match this Deft MCP server');
   }
   return { client, resource };
@@ -271,6 +352,7 @@ export async function validateAuthorizeRequest(params: {
 export async function createAuthorizationCode(params: {
   orgId: string;
   userId: string;
+  roleAtConsent?: string;
   clientId: string;
   redirectUri: string;
   codeChallenge: string;
@@ -280,7 +362,7 @@ export async function createAuthorizationCode(params: {
 }) {
   const code = randomToken('deft_oac');
   const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
-  await db.insert(oauthAuthorizationCodes).values({
+  await withApprovalScopeGuard(params, tx => tx.insert(oauthAuthorizationCodes).values({
     code_hash: sha256(code),
     org_id: params.orgId,
     user_id: params.userId,
@@ -291,7 +373,7 @@ export async function createAuthorizationCode(params: {
     resource: params.resource,
     scopes: params.scopes,
     expires_at: expiresAt,
-  });
+  }));
   await auditOAuth({
     orgId: params.orgId,
     userId: params.userId,
@@ -321,28 +403,33 @@ export async function exchangeAuthorizationCode(params: {
   if (row.redirect_uri !== params.redirectUri) throw new OAuthMcpError(400, 'invalid_grant', 'redirect_uri mismatch');
   // A code issued before the redirect rule may name a URI it breaks.
   assertSafeRedirectUri(row.redirect_uri, 'invalid_grant');
-  if (row.resource !== (params.resource || mcpResourceUrl())) throw new OAuthMcpError(400, 'invalid_target', 'resource mismatch');
+  const requestedResource = canonicalizeOAuthMcpResource(params.resource);
+  const storedResource = canonicalizeOAuthMcpResource(row.resource) ?? row.resource;
+  if (!requestedResource || storedResource !== requestedResource) {
+    throw new OAuthMcpError(400, 'invalid_target', 'resource mismatch');
+  }
   if (row.code_challenge !== pkceS256(params.codeVerifier)) {
     throw new OAuthMcpError(400, 'invalid_grant', 'PKCE verification failed');
   }
 
   // Spend the code in one statement, so two requests that arrive together
   // cannot both pass the check above: only one of them gets the row back.
-  const [spent] = await db.update(oauthAuthorizationCodes)
-    .set({ used_at: new Date() })
-    .where(and(eq(oauthAuthorizationCodes.id, row.id), isNull(oauthAuthorizationCodes.used_at)))
-    .returning({ id: oauthAuthorizationCodes.id });
-  if (!spent) throw new OAuthMcpError(400, 'invalid_grant', 'Authorization code already used');
   const client = await getOAuthClient(row.client_id);
-  const connectorProfile = profileForScopes(row.scopes);
-  const [grant] = await db.insert(oauthGrants).values({
-    org_id: row.org_id,
-    user_id: row.user_id,
-    client_id: row.client_id,
-    app_name: client?.client_name ?? 'Remote AI app',
-    connector_profile: connectorProfile,
-    scopes: row.scopes,
-  }).returning();
+  const [grant] = await withApprovalScopeGuard({ orgId: row.org_id, userId: row.user_id, scopes: row.scopes }, async tx => {
+    const [spent] = await tx.update(oauthAuthorizationCodes)
+      .set({ used_at: new Date() })
+      .where(and(eq(oauthAuthorizationCodes.id, row.id), isNull(oauthAuthorizationCodes.used_at)))
+      .returning({ id: oauthAuthorizationCodes.id });
+    if (!spent) throw new OAuthMcpError(400, 'invalid_grant', 'Authorization code already used');
+    return tx.insert(oauthGrants).values({
+      org_id: row.org_id,
+      user_id: row.user_id,
+      client_id: row.client_id,
+      app_name: client?.client_name ?? 'Remote AI app',
+      connector_profile: profileForScopes(row.scopes),
+      scopes: row.scopes,
+    }).returning();
+  });
   if (!grant) throw new OAuthMcpError(500, 'server_error', 'Failed to create OAuth grant');
   return issueTokensForGrant(grant.id, row.org_id, row.user_id, row.client_id, row.resource, row.scopes);
 }
@@ -360,21 +447,23 @@ export async function issueTokensForGrant(
   const refreshToken = randomToken('deft_ort');
   const accessExpiresAt = new Date(Date.now() + 60 * 60 * 1000);
   const refreshExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-  await db.insert(oauthAccessTokens).values({
-    token_hash: sha256(accessToken),
-    grant_id: grantId,
-    org_id: orgId,
-    user_id: userId,
-    client_id: clientId,
-    resource,
-    scopes,
-    expires_at: accessExpiresAt,
-  });
-  await db.insert(oauthRefreshTokens).values({
-    token_hash: sha256(refreshToken),
-    grant_id: grantId,
-    rotated_from: rotatedFromRefreshTokenId,
-    expires_at: refreshExpiresAt,
+  await withApprovalScopeGuard({ orgId, userId, scopes, grantId }, async tx => {
+    await tx.insert(oauthAccessTokens).values({
+      token_hash: sha256(accessToken),
+      grant_id: grantId,
+      org_id: orgId,
+      user_id: userId,
+      client_id: clientId,
+      resource,
+      scopes,
+      expires_at: accessExpiresAt,
+    });
+    await tx.insert(oauthRefreshTokens).values({
+      token_hash: sha256(refreshToken),
+      grant_id: grantId,
+      rotated_from: rotatedFromRefreshTokenId,
+      expires_at: refreshExpiresAt,
+    });
   });
   await auditOAuth({ orgId, userId, clientId, event: 'token_issued', metadata: { grant_id: grantId, scopes, resource } });
   return {
@@ -401,8 +490,8 @@ export async function refreshOAuthAccessToken(params: {
   const [grant] = await db.select().from(oauthGrants).where(eq(oauthGrants.id, refresh.grant_id)).limit(1);
   if (!grant || grant.revoked_at) throw new OAuthMcpError(400, 'invalid_grant', 'OAuth grant revoked');
   if (grant.client_id !== params.clientId) throw new OAuthMcpError(400, 'invalid_grant', 'client_id mismatch');
-  const resource = params.resource || mcpResourceUrl();
-  if (resource !== mcpResourceUrl()) {
+  const resource = canonicalizeOAuthMcpResource(params.resource);
+  if (!resource) {
     throw new OAuthMcpError(400, 'invalid_target', 'resource does not match this Deft MCP server');
   }
   await db.update(oauthRefreshTokens).set({ revoked_at: new Date() }).where(eq(oauthRefreshTokens.id, refresh.id));
@@ -491,23 +580,45 @@ async function finishOAuthAccessToken(
     user_id: row.user_id,
     role: row.role,
     client_id: row.client_id,
-    scopes: row.scopes,
+    scopes: personalScopesForRole(row.scopes, row.role),
     connector_profile: row.profile as ConnectorProfile,
   };
 }
 
-export async function revokeGrant(grantId: string, orgId: string, userId: string) {
-  const now = new Date();
-  const [grant] = await db
-    .update(oauthGrants)
-    .set({ revoked_at: now })
-    .where(and(eq(oauthGrants.id, grantId), eq(oauthGrants.org_id, orgId), eq(oauthGrants.user_id, userId), isNull(oauthGrants.revoked_at)))
-    .returning();
-  if (!grant) return false;
-  await db.update(oauthAccessTokens).set({ revoked_at: now }).where(eq(oauthAccessTokens.grant_id, grantId));
-  await db.update(oauthRefreshTokens).set({ revoked_at: now }).where(eq(oauthRefreshTokens.grant_id, grantId));
-  await auditOAuth({ orgId, userId, clientId: grant.client_id, event: 'grant_revoked', metadata: { grant_id: grantId } });
+export function personalTokenRevocation(orgId: string, userId: string, tokenId: string, reason?: 'role_changed') {
+  return {
+    org_id: orgId, user_id: userId, client_id: `personal-token:${tokenId}`, event: 'token_revoked',
+    metadata: { principal_kind: 'human', token_id: tokenId, surface: 'mcp-access', ...(reason && { reason }) },
+  };
+}
+
+/** Retire only live grants, along with their bearer and refresh tokens and one audit event per grant. */
+export async function revokeGrantsInTx(
+  tx: Pick<typeof db, 'insert' | 'update'>, orgId: string, userId: string,
+  selection: { grantId: string } | { scopes: string[]; reason: 'role_changed' }, now = new Date(),
+) {
+  const grants = await tx.update(oauthGrants).set({ revoked_at: now, updated_at: now }).where(and(
+    eq(oauthGrants.org_id, orgId), eq(oauthGrants.user_id, userId), isNull(oauthGrants.revoked_at),
+    'grantId' in selection ? eq(oauthGrants.id, selection.grantId) : arrayOverlaps(oauthGrants.scopes, selection.scopes),
+  )).returning({ id: oauthGrants.id, client_id: oauthGrants.client_id });
+  if (!grants.length) return false;
+  const ids = grants.map(grant => grant.id);
+  await tx.update(oauthAccessTokens).set({ revoked_at: now, updated_at: now }).where(and(
+    eq(oauthAccessTokens.org_id, orgId), eq(oauthAccessTokens.user_id, userId),
+    inArray(oauthAccessTokens.grant_id, ids), isNull(oauthAccessTokens.revoked_at),
+  ));
+  await tx.update(oauthRefreshTokens).set({ revoked_at: now, updated_at: now }).where(and(
+    inArray(oauthRefreshTokens.grant_id, ids), isNull(oauthRefreshTokens.revoked_at),
+  ));
+  await tx.insert(oauthAuditEvents).values(grants.map(grant => ({
+    org_id: orgId, user_id: userId, client_id: grant.client_id, event: 'grant_revoked',
+    metadata: { grant_id: grant.id, ...('reason' in selection && { reason: selection.reason }) },
+  })));
   return true;
+}
+
+export async function revokeGrant(grantId: string, orgId: string, userId: string) {
+  return db.transaction(tx => revokeGrantsInTx(tx, orgId, userId, { grantId }));
 }
 
 export function metadataUrls() {
@@ -520,6 +631,7 @@ export function metadataUrls() {
     registrationEndpoint: `${issuer}/oauth/register`,
     revocationEndpoint: `${issuer}/oauth/revoke`,
     protectedResourceMetadata: `${issuer}/.well-known/oauth-protected-resource`,
+    pathProtectedResourceMetadata: `${issuer}/.well-known/oauth-protected-resource/api/mcp/v1`,
     authorizationServerMetadata: `${issuer}/.well-known/oauth-authorization-server`,
   };
 }

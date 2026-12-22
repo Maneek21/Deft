@@ -1,7 +1,8 @@
-/** Why a connected agent is not working on its own right now, in the words shown beside its name. */
-export type AgentStateLabel = 'Paused' | 'Stopped' | 'Over budget';
+import { programDisplay, type AgentEmployeeHealth } from './agent-employee-status';
 
-export type AgentStateFacts = {
+export type AgentStateLabel = NonNullable<ReturnType<typeof programDisplay>>[0];
+
+export type AgentStateFacts = Pick<AgentEmployeeHealth, 'program_status' | 'program_access'> & {
   /** False while someone has paused the agent. */
   is_active?: boolean | null;
   /** True once Deft has stopped the agent after repeated errors. */
@@ -16,6 +17,10 @@ export type AgentStateFacts = {
  * budget is the server's own rule (today's cost has reached the daily budget).
  */
 export function agentStateLabel(agent: AgentStateFacts): AgentStateLabel | null {
+  if (agent.program_status) {
+    const label = programDisplay(agent)?.[0];
+    return label && label !== 'Online' ? label : null;
+  }
   if (agent.unhealthy) return 'Stopped';
   if (agent.is_active === false) return 'Paused';
   if (typeof agent.daily_budget_cents === 'number' && typeof agent.daily_cost_cents === 'number'

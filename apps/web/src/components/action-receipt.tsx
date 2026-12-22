@@ -3,13 +3,14 @@
 // The receipt of what an agent did (170): one line that stays where the action
 // was asked for, in chat, a thread, the bell, Notifications and Home. It says
 // who did what and where, who approved it and when, and who undid it. Undo is
-// there only while the server would take it.
+// there only while the server would take it. A proposal that was dismissed
+// leaves a line of the same kind: what was wanted, and who dismissed it.
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import Link from 'next/link';
-import { CheckCircle2, ExternalLink, Undo2 } from 'lucide-react';
+import { CheckCircle2, ExternalLink, Undo2, XCircle } from 'lucide-react';
 import type { AgentAction } from '@/components/agent-action-card';
-import { agentActionDone } from '@/lib/agent-action-presentation';
+import { agentActionDismissed, agentActionDone } from '@/lib/agent-action-presentation';
 import { cannotUndo, undoAgentAction, undoneHere, watchUndone } from '@/lib/agent-action-undo';
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
@@ -127,7 +128,8 @@ export function ActionReceipt({ action, label, said, note, children, className }
   const undoneAt = receipt?.undone_at ?? undoneNow?.at;
   const undoneBy = receipt?.undone_at ? receipt.undone_by_name : undoneNow?.mine ? user?.name?.trim() || null : undoneNow?.by;
   const undoLabel = Object.hasOwn(UNDO_LABELS, action.action) ? UNDO_LABELS[action.action] : null;
-  const link = undoneAt && (action.action === 'create_task' || action.action === 'post_message') ? null : linkOf(action);
+  const dismissedAt = receipt?.dismissed_at;
+  const link = dismissedAt || undoneAt && (action.action === 'create_task' || action.action === 'post_message') ? null : linkOf(action);
 
   const canUndo = Boolean(receipt?.can_undo && undoLabel && !undoneAt && inTime && !refusedForGood);
   // Undo goes with the press, or with its time: the line keeps the place.
@@ -148,14 +150,15 @@ export function ActionReceipt({ action, label, said, note, children, className }
   };
 
   return (
-    <ActionLine tone={undoneAt ? 'quiet' : 'finished'} className={className} focusFor={action.id} lineRef={lineRef}
-      icon={undoneAt ? <Undo2 size={16} strokeWidth={1.8} /> : <CheckCircle2 size={16} strokeWidth={1.8} />}>
+    <ActionLine tone={undoneAt || dismissedAt ? 'quiet' : 'finished'} className={className} focusFor={action.id} lineRef={lineRef}
+      icon={dismissedAt ? <XCircle size={16} strokeWidth={1.8} /> : undoneAt ? <Undo2 size={16} strokeWidth={1.8} /> : <CheckCircle2 size={16} strokeWidth={1.8} />}>
       <div className="min-w-40 flex-1 break-words [overflow-wrap:anywhere]" data-action-receipt="">
         <p>
-          <span className="font-medium">{receipt || !(said ?? label) ? `${said ?? agentActionDone(action, chat)}.` : said ?? label}</span>
+          <span className="font-medium">{receipt || !(said ?? label) ? `${said ?? (dismissedAt ? agentActionDismissed : agentActionDone)(action, chat)}.` : said ?? label}</span>
           {receipt?.ran_without_approval ? <> Ran without approval, as this workspace allows{receipt.executed_at && <>, <ApprovalTime at={receipt.executed_at} /></>}.</>
             : receipt?.executed_at && <> {receipt.approved_by_name ? `${receipt.approved_by_name} approved` : 'Approved'}, <ApprovalTime at={receipt.executed_at} />.</>}
           {receipt?.handed_to_name && ` Handed to ${receipt.handed_to_name}.`}
+          {dismissedAt && <> Dismissed{receipt?.dismissed_by_name ? ` by ${receipt.dismissed_by_name}` : ''}, <ApprovalTime at={dismissedAt} />.</>}
           {undoneAt && <> Undone{undoneBy ? ` by ${undoneBy}` : ''}, <ApprovalTime at={undoneAt} />.</>}
           {note && ` ${note}`}
         </p>

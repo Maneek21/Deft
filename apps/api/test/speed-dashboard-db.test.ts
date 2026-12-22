@@ -212,6 +212,9 @@ before(async () => {
     routes: [{ path: '/api/dashboard', app: dashboardRoutes }, { path: '/api/before', app: dashboardBeforeRoutes }],
   });
   await seed();
+  // The lists give no rule for tasks of one priority and date, so those come as the plan reads them. Were the first
+  // statistics gathered between two answers, the plan could change there, and with it the order.
+  await fx.client.query('ANALYZE tasks, projects, task_assignees');
 });
 
 after(async () => {

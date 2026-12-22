@@ -309,8 +309,28 @@ test('add_label creates the label + attaches via task_labels', async () => {
 // ────────────────────────────────────────────────────────────────────────
 // Task 3.5 — close_task + reopen_task
 
-test('close_task moves task to done', async () => {
+test('reopen_task refuses an open task even when a normal transition to todo is allowed', async () => {
   const { executeActionDirect } = await import('../src/lib/agent-actions.js');
+  await withClient(async c => {
+    await c.query("UPDATE tasks SET status='backlog' WHERE id=$1", [TASK_B_ID]);
+    const result = await executeActionDirect('reopen_task', { task_identifier: TASK_B_ID },
+      ORG_ID, CALLER_USER_ID, null, 'auto', { agentEmployeeId: EMP_ID });
+    assert.equal(result.success, false);
+    assert.match(result.error ?? '', /Invalid status transition/);
+    assert.equal((await c.query('SELECT status FROM tasks WHERE id=$1', [TASK_B_ID])).rows[0].status, 'backlog');
+  });
+});
+
+test('only close_task can move a task directly from todo to done', async () => {
+  const { executeActionDirect } = await import('../src/lib/agent-actions.js');
+  await withClient(async (c) => {
+    await c.query("UPDATE tasks SET status='todo' WHERE id=$1", [TASK_B_ID]);
+    const update = await executeActionDirect('update_task_status', { task_identifier: TASK_B_ID, new_status: 'done' },
+      ORG_ID, CALLER_USER_ID, null, 'auto', { agentEmployeeId: EMP_ID });
+    assert.equal(update.success, false);
+    assert.match(update.error ?? '', /Invalid status transition from todo to done/);
+    assert.equal((await c.query('SELECT status FROM tasks WHERE id=$1', [TASK_B_ID])).rows[0].status, 'todo');
+  });
   const r = await executeActionDirect(
     'close_task',
     { task_identifier: TASK_B_ID },

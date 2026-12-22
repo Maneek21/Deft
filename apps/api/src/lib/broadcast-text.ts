@@ -7,6 +7,7 @@
 // Markdown is read with CommonMark's own block and inline rules, by hand, in
 // time proportional to the message. Corners of markdown may remain: the
 // reader here is linear by design, not a full parser.
+import { markdownTypeArguments } from '@deft/shared/rich-text';
 import { characterEntities } from 'character-entities';
 import { characterEntitiesLegacy } from 'character-entities-legacy';
 import { characterReferenceInvalid } from 'character-reference-invalid';
@@ -1416,11 +1417,35 @@ function inlineLinkEnd(s: string, at: number): number {
 // ---------------------------------------------------------------------------
 // Markdown: inline
 
-// Characters that may mean something in text: 1 always, 2 "]" (only while a bracket is open), 3 "!" (only before "[").
+// Characters that may mean something in text: 1 always, 2 "]" while a bracket is open,
+// 3 "!" before "[", 4 a possible bare web address outside brackets.
 const SPECIAL = new Uint8Array(128);
 for (const char of '\\`&<*_~[') SPECIAL[char.charCodeAt(0)] = 1;
 SPECIAL[93] = 2;
 SPECIAL[33] = 3;
+for (const char of 'hHwW') SPECIAL[char.charCodeAt(0)] = 4;
+
+// GFM keeps references and formatting marks inside bare web addresses literal.
+// A URL can start after a non-letter, but www. has fewer allowed predecessors.
+const BARE_ADDRESS_START = /(?<![a-z])https?:\/\/[^\p{P}\p{S}\p{Cc}\s]|(?<![^\s(*_[\]~])www\./iuy;
+const BARE_HOST = /[\p{L}\p{M}\p{N}._-]+/uy;
+const ANGLE_HTTP = /<https?:\/\/[^\s<>]*>/iy;
+
+// GFM can already have consumed "http" as the end of an email like a@work.http.
+// Look back only at a complete protocol prefix, so successive scans stop at its slashes.
+function protocolInEmail(s: string, at: number): boolean {
+  let dotted = false;
+  while (at > 0 && /[\w.-]/.test(s[at - 1]!)) {
+    if (s[--at] === '.') {
+      if (!/[a-z0-9]/i.test(s[at + 1]!)) return false;
+      dotted = true;
+    }
+  }
+  if (!dotted || s[at - 1] !== '@') return false;
+  const end = --at;
+  while (at > 0 && /[\w.+-]/.test(s[at - 1]!)) at--;
+  return at < end && s[at - 1] !== '/';
+}
 
 /** The first character at or after `at` that may mean something, or the text's length. */
 function nextSpecial(s: string, at: number, bracketOpen: boolean): number {
@@ -1429,6 +1454,10 @@ function nextSpecial(s: string, at: number, bracketOpen: boolean): number {
     if (c >= 128) continue;
     const kind = SPECIAL[c];
     if (kind === 1 || (kind === 2 && bracketOpen) || (kind === 3 && s.charCodeAt(i + 1) === 91)) return i;
+    if (kind === 4 && !bracketOpen) {
+      BARE_ADDRESS_START.lastIndex = i;
+      if (BARE_ADDRESS_START.test(s) && (c === 87 || c === 119 || !protocolInEmail(s, i))) return i;
+    }
   }
   return s.length;
 }
@@ -1491,9 +1520,13 @@ class Inline {
   private bracketCount = 0;
   private nextBracket = 0;
   private linkBarrier = 0;
+  // Literal type arguments inside brackets may turn out to be in an inline link.
+  private readonly labelTypes: Array<{ start: number; end: number }> = [];
   private ticks: BacktickRuns | null = null;
   private legacy: LegacyTokens | null = null;
   private tags: TagMemory | null = null;
+  private typeArguments: Set<number> | null = null;
+  private invalidHostThrough = -1;
   private codeStack: string[] = [];
   private openCount = new Map<string, number>();
   private chipDepth = 0;
@@ -1529,7 +1562,9 @@ class Inline {
     this.lastRun = 0;
     this.addRun(0, 0, 0, 0); // the head
     this.bracketCount = this.nextBracket = this.linkBarrier = 0;
-    this.ticks = this.legacy = this.tags = null;
+    this.labelTypes.length = 0;
+    this.ticks = this.legacy = this.tags = this.typeArguments = null;
+    this.invalidHostThrough = -1;
     this.codeStack = [];
     this.openCount.clear();
     this.chipDepth = 0;
@@ -1598,6 +1633,7 @@ class Inline {
         this.writeCode(92);
         return i + 1;
       }
+      case 72: case 104: case 87: case 119: return this.bareAddress(i);
       case 96: return this.backticks(i);
       case 38: {
         const end = markdownReference(s, i);
@@ -1611,6 +1647,48 @@ class Inline {
       case 33: this.pushBracket(i, 1); return i + 2;
       default: return this.closeBracket(i);
     }
+  }
+
+  private bareAddress(i: number): number {
+    const s = this.s;
+    // GFM allows underscores in subdomains and paths, but not in either
+    // of the final two host labels. The www prefix counts as a label.
+    if (i > this.invalidHostThrough) {
+      const hostStart = s[i] === 'w' || s[i] === 'W' ? i : s.indexOf('/', i) + 2;
+      BARE_HOST.lastIndex = hostStart;
+      const host = BARE_HOST.exec(s)?.[0] ?? '';
+      const underscore = host.lastIndexOf('_');
+      const dot = host.lastIndexOf('.');
+      if (underscore !== -1 && (dot < 0 || underscore > host.lastIndexOf('.', dot - 1))) {
+        // Repeated www prefixes before this underscore share the same invalid suffix.
+        this.invalidHostThrough = hostStart + underscore;
+      }
+    }
+    if (i <= this.invalidHostThrough) {
+      this.copy(i, i + 1);
+      return i + 1;
+    }
+    let end = i;
+    let depth = 0;
+    // Only internal punctuation and references belong to the link. A Markdown
+    // link boundary or a following tag always ends it.
+    for (let at = i; at < s.length; at++) {
+      const ch = s[at]!;
+      if (/[\s<]/.test(ch) || (ch === ']' && (s[at + 1] === '(' || s[at + 1] === '['))) break;
+      if (ch === '&') {
+        let after = at + 1;
+        while (isAsciiAlpha(s.charCodeAt(after))) after++;
+        if (after > at + 1 && s[after] === ';') { at = after; continue; }
+      }
+      if (ch === '(') depth++;
+      if (ch === ')' && depth) depth--;
+      else if (/[!"')*,.:;?\]_~]/.test(ch)) continue;
+      end = at + 1;
+    }
+    this.split();
+    this.copy(i, end);
+    this.split();
+    return end;
   }
 
   private backticks(i: number): number {
@@ -1636,6 +1714,13 @@ class Inline {
 
   private angle(i: number): number {
     const s = this.s;
+    ANGLE_HTTP.lastIndex = i;
+    if (ANGLE_HTTP.test(s)) {
+      this.split();
+      this.copy(i + 1, ANGLE_HTTP.lastIndex - 1);
+      this.split();
+      return ANGLE_HTTP.lastIndex;
+    }
     const token = (this.legacy ??= new LegacyTokens(s)).at(i);
     if (token) {
       this.split();
@@ -1653,6 +1738,14 @@ class Inline {
       return end < 0 ? s.length : end;
     }
     if (tag.name === 'br' && /^<br(?: ?\/)?>$/i.test(s.slice(i, tag.end))) { this.writeCode(10); return tag.end; }
+    // NativeMentionMarkdown shows a type next to its name as literal text.
+    // Its angle brackets can separate a broadcast from a neighboring word.
+    if ((this.typeArguments ??= markdownTypeArguments(s)).has(i)) {
+      const start = this.length;
+      this.copy(i, tag.end);
+      if (this.bracketCount) this.labelTypes.push({ start, end: this.length });
+      return tag.end;
+    }
     if (tag.name === 'pre' || tag.name === 'code') return this.codeTag(tag);
     if (tag.name === 'span' && !tag.closing) {
       const chip = chipId(tag.attributes);
@@ -1714,6 +1807,7 @@ class Inline {
       if (!this.chipDepth) this.split();
       return tag.end;
     }
+    if (tag.name === 'br' && /^<br(?: ?\/)?>$/i.test(s.slice(i, tag.end))) this.code('\n');
     if (tag.name === 'pre' || tag.name === 'code') {
       const end = this.codeTag(tag);
       if (!this.codeStack.length) this.split();
@@ -1807,6 +1901,7 @@ class Inline {
       return i + 1;
     }
     let end = s.charCodeAt(i + 1) === 40 ? inlineLinkEnd(s, i + 1) : -1;
+    const inlineLink = end >= 0;
     if (end < 0 && this.definitions.size) {
       const text = brackets[at + 3]!;
       const full = s.charCodeAt(i + 1) === 91 ? labelEndAt(s, i + 1) : -1;
@@ -1828,6 +1923,14 @@ class Inline {
     }
     const slot = brackets[at]!;
     const bottom = brackets[at + 1]!;
+    // The web skips formatting inside inline links, but walks reference links
+    // and ordinary bracketed text. Only now do we know which this is.
+    if (inlineLink || image) {
+      while (this.labelTypes.length && this.labelTypes.at(-1)!.start > slot) {
+        const { start, end } = this.labelTypes.pop()!;
+        if (!image) this.gone.fill(1, start, end);
+      }
+    }
     if (image) {
       // An image shows no text at all.
       this.gone.fill(0, slot, this.length);

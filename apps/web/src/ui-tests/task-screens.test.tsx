@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import { DndContext } from '@dnd-kit/core';
-import { renderToStaticMarkup as render } from 'react-dom/server';
+import type { ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { AuthContext, useAuth } from '../../test/mounted/deft-auth';
 import { BoardColumn } from '@/components/board-column';
 import { TaskCardUnified, type UnifiedTask } from '@/components/task-card-unified';
 import { TaskFieldMenu } from '@/components/task-field-menu';
@@ -12,6 +14,11 @@ import TaskTimeline from '../app/(app)/tasks/timeline';
 // The Tasks screens (170): what a card, a column and the page hold. Widths, drops and dialogs are measured in a browser
 // by task-screens-mounted.test.ts.
 const src = (file: string) => fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+
+function SignedIn({ children }: { children: ReactNode }) {
+  return <AuthContext.Provider value={useAuth()}>{children}</AuthContext.Provider>;
+}
+const render = (children: ReactNode) => renderToStaticMarkup(<SignedIn>{children}</SignedIn>);
 
 const TASK: UnifiedTask = {
   id: 't1', number: 4, title: 'Saddle stitch and trim', status: 'todo', priority: 'p1', project_prefix: 'FEST',
@@ -127,4 +134,8 @@ test('the Tasks screens keep the new look: no small text, capitals, fixed colour
     assert.ok(/(?:label|tag)-picker/.test(file) || !/#[0-9a-f]{6}\b/i.test(code), `${file}: a fixed colour`);
     assert.ok(!/(?:window\.|[^\w.])(?:confirm|alert)\(/.test(code), `${file}: a browser box`);
   }
+});
+
+test('the task page says nothing about internal runtime transport', () => {
+  assert.doesNotMatch(src('components/task-detail.tsx'), /Runtime transport/i);
 });

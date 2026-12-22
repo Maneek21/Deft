@@ -2,8 +2,9 @@
  * Project archive, delete and restore (finding 003) are for the workspace's
  * owners and admins and the project's current lead, never a guest (owner
  * decision, 5 Dec 2026), over REST (PATCH is_archived, DELETE, POST
- * /restore) and MCP (project_archive). Ordinary edits stay as they are: a
- * member or a guest who can see the project may still rename it.
+ * /restore) and MCP (project_archive). Its details (name, description, icon,
+ * colour) are for every member who can see the project, never for a guest,
+ * even one who leads it (owner decision, 21 Dec 2026).
  *
  * Run:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/project-lifecycle-roles-db.test.ts
@@ -170,16 +171,36 @@ test('the project lead, an admin and the owner can archive, unarchive, delete an
   }
 });
 
-test('ordinary edits stay open: a member and a guest can still rename a project they can see', async () => {
+test('a member can still edit a project they can see', async () => {
   await reset(PROJECT);
   const member = await rest(MEMBER, 'PATCH', `/${PROJECT}`, { name: `Renamed by member ${stamp}`, description: 'edited' });
   assert.equal(member.status, 200, member.text);
-  const guest = await rest(GUEST, 'PATCH', `/${PROJECT}`, { name: `Renamed by guest ${stamp}` });
-  assert.equal(guest.status, 200, guest.text);
   // Sending the archive flag it already has is not an archive.
   const unchanged = await rest(MEMBER, 'PATCH', `/${PROJECT}`, { name: `Renamed again ${stamp}`, is_archived: false });
   assert.equal(unchanged.status, 200, unchanged.text);
   const row = (await q(`SELECT name, is_archived FROM projects WHERE id = $1`, [PROJECT])).rows[0];
   assert.equal(row.name, `Renamed again ${stamp}`);
   assert.equal(row.is_archived, false);
+});
+
+test('a guest cannot change a project\'s details, even one they lead (REST and MCP)', async () => {
+  const { humanProjectUpdate } = await import('../src/lib/mcp-tools/human.js');
+  const details = async (id: string) => (await q(`SELECT name, description, icon, color, lead_id FROM projects WHERE id = $1`, [id])).rows[0];
+  for (const project of [PROJECT, GUEST_LED]) {
+    await reset(project);
+    const before = await details(project);
+    for (const change of [{ name: 'By a guest' }, { description: 'By a guest' }, { icon: 'star' }, { color: '#123456' }]) {
+      const patch = await rest(GUEST, 'PATCH', `/${project}`, change);
+      assert.equal(patch.status, 403, patch.text);
+      assert.deepEqual(JSON.parse(patch.text), { error: "Guests can't change a project's details; ask a member of the workspace", code: 'FORBIDDEN' });
+      const mcp = await humanProjectUpdate({ project_id: project, ...change }, { org_id: ORG, user_id: GUEST, role: 'guest', scopes: ['write:workspace'], token_id: p('token-edit') } as any);
+      assert.equal(mcp.isError, true);
+      assert.match((mcp.content[0] as { text: string }).text, /Guests can't change a project's details/);
+    }
+    assert.deepEqual(await details(project), before);
+  }
+  // Nothing to change is still answered, as before.
+  const read = await rest(GUEST, 'PATCH', `/${PROJECT}`, {});
+  assert.equal(read.status, 200, read.text);
+  assert.equal(JSON.parse(read.text).task_counter, null);
 });

@@ -12,7 +12,7 @@ const { chromium } = require('playwright');
 const postcss = require('postcss');
 const tailwind = require('@tailwindcss/postcss');
 
-// The "What this employee can do" page (Settings, AI employees, an employee, Access), mounted in Chromium with the
+// The "Agent access" page (Settings, AI employees, an employee, Access), mounted in Chromium with the
 // real page, the real form and the real stylesheets: Tailwind's utilities, globals.css and the Settings area's own
 // stylesheet. Only the page's data sources are stand-ins (test/mounted/agent-access-stubs.ts).
 //
@@ -24,11 +24,15 @@ const tailwind = require('@tailwindcss/postcss');
 //   text, 32px tall with 44px for a finger on a phone), not plain text;
 // - the channel list's border is the Settings border colour, not the text colour;
 // - the page has the other Settings pages' side padding (16px at phone width, 24px from 768px), and the
-//   "What this employee can do" heading stays inside it, wrapping instead of running to the screen edge;
+//   "Agent access" heading stays inside it, wrapping instead of running to the screen edge;
+// - "Who can use this agent" shows its teams and people and lines up with the form below it, titled "What this agent can do";
+// - the page names the agent's owner, and says all of this in plain words;
+// - a long name of a person is shown in full, and the email beside it gives way;
 // - nothing overflows sideways.
 
 /** Files whose class names Tailwind must see, relative to src/app/globals.css. */
 const SOURCES = [
+  '../components/agent-access-preset-section.tsx',
   '../components/agent-employee-access-form.tsx',
   './(app)/settings/agent-employees/[id]/access/page.tsx',
   '../../test/mounted/agent-access-harness.tsx',
@@ -72,11 +76,12 @@ function measure() {
   const saveStyle = save ? getComputedStyle(save) : null;
   const saveRect = save?.getBoundingClientRect();
   const heading = document.querySelector('h1');
-  const headingText = heading ? [...heading.childNodes].find((node) => node.textContent.includes('What this employee can do')) : null;
+  const headingText = heading ? [...heading.childNodes].find((node) => node.textContent.includes('Agent access')) : null;
   const range = document.createRange();
   if (headingText) range.selectNodeContents(headingText);
   const textRects = headingText ? [...range.getClientRects()] : [];
-  const card = document.querySelector('section[aria-label="What this employee can do"]')?.getBoundingClientRect();
+  const card = document.querySelector('section[aria-label="What this agent can do"]')?.getBoundingClientRect();
+  const sharing = document.querySelector('section[aria-label="Who can use this agent"]')?.getBoundingClientRect();
   const list = [...document.querySelectorAll('div')].find((node) => node.firstElementChild?.textContent.trim() === 'Channels it may post in');
   const listStyle = list ? getComputedStyle(list) : null;
   return {
@@ -92,18 +97,19 @@ function measure() {
       font: getComputedStyle(heading).fontSize,
     } : null,
     card: card ? { left: card.left, right: card.right } : null,
+    sharing: sharing ? { left: sharing.left, right: sharing.right } : null,
     list: list ? { borderColor: listStyle.borderTopColor, borderWidth: listStyle.borderTopWidth } : null,
     pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
     width: window.innerWidth,
   };
 }
 
-test('"What this employee can do" page: Save is the Settings primary button, the heading keeps its padding, no sideways scroll', async (t) => {
+test('"Agent access" page: Save is the Settings primary button, the heading keeps its padding, no sideways scroll', async (t) => {
   const { js, css } = await assets();
   const browser = await chromium.launch({ headless: true,
     ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
   try {
-    for (const [width, height] of [[1280, 900], [390, 844], [360, 740]]) {
+    for (const [width, height] of [[1440, 900], [1280, 900], [820, 1180], [390, 844], [360, 740]]) {
       for (const theme of ['light', 'dark']) {
         await t.test(`${width}x${height}, ${theme}`, async () => {
           const page = await browser.newPage({ viewport: { width, height } });
@@ -119,6 +125,9 @@ test('"What this employee can do" page: Save is the Settings primary button, the
             const save = page.getByRole('button', { name: 'Save', exact: true });
             await save.waitFor();
             await page.getByText('Channels it may post in').waitFor();
+            const sharing = page.getByRole('region', { name: 'Who can use this agent' });
+            await sharing.getByRole('checkbox', { name: /Product and design/ }).waitFor();
+            await sharing.getByRole('checkbox', { name: /Alexandria Montgomery-Fitzgerald/ }).waitFor();
             await page.evaluate(async () => { await document.fonts.load('600 24px "Instrument Sans"'); await document.fonts.ready; });
             // For a person to look at: set DEFT_ACCESS_SHOTS to a folder and each case leaves a screenshot there.
             if (process.env.DEFT_ACCESS_SHOTS) await page.screenshot({ path: path.join(process.env.DEFT_ACCESS_SHOTS, `${width}-${theme}.png`), fullPage: true });
@@ -157,9 +166,40 @@ test('"What this employee can do" page: Save is the Settings primary button, the
               assert.equal(m.card.left, padding, `${where}: the form starts ${m.card.left}px from the left edge, the Settings pages use ${padding}px`);
               assert.equal(m.width - m.card.right, padding, `${where}: the form ends ${m.width - m.card.right}px from the right edge, the Settings pages use ${padding}px`);
             }
+            assert.ok(m.sharing, `${where}: "Who can use this agent" is on the page`);
+            assert.deepEqual(m.sharing, m.card, `${where}: the two sections line up`);
             // The heading's text stays inside the page column (it wraps rather than run into the padding).
             assert.ok(m.heading.lines >= 1, `${where}: the heading's text was found and measured`);
             assert.ok(m.heading.right <= m.card.right, `${where}: the heading's text ends at ${m.heading.right}px, past the page column's edge at ${m.card.right}px`);
+
+            // Whose agent it is, and a title a person can see on each card.
+            await page.getByText('Owner: Sam Okafor', { exact: true }).waitFor();
+            for (const title of ['Who can use this agent', 'What this agent can do']) {
+              const box = await page.getByRole('heading', { name: title, exact: true }).boundingBox();
+              assert.ok(box && box.height > 10 && box.width > 100, `${where}: the title "${title}" can be seen`);
+            }
+
+            // A long name is shown in full; the email beside it takes what is left.
+            const person = await sharing.getByRole('checkbox', { name: /Alexandria Montgomery-Fitzgerald/ }).evaluate((box) => {
+              const row = box.closest('label');
+              const [name, email] = ['Alexandria', '@example.com'].map((text) =>
+                [...row.querySelectorAll('span')].find((node) => !node.firstElementChild && node.textContent.includes(text)));
+              return {
+                nameCut: name.scrollWidth - name.clientWidth, emailRight: email.getBoundingClientRect().right,
+                rowRight: row.getBoundingClientRect().right,
+              };
+            });
+            assert.ok(person.nameCut <= 0, `${where}: a long name loses ${person.nameCut}px`);
+            assert.ok(person.emailRight <= person.rowRight + 0.5, `${where}: the email stays inside its row`);
+
+            // What will change, before it is saved; and plain words everywhere, with no warning on an ordinary agent.
+            await sharing.getByRole('radio', { name: /Workspace/ }).check();
+            await sharing.getByRole('button', { name: 'Preview changes' }).click();
+            await sharing.getByText('What will change', { exact: true }).waitFor();
+            if (process.env.DEFT_ACCESS_SHOTS) await page.screenshot({ path: path.join(process.env.DEFT_ACCESS_SHOTS, `${width}-${theme}-preview.png`), fullPage: true });
+            const words = await page.locator('#root').innerText();
+            assert.doesNotMatch(words, /invok|scope|preset|dry-run|legacy|project_ids/i, `${where}: plain words`);
+            assert.equal(await page.locator('[data-sharing-not-chosen]').count(), 0, `${where}: no warning on an ordinary agent`);
 
             assert.ok(m.pageOverflow <= 0, `${where}: the page scrolls ${m.pageOverflow}px sideways`);
             assert.deepEqual(errors, [], `${where}: no page errors`);

@@ -4,10 +4,21 @@
 /** A permission that lets the app act: anything but reading and staying connected, a name the page does not know included. */
 export const isActionScope = (scope: string) => !scope.startsWith('read:') && scope !== 'offline_access';
 
-const guestRestrictions = new Set(['read:modules', 'write:modules', 'read:apps', 'read:app-private-resources']);
+const guestAppRestrictions = new Set(['read:modules', 'write:modules', 'read:apps', 'read:app-private-resources']);
+const guestRestrictions = new Set([...guestAppRestrictions, 'approve:actions']);
+
+export const APPROVAL_ACCESS_LABEL = 'Approve or reject pending agent actions in Deft. Approving an action also requires permission to make that change.';
+
+/** A permission can be included without adding it to the submitted scopes. Guests never review approvals. */
+export function includedScopeHelp(scope: string, selected: readonly string[], guest = false): string | undefined {
+  if (!guest && scope === 'approve:actions' && selected.includes('write:workspace')) {
+    return 'Included with workspace write. Turn off workspace write to choose approvals separately.';
+  }
+}
 
 export function guestAppLabel(scope: string): string | undefined {
   if (guestRestrictions.has(scope)) return 'Unavailable to guests.';
+  if (scope === 'write:workspace') return 'Create, edit and trash Drive documents and manage your inbox. Edits may become suggestions.';
   if (scope === 'invoke:apps') return 'With batch status access, cancel unsent work in your own action batches.';
   if (scope === 'read:app-runs') return 'Read the status of your own action batches.';
 }
@@ -45,9 +56,10 @@ export function appAccess(selected: readonly string[], guest = false, available?
   if (invoke && runs) writes.push('Cancel unsent work in your own action batches. Work already sent cannot be recalled.');
   const inactiveInvoke = invoke && writes.length === 0;
   const warnings = [];
-  if (guest && selected.some(scope => guestRestrictions.has(scope))) {
+  if (guest && selected.some(scope => guestAppRestrictions.has(scope))) {
     warnings.push('Guests cannot use App records, discover actions, submit batch proposals or read private App context.');
   }
+  if (guest && selected.includes('approve:actions')) warnings.push('Guests cannot review approvals.');
   if (inactiveInvoke) {
     const reason = guest ? 'These permissions do not let guests run App actions.' : 'invoke:apps alone enables no actions.';
     warnings.push(reason + ' ' + invokeHelp(guest, available));
@@ -75,7 +87,7 @@ export function scopeGroups(available: readonly string[]): { read: string[]; act
 export function accessSummary(selected: readonly string[], actor: string): string {
   const reads = selected.some((scope) => scope.startsWith('read:'));
   if (reads && selected.some(isActionScope) && selected.some(scope =>
-    scope === 'invoke:apps' || scope === 'read:app-runs' || guestRestrictions.has(scope))) {
+    scope === 'invoke:apps' || scope === 'read:app-runs' || guestAppRestrictions.has(scope))) {
     return `This connector acts as ${actor}. It can read the selected data and make the changes listed below, subject to your role and App policies.`;
   }
   if (selected.some(isActionScope)) {
@@ -110,7 +122,7 @@ const accessAreas = {
   Wiki: ['read:wiki', 'write:wiki'],
   Calendar: ['read:calendar', 'write:calendar'],
   Apps: ['read:modules', 'write:modules', 'read:apps', 'invoke:apps', 'read:app-runs', 'read:app-private-resources'],
-  Workspace: ['read:workspace', 'write:workspace'],
+  Workspace: ['read:workspace', 'write:workspace', 'approve:actions'],
 };
 
 export function limitAccess(selected: readonly string[], area: keyof typeof accessAreas): string[] {

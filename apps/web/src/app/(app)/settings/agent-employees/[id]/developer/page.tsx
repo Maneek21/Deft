@@ -10,9 +10,16 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
-import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { AgentOwnerLeft } from '@/components/agent-owner-left';
+import { canManageAgent, othersPersonalAgentNote, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { bringIntoView } from '@/lib/settings-request';
 import { DOCUMENT_ACCESS_LABELS, documentAccessFromScopes, toggleDocumentAccess, type DocumentAccess } from '@/lib/agent-document-access';
 import { agentKeyUsed, newKeyConfirmation, newKeyLabel, type AgentKey } from '@/lib/agent-key-wording';
+import { ownAgentKind } from '@/lib/agent-bridge-setup';
+import { runtimeLabel } from '@/lib/agent-runtime-catalog';
+import { AgentBridgeSetup } from '@/components/agent-bridge-setup';
+import { AgentAccessEnded, AgentConnectionNote } from '@/components/agent-connection-note';
+import { AgentRemoved } from '@/components/agent-removed';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { Check, Copy, Loader2, Play, RefreshCw, RotateCcw, Terminal, X } from 'lucide-react';
 
@@ -23,7 +30,10 @@ type DeveloperPayload = {
   employee: {
     id: string;
     slug: string;
+    user_id?: string;
     name?: string;
+    owner_left?: boolean;
+    is_active: boolean;
     runtime_kind?: string | null;
     job_title?: string | null;
     wake_mode?: string | null;
@@ -142,6 +152,7 @@ type DeveloperPayload = {
   channel_endpoint_url: string;
   channel_token_masked: string | null;
   channel_token: string | null;
+  viewer_can_use?: boolean;
   channel: {
     protocol_version: string;
     connection: {
@@ -172,14 +183,14 @@ type DeveloperPayload = {
       last_used_at?: string | null;
       created_at: string;
     } | null;
-    queue: {
+    queue?: {
       pending: number;
       delivered: number;
       completed: number;
       failed: number;
       cancelled: number;
     };
-    metrics: {
+    metrics?: {
       sample_count: number;
       delivery: { p50_ms: number | null; p95_ms: number | null };
       acknowledgement: { p50_ms: number | null; p95_ms: number | null };
@@ -187,7 +198,7 @@ type DeveloperPayload = {
       oldest_open_age_ms: number | null;
     };
     recovery: {
-      state: 'ready' | 'setup_required' | 'offline' | 'incompatible' | 'degraded' | 'delivery_failed' | 'backlogged' | 'certifying';
+      state: string;
       title: string;
       detail: string;
       action: 'none' | 'regenerate_channel_token' | 'send_channel_test' | 'inspect_queue';
@@ -217,9 +228,23 @@ export default function DeveloperPage() {
   const [data, setData] = useState<DeveloperPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [removed, setRemoved] = useState(false);
+  const showRemoved = useCallback(() => setRemoved(true), []);
   const [newToken, setNewToken] = useState<string | null>(null);
   const [newTokenId, setNewTokenId] = useState<string | null>(null);
   const [newChannelToken, setNewChannelToken] = useState<string | null>(null);
+  const [accessEnded, setAccessEnded] = useState(false);
+  const endAccess = useCallback(() => {
+    setAccessEnded(true);
+    setData(null);
+    setNewToken(null);
+    setNewTokenId(null);
+    setNewChannelToken(null);
+  }, []);
+  // A save or a new key replaces the snapshot the read started with. Keep that newer result.
+  const acceptStatus = useCallback((next: DeveloperPayload) => {
+    setData(current => current === data ? next : current);
+  }, [data]);
   const [regenerating, setRegenerating] = useState(false);
   const [regeneratingChannel, setRegeneratingChannel] = useState(false);
   const [copyHint, setCopyHint] = useState<string | null>(null);
@@ -236,6 +261,8 @@ export default function DeveloperPage() {
   const channelKeyButton = useRef<HTMLButtonElement>(null);
   const mcpCopyButton = useRef<HTMLButtonElement>(null);
   const channelCopyButton = useRef<HTMLButtonElement>(null);
+  const setupCodeButton = useRef<HTMLButtonElement>(null);
+  const setupCopyButton = useRef<HTMLButtonElement>(null);
   // Keys made on this page during this visit: someone may hold one already, so making another asks first.
   const [issued, setIssued] = useState<ReadonlySet<AgentKey>>(() => new Set());
   // The button that asked for a new key (the key's own, or the recovery banner's): the question hands focus back to it.
@@ -243,27 +270,46 @@ export default function DeveloperPage() {
   // After a confirmed new key: where focus goes once the request has settled (the question's button is gone by then).
   const [refocus, setRefocus] = useState<{ key: AgentKey; invoker: HTMLElement | null; made: boolean } | null>(null);
 
-  const load = useCallback(async () => {
+  /** Why Deft refused, in its own words. An agent that somebody removed meanwhile has no page any more. */
+  const refusal = useCallback(async (res: Response): Promise<string> => {
+    const body = (await res.json().catch(() => null)) as { error?: string; code?: string } | null;
+    if (body?.code === 'AGENT_REMOVED') setRemoved(true);
+    return body?.error || 'That did not work. Try again.';
+  }, []);
+
+  const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setError(null);
     try {
-      const res = await api.fetch(`/api/agent-employees/${employeeId}/developer`);
+      const res = await api.fetch(`/api/agent-employees/${employeeId}/developer`, { signal });
+      if (signal?.aborted) return;
       if (!res.ok) {
-        if (res.status === 403) {
-          setError('Only org admins can view developer credentials.');
-          return;
-        }
-        throw new Error(`HTTP ${res.status}`);
+        setError(res.status === 403 ? 'Only workspace owners and admins can open this page.' : await refusal(res));
+        return;
       }
-      setData(await res.json());
-    } catch (e) {
-      setError((e as Error).message);
+      const next = await res.json();
+      if (signal?.aborted) return;
+      if (next.employee.owner_left) {
+        setNewToken(null);
+        setNewTokenId(null);
+        setNewChannelToken(null);
+        setConfirmKey(null);
+        setDocumentDraft(null);
+        setIssued(new Set());
+      }
+      setData(next);
+    } catch {
+      if (!signal?.aborted) setError('Could not load this agent. Try again.');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
-  }, [employeeId]);
+  }, [employeeId, refusal]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const request = new AbortController();
+    void load(request.signal);
+    return () => request.abort();
+  }, [load]);
 
   const regenerateToken = async () => {
     setRegenerating(true);
@@ -272,13 +318,7 @@ export default function DeveloperPage() {
       // A new token keeps the agent's document access as the server holds it now (VID-Q5), never what this page
       // loaded: the server reads it under the issuance lock, so a change made elsewhere since is not undone.
       const res = await api.post(`/api/agent-employees/${employeeId}/regenerate-token`, { keep_document_access: true });
-      if (!res.ok) {
-        if (res.status === 403) {
-          setError('Only org owners or admins can regenerate this token.');
-          return false;
-        }
-        throw new Error(`HTTP ${res.status}`);
-      }
+      if (!res.ok) throw new Error(await refusal(res));
       const payload = (await res.json()) as RegeneratePayload;
       setIssued((now) => new Set(now).add('mcp'));
       setNewToken(payload.api_key);
@@ -310,11 +350,12 @@ export default function DeveloperPage() {
     setError(null);
     try {
       const res = await api.patch(`/api/agent-employees/${employeeId}/document-access`, documentDraft);
-      const body = await res.json().catch(() => ({} as { error?: string; document_access?: DocumentAccess & { token: boolean } }));
       if (!res.ok) {
-        setError(res.status === 403 ? 'Only org owners or admins can change document access.' : (body.error ?? `HTTP ${res.status}`));
+        if (res.status === 404) setRemoved(true);
+        else setError(await refusal(res));
         return;
       }
+      const body = (await res.json()) as Pick<DeveloperPayload, 'document_access'>;
       setData((current) => (current && body.document_access ? { ...current, document_access: body.document_access } : current));
       setDocumentDraft(null);
       setCopyHint('Document access saved.');
@@ -331,13 +372,7 @@ export default function DeveloperPage() {
     setError(null);
     try {
       const res = await api.post(`/api/agent-employees/${employeeId}/regenerate-channel-token`);
-      if (!res.ok) {
-        if (res.status === 403) {
-          setError('Only org owners, admins, or the employee creator can regenerate this channel token.');
-          return false;
-        }
-        throw new Error(`HTTP ${res.status}`);
-      }
+      if (!res.ok) throw new Error(await refusal(res));
       const payload = (await res.json()) as RegenerateChannelPayload;
       setIssued((now) => new Set(now).add('channel'));
       setNewChannelToken(payload.channel_key);
@@ -374,7 +409,7 @@ export default function DeveloperPage() {
             .join(' ');
           throw new Error(failed || failure.error);
         }
-        throw new Error(failure?.error || `HTTP ${res.status}`);
+        throw new Error(failure?.error || 'That did not work. Try again.');
       }
       const payload = await res.json();
       if (action === 'check') {
@@ -400,7 +435,7 @@ export default function DeveloperPage() {
     setCertResult(null);
     try {
       const res = await api.post(`/api/agent-employees/${employeeId}/channel-test/start`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw new Error(await refusal(res));
       const payload = await res.json();
       setCertResult(`Channel test event queued. Nonce: ${payload.nonce}`);
       await load();
@@ -416,7 +451,7 @@ export default function DeveloperPage() {
     setError(null);
     try {
       const res = await api.post(`/api/agent-employees/${employeeId}/channel-events/${eventId}/${action}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw new Error(await refusal(res));
       await load();
     } catch (e) {
       setError((e as Error).message);
@@ -425,13 +460,23 @@ export default function DeveloperPage() {
     }
   };
 
+  /** A setup code holds both keys, and Deft keeps neither: a new code means two new keys. */
+  const makeKey = async (key: AgentKey) => {
+    if (key === 'mcp') return regenerateToken();
+    if (key === 'channel') return regenerateChannelToken();
+    const made = (await regenerateToken()) && (await regenerateChannelToken());
+    if (made) setCopyHint('Setup code made. Copy it now.');
+    return made;
+  };
+
   /**
    * Every way of making a key comes here (the key buttons, the recovery banner): a key never used is made at once;
    * one the agent has used, or one made earlier in this visit, is replaced only once the person confirms.
    */
   const askForKey = (key: AgentKey, invoker: HTMLElement) => {
-    if (data && agentKeyUsed(key, data, issued.has(key))) { keyInvoker.current = invoker; setConfirmKey(key); return; }
-    void (key === 'mcp' ? regenerateToken() : regenerateChannelToken());
+    const made = key === 'setup' ? issued.size > 0 : issued.has(key);
+    if (data && agentKeyUsed(key, data, made)) { keyInvoker.current = invoker; setConfirmKey(key); return; }
+    void makeKey(key);
   };
 
   // A confirmed key, once the request has settled: made, focus goes to its Copy, the next thing to do; not made, back
@@ -442,9 +487,10 @@ export default function DeveloperPage() {
     setRefocus(null);
     const active = document.activeElement;
     if (active && active !== document.body && active !== refocus.invoker) return;
-    const copyButton = (refocus.key === 'mcp' ? mcpCopyButton : channelCopyButton).current;
-    const keyButton = (refocus.key === 'mcp' ? mcpKeyButton : channelKeyButton).current;
-    (refocus.made ? copyButton : refocus.invoker?.isConnected ? refocus.invoker : keyButton)?.focus();
+    const copyButton = { mcp: mcpCopyButton, channel: channelCopyButton, setup: setupCopyButton }[refocus.key].current;
+    const keyButton = { mcp: mcpKeyButton, channel: channelKeyButton, setup: setupCodeButton }[refocus.key].current;
+    // Not made: the reason has just been brought into view, and stays there.
+    (refocus.made ? copyButton : refocus.invoker?.isConnected ? refocus.invoker : keyButton)?.focus({ preventScroll: !refocus.made });
   }, [refocus]);
 
   const copy = async (label: string, value: string | null | undefined) => {
@@ -459,6 +505,8 @@ export default function DeveloperPage() {
     }
   };
 
+  if (accessEnded) return <AgentAccessEnded />;
+  if (removed) return <AgentRemoved />;
   if (loading && !data) {
     return (
       <div className="mx-auto max-w-4xl p-6 text-sm text-[var(--on-surface-variant)]">
@@ -471,8 +519,12 @@ export default function DeveloperPage() {
     return <div className="mx-auto max-w-4xl p-6 text-sm text-[var(--danger)]">{error}</div>;
   }
   if (!data) return null;
+  const needsOwner = data.employee.owner_left === true;
   // An agent that is or was an owner or admin: the owner alone may use these controls.
   const locked = !canManageAgent(data.management);
+  const personalNote = othersPersonalAgentNote({ ...data.employee, viewer_can_use: data.viewer_can_use });
+  // Nobody but its owner makes a personal agent's keys, and an agent without an owner is taken over first.
+  const offersKeys = !needsOwner && !personalNote;
 
   const tokenForConfig = newToken ?? '<bearer-token>';
   const channelTokenForConfig = newChannelToken ?? '<channel-token>';
@@ -518,7 +570,12 @@ export default function DeveloperPage() {
     `DEFT_EMPLOYEE_SLUG=${data.employee.slug}`,
   ].join('\n');
 
-  const confirmation = confirmKey ? newKeyConfirmation(confirmKey, data.employee.name || data.employee.slug) : null;
+  const ownAgent = ownAgentKind(data.employee.runtime_kind);
+  // Show the optional check for Claude Code and Codex only if somebody started one.
+  const showsCertification = !ownAgent || data.certification !== null || data.employee.certification_status === 'verified';
+  const lastSeen = data.channel.connection?.last_seen_at;
+  const agentName = data.employee.name || data.employee.slug;
+  const confirmation = confirmKey ? newKeyConfirmation(confirmKey, agentName) : null;
 
   return (
     <div className="h-full min-h-0 overflow-y-auto overflow-x-hidden">
@@ -534,7 +591,7 @@ export default function DeveloperPage() {
           const key = confirmKey;
           const invoker = keyInvoker.current;
           setConfirmKey(null);
-          void (key === 'mcp' ? regenerateToken() : regenerateChannelToken()).then((made) => setRefocus({ key, invoker, made }));
+          void makeKey(key).then((made) => setRefocus({ key, invoker, made }));
         }}
       />
     )}
@@ -551,14 +608,15 @@ export default function DeveloperPage() {
           <Terminal className="size-5" /> Developer
         </h1>
         <p className="text-sm text-[var(--on-surface-variant)]">
-          MCP credentials for connecting your agent runtime to Deft. Treat the
-          bearer token like a password — it grants full read/write access via
-          the MCP server.
+          {ownAgent
+            ? `How ${agentName} is doing, how to start it, and its keys. Treat its setup code and keys like a password.`
+            : 'MCP credentials for connecting your agent runtime to Deft. Treat the bearer token like a password — it grants full read/write access via the MCP server.'}
         </p>
       </div>
 
-      {locked && (
-        <div role="note" className="mb-3 rounded-xl border border-[var(--ghost-border)] px-3 py-2 text-xs">{OWNER_ONLY_AGENT_NOTE}</div>
+      <AgentOwnerLeft agent={{ ...data.employee, name: agentName, management: data.management }} onChanged={load} className="mb-3" />
+      {(locked || personalNote) && !needsOwner && (
+        <div role="note" className="mb-3 rounded-xl border border-[var(--ghost-border)] px-3 py-2 text-xs">{locked ? OWNER_ONLY_AGENT_NOTE : personalNote}</div>
       )}
       {copyHint && (
         <div className="mb-3 rounded-[10px] bg-[var(--surface-container-high)] px-3 py-1.5 text-xs">{copyHint}</div>
@@ -566,18 +624,46 @@ export default function DeveloperPage() {
       {certResult && (
         <div className="mb-3 rounded-[10px] bg-[var(--surface-container-high)] px-3 py-1.5 text-xs">{certResult}</div>
       )}
-      {error && <div role="alert" className="mb-3 rounded-xl bg-[var(--danger-subtle)] px-3 py-2 text-xs text-[var(--on-surface)]">{error}</div>}
+      {error && <div role="alert" ref={bringIntoView} className="mb-3 rounded-xl bg-[var(--danger-subtle)] px-3 py-2 text-xs text-[var(--on-surface)]">{error}</div>}
 
-      <div className={`mb-4 rounded-xl px-3 py-2 text-xs text-[var(--on-surface)] ${data.channel.recovery.state === 'ready' ? 'bg-[var(--status-done-bg)]' : 'bg-[var(--status-review-bg)]'}`}>
+      {ownAgent && <AgentConnectionNote<DeveloperPayload> employeeId={employeeId} known={data} onRead={acceptStatus}
+        onRemoved={showRemoved} onForbidden={endAccess} className="mb-4" />}
+      {!ownAgent && <div className={`mb-4 rounded-xl px-3 py-2 text-xs text-[var(--on-surface)] ${data.channel.recovery.state === 'ready' ? 'bg-[var(--status-done-bg)]' : 'bg-[var(--status-review-bg)]'}`}>
         <div className="font-medium">{data.channel.recovery.title}</div>
         <div className="mt-0.5 text-[var(--on-surface-variant)]">{data.channel.recovery.detail}</div>
-        {data.channel.recovery.action === 'regenerate_channel_token' && (
+        {offersKeys && data.channel.recovery.action === 'regenerate_channel_token' && (
           <button type="button" onClick={(event) => askForKey('channel', event.currentTarget)} disabled={locked || regeneratingChannel} className="deft-btn deft-btn-secondary deft-btn-sm mt-2">Generate token</button>
         )}
-        {data.channel.recovery.action === 'send_channel_test' && (
+        {offersKeys && data.channel.recovery.action === 'send_channel_test' && (
           <button type="button" onClick={startChannelTest} disabled={locked} className="deft-btn deft-btn-secondary deft-btn-sm mt-2">Send test event</button>
         )}
-      </div>
+      </div>}
+
+      {offersKeys && ownAgent && (
+        <section className="deft-soft-card mb-6 p-5">
+          <h2 className="deft-section-title mb-4 text-[var(--on-surface)] [overflow-wrap:anywhere]">Start {agentName} on your computer</h2>
+          <AgentBridgeSetup
+            agent={{ kind: ownAgent, name: agentName, slug: data.employee.slug, mcpUrl: data.mcp_endpoint_url, channelUrl: data.channel_endpoint_url }}
+            keys={newToken && newChannelToken ? { mcp: newToken, channel: newChannelToken } : null}
+            copyRef={setupCopyButton}
+            makeCode={(
+              <>
+                <button
+                  type="button"
+                  ref={setupCodeButton}
+                  onClick={(event) => askForKey('setup', event.currentTarget)}
+                  disabled={locked || regenerating || regeneratingChannel}
+                  className="deft-btn deft-btn-secondary"
+                >
+                  {regenerating || regeneratingChannel ? <Loader2 className="size-3 animate-spin" /> : <RefreshCw className="size-3" />}
+                  {newKeyLabel('setup', data, issued.size > 0)}
+                </button>
+                <span className="text-xs text-[var(--on-surface-variant)]">A new code stops the old one at once.</span>
+              </>
+            )}
+          />
+        </section>
+      )}
 
       <section className="space-y-3">
         <Field
@@ -585,30 +671,40 @@ export default function DeveloperPage() {
           value={data.employee.slug}
           onCopy={() => copy('slug', data.employee.slug)}
         />
+        {ownAgent ? (
+          <Field label="Last seen" value={lastSeen ? new Date(lastSeen).toLocaleString() : 'Not started yet'} />
+        ) : (
+          <Field
+            label="Last runtime signal"
+            value={connectionLabel}
+          />
+        )}
         <Field
-          label="Last runtime signal"
-          value={connectionLabel}
+          label={ownAgent ? 'Program' : 'Runtime'}
+          value={ownAgent ? runtimeLabel(ownAgent) : `${runtimeLabel(data.employee.runtime_kind)} / ${data.employee.wake_mode ?? 'manual'}`}
         />
-        <Field
-          label="Runtime"
-          value={`${data.employee.runtime_kind ?? 'custom_mcp'} / ${data.employee.wake_mode ?? 'manual'}`}
-        />
-        <Field
-          label="Runtime attestation"
-          value={runtimeAttestationLabel}
-        />
-        <Field
-          label="Adapter restart proof"
-          value={`${data.channel.connection?.metadata?.restart_count ?? 0} reconnect${(data.channel.connection?.metadata?.restart_count ?? 0) === 1 ? '' : 's'} recorded`}
-        />
+        {!ownAgent && (
+          <>
+            <Field
+              label="Runtime attestation"
+              value={runtimeAttestationLabel}
+            />
+            <Field
+              label="Adapter restart proof"
+              value={`${data.channel.connection?.metadata?.restart_count ?? 0} reconnect${(data.channel.connection?.metadata?.restart_count ?? 0) === 1 ? '' : 's'} recorded`}
+            />
+          </>
+        )}
         <Field
           label="Job title"
           value={data.employee.job_title ?? '(not set)'}
         />
-        <Field
-          label="Certification"
-          value={`${data.employee.certification_status ?? 'token_issued'}${data.employee.last_verified_at ? ` at ${new Date(data.employee.last_verified_at).toLocaleString()}` : ''}`}
-        />
+        {showsCertification && (
+          <Field
+            label="Certification"
+            value={`${data.employee.certification_status ?? 'token_issued'}${data.employee.last_verified_at ? ` at ${new Date(data.employee.last_verified_at).toLocaleString()}` : ''}`}
+          />
+        )}
         <Field
           label="MCP endpoint URL"
           value={data.mcp_endpoint_url}
@@ -619,7 +715,7 @@ export default function DeveloperPage() {
           label="Bearer token"
           value={newToken ?? (data.mcp_token_masked ?? '(no token yet)')}
           mono
-          trailing={(
+          trailing={offersKeys && (
             <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
@@ -649,7 +745,7 @@ export default function DeveloperPage() {
           const saved: DocumentAccess = { read: data.document_access.read, write: data.document_access.write };
           const shown = documentDraft ?? saved;
           const changed = shown.read !== saved.read || shown.write !== saved.write;
-          const disabled = locked || documentBusy || !data.document_access.token;
+          const disabled = locked || personalNote !== null || documentBusy || !data.document_access.token;
           return (
             <fieldset className="rounded-xl border border-[var(--ghost-border)] px-3 py-2">
               <legend className="px-1 text-xs font-medium">Workspace documents</legend>
@@ -658,28 +754,30 @@ export default function DeveloperPage() {
                   <input
                     type="checkbox"
                     checked={shown[box]}
-                    disabled={disabled}
+                    disabled={disabled || (needsOwner && !saved[box])}
                     onChange={(e) => setDocumentDraft(toggleDocumentAccess(shown, box, e.target.checked))}
                   />
                   {DOCUMENT_ACCESS_LABELS[box]}
                 </label>
               ))}
-              <div className="mt-1 flex flex-col items-start gap-2 sm:flex-row sm:items-center">
-                <button
-                  type="button"
-                  onClick={() => { void saveDocumentAccess(); }}
-                  disabled={disabled || !changed}
-                  className="deft-btn deft-btn-secondary deft-btn-sm shrink-0"
-                >
-                  {documentBusy ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
-                  Save access
-                </button>
-                <span className="text-xs text-[var(--on-surface-variant)]">
-                  {data.document_access.token
-                    ? 'Applies to the current token right away. The agent still sees only documents its own account can open.'
-                    : 'Generate a token first.'}
-                </span>
-              </div>
+              {!personalNote && (
+                <div className="mt-1 flex flex-col items-start gap-2 sm:flex-row sm:items-center">
+                  <button
+                    type="button"
+                    onClick={() => { void saveDocumentAccess(); }}
+                    disabled={disabled || !changed}
+                    className="deft-btn deft-btn-secondary deft-btn-sm shrink-0"
+                  >
+                    {documentBusy ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
+                    Save access
+                  </button>
+                  <span className="text-xs text-[var(--on-surface-variant)]">
+                    {data.document_access.token
+                      ? 'Applies to the current token right away. The agent still sees only documents its own account can open.'
+                      : needsOwner ? 'Take over the agent before making a new key.' : 'Generate a token first.'}
+                  </span>
+                </div>
+              )}
             </fieldset>
           );
         })()}
@@ -693,7 +791,7 @@ export default function DeveloperPage() {
           label="Channel token"
           value={newChannelToken ?? (data.channel_token_masked ?? '(no channel token yet)')}
           mono
-          trailing={(
+          trailing={offersKeys && (
             <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
@@ -718,28 +816,31 @@ export default function DeveloperPage() {
             </div>
           )}
         />
-        <Field
-          label="Channel transport"
-          value={`${channelConnectionLabel} - pending ${data.channel.queue.pending} - failed ${data.channel.queue.failed}`}
-        />
-        <Field
+        {data.channel.queue && (!ownAgent || data.viewer_can_use !== false) && <Field
+          label={ownAgent ? 'Questions' : 'Channel transport'}
+          value={ownAgent ? `${data.channel.queue.pending} waiting, ${data.channel.queue.failed} failed`
+            : `${channelConnectionLabel} - pending ${data.channel.queue.pending} - failed ${data.channel.queue.failed}`}
+        />}
+        {data.channel.metrics && (!ownAgent || data.viewer_can_use !== false) && <Field
           label="Channel latency"
           value={`${data.channel.metrics.sample_count} samples - deliver ${formatMs(data.channel.metrics.delivery.p50_ms)}/${formatMs(data.channel.metrics.delivery.p95_ms)} p50/p95 - complete ${formatMs(data.channel.metrics.completion.p50_ms)}/${formatMs(data.channel.metrics.completion.p95_ms)}`}
-        />
-        <div className="grid grid-cols-12 gap-2 items-center">
-          <div className="col-span-3 text-xs text-[var(--on-surface-variant)]">Channel test</div>
-          <div className="col-span-9">
-            <button
-              type="button"
-              onClick={startChannelTest}
-              disabled={locked || channelTestBusy}
-              className="deft-btn deft-btn-secondary deft-btn-sm"
-            >
-              {channelTestBusy ? <Loader2 className="size-3 animate-spin" /> : <Play className="size-3" />}
-              Send test event
-            </button>
+        />}
+        {offersKeys && !ownAgent && (
+          <div className="grid grid-cols-12 gap-2 items-center">
+            <div className="col-span-3 text-xs text-[var(--on-surface-variant)]">Channel test</div>
+            <div className="col-span-9">
+              <button
+                type="button"
+                onClick={startChannelTest}
+                disabled={locked || channelTestBusy}
+                className="deft-btn deft-btn-secondary deft-btn-sm"
+              >
+                {channelTestBusy ? <Loader2 className="size-3 animate-spin" /> : <Play className="size-3" />}
+                Send test event
+              </button>
+            </div>
           </div>
-        </div>
+        )}
       </section>
 
       {data.onboarding_preflight && (
@@ -768,40 +869,42 @@ export default function DeveloperPage() {
         </section>
       )}
 
-      <section className="mt-6">
+      {showsCertification && <section className="mt-6">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs font-medium text-[var(--on-surface-variant)]">
             Certification
           </div>
-          <div className="flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() => certificationAction('start')}
-              disabled={locked || certBusy}
-              className="deft-btn deft-btn-secondary deft-btn-sm"
-            >
-              {certBusy ? <Loader2 className="size-3 animate-spin" /> : <Play className="size-3" />}
-              Start
-            </button>
-            <button
-              type="button"
-              onClick={() => certificationAction('check')}
-              disabled={locked || certBusy}
-              className="deft-btn deft-btn-secondary deft-btn-sm"
-            >
-              <Check className="size-3" />
-              Check
-            </button>
-            <button
-              type="button"
-              onClick={() => certificationAction('reset')}
-              disabled={locked || certBusy}
-              className="deft-btn deft-btn-secondary deft-btn-sm"
-            >
-              <RotateCcw className="size-3" />
-              Reset
-            </button>
-          </div>
+          {offersKeys && (
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => certificationAction('start')}
+                disabled={locked || certBusy}
+                className="deft-btn deft-btn-secondary deft-btn-sm"
+              >
+                {certBusy ? <Loader2 className="size-3 animate-spin" /> : <Play className="size-3" />}
+                Start
+              </button>
+              <button
+                type="button"
+                onClick={() => certificationAction('check')}
+                disabled={locked || certBusy}
+                className="deft-btn deft-btn-secondary deft-btn-sm"
+              >
+                <Check className="size-3" />
+                Check
+              </button>
+              <button
+                type="button"
+                onClick={() => certificationAction('reset')}
+                disabled={locked || certBusy}
+                className="deft-btn deft-btn-secondary deft-btn-sm"
+              >
+                <RotateCcw className="size-3" />
+                Reset
+              </button>
+            </div>
+          )}
         </div>
         {data.certification ? (
           <>
@@ -820,13 +923,13 @@ export default function DeveloperPage() {
             No challenge started yet.
           </div>
         )}
-      </section>
+      </section>}
 
       <section className="mt-6">
-        <div className="mb-2 text-xs font-medium text-[var(--on-surface-variant)]">
+        {!ownAgent && <div className="mb-2 text-xs font-medium text-[var(--on-surface-variant)]">
           Runtime setup
-        </div>
-        <div className="rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] px-3 py-2">
+        </div>}
+        {!ownAgent && <div className="rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] px-3 py-2">
           <div className="text-xs font-medium">
             {data.runtime_setup.runtime_kind}
             {data.runtime_setup.tool_server_name ? ` / ${data.runtime_setup.tool_server_name}` : ''}
@@ -852,7 +955,7 @@ export default function DeveloperPage() {
               <li key={step}>{step}</li>
             ))}
           </ol>
-        </div>
+        </div>}
         {data.runtime_setup.config_snippet && (
           <div className="mt-3">
             <div className="mb-1 text-xs text-[var(--on-surface-variant)]">Runtime config snippet</div>
@@ -870,7 +973,7 @@ export default function DeveloperPage() {
             ))}
           </div>
         )}
-        {data.runtime_setup.certification_prompt && (
+        {showsCertification && data.runtime_setup.certification_prompt && (
           <div className="mt-3">
             <div className="mb-1 text-xs text-[var(--on-surface-variant)]">Certification prompt</div>
             <p className="mb-1 text-[11px] text-[var(--on-surface-variant)]">
@@ -893,7 +996,7 @@ export default function DeveloperPage() {
         )}
         {data.runtime_setup.troubleshooting.length > 0 && (
           <div className="mt-3 rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] px-3 py-2">
-            <div className="mb-1 text-xs font-medium">Troubleshooting</div>
+            <div className="mb-1 text-xs font-medium">{ownAgent ? 'If something goes wrong' : 'Troubleshooting'}</div>
             <ul className="list-disc space-y-1 pl-4 text-xs text-[var(--on-surface-variant)]">
               {data.runtime_setup.troubleshooting.map((line) => (
                 <li key={line}>{line}</li>
@@ -925,8 +1028,7 @@ export default function DeveloperPage() {
         <p className="mt-1 text-[11px] text-[var(--on-surface-variant)]">
           MCP is the tool surface. Agent Channel is the live inbox for DMs,
           mentions, task assignments, task comments, and task status changes.
-          For Hermes, the bundled native deft-platform adapter owns Agent Channel
-          delivery and direct HTTP MCP; no sidecar bridge or Hermes API credential is required.
+          {!ownAgent && ' For Hermes, the bundled native deft-platform adapter owns Agent Channel delivery and direct HTTP MCP; no sidecar bridge or Hermes API credential is required.'}
         </p>
       </section>
 
@@ -967,7 +1069,7 @@ export default function DeveloperPage() {
             id: row.id,
             main: `${row.status}${row.work_outcome ? ` / ${row.work_outcome}` : ''} ${row.kind}`,
             sub: `${new Date(row.created_at).toLocaleString()} - delivery count ${row.delivery_count}${row.outcome_detail ? ` - ${row.outcome_detail}` : ''}${row.error ? ` - ${row.error}` : ''}${row.details_hidden ? ` - ${HIDDEN_DETAILS_TEXT}` : ''}`,
-            actions: row.status === 'failed' || row.status === 'cancelled' ? (
+            actions: offersKeys && (row.status === 'failed' || row.status === 'cancelled') ? (
               <button type="button" onClick={() => controlDelivery(row.id, 'retry')} disabled={locked || queueBusy === row.id} className="deft-btn deft-btn-secondary deft-btn-sm">
                 <RotateCcw className="size-3" /> Retry
               </button>

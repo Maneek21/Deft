@@ -150,12 +150,15 @@ for (const [role, viewer] of Object.entries(viewers)) {
           assert.equal(JSON.stringify(detail.spaces).includes(nameOf(id)), false, 'revoked names stay absent');
         }
         assert.equal(detail.member.stats.spaces, readable.length);
-        assert.equal(detail.member.stats.wiki_pages, 1, 'only org wiki page remains readable after private membership revocation');
+        const expectedWikiPages = role === 'guest' ? 0 : 1;
+        assert.equal(detail.member.stats.wiki_pages, expectedWikiPages, role === 'guest'
+          ? 'guest has no readable wiki pages after private membership revocation'
+          : 'only org wiki page remains readable after private membership revocation');
         const directory = await get(viewer, '/api/members/directory');
         const entry = directory.members.find((m: { id: string }) => m.id === target);
         assert.ok(entry, 'remaining shared public membership keeps the person visible to a guest');
         assert.equal(entry.stats.spaces, readable.length);
-        assert.equal(entry.stats.wiki_pages, 1);
+        assert.equal(entry.stats.wiki_pages, expectedWikiPages);
       }
     } finally {
       for (const row of original.rows) {
@@ -187,10 +190,13 @@ for (const [role, viewer] of Object.entries(viewers)) {
     });
 
     test(`${role} viewing ${targetRole}: detail and directory wiki counts exclude unreadable pages`, { skip: !url }, async () => {
+      const expectedWikiPages = role === 'guest' ? 1 : 2;
       const detail = await get(viewer, `/api/members/${target}/detail`);
-      assert.equal(detail.member.stats.wiki_pages, 2, 'org and shared-space pages only');
+      assert.equal(detail.member.stats.wiki_pages, expectedWikiPages, role === 'guest'
+        ? 'shared-space page only for guest'
+        : 'org and shared-space pages only');
       const directory = await get(viewer, '/api/members/directory');
-      assert.equal(directory.members.find((m: { id: string }) => m.id === target).stats.wiki_pages, 2);
+      assert.equal(directory.members.find((m: { id: string }) => m.id === target).stats.wiki_pages, expectedWikiPages);
     });
 
     test(`${role} viewing ${targetRole} directory entry: stats.spaces counts readable spaces`, { skip: !url }, async () => {

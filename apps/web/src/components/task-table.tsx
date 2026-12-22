@@ -3,6 +3,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { ChevronDown, ChevronUp, ArrowUpDown, Check, Loader2, Tags, AlertCircle, OctagonMinus, Plus } from 'lucide-react';
 import { statusLabel } from '@/lib/task-status-labels';
+import { askForAccess } from '@/lib/agent-access';
 import { TaskCardUnified } from './task-card-unified';
 import type { ResolvedStatus, PriorityVocab } from '@/hooks/use-project-resolved-config';
 import { priorityLabel } from '@/hooks/use-project-resolved-config';
@@ -61,7 +62,7 @@ type Props = {
   projectPrefix: string;
   onTaskClick: (task: Task) => void;
   onTaskPatch: (taskId: string, patch: TaskPatch) => Promise<boolean>;
-  members: { id: string; name: string; avatar_url: string | null }[];
+  members: { id: string; name: string; avatar_url: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null }[];
   availableLabels: { id: string; name: string; color: string }[];
   selectedTaskId: string | null;
   selectionMode?: boolean;
@@ -74,7 +75,8 @@ type Props = {
   priorityVocab?: PriorityVocab;
   viewConfig: TaskViewConfigV1;
   onViewConfigChange: (config: TaskViewConfigV1) => void;
-  onInlineCreate?: (title: string, defaults: TaskPatch) => Promise<boolean>;
+  /** True when the task was made; a sentence says why it cannot be. */
+  onInlineCreate?: (title: string, defaults: TaskPatch) => Promise<boolean | string>;
   pagination?: {
     page: number;
     total: number;
@@ -332,8 +334,9 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
               setCreatingKey(key);
               setCreateError(null);
               try {
-                if (await onInlineCreate(newTask.title.trim(), defaults)) setNewTask(null);
-                else setCreateError('Task was not created. Try again.');
+                const made = await onInlineCreate(newTask.title.trim(), defaults);
+                if (made === true) setNewTask(null);
+                else setCreateError(made || 'Task was not created. Try again.');
               } catch {
                 setCreateError('Task was not created. Try again.');
               } finally {
@@ -666,7 +669,10 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                       {task.assignee_id && !members.some((member) => member.id === task.assignee_id) && (
                         <option value={task.assignee_id} disabled hidden>{task.assignee_name ?? 'Someone who left'}</option>
                       )}
-                      {members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
+                      {members.map((member) => {
+                        const ask = askForAccess(member);
+                        return <option key={member.id} value={member.id} disabled={Boolean(ask)}>{ask ? `${member.name} · ${ask}` : member.name}</option>;
+                      })}
                     </select>
                     {cellState(task.id, 'assignee')}
                   </div>

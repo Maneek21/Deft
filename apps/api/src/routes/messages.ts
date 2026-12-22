@@ -1,8 +1,11 @@
+import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
+import { directReply, isConversationMessageSql } from '../lib/thread-turns.js';
 import { logId } from '../lib/log-metadata.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { Hono } from 'hono';
 import { threadRootId } from '../lib/thread-root.js';
 import { hasReservedPrivateDeftyMetadata, isPrivateDeftySpace } from '../lib/app-private-defty-message-guard.js';
+import { deftyConversationAudience, peopleVisibleToAudience, roomReadableByAudience } from '../lib/defty-audience.js';
 import { createNativeChatForward, nativeChatForwardBroadcast, NativeChatForwardError } from '../lib/native-chat-forward.js';
 import { z } from 'zod';
 import { eq, and, or, desc, lt, lte, gt, sql, isNull, isNotNull, inArray } from 'drizzle-orm';
@@ -18,6 +21,7 @@ import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canReadSpace, requireSpaceMembership, unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
 import { enqueueChatObservation } from '../lib/chat-observation.js';
 import { createNotificationIfAllowed, createNotificationsIfAllowed } from '../lib/notification-policy.js';
+import { agentAccessNotice, agentsNotInRoom } from '../lib/agent-access-hint.js';
 import { enqueueAgentEmployeeMessageJobs, resolveAgentEmployeeMessageTargets } from '../lib/dispatch-agent-message.js';
 import { enqueueDeftyWake, finishDeftyWake, type DeftyWakeOutcome, normalizeChatMentions, planDeftyWake, resolveMentionedUserIds } from '../lib/defty-wake.js';
 import { emitMessageToSpaceViewers, projectMessagesForViewer } from '../lib/agent-message-run-details.js';
@@ -41,6 +45,8 @@ import { canPostDocuments, MAX_MESSAGE_DOCUMENTS } from '../lib/chat-documents.j
 import { isAgentSilentNotice, MESSAGE_NOTICES } from '../lib/message-notice.js';
 import { notADriveFileSql } from '../lib/drive-file-guards.js';
 import { markChatMentionsSeen } from '../lib/chat-mention-seen.js';
+import { closeDeletedMessageProposalsInTx } from '../lib/agent-stopped-work.js';
+import { finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
 
 export const messageRoutes = new Hono();
 
@@ -197,6 +203,7 @@ async function getReplyStats(messageIds: string[]) {
       and(
         inArray(messages.parent_id, messageIds),
         eq(messages.is_deleted, false),
+        isConversationMessageSql(messages.metadata),
       )
     )
     .groupBy(messages.parent_id);
@@ -214,6 +221,34 @@ async function getReplyStats(messageIds: string[]) {
   return result;
 }
 
+/**
+ * The line under a forwarded message. The room it came from is named only
+ * when everyone who can read the target can open that room, and its author
+ * only when everyone there may see that person (lib/people-visibility.ts).
+ */
+async function forwardLabel(
+  user: { id: string; org_id: string }, original: { space_id: string; user_id: string }, targetSpaceId: string,
+): Promise<string> {
+  const readers = await deftyConversationAudience(user.org_id, targetSpaceId, user.id);
+  const [[author], [source], opensSource, seenPeople] = await Promise.all([
+    db.select({ name: users.name }).from(users).where(eq(users.id, original.user_id)).limit(1),
+    db.select({ name: spaces.name, type: spaces.type }).from(spaces).where(eq(spaces.id, original.space_id)).limit(1),
+    roomReadableByAudience(readers, original.space_id),
+    peopleVisibleToAudience(readers, [original.user_id]),
+  ]);
+  const room = opensSource && source ? `#${source.name}`
+    : source && source.type !== 'public' && source.type !== 'private' ? 'a private conversation' : 'a private room';
+  const by = author?.name && seenPeople.has(original.user_id) ? ` by ${author.name}` : '';
+  return `<p><em>Forwarded from ${room}${by}</em></p>`;
+}
+
+/** A forwarded message's text without the lines that say where it came from before: a re-forward says only its own. */
+function withoutForwardLabels(original: { content: string; metadata: unknown }): string {
+  const metadata = original.metadata as { forwarded?: unknown; forwarded_from?: unknown } | null;
+  if (!metadata?.forwarded && !metadata?.forwarded_from) return original.content;
+  return original.content.replace(/<p><em>Forwarded from (?:(?!<\/p>).)*<\/em><\/p>/gs, '');
+}
+
 // POST /forward — forward a message to another space (must be before /:spaceId)
 messageRoutes.post('/forward', async (c) => {
   try {
@@ -228,6 +263,7 @@ messageRoutes.post('/forward', async (c) => {
       content: messages.content,
       user_id: messages.user_id,
       space_id: messages.space_id,
+      metadata: messages.metadata,
     }).from(messages)
       .where(and(eq(messages.id, message_id), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false)))
       .limit(1);
@@ -244,14 +280,11 @@ messageRoutes.post('/forward', async (c) => {
       return c.json({ error: 'Private context messages cannot be forwarded', code: 'PRIVATE_CONTEXT_REQUIRED' }, 409);
     }
 
-    const [author] = await db.select({ name: users.name }).from(users).where(eq(users.id, original.user_id)).limit(1);
-    const [sourceSpace] = await db.select({ name: spaces.name }).from(spaces).where(eq(spaces.id, original.space_id)).limit(1);
-
-    const forwardedContent = `<blockquote>${original.content}</blockquote><p><em>Forwarded from #${sourceSpace?.name || 'unknown'} by ${author?.name || 'unknown'}</em></p>`;
+    const forwardedContent = `<blockquote>${withoutForwardLabels(original)}</blockquote>${await forwardLabel(user, original, target_space_id)}`;
 
     const forwarded = await db.transaction(tx => createNativeChatForward(tx, user, {
       space_id: target_space_id, content: forwardedContent,
-      metadata: { forwarded_from: { message_id, space_id: original.space_id, space_name: sourceSpace?.name } },
+      metadata: { forwarded: true },
     }));
 
     const io = getIO();
@@ -401,6 +434,7 @@ messageRoutes.get('/:spaceId', async (c) => {
         .where(and(
           inArray(messages.parent_id, msgsWithReplies),
           eq(messages.is_deleted, false),
+          isConversationMessageSql(messages.metadata),
           sql`${messages.created_at} > COALESCE((SELECT ${threadReads.last_read_at} FROM ${threadReads}
             WHERE ${threadReads.parent_message_id} = ${messages.parent_id} AND ${threadReads.user_id} = ${user.id}), 'epoch'::timestamp)`,
         ))
@@ -466,19 +500,19 @@ messageRoutes.post('/:spaceId', async (c) => {
 
     if (await isPrivateDeftySpace(user.org_id, spaceId)) return c.json({ error: 'Use the reviewed private context turn', code: 'PRIVATE_CONTEXT_REQUIRED' }, 409);
 
+    let reply: ReturnType<typeof directReply> = null;
     if (parsed.data.parent_id) {
       const parentMsg = await getVisibleMessage(parsed.data.parent_id, user.org_id, user.id);
       if (!parentMsg || parentMsg.space_id !== spaceId) {
         return c.json({ error: 'Parent message not found', code: 'NOT_FOUND' }, 404);
       }
       parsed.data.parent_id = await threadRootId(parentMsg.id, user.org_id);
+      reply = directReply(parentMsg, parsed.data.parent_id, parsed.data.content, user.id);
     }
 
     // Normalize plain @defty / @deft / @agent and plain agent-employee aliases
     // into structured mentions (shared with the human MCP tools).
-    const normalized = await normalizeChatMentions(user.org_id, parsed.data.content);
-    if (!normalized.ok) return c.json({ error: normalized.error, code: normalized.code }, 409);
-    const normalizedContent = normalized.content;
+    const normalizedContent = await normalizeChatMentions(user.org_id, parsed.data.content, user.id);
 
     const attachmentIds = normalizeAttachmentIds(parsed.data.file_ids, normalizedContent);
     if (attachmentIds.length > MAX_MESSAGE_ATTACHMENTS) {
@@ -511,7 +545,8 @@ messageRoutes.post('/:spaceId', async (c) => {
     // not env. Gating on Anthropic here silently dropped Defty whenever the
     // org ran on OpenAI/etc. with no Anthropic key.
     const deftyWakeInput = {
-      orgId: user.org_id, userId: user.id, spaceId, content: normalizedContent, mentionedUserIds,
+      orgId: user.org_id, userId: user.id, spaceId, content: normalizedContent,
+      mentionedUserIds: reply ? [reply.userId] : mentionedUserIds,
       parentId: parsed.data.parent_id ?? null, notice,
     };
     const deftyWake = await planDeftyWake(deftyWakeInput);
@@ -529,8 +564,9 @@ messageRoutes.post('/:spaceId', async (c) => {
       orgId: user.org_id,
       actorUserId: user.id,
       content: normalizedContent,
-      mentionedUserIds,
+      mentionedUserIds: deftyWakeInput.mentionedUserIds,
       notice,
+      parentId: parsed.data.parent_id ?? null,
     });
 
     let messageAttachments: MessageAttachment[] = [];
@@ -553,12 +589,15 @@ messageRoutes.post('/:spaceId', async (c) => {
         user_id: user.id,
         content: normalizedContent,
         parent_id: parsed.data.parent_id,
-        ...(documentIds.length > 0 ? { metadata: { documents: documentIds.map((id) => ({ id })), ...(notice ? { notice } : {}) } } : {}),
+        ...(documentIds.length || reply ? { metadata: {
+          ...reply?.metadata,
+          ...(documentIds.length ? { documents: documentIds.map((id) => ({ id })), ...(notice ? { notice } : {}) } : {}),
+        } } : {}),
         }).returning();
         if (!insertedMessage) throw new Error('Message insert returned no row');
         await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
           { kind: 'message', id: insertedMessage.id }, normalizedContent);
-        deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: insertedMessage.id });
+        deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: insertedMessage.id, followedByAgent: employeeWakeTargets.followed });
         await enqueueAgentEmployeeMessageJobs(employeeWakeTargets, {
           messageId: insertedMessage.id, spaceId, orgId: user.org_id,
         }, tx);
@@ -620,7 +659,14 @@ messageRoutes.post('/:spaceId', async (c) => {
       files: messageAttachments,
     };
 
-    if (replayed) return c.json(messageWithUser, 201);
+    // Only the sender reads this: it is in the answer to them, never in the message or its live event.
+    const accessNotice = await agentAccessNotice(user.org_id, user.id, employeeWakeTargets.refusedUserIds ?? []);
+    const notInRoom = await agentsNotInRoom(user.org_id, user.id, employeeWakeTargets.absent);
+    const answer = {
+      ...messageWithUser, ...(accessNotice ? { agent_access_notice: accessNotice } : {}), ...(notInRoom.length > 0 ? { agents_not_in_room: notInRoom } : {}),
+    };
+
+    if (replayed) return c.json(answer, 201);
 
     // Broadcast via Socket.io
     const io = getIO();
@@ -845,7 +891,7 @@ messageRoutes.post('/:spaceId', async (c) => {
     }
 
         // Blocked detection — enqueue alert if someone is blocked
-    return c.json(messageWithUser, 201);
+    return c.json(answer, 201);
   } catch (err) {
     if (err instanceof AttachmentClaimError) {
       return c.json({ error: err.message, code: 'ATTACHMENT_NOT_FOUND' }, 404);
@@ -924,14 +970,31 @@ messageRoutes.delete('/:id', async (c) => {
     return c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403);
   }
 
-  const [deleted] = await db.update(messages)
-    .set({ is_deleted: true })
-    .where(eq(messages.id, messageId))
-    .returning();
+  // An agent's proposal that hangs on this message closes with it: nobody could see it any more.
+  const { deleted, closedProposals } = await db.transaction(async (tx) => {
+    const [deleted] = await tx.update(messages)
+      .set({ is_deleted: true })
+      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id)))
+      .returning({
+        parent_id: messages.parent_id,
+        // Match getReplyStats exactly, without parsing a zone-less date in the server's local time.
+        removed_reply_at: sql<string>`to_char(${messages.created_at}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+      });
+    return { deleted, closedProposals: await closeDeletedMessageProposalsInTx(tx, user.org_id, messageId) };
+  });
+  await finishLostRoomCancellations(user.org_id, closedProposals);
+  await refreshDeliveryLines(user.org_id, { questionId: messageId });
 
   const io = getIO();
   if (io) {
     io.to(`space:${existing.space_id}`).emit('message:deleted', { id: messageId, space_id: existing.space_id });
+    if (deleted?.parent_id) {
+      const stats = (await getReplyStats([deleted.parent_id])).get(deleted.parent_id);
+      io.to(`space:${existing.space_id}`).emit('thread:updated', {
+        parent_id: deleted.parent_id, removed_reply_at: deleted.removed_reply_at,
+        reply_count: stats?.reply_count ?? 0, latest_reply_at: stats?.latest_reply_at ?? null,
+      });
+    }
   }
 
   return c.json({ success: true });

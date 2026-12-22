@@ -12,18 +12,32 @@ import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js
  *   3. `finishDeftyWake` after commit: the visible "no reasoning provider" reply.
  */
 import { and, eq, inArray } from 'drizzle-orm';
-import { agentEmployees, messages, orgMembers, orgs, spaceMembers, spaces, userGroupMembers, userGroups, users } from '@deft/db/schema';
+import { messages, orgMembers, orgs, spaceMembers, spaces, userGroupMembers, userGroups, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { DEFTY_EMAIL, ensureDeftyMembership } from './ensure-defty-membership.js';
 import { BROADCAST_HANDLES, parseMentions } from './mentions.js';
-import { hasCanonicalDeftyMention, removeLegacyMentionTokens } from './legacy-mention-tokens.js';
-import { resolveReasonProvider, type ResolvedReasonProvider } from './org-ai-config.js';
+import { conversationText, plainHandles, replaceHandles } from './conversation-text.js';
+import { hasCanonicalDeftyMention } from './legacy-mention-tokens.js';
+import {
+  resolveReasonProvider,
+  type ResolvedReasonProvider,
+} from './org-ai-config.js';
+import {
+  formatProviderUnavailableReply,
+  resolveMentionHandleDestination,
+} from './mention-handle-routing.js';
 import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
-import { loadThreadFollowContext, shouldFollowThread } from './defty-thread-follow.js';
+import {
+  hasExplicitNonDeftyHandleMention,
+  isDeftyAlias,
+  loadThreadFollowContext,
+  shouldFollowThread,
+} from './defty-thread-follow.js';
 import { isPrivateDeftySpace } from './app-private-defty-message-guard.js';
 import { isAgentSilentNotice } from './message-notice.js';
 import { claimDeftyReplySlot } from './defty-reply-guard.js';
 import { getIO } from '../socket.js';
+import { loadOrgMentionCollisionContext } from './agent-mention-context.js';
 import { normalizePlainAgentMentions } from './agent-mention-normalization.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 
@@ -51,13 +65,7 @@ export function enqueueAgentReply(data: AgentReplyJobData, executor?: QueueExecu
 }
 
 async function resolveGroupMentionUserIds(content: string, orgId: string): Promise<string[]> {
-  const handles = Array.from(
-    new Set(
-      Array.from(content.matchAll(/(^|[\s(>])@([a-z0-9][a-z0-9-]*[a-z0-9]|[a-z0-9])\b/g))
-        .map((match) => match[2]?.toLowerCase())
-        .filter((handle): handle is string => !!handle && !BROADCAST_HANDLES.includes(handle)),
-    ),
-  );
+  const handles = [...new Set(plainHandles(content).filter(handle => !BROADCAST_HANDLES.includes(handle)))];
   if (handles.length === 0) return [];
 
   const rows = await db
@@ -77,73 +85,45 @@ async function resolveGroupMentionUserIds(content: string, orgId: string): Promi
   return Array.from(new Set(rows.map((row) => row.user_id)));
 }
 
-export type NormalizedChatContent =
-  | { ok: true; content: string }
-  | { ok: false; error: string; code: 'AMBIGUOUS_AGENT_MENTION' };
-
 /**
  * Normalise a human's chat post before it is stored and before any wake
  * decision: plain `@defty` / `@deft` / `@agent` become a structured Defty
- * mention, and a plain `@token` that exactly and uniquely matches an active
- * agent employee's slug or one-token name becomes a structured mention of that
- * employee. Any other token stays plain text. Used by the web route and the
- * human MCP post tools.
+ * mention. Other exact handles use the sender's access and ownership to
+ * resolve collisions. Ambiguous and unbound handles stay plain text.
+ * Used by the web route and the human MCP post tools.
  */
-export async function normalizeChatMentions(orgId: string, content: string): Promise<NormalizedChatContent> {
+export async function normalizeChatMentions(orgId: string, content: string, actorUserId: string): Promise<string> {
   let normalizedContent = content;
-  if (!hasCanonicalDeftyMention(normalizedContent)) {
-    const hasLegacyAgent = /(^|[^\p{L}\p{M}\p{N}_])@(defty|deft|agent)\b/iu.test(normalizedContent);
-    if (hasLegacyAgent) {
+  const handles = plainHandles(content);
+  if (!handles.length) return content;
+  const { activeEmployees, competingHumanNames } = await loadOrgMentionCollisionContext(orgId, actorUserId, content);
+
+  if (!hasCanonicalDeftyMention(conversationText(content))) {
+    const resolvableDeftyAliases = new Set<string>();
+    for (const alias of handles.filter(isDeftyAlias)) {
+      const dest = resolveMentionHandleDestination({
+        handle: alias,
+        activeEmployees,
+        humanNames: competingHumanNames,
+        deftyUserId: 'defty-placeholder',
+        deftyProviderReady: true,
+      });
+      if (dest.kind === 'defty') {
+        resolvableDeftyAliases.add(alias);
+      }
+    }
+    if (resolvableDeftyAliases.size > 0) {
       const deftyUserId = await ensureDeftyMembership(orgId);
-      normalizedContent = normalizedContent.replace(
-        /(^|[^\p{L}\p{M}\p{N}_])@(defty|deft|agent)\b/giu,
-        (_match, prefix) => `${prefix}<@${deftyUserId}|Defty>`,
-      );
+      normalizedContent = replaceHandles(content, (match, alias) =>
+        resolvableDeftyAliases.has(alias.toLowerCase()) ? `<@${deftyUserId}|Defty>` : match);
     }
   }
-
-  const plainMentionScan = removeLegacyMentionTokens(normalizedContent);
-  if (/(^|[^a-z0-9_])@[a-z0-9_-]/i.test(plainMentionScan)) {
-    const agentIdentities = await db
-      .select({
-        userId: agentEmployees.user_id,
-        name: agentEmployees.name,
-        slug: agentEmployees.slug,
-      })
-      .from(agentEmployees)
-      .innerJoin(users, eq(agentEmployees.user_id, users.id))
-      .where(and(
-        eq(agentEmployees.org_id, orgId),
-        eq(agentEmployees.is_active, true),
-      ));
-    // Active human members of this org compete for the same token: a human
-    // whose whole name is the token makes it ambiguous, so it stays plain.
-    const humanNames = await db
-      .select({ name: users.name })
-      .from(orgMembers)
-      .innerJoin(users, eq(users.id, orgMembers.user_id))
-      .where(and(
-        eq(orgMembers.org_id, orgId),
-        eq(orgMembers.is_active, true),
-        eq(users.kind, 'human'),
-      ));
-    const plainAgentMentions = normalizePlainAgentMentions(
-      normalizedContent,
-      agentIdentities.flatMap((agent) => agent.userId ? [{
-        userId: agent.userId,
-        name: agent.name,
-        slug: agent.slug,
-      }] : []),
-      humanNames.map((human) => human.name),
-    );
-    normalizedContent = plainAgentMentions.content;
-  }
-  return { ok: true, content: normalizedContent };
+  return normalizePlainAgentMentions(normalizedContent, activeEmployees, competingHumanNames).content;
 }
 
 /** Direct `<@id|Name>` mentions plus active members of mentioned `@group` handles. */
 export async function resolveMentionedUserIds(content: string, orgId: string): Promise<string[]> {
-  const { userIds } = parseMentions(content);
+  const { userIds } = parseMentions(conversationText(content));
   const groupUserIds = await resolveGroupMentionUserIds(content, orgId);
   return Array.from(new Set([...userIds, ...groupUserIds]));
 }
@@ -152,13 +132,16 @@ export async function resolveMentionedUserIds(content: string, orgId: string): P
  * Defty: a Defty mention (structured or legacy alias), or any post in a DM /
  * agent_conversation space Defty belongs to. Implicit thread-follow is decided
  * inside the insert transaction (enqueueDeftyWake). */
-async function resolveExplicitDeftyWake(params: {
+type ExplicitDeftyWakeSource = 'mention' | 'dm' | null;
+
+/** Step-1 wake test: explicit Defty mention or Defty DM/agent_conversation membership. */
+async function resolveExplicitDeftyWakeSource(params: {
   orgId: string;
   userId: string;
   spaceId: string;
   content: string;
   mentionedUserIds: string[];
-}): Promise<boolean> {
+}): Promise<ExplicitDeftyWakeSource> {
   if (params.mentionedUserIds.length > 0) {
     const deftyMatch = await db
       .select({ id: users.id })
@@ -168,24 +151,50 @@ async function resolveExplicitDeftyWake(params: {
         eq(users.email, DEFTY_EMAIL),
       ))
       .limit(1);
-    if (deftyMatch.length > 0) return true;
+    if (deftyMatch.length > 0) return 'mention';
   }
-  // Backwards-compat fallback: legacy `<@agent|Deft>` and freeform `@defty`/`@deft`/`@agent` still trigger Defty;
-  // an email address at such a name does not.
-  if (/(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b|<@agent\|Defty?>/iu.test(params.content)) return true;
+  // Backwards-compat fallback: legacy `<@agent|Deft>` triggers Defty unconditionally,
+  // while freeform `@defty`/`@deft`/`@agent` triggers Defty ONLY when collision-free
+  // against active humans and active connected employees (same resolver as normalizeChatMentions).
+  if (/<@agent\|Defty?>/i.test(conversationText(params.content))) return 'mention';
+  const plainDeftyMatches = plainHandles(params.content).filter(isDeftyAlias);
+  if (plainDeftyMatches.length > 0) {
+    const { activeEmployees, competingHumanNames } = await loadOrgMentionCollisionContext(params.orgId, params.userId, params.content);
+    for (const match of plainDeftyMatches) {
+      const dest = resolveMentionHandleDestination({
+        handle: match,
+        activeEmployees,
+        humanNames: competingHumanNames,
+        deftyUserId: 'defty-placeholder',
+        deftyProviderReady: true,
+      });
+      if (dest.kind === 'defty') return 'mention';
+    }
+  }
   const [spaceRow] = await db.select({ type: spaces.type })
     .from(spaces).where(and(eq(spaces.id, params.spaceId), eq(spaces.org_id, params.orgId))).limit(1);
   if (spaceRow && (spaceRow.type === 'dm' || spaceRow.type === 'agent_conversation')) {
+    // Once explicit Defty mentions have been handled above, an explicit mention
+    // of another user/connected employee (resolved ID or structured `<@...>`) OR
+    // an unbound non-Defty `@handle` (e.g. `@claude` or `@chatgpt`) must never
+    // silently wake Defty via DM fallback.
+    if (
+      params.mentionedUserIds.length > 0
+      || hasExplicitNonDeftyHandleMention(params.content)
+      || /<@[^<>]+>/u.test(conversationText(params.content))
+    ) {
+      return null;
+    }
     const deftyUserId = await ensureDeftyMembership(params.orgId);
     if (deftyUserId !== params.userId) {
       const [deftyMember] = await db.select({ user_id: spaceMembers.user_id })
         .from(spaceMembers)
         .where(and(eq(spaceMembers.space_id, params.spaceId), eq(spaceMembers.user_id, deftyUserId)))
         .limit(1);
-      if (deftyMember) return true;
+      if (deftyMember) return 'dm';
     }
   }
-  return false;
+  return null;
 }
 
 export type DeftyWakeInput = {
@@ -211,7 +220,8 @@ export type DeftyWakePlan = {
 
 async function resolveDeftyProvider(orgId: string) {
   const providerReason = await resolveReasonProvider(orgId);
-  const providerReady = Boolean(providerReason.apiKey) || providerReason.provider === 'ollama';
+  const providerReady = Boolean(providerReason.apiKey)
+    || (providerReason.provider === 'ollama' && Boolean(providerReason.baseUrl?.trim()));
   let orgName = 'Unknown';
   if (providerReady) {
     const [org] = await db.select({ name: orgs.name }).from(orgs).where(eq(orgs.id, orgId)).limit(1);
@@ -231,9 +241,14 @@ export async function planDeftyWake(input: DeftyWakeInput): Promise<DeftyWakePla
   // A notice (`/note`'s card) records what someone did; it asks Defty nothing, in a DM, by mention or in a thread.
   if (isAgentSilentNotice(input.notice)) return none;
   if (await isPrivateDeftySpace(input.orgId, input.spaceId)) return none;
-  const explicit = await resolveExplicitDeftyWake(input);
+
+  const explicitSource: ExplicitDeftyWakeSource = await resolveExplicitDeftyWakeSource(input);
+  const explicit = explicitSource !== null;
   if (!explicit) {
-    if (!input.parentId) return none;
+    if (!input.parentId || input.mentionedUserIds.length) return none;
+    // A message explicitly addressing another @handle (such as @claude or @chatgpt)
+    // must never wake Defty through implicit thread follow-up.
+    if (hasExplicitNonDeftyHandleMention(input.content)) return none;
     const [spaceRow] = await db.select({ type: spaces.type })
       .from(spaces).where(and(eq(spaces.id, input.spaceId), eq(spaces.org_id, input.orgId))).limit(1);
     const followable = spaceRow && (spaceRow.type === 'public' || spaceRow.type === 'private' || spaceRow.type === 'group_dm');
@@ -243,6 +258,7 @@ export async function planDeftyWake(input: DeftyWakeInput): Promise<DeftyWakePla
     // concurrent follow-ups would otherwise exhaust the ordinary pool).
     return { ...none, followSpaceType: spaceRow.type, ...(await resolveDeftyProvider(input.orgId)) };
   }
+
   return { explicit, followSpaceType: null, ...(await resolveDeftyProvider(input.orgId)) };
 }
 
@@ -274,7 +290,7 @@ export type DeftyWakeOutcome = {
 export async function enqueueDeftyWake(
   tx: WakeTransaction,
   plan: DeftyWakePlan,
-  input: DeftyWakeInput & { messageId: string },
+  input: DeftyWakeInput & { messageId: string; /** The reply goes to a connected agent instead (dispatch-agent-message.ts). */ followedByAgent?: boolean },
 ): Promise<DeftyWakeOutcome> {
   if (plan.explicit) {
     if (plan.providerReady) {
@@ -288,7 +304,11 @@ export async function enqueueDeftyWake(
         content: input.content,
       }, tx);
     }
-    return { woke: true, providerReason: plan.providerReason, providerReady: plan.providerReady };
+    return {
+      woke: true,
+      providerReason: plan.providerReason,
+      providerReady: plan.providerReady,
+    };
   }
   const none: DeftyWakeOutcome = { woke: false, providerReason: null, providerReady: false };
   const parentId = input.parentId;
@@ -304,6 +324,7 @@ export async function enqueueDeftyWake(
         orgId: input.orgId, spaceId: input.spaceId, triggerMessageId: input.messageId,
         spaceType, parentId,
         authorId: input.userId, content: input.content, mentionsHuman: humanMentions.length > 0, notice: input.notice ?? null,
+        followedByAgent: input.followedByAgent,
       }, {
         loadContext: (value) => loadThreadFollowContext(value, savepoint),
       });
@@ -320,7 +341,11 @@ export async function enqueueDeftyWake(
           followed: true,
         }, savepoint);
       }
-      return { woke: true, providerReason: plan.providerReason, providerReady: plan.providerReady };
+      return {
+        woke: true,
+        providerReason: plan.providerReason,
+        providerReady: plan.providerReady,
+      };
     });
   } catch (err) {
     console.error('Failed to enqueue agent reply (thread follow):');
@@ -335,7 +360,7 @@ export async function finishDeftyWake(
   input: DeftyWakeInput & { messageId: string },
 ): Promise<void> {
   if (!outcome?.woke || outcome.providerReady || !outcome.providerReason) return;
-  await postProviderUnavailableReply(outcome.providerReason, input).catch((err) => {
+  await postProviderUnavailableReply(outcome.providerReason, input).catch(() => {
     console.error('Failed to post Defty provider-unavailable reply:');
   });
 }
@@ -348,14 +373,27 @@ async function postProviderUnavailableReply(
     .from(spaces)
     .where(eq(spaces.id, input.spaceId))
     .limit(1);
+  const [senderMembership] = await db.select({ role: orgMembers.role })
+    .from(orgMembers)
+    .where(and(
+      eq(orgMembers.org_id, input.orgId),
+      eq(orgMembers.user_id, input.userId),
+      eq(orgMembers.is_active, true),
+    ))
+    .limit(1);
   const isDmLike = spaceRow?.type === 'dm' || spaceRow?.type === 'group_dm' || spaceRow?.type === 'agent_conversation';
   const replyParentId = isDmLike ? (input.parentId ?? null) : (input.parentId || input.messageId);
   const deftyUserId = await ensureDeftyMembership(input.orgId);
+  const content = formatProviderUnavailableReply({
+    role: senderMembership?.role ?? null,
+    provider: providerReason.provider,
+    model: providerReason.model,
+  });
   const [agentMessage] = await db.insert(messages).values({
     org_id: input.orgId,
     space_id: input.spaceId,
     user_id: deftyUserId,
-    content: `I need a usable reasoning model before I can answer. The current Defty reasoning route resolves to ${providerReason.provider}, but no usable ${providerReason.provider === 'ollama' ? 'Ollama endpoint' : 'API key'} is configured. Ask an admin to configure a reasoning provider in Settings > AI.`,
+    content,
     parent_id: replyParentId,
     metadata: {
       is_agent_reply: true,

@@ -11,6 +11,7 @@ import { Hono } from 'hono';
 import pg from 'pg';
 import { and, eq } from 'drizzle-orm';
 import { agentActions } from '@deft/db/schema';
+import { ASKER_LOST_ACCESS_REASON } from '../src/lib/agent-channel-authority.js';
 import { closeDb, db } from '../src/lib/db.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -64,10 +65,10 @@ async function state(id: string) {
   return rows[0] as { approval_status: string; error: string | null; approved_at: Date | null; executed_at: Date | null };
 }
 
-async function assertCancelled(id: string, label: string) {
+async function assertCancelled(id: string, label: string, reason = REASON) {
   const row = await state(id);
   assert.equal(row.approval_status, 'expired', label);
-  assert.equal(row.error, REASON, `${label}: reason recorded`);
+  assert.equal(row.error, reason, `${label}: reason recorded`);
   assert.equal(row.approved_at, null, `${label}: never approved`);
   assert.equal(row.executed_at, null, `${label}: never ran`);
 }
@@ -181,7 +182,7 @@ before(async () => {
 after(async () => {
   try {
     if (seeded && client) {
-      for (const table of ['attention_items', 'agent_action_approvers', 'action_receipts', 'work_intents', 'agent_actions', 'agent_plans', 'tasks', 'projects', 'messages']) {
+      for (const table of ['notifications', 'attention_items', 'agent_action_approvers', 'action_receipts', 'work_intents', 'agent_actions', 'agent_plans', 'tasks', 'projects', 'messages']) {
         await client.query(`DELETE FROM ${table} WHERE org_id=$1`, [orgId]);
       }
       await client.query('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id=$1)', [orgId]);
@@ -216,12 +217,12 @@ test('removed from a space, left a space, removed from a DM: pending assistant a
   assert.equal(dm.status, 200, dm.text);
   await assertCancelled(act.dm, 'removed from a group DM');
 
-  // Rooms she keeps, including an archived one, keep their pending actions.
+  // Members keep the history of archived rooms, but nobody may review a new action there.
   await client!.query('UPDATE spaces SET is_archived=true WHERE id=$1', [rooms.archived]);
   const { maintainAttentionSystem } = await import('../src/lib/attention-maintenance.js');
   await maintainAttentionSystem();
   await assertPending(act.kept, 'a room she is still in');
-  await assertPending(act.archived, 'an archived room she is still in');
+  await assertCancelled(act.archived, 'an archived room has no eligible reviewer', ASKER_LOST_ACCESS_REASON);
 });
 
 test('made a guest of the workspace, a public room made private without them, removed from the workspace', async (t) => {

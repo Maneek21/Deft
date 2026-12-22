@@ -1,8 +1,10 @@
-// The look of the running page. It is what <html> carries: `light` or `dark`, `data-mode` and `data-accent`. The
-// first-paint script puts them there (lib/theme-first-paint.ts); from then on everything that changes them comes
-// through here, so every reader of useTheme() hears about it. No React: sign-out and the account sync use it too.
+// The look of the running page. It is what <html> carries: `light` or `dark`, `data-mode` and `data-accent`, and for a
+// colour of the person's own its ten values. The first-paint script puts them there (lib/theme-first-paint.ts); from
+// then on everything that changes them comes through here, so every reader of useTheme() and useHighlight() hears
+// about it. No React: sign-out and the account sync use it too.
 
-import { DEFAULT_HIGHLIGHT, isHighlight, type Highlight, type ThemeMode } from '@deft/shared';
+import { DEFAULT_HIGHLIGHT, isCustomHighlight, isHighlight, type Highlight, type ThemeMode } from '@deft/shared';
+import { CUSTOM_VARIABLES, customTones, keptForm } from './custom-highlight';
 import {
   applyThemeClass, currentMode, currentTheme, DEFAULT_MODE, DEVICE_DARK, devicePrefersDark, HIGHLIGHT_STORAGE_KEY,
   isPublicPath, resolveTheme, SESSION_STORAGE_KEY, storedHighlight, storedMode, THEME_STORAGE_KEY, type Theme,
@@ -69,6 +71,11 @@ function paintHighlight() {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
   const highlight = publicPage || publicFrame ? null : chosen === undefined ? signedInHighlight() : chosen;
+  const own = isCustomHighlight(highlight) ? customTones(highlight) : null;
+  for (const name of CUSTOM_VARIABLES) {
+    if (own) root.style.setProperty(name, own[name]);
+    else root.style.removeProperty(name);
+  }
   if (highlight) root.setAttribute('data-accent', highlight);
   else root.removeAttribute('data-accent');
   changed();
@@ -91,7 +98,13 @@ export function setMode(mode: ThemeMode): void {
 /** Null takes the highlight away, which shows the default colour. */
 export function setHighlight(highlight: Highlight | null): void {
   chosen = highlight;
-  store(HIGHLIGHT_STORAGE_KEY, highlight);
+  store(HIGHLIGHT_STORAGE_KEY, isCustomHighlight(highlight) ? keptForm(highlight) : highlight);
+  paintHighlight();
+}
+
+/** Shows a colour while the person is still choosing it: on this page only, and not stored. */
+export function showHighlight(highlight: Highlight): void {
+  chosen = highlight;
   paintHighlight();
 }
 

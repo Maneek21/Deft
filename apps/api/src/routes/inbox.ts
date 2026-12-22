@@ -2,7 +2,7 @@ import { currentlyVisibleNotificationIds, nativeNotificationAccessSql } from '..
 import { withoutUnverifiableReplyText } from '../lib/reply-notification-text.js';
 // apps/api/src/routes/inbox.ts
 import { Hono } from 'hono';
-import { eq, and, desc, sql, lt, inArray, or } from 'drizzle-orm';
+import { eq, and, desc, sql, lt, inArray } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { roomReadMarker } from '../lib/room-read-marker.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
@@ -15,12 +15,10 @@ import {
   agentActions,
   agentEmployees,
 } from '@deft/db/schema';
-import { actionContentVisibleSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
+import { actionContentVisibleSql, redactActionContent } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import { approvalReviewFacts, type ApprovalProposer, type ApprovalReviewFacts } from '../lib/approval-review-facts.js';
-import { actionRequesterIdSql } from '../lib/agent-action-requester.js';
-import { visibleCaptureActionSql } from '../lib/agent-action-visibility.js';
-import { ordinaryPendingApprovalSql, specialApprovalActionSql } from '../lib/pending-approval-audience.js';
+import { pendingApprovalSql } from '../lib/pending-approval-audience.js';
 import { asStoredNotificationType, type AnyNotificationType, type NotificationType } from '../lib/notification-types.js';
 
 export const inboxRoutes = new Hono();
@@ -147,19 +145,6 @@ function notificationTypesForKinds(kinds: Set<InboxItemKind> | null): Notificati
     .map(([type]) => asStoredNotificationType(type));
 }
 
-/**
- * The Inbox's own rule for App Run releases and record-mirror nominations,
- * which have their own approval paths: the requester, or any owner/admin.
- */
-function specialApprovalAudienceSql(user: { id: string; org_id: string; role?: string }) {
-  return and(
-    specialApprovalActionSql(),
-    visibleCaptureActionSql(user),
-    visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }),
-    user.role === 'owner' || user.role === 'admin' ? sql`TRUE` : sql`${actionRequesterIdSql()} = ${user.id}`,
-  );
-}
-
 inboxRoutes.get('/', async (c) => {
   try {
     const user = c.get('user') as { id: string; org_id: string; role?: string };
@@ -270,15 +255,7 @@ inboxRoutes.get('/', async (c) => {
     }
 
     const wantsApprovals = wantsKind('pending_approval') || wantsKind('work_capture');
-    const approvalWhere = and(
-      eq(agentActions.org_id, user.org_id),
-      eq(agentActions.approval_status, 'pending'),
-      // Auto-tier rows don't need human approval (chat_mention routing,
-      // heartbeat ticks, trigger dispatch, task assignments are
-      // pull-queue entries for BYOA runtimes — not user-actionable).
-      inArray(agentActions.approval_tier, ['quick', 'full']),
-      or(specialApprovalAudienceSql(user), ordinaryPendingApprovalSql(user)),
-    );
+    const approvalWhere = pendingApprovalSql(user);
     // A count needs no rows: the same approvals, counted by kind (see approvalKind).
     const [approvalCounts] = !(countOnly && wantsApprovals) ? [] : await db.select({
       captures: sql<number>`count(*) FILTER (WHERE ${agentActions.source} = 'defty_capture')::int`,

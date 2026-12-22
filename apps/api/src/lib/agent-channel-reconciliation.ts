@@ -115,6 +115,7 @@ export async function reconcileAgentChannelRuntimeAttempt(params: {
         eq(messages.org_id, params.orgId),
         eq(messages.space_id, params.event.space_id),
         eq(messages.user_id, employee.user_id),
+        eq(messages.is_deleted, false),
         gte(messages.created_at, since),
       ))
       .orderBy(desc(messages.created_at))
@@ -176,6 +177,7 @@ export async function reconcileAgentChannelRuntimeAttempt(params: {
   const ids = (rows: Array<{ id: string }>) => rows.map((row) => row.id);
   const durableCount = taskActivityRows.length
     + taskCommentRows.length
+    + messageRows.length
     + actionRows.length
     + moduleMutationRows.length
     + receiptRows.length;

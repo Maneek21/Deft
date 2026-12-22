@@ -20,3 +20,8 @@ test('rejected and expired proposals retain their actual decision', () => {
   assert.match(agentActivityCopy({ ...task, approval_status: 'rejected' }), /^Rejected proposal:/);
   assert.match(agentActivityCopy({ ...task, approval_status: 'expired' }), /^Expired proposal:/);
 });
+
+test('activity keeps the type in a task title from a connection', () => {
+  const title = 'Check Array<string> when 3 < 5';
+  assert.ok(agentActivityCopy({ ...task, params: { title } }).includes(title));
+});

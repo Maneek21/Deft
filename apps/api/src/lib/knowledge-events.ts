@@ -4,8 +4,8 @@
 // The notice never carries a title, slug, content or author: each listener
 // reads again through the endpoints that check what that person may open (the
 // Knowledge panel's list, the green dot's sources). And it goes to the room
-// only when the room may read the page (a workspace page, or a page of that
-// room). A private page made from a message, or another room's page, is told
+// only when the room may read the page (a workspace page that came out of
+// that room, or a page of that room). A private page made from a message, or another room's page, is told
 // to its author alone, and only when the author may open the page and read
 // the chat the notice names; otherwise nobody hears of it, not even its id.
 // Every 'knowledge:*' event is sent through emitKnowledgeChange.
@@ -20,6 +20,7 @@ export type KnowledgeChangePage = {
   org_id?: string | null;
   scope?: string | null;
   space_id?: string | null;
+  origin_space_id?: string | null;
   user_id?: string | null;
   agent_employee_id?: string | null;
 };
@@ -40,7 +41,11 @@ export function knowledgeChangeNotice(page: { id: string }, spaceId: string, sou
 export function knowledgeChangeAudience(page: KnowledgeChangePage, spaceId: string): string | { author: string; org: string } | null {
   const readThroughRoom = page.scope === 'space'
     || (page.scope === 'user' && !page.user_id && !page.agent_employee_id);
-  if (page.scope === 'org' || (readThroughRoom && page.space_id === spaceId)) return `space:${spaceId}`;
+  // A guest in the room reads a workspace page only when it came out of one of
+  // their own rooms (orgWikiPageReadableSql), so the room hears only of those
+  // that came out of it; any other room's guests learn not even the page's id.
+  const fromThisRoom = page.space_id === spaceId || page.origin_space_id === spaceId;
+  if ((page.scope === 'org' && fromThisRoom) || (readThroughRoom && page.space_id === spaceId)) return `space:${spaceId}`;
   if (page.org_id && page.user_id && page.scope) return { author: page.user_id, org: page.org_id };
   return null;
 }

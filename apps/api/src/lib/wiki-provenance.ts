@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { messages, orgMembers, spaceMembers, spaces, wikiCitations, wikiPages } from '@deft/db/schema';
+import { roomReadableByAudienceSql, sharedAudience, type DeftyAudience } from './defty-audience.js';
 import { db } from './db.js';
 import { personVisibleSql, type PeopleViewer } from './people-visibility.js';
 import { publicSpaceVisibleSql, readableSpaceSql, unjoinedPublicSpaceReadableSql } from './space-visibility.js';
@@ -14,10 +15,11 @@ import { publicSpaceVisibleSql, readableSpaceSql, unjoinedPublicSpaceReadableSql
  * re-evaluating correlated subqueries per row. Uses unique table aliases so it
  * never shadows outer `spaces`, `space_members`, or `org_members` references.
  */
-export function readableSpaceIdsSubquerySql(userId: string, orgId: string): SQL {
+export function readableSpaceIdsSubquerySql(userId: string, orgId: string, audience?: DeftyAudience): SQL {
   return sql`SELECT readable_space."id"
     FROM ${spaces} readable_space
     WHERE readable_space."org_id" = ${orgId}
+      ${audience ? sql`AND ${roomReadableByAudienceSql(audience, sql.raw('readable_space.id'), sql.raw('readable_space.org_id'))}` : sql``}
       AND (
         EXISTS (
           SELECT 1 FROM ${spaceMembers} readable_sm
@@ -45,9 +47,10 @@ export function guardedSpaceIdSql(
   userId: string,
   spaceIdCol: SQLWrapper,
   orgId: string,
+  audience?: DeftyAudience,
 ): SQL<string | null> {
   return sql<string | null>`CASE
-    WHEN ${spaceIdCol} IN (${readableSpaceIdsSubquerySql(userId, orgId)})
+    WHEN ${spaceIdCol} IN (${readableSpaceIdsSubquerySql(userId, orgId, audience)})
     THEN ${spaceIdCol}
     ELSE NULL
   END`;
@@ -88,8 +91,9 @@ export function guardedOriginMessageIdSql(
   originSpaceIdCol: SQLWrapper,
   spaceIdCol: SQLWrapper,
   orgId: string,
+  audience?: DeftyAudience,
 ): SQL<string | null> {
-  const readableSpaces = readableSpaceIdsSubquerySql(userId, orgId);
+  const readableSpaces = readableSpaceIdsSubquerySql(userId, orgId, audience);
   const fallbackSpaceCol = sql`COALESCE(${originSpaceIdCol}, ${spaceIdCol})`;
   return sql<string | null>`CASE
     WHEN ${originMessageIdCol} IS NULL THEN NULL
@@ -97,12 +101,13 @@ export function guardedOriginMessageIdSql(
       SELECT 1 FROM "messages" origin_msg
       WHERE origin_msg."id" = ${originMessageIdCol}
         AND origin_msg."org_id" = ${orgId}
+        ${sharedAudience(audience) ? sql`AND NOT origin_msg.is_deleted` : sql``}
         AND origin_msg."space_id" IN (${readableSpaces})
     ) AND (
       ${originSpaceIdCol} IS NULL
       OR ${originSpaceIdCol} IN (${readableSpaces})
     ) THEN ${originMessageIdCol}
-    WHEN NOT EXISTS (
+    WHEN ${sharedAudience(audience) ? sql`false` : sql`true`} AND NOT EXISTS (
       SELECT 1 FROM "messages" origin_msg_any
       WHERE origin_msg_any."id" = ${originMessageIdCol}
     ) AND ${fallbackSpaceCol} IN (${readableSpaces})

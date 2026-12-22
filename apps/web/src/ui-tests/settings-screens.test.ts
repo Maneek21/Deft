@@ -280,14 +280,21 @@ test('a provider is called by its name, not its code', async () => {
   assert.doesNotMatch(page.text(), /openai · |openrouter · /);
 });
 
-test('a runtime that is coming later is plain information, not a button', async () => {
+test('Connect an agent defaults to Claude, omits retired runtimes, and groups OpenClaw and Hermes under advanced runtimes', async () => {
   const page = await show('app/(app)/settings/agent-employees/create/page.tsx', {
     api: (_method, at) => at === '/api/agent-employees/templates' ? { body: [] } : undefined,
   });
-  await page.until('the runtimes', () => page.text().includes('I want Deft to manage the runtime'));
-  assert.match(page.text(), /Coming later/);
-  assert.equal(page.button(/I want Deft to manage the runtime/), undefined);
-  assert.ok(page.button(/I have a generic MCP agent/), 'the runtimes that work are still buttons');
+  await page.until('the runtimes', () => page.text().includes('Claude (Personal Claude Code CLI)'));
+  assert.ok(page.button(/Claude \(Personal Claude Code CLI\)/), 'Claude runtime is a primary button');
+  assert.ok(page.button(/ChatGPT \/ Codex/), 'Codex runtime is a primary button');
+  assert.ok(page.button(/Custom Agent/), 'Custom Agent runtime is a primary button');
+  assert.equal(page.text().includes('I want Deft to manage the runtime'), false);
+  assert.equal(page.text().includes('Claude Desktop'), false);
+  assert.equal(Boolean(page.button(/OpenClaw \(existing external runtime\)/)), false, 'OpenClaw starts tucked inside the advanced group');
+  assert.equal(Boolean(page.button(/Hermes \(existing external runtime\)/)), false, 'Hermes starts tucked inside the advanced group');
+  await page.click(/Existing external runtimes/);
+  assert.ok(await page.until('OpenClaw runtime', () => page.button(/OpenClaw \(existing external runtime\)/)), 'OpenClaw appears once expanded');
+  assert.ok(page.button(/Hermes \(existing external runtime\)/), 'Hermes appears once expanded');
 });
 
 for (const [count, words] of [[0, '0 spaces'], [1, '1 space'], [2, '2 spaces']] as const) {

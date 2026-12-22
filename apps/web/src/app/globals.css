@@ -335,7 +335,7 @@
   --shadow-dialog: 0 24px 60px rgba(60,45,20,.22);
 }
 
-/* ── The other five highlights: dark, then light ─────────────────
+/* ── The other named highlights: dark, then light ────────────────
    `data-accent` is on <html>, beside `light` or `dark`. The light block comes second, so it wins in light. */
 :root[data-accent="moss"] {
   --hl-fill: #45785B;
@@ -406,6 +406,96 @@
   --hl-soft: #E6E0D6;
   --hl-text: #2F2C28;
   --hl-ring: #45413B;
+}
+
+/* The five of 171 are worked out from their colour (HIGHLIGHT_COLOURS) by lib/custom-highlight.ts; a test holds them to it. */
+:root[data-accent="rose"] {
+  --hl-fill: #C73661;
+  --hl-fill-hover: #B33157;
+  --hl-soft: #33181F;
+  --hl-text: #EEC1CE;
+  --hl-ring: #EEC1CE;
+}
+.light[data-accent="rose"] {
+  --hl-fill: #C73661;
+  --hl-fill-hover: #B33157;
+  --hl-soft: #F7E1E7;
+  --hl-text: #912747;
+  --hl-ring: #C73661;
+}
+:root[data-accent="orange"] {
+  --hl-fill: #C75110;
+  --hl-fill-hover: #B3490E;
+  --hl-soft: #331D10;
+  --hl-text: #F5CCB6;
+  --hl-ring: #F5CCB6;
+}
+.light[data-accent="orange"] {
+  --hl-fill: #C75110;
+  --hl-fill-hover: #B3490E;
+  --hl-soft: #F7E5DB;
+  --hl-text: #913B0C;
+  --hl-ring: #C75110;
+}
+:root[data-accent="gold"] {
+  --hl-fill: #9C6C05;
+  --hl-fill-hover: #8C6105;
+  --hl-soft: #2B210E;
+  --hl-text: #E7D6B2;
+  --hl-ring: #E7D6B2;
+}
+.light[data-accent="gold"] {
+  --hl-fill: #9C6C05;
+  --hl-fill-hover: #8C6105;
+  --hl-soft: #F0E9DA;
+  --hl-text: #724F04;
+  --hl-ring: #9C6C05;
+}
+:root[data-accent="jade"] {
+  --hl-fill: #008561;
+  --hl-fill-hover: #007857;
+  --hl-soft: #0F261F;
+  --hl-text: #B0D9CE;
+  --hl-ring: #B0D9CE;
+}
+.light[data-accent="jade"] {
+  --hl-fill: #008561;
+  --hl-fill-hover: #007857;
+  --hl-soft: #D9EDE7;
+  --hl-text: #006147;
+  --hl-ring: #008561;
+}
+:root[data-accent="sky"] {
+  --hl-fill: #117BB5;
+  --hl-fill-hover: #0F6FA3;
+  --hl-soft: #12242E;
+  --hl-text: #B6DBF0;
+  --hl-ring: #B6DBF0;
+}
+.light[data-accent="sky"] {
+  --hl-fill: #117BB5;
+  --hl-fill-hover: #0F6FA3;
+  --hl-soft: #DBEBF4;
+  --hl-text: #0C5A84;
+  --hl-ring: #117BB5;
+}
+
+/* A colour of the person's own: `data-accent` is its HEX. Its ten values are variables on <html>, worked out by
+   lib/custom-highlight.ts and there from the first paint. They are only named here, so that the two rules that keep the
+   standard colour, below and in print, win over them as over any other. */
+:root[data-accent^="#"] {
+  --hl-fill: var(--own-dark-fill);
+  --hl-fill-hover: var(--own-dark-fill-hover);
+  --hl-soft: var(--own-dark-soft);
+  --hl-text: var(--own-dark-text);
+  --hl-ring: var(--own-dark-ring);
+}
+.light[data-accent^="#"] {
+  --hl-fill: var(--own-light-fill);
+  --hl-fill-hover: var(--own-light-fill-hover);
+  --hl-soft: var(--own-light-soft);
+  --hl-text: var(--own-light-text);
+  --hl-ring: var(--own-light-ring);
 }
 
 /* An unknown address has no path the first-paint script can name. It is violet from the first paint all the same,
@@ -1030,6 +1120,51 @@ textarea.deft-input { padding-block: 7px; }
 .deft-nav-row:focus-visible { outline-offset: -4px; }
 .deft-input:focus-visible { outline: 2px solid var(--primary-container); outline-offset: 2px; box-shadow: none !important; }
 
+/* ── A colour of one's own (Settings → Appearance) ───────────────
+   The colours here are the spectrum itself, so they are the same in every theme and stay when colours are forced. The
+   handles are white with a dark line around them, which shows on any colour. --hue comes from the picker. */
+.deft-any-colour { background: conic-gradient(#F55040, #FFAE00, #EACA28, #43B55D, #00ACBE, #4779F3, #9A55DC, #EC4EAC, #F55040); }
+.deft-colour-square {
+  position: relative;
+  height: 126px;
+  border: 1px solid var(--ghost-border);
+  border-radius: 10px;
+  background: linear-gradient(transparent, #000), linear-gradient(to right, #FFF, transparent), hsl(var(--hue) 100% 50%);
+  background-origin: border-box;
+  cursor: crosshair;
+  touch-action: none; /* a finger drags the spot, not the page */
+  forced-color-adjust: none;
+}
+.deft-colour-spot {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  translate: -50% -50%;
+  border: 2px solid #FFF;
+  border-radius: 999px;
+  outline: 1px solid rgb(0 0 0 / 0.55);
+  pointer-events: none;
+}
+.deft-hue {
+  display: block;
+  width: 100%;
+  height: 32px;
+  border-radius: 8px;
+  background: transparent;
+  appearance: none;
+  cursor: pointer;
+  forced-color-adjust: none;
+}
+.deft-hue:focus { box-shadow: none !important; } /* the ring below, clear of the track, in place of the one on text fields */
+.deft-hue:focus-visible { outline: 2px solid var(--primary-container); outline-offset: 0; }
+.deft-hue::-webkit-slider-runnable-track { height: 12px; border-radius: 999px; background: linear-gradient(to right, #F00, #FF0, #0F0, #0FF, #00F, #F0F, #F00); }
+.deft-hue::-moz-range-track { height: 12px; border-radius: 999px; background: linear-gradient(to right, #F00, #FF0, #0F0, #0FF, #00F, #F0F, #F00); }
+.deft-hue::-webkit-slider-thumb { width: 20px; height: 20px; margin-top: -4px; border: 2px solid #FFF; border-radius: 999px; outline: 1px solid rgb(0 0 0 / 0.55); background: hsl(var(--hue) 100% 50%); appearance: none; }
+.deft-hue::-moz-range-thumb { box-sizing: border-box; width: 20px; height: 20px; border: 2px solid #FFF; border-radius: 999px; outline: 1px solid rgb(0 0 0 / 0.55); background: hsl(var(--hue) 100% 50%); }
+@media (pointer: coarse), (max-width: 720px) {
+  .deft-hue { height: 44px; }
+}
+
 /* ── The room a slim control needs under a finger (170) ──────────
    Its tap area reaches up to 6 px above and below it (the rule above), so what is around it gives that room. Unlayered,
    to win over the rows' utilities; a gap the author made larger is left as it is. A row of pills that scrolls sideways
@@ -1648,7 +1783,8 @@ textarea.deft-input { padding-block: 7px; }
   transition: transform 120ms;
   color: var(--outline);
 }
-.deft-toggle-open > .deft-toggle-summary::before {
+.deft-toggle-open > .deft-toggle-summary::before,
+details[open] > .deft-toggle-summary::before {
   transform: rotate(90deg);
 }
 .deft-toggle-summary:hover {

@@ -2,19 +2,26 @@
 import { NativeMentionContent } from '@/components/native-mention-content';
 import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
+import { agentAccessNotice, askForAccess, personFieldOption } from '@/lib/agent-access';
 
 import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
 import { appIntegrationTaskSourceHref } from '@/lib/app-integration-task-source';
 import { useRouter } from 'next/navigation';
 import type { TaskReference } from '@/lib/task-references';
 import { TaskReferenceItem } from './task-reference-item';
 import { useAuth } from '@/lib/auth-context';
-import { htmlToText, stripHtml } from '@/lib/strip-html';
+import { hasTaskDescription, taskDescriptionHtml, taskDescriptionText } from '@deft/shared/rich-text';
+import { stripHtml } from '@/lib/strip-html';
+import { taskEventIds, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { api, isSameWebSession } from '@/lib/api';
-import { hasUnsavedDescription, saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
+import { saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
+import { useTaskDescription } from '@/lib/use-task-description';
+import { chatDraftKey } from '@/lib/chat-drafts';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { getSocket } from '@/lib/socket';
-import { useEditor, EditorContent, type EditorEvents } from '@tiptap/react';
+import { useEditor, EditorContent, type Editor, type EditorEvents } from '@tiptap/react';
+import { createDocument } from '@tiptap/core';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
 import { SentText } from '@/lib/editor/remove-sent';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
@@ -22,8 +29,7 @@ import { registerAICommands } from '@/lib/editor/ai-commands';
 import { AILoadingListener } from '@/components/editor/ai-loading-listener';
 import { PersonAvatar } from './person-avatar';
 import { AIBadge } from './ai-badge';
-import { Callout } from '@/lib/editor/blocks/callout';
-import { Toggle, ToggleSummary, ToggleContent } from '@/lib/editor/blocks/toggle';
+import { taskDescriptionExtensions } from '@/lib/editor/task-description';
 import { CodeBlock } from '@/lib/editor/blocks/code-block';
 import { TagPicker } from './tag-picker';
 import { LabelPicker } from './label-picker';
@@ -36,6 +42,8 @@ import { RecordKey } from './record-key';
 import { SegmentedTabs, segmentedTabId, type SegmentedTab } from './segmented-tabs';
 import { useToast } from './toast';
 import { TaskModuleRecordLinks } from './task-module-record-links';
+import { WorkRecordHandoffPanel } from './work-record-handoff-panel';
+import { workRecordHandoffModelFromApi, type ApiWorkRecord } from '@/lib/external-decision-ui';
 import { branchNameKey, CopyBranchNameButton } from './copy-branch-name-button';
 import { LinkedDocuments, shownTaskTab, useLinkedDocuments, useProjectDocsEnabled } from './documents/linked-docs';
 import { useEditorNames } from './documents/space-docs-tab';
@@ -72,6 +80,8 @@ import { statusLabel } from '@/lib/task-status-labels';
 import { createCoalescedRefresh, createSnapshotGuard, progressAfterRead, progressFromEvent, TERMINAL_AGENT_PROGRESS_STATUSES, type TaskAgentProgressEvent } from '@/lib/task-agent-progress';
 import { useProjectResolvedConfig, priorityFullLabel, type CanonicalPriority } from '@/hooks/use-project-resolved-config';
 import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
+import { deletedProjectText } from '@/lib/deleted-project';
+import { runtimeLabel } from '@/lib/agent-runtime-catalog';
 import { dueDateKey, formatDueDate } from '@/lib/due-date';
 import { StatusMark } from '@/components/status-mark';
 import { taskDue } from '@/lib/task-due';
@@ -120,6 +130,7 @@ type Task = {
   project_id: string;
   project_prefix: string;
   project_name: string;
+  project_deleted?: boolean;
   project_color: string | null;
   labels: { id: string; name: string; color: string }[];
   parent_task_id: string | null;
@@ -254,8 +265,6 @@ type AgentEmployee = {
   avatar_url?: string | null;
   role?: string;
   runtime_kind?: string | null;
-  wake_mode?: string | null;
-  certification_status?: string | null;
   is_active: boolean;
   unhealthy?: boolean;
   unhealthy_reason?: string | null;
@@ -273,6 +282,8 @@ type Props = {
   onClose: () => void;
   onUpdated: (task: Task) => void;
   onDuplicate?: (taskId: string) => void;
+  /** False when they may not add a task to this one's project: no copy and no subtask. */
+  canAddTasks?: boolean;
   onDelete?: (taskId: string) => void;
   onTaskNavigate?: (taskId: string) => void;
 };
@@ -301,6 +312,8 @@ const REPEATS = [
 const LARGE_FILE_BYTES = 10 * 1024 * 1024;
 
 const TASK_SECTION_PANEL_ID = 'task-section';
+/** Said when the panel closes on words that could not be saved. */
+
 const SECTION_TITLE = 'flex min-w-0 items-center gap-1.5 text-[13px] font-semibold leading-5 text-[var(--on-surface)]';
 const QUIET = 'text-[13px] leading-5 text-[var(--outline)]';
 /** A field's value: plain text until it is pointed at, so the fields read as a list of facts. */
@@ -422,11 +435,6 @@ function DependencyList({ title, blocking = false, rows, onOpen, onRemove }: {
   );
 }
 
-function formatAgentRuntimeKind(kind?: string | null): string {
-  if (!kind) return 'custom MCP';
-  return kind.replace(/_/g, ' ');
-}
-
 function formatRuntimeContact(value?: string | null): string {
   if (!value) return 'No MCP contact yet';
   const elapsedMinutes = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 60000));
@@ -487,7 +495,7 @@ function CustomFieldRow({
   field: { id: string; label: string; type: string; options?: string[] };
   value: any;
   onChange: (v: any) => void | Promise<void>;
-  members: { id: string; name: string; avatar_url: string | null }[];
+  members: { id: string; name: string; avatar_url: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null }[];
 }) {
   const labelCell = <FieldLabel>{field.label}</FieldLabel>;
   const input = { className: 'deft-input min-h-8 px-2 text-[13px]', 'aria-label': field.label };
@@ -571,11 +579,10 @@ function CustomFieldRow({
           {...input}
         >
           <option value="">Unassigned</option>
-          {members.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.name}
-            </option>
-          ))}
+          {members.map((m) => {
+            const option = personFieldOption(m);
+            return <option key={m.id} value={m.id} disabled={option.disabled}>{option.label}</option>;
+          })}
         </select>
       );
       break;
@@ -614,10 +621,7 @@ function CustomFieldRow({
  */
 function htmlToLines(html: string | null): string[] {
   if (!html) return [];
-  const decoded = htmlToText(html, {
-    blockSeparator: '\n',
-    inlineSeparator: '',
-  });
+  const decoded = taskDescriptionText(html);
   return decoded.split('\n').map((line) => line.trim()).filter((line) => line.length > 0);
 }
 
@@ -693,28 +697,35 @@ function DescriptionDiff({ oldValue, newValue }: { oldValue: string | null; newV
   );
 }
 
-function DescriptionEditor({ value, onChange, onBlur }: { value: string; onChange: (html: string) => void; onBlur: () => void }) {
+/** Shows a newer text, changing only the part that differs, so the cursor stays where the person left it. */
+function showNewerText(editor: Editor, html: string) {
+  const { doc, tr } = editor.state;
+  const next = createDocument(html, editor.schema);
+  const start = doc.content.findDiffStart(next.content);
+  const end = doc.content.findDiffEnd(next.content);
+  if (start === null || !end) return;
+  // Repeated letters can make the two ends pass the start.
+  const past = Math.max(0, start - Math.min(end.a, end.b));
+  editor.view.dispatch(tr.replace(start, end.a + past, next.slice(start, end.b + past))
+    .setMeta('preventUpdate', true).setMeta('addToHistory', false));
+}
+
+function DescriptionEditor({ value, readOnly, onChange, onBlur }: { value: string; readOnly: boolean; onChange: (html: string) => void; onBlur: () => void }) {
   const editor = useEditor({
     immediatelyRender: false,
-    extensions: [
-      ...createBaseExtensions({
-        surface: 'task',
-        placeholder: 'Add a description... Type / for commands.',
-        disable: ['codeBlock'],
-      }),
-      Callout,
-      Toggle,
-      ToggleSummary,
-      ToggleContent,
-      CodeBlock,
-    ],
+    extensions: taskDescriptionExtensions(),
     content: value || '',
+    editable: !readOnly,
     onUpdate: ({ editor }) => onChange(editor.getHTML()),
     onBlur,
     editorProps: {
-      attributes: { class: 'deft-editor', 'aria-label': 'Task description', 'aria-multiline': 'true' },
+      attributes: { class: 'deft-editor', 'aria-label': 'Task description', 'aria-multiline': 'true', 'aria-readonly': String(readOnly) },
     },
   });
+
+  useEffect(() => {
+    if (editor && editor.isEditable === readOnly) editor.setEditable(!readOnly, false);
+  }, [editor, readOnly]);
 
   useEffect(() => {
     if (!editor || value === editor.getHTML()) return;
@@ -722,7 +733,7 @@ function DescriptionEditor({ value, onChange, onBlur }: { value: string; onChang
     // React node views flush on creation; keep that outside React's effect phase.
     queueMicrotask(() => {
       if (active && !editor.isDestroyed && value !== editor.getHTML()) {
-        editor.commands.setContent(value || '', { emitUpdate: false });
+        showNewerText(editor, value || '');
       }
     });
     return () => { active = false; };
@@ -735,7 +746,157 @@ function DescriptionEditor({ value, onChange, onBlur }: { value: string; onChang
   );
 }
 
-export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated, onDuplicate, onDelete, onTaskNavigate }: Props) {
+const WORK_RECORD_HANDOFF_UI_ENABLED = process.env.NEXT_PUBLIC_FEATURE_WORK_RECORD_HANDOFF === 'true';
+
+function TaskWorkRecordHandoffSection({
+  taskId,
+  currentUserId,
+}: {
+  taskId: string;
+  currentUserId?: string | null;
+}) {
+  const [records, setRecords] = useState<ApiWorkRecord[]>([]);
+  const [busyRecordId, setBusyRecordId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<{ recordId: string; message: string } | null>(null);
+
+  const loadWorkRecords = useCallback(async (isActive?: () => boolean) => {
+    try {
+      const res = await api.get(
+        `/api/work-records?anchor_kind=task&anchor_id=${encodeURIComponent(taskId)}`,
+      );
+      if (!res.ok) {
+        if (!isActive || isActive()) setRecords([]);
+        return;
+      }
+      const data = await res.json().catch(() => null) as { work_records?: ApiWorkRecord[] } | null;
+      if (!isActive || isActive()) {
+        setRecords(Array.isArray(data?.work_records) ? data.work_records : []);
+      }
+    } catch {
+      if (!isActive || isActive()) setRecords([]);
+    }
+  }, [taskId]);
+
+  useEffect(() => {
+    let active = true;
+    setRecords([]);
+    setActionError(null);
+    void loadWorkRecords(() => active);
+    return () => { active = false; };
+  }, [loadWorkRecords]);
+
+  if (records.length === 0) return null;
+
+  const handleTakeover = async (record: ApiWorkRecord) => {
+    if (!currentUserId || busyRecordId) return;
+    setBusyRecordId(record.work_record_id);
+    setActionError(null);
+    try {
+      const res = await api.post(
+        `/api/work-records/${encodeURIComponent(record.work_record_id)}/takeover`,
+        {
+          next_owner_kind: 'human',
+          next_owner_id: currentUserId,
+          ...(typeof record.version === 'number' ? { expected_version: record.version } : {}),
+        },
+      );
+      if (!res.ok) {
+        const body = await res.json().catch(() => null) as { error?: unknown } | null;
+        setActionError({
+          recordId: record.work_record_id,
+          message:
+            typeof body?.error === 'string' && body.error.trim()
+              ? body.error
+              : 'Could not take over this work record. Try again.',
+        });
+        return;
+      }
+      await loadWorkRecords();
+    } catch (err) {
+      setActionError({
+        recordId: record.work_record_id,
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Could not take over this work record. Try again.',
+      });
+    } finally {
+      setBusyRecordId(null);
+    }
+  };
+
+  const handleReconcileOp = async (
+    record: ApiWorkRecord,
+    opId: string,
+    state: 'resolved' | 'cancelled',
+  ) => {
+    if (busyRecordId) return;
+    setBusyRecordId(record.work_record_id);
+    setActionError(null);
+    try {
+      const res = await api.post(
+        `/api/work-records/${encodeURIComponent(record.work_record_id)}/external-ops/${encodeURIComponent(opId)}/reconcile`,
+        {
+          state,
+          ...(typeof record.version === 'number' ? { expected_version: record.version } : {}),
+        },
+      );
+      if (!res.ok) {
+        const body = await res.json().catch(() => null) as { error?: unknown } | null;
+        setActionError({
+          recordId: record.work_record_id,
+          message:
+            typeof body?.error === 'string' && body.error.trim()
+              ? body.error
+              : 'Could not reconcile this external operation. Try again.',
+        });
+        return;
+      }
+      await loadWorkRecords();
+    } catch (err) {
+      setActionError({
+        recordId: record.work_record_id,
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Could not reconcile this external operation. Try again.',
+      });
+    } finally {
+      setBusyRecordId(null);
+    }
+  };
+
+  return (
+    <div className="mx-5 mb-3 space-y-3" data-task-work-records="">
+      {records.map((record) => {
+        const isRecordBusy = busyRecordId === record.work_record_id;
+        const recordError =
+          actionError?.recordId === record.work_record_id ? actionError.message : null;
+        return (
+          <div key={record.work_record_id} className="space-y-1.5">
+            <WorkRecordHandoffPanel
+              record={workRecordHandoffModelFromApi(record)}
+              busy={isRecordBusy}
+              onTakeover={currentUserId ? () => { void handleTakeover(record); } : undefined}
+              onReconcileOp={(opId, state) => { void handleReconcileOp(record, opId, state); }}
+            />
+            {recordError && (
+              <p
+                role="alert"
+                className="rounded-[var(--radius-md)] px-3 py-1.5 text-xs leading-5"
+                style={toneStyle('blocked')}
+              >
+                {recordError}
+              </p>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated, onDuplicate, canAddTasks = true, onDelete, onTaskNavigate }: Props) {
   const { user, org, sessionCacheScope } = useAuth();
   const mentionsEnabled = useNativeMentionsCapability();
   const router = useRouter();
@@ -745,7 +906,6 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   const [loading, setLoading] = useState(true);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleValue, setTitleValue] = useState('');
-  const [descValue, setDescValue] = useState('');
   // Task 6.1 — tabbed navigation. Description is the default surface; the
   // other tabs host sections that used to stack in the flat layout. Top of
   // modal (title + status + priority + assignee + due date) stays visible
@@ -823,7 +983,13 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
     ],
     editorProps: { attributes: { class: 'deft-editor', 'aria-label': 'Add a comment', 'aria-multiline': 'true' } },
   });
-  const [members, setMembers] = useState<{ id: string; name: string; avatar_url: string | null; kind?: string | null }[]>([]);
+  /** Opens the comments with the cursor in the box within the click, so that the next key is a letter and no shortcut. */
+  const startComment = () => {
+    flushSync(() => handleTabChange('comments'));
+    commentEditor?.view.focus();
+    commentEditor?.view.dom.scrollIntoView({ block: 'nearest' });
+  };
+  const [members, setMembers] = useState<{ id: string; name: string; avatar_url: string | null; kind?: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null }[]>([]);
   /** Also the paused ones: their work keeps their face. Only the active ones are offered (`agentsToChoose`). */
   const [agentEmployees, setAgentEmployees] = useState<AgentEmployee[]>([]);
   /** An agent is drawn as a square, also a paused or removed one: the row's own kind says it, else the lists do. */
@@ -910,23 +1076,18 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   const startDateInputRef = useRef<HTMLInputElement>(null);
   const subtaskCreateIntentRef = useRef<{ projectId: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
   const titleDebounce = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const descriptionDebounce = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const descriptionQueue = useRef<Promise<void>>(Promise.resolve());
-  const savedDescriptionContents = useRef(new Map<string, string>());
-  const rememberSavedDescription = useCallback((id: string, html: string) => {
-    const saved = savedDescriptionContents.current;
-    saved.delete(id); saved.set(id, html);
-    if (saved.size > 2) saved.delete(saved.keys().next().value!);
-  }, []);
-  const pendingDescriptionSave = useRef<(() => Promise<void>) | null>(null);
-  const descriptionRevision = useRef(0);
-  const descriptionDirty = useRef(false);
+  const descriptionDraftKey = chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, `task-description:${taskId}`);
   const activeTaskId = useRef(taskId);
-  const descriptionTaskId = activeTaskId;
+  useEffect(() => { activeTaskId.current = taskId; }, [taskId]);
 
   // Task 6.5 — files on their way. Each belongs to the task it was chosen on, whatever task is open when it arrives.
   const toastRef = useRef(toast);
   toastRef.current = toast;
+  /** Say why nothing changed when the project was deleted while this task was open. */
+  const tellIfProjectDeleted = async (response: Response) => {
+    const message = await deletedProjectText(response);
+    if (message) toastRef.current({ message, tone: 'error' });
+  };
   const [uploads] = useState(() => createTaskUploads({
     send: sendTaskUpload,
     largeFileBytes: LARGE_FILE_BYTES,
@@ -942,60 +1103,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   useEffect(() => () => uploads.stopAll(), [uploads]);
   const [saveNotice, setSaveNotice] = useState('');
   const [subtaskSaving, setSubtaskSaving] = useState<string | null>(null);
-  useEffect(() => {
-    activeTaskId.current = taskId; descriptionDirty.current = false; ++descriptionRevision.current;
-    setSaveNotice('');
-    return () => {
-      clearTimeout(descriptionDebounce.current);
-      const save = pendingDescriptionSave.current; pendingDescriptionSave.current = null;
-      if (save) void save().catch(() => {});
-    };
-  }, [taskId]);
-  const saveDescription = (html: string) => {
-    const targetId = taskId;
-    const revision = descriptionRevision.current;
-    const operation = descriptionQueue.current.then(async () => {
-      if (activeTaskId.current === targetId) setSaveNotice('Saving description…');
-      if (savedDescriptionContents.current.get(targetId) === html) {
-        if (activeTaskId.current === targetId && descriptionRevision.current === revision) { descriptionDirty.current = false; setSaveNotice('Description saved'); }
-        return;
-      }
-      const response = await api.patch(`/api/tasks/${targetId}`, { description: html });
-      if (!response.ok) throw new Error('Description could not be saved. Retry before notifying.');
-      const result = await response.json();
-      rememberSavedDescription(targetId, result.description ?? html);
-      if (activeTaskId.current === targetId) {
-        if (descriptionRevision.current === revision) { descriptionDirty.current = false; setSaveNotice('Description saved'); }
-        if (!stillOpen()) return;
-        setTask(previous => previous?.id === targetId ? { ...previous, ...result } : previous);
-        if (task?.id === targetId) onUpdated({ ...task, ...result });
-      }
-    });
-    descriptionQueue.current = operation.catch(() => {});
-    return operation.catch(error => {
-      if (activeTaskId.current === targetId && descriptionRevision.current === revision) {
-        setSaveNotice('Description not saved. Try again before leaving.');
-      }
-      throw error;
-    });
-  };
-  const flushDescription = async () => {
-    clearTimeout(descriptionDebounce.current);
-    if (!descriptionDirty.current) return;
-    const save = pendingDescriptionSave.current;
-    pendingDescriptionSave.current = null;
-    try { await (save ? save() : saveDescription(descValue)); } catch { /* The save notice retains the explicit retry. */ }
-  };
-  useEffect(() => {
-    const warn = (event: BeforeUnloadEvent) => {
-      if (hasUnsavedDescription(pendingDescriptionSave.current ? '' : undefined, descriptionDirty.current)) {
-        event.preventDefault(); event.returnValue = '';
-      }
-    };
-    window.addEventListener('beforeunload', warn);
-    return () => { window.removeEventListener('beforeunload', warn); };
-  }, []);
   const depSearchDebounce = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const loadTaskRef = useRef<(background?: boolean) => Promise<void>>(async () => {});
 
   // Once the server says this person may not see the task, no read that began before counts, and none begins, until they
   // open it again.
@@ -1007,10 +1116,11 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   }, [taskId]);
   // A task on the screen that this person may no longer see closes and says so. With a comment or a description half
   // written the panel stays, without the task, so the words are not lost.
-  const leaveIfGone = useRef<(res: Response) => void>(() => {});
+  const leaveIfGone = useRef<(res: Pick<Response, 'status'>) => void>(() => {});
   leaveIfGone.current = (res) => {
     if ((res.status !== 403 && res.status !== 404) || !panelOpen.current) return;
     access.current.refused = true;
+    keepForCopy();
     setRefused(true);
     setLoading(false);
     if (task?.id !== taskId) return;
@@ -1019,9 +1129,19 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
     toast({ message: `${task.project_prefix || projectPrefix}-${task.number} is no longer available.` });
     onClose();
   };
-  const unsavedDescription = () => (descriptionDirty.current && htmlToText(descValue).trim() ? descValue : '');
   /** Whether the task is still open as it is drawn now: not refused since, not opened again, no other one in its place. */
   const stillOpen = startRead();
+  const { writing, descValue, editDescription, flushDescription, discardDescription, otherDescription, chooseDescription,
+    receiveDescription, unsavedDescription, keepForCopy, canRetryProtectedDescription } = useTaskDescription({
+    taskId, descriptionDraftKey, sessionCacheScope, setSaveNotice,
+    onGone: (response) => leaveIfGone.current(response),
+    reload: () => void loadTaskRef.current(true),
+    onSaved: (result) => {
+      if (!stillOpen()) return;
+      setTask(previous => previous?.id === taskId ? { ...previous, ...result } : previous);
+      if (task?.id === taskId) onUpdated({ ...task, ...result });
+    },
+  });
   /** What a change answered. Too late, it neither brings back a task that has gone nor undoes a newer read. */
   const applyChange = (changed: Task) => {
     if (!stillOpen()) return;
@@ -1039,7 +1159,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
     if (access.current.refused) return;
     const counts = startRead();
     if (!background) setLoading(true);
-    const revision = descriptionRevision.current;
+    const revision = writing.revision;
     const res = await api.get(`/api/tasks/${taskId}`);
     if (!counts()) return;
     leaveIfGone.current(res);
@@ -1048,18 +1168,19 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
       if (!counts()) return;
       const normalized = normalizeTaskDetailPayload(data);
       setTask(normalized);
-      setTitleValue(normalized.title);
-      if (!descriptionDirty.current && descriptionRevision.current === revision) {
-        rememberSavedDescription(taskId, normalized.description || '');
-        setDescValue(normalized.description || '');
-      }
+      // A read in the background leaves a title that is being typed alone.
+      if (!background || !titleRef.current) setTitleValue(normalized.title);
+      writing.title = normalized.title;
+      writing.key = `${normalized.project_prefix || projectPrefix}-${normalized.number}`;
+      receiveDescription.current(normalized, revision);
       setSubtasks(data.subtasks || []);
       setParentTask(data.parent_task || null);
       setAgentProgress(data.agent_outcome ? null : data.agent_progress || null);
       setAgentOutcome(data.agent_outcome || null);
     }
     setLoading(false);
-  }, [taskId, rememberSavedDescription, startRead]);
+  }, [taskId, startRead, writing, projectPrefix]);
+  loadTaskRef.current = loadTask;
 
   // The task whose read has ended, well or not: with no task to show by then, the panel says so and offers Retry.
   const [settledTaskId, setSettledTaskId] = useState<string | null>(null);
@@ -1127,9 +1248,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
       // Refetch for canonical shape (includes joined fields like assignee_name, labels, subtasks)
       void loadTask(true);
     };
-    const onDeleted = (payload: { id: string }) => {
-      if (payload.id !== taskId) return;
-      onClose();
+    const onDeleted = (payload: TaskEventPayload) => {
+      if (taskEventIds(payload).includes(taskId)) leaveIfGone.current({ status: 404 });
     };
 
     // Task 3.10 — live agent progress. The server emits to `org:${orgId}`,
@@ -1147,10 +1267,12 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
     };
 
     socket.on('task:updated', onUpdated);
+    socket.on('task:description_changed', onUpdated);
     socket.on('task:deleted', onDeleted);
     socket.on('task:agent_progress', onAgentProgress);
     return () => {
       socket.off('task:updated', onUpdated);
+      socket.off('task:description_changed', onUpdated);
       socket.off('task:deleted', onDeleted);
       socket.off('task:agent_progress', onAgentProgress);
     };
@@ -1271,7 +1393,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
         setNewSubtaskTitle('');
         setAddingSubtask(false);
         loadTask(); // Reload to get updated subtasks
-      }
+      } else await tellIfProjectDeleted(res);
     } finally {
       setCreatingSubtask(false);
     }
@@ -1280,13 +1402,18 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   const handleToggleSubtaskStatus = async (subtask: Subtask, newStatus = subtask.status === 'done' ? 'in_progress' : 'done') => {
     if (subtaskSaving) return;
     setSubtaskSaving(subtask.id);
+    let projectDeleted: string | null = null;
     try {
-      const status = await saveSubtaskStatus(() => api.patch(`/api/tasks/${subtask.id}`, { status: newStatus }));
-      if (descriptionTaskId.current !== taskId) return;
+      const status = await saveSubtaskStatus(async () => {
+        const res = await api.patch(`/api/tasks/${subtask.id}`, { status: newStatus });
+        projectDeleted = await deletedProjectText(res);
+        return res;
+      });
+      if (activeTaskId.current !== taskId) return;
       setSubtasks((prev) => prev.map((s) => s.id === subtask.id ? { ...s, status } : s));
       setSaveNotice('Subtask status saved');
     } catch (error) {
-      setSaveNotice(error instanceof Error && error.message.startsWith('Subtask status') ? error.message : 'Subtask status was not saved. Check your connection and try again.');
+      setSaveNotice(projectDeleted ? projectDeleted : error instanceof Error && error.message.startsWith('Subtask status') ? error.message : 'Subtask status was not saved. Check your connection and try again.');
     } finally {
       setSubtaskSaving(null);
     }
@@ -1328,14 +1455,14 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
       setDepSearchQuery('');
       setDepSearchResults([]);
       loadDependencies();
-    }
+    } else await tellIfProjectDeleted(res);
   };
 
   const handleRemoveDependency = async (relationshipId: string) => {
     const res = await api.delete(`/api/tasks/${taskId}/dependencies/${relationshipId}`);
     if (res.ok) {
       loadDependencies();
-    }
+    } else await tellIfProjectDeleted(res);
   };
 
   // Load members
@@ -1372,7 +1499,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
           const apiResult = await res.json();
           const merged = { ...task, ...apiResult };
           applyChange(merged);
-        }
+        } else await tellIfProjectDeleted(res);
       }
     }, 500);
   };
@@ -1391,9 +1518,13 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
         merged.assignee_name = member?.name || agent?.name || null;
         merged.assignee_avatar = member?.avatar_url || agent?.avatar_url || null;
         merged.assignee_kind = agent ? 'agent' : member?.kind ?? null;
+        const noticeMsg = typeof apiResult?.agent_dispatch_notice?.message === 'string'
+          ? apiResult.agent_dispatch_notice.message
+          : null;
+        setAgentHandoffMessage(noticeMsg);
       }
       applyChange(merged);
-    }
+    } else await tellIfProjectDeleted(res);
   };
 
   const handleAgentHandoff = async () => {
@@ -1441,11 +1572,14 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
     let problem: typeof commentProblem = { text: 'Your comment was not saved. What you wrote is still here.', retry: true };
     try {
       const res = await api.post(`/api/tasks/${taskId}/comments`, { content: html });
-      if (res.ok) problem = null;
-      else {
-        const body = await res.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
+      const body = await res.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
+      if (res.ok) {
+        problem = null;
+        const line = agentAccessNotice(body);
+        if (line && isSameWebSession(session, api.getAccessToken())) toastRef.current({ message: line, tone: 'error' });
+      } else {
         // The server says what is wrong with it; sending the same words again would not help.
-        if ((res.status === 400 || res.status === 413) && typeof body?.error === 'string' && body.error !== 'Invalid input') {
+        if ((res.status === 400 || res.status === 413 || body?.code === 'PROJECT_DELETED') && typeof body?.error === 'string' && body.error !== 'Invalid input') {
           problem = { text: body.error, retry: false };
         }
       }
@@ -1488,8 +1622,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
               <div className="flex-shrink-0 px-5 pb-5">
                 <p className="deft-label mb-1.5">Your description, not saved</p>
                 <div role="group" aria-label="Your description, not saved" tabIndex={0} className={`${EDITOR_BOX} deft-editor select-text px-3 py-2 text-[14px]`}>
-                  <NativeMentionContent html={descValue} />
+                  <NativeMentionContent mode="task-description" html={unsavedDescription()} />
                 </div>
+                <button type="button" className="deft-btn deft-btn-ghost deft-btn-sm mt-2" onClick={discardDescription}>Discard</button>
               </div>
             )}
             {newComment.trim() && (
@@ -1590,7 +1725,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
               width={176}
               ariaLabel="Task options"
               items={[
-                { label: 'Duplicate', icon: <Copy size={14} aria-hidden="true" />, onSelect: () => onDuplicate?.(taskId) },
+                ...(canAddTasks ? [{ label: 'Duplicate', icon: <Copy size={14} aria-hidden="true" />, onSelect: () => onDuplicate?.(taskId) }] : []),
                 {
                   label: 'Copy link',
                   icon: <Link2 size={14} aria-hidden="true" />,
@@ -1708,6 +1843,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                     after: <AIBadge />,
                     heading: index === 0 ? 'Agents' : undefined,
                     checked: task.assignee_id === agent.id,
+                    unavailable: askForAccess(members.find((member) => member.id === agent.id)),
                     onSelect: () => void handleFieldUpdate('assignee_id', agent.id),
                   })),
                 ]}
@@ -1846,7 +1982,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                     if (res.ok) {
                       const apiResult = await res.json();
                       applyChange({ ...task, ...apiResult });
-                    }
+                    } else await tellIfProjectDeleted(res);
                   };
                   return (
                     <CustomFieldRow
@@ -1877,11 +2013,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                 <p className="text-[13px] font-semibold leading-5 text-[var(--on-surface)]">Agent handoff</p>
                 <p className="mt-0.5 text-[12px] leading-4 text-[var(--on-surface-variant)]">
                   {[
-                    formatAgentRuntimeKind(assignedAgent.runtime_kind),
-                    assignedAgent.wake_mode || 'manual',
-                    assignedAgent.certification_status || 'uncertified',
-                    `${assignedAgent.pending_action_count ?? 0} pending`,
-                  ].join(' · ')}
+                    runtimeLabel(assignedAgent.runtime_kind),
+                    assignedAgent.pending_action_count ? `${assignedAgent.pending_action_count} waiting for approval` : '',
+                  ].filter(Boolean).join(' · ')}
                 </p>
                 <p className="mt-0.5 text-[12px] leading-4" style={{ color: assignedAgent.unhealthy ? 'var(--danger)' : 'var(--on-surface-variant)' }}>
                   {assignedAgent.unhealthy
@@ -2022,12 +2156,13 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                     ))}
                   </div>
                 )}
-                <p className="mt-2 border-t border-[var(--ghost-border)] pt-2 text-[12px] leading-4 text-[var(--outline)]">
-                  Runtime transport: {agentOutcome.runtime_error ? `degraded · ${agentOutcome.runtime_error}` : agentOutcome.runtime_state.replaceAll('_', ' ')}
-                </p>
               </section>
             );
           })()}
+
+          {WORK_RECORD_HANDOFF_UI_ENABLED && (
+            <TaskWorkRecordHandoffSection taskId={task.id} currentUserId={user?.id} />
+          )}
 
           {/* Task 6.1 — tab navigation strip */}
           <div className="border-t border-[var(--ghost-border)] px-4 pt-3">
@@ -2038,38 +2173,71 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
 
           <div id={TASK_SECTION_PANEL_ID} role="tabpanel" aria-labelledby={segmentedTabId(TASK_SECTION_PANEL_ID, activeTab)} className="px-5 pb-6 pt-4">
           {saveNotice && <p role="status" className="mb-3 text-[12px] leading-4 text-[var(--on-surface-variant)]">{saveNotice}</p>}
+          {otherDescription && activeTab !== 'description' && (
+            <div role="alert" className="mb-3 flex items-center justify-between gap-3 rounded-[var(--radius-md)] bg-[var(--surface-container-low)] px-3 py-2 text-[13px] leading-5 text-[var(--on-surface)]">
+              Your description is not saved yet.
+              <button type="button" onClick={() => handleTabChange('description')} className="deft-btn deft-btn-secondary deft-btn-sm">Review</button>
+            </div>
+          )}
 
           {/* Description tab */}
           {activeTab === 'description' && (
           <div>
             <h3 className={`mb-2 ${SECTION_TITLE}`}>Description</h3>
             {appSourceHref && <p className="mb-3 text-[13px] leading-5"><a href={appSourceHref} className="font-medium text-[var(--primary)] hover:underline">Open original source (requires access)</a></p>}
-            <DescriptionEditor
+            {otherDescription && (
+              <section aria-label="Another version of this description" className="mb-3 rounded-[var(--radius-md)] bg-[var(--surface-container-low)] p-3 text-[13px] leading-5 text-[var(--on-surface)]">
+                <p role="alert"><strong className="font-semibold">This description changed while you were writing.</strong> Your text is below and is not saved yet.</p>
+                <p className="deft-label mb-1 mt-2">The other version</p>
+                <div role="group" aria-label="The other version" tabIndex={0} className="deft-editor max-h-40 select-text overflow-y-auto rounded-[var(--radius-sm)] border border-[var(--ghost-border)] bg-[var(--surface-container)] px-3 py-2 text-[14px]">
+                  {hasTaskDescription(otherDescription.description) ? <NativeMentionContent mode="task-description" html={taskDescriptionHtml(otherDescription.description)} /> : <p className="text-[var(--outline)]">Empty</p>}
+                </div>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button type="button" onClick={() => chooseDescription('both')} className="deft-btn deft-btn-primary deft-btn-sm">Keep both</button>
+                  <button type="button" onClick={() => chooseDescription('mine')} className="deft-btn deft-btn-secondary deft-btn-sm">Use mine</button>
+                  <button type="button" onClick={() => chooseDescription('other')} className="deft-btn deft-btn-secondary deft-btn-sm">Use the other version</button>
+                </div>
+              </section>
+            )}
+            {writing.preview !== null ? (
+              <>
+                <p role="status" className="mb-2 text-[13px] leading-5 text-[var(--on-surface-variant)]">
+                  Some parts of this description can’t be edited here yet. Copy the text or ask an agent to change it.
+                </p>
+                <div role="group" aria-label="Task description" tabIndex={0}
+                  className={`${EDITOR_BOX} message-content deft-editor select-text px-3 py-2 text-[14px] [&_li[data-type=taskItem]]:list-none`}>
+                  <NativeMentionContent mode="task-description" html={writing.preview} />
+                </div>
+                {writing.recovery && (
+                  <div className="mt-3">
+                    <p className="deft-label mb-1.5">Your description, not saved</p>
+                    <div className="deft-editor select-text text-[14px]"><NativeMentionContent mode="task-description" html={descValue} /></div>
+                  </div>
+                )}
+              </>
+            ) : <DescriptionEditor
               key={taskId}
               value={descValue}
-              onBlur={flushDescription}
-              onChange={(html) => {
-                descriptionDirty.current = true; ++descriptionRevision.current;
-                setDescValue(html);
-                // Auto-save after editing
-                setSaveNotice('Description not yet saved');
-                clearTimeout(descriptionDebounce.current);
-                const save = () => saveDescription(html);
-                pendingDescriptionSave.current = save;
-                descriptionDebounce.current = setTimeout(() => {
-                  if (pendingDescriptionSave.current === save) pendingDescriptionSave.current = null;
-                  void save().catch(() => {});
-                }, 800);
-              }}
-            />
-            {mentionsEnabled && (
+              readOnly={Boolean(writing.refusal)}
+              onBlur={() => void flushDescription()}
+              onChange={editDescription}
+            />}
+            {writing.preview === null && mentionsEnabled && (
               <p className="mt-2 text-[12px] leading-4 text-[var(--on-surface-variant)]">
                 To notify someone, type @ and choose them from the list. A typed name alone won’t notify them.
               </p>
             )}
-            {['Description not yet saved', 'Description not saved. Try again before leaving.'].includes(saveNotice) && <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm mt-2" onClick={() => void flushDescription()}>Save description</button>}
-            {/* Fix 4: quick comment entry point always visible on description tab */}
-            <button type="button" onClick={() => handleTabChange('comments')} className="deft-input mt-4 text-left text-[var(--outline)]">
+            {!otherDescription && !writing.refusal && (writing.recovery || ['Description not yet saved', 'Description not saved. Try again before leaving.'].includes(saveNotice))
+              && (writing.preview === null || canRetryProtectedDescription()) && (
+              <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm mt-2" onClick={() => void flushDescription(true)}>Save description</button>
+            )}
+            {writing.refusal && (
+              <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm mt-2" onClick={() => void openTask()}>Retry</button>
+            )}
+            {!otherDescription && writing.dirty && (writing.refusal || writing.recovery) && (
+              <button type="button" className="deft-btn deft-btn-ghost deft-btn-sm mt-2" onClick={discardDescription}>Discard</button>
+            )}
+            <button type="button" onClick={startComment} className="deft-input mt-4 text-left text-[var(--outline)]">
               Add a comment...{comments.length > 0 ? ` (${comments.length})` : ''}
             </button>
           </div>
@@ -2165,10 +2333,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                     </span>
                   )}
                 </h3>
-                <button type="button" onClick={() => setAddingSubtask(true)} className="deft-btn deft-btn-ghost deft-btn-sm">
+                {canAddTasks && <button type="button" onClick={() => setAddingSubtask(true)} className="deft-btn deft-btn-ghost deft-btn-sm">
                   <Plus size={14} aria-hidden="true" />
                   Add
-                </button>
+                </button>}
               </div>
 
               {/* Subtask progress bar */}
@@ -2501,7 +2669,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                             })}
                           </span>
                         </div>
-                        <div className="deft-editor mt-0.5 text-[14px]"><NativeMentionContent html={c.content} /></div>
+                        <div className="deft-editor mt-0.5 text-[14px]"><NativeMentionContent mode="task-description" html={taskDescriptionHtml(c.content)} /></div>
                       </div>
                     </div>
                   ))}

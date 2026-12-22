@@ -32,7 +32,7 @@ const taskEventId = randomUUID();
 const looseEventId = randomUUID();
 const turnId = randomUUID();
 const claimToken = `claim-${randomUUID()}`;
-const bearer = `deft-channel-w2a4-${randomUUID()}`;
+const bearer = `deft_ch_w2a4-${randomUUID()}`;
 let client: pg.Client | undefined;
 let unavailable = url ? '' : 'Set DEFT_TEST_DATABASE_URL to a disposable test database';
 let seeded = false;
@@ -76,10 +76,10 @@ before(async () => {
       work_outcome,outcome_detail,error,completed_at,outcome_at)
     VALUES($1,$2,$3,'message.created','message',$4,$5,$6,'completed','needs_human','CANARY-EVENT-DETAIL','CANARY-EVENT-ERROR',now(),now())`,
   [messageEventId, orgId, employeeId, sourceMessageId, privateSpace, `w2a4:${messageEventId}`]);
-  await q(`INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,source_kind,source_id,idempotency_key,status,
+  await q(`INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,source_kind,source_id,actor_user_id,idempotency_key,status,
       claim_owner,claim_token,claimed_at,lease_expires_at,delivered_at,acked_at)
-    VALUES($1,$2,$3,'task.assigned','task',$4,$5,'acknowledged','w2a4-worker',$6,now(),now() + interval '10 minutes',now(),now())`,
-  [taskEventId, orgId, employeeId, taskId, `w2a4:${taskEventId}`, claimToken]);
+    VALUES($1,$2,$3,'task.assigned','task',$4,$7,$5,'acknowledged','w2a4-worker',$6,now(),now() + interval '10 minutes',now(),now())`,
+  [taskEventId, orgId, employeeId, taskId, `w2a4:${taskEventId}`, claimToken, ids.insider]);
   await q(`INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,idempotency_key,status,outcome_detail,error,failed_at)
     VALUES($1,$2,$3,'trigger.fired',$4,'failed','CANARY-LOOSE-DETAIL','CANARY-LOOSE-ERROR',now())`, [looseEventId, orgId, employeeId, `w2a4:${looseEventId}`]);
   await q(`INSERT INTO agent_mcp_call_audit(id,org_id,employee_id,tool_name,success,error) VALUES($1,$2,$3,'task_update',false,'CANARY-CALL')`, [randomUUID(), orgId, employeeId]);
@@ -397,9 +397,16 @@ test('W2a4-D2: heartbeat outcome reasons go to owners/admins only; summaries (ro
   };
   assert.deepEqual(canaries(JSON.stringify(await read(ids.admin))), ['CANARY-HEARTBEAT-REASON']);
   for (const viewer of [ids.insider, ids.peer]) {
-    const body = await read(viewer);
-    assert.deepEqual(canaries(JSON.stringify(body)), []);
-    assert.equal(body.turns[0]?.outcome, 'error', 'the outcome stays');
+    assert.equal((await asViewer(viewer, `/${employeeId}/heartbeats`)).status, 403);
+  }
+  // The session's admin claim cannot outlive the membership or override an owner-only agent.
+  for (const [who, role] of [[ids.admin, 'member'], [ids.agent, 'admin']] as const) {
+    try {
+      await client!.query('UPDATE org_members SET role=$1 WHERE org_id=$2 AND user_id=$3', [role, orgId, who]);
+      assert.equal((await asViewer(ids.admin, `/${employeeId}/heartbeats`)).status, 403);
+    } finally {
+      await client!.query('UPDATE org_members SET role=$1 WHERE org_id=$2 AND user_id=$3', [roles[who], orgId, who]);
+    }
   }
   // P8 (020): unshared guest gets 404 on hidden employee heartbeats.
   assert.equal((await asViewer(ids.guest, `/${employeeId}/heartbeats`)).status, 404);

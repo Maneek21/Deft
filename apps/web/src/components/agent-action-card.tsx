@@ -15,6 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { ReceiptViewer } from './receipt-viewer';
+import { ExternalDecisionCard } from './external-decision-card';
 import { AppRunInspector } from './apps/app-run-inspector';
 import { RuntimeAppInputReview, type RuntimeReviewIdentity } from './runtime-app-input-review';
 import { NativeAppInputReview, type NativeReviewIdentity } from './native-app-input-review';
@@ -32,12 +33,13 @@ import { useAuth } from '@/lib/auth-context';
 import type { AgentActionReceipt } from '@/lib/agent-action-undo';
 import type { ApprovalFacts } from '@/lib/approval-action';
 import { approvalContent, compactBlocks, namedIn } from '@/lib/approval-content';
-import { checkApproval, decidedMeanwhile, isCheckingApproval, keepAcceptedInPart, readRestOf, watchApprovals, type ActionNow } from '@/lib/approval-decision';
+import { TaskChangedError, checkApproval, decidedMeanwhile, isCheckingApproval, keepAcceptedInPart, readRestOf, watchApprovals, type ActionNow } from '@/lib/approval-decision';
 import { approvalPress, type ApprovalContentState } from '@/lib/approval-press';
 import { useChatContext } from '@/lib/chat-context';
 import { loadTaskReviewLabels, namesDeftTasks, taskIdFields, taskReviewDisplayParams, taskReviewTargets, type TaskReviewLabels } from '@/lib/agent-task-review-labels';
 import { humanizeToolName } from '@/lib/tool-display';
 import { stripHtml } from '@/lib/strip-html';
+import { externalDecisionViewModelFromAgentAction } from '@/lib/external-decision-ui';
 import {
   approvalAudience,
   approvalErrorText,
@@ -66,6 +68,14 @@ const RUNS_OUTSIDE = 'This runs in a connected tool. Deft cannot undo it.';
 /** Verbs that take something away, so the box that asks has a red button. */
 const TAKES_AWAY = /^(?:remove|delete|archive|cancel|unlink|revoke|clear|void|refund)\b/i;
 
+const EMPLOYEE_STATE_LABEL = {
+  paused: 'This agent is paused.',
+  stopped: 'This agent was stopped.',
+  owner_left: "This agent's owner has left.",
+  removed: 'This agent was removed.',
+  posting_only: 'This agent can only post messages.',
+};
+
 export type AgentAction = {
   id: string;
   action: string;
@@ -80,12 +90,15 @@ export type AgentAction = {
   approval_tier?: 'auto' | 'quick' | 'full' | string | null;
   source?: string | null;
   employee_name?: string | null;
+  employee_state?: keyof typeof EMPLOYEE_STATE_LABEL | null;
   proposer?: 'user' | 'employee' | 'defty' | 'unknown' | string | null;
   /** What the thing is like now, when the server keeps it for a change. */
   before_state?: unknown;
   /** Sent by the Inbox: whether this viewer may approve or reject. */
   viewer_can_approve?: boolean;
   viewer_can_reject?: boolean;
+  /** Whether this viewer may confirm what an agent reported outside Deft. */
+  viewer_can_verify?: boolean;
   /** Who approved it, when it ran and whether it can be undone, once it is finished. */
   receipt?: AgentActionReceipt | null;
   /** Said beside how it ended when the press here did not decide it: somebody else was first. */
@@ -323,7 +336,7 @@ export function AgentActionCard({
   onInUse,
 }: {
   action: AgentAction;
-  onApprove: () => AgentActionMutationResult | Promise<AgentActionMutationResult>;
+  onApprove: (taskChangeMark?: string) => AgentActionMutationResult | Promise<AgentActionMutationResult>;
   onReject: () => AgentActionMutationResult | Promise<AgentActionMutationResult>;
   variant?: AgentActionCardVariant;
   /** Where this card is shown (an Inbox lane, a message id), when what is decided on it stays there after its list is read again. */
@@ -340,7 +353,10 @@ export function AgentActionCard({
     : givenAction;
   const serverStatus = getAgentActionDisplayStatus(action);
   const [localStatus, setLocalStatus] = useAgentActionLocalStatus(serverStatus);
-  const [localError, setLocalError] = useState<string | null>(null);
+  const [error, setLocalError] = useState<string | TaskChangedError | null>(null);
+  const warning = error instanceof TaskChangedError && error.actionId === action.id ? error : null;
+  const localError = typeof error === 'string' ? error : warning?.message ?? null;
+  const [verifyingExternal, setVerifyingExternal] = useState(false);
   // DOCS-UI U7: "Accept {n} of {m}" from the suggestion card settles the card as accepted in part.
   const [partialAccept, setPartialAccept] = useState<{ actionId: string; applied: number; total: number } | null>(null);
   const [localResult, setLocalResult] = useState<unknown>(null);
@@ -483,7 +499,7 @@ export function AgentActionCard({
   // In use: a decision out, or made here and not yet in the server's list; a review or confirm step open on a waiting
   // card; details open on it (only the waiting card draws them, so details left open never hold a receipt); a receipt
   // or run opened. A chat that moves cards holds this one where it is until then (hooks/use-held-placement.ts).
-  const inUse = localStatus !== null || (showDetails && resolvedStatus === 'pending') || showReceipt || showAppRunInspector
+  const inUse = localStatus !== null || verifyingExternal || (showDetails && resolvedStatus === 'pending') || showReceipt || showAppRunInspector
     || (serverStatus === 'pending' && (confirming || openedFor === action.id));
   const reportInUse = useEffectEvent((value: boolean) => onInUse?.(value));
   useEffect(() => { reportInUse(inUse); }, [inUse]);
@@ -578,6 +594,7 @@ export function AgentActionCard({
   const press = restUnread ? 'none' : approvalPress({ view, content: contentState, level: fresh ? stricterLevel(approvalLevel(action), approvalLevel(fresh)) : approvalLevel(action), unnamed: content.unnamed });
   // An agent's suggested document edit (M9; DOCS-UI U7): DocumentSuggestionCard while it is pending, the review's words once settled.
   const isDocumentEdit = action.action === 'edit_document';
+  const isExternalDecision = action.action === 'external_decision';
   const documentEditIds = isDocumentEdit && typeof action.params.document_id === 'string' && typeof action.params.suggestion_id === 'string'
     ? { documentId: action.params.document_id as string, suggestionId: action.params.suggestion_id as string } : null;
   const documentEditPartial = isDocumentEdit && partialAccept?.actionId === action.id && partialAccept.applied < partialAccept.total
@@ -682,7 +699,7 @@ export function AgentActionCard({
     setLocalStatus('approving');
     pressedAction(action.id);
     try {
-      const result = await onApprove();
+      const result = await onApprove(action.action === 'task_update' ? warning?.mark : undefined);
       // A retryable failure leaves the action pending: keep the controls and say so.
       const retryMessage = retryableApprovalMessage(result);
       if (retryMessage) {
@@ -693,7 +710,8 @@ export function AgentActionCard({
       settle(result, 'approved');
     } catch (err) {
       setLocalStatus(null);
-      setLocalError(err instanceof Error ? err.message : 'Approval failed.');
+      setLocalError(action.action === 'task_update' && err instanceof TaskChangedError
+        ? err : err instanceof Error ? err.message : 'Approval failed.');
     } finally {
       deciding.current = false;
     }
@@ -735,6 +753,70 @@ export function AgentActionCard({
     }
   }
 
+  async function handleVerifyExternalDecision() {
+    if (deciding.current || isBusy || verifyingExternal) return;
+    deciding.current = true;
+    setVerifyingExternal(true);
+    setLocalError(null);
+    try {
+      const response = await api.post(
+        `/api/work-records/external-decisions/${encodeURIComponent(action.id)}/verify`,
+        { verification_source: 'operator_ui' },
+      );
+      const payload = await response.json().catch(() => null) as {
+        error?: unknown;
+        decision?: { result?: unknown };
+        result?: unknown;
+      } | null;
+      if (!response.ok) {
+        setLocalError(
+          typeof payload?.error === 'string' && payload.error.trim()
+            ? payload.error
+            : 'Could not verify this external decision. Try again.',
+        );
+        return;
+      }
+      setLocalResult(payload?.decision?.result ?? payload?.decision ?? payload?.result ?? payload);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Could not verify this external decision. Try again.');
+    } finally {
+      setVerifyingExternal(false);
+      deciding.current = false;
+    }
+  }
+
+  const note = action.decision_note ?? localNote;
+  const dismissed = resolvedStatus === 'rejected' && action.receipt?.dismissed_at;
+  if (isExternalDecision && dismissed) return <ActionReceipt action={action} note={note} />;
+  if (isExternalDecision) {
+    const externalDecision = externalDecisionViewModelFromAgentAction({
+      ...action,
+      approval_status:
+        localStatus === 'approved' || localStatus === 'rejected' || localStatus === 'expired'
+          ? localStatus
+          : action.approval_status,
+      result: localResult ?? action.result,
+    });
+    const externalBusy = isBusy || verifyingExternal;
+    const externalErrorText = localError ? approvalErrorText(localError) : null;
+    return (
+      <div className="mt-2.5 grid w-full min-w-0 max-w-[460px] gap-2 sm:max-w-[540px]">
+        <ExternalDecisionCard
+          decision={externalDecision}
+          busy={externalBusy}
+          onAuthorize={reviewControls.approve ? () => { void handleApprove(); } : undefined}
+          onReject={reviewControls.reject ? () => { void handleReject(); } : undefined}
+          onVerify={action.viewer_can_verify ? () => { void handleVerifyExternalDecision(); } : undefined}
+        />
+        {externalErrorText && (
+          <Callout tone="error" urgent>
+            <span className="break-words [overflow-wrap:anywhere]">{externalErrorText}</span>
+          </Callout>
+        )}
+      </div>
+    );
+  }
+
   // DOCS-UI U7: a pending suggested edit is DocumentSuggestionCard in both variants, also while its Accept all or Reject is
   // in flight (busy). It drives the same handleApprove and handleReject and shows their localError (P5); its content is
   // read and drawn only for the requester (C4).
@@ -769,7 +851,6 @@ export function AgentActionCard({
     );
   }
 
-  const note = action.decision_note ?? localNote;
   const noted = note ? <span className="min-w-0 break-words">{note}</span> : null;
   if (resolvedStatus === 'unknown') {
     return (
@@ -878,14 +959,22 @@ export function AgentActionCard({
   }
 
   if (resolvedStatus === 'rejected') {
+    const said = isAppRunAction ? 'App action rejected' : isDocumentEdit ? SUGGESTION_REJECTED : undefined;
     return (
       <>
-        <ActionLine tone="quiet" icon={<XCircle size={16} strokeWidth={1.8} />} focusFor={action.id}>
-          <span>{isAppRunAction ? 'App action rejected' : isDocumentEdit ? SUGGESTION_REJECTED : isCapture ? 'Capture dismissed' : `${displayLabel} rejected`}</span>
-          {noted}
-          {appRunInspectorButton}
-          {signedReceiptLink}
-        </ActionLine>
+        {dismissed ? (
+          <ActionReceipt action={finished} said={said} note={note}>
+            {appRunInspectorButton}
+            {signedReceiptLink}
+          </ActionReceipt>
+        ) : (
+          <ActionLine tone="quiet" icon={<XCircle size={16} strokeWidth={1.8} />} focusFor={action.id}>
+            <span>{said ?? (isCapture ? 'Capture dismissed' : `${displayLabel} rejected`)}</span>
+            {noted}
+            {appRunInspectorButton}
+            {signedReceiptLink}
+          </ActionLine>
+        )}
         {!isAppRunAction && <ReceiptViewer actionId={action.id} isOpen={showReceipt} onClose={() => setShowReceipt(false)} />}
         {appRunInspector}
       </>
@@ -930,6 +1019,9 @@ export function AgentActionCard({
             {time}{time && audience ? ', ' : ''}{audience}
           </p>
         )}
+        {resolvedStatus === 'pending' && action.employee_state && (
+          <p className="mt-1 text-[12px] font-medium leading-4">{EMPLOYEE_STATE_LABEL[action.employee_state]}</p>
+        )}
       </header>
 
       {disclosed && (
@@ -959,13 +1051,13 @@ export function AgentActionCard({
       {showDetails && (
         <div id={detailsId} className="grid min-w-0 gap-1.5 break-words border-t pt-2.5 text-[12px] leading-4 [overflow-wrap:anywhere]"
           style={{ borderColor: 'var(--ghost-border)', color: 'var(--on-surface-variant)' }}>
-          <p>{isAppRunAction ? presentation.sourceLabel : `Source: ${agent}`}{action.requested_by_name && action.proposer !== 'user' ? `, asked by ${action.requested_by_name}` : ''}</p>
+          <p>{isAppRunAction ? presentation.sourceLabel : `Proposed by ${agent}`}{action.requested_by_name && action.proposer !== 'user' ? `, asked by ${action.requested_by_name}` : ''}</p>
           {namesDeftTasks(action) && typeof action.params.requested_by_agent === 'string' && <p>Requested by agent {action.params.requested_by_agent}</p>}
           {taskIds.map(({ key, id }) => <p key={id}>{key.startsWith('parent_') ? 'Parent task' : key.startsWith('target_') ? 'Other task' : 'Task'} ID: {id}</p>)}
           {captureLabel && <p>{captureLabel}</p>}
           {captureReason && <p>Why: {captureReason}</p>}
           {sourceQuote && <p>“{sourceQuote}”</p>}
-          {!sourceQuote && !captureLabel && (action.proposer === 'employee' || action.source === 'mcp') && <p>Proposed through MCP. No chat source message is attached.</p>}
+          {!sourceQuote && !captureLabel && (action.proposer === 'employee' || action.source === 'mcp') && <p>No chat message came with this proposal.</p>}
           {workIntentStatus && action.params.work_intent_status !== 'proposed' && <p>Status: {workIntentStatus}</p>}
           {metaChips.length > 0 && <p>{metaChips.join(', ')}</p>}
           {isPossiblyStale && <p>This draft is older than an hour. Re-read the thread if the work has moved on.</p>}

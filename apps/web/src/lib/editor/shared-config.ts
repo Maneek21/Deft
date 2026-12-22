@@ -22,6 +22,8 @@ export type EditorConfigOptions = {
   nativeMentionBroadcasts?: boolean;
   /** Told each person the @ list inserts (M2: the note on who won't be told). */
   onPersonTagged?: (id: string) => void;
+  /** The room being written in, so that the @ list marks an agent that is not in it. */
+  mentionSpaceId?: () => string | null | undefined;
 };
 
 /**
@@ -49,7 +51,7 @@ export function createBaseExtensions(opts: EditorConfigOptions): Extensions {
     // every surface that offers @-references is named in one place (drives S3).
     ...(['chat', 'task', 'task-comment', 'document'].includes(opts.surface)
       ? [NativeMention.configure({ onMenuStateChange: opts.onMenuStateChange, surface: opts.surface,
-        broadcasts: opts.nativeMentionBroadcasts, onPersonTagged: opts.onPersonTagged })] : []),
+        broadcasts: opts.nativeMentionBroadcasts, onPersonTagged: opts.onPersonTagged, spaceId: opts.mentionSpaceId })] : []),
     SlashMenu.configure({
       surface: opts.surface,
       onChatCommand: opts.onChatCommand,

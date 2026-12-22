@@ -310,19 +310,23 @@ export function selectReasonProvider(input: ReasonProviderSelectionInput): Reaso
  * (anthropic | openai | openrouter | ollama), with env fallback per provider.
  * Used by the provider-agnostic agent loop (agent-llm.ts).
  */
-export async function resolveReasonProvider(orgId: string | null | undefined): Promise<ResolvedReasonProvider> {
+export async function resolveReasonProvider(
+  orgId: string | null | undefined,
+): Promise<ResolvedReasonProvider> {
   const stored = orgId ? await readStored(orgId).catch(() => null) : null;
   const cfg = stored && decodeOrgAIConfig(stored);
   const resolved = resolveReasonProviderFromConfig(cfg);
   const { provider } = resolved;
-  if (stored && provider !== 'ollama' && cfg?.api_keys?.[provider]) {
+  if (stored && provider !== 'ollama' && cfg?.api_keys?.[provider] && resolved.apiKey) {
     resolved.workspaceKey = workspaceKeySnapshot(stored, provider);
   }
   return resolved;
 }
 
 /** No I/O: private destination admission supplies its locked configuration. */
-export function resolveReasonProviderFromConfig(cfg: OrgAIConfigRuntime | null): ResolvedReasonProvider {
+export function resolveReasonProviderFromConfig(
+  cfg: OrgAIConfigRuntime | null,
+): ResolvedReasonProvider {
   const route = cfg?.ai_models?.reason;
   const apiKeys = cfg?.api_keys ?? {};
   const ollamaUrl = cfg?.ollama_url;
@@ -367,7 +371,9 @@ export function resolveReasonProviderFromConfig(cfg: OrgAIConfigRuntime | null):
   }
   if (provider === 'openai' && !baseUrl) baseUrl = OPENAI_BASE_URL;
   if (provider === 'openrouter' && !baseUrl) baseUrl = OPENROUTER_BASE_URL;
-  if (provider === 'ollama' && !baseUrl) baseUrl = ollamaUrl || environmentAiAddress(env.OLLAMA_URL);
+  if (provider === 'ollama' && !baseUrl) {
+    baseUrl = ollamaUrl?.trim() || environmentAiAddress(process.env.OLLAMA_URL).trim() || environmentAiAddress(env.OLLAMA_URL).trim() || undefined;
+  }
 
   // The one place the reasoning provider and its address are chosen for use.
   // In hosted mode a stored Ollama or custom address (saved before the rule,
@@ -379,7 +385,9 @@ export function resolveReasonProviderFromConfig(cfg: OrgAIConfigRuntime | null):
   return { provider, model, apiKey, baseUrl: address.baseUrl, reasoningEffort: route?.reasoning_effort };
 }
 
-export async function resolveUsableReasonProvider(orgId: string | null | undefined): Promise<ResolvedReasonProvider & ReasonProviderReadiness> {
+export async function resolveUsableReasonProvider(
+  orgId: string | null | undefined,
+): Promise<ResolvedReasonProvider & ReasonProviderReadiness> {
   const [resolved, readiness] = await Promise.all([
     resolveReasonProvider(orgId),
     getReasonProviderReadiness(orgId),
@@ -395,7 +403,9 @@ export async function hasUsableReasonProvider(orgId: string | null | undefined):
   return readiness.ready;
 }
 
-export async function getReasonProviderReadiness(orgId: string | null | undefined): Promise<ReasonProviderReadiness> {
+export async function getReasonProviderReadiness(
+  orgId: string | null | undefined,
+): Promise<ReasonProviderReadiness> {
   let route: ModelRoute | undefined;
   let apiKeys: Partial<Record<LLMProvider, string>> = {};
   let ollamaUrl: string | undefined;

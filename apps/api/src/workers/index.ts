@@ -35,7 +35,6 @@ const CRON_DELAYS: Record<string, number> = {
   'burnout-detect': 86400000,     // 24 hours
   'weekly-digest': 604800000,     // 7 days
   'wiki-lint': 86400000,          // 24 hours
-  'agent-daily-reset': 86400000,  // 24 hours
   'agent-heartbeat': 60000,       // 60 seconds (legacy — kept for rollout)
   // Single heartbeat scan for BYOA agents. The handler re-derives the
   // per-employee due set from
@@ -72,7 +71,6 @@ const CRON_KEYS: Record<string, string> = {
   'burnout-detect': 'cron:burnout-detect',
   'weekly-digest': 'cron:weekly-digest',
   'wiki-lint': 'cron:wiki-lint',
-  'agent-daily-reset': 'agent-daily-reset',
   'agent-heartbeat': 'agent-heartbeat',
   'heartbeat-native': 'cron:heartbeat-native',
   'trigger-dispatch': 'cron:trigger-dispatch',
@@ -293,6 +291,10 @@ async function getAgentJobHandler(jobName: string): Promise<JobHandler | null> {
       const mod = await import('./handlers/agent-employee-message.js');
       return mod.handleAgentEmployeeMessage;
     }
+    case 'agent-delivery-line': {
+      const mod = await import('../lib/agent-delivery-line.js');
+      return async (job) => { await mod.refreshDeliveryLine((job.data as { eventId: string }).eventId); };
+    }
     case 'agent-employee-task': {
       const mod = await import('./handlers/agent-employee-task.js');
       return mod.handleAgentEmployeeTask;
@@ -445,6 +447,13 @@ async function getScheduledJobHandler(jobName: string): Promise<JobHandler | nul
     case 'attention-maintenance': {
       const mod = await import('./handlers/attention-maintenance.js');
       return mod.handleAttentionMaintenance;
+    }
+    case 'stopped-agent-work-sweep': {
+      const { sweepStoppedAgentWork } = await import('../lib/agent-stopped-work.js');
+      return async (job) => {
+        const orgId = typeof job.data?.orgId === 'string' && job.data.orgId ? job.data.orgId : undefined;
+        await sweepStoppedAgentWork(orgId ? { orgId } : undefined);
+      };
     }
     case 'document-suggestion-expiry': {
       const mod = await import('./handlers/document-suggestion-expiry.js');
@@ -787,6 +796,7 @@ function trackBackground<T>(promise: Promise<T>): Promise<T> {
 async function reconcileRecurringJobs(): Promise<void> {
   await ensureAppResourceSyncScan();
   await ensureAppAutomationScan({ mode: 'startup' });
+  await import('./handlers/agent-daily-reset.js').then((mod) => mod.ensureAgentDailyReset());
   // The next day's suggestion expiry pass (its day's key: a no-op once queued).
   await import('./handlers/document-suggestion-expiry.js').then((mod) => mod.ensureDocumentSuggestionExpiry());
   // The next day's history retention pass, likewise.

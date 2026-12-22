@@ -53,10 +53,13 @@ test('the brand slash is one decorative drawing in the current text colour', () 
 });
 
 test('highlights and modes accept only their own names', () => {
-  assert.deepEqual([...HIGHLIGHTS], ['violet', 'moss', 'blue', 'plum', 'teal', 'graphite']);
+  assert.deepEqual([...HIGHLIGHTS], ['rose', 'orange', 'gold', 'moss', 'jade', 'teal', 'sky', 'blue', 'violet', 'plum', 'graphite']);
   assert.equal(DEFAULT_HIGHLIGHT, 'violet');
   for (const name of HIGHLIGHTS) assert.equal(isHighlight(name), true);
-  for (const bad of ['clay', 'Violet', '', 'toString', null, undefined, 0, ['violet']]) assert.equal(isHighlight(bad), false);
+  // Or a colour of one's own: # and six hex digits, in capitals.
+  for (const own of ['#DC4D21', '#000000', '#FFFFFF', '#0A9F4C']) assert.equal(isHighlight(own), true, own);
+  for (const bad of ['clay', 'Violet', '', 'toString', null, undefined, 0, ['violet'], ['#DC4D21'], '#dc4d21', '#FFF', '#GGGGGG', '#DC4D21FF', 'DC4D21', 'red',
+    'url(#DC4D21)', '#DC4D21;', ' #DC4D21', '#DC4D21 ', '#DC4D21\n', '#DC4D21 #DC4D21']) assert.equal(isHighlight(bad), false, String(bad));
   for (const mode of ['light', 'dark', 'system']) assert.equal(isThemeMode(mode), true);
   for (const bad of ['auto', 'Light', '', null, undefined, 1, ['dark']]) assert.equal(isThemeMode(bad), false);
 });

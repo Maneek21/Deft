@@ -1,7 +1,11 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { agentEmployees, orgMembers, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { orgMemberPrivilegeHistory } from '@deft/db/two-step';
+import { currentAgentOwnerId, currentEmployeeOwnerSql } from './agent-owner-rule.js';
+import { isOwnAgent, personalEmployeeSql } from './agent-personal-program.js';
+import { OWNER_LEFT_MESSAGE } from './agent-access-policy.js';
+import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { isProtectedMembership } from './membership-guard.js';
 
 /**
@@ -13,18 +17,20 @@ import { isProtectedMembership } from './membership-guard.js';
  * authority or what can wake it: its MCP keys and channel keys, API keys
  * bound to it, pause, resume and mark healthy (over HTTP and over MCP), its
  * webhooks, its budget, its triggers, its certification, its settings,
- * deleting it, and cloning it. Agents that are and always were member-level
- * are managed as before: each route's own permission check decides.
+ * deleting it, and cloning it. All other agents require an owner or admin
+ * except for the creator's basic settings and templates, and skill edits.
  *
  * THE CHOKE POINT. Every such write runs inside `manageAgent(...)`'s `work`
  * callback, on the transaction it is handed:
- *   1. the agent's account row, then its membership row, are locked FOR NO
- *      KEY UPDATE on that transaction's own connection (the order a role
- *      change takes, so a promotion waits for the write or the write waits
- *      for the promotion; never both, never a second pooled connection);
+ *   1. the caller's account row is locked FOR KEY SHARE, so they cannot be
+ *      removed meanwhile; then the agent's account row and its membership row
+ *      FOR NO KEY UPDATE, all on that transaction's own connection (the order
+ *      a role change takes, so a promotion waits for the write or the write
+ *      waits for the promotion; never both, never a second pooled connection);
  *   2. whether the agent is protected is read under those locks (current
  *      role, or org_member_privilege_history);
- *   3. a protected agent is refused unless the caller is the active owner;
+ *   3. check and hold the caller's current role FOR SHARE and check who
+ *      owns the employee, including whether the owner has become a guest;
  *   4. `work(tx, agent)` runs; it must use `tx` only. Using the global `db`
  *      inside it would take a second pooled connection while this one is
  *      held (round 8's deadlock), and test/protected-agent-writers.test.ts
@@ -36,16 +42,33 @@ import { isProtectedMembership } from './membership-guard.js';
  */
 
 export type AgentManagementTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
-export type ManagementActor = { userId: string; orgId: string };
+export type ManagementActor = {
+  userId: string;
+  orgId: string;
+  /** These operations also admit a non-admin member. */
+  memberAccess?: 'creator' | 'skill' | 'skillMetadata';
+  /** True for operations that wake the employee or grant it access. */
+  requiresOwner?: boolean;
+  /** Validated settings, or the operation for a write with no editable fields.
+   * An absent or empty list never grants a non-owner a personal write. */
+  changes?: Readonly<Record<string, unknown>>;
+  /** Recipient of new work. A trigger move also locks peers losing the trigger. */
+  startsWorkFor?: string;
+  /** Deletion and takeover retire the account through lockMembership. */
+  retireAccount?: boolean;
+};
 export type ManagedAgent = {
   employeeId: string;
   /** The agent's own user (its membership). Null only for broken legacy rows. */
   userId: string | null;
   /** Is or was owner or admin. */
   protected: boolean;
+  ownerLeft: boolean;
+  personal: boolean;
+  ownedByActor: boolean;
 };
 
-export type AgentManagementRefusal = { status: 403 | 404; error: string; code: 'FORBIDDEN' | 'NOT_FOUND' };
+export type AgentManagementRefusal = { status: 403 | 404 | 409; error: string; code: 'FORBIDDEN' | 'NOT_FOUND' | 'OWNER_LEFT' | 'NAME_TAKEN' | 'INVALID_NAME' };
 export type AgentManagementResult<T> = { ok: true; value: T; agent: ManagedAgent } | ({ ok: false } & AgentManagementRefusal);
 
 export const PROTECTED_AGENT_REFUSAL = 'Only the owner can manage an agent that is or was an owner or admin';
@@ -56,28 +79,125 @@ class Refused extends Error {
   }
 }
 
+export function agentOwnerLeftSql(orgId: string) {
+  return sql<boolean>`${agentEmployees.runtime_kind} <> ${DEFTY_SYSTEM_RUNTIME_KIND} and ${currentEmployeeOwnerSql(orgId)} is null`;
+}
+
 /**
  * Inside an open transaction: lock the agent's account and membership, decide
  * the rule, and return the agent, or throw a refusal that `manageAgent` turns
  * into its result (and that rolls the transaction back).
  */
-export async function authorizeAgentManagement(tx: AgentManagementTx, actor: ManagementActor, employeeId: string): Promise<ManagedAgent> {
+export async function authorizeAgentManagement(tx: AgentManagementTx, actor: ManagementActor, employeeId: string, retryMovedAccount = true): Promise<ManagedAgent> {
   const [employee] = await tx.select({ id: agentEmployees.id, user_id: agentEmployees.user_id }).from(agentEmployees)
     .where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, actor.orgId))).limit(1);
   if (!employee) throw new Refused({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
-  if (!employee.user_id) return { employeeId: employee.id, userId: null, protected: false };
 
-  // Same order as a role change (membership-guard lockMembership): account, then membership.
-  await tx.select({ id: users.id }).from(users).where(eq(users.id, employee.user_id)).for('no key update');
-  const [membership] = await tx.select({ role: orgMembers.role }).from(orgMembers)
-    .where(and(eq(orgMembers.org_id, actor.orgId), eq(orgMembers.user_id, employee.user_id))).for('no key update');
-  const isProtected = membership ? await isProtectedMembership(tx, actor.orgId, employee.user_id, membership.role) : false;
-  if (isProtected) {
-    const [acting] = await tx.select({ role: orgMembers.role }).from(orgMembers)
-      .where(and(eq(orgMembers.org_id, actor.orgId), eq(orgMembers.user_id, actor.userId), eq(orgMembers.is_active, true))).limit(1);
-    if (acting?.role !== 'owner') throw new Refused({ status: 403, error: PROTECTED_AGENT_REFUSAL, code: 'FORBIDDEN' });
+  // The caller's account first: removing them holds it, and then takes the
+  // agents they own (lib/agent-ownership.ts), so a key they ask for at that
+  // moment is made before the removal and ends with it, or is refused below.
+  await tx.select({ id: users.id }).from(users).where(eq(users.id, actor.userId)).for('key share');
+  let isProtected = false;
+  if (employee.user_id) {
+    // Same order as a role change (membership-guard lockMembership): account, then membership.
+    const strength = actor.retireAccount ? 'update' : 'no key update';
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, employee.user_id)).for(strength);
+    const [membership] = await tx.select({ role: orgMembers.role }).from(orgMembers)
+      .where(and(eq(orgMembers.org_id, actor.orgId), eq(orgMembers.user_id, employee.user_id))).for(strength);
+    isProtected = membership ? await isProtectedMembership(tx, actor.orgId, employee.user_id, membership.role) : false;
   }
-  return { employeeId: employee.id, userId: employee.user_id, protected: isProtected };
+  // Read the current owner after locking the agent. An older clone may have
+  // moved to its own account while we waited. Never manage it under stale locks.
+  const [current] = await tx.select({
+    userId: agentEmployees.user_id, created_by: agentEmployees.created_by,
+    ownerLeft: agentOwnerLeftSql(actor.orgId),
+    personal: personalEmployeeSql(),
+  }).from(agentEmployees).where(and(eq(agentEmployees.org_id, actor.orgId), eq(agentEmployees.id, employeeId))).limit(1);
+  if (current && current.userId !== employee.user_id && retryMovedAccount) {
+    return authorizeAgentManagement(tx, actor, employeeId, false);
+  }
+  if (!current || current.userId !== employee.user_id) throw new Refused({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
+  const role = await lockedManagerRole(tx, actor);
+  // A shared skill's display metadata is editable without managing its
+  // protected employees. Changing its live config still requires their locks.
+  if (isProtected && role !== 'owner' && actor.memberAccess !== 'skillMetadata') throw new Refused({ status: 403, error: PROTECTED_AGENT_REFUSAL, code: 'FORBIDDEN' });
+  const agent = {
+    employeeId: employee.id, userId: employee.user_id, protected: isProtected,
+    ownerLeft: current.ownerLeft, personal: current.personal,
+    ownedByActor: currentAgentOwnerId(current, current.ownerLeft) === actor.userId,
+  };
+  if (actor.startsWorkFor === employeeId) requireCurrentOwner(agent);
+  const runtime = actor.changes?.runtime_kind;
+  const personal = agent.personal || (typeof runtime === 'string' && isOwnAgent(runtime));
+  if (!personalChangeAllowed({ ...agent, personal }, actor.changes)) {
+    // Without an owner, taking it over comes first, as with a shared agent.
+    requireCurrentOwner(agent);
+    refuseAgentManagement({
+      status: 403, code: 'FORBIDDEN',
+      error: actor.startsWorkFor === employeeId ? PERSONAL_AGENT_REFUSAL
+        : agent.personal ? PERSONAL_AGENT_CHANGE_REFUSAL : 'Only the owner of this agent can make it a personal agent.',
+    });
+  }
+  if (role === 'member' && actor.memberAccess === 'creator' && !agent.ownedByActor) {
+    throw new Refused({ status: 403, error: 'Only owners, admins or the person who created this agent can change it', code: 'FORBIDDEN' });
+  }
+  return agent;
+}
+
+async function lockedManagerRole(tx: AgentManagementTx, actor: ManagementActor) {
+  const [acting] = await tx.select({ role: orgMembers.role }).from(orgMembers)
+    .where(and(eq(orgMembers.org_id, actor.orgId), eq(orgMembers.user_id, actor.userId), eq(orgMembers.is_active, true))).for('share');
+  if (!acting || !(acting.role === 'owner' || acting.role === 'admin' || (acting.role === 'member' && actor.memberAccess))) {
+    throw new Refused({ status: 403, error: 'Only owners or admins can manage agent employees', code: 'FORBIDDEN' });
+  }
+  return acting.role;
+}
+
+export function requireCurrentOwner(agent: ManagedAgent) {
+  if (agent.ownerLeft) refuseAgentManagement({ status: 409, error: OWNER_LEFT_MESSAGE, code: 'OWNER_LEFT' });
+}
+
+/** For work that somebody else gives it. A change of the agent itself is refused with the next one. */
+export const PERSONAL_AGENT_REFUSAL = 'Only the owner of this personal agent can send it work.';
+export const PERSONAL_AGENT_CHANGE_REFUSAL = 'Only the owner of this personal agent can change it. An owner or admin of the workspace can pause it.';
+
+/** Only stop operations are safe on another person's program. Check every
+ * field so adding a stop to a larger edit never authorizes the rest. */
+export function personalChangeAllowed(
+  agent: Pick<ManagedAgent, 'personal' | 'ownedByActor' | 'ownerLeft'>,
+  changes: ManagementActor['changes'],
+): boolean {
+  if (!agent.personal || agent.ownedByActor) return true;
+  const fields = Object.entries(changes ?? {});
+  return fields.length > 0 && fields.every(([key, value]) =>
+    ((key === 'is_active' || key === 'heartbeat_enabled') && value === false)
+    || ((key === 'unhealthy' || key === 'cancel') && value === true)
+    || (key === 'takeOver' && value === true && agent.ownerLeft));
+}
+
+/**
+ * The account behind an agent, on the members page, in a team or as the lead
+ * of a project: why `actorId` may not change it, or null for a person, a
+ * shared agent and the agent's own owner. It adds to the ordinary role rules
+ * and never replaces them. A write of its membership reads it on the
+ * transaction that holds the account (membership-guard.ts).
+ */
+export async function personalAccountRefusal(
+  reader: Pick<AgentManagementTx, 'select'>, orgId: string, userIds: readonly string[], actorId: string, act: 'membership' | 'team' | 'project',
+): Promise<string | null> {
+  if (userIds.length === 0) return null;
+  const agents = await reader.select({
+    owner: sql<string | null>`${currentEmployeeOwnerSql(orgId)}`,
+    ownerLeft: agentOwnerLeftSql(orgId), personal: sql<boolean>`${personalEmployeeSql()}`,
+  }).from(agentEmployees)
+    .where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployees.user_id, [...userIds]), eq(agentEmployees.is_deleted, false)));
+  const refused = agents.filter((agent) => !personalChangeAllowed({ ...agent, ownedByActor: agent.owner === actorId }, undefined));
+  if (refused.length === 0) return null;
+  if (act === 'team') return 'Only the owner of this personal agent can add it to a team or change its role there.';
+  if (act === 'project') return 'Only the owner of this personal agent can make it the lead of a project.';
+  return refused.some((agent) => agent.ownerLeft)
+    ? 'The owner of this personal agent has left. Take it over to change its role or remove it, or pause it instead.'
+    : 'Only the owner of this personal agent can change its role or remove it. You can pause it instead.';
 }
 
 /** The choke point: authorize under the agent's locks, then run `work` on the same transaction. */
@@ -89,6 +209,7 @@ export async function manageAgent<T>(
   try {
     return await db.transaction(async (tx) => {
       const agent = await authorizeAgentManagement(tx, actor, employeeId);
+      if (actor.requiresOwner) requireCurrentOwner(agent);
       const value = await work(tx, agent);
       return { ok: true as const, value, agent };
     });
@@ -118,7 +239,9 @@ export async function manageAgents<T>(
   try {
     return await db.transaction(async (tx) => {
       const agents: ManagedAgent[] = [];
+      if (ordered.length === 0) await lockedManagerRole(tx, actor);
       for (const id of ordered) agents.push(await authorizeAgentManagement(tx, actor, id));
+      if (actor.requiresOwner) agents.forEach(requireCurrentOwner);
       const value = await work(tx, agents);
       return { ok: true as const, value, agent: agents[0]! };
     });
@@ -146,8 +269,15 @@ export async function manageAgentIfBound<T>(
   work: (tx: AgentManagementTx, agent: ManagedAgent | null) => Promise<T>,
 ): Promise<{ ok: true; value: T; agent: ManagedAgent | null } | ({ ok: false } & AgentManagementRefusal)> {
   if (employeeId) return manageAgent(actor, employeeId, work);
-  const value = await db.transaction((tx) => work(tx, null));
-  return { ok: true, value, agent: null };
+  try {
+    return await db.transaction(async (tx) => {
+      await lockedManagerRole(tx, actor);
+      return { ok: true as const, value: await work(tx, null), agent: null };
+    });
+  } catch (err) {
+    if (err instanceof Refused) return { ok: false, ...err.refusal };
+    throw err;
+  }
 }
 
 /** Throw from inside `work` to refuse and roll back (for example a peer found protected). */
@@ -163,12 +293,13 @@ export function refuseAgentManagement(refusal: AgentManagementRefusal): never {
 export async function agentManagementView(
   actor: ManagementActor & { role: string | null | undefined },
   agentUserId: string | null,
+  reader: Pick<AgentManagementTx, 'select'> = db,
 ): Promise<{ owner_only: boolean; can_manage: boolean }> {
   let ownerOnly = false;
   if (agentUserId) {
-    const [membership] = await db.select({ role: orgMembers.role }).from(orgMembers)
+    const [membership] = await reader.select({ role: orgMembers.role }).from(orgMembers)
       .where(and(eq(orgMembers.org_id, actor.orgId), eq(orgMembers.user_id, agentUserId))).limit(1);
-    ownerOnly = Boolean(membership && await isProtectedMembership(db, actor.orgId, agentUserId, membership.role));
+    ownerOnly = Boolean(membership && await isProtectedMembership(reader, actor.orgId, agentUserId, membership.role));
   }
   return managementFor(actor.role, ownerOnly);
 }

@@ -1,3 +1,7 @@
+import { personalWorkAllowedSql } from './agent-personal-work.js';
+import { postingOnlyColumnSql } from './agent-posting-only.js';
+import { accessHints } from './agent-access-hint.js';
+import type { AgentAccessEmployeeShape } from './agent-access-policy.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -19,7 +23,12 @@ import { asStoredNotificationType } from './notification-types.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
 import { documentRoleFor, roleAtLeast, visibleDocumentCondition } from './document-access.js';
 import { documentLinkedIn } from './document-links.js';
+import { taskAliasColumns } from './task-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
+import {
+  documentVisibleToAudienceSql, personVisibleToAudienceSql, taskVisibleToAudienceSql, wikiPageVisibleToAudienceSql,
+  documentsVisibleToAudience, peopleVisibleToAudience, tasksVisibleToAudience, wikiPagesVisibleToAudience, type DeftyAudience,
+} from './defty-audience.js';
 import { upsertAttentionItem } from './attention.js';
 import { markDeliveredMentionSeenIfRead } from './chat-mention-seen.js';
 import { storedMessagePreview } from './preview-cut.js';
@@ -29,7 +38,11 @@ import { canSeePerson, isGuestRole, noticeSenderName, peopleViewer, personVisibl
 const canonicalDeftySql = sql`(ae.runtime_kind = ${DEFTY_SYSTEM_RUNTIME_KIND} AND ae.slug = ${DEFTY_SYSTEM_EMPLOYEE_SLUG} AND ae.is_byoa = false)`;
 
 export const nativeMentionsEnabled = () => process.env.DEFT_NATIVE_MENTIONS_ENABLED === 'true';
-export type NativeMentionContext = { orgId: string; userId: string; employeeId?: string };
+export type NativeMentionContext = {
+  orgId: string; userId: string; employeeId?: string;
+  /** Everyone who reads the answer: what not all of them can see is unavailable (defty-audience.ts). */
+  audience?: DeftyAudience;
+};
 type Executor = Pick<typeof db, 'execute'>;
 type NativeSourceRow = Record<string, unknown> & {
   id: string; content: string; label: string; owner_user_id: string | null;
@@ -39,6 +52,8 @@ export type NativeMentionProjection = {
   ref: NativeMentionRef; state: 'available' | 'unavailable'; label?: string;
   href?: string; group?: 'People' | 'Agents' | 'Tasks' | 'Wikis' | 'Documents';
   avatar_url?: string | null; description?: string | null;
+  /** On an agent the reader may not use: "Ask Dana for access". */
+  ask_for_access?: string;
 };
 export class NativeMentionError extends Error {
   constructor(public code: string, message: string, public status: 400 | 403 | 404 | 409 = 400) { super(message); }
@@ -399,7 +414,7 @@ export async function publishNativeMentions(
     }
     // A guest's mention tells a person only when both checks below hold: the guest can see them (canSeePerson, the
     // people rule) and they can open the source (loadNativeSource as them). A guest never writes team-wide pages.
-    if (actor.role === 'guest' && source.kind === 'wiki_page' && rows(await tx.execute(sql`SELECT 1 FROM wiki_pages w
+    if (isGuestRole(actor.role) && source.kind === 'wiki_page' && rows(await tx.execute(sql`SELECT 1 FROM wiki_pages w
       WHERE w.id = ${source.id} AND w.org_id = ${ctx.orgId} AND w.scope = 'org'`)).length > 0) {
       throw new NativeMentionError('FORBIDDEN', 'Mention publication is not available for this source', 403);
     }
@@ -611,14 +626,29 @@ export async function resolveNativeMentions(ctx: NativeMentionContext, refs: Nat
   const keep = (kind: NativeMentionRef['resource_type'], list: Array<Record<string, unknown> & { id: string }>) => {
     for (const { id, ...row } of list) if (!found.has(`${kind}:${id}`)) found.set(`${kind}:${id}`, row);
   };
+  const hints = new Map<string, string>();
   if (personIds.length) {
-    keep('person', rows<{ id: string }>(await db.execute(sql`SELECT u.id, u.name AS label, u.avatar_url, u.kind, u.title AS description
+    type Person = { id: string; label: string; agent: (Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'> & { id: string; name: string }) | null };
+    const people = rows<Person>(await db.execute(sql`SELECT u.id, u.name AS label, u.avatar_url, u.kind, u.title AS description,
+        (SELECT jsonb_build_object('id', asked_agent.id, 'name', asked_agent.name, 'created_by', asked_agent.created_by, 'heartbeat_overrides', asked_agent.heartbeat_overrides, 'project_ids', asked_agent.project_ids)
+          FROM agent_employees asked_agent WHERE u.kind = 'agent' AND asked_agent.user_id = u.id AND asked_agent.org_id = om.org_id
+            AND asked_agent.is_deleted = false ORDER BY asked_agent.is_active DESC, (asked_agent.id = u.agent_employee_id) DESC, asked_agent.id LIMIT 1) AS agent
       FROM users u JOIN org_members om ON om.user_id = u.id
       WHERE om.org_id = ${ctx.orgId} AND om.is_active = true AND u.id = ANY(${sql.param(personIds)}::text[])
         AND ${personVisibleSql(viewer, sql`u.id`)}
         AND (u.kind <> 'agent' OR EXISTS (SELECT 1 FROM agent_employees ae
           WHERE ae.user_id = u.id AND ae.org_id = om.org_id
-            AND ae.is_active = true AND (ae.is_deleted = false OR ${canonicalDeftySql})))`)));
+            -- Paused or not: it keeps its name where it was mentioned. Search offers active agents only.
+            AND (ae.is_deleted = false OR ${canonicalDeftySql})))`));
+    keep('person', people.map(row => ({ ...row, label: row.agent?.name?.trim() || row.label })));
+    // What a person may ask an agent to do; an agent reading a mention asks nobody.
+    if (!ctx.employeeId) {
+      const byEmployee = await accessHints(viewer, people.flatMap(({ agent }) => agent ? [agent] : []));
+      for (const { id, agent } of people) {
+        const hint = agent && byEmployee.get(agent.id);
+        if (hint) hints.set(id, hint);
+      }
+    }
   }
   if (taskIds.length) {
     keep('task', rows<{ id: string; project_id: string }>(await db.execute(sql`SELECT t.id, p.prefix || '-' || t.number || ' · ' || t.title AS label,
@@ -645,6 +675,13 @@ export async function resolveNativeMentions(ctx: NativeMentionContext, refs: Nat
       .filter(row => actorAllows(ctx, actor, { project_id: null, space_id: row.space_id }))
       .map(({ id, label, href }) => ({ id, label, href })));
   }
+  if (ctx.audience) {
+    const visibleTo = { person: peopleVisibleToAudience, task: tasksVisibleToAudience, document: documentsVisibleToAudience, wiki_page: wikiPagesVisibleToAudience };
+    for (const kind of ['person', 'task', 'document', 'wiki_page'] as const) {
+      const visible = await visibleTo[kind](ctx.audience, idsOf(kind));
+      for (const id of idsOf(kind)) if (!visible.has(id)) found.delete(`${kind}:${id}`);
+    }
+  }
   return refs.map(ref => {
     const row = found.get(`${ref.resource_type}:${ref.resource_id}`);
     if (!row) return { ref, state: 'unavailable' as const };
@@ -656,11 +693,13 @@ export async function resolveNativeMentions(ctx: NativeMentionContext, refs: Nat
         row.kind === 'agent' ? 'Agents' as const : 'People' as const,
       avatar_url: typeof row.avatar_url === 'string' ? row.avatar_url : null,
       description: typeof row.description === 'string' ? row.description : null,
+      ...(ref.resource_type === 'person' && hints.has(ref.resource_id) ? { ask_for_access: hints.get(ref.resource_id) } : {}),
     };
   });
 }
 
-export async function searchNativeMentions(ctx: NativeMentionContext, query: string) {
+/** `spaceId`: the room the reference is written in, whose missing agents are marked. */
+export async function searchNativeMentions(ctx: NativeMentionContext, query: string, spaceId?: string) {
   if (!(await employeeBoundary(ctx, { project_id: null, space_id: null }))) return [];
   const pattern = `%${query.replace(/[\\%_]/g, '\\$&')}%`;
   // A guest finds only the people who share a space with them (lib/people-visibility.ts).
@@ -668,36 +707,57 @@ export async function searchNativeMentions(ctx: NativeMentionContext, query: str
   const people = rows<{ id: string }>(await db.execute(sql`SELECT id FROM (
     SELECT u.id, u.kind, u.name, row_number() OVER (PARTITION BY u.kind ORDER BY u.name, u.id) AS ordinal
     FROM users u JOIN org_members om ON om.user_id = u.id
-    WHERE om.org_id = ${ctx.orgId} AND om.is_active = true AND u.name ILIKE ${pattern}
+    WHERE om.org_id = ${ctx.orgId} AND om.is_active = true
       AND ${personVisibleSql(viewer, sql`u.id`)}
-      AND u.kind IN ('human', 'agent')
-      AND (u.kind = 'human' OR EXISTS (SELECT 1 FROM agent_employees ae
+      AND ${personVisibleToAudienceSql(ctx.audience, sql`u.id`)}
+      AND ((u.kind = 'human' AND u.name ILIKE ${pattern}) OR (u.kind = 'agent' AND EXISTS (SELECT 1 FROM agent_employees ae
         WHERE ae.org_id = om.org_id AND ae.user_id = u.id AND ae.is_active = true
-          AND (ae.is_deleted = false OR ${canonicalDeftySql})))
+          AND (ae.is_deleted = false OR ${canonicalDeftySql}) AND (u.name ILIKE ${pattern} OR ae.name ILIKE ${pattern}))))
     ) candidates WHERE ordinal <= 8 ORDER BY kind, name LIMIT 16`));
   const tasks = rows<{ id: string }>(await db.execute(sql`SELECT t.id FROM tasks t
     JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
     WHERE t.org_id = ${ctx.orgId} AND t.is_deleted = false AND p.is_deleted = false
       AND ${nativeTaskAccessSql(ctx.userId)}
+      AND ${taskVisibleToAudienceSql(ctx.audience, taskAliasColumns('t'))}
       AND (t.title ILIKE ${pattern} OR (p.prefix || '-' || t.number) ILIKE ${pattern})
     ORDER BY t.updated_at DESC LIMIT 8`));
-  const wiki = rows<{ id: string }>(await db.execute(sql`SELECT w.id FROM wiki_pages w
-    WHERE w.org_id = ${ctx.orgId} AND w.is_deleted = false AND w.title ILIKE ${pattern}
-      AND ${nativeSourceAccessSql(ctx.userId, sql`'wiki_page'`, sql`w.id`, sql`w.org_id`)}
-    ORDER BY w.updated_at DESC LIMIT 8`));
-  const docs = nativeMentionsEnabled() ? await documentMentionSearchQuery(ctx.userId, ctx.orgId, pattern) : [];
-  return (await resolveNativeMentions(ctx, [
+  // Keep wiki_pages unaliased for the audience condition. The inner source check uses w.
+  const wiki = rows<{ id: string }>(await db.execute(sql`SELECT wiki_pages.id FROM wiki_pages
+    WHERE wiki_pages.org_id = ${ctx.orgId} AND wiki_pages.is_deleted = false AND wiki_pages.title ILIKE ${pattern}
+      AND ${nativeSourceAccessSql(ctx.userId, sql`'wiki_page'`, sql`wiki_pages.id`, sql`wiki_pages.org_id`)}
+      AND ${wikiPageVisibleToAudienceSql(ctx.audience)}
+    ORDER BY wiki_pages.updated_at DESC LIMIT 8`));
+  const docs = nativeMentionsEnabled() ? await documentMentionSearchQuery(ctx.userId, ctx.orgId, pattern, ctx.audience) : [];
+  const items = (await resolveNativeMentions(ctx, [
     ...people.map(row => nativeMentionRef('person', row.id)),
     ...tasks.map(row => nativeMentionRef('task', row.id)),
     ...wiki.map(row => nativeMentionRef('wiki_page', row.id)),
     ...docs.map(row => nativeMentionRef('document', row.id)),
   ])).filter(item => item.state === 'available');
+  if (!spaceId) return items;
+  const absent = await agentsOutside(ctx, spaceId, people.map(row => row.id));
+  return items.map(item => {
+    const type = item.ref.resource_type === 'person' && absent.get(item.ref.resource_id);
+    if (!type) return item;
+    return type === 'private' ? { ...item, not_in_room: true } : { ...item, description: 'Not in this conversation' };
+  });
+}
+
+/** Which of `userIds` are connected agents that cannot see the room `spaceId`, asked by a member of it. Everyone sees a public one. */
+async function agentsOutside(ctx: NativeMentionContext, spaceId: string, userIds: string[]): Promise<Map<string, string>> {
+  if (userIds.length === 0) return new Map();
+  const outside = await db.execute(sql`SELECT ae.user_id, s.type FROM agent_employees ae JOIN spaces s ON s.id = ${spaceId} AND s.org_id = ae.org_id
+    WHERE ae.org_id = ${ctx.orgId} AND ae.user_id = ANY(${sql.param(userIds)}::text[]) AND ae.is_deleted = false AND NOT ${canonicalDeftySql}
+      AND s.type <> 'public' AND ae.is_active = true AND NOT ${postingOnlyColumnSql(sql`ae.disabled_tools`)}
+      AND EXISTS (SELECT 1 FROM space_members asker WHERE asker.space_id = s.id AND asker.user_id = ${ctx.userId})
+      AND NOT EXISTS (SELECT 1 FROM space_members seat WHERE seat.space_id = s.id AND seat.user_id = ae.user_id)`);
+  return new Map(rows<{ user_id: string; type: string }>(outside).map(row => [row.user_id, row.type]));
 }
 
 /** The documents `userId` can open whose title matches `pattern` (an ILIKE pattern), newest first (drives S3). */
-export function documentMentionSearchQuery(userId: string, orgId: string, pattern: string) {
+export function documentMentionSearchQuery(userId: string, orgId: string, pattern: string, audience?: DeftyAudience) {
   return db.select({ id: documents.id }).from(documents)
-    .where(and(visibleDocumentCondition(userId, orgId), ilike(documents.title, pattern)))
+    .where(and(visibleDocumentCondition(userId, orgId), documentVisibleToAudienceSql(audience, documents.id), ilike(documents.title, pattern)))
     .orderBy(desc(documents.updated_at)).limit(8);
 }
 
@@ -1013,6 +1073,8 @@ export async function listNativeMentionAttention(ctx: NativeMentionContext) {
     eq(attentionItems.org_id, ctx.orgId), eq(attentionItems.user_id, ctx.userId),
     eq(attentionItems.source_type, 'native_mention'),
     sql`${attentionItems.state} IN ('open_unseen', 'open_seen', 'acknowledged')`,
+    ctx.employeeId ? personalWorkAllowedSql({ kind: 'attention', orgId: ctx.orgId,
+      employeeId: ctx.employeeId, delivery: attentionItems.source_id }) : undefined,
     nativeDeliveryAccessSql(ctx.userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`),
   )).orderBy(desc(attentionItems.last_event_at)).limit(50);
   const visible = [];

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chatTextExamples, generatedChatText, longChatText, repeatedOpenings } from '../../../packages/shared/test/helpers/chat-text-fixtures.js';
 import { normalizePlainAgentMentions } from '../src/lib/agent-mention-normalization.js';
+import { plainHandles } from '../src/lib/conversation-text.js';
 import { keywordSearchText } from '../src/lib/keyword-text.js';
 import { hasCanonicalDeftyMention, removeLegacyMentionTokens } from '../src/lib/legacy-mention-tokens.js';
 import { parseMentions } from '../src/lib/mentions.js';
@@ -47,6 +48,59 @@ for (const nativeMentions of ['false', 'true']) {
     }
   });
 }
+
+test('an existing mention keeps its recipient and label even when both match agent handles', () => {
+  const markers = 'Hello <em>team</em>\r\n<@rory|Rory> <@casey|Ask @Rory>';
+  assert.deepEqual(normalizePlainAgentMentions(markers, agents, competing), {
+    content: markers, resolvedUserIds: [], ambiguousAliases: [],
+  });
+  assert.deepEqual(normalizePlainAgentMentions(markers + ' @Rory', agents, competing), {
+    content: markers + ' <@rory-agent|Rory>', resolvedUserIds: ['rory-agent'], ambiguousAliases: [],
+  });
+});
+
+test('a dash never turns an address, a malformed handle or an existing chip into a new recipient', () => {
+  const people = ['one', 'two', 'rory', 'one-two', 'b'].map(name => ({ userId: 'u-' + name, name, slug: name }));
+  const addresses = ['foo@a-@b', 'alice@localhost-@b', '<@id|A>-@b'];
+  for (const content of addresses) {
+    assert.deepEqual(plainHandles(content), []);
+    assert.deepEqual(parseMentions(content).userIds, content.startsWith('<') ? ['id'] : []);
+  }
+  const unchanged = [
+    ...addresses,
+    'user@domain-@two check this', 'owner@example-@rory', 'a-b@domain-@two', 'foo-@one-@two', '@@one-@two',
+    '[[deft:person:u-one]]-@two check this', '<@u-one|one>-@two check this',
+    '<span data-deft-ref-kind="person" data-deft-ref-id="u-one">@one</span>-@two check this',
+    '@one-<@u-two|two>', '@one-[[deft:person:u-two]]', '@one-[[deft:document:d1]]',
+  ];
+  for (const normalize of [normalizePlainAgentMentions, frozenNormalizePlainAgentMentions]) {
+    for (const content of unchanged) {
+      assert.deepEqual(normalize(content, people), { content, resolvedUserIds: [], ambiguousAliases: [] }, content);
+    }
+    assert.equal(normalize('@one-@two', people).content, '@one-<@u-two|two>');
+    assert.equal(normalize('@one--@two', people).content, '@one--<@u-two|two>');
+    assert.equal(normalize('@one-two', people).content, '<@u-one-two|one-two>');
+  }
+});
+
+test('only the request outside quotes, examples and forwarded mail addresses the agent', () => {
+  const ask = '@Rory';
+  const marker = '<@rory-agent|Rory>';
+  for (const [before, after] of [
+    ['<BLOCKQUOTE cite="x">@Rory</BLOCKQUOTE> <q>@Rory</q> ', ' <pre>@Rory</pre>'],
+    ['`@Rory` “@Rory” "@Rory" ', ' <code>@Rory'],
+    ['```text\n@Rory\n``` ', ' ~~~\n@Rory'],
+    ['  > @Rory\n &gt; @Rory\n', '\nBegin forwarded message:\n@Rory'],
+    ['~~~\n@Rory\n~~~ ', '\n--- Forwarded message ---\n@Rory'],
+    ['<span title="quote">Example</span> ', '\n-----Original Message-----\n@Rory'],
+  ] as const) {
+    const input = before + ask + after;
+    const expected = { content: before + marker + after, resolvedUserIds: ['rory-agent'], ambiguousAliases: [] };
+    for (const normalize of [normalizePlainAgentMentions, frozenNormalizePlainAgentMentions]) {
+      assert.deepEqual(normalize(input, agents), expected, input);
+    }
+  }
+});
 
 test('agent-name normalization matches the frozen reference on 10,000 generated chat inputs', () => {
   let sample = 0;

@@ -354,6 +354,88 @@ test('sanitizeInlineStyle drops unsupported declarations', () => {
 
 // ── Environment ─────────────────────────────────────────────────────────
 
+test('only task previews allow callout and toggle markup, still without arbitrary attributes or controls', () => {
+  const html = '<div data-callout="" data-emoji="💡" data-extra="x" onclick="bad()">Note</div>'
+    + '<details open ontoggle="bad()"><summary>More</summary><kbd>Ctrl</kbd><input type="checkbox"></details>';
+  const task = parse(sanitizeHtml(html, win, 'task-description'));
+  assert.equal(task.querySelector('[data-callout]')?.getAttribute('data-emoji'), '💡');
+  assert.equal(task.querySelector('details[open] summary')?.textContent, 'More');
+  assert.equal(task.querySelector('kbd')?.textContent, 'Ctrl');
+  assert.equal(task.querySelectorAll('[data-extra], [onclick], [ontoggle], input').length, 0);
+  assert.equal(parse(sanitizeHtml(html, win)).querySelectorAll('details, summary, [data-callout], [data-emoji]').length, 0);
+});
+
+test('task previews keep editor classes only and never let imported styles hide the text', () => {
+  const html = '<details class="deft-toggle fixed"><summary class="hidden deft-toggle-summary">Read</summary></details>'
+    + '<p class="sr-only" style="color:transparent">One</p><div class="fixed inset-0 z-50" style="color:var(--surface)">Two</div>'
+    + '<p aria-hidden="true" class="deft-unknown">Three</p><pre class="deft-code-block">Code</pre>';
+  const task = parse(sanitizeHtml(html, win, 'task-description'));
+  assert.deepEqual(Array.from(task.querySelectorAll('[class]'), node => node.className),
+    ['deft-toggle', 'deft-toggle-summary', 'deft-code-block']);
+  assert.equal(task.querySelectorAll('[style], [aria-hidden]').length, 0);
+  assert.match(task.textContent ?? '', /OneTwoThree/);
+});
+
+/** A description as Google Docs writes it: all of it in one `<b>` that is not bold, each look on its own span. */
+const GOOGLE_DOCS = '<b style="font-weight:normal;" id="docs-internal-guid-1"><p dir="ltr" style="line-height:1.38;margin-top:0pt;">'
+  + '<span style="font-size:11pt;font-family:Arial,sans-serif;color:#000000;background-color:transparent;font-weight:400;font-style:normal;text-decoration:none;white-space:pre-wrap;">Plain </span>'
+  + '<span style="color:#000000;font-weight:700;font-style:normal;text-decoration:none;">bold </span>'
+  + '<span style="font-weight:400;font-style:italic;text-decoration:none;">italic </span>'
+  + '<span style="font-weight:400;text-decoration:underline;-webkit-text-decoration-skip:none;">underlined </span>'
+  + '<span style="font-weight:400;text-decoration:line-through;">struck </span>'
+  + '<span style="font-weight:700;font-style:italic;text-decoration:underline line-through;">all</span></p></b>';
+
+test('task previews show a Google Docs description as Google Docs does: its wrapper is not bold, and the looks of its text stay', () => {
+  const task = parse(sanitizeHtml(GOOGLE_DOCS, win, 'task-description'));
+  assert.equal(task.querySelector('b')?.getAttribute('style'), 'font-weight:normal');
+  assert.deepEqual(Array.from(task.querySelectorAll('span'), node => [node.textContent, node.getAttribute('style')]), [
+    ['Plain ', null], ['bold ', 'font-weight:bold'], ['italic ', 'font-style:italic'], ['underlined ', 'text-decoration:underline'],
+    ['struck ', 'text-decoration:line-through'], ['all', 'font-weight:bold;font-style:italic;text-decoration:underline line-through'],
+  ]);
+  assert.equal(task.querySelector('p')?.hasAttribute('style'), false);
+  // Bold that is meant stays bold.
+  assert.equal(sanitizeHtml('<b>Yes</b> <strong style="color:red">yes</strong>', win, 'task-description'), '<b>Yes</b> <strong>yes</strong>');
+});
+
+test('task previews let no other style, address or script through with the looks of text', () => {
+  const kept = 'font-weight:bold;font-style:italic;text-decoration:underline';
+  const dropped = [
+    'position:fixed', 'inset:0', 'top:0', 'z-index:99', 'display:none', 'visibility:hidden', 'opacity:0', 'color:transparent', 'font-size:0',
+    'font:bold 0 serif', 'line-height:0', 'text-indent:-9999px', 'width:0', 'height:0', 'overflow:hidden', 'transform:scale(0)', 'white-space:nowrap',
+    'background:url(https://outside.example/a.png)', 'background-image:url(//outside.example/a.png)', 'list-style-image:url(https://outside.example/a.png)',
+    'cursor:url(https://outside.example/a.cur),auto', 'content:"x"', 'behavior:url(#default)', '-moz-binding:url(https://outside.example/x.xml#a)',
+    'width:expression(alert(1))', '--look:url(https://outside.example/a.png)', 'animation:x 1s', 'pointer-events:none',
+  ];
+  for (const other of dropped) {
+    const task = parse(sanitizeHtml(`<p style='${other};${kept};${other}'>Text</p><p style='${other}'>Text</p>`, win, 'task-description'));
+    assert.deepEqual(Array.from(task.querySelectorAll('p'), node => node.getAttribute('style')), [kept, null], other);
+  }
+  const values = [
+    'font-weight:url(https://outside.example/a)', 'font-weight:var(--x)', 'font-weight:normal', 'font-weight:0', 'font-style:url(javascript:alert(1))', 'font-style:var(--x)',
+    'text-decoration:url(https://outside.example/a)', 'text-decoration:none', 'text-decoration:blink', 'font-weight', 'constructor:bold', '__proto__:bold',
+  ];
+  for (const value of values) {
+    assert.equal(parse(sanitizeHtml(`<p style='${value}'>Text</p>`, win, 'task-description')).querySelector('p')?.hasAttribute('style'), false, value);
+  }
+  // Only the name of the look is kept, never the text around it.
+  assert.equal(sanitizeHtml('<p style="text-decoration:underline wavy red 900px url(https://outside.example/a)">Text</p>', win, 'task-description'), '<p style="text-decoration:underline">Text</p>');
+  const active = parse(sanitizeHtml('<b style="font-weight:normal" onclick="bad()"><script>bad()</script><style>p{display:none}</style><a href="javascript:bad()" style="font-weight:700">Link</a>'
+    + '<img src="https://outside.example/a.png" alt="Photo" style="font-weight:700" onerror="bad()"></b>', win, 'task-description'));
+  assert.equal(active.querySelectorAll('script, style, img, [onclick], [onerror], [href]').length, 0);
+  assert.match(active.textContent ?? '', /Link.*Photo/);
+});
+
+test('task previews replace outside images with readable text and keep local images', () => {
+  const html = '<img src="/logo.png"><img src="https://deft.example/page.png">'
+    + '<img src="https://outside.example/image.png" alt="Diagram"><img src="//outside.example/photo.png" alt="Photo">'
+    + '<img src="data:image/png;base64,AAAA"><img src="/local.png" srcset="https://outside.example/image.png 2x">';
+  const task = parse(sanitizeHtml(html, win, 'task-description'));
+  assert.deepEqual(Array.from(task.querySelectorAll('img'), image => image.getAttribute('src')),
+    ['/logo.png', 'https://deft.example/page.png', '/local.png']);
+  assert.equal(task.querySelectorAll('[srcset]').length, 0);
+  assert.match(task.textContent ?? '', /Diagram.*Photo/);
+});
+
 test('without a window the sanitizer returns an empty string', () => {
   assert.equal(typeof (globalThis as { window?: unknown }).window, 'undefined');
   assert.equal(sanitizeHtml('<p>hello</p>'), '');

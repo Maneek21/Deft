@@ -22,6 +22,16 @@ Owner notes here.`);
   );
 });
 
+test('task bundle description formatter keeps line breaks and angle brackets that are text', () => {
+  assert.equal(
+    normalizeTaskDescriptionForStorage('Return Array<string>\nnot List<P>\n\nThen stop.'),
+    '<p>Return Array&lt;string&gt;<br>not List&lt;P&gt;</p><p>Then stop.</p>',
+  );
+  assert.equal(normalizeTaskDescriptionForStorage('Use <br> here\nThen <a href="/page">read</a>'),
+    '<p>Use &lt;br&gt; here<br>Then &lt;a href=&quot;/page&quot;&gt;read&lt;/a&gt;</p>');
+  assert.equal(normalizeTaskDescriptionForStorage('<p>Already <b>rich</b></p>'), '<p>Already <b>rich</b></p>');
+});
+
 test('task bundle summarizer keeps real subtasks out of description-only drafts', () => {
   const summary = summarizeTaskBundleParams({
     title: 'Launch buyer outreach',

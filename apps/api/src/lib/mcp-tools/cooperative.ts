@@ -28,11 +28,15 @@
  * self-hosted surface consistent with the native agent's action log.
  */
 import { createHash } from 'node:crypto';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, notInArray, or, sql } from 'drizzle-orm';
 import { actionPlanRoomsReadableSql } from '../plan-room-access.js';
 import { db } from '../db.js';
-import { currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
+import { currentEmployeeOwnerSql } from '../agent-owner-rule.js';
+import { personalWorkAllowedSql } from '../agent-personal-work.js';
+import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
+import { currentPendingTaskAssignmentActionSql } from '../task-assignment-revision.js';
 import { documentTextParamsForViewer } from '../document-draft-params.js';
+import { refreshDeliveryLines } from '../agent-delivery-line.js';
 import {
   agentActions,
   agentChannelEvents,
@@ -42,16 +46,31 @@ import {
 } from '@deft/db/schema';
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
-import { citedMessageRefusal, employeeCanReadCitedMessage } from './cited-message.js';
+import { citedMessageError, citedMessageRefusal, employeeCanReadCitedMessage } from './cited-message.js';
+import { canReadTask } from './attachments.js';
+import { roomToolRefusal } from './room-writes.js';
+import { workForRoomSql } from './room-reads.js';
 import { normalizeMcpApprovalAction } from '../mcp-approval-actions.js';
 import { citedWikiSourceRefusal, wikiCreateProposalTarget, wikiTargetUnavailableResult, wikiUpdateProposalTarget } from './wiki-create.js';
-import { projectForNewTask } from './writes.js';
+import { projectForNewTask, taskReplyCommentRefusal } from './writes.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
+import { taskBasisValues } from '../task-proposal-basis.js';
 import { emitTaskAgentProgress } from '../../socket.js';
 import {
   upsertAttentionItem,
   type AttentionDraft,
 } from '../attention.js';
+import {
+  cancelUnifiedWorkLease,
+  claimManualPendingActions,
+  filterUnclaimedChannelWork,
+  loadActiveLeasedWorkRefs,
+  ownNamedEventActionMatchSql,
+  ownNamedEventActionOrUnboundWorkSql,
+  renewUnifiedWorkLease,
+  resolveOwnNamedChannelEvent,
+} from '../agent-work-lease.js';
+import { ownEventWorkItemForUnread } from './documents.js';
 
 // ─── Cooperative knowledge ────────────────────────────────────────────────
 
@@ -212,7 +231,7 @@ export async function recordProgress(args: ProgressArgs, ctx: ToolContext): Prom
       status: agentChannelEvents.status,
       actor_user_id: agentChannelEvents.actor_user_id,
       employee_name: agentEmployees.name,
-      employee_created_by: agentEmployees.created_by,
+      employee_owner_id: currentEmployeeOwnerSql(ctx.org_id),
     }).from(agentChannelEvents).innerJoin(
       agentEmployees,
       and(
@@ -223,16 +242,19 @@ export async function recordProgress(args: ProgressArgs, ctx: ToolContext): Prom
       eq(agentChannelEvents.id, eventId),
       eq(agentChannelEvents.org_id, ctx.org_id),
       eq(agentChannelEvents.agent_employee_id, ctx.employee_id),
+      personalWorkAllowedSql({ kind: 'event', id: agentChannelEvents.id }),
     )).limit(1);
     if (!event || event.source_kind !== 'task' || !event.source_id) {
       return { error: 'record_progress is only available for an active task assignment' } as const;
     }
+    // The server can also infer an assignment without a task argument.
+    if (ctx.room && !(await canReadTask(event.source_id, ctx, tx))) return { error: 'Task not found' } as const;
     if (['completed', 'failed', 'cancelled'].includes(event.status)) {
       return { error: 'record_progress cannot append to a terminal assignment' } as const;
     }
     const assistanceDraft = progressAssistanceDraft({
       orgId: ctx.org_id,
-      userId: event.actor_user_id ?? event.employee_created_by,
+      userId: event.actor_user_id ?? event.employee_owner_id,
       employeeId: ctx.employee_id,
       employeeName: event.employee_name,
       eventId,
@@ -262,6 +284,7 @@ export async function recordProgress(args: ProgressArgs, ctx: ToolContext): Prom
       } as const;
     }
 
+    if (ctx.replayOnly) return { error: ctx.replayOnly } as const;
     const [log] = await tx.insert(agentCooperativeLog).values({
       org_id: ctx.org_id,
       employee_id: ctx.employee_id,
@@ -298,7 +321,7 @@ export async function recordProgress(args: ProgressArgs, ctx: ToolContext): Prom
   });
 
   if ('error' in recorded && typeof recorded.error === 'string') return errorResult(recorded.error);
-  if (recorded.assistance_draft) {
+  if (!ctx.replayOnly && recorded.assistance_draft) {
     try {
       await upsertAttentionItem(recorded.assistance_draft);
     } catch (error) {
@@ -359,6 +382,7 @@ async function appendLog(
   if (idempotencyKey.length > 300) {
     return errorResult('idempotency_key must be at most 300 characters');
   }
+  if (!idempotencyKey && ctx.replayOnly) return errorResult(ctx.replayOnly);
   if (!idempotencyKey) {
     const [row] = await db
       .insert(agentCooperativeLog)
@@ -398,6 +422,7 @@ async function appendLog(
       sql`${agentCooperativeLog.metadata}->>'idempotency_digest' = ${digest}`,
     )).limit(1);
     if (existing) return { ...existing, replayed: true };
+    if (ctx.replayOnly) return null;
 
     const [row] = await tx.insert(agentCooperativeLog).values({
       org_id: ctx.org_id,
@@ -409,6 +434,7 @@ async function appendLog(
     }).returning({ id: agentCooperativeLog.id, created_at: agentCooperativeLog.created_at });
     return { ...row!, replayed: false };
   });
+  if (!recorded) return errorResult(ctx.replayOnly!);
   return textResult({
     ok: true,
     id: recorded.id,
@@ -457,6 +483,13 @@ export async function requestHumanApproval(
   if (!normalized.ok) {
     return errorResult(normalized.error);
   }
+  const refusal = await roomToolRefusal(normalized.action, normalized.params, ctx);
+  if (refusal) return errorResult(refusal);
+
+  if (normalized.action === 'task_update') {
+    const duplicate = await taskReplyCommentRefusal(normalized.params, ctx);
+    if (duplicate) return duplicate;
+  }
   // A wiki update is frozen to the page revision this employee may update
   // now; a wiki create to the slug it will be created at.
   const frozenWikiTarget = normalized.action === 'wiki_update'
@@ -484,7 +517,6 @@ export async function requestHumanApproval(
 
   const [emp] = await db
     .select({
-      created_by: agentEmployees.created_by,
       user_id: agentEmployees.user_id,
     })
     .from(agentEmployees)
@@ -505,7 +537,7 @@ export async function requestHumanApproval(
   let sourceMessageId: string | null = null;
   if (requestedSourceMessageId) {
     const refusal = await citedMessageRefusal(ctx, requestedSourceMessageId);
-    if (refusal) return errorResult(refusal);
+    if (refusal) return citedMessageError(refusal);
     sourceMessageId = await employeeCanReadCitedMessage(ctx.org_id, emp.user_id, requestedSourceMessageId)
       ? requestedSourceMessageId
       : null;
@@ -515,8 +547,9 @@ export async function requestHumanApproval(
     .insert(agentActions)
     .values({
       ...(frozenWikiTarget ? frozenWikiTarget.values : {}),
+      ...await taskBasisValues(db, normalized.action, normalized.params, ctx.org_id),
       org_id: ctx.org_id,
-      user_id: emp.created_by,
+      user_id: emp.user_id,
       agent_employee_id: ctx.employee_id,
       channel_event_id: ctx.channel_event_id,
       runtime_request_key: ctx.runtime_request_key,
@@ -546,33 +579,102 @@ export async function requestHumanApproval(
 }
 
 export async function pollPendingWork(
-  _args: unknown,
+  args: { limit?: number } | unknown,
   ctx: ToolContext,
 ): Promise<ToolResult> {
   console.warn('[mcp] poll_pending_work is deprecated; use fetch_unread (returns both unread messages + pending actions)');
+  const requestedLimit =
+    args && typeof args === 'object' && 'limit' in args && typeof (args as { limit?: unknown }).limit === 'number'
+      ? (args as { limit: number }).limit
+      : 25;
+  const limit = Math.min(Math.max(1, Number.isFinite(requestedLimit) ? Math.trunc(requestedLimit) : 25), 100);
+
+  // Load active leases FIRST so SQL exclusion runs before pagination limit
+  // and newer leased items never hide older available work.
+  const ownEvent = await resolveOwnNamedChannelEvent(ctx);
+  const leased = await loadActiveLeasedWorkRefs(ctx.org_id, ctx.employee_id, new Date(), true, ownEvent?.id);
+  const leasedActionIds = [...leased.actionIds];
+  const leasedEventIds = [...leased.eventIds];
+  const leasedMessageIds = [...leased.messageIds];
+
+  const baseWhere = and(
+    eq(agentActions.org_id, ctx.org_id),
+    eq(agentActions.agent_employee_id, ctx.employee_id),
+    eq(agentActions.approval_status, 'pending'),
+    currentAgentActionSourceAuthoritySql(),
+    actionAskerAuthoritySql(),
+    currentPendingTaskAssignmentActionSql(),
+    personalWorkAllowedSql({ kind: 'action' }),
+    // A step of a plan whose creator lost one of its rooms is not
+    // offered (DFX3), as a person no longer sees it.
+    actionPlanRoomsReadableSql(),
+    workForRoomSql(ctx),
+  );
+
+  const leaseExclusionConditions = [
+    ...(leasedActionIds.length > 0 ? [notInArray(agentActions.id, leasedActionIds)] : []),
+    ...(leasedEventIds.length > 0
+      ? [or(isNull(agentActions.channel_event_id), notInArray(agentActions.channel_event_id, leasedEventIds))]
+      : []),
+    ...(leasedMessageIds.length > 0
+      ? [or(isNull(agentActions.message_id), notInArray(agentActions.message_id, leasedMessageIds))]
+      : []),
+  ];
+
+  const leaseMatchConditions = [
+    ...(leasedActionIds.length > 0 ? [inArray(agentActions.id, leasedActionIds)] : []),
+    ...(leasedEventIds.length > 0 ? [inArray(agentActions.channel_event_id, leasedEventIds)] : []),
+    ...(leasedMessageIds.length > 0 ? [inArray(agentActions.message_id, leasedMessageIds)] : []),
+  ];
+
+  let sqlSkippedActiveLeases = 0;
+  if (leaseMatchConditions.length > 0) {
+    const [skippedRow] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(agentActions)
+      .where(and(baseWhere, or(...leaseMatchConditions)));
+    sqlSkippedActiveLeases = Number(skippedRow?.count ?? 0);
+  }
+
+  const fetchLimit = Math.min(limit + 10, 100);
+  const pendingQueryWhere = ownEvent
+    ? and(baseWhere, ownNamedEventActionOrUnboundWorkSql(ownEvent), ...leaseExclusionConditions)
+    : leaseExclusionConditions.length > 0
+      ? and(baseWhere, ...leaseExclusionConditions)
+      : baseWhere;
+
   const pending = await db
     .select({
       id: agentActions.id,
       user_id: agentActions.user_id,
+      channel_event_id: agentActions.channel_event_id,
+      message_id: agentActions.message_id,
       action: agentActions.action,
       params: agentActions.params,
       status: agentActions.approval_status,
       created_at: agentActions.created_at,
     })
     .from(agentActions)
-    .where(
-      and(
-        eq(agentActions.org_id, ctx.org_id),
-        eq(agentActions.agent_employee_id, ctx.employee_id),
-        eq(agentActions.approval_status, 'pending'),
-        currentAgentActionSourceAuthoritySql(),
-        // A step of a plan whose creator lost one of its rooms is not
-        // offered (DFX3), as a person no longer sees it.
-        actionPlanRoomsReadableSql(),
-      ),
+    .where(pendingQueryWhere)
+    .orderBy(
+      ...(ownEvent ? [sql`CASE WHEN ${ownNamedEventActionMatchSql(ownEvent)} THEN 0 ELSE 1 END`] : []),
+      desc(agentActions.created_at),
     )
-    .orderBy(desc(agentActions.created_at))
-    .limit(25);
+    .limit(fetchLimit);
+
+  const unclaimedPending = filterUnclaimedChannelWork(
+    pending,
+    leased.eventIds,
+    leased.actionIds,
+    leased.messageIds,
+  );
+  const jsSkippedActiveLeases = pending.length - unclaimedPending.length;
+
+  const { page, skipped: raceSkippedActiveLeases } = await claimManualPendingActions(unclaimedPending, ctx, limit, ownEvent?.id);
+  if (page.length > 0 && !ownEvent) await refreshDeliveryLines(ctx.org_id, ctx.employee_id);
+  const skippedActiveLeases =
+    sqlSkippedActiveLeases + jsSkippedActiveLeases + raceSkippedActiveLeases;
+
   // M7 fix round 5: a draft's text reaches only its requester. The employee
   // reads as its own user (none found: as nobody), so a person's draft is
   // "Document draft, N bytes".
@@ -583,11 +685,105 @@ export async function pollPendingWork(
     .limit(1);
   const reader = employee?.user_id ?? '';
 
+  let pendingActions: Array<Record<string, unknown>> = page.map((row) => {
+    const {
+      user_id: _requester,
+      channel_event_id: channelEventId,
+      message_id: _messageId,
+      ...shown
+    } = documentTextParamsForViewer(row, reader);
+    return (row.claim_token || (ownEvent && channelEventId === ownEvent.id)) && channelEventId
+      ? { ...shown, channel_event_id: channelEventId }
+      : shown;
+  });
+  const hasOwnAction = ownEvent ? page.some((row) => row.channel_event_id === ownEvent.id) : false;
+  if (ownEvent && !hasOwnAction) {
+    const eventWork = await ownEventWorkItemForUnread(ctx, ownEvent.id);
+    if (eventWork) {
+      pendingActions = [{
+        ...eventWork,
+        status: 'pending',
+      }, ...pendingActions].slice(0, limit);
+    }
+  }
+
   return textResult({
-    pending_actions: pending.map((row) => {
-      const { user_id: _requester, ...shown } = documentTextParamsForViewer(row, reader);
-      return shown;
-    }),
+    pending_actions: pendingActions,
+    skipped_active_leases: skippedActiveLeases,
+  });
+}
+
+export type RenewWorkLeaseArgs = {
+  event_id?: string;
+  claim_token?: string;
+  lease_ms?: number;
+};
+
+/**
+ * MCP-callable helper to extend a fenced unified work lease previously claimed
+ * via `poll_pending_work` or Agent Channel v2.
+ */
+export async function renewWorkLease(
+  args: RenewWorkLeaseArgs,
+  ctx: ToolContext,
+): Promise<ToolResult> {
+  const eventId = typeof args?.event_id === 'string' ? args.event_id.trim() : '';
+  const claimToken = typeof args?.claim_token === 'string' ? args.claim_token.trim() : '';
+  if (!eventId || !claimToken) {
+    return errorResult('event_id and claim_token are required');
+  }
+  const result = await renewUnifiedWorkLease({
+    orgId: ctx.org_id,
+    employeeId: ctx.employee_id,
+    eventId,
+    claimToken,
+    leaseMs: args.lease_ms,
+  });
+  if (!result.ok) {
+    return errorResult(`work lease renewal rejected: ${result.reason}`);
+  }
+  return textResult({
+    ok: true,
+    event_id: result.eventId,
+    claim_token: result.claimToken,
+    lease_expires_at: result.leaseExpiresAt.toISOString(),
+  });
+}
+
+export type CancelWorkLeaseArgs = {
+  event_id?: string;
+  claim_token?: string;
+  reason?: string | null;
+};
+
+/**
+ * MCP-callable helper to explicitly cancel a live fenced unified work lease.
+ */
+export async function cancelWorkLease(
+  args: CancelWorkLeaseArgs,
+  ctx: ToolContext,
+): Promise<ToolResult> {
+  const eventId = typeof args?.event_id === 'string' ? args.event_id.trim() : '';
+  const claimToken = typeof args?.claim_token === 'string' ? args.claim_token.trim() : '';
+  if (!eventId || !claimToken) {
+    return errorResult('event_id and claim_token are required');
+  }
+  const result = await cancelUnifiedWorkLease({
+    orgId: ctx.org_id,
+    employeeId: ctx.employee_id,
+    eventId,
+    claimToken,
+    reason: args.reason,
+  });
+  if (!result.ok) {
+    return errorResult(`work lease cancellation rejected: ${result.reason}`);
+  }
+  await refreshDeliveryLines(ctx.org_id, ctx.employee_id);
+  return textResult({
+    ok: true,
+    event_id: result.eventId,
+    status: result.status,
+    reason: result.reason,
   });
 }
 

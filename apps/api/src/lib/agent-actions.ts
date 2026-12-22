@@ -1,3 +1,5 @@
+import { mayRunApprovedAction } from './agent-personal-work.js';
+import { writableTaskCondition } from './deleted-project.js';
 import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js';
 import { createHash } from 'node:crypto';
 import { isKnowledgePageTooLong, isTaskCommentTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
@@ -36,6 +38,7 @@ import { APP_RUN_LEGACY_MCP_CUTOVER_ENABLED } from './env.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { detectBlocksCycle } from './task-dependency.js';
 import { dispatchAgentEmployeeTask } from './dispatch-agent-task.js';
+import { buildTaskAssignmentRevisionMetadataSql } from './task-assignment-revision.js';
 import { threadRootId } from './thread-root.js';
 import { checkReplyStorm, STORM_THRESHOLD } from './storm-detector.js';
 import { DEFTY_NAME } from './ensure-defty-membership.js';
@@ -43,12 +46,16 @@ import { assertScheduleRoom } from './workspace-limits.js';
 import { resolveSpaceTarget } from './resolve-space-target.js';
 import { createTaskBundle, loadCommittedTaskBundleRows, summarizeCreatedTaskBundle } from './task-bundle.js';
 import { bulkUpdateTasks, BulkTaskUpdateError } from './task-bulk-update.js';
+import { spawnNextRecurringTaskIfNeeded } from './task-recurrence-service.js';
+import { getProjectResolvedConfig } from './project-resolved-config.js';
+import { allowedNextStatuses, isValidTransition } from './task-status-machine.js';
 import { isTaskPriority, isTaskStatus, TASK_STATUS_MESSAGE } from './task-priority.js';
 import {
   agentToolPolicyError,
   consumeAgentDailyActionBudget,
   getActiveAgentToolPolicy,
   isAgentToolDisabled,
+  stoppedAgentMessage,
 } from './agent-tool-policy.js';
 import { HELD_AS_DESTRUCTIVE, getApprovalTier, isDestructiveAction, mandatoryApprovalTier, shouldAutoExecute, type ToolAnnotations } from './agent-approval.js';
 import { validateNativeAgentMentionWrite } from './native-mention-agent-writes.js';
@@ -61,7 +68,7 @@ import {
 } from './legacy-notes.js';
 import { DOCUMENT_EDIT_ACTION, executeDocumentEditAction } from './document-suggestions.js';
 import type { DirectDocumentEdit } from './document-suggestions.js';
-import { CREATE_DOCUMENT_ACTION, createAgentDocument, documentEditActionParams } from './agent-document-write-tools.js';
+import { CREATE_DOCUMENT_ACTION, createAgentDocument, documentEditActionParams, DocumentWriteStopped } from './agent-document-write-tools.js';
 import {
   agentCommentActionParams, COMMENT_ON_DOCUMENT_ACTION, preparePendingComment, publishAgentComment,
   storePendingCommentInTx, type PendingAgentComment,
@@ -106,6 +113,7 @@ import { getActiveOrgMembership, requireActiveOrgMembership } from './org-member
 import { generateReceipt } from './receipts.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { visibleProjectSql } from './project-visibility.js';
+import { taskAddRefusal } from './resolve-project-target.js';
 import { escapeSearchLike } from './search-like.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { resolveReadableRoom } from './retrieve-context.js';
@@ -146,9 +154,7 @@ function assertModuleEmployeeActionPolicy(
   action: ModuleGovernedRecordWriteAction,
 ): void {
   if (policy.unhealthy) {
-    throw new Error(
-      `Agent employee is unhealthy and cannot change app records${policy.unhealthyReason ? `: ${policy.unhealthyReason}` : ''}`,
-    );
+    throw new Error(stoppedAgentMessage(policy.unhealthyReason));
   }
   if (isAgentToolDisabled(policy.disabledTools, action)) {
     throw new Error(`Tool '${action}' is disabled for this agent employee`);
@@ -1296,7 +1302,7 @@ export async function resolveTaskIdentifier(
     const [t] = await executor
       .select({ id: tasks.id })
       .from(tasks)
-      .where(and(eq(tasks.project_id, proj.id), eq(tasks.number, parsed.number)))
+      .where(and(eq(tasks.project_id, proj.id), eq(tasks.number, parsed.number), eq(tasks.org_id, orgId), writableTaskCondition()))
       .limit(1);
     return t?.id ?? null;
   }
@@ -1304,7 +1310,7 @@ export async function resolveTaskIdentifier(
   const [t] = await executor
     .select({ id: tasks.id })
     .from(tasks)
-    .where(and(eq(tasks.id, identifier), eq(tasks.org_id, orgId)))
+    .where(and(eq(tasks.id, identifier), eq(tasks.org_id, orgId), writableTaskCondition()))
     .limit(1);
   return t?.id ?? null;
 }
@@ -1345,7 +1351,8 @@ function taskIdentifiersForEmployeeWrite(
       ? params.task_ids.filter((value: unknown): value is string => typeof value === 'string')
       : [];
   }
-  if (action === 'update_task_status' && typeof params.resolved_task_id === 'string') {
+  if (['update_task_status', 'close_task', 'reopen_task', 'assign_task'].includes(action)
+      && typeof params.resolved_task_id === 'string' && params.resolved_task_id.trim()) {
     return [params.resolved_task_id];
   }
   return typeof params.task_identifier === 'string' ? [params.task_identifier] : [];
@@ -1542,7 +1549,7 @@ export async function preflightPlanActionInput(
   options?: { replay?: boolean },
 ): Promise<Record<string, any>> {
   await requireActiveOrgMembership(orgId, userId);
-  const policyError = await agentToolPolicyError(orgId, agentEmployeeId, action);
+  const policyError = await agentToolPolicyError(orgId, agentEmployeeId, action, { write: true, params: input });
   if (policyError) throw new Error(policyError);
 
   let params = normalizeAgentModuleActionParams(action, input) as Record<string, any>;
@@ -1683,6 +1690,11 @@ export async function executeAction(
   if (action === 'write_canvas') return { success: false, result: null, error: WRITE_CANVAS_RETIRED_ERROR };
   const agentEmployeeId = options?.agentEmployeeId ?? null;
   try {
+    if (agentEmployeeId && !await mayRunApprovedAction({
+      id: actionId, org_id: orgId, agent_employee_id: agentEmployeeId,
+    }, options?.approvedByUserId === undefined ? userId : options.approvedByUserId, options?.approvedByUserId === undefined)) {
+      return { success: false, result: null, error: 'Only the owner of this personal agent can send it work.' };
+    }
     if (!options?.trustedHumanMcpPrincipal) {
       const referenceError = await validateNativeAgentMentionWrite(action, params, orgId, userId, agentEmployeeId ?? undefined);
       if (referenceError) return { success: false, result: null, error: referenceError };
@@ -1718,7 +1730,7 @@ export async function executeAction(
       return { success: false, result: null, error: requesterTaskError };
     }
 
-    const policyError = await agentToolPolicyError(orgId, agentEmployeeId, action);
+    const policyError = await agentToolPolicyError(orgId, agentEmployeeId, action, { write: true, params });
     if (policyError) {
       if (isModuleWriteAction(action)) {
         await terminalizeModuleActionFailure({
@@ -1825,11 +1837,16 @@ export async function executeAction(
     // Task 3.5 — close_task / reopen_task are thin wrappers over
     // update_task_status. Normalize to the canonical action here so the
     // existing case below handles the DB write, activity row, audit log,
-    // and chat broadcast without duplication.
+    // and chat broadcast without duplication, while preserving their
+    // documented shortcut semantics (close open tasks -> done; reopen
+    // done/cancelled tasks -> todo).
+    let statusShortcut: 'close_task' | 'reopen_task' | null = null;
     if (action === 'close_task') {
+      statusShortcut = 'close_task';
       action = 'update_task_status';
       params = { task_identifier: params.task_identifier, resolved_task_id: params.resolved_task_id, new_status: 'done' };
     } else if (action === 'reopen_task') {
+      statusShortcut = 'reopen_task';
       action = 'update_task_status';
       params = { task_identifier: params.task_identifier, resolved_task_id: params.resolved_task_id, new_status: 'todo' };
     }
@@ -2045,6 +2062,8 @@ export async function executeAction(
           .where(and(eq(projects.org_id, orgId), eq(projects.id, params.resolved_project_id.trim()), visibleProjectSql(userId)))
           .limit(1);
         if (!project) return { success: false, result: null, error: 'Project not found' };
+        const refusal = recovered ? null : await taskAddRefusal(orgId, userId, project.id);
+        if (refusal) return { success: false, result: null, error: refusal.error };
 
         if (project.is_archived || project.is_deleted) {
           recovered ??= await loadCommittedTaskBundleRows(db, orgId, actionId);
@@ -2053,8 +2072,9 @@ export async function executeAction(
 
         let assigneeId: string | null = null;
         if (!recovered && params.assignee_name) {
-          const resolved = await resolveAssigneeWithMatches(params.assignee_name, orgId, { visibleTo: userId });
+          const resolved = await resolveAssigneeWithMatches(params.assignee_name, orgId, { visibleTo: userId, approvedIn: actionId });
           if (!resolved.ok) {
+            if (resolved.refusal) return { success: false, result: null, error: resolved.refusal };
             if (resolved.ambiguous) {
               return {
                 success: false,
@@ -2185,7 +2205,12 @@ export async function executeAction(
             taskId: createdTask.id,
             orgId,
             assigneeUserId: createdTask.assignee_id!,
-            assignedBy: userId, dedupeKey: `agent-action:${actionId}:task-dispatch:${createdTask.id}:${createdTask.assignee_id}`,
+            assignedBy: userId,
+            dedupeKey: `agent-action:${actionId}:task-dispatch:${createdTask.id}:${createdTask.assignee_id}`,
+            persistedRevision: true,
+            ...(createdTask.assignment_revision_id
+              ? { assignmentRevisionId: createdTask.assignment_revision_id }
+              : {}),
           });
         }
 
@@ -2195,7 +2220,7 @@ export async function executeAction(
             task_id: task.id,
             identifier: task.identifier,
             title: params.title,
-            subtasks: bundle.subtasks,
+            subtasks: bundle.subtasks.map(({ assignment_revision_id: _rev, ...rest }) => rest),
             ...(bundle.skipped_mention_names ? { skipped_mention_names: bundle.skipped_mention_names } : {}),
             ...(linkedRecord ? { linked_record: linkedRecord } : {}),
           },
@@ -2203,52 +2228,85 @@ export async function executeAction(
       }
 
       case 'update_task_status': {
-        let taskId = typeof params.resolved_task_id === 'string' && params.resolved_task_id.trim()
+        const taskId = typeof params.resolved_task_id === 'string' && params.resolved_task_id.trim()
           ? params.resolved_task_id
-          : params.task_identifier as string;
-        const m = typeof params.resolved_task_id === 'string' && params.resolved_task_id.trim()
-          ? null
-          : taskId.match(/^([A-Z]+)-(\d+)$/);
-        if (m) {
-          const [proj] = await db
-            .select({ id: projects.id })
-            .from(projects)
-            .where(and(eq(projects.org_id, orgId), eq(projects.prefix, m[1]!)))
-            .limit(1);
-          if (proj) {
-            const [f] = await db
-              .select({ id: tasks.id })
-              .from(tasks)
-              .where(and(eq(tasks.project_id, proj.id), eq(tasks.number, parseInt(m[2]!))))
-              .limit(1);
-            if (f) taskId = f.id;
-          }
-        }
-
+          : await resolveTaskIdentifier(params.task_identifier, orgId);
+        if (!taskId) return { success: false, result: null, error: 'Task not found' };
         const [existing] = await db
           .select()
           .from(tasks)
-          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId)))
+          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()))
           .limit(1);
         if (!existing) return { success: false, result: null, error: 'Task not found' };
         if (!isTaskStatus(params.new_status)) {
           return { success: false, result: null, error: `Invalid status: ${TASK_STATUS_MESSAGE}` };
         }
-
-        const oldStatus = existing.status;
-        await db.update(tasks).set({ status: params.new_status }).where(eq(tasks.id, taskId));
-
-        await db.insert(taskActivity).values({
-          org_id: orgId,
-          task_id: taskId,
-          user_id: userId,
-          action: 'status_changed',
-          field: 'status',
-          old_value: oldStatus,
-          new_value: params.new_status,
-          agent_action_id: actionId,
-          acting_agent_employee_id: agentEmployeeId,
+        const resolvedConfig = await getProjectResolvedConfig(existing.project_id);
+        let oldStatus = existing.status;
+        let statusChanged = false;
+        let lockedTaskFound = false;
+        const invalidTransitionError: { value: string | null } = { value: null };
+        let updatedTaskRow: typeof tasks.$inferSelect = existing;
+        await db.transaction(async (tx) => {
+          const lockQuery = tx
+            .select()
+            .from(tasks)
+            .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()));
+          const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
+            ? await (lockQuery as { for: (mode: 'update') => Promise<Array<typeof tasks.$inferSelect>> }).for('update')
+            : await lockQuery;
+          if (!locked || locked.is_deleted) return;
+          lockedTaskFound = true;
+          oldStatus = locked.status;
+          updatedTaskRow = locked;
+          if (!statusShortcut && params.new_status === locked.status) return;
+          const shortcutAllowed = (
+            statusShortcut === 'close_task'
+            && ['backlog', 'todo', 'in_progress', 'in_review'].includes(locked.status)
+            && params.new_status === 'done'
+          ) || (
+            statusShortcut === 'reopen_task'
+            && ['done', 'cancelled'].includes(locked.status)
+            && params.new_status === 'todo'
+          );
+          if (statusShortcut ? !shortcutAllowed : !isValidTransition(locked.status, params.new_status, resolvedConfig)) {
+            invalidTransitionError.value = `Invalid status transition from ${locked.status} to ${params.new_status}. Allowed: ${allowedNextStatuses(locked.status, resolvedConfig).join(', ')}`;
+            return;
+          }
+          const [updated] = await tx
+            .update(tasks)
+            .set({ status: params.new_status })
+            .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()))
+            .returning();
+          if (!updated) {
+            lockedTaskFound = false;
+            return;
+          }
+          statusChanged = true;
+          updatedTaskRow = updated;
         });
+        if (!lockedTaskFound) return { success: false, result: null, error: 'Task not found' };
+        if (invalidTransitionError.value) return { success: false, result: null, error: invalidTransitionError.value };
+        if (statusChanged) {
+          await spawnNextRecurringTaskIfNeeded({
+            task: updatedTaskRow,
+            nextStatus: params.new_status,
+            actorUserId: userId,
+            finishedBy: { visibleTo: userId, approvedIn: actionId },
+          });
+
+          await db.insert(taskActivity).values({
+            org_id: orgId,
+            task_id: taskId,
+            user_id: userId,
+            action: 'status_changed',
+            field: 'status',
+            old_value: oldStatus,
+            new_value: params.new_status,
+            agent_action_id: actionId,
+            acting_agent_employee_id: agentEmployeeId,
+          });
+        }
 
         await db
           .update(agentActions)
@@ -2260,44 +2318,46 @@ export async function executeAction(
           })
           .where(eq(agentActions.id, actionId));
 
-        // Post system message in linked spaces
-        try {
-          const { projectSpaces, messages: msgTable, users: usersTable } = await import('@deft/db/schema');
-          const linkedSpaces = await db.select({ space_id: projectSpaces.space_id })
-            .from(projectSpaces)
-            .where(eq(projectSpaces.project_id, existing.project_id));
+        // Post system message in linked spaces only when status actually changed
+        if (statusChanged) {
+          try {
+            const { projectSpaces, messages: msgTable, users: usersTable } = await import('@deft/db/schema');
+            const linkedSpaces = await db.select({ space_id: projectSpaces.space_id })
+              .from(projectSpaces)
+              .where(eq(projectSpaces.project_id, updatedTaskRow.project_id));
 
-          if (linkedSpaces.length > 0) {
-            // Get project prefix
-            const [proj] = await db.select({ prefix: projects.prefix }).from(projects)
-              .where(eq(projects.id, existing.project_id)).limit(1);
-            const [actor] = await db.select({ name: usersTable.name }).from(usersTable)
-              .where(eq(usersTable.id, userId)).limit(1);
+            if (linkedSpaces.length > 0) {
+              // Get project prefix
+              const [proj] = await db.select({ prefix: projects.prefix }).from(projects)
+                .where(eq(projects.id, updatedTaskRow.project_id)).limit(1);
+              const [actor] = await db.select({ name: usersTable.name }).from(usersTable)
+                .where(eq(usersTable.id, userId)).limit(1);
 
-            const statusLabels: Record<string, string> = {
-              backlog: 'Backlog', todo: 'To Do', in_progress: 'In Progress',
-              in_review: 'In Review', done: 'Done', cancelled: 'Cancelled',
-            };
-            const content = `\u2713 Deft moved ${proj?.prefix || ''}-${existing.number} to ${statusLabels[params.new_status] || params.new_status}`;
+              const statusLabels: Record<string, string> = {
+                backlog: 'Backlog', todo: 'To Do', in_progress: 'In Progress',
+                in_review: 'In Review', done: 'Done', cancelled: 'Cancelled',
+              };
+              const content = `\u2713 Deft moved ${proj?.prefix || ''}-${updatedTaskRow.number} to ${statusLabels[params.new_status] || params.new_status}`;
 
-            for (const ls of linkedSpaces) {
-              const [msg] = await db.insert(msgTable).values({
-                org_id: orgId,
-                space_id: ls.space_id,
-                user_id: userId,
-                content,
-              }).returning();
+              for (const ls of linkedSpaces) {
+                const [msg] = await db.insert(msgTable).values({
+                  org_id: orgId,
+                  space_id: ls.space_id,
+                  user_id: userId,
+                  content,
+                }).returning();
 
-              const io = getIO();
-              if (io && msg) {
-                await emitCurrentMessageToSpaceViewers(io, ls.space_id, 'message:new', {
-                  ...msg, user_name: actor?.name || DEFTY_NAME, user_avatar: null,
-                });
+                const io = getIO();
+                if (io && msg) {
+                  await emitCurrentMessageToSpaceViewers(io, ls.space_id, 'message:new', {
+                    ...msg, user_name: actor?.name || DEFTY_NAME, user_avatar: null,
+                  });
+                }
               }
             }
+          } catch (err) {
+            console.error('Failed to post status change in chat:');
           }
-        } catch (err) {
-          console.error('Failed to post status change in chat:');
         }
 
         await logAuditEvent({
@@ -2338,8 +2398,9 @@ export async function executeAction(
           if (requested[field] !== undefined) updates[field] = requested[field];
         }
         if (typeof requested.assignee_name === 'string') {
-          const resolved = await resolveAssigneeWithMatches(requested.assignee_name, orgId, { visibleTo: userId });
+          const resolved = await resolveAssigneeWithMatches(requested.assignee_name, orgId, { visibleTo: userId, approvedIn: actionId });
           if (!resolved.ok) {
+            if (resolved.refusal) return { success: false, result: null, error: resolved.refusal };
             const suffix = resolved.ambiguous ? ` Matches: ${resolved.matches.map((match) => match.name).join(', ')}` : '';
             return { success: false, result: null, error: `Could not resolve assignee "${requested.assignee_name}".${suffix}` };
           }
@@ -2391,36 +2452,22 @@ export async function executeAction(
       }
 
       case 'assign_task': {
-        const pinnedTaskId = typeof params.resolved_task_id === 'string' && params.resolved_task_id.trim()
+        const taskId = typeof params.resolved_task_id === 'string' && params.resolved_task_id.trim()
           ? params.resolved_task_id
-          : null;
-        let taskId = pinnedTaskId ?? params.task_identifier as string;
-        const m = pinnedTaskId ? null : taskId.match(/^([A-Z]+)-(\d+)$/);
-        if (m) {
-          const [proj] = await db
-            .select({ id: projects.id })
-            .from(projects)
-            .where(and(eq(projects.org_id, orgId), eq(projects.prefix, m[1]!)))
-            .limit(1);
-          if (proj) {
-            const [f] = await db
-              .select({ id: tasks.id })
-              .from(tasks)
-              .where(and(eq(tasks.project_id, proj.id), eq(tasks.number, parseInt(m[2]!))))
-              .limit(1);
-            if (f) taskId = f.id;
-          }
-        }
-
+          : await resolveTaskIdentifier(params.task_identifier, orgId);
+        if (!taskId) return { success: false, result: null, error: 'Task not found' };
         const [existing] = await db
           .select()
           .from(tasks)
-          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId)))
+          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()))
           .limit(1);
         if (!existing) return { success: false, result: null, error: 'Task not found' };
 
-        const resolved = await resolveAssigneeWithMatches(params.assignee_name, orgId, { visibleTo: userId });
+        const resolved = await resolveAssigneeWithMatches(params.assignee_name, orgId, {
+          visibleTo: userId, approvedIn: actionId, keeps: existing.assignee_id,
+        });
         if (!resolved.ok) {
+          if (resolved.refusal) return { success: false, result: null, error: resolved.refusal };
           if (resolved.ambiguous) {
             return {
               success: false,
@@ -2433,9 +2480,34 @@ export async function executeAction(
         const newAssigneeId = resolved.value.id;
         const newAssigneeName = resolved.value.name;
 
-        const oldAssigneeId = existing.assignee_id;
-
-        await db.update(tasks).set({ assignee_id: newAssigneeId }).where(eq(tasks.id, taskId));
+        let oldAssigneeId: string | null = existing.assignee_id;
+        let assigneeChanged = false;
+        let lockedTaskFound = false;
+        let nextAssignmentRevisionId: string | null = null;
+        await db.transaction(async (tx) => {
+          const lockQuery = tx
+            .select({ assignee_id: tasks.assignee_id })
+            .from(tasks)
+            .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()));
+          const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
+            ? await (lockQuery as { for: (mode: 'update') => Promise<Array<{ assignee_id: string | null }>> }).for('update')
+            : await lockQuery;
+          if (!locked) return;
+          lockedTaskFound = true;
+          oldAssigneeId = locked.assignee_id;
+          if (newAssigneeId === locked.assignee_id) {
+            // Concurrent writer already assigned this exact owner: leave the
+            // live revision and any queued work untouched.
+            return;
+          }
+          assigneeChanged = true;
+          nextAssignmentRevisionId = globalThis.crypto.randomUUID();
+          await tx.update(tasks).set({
+            assignee_id: newAssigneeId,
+            metadata: buildTaskAssignmentRevisionMetadataSql(nextAssignmentRevisionId),
+          }).where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()));
+        });
+        if (!lockedTaskFound) return { success: false, result: null, error: 'Task not found' };
 
         // Resolve names for activity log
         let oldAssigneeName: string | null = null;
@@ -2445,17 +2517,19 @@ export async function executeAction(
           oldAssigneeName = oldUser?.name || null;
         }
 
-        await db.insert(taskActivity).values({
-          org_id: orgId,
-          task_id: taskId,
-          user_id: userId,
-          action: 'field_changed',
-          field: 'assignee',
-          old_value: oldAssigneeName,
-          new_value: newAssigneeName,
-          agent_action_id: actionId,
-          acting_agent_employee_id: agentEmployeeId,
-        });
+        if (assigneeChanged) {
+          await db.insert(taskActivity).values({
+            org_id: orgId,
+            task_id: taskId,
+            user_id: userId,
+            action: 'field_changed',
+            field: 'assignee',
+            old_value: oldAssigneeName,
+            new_value: newAssigneeName,
+            agent_action_id: actionId,
+            acting_agent_employee_id: agentEmployeeId,
+          });
+        }
 
         await db
           .update(agentActions)
@@ -2467,13 +2541,15 @@ export async function executeAction(
           })
           .where(eq(agentActions.id, actionId));
 
-        const io = getIO();
-        if (io) {
-          io.to(`org:${orgId}`).emit('task:updated', {
-            id: taskId,
-            assignee_id: newAssigneeId,
-            assignee_name: newAssigneeName,
-          });
+        if (assigneeChanged) {
+          const io = getIO();
+          if (io) {
+            io.to(`org:${orgId}`).emit('task:updated', {
+              id: taskId,
+              assignee_id: newAssigneeId,
+              assignee_name: newAssigneeName,
+            });
+          }
         }
 
         await logAuditEvent({
@@ -2489,12 +2565,15 @@ export async function executeAction(
         });
 
         // If new assignee is an agent employee, wake them up to work the task.
-        if (newAssigneeId && newAssigneeId !== oldAssigneeId) {
+        if (newAssigneeId && assigneeChanged) {
           await dispatchAgentEmployeeTask({
             taskId,
             orgId,
             assigneeUserId: newAssigneeId,
             assignedBy: userId,
+            ...(nextAssignmentRevisionId
+              ? { assignmentRevisionId: nextAssignmentRevisionId, persistedRevision: true }
+              : {}),
           });
         }
 
@@ -2728,7 +2807,10 @@ export async function executeAction(
           newDue = parsed;
         }
 
-        await db.update(tasks).set({ due_date: newDue }).where(eq(tasks.id, taskId));
+        const [updated] = await db.update(tasks).set({ due_date: newDue })
+          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()))
+          .returning({ id: tasks.id });
+        if (!updated) return { success: false, result: null, error: 'Task not found' };
 
         await db.insert(taskActivity).values({
           org_id: orgId,
@@ -2793,7 +2875,10 @@ export async function executeAction(
         if (!existing) return { success: false, result: null, error: 'Task not found' };
 
         const oldPriority = existing.priority;
-        await db.update(tasks).set({ priority }).where(eq(tasks.id, taskId));
+        const [updated] = await db.update(tasks).set({ priority })
+          .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()))
+          .returning({ id: tasks.id });
+        if (!updated) return { success: false, result: null, error: 'Task not found' };
 
         await db.insert(taskActivity).values({
           org_id: orgId,
@@ -3183,7 +3268,7 @@ export async function executeAction(
         const validTasks = await db
           .select({ id: tasks.id })
           .from(tasks)
-          .where(and(inArray(tasks.id, taskIds), eq(tasks.org_id, orgId)));
+          .where(and(inArray(tasks.id, taskIds), eq(tasks.org_id, orgId), writableTaskCondition()));
         const requesterVisible = new Set<string>(
           Array.isArray(params.requester_visible_task_ids) ? params.requester_visible_task_ids : [],
         );
@@ -3902,12 +3987,19 @@ async function executeActionDirectLocked(
     actionRecord = claimed.action;
     reusedModuleBulkCreateAction = claimed.reused;
     retryModuleBulkCreateAction = claimed.retry === true;
-  } else if (pendingComment) {
+  } else if (pendingComment || (action === CREATE_DOCUMENT_ACTION && options?.agentEmployeeId)) {
     const comment = pendingComment;
     actionRecord = await db.transaction(async (tx) => {
+      if (options?.agentEmployeeId) {
+        // A stop that committed while preparing the document leaves no approval or hidden comment.
+        const [agent] = await tx.select({ stopped: agentEmployees.unhealthy, reason: agentEmployees.unhealthy_reason,
+          runtime: agentEmployees.runtime_kind }).from(agentEmployees)
+          .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, options.agentEmployeeId))).limit(1).for('share');
+        if (agent?.stopped && agent.runtime !== 'defty_system') throw new DocumentWriteStopped(stoppedAgentMessage(agent.reason));
+      }
       const [inserted] = await tx.insert(agentActions).values(actionValues).returning();
       if (!inserted) throw new Error('Failed to create action log');
-      await storePendingCommentInTx(tx, orgId, inserted.id, comment);
+      if (comment) await storePendingCommentInTx(tx, orgId, inserted.id, comment);
       return inserted;
     });
   } else {

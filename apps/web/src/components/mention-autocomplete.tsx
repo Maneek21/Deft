@@ -1,21 +1,115 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useState, useRef, useCallback, type CSSProperties } from 'react';
+import { AgentMentionHelp } from './agent-mention-help';
 import { api, isSameWebSession } from '@/lib/api';
-import { broadcastMentionOptions, matchingMentionGroups, type MentionGroup, type MentionSelection } from '@/lib/mention-suggestions';
+import { askForAccess } from '@/lib/agent-access';
+import {
+  broadcastMentionOptions, findUnboundAiHandle, matchingMentionGroups, normalizedMemberAliases,
+  type AiHandle, type MentionGroup, type MentionSelection,
+} from '@/lib/mention-suggestions';
 import { AtSign, Users } from 'lucide-react';
 import { PersonAvatar } from './person-avatar';
 import { AIBadge } from './ai-badge';
 import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 
-type Member = {
+export type MentionMember = {
   id: string;
   name: string;
   avatar_url: string | null;
   kind?: 'human' | 'agent' | 'system';
+  role?: string;
+  agent_slug?: string | null;
+  handle_aliases?: string[] | null;
+  agent_wake_mode?: string | null;
+  agent_is_active?: boolean | null;
+  agent_runtime_kind?: string | null;
+  agent_can_invoke?: boolean;
+  agent_ask_for_access?: string | null;
+  agent_channel_connected?: boolean | null;
 };
 
-type ApiMember = Omit<Member, 'avatar_url'> & { avatar_url?: string | null; avatar?: string | null };
+type Member = MentionMember;
+
+type ApiMember = Omit<Member, 'avatar_url'> & {
+  avatar_url?: string | null;
+  avatar?: string | null;
+  agent_handle_aliases?: string[] | null;
+};
+
+export type MentionPickerModel = {
+  humans: MentionMember[];
+  agents: MentionMember[];
+  unavailableAgents: MentionMember[];
+  matchingGroups: MentionGroup[];
+  specialOptions: Array<{ id: 'here' | 'all'; name: 'here' | 'all' }>;
+  unboundAiHandle: AiHandle | null;
+  allOptions: MentionSelection[];
+};
+
+/**
+ * Pure option-builder for the mention picker. Matches people and connected
+ * agents by name, slug and aliases. Setup help is never a selectable option.
+ */
+export function buildMentionPickerModel(params: {
+  query: string;
+  members: MentionMember[];
+  groups?: MentionGroup[];
+  peopleOnly?: boolean;
+  noBroadcast?: boolean;
+}): MentionPickerModel {
+  const lowerQuery = params.query.trim().replace(/^@+/, '').toLowerCase();
+  const peopleOnly = Boolean(params.peopleOnly);
+  const noBroadcast = Boolean(params.noBroadcast);
+
+  const filtered = params.members.filter((m) =>
+    m.name.toLowerCase().includes(lowerQuery)
+    || (m.agent_slug?.toLowerCase().includes(lowerQuery) ?? false)
+    || normalizedMemberAliases(m).some((alias) => alias.includes(lowerQuery)),
+  );
+
+  // Partition by kind: humans first, agents second (incl. Defty + connected agents), groups, special last.
+  const humans = filtered.filter((m) => m.kind !== 'agent');
+  const agents = filtered.filter((m) => m.kind === 'agent' && m.agent_can_invoke !== false);
+  const unavailableAgents = filtered.filter((m) => m.kind === 'agent' && m.agent_can_invoke === false);
+
+  const matchingGroups = peopleOnly ? [] : matchingMentionGroups(params.groups ?? [], params.query);
+
+  const unboundAiHandle = peopleOnly ? null : findUnboundAiHandle(lowerQuery, params.members);
+
+  const specialOptions = peopleOnly
+    ? []
+    : broadcastMentionOptions(params.query, { directMessage: noBroadcast })
+      .map((name) => ({ id: name, name }));
+
+  const allOptions: MentionSelection[] = [
+    ...[...humans, ...agents].map((member) => ({ type: 'person' as const, id: member.id, name: member.name })),
+    ...matchingGroups.map((group) => ({ ...group, type: 'group' as const })),
+    ...specialOptions.map((option) => ({ ...option, type: 'person' as const })),
+  ];
+
+  return {
+    humans,
+    agents,
+    unavailableAgents,
+    matchingGroups,
+    specialOptions,
+    unboundAiHandle,
+    allOptions,
+  };
+}
+
+function agentAvailabilityLabel(agent: Member, isDefty: boolean): string | null {
+  if (isDefty) return null;
+  if (agent.agent_is_active === false) return 'Paused';
+  if (agent.agent_wake_mode === 'manual') return 'Manual pickup';
+  if (agent.agent_wake_mode === 'external_chat' || agent.agent_wake_mode === 'webhook' || agent.agent_wake_mode === 'polling') {
+    if (agent.agent_channel_connected === true) return 'Listener';
+    if (agent.agent_channel_connected === false) return 'Offline';
+    return 'Not connected';
+  }
+  return null;
+}
 
 type Props = {
   query: string;
@@ -36,6 +130,9 @@ type Props = {
    * room, always inside the visible part of the composer's scrolling sheet (see mentionListPlacement).
    */
   placement?: 'above' | 'below' | 'auto';
+  /** Optional pre-seeded data (used by server-rendered tests; normal clients fetch live). */
+  initialMembers?: MentionMember[];
+  initialGroups?: MentionGroup[];
 };
 
 /** The gap between the composer and the list (mt-1 or mb-1), and the list's tallest (max-h-[240px]). */
@@ -91,6 +188,22 @@ function normalizeMembers(list: ApiMember[]): Member[] {
     name: member.name,
     avatar_url: member.avatar_url ?? member.avatar ?? null,
     kind: member.kind,
+    role: member.role,
+    agent_slug: member.agent_slug ?? null,
+    handle_aliases: Array.isArray(member.handle_aliases)
+      ? member.handle_aliases
+      : Array.isArray(member.agent_handle_aliases)
+        ? member.agent_handle_aliases
+        : null,
+    agent_wake_mode: member.agent_wake_mode ?? null,
+    agent_is_active: member.agent_is_active ?? null,
+    agent_runtime_kind: member.agent_runtime_kind ?? null,
+    agent_can_invoke: member.agent_can_invoke,
+    agent_ask_for_access: member.agent_ask_for_access ?? null,
+    agent_channel_connected:
+      typeof member.agent_channel_connected === 'boolean'
+        ? member.agent_channel_connected
+        : null,
   }));
 }
 
@@ -98,10 +211,20 @@ function normalizeMembers(list: ApiMember[]): Member[] {
 const optionClass = (current: boolean) =>
   `deft-menu-item flex w-full items-center gap-2.5 px-2 py-1 text-left text-[13px] !text-[var(--on-surface)]${current ? ' deft-option-chosen' : ''}`;
 
-export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountChange, peopleOnly = false, noBroadcast = false, placement = 'above' }: Props) {
+export function MentionAutocomplete({
+  query,
+  onSelect,
+  onClose,
+  onOptionCountChange,
+  peopleOnly = false,
+  noBroadcast = false,
+  placement = 'above',
+  initialMembers,
+  initialGroups,
+}: Props) {
   const deftyUserId = useDeftyUserId();
-  const [members, setMembers] = useState<Member[]>([]);
-  const [groups, setGroups] = useState<MentionGroup[]>([]);
+  const [members, setMembers] = useState<Member[] | undefined>(initialMembers);
+  const [groups, setGroups] = useState<MentionGroup[]>(() => (peopleOnly ? [] : (initialGroups ?? [])));
   const sessionRef = useRef(api.getAccessToken());
   const [selectedIndex, setSelectedIndex] = useState(0);
   const ref = useRef<HTMLDivElement>(null);
@@ -120,7 +243,9 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
           const data = await res.json();
           const list: ApiMember[] = data.members || data || [];
           const normalized = normalizeMembers(list);
-          if (current()) setMembers(normalized);
+          if (current()) {
+            setMembers(normalized);
+          }
         }
       } catch {
         // ignore
@@ -138,28 +263,28 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
       }
     }
     void load();
-    if (!peopleOnly) void loadGroups();
+    if (!peopleOnly) {
+      void loadGroups();
+    }
     return () => { active = false; };
   }, [peopleOnly]);
 
-  const lowerQuery = query.toLowerCase();
-  const filtered = members.filter((m) =>
-    m.name.toLowerCase().includes(lowerQuery)
-  );
-
-  // Partition by kind: humans first, agents second (incl. Defty + BYOA), special last.
-  const humans = filtered.filter((m) => m.kind !== 'agent');
-  const agents = filtered.filter((m) => m.kind === 'agent');
-  const matchingGroups = peopleOnly ? [] : matchingMentionGroups(groups, query);
-
-  const specialOptions = peopleOnly ? [] : broadcastMentionOptions(query, { directMessage: noBroadcast })
-    .map((name) => ({ id: name, name }));
-
-  const allOptions: MentionSelection[] = [
-    ...[...humans, ...agents].map((member) => ({ type: 'person' as const, id: member.id, name: member.name })),
-    ...matchingGroups.map((group) => ({ ...group, type: 'group' as const })),
-    ...specialOptions.map((option) => ({ ...option, type: 'person' as const })),
-  ];
+  const {
+    humans,
+    agents,
+    unavailableAgents,
+    matchingGroups,
+    specialOptions,
+    unboundAiHandle: suggestedHandle,
+    allOptions,
+  } = buildMentionPickerModel({
+    query,
+    members: members ?? [],
+    groups,
+    peopleOnly,
+    noBroadcast,
+  });
+  const unboundAiHandle = members ? suggestedHandle : null;
   const select = useCallback((selection: MentionSelection) => {
     if (isSameWebSession(sessionRef.current, api.getAccessToken())) onSelect(selection);
     else onClose();
@@ -177,6 +302,7 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
         onClose();
         return;
       }
+      if (!allOptions.length) return;
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         setSelectedIndex((prev) => Math.max(0, Math.min(prev + 1, allOptions.length - 1)));
@@ -251,14 +377,14 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [onClose]);
 
-  if (allOptions.length === 0) return null;
+  if (allOptions.length === 0 && !unboundAiHandle && unavailableAgents.length === 0) return null;
 
   return (
     <div
       ref={ref}
       data-placement={side}
       data-dock-popup=""
-      className={`absolute ${side === 'below' ? 'top-full mt-1' : 'bottom-full mb-1'} left-0 w-[260px] max-w-full max-h-[240px] overflow-y-auto deft-menu-surface p-1 z-30`}
+      className={`absolute ${side === 'below' ? 'top-full mt-1' : 'bottom-full mb-1'} left-0 ${unboundAiHandle ? 'w-[300px]' : 'w-[260px]'} max-w-full max-h-[240px] overflow-y-auto deft-menu-surface p-1 z-30`}
       style={{
         ...(maxHeight !== undefined ? { maxHeight } : {}),
         // It grows from the edge of the box it belongs to (motion 170).
@@ -282,6 +408,8 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
       )}
       {agents.map((agent, i) => {
         const idx = humans.length + i;
+        const isDefty = agent.id === deftyUserId;
+        const availability = agentAvailabilityLabel(agent, isDefty);
         return (
           <button
             key={agent.id}
@@ -290,12 +418,31 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
             className={optionClass(selectedIndex === idx)}
             onMouseEnter={() => setSelectedIndex(idx)}
           >
-            <PersonAvatar name={agent.name} avatarUrl={agent.avatar_url} kind={agent.kind} isDefty={agent.id === deftyUserId} size={24} fontSize={10} />
-            <span className="min-w-0 truncate">{agent.name}</span>
-            <AIBadge className="ml-auto" />
+            <PersonAvatar name={agent.name} avatarUrl={agent.avatar_url} kind={agent.kind} isDefty={isDefty} size={24} fontSize={10} />
+            <span className="min-w-0">
+              <span className="block truncate">{agent.name}</span>
+              {agent.agent_slug && agent.agent_slug.toLowerCase() !== agent.name.toLowerCase() && (
+                <span className="block truncate text-[11px] font-normal leading-4" style={{ color: 'var(--outline)' }}>
+                  @{agent.agent_slug}
+                </span>
+              )}
+            </span>
+            <span className="ml-auto flex items-center gap-1.5 flex-shrink-0">
+              {availability && (
+                <span className="text-[11px] font-normal" style={{ color: 'var(--outline)' }}>{availability}</span>
+              )}
+              <AIBadge />
+            </span>
           </button>
         );
       })}
+      {unavailableAgents.map((agent) => (
+        <div key={agent.id} aria-disabled="true" className="px-2 py-1.5 text-xs text-[var(--on-surface-variant)]">
+          <span className="block truncate font-medium">{agent.name}</span>
+          {askForAccess(agent)}
+        </div>
+      ))}
+      {unboundAiHandle && members && <AgentMentionHelp handle={unboundAiHandle} members={members} onClose={onClose} />}
       {matchingGroups.map((group, i) => {
         const idx = humans.length + agents.length + i;
         return (

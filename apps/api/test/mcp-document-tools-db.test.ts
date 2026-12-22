@@ -614,8 +614,11 @@ test('ruling 5: reads need read:workspace and writes write:workspace; legacy emp
   assert.equal((await person('document_get', { document_id: doc.id }, personCtx(fx.people.member, []))).text, 'Missing MCP scope: read:workspace');
   const employeeReadOnly = employeeCtx({ scopes: ['read:modules', 'read:workspace'] });
   assert.equal((await employee('document_get', { document_id: doc.id }, employeeReadOnly)).isError, false);
-  assert.equal((await employee('document_edit', replaceB(doc, 'Beta'), employeeReadOnly)).text, 'Missing MCP scope: write:workspace');
-  assert.equal((await employee('document_get', { document_id: doc.id }, employeeCtx({ scopes: ['read:modules'] }))).text, 'Missing MCP scope: read:workspace');
+  // An agent is refused in the words of the switches on its Developer page, which it repeats to the person who asked.
+  assert.equal((await employee('document_edit', replaceB(doc, 'Beta'), employeeReadOnly)).text,
+    "This agent may not change documents yet. Turn on 'Can edit workspace documents' on its Developer page.");
+  assert.equal((await employee('document_get', { document_id: doc.id }, employeeCtx({ scopes: ['read:modules'] }))).text,
+    "This agent may not read documents yet. Turn on 'Can read workspace documents' on its Developer page.");
   assert.equal((await employee('document_get', { document_id: doc.id }, employeeCtx({ tokenId: null }))).text,
     'Document tools require a first-class employee MCP token');
 });
@@ -893,8 +896,8 @@ const cancelOutcome = (workItemId: string) => fx.client.query(
 /** The work item's Agent Channel event (its delivery), with `status`. */
 async function workItemEvent(ask: { workItemId: string; messageId: string }, status: string): Promise<string> {
   const id = randomUUID();
-  await fx.client.query(`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, idempotency_key, payload, status)
-    VALUES ($1, $2, $3, 'message.created', 'message', $4, $5, $6, $7::jsonb, $8)`,
+  await fx.client.query(`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, idempotency_key, payload, status, actor_user_id)
+    VALUES ($1, $2, $3, 'message.created', 'message', $4, $5, $6, $7::jsonb, $8, (SELECT user_id FROM messages WHERE id = $4))`,
   [id, fx.orgId, employeeId, ask.messageId, fx.spaces.team, `message:${ask.messageId}:employee:${employeeId}`,
     JSON.stringify({ pending_action_id: ask.workItemId }), status]);
   return id;
@@ -1238,15 +1241,18 @@ test('fix round 1 (T6): read-only tokens through /api/mcp/v1 are refused documen
   const counts = async () => (await fx.client.query(`SELECT (SELECT count(*)::int FROM documents WHERE org_id = $1) AS documents,
     (SELECT count(*)::int FROM agent_actions WHERE org_id = $1 AND action IN ('edit_document', 'create_document')) AS actions`, [fx.orgId])).rows[0];
   const before = await counts();
-  for (const bearer of [personToken.raw, employeeToken.raw]) {
+  for (const [bearer, refused] of [
+    [personToken.raw, /Missing MCP scope: write:workspace/],
+    [employeeToken.raw, /This agent may not change documents yet\. Turn on 'Can edit workspace documents'/],
+  ] as const) {
     const read = await rpc(bearer, 'document_get', { document_id: doc.id });
     assert.equal(read.isError, false, `the read scope reads: ${read.text}`);
     const created = await rpc(bearer, 'document_create', { title: `Nope ${run}`, idempotency_key: `m8-t6c-${run}` });
     assert.equal(created.isError, true);
-    assert.match(created.text, /Missing MCP scope: write:workspace/);
+    assert.match(created.text, refused);
     const edited = await rpc(bearer, 'document_edit', { ...replaceB(doc, 'Beta'), work_item_id: ask.workItemId });
     assert.equal(edited.isError, true);
-    assert.match(edited.text, /Missing MCP scope: write:workspace/);
+    assert.match(edited.text, refused);
   }
   assert.deepEqual(await counts(), before, 'no document or action was made');
 });
@@ -2042,7 +2048,25 @@ test('consult S-F2: a work item cancelled while the apply waits for the document
   });
 });
 
-test('consult S-F3: a breaker tripped between the decision and the write makes the employee\'s edit a suggestion', { skip }, async () => {
+test('a stopped employee can repeat a document creation but cannot create another draft', { skip }, async () => {
+  await setTrust('standard');
+  await setEmployeeTrust('standard');
+  const args = { title: `Draft ${run}`, idempotency_key: token('stopped-create') };
+  const created = await employee('document_create', args);
+  assert.ok(created.content.document_id, created.text);
+  await fx.client.query('UPDATE agent_employees SET unhealthy=true WHERE id=$1', [employeeId]);
+  try {
+    const repeated = await employee('document_create', args);
+    assert.equal(repeated.content.document_id, created.content.document_id);
+    const fresh = await employee('document_create', { ...args, idempotency_key: token('new-create') });
+    assert.equal(fresh.isError, true);
+    assert.match(fresh.text, /was stopped/);
+  } finally {
+    await fx.client.query('UPDATE agent_employees SET unhealthy=false WHERE id=$1', [employeeId]);
+  }
+});
+
+test('a stop between the decision and the write refuses the edit without a suggestion', { skip }, async () => {
   const sam = fx.people.member;
   await setTrust('standard');
   await setEmployeeTrust('standard');
@@ -2051,22 +2075,61 @@ test('consult S-F3: a breaker tripped between the decision and the write makes t
   const doc = await employeeEditable('sf3');
   let tripped = 0;
   await withTeardown('S-F3', async () => {
-    writeTools._setBeforeDirectEditWriteHookForTest(async (documentId: string) => {
+    writeTools._setDirectEditRecheckHookForTest(async (documentId: string) => {
       if (documentId !== doc.id) return;
       tripped += 1;
       await fx.client.query('UPDATE agent_employees SET unhealthy = true WHERE id = $1', [employeeId]);
     });
     const edited = await employee('document_edit', replaceB(doc, `Beta ${token('sf3body')}`, { work_item_id: ask.workItemId }));
     assert.equal(tripped, 1, 'decided direct, then the breaker tripped');
-    assert.equal(edited.content.landing, 'suggest', edited.text);
-    assert.equal(edited.content.reason, 'conservative_trust', edited.text);
+    assert.equal(edited.isError, true, edited.text);
+    assert.match(edited.text, /was stopped/);
     assert.equal((await agentVersions(doc.id)).length, 0, 'nothing written');
-    assert.equal((await suggestionsOf(doc.id)).length, 1, 'a suggestion');
+    assert.equal((await suggestionsOf(doc.id)).length, 0, 'nothing queued');
     assert.deepEqual(await blocks(doc.id), [[doc.a, 'Alpha intro'], [doc.b, 'Beta body']]);
   }, async () => {
-    writeTools._setBeforeDirectEditWriteHookForTest(null);
+    writeTools._setDirectEditRecheckHookForTest(null);
     await fx.client.query('UPDATE agent_employees SET unhealthy = false WHERE id = $1', [employeeId]);
   });
+});
+
+test('a stop while writing spreadsheet cells leaves neither an edit nor a suggestion', { skip }, async () => {
+  const previous = process.env.DEFT_SHEETS_ENABLED;
+  process.env.DEFT_SHEETS_ENABLED = 'true';
+  try {
+    const sam = fx.people.member;
+    await setTrust('standard');
+    await setEmployeeTrust('standard');
+    await setMode(sam, 'direct');
+    const ask = await mention(sam, 'Please update the first cell');
+    const sheet = await person('document_create', {
+      kind: 'spreadsheet', title: 'Plan', drive_id: fx.workspaceDriveId, idempotency_key: token('sheet'),
+      columns: [{ name: 'Name', type: 'text' }], initial_rows: [['Alpha']],
+    });
+    assert.equal(sheet.isError, false, sheet.text);
+    const id = sheet.content.document_id;
+    await fx.share(id, { user: fx.people.agentUser }, 'edit');
+    let tripped = false;
+    writeTools._setDirectEditRecheckHookForTest(async (documentId: string) => {
+      if (documentId !== id) return;
+      tripped = true;
+      await fx.client.query('UPDATE agent_employees SET unhealthy = true WHERE id = $1', [employeeId]);
+    });
+    const edited = await employee('sheet_write_cells', {
+      document_id: id, work_item_id: ask.workItemId, idempotency_key: token('sheet-edit'),
+      summary: 'Update the first cell', ops: [{ op: 'set_cells', cells: [{ cell: 'A1', raw: 'Beta' }] }],
+    });
+    assert.ok(tripped, edited.text);
+    assert.equal(edited.isError, true, edited.text);
+    assert.match(edited.text, /was stopped/);
+    assert.equal((await agentVersions(id)).length, 0);
+    assert.equal((await suggestionsOf(id)).length, 0);
+  } finally {
+    writeTools._setDirectEditRecheckHookForTest(null);
+    if (previous === undefined) delete process.env.DEFT_SHEETS_ENABLED;
+    else process.env.DEFT_SHEETS_ENABLED = previous;
+    await fx.client.query('UPDATE agent_employees SET unhealthy = false WHERE id = $1', [employeeId]);
+  }
 });
 
 // ---------------------------------------------------------------------------

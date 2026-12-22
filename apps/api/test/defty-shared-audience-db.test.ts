@@ -21,7 +21,7 @@ import { runAgentQuery } from '../src/lib/agent-runner.js';
 import { ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
 import { handleAgentReply, resolvePendingActionTargets } from '../src/workers/handlers/agent-reply.js';
 import { compileDeftyActionDraft } from '../src/lib/agent-action-proposals.js';
-import { deftyConversationAudience, SHARED_CONVERSATION_REFUSAL } from '../src/lib/defty-audience.js';
+import { deftyConversationAudience, projectsNamedIn, taskAudience, SHARED_CONVERSATION_REFUSAL } from '../src/lib/defty-audience.js';
 import { messageRoutes } from '../src/routes/messages.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -340,7 +340,7 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     assert.ok(!replies[0].content.includes(LEFT_OUT), 'nothing is left out in a private DM');
   });
 
-  test('an agent member counts as a reader, with its own project scope', async (t) => {
+  test('a member-owned agent keeps its project limit in private rooms', async (t) => {
     if (!ready) { t.skip(unavailable); return; }
     const unscoped = await tool('search_tasks', { query: `zq${run}` }, agentRoom);
     assert.ok(!leaksRestricted(text(unscoped)), 'the restricted task is held back from the agent');
@@ -350,9 +350,11 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     try {
       const scoped = await tool('search_tasks', { query: `zq${run}` }, agentRoom);
       assert.ok(!text(scoped).includes(openTitle), 'a task outside the agent\'s project scope is held back');
-      // An agent reads any active public room through its MCP tools, so it is a reader there too.
+      // Joining an open public room does not impose the agent's project limit on people there.
+      await q('INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)', [publicRoom, agentUser]);
       const publicScoped = await tool('search_tasks', { query: `zq${run}` }, publicRoom);
-      assert.ok(!text(publicScoped).includes(openTitle), 'the agent is a reader of a public room it has not joined');
+      assert.ok(text(publicScoped).includes(openTitle), 'the project limit belongs to the agent');
+      assert.ok(!leaksRestricted(text(publicScoped)), 'the people in the room still count');
       // A paused employee reads nothing now: its agent is not a reader, and
       // with only the asker reading, the room answers as a private DM does.
       await q('UPDATE agent_employees SET is_active = false WHERE id = $1', [employee]);
@@ -362,6 +364,7 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
       const alone = await tool('search_tasks', { query: `zq${run}` }, agentRoom);
       assert.ok(text(alone).includes(restrictedTitle), 'with the agent paused, the asker is the only reader');
     } finally {
+      await q('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [publicRoom, agentUser]);
       await q('UPDATE agent_employees SET project_ids = $2::text[], is_active = true WHERE id = $1', [employee, []]);
     }
   });
@@ -463,7 +466,7 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     assert.ok(!dm.replies[0]?.content.includes(LEFT_OUT), 'nothing is left out in a private DM');
   });
 
-  test('review: an active agent with no membership row still reads a public room', async (t) => {
+  test('an unrelated agent without a membership cannot restrict a public room, even with a guest owner', async (t) => {
     if (!ready) { t.skip(unavailable); return; }
     const bo = randomUUID(), boEmployee = randomUUID();
     await q(`INSERT INTO users (id, email, name, kind, is_agent) VALUES ($1, $2, 'Bo Agent', 'agent', true)`, [bo, `bo-${run}@audience.test`]);
@@ -473,10 +476,53 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     [boEmployee, org, bo, `bo-${run}`, owner, [otherProject]]);
     try {
       const search = await tool('search_tasks', { query: `zq${run}` }, publicRoom);
-      assert.ok(!text(search).includes(openTitle), "the agent's project scope narrows the public room's answer");
+      assert.ok(text(search).includes(openTitle));
+      await q('UPDATE agent_employees SET created_by = $2 WHERE id = $1', [boEmployee, gus]);
+      const result = await tool('search_tasks', { query: `zq${run}` }, publicRoom);
+      assert.ok(text(result).includes(openTitle), 'the guest can see the open task');
+      assert.ok(!leaksRestricted(text(result)), 'the guest still limits the answer');
     } finally {
       await q('DELETE FROM agent_employees WHERE id = $1', [boEmployee]);
       await q('DELETE FROM users WHERE id = $1', [bo]);
+    }
+  });
+
+  test('only the task audience checks who owns the agents on a shared account', async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const clone = randomUUID();
+    const check = async (counts: boolean) => {
+      const room = await deftyConversationAudience(org, publicRoom, owner);
+      const task = await taskAudience(org, openTask, owner);
+      assert.equal(room.readerIds.includes(agentUser), false);
+      assert.equal(task.readerIds.includes(agentUser), counts);
+      assert.ok(room.readerIds.includes(gus) && task.readerIds.includes(gus), 'the guest with access still counts');
+    };
+    try {
+      await check(false);
+      await q(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, created_by)
+        VALUES ($1, $2, $3, 'Clone', $4, 'custom', 'test', $5)`, [clone, org, agentUser, `clone-${run}`, gus]);
+      await check(true);
+      await q('UPDATE agent_employees SET created_by = $2 WHERE id = $1', [clone, mia]);
+      await check(false);
+      await q('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [org, mia]);
+      await check(true);
+      await q('UPDATE org_members SET is_active = true WHERE org_id = $1 AND user_id = $2', [org, mia]);
+      await q(`UPDATE agent_employees SET heartbeat_overrides = '{"owner_left":true}' WHERE id = $1`, [clone]);
+      await check(true);
+    } finally {
+      await q('UPDATE org_members SET is_active = true WHERE org_id = $1 AND user_id = $2', [org, mia]);
+      await q('DELETE FROM agent_employees WHERE id = $1', [clone]);
+    }
+  });
+
+  test('an agent assigned a restricted task still counts there', async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    await q('UPDATE tasks SET assignee_id = $2 WHERE id = $1', [restrictedTask, agentUser]);
+    try {
+      const audience = await taskAudience(org, restrictedTask, owner);
+      assert.deepEqual(audience.readerIds, [owner, agentUser].sort());
+    } finally {
+      await q('UPDATE tasks SET assignee_id = NULL WHERE id = $1', [restrictedTask]);
     }
   });
 
@@ -532,6 +578,81 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     assert.ok([SHARED_CONVERSATION_REFUSAL, `${SHARED_CONVERSATION_REFUSAL}\n\n_${LEFT_OUT}_`].includes(replies[0].content));
     const [stored] = (await q('SELECT metadata FROM messages WHERE id = $1', [replies[0].id])).rows;
     assert.equal(stored.metadata?.citations, undefined, 'a refusal shows no sources: it read nothing');
+  });
+
+  test('project names and short codes need enough context to identify the project', async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const audience = await deftyConversationAudience(org, publicRoom, owner);
+    const phoenix = randomUUID(), partners = randomUUID();
+    try {
+      await q(`INSERT INTO projects (id,org_id,name,prefix,lead_id) VALUES
+        ($1,$3,'Phoenix','PHX',$4),($2,$3,'Partner Relations','PR',$4)`, [phoenix, partners, org, owner]);
+      for (const term of ['Phoenix', 'project phoenix', 'project: phoenix', 'pHoEnIx project', 'PHX-12', 'phx-12',
+        'project phx', 'PHX project', 'project PR', 'project: PHX', 'project:phx', 'partner RELATIONS']) {
+        assert.equal((await projectsNamedIn(audience, `What is open in ${term}?`)).length, 1, term);
+      }
+      for (const term of ['open PR tasks', 'phx', 'PR-12a', 'projects PR', 'superphoenix',
+        'What about phoenix?', 'Is PHOENIX open?', 'Phoenix is a city.', 'Any news? Phoenix is a city.']) {
+        assert.deepEqual(await projectsNamedIn(audience, term), [], term);
+      }
+      await q("UPDATE projects SET name='Launch' WHERE id=$1", [phoenix]);
+      assert.deepEqual(await projectsNamedIn(audience, 'When do we launch the blog post?'), []);
+      assert.deepEqual(await projectsNamedIn(audience, 'Launch the blog post'), []);
+      assert.equal((await projectsNamedIn(audience, 'What is due in Launch?')).length, 1);
+      await q("UPDATE projects SET name='Alpha42' WHERE id=$1", [phoenix]);
+      assert.equal((await projectsNamedIn(audience, 'alpha42 tasks')).length, 1);
+    } finally {
+      await q('DELETE FROM projects WHERE id IN ($1,$2)', [phoenix, partners]);
+    }
+  });
+
+  test('asked in a room about a project not everyone there can see: Defty says so and offers a direct message', async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const otherTitle = `Rename the direct message zqother${run}`;
+    // Gus is a guest in this room. Link only the other project so it is the
+    // only one whose tasks a lookup here could bring back for everyone.
+    await q('UPDATE project_spaces SET project_id = $1 WHERE project_id = $2 AND space_id = $3', [otherProject, project, publicRoom]);
+    await q(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, assignee_id, status, priority)
+      VALUES (gen_random_uuid()::text, $1, $2, 1, $3, $4, $4, 'todo', 'p2')`, [org, otherProject, otherTitle, owner]);
+    const refusal = 'I can only use what everyone here can see. For more, ask me in a direct message.';
+    const name = `Launch pilot ${run}`;
+    try {
+      for (const [question, , toolName, toolInput] of [
+        [`@Defty what are my tasks in ${name}?`, name, 'list_my_tasks', {}],
+        [`@Defty what are my tasks in ${name.toLowerCase()}?`, name.toLowerCase(), 'search_tasks', {}],
+        [`@Defty how is project ${prefix} going?`, prefix, 'get_project_progress', { project_name: `Other ${run}` }],
+        [`@Defty who has ${prefix}-1?`, prefix, 'get_task_detail', { task_identifier: `${prefix}-1` }],
+      ] as Array<[string, string, string, Record<string, unknown>]>) {
+        const { replies, bodies } = await deftyReply(t, { spaceId: publicRoom, content: question, toolName, toolInput });
+        assert.equal(replies.length, 1, question);
+        assert.ok([refusal, `${refusal}\n\n_${LEFT_OUT}_`].includes(replies[0].content), `${question} -> ${replies[0].content}`);
+        assert.ok(!bodies.some((body) => body.includes(otherTitle)), 'another project\'s tasks are not looked up in its place');
+      }
+
+      // Both projects named: the one everyone can see is answered, the other is said.
+      const both = await deftyReply(t, { spaceId: publicRoom, content: `@Defty compare ${name} and Other ${run}`, toolName: 'search_tasks', toolInput: { project_name: `Other ${run}` } });
+      assert.equal(both.replies.length, 1);
+      assert.ok(both.replies[0].content.includes(otherTitle), both.replies[0].content);
+      assert.ok(both.replies[0].content.includes(refusal), both.replies[0].content);
+
+      // The other project alone, and the first one in a direct message, are answered as before.
+      const shown = await deftyReply(t, { spaceId: publicRoom, content: `@Defty what is open in Other ${run}?`, toolName: 'search_tasks', toolInput: { project_name: `Other ${run}` } });
+      assert.ok(shown.replies[0].content.includes(otherTitle), shown.replies[0].content);
+      assert.ok(!shown.replies[0].content.includes("I can only use what everyone here can see."), shown.replies[0].content);
+      const alone = await deftyReply(t, { spaceId: deftyDm, content: `@Defty what are my tasks in ${name}?`, toolName: 'search_tasks', toolInput: { project_name: name } });
+      assert.ok(alone.replies[0].content.includes(openTitle), alone.replies[0].content);
+      assert.ok(!alone.replies[0].content.includes("I can only use what everyone here can see."), alone.replies[0].content);
+    } finally {
+      await q('UPDATE project_spaces SET project_id = $1 WHERE project_id = $2 AND space_id = $3', [project, otherProject, publicRoom]);
+      await q('DELETE FROM tasks WHERE project_id = $1', [otherProject]);
+    }
+  });
+
+  test('a project everyone in the room can see is answered as before', async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const { replies } = await deftyReply(t, { spaceId: publicRoom, content: `@Defty what is open in Launch pilot ${run}?`, toolName: 'search_tasks', toolInput: { project_name: `Launch pilot ${run}` } });
+    assert.ok(replies[0].content.includes(openTitle), replies[0].content);
+    assert.ok(!replies[0].content.includes("I can only use what everyone here can see."), replies[0].content);
   });
 
   test('every other read tool is refused in a shared conversation with "ask me in a DM"', async (t) => {

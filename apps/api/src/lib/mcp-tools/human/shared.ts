@@ -2,7 +2,8 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 import { events, messages, projects, spaceMembers, spaces, tasks } from '@deft/db/schema';
 import { visibleTaskCondition } from '../../task-visibility.js';
-import { visibleProjectSql } from '../../project-visibility.js';
+import { canAddTasksToProjectSql, visibleProjectSql } from '../../project-visibility.js';
+import { isDeletedProject, PROJECT_DELETED } from '../../deleted-project.js';
 import { errorResult, type ToolResult } from '../types.js';
 import { liveHumanCalendarEventCondition } from '../../calendar-event-visibility.js';
 import { canReadSpace, readableSpaceSql } from '../../space-membership.js';
@@ -19,6 +20,8 @@ export type HumanToolContext = {
   client_id?: string;
   grant_id?: string;
   principal_kind?: 'human' | 'oauth';
+  profile?: import('../../mcp-tool-profiles.js').McpToolProfile;
+  private_tools?: readonly { name: string }[];
 };
 
 export type HumanToolHandler = (args: any, ctx: HumanToolContext) => Promise<ToolResult>;
@@ -307,7 +310,10 @@ export async function resolveProjectForHumanTask(
   const projectName = typeof args.project_name === 'string' ? args.project_name.trim() : '';
   const projectIdentifier = typeof args.project_identifier === 'string' ? args.project_identifier.trim() : '';
   if (projectId) {
-    if (!(await userCanSeeProject(ctx, projectId))) return { project: null, error: errorResult('task_create: project not found') };
+    if (!(await userCanSeeProject(ctx, projectId))) {
+      const gone = await isDeletedProject(projectId, ctx.org_id, ctx.user_id);
+      return { project: null, error: errorResult(`task_create: ${gone ? PROJECT_DELETED.error : 'project not found'}`) };
+    }
     const [project] = await db
       .select({ id: projects.id, name: projects.name, prefix: projects.prefix })
       .from(projects)
@@ -345,7 +351,7 @@ export async function resolveProjectForHumanTask(
   const [fallback] = await db
     .select({ id: projects.id, name: projects.name, prefix: projects.prefix })
     .from(projects)
-    .where(and(eq(projects.org_id, ctx.org_id), eq(projects.is_archived, false), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id)))
+    .where(and(eq(projects.org_id, ctx.org_id), eq(projects.is_archived, false), eq(projects.is_deleted, false), canAddTasksToProjectSql(ctx.user_id)))
     .orderBy(desc(projects.updated_at))
     .limit(1);
   return fallback ? { project: fallback } : { project: null, error: errorResult('task_create: no project available') };

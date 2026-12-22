@@ -25,8 +25,8 @@ function token(claims: Record<string, string>): string {
   return `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
 }
 
-type Viewer = 'admin' | 'owner';
-const management = (viewer: Viewer, ownerOnly: boolean) => ({ owner_only: ownerOnly, can_manage: viewer === 'owner' || !ownerOnly });
+type Viewer = 'member' | 'admin' | 'owner';
+const management = (viewer: Viewer, ownerOnly: boolean) => ({ owner_only: ownerOnly, can_manage: viewer === 'owner' || (viewer === 'admin' && !ownerOnly) });
 
 function employee(id: string, name: string, ownerOnly: boolean, viewer: Viewer) {
   return {
@@ -100,7 +100,7 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
 async function mount(browser: any, script: string, viewer: Viewer, params: Record<string, string>, api: (pathname: string) => unknown) {
   const tab = await browser.newPage();
   tab.setDefaultTimeout(8000);
-  await tab.route('**/*', (route: any) => {
+  await tab.route('**/*', async (route: any) => {
     const url = new URL(route.request().url());
     if (url.origin !== 'http://127.0.0.1') return route.abort();
     if (url.pathname === '/page') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
@@ -109,6 +109,7 @@ async function mount(browser: any, script: string, viewer: Viewer, params: Recor
     }
     const body = api(url.pathname);
     if (body === undefined) return route.abort();
+    if (body instanceof Response) return route.fulfill({ status: body.status, contentType: 'application/json', body: await body.text() });
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
   });
   await tab.goto('http://127.0.0.1/page');
@@ -155,7 +156,7 @@ test('agent settings pages: an agent that is or was an admin is the owner’s to
           assert.equal(await recovery.count(), 0, 'a degraded connection alone has no recovery page');
         }
       }
-      assert.equal(await fleetTab.getByRole('button', { name: 'Mark healthy' }).count(), 0);
+      assert.equal(await fleetTab.getByRole('button', { name: 'Restart' }).count(), 0);
       const fleetControls = async (name: string) => ({
         pause: await fleetTab.getByRole('button', { name: `Pause ${name}` }).count() > 0,
         delete: await fleetTab.getByRole('button', { name: `Delete ${name}` }).count() > 0,
@@ -198,33 +199,71 @@ test('agent settings pages: an agent that is or was an admin is the owner’s to
   }
 });
 
-test('agent overview page: clone, trust and delete on an agent that is or was an admin are the owner’s; a member-level agent is not', async () => {
+test('agents list: whose agent it is and who can use it; no switch or bin for someone who may not use them', async () => {
+  const fleet = await bundle('src/app/(app)/settings/agent-employees/page.tsx');
+  const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  const shared = (name: string, preset: string, owner_name: string | null, viewer: Viewer) =>
+    ({ ...employee(name.toLowerCase().replace(' ', '-'), name, false, viewer), access_profile: { preset, owner_user_id: 'someone', owner_name } });
+  try {
+    for (const viewer of ['member', 'admin'] as const) {
+      const tab = await mount(browser, fleet, viewer, {}, (p) => (p === '/api/agent-employees' ? [
+        shared('Release Notes', 'private', 'Maya Chen', viewer),
+        shared('Design Review', 'team', 'Omar Haddad', viewer),
+        shared('Standup Bot', 'workspace', null, viewer),
+      ] : undefined));
+      const row = (name: string) => tab.getByRole('link', { name: new RegExp(name) }).filter({ hasText: 'Custom' });
+      await row('Release Notes').waitFor();
+      for (const [name, owner, sharing] of [['Release Notes', 'Maya Chen', 'Private'], ['Design Review', 'Omar Haddad', 'Team']] as const) {
+        await row(name).getByText(`Owner: ${owner}`, { exact: true }).waitFor();
+        await row(name).getByText(sharing, { exact: true }).waitFor();
+      }
+      // Nobody is named when the owner is unknown to this person.
+      await row('Standup Bot').getByText('Workspace', { exact: true }).waitFor();
+      assert.equal(await row('Standup Bot').getByText(/Owner/).count(), 0);
+      const controls = tab.getByRole('button', { name: /^(Pause|Resume|Delete) / });
+      assert.equal(await controls.count(), viewer === 'admin' ? 6 : 0, `${viewer}: switches and bins`);
+      assert.equal(await tab.getByRole('link', { name: /^Usage for / }).count(), viewer === 'admin' ? 3 : 0, `${viewer}: usage links`);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('agent overview limits actions to managers and requires a current owner for cloning and raising trust', async (t) => {
   const overview = await bundle('src/app/(app)/settings/agent/page.tsx');
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
   try {
-    for (const viewer of ['admin', 'owner'] as const) {
-      const list = [employee('admin-agent', 'Admin Agent', true, viewer), employee('member-agent', 'Member Agent', false, viewer)];
+    for (const viewer of ['member', 'admin', 'owner'] as const) {
+      const list = [
+        employee('member-agent', 'Member Agent', false, viewer),
+        employee('admin-agent', 'Admin Agent', true, viewer),
+        { ...employee('departed', 'Departed Owner', false, viewer), owner_left: true },
+      ];
       const tab = await mount(browser, overview, viewer, {}, (p) => {
         if (p === '/api/agent-employees') return list;
         if (p === '/api/agent/actions') return [];
         if (/^\/api\/agent-employees\/[^/]+\/turns$/.test(p)) return { turns: [] };
         return undefined;
       });
-      for (const [slug, name, ownerOnly] of [['admin-agent', 'Admin Agent', true], ['member-agent', 'Member Agent', false]] as const) {
-        const locked = viewer === 'admin' && ownerOnly;
-        // Row menu: Clone agent.
-        await tab.getByTestId(`employee-menu-${slug}`).click();
-        const clone = tab.getByRole('button', { name: /Clone agent/ });
-        await clone.waitFor();
-        assert.equal(await clone.isDisabled(), locked, `${viewer}/${slug}: clone`);
-        await tab.keyboard.press('Escape');
-        // Drawer: trust changes and Delete.
-        await tab.getByRole('button', { name: `Open drawer for ${name}` }).click();
-        await tab.getByTestId('employee-drawer').waitFor();
-        assert.equal(await tab.getByTestId('delete-employee-btn').isDisabled(), locked, `${viewer}/${slug}: delete`);
-        assert.equal(await tab.getByTestId('upgrade-autonomous-btn').count(), locked ? 0 : 1, `${viewer}/${slug}: upgrade trust`);
-        await tab.getByTestId('drawer-close').click();
-        await tab.getByTestId('employee-drawer').waitFor({ state: 'detached' });
+      for (const { slug, name } of list) {
+        await t.test(`${viewer} on ${name}`, async () => {
+          const manager = viewer === 'owner' || (viewer === 'admin' && slug !== 'admin-agent');
+          const canStart = manager && slug !== 'departed';
+          await tab.getByTestId(`employee-menu-${slug}`).click();
+          const clone = await tab.getByRole('button', { name: 'Clone agent' }).isEnabled();
+          const save = await tab.getByRole('button', { name: 'Save as template' }).isEnabled();
+          await tab.keyboard.press('Escape');
+          await tab.getByRole('button', { name: `Open drawer for ${name}` }).click();
+          await tab.getByTestId('employee-drawer').waitFor();
+          const remove = await tab.getByTestId('delete-employee-btn').isEnabled();
+          const upgrades = await tab.getByTestId('upgrade-autonomous-btn').count();
+          await tab.getByTestId('drawer-close').click();
+          await tab.getByTestId('employee-drawer').waitFor({ state: 'detached' });
+          assert.deepEqual({ clone, save, remove, upgrades }, {
+            clone: canStart, save: manager, remove: manager, upgrades: canStart ? 1 : 0,
+          });
+        });
       }
       await tab.close();
     }
@@ -263,8 +302,9 @@ test('API access page: a key bound to a deleted agent that was an admin is the o
 
 // 169 L-115: the safety stop. An agent that repeats itself is stopped by the heartbeat worker
 // (apps/api/test/heartbeat-loop-detector-db.test.ts); this is what its managers see, and how they clear it.
-test('a stopped agent: the list says Needs attention and why, and Mark healthy on its heartbeats page clears it', async () => {
-  const REASON = 'loop detected: 5 consecutive identical create_task actions';
+test('a stopped agent: the list says Needs attention and why, and Restart on its usage page clears it', async () => {
+  const REASON = 'it created the same task 5 times in a row';
+  const STOPPED_NOTICE = `Stopped: ${REASON}. It can read but not change anything until an owner or admin restarts it.`;
   const fleet = await bundle('src/app/(app)/settings/agent-employees/page.tsx');
   const heartbeats = await bundle('src/app/(app)/settings/agent-employees/[id]/heartbeats/page.tsx');
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
@@ -282,7 +322,10 @@ test('a stopped agent: the list says Needs attention and why, and Mark healthy o
 
     let current: Record<string, unknown> = stopped(false);
     const sent: unknown[] = [];
+    const refusal = 'Its owner has left. Take it over first.';
+    let usageReads = 0;
     const api = (p: string) => {
+      if (p.startsWith('/api/agent-employees/repeater')) usageReads++;
       if (p === '/api/agent-employees/repeater/heartbeats') return { turns: [turn], cost_summary_24h: null };
       if (p === '/api/agent-employees/repeater') return current;
       return undefined;
@@ -291,25 +334,54 @@ test('a stopped agent: the list says Needs attention and why, and Mark healthy o
     await tab.route('**/api/agent-employees/repeater', (route: any) => {
       if (route.request().method() !== 'PATCH') return route.fallback();
       sent.push(route.request().postDataJSON());
+      if (sent.length === 1) return route.fulfill({ status: 409, json: { error: refusal, code: 'OWNER_LEFT' } });
       current = { ...current, unhealthy: false, unhealthy_reason: null };
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify(current) });
     });
-    const notice = tab.getByText(`Circuit breaker tripped: ${REASON}`, { exact: true });
+    const notice = tab.getByText(STOPPED_NOTICE, { exact: true });
     await notice.waitFor();
-    await tab.getByRole('button', { name: /Skipped [(]unhealthy[)]/ }).waitFor();
-    await tab.getByRole('button', { name: 'Mark healthy' }).click();
-    await notice.waitFor({ state: 'detached' });
+    const check = tab.getByRole('button', { name: /Agent stopped/ });
+    await check.click();
+    await tab.getByText('Every 30 min').waitFor();
+    await tab.getByText(/Instructions version/).waitFor();
+    assert.doesNotMatch(await tab.locator('body').innerText(), /heartbeat tick|idempotent|prompt_sha|circuit breaker/i);
+    const restart = tab.getByRole('button', { name: 'Restart', exact: true });
+    const readsBeforeRestart = usageReads;
+    await restart.click();
+    const alert = tab.getByRole('alert');
+    await alert.waitFor();
+    assert.equal(await alert.textContent(), refusal);
+    assert.equal(usageReads, readsBeforeRestart, 'a refused restart must not reload usage');
+    assert.equal(await notice.isVisible(), true);
+    assert.equal(await tab.getByText('Every 30 min').isVisible(), true, 'the expanded check stays open');
+    assert.equal(await restart.isEnabled(), true);
     assert.deepEqual(sent, [{ mark_healthy: true }]);
-    assert.equal(await tab.getByRole('button', { name: 'Mark healthy' }).count(), 0, 'a healthy agent has nothing to clear');
+    await restart.click();
+    await notice.waitFor({ state: 'detached' });
+    assert.equal(await alert.count(), 0);
+    assert.deepEqual(sent, [{ mark_healthy: true }, { mark_healthy: true }]);
+    assert.equal(await tab.getByRole('button', { name: 'Restart' }).count(), 0, 'a healthy agent has nothing to clear');
     await tab.close();
 
     // An agent that is or was an admin: the reason is shown, and clearing it is the owner's.
     current = stopped(true);
     const locked = await mount(browser, heartbeats, 'admin', { id: 'repeater' }, api);
-    await locked.getByText(`Circuit breaker tripped: ${REASON}`, { exact: true }).waitFor();
+    await locked.getByText(STOPPED_NOTICE, { exact: true }).waitFor();
     await locked.getByText('Owner only').waitFor();
-    assert.equal(await locked.getByRole('button', { name: 'Mark healthy' }).count(), 0, 'an admin who is not the owner cannot clear it');
+    assert.equal(await locked.getByRole('button', { name: 'Restart' }).count(), 0, 'an admin who is not the owner cannot clear it');
     await locked.close();
+
+    current = { ...stopped(false), daily_action_count: 1, management: management('member', false) };
+    const member = await mount(browser, heartbeats, 'member', { id: 'repeater' }, api);
+    await member.getByText(STOPPED_NOTICE, { exact: true }).waitFor();
+    assert.equal(await member.getByRole('button', { name: /Restart|Reset action count/ }).count(), 0);
+    await member.close();
+    const denied = await mount(browser, heartbeats, 'member', { id: 'repeater' }, p =>
+      p.endsWith('/heartbeats') ? Response.json({ error: 'Only managers can see usage.' }, { status: 403 }) : api(p));
+    await denied.getByText('Only managers can see usage.').waitFor();
+    assert.equal(await denied.getByRole('button', { name: /Restart|Reset action count/ }).count(), 0);
+    assert.equal(await denied.getByText(REASON).count(), 0);
+    await denied.close();
   } finally {
     await browser.close();
   }

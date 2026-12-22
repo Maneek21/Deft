@@ -59,7 +59,7 @@ import { managerRoutes } from './routes/manager.js';
 import { clipRoutes } from './routes/clips.js';
 import { dailyNoteRoutes } from './routes/daily-notes.js';
 import { driveRoutes } from './routes/drives.js';
-import { driveFileRoutes } from './routes/drive-files.js';
+import { driveFileRoutes, mcpDriveUploadRoutes } from './routes/drive-files.js';
 import { docFolderRoutes } from './routes/doc-folders.js';
 import { linkedDocumentRoutes } from './routes/linked-documents.js';
 import { documentRoutes, documentSettingsRoutes, documentTemplateRoutes } from './routes/documents.js';
@@ -87,6 +87,7 @@ import { metricsRoutes, requireMetricsBearer } from './routes/metrics.js';
 import { skillsRoutes } from './routes/skills.js';
 import { taskTemplateRoutes } from './routes/task-templates.js';
 import { workIntentRoutes } from './routes/work-intents.js';
+import { workRecordRoutes } from './routes/work-records.js';
 import { moduleRoutes } from './routes/modules.js';
 import { resourceRoutes } from './routes/resources.js';
 import { appRoutes } from './routes/apps.js';
@@ -141,10 +142,11 @@ import {
   inviteLimiter,
   appRuntimeLimiter,
   loginIpLimiter,
-  agentLimiter,
+  agentRouteLimiter,
   agentChannelLimiter,
   mcpLimiter,
   registerUploadLimits,
+  uploadLimiter,
   defaultLimiter,
   webhookLimiter,
   channelHookIpLimiter,
@@ -182,7 +184,15 @@ const corsPolicy = cors({
   ],
   allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   // Retry-After: the web app waits as a 429 asks (lib/api.ts refresh back-off).
-  exposeHeaders: ['Content-Disposition', 'X-Content-Type-Options', 'X-Deft-Error-Reference', 'Retry-After'],
+  // WWW-Authenticate & Mcp-Session-Id: allow MCP clients to inspect OAuth challenges and headers.
+  exposeHeaders: [
+    'Content-Disposition',
+    'X-Content-Type-Options',
+    'X-Deft-Error-Reference',
+    'Retry-After',
+    'WWW-Authenticate',
+    'Mcp-Session-Id',
+  ],
 });
 
 // Task 4 (private-alpha): security headers. Browsers loading API responses
@@ -322,9 +332,13 @@ app.route('/api/app-data', appDataRoutes);
 app.route('/api/app-integration-tools',appIntegrationToolRoutes);
 app.route('/api/app-resource-observations', appResourceObservationRoutes);
 app.route('/api/app-data', appDataActionRoutes);
+// Pre-session ticket-authenticated binary staging for MCP Drive uploads
+// (HMAC-SHA256 single-use X-Deft-Upload-Token issued by drive_upload_prepare).
+app.use('/api/mcp-drive-upload/*', uploadLimiter);
+app.route('/api/mcp-drive-upload', mcpDriveUploadRoutes);
 app.use('/api/*', authMiddleware);
 app.use('/api/*', defaultLimiter);
-app.use('/api/agent/*', agentLimiter);
+app.use('/api/agent/*', agentRouteLimiter);
 registerUploadLimits(app);
 app.route('/api/agent-webhooks', agentWebhookRoutes);
 app.route('/api/spaces', channelHookAdminRoutes);
@@ -403,6 +417,7 @@ app.route('/api/projects', taskTemplateRoutes);
 // Task 3 — /api/task-templates list + detail (read-only catalog)
 app.route('/api/task-templates', taskTemplateRoutes);
 app.route('/api/work-intents', workIntentRoutes);
+app.route('/api/work-records', workRecordRoutes);
 app.route('/api/modules', moduleRoutes);
 if (APPS_ENABLED) {
   app.route('/api/resources', resourceRoutes);

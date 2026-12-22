@@ -194,6 +194,45 @@ test('an approval names who asked for it, to a reader who may see that person', 
   await q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [room.launch, helperUser]);
 });
 
+test('a decision outside Deft says who may confirm it: an owner, an admin, or the person who authorized it', skip, async () => {
+  const id = await action('external_decision', { operation: 'invoice.send', summary: 'Send the invoice' }, { employee: helper, source: 'external_decision' });
+  assert.deepEqual([(await facts(id)).viewer_can_verify, (await facts(id, admin)).viewer_can_verify], [false, true]);
+  await q('UPDATE agent_actions SET approved_by_user_id=$2 WHERE id=$1', [id, asker]);
+  assert.equal((await facts(id)).viewer_can_verify, true, 'the person who authorized it');
+  assert.equal('viewer_can_verify' in await facts(await action('post_message', { space_id: room.launch, content: 'Hi' })), false, 'only a decision outside Deft is confirmed');
+});
+
+test('a stopped agent’s external decision and record nomination both stay pending', skip, async () => {
+  const { approveAction } = await import('../src/lib/agent-approval-resolver.js');
+  const { createExternalDecisionProposal } = await import('../src/lib/external-decisions.js');
+  const enabled = process.env.DEFT_EXTERNAL_DECISION_CARDS;
+  process.env.DEFT_EXTERNAL_DECISION_CARDS = 'true';
+  const created = await createExternalDecisionProposal({
+    orgId, employeeId: helper, employeeSlug: 'helper',
+    proposal: {
+      external_system: 'calendar', external_operation: 'update', summary: 'Move the meeting',
+      target_ref: 'event-1', pin_target_ref_only: true, expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+    },
+  });
+  if (enabled === undefined) delete process.env.DEFT_EXTERNAL_DECISION_CARDS;
+  else process.env.DEFT_EXTERNAL_DECISION_CARDS = enabled;
+  assert.ok(created.ok, JSON.stringify(created));
+  const nomination = await action('app_record_mirror_nominate', {}, { employee: helper, source: 'app_record_mirror', user: admin });
+  await q("UPDATE agent_employees SET unhealthy=true, unhealthy_reason='Paused for review' WHERE id=$1", [helper]);
+  try {
+    for (const id of [created.decision.decision_id, nomination]) {
+      const result = await approveAction(id, admin);
+      assert.equal(result.status, 'error', JSON.stringify(result));
+      assert.equal(result.code, 'INVALID_STATE', JSON.stringify(result));
+      assert.match(result.message, /was stopped: Paused for review/);
+      const row = (await q('SELECT approval_status,approved_by_user_id,executed_at FROM agent_actions WHERE id=$1', [id])).rows[0];
+      assert.deepEqual(row, { approval_status: 'pending', approved_by_user_id: null, executed_at: null });
+    }
+  } finally {
+    await q('UPDATE agent_employees SET unhealthy=false, unhealthy_reason=null WHERE id=$1', [helper]);
+  }
+});
+
 test('one action is read as it is now, by the people the list shows it to', skip, async () => {
   const id = await action('post_message', { space_id: room.launch, content: 'Read me again.' });
   const read = async (viewer = asker) => (await request(`/api/agent/actions/${id}`, {}, viewer)).json as Record<string, unknown>;
@@ -416,8 +455,8 @@ test('what a connected agent did on its own from a message shows its receipt in 
   await q(`INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$3,$4,$5,'Please track this'),($2,$3,$4,$5,'Thanks')`, [asked, other, orgId, room.launch, asker]);
   // The agent is handling the message somebody sent it.
   const delivery = randomUUID();
-  await q(`INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,source_kind,source_id,space_id,idempotency_key)
-    VALUES($1,$2,$3,'message.created','message',$4,$5,$1)`, [delivery, orgId, helper, asked, room.launch]);
+  await q(`INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,source_kind,source_id,space_id,actor_user_id,idempotency_key)
+    VALUES($1,$2,$3,'message.created','message',$4,$5,$6,$1)`, [delivery, orgId, helper, asked, room.launch, asker]);
   const handling = { ...ctx, channel_event_id: delivery };
   const made = await taskCreate({ caller_employee_slug: ctx.employee_slug, title: `From chat ${s}`, source_message_id: asked }, handling);
   assert.equal(made.isError ?? false, false, made.content[0]?.text);

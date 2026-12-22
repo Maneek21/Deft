@@ -32,6 +32,7 @@ type AgentEmployee = {
   name: string;
   role: string;
   is_active: boolean;
+  owner_left?: boolean;
   management?: AgentManagement;
 };
 
@@ -198,26 +199,29 @@ export default function ApiAccessPage() {
                 </span>
               ) : (
               <div className="flex items-center gap-3 flex-shrink-0">
-                {/* Active toggle */}
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={k.is_active}
-                  aria-label={`${k.name} is active`}
-                  onClick={() => handleToggleActive(k)}
-                  className="deft-control deft-control-sm flex shrink-0 items-center justify-center"
-                  title={k.is_active ? 'Deactivate' : 'Activate'}
-                >
-                  <span
-                    className="deft-switch relative block h-[18px] w-8 rounded-full border"
-                    style={{
-                      background: k.is_active ? 'var(--accent-fill)' : 'var(--outline)',
-                      borderColor: k.is_active ? 'var(--primary-container)' : 'var(--input-border)',
-                    }}
+                {!k.is_active && employees.some(agent => agent.id === k.agent_employee_id && agent.owner_left) ? (
+                  <Link className="deft-btn deft-btn-secondary deft-btn-sm" href={`/settings/agent-employees/${k.agent_employee_id}/access`}>Take over</Link>
+                ) : (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={k.is_active}
+                    aria-label={`${k.name} is active`}
+                    onClick={() => handleToggleActive(k)}
+                    className="deft-control deft-control-sm flex shrink-0 items-center justify-center"
+                    title={k.is_active ? 'Deactivate' : 'Activate'}
                   >
-                    <span className="deft-switch-thumb absolute top-px h-3.5 w-3.5 rounded-full" style={{ background: 'white', left: 1, transform: k.is_active ? 'translateX(14px)' : 'none' }} />
-                  </span>
-                </button>
+                    <span
+                      className="deft-switch relative block h-[18px] w-8 rounded-full border"
+                      style={{
+                        background: k.is_active ? 'var(--accent-fill)' : 'var(--outline)',
+                        borderColor: k.is_active ? 'var(--primary-container)' : 'var(--input-border)',
+                      }}
+                    >
+                      <span className="deft-switch-thumb absolute top-px h-3.5 w-3.5 rounded-full" style={{ background: 'white', left: 1, transform: k.is_active ? 'translateX(14px)' : 'none' }} />
+                    </span>
+                  </button>
+                )}
 
                 {/* Delete */}
                 {confirmDelete === k.id ? (

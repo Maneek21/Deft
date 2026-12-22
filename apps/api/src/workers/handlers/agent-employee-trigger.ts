@@ -9,11 +9,14 @@ import { logId } from '../../lib/log-metadata.js';
 // agent_actions row carrying the event payload + the trigger's prompt
 // (if any) so the agent has full context.
 import type { JobData } from '../types.js';
+import { deliveryStillOpen } from '../employee-delivery.js';
 import { jobOrgId } from '../job-org.js';
 import { db } from '../../lib/db.js';
+import { currentDailyUsage } from '../../lib/agent-daily-limit.js';
 import { triggers, agentEmployees, agentActions } from '@deft/db/schema';
 import { eq, and, sql } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
+import { acceptsTriggerSql } from '../../lib/agent-trigger-authority.js';
 
 interface AgentEmployeeTriggerData {
   triggerId: string;
@@ -44,13 +47,17 @@ export async function handleAgentEmployeeTrigger(job: JobData): Promise<void> {
   }
 
   // 2. Load agent employee and verify it's active
-  const [employee] = await db.select()
+  const [employee] = await db.select({
+      id: agentEmployees.id, org_id: agentEmployees.org_id, user_id: agentEmployees.user_id,
+      daily_action_count: currentDailyUsage.daily_action_count, max_daily_actions: agentEmployees.max_daily_actions,
+    })
     .from(agentEmployees)
     .where(and(
       eq(agentEmployees.id, trigger.agent_employee_id),
       eq(agentEmployees.org_id, orgId),
       eq(agentEmployees.is_active, true),
       employeeNotPostingOnlyCondition(),
+      acceptsTriggerSql({ triggerId }),
     ))
     .limit(1);
 
@@ -93,23 +100,27 @@ export async function handleAgentEmployeeTrigger(job: JobData): Promise<void> {
     const prompt = action.prompt.replace('{{event}}', JSON.stringify(eventData));
 
     try {
-      await db.insert(agentActions).values({
-        org_id: orgId,
-        user_id: employee.user_id,
-        agent_employee_id: employee.id,
-        source: 'trigger',
-        action: 'trigger_dispatch',
-        params: {
-          trigger_id: triggerId,
-          trigger_name: trigger.name,
-          event_type: eventType,
-          event_data: eventData,
-          prompt,
-        },
-        approval_tier: 'auto',
-        approval_status: 'pending',
+      const saved = await db.transaction(async tx => {
+        if (!await deliveryStillOpen(tx, job, orgId, employee.user_id)) return false;
+        await tx.insert(agentActions).values({
+          org_id: orgId,
+          user_id: employee.user_id,
+          agent_employee_id: employee.id,
+          source: 'trigger',
+          action: 'trigger_dispatch',
+          params: {
+            trigger_id: triggerId,
+            trigger_name: trigger.name,
+            event_type: eventType,
+            event_data: eventData,
+            prompt,
+          },
+          approval_tier: 'auto',
+          approval_status: 'pending',
+        });
+        return true;
       });
-      queued += 1;
+      if (saved) queued += 1;
     } catch (err) {
       console.error(`[agent-employee-trigger] failed to queue trigger ${logId(triggerId)}:`
       );

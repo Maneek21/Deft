@@ -6,7 +6,8 @@ import { useAuth } from '@/lib/auth-context';
 import { useOwnStatus } from '@/hooks/use-own-status';
 
 import { NotificationLevels } from '@/lib/notification-levels';
-import { ChatContext } from '@/lib/chat-context';
+import { ChatContext, type OrgMember } from '@/lib/chat-context';
+import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
 import { Sidebar } from '@/components/sidebar';
 import { CommandPalette } from '@/components/command-palette';
 import { KeyboardShortcuts } from '@/components/keyboard-shortcuts';
@@ -31,7 +32,7 @@ import {
   mustLeaveLostSpace,
   onSpaceAccessLost,
 } from '@/lib/space-access';
-import { mutate as swrMutate } from 'swr';
+import useSWR, { mutate as swrMutate } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
 import { ACTIVITY_EVENTS, CHAT_LIST_SHOWN_EVENT, CHAT_SHOWN_EVENT, createActivityFilter, createLiveReader, roomListShown, shownFor } from '@/lib/chat-read-while-open';
 import { createDocumentAndOpen, openDirectMessage } from '@/lib/quick-actions';
@@ -114,7 +115,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // Whether unreadCounts holds the server's answer yet: an empty map before that is not "nothing unread" (Home, Q18).
   const [unreadCountsLoaded, setUnreadCountsLoaded] = useState(false);
   const [mentionCounts, setMentionCounts] = useState<Map<string, number>>(new Map());
-  const [orgMembers, setOrgMembers] = useState<{ id: string; name: string; email: string; avatar_url: string | null; status_emoji?: string | null; status_text?: string | null }[]>([]);
+  const { data: members, mutate: refreshOrgMembers, isValidating: loadingMembers, error: membersError } =
+    useSWR<OrgMember[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson);
+  const orgMembers = members ?? [];
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const pendingChord = useRef<string | null>(null);
@@ -276,16 +279,6 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     return loadedSpaces;
   }, [user, notificationLevels]);
 
-  // Load org members
-  useEffect(() => {
-    if (!user) return;
-    async function loadMembers() {
-      const res = await api.get('/api/members');
-      if (res.ok) setOrgMembers(await res.json());
-    }
-    loadMembers();
-  }, [user]);
-
   useEffect(() => {
     loadSpaces();
   }, [loadSpaces]);
@@ -411,9 +404,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         doNotDisturbRef.current = isDoNotDisturbStatus(data.status_text);
         confirmStatus({ status_emoji: data.status_emoji, status_text: data.status_text });
       }
-      setOrgMembers(prev => prev.map(m =>
+      void refreshOrgMembers(prev => prev?.map(m =>
         m.id === data.user_id ? { ...m, status_emoji: data.status_emoji, status_text: data.status_text } : m
-      ));
+      ), { revalidate: members => !members });
     });
 
     // Idle detection: 5 minutes of no mouse/keyboard → idle
@@ -448,7 +441,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       window.removeEventListener('keydown', resetIdleTimer);
       window.removeEventListener('click', resetIdleTimer);
     };
-  }, [user?.id, pathname, confirmStatus]);
+  }, [user?.id, pathname, confirmStatus, refreshOrgMembers]);
 
   // The chat open on screen is read as messages arrive while the person is
   // at it (visible, focused, touched within a minute), so a delayed phone
@@ -785,6 +778,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         markSpaceRead,
         refreshSpaces,
         orgMembers,
+        orgMembersLoaded: Array.isArray(members) && !loadingMembers && !membersError,
+        refreshOrgMembers,
         openDmWith,
         startHuddle: huddleState.startHuddle,
         joinHuddleBySpace: huddleState.joinHuddleBySpace,

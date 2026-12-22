@@ -131,7 +131,8 @@ before(async () => {
   const result = await build({
     stdin: { resolveDir: web, loader: 'tsx', contents: HARNESS },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
-    banner: { js: 'var process = { env: {} };' }, alias: { '@': path.join(web, 'src') }, define: { 'process.env.NODE_ENV': '"test"' },
+    banner: { js: 'var process = { env: {} };' }, define: { 'process.env.NODE_ENV': '"test"' },
+    alias: { '@/lib/auth-context': path.join(web, 'test/mounted/deft-auth.tsx'), '@': path.join(web, 'src') },
   });
   js = result.outputFiles[0].text;
   browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });

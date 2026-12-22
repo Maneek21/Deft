@@ -22,7 +22,8 @@ export async function loadAppearance(userId: string): Promise<Appearance | null>
 
 export const appearanceUpdateSchema = z.strictObject({
   mode: z.enum(THEME_MODES).optional(),
-  accent: z.enum(HIGHLIGHTS).optional(),
+  // A known name, or a HEX of six digits, which is kept in capitals.
+  accent: z.enum(HIGHLIGHTS).or(z.string().regex(/^#[0-9a-f]{6}$/i).toUpperCase()).optional(),
   if_rev: z.number().int().nonnegative().optional(),
 }).refine((value) => value.mode !== undefined || value.accent !== undefined);
 

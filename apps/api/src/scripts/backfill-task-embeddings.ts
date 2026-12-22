@@ -15,6 +15,7 @@
  * sequential walk with per-row await suffices. Add a small delay between calls
  * only if you see 429s in the logs.
  */
+import { taskDescriptionText } from '@deft/shared/rich-text';
 import { db } from '../lib/db.js';
 import { sql } from 'drizzle-orm';
 import { embed, EMBED_DIMS } from '../lib/embed.js';
@@ -93,7 +94,7 @@ async function main() {
       continue;
     }
 
-    const text = `${t.title}\n${t.description ?? ''}`.trim();
+    const text = `${t.title}\n${taskDescriptionText(t.description)}`.trim();
     if (!text) {
       // Skip empty rows — embedding a blank string is meaningless.
       continue;

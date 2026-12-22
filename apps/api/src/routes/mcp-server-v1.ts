@@ -1,5 +1,8 @@
+import { runChargedTool } from '../lib/agent-daily-limit.js';
 import { nativeMentionAgentToolScopes } from '../lib/native-mention-agent-contract.js';
 import { isPostMessagesOnly, postingOnlyListedTool } from '../lib/agent-posting-only.js';
+import { parseMcpToolProfile } from '../lib/mcp-tool-profiles.js';
+import { humanCatalog } from '../lib/mcp-tools/human/catalog.js';
 import { postingOnlyTargetRefusal } from '../lib/mcp-tools/writes.js';
 /**
  * Phase 3 — MCP streamable-http server mounted at `/api/mcp/v1`.
@@ -33,8 +36,11 @@ import {
   resolveAuthenticatedEmployee,
   McpAuthError,
   type ResolvedGateway,
+  type ResolvedMcpPrincipal,
+  type McpHumanPrincipal,
   type GatewayEmployee,
 } from '../lib/mcp-token.js';
+import { OWNER_LEFT_MESSAGE } from '../lib/agent-access-policy.js';
 import { agentMcpCallAudit } from '@deft/db/schema';
 import { isMessageTooLong, MESSAGE_TOO_LONG_ERROR } from '@deft/shared';
 import {
@@ -48,11 +54,13 @@ import {
   toolSchemas,
   type ToolHandler,
 } from '../lib/mcp-tools/index.js';
-import type { ToolContext, ToolResult } from '../lib/mcp-tools/types.js';
-import { discoverPersonalInstalledTools, executePersonalInstalledTool } from '../lib/mcp-tools/installed-apps.js';
+import { errorResult, type ToolContext, type ToolResult } from '../lib/mcp-tools/types.js';
+import { roomToolRefusal } from '../lib/mcp-tools/room-writes.js';
+import { loadRoomReads, READ_TOOL_PLACES, REQUEST_HEADER, ROOM_READ_NOTICE, WRITE_TOOL_PLACES } from '../lib/mcp-tools/room-reads.js';
+import { guardStoppedRequestMcpCall } from '../lib/mcp-tools/stopped-request-guard.js';
+import { executePersonalInstalledTool } from '../lib/mcp-tools/installed-apps.js';
 import {
   HUMAN_TOOLS,
-  buildHumanToolSchemas,
   humanToolChallengeScope,
   humanToolHasRequiredScope,
   humanToolScopeError,
@@ -61,6 +69,7 @@ import {
 import { auditOAuth, metadataUrls } from '../lib/oauth-mcp.js';
 import {
   consumeAgentDailyActionBudget,
+  stoppedAgentRefusal,
   shouldConsumeAgentDailyActionBudget,
   isAgentToolDisabled,
 } from '../lib/agent-tool-policy.js';
@@ -124,6 +133,7 @@ export function presentMcpToolResult(
 ): ToolResult {
   if (profile !== 'hermes' || result.isError !== true) return result;
 
+  const waitingForDelivery = result.structuredContent?.code === 'MESSAGE_DELIVERY_PENDING';
   const message = result.content
     .map((item) => item.text)
     .filter(Boolean)
@@ -136,7 +146,9 @@ export function presentMcpToolResult(
       type: 'text',
       text: [
         `DEFT_TOOL_FAILED: ${message}`,
-        'This operation has no Deft-confirmed successful outcome. Do not claim success or retry the same tool with unchanged arguments.',
+        waitingForDelivery
+          ? 'No action was taken.'
+          : 'This operation has no Deft-confirmed successful outcome. Do not claim success or retry the same tool with unchanged arguments.',
       ].join('\n\n'),
     }],
     structuredContent: {
@@ -144,7 +156,7 @@ export function presentMcpToolResult(
       deft_status: 'failed',
       code: 'DEFT_TOOL_FAILED',
       message,
-      retryable: false,
+      retryable: waitingForDelivery,
       outcome_confirmed: false,
     },
   };
@@ -628,6 +640,35 @@ async function auditMcpDiscovery(params: {
   }
 }
 
+/** App tools that change something; the App services own their approvals and budgets, so they are not in WRITE_TOOLS. */
+const APP_WRITING_TOOLS: ReadonlySet<string> = new Set(['app_binding_invoke', 'app_action_batch_propose']);
+
+// These handlers check their own request identity and return before any new write in replay-only mode.
+const REPLAYABLE_WRITES = new Set([
+  'memory_write', 'document_send', 'document_create', 'document_comment', 'document_edit', 'sheet_write_cells',
+  'record_conversation_turn', 'record_decision', 'record_outcome', 'record_progress', 'record_reasoning_step',
+  'record_action_attempt', 'request_external_decision', 'report_external_outcome',
+]);
+
+// Private App reads have their own authority and audit, but an employee
+// still needs permission to work on the request named by the caller.
+async function dispatchPrivateRead(
+  c: Context,
+  principal: ResolvedMcpPrincipal,
+  name: Parameters<typeof dispatchPrivateMcpTool>[1],
+  args: Record<string, unknown>,
+): Promise<ToolResult> {
+  const namedEventId = c.req.header(REQUEST_HEADER);
+  if (principal.kind === 'agent') {
+    const employee = resolveAuthenticatedEmployee(principal);
+    await guardStoppedRequestMcpCall({
+      orgId: principal.org_id, employeeId: employee.employee_id,
+      canonicalToolName: name, isWriteTool: false, args, namedEventId,
+    });
+  }
+  return dispatchPrivateMcpTool(principal, name, args, c.req.raw.signal, namedEventId);
+}
+
 async function dispatchTool(
   toolName: string,
   args: Record<string, unknown>,
@@ -656,7 +697,30 @@ async function dispatchTool(
     return { isError: true, content: [{ type: 'text', text: MESSAGE_TOO_LONG_ERROR }] } satisfies ToolResult;
   }
 
+  // Only a keyed retry can return a saved result for a stopped employee.
+  // It still has to pass the same room and target checks as a new call.
+  const stopped = WRITE_TOOLS[canonicalToolName] || APP_WRITING_TOOLS.has(canonicalToolName)
+    ? await stoppedAgentRefusal(ctx.org_id, ctx.employee_id)
+    : null;
+  const refuseStopped = async (reason: string) => {
+    await auditMcpCall({ ctx, toolName, success: false, error: reason, metadata: { ...auditMetadata, stopped: true } });
+    return errorResult(reason);
+  };
+  if (stopped) {
+    const mayReplay = MODULE_MCP_WRITE_TOOLS[canonicalToolName] || REPLAYABLE_WRITES.has(canonicalToolName);
+    if (!mayReplay || typeof args.idempotency_key !== 'string' || !args.idempotency_key.trim()) return refuseStopped(stopped);
+  }
+
   try {
+    // While the agent works on a request, what it reads is held to everyone
+    // who reads the answer (lib/mcp-tools/room-reads.ts).
+    const place = READ_TOOL_PLACES[canonicalToolName] ?? WRITE_TOOL_PLACES[canonicalToolName];
+    const room = place === 'work' ? undefined : await loadRoomReads(ctx);
+    const refusal = await roomToolRefusal(canonicalToolName, args, { ...ctx, room });
+    if (refusal) {
+      await auditMcpCall({ ctx, toolName, success: false, error: refusal, metadata: { ...auditMetadata, room_readers_refused: true } });
+      return errorResult(refusal);
+    }
     // A "Post messages only" employee's target is checked before the daily
     // cap is charged, so a refused post never uses a slot. The executor checks
     // again at the insert, on the live employee row.
@@ -667,6 +731,13 @@ async function dispatchTool(
         return { isError: true, content: [{ type: 'text', text: refusal }] } satisfies ToolResult;
       }
     }
+    if (stopped) {
+      const replay = clientSafeToolResult(await handler(args, { ...ctx, room, replayOnly: stopped }), toolName);
+      if (replay.isError) return refuseStopped(stopped);
+      await auditMcpCall({ ctx, toolName, success: true, error: null, metadata: { ...auditMetadata, replayed: true } });
+      return replay;
+    }
+    let charge;
     // Module proposals do not consume an execution slot. The module handler
     // charges direct writes; queued writes are charged once by the canonical
     // approval executor after a human approves them.
@@ -690,8 +761,10 @@ async function dispatchTool(
         });
         return result;
       }
+      charge = budget;
     }
-    const result = clientSafeToolResult(await handler(args, ctx), toolName);
+    const output = await runChargedTool(ctx.org_id, ctx.employee_id, charge, () => handler(args, { ...ctx, room }));
+    const result = clientSafeToolResult(output, toolName);
     const success = !result.isError;
     let resultAuditMetadata: Record<string, unknown> = {};
     if (success && canonicalToolName === 'memory_write') {
@@ -714,8 +787,14 @@ async function dispatchTool(
       error: success ? null : result.content?.map((c) => c.text).join('\n') || 'Tool returned an MCP error',
       metadata: { ...auditMetadata, ...resultAuditMetadata },
     });
+    // Keep the primary block machine-readable. Use identical wording for
+    // empty, complete and filtered lookups, including a missing target.
+    if (success && READ_TOOL_PLACES[canonicalToolName] && room && room.lookups !== 'all' && (place === 'held' || place === 'members')) {
+      return { ...result, content: [...result.content, { type: 'text', text: ROOM_READ_NOTICE }] };
+    }
     return result;
   } catch (err) {
+    if (stopped) return refuseStopped(stopped);
     // A database error's text (SQL, table names, bound values) never reaches the client.
     const msg = clientSafeErrorMessage(err, `mcp tool ${toolName}`);
     await auditMcpCall({ ctx, toolName, success: false, error: msg, metadata: auditMetadata });
@@ -723,11 +802,21 @@ async function dispatchTool(
   }
 }
 
-async function humanCatalog(scopes: string[], principal?: {kind:string;org_id:string;user_id:string;token_id:string}) {
-  const native = buildHumanToolSchemas(toolSchemas as unknown as Array<Record<string, unknown>>)
-    .filter(schema => humanToolHasRequiredScope(scopes, String(schema.name ?? '')));
-  const installed = principal ? await discoverPersonalInstalledTools({principal_kind:principal.kind,org_id:principal.org_id,user_id:principal.user_id,token_id:principal.token_id},[...Object.keys(HUMAN_TOOLS),...native.map(schema=>String(schema.name))]) : [];
-  return [...native,...installed];
+function humanContext(c: Context, principal: McpHumanPrincipal): HumanToolContext {
+  const { kind, ...identity } = principal;
+  return {
+    ...identity,
+    principal_kind: kind,
+    profile: parseMcpToolProfile(c.req.query('profile')),
+    // Private discovery needs the original, authenticated principal.
+    private_tools: principal.role === 'guest' ? [] : privateMcpCatalog(principal),
+  };
+}
+
+// This tool reports the management refusal as an MCP text error. Preserve
+// the tool result on both transports while also reporting the HTTP conflict.
+function ownerLeftConflict(tool: string, result: ToolResult) {
+  return tool === 'agent_employee_update_state' && result.isError && result.content[0]?.text === OWNER_LEFT_MESSAGE;
 }
 
 async function dispatchHumanTool(
@@ -762,6 +851,37 @@ async function dispatchHumanTool(
 // sub-path routes below (`/initialize`, `/tools/list`, etc.) remain for
 // callers that happen to target them directly — they're not MCP-spec
 // but harmless.
+// Streamable HTTP transport probes: this stateless endpoint accepts JSON-RPC
+// over POST only. Return spec-compliant 405 Method Not Allowed with Allow: POST
+// for GET (2025 transport permits 405 when no GET SSE stream is offered; 2026
+// transport removes the GET stream) and for DELETE (do not fabricate a 204
+// teardown when there is no server-side session state).
+mcpServerV1Routes.get('/', (c) => {
+  c.header('Allow', 'POST');
+  return c.json(
+    {
+      error: {
+        code: 'method_not_allowed',
+        message: 'Streamable HTTP GET stream is not offered on this stateless MCP endpoint; send JSON-RPC requests via POST with application/json.',
+      },
+    },
+    405,
+  );
+});
+
+mcpServerV1Routes.delete('/', (c) => {
+  c.header('Allow', 'POST');
+  return c.json(
+    {
+      error: {
+        code: 'method_not_allowed',
+        message: 'This stateless MCP endpoint does not manage server-side sessions to terminate via DELETE.',
+      },
+    },
+    405,
+  );
+});
+
 mcpServerV1Routes.post('/', async (c) => {
   const contentType = c.req.header('Content-Type') ?? '';
   if (!/^application\/json(?:\s*;|\s*$)/i.test(contentType)) {
@@ -875,8 +995,9 @@ mcpServerV1Routes.post('/', async (c) => {
       if (!bearer) throw new McpAuthError(401, 'unauthorized', 'Missing bearer token');
       const principal = await resolveMcpPrincipal(bearer, () => clientKey(c));
       if (principal.kind === 'human' || principal.kind === 'oauth') {
+        const { available } = await humanCatalog(humanContext(c, principal));
         return {
-          tools: sortedCatalog([...await humanCatalog(principal.scopes,principal), ...privateMcpCatalog(principal)]),
+          tools: sortedCatalog(available),
           ...(requestMetadata.era === 'modern'
             ? { ttlMs: 0, cacheScope: 'private' as const }
             : {}),
@@ -918,7 +1039,7 @@ mcpServerV1Routes.post('/', async (c) => {
       const args = (params.arguments ?? {}) as Record<string, unknown>;
       const canonicalToolName = TOOL_ALIASES[toolName] ?? toolName;
       if (isPrivateMcpTool(canonicalToolName)) {
-        return dispatchPrivateMcpTool(principal, canonicalToolName, args, c.req.raw.signal);
+        return dispatchPrivateRead(c, principal, canonicalToolName, args);
       }
       if (principal.kind === 'human' || principal.kind === 'oauth') {
         if (principal.kind === 'oauth' && !humanToolHasRequiredScope(principal.scopes, canonicalToolName)) {
@@ -931,16 +1052,7 @@ mcpServerV1Routes.post('/', async (c) => {
           );
         }
         const knownTool = Boolean(HUMAN_TOOLS[canonicalToolName]);
-        const result = await dispatchHumanTool(toolName, args, {
-          org_id: principal.org_id,
-          user_id: principal.user_id,
-          role: principal.role,
-          scopes: principal.scopes,
-          token_id: principal.token_id,
-          client_id: principal.client_id,
-          grant_id: principal.grant_id,
-          principal_kind: principal.kind,
-        });
+        const result = await dispatchHumanTool(toolName, args, humanContext(c, principal));
         await auditOAuth({
           orgId: principal.org_id,
           userId: principal.user_id,
@@ -981,6 +1093,7 @@ mcpServerV1Routes.post('/', async (c) => {
             { name: toolName },
           );
         }
+        if (ownerLeftConflict(canonicalToolName, result)) c.status(409);
         return result;
       }
       const resolved = principal as ResolvedGateway;
@@ -1005,13 +1118,33 @@ mcpServerV1Routes.post('/', async (c) => {
         && isAgentToolDisabled(employee.disabled_tools, toolName, TOOL_ALIASES)) {
         throw new McpAuthError(403, 'forbidden', `Tool '${toolName}' is disabled for this agent employee`);
       }
+      const namedEventId = c.req.header(REQUEST_HEADER);
       const runtimeCorrelation = await getActiveAgentChannelRuntimeCorrelation(
         resolved.org_id,
         employee.employee_id,
         canonicalToolName === 'record_progress' && typeof args.task_id === 'string'
           ? args.task_id
           : undefined,
+        canonicalToolName === 'record_progress' ? namedEventId : undefined,
       );
+      const isWriteTool = Boolean(WRITE_TOOLS[canonicalToolName]) || APP_WRITING_TOOLS.has(canonicalToolName);
+      const requestGuard = await guardStoppedRequestMcpCall({
+        orgId: resolved.org_id,
+        employeeId: employee.employee_id,
+        canonicalToolName,
+        isWriteTool,
+        args,
+        namedEventId,
+        correlatedEventId: runtimeCorrelation?.channel_event_id,
+        correlatedRuntimeRequestKey: runtimeCorrelation?.runtime_request_key,
+      });
+      const resolvedChannelEventId = requestGuard.channelEventId ?? runtimeCorrelation?.channel_event_id;
+      const resolvedRuntimeRequestKey = requestGuard.explicitlyNamed
+        ? requestGuard.runtimeRequestKey
+        : (requestGuard.runtimeRequestKey
+          ?? (runtimeCorrelation && resolvedChannelEventId === runtimeCorrelation.channel_event_id
+            ? runtimeCorrelation.runtime_request_key
+            : undefined));
       const boundArgs = { ...args, caller_employee_slug: employee.slug };
       const ctx: ToolContext = {
         org_id: resolved.org_id,
@@ -1020,7 +1153,10 @@ mcpServerV1Routes.post('/', async (c) => {
         trust_level: employee.trust_level,
         token_id: resolved.token_id,
         scopes: resolved.scopes ?? [],
-        ...(runtimeCorrelation ?? {}),
+        named_event_id: namedEventId,
+        ...(resolvedChannelEventId ? { channel_event_id: resolvedChannelEventId } : {}),
+        ...(requestGuard.inferred ? { channel_event_inferred: true } : {}),
+        ...(resolvedRuntimeRequestKey ? { runtime_request_key: resolvedRuntimeRequestKey } : {}),
       };
       const knownTool = Boolean(ALL_TOOLS[canonicalToolName]);
       const result = await dispatchTool(toolName, boundArgs, ctx, {
@@ -1042,6 +1178,12 @@ mcpServerV1Routes.post('/', async (c) => {
   }
 
   return jsonRpcErrorResponse(c, id, -32601, `Method not found: ${method}`, 404);
+});
+
+// Any other method, before the sign-in of the rest of the API would refuse it.
+mcpServerV1Routes.all('/', (c) => {
+  c.header('Allow', 'POST');
+  return c.json({ error: { code: 'method_not_allowed', message: 'Send JSON-RPC requests to this MCP endpoint via POST with application/json.' } }, 405);
 });
 
 // ─── Legacy sub-path endpoints (kept for pre-JSON-RPC callers) ───────────
@@ -1113,7 +1255,8 @@ mcpServerV1Routes.post('/tools/list', async (c) => {
   }
 
   if (principal.kind === 'human' || principal.kind === 'oauth') {
-    return c.json({ tools: sortedCatalog([...await humanCatalog(principal.scopes,principal), ...privateMcpCatalog(principal)]) });
+    const { available } = await humanCatalog(humanContext(c, principal));
+    return c.json({ tools: sortedCatalog(available) });
   }
 
   const resolved = principal as ResolvedGateway;
@@ -1167,7 +1310,12 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
 
   const privateToolName = TOOL_ALIASES[toolName] ?? toolName;
   if (isPrivateMcpTool(privateToolName)) {
-    return c.json(await dispatchPrivateMcpTool(principal, privateToolName, args, c.req.raw.signal));
+    try {
+      return c.json(await dispatchPrivateRead(c, principal, privateToolName, args));
+    } catch (error) {
+      if (error instanceof McpAuthError) return errorResponse(c, error.status, error.code, error.message);
+      throw error;
+    }
   }
 
   if (principal.kind === 'human' || principal.kind === 'oauth') {
@@ -1181,16 +1329,7 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
         humanToolScopeError(canonicalToolName) ?? 'Missing MCP scope',
       );
     }
-    const result = await dispatchHumanTool(toolName, args, {
-      org_id: principal.org_id,
-      user_id: principal.user_id,
-      role: principal.role,
-      scopes: principal.scopes,
-      token_id: principal.token_id,
-      client_id: principal.client_id,
-      grant_id: principal.grant_id,
-      principal_kind: principal.kind,
-    });
+    const result = await dispatchHumanTool(toolName, args, humanContext(c, principal));
     await auditOAuth({
       orgId: principal.org_id,
       userId: principal.user_id,
@@ -1222,7 +1361,7 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
                 : null,
       },
     });
-    return c.json(result);
+    return c.json(result, ownerLeftConflict(canonicalToolName, result) ? 409 : 200);
   }
 
   // 3. Token-bound employee identity
@@ -1260,7 +1399,10 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
   }
 
   // 4. Tool dispatch — unknown tool => MCP-level error content (isError)
+  const namedEventId = c.req.header(REQUEST_HEADER);
+  const isWriteTool = Boolean(WRITE_TOOLS[canonicalToolName]) || APP_WRITING_TOOLS.has(canonicalToolName);
   let runtimeCorrelation: Awaited<ReturnType<typeof getActiveAgentChannelRuntimeCorrelation>>;
+  let requestGuard: Awaited<ReturnType<typeof guardStoppedRequestMcpCall>>;
   try {
     runtimeCorrelation = await getActiveAgentChannelRuntimeCorrelation(
       resolved.org_id,
@@ -1268,11 +1410,29 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
       canonicalToolName === 'record_progress' && typeof args.task_id === 'string'
         ? args.task_id
         : undefined,
+      canonicalToolName === 'record_progress' ? namedEventId : undefined,
     );
+    requestGuard = await guardStoppedRequestMcpCall({
+      orgId: resolved.org_id,
+      employeeId: employee.employee_id,
+      canonicalToolName,
+      isWriteTool,
+      args,
+      namedEventId,
+      correlatedEventId: runtimeCorrelation?.channel_event_id,
+      correlatedRuntimeRequestKey: runtimeCorrelation?.runtime_request_key,
+    });
   } catch (error) {
     if (error instanceof McpAuthError) return errorResponse(c, error.status, error.code, error.message);
     throw error;
   }
+  const resolvedChannelEventId = requestGuard.channelEventId ?? runtimeCorrelation?.channel_event_id;
+  const resolvedRuntimeRequestKey = requestGuard.explicitlyNamed
+    ? requestGuard.runtimeRequestKey
+    : (requestGuard.runtimeRequestKey
+      ?? (runtimeCorrelation && resolvedChannelEventId === runtimeCorrelation.channel_event_id
+        ? runtimeCorrelation.runtime_request_key
+        : undefined));
   const ctx: ToolContext = {
     org_id: resolved.org_id,
     employee_id: employee.employee_id,
@@ -1280,7 +1440,10 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
     trust_level: employee.trust_level,
     token_id: resolved.token_id,
     scopes: resolved.scopes ?? [],
-    ...(runtimeCorrelation ?? {}),
+    named_event_id: namedEventId,
+    ...(resolvedChannelEventId ? { channel_event_id: resolvedChannelEventId } : {}),
+    ...(requestGuard.inferred ? { channel_event_inferred: true } : {}),
+    ...(resolvedRuntimeRequestKey ? { runtime_request_key: resolvedRuntimeRequestKey } : {}),
   };
 
   const result = await dispatchTool(toolName, { ...args, caller_employee_slug: employee.slug }, ctx, {

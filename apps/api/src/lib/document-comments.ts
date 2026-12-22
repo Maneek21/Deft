@@ -46,7 +46,8 @@
 // action runs (publishAgentComment): at once when the trust level lets it,
 // else when the person who asked approves it.
 import { createHash, randomUUID } from 'node:crypto';
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { THREAD_TURN_LIMIT } from './thread-turns.js';
+import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { agentActions, agentEmployees, notifications, orgMembers, users } from '@deft/db/schema';
 import { documentCommentReplies, documentComments, documents, type DocumentCommentAnchor } from '@deft/db/documents';
@@ -59,6 +60,8 @@ import {
   type SheetCommentAnchor,
   type SheetCommentCorners,
 } from '@deft/sheet-schema';
+import { agentAccessNotice } from './agent-access-hint.js';
+import { actionAskerAuthoritySql, agentMayActOnEventSql, ASKER_LOST_ACCESS_REASON } from './agent-channel-authority.js';
 import { db } from './db.js';
 import { readCurrentSheet } from './sheets.js';
 import { resolveSheetCommentA1Target } from './sheet-agent-tools.js';
@@ -71,7 +74,13 @@ import { peopleViewer, visiblePersonIds } from './people-visibility.js';
 import { canSeePerson } from './people-visibility-sql.js';
 import { deftyUserId } from './legacy-notes.js';
 import { actionReviewerSql } from './agent-action-requester.js';
+import { commentFollowUserId } from './employee-thread-follow.js';
 import { deliverNotices, enqueueDocumentNoticeInTx, writeNoticeOnce, type CommentNoticeJob } from './document-notices.js';
+import {
+  dispatchMentionedAgentsOnDocumentComment,
+  extractDocumentCommentAnchorMetadata,
+  type DispatchMentionedAgentsOnDocumentCommentParams,
+} from './agent-document-comment-dispatch.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -343,7 +352,7 @@ export async function listComments(userId: string, orgId: string, documentId: st
  */
 export async function createComment(userId: string, orgId: string, documentId: string,
   input: Omit<z.infer<typeof createCommentSchema>, 'block_id'> & { block_id: string | null },
-  options: { requestKey?: string | null } = {}): Promise<{ id: string }> {
+  options: { requestKey?: string | null } = {}): Promise<{ id: string; agent_access_notice?: string }> {
   await requireRole(db, userId, orgId, documentId, 'comment');
   const resolvedTarget = await resolveBlockOrCellForWrite(orgId, documentId, input.block_id, input.anchor ?? null);
   const id = randomUUID();
@@ -357,30 +366,77 @@ export async function createComment(userId: string, orgId: string, documentId: s
     return queueCommentNoticesInTx(tx, { orgId, actorId: userId, documentId, commentId: id, replyId: null, text }, `comment:${id}`);
   });
   await tryCommentNotices(notices);
-  return { id };
+  if (notices?.mentioned.length) {
+    const anchorMeta = extractDocumentCommentAnchorMetadata(resolvedTarget.blockId, resolvedTarget.anchor);
+    await tryDispatchMentionedAgentsOnDocumentComment({
+      orgId,
+      documentId,
+      commentId: id,
+      replyId: null,
+      actorUserId: userId,
+      text,
+      blockId: resolvedTarget.blockId,
+      anchorQuote: anchorMeta.anchorQuote,
+      anchorPosition: anchorMeta.anchorPosition,
+      mentionedUserIds: notices.mentioned,
+    });
+  }
+  return { id, ...(await accessNoticeFor(orgId, userId, notices)) };
 }
 
 /** A reply by `userId` (comment or above) in a live thread of the document. */
-export async function replyToComment(userId: string, orgId: string, documentId: string, commentId: string, body: Body): Promise<{ id: string }> {
-  const id = randomUUID();
+export async function replyToComment(
+  userId: string, orgId: string, documentId: string, commentId: string, body: Body,
+  options?: { replyId?: string; channelEventId?: string },
+): Promise<{ id: string; agent_access_notice?: string }> {
+  const id = options?.replyId ?? randomUUID();
   const text = bodyText(body);
-  const notices = await db.transaction(async (tx) => {
+  const { notices, thread } = await db.transaction(async (tx) => {
     await requireRole(tx, userId, orgId, documentId, 'comment');
-    await threadForWrite(tx, orgId, documentId, commentId);
-    await tx.insert(documentCommentReplies).values({
-      id, org_id: orgId, comment_id: commentId, body_json: body, body_text: text, author_user_id: userId,
-    });
-    return queueCommentNoticesInTx(tx, { orgId, actorId: userId, documentId, commentId, replyId: id, text }, `reply:${id}`);
+    const thread = await threadForWrite(tx, orgId, documentId, commentId);
+    if (options?.channelEventId) {
+      const inserted = await tx.execute<{ id: string }>(sql`
+        INSERT INTO document_comment_replies (id, org_id, comment_id, body_json, body_text, author_user_id)
+        SELECT ${id}, ${orgId}, ${commentId}, ${JSON.stringify(body)}::jsonb, ${text}, ${userId}
+        WHERE ${agentMayActOnEventSql(sql`${options.channelEventId}`)}
+        RETURNING id`);
+      if (inserted.rows.length === 0) {
+        throw new CommentRefusal(403, 'DOCUMENT_ACCESS_REVOKED', ASKER_LOST_ACCESS_REASON);
+      }
+    } else {
+      await tx.insert(documentCommentReplies).values({
+        id, org_id: orgId, comment_id: commentId, body_json: body, body_text: text, author_user_id: userId,
+      });
+    }
+    const notices = await queueCommentNoticesInTx(tx, { orgId, actorId: userId, documentId, commentId, replyId: id, text }, `reply:${id}`);
+    return { notices, thread };
   });
   await tryCommentNotices(notices);
-  return { id };
+  const followed = notices?.mentioned.length ? null : await agentToFollow(orgId, userId, thread, id, text);
+  if (notices?.mentioned.length || followed) {
+    const anchorMeta = extractDocumentCommentAnchorMetadata(thread.block_id, thread.anchor);
+    await tryDispatchMentionedAgentsOnDocumentComment({
+      orgId,
+      documentId,
+      commentId,
+      replyId: id,
+      actorUserId: userId,
+      text,
+      blockId: thread.block_id,
+      anchorQuote: anchorMeta.anchorQuote,
+      anchorPosition: anchorMeta.anchorPosition,
+      mentionedUserIds: followed ? [followed] : notices!.mentioned,
+      followed: followed !== null,
+    });
+  }
+  return { id, ...(await accessNoticeFor(orgId, userId, notices)) };
 }
 
 /** Resolves or reopens a thread (comment or above), and edits its body (its author only). */
 export async function updateComment(userId: string, orgId: string, documentId: string, commentId: string,
   input: z.infer<typeof updateCommentSchema>): Promise<void> {
   const newText = input.body_json !== undefined ? bodyText(input.body_json) : null;
-  const notices = await db.transaction(async (tx) => {
+  const editResult = await db.transaction(async (tx) => {
     await requireRole(tx, userId, orgId, documentId, 'comment');
     const thread = await threadForWrite(tx, orgId, documentId, commentId);
     if (input.body_json !== undefined && thread.author_user_id !== userId) {
@@ -393,16 +449,33 @@ export async function updateComment(userId: string, orgId: string, documentId: s
       updated_at: new Date(),
     }).where(and(eq(documentComments.id, commentId), eq(documentComments.org_id, orgId)));
     // Fix round 1: an edited body tells the people it newly mentions (document_mention only, as creation does).
-    if (newText === null) return null;
-    return queueCommentNoticesInTx(tx, { orgId, actorId: userId, documentId, commentId, replyId: null, text: newText, previousText: thread.body_text },
+    if (newText === null) return { notices: null, blockId: thread.block_id, anchor: thread.anchor };
+    const notices = await queueCommentNoticesInTx(tx, { orgId, actorId: userId, documentId, commentId, replyId: null, text: newText, previousText: thread.body_text },
       `edit:${commentId}:${randomUUID()}`);
+    return { notices, blockId: thread.block_id, anchor: thread.anchor };
   });
-  await tryCommentNotices(notices);
+  await tryCommentNotices(editResult.notices);
+  if (newText !== null && editResult.notices?.mentioned.length) {
+    const anchorMeta = extractDocumentCommentAnchorMetadata(editResult.blockId, editResult.anchor);
+    await tryDispatchMentionedAgentsOnDocumentComment({
+      orgId,
+      documentId,
+      commentId,
+      replyId: null,
+      actorUserId: userId,
+      text: newText,
+      blockId: editResult.blockId ?? null,
+      anchorQuote: anchorMeta.anchorQuote,
+      anchorPosition: anchorMeta.anchorPosition,
+      mentionedUserIds: editResult.notices.mentioned,
+    });
+  }
 }
 
 /** Soft-deletes a thread: its author (who can still comment) or someone with full access. */
 export async function deleteComment(userId: string, orgId: string, documentId: string, commentId: string): Promise<void> {
-  await db.transaction(async (tx) => {
+  const { closeStoppedAgentWorkInTx, finishStoppedAgentWork } = await import('./agent-stopped-work.js');
+  const stopped = await db.transaction(async (tx) => {
     const role = await requireRole(tx, userId, orgId, documentId, 'comment');
     const thread = await threadForWrite(tx, orgId, documentId, commentId);
     if (thread.author_user_id !== userId && role !== 'full') {
@@ -410,7 +483,9 @@ export async function deleteComment(userId: string, orgId: string, documentId: s
     }
     await tx.update(documentComments).set({ is_deleted: true, updated_at: new Date() })
       .where(and(eq(documentComments.id, commentId), eq(documentComments.org_id, orgId)));
+    return closeStoppedAgentWorkInTx(tx, { orgId, commentId });
   });
+  await finishStoppedAgentWork(stopped);
 }
 
 // ---------------------------------------------------------------------------
@@ -661,6 +736,17 @@ export async function clearPendingCommentInTx(executor: Pick<typeof db, 'update'
     .where(and(eq(documentComments.org_id, orgId), eq(documentComments.action_id, actionId), eq(documentComments.is_deleted, true)));
 }
 
+/** Bulk sibling of `clearPendingCommentInTx` for closing many hidden proposed comments in one statement. */
+export async function clearPendingCommentsInTx(
+  executor: Pick<typeof db, 'update'>,
+  orgId: string,
+  actionIds: readonly string[],
+): Promise<void> {
+  if (actionIds.length === 0) return;
+  await executor.update(documentComments).set({ body_json: CLEARED_BODY, body_text: '', updated_at: new Date() })
+    .where(and(eq(documentComments.org_id, orgId), inArray(documentComments.action_id, [...actionIds]), eq(documentComments.is_deleted, true)));
+}
+
 /**
  * True when the action's comment sits on a spreadsheet while spreadsheets are
  * switched off. That isn't a refusal of the comment: an approval answers
@@ -715,8 +801,16 @@ export async function publishAgentComment(i: { orgId: string; actionId: string; 
         eq(documents.id, thread.document_id), eq(documents.org_id, i.orgId), eq(documents.is_deleted, false),
       )).limit(1);
       if (!live) throw notFound();
-      await tx.update(documentComments).set({ is_deleted: false, created_at: new Date(), updated_at: new Date() })
-        .where(and(eq(documentComments.id, commentId), eq(documentComments.org_id, i.orgId)));
+      const [shown] = await tx.update(documentComments).set({ is_deleted: false, created_at: new Date(), updated_at: new Date() })
+        .where(and(
+          eq(documentComments.id, commentId),
+          eq(documentComments.org_id, i.orgId),
+          sql`EXISTS (SELECT 1 FROM agent_actions comment_action
+            WHERE comment_action.id = ${i.actionId} AND comment_action.org_id = ${i.orgId}
+              AND ${actionAskerAuthoritySql('comment_action')})`,
+        ))
+        .returning({ id: documentComments.id });
+      if (!shown) throw new CommentRefusal(403, 'DOCUMENT_ACCESS_REVOKED', ASKER_LOST_ACCESS_REASON);
       const result = { document_id: thread.document_id, comment_id: commentId, url: `/d/${thread.document_id}` };
       await tx.update(agentActions).set({ result, after_state: { document_id: thread.document_id, comment_id: commentId }, executed_at: new Date() })
         .where(and(eq(agentActions.id, i.actionId), eq(agentActions.org_id, i.orgId)));
@@ -804,6 +898,44 @@ async function tryCommentNotices(job: CommentNoticeJob | null): Promise<void> {
     await deliverCommentNotices(job);
   } catch {
     console.error('[document-comments] a comment\'s notices are left to their queued job');
+  }
+}
+
+/** For the writer alone: the agents their comment mentions that they may not use. */
+async function accessNoticeFor(orgId: string, writerId: string, notices: CommentNoticeJob | null): Promise<{ agent_access_notice?: string }> {
+  const notice = await agentAccessNotice(orgId, writerId, notices?.mentioned ?? []);
+  return notice ? { agent_access_notice: notice } : {};
+}
+
+/** The agent a reply without a mention continues with (employee-thread-follow.ts), or null. Never throws. */
+async function agentToFollow(
+  orgId: string, actorId: string, thread: typeof documentComments.$inferSelect, replyId: string, text: string,
+): Promise<string | null> {
+  try {
+    const replies = await db.select({
+      agent_user_id: documentCommentReplies.agent_user_id, author_user_id: documentCommentReplies.author_user_id,
+      body_text: documentCommentReplies.body_text, created_at: documentCommentReplies.created_at,
+    }).from(documentCommentReplies).where(and(
+      eq(documentCommentReplies.org_id, orgId), eq(documentCommentReplies.comment_id, thread.id),
+      eq(documentCommentReplies.is_deleted, false), ne(documentCommentReplies.id, replyId),
+    )).orderBy(desc(documentCommentReplies.created_at), desc(documentCommentReplies.id)).limit(THREAD_TURN_LIMIT);
+    if (replies.length < THREAD_TURN_LIMIT) replies.push(thread);
+    return await commentFollowUserId({ orgId, actorUserId: actorId, text,
+      earlier: replies.reverse().map((comment) => ({ userId: comment.agent_user_id ?? comment.author_user_id, text: comment.body_text, createdAt: comment.created_at })) });
+  } catch {
+    console.error('[document-comments] could not tell whether a reply continues with an agent');
+    return null;
+  }
+}
+
+/** After the commit: dispatch Agent Channel events for any active agents mentioned in a human comment/reply. Never throws. */
+async function tryDispatchMentionedAgentsOnDocumentComment(
+  params: DispatchMentionedAgentsOnDocumentCommentParams,
+): Promise<void> {
+  try {
+    await dispatchMentionedAgentsOnDocumentComment(params);
+  } catch {
+    console.error('[document-comments] failed to dispatch mentioned agent channel events');
   }
 }
 

@@ -8,7 +8,7 @@ import { useAuth } from '@/lib/auth-context';
 import { AuthAlert, AuthCard, AuthScreen } from '@/components/auth-screen';
 import { Checkbox } from '@/components/controls/checkbox';
 import { OAUTH_REDIRECT_REFUSED, oauthRedirectTarget } from '@/lib/oauth-redirect-target';
-import { accessPreset, accessSummary, appAccess, guestAppLabel, isActionScope, narrowerChoices, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
+import { APPROVAL_ACCESS_LABEL, accessPreset, accessSummary, appAccess, guestAppLabel, includedScopeHelp, isActionScope, narrowerChoices, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
 
 type Preview = {
   issuer: string;
@@ -40,7 +40,8 @@ const SCOPE_LABELS: Record<string, string> = {
   'write:wiki': 'Create and update wiki pages and save workspace memory. Guests cannot save workspace memory.',
   'write:calendar': 'Create, update, and cancel native calendar events',
   'write:modules': 'Create, update and archive App records. Bulk creation needs approval in Deft.',
-  'write:workspace': 'Create, edit and trash Drive documents. Edits may become suggestions. Manage inbox, approvals, projects and agents.',
+  'write:workspace': 'Create, edit and trash Drive documents (edits may become suggestions), manage inbox and projects, approve or reject pending agent actions (approval_approve / approval_reject), and change agent employee states.',
+  'approve:actions': APPROVAL_ACCESS_LABEL,
   offline_access: 'Include offline_access in the permissions sent to the app. Clearing this box does not prevent renewal.',
 };
 
@@ -57,7 +58,10 @@ function OAuthAuthorizeContent() {
   const searchParams = useSearchParams();
   const { user, loading } = useAuth();
   const [preview, setPreview] = useState<Preview | null>(null);
-  const [selectedScopes, setSelectedScopes] = useState<string[]>([]);
+  const [chosenScopes, setSelectedScopes] = useState<string[]>([]);
+  const guest = user?.role !== 'owner' && user?.role !== 'admin' && user?.role !== 'member';
+  const selectable = (scope: string) => !guest || scope !== 'approve:actions';
+  const selectedScopes = chosenScopes.filter(selectable);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -103,6 +107,7 @@ function OAuthAuthorizeContent() {
   }, [authorizeParams, user]);
 
   async function approve() {
+    if (!canSubmit) return;
     setBusy(true);
     setError(null);
     try {
@@ -153,24 +158,33 @@ function OAuthAuthorizeContent() {
       : [...current, scope]);
   }
 
-  const availableScopes = preview?.available_scopes ?? preview?.scopes ?? [];
-  const groups = scopeGroups(availableScopes);
+  const requested = preview?.available_scopes ?? preview?.scopes ?? [];
+  const availableScopes = requested.filter(selectable);
+  const groups = scopeGroups(requested);
   const canWriteTasks = selectedScopes.includes('write:tasks');
   const canWriteMessages = selectedScopes.includes('write:messages');
   const canWriteWiki = selectedScopes.includes('write:wiki');
   const canWriteCalendar = selectedScopes.includes('write:calendar');
   const canWriteModules = selectedScopes.includes('write:modules');
   const canWriteWorkspace = selectedScopes.includes('write:workspace');
-  const guest = user?.role === 'guest';
+  const approvalsIncluded = canWriteWorkspace && !guest;
+  // Keep the independent choice for when write is turned off. Only the
+  // selected scopes go to the server, which already accepts write for decisions.
+  const checkedScopes = approvalsIncluded && availableScopes.includes('approve:actions') && !selectedScopes.includes('approve:actions')
+    ? [...selectedScopes, 'approve:actions']
+    : selectedScopes;
   const apps = appAccess(selectedScopes, guest, availableScopes);
+  const canApproveActions = apps.effective.includes('approve:actions');
   const scopeLabel = (scope: string) => (guest ? guestAppLabel(scope) : undefined) ?? SCOPE_LABELS[scope] ?? scope;
   // A permission the page has no words for is listed by its name.
   const otherActions = selectedScopes.filter((scope) => isActionScope(scope) && !(scope in SCOPE_LABELS));
   const hasResourceScope = selectedScopes.some((scope) => scope !== 'offline_access');
   const hasWriteAccess = apps.effective.some(isActionScope);
-  const inactiveOnly = hasResourceScope && !apps.effective.some(scope => scope !== 'offline_access');
+  const unavailableRequest = guest && (chosenScopes.includes('approve:actions') || !availableScopes.length);
+  const inactiveOnly = (hasResourceScope || unavailableRequest) && !apps.effective.some(scope => scope !== 'offline_access');
+  const canSubmit = hasResourceScope && !(guest && inactiveOnly);
   const accessLabel = inactiveOnly && guest ? 'Unavailable for guests' : hasWriteAccess || inactiveOnly ? 'Workspace helper access' : hasResourceScope ? 'Knowledge access' : 'No access chosen';
-  const preset = accessPreset(selectedScopes, availableScopes);
+  const preset = accessPreset(checkedScopes, availableScopes);
   const choices = narrowerChoices(selectedScopes);
 
   return (
@@ -217,7 +231,7 @@ function OAuthAuthorizeContent() {
             <section className="rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-4">
               <h2 className="deft-section-title text-[var(--on-surface)]">Choose access</h2>
               <p className="mt-1 text-[12px] leading-4 text-[var(--on-surface-variant)]">Turn off anything this connection does not need. You can revoke it later from Settings → Personal AI connections.</p>
-              <p className="mt-2 text-[12px] leading-4 text-[var(--on-surface)]">{selectedScopes.length} of {availableScopes.length} {availableScopes.length === 1 ? 'permission' : 'permissions'} on</p>
+              <p className="mt-2 text-[12px] leading-4 text-[var(--on-surface)]">{checkedScopes.length} of {availableScopes.length} {availableScopes.length === 1 ? 'permission' : 'permissions'} on</p>
               {/* Two equal columns: neither choice moves when one is marked, though its words get heavier. */}
               <div className="mt-2 grid w-full grid-cols-2 gap-2 sm:w-80">
                 <button type="button" onClick={() => setSelectedScopes(readOnlyScopes(availableScopes))} className="deft-pill" data-active={preset.readOnly} aria-pressed={preset.readOnly}>Read only</button>
@@ -257,7 +271,8 @@ function OAuthAuthorizeContent() {
                   {groups.actions.length > 0 ? (
                     <div className="mt-2 space-y-2">
                       {groups.actions.map((scope) => (
-                        <ScopeBox key={scope} title={scope} body={scopeLabel(scope)} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
+                        <ScopeBox key={scope} title={scope} body={scopeLabel(scope)} checked={checkedScopes.includes(scope)}
+                          disabled={!selectable(scope)} included={includedScopeHelp(scope, selectedScopes, guest)} onChange={() => toggleScope(scope)} />
                       ))}
                     </div>
                   ) : (
@@ -318,7 +333,10 @@ function OAuthAuthorizeContent() {
                       <Cannot>Edit app records</Cannot>
                     )}
                     {canWriteWorkspace && (
-                      <Can>Create, edit and trash Drive documents. Edits may become suggestions. Manage inbox, approvals, projects and agents within your role.</Can>
+                      <Can>{guest ? scopeLabel('write:workspace') : 'Create, edit and trash Drive documents. Edits may become suggestions. Manage inbox, approvals, projects and agents within your role.'}</Can>
+                    )}
+                    {canApproveActions && !canWriteWorkspace && (
+                      <Can>{APPROVAL_ACCESS_LABEL}</Can>
                     )}
                     {apps.writes.map(detail => <Can key={detail}>{detail}</Can>)}
                     {!apps.canInvoke && <Cannot>Run App actions on records</Cannot>}
@@ -338,7 +356,7 @@ function OAuthAuthorizeContent() {
             </section>
 
             <div className="flex flex-wrap gap-1.5">
-              {selectedScopes.map((scope) => (
+              {checkedScopes.map((scope) => (
                 <span key={scope} className="deft-chip">
                   {scope}
                 </span>
@@ -352,7 +370,7 @@ function OAuthAuthorizeContent() {
               <button type="button" onClick={deny} className="deft-btn deft-btn-secondary">
                 Cancel
               </button>
-              <button type="button" disabled={busy || !hasResourceScope} aria-busy={busy} onClick={approve} className="deft-btn deft-btn-primary">
+              <button type="button" disabled={busy || !canSubmit} aria-busy={busy} onClick={approve} className="deft-btn deft-btn-primary">
                 Allow access
               </button>
             </div>
@@ -364,13 +382,19 @@ function OAuthAuthorizeContent() {
 }
 
 /** One permission with its tick box: the whole row ticks it. */
-function ScopeBox({ title, body, checked, onChange }: { title: string; body: string; checked: boolean; onChange: () => void }) {
+function ScopeBox({ title, body, checked, disabled, included, onChange }: {
+  title: string; body: string; checked: boolean; disabled?: boolean; included?: string; onChange: () => void;
+}) {
   return (
     <Checkbox
       checked={checked}
+      disabled={disabled || !!included}
       onChange={onChange}
-      className="min-h-11 w-full items-start! justify-start! rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-2.5 text-left"
-      label={<span className="min-w-0 text-[12px] leading-relaxed text-[var(--on-surface-variant)] [overflow-wrap:anywhere]"><strong className="text-[var(--on-surface)]">{title}</strong><br />{body}</span>}
+      className="min-h-11 w-full items-start! justify-start! rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-2.5 text-left opacity-100!"
+      label={<span className="min-w-0 text-[12px] leading-relaxed text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
+        <strong className="text-[var(--on-surface)]">{title}</strong><br />{body}
+        {included && <span className="mt-1 block font-medium text-[var(--on-surface)]">{included}</span>}
+      </span>}
     />
   );
 }

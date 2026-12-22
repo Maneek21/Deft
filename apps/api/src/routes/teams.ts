@@ -21,8 +21,9 @@ import {
   wikiPages,
 } from '@deft/db/schema';
 import { db } from '../lib/db.js';
-import { ordinaryPendingApprovalSql, specialApprovalActionSql } from '../lib/pending-approval-audience.js';
-import { actionRequesterIdSql } from '../lib/agent-action-requester.js';
+import { pendingApprovalSql } from '../lib/pending-approval-audience.js';
+import { personalAccountRefusal } from '../lib/agent-management.js';
+import { closeStoppedAgentWorkInTx, finishStoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import type { AuthUser } from '../middleware/auth.js';
 import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonIds } from '../lib/people-visibility.js';
@@ -556,12 +557,7 @@ async function buildTeamDashboard(viewer: AuthUser, teamId: string, requestedTz?
       ? db
           .select({ count: count(agentActions.id) })
           .from(agentActions)
-          .where(and(
-            eq(agentActions.org_id, orgId),
-            sql`((${specialApprovalActionSql()} AND ${agentActions.approval_status} = 'pending'
-                AND ${inArray(agentActions.user_id, memberIds)})
-              OR (${ordinaryPendingApprovalSql(viewer)} AND ${inArray(actionRequesterIdSql(), memberIds)}))`,
-          ))
+          .where(pendingApprovalSql(viewer, memberIds))
       : Promise.resolve([{ count: 0 }]),
   ]);
 
@@ -617,6 +613,16 @@ async function buildTeamDashboard(viewer: AuthUser, teamId: string, requestedTz?
       latest_snapshot: summary.latest_snapshot,
     },
   };
+}
+
+/**
+ * A team opens its rooms and work to the people in it, so only its owner puts
+ * someone's personal agent in one or changes its role there. Taking it out
+ * stays with the team: that only takes access away.
+ */
+async function refusePersonalAgents(c: Context, user: AuthUser, userIds: string[]) {
+  const error = await personalAccountRefusal(db, user.org_id, userIds, user.id, 'team');
+  return error ? c.json({ error, code: 'FORBIDDEN' }, 403) : null;
 }
 
 teamRoutes.get('/', async (c) => {
@@ -693,6 +699,8 @@ teamRoutes.post('/', async (c) => {
   if (!(await validateActiveOrgUsers(user.org_id, memberIds))) {
     return c.json({ error: 'Team members and leads must be active users in this organization', code: 'INVALID_MEMBERS' }, 400);
   }
+  const refused = await refusePersonalAgents(c, user, memberIds);
+  if (refused) return refused;
 
   if (parsed.data.default_space_id && !(await resourceBelongsToOrg(user.org_id, 'space', parsed.data.default_space_id))) {
     return c.json({ error: 'Default space must belong to this organization', code: 'INVALID_RESOURCE' }, 400);
@@ -809,6 +817,20 @@ teamRoutes.get('/:id', async (c) => {
   });
 });
 
+/** Changes a team. Archiving it ends the agent access it gave, and stops what its people asked through it. */
+async function updateTeam(orgId: string, teamId: string, updates: Record<string, unknown>) {
+  const { updated, stopped } = await db.transaction(async (tx) => {
+    const [updated] = await tx
+      .update(teams)
+      .set(updates)
+      .where(and(eq(teams.org_id, orgId), eq(teams.id, teamId)))
+      .returning();
+    return { updated, stopped: updates.is_archived === true ? await closeStoppedAgentWorkInTx(tx, { orgId }) : null };
+  });
+  if (stopped) await finishStoppedAgentWork(stopped);
+  return updated;
+}
+
 teamRoutes.patch('/:id', async (c) => {
   const user = c.get('user');
   const manager = await requireTeamManager(c, user, c.req.param('id'));
@@ -849,6 +871,8 @@ teamRoutes.patch('/:id', async (c) => {
     if (leadId && !(await validateActiveOrgUsers(user.org_id, [leadId]))) {
       return c.json({ error: 'Team lead must be an active user in this organization', code: 'INVALID_MEMBERS' }, 400);
     }
+    const refused = leadId && leadId !== manager.team.lead_user_id ? await refusePersonalAgents(c, user, [leadId]) : null;
+    if (refused) return refused;
     updates.lead_user_id = leadId;
   }
 
@@ -860,11 +884,7 @@ teamRoutes.patch('/:id', async (c) => {
     updates.default_space_id = spaceId;
   }
 
-  const [updated] = await db
-    .update(teams)
-    .set(updates)
-    .where(and(eq(teams.org_id, user.org_id), eq(teams.id, manager.team.id)))
-    .returning();
+  const updated = await updateTeam(user.org_id, manager.team.id, updates);
 
   if (updated?.lead_user_id) {
     await db
@@ -884,12 +904,7 @@ teamRoutes.post('/:id/archive', async (c) => {
   const manager = await requireTeamManager(c, user, c.req.param('id'));
   if ('response' in manager) return manager.response;
 
-  const [updated] = await db
-    .update(teams)
-    .set({ is_archived: true, updated_at: new Date() })
-    .where(and(eq(teams.org_id, user.org_id), eq(teams.id, manager.team.id)))
-    .returning();
-  return c.json(updated);
+  return c.json(await updateTeam(user.org_id, manager.team.id, { is_archived: true, updated_at: new Date() }));
 });
 
 teamRoutes.post('/:id/members', async (c) => {
@@ -904,6 +919,8 @@ teamRoutes.post('/:id/members', async (c) => {
   if (!(await validateActiveOrgUsers(user.org_id, [parsed.data.user_id]))) {
     return c.json({ error: 'Team member must be an active user in this organization', code: 'INVALID_MEMBERS' }, 400);
   }
+  const refused = await refusePersonalAgents(c, user, [parsed.data.user_id]);
+  if (refused) return refused;
 
   const [member] = await db
     .insert(teamMembers)
@@ -936,6 +953,8 @@ teamRoutes.patch('/:id/members/:userId', async (c) => {
     return c.json({ error: 'Invalid member role payload', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
   }
   const userId = c.req.param('userId');
+  const refused = await refusePersonalAgents(c, user, [userId]);
+  if (refused) return refused;
   const [updated] = await db
     .update(teamMembers)
     .set({ role: parsed.data.role, updated_at: new Date() })
@@ -958,11 +977,16 @@ teamRoutes.delete('/:id/members/:userId', async (c) => {
   if ('response' in manager) return manager.response;
 
   const userId = c.req.param('userId');
-  const [deleted] = await db
-    .delete(teamMembers)
-    .where(and(eq(teamMembers.org_id, user.org_id), eq(teamMembers.team_id, manager.team.id), eq(teamMembers.user_id, userId)))
-    .returning({ id: teamMembers.id });
+  const { deleted, stopped } = await db.transaction(async (tx) => {
+    const [deleted] = await tx
+      .delete(teamMembers)
+      .where(and(eq(teamMembers.org_id, user.org_id), eq(teamMembers.team_id, manager.team.id), eq(teamMembers.user_id, userId)))
+      .returning({ id: teamMembers.id });
+    // What they asked an agent through this team stops with it.
+    return { deleted, stopped: deleted ? await closeStoppedAgentWorkInTx(tx, { orgId: user.org_id, askerId: userId }) : null };
+  });
   if (!deleted) return c.json({ error: 'Team member not found', code: 'NOT_FOUND' }, 404);
+  if (stopped) await finishStoppedAgentWork(stopped);
 
   if (manager.team.lead_user_id === userId) {
     await db.update(teams).set({ lead_user_id: null, updated_at: new Date() }).where(eq(teams.id, manager.team.id));

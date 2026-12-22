@@ -6,8 +6,7 @@ import { ACTION_TOOLS } from '../src/lib/agent-tools.js';
 import { MCP_ACTION_KINDS } from '../src/lib/mcp-approval-actions.js';
 import { MCP_APPROVAL_WRITE_SCOPES, mcpApprovableActionNames } from '../src/lib/mcp-approval-scopes.js';
 
-// The write scopes a personal token can hold (oauth-mcp.ts REMOTE_MCP_WRITE_SCOPES).
-const WRITE_SCOPES = ['write:tasks', 'write:messages', 'write:wiki', 'write:calendar', 'write:modules', 'write:workspace'];
+const WRITE_SCOPES = ['write:tasks', 'write:messages', 'write:wiki', 'write:calendar', 'write:modules', 'write:workspace', 'invoke:apps'];
 
 test('every action kind that can wait for approval says which scopes approving it over MCP needs', () => {
   const kinds = new Set<string>([
@@ -42,4 +41,26 @@ test('a token approves only what it could do directly', () => {
 
   const everything = mcpApprovableActionNames(WRITE_SCOPES);
   assert.deepEqual([...everything].sort(), Object.keys(MCP_APPROVAL_WRITE_SCOPES).sort());
+});
+
+test('approval-only connections cannot release App Runs or nominate record mirrors', () => {
+  for (const [kind, permission] of [['app_run_invoke', 'invoke:apps'], ['app_record_mirror_nominate', 'write:modules']] as const) {
+    const decision = ['read:workspace', 'approve:actions'];
+    for (const extra of [[], [permission], ['write:workspace']]) {
+      assert.ok(!mcpApprovableActionNames([...decision, ...extra]).includes(kind), kind);
+    }
+    assert.ok(mcpApprovableActionNames(['write:workspace', permission]).includes(kind), kind);
+  }
+});
+
+test('approval permission alone cannot authorize a workspace write', () => {
+  const approvals = mcpApprovableActionNames(['approve:actions']);
+  for (const action of ['create_note', 'create_reminder', 'create_plan', 'create_document', 'edit_document',
+    'comment_on_document', 'write_sheet_cells', 'manage_agent_employee', 'manage_mcp_connection', 'manage_triggers']) {
+    assert.ok(!approvals.includes(action), action);
+    assert.ok(mcpApprovableActionNames(['write:workspace']).includes(action), action);
+  }
+  const taskReviewer = mcpApprovableActionNames(['approve:actions', 'write:tasks']);
+  assert.ok(taskReviewer.includes('create_task'));
+  assert.ok(!taskReviewer.includes('workspace_plan_import'), 'plan imports can also create projects');
 });

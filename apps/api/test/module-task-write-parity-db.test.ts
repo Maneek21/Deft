@@ -13,7 +13,7 @@ import {
 } from '../src/lib/module-service.js';
 import { MODULE_MCP_WRITE_TOOLS } from '../src/lib/mcp-tools/modules.js';
 import type { ToolContext, ToolResult } from '../src/lib/mcp-tools/types.js';
-import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
+import { issueScopedEmployeeMcpToken, issuePersonalMcpToken } from '../src/lib/mcp-token.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -61,7 +61,7 @@ test('equipment task-link writes agree across employee and personal MCP boundari
     task_identifier: taskIdentifier,
     idempotency_key: idempotencyKey,
   });
-  const personalCall = async (token: string, name: string, args: Record<string, unknown>) => {
+  const mcpCall = async (token: string, name: string, args: Record<string, unknown>) => {
     const app = new Hono();
     app.route('/api/mcp/v1', mcpServerV1Routes);
     const response = await app.request('/api/mcp/v1/tools/call', {
@@ -158,6 +158,22 @@ test('equipment task-link writes agree across employee and personal MCP boundari
     ));
     assert.deepEqual(replay, linked, 'an employee retry returns the stored link outcome');
 
+    const { raw: employeeToken } = await issueScopedEmployeeMcpToken({
+      orgId, employeeId, resourceScopes: ['write:modules', 'write:tasks'],
+    });
+    await client.query('UPDATE agent_employees SET unhealthy = true WHERE id = $1', [employeeId]);
+    try {
+      const repeated = await mcpCall(employeeToken, 'module_record_task_link', args(taskId, `employee-link-${suffix}`));
+      assert.equal(repeated.status, 200);
+      assert.equal(repeated.body.isError, false, repeated.body.content[0]?.text);
+      assert.deepEqual(payload(repeated.body), linked);
+      const fresh = await mcpCall(employeeToken, 'module_record_task_link', args(pendingTaskId, `stopped-${suffix}`));
+      assert.equal(fresh.body.isError, true);
+      assert.match(fresh.body.content[0]!.text, /was stopped/);
+    } finally {
+      await client.query('UPDATE agent_employees SET unhealthy = false WHERE id = $1', [employeeId]);
+    }
+
     for (const taskIdentifier of [restrictedTaskId, outOfProjectTaskId, crossOrgTaskId]) {
       const denied = await MODULE_MCP_WRITE_TOOLS.module_record_task_link!(
         args(taskIdentifier, `boundary-${taskIdentifier}`), employeeContext('standard'),
@@ -221,7 +237,7 @@ test('equipment task-link writes agree across employee and personal MCP boundari
       orgId, userId: ownerId, name: 'Task write parity', scopes: humanWriteScopes, createdBy: ownerId,
     })).raw;
     for (const [index, token] of [missingModuleToken, missingTaskToken].entries()) {
-      const denied = await personalCall(token, 'module_record_task_link', {
+      const denied = await mcpCall(token, 'module_record_task_link', {
         resource_id: resourceId, task_identifier: personalTaskId, idempotency_key: `scope-${index}-${suffix}`,
       });
       assert.ok([200, 403].includes(denied.status));
@@ -232,7 +248,7 @@ test('equipment task-link writes agree across employee and personal MCP boundari
     const personalInput = {
       resource_id: resourceId, task_identifier: personalTaskId, idempotency_key: `personal-link-${suffix}`,
     };
-    const personalFirst = await personalCall(personalToken, 'module_record_task_link', personalInput);
+    const personalFirst = await mcpCall(personalToken, 'module_record_task_link', personalInput);
     assert.equal(personalFirst.status, 200);
     assert.equal(personalFirst.body.isError, false, personalFirst.body.content[0]?.text);
     const humanLinked = payload(personalFirst.body);
@@ -240,30 +256,30 @@ test('equipment task-link writes agree across employee and personal MCP boundari
       resource_id: resourceId, task_id: personalTaskId, edge_id: humanLinked.edge_id, created: true,
     });
     const personalReplays = await Promise.all(Array.from({ length: 4 }, () => (
-      personalCall(personalToken, 'module_record_task_link', personalInput)
+      mcpCall(personalToken, 'module_record_task_link', personalInput)
     )));
     for (const personalReplay of personalReplays) {
       assert.equal(personalReplay.status, 200);
       assert.deepEqual(payload(personalReplay.body), humanLinked);
     }
-    const humanChangedInput = await personalCall(personalToken, 'module_record_task_link', {
+    const humanChangedInput = await mcpCall(personalToken, 'module_record_task_link', {
       ...personalInput, task_identifier: pendingTaskId,
     });
     assert.equal(humanChangedInput.status, 200);
     assert.equal(humanChangedInput.body.isError, true);
     assert.match(humanChangedInput.body.content[0]?.text ?? '', /idempotency|different task link change/i);
     await updateModuleInstallation(owner, slug, { enabled: false });
-    const revokedModuleReplay = await personalCall(personalToken, 'module_record_task_link', personalInput);
+    const revokedModuleReplay = await mcpCall(personalToken, 'module_record_task_link', personalInput);
     assert.notEqual(revokedModuleReplay.body.isError, false, 'a completed replay cannot bypass revoked module access');
     assert.doesNotMatch(JSON.stringify(revokedModuleReplay.body), /Personal equipment review/);
     await updateModuleInstallation(owner, slug, { enabled: true });
 
     const unlinkInput = { ...personalInput, idempotency_key: `personal-unlink-${suffix}` };
-    const humanUnlinked = payload((await personalCall(personalToken, 'module_record_task_unlink', unlinkInput)).body);
+    const humanUnlinked = payload((await mcpCall(personalToken, 'module_record_task_unlink', unlinkInput)).body);
     assert.deepEqual(humanUnlinked, {
       resource_id: resourceId, task_id: personalTaskId, removed: true,
     });
-    const unlinkReplay = payload((await personalCall(personalToken, 'module_record_task_unlink', unlinkInput)).body);
+    const unlinkReplay = payload((await mcpCall(personalToken, 'module_record_task_unlink', unlinkInput)).body);
     assert.deepEqual(unlinkReplay, humanUnlinked, 'unlink replays without deleting either native resource');
     const survivors = await client.query(
       'SELECT (SELECT count(*)::int FROM tasks WHERE id = $1) AS tasks, (SELECT count(*)::int FROM module_records WHERE id = $2) AS records',
@@ -275,7 +291,7 @@ test('equipment task-link writes agree across employee and personal MCP boundari
     const taskCreateInput = {
       title: recoveryTitle, project_id: projectId, idempotency_key: `recovery-task-${suffix}`,
     };
-    const taskCreated = await personalCall(personalToken, 'task_create', taskCreateInput);
+    const taskCreated = await mcpCall(personalToken, 'task_create', taskCreateInput);
     assert.equal(taskCreated.body.isError, false, taskCreated.body.content[0]?.text);
     const recoveryTask = payload(taskCreated.body);
     assert.equal(typeof recoveryTask.id, 'string');
@@ -283,16 +299,16 @@ test('equipment task-link writes agree across employee and personal MCP boundari
       resource_id: resourceId, task_identifier: recoveryTask.id, idempotency_key: `recovery-link-${suffix}`,
     };
     await updateModuleInstallation(owner, slug, { enabled: false });
-    const failedLink = await personalCall(personalToken, 'module_record_task_link', recoveryLinkInput);
+    const failedLink = await mcpCall(personalToken, 'module_record_task_link', recoveryLinkInput);
     assert.equal(failedLink.body.isError, true);
     assert.equal((await client.query('SELECT count(*)::int AS count FROM tasks WHERE id = $1', [recoveryTask.id])).rows[0].count, 1);
     await updateModuleInstallation(owner, slug, { enabled: true });
-    const recoveredLink = await personalCall(personalToken, 'module_record_task_link', recoveryLinkInput);
+    const recoveredLink = await mcpCall(personalToken, 'module_record_task_link', recoveryLinkInput);
     assert.equal(recoveredLink.body.isError, false, recoveredLink.body.content[0]?.text);
     assert.equal(payload(recoveredLink.body).task_id, recoveryTask.id);
     // Even a caller retrying the original task request must recover the same
     // native identity, rather than create a second follow-up to repair a link.
-    const taskReplay = await personalCall(personalToken, 'task_create', taskCreateInput);
+    const taskReplay = await mcpCall(personalToken, 'task_create', taskCreateInput);
     assert.equal(payload(taskReplay.body).id, recoveryTask.id);
     assert.equal((await client.query('SELECT count(*)::int AS count FROM tasks WHERE org_id = $1 AND title = $2', [orgId, recoveryTitle])).rows[0].count, 1);
 
@@ -300,7 +316,7 @@ test('equipment task-link writes agree across employee and personal MCP boundari
       'UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2',
       [orgId, ownerId],
     );
-    const revokedPersonal = await personalCall(personalToken, 'module_record_task_link', {
+    const revokedPersonal = await mcpCall(personalToken, 'module_record_task_link', {
       resource_id: resourceId, task_identifier: personalTaskId, idempotency_key: `revoked-personal-${suffix}`,
     });
     assert.notEqual(revokedPersonal.body.isError, false, 'a revoked personal principal cannot recreate the edge');

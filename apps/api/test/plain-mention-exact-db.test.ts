@@ -185,6 +185,19 @@ test('a lone non-canonical <@handle> still resolves through the chat path', asyn
   assert.deepEqual(await wokenAgents(res.body.id!), [rcRunner]);
 });
 
+test('a hyphen between handles lets the second agent receive the message', async () => {
+  await expectResolved('@unknown-@Rita', rita, 'Rita');
+  await expectPlain('owner-@Rita');
+  await expectPlain('owner-@Rita.example');
+  await expectPlain('user@domain-@Rita check this');
+  await expectPlain('foo-@one-@Rita');
+  await expectPlain('@@one-@Rita');
+  const res = await webPost('user@domain-@agent check this');
+  assert.equal(res.status, 201);
+  assert.equal(res.body.content, 'user@domain-@agent check this');
+  assert.deepEqual(await deftyJobs(res.body.id!), []);
+});
+
 test('only active humans of the same org compete; an agent whose name is its own slug is one owner', async () => {
   // "Rita" is also an inactive member here and a human in another org.
   await expectResolved(`@rita take this ${randomUUID()}`, rita, 'Rita');
@@ -204,6 +217,7 @@ test('token boundaries and look-alike markup do not hide an exact handle', () =>
   const resolve = (content: string) => normalizePlainAgentMentions(content, agents).content;
   assert.equal(resolve('@unknown-@Rita'), '@unknown-<@rita-user|Rita>');
   assert.equal(resolve('<@Rita> @unknown'), '<<@rita-user|Rita>> @unknown');
+  assert.equal(resolve('<@Rita|Other> <@Rita|>'), '<@Rita|Other> <@Rita|>');
   assert.equal(resolve('<span title="data-mention-uuid">@Rita</span>'), '<span title="data-mention-uuid"><@rita-user|Rita></span>');
 });
 

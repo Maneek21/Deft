@@ -28,6 +28,9 @@ test('long handles and duplicate at-signs retain the exact replacement range', (
 });
 
 test('group triggers match server boundaries and preserve a fresh paragraph', () => {
+  for (const text of ['-@two', '@one-@two', 'user@domain-@two', 'foo-@one-@two', '@@one-@two']) {
+    assert.equal(mentionQueryAtCursor(text), null, text);
+  }
   assert.equal(mentionQueryAtCursor('person@live261019-reviewers'), null);
   assert.equal(mentionQueryAtCursor('word@live261019-reviewers'), null);
   for (const prefix of ['', 'Hello ', 'Hello\n', '(']) {

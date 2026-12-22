@@ -314,7 +314,7 @@ legacyTest('a guest-requested connected read or write is refused before the prov
   assert.deepEqual(calls, [READ_TOOL, WRITE_TOOL]);
 });
 
-legacyTest('approving a pending guest-requested connected action settles it failed without calling the provider', async (t) => {
+legacyTest('a guest cannot approve a connected action and admin approval still cannot execute for a guest', async (t) => {
   const calls = stubProvider(t);
   const insertPending = async (userId: string) => {
     const id = randomUUID();
@@ -326,7 +326,13 @@ legacyTest('approving a pending guest-requested connected action settles it fail
     return id;
   };
   const guestAction = await insertPending(GUEST);
-  await post(appAs(GUEST), `/api/agent/actions/${guestAction}/approve`);
+  const refused = await post(appAs(GUEST), `/api/agent/actions/${guestAction}/approve`);
+  assert.equal(refused.status, 404, await refused.text());
+  assert.deepEqual((await client.query('SELECT approval_status, executed_at, error FROM agent_actions WHERE id = $1', [guestAction])).rows,
+    [{ approval_status: 'pending', executed_at: null, error: null }]);
+  assert.equal(calls.length, 0);
+
+  await post(appAs(ADMIN), `/api/agent/actions/${guestAction}/approve`);
   const row = await client.query('SELECT approval_status, executed_at, error FROM agent_actions WHERE id = $1', [guestAction]);
   assert.equal(calls.length, 0);
   assert.equal(row.rows[0].approval_status, 'approved', JSON.stringify(row.rows[0]));

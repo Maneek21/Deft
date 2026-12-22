@@ -1,6 +1,7 @@
 // GET /api/dashboard as it was before its reads were batched (commit 85688a3d3), so speed-dashboard-db.test.ts can
 // compare the two answers on the same rows. Not a test of its own. The handler and its helpers are word for word.
-// One thing is not the route's own: the calendar invitation read. The route imports it; here a stand-in does.
+// Two things are not the route's own: the calendar invitation read (the route imports it; here a stand-in does), and the
+// order of the projects. The route as it was gave them none; it is given the present one, so that the bytes still agree.
 import {visibleCaptureActionSql} from '../src/lib/agent-action-visibility.js';
 import { Hono } from 'hono';
 import { eq, and, desc, sql, lt, gte, lte, inArray, count } from 'drizzle-orm';
@@ -315,7 +316,8 @@ dashboardBeforeRoutes.get('/', async (c) => {
         eq(projects.is_deleted, false),
         // A guest sees only connected projects (lib/project-visibility.ts).
         visibleProjectSql(user.id),
-      ));
+      ))
+      .orderBy(projects.created_at, projects.id);
 
     const projectStats = [];
     for (const p of myProjects) {

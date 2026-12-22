@@ -28,7 +28,12 @@ export type MessageEvent<T extends EventMessage = EventMessage> =
   | { type: 'reaction_removed'; message_id: string; emoji: string; user_id: string }
   | { type: 'pinned'; message_id: string }
   | { type: 'unpinned'; message_id: string }
-  | { type: 'thread_updated'; parent_id: string; reply_count: number; latest_reply_at: string | null };
+  | { type: 'thread_updated'; parent_id: string; reply_count: number; latest_reply_at: string | null; removed_reply_at?: string };
+
+function deliveryRevision(metadata: unknown): number {
+  const value = (metadata as { delivery_revision?: unknown } | null)?.delivery_revision;
+  return typeof value === 'number' ? value : 0;
+}
 
 function timeOf(value: string | null | undefined): number {
   if (!value) return Number.NEGATIVE_INFINITY;
@@ -81,6 +86,7 @@ export function applyMessageEvent<T extends EventMessage>(list: readonly T[], ev
     }
     case 'edited':
       return updateOne(list, event.id, (message) => {
+        if (event.id.startsWith('agent-line:') && deliveryRevision(event.metadata) < deliveryRevision(message.metadata)) return message;
         // An edit older than what is shown (for example a fetched later edit) is stale.
         if (event.edited_at && message.edited_at && timeOf(event.edited_at) < timeOf(message.edited_at)) return message;
         return {
@@ -109,8 +115,14 @@ export function applyMessageEvent<T extends EventMessage>(list: readonly T[], ev
     }
     case 'thread_updated':
       return updateOne(list, event.parent_id, (message) => {
-        // A count older than what is shown is stale.
-        if (event.latest_reply_at && message.latest_reply_at && timeOf(event.latest_reply_at) < timeOf(message.latest_reply_at)) return message;
+        // A smaller snapshot alone is not evidence of a deletion. Only removing
+        // the latest reply can move its timestamp backwards (including to null).
+        const shown = timeOf(message.latest_reply_at);
+        const latest = timeOf(event.latest_reply_at);
+        if (latest < shown && timeOf(event.removed_reply_at) !== shown) return message;
+        if (latest === shown && message.reply_count !== undefined) {
+          if (event.removed_reply_at ? event.reply_count > message.reply_count : event.reply_count < message.reply_count) return message;
+        }
         return { ...message, reply_count: event.reply_count, latest_reply_at: event.latest_reply_at };
       });
     default:

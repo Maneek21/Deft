@@ -13,6 +13,7 @@ import { calendarDayInZone, resolveViewerTimezone } from '../../../task-dates.js
 import { liveHumanCalendarEventCondition } from '../../../calendar-event-visibility.js';
 import { readableSpaceSql } from '../../../space-membership.js';
 import { Context } from 'hono';
+import { approvalEmployeeStateSql } from '../../../approval-review-facts.js';
 import { currentActionReviewerSql } from '../../../agent-action-review-gate.js';
 import {
   ensureAttentionBackfillForUser,
@@ -91,6 +92,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
       params: agentActions.params,
       approval_tier: agentActions.approval_tier,
       approval_status: agentActions.approval_status,
+      employee_state: proposingEmployeeState(ctx),
       created_at: agentActions.created_at,
       content_visible: actionContentVisibleSql(ctx.role, { userId: ctx.user_id, orgId: ctx.org_id }),
     }).from(agentActions).where(and(
@@ -487,13 +489,22 @@ async function approvalReviewerSql(ctx: HumanToolContext, access: 'read' | 'writ
   )!;
 }
 
+function proposingEmployeeState(ctx: HumanToolContext) {
+  return sql`(SELECT ${approvalEmployeeStateSql(ctx.org_id)} FROM agent_employees
+    WHERE agent_employees.org_id = agent_actions.org_id AND agent_employees.id = agent_actions.agent_employee_id)`;
+}
+
 /**
  * An approval row with `content_visible` (D-003, lib/module-action-visibility.ts).
  * These reads are reviewer-gated, the gate's room check included, so the rule
  * redacts nothing for a reviewer; it keeps every action read on the one rule.
  */
 function approvalColumns(ctx: HumanToolContext) {
-  return { ...getTableColumns(agentActions), content_visible: actionContentVisibleSql(ctx.role, { userId: ctx.user_id, orgId: ctx.org_id }) };
+  return {
+    ...getTableColumns(agentActions),
+    employee_state: proposingEmployeeState(ctx),
+    content_visible: actionContentVisibleSql(ctx.role, { userId: ctx.user_id, orgId: ctx.org_id }),
+  };
 }
 
 async function ownApproval(
@@ -521,6 +532,7 @@ async function decideAsWebReviewer(
   ctx: HumanToolContext,
   actionId: string,
   reason?: string,
+  taskChangeMark?: unknown,
 ): Promise<ToolResult> {
   const [membership] = await db.select({ role: orgMembers.role }).from(orgMembers).where(and(
     eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.user_id, ctx.user_id), eq(orgMembers.is_active, true),
@@ -532,7 +544,7 @@ async function decideAsWebReviewer(
   let response: Response;
   try {
     response = decision === 'approve'
-      ? await approveActionAsReviewer(c, reviewer, actionId)
+      ? await approveActionAsReviewer(c, reviewer, actionId, taskChangeMark)
       : await rejectActionAsReviewer(c, reviewer, actionId, reason);
   } catch (error) {
     // As the web's error boundary: the failure is logged, never returned.
@@ -637,13 +649,13 @@ export async function humanApprovalGet(args: { action_id?: string }, ctx: HumanT
 }
 
 export async function humanApprovalApprove(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
-  const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
+  const scopeError = requireAnyScope(ctx, ['approve:actions', 'write:workspace']); if (scopeError) return scopeError;
   if (typeof args.action_id !== 'string') return errorResult('action_id is required');
-  return decideApproval('approval_approve', args, ctx, (actionId) => decideAsWebReviewer('approve', ctx, actionId));
+  return decideApproval('approval_approve', args, ctx, (actionId) => decideAsWebReviewer('approve', ctx, actionId, undefined, args.task_change_mark));
 }
 
 export async function humanApprovalReject(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
-  const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
+  const scopeError = requireAnyScope(ctx, ['approve:actions', 'write:workspace']); if (scopeError) return scopeError;
   if (typeof args.action_id !== 'string') return errorResult('action_id is required');
   return decideApproval('approval_reject', args, ctx, (actionId) => decideAsWebReviewer(
     'reject', ctx, actionId, typeof args.reason === 'string' ? args.reason : undefined,
@@ -738,15 +750,15 @@ export const triageTools: HumanToolDescriptor[] = [
   },
   {
     name: 'approval_approve', order: 91, mode: 'write', modeOrder: 30,
-    scope: 'write:workspace', scopeOrder: 73,
+    scope: ['approve:actions', 'write:workspace'], scopeOrder: 73,
     handler: humanApprovalApprove,
     schemaOrder: 25,
-    schema: () => ({ ...write('approval_approve', 'Approve Deft Action', 'Approve and execute one pending action assigned to the connected user through the canonical approval resolver. If the action then fails for good, the result is an error whose content is {"status":"failed","message","error"} (plus "code" for a typed refusal). If it fails in a way that can be retried, the result is not an error: {"status":"pending","retryable":true,"message","error"}; the action did not complete and can be approved again. A bulk import proposed with a personal token is approved in Deft, not here.', { action_id: id('Approval action id') }, ['action_id']),
+    schema: () => ({ ...write('approval_approve', 'Approve Deft Action', 'Approve and execute one pending action assigned to the connected user through the canonical approval resolver. If the action then fails for good, the result is an error whose content is {"status":"failed","message","error"} (plus "code" for a typed refusal). If it fails in a way that can be retried, the result is not an error: {"status":"pending","retryable":true,"message","error"}; the action did not complete and can be approved again. A bulk import proposed with a personal token is approved in Deft, not here.', { action_id: id('Approval action id'), task_change_mark: { type: 'string', description: 'Only after the reviewer confirms the changes described in TASK_CHANGED, return the mark from that warning.' } }, ['action_id']),
       annotations: { readOnlyHint: false, destructiveHint: true } }),
   },
   {
     name: 'approval_reject', order: 92, mode: 'write', modeOrder: 31,
-    scope: 'write:workspace', scopeOrder: 74,
+    scope: ['approve:actions', 'write:workspace'], scopeOrder: 74,
     handler: humanApprovalReject,
     schemaOrder: 26,
     schema: () => write('approval_reject', 'Reject Deft Action', 'Reject one pending action assigned to the connected user.', { action_id: id('Approval action id'), reason: { type: 'string' } }, ['action_id']),

@@ -39,18 +39,19 @@ function mount(t) {
   return root;
 }
 
-async function click(label) {
-  const button = [...document.querySelectorAll('button')].find((b) => b.textContent.includes(label));
+async function click(label, scope = document) {
+  const button = [...scope.querySelectorAll('button')].find((b) => b.textContent.includes(label));
   assert.ok(button && !button.disabled, label);
   await act(() => button.click());
 }
 
-async function pendingAction(t, action) {
+async function pendingAction(t, action, { agentOwner = false } = {}) {
   const people = ['Ari', 'Bea', 'Cal'].map((name) => ({
     id: name, name, role: 'member', kind: 'human', is_active: true, lifecycle_status: 'active',
     stats: { active_mcp_tokens: 0, active_oauth_grants: 0 }, expertise_tags: [],
   }));
-  const invite = { id: 'invite', status: 'pending', email: 'guest@example.test' };
+  const invite = { id: 'invite', status: 'pending', email: 'guest@example.test', user_id: agentOwner ? 'Bea' : null };
+  const deletes = [];
   const details = [];
   const ok = (body) => ({ ok: true, json: async () => body });
   const pending = Promise.withResolvers();
@@ -62,8 +63,9 @@ async function pendingAction(t, action) {
         invites: finished ? [] : [invite], summary: {},
       });
       if (path === '/api/members/seats') return ok({ hosted: false });
-      if (path.endsWith('/offboarding-preview')) return ok({
-        revoke_now: {}, needs_reassignment: {}, counts: { primary_open_tasks: 0, led_projects: 0, led_teams: 0 },
+      if (path === '/api/members/Bea/offboarding-preview') return ok({
+        revoke_now: { agents: agentOwner ? [{ id: 'robin', name: 'Robin' }] : [], active_mcp_tokens: 0, active_api_keys: 0 },
+        needs_reassignment: {}, counts: { primary_open_tasks: 0, led_projects: 0, led_teams: 0 },
       });
       const member = people.find((p) => path === `/api/members/${p.id}/detail`);
       assert.ok(member, path);
@@ -72,6 +74,7 @@ async function pendingAction(t, action) {
         pending_invites: member.id === 'Bea' && !finished ? [invite] : [] });
     },
     async delete(path) {
+      deletes.push(path);
       assert.equal(path, action === 'Remove' ? '/api/members/Bea' : '/api/members/invites/invite');
       await pending.promise;
       finished = true;
@@ -80,11 +83,18 @@ async function pendingAction(t, action) {
   };
   const { default: MembersPage } = component('app/(app)/settings/members/page.tsx', {
     '@/lib/api': { api },
+    '@/components/confirm-dialog': agentOwner ? component('components/confirm-dialog.tsx', {
+      './overlay-primitives': {
+        AppDialog: ({ open, title, description, children, footer }) => open
+          ? createElement('div', { role: 'dialog' }, createElement('h2', null, title), description, children, footer)
+          : null,
+      },
+    }) : () => assert.fail('No agents should need pausing for these members'),
     '@/lib/auth-context': { useAuth: () => ({ user: { id: 'viewer', role: 'owner' } }) },
     '@/lib/bulk-invite': {},
     '@/lib/buy-seats': {}, '@/components/bulk-invite-panel': {}, './personal-drive-note': {},
     '@/components/person-avatar': { PersonAvatar: () => null }, '@/components/ai-badge': { AIBadge: () => null },
-    '@/hooks/use-agent-states': { useAgentStates: () => new Map() }, '@/lib/agent-state': { agentStateLabel: () => null },
+    '@/hooks/use-agent-states': { useAgentStates: () => new Map(), useOthersPersonalAgents: () => new Map() }, '@/lib/agent-state': { currentAgentState: () => null },
     '@/lib/settings-request': component('lib/settings-request.ts', {}), '@/components/load-failed': { LoadFailed: () => null },
     '@/lib/people-selection': component('lib/people-selection.ts', {}),
     '@/lib/member-identity': component('lib/member-identity.ts', {}),
@@ -94,6 +104,21 @@ async function pendingAction(t, action) {
   await click('Bea');
   await click(action);
   if (action === 'Remove') await click('Confirm remove');
+  if (action === 'Revoke' && agentOwner) {
+    const dialog = () => document.querySelector('[role="dialog"]');
+    assert.equal(dialog()?.querySelector('h2')?.textContent, 'Revoke the invite for guest@example.test?');
+    assert.match(dialog().textContent, /Robin will pause\./);
+    assert.deepEqual(deletes, []);
+    await click('Cancel', dialog());
+    assert.equal(dialog(), null);
+    assert.deepEqual(deletes, []);
+    assert.equal(shown(), 'Bea');
+    await click('Revoke');
+    assert.deepEqual(deletes, []);
+    await click('Confirm', dialog());
+    assert.equal(dialog(), null);
+  }
+  assert.equal(deletes.length, 1);
   return async () => {
     const before = details.length;
     await act(() => pending.resolve());
@@ -113,6 +138,12 @@ for (const action of ['Revoke', 'Remove']) {
     assert.deepEqual(requests, []);
   });
 }
+
+test('Revoking an agent owner invite waits for confirmation and cancel leaves the invite intact', async (t) => {
+  const finish = await pendingAction(t, 'Revoke', { agentOwner: true });
+  assert.deepEqual(await finish(), ['Bea']);
+  assert.equal(shown(), 'Bea');
+});
 
 test('Revoke refreshes the selected member when the selection stays put', async (t) => {
   const finish = await pendingAction(t, 'Revoke');

@@ -1,8 +1,11 @@
 /**
- * "What this employee can do" (167 HOOKS H2): everything its trust level
- * allows, or "Post messages only" into the channels ticked here. Owners and
- * admins change it; everyone else sees it read-only. The API checks every
- * save again.
+ * Agent access settings:
+ * - "Who can use this agent": Private, Team or Workspace, with what will
+ *   change shown before it is saved.
+ * - "What this agent can do": everything its trust level allows, or
+ *   "Post messages only" into the channels ticked here.
+ * Owners and admins change these settings; everyone else sees them read-only.
+ * The API checks every save again.
  */
 'use client';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -10,40 +13,76 @@ import { useParams, useRouter } from 'next/navigation';
 import { AlertCircle, Loader2, ShieldCheck } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
-import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { useChatContext } from '@/lib/chat-context';
+import { canManageAgent, othersPersonalAgentNote, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { bringIntoView, send } from '@/lib/settings-request';
 import { accessModeOf, accessSaveBody, fetchChannelChoices, type AccessMode, type ChannelChoice } from '@/lib/agent-posting-only';
+import {
+  AccessPresetSection,
+  buildAccessPresetRequest,
+  sharingNeverChosen,
+  type AccessPresetTransitionPreview,
+  type AgentAccessPreset,
+  type AgentAccessProfile,
+  type MemberChoice,
+  type TeamChoice,
+} from '@/components/agent-access-preset-section';
 import { EmployeeAccessForm } from '@/components/agent-employee-access-form';
+import { AgentOwnerLeft } from '@/components/agent-owner-left';
+import { AgentRemoved } from '@/components/agent-removed';
 import { LoadFailed } from '@/components/load-failed';
+import { OwnAgentAccess } from '@/components/own-agent-access';
 
 // The Settings pages' own colours (globals.css and settings.module.css); the app defines no Tailwind theme
 // colours, so its theme-colour utility classes draw nothing.
-const MUTED = { color: 'var(--muted)' } as const;
 const CARD = { background: 'var(--card-bg)', border: '1px solid var(--border)' } as const;
 const ERROR_BOX = {
   color: 'var(--on-surface)',
   border: '1px solid color-mix(in srgb, var(--callout-error) 35%, transparent)',
   background: 'color-mix(in srgb, var(--callout-error) 10%, transparent)',
 } as const;
-const SAVED_BOX = { color: 'var(--on-surface)', background: 'color-mix(in srgb, var(--callout-info) 12%, transparent)' } as const;
+const SAVED_BOX = {
+  color: 'var(--on-surface)',
+  background: 'color-mix(in srgb, var(--callout-info) 12%, transparent)',
+} as const;
 
 type Employee = {
   id: string;
   name: string;
+  is_active: boolean;
+  owner_left?: boolean;
+  runtime_kind?: string | null;
+  is_deleted?: boolean;
   disabled_tools: string[] | null;
   space_ids: string[] | null;
+  project_ids?: string[] | null;
+  heartbeat_overrides?: Record<string, unknown> | null;
   management?: AgentManagement;
+  access_profile?: AgentAccessProfile;
 };
 
 export default function EmployeeAccessPage() {
   const params = useParams();
   const router = useRouter();
   const { user } = useAuth();
+  const { refreshOrgMembers } = useChatContext();
   const employeeId = String(params?.id ?? '');
   const isAdmin = user?.role === 'owner' || user?.role === 'admin';
   const [employee, setEmployee] = useState<Employee | null>(null);
   const [channels, setChannels] = useState<ChannelChoice[]>([]);
+  const [teams, setTeams] = useState<TeamChoice[]>([]);
+  const [members, setMembers] = useState<MemberChoice[]>([]);
+  const [audienceLoadError, setAudienceLoadError] = useState<string | null>(null);
   const [mode, setMode] = useState<AccessMode>('everything');
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [preset, setPreset] = useState<AgentAccessPreset>('workspace');
+  const [selectedTeamIds, setSelectedTeamIds] = useState<Set<string>>(new Set());
+  const [selectedUserIds, setSelectedUserIds] = useState<Set<string>>(new Set());
+  const [presetPreview, setPresetPreview] = useState<AccessPresetTransitionPreview | null>(null);
+  const [previewingPreset, setPreviewingPreset] = useState(false);
+  const [savingPreset, setSavingPreset] = useState(false);
+  const [presetErr, setPresetErr] = useState<string | null>(null);
+  const [presetSaved, setPresetSaved] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -65,17 +104,49 @@ export default function EmployeeAccessPage() {
       }
       const row = (await res.json()) as Employee;
       setEmployee(row);
+      if (row.is_deleted) return;
       setMode(accessModeOf(row.disabled_tools));
       setSelected(new Set(row.space_ids ?? []));
+      setPreset(row.access_profile?.preset ?? 'workspace');
+      setSelectedTeamIds(new Set(row.access_profile?.allowed_team_ids ?? []));
+      setSelectedUserIds(new Set(row.access_profile?.allowed_user_ids ?? []));
+      setPresetPreview(null);
       if (isAdmin) {
-        try {
-          setChannels(await fetchChannelChoices((path) => api.fetch(path)));
+        const [channelsResult, teamsResult, membersResult] = await Promise.allSettled([
+          fetchChannelChoices((path) => api.fetch(path)),
+          api.fetch('/api/teams').then(async (r) => {
+            if (!r.ok) throw new Error('Could not load teams.');
+            const body = await r.json();
+            return Array.isArray(body) ? (body as TeamChoice[]) : [];
+          }),
+          api.fetch('/api/members').then(async (r) => {
+            if (!r.ok) throw new Error('Could not load workspace people.');
+            const body = await r.json();
+            return Array.isArray(body) ? (body as MemberChoice[]) : [];
+          }),
+        ]);
+
+        if (channelsResult.status === 'fulfilled') {
+          setChannels(channelsResult.value);
           setChannelsFailed(false);
-        } catch (e) {
+        } else {
           // Without the full list a save could drop channels, so it can't be saved.
           setChannelsFailed(true);
-          setErr((e as Error).message);
+          setErr((channelsResult.reason as Error)?.message ?? 'Could not load channels.');
         }
+
+        const audienceErrors: string[] = [];
+        if (teamsResult.status === 'fulfilled') {
+          setTeams(teamsResult.value);
+        } else {
+          audienceErrors.push('Could not load teams.');
+        }
+        if (membersResult.status === 'fulfilled') {
+          setMembers(membersResult.value);
+        } else {
+          audienceErrors.push('Could not load workspace people.');
+        }
+        setAudienceLoadError(audienceErrors.length > 0 ? audienceErrors.join(' ') : null);
       }
     } catch {
       setLoadFailed({ refused: false });
@@ -86,11 +157,19 @@ export default function EmployeeAccessPage() {
 
   useEffect(() => { void load(); }, [load]);
 
-  const canManage = isAdmin && canManageAgent(employee?.management);
+  /** After Take over or Pause: the agent as it is now. Choices not saved yet stay. */
+  const refreshEmployee = async () => {
+    const res = await api.fetch(`/api/agent-employees/${employeeId}`).catch(() => null);
+    if (!res?.ok) return load();
+    setEmployee((await res.json()) as Employee);
+  };
+
+  // Why an admin may not change this agent: it is the workspace owner's to manage, or someone's personal agent.
+  const lockedNote = !isAdmin || !employee ? undefined
+    : canManageAgent(employee.management) ? othersPersonalAgentNote(employee, user?.id) ?? undefined : OWNER_ONLY_AGENT_NOTE;
+  const canManage = isAdmin && !lockedNote;
   const canEdit = canManage && !channelsFailed;
-  const readOnlyNote = isAdmin && employee && !canManageAgent(employee.management)
-    ? OWNER_ONLY_AGENT_NOTE
-    : canManage && channelsFailed ? "This can't be changed until the channel list loads." : undefined;
+  const readOnlyNote = lockedNote ?? (canManage && channelsFailed ? "This can't be changed until the channel list loads." : undefined);
   const visibleIds = useMemo(() => new Set(channels.map((channel) => channel.id)), [channels]);
   const hiddenListedCount = canEdit ? [...selected].filter((id) => !visibleIds.has(id)).length : 0;
 
@@ -100,41 +179,146 @@ export default function EmployeeAccessPage() {
     return next;
   });
 
+  const handlePresetChange = (nextPreset: AgentAccessPreset) => {
+    setPreset(nextPreset);
+    setPresetPreview(null);
+    setPresetErr(null);
+    setPresetSaved(false);
+  };
+
+  const toggleTeam = (teamId: string) => {
+    setSelectedTeamIds((current) => {
+      const next = new Set(current);
+      if (next.has(teamId)) next.delete(teamId); else next.add(teamId);
+      return next;
+    });
+    setPresetPreview(null);
+    setPresetErr(null);
+    setPresetSaved(false);
+  };
+
+  const toggleUser = (userId: string) => {
+    setSelectedUserIds((current) => {
+      const next = new Set(current);
+      if (next.has(userId)) next.delete(userId); else next.add(userId);
+      return next;
+    });
+    setPresetPreview(null);
+    setPresetErr(null);
+    setPresetSaved(false);
+  };
+
+  const previewAccessPreset = async () => {
+    setPreviewingPreset(true);
+    setPresetErr(null);
+    setPresetSaved(false);
+    try {
+      const payload = buildAccessPresetRequest({
+        preset,
+        allowedTeamIds: selectedTeamIds,
+        allowedUserIds: selectedUserIds,
+        dryRun: true,
+      });
+      const res = await api.put(`/api/agent-employees/${employeeId}/access-preset`, payload);
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error ?? 'Could not show what will change.');
+      }
+      const body = (await res.json()) as { dry_run: true; preview: AccessPresetTransitionPreview };
+      setPresetPreview(body.preview);
+    } catch (e) {
+      setPresetErr((e as Error).message);
+    } finally {
+      setPreviewingPreset(false);
+    }
+  };
+
+  const saveAccessPreset = async () => {
+    setSavingPreset(true);
+    setPresetErr(null);
+    setPresetSaved(false);
+    try {
+      const payload = buildAccessPresetRequest({
+        preset,
+        allowedTeamIds: selectedTeamIds,
+        allowedUserIds: selectedUserIds,
+        dryRun: false,
+      });
+      const res = await api.put(`/api/agent-employees/${employeeId}/access-preset`, payload);
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error ?? 'Could not save who can use this agent.');
+      }
+      refreshOrgMembers?.();
+      const body = (await res.json()) as {
+        ok: true;
+        access_profile: AgentAccessProfile;
+        preview: AccessPresetTransitionPreview;
+      };
+      setEmployee((current) => {
+        if (!current) return current;
+        const nextOverrides = {
+          ...(current.heartbeat_overrides ?? {}),
+          access_policy: {
+            preset: body.access_profile.preset,
+            allowed_user_ids: body.access_profile.allowed_user_ids,
+            allowed_team_ids: body.access_profile.allowed_team_ids,
+          },
+        };
+        return {
+          ...current,
+          access_profile: { ...current.access_profile, ...body.access_profile },
+          heartbeat_overrides: nextOverrides,
+        };
+      });
+      setPreset(body.access_profile.preset);
+      setSelectedTeamIds(new Set(body.access_profile.allowed_team_ids));
+      setSelectedUserIds(new Set(body.access_profile.allowed_user_ids));
+      setPresetPreview(null);
+      setPresetSaved(true);
+    } catch (e) {
+      setPresetErr((e as Error).message);
+    } finally {
+      setSavingPreset(false);
+    }
+  };
+
   const save = async () => {
     setSaving(true);
     setErr(null);
     setSaved(false);
-    try {
-      const ticked = [...selected].filter((id) => visibleIds.has(id));
-      const res = await api.put(`/api/agent-employees/${employeeId}`, accessSaveBody(mode, ticked));
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.error ?? `HTTP ${res.status}`);
-      }
+    const ticked = [...selected].filter((id) => visibleIds.has(id));
+    const answer = await send(api.put(`/api/agent-employees/${employeeId}`, accessSaveBody(mode, ticked)));
+    if (answer.ok) {
+      refreshOrgMembers?.();
       setSaved(true);
       await load();
-    } catch (e) {
-      setErr((e as Error).message);
-    } finally {
-      setSaving(false);
+    } else {
+      setErr(answer.reason);
     }
+    setSaving(false);
   };
+
+  if (employee?.is_deleted) return <AgentRemoved />;
 
   return (
     <div className="h-full min-h-0 overflow-y-auto overflow-x-hidden">
       <div className="mx-auto w-full min-w-0 max-w-4xl px-4 py-7 md:px-6">
         <div className="mb-4">
-          <button type="button" onClick={() => router.push('/settings/agent')} className="deft-btn deft-btn-ghost deft-btn-sm">
+          <button type="button" onClick={() => router.push('/settings/agent-employees')} className="deft-btn deft-btn-ghost deft-btn-sm">
             ← Back to agents
           </button>
           <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere] mt-2 flex items-start gap-2">
             <ShieldCheck className="mt-1.5 size-5 shrink-0" aria-hidden />
-            <span className="min-w-0 break-words">What this employee can do</span>
+            <span className="min-w-0 break-words">Agent access</span>
           </h1>
           {employee && <p className="text-sm text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">{employee.name}</p>}
+          {employee?.access_profile?.owner_name && (
+            <p className="mt-0.5 text-xs text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">Owner: {employee.access_profile.owner_name}</p>
+          )}
         </div>
         {err && (
-          <div className="mb-3 flex items-start gap-2 rounded-lg p-3 text-sm" style={ERROR_BOX}>
+          <div role="alert" ref={bringIntoView} className="mb-3 flex items-start gap-2 rounded-lg p-3 text-sm" style={ERROR_BOX}>
             <AlertCircle className="mt-0.5 size-4 shrink-0" style={{ color: 'var(--callout-error)' }} />
             <span>{err}</span>
           </div>
@@ -148,19 +332,48 @@ export default function EmployeeAccessPage() {
             <Loader2 className="size-4 animate-spin" /> Loading…
           </div>
         ) : (
-          <EmployeeAccessForm
-            employeeName={employee.name}
-            canEdit={canEdit}
-            mode={mode}
-            channels={channels}
-            selected={selected}
-            hiddenListedCount={hiddenListedCount}
-            readOnlyNote={readOnlyNote}
-            saving={saving}
-            onModeChange={setMode}
-            onToggleChannel={toggle}
-            onSave={save}
-          />
+          <div className="space-y-5">
+            <AgentOwnerLeft agent={employee} onChanged={refreshEmployee} />
+            <OwnAgentAccess runtimeKind={employee.runtime_kind} profile={employee.access_profile ?? null} viewerId={user?.id ?? null}>
+              <AccessPresetSection
+                employeeName={employee.name}
+                canManage={canManage}
+                readOnlyNote={lockedNote}
+                accessProfile={employee.access_profile ?? null}
+                neverChosen={sharingNeverChosen(employee.access_profile, employee.heartbeat_overrides)}
+                preset={preset}
+                selectedTeamIds={selectedTeamIds}
+                selectedUserIds={selectedUserIds}
+                teams={teams}
+                members={members}
+                audienceLoadError={audienceLoadError}
+                preview={presetPreview}
+                previewing={previewingPreset}
+                saving={savingPreset}
+                error={presetErr}
+                saved={presetSaved}
+                onPresetChange={handlePresetChange}
+                onToggleTeam={toggleTeam}
+                onToggleUser={toggleUser}
+                onPreview={previewAccessPreset}
+                onSave={saveAccessPreset}
+              />
+            </OwnAgentAccess>
+
+            <EmployeeAccessForm
+              employeeName={employee.name}
+              canEdit={canEdit}
+              mode={mode}
+              channels={channels}
+              selected={selected}
+              hiddenListedCount={hiddenListedCount}
+              readOnlyNote={readOnlyNote}
+              saving={saving}
+              onModeChange={setMode}
+              onToggleChannel={toggle}
+              onSave={save}
+            />
+          </div>
         )}
       </div>
     </div>

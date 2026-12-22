@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { and, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { oauthClients, oauthGrants, oauthAccessTokens, oauthRefreshTokens, oauthAuditEvents } from '@deft/db/schema';
 import {
@@ -15,6 +15,7 @@ import {
   isSafeRedirectUri,
   metadataUrls,
   normalizeScopes,
+  personalScopesForRole,
   profileForScopes,
   refreshOAuthAccessToken,
   reservedOnlyRequest,
@@ -116,15 +117,29 @@ oauthPublicRoutes.use('/register', oauthRegisterIpLimiter, oauthRegisterGlobalLi
 oauthPublicRoutes.use('/token', oauthTokenIpLimiter, oauthTokenGlobalLimiter);
 oauthPublicRoutes.use('/revoke', oauthTokenIpLimiter, oauthTokenGlobalLimiter);
 
-oauthWellKnownRoutes.get('/oauth-protected-resource', (c) => {
+function protectedResourceMetadataPayload(resourceOverride?: string) {
   const urls = metadataUrls();
-  return c.json({
-    resource: urls.resource,
+  return {
+    resource: resourceOverride ?? urls.resource,
     authorization_servers: [urls.issuer],
     scopes_supported: REMOTE_MCP_SCOPES,
     resource_documentation: `${urls.issuer}/docs/self-hosting#mcp-access`,
     token_endpoint_auth_methods_supported: ['none'],
-  });
+  };
+}
+
+oauthWellKnownRoutes.get('/oauth-protected-resource', (c) => {
+  return c.json(protectedResourceMetadataPayload());
+});
+
+// RFC 9728 path-specific protected resource metadata discovery for MCP endpoints.
+oauthWellKnownRoutes.get('/oauth-protected-resource/api/mcp/v1', (c) => {
+  return c.json(protectedResourceMetadataPayload());
+});
+
+oauthWellKnownRoutes.get('/oauth-protected-resource/api/mcp/hermes/v1', (c) => {
+  const urls = metadataUrls();
+  return c.json(protectedResourceMetadataPayload(`${urls.issuer}/api/mcp/hermes/v1`));
 });
 
 oauthWellKnownRoutes.get('/oauth-authorization-server', (c) => {
@@ -266,6 +281,7 @@ oauthProtectedRoutes.get('/readiness', async (c) => {
 
 oauthProtectedRoutes.get('/authorize/preview', async (c) => {
   try {
+    const role = c.get('user')?.role;
     const query = Object.fromEntries(new URL(c.req.url).searchParams.entries());
     const parsed = authorizeSchema.safeParse(query);
     if (!parsed.success) {
@@ -283,6 +299,7 @@ oauthProtectedRoutes.get('/authorize/preview', async (c) => {
       parsed.data.scope,
       client.metadata as Record<string, unknown>,
     );
+    const scopes = personalScopesForRole(selection.scopes, role);
     return c.json({
       issuer: metadataUrls().issuer,
       client: {
@@ -292,10 +309,10 @@ oauthProtectedRoutes.get('/authorize/preview', async (c) => {
         logo_uri: client.logo_uri,
       },
       resource,
-      scopes: selection.scopes,
-      available_scopes: selection.availableScopes,
+      scopes,
+      available_scopes: personalScopesForRole(selection.availableScopes, role),
       scope_selection_mode: selection.mode,
-      profile: profileForScopes(selection.scopes),
+      profile: profileForScopes(scopes),
     });
   } catch (err) {
     return oauthError(c, err);
@@ -332,10 +349,14 @@ oauthProtectedRoutes.post('/authorize', async (c) => {
     if (requestedScopes.some((scope) => !selection.scopes.includes(scope))) {
       throw new OAuthMcpError(400, 'invalid_scope', 'Requested scope exceeds this client registration');
     }
-    const scopes = selection.scopes;
+    const scopes = personalScopesForRole(selection.scopes, user.role);
+    if (!scopes.some(scope => scope !== 'offline_access')) {
+      throw new OAuthMcpError(400, 'invalid_scope', 'Choose a permission available to your workspace role.');
+    }
     const { code } = await createAuthorizationCode({
       orgId: user.org_id,
       userId: user.id,
+      roleAtConsent: user.role ?? 'guest',
       clientId: client.client_id,
       redirectUri: parsed.data.redirect_uri,
       codeChallenge: parsed.data.code_challenge,
@@ -387,6 +408,7 @@ oauthProtectedRoutes.get('/grants', async (c) => {
         eq(oauthAuditEvents.org_id, user.org_id),
         eq(oauthAuditEvents.user_id, user.id),
         eq(oauthAuditEvents.client_id, grant.client_id),
+        ne(oauthAuditEvents.event, 'mcp_idempotency_pending'),
         sql`${oauthAuditEvents.metadata}->>'grant_id' = ${grant.id}`,
       ))
       .orderBy(desc(oauthAuditEvents.created_at))

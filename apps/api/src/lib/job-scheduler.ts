@@ -32,10 +32,9 @@ export async function initScheduler(): Promise<void> {
   // is required. The heartbeat cron only fires for in-process schedulers
   // that need a periodic tick.
   await ensureCronJob(QUEUE_NAMES.SCHEDULED_JOBS, 'heartbeat-native', 'cron:heartbeat-native');
-  // Task 8.5 — reset daily cost + action counters at UTC midnight. The
-  // handler itself is idempotent, so a missed tick just catches up on
-  // the next poll.
-  await ensureCronJob(QUEUE_NAMES.SCHEDULED_JOBS, 'agent-daily-reset', 'agent-daily-reset');
+  // A stopped server may have missed midnight. The day guard makes a second boot harmless.
+  const { handleAgentDailyReset } = await import('../workers/handlers/agent-daily-reset.js');
+  await handleAgentDailyReset();
   // Task 8.7 — trigger dispatcher cron entry points. The handler fans
   // out to employees subscribed to each trigger_kind (via
   // trigger_subscriptions[] + installed skills' agent_config.triggers).

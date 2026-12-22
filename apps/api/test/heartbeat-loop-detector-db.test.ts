@@ -55,12 +55,13 @@ after(async () => {
 /** A due, healthy employee with heartbeats on. */
 async function employee(): Promise<{ id: string; userId: string }> {
   const id = randomUUID(), userId = randomUUID();
-  await q(`INSERT INTO users (id, email, name, kind, is_agent) VALUES ($1, $2, 'Loop Agent', 'agent', true)`, [userId, `agent-${id}@loop.test`]);
+  const name = `Loop Agent ${employees.length + 1}`;
+  await q(`INSERT INTO users (id, email, name, kind, is_agent) VALUES ($1, $2, $3, 'agent', true)`, [userId, `agent-${id}@loop.test`, name]);
   await q(`INSERT INTO org_members (id, org_id, user_id, role) VALUES (gen_random_uuid()::text, $1, $2, 'member')`, [org, userId]);
   await q(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, trust_level, max_daily_actions,
       daily_action_count, created_by, is_active, is_deleted, heartbeat_enabled, heartbeat_interval_min, last_heartbeat_at)
-    VALUES ($1, $2, $3, 'Loop Agent', $4, 'custom', 'test', 'standard', 500, 0, $5, true, false, true, 15, null)`,
-  [id, org, userId, `loop-${id.slice(0, 8)}`, owner]);
+    VALUES ($1, $2, $3, $4, $5, 'custom', 'test', 'standard', 500, 0, $6, true, false, true, 15, null)`,
+  [id, org, userId, name, `loop-${id.slice(0, 8)}`, owner]);
   employees.push(id); agentUsers.push(userId);
   return { id, userId };
 }
@@ -89,7 +90,7 @@ describe('heartbeat loop detector', { skip: !url }, () => {
     await handleAgentEmployeeHeartbeat({} as any);
     const after = await state(emp.id);
     assert.equal(after.unhealthy, true, 'the breaker trips');
-    assert.match(after.reason ?? '', /loop detected/);
+    assert.equal(after.reason, 'it sent the same message 5 times in a row');
     assert.equal(after.ticks, 1, 'no new tick is queued for a looping employee');
   });
 

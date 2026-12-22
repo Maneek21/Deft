@@ -82,7 +82,7 @@ const make = (key: string): Employee => ({
   userId: `h2-u-${key}-${run}`,
   slug: `h2-${key}-${run}`,
   mcpToken: '',
-  channelBearer: `deft-channel-h2-${key}-${randomUUID()}`,
+  channelBearer: `deft_ch_h2-${key}-${randomUUID()}`,
   legacyKey: `deft_${randomUUID().replace(/-/g, '')}`,
 });
 const build = make('build'); // posting-only once the marker is set
@@ -190,10 +190,10 @@ after(async () => {
     }
     await db.delete(apiKeys).where(eq(apiKeys.org_id, orgId));
     await db.execute(sql`DELETE FROM mcp_tokens WHERE org_id = ${orgId}`);
-    await db.execute(sql`DELETE FROM agent_employee_skills WHERE agent_employee_id = ANY(${ids})`);
+    await db.execute(sql`DELETE FROM agent_employee_skills WHERE agent_employee_id IN ${ids}`);
     await db.execute(sql`DELETE FROM agent_employees WHERE org_id = ${orgId}`);
     await db.delete(orgMembers).where(inArray(orgMembers.org_id, [orgId, otherOrgId]));
-    await db.execute(sql`DELETE FROM users WHERE id = ANY(${[nadia, omar, priya, otherAdmin, ...all.map((e) => e.userId), ...createdUserIds]})`);
+    await db.execute(sql`DELETE FROM users WHERE id IN ${[nadia, omar, priya, otherAdmin, ...all.map((e) => e.userId), ...createdUserIds]}`);
     await db.delete(orgs).where(inArray(orgs.id, [orgId, otherOrgId]));
   } catch (err) {
     console.error('[H2] cleanup error', err);
@@ -417,26 +417,24 @@ test('H2-5b: a listed private channel the employee is not a member of, and a lis
 
 test('H2-6: the channel list is read from the live row at the final write (a held post approved after its channel left the list is refused)', async () => {
   await postingOnly(build, [deploys], async () => {
-    // An unhealthy employee's own post waits for approval.
-    await setEmployee(build, { unhealthy: true, unhealthy_reason: 'h2 test' });
+    // A post with an argument the tool does not know waits for approval.
     const content = tag('held');
-    const held = await call(build, 'send_message', { target: { space_id: deploys }, content });
+    const held = await call(build, 'send_message', { target: { space_id: deploys }, content, note: 'held' });
     assert.equal(held.isError, false, held.text);
     const [pending] = (await actionsFor(build, 'send_message')).filter((a) => a.approval_status === 'pending'
       && (a.params as Record<string, unknown>)?.content === content);
     assert.ok(pending, 'the post is held for approval');
-    await setEmployee(build, { unhealthy: false, unhealthy_reason: null, space_ids: [] });
+    await setEmployee(build, { space_ids: [] });
     const result = await approveAction(pending!.id, nadia);
     assert.notEqual(result.status, 'approved', JSON.stringify(result));
     assert.equal((await postedIn(deploys, content)).length, 0, 'nothing was posted');
 
     // Positive control: the same flow with the channel still listed posts.
-    await setEmployee(build, { unhealthy: true, unhealthy_reason: 'h2 test', space_ids: [deploys] });
+    await setEmployee(build, { space_ids: [deploys] });
     const content2 = tag('held then approved');
-    assert.equal((await call(build, 'send_message', { target: { space_id: deploys }, content: content2 })).isError, false);
+    assert.equal((await call(build, 'send_message', { target: { space_id: deploys }, content: content2, note: 'held' })).isError, false);
     const [pending2] = (await actionsFor(build, 'send_message')).filter((a) => a.approval_status === 'pending'
       && (a.params as Record<string, unknown>)?.content === content2);
-    await setEmployee(build, { unhealthy: false, unhealthy_reason: null });
     const ok = await approveAction(pending2!.id, nadia);
     assert.equal(ok.status, 'approved', JSON.stringify(ok));
     assert.equal((await postedIn(deploys, content2)).length, 1);
@@ -489,7 +487,16 @@ test('H2-8: on the legacy /mcp route a posting-only key lists no tools and its c
 test('H2-9: no channel events reach a posting-only employee, including one queued before the switch, and /reply is refused', async () => {
   const { event: controlEvent } = await publishMessageEvent(docs);
   assert.ok(controlEvent, 'control event published');
-  assert.ok((await pollEvents(docs)).some((e) => e.id === controlEvent!.id), 'control receives its event');
+  const delivery = (await pollEvents(docs)).find((e) => e.id === controlEvent.id);
+  assert.ok(delivery, 'control receives its event');
+  // Finish the control request. While it is in hand, the public room's
+  // readers also limit where Docs Bot can write in the later settings test.
+  const done = await app.request('/api/agent-channel/v1/ack', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${docs.channelBearer}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ event_id: controlEvent.id, claim_token: delivery.claim_token, state: 'completed' }),
+  });
+  assert.equal(done.status, 200, await done.text());
 
   const { event: early } = await publishMessageEvent(build);
   assert.ok(early, 'event queued before the switch');
@@ -511,7 +518,7 @@ test('H2-10: no mention, task or trigger work (including the agent-webhook trigg
     const [mention] = await db.insert(messages).values({ org_id: orgId, space_id: deploys, user_id: nadia, content: tag('mention') }).returning();
     await handleAgentEmployeeMessage({ id: randomUUID(), name: 'agent-employee-message', data: { messageId: mention!.id, spaceId: deploys, orgId, employeeId: e.id, isDM: false } } as any);
     const taskId = randomUUID();
-    await db.insert(tasks).values({ id: taskId, org_id: orgId, project_id: projectId, title: tag('assigned'), number: Math.floor(Math.random() * 1e6), created_by: nadia } as any);
+    await db.insert(tasks).values({ id: taskId, org_id: orgId, project_id: projectId, title: tag('assigned'), assignee_id: e.userId, number: Math.floor(Math.random() * 1e6), created_by: nadia } as any);
     await handleAgentEmployeeTask({ id: randomUUID(), name: 'agent-employee-task', data: { taskId, orgId, employeeId: e.id, assignedBy: nadia } } as any);
     await handleEmployeeTrigger({ id: randomUUID(), name: 'employee-trigger', data: { org_id: orgId, employee_id: e.id, trigger_kind: 'webhook', context: { hello: 'world' }, goal: 'h2' } } as any);
   };
@@ -586,7 +593,9 @@ test('H2-11: only owners and admins save it; the PUT joins newly listed channels
     const joined = await db.select().from(spaceMembers).where(and(eq(spaceMembers.space_id, payroll), eq(spaceMembers.user_id, docs.userId)));
     assert.equal(joined.length, 1, 'joined the newly listed private channel');
     const content = tag('docs posting-only');
-    assert.equal((await call(docs, 'send_message', { target: { space_id: payroll }, content })).isError, false);
+    const sent = await call(docs, 'send_message', { target: { space_id: payroll }, content });
+    assert.equal(sent.isError, false, sent.text);
+    assert.equal((await postedIn(payroll, content)).length, 1);
 
     // Switching back removes the marker and keeps the list and memberships.
     const back = await adminApp(nadia).request(`/api/agent-employees/${docs.id}`, {

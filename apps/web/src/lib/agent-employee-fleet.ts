@@ -22,13 +22,23 @@ export type AgentEmployeeFleetBucket = Exclude<AgentEmployeeFleetFilter, 'all'>;
 
 const SORT_RANK: Record<string, number> = {
   'Needs attention': 0,
+  Stopped: 0,
+  'Daily limit reached': 0,
+  'Over budget': 0,
+  'Signed out': 0,
+  'Not installed': 0,
+  Waiting: 1,
   'Approval waiting': 1,
   'Setup incomplete': 2,
+  'Not started': 2,
   Certifying: 3,
   'Ready to connect': 4,
   Draft: 5,
   Working: 6,
   Online: 7,
+  Private: 7,
+  Team: 7,
+  'Post messages only': 7,
   Idle: 8,
   Offline: 9,
   Paused: 10,
@@ -39,6 +49,8 @@ export function agentEmployeeFleetBucket(
   now = Date.now(),
 ): AgentEmployeeFleetBucket {
   const lifecycle = agentEmployeeLifecycle(employee, now);
+  if (['stopped', 'daily_limit', 'over_budget', 'signed_out', 'not_installed', 'backlogged'].includes(employee.program_status?.state ?? '')) return 'attention';
+  if (employee.program_status?.state === 'restricted' || lifecycle.label === 'Post messages only') return 'active';
   if (lifecycle.label === 'Needs attention' || lifecycle.label === 'Approval waiting') return 'attention';
   if (lifecycle.label === 'Working' || lifecycle.label === 'Online' || lifecycle.label === 'Idle') return 'active';
   if (lifecycle.label === 'Offline') return 'offline';

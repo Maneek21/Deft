@@ -1,5 +1,5 @@
 import type { NextConfig } from 'next';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 // Load the repo-root .env into process.env so NEXT_PUBLIC_* vars defined
@@ -52,7 +52,18 @@ const connectSrc = [...new Set([
   ...connectSources(process.env.NEXT_PUBLIC_WS_URL || 'http://localhost:3001'),
 ])].join(' ');
 
+// The agent bridge file this build offers for download, as scripts/agent-bridge/build.mjs named it.
+// Read from the folder, so a screen never points at a file that is not there; '' when it was not built.
+function agentBridgeFile(): string {
+  try {
+    return readdirSync(resolve(__dirname, 'public', 'downloads')).find((name) => /^deft-agent-bridge-[A-Za-z0-9._-]+\.tgz$/.test(name)) ?? '';
+  } catch {
+    return '';
+  }
+}
+
 const nextConfig: NextConfig = {
+  env: { NEXT_PUBLIC_AGENT_BRIDGE_FILE: agentBridgeFile() },
   webpack(config) {
     config.resolve.extensionAlias = { ...config.resolve.extensionAlias, ".js": [".ts", ".tsx", ".js"] };
     return config;

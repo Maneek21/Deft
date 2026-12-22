@@ -5,10 +5,10 @@ import { NativeMentionKindSchema, ResourceOpaqueIdSchema, nativeMentionTokensToH
 import { sanitizeHtml } from '@/lib/sanitize';
 import { NativeReferenceChip } from './native-reference-chip';
 
-export function NativeMentionContent({ html }: { html: string }) {
+export function NativeMentionContent({ html, mode }: { html: string; mode?: 'task-description' }) {
   const root = useRef<HTMLSpanElement>(null);
   const [atoms, setAtoms] = useState<Array<{ element: HTMLElement; kind: NativeMentionKind; id: string }>>([]);
-  const safe = useMemo(() => sanitizeHtml(nativeMentionTokensToHtml(html)), [html]);
+  const safe = useMemo(() => sanitizeHtml(nativeMentionTokensToHtml(html), undefined, mode), [html, mode]);
   useEffect(() => {
     const next: typeof atoms = [];
     root.current?.querySelectorAll<HTMLElement>('span[data-deft-ref-kind][data-deft-ref-id]').forEach(element => {

@@ -65,12 +65,15 @@ export function PostingChannelList({ channels, selected, hiddenListedCount = 0, 
   );
 }
 
-/** The "What this employee can do" choice, with its channel checklist. */
+const TITLE = <h2 className="mb-3 text-base font-semibold text-[var(--on-surface)]">What this agent can do</h2>;
+
+/** The "What this agent can do" choice, with its channel checklist. */
 export function EmployeeAccessForm(props: EmployeeAccessFormProps) {
   const { employeeName, canEdit, mode, channels, selected, hiddenListedCount, saving } = props;
   if (!canEdit) {
     return (
-      <section className="deft-soft-card min-w-0 p-5 text-sm">
+      <section className="deft-soft-card min-w-0 p-5 text-sm" aria-label="What this agent can do">
+        {TITLE}
         <div className="font-medium">
           {mode === 'post_only' ? 'Post messages only' : 'Everything its trust level allows'}
         </div>
@@ -84,9 +87,10 @@ export function EmployeeAccessForm(props: EmployeeAccessFormProps) {
     );
   }
   return (
-    <section className="deft-soft-card min-w-0 p-5 text-sm" aria-label="What this employee can do">
+    <section className="deft-soft-card min-w-0 p-5 text-sm" aria-label="What this agent can do">
+      {TITLE}
       <fieldset className="space-y-3">
-        <legend className="sr-only">What this employee can do</legend>
+        <legend className="sr-only">What this agent can do</legend>
         <label className="flex cursor-pointer items-start gap-2">
           <input
             type="radio"
@@ -129,7 +133,7 @@ export function EmployeeAccessForm(props: EmployeeAccessFormProps) {
       )}
 
       <ul className="mt-3 list-disc space-y-0.5 pl-5 text-xs" style={MUTED}>
-        <li>This covers the employee, not one key: every key it has and its channel connection.</li>
+        <li>This covers the agent, not one key: every key it has and its channel connection.</li>
         <li>Saving replaces any tools switched off another way.</li>
         <li>Anything it was sent before you switch can&apos;t be called back.</li>
       </ul>

@@ -7,7 +7,7 @@ import { htmlToText } from '@deft/shared/rich-text';
  */
 export function toPlainText(value: string | null | undefined): string {
   if (!value) return '';
-  return htmlToText(value)
+  return htmlToText(value, { keepTypeArguments: true })
     .replace(/\s+/g, ' ')
     .trim();
 }

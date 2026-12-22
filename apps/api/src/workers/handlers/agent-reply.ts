@@ -1,3 +1,4 @@
+import { isConversationMessageSql } from '../../lib/thread-turns.js';
 import { logId } from '../../lib/log-metadata.js';
 import { hangReplyForTestSwitch } from '../../lib/test-failure-switches.js';
 import { projectAgentReadDiagnostics } from '../../lib/agent-read-diagnostics.js';
@@ -26,6 +27,7 @@ import { ensureDeftyMembership, DEFTY_NAME } from '../../lib/ensure-defty-member
 import { getActiveOrgMembership } from '../../lib/org-membership.js';
 import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
 import { normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
+import { PERSONAL_AGENT_REFUSAL } from '../../lib/agent-management.js';
 import { resolveAssigneeWithMatches } from '../../lib/resolve-assignee.js';
 import { isNoProjectAnswer, noProjectForTask, resolveProjectTarget } from '../../lib/resolve-project-target.js';
 import {
@@ -78,9 +80,10 @@ export async function withAgentWorkingSignal<T>(input: {
 
 export function deftyReplyForProviderError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
-  return /(?:API key not configured|no usable reasoning provider|no.*provider.*configured)/i.test(message)
-    ? 'AI is not configured for this workspace. Ask a workspace admin to configure a provider in Settings → AI.'
-    : 'I could not complete this lookup. Please retry. This failure does not mean the requested records are missing.';
+  if (/(?:API key not configured|no usable reasoning provider|no.*provider.*configured)/i.test(message)) {
+    return 'AI is not configured for this workspace. Ask a workspace admin to configure a provider in Settings → AI.';
+  }
+  return 'I could not complete this lookup. Please retry. This failure does not mean the requested records are missing.';
 }
 
 type AgentReplyDependencies = {
@@ -422,7 +425,10 @@ export async function resolvePendingActionTargets(
         // Asked by a guest, only people who share a space with them are matched or named.
         const resolvedAssignee = await resolveAssigneeWithMatches(params.assignee_name.trim(), orgId, { visibleTo: userId });
         if (!resolvedAssignee.ok) {
-          if (resolvedAssignee.ambiguous) {
+          if (resolvedAssignee.refusal) {
+            // Other readers of the conversation may not know its owner.
+            warnings.push(heldAudience ? PERSONAL_AGENT_REFUSAL : resolvedAssignee.refusal);
+          } else if (resolvedAssignee.ambiguous) {
             warnings.push(`I need the exact assignee. "${params.assignee_name}" matches: ${resolvedAssignee.matches.map((m) => m.name).join(', ')}.`);
           } else {
             warnings.push(`I could not find a workspace member named "${params.assignee_name}".`);
@@ -1868,7 +1874,10 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     }
 
     // Strip the @agent/@deft mention from the content for a cleaner prompt
-    const cleanContent = content.replace(/<@[^|]*\|Defty?>/gi, '').replace(/(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b/giu, '$1').trim();
+    const cleanContent = content
+      .replace(/<@[^|]*\|Defty?>/gi, '')
+      .replace(/(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b/giu, '$1')
+      .trim();
     const roomContext = space.type === 'public' || space.type === 'private' || space.type === 'group_dm'
       ? await buildRoomContextPackWithSources({ orgId, spaceId, threadParentId: parentId ?? null, triggerMessageId: messageId, requesterId: userId, audience })
       : null;
@@ -2127,9 +2136,10 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     } catch (err) {
       runFailed = true;
       if (!wantsDiscussionTask || discussionSourceMessages.length === 0) {
+        const errorReply = deftyReplyForProviderError(err);
         result = {
-          text: deftyReplyForProviderError(err),
-          pendingActions: [], executedActions: [], assistantBlocks: [], model: /Settings → AI/.test(deftyReplyForProviderError(err)) ? 'agent-unconfigured' : 'agent-error',
+          text: errorReply,
+          pendingActions: [], executedActions: [], assistantBlocks: [], model: /Settings → AI/.test(errorReply) ? 'agent-unconfigured' : 'agent-error',
           tokensIn: 0, tokensOut: 0, citations: [],
           metrics: { total_ms: 0, retrieval_ms: 0, reasoning_ms: 0, iterations: 0 },
         };
@@ -2723,6 +2733,7 @@ async function broadcastAgentReply(params: {
       .where(and(
         eq(messages.parent_id, threadParentId),
         eq(messages.is_deleted, false),
+        isConversationMessageSql(messages.metadata),
       ));
 
     io.to(`space:${spaceId}`).emit('thread:updated', {

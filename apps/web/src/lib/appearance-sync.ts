@@ -4,11 +4,11 @@
 // handles wins. A save that failed goes again only while the account has not changed since.
 
 import { useSyncExternalStore } from 'react';
-import { isHighlight, isThemeMode, type Appearance } from '@deft/shared';
+import { isHighlight, isThemeMode, type Appearance, type Highlight } from '@deft/shared';
 import { api, isSameWebSession } from './api';
 import { lookRefused, onSessionEnd, readLook, sessionHeldBy, writeLook } from './session-local-data';
 import { storedHighlight, storedMode } from './theme-first-paint';
-import { followStoredHighlight, setHighlight, setMode } from './theme-store';
+import { followStoredHighlight, setHighlight, setMode, showHighlight } from './theme-store';
 
 export type SaveStatus = 'idle' | 'saving' | 'saved' | 'unsaved' | 'paused';
 
@@ -20,6 +20,9 @@ export type SignedInLook = { userId: string; account: Appearance };
 let seen: SignedInLook | null = null;
 /** Counts this page's choices, to notice one made while a request was out. */
 let choices = 0;
+/** A colour on screen that its person is still choosing, until it is kept or dropped. */
+let tried: { accent: Highlight; pause: ReturnType<typeof setTimeout> } | null = null;
+const PAUSE_MS = 700;
 const listeners = new Set<() => void>();
 
 function setStatus(next: SaveStatus) {
@@ -118,7 +121,7 @@ export function adoptAppearanceFor(userId: string, account: Appearance | null | 
   // With no entry at all, a colour in the browser has no owner: it counts as this person's.
   if (entry?.userId !== userId) take(userId, look, !entry);
   else if (entry.unsaved) void send();
-  else if (!session.busy && look.rev >= entry.rev) take(userId, look, true);
+  else if (!session.busy && !tried && look.rev >= entry.rev) take(userId, look, true);
 }
 
 /** Shows a choice now, and saves it to the account of whoever is signed in. */
@@ -127,7 +130,10 @@ export function saveAppearance(change: { mode?: Appearance['mode']; accent?: App
   // The page still shows someone who is no longer the one signed in: nothing changes.
   if (s && !isCurrent(s)) return;
   if (change.mode) setMode(change.mode);
-  if (change.accent) setHighlight(change.accent);
+  if (change.accent) {
+    dropTried();
+    setHighlight(change.accent);
+  }
   if (!s) return;
   const entry = readLook();
   const mine = entry?.userId === s.userId ? entry : null;
@@ -144,6 +150,24 @@ export function saveAppearance(change: { mode?: Appearance['mode']; accent?: App
     unsaved: 'new',
   });
   void send();
+}
+
+function dropTried() {
+  if (tried) clearTimeout(tried.pause);
+  tried = null;
+}
+
+/** Shows a colour while the person is still choosing it. It is saved once: by `keepTried`, or when they pause. */
+export function tryHighlight(accent: Highlight): void {
+  if (session && !isCurrent(session)) return;
+  dropTried();
+  tried = { accent, pause: setTimeout(keepTried, PAUSE_MS) };
+  showHighlight(accent);
+}
+
+/** The person has let go, pressed Enter or left the field. */
+export function keepTried(): void {
+  if (tried) saveAppearance({ accent: tried.accent });
 }
 
 export function retryAppearance(): void {
@@ -167,6 +191,7 @@ export function useSaveAppearance() {
 }
 
 function forget() {
+  dropTried();
   session = null;
   seen = null;
   setStatus('idle');

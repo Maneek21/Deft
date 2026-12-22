@@ -11,10 +11,12 @@ import { after, before, test } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
+import { spawnNextRecurringTaskIfNeeded } from '../src/lib/task-recurrence-service.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 
 const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
 const org = randomUUID(), owner = randomUUID(), project = randomUUID(), label = randomUUID();
+const agent = randomUUID(), employee = randomUUID();
 
 before(async () => {
   await c.connect();
@@ -23,14 +25,22 @@ before(async () => {
   await c.query(`INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'owner',true)`, [randomUUID(), org, owner]);
   await c.query(`INSERT INTO projects(id,org_id,name,prefix) VALUES($1,$2,$1,'RPT')`, [project, org]);
   await c.query(`INSERT INTO labels(id,org_id,name,color) VALUES($1,$2,'monthly','#888888')`, [label, org]);
+  await c.query(`INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$1||'@recurring.test','Claude','agent',true)`, [agent]);
+  await c.query(`INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'member',true)`, [randomUUID(), org, agent]);
+  await c.query(`INSERT INTO agent_employees(id,org_id,user_id,name,slug,role,system_prompt,is_byoa,is_active,created_by,project_ids)
+    VALUES($1,$2,$3,'Claude',$1,'custom','test',true,true,$4,$5)`, [employee, org, agent, owner, [project]]);
+  await c.query('UPDATE users SET agent_employee_id=$1 WHERE id=$2', [employee, agent]);
 });
 after(async () => {
+  await c.query('DELETE FROM job_queue WHERE data->>\'orgId\'=$1', [org]).catch(() => undefined);
+  await c.query('UPDATE users SET agent_employee_id=NULL WHERE id=$1', [agent]).catch(() => undefined);
   for (const sql of [
+    'DELETE FROM agent_actions WHERE org_id=$1', 'DELETE FROM agent_channel_events WHERE org_id=$1',
     'DELETE FROM task_labels WHERE task_id IN (SELECT id FROM tasks WHERE org_id=$1)',
     'DELETE FROM task_activity WHERE org_id=$1', 'DELETE FROM tasks WHERE org_id=$1', 'DELETE FROM labels WHERE org_id=$1',
-    'DELETE FROM projects WHERE org_id=$1', 'DELETE FROM org_members WHERE org_id=$1', 'DELETE FROM orgs WHERE id=$1',
+    'DELETE FROM agent_employees WHERE org_id=$1', 'DELETE FROM projects WHERE org_id=$1', 'DELETE FROM org_members WHERE org_id=$1', 'DELETE FROM orgs WHERE id=$1',
   ]) await c.query(sql, [org]).catch(() => undefined);
-  await c.query('DELETE FROM users WHERE id=$1', [owner]).catch(() => undefined);
+  await c.query('DELETE FROM users WHERE id=ANY($1)', [[owner, agent]]).catch(() => undefined);
   await c.end();
   await closeDb();
 });
@@ -148,7 +158,7 @@ test('closing a task twice at the same moment makes one next copy', async () => 
     for (let tries = 0; tries < 200 && waiting < 3; tries += 1) {
       await new Promise((resolve) => setTimeout(resolve, 50));
       waiting = (await watcher.query(`SELECT count(*)::int AS n FROM pg_stat_activity
-        WHERE datname=current_database() AND wait_event_type='Lock' AND query ILIKE 'update "tasks"%'`)).rows[0].n;
+        WHERE datname=current_database() AND wait_event_type='Lock' AND (query ILIKE 'update "tasks"%' OR query ILIKE 'select %from "tasks"%for update%')`)).rows[0].n;
     }
     assert.equal(waiting, 3, 'all three requests wait to close the open task');
   } finally {
@@ -157,6 +167,58 @@ test('closing a task twice at the same moment makes one next copy', async () => 
   }
   await closing;
   assert.deepEqual((await copies(source)).map((row) => row.due), ['2027-01-12']);
+});
+
+/** The jobs that tell an agent about a task, as the worker reads them. */
+const handoffs = async (taskId: string) => (await c.query(
+  `SELECT data FROM job_queue WHERE name='agent-employee-task' AND data->>'taskId'=$1`, [taskId],
+)).rows.length;
+
+test('an agent does not start the next repeating task early when a person closes this one', async () => {
+  const source = await repeating('2027-01-05', 'weekly');
+  await c.query('UPDATE tasks SET assignee_id=$2 WHERE id=$1', [source, agent]);
+  await patch(source, { status: 'done' });
+  await patch(source, { status: 'in_progress' });
+  await patch(source, { status: 'done' });
+  const made = await copies(source);
+  assert.deepEqual(made.map((row) => row.due), ['2027-01-12']);
+  const { rows: [next] } = await c.query('SELECT assignee_id FROM tasks WHERE id=$1', [made[0]!.id]);
+  assert.equal(next.assignee_id, agent, 'it is still the agent\'s task');
+  assert.equal(await handoffs(made[0]!.id), 0);
+});
+
+test('the next copy keeps a personal agent only when its owner closed the task', async () => {
+  const other = randomUUID();
+  await c.query(`INSERT INTO users(id,email,name) VALUES($1,$1||'@recurring.test',$1)`, [other]);
+  await c.query(`INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'admin',true)`, [randomUUID(), org, other]);
+  const assigneeOfNext = async (closer: string) => {
+    const source = await repeating('2027-01-05', 'weekly');
+    const { rows: [task] } = await c.query(`UPDATE tasks SET assignee_id=$2, status='done' WHERE id=$1 RETURNING *`, [source, agent]);
+    const made = await spawnNextRecurringTaskIfNeeded({ task, nextStatus: 'done', actorUserId: closer });
+    return (await c.query('SELECT assignee_id FROM tasks WHERE id=$1', [made.nextTaskId])).rows[0].assignee_id;
+  };
+  try {
+    assert.equal(await assigneeOfNext(other), agent, 'a shared agent stays, whoever closed it');
+    await c.query(`UPDATE agent_employees SET runtime_kind='codex' WHERE id=$1`, [employee]);
+    assert.equal(await assigneeOfNext(owner), agent);
+    assert.equal(await assigneeOfNext(other), null, 'an admin gives it no new task');
+  } finally {
+    await c.query(`UPDATE agent_employees SET runtime_kind=DEFAULT WHERE id=$1`, [employee]);
+    await c.query('DELETE FROM task_labels WHERE task_id IN (SELECT id FROM tasks WHERE created_by=$1)', [other]);
+    await c.query('DELETE FROM tasks WHERE created_by=$1', [other]);
+    await c.query('DELETE FROM org_members WHERE user_id=$1', [other]);
+    await c.query('DELETE FROM users WHERE id=$1', [other]);
+  }
+});
+
+test('an agent that closes its own repeating task does not start the next one at once', async () => {
+  const source = await repeating('2027-01-05', 'daily');
+  const { rows: [task] } = await c.query(`UPDATE tasks SET assignee_id=$2, status='done' WHERE id=$1 RETURNING *`, [source, agent]);
+  // Everyone in the workspace may use this agent, itself included.
+  await c.query(`UPDATE agent_employees SET heartbeat_overrides='{"access_policy":{"preset":"workspace"}}' WHERE id=$1`, [employee]);
+  const made = await spawnNextRecurringTaskIfNeeded({ task, nextStatus: 'done', actorUserId: agent });
+  assert.equal(made.created, true);
+  assert.equal(await handoffs(made.nextTaskId!), 0);
 });
 
 test('when the next copy was deleted, closing the task again makes a new one', async () => {

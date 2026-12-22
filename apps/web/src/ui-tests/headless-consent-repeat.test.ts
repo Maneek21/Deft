@@ -44,7 +44,7 @@ async function mount(t: TestContext, page: string, overrides: Record<string, unk
     'react/jsx-runtime': jsxRuntime,
     'lucide-react': icons,
     './page.module.css': { default: {} },
-    'next/link': { default: 'a' },
+    'next/link': { __esModule: true, default: 'a' },
     '@/lib/oauth-access-preset': presets,
     '@/components/app-header-context': { useSetPageContext() {} },
     '@/components/settings-steps': { SettingsSteps: () => null },
@@ -81,7 +81,7 @@ test('the consent fixture rejects inherited keys', async t => {
   await assert.rejects(mount(t, "require('constructor')"), /Unexpected consent dependency: constructor/);
 });
 
-async function authorization(t: TestContext, scopes: string[], available = scopes, role = 'member') {
+async function authorization(t: TestContext, scopes: string[], available = scopes, role: string | null = 'member', mode = 'client-requested') {
   const params = new URLSearchParams('client_id=example');
   const user = { email: 'reader@example.test', role };
   const submissions: string[] = [];
@@ -93,7 +93,7 @@ async function authorization(t: TestContext, scopes: string[], available = scope
     '@/lib/oauth-redirect-target': redirect,
     '@/lib/api': { api: {
       get: async () => Response.json({
-        client: { client_name: 'Example' }, scopes, available_scopes: available,
+        client: { client_name: 'Example' }, scopes, available_scopes: available, scope_selection_mode: mode,
       }),
       post: async (_: string, body: { scope: string }) => {
         submissions.push(body.scope);
@@ -146,6 +146,33 @@ test('guest authorization keeps batch controls and submits exactly the requested
   assert.deepEqual(submissions, [guestScopes.join(' ')]);
 });
 
+for (const scope of ['approve:actions', 'write:workspace']) {
+  test('guest authorization excludes approvals for ' + scope, async t => {
+    const { document, click, submissions } = await authorization(t, [scope], ['approve:actions', 'write:workspace'], 'guest');
+    const text = document.body.textContent!;
+    assert.match(text, /approve:actions\s*Unavailable to guests/);
+    assert.doesNotMatch(text, /Approve or reject|Included with workspace write|Manage inbox, approvals/i);
+    if (scope === 'approve:actions') {
+      assert.match(text, /no access for your current role/i);
+      assert.ok(Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Allow access')!.disabled);
+    } else assert.match(document.querySelector('ul')!.textContent!, /Drive documents/);
+    await click('Requested access');
+    await click('Allow access');
+    assert.deepEqual(submissions, ['write:workspace']);
+  });
+}
+
+for (const role of ['guest', null]) {
+  test('Full workspace omits approval access when role is ' + (role ?? 'unknown'), async t => {
+    const scopes = ['read:workspace', 'write:workspace', 'approve:actions'];
+    const { document, click, submissions } = await authorization(t, ['read:workspace'], scopes, role, 'deft-choice');
+    await click('Full workspace');
+    assert.doesNotMatch(document.body.textContent!, /Included with workspace write/);
+    await click('Allow access');
+    assert.deepEqual(submissions, ['read:workspace write:workspace']);
+  });
+}
+
 test('guest authorization does not claim write access from inactive App scopes', async t => {
   const scopes = guestScopes.slice(0, -1);
   const { document } = await authorization(t, scopes, scopes, 'guest');
@@ -180,6 +207,12 @@ for (const state of ['delayed', 'failed', 'missing', 'malformed']) {
     await act(async () => custom.click());
     await click('Review access');
     const menu = document.querySelector<HTMLSelectElement>('fieldset select')!;
+    const box = (scope: string) => Array.from(document.querySelectorAll('fieldset label'))
+      .find(row => row.querySelector('code')?.textContent === scope)!.querySelector('input')!;
+    await act(async () => box('write:workspace').click());
+    const approval = box('approve:actions');
+    assert.ok(!approval.checked && approval.disabled);
+    assert.doesNotMatch(approval.closest('label')!.textContent!, /Included with workspace write/);
     const select = async (id: string) => {
       menu.value = id;
       await act(async () => { menu.dispatchEvent(new win.Event('change', { bubbles: true })); });
@@ -261,6 +294,61 @@ test('an existing connection with inactive invocation explains how to reconnect'
   const access = Array.from(document.querySelectorAll('h3')).find(node => node.textContent === 'Access')!.parentElement!;
   assert.match(access.textContent!, /reconnect|new connection/i);
   assert.doesNotMatch(access.textContent!, /choose.*here/i);
+});
+
+async function customTokenForm(t: TestContext, guest = false) {
+  const { document, click, sent } = await mount(t, settings, {}, guest);
+  await click('Add connection');
+  const custom = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.startsWith('Custom MCP client'))!;
+  await act(async () => custom.click());
+  await click('Review access');
+  const box = (scope: string) => Array.from(document.querySelectorAll('fieldset label'))
+    .find(row => row.querySelector('code')?.textContent === scope)!.querySelector('input')!;
+  return { box, click, sent };
+}
+
+test('guest custom tokens cannot select or submit approvals', async t => {
+  const { box, click, sent } = await customTokenForm(t, true);
+  const approval = box('approve:actions');
+  assert.ok(approval.disabled && !approval.checked);
+  await act(async () => approval.click());
+  await act(async () => box('write:workspace').click());
+  assert.ok(approval.disabled && !approval.checked);
+  await click('Continue to connect');
+  await click('Generate token');
+  assert.deepEqual(sent[0]!.scopes, [...serverScopes('REMOTE_MCP_DEFAULT_READ_SCOPES'), 'write:workspace']);
+});
+
+test('an approval choice does not select or submit workspace write', async t => {
+  const { box, click, sent } = await customTokenForm(t);
+  await act(async () => box('approve:actions').click());
+  assert.equal(box('write:workspace').checked, false);
+  assert.match(box('approve:actions').closest('label')!.textContent!, /permission to make that change/i);
+  await click('Continue to connect');
+  await click('Generate token');
+  assert.deepEqual(sent[0]!.scopes, [...serverScopes('REMOTE_MCP_DEFAULT_READ_SCOPES'), 'approve:actions']);
+});
+
+test('a custom token shows included approvals without changing its requested permissions', async t => {
+  const { box, click, sent } = await customTokenForm(t);
+  const write = box('write:workspace');
+  const approve = box('approve:actions');
+  assert.ok(!approve.checked && !approve.disabled);
+  await act(async () => write.click());
+  assert.ok(approve.checked && approve.disabled, 'workspace write includes approval decisions');
+  assert.match(approve.closest('label')!.textContent!, /included with workspace write/i);
+  await act(async () => write.click());
+  assert.ok(!approve.checked && !approve.disabled);
+  await act(async () => approve.click());
+  await act(async () => write.click());
+  assert.ok(approve.checked && approve.disabled);
+  await act(async () => write.click());
+  assert.ok(approve.checked && !approve.disabled, 'an independent choice survives');
+  await act(async () => approve.click());
+  await act(async () => write.click());
+  await click('Continue to connect');
+  await click('Generate token');
+  assert.deepEqual(sent[0]!.scopes, [...serverScopes('REMOTE_MCP_DEFAULT_READ_SCOPES'), 'write:workspace']);
 });
 
 test('guest Settings shows batch controls through token creation', async t => {

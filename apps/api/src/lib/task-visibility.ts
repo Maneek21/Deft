@@ -12,6 +12,11 @@
 //   org_members for the task's workspace, as people-visibility.ts does, never
 //   from a session or token claim.
 //
+// Whoever sees a task sees the names on it: its assignees, its creator, who
+// commented and who changed it. That is intended, also for a guest who sees
+// those people nowhere else (people-visibility-sql.ts) and for an agent held
+// to a guest: the name only, never an email address or a profile.
+//
 // Every condition here is total (true or false, never NULL), so `NOT` of one
 // means "hidden". This module reads no database itself, so the workspace
 // exporter can use it.
@@ -126,6 +131,17 @@ export function taskHiddenFromGuestSql(userId: string | SQLWrapper, taskId: SQLW
 }
 
 /**
+ * The restricted rule alone, for a person the statement already knows is not a
+ * guest (for a guest it is not enough: use `visibleTaskSql`). Never NULL.
+ */
+export function restrictedTaskRuleSql(userId: string | SQLWrapper, task: TaskVisibilityColumns = TABLE_COLUMNS): SQL {
+  return sql`(coalesce(${task.metadata}->>'visibility', 'org') != 'restricted'
+      OR ${taskNamesUserSql(userId, task, true)}
+      OR COALESCE((SELECT true FROM ${projects} led_project
+        WHERE led_project.id = ${task.projectId} AND led_project.lead_id = ${userId}), false))`;
+}
+
+/**
  * Both rules, for a query that does not join `projects` (the project lead is
  * read by a subquery): on `tasks` itself by default, or on `tasks` under an
  * alias (`taskAliasColumns`). Every surface that returns task rows, titles
@@ -133,10 +149,7 @@ export function taskHiddenFromGuestSql(userId: string | SQLWrapper, taskId: SQLW
  * alone (that is the guest rule only).
  */
 export function visibleTaskSql(userId: string | SQLWrapper, task: TaskVisibilityColumns = TABLE_COLUMNS): SQL {
-  return sql`COALESCE(((coalesce(${task.metadata}->>'visibility', 'org') != 'restricted'
-      OR ${taskNamesUserSql(userId, task, true)}
-      OR COALESCE((SELECT true FROM ${projects} led_project
-        WHERE led_project.id = ${task.projectId} AND led_project.lead_id = ${userId}), false))
+  return sql`COALESCE((${restrictedTaskRuleSql(userId, task)}
     AND ${guestTaskScopeSql(userId, task)}), false)`;
 }
 

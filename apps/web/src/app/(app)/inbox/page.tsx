@@ -154,7 +154,7 @@ export default function InboxPage() {
   const closedRequests = useClosedAccessRequests(sessionCacheScope);
 
   // Its receipt, or the reason it failed, stays on screen after the refresh drops it.
-  const handleApprove = useCallback((action: AgentAction) => decide(tab, action, 'approve', refresh), [decide, refresh, tab]);
+  const handleApprove = useCallback((action: AgentAction, mark?: string) => decide(tab, action, 'approve', refresh, mark), [decide, refresh, tab]);
   const handleReject = useCallback((action: AgentAction) => decide(tab, action, 'reject', refresh), [decide, refresh, tab]);
 
   const historicIntents = useMemo(
@@ -233,7 +233,7 @@ export default function InboxPage() {
       >
         <AgentActionCard
           action={action}
-          onApprove={() => handleApprove(action)}
+          onApprove={(mark) => handleApprove(action, mark)}
           onReject={() => handleReject(action)}
           keepIn={tab}
         />

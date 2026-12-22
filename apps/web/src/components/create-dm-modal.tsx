@@ -2,6 +2,7 @@
 
 import { useCallback, useState, useEffect, useRef } from 'react';
 import { api } from '@/lib/api';
+import { askForAccess } from '@/lib/agent-access';
 import { X, Search, Check } from 'lucide-react';
 import { useChatContext } from '@/lib/chat-context';
 import { useAuth } from '@/lib/auth-context';
@@ -15,6 +16,8 @@ type Member = {
   name: string;
   avatar_url: string | null;
   kind?: 'human' | 'agent' | 'system';
+  agent_can_invoke?: boolean;
+  agent_ask_for_access?: string | null;
 };
 
 type Props = {
@@ -31,6 +34,8 @@ function normalizeMember(member: ApiMember): Member {
     name: member.name,
     avatar_url: member.avatar_url ?? member.avatar ?? null,
     kind: member.kind,
+    agent_can_invoke: member.agent_can_invoke,
+    agent_ask_for_access: member.agent_ask_for_access,
   };
 }
 
@@ -49,18 +54,20 @@ function MemberRow({
   onToggle: (m: Member) => void;
   disabled: boolean;
 }) {
+  const hint = askForAccess(member);
   return (
     <button
       type="button"
       aria-pressed={selected}
       data-selected={selected}
       onClick={() => onToggle(member)}
-      disabled={disabled}
-      className="deft-list-row flex w-full items-center gap-3 text-left"
+      disabled={disabled || Boolean(hint)}
+      className="deft-list-row flex w-full items-center gap-3 text-left disabled:cursor-not-allowed disabled:opacity-60"
     >
       <PersonAvatar name={member.name} avatarUrl={member.avatar_url} kind={member.kind} isDefty={isDefty} size={32} fontSize={12} />
       <span className="min-w-0 flex-1 truncate" title={member.name}>
         {member.name}
+        {hint && <span className="block whitespace-normal text-xs">{hint}</span>}
       </span>
       {isAgent && <AIBadge />}
       {selected && <Check size={16} strokeWidth={2} aria-hidden="true" className="flex-shrink-0" style={{ color: 'var(--primary)' }} />}
@@ -87,7 +94,9 @@ export function CreateDmModal({ onClose, initialSelected = [] }: Props) {
     setLoadFailed(!data);
     if (data) {
       const list: ApiMember[] = data.members || data;
-      setMembers(list.map(normalizeMember).filter((m) => m.id !== user?.id));
+      const available = list.map(normalizeMember).filter((m) => m.id !== user?.id);
+      setMembers(available);
+      setSelected((current) => current.filter((picked) => available.some((m) => m.id === picked.id && !askForAccess(m))));
     }
     setLoading(false);
   }, [user?.id]);
@@ -95,6 +104,7 @@ export function CreateDmModal({ onClose, initialSelected = [] }: Props) {
 
   const isSelected = (id: string) => selected.some((s) => s.id === id);
   const toggle = (m: Member) => {
+    if (askForAccess(m)) return;
     setSelected((prev) => (prev.some((s) => s.id === m.id) ? prev.filter((s) => s.id !== m.id) : [...prev, m]));
   };
 
@@ -103,7 +113,7 @@ export function CreateDmModal({ onClose, initialSelected = [] }: Props) {
   const agents = filtered.filter((m) => m.kind === 'agent');
 
   const submit = async () => {
-    if (selected.length === 0) return;
+    if (loading || loadFailed || submitting || selected.length === 0) return;
     setSubmitting(true);
     setError(null);
 
@@ -152,7 +162,7 @@ export function CreateDmModal({ onClose, initialSelected = [] }: Props) {
         <button
           type="button"
           onClick={submit}
-          disabled={selected.length === 0 || submitting}
+          disabled={loading || loadFailed || selected.length === 0 || submitting}
           aria-busy={submitting}
           className="deft-btn deft-btn-primary w-full"
         >

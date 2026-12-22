@@ -45,10 +45,56 @@ test('R4: reactions reconcile by emoji and user', () => {
   assert.deepEqual(base[0]!.reactions, [{ emoji: '🎉', count: 1, users: ['alice'] }], 'input is not mutated');
 });
 
-test('R4: an edit older than the shown row is ignored; a count older than the shown one too', () => {
+test('R4: an older edit or an older latest reply without a removal is ignored', () => {
   const base = [row('a', 1, { content: 'newer', edited_at: '2026-11-10T12:00:00.000Z', reply_count: 5, latest_reply_at: '2026-11-10T12:00:00.000Z' })];
   assert.equal(applyMessageEvent(base, { type: 'edited', id: 'a', content: 'older', edited_at: '2026-11-10T11:00:00.000Z' }), base);
-  assert.equal(applyMessageEvent(base, { type: 'thread_updated', parent_id: 'a', reply_count: 4, latest_reply_at: '2026-11-10T11:00:00.000Z' }), base);
+  assert.equal(applyMessageEvent(base, { type: 'thread_updated', parent_id: 'a', reply_count: 5, latest_reply_at: '2026-11-10T11:00:00.000Z' }), base);
+});
+
+test('a removal can move the latest reply back or clear the thread', () => {
+  const base = [row('a', 1, { reply_count: 2, latest_reply_at: '2026-11-10T12:00:00.000Z' })];
+  const removal: MessageEvent = { type: 'thread_updated', parent_id: 'a', reply_count: 1, latest_reply_at: '2026-11-10T11:00:00.000Z' };
+  const next = applyMessageEvent(base, removal);
+  assert.equal(next[0]?.reply_count, 1);
+  assert.equal(next[0]?.latest_reply_at, removal.latest_reply_at);
+  assert.deepEqual(replayMessageEvents(next, [removal]), next);
+  const empty = applyMessageEvent(next, { ...removal, reply_count: 0, latest_reply_at: null });
+  assert.equal(empty[0]?.reply_count, 0);
+  assert.equal(empty[0]?.latest_reply_at, null);
+});
+
+test('a buffered delivery update cannot overwrite a newer line, even without an edit time', () => {
+  const id = 'agent-line:question';
+  const base = [row(id, 1, { content: 'Offline', edited_at: null, metadata: { delivery_revision: 3 } })];
+  const stale: MessageEvent = { type: 'edited', id, content: 'Working', edited_at: null, metadata: { delivery_revision: 2 } };
+  assert.equal(replayMessageEvents(base, [stale, { ...stale, metadata: undefined }]), base);
+  const next = applyMessageEvent(base, { ...stale, metadata: { delivery_revision: 4 } });
+  assert.equal(next[0]?.content, 'Working');
+  assert.equal(next[0]?.edited_at, null);
+});
+
+test('only a matching reply removal moves the latest time backwards or clears the thread', () => {
+  const first = '2026-11-10T10:01:00.000Z', second = '2026-11-10T10:05:00.000Z';
+  const base = [row('a', 1, { reply_count: 2, latest_reply_at: second })];
+  const older: MessageEvent = { type: 'thread_updated', parent_id: 'a', reply_count: 1, latest_reply_at: first };
+  const empty = { ...older, reply_count: 0, latest_reply_at: null };
+  assert.equal(replayMessageEvents(base, [older, empty, { ...empty, removed_reply_at: first }]), base);
+  const removal = { ...older, removed_reply_at: second };
+  const next = replayMessageEvents(base, [removal, removal]);
+  assert.equal(next[0]?.reply_count, 1);
+  assert.equal(next[0]?.latest_reply_at, first);
+  const cleared = applyMessageEvent(next, { ...empty, removed_reply_at: first });
+  assert.equal(cleared[0]?.reply_count, 0);
+  assert.equal(cleared[0]?.latest_reply_at, null);
+});
+
+test('replaying a removal cannot add back replies deleted before a newer history read', () => {
+  const latest = '2026-11-10T10:05:00.000Z';
+  const fetched = [row('a', 1, { reply_count: 1, latest_reply_at: latest })];
+  const removal: MessageEvent = { type: 'thread_updated', parent_id: 'a', reply_count: 2,
+    latest_reply_at: latest, removed_reply_at: '2026-11-10T10:02:00.000Z' };
+  assert.equal(replayMessageEvents(fetched, [removal]), fetched);
+  assert.equal(applyMessageEvent([row('a', 1, { reply_count: 3, latest_reply_at: latest })], removal)[0]?.reply_count, 2);
 });
 
 test('R4 finding 2: Alice reacted during the outage (fetched), Bob reacts live during the read: both stay', () => {

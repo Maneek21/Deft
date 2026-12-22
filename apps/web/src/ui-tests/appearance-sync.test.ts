@@ -15,8 +15,9 @@ import { ThemeProvider, useTheme } from '@/components/theme-provider';
 import { api } from '@/lib/api';
 import { AuthContext, AuthProvider, useAuth } from '@/lib/auth-context';
 import {
-  adoptAppearanceFor, appearanceStatus, resetAppearanceSyncForTest, retryAppearance, saveAppearance,
+  adoptAppearanceFor, appearanceStatus, keepTried, resetAppearanceSyncForTest, retryAppearance, saveAppearance, tryHighlight,
 } from '@/lib/appearance-sync';
+import { keptForm } from '@/lib/custom-highlight';
 import { clearSessionLocalData } from '@/lib/session-local-data';
 
 function setup(t: TestContext) {
@@ -372,6 +373,120 @@ test('every way a session ends goes through clearSessionLocalData', () => {
     .map((file) => file.replaceAll('\\', '/'))
     .sort();
   assert.deepEqual(callers, ['lib/chat-drafts.ts', 'lib/session-local-data.ts']);
+});
+
+/** The colours a pointer passes on its way across the picker. */
+const PASSED = Array.from({ length: 60 }, (_, i) => `#DC4D${(16 + i).toString(16).toUpperCase()}` as const);
+
+test('a colour being tried shows at once and is neither stored nor sent; letting go saves the last one, once', async (t) => {
+  const f = setup(t);
+  await f.signIn('a');
+  await f.save({ accent: 'moss' });
+  for (const colour of PASSED) {
+    tryHighlight(colour);
+    assert.equal(f.accent(), colour);
+  }
+  await settled();
+  assert.equal(f.page.stored('deft-accent'), 'moss');
+  assert.equal(f.back.requests.length, 1);
+  keepTried();
+  keepTried();
+  await settled();
+  assert.deepEqual(f.bodies().slice(1), [{ accent: '#DC4D4B' }]);
+  assert.equal(f.back.look('a').accent, '#DC4D4B');
+  assert.equal(f.page.stored('deft-accent'), keptForm('#DC4D4B'));
+  assert.equal(f.accent(), '#DC4D4B');
+  assert.equal(appearanceStatus(), 'saved');
+});
+
+test('a pause saves the colour being tried, once', async (t) => {
+  const f = setup(t);
+  await f.signIn('a');
+  for (const colour of PASSED) tryHighlight(colour);
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  assert.deepEqual(f.bodies(), [{ accent: '#DC4D4B' }]);
+  keepTried();
+  await settled();
+  assert.equal(f.back.requests.length, 1, 'nothing is left to keep');
+});
+
+test('a tried colour that could not be saved behaves as any choice: it stays, and "Try now" sends it', async (t) => {
+  const f = setup(t);
+  await f.signIn('a');
+  f.back.state.next = ['offline'];
+  tryHighlight('#DC4D21');
+  keepTried();
+  await settled();
+  assert.equal(appearanceStatus(), 'unsaved');
+  assert.equal(f.accent(), '#DC4D21');
+  assert.deepEqual([f.entry().accent, f.entry().unsaved], ['#DC4D21', 'retry']);
+  retryAppearance();
+  await settled();
+  assert.deepEqual(f.bodies(), [{ accent: '#DC4D21' }, { accent: '#DC4D21', if_rev: 0 }]);
+  assert.equal(appearanceStatus(), 'saved');
+});
+
+test('a named colour chosen after trying one of one\'s own is the one that stays', async (t) => {
+  const f = setup(t);
+  await f.signIn('a');
+  tryHighlight('#DC4D21');
+  await f.save({ accent: 'teal' });
+  keepTried();
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  assert.deepEqual(f.bodies(), [{ accent: 'teal' }]);
+  assert.equal(f.accent(), 'teal');
+});
+
+test('/me that comes while a colour is being tried does not take it off the screen', async (t) => {
+  const f = setup(t);
+  await f.signIn('a');
+  await f.save({ accent: 'moss' });
+  tryHighlight('#DC4D21');
+  await f.me('a');
+  assert.equal(f.accent(), '#DC4D21');
+  keepTried();
+  await settled();
+  assert.equal(f.back.look('a').accent, '#DC4D21');
+});
+
+test('signing out drops the colour being tried: it is not kept, sent, or shown to the next person', async (t) => {
+  const f = setup(t);
+  await f.signIn('a');
+  await f.save({ accent: '#0A9F4C' });
+  tryHighlight('#DC4D21');
+  api.clearTokens();
+  keepTried();
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  assert.equal(f.accent(), 'violet');
+  assert.equal(f.page.stored('deft-accent'), null);
+  assert.equal(f.page.html.getAttribute('style') || '', '', 'none of its values are left on the page');
+  await f.signIn('b');
+  assert.equal(f.accent(), 'violet');
+  assert.deepEqual(f.back.requests.map((r) => r.user), ['a']);
+});
+
+test('a page whose person is no longer the one signed in tries nothing', async (t) => {
+  const f = setup(t);
+  await f.signIn('a');
+  await f.save({ accent: 'moss' });
+  f.page.window.localStorage.setItem('deft-access-token', token('b'));
+  tryHighlight('#DC4D21');
+  keepTried();
+  await settled();
+  assert.equal(f.accent(), 'moss');
+  assert.equal(f.page.stored('deft-accent'), 'moss');
+  assert.equal(f.back.requests.length, 1);
+});
+
+test('the account\'s own colour is taken as any other; one an older or newer release wrote is not', async (t) => {
+  const f = setup(t);
+  f.back.rows.set('a', { mode: 'dark', accent: '#DC4D21', rev: 3 });
+  await f.signIn('a');
+  assert.equal(f.accent(), '#DC4D21');
+  assert.equal(f.page.stored('deft-accent'), keptForm('#DC4D21'));
+  f.back.elsewhere('a', { accent: '#dc4d21 or newer' as never });
+  await f.me('a');
+  assert.equal(f.accent(), '#DC4D21', 'an unknown answer leaves the browser\'s own choice');
 });
 
 // These leave storage refusing, so they run last.

@@ -5,6 +5,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import { NativeMentionKindSchema, ResourceOpaqueIdSchema } from '@deft/shared';
+import { markdownTypeArguments } from '@deft/shared/rich-text';
 import { isSafeChatHref } from '@/lib/chat-links';
 import { NativeReferenceChip } from './native-reference-chip';
 // Built from the shared kind list, so a kind added there (as `document` was) is read here too.
@@ -42,11 +43,16 @@ function nativeReferences() {
 }
 // Only exact line-break HTML is interpreted; all other HTML remains inert.
 function messageFormatting(options: { chat: boolean; linkifyTasks: boolean; broadcasts: boolean }) {
-  return (tree: MdNode) => {
+  return (tree: MdNode, file: { value?: unknown }) => {
+    const source = typeof file.value === 'string' ? file.value : '';
+    let typeArguments: Set<number> | undefined;
     const walk = (node: MdNode) => {
       if (['code', 'inlineCode', 'link'].includes(node.type) || !node.children) return;
       node.children = node.children.flatMap(child => {
         if (child.type === 'html' && /^<br(?: ?\/)?>$/i.test(child.value ?? '')) return [{ type: 'break' }];
+        if (child.type === 'html' && child.value && (typeArguments ??= markdownTypeArguments(source)).has(child.position?.start.offset ?? -1)) {
+          return [{ type: 'text', value: child.value }];
+        }
         if (options.chat && child.type === 'text' && child.value) {
           const parts: MdNode[] = []; let offset = 0;
           for (const match of child.value.matchAll(/<@[^|>]+\|([^>]+)>|@(here|all|channel)\b|\b([A-Z]{2,6}-\d+)\b/g)) {
