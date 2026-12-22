@@ -50,10 +50,18 @@ async function retry(call: () => Promise<ToolResult>) {
   return first;
 }
 
+// An identical call is a retry for two minutes. Age only this caller's
+// unkeyed receipts to exercise a new request without waiting in real time.
+async function expireRetries() {
+  await ws.run(sql`UPDATE oauth_audit_events SET created_at = clock_timestamp() - interval '125 seconds'
+    WHERE org_id = ${ws.orgId} AND user_id = ${owner} AND client_id = ${ctx.client_id}
+      AND event = 'mcp_idempotency_result' AND metadata->>'fallback_signature' IS NOT NULL`);
+}
+
 for (const [action, handler] of [
   ['acknowledge', humanAttentionAcknowledge], ['snooze', humanAttentionSnooze], ['resolve', humanAttentionResolve],
 ] as const) {
-  test('retry attention ' + action + ' and handle a newer item under the same id', options, async () => {
+  test('retry attention ' + action + ' and handle a newer item after the retry window', options, async () => {
     const id = randomUUID();
     await db.insert(attentionItems).values({
       id, org_id: ws.orgId, user_id: owner, kind: 'task_assigned', lane: 'needs_you', title: 'First',
@@ -64,6 +72,7 @@ for (const [action, handler] of [
     const first = await retry(call);
     await ws.run(sql`UPDATE attention_items SET state = 'open_seen', title = 'Next', last_event_at = now(),
       snoozed_until = null, acknowledged_at = null, resolved_at = null WHERE id = ${id}`);
+    await expireRetries();
     const next = answer(await call());
     assert.equal(next.item.title, 'Next');
     assert.equal(next.item.state, first.item.state);
@@ -75,6 +84,7 @@ test('an archived note replays the same receipt without keeping its text', optio
   const rename = (title: string) => humanNoteUpdate({ note_id, title }, ctx);
   await retry(() => rename('First'));
   answer(await rename('Next'));
+  await expireRetries();
   assert.equal(answer(await rename('First')).note.title, 'First');
   const receipt = await retry(() => humanNoteArchive({ note_id }, ctx));
   assert.equal(receipt.archived, true);
@@ -83,7 +93,22 @@ test('an archived note replays the same receipt without keeping its text', optio
   assert.doesNotMatch(JSON.stringify(rows.rows), /Private title|Private text|First/);
 });
 
-test('wiki upserts replay sequential and concurrent retries until the page changes', options, async () => {
+test('a note retry reveals no later edits after the caller loses access', options, async () => {
+  const collaborator = await ws.person('Collaborator');
+  const { driveId, documentId } = await ws.commentedDocument(owner, [owner, collaborator]);
+  const edit = () => humanNoteUpdate({ note_id: documentId, title: 'Shared edit' }, {
+    ...ctx, user_id: collaborator, role: 'member',
+  });
+  assert.equal(answer(await edit()).note.title, 'Shared edit');
+  await ws.run(sql`DELETE FROM drive_members WHERE org_id = ${ws.orgId} AND drive_id = ${driveId}
+    AND principal_id = ${collaborator}`);
+  const removed = await edit();
+  await ws.run(sql`UPDATE documents SET title = 'Private edit' WHERE org_id = ${ws.orgId} AND id = ${documentId}`);
+  assert.deepEqual(await edit(), removed);
+  assert.doesNotMatch(JSON.stringify(removed), /Private edit|Shared edit|shorter please/);
+});
+
+test('wiki upserts replay sequential and concurrent retries within the retry window', options, async () => {
   const source_message_id = await ws.say(await ws.room('private', [owner]), owner, 'Source');
   const save = (content: string) => humanWikiUpsert({ title: 'Runbook', content, scope: 'org', source_message_id }, ctx);
   const first = await retry(() => save('First'));
@@ -93,6 +118,7 @@ test('wiki upserts replay sequential and concurrent retries until the page chang
   const [a, b] = await Promise.all([save('Next'), save('Next')]);
   assert.deepEqual(answer(a), answer(b));
   assert.equal(answer(a).version, 2);
+  await expireRetries();
   assert.equal(answer(await save('First')).version, 3);
 });
 
@@ -103,20 +129,24 @@ test('a task transition retains its key, reason and original status on retry', o
   assert.ok(first.task_key);
   assert.equal(first.transition.reason, 'Starting');
   answer(await humanTaskUpdate({ task_id, patch: { status: 'in_review' } }, ctx));
+  await expireRetries();
   assert.equal(answer(await move()).transition.from, 'in_review');
 });
 
-test('a task retry writes activity once and respects intervening writes from another client', options, async () => {
+test('task retries write activity once and new edits can run after the retry window', options, async () => {
   const task_id = await ws.task(owner);
   const save = () => humanTaskUpdate({ task_id, patch: { title: 'First' } }, ctx);
   await retry(save);
   const acts = await ws.run(sql`SELECT action FROM task_activity WHERE task_id = ${task_id}`);
   assert.deepEqual(acts.rows, [{ action: 'title_changed' }]);
   await ws.run(sql`UPDATE tasks SET title = 'Next' WHERE id = ${task_id}`);
+  await expireRetries();
   assert.equal(answer(await save()).title, 'First');
+  assert.equal((await ws.run(sql`SELECT title FROM tasks WHERE id = ${task_id}`)).rows[0]?.title, 'First');
   const bulk = () => humanTaskBulkUpdate({ task_ids: [task_id], updates: { priority: 'p1' } }, ctx);
   assert.equal((await retry(bulk)).updated, 1);
   await ws.run(sql`UPDATE tasks SET priority = 'p2' WHERE id = ${task_id}`);
+  await expireRetries();
   assert.equal(answer(await bulk()).updated, 1);
 });
 
@@ -130,33 +160,36 @@ test('a keyed task edit replays after another write without reverting that write
   assert.equal((await ws.run(sql`SELECT title FROM tasks WHERE id = ${task_id}`)).rows[0]?.title, 'Next');
 });
 
-test('mark all read returns its original count until more notifications arrive', options, async () => {
+test('mark all read retries return the original count and a later request counts new notifications', options, async () => {
   const add = async () => {
     const id = randomUUID();
     await db.insert(notifications).values({ id, org_id: ws.orgId, user_id: owner, type: 'system', title: 'News', is_read: false });
     return id;
   };
   const all = () => humanInboxMarkAllRead({}, ctx);
-  answer(await all());
+  answer(await humanInboxMarkAllRead({ idempotency_key: randomUUID() }, ctx));
   await add();
   await add();
   assert.equal((await retry(all)).marked_read, 2);
   await add();
+  await expireRetries();
   assert.equal(answer(await all()).marked_read, 1);
   const notification_id = await add();
   await retry(() => humanInboxMarkRead({ notification_id }, ctx));
 });
 
-test('project changes and calendar edits distinguish a retry from a later identical edit', options, async () => {
+test('project changes and calendar edits distinguish a retry from an identical edit outside the retry window', options, async () => {
   const taskId = await ws.task(owner);
   const project_id = String((await ws.run(sql`SELECT project_id FROM tasks WHERE id = ${taskId}`)).rows[0]!.project_id);
   const rename = (name: string) => humanProjectUpdate({ project_id, name }, ctx);
   await retry(() => rename('First'));
   answer(await rename('Next'));
+  await expireRetries();
   assert.equal(answer(await rename('First')).project.name, 'First');
   const archive = (archived: boolean) => humanProjectArchive({ project_id, archived }, ctx);
   await retry(() => archive(true));
   answer(await archive(false));
+  await expireRetries();
   assert.equal(answer(await archive(true)).archived, true);
   const created = answer(await humanCalendarEventCreate({
     title: 'Meeting', start: '2030-01-01T10:00:00Z', end: '2030-01-01T11:00:00Z',
@@ -164,5 +197,6 @@ test('project changes and calendar edits distinguish a retry from a later identi
   const edit = (title: string) => humanCalendarEventUpdate({ event_id: created.event.id, title }, ctx);
   await retry(() => edit('First'));
   answer(await edit('Next'));
+  await expireRetries();
   assert.equal(answer(await edit('First')).event.title, 'First');
 });

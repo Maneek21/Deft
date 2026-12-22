@@ -27,7 +27,7 @@ function humanTaskToolSource(
 ) {
   const path = 'lib/mcp-tools/human/domains/tasks.ts';
   return [
-    sourceFor(path, 'function taskVersions'),
+    sourceFor(path, 'function validTaskStatus'),
     sourceFor(path, `export async function ${tool}`),
   ].join('\n');
 }
@@ -1252,6 +1252,7 @@ describe('repeat task assignment vs job retry', () => {
 
       const dispatchScope = {
         ...schema,
+        isTaskStatus: priorityTools.isTaskStatus,
         ...revTools,
         db: mockDb,
         eq: noop,
@@ -2072,7 +2073,6 @@ describe('repeat task assignment vs job retry', () => {
         ...orm,
         db: mockDb,
         requireScope: () => null,
-        validTaskStatus: (s: unknown) => priorityTools.isTaskStatus(s),
         withIdempotency: async (_k: string, _a: unknown, _c: unknown, fn: () => Promise<unknown>) => fn(),
         userCanSeeTask: async () => !liveRow.is_deleted,
         inDeletedProject: async () => false,

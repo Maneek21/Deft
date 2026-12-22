@@ -1,7 +1,7 @@
-import { and, eq, sql } from 'drizzle-orm';
-import { db, type DbTransaction } from '../../../db.js';
+import { and, eq } from 'drizzle-orm';
+import { db } from '../../../db.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
-import { docFavorites, documents } from '@deft/db/documents';
+import { docFavorites } from '@deft/db/documents';
 import { documentIdForNoteRef, noteContentJson, noteToolError, readNoteDocument, searchNoteDocuments } from '../../../legacy-notes.js';
 import { DocumentRefusal, softDeleteDocument, updateDocument } from '../../../documents.js';
 import {
@@ -183,24 +183,6 @@ export async function humanNoteCreate(args: Record<string, unknown>, ctx: HumanT
   }, { storedAs: noteAnswerReference, replay: noteAnswerReplay(ctx) });
 }
 
-// Archive and metadata writes keep the same text-free receipt as keyed
-// calls. A restore, edit or change to the caller's own pin invalidates it.
-function noteVersion(ctx: HumanToolContext, archived: boolean) {
-  return async (tx: DbTransaction, result: ToolResult) => {
-    const id = noteAnswerDocumentId(result);
-    if (!id) return null;
-    const [doc] = await tx.select({ version: sql<string>`xmin::text` }).from(documents).where(and(
-      eq(documents.org_id, ctx.org_id), eq(documents.id, id), eq(documents.is_deleted, archived),
-    )).limit(1);
-    if (!doc || archived) return doc?.version ?? null;
-    const [pin] = await tx.select({ id: docFavorites.id }).from(docFavorites).where(and(
-      eq(docFavorites.org_id, ctx.org_id), eq(docFavorites.user_id, ctx.user_id),
-      eq(docFavorites.target_type, 'document'), eq(docFavorites.target_id, id),
-    )).limit(1);
-    return doc.version + ':' + (pin?.id ?? '');
-  };
-}
-
 export async function humanNoteUpdate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:workspace');
   if (scopeError) return scopeError;
@@ -254,11 +236,7 @@ export async function humanNoteUpdate(args: Record<string, unknown>, ctx: HumanT
     const changedNow = landing === null || landing.landing === 'direct' || changes.some((field) => field !== 'content');
     return updated ? textResult({ updated: changedNow, ...(landing ?? {}), document_id: updated.id, note: { ...updated, document_id: updated.id }, url: updated.url })
       : errorResult('Note not found or not visible');
-  }, {
-    storedAs: noteAnswerReference, replay: noteAnswerReplay(ctx),
-    // Content edits already have their own document revision and retry rule.
-    fallbackVersion: typeof args.content === 'string' ? undefined : noteVersion(ctx, false),
-  });
+  }, { storedAs: noteAnswerReference, replay: noteAnswerReplay(ctx) });
 }
 
 export async function humanNoteArchive(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
@@ -278,7 +256,7 @@ export async function humanNoteArchive(args: Record<string, unknown>, ctx: Human
     const receipt = textResult({ archived: true, note: { id: documentId, document_id: documentId, title: current.title } });
     // After deletion there is no authorized read of the old title on retry.
     return typeof args.idempotency_key === 'string' && args.idempotency_key.trim() ? receipt : noteAnswerReference(receipt);
-  }, { storedAs: noteAnswerReference, replay: noteAnswerReplay(ctx), fallbackVersion: noteVersion(ctx, true) });
+  }, { storedAs: noteAnswerReference, replay: noteAnswerReplay(ctx) });
 }
 
 /** The opening of a deprecated note tool's description (M8): "Deprecated: use <new>. ". */
