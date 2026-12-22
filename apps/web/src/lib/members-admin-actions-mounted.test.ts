@@ -58,6 +58,12 @@ type Options = {
   hostedSeats?: boolean;
   holdFirstSeats?: boolean;
   invites?: unknown[];
+  /** What the answers to an invitation and a new link add about its email, in turn. */
+  emailAnswers?: Array<Record<string, unknown>>;
+  /** The answer to each question about the emails' states, in turn; null fails it. */
+  emailStates?: Array<Record<string, string> | null>;
+  /** Stop the page's clock, so the test can move it. */
+  clock?: boolean;
 };
 
 const INVITE = { id: 'invite-1', email: 'new.person@example.test', role: 'member', user_id: null, inviter_name: 'Viewer', accepted_at: null, expires_at: null, created_at: null, status: 'pending' };
@@ -107,6 +113,9 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
   const detailAnswers: string[] = [];
   let releaseAuth = () => {};
   const authHeld = new Promise<void>((resolve) => { releaseAuth = resolve; });
+  const invites = [...(first.invites ?? [])];
+  const invitesSent: any[] = [];
+  const email = { asked: 0 };
   let releaseSeats = () => {};
   const seatsHeld = new Promise<void>((resolve) => { releaseSeats = resolve; });
   const seats: Seats = { calls: 0, answered: 0, releaseFirst: () => releaseSeats() };
@@ -123,6 +132,7 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
   try {
     tab = await browser.newPage();
     tab.setDefaultTimeout(6000);
+    if (first.clock) await tab.clock.install();
     await tab.route('**/*', async (route: any) => {
       const url = new URL(route.request().url());
       const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
@@ -139,7 +149,7 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
           if (first.hold) await held;
           if (first.delayMs) await new Promise((resolve) => setTimeout(resolve, first.delayMs));
         }
-        await json({ members: MEMBERS, invites: first.invites ?? [], summary: { active: 2, pending: 0, inactive: 0, agents: 1 } });
+        await json({ members: MEMBERS, invites, summary: { active: 2, pending: 0, inactive: 0, agents: 1 } });
         directory.answered += 1;
         return;
       }
@@ -153,6 +163,18 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
         seats.answered += 1;
         return;
       }
+      if (url.pathname === '/api/members/invites/email-status') {
+        const states = first.emailStates?.[email.asked] ?? null;
+        email.asked += 1;
+        return states ? json({ states }) : route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"no","code":"INTERNAL_ERROR"}' });
+      }
+      if (url.pathname === '/api/members/invite') {
+        const body = route.request().postDataJSON();
+        invitesSent.push(body);
+        invites.unshift({ ...INVITE, id: `made-${invitesSent.length}`, email: body.email });
+        return json({ success: true, invite_url: `http://127.0.0.1/invite#token=made-${invitesSent.length}`, expires_at: null, ...first.emailAnswers?.shift() });
+      }
+      if (url.pathname.endsWith('/reissue')) return json({ success: true, invite_url: 'http://127.0.0.1/invite#token=fresh', expires_at: null, ...first.emailAnswers?.shift() });
       if (url.pathname.startsWith('/api/members/invites/') && route.request().method() === 'DELETE') return json({ ok: true });
       const detail = /^\/api\/members\/([^/]+)\/detail$/.exec(url.pathname);
       if (detail) {
@@ -170,7 +192,7 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
       localStorage.setItem('deft-refresh-token', access);
     }, token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }));
     await tab.addScriptTag({ content: bundle.outputFiles[0].text });
-    return { close, tab, directory, seats, detailRequests, detailAnswers, releaseDetail: () => releaseDetail(), releaseAuth: () => releaseAuth() };
+    return { close, tab, directory, seats, email, invitesSent, detailRequests, detailAnswers, releaseDetail: () => releaseDetail(), releaseAuth: () => releaseAuth() };
   } catch (error) {
     await close();
     throw error;
@@ -310,4 +332,138 @@ test('Members page: the member someone picked before the page knew they were an 
   } finally {
     await close();
   }
+});
+
+// Invitation emails: a hosted workspace emails the link of an invitation, and the page says what became of it.
+const EMAILED = 'You can also send this link yourself.';
+const NOT_EMAILED = "We couldn't email this invitation. Copy the link and send it yourself.";
+const ON_ITS_WAY = 'Email on its way', NOT_SENT = 'Not emailed: copy the link';
+const text = (tab: any): Promise<string> => tab.evaluate(() => document.body.innerText);
+/** The words under one pending invitation. */
+const pendingLine = (tab: any, address: string): Promise<string> => tab.evaluate((wanted: string) => {
+  const name = Array.from(document.querySelectorAll('section p')).find((p) => p.textContent === wanted);
+  return Array.from(name?.parentElement?.querySelectorAll('p') ?? []).slice(1).map((p) => p.textContent).join(' | ');
+}, address);
+const settled = (page: Awaited<ReturnType<typeof openMembersPage>>) => until(
+  () => page.seats.calls >= 1 && page.directory.answered === page.directory.calls, () => `directory answers: ${page.directory.answered} of ${page.directory.calls}`);
+async function inviteOne(tab: any, address: string) {
+  await tab.getByRole('button', { name: /^Invite/ }).first().click();
+  await tab.getByPlaceholder('name@company.com').fill(address);
+  await tab.getByRole('button', { name: 'Generate' }).click();
+  await tab.getByText(`Invite link for ${address}`).waitFor();
+}
+
+test('Members page: the list of pending invitations says what became of each email', async () => {
+  const names = ['way', 'sent', 'refused', 'unknown'];
+  const page = await openMembersPage('admin', {
+    hostedSeats: true, invites: names.map((id) => ({ ...INVITE, id, email: `${id}@example.test` })),
+    emailStates: [{ way: 'queued', sent: 'sent', refused: 'not_sent' }],
+  });
+  try {
+    await page.tab.getByText(ON_ITS_WAY, { exact: true }).waitFor();
+    const lines = await Promise.all(names.map(async (name) => (await pendingLine(page.tab, `${name}@example.test`)).split(' | ').slice(1).join()));
+    assert.deepEqual(lines, [ON_ITS_WAY, 'Emailed', NOT_SENT, '']);
+    assert.equal(page.email.asked, 1);
+  } finally { await page.close(); }
+});
+
+test('Members page: an invitation says whether it was emailed, and its state is asked for once more after two minutes', async () => {
+  const page = await openMembersPage('admin', {
+    hostedSeats: true, clock: true,
+    emailAnswers: [{ email: 'queued' }, { email: 'not_sent' }],
+    emailStates: [{}, { 'made-1': 'sent', 'made-2': 'queued' }],
+  });
+  const { tab, email } = page;
+  try {
+    await settled(page);
+    await until(() => email.asked === 1, () => `asked ${email.asked} times`);
+    await inviteOne(tab, 'maya@example.com');
+    await tab.getByText(`Invitation emailed to maya@example.com. ${EMAILED}`, { exact: true }).waitFor();
+    assert.equal(await tab.locator('input[readonly]').inputValue(), 'http://127.0.0.1/invite#token=made-1', 'the link stays on screen');
+    await tab.getByText(ON_ITS_WAY, { exact: true }).waitFor();
+
+    await inviteOne(tab, 'omar@example.com');
+    await tab.getByText(NOT_EMAILED, { exact: true }).waitFor();
+    assert.equal(await tab.locator('input[readonly]').inputValue(), 'http://127.0.0.1/invite#token=made-2');
+    await tab.getByText(NOT_SENT, { exact: true }).waitFor();
+    assert.equal(email.asked, 1);
+
+    await tab.clock.fastForward(121_000);
+    await until(() => email.asked === 2, () => `asked ${email.asked} times`);
+    await tab.getByText('Emailed', { exact: true }).waitFor();
+    // The service has no news of the second one yet; the page was told it could not be handed over.
+    assert.match(await pendingLine(tab, 'omar@example.com'), new RegExp(NOT_SENT));
+    await tab.clock.fastForward(600_000);
+    await tab.evaluate(() => 0);
+    assert.equal(email.asked, 2, 'once more, not for ever');
+  } finally { await page.close(); }
+});
+
+test('Members page: a new link says the same, and its email starts again', async () => {
+  const page = await openMembersPage('admin', { hostedSeats: true, invites: [INVITE], emailStates: [{ 'invite-1': 'sent' }], emailAnswers: [{ email: 'queued' }, {}] });
+  const { tab } = page;
+  try {
+    await tab.getByText('Emailed', { exact: true }).waitFor();
+    await tab.getByRole('button', { name: 'Reissue' }).click();
+    await tab.getByText(`Invitation emailed to ${INVITE.email}. ${EMAILED}`, { exact: true }).waitFor();
+    await tab.getByText(ON_ITS_WAY, { exact: true }).waitFor();
+    // The service was switched off since: nothing is said of an email for the newest link.
+    await tab.getByRole('button', { name: 'Reissue' }).click();
+    await tab.waitForFunction((words: string) => !document.body.innerText.includes(words), EMAILED);
+    assert.ok(!(await text(tab)).includes(ON_ITS_WAY));
+  } finally { await page.close(); }
+});
+
+test('Members page: a status that cannot be read shows nothing, and no error', async () => {
+  const page = await openMembersPage('admin', { hostedSeats: true, invites: [INVITE], emailStates: [null] });
+  try {
+    await settled(page);
+    await until(() => page.email.asked === 1, () => `asked ${page.email.asked} times`);
+    await page.tab.evaluate(() => new Promise((resolve) => setTimeout(resolve, 250)));
+    assert.equal((await pendingLine(page.tab, INVITE.email)).split(' | ').length, 1);
+    assert.equal(await page.tab.getByRole('alert').count(), 0);
+  } finally { await page.close(); }
+});
+
+test('Members page: a self-hosted workspace says nothing about email and never asks', async () => {
+  const page = await openMembersPage('owner', { invites: [INVITE], clock: true });
+  try {
+    await settled(page);
+    await inviteOne(page.tab, 'maya@example.com');
+    await page.tab.getByRole('button', { name: 'Reissue' }).first().click();
+    await page.tab.getByText('Fresh invite link for', { exact: false }).waitFor();
+    await page.tab.clock.fastForward(300_000);
+    await page.tab.evaluate(() => 0);
+    assert.equal(page.email.asked, 0);
+    assert.deepEqual(page.invitesSent, [{ email: 'maya@example.com', role: 'member' }], 'the request is what it always was');
+    assert.doesNotMatch(await text(page.tab), /emailed|on its way|couldn't email/i);
+  } finally { await page.close(); }
+});
+
+test('Members page: a bulk invite says it on each row, and stops asking after a slow answer', async () => {
+  const page = await openMembersPage('admin', {
+    hostedSeats: true, emailStates: [{}],
+    emailAnswers: [{ email: 'queued' }, { email: 'not_sent', email_slow: true }, { email: 'not_sent' }, { email: 'not_sent' }],
+  });
+  const { tab } = page;
+  try {
+    await settled(page);
+    await tab.getByTestId('open-bulk-invite-btn').click();
+    await tab.getByTestId('bulk-invite-role').selectOption('guest');
+    await tab.getByTestId('bulk-invite-textarea').fill('a@example.com b@example.com c@example.com d@example.com');
+    await tab.getByTestId('bulk-invite-review-btn').click();
+    await tab.getByTestId('bulk-invite-send-btn').click();
+    await tab.getByText('Done: 4 invited', { exact: false }).waitFor();
+    const row = (name: string) => tab.getByTestId(`bulk-invite-row-${name}@example.com`);
+    assert.equal(await row('a').getByText('Emailed', { exact: true }).count(), 1);
+    for (const name of ['b', 'c', 'd']) {
+      assert.equal(await row(name).locator('p').getByText('Copy the link', { exact: true }).count(), 1, name);
+      assert.equal(await row(name).getByText('Emailed', { exact: true }).count(), 0, name);
+      assert.equal(await row(name).locator('input[readonly]').count(), 1, name);
+    }
+    assert.deepEqual(page.invitesSent.map((sent) => sent.send_email), [undefined, undefined, false, false]);
+    await tab.waitForFunction((words: string[]) => words.every((w) => document.querySelector('section')?.textContent?.includes(w)), [ON_ITS_WAY, NOT_SENT]);
+    assert.match(await pendingLine(tab, 'a@example.com'), new RegExp(ON_ITS_WAY));
+    assert.match(await pendingLine(tab, 'd@example.com'), new RegExp(NOT_SENT));
+  } finally { await page.close(); }
 });

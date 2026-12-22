@@ -16,6 +16,7 @@ import {
   BULK_INVITE_MAX_ADDRESSES,
   buildInviteMailtoHref,
   didPreflightChange,
+  emailedFrom,
   evaluateBulkInviteSeats,
   parseBulkInviteInput,
   reconcileUncertainInvites,
@@ -87,6 +88,8 @@ type BulkInvitePanelProps = {
   onRefreshPreflight: () => Promise<BulkInvitePreflight | null>;
   onRefreshDirectory: () => Promise<PendingInviteRef[]>;
   onSendingChange?: (sending: boolean) => void;
+  /** What the answers said about the emails of these pending invites. */
+  onEmailed?: (answers: Array<{ id: string; emailed?: boolean }>) => void;
   onClose: () => void;
 };
 
@@ -96,6 +99,7 @@ export function BulkInvitePanel({
   onRefreshPreflight,
   onRefreshDirectory,
   onSendingChange,
+  onEmailed,
   onClose,
 }: BulkInvitePanelProps) {
   const [step, setStep] = useState<'input' | 'confirm' | 'results'>('input');
@@ -211,8 +215,8 @@ export function BulkInvitePanel({
       const sentResults = await runBulkInvite(
         planToRun,
         role,
-        async (email, inviteRole) => {
-          const res = await api.post('/api/members/invite', { email, role: inviteRole });
+        async (email, inviteRole, askEmail) => {
+          const res = await api.post('/api/members/invite', { email, role: inviteRole, ...(askEmail ? {} : { send_email: false }) });
           const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
           return { ok: res.ok, status: res.status, body };
         },
@@ -224,6 +228,7 @@ export function BulkInvitePanel({
         const latestPending = await onRefreshDirectory();
         const reconciled = reconcileUncertainInvites(sentResults, latestPending);
         setResults(reconciled);
+        onEmailed?.(reconciled.flatMap((row) => (row.status === 'invited' && row.pendingInviteId ? [{ id: row.pendingInviteId, emailed: row.emailed }] : [])));
       } catch {
         // Keep the streamed per-row results even if directory refresh fails transiently.
       }
@@ -255,6 +260,7 @@ export function BulkInvitePanel({
       const data = (await res.json().catch(() => null)) as {
         invite_url?: string;
         expires_at?: string | null;
+        email?: string;
         error?: string;
       } | null;
       if (!res.ok || !data?.invite_url) {
@@ -270,10 +276,12 @@ export function BulkInvitePanel({
                 message: 'Fresh invitation link generated',
                 inviteUrl: data.invite_url!,
                 expiresAt: data.expires_at ?? item.expiresAt,
+                ...emailedFrom(data),
               }
             : item,
         ),
       );
+      onEmailed?.([{ id: row.pendingInviteId, ...emailedFrom(data) }]);
       try {
         await onRefreshDirectory();
       } catch {
@@ -618,6 +626,12 @@ export function BulkInvitePanel({
                     <p className="mt-1 text-[11px]" style={{ color: 'var(--muted)' }}>
                       {row.message}
                       <BuySeatsInlineLink href={row.buySeatsUrl} />
+                    </p>
+                  )}
+
+                  {row.status === 'invited' && row.emailed !== undefined && (
+                    <p className="mt-1 text-[11px]" style={{ color: 'var(--muted)' }}>
+                      {row.emailed ? 'Emailed' : 'Copy the link'}
                     </p>
                   )}
 

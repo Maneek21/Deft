@@ -72,7 +72,14 @@ export type BulkInviteRowResult = {
   expiresAt: string | null;
   pendingInviteId: string | null;
   buySeatsUrl: string | null;
+  /** Hosted workspaces: whether the link was handed over to be emailed. Absent where nobody emails it. */
+  emailed?: boolean;
 };
+
+/** The answer to an invitation or a new link says `email` only where the hosting service emails them. */
+export function emailedFrom(body: { email?: unknown } | null): { emailed?: boolean } {
+  return body?.email === 'queued' || body?.email === 'not_sent' ? { emailed: body.email === 'queued' } : {};
+}
 
 export type BulkInviteSendResponse = {
   ok: boolean;
@@ -377,10 +384,12 @@ export function didPreflightChange(
 export async function runBulkInvite(
   plan: BulkInvitePlan,
   role: BulkInviteRole,
-  sendOne: (email: string, role: BulkInviteRole) => Promise<BulkInviteSendResponse>,
+  sendOne: (email: string, role: BulkInviteRole, askEmail: boolean) => Promise<BulkInviteSendResponse>,
   onProgress?: (results: BulkInviteRowResult[]) => void,
 ): Promise<BulkInviteRowResult[]> {
   const results: BulkInviteRowResult[] = [];
+  // Emails must not hold up a batch: after one slow answer the rest are made without.
+  let askEmail = true;
   let seatStop: {
     status: 'seat_limit' | 'seat_frozen';
     code: string;
@@ -435,7 +444,8 @@ export async function runBulkInvite(
     }
 
     try {
-      const response = await sendOne(row.email, role);
+      const response = await sendOne(row.email, role, askEmail);
+      if (response.body?.email_slow === true) askEmail = false;
       if (response.ok) {
         const inviteUrl =
           typeof response.body?.invite_url === 'string' && response.body.invite_url
@@ -455,6 +465,7 @@ export async function runBulkInvite(
             expiresAt,
             pendingInviteId: null,
             buySeatsUrl: null,
+            ...emailedFrom(response.body),
           });
         } else {
           results.push({
