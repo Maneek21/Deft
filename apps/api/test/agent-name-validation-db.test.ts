@@ -13,7 +13,7 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 const options = { skip: !safeTestDatabaseUrl() };
 after(closeDb);
 
-async function workspace(t: TestContext) {
+async function workspace(t: TestContext, role: 'owner' | 'admin' = 'owner') {
   const ws = await createAgentAccessWorkspace('Agent names');
   const { orgId } = ws;
   t.after(async () => {
@@ -27,6 +27,7 @@ async function workspace(t: TestContext) {
   });
   const owner = await ws.person('Workspace owner', 'owner');
   await db.update(orgs).set({ agent_name: 'Workspace assistant' }).where(eq(orgs.id, orgId));
+  const manager = role === 'owner' ? owner : await ws.person('Workspace admin', 'admin');
   const creator = await ws.person('Builder');
   await ws.person('River North', 'guest');
   const agent = await ws.agent('Helper', creator);
@@ -36,7 +37,7 @@ async function workspace(t: TestContext) {
   const app = new Hono();
   app.use('*', async (c, next) => {
     const member = c.req.header('actor') === 'creator';
-    c.set('user' as never, { id: member ? creator : owner, org_id: orgId, role: member ? 'member' : 'owner' } as never);
+    c.set('user' as never, { id: member ? creator : manager, org_id: orgId, role: member ? 'member' : role } as never);
     await next();
   });
   app.route('/agents', agentEmployeeRoutes);
@@ -185,6 +186,28 @@ test('plain mentions cannot reach an older agent named after a human first name'
   await db.update(agentEmployees).set({ name: 'River' }).where(eq(agentEmployees.id, agent.id));
   assert.equal(await normalizeChatMentions(orgId, '@river hello', owner), '@river hello');
 });
+
+for (const method of ['PATCH', 'PUT']) {
+  test(method + ' lets an admin repair an ownerless clone without renaming the shared account', options, async t => {
+    const { orgId, creator, person, request, agent, path, names } = await workspace(t, 'admin');
+    await person('Sam');
+    const cloneId = randomUUID(), clone = '/' + cloneId;
+    await db.insert(agentEmployees).values({
+      id: cloneId, org_id: orgId, user_id: agent.userId, name: 'Sam', slug: 'sam-clone',
+      role: 'custom', system_prompt: 'Test', is_byoa: true, created_by: creator, heartbeat_overrides: { owner_left: true },
+    });
+    await db.update(orgMembers).set({ is_active: false }).where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, creator)));
+    for (const target of [path, clone]) assert.equal((await request('POST', target + '/take-over', {})).status, 409);
+    assert.equal((await request(method, clone, { name: 'River' })).status, 409);
+    assert.equal((await request(method, clone, { name: 'Safe copy' })).status, 200);
+    assert.deepEqual((await names()).find(row => row.slug === 'sam-clone'),
+      { name: 'Safe copy', account: agent.name, slug: 'sam-clone' });
+
+    for (const target of [path, clone]) assert.equal((await request('POST', target + '/take-over', {})).status, 200);
+    const after = await names();
+    for (const name of [agent.name, 'Safe copy']) assert.ok(after.some(row => row.name === name && row.account === name));
+  });
+}
 
 test('a takeover cannot put a conflicting sibling name on an old shared account', options, async t => {
   const { orgId, creator, request, agent, other, path, names } = await workspace(t);
