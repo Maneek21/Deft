@@ -2,12 +2,17 @@ import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { webSessions, users, revokedTokens, orgMembers } from '@deft/db/schema';
+import { userTwoStep } from '@deft/db/two-step';
 import { db } from './db.js';
 import { env } from './env.js';
-import { OrgMembershipError, requireActiveOrgMembership } from './org-membership.js';
-import { roleMustHaveSecondStep, SecondStepRequiredError, secondStepPolicy, sessionMeetsSecondStep } from './two-step-policy.js';
+import { isHostedMode } from './hosted-mode.js';
+import { activeOrgMembershipWhere, OrgMembershipError } from './org-membership.js';
+import {
+  hostedSecondStepRoles, roleMustHaveSecondStep, SecondStepRequiredError, secondStepPolicy,
+  secondStepPolicyForEnrolment, sessionMeetsSecondStep,
+} from './two-step-policy.js';
 import { isProtectedMembership, linkMakerStillCounts } from './membership-guard.js';
 import { canSignIn } from './account-sign-in.js';
 
@@ -82,17 +87,29 @@ export async function createWebSession(identity: Identity, expectedPasswordHash?
 
 export async function verifyWebAccess(token: string) {
   const payload = claims(token, 'web-access');
-  const [session] = await db.select().from(webSessions).where(and(eq(webSessions.id, payload.sid), eq(webSessions.user_id, payload.id), eq(webSessions.org_id, payload.org_id))).limit(1);
+  const hosted = isHostedMode();
+  // Keep the session even when membership has ended, so we can distinguish
+  // an unavailable session from an inactive member before checking two-step.
+  const query = db.select({
+    revoked_at: webSessions.revoked_at,
+    expires_at: webSessions.expires_at,
+    created_at: webSessions.created_at,
+    role: orgMembers.role,
+    confirmed_at: hosted ? userTwoStep.confirmed_at : sql<null>`null`,
+  }).from(webSessions)
+    .leftJoin(orgMembers, activeOrgMembershipWhere(webSessions.org_id, webSessions.user_id))
+    .where(and(eq(webSessions.id, payload.sid), eq(webSessions.user_id, payload.id), eq(webSessions.org_id, payload.org_id)))
+    .limit(1);
+  const [session] = await (hosted ? query.leftJoin(userTwoStep, and(
+    eq(userTwoStep.user_id, webSessions.user_id), inArray(orgMembers.role, [...hostedSecondStepRoles]),
+  )) : query);
   if (!session || session.revoked_at || session.expires_at.getTime() <= Date.now()) throw new Error('Session unavailable');
-  const membership = await requireActiveOrgMembership(payload.org_id, payload.id);
-  // Hosted mode: an owner or admin holds a normal session only with two-step
-  // verification. This also covers a role change made after the session was
-  // issued. Self-hosted requests take no extra query.
-  if (roleMustHaveSecondStep(membership.role)) {
-    const policy = await secondStepPolicy(db, payload.id, membership.role);
+  if (!session.role) throw new OrgMembershipError();
+  if (roleMustHaveSecondStep(session.role)) {
+    const policy = secondStepPolicyForEnrolment(session.role, session.confirmed_at);
     if (!sessionMeetsSecondStep(policy, session.created_at)) throw new SecondStepRequiredError(policy.requirement === 'code' ? 'code' : 'enrolment');
   }
-  return { ...payload, role: membership.role };
+  return { ...payload, role: session.role };
 }
 
 export async function rotateWebSession(token: string) {

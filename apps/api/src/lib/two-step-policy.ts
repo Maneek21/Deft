@@ -32,8 +32,10 @@ export class SecondStepRequiredError extends Error {
   }
 }
 
+export const hostedSecondStepRoles = ['owner', 'admin'] as const;
+
 export function roleMustHaveSecondStep(role: string | null | undefined): boolean {
-  return isHostedMode() && (role === 'owner' || role === 'admin');
+  return isHostedMode() && hostedSecondStepRoles.some(required => required === role);
 }
 
 export async function secondStepPolicy(reader: TwoStepReader, userId: string, role: string | null | undefined): Promise<SecondStepPolicy> {
@@ -42,7 +44,10 @@ export async function secondStepPolicy(reader: TwoStepReader, userId: string, ro
     .from(userTwoStep)
     .where(eq(userTwoStep.user_id, userId))
     .limit(1);
-  const confirmedAt = row?.confirmed_at ?? null;
+  return secondStepPolicyForEnrolment(role, row?.confirmed_at ?? null);
+}
+
+export function secondStepPolicyForEnrolment(role: string | null | undefined, confirmedAt: Date | null): SecondStepPolicy {
   if (confirmedAt) return { requirement: 'code', confirmedAt };
   return { requirement: roleMustHaveSecondStep(role) ? 'enrolment' : 'none', confirmedAt: null };
 }
