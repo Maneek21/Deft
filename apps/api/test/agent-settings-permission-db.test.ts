@@ -118,10 +118,11 @@ after(async () => {
 test('an owner or admin may change every setting', options, async () => {
   for (const actor of [people.owner, people.admin]) {
     const id = await agent();
-    const res = await patch(actor, id, { ...OWN_FIELDS, ...ADMIN_FIELDS });
+    const fields = { ...OWN_FIELDS, name: `Renamed by ${actor.role}` };
+    const res = await patch(actor, id, { ...fields, ...ADMIN_FIELDS });
     assert.equal(res.status, 200, `${actor.role}: ${JSON.stringify(res.json)}`);
     assert.deepEqual(await stored(id), {
-      ...OWN_FIELDS, trust_level: 'autonomous', max_daily_actions: 900, heartbeat_enabled: true, heartbeat_interval_min: 60, unhealthy: false,
+      ...fields, trust_level: 'autonomous', max_daily_actions: 900, heartbeat_enabled: true, heartbeat_interval_min: 60, unhealthy: false,
     });
   }
 });
@@ -159,12 +160,13 @@ test('any other member is refused, and a guest learns nothing about an agent the
 test('an agent that is or was an admin stays the owner’s alone', options, async () => {
   const id = await agent({ protected: true });
   const before = await stored(id);
+  const fields = { ...OWN_FIELDS, name: 'Renamed protected agent' };
   for (const actor of [people.admin, people.creator, people.member, people.guestInRoom]) {
-    assert.equal((await patch(actor, id, OWN_FIELDS)).status, 403, actor.role);
+    assert.equal((await patch(actor, id, fields)).status, 403, actor.role);
   }
-  assert.equal((await patch(people.guest, id, OWN_FIELDS)).status, 404);
+  assert.equal((await patch(people.guest, id, fields)).status, 404);
   assert.deepEqual(await stored(id), before, 'nothing changed');
-  assert.equal((await patch(people.owner, id, OWN_FIELDS)).status, 200);
+  assert.equal((await patch(people.owner, id, fields)).status, 200);
 });
 
 test('someone who lost the right between the check and the write is refused', options, async () => {

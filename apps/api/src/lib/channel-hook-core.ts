@@ -4,6 +4,7 @@
  * See lib/channel-hooks.ts.
  */
 import { createHash, randomBytes } from 'node:crypto';
+import { nameAsRead } from './display-name.js';
 import { MAX_MESSAGE_CONTENT_LENGTH, MESSAGE_TOO_LONG_RESPONSE, SLACK_PAYLOAD_TEXT_MAX } from '@deft/shared';
 
 export const HOOK_TOKEN_PREFIX = 'dhk_';
@@ -141,15 +142,6 @@ export function hookContentRefusal(content: string | null, textTooLong = false):
 export const HOOK_NAME_MAX = 80;
 
 export type HookNameRefusal = { status: 400; error: string; code: string };
-
-/** What a name reads as: compatibility forms folded (fullwidth letters),
- * invisible characters (format characters such as zero-width spaces and
- * direction marks, and the rest of Unicode's default-ignorable ones such as
- * variation selectors and fillers), the Braille blank and spaces dropped,
- * lowercased. Letters from other scripts that look alike are not folded. */
-function nameAsRead(name: string): string {
-  return name.normalize('NFKC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Z}\s\u2800]/gu, '').toLowerCase();
-}
 
 /** A name for a hook, or why not, given the names reserved for the
  * workspace's AI assistant (Defty and Deft always are). A name is compared

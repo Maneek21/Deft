@@ -25,6 +25,7 @@ import { db } from './db.js';
 import { agentOwnerLeftSql, ownerOnlyAgentUsers, manageAgent, refuseAgentManagement, type AgentManagementResult, type AgentManagementTx, type ManagementActor } from './agent-management.js';
 import { logAuditEvent } from './audit.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
+import { workspaceAgentNames } from './agent-names.js';
 import type { PendingAccessLoss } from './document-access-change.js';
 
 /** The agents that stop when this person goes: the ones they own, and their own account when it is an agent. */
@@ -261,12 +262,10 @@ async function transferTasks(
 
 async function takeOverAccount(
   tx: AgentManagementTx, actor: ManagementActor, agent: typeof agentEmployees.$inferSelect, protectedAgent: boolean,
+  sibling: typeof agentEmployees.$inferSelect | undefined,
 ) {
   const { orgId, userId: ownerId } = actor;
   const oldId = agent.user_id;
-  const [sibling] = await tx.select().from(agentEmployees).where(and(
-    eq(agentEmployees.org_id, orgId), eq(agentEmployees.user_id, oldId), ne(agentEmployees.id, agent.id), eq(agentEmployees.is_deleted, false),
-  )).orderBy(desc(agentEmployees.is_active), agentEmployees.created_at, agentEmployees.id).limit(1);
   const [account] = await tx.insert(users).values({
     name: agent.name, kind: 'agent', is_agent: true, email_verified: true, agent_employee_id: agent.id,
     avatar_url: agent.avatar_url, title: agent.job_title,
@@ -361,6 +360,22 @@ export async function takeOverAgent(actor: ManagementActor, employeeId: string):
     if (!agent) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
     if (!managed.ownerLeft) return { taken: false };
 
+    // Older clones can share an account. Check both names before moving the
+    // agent or restoring its sibling's name on the old account.
+    const names = await workspaceAgentNames(tx, actor.orgId, agent);
+    agent.name = names.requireName(agent.name);
+    const [sibling] = await tx.select().from(agentEmployees).where(and(
+      eq(agentEmployees.org_id, actor.orgId), eq(agentEmployees.user_id, agent.user_id), ne(agentEmployees.id, agent.id), eq(agentEmployees.is_deleted, false),
+    )).orderBy(desc(agentEmployees.is_active), agentEmployees.created_at, agentEmployees.id).limit(1);
+    if (sibling) {
+      const siblingNames = await workspaceAgentNames(tx, actor.orgId, sibling);
+      const name = siblingNames.requireName(sibling.name);
+      if (name !== sibling.name) {
+        await tx.update(agentEmployees).set({ name }).where(and(eq(agentEmployees.org_id, actor.orgId), eq(agentEmployees.id, sibling.id)));
+        sibling.name = name;
+      }
+    }
+
     const at = new Date();
     await stopAgentsInTx(tx, actor.orgId, [employeeId], at);
     const stopped = await closeStoppedAgentWorkInTx(tx, {
@@ -370,9 +385,9 @@ export async function takeOverAgent(actor: ManagementActor, employeeId: string):
       status: 'cancelled', failure_reason: STOPPED_WORK_DETAIL, completed_at: at, updated_at: at,
     }).where(and(eq(agentCertificationChallenges.org_id, actor.orgId), eq(agentCertificationChallenges.employee_id, employeeId),
       eq(agentCertificationChallenges.status, 'pending')));
-    const { userId, left, kept, documentLosses } = await takeOverAccount(tx, actor, agent, managed.protected);
+    const { userId, left, kept, documentLosses } = await takeOverAccount(tx, actor, agent, managed.protected, sibling);
     await tx.update(agentEmployees).set({
-      created_by: actor.userId, user_id: userId, updated_at: at,
+      created_by: actor.userId, user_id: userId, name: agent.name, updated_at: at,
       heartbeat_overrides: sql`${agentEmployees.heartbeat_overrides} - 'owner_left'`,
       space_ids: agent.space_ids?.filter(id => kept.has(id)) ?? null,
     }).where(and(eq(agentEmployees.org_id, actor.orgId), eq(agentEmployees.id, employeeId)));

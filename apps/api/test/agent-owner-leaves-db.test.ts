@@ -301,7 +301,7 @@ test('an agent whose owner left before this release keeps running, and says so',
 
 test('taking over: admins only, only once its owner has left, by one person, and written down', async () => {
   const lena = await ws.person('Lena', 'admin'), sam = await ws.person('Sam');
-  const robin = await ws.agent('Robin', lena, { preset: 'private' });
+  const robin = await ws.agent('Robin private', lena, { preset: 'private' });
   const path = `/api/agent-employees/${robin.id}/take-over`;
   assert.deepEqual([(await as(maya, 'POST', path)).body.code, await isActive(robin)], ['OWNER_ACTIVE', true]);
   await ok(as(owner, 'DELETE', `/api/members/${lena}`, {}));
@@ -335,7 +335,7 @@ test('taking over: admins only, only once its owner has left, by one person, and
 
 test('taking over opens none of the former owner’s direct messages or private rooms', async () => {
   const lena = await ws.person('Lena', 'admin');
-  const robin = await ws.agent('Robin', lena, { preset: 'workspace' });
+  const robin = await ws.agent('Robin rooms', lena, { preset: 'workspace' });
   const dm = await ws.room('dm', [lena, robin.userId]);
   const hers = await ws.room('private', [lena, robin.userId]);
   const shared = await ws.room('private', [lena, maya, robin.userId]);
@@ -553,7 +553,7 @@ test('takeover keeps only shared files and restricted tasks and archives persona
 
 test('taking over one older clone leaves the other its rooms, tasks, files and personal drive', async () => {
   const departing = await ws.person('Leaver');
-  const agent = await ws.agent('Sky', departing);
+  const agent = await ws.agent('Sky copy', departing);
   const sibling = await ws.agent('Cloud', owner);
   await db.execute(sql`UPDATE agent_employees SET user_id = ${agent.userId} WHERE id = ${sibling.id}`);
   await db.execute(sql`UPDATE agent_employees SET avatar_url = 'cloud.png', job_title = 'Helper' WHERE id = ${sibling.id}`);
@@ -748,7 +748,7 @@ test('a paused agent answers the sender and assigner with a notice and queues no
 for (const role of ['member', 'admin', 'former guest', 'legacy member', 'missing membership']) {
   test(`return as ${role} still requires takeover, even after settings edits`, async () => {
     const person = await ws.person('Returning');
-    const agent = await ws.agent('Robin', person);
+    const agent = await ws.agent(`Robin returning as ${role}`, person);
     const path = `/api/agent-employees/${agent.id}`;
     if (role === 'former guest') {
       await ok(as(owner, 'PATCH', `/api/members/${person}`, { role: 'guest' }));
@@ -913,7 +913,7 @@ test('a running agent needs takeover for new instructions and masks its former o
 });
 
 test('a takeover is required to reset limits, clone, widen a key or change installed instructions', async () => {
-  const person = await ws.person('Former'), agent = await ws.agent('Lark', person);
+  const person = await ws.person('Former'), agent = await ws.agent('Lark limits', person);
   const path = `/api/agent-employees/${agent.id}`;
   const room = await ws.room('private', [agent.userId, maya]);
   const skill = randomUUID();
@@ -948,7 +948,7 @@ test('a takeover is required to reset limits, clone, widen a key or change insta
 
 test('takeover closes the whole queue, including webhooks and work in retained rooms, and tells the asker once', async () => {
   const person = await ws.person('Former');
-  const agent = await ws.agent('Jay', person, { preset: 'workspace' });
+  const agent = await ws.agent('Jay queue', person, { preset: 'workspace' });
   const path = `/api/agent-employees/${agent.id}`;
   const room = await ws.room('private', [maya, agent.userId, owner]);
   const message = await ws.say(room, owner);
@@ -1041,7 +1041,7 @@ test('drive, document, sheet and room roles never exceed either grant', async ()
 });
 
 test('an unjoined public room cannot carry a stronger document or folder grant', async () => {
-  const person = await ws.person('Former'), agent = await ws.agent('Cloudy', person);
+  const person = await ws.person('Former'), agent = await ws.agent('Cloudy folders', person);
   const doc = await ws.commentedDocument(owner, []), folder = randomUUID();
   const first = await ws.room('public', [agent.userId]), second = await ws.room('public', [agent.userId]);
   await db.execute(sql`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role)
@@ -1105,7 +1105,7 @@ test('the same two-person direct message keeps its cursor and ignores old replie
 });
 
 test('only open assignments and watches move, with the same revision, teams and normalized named viewers', async () => {
-  const person = await ws.person('Former'), agent = await ws.agent('Lark', person);
+  const person = await ws.person('Former'), agent = await ws.agent('Lark tasks', person);
   const team = await ws.team([agent.userId, maya]);
   const viewer = await ws.person('Also named');
   const named = await ws.task(owner, { visibleTo: [] });
@@ -1148,7 +1148,7 @@ test('project leadership, future restricted tasks, personal events and accounts 
 });
 
 test('a waiting connected app approval expires together with its run on takeover', async () => {
-  const person = await ws.person('Former'), agent = await ws.agent('Rook', person);
+  const person = await ws.person('Former'), agent = await ws.agent('Rook approvals', person);
   const run = randomUUID(), snapshot = randomUUID(), action = randomUUID();
   await db.execute(sql`INSERT INTO capability_provider_snapshots (id, org_id, provider_kind, provider_instance_id,
     adapter_contract_version, snapshot_digest, safe_snapshot, captured_at)

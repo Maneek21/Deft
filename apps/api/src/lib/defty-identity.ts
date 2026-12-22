@@ -6,6 +6,12 @@ export const DEFTY_NAME = 'Defty';
 export const DEFTY_SYSTEM_EMPLOYEE_SLUG = 'defty-system';
 export const DEFTY_SYSTEM_RUNTIME_KIND = 'defty_system';
 
+const DEFTY_ALIASES = new Set(['defty', 'deft', 'agent']);
+
+export function isDeftyAlias(token: string): boolean {
+  return DEFTY_ALIASES.has(token);
+}
+
 type DeftyEmployeeIdentity = {
   slug?: string | null;
   runtime_kind?: string | null;

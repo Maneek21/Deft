@@ -9,6 +9,7 @@ export type AgentMentionIdentity = {
 import { stripNativeMentionAtoms } from '@deft/shared';
 import { HANDLE_TOKEN, replaceHandles } from './conversation-text.js';
 import { BROADCAST_HANDLES, isLeadingSignLabel } from './mentions.js';
+import { isDeftyAlias, isReservedDeftyEmployeeSlug, isReservedDeftyRuntimeKind } from './defty-identity.js';
 
 export type PlainAgentMentionResolution = {
   content: string;
@@ -16,13 +17,26 @@ export type PlainAgentMentionResolution = {
   ambiguousAliases: string[];
 };
 
+/** Apply this at read time too. Older employees can have reserved names or slugs. */
+export function isReservedAgentHandle(token: string) {
+  return BROADCAST_HANDLES.includes(token) || isDeftyAlias(token) || isReservedDeftyEmployeeSlug(token)
+    || isReservedDeftyRuntimeKind(token) || token === 'system';
+}
+
+/** A person may be addressed by first name even when their profile shows a full name. */
+export function humanMentionNames(name: string): string[] {
+  const full = name.trim();
+  const first = full.split(/\s+/, 1)[0]!;
+  return first === full ? [full] : [full, first];
+}
+
 /** The exact handles an agent answers to: its slug, and its display name
  * when the whole name is one token. */
 export function aliasesForAgent(agent: AgentMentionIdentity) {
   return Array.from(new Set(
     [agent.slug, agent.name, ...(agent.handleAliases ?? [])]
       .map((value) => value.trim().toLowerCase())
-      .filter((value) => HANDLE_TOKEN.test(value) && !BROADCAST_HANDLES.includes(value)),
+      .filter((value) => HANDLE_TOKEN.test(value) && !isReservedAgentHandle(value)),
   ));
 }
 

@@ -1,8 +1,7 @@
-import { aliasesForAgent, preferredAgentMatches, type AgentMentionIdentity } from './agent-mention-normalization.js';
+import { aliasesForAgent, isReservedAgentHandle, preferredAgentMatches, type AgentMentionIdentity } from './agent-mention-normalization.js';
+import { isDeftyAlias } from './defty-identity.js';
 import { BROADCAST_HANDLES } from './mentions.js';
 import { HANDLE_TOKEN } from './conversation-text.js';
-
-const DEFTY_ALIASES = new Set(['defty', 'deft', 'agent']);
 
 export type HandleDestination =
   | {
@@ -46,7 +45,7 @@ export function sanitizeHandleAliases(raw: unknown): string[] {
     if (typeof entry !== 'string') continue;
     const cleaned = normalizeHandle(entry);
     if (!cleaned || !HANDLE_TOKEN.test(cleaned)) continue;
-    if (BROADCAST_HANDLES.includes(cleaned) || DEFTY_ALIASES.has(cleaned)) continue;
+    if (isReservedAgentHandle(cleaned)) continue;
     if (!seen.has(cleaned)) {
       seen.add(cleaned);
       aliases.push(cleaned);
@@ -103,14 +102,14 @@ export function resolveMentionHandleDestination(params: {
     aliasesForAgent(emp).includes(handle),
   ));
 
-  const isDeftyAlias = DEFTY_ALIASES.has(handle);
+  const defty = isDeftyAlias(handle);
 
   // Build candidate list for ambiguity detection.
   const candidates: Array<{ kind: 'human' | 'employee' | 'defty'; label: string }> = [
     ...matchingHumans,
     ...matchingEmployees.map((emp) => ({ kind: 'employee' as const, label: emp.name })),
   ];
-  if (isDeftyAlias && matchingEmployees.length === 0) {
+  if (defty) {
     candidates.push({ kind: 'defty', label: 'Defty' });
   }
 
@@ -119,7 +118,7 @@ export function resolveMentionHandleDestination(params: {
   }
 
   // Only a human matched (no agent): do not hijack.
-  if (matchingHumans.length === 1 && matchingEmployees.length === 0 && !isDeftyAlias) {
+  if (matchingHumans.length === 1 && matchingEmployees.length === 0 && !defty) {
     return {
       kind: 'unbound',
       handle,
@@ -137,7 +136,7 @@ export function resolveMentionHandleDestination(params: {
     };
   }
 
-  if (isDeftyAlias) {
+  if (defty) {
     return {
       kind: 'defty',
       handle,

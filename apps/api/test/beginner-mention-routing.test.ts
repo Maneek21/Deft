@@ -64,6 +64,16 @@ describe('everyday @defty / @claude / @chatgpt mention routing', () => {
     }
   });
 
+  test('an older employee cannot take a built-in handle via its name, slug or aliases', () => {
+    const activeEmployees = [{ userId: 'external', name: 'DeFty', slug: 'deft', handleAliases: ['agent', 'defty-system'] }];
+    for (const handle of ['defty', 'deft', 'agent']) {
+      const dest = resolveMentionHandleDestination({ handle, activeEmployees, humanNames: [], deftyUserId: DEFTY_ID, deftyProviderReady: true });
+      assert.equal(dest.kind, 'defty', handle);
+    }
+    const content = '@defty @deft @agent @defty-system';
+    assert.equal(normalizePlainAgentMentions(content, activeEmployees).content, content);
+  });
+
   test('active connected agent_employees own @claude / @chatgpt handles via slug or handleAliases', () => {
     const claudeWorker = {
       userId: 'user-agent-claude',

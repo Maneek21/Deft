@@ -100,10 +100,11 @@ test('agents that are or were owner or admin are managed only by the owner', { s
   async function agent(state: State): Promise<AgentTarget> {
     const userId = randomUUID();
     const employeeId = randomUUID();
-    await db.insert(users).values({ id: userId, name: 'Table agent', email: `${userId}@agents.test`, kind: 'agent', is_agent: true, email_verified: true });
+    const name = `Table agent ${employeeId}`;
+    await db.insert(users).values({ id: userId, name, email: `${userId}@agents.test`, kind: 'agent', is_agent: true, email_verified: true });
     await db.insert(orgMembers).values({ org_id: orgId, user_id: userId, role: 'member' });
     await db.insert(agentEmployees).values({
-      id: employeeId, org_id: orgId, user_id: userId, name: 'Table agent', slug: `table-agent-${employeeId.slice(0, 8)}`,
+      id: employeeId, org_id: orgId, user_id: userId, name, slug: `table-agent-${employeeId.slice(0, 8)}`,
       role: 'project_manager', system_prompt: 'Fixture', trust_level: 'conservative', is_byoa: true, is_active: true, created_by: owner.id,
       daily_action_count: 7, trigger_subscriptions: [],
     });

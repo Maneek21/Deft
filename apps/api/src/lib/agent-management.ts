@@ -60,7 +60,7 @@ export type ManagedAgent = {
   ownerLeft: boolean;
 };
 
-export type AgentManagementRefusal = { status: 403 | 404 | 409; error: string; code: 'FORBIDDEN' | 'NOT_FOUND' | 'OWNER_LEFT' };
+export type AgentManagementRefusal = { status: 403 | 404 | 409; error: string; code: 'FORBIDDEN' | 'NOT_FOUND' | 'OWNER_LEFT' | 'NAME_TAKEN' | 'INVALID_NAME' };
 export type AgentManagementResult<T> = { ok: true; value: T; agent: ManagedAgent } | ({ ok: false } & AgentManagementRefusal);
 
 export const PROTECTED_AGENT_REFUSAL = 'Only the owner can manage an agent that is or was an owner or admin';

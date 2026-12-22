@@ -3,7 +3,7 @@ import { agentEmployees, orgMembers, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
 import { canActorInvokeEmployee } from './agent-access-policy.js';
-import { aliasesForAgent, type AgentMentionIdentity } from './agent-mention-normalization.js';
+import { aliasesForAgent, humanMentionNames, type AgentMentionIdentity } from './agent-mention-normalization.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { readAgentHandleAliases } from './mention-handle-routing.js';
@@ -34,9 +34,7 @@ export async function loadOrgMentionCollisionContext(orgId: string, actorUserId:
         employeeNotPostingOnlyCondition(),
         visible,
       )),
-    // Active human members of this org compete for the same token: a human
-    // whose whole name is the token (including "Defty" or "Agent") makes it
-    // ambiguous, so it stays plain instead of being hijacked by Defty or an employee.
+    // Human names compete for the same token, including after a new member joins.
     db
       .select({ name: users.name })
       .from(orgMembers)
@@ -69,6 +67,6 @@ export async function loadOrgMentionCollisionContext(orgId: string, actorUserId:
     if (agent.isActive === false && !mayUse) continue;
     activeEmployees.push({ ...identity, mayUse });
   }
-  const competingHumanNames = humanNames.map((human) => human.name);
+  const competingHumanNames = humanNames.flatMap((human) => humanMentionNames(human.name));
   return { activeEmployees, competingHumanNames };
 }
