@@ -180,6 +180,7 @@ async function appRunApprovalResolver(): Promise<PostgresAppRunApprovalResolver>
 }
 import { isAgentActionDisabled, stoppedAgentMessage } from './agent-tool-policy.js';
 import { deliveryLine } from './agent-delivery-line.js';
+import { mayRunApprovedAction } from './agent-personal-work.js';
 import { agentManagementView, agentOwnerLeftSql } from './agent-management.js';
 import { OWNER_LEFT_MESSAGE } from './agent-access-policy.js';
 import {
@@ -1389,6 +1390,8 @@ async function approveActionLocked(
 
   const pendingCtx = row.approval_status === 'pending' ? await approvalEmployeeContext(row) : null;
   if (pendingCtx && 'status' in pendingCtx) return pendingCtx;
+  if ((row.approval_status === 'pending' || resumesRecordedDecision)
+    && !await mayRunApprovedAction(row, resumesRecordedDecision ? row.approved_by_user_id : approverUserId)) return notReviewer();
 
   if (row.action === APP_RUN_APPROVAL_ACTION) {
     return (await appRunApprovalResolver()).approve(actionId, approverUserId, options.appRunFinalGuard);
@@ -1767,7 +1770,8 @@ async function approveActionLocked(
   try {
     const actionParams = (row.params ?? {}) as Record<string, unknown>;
     const sourceReaderUserId = captureSourceUserId(row);
-    if (!await actionSourceIsCurrent(actionId, sourceReaderId, 'work', true)) {
+    if (!await mayRunApprovedAction(row, resumesRecordedDecision ? row.approved_by_user_id : approverUserId)
+      || !await actionSourceIsCurrent(actionId, sourceReaderId, 'work', true)) {
       toolResult = { content: [{ type: 'text', text: sourceUnavailable().message }], isError: true };
     } else if (
       isNativeAction
@@ -1781,6 +1785,7 @@ async function approveActionLocked(
         row.user_id,
         {
           agentEmployeeId: row.agent_employee_id ?? undefined,
+          approvedByUserId: approverUserId,
           trustedHumanMcpPrincipal: hasHumanMcpBulkProvenance(row),
           // The edit suggestion this approval claimed: the executor writes only under it.
           ...(options.seen?.suggestionToken ? { suggestionClaimToken: options.seen.suggestionToken } : {}),

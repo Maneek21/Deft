@@ -16,8 +16,11 @@
  * active owners and admins. An approver assignment
  * (`agent_action_approvers`) counts only when it names one of them.
  */
+import { personalWorkAllowedSql } from './agent-personal-work.js';
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
-import { agentActionApprovers, agentActions, orgMembers, users } from '@deft/db/schema';
+import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
+import { personalEmployeeSql } from './agent-personal-program.js';
+import { agentEmployees, agentActionApprovers, agentActions, orgMembers, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { assigneeRoomSql } from './agent-action-review-gate.js';
@@ -301,6 +304,12 @@ export function actionRequesterIdSql(alias?: string, rows: RequesterRows = 'any'
       AND jsonb_typeof(${claimed}) = 'string'
       AND btrim(${claimed} #>> '{}', ' ' || chr(9) || chr(10) || chr(11) || chr(12) || chr(13)) <> ''
     THEN ${claimed} #>> '{}'${rows === 'defty' ? sql`` : sql`
+    WHEN ${c.agent_employee_id} IS NOT NULL AND ${c.channel_event_id} IS NULL AND ${c.message_id} IS NULL
+      AND ${c.action} <> 'edit_document' AND EXISTS (SELECT FROM ${agentEmployees}
+        WHERE ${agentEmployees.org_id} = ${c.org_id} AND ${agentEmployees.id} = ${c.agent_employee_id}
+          AND ${agentEmployees.user_id} = ${c.user_id} AND ${personalEmployeeSql()})
+    THEN coalesce((SELECT ${currentEmployeeOwnerSql(agentEmployees.org_id)} FROM ${agentEmployees}
+      WHERE ${agentEmployees.org_id} = ${c.org_id} AND ${agentEmployees.id} = ${c.agent_employee_id}), ${c.user_id})
     WHEN ${c.source} IN ('mcp', 'external_decision') AND ${c.agent_employee_id} IS NOT NULL
     THEN coalesce(${askerSql(c, rows === 'sourceless')},
       -- Older decision cards and request_human_approval stored the maker.
@@ -322,7 +331,9 @@ export function actionRequesterIdSql(alias?: string, rows: RequesterRows = 'any'
  */
 export function actionReviewerSql(userId: SQL, alias?: string, requester: SQL = actionRequesterIdSql(alias)): SQL<boolean> {
   const c = actionColumns(alias);
-  return sql<boolean>`(SELECT CASE
+  const personal = personalWorkAllowedSql({ kind: 'operator', orgId: c.org_id,
+    employeeId: c.agent_employee_id, actor: userId, review: true });
+  return sql<boolean>`(SELECT ${personal} AND CASE
     WHEN EXISTS (
       SELECT 1 FROM users requester_u
       INNER JOIN org_members requester_m ON requester_m.user_id = requester_u.id

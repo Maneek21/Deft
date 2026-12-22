@@ -1,3 +1,4 @@
+import { personalWorkAllowedSql } from './agent-personal-work.js';
 import {
   APP_RUN_CONTRACT_VERSIONS,
   AppRunSafeOutcomeSchema,
@@ -151,8 +152,13 @@ export class PostgresAppRunApprovalResolver {
         if (requiresWebGuard && !finalGuard) throw new AppRunError('APP_RUN_ACCESS_DENIED');
       }
       // Reviewed Runtime/native releases belong to their selected human owner.
-      // Generic MCP employee Runs retain the existing workspace approval path.
-      if (appRunOwnerRefuses('approve', run, action.user_id, approverUserId)) {
+      // A generic employee release also needs its personal owner's authority.
+      const mayDirectEmployee = run.execution_actor_type !== 'agent_employee'
+        || Boolean((await tx.select({ id: agentEmployees.id }).from(agentEmployees).where(and(
+          eq(agentEmployees.org_id, action.org_id), eq(agentEmployees.id, run.execution_actor_id),
+          personalWorkAllowedSql({ kind: 'operator', orgId: action.org_id, employeeId: run.execution_actor_id, actor: approverUserId }),
+        )))[0]);
+      if (appRunOwnerRefuses('approve', run, action.user_id, approverUserId, mayDirectEmployee)) {
         return { status: 'error', code: 'NOT_FOUND', message: 'App Run approval was not found' };
       }
 

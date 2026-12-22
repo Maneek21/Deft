@@ -402,4 +402,24 @@ test('agents that are or were owner or admin are managed only by the owner', { s
       assert.deepEqual(results.map((r) => r.status), results.map(() => 200), JSON.stringify(results.map((r) => r.json)));
     }
   });
+
+  await t.test('an admin can only stop someone else’s personal agent', async () => {
+    const failures: string[] = [];
+    for (const op of PROTECTED_AGENT_ROUTES) {
+      if (op.route.includes('/members/')) continue; // Workspace membership has its own role matrix.
+      const target = await agent('member');
+      const takingOver = op.route.endsWith('/take-over');
+      await db.update(agentEmployees).set({ runtime_kind: 'codex', ...(takingOver ? { heartbeat_overrides: { owner_left: true } } : {}) })
+        .where(eq(agentEmployees.id, target.employeeId));
+      const before = await snapshot(target);
+      const res = await op.run(target, call(admin), mcp(admin));
+      const stopping = takingOver || op.route.endsWith('/pause') || op.route.endsWith('/cancel') || op.route.startsWith('MCP ');
+      if (stopping ? res.status !== 200 : res.status !== 403 || res.json.error !== 'Only the owner of this personal agent can send it work.') {
+        failures.push(op.route + ' returned ' + res.status + ' ' + (res.json?.error ?? ''));
+      } else if (!stopping) {
+        assert.deepEqual(await snapshot(target), before, op.route);
+      }
+    }
+    assert.deepEqual(failures, []);
+  });
 });

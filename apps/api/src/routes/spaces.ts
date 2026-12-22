@@ -1,3 +1,4 @@
+import { personalWorkAllowedSql } from '../lib/agent-personal-work.js';
 import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
@@ -142,7 +143,9 @@ spaceRoutes.post('/', async (c) => {
       // A guest may start a conversation only with people they can already
       // see; anyone else is answered like an unknown id (lib/people-visibility.ts).
       const viewer = await peopleViewer(user.org_id, user.id);
-      const visibleTargets = await db.select({ id: users.id })
+      const visibleTargets = await db.select({ id: users.id,
+        mayInvite: personalWorkAllowedSql({ kind: 'seat', orgId: user.org_id, actor: user.id, userId: users.id }),
+      })
         .from(orgMembers)
         .innerJoin(users, eq(orgMembers.user_id, users.id))
         .where(and(
@@ -156,6 +159,9 @@ spaceRoutes.post('/', async (c) => {
         return c.json({ error: 'All DM members must be active members of this org', code: 'INVALID_MEMBER' }, 400);
       }
 
+      if (visibleTargets.some(row => !row.mayInvite)) {
+        return c.json({ error: 'Only the owner of this personal agent can send it work.', code: 'FORBIDDEN' }, 403);
+      }
       // 1:1 dm requires exactly the caller + one other; group_dm requires >= 3 members.
       const expectedSize = targetSet.size;
       const candidateSpaces = await db.select({ space_id: spaceMembers.space_id })
@@ -709,7 +715,9 @@ spaceRoutes.post('/:id/members', async (c) => {
     // A guest may add only people they can already see; anyone else is
     // answered like an unknown id (lib/people-visibility.ts).
     const viewer = await peopleViewer(user.org_id, user.id);
-    const [targetMember] = await db.select({ id: users.id })
+    const [targetMember] = await db.select({ id: users.id,
+        mayInvite: personalWorkAllowedSql({ kind: 'seat', orgId: user.org_id, actor: user.id, userId: users.id }),
+      })
       .from(orgMembers)
       .innerJoin(users, eq(orgMembers.user_id, users.id))
       .where(and(
@@ -723,6 +731,8 @@ spaceRoutes.post('/:id/members', async (c) => {
     if (!targetMember) {
       return c.json({ error: 'Member not found or inactive', code: 'MEMBER_NOT_FOUND' }, 404);
     }
+
+    if (!targetMember.mayInvite) return c.json({ error: 'Only the owner of this personal agent can send it work.', code: 'FORBIDDEN' }, 403);
 
     // Check if already a member
     const [existing] = await db.select()

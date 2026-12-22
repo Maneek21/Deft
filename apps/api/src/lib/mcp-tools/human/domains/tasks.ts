@@ -1,3 +1,4 @@
+import { personalWorkAllowedSql } from '../../../agent-personal-work.js';
 import { writableTaskCondition } from '../../../deleted-project.js';
 import { taskDescriptionText } from '@deft/shared/rich-text';
 import { and, desc, eq, sql } from 'drizzle-orm';
@@ -346,6 +347,10 @@ export async function humanTaskCreate(args: HumanTaskCreateArgs, ctx: HumanToolC
       label: 'task_create assignee',
     });
     if (assigneeResult.error) return assigneeResult.error;
+    if (assigneeResult.user) {
+      const allowed = personalWorkAllowedSql({ kind: 'seat', orgId: ctx.org_id, actor: ctx.user_id, userId: assigneeResult.user.id });
+      if (!(await db.execute(sql`select ${allowed} as ok`)).rows[0]?.ok) return errorResult('Only the owner of this personal agent can send it work.');
+    }
 
     const dueDate = parseOptionalDate(args.due_date, 'due_date');
     if (dueDate && 'content' in dueDate) return dueDate;
@@ -444,6 +449,7 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
         .select({ id: orgMembers.id })
         .from(orgMembers)
         .where(and(eq(orgMembers.org_id, ctx.org_id), eq(orgMembers.user_id, updates.assignee_id), eq(orgMembers.is_active, true),
+          personalWorkAllowedSql({ kind: 'seat', orgId: ctx.org_id, actor: ctx.user_id, userId: orgMembers.user_id }),
           personVisibleSql(viewer, orgMembers.user_id)))
         .limit(1);
       if (!member) return errorResult('task_update: assignee is not an active org member');

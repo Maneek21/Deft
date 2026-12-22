@@ -15,7 +15,7 @@
  * `ensureSkillInstalled` before auto-install to surface a reassign prompt
  * instead of silently blocking.
  */
-import { and, eq, ne } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, or } from 'drizzle-orm';
 import { db } from './db.js';
 import {
   agentEmployees,
@@ -45,7 +45,9 @@ export async function resolveActiveTriggers(
   const skillRows = await db
     .select({ agent_config: skills.agent_config })
     .from(agentEmployeeSkills)
-    .innerJoin(skills, eq(skills.id, agentEmployeeSkills.skill_id))
+    .innerJoin(agentEmployees, eq(agentEmployees.id, agentEmployeeSkills.agent_employee_id))
+    .innerJoin(skills, and(eq(skills.id, agentEmployeeSkills.skill_id), eq(skills.is_deleted, false),
+      or(eq(skills.org_id, agentEmployees.org_id), and(isNull(skills.org_id), inArray(skills.source, ['bundled', 'marketplace'])))))
     .where(eq(agentEmployeeSkills.agent_employee_id, employeeId));
 
   const skillTriggers: string[] = [];
@@ -104,11 +106,13 @@ export async function findTriggerConflicts(params: {
       agent_config: skills.agent_config,
     })
     .from(agentEmployeeSkills)
-    .innerJoin(skills, eq(skills.id, agentEmployeeSkills.skill_id));
+    .innerJoin(agentEmployees, eq(agentEmployees.id, agentEmployeeSkills.agent_employee_id))
+    .innerJoin(skills, and(eq(skills.id, agentEmployeeSkills.skill_id), eq(skills.is_deleted, false),
+      or(eq(skills.org_id, agentEmployees.org_id), and(isNull(skills.org_id), inArray(skills.source, ['bundled', 'marketplace'])))))
+    .where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployeeSkills.agent_employee_id, peerIds)));
 
   const skillTriggersByEmp = new Map<string, string[]>();
   for (const row of skillRows) {
-    if (!peerIds.includes(row.agent_employee_id)) continue;
     const cfg = (row.agent_config ?? {}) as SkillAgentConfig;
     const list = skillTriggersByEmp.get(row.agent_employee_id) ?? [];
     for (const t of cfg.triggers ?? []) list.push(t);

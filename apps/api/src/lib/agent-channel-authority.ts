@@ -1,4 +1,5 @@
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { personalWorkAllowedSql } from './agent-personal-work.js';
 import { currentAgentOwnerSql } from './agent-owner-rule.js';
 import { actionRequesterIdSql } from './agent-action-requester.js';
 import { answersOnlyItsOwnerSql } from './agent-personal-program.js';
@@ -449,7 +450,8 @@ export function askingRequestSql(eventId: SQLWrapper): SQL {
  * (`agentMayActOnEventSql`), never where a person reads.
  */
 export function askerAuthoritySql(eventId: SQLWrapper, proposed?: ProposedAccess): SQL {
-  return askersKeepAccessSql(sql`select ${askedColumns('asking_event')} from agent_channel_events asking_event where asking_event.id = ${eventId}`, proposed);
+  const askers = askersKeepAccessSql(sql`select ${askedColumns('asking_event')} from agent_channel_events asking_event where asking_event.id = ${eventId}`, proposed);
+  return sql`(${askers} and ${personalWorkAllowedSql({ kind: 'event', id: eventId })})`;
 }
 
 /** The agent may take, continue or answer this event now: its source is open to it, and the person who asked may still ask. */
@@ -471,11 +473,15 @@ export function askerAuthorityRowSql(eventAlias = 'agent_channel_events', propos
     spaceId: sql`${ev}.space_id`,
     actorId: sql`${ev}.actor_user_id`,
   };
+  const single = personalWorkAllowedSql({ kind: 'event', id: sql`${ev}.id` });
+  const permitted = precomputedCteAlias
+    ? personalWorkAllowedSql({ kind: 'eventRow', eventAlias, policyAlias: precomputedCteAlias })
+    : single;
   return sql`(case
     when ${ev}.kind = 'approval.resolved' then ${askerAuthoritySql(sql`${ev}.id`, proposed)}
     when coalesce(${ev}.status = 'cancelled' and ${ev}.error = ${ASKER_LOST_ACCESS_REASON}, false) then false
-    when ${askingKindSql(sql`${ev}.kind`)} then ${askerKeepsAccessSql(event, proposed, precomputedCteAlias)}
-    else true end)`;
+    when ${askingKindSql(sql`${ev}.kind`)} then ${permitted} and ${askerKeepsAccessSql(event, proposed, precomputedCteAlias)}
+    else ${permitted} end)`;
 }
 
 /**
@@ -516,9 +522,9 @@ export function agentMayActOnEventRowWithCteSql(eventAlias: string, cteAlias: st
         and ${taskVisibleToSql(sql`${cte}.user_id`)} is true
     ) else true end)
   )`;
-  return sql`(case
-    when ${ev}.kind = 'approval.resolved' then ${agentMayActOnEventSql(sql`${ev}.id`)}
-    else (${askerAuthorityRowSql(eventAlias, undefined, cteAlias)} and ${nonApprovalSource})
+  return sql`(${askerAuthorityRowSql(eventAlias, undefined, cteAlias)} and case
+    when ${ev}.kind = 'approval.resolved' then ${currentAgentChannelEventAuthoritySql(sql`${ev}.id`)}
+    else ${nonApprovalSource}
   end)`;
 }
 

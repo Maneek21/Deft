@@ -32,7 +32,7 @@ import { and, desc, eq, inArray, isNull, notInArray, or, sql } from 'drizzle-orm
 import { actionPlanRoomsReadableSql } from '../plan-room-access.js';
 import { db } from '../db.js';
 import { currentEmployeeOwnerSql } from '../agent-owner-rule.js';
-import { pendingTriggerAllowedSql } from '../agent-trigger-authority.js';
+import { personalWorkAllowedSql } from '../agent-personal-work.js';
 import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
 import { currentPendingTaskAssignmentActionSql } from '../task-assignment-revision.js';
 import { documentTextParamsForViewer } from '../document-draft-params.js';
@@ -242,6 +242,7 @@ export async function recordProgress(args: ProgressArgs, ctx: ToolContext): Prom
       eq(agentChannelEvents.id, eventId),
       eq(agentChannelEvents.org_id, ctx.org_id),
       eq(agentChannelEvents.agent_employee_id, ctx.employee_id),
+      personalWorkAllowedSql({ kind: 'event', id: agentChannelEvents.id }),
     )).limit(1);
     if (!event || event.source_kind !== 'task' || !event.source_id) {
       return { error: 'record_progress is only available for an active task assignment' } as const;
@@ -603,7 +604,7 @@ export async function pollPendingWork(
     currentAgentActionSourceAuthoritySql(),
     actionAskerAuthoritySql(),
     currentPendingTaskAssignmentActionSql(),
-    pendingTriggerAllowedSql(),
+    personalWorkAllowedSql({ kind: 'action' }),
     // A step of a plan whose creator lost one of its rooms is not
     // offered (DFX3), as a person no longer sees it.
     actionPlanRoomsReadableSql(),

@@ -18,7 +18,9 @@ export function appRunOwnerRefuses(
   run: Pick<RunFacts, 'provider_kind' | 'initiating_actor_type'>,
   actionUserId: string,
   viewerId: string,
+  mayDirectEmployee = true,
 ): boolean {
+  if (!mayDirectEmployee) return true;
   if (actionUserId === viewerId) return false;
   if (run.initiating_actor_type === 'app_public') return true;
   return decision === 'approve' && (run.provider_kind === 'native'

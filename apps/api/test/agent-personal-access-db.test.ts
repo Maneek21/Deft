@@ -273,8 +273,8 @@ for (const [kind, plan] of [['claude_code', 'Claude'], ['codex', 'ChatGPT']] as 
       await ws.run(sql`DELETE FROM agent_channel_connections WHERE org_id = ${ws.orgId} AND agent_employee_id = ${id}`);
     }
     const fromAdmin = await change(admin, id, 'access-preset', { preset: 'workspace' });
-    assert.equal(fromAdmin.status, 409);
-    assert.equal((await fromAdmin.json() as { error: string }).error, `Only Maya can use it, because it runs on Maya’s own ${plan} plan.`);
+    assert.equal(fromAdmin.status, 403);
+    assert.equal((await fromAdmin.json() as { error: string }).error, 'Only the owner of this personal agent can send it work.');
     assert.equal((await change(owner, id, 'access-preset', { preset: 'private' })).status, 200);
   });
 }

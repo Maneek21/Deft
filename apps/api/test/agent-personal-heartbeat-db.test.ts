@@ -3,6 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
+import { humanAgentEmployeeUpdateState } from '../src/lib/mcp-tools/human.js';
+import { buildHeartbeatPrompt } from '../src/lib/heartbeat-prompt.js';
+import { resolveActiveTriggers } from '../src/lib/trigger-resolver.js';
+import { handleTriggerDispatch } from '../src/workers/handlers/trigger-dispatch.js';
 import { closeDb } from '../src/lib/db.js';
 import { pollPendingWork } from '../src/lib/mcp-tools/cooperative.js';
 import { fetchUnread } from '../src/lib/mcp-tools/messages.js';
@@ -107,6 +111,8 @@ test('only the owner can change installed heartbeat or prompt instructions on a 
   await ws.run(sql`INSERT INTO agent_employee_skills (agent_employee_id, skill_id, installed_version)
     VALUES (${id}, ${skill}, '1.0.0')`);
   const change = (actor: string, agent_config: object) => request(actor, 'PATCH', '/skills/' + skill, { agent_config });
+  await refused(await change(admin, { triggers: ['member.joined'] }));
+  await refused(await request(admin, 'PATCH', '/skills/' + skill, { name: 'Changed' }));
   await refused(await change(admin, { heartbeat_checklist: [checklist] }));
   await refused(await change(admin, { system_prompt_addition: 'New instructions' }));
   assert.equal((await change(owner, { heartbeat_checklist: [checklist] })).status, 200);
@@ -192,13 +198,14 @@ test('creation records the owner, cloning a personal schedule does not copy the 
   const res = await request(owner, 'POST', '/agents', { ...schedule, name: 'Planner', runtime_kind: 'codex', role: 'custom', system_prompt: 'Assist' });
   assert.equal(res.status, 201);
   const { employee } = await res.json() as { employee: { id: string } };
-  const copy = await request(admin, 'POST', '/agents/' + employee.id + '/clone', { name: 'Other planner' });
+  await refused(await request(admin, 'POST', '/agents/' + employee.id + '/clone', { name: 'Other planner' }));
+  const copy = await request(owner, 'POST', '/agents/' + employee.id + '/clone', { name: 'Other planner' });
   assert.equal(copy.status, 201);
   const { employee: clone } = await copy.json() as { employee: { id: string } };
   await tick();
   assert.equal((await ticks(employee.id)).length, 1);
   assert.equal((await ticks(clone.id)).length, 0);
-  assert.equal((await request(admin, 'PATCH', '/agents/' + clone.id, { heartbeat_enabled: true })).status, 200);
+  assert.equal((await request(owner, 'PATCH', '/agents/' + clone.id, { heartbeat_enabled: true })).status, 200);
   await tick();
   assert.equal((await ticks(clone.id)).length, 1);
 });
@@ -230,6 +237,83 @@ test('a personal checklist cannot come from a skill managed in another workspace
   } finally {
     await ws.run(sql`DELETE FROM agent_employee_skills WHERE agent_employee_id = ${id} AND skill_id = ${skill}`);
     await other.run(sql`DELETE FROM skills WHERE org_id = ${other.orgId} AND id = ${skill}`);
+    await other.drop();
+  }
+});
+
+for (const [method, body] of [
+  ['PUT', { disabled_tools: [] }], ['PATCH', { mark_healthy: true }],
+  ['PATCH', { trust_level: 'autonomous' }], ['PATCH', { max_daily_actions: 500 }],
+  ['PATCH', { heartbeat_enabled: false, name: 'Renamed' }],
+] as const) {
+  test(`another admin cannot change ${Object.keys(body).join(', ')} via ${method}`, options, async () => {
+    const { id } = await agent();
+    await refused(await request(admin, method, '/agents/' + id, body));
+    assert.equal((await request(owner, method, '/agents/' + id, body)).status, 200);
+  });
+}
+
+for (const operation of ['resume', 'action-budget/reset']) {
+  test(`a personal employee refuses another admin's ${operation}`, options, async () => {
+    const { id } = await agent();
+    await ws.run(sql`UPDATE agent_employees SET is_active = false, daily_action_count = 4 WHERE id = ${id}`);
+    await refused(await request(admin, 'POST', '/agents/' + id + '/' + operation));
+    assert.deepEqual((await ws.run(sql`SELECT is_active, daily_action_count FROM agent_employees WHERE id = ${id}`)).rows,
+      [{ is_active: false, daily_action_count: 4 }]);
+  });
+}
+
+test('an admin cannot resume or clear health via personal MCP', options, async () => {
+  const { id } = await agent();
+  await ws.run(sql`UPDATE agent_employees SET is_active = false, unhealthy = true WHERE id = ${id}`);
+  for (const state of ['healthy', 'active']) {
+    const result = await humanAgentEmployeeUpdateState({ employee_id: id, state },
+      { org_id: ws.orgId, user_id: admin, role: 'admin', scopes: ['write:workspace'] });
+    assert.equal(result.isError, true);
+    assert.match(result.content[0]!.text, /Only the owner of this personal agent/);
+  }
+  assert.deepEqual((await ws.run(sql`SELECT is_active, unhealthy FROM agent_employees WHERE id = ${id}`)).rows,
+    [{ is_active: false, unhealthy: true }]);
+});
+
+test('sharing a disconnected personal adapter requires its owner and invalidates the private schedule', options, async () => {
+  const { id } = await agent('custom_mcp');
+  await ws.run(sql`INSERT INTO agent_channel_connections (id, org_id, agent_employee_id, runtime_kind, status, last_seen_at, metadata)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${id}, 'custom_mcp', 'disconnected', now() - interval '5 minutes',
+      '{"worker_id":"laptop","runtime_capabilities":["personal_program_v1"]}')`);
+  const path = '/agents/' + id;
+  assert.equal((await request(owner, 'PUT', path, schedule)).status, 200);
+  await refused(await request(admin, 'PUT', path + '/access-preset', { preset: 'workspace' }));
+  assert.equal((await request(owner, 'PUT', path + '/access-preset', { preset: 'workspace' })).status, 200);
+  const { rows } = await ws.run(sql`SELECT heartbeat_enabled, heartbeat_overrides->>'heartbeat_owner' AS author,
+    heartbeat_overrides->>'heartbeat_revision' AS revision FROM agent_employees WHERE id = ${id}`);
+  assert.deepEqual(rows, [{ heartbeat_enabled: false, author: null, revision: null }]);
+});
+
+test('deleted and foreign skills cannot supply checklists or triggers', options, async () => {
+  const { id } = await agent('custom_mcp');
+  const other = await createAgentAccessWorkspace('Unrelated workspace');
+  try {
+    for (const [org, name] of [[ws.orgId, 'deleted'], [other.orgId, 'foreign'], [ws.orgId, 'live']] as const) {
+      const skill = randomUUID();
+      const config = { heartbeat_checklist: [name + ' item'], triggers: ['cron:' + name] };
+      await ws.run(sql`INSERT INTO skills (id, org_id, name, slug, source, agent_config, is_deleted)
+        VALUES (${skill}, ${org}, ${name}, ${skill}, 'org', ${JSON.stringify(config)}::jsonb, ${name === 'deleted'})`);
+      await ws.run(sql`INSERT INTO agent_employee_skills (agent_employee_id, skill_id, installed_version)
+        VALUES (${id}, ${skill}, '1.0.0')`);
+      await handleTriggerDispatch({ id: randomUUID(), name: 'trigger-dispatch', attempts: 0,
+        data: { org_id: ws.orgId, trigger_kind: 'cron:' + name } });
+    }
+    const jobs = await ws.run(sql`SELECT data->>'trigger_kind' AS kind FROM job_queue
+      WHERE name = 'employee-trigger' AND data->>'employee_id' = ${id}`);
+    const { checklist } = await buildHeartbeatPrompt(id);
+    assert.deepEqual({
+      checklist: ['live', 'deleted', 'foreign'].filter(name => checklist.includes(name + ' item')),
+      resolved: await resolveActiveTriggers(id), dispatched: jobs.rows,
+    }, { checklist: ['live'], resolved: ['cron:live'], dispatched: [{ kind: 'cron:live' }] });
+  } finally {
+    await ws.run(sql`DELETE FROM agent_employee_skills WHERE agent_employee_id = ${id}`);
+    await other.run(sql`DELETE FROM skills WHERE org_id = ${other.orgId}`);
     await other.drop();
   }
 });

@@ -3,7 +3,7 @@ import { agentEmployees, orgMembers, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { orgMemberPrivilegeHistory } from '@deft/db/two-step';
 import { currentAgentOwnerId, currentEmployeeOwnerSql } from './agent-owner-rule.js';
-import { personalEmployeeSql } from './agent-personal-program.js';
+import { isOwnAgent, personalEmployeeSql } from './agent-personal-program.js';
 import { OWNER_LEFT_MESSAGE } from './agent-access-policy.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { isProtectedMembership } from './membership-guard.js';
@@ -45,10 +45,13 @@ export type AgentManagementTx = Parameters<Parameters<typeof db.transaction>[0]>
 export type ManagementActor = {
   userId: string;
   orgId: string;
-  /** Only these two operations also admit a non-admin member. */
-  memberAccess?: 'creator' | 'skill';
+  /** These operations also admit a non-admin member. */
+  memberAccess?: 'creator' | 'skill' | 'skillMetadata';
   /** True for operations that wake the employee or grant it access. */
   requiresOwner?: boolean;
+  /** Validated settings, or the operation for a write with no editable fields.
+   * An absent or empty list never grants a non-owner a personal write. */
+  changes?: Readonly<Record<string, unknown>>;
   /** Recipient of new work. A trigger move also locks peers losing the trigger. */
   startsWorkFor?: string;
   /** Deletion and takeover retire the account through lockMembership. */
@@ -115,13 +118,20 @@ export async function authorizeAgentManagement(tx: AgentManagementTx, actor: Man
   }
   if (!current || current.userId !== employee.user_id) throw new Refused({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
   const role = await lockedManagerRole(tx, actor);
-  if (isProtected && role !== 'owner') throw new Refused({ status: 403, error: PROTECTED_AGENT_REFUSAL, code: 'FORBIDDEN' });
+  // A shared skill's display metadata is editable without managing its
+  // protected employees. Changing its live config still requires their locks.
+  if (isProtected && role !== 'owner' && actor.memberAccess !== 'skillMetadata') throw new Refused({ status: 403, error: PROTECTED_AGENT_REFUSAL, code: 'FORBIDDEN' });
   const agent = {
     employeeId: employee.id, userId: employee.user_id, protected: isProtected,
     ownerLeft: current.ownerLeft, personal: current.personal,
     ownedByActor: currentAgentOwnerId(current, current.ownerLeft) === actor.userId,
   };
-  if (actor.startsWorkFor === employeeId) requireWorkSender(agent);
+  if (actor.startsWorkFor === employeeId) requireCurrentOwner(agent);
+  const runtime = actor.changes?.runtime_kind;
+  const personal = agent.personal || (typeof runtime === 'string' && isOwnAgent(runtime));
+  if (!personalChangeAllowed({ ...agent, personal }, actor.changes)) {
+    refuseAgentManagement({ status: 403, code: 'FORBIDDEN', error: PERSONAL_AGENT_REFUSAL });
+  }
   if (role === 'member' && actor.memberAccess === 'creator' && !agent.ownedByActor) {
     throw new Refused({ status: 403, error: 'Only owners, admins or the person who created this agent can change it', code: 'FORBIDDEN' });
   }
@@ -141,11 +151,20 @@ export function requireCurrentOwner(agent: ManagedAgent) {
   if (agent.ownerLeft) refuseAgentManagement({ status: 409, error: OWNER_LEFT_MESSAGE, code: 'OWNER_LEFT' });
 }
 
-export function requireWorkSender(agent: ManagedAgent) {
-  requireCurrentOwner(agent);
-  if (agent.personal && !agent.ownedByActor) {
-    refuseAgentManagement({ status: 403, code: 'FORBIDDEN', error: 'Only the owner of this personal agent can send it work.' });
-  }
+export const PERSONAL_AGENT_REFUSAL = 'Only the owner of this personal agent can send it work.';
+
+/** Only stop operations are safe on another person's program. Check every
+ * field so adding a stop to a larger edit never authorizes the rest. */
+export function personalChangeAllowed(
+  agent: Pick<ManagedAgent, 'personal' | 'ownedByActor' | 'ownerLeft'>,
+  changes: ManagementActor['changes'],
+): boolean {
+  if (!agent.personal || agent.ownedByActor) return true;
+  const fields = Object.entries(changes ?? {});
+  return fields.length > 0 && fields.every(([key, value]) =>
+    ((key === 'is_active' || key === 'heartbeat_enabled') && value === false)
+    || ((key === 'unhealthy' || key === 'cancel') && value === true)
+    || (key === 'takeOver' && value === true && agent.ownerLeft));
 }
 
 /** The choke point: authorize under the agent's locks, then run `work` on the same transaction. */

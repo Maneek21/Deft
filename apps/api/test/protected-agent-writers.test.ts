@@ -179,3 +179,18 @@ test('the scan sees the writers reviewers slipped past it (round 1 of #544)', ()
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('the management lock checks every changed field against the personal stop list', async () => {
+  const { personalChangeAllowed } = await import('../src/lib/agent-management.js');
+  const other = { personal: true, ownedByActor: false, ownerLeft: false };
+  for (const changes of [{ is_active: false }, { heartbeat_enabled: false }, { unhealthy: true }, { cancel: true }]) {
+    assert.equal(personalChangeAllowed(other, changes), true);
+    assert.equal(personalChangeAllowed(other, { ...changes, new_setting: true }), false);
+  }
+  assert.equal(personalChangeAllowed({ ...other, ownerLeft: true }, { takeOver: true }), true);
+  for (const changes of [undefined, {}, { takeOver: true }, { unhealthy: false }, { heartbeat_enabled: true }, { is_active: true }]) {
+    assert.equal(personalChangeAllowed(other, changes), false);
+    assert.equal(personalChangeAllowed({ ...other, personal: false }, changes), true);
+    assert.equal(personalChangeAllowed({ ...other, ownedByActor: true }, changes), true);
+  }
+});

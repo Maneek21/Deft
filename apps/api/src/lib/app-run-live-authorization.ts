@@ -61,6 +61,7 @@ import {
 } from '@deft/db/schema';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from './db.js';
+import { personalWorkAllowedSql } from './agent-personal-work.js';
 import { currentDailyUsage, nextDailyCount, nextDailyCost, nextResetAt } from './agent-daily-limit.js';
 import { readModuleDirectResourceRelations } from './module-direct-resource-relations.js';
 import type {
@@ -831,6 +832,18 @@ export class PostgresAppRunLiveAuthorization implements AppRunExecutionAuthorize
       const internal = await this.#loadInternalRun(tx, run.org_id, run.id);
       if (!internal || !await this.#matchesLiveState(tx, run, internal,stage==='prepare'?'prepared_resource_approval':undefined)) return false;
 
+      // An approval can predate a takeover or a switch to a personal adapter.
+      // Recheck the recorded decision before reserving budget and dispatching.
+      if (run.execution_actor_type === 'agent_employee' && run.execution_release_kind === 'approved') {
+        const approvedBy = sql`(select decision.approved_by_user_id from agent_actions decision
+          where decision.org_id = ${run.org_id} and decision.app_run_id = ${run.id}
+            and decision.action = 'app_run_invoke' and decision.approval_status = 'approved')`;
+        const [allowed] = await tx.select({ id: agentEmployees.id }).from(agentEmployees).where(and(
+          eq(agentEmployees.org_id, run.org_id), eq(agentEmployees.id, run.execution_actor_id),
+          personalWorkAllowedSql({ kind: 'operator', orgId: run.org_id, employeeId: run.execution_actor_id, actor: approvedBy }),
+        ));
+        if (!allowed) return false;
+      }
       const budgetEmployeeId = run.execution_actor_type === 'agent_employee'
         ? run.execution_actor_id
         : run.provider_kind === 'app_runtime' && run.initiating_actor_type === 'agent_employee'
@@ -1763,7 +1776,7 @@ export class PostgresAppRunLiveAuthorization implements AppRunExecutionAuthorize
       if (actor.actor_type === 'app_public') throw new Error('APP_RUN_AUTHORIZATION_STALE');
       let employee = employees.get(actor.agent_employee_id);
       if (!employee) {
-        employee = await this.#employee(tx, input.org_id, actor.agent_employee_id);
+        employee = await this.#employee(tx, input.org_id, actor.agent_employee_id, input.authenticated_subject);
         employees.set(actor.agent_employee_id, employee);
         add(await this.#membership(tx, input.org_id, employee.user_id));
         add({
@@ -1913,13 +1926,19 @@ export class PostgresAppRunLiveAuthorization implements AppRunExecutionAuthorize
     };
   }
 
-  async #employee(tx: AppRunTransaction, orgId: string, employeeId: string) {
+  async #employee(tx: AppRunTransaction, orgId: string, employeeId: string, subject: AppRunActor) {
+    // An employee may initiate its own call. On human and delegated calls,
+    // recheck the initiator at capture and again before execution.
+    const self = subject.actor_type === 'agent_employee' && subject.agent_employee_id === employeeId;
     const [employee] = await tx.select().from(agentEmployees).where(and(
       eq(agentEmployees.org_id, orgId),
       eq(agentEmployees.id, employeeId),
       eq(agentEmployees.is_active, true),
       eq(agentEmployees.is_deleted, false),
       eq(agentEmployees.unhealthy, false),
+      self ? undefined : personalWorkAllowedSql({
+        kind: 'operator', orgId, employeeId, actor: subject.actor_type === 'human' ? subject.user_id : null,
+      }),
     )).limit(1);
     if (!employee) throw new Error('APP_RUN_AUTHORIZATION_STALE');
     return employee;

@@ -40,7 +40,7 @@ export async function emitMemberJoinedTrigger(event: MemberJoinedEvent): Promise
       eq(agentEmployees.org_id, event.org_id),
       eq(agentEmployees.is_active, true),
       employeeNotPostingOnlyCondition(),
-      acceptsTriggerSql({ kind: 'member.joined' }),
+      acceptsTriggerSql({ kind: 'member.joined', context: sql`(${JSON.stringify({ inviter_user_id: event.inviter_user_id })}::jsonb)` }),
       sql`${agentEmployees.trigger_subscriptions} @> ARRAY['member.joined']::text[]`,
     ));
 

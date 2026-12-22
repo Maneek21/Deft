@@ -110,7 +110,7 @@ export async function getActiveAgentChannelRuntimeCorrelation(
     source_kind: agentChannelEvents.source_kind,
     source_id: agentChannelEvents.source_id,
     current_authority: currentAgentChannelEventAuthoritySql(agentChannelEvents.id),
-    asker_authority: askerAuthoritySql(agentChannelEvents.id),
+    asker_authority: askerAuthoritySql(sql`agent_channel_events.id`),
   })
     .from(agentChannelDeliveryAttempts)
     .innerJoin(agentChannelEvents, and(
@@ -220,7 +220,7 @@ export async function getActiveAgentChannelRuntimeCorrelation(
       eq(tasks.is_deleted, false),
       eq(projects.is_deleted, false),
       notInArray(tasks.status, ['done', 'cancelled']),
-      askerAuthoritySql(sql`agent_channel_events.id`),
+      agentMayActOnEventSql(agentChannelEvents.id),
       ...(projectAccess.unrestricted ? [] : [inArray(tasks.project_id, projectAccess.projectIds)]),
     ))
     .orderBy(

@@ -352,7 +352,7 @@ export type TakeOverResult = { taken: false } | { taken: true; name: string; roo
 export async function takeOverAgent(actor: ManagementActor, employeeId: string): Promise<AgentManagementResult<TakeOverResult>> {
   // Cold runtime setup uses the pool. Finish it before taking a transaction connection.
   const approvalResolver = await getAppRunApprovalResolver();
-  return manageAgent({ ...actor, retireAccount: true }, employeeId, async (tx, managed): Promise<TakeOverResult> => {
+  return manageAgent({ ...actor, retireAccount: true, changes: { takeOver: true } }, employeeId, async (tx, managed): Promise<TakeOverResult> => {
     const [agent] = await tx.select()
       .from(agentEmployees)
       .where(and(

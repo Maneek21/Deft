@@ -12,6 +12,7 @@ import {
 } from '@deft/db/schema';
 import { eq, and, sql, gte } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
+import { personalWorkAllowedSql } from '../../lib/agent-personal-work.js';
 import { acceptsTriggerSql } from '../../lib/agent-trigger-authority.js';
 import { getOrgAIConfig, hasAnyAIProvider } from '../../lib/org-ai-config.js';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
@@ -23,7 +24,7 @@ import { hasNoTaskDirective } from '../../lib/chat-observation.js';
 const TASK_EXTRACT_TRIGGER_KIND = 'event:task-extract';
 const ENABLE_BACKGROUND_TASK_CAPTURE = process.env.DEFT_ENABLE_BACKGROUND_TASK_CAPTURE === '1';
 
-export async function findTaskExtractEmployee(orgId: string) {
+export async function findTaskExtractEmployee(orgId: string, messageId?: string) {
   const [row] = await db
     .select()
     .from(agentEmployees)
@@ -32,7 +33,8 @@ export async function findTaskExtractEmployee(orgId: string) {
         eq(agentEmployees.org_id, orgId),
         eq(agentEmployees.is_active, true),
         employeeNotPostingOnlyCondition(),
-        acceptsTriggerSql({ kind: TASK_EXTRACT_TRIGGER_KIND }),
+        acceptsTriggerSql({ kind: TASK_EXTRACT_TRIGGER_KIND,
+          context: messageId ? sql`jsonb_build_object('message_id', ${messageId}::text)` : undefined }),
         sql`${TASK_EXTRACT_TRIGGER_KIND} = ANY(${agentEmployees.trigger_subscriptions})`,
       ),
     )
@@ -229,7 +231,7 @@ export async function handleTaskExtract(job: JobData): Promise<void> {
   // hand the extraction off. The employee owns deciding whether to
   // suggest + with what fields via its own tool calls. The native
   // suggestion path below stays as the fallback for unsubscribed orgs.
-  const subscribed = await findTaskExtractEmployee(orgId);
+  const subscribed = await findTaskExtractEmployee(orgId, messageId);
   if (subscribed) {
     const invocation: TriggerInvocation = {
       employee_id: subscribed.id,
@@ -401,7 +403,7 @@ export async function postAutoAcceptedExtractComment(params: {
 }): Promise<void> {
   const { orgId, taskId, messageId, spaceId } = params;
   try {
-    const employee = await findTaskExtractEmployee(orgId);
+    const employee = await findTaskExtractEmployee(orgId, messageId);
     if (!employee) return;
 
     // Confirm the task exists + belongs to the org (defense in depth —
@@ -409,7 +411,9 @@ export async function postAutoAcceptedExtractComment(params: {
     const [taskRow] = await db
       .select({ id: tasks.id })
       .from(tasks)
-      .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()))
+      .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition(),
+        // An automated comment has no human authorizing it.
+        personalWorkAllowedSql({ kind: 'seat', orgId, userId: employee.user_id, actor: null })))
       .limit(1);
     if (!taskRow) return;
 

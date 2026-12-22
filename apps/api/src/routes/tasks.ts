@@ -1,3 +1,4 @@
+import { personalWorkAllowedSql } from '../lib/agent-personal-work.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import {createNativeTask} from '../lib/native-task-create.js';
 import { Hono } from 'hono';
@@ -2843,7 +2844,9 @@ taskRoutes.post('/:id/duplicate', async (c) => {
       description: original.description,
       status: 'backlog',
       priority: original.priority,
-      assignee_id: original.assignee_id,
+      assignee_id: original.assignee_id ? sql`case when ${personalWorkAllowedSql({
+        kind: 'seat', orgId: user.org_id, actor: user.id, userId: original.assignee_id,
+      })} then ${original.assignee_id}::text else null end` : null,
       created_by: user.id,
       sort_order: 0,
       // A copy of a restricted task is hidden from the same people.
