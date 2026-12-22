@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { htmlToText, isRichText, taskDescriptionHtml, taskDescriptionText } from '../src/rich-text.js';
 import { repeatedOpenings } from './helpers/chat-text-fixtures.js';
+import { descriptionImports } from './helpers/description-imports.js';
 
 test('plain text keeps its angle brackets and its line breaks', () => {
+  assert.equal(taskDescriptionHtml('3 < 5'), '<p>3 &lt; 5</p>');
+  assert.equal(taskDescriptionHtml('<'), '<p>&lt;</p>');
   assert.equal(taskDescriptionHtml('Return Array<string>'), '<p>Return Array&lt;string&gt;</p>');
   assert.equal(taskDescriptionHtml('one\ntwo\r\n\r\nthree'), '<p>one<br>two</p><p>three</p>');
   assert.equal(taskDescriptionHtml('a < b && c > d "quoted"'), '<p>a &lt; b &amp;&amp; c &gt; d &quot;quoted&quot;</p>');
@@ -32,6 +35,7 @@ test('rich text stays exactly as it was saved', () => {
 
 test('a type name inside rich text is shown, not swallowed', () => {
   assert.equal(taskDescriptionHtml('<p>Return Array<string> or Map<string, Set<number>></p>'), '<p>Return Array&lt;string> or Map&lt;string, Set&lt;number>></p>');
+  assert.equal(taskDescriptionHtml('<p>List<Link> or List<Source> or List<Li></p>'), '<p>List&lt;Link> or List&lt;Source> or List&lt;Li></p>');
 });
 
 test('imported description blocks keep the markup the editor needs to check for loss', () => {
@@ -45,6 +49,15 @@ test('imported description blocks keep the markup the editor needs to check for 
     assert.equal(taskDescriptionHtml(html), html);
   }
 });
+
+for (const [kind, html] of descriptionImports) {
+  test(`imported description keeps the original ${kind}`, () => {
+    assert.equal(taskDescriptionHtml(html), html);
+    assert.equal(isRichText(html), true);
+    assert.doesNotMatch(taskDescriptionText(html), /<\/?[a-z!]/i);
+    assert.equal(taskDescriptionHtml('<p>Mine</p>' + html), '<p>Mine</p>' + html);
+  });
+}
 
 test('plain text can never become markup', () => {
   for (const text of [

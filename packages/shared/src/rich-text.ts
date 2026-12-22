@@ -61,7 +61,11 @@ const DESCRIPTION_TAGS = new Set([
   'a', 'b', 'br', 'code', 'del', 'em', 'figcaption', 'i', 'input', 'kbd', 'label', 'mark', 's', 'span', 'strike',
   'strong', 'sub', 'summary', 'sup', 'u', 'abbr', 'small', 'time', 'dt', 'dd', 'q', 'cite', 'samp', 'ins',
 ]);
-const VOID_TAGS = new Set(['br', 'hr', 'img', 'input', 'col']);
+const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+const OPTIONAL_END_TAGS = new Set([
+  'html', 'head', 'body', 'li', 'dt', 'dd', 'p', 'rt', 'rp', 'optgroup', 'option',
+  'colgroup', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th',
+]);
 
 // Previews can also contain pasted HTML, including legacy elements the editor never emits.
 const HTML_ELEMENTS = new Set([
@@ -319,61 +323,77 @@ export function htmlToText(value: string, options: HtmlToTextOptions = {}): stri
   return decodeHtmlEntitiesOnce(output.join(''));
 }
 
-// Recognize editor and imported blocks before checking for editor support. A type parameter,
-// a comparison and an unmatched inline tag are words, even inside a paragraph.
-const EDITOR_TAG = /<(\/?)([a-z][a-z0-9]*)((?:\s+(?:[a-z][a-z0-9-]*=(?:"[^"]*"|'[^']*')|checked|open|disabled|data-callout))*)\s*(\/?)>/g;
-const EDITOR_ATTRIBUTE = /\s([a-z][a-z0-9-]*)(?:=(?:"([^"]*)"|'([^']*)'))?/g;
-const TAG_ATTRIBUTES: Record<string, string[]> = {
-  a: ['href', 'target', 'rel', 'referrerpolicy', 'hreflang'],
-  img: ['src', 'alt', 'width', 'height', 'loading', 'decoding', 'srcset', 'sizes', 'referrerpolicy', 'crossorigin', 'fetchpriority'],
-  div: ['data-callout'], blockquote: ['cite'], q: ['cite'], time: ['datetime'],
-  ol: ['start', 'type'], li: ['value'], input: ['type', 'checked', 'disabled'], details: ['open', 'name'],
-  td: ['rowspan', 'colspan', 'colwidth', 'headers'], th: ['rowspan', 'colspan', 'colwidth', 'headers', 'scope', 'abbr'], col: ['width', 'span'],
-};
-function editorAttributes(name: string, raw: string): boolean {
-  let hasImageSource = false;
-  let isCheckbox = false;
-  for (const match of raw.matchAll(EDITOR_ATTRIBUTE)) {
-    const key = match[1]!;
-    const value = match[2] ?? match[3] ?? '';
-    if (match[2] === undefined && match[3] === undefined && !TAG_ATTRIBUTES[name]?.includes(key)) return false;
-    // Recognition is separate from rendering. Preserve the original declaration
-    // for comparison and merging. Task previews strip styles before display.
-    if (!key.startsWith('data-') && !key.startsWith('aria-')
-        && !['class', 'id', 'style', 'contenteditable', 'title', 'role', 'dir', 'lang'].includes(key)
-        && !TAG_ATTRIBUTES[name]?.includes(key)) return false;
-    if (key === 'href' && !/^(?:https?:|mailto:|tel:|\/|#)/i.test(value)) return false;
-    if (key === 'src' && !/^(?:https?:|\/|data:image\/(?:png|gif|jpeg|webp);base64,)/i.test(value)) return false;
-    if (key === 'src' && value) hasImageSource = true;
-    if (key === 'type' && name === 'input') {
-      if (value !== 'checkbox') return false;
-      isCheckbox = true;
-    }
+// Descriptions can also be plain text containing comparisons, type arguments or
+// example tags. Recognise complete fragments without interpreting their attributes
+// as an editor schema. Keep offsets into the original, never reserialize a merge.
+const DESCRIPTION_TAG = /<!--|<(\/?)([a-z][\w:.-]*)(?=[\s/>])((?:[^<>"']|"[^"]*"|'[^']*')*)>/gi;
+const ATTRIBUTE = /\s([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+)))?/g;
+const EMPHASIS = new Set(['b', 'strong', 'i', 'em', 's']);
+const INLINE_FORMATTING = new Set([...EMPHASIS, 'a', 'span', 'code']);
+
+type DescriptionTag = { name: string; start: number; end: number; closing: boolean; single: boolean; paired: boolean };
+
+// Preserve literal code examples such as a script, an event handler, or an empty
+// image tag. This is not a sanitizer. The reader still sanitizes every fragment.
+function literalExample(name: string, raw: string) {
+  if (name === 'script' || name === 'iframe') return true;
+  let image = false, checkbox = false;
+  for (const item of raw.matchAll(ATTRIBUTE)) {
+    const key = item[1]!.toLowerCase();
+    const value = item[2] ?? item[3] ?? item[4] ?? '';
+    if (key.startsWith('on') || ((key === 'href' || key === 'src') && /^\s*javascript:/i.test(value))) return true;
+    if (EMPHASIS.has(name) && key.includes('-') && !/^(?:aria|data)-/.test(key)) return true;
+    if ((key === 'src' || key === 'srcset') && value) image = true;
+    if (key === 'type' && value.toLowerCase() === 'checkbox') checkbox = true;
   }
-  return (name !== 'input' || isCheckbox) && (name !== 'img' || hasImageSource);
+  return (name === 'img' && !image) || (name === 'input' && !checkbox);
 }
 
-type EditorTag = { name: string; start: number; end: number; closing: boolean; paired: boolean };
-
-function descriptionTags(value: string): EditorTag[] | null {
+function descriptionTags(value: string): DescriptionTag[] | null {
   if (!value.startsWith('<') || !value.endsWith('>')) return null;
-  const tags: EditorTag[] = [];
-  const opened: EditorTag[] = [];
+  const tags: DescriptionTag[] = [];
+  const opened: DescriptionTag[] = [];
   const counts = new Map<string, number>();
-  for (const match of value.matchAll(EDITOR_TAG)) {
-    const [source, slash, name, attrs, selfClosing] = match;
-    if (!name || !DESCRIPTION_TAGS.has(name) || !editorAttributes(name, attrs!)) continue;
-    const single = VOID_TAGS.has(name);
-    if ((selfClosing && !single) || (slash && (single || attrs))) continue;
-    const tag = { name, start: match.index!, end: match.index! + source.length, closing: !!slash, paired: single };
-    if (slash) {
+  const pattern = new RegExp(DESCRIPTION_TAG);
+  for (let match; (match = pattern.exec(value));) {
+    const start = match.index;
+    if (match[0] === '<!--') {
+      const end = value.indexOf('-->', pattern.lastIndex);
+      if (end < 0) break;
+      pattern.lastIndex = end + 3;
+      tags.push({ name: '#comment', start, end: pattern.lastIndex, closing: false, single: true, paired: true });
+      continue;
+    }
+    const name = match[2]!.toLowerCase();
+    const closing = !!match[1];
+    const attrs = match[3]!;
+    // In HTML the slash in href=guide/ belongs to the URL. Only foreign
+    // elements (for example SVG paths) use XML self-closing syntax.
+    const foreign = counts.get('svg') || counts.get('math') || name === 'svg' || name === 'math' || name.includes(':');
+    const single = VOID_TAGS.has(name) || (Boolean(foreign) && attrs.endsWith('/'));
+    if (closing && (single || attrs.trim())) continue;
+    // Deft also stores plain words inside bare paragraphs. In a structured
+    // import, leave even unsupported elements intact for the protected reader.
+    const plain = !opened.length || (opened.length === 1 && value.startsWith('<p>', opened[0]!.start));
+    if (!closing && plain && literalExample(name, attrs)) continue;
+    // A bare type argument can also spell an element with no closing tag,
+    // e.g. List<Link>. Real line breaks can directly follow a word.
+    if (plain && !closing && !attrs && /\w/.test(value[start - 1] ?? '')
+      && (single || OPTIONAL_END_TAGS.has(name)) && !['br', 'wbr', 'hr'].includes(name)) continue;
+    const tag = { name, start, end: pattern.lastIndex, closing, single, paired: single };
+    if (closing) {
       if (!counts.get(name)) continue;
       // Unmatched openings are text. Each is visited at most once.
       while (opened.length) {
-        const start = opened.pop()!;
-        counts.set(start.name, counts.get(start.name)! - 1);
-        if (start.name !== name) continue;
-        start.paired = tag.paired = true;
+        const open = opened.pop()!;
+        counts.set(open.name, counts.get(open.name)! - 1);
+        if (open.name !== name) {
+          // HTML permits e.g. <td>One<td>Two without explicit closing tags.
+          // These belong to the enclosing block and add no depth of their own.
+          if (OPTIONAL_END_TAGS.has(open.name)) open.paired = open.single = true;
+          continue;
+        }
+        open.paired = tag.paired = true;
         break;
       }
     } else if (!single) {
@@ -384,8 +404,17 @@ function descriptionTags(value: string): EditorTag[] | null {
     tags.push(tag);
   }
   const first = tags[0], last = tags[tags.length - 1];
-  return first?.start === 0 && first.paired && DESCRIPTION_BLOCKS.has(first.name)
-    && last?.end === value.length && last.paired ? tags : null;
+  if (!first?.paired || first.start !== 0 || !last?.paired || last.end !== value.length) return null;
+  // A stand-alone formatting example or a line break is still plain text.
+  // Clipboard wrappers can carry metadata or contain a complete block.
+  if (first.name === 'br') return null;
+  if (INLINE_FORMATTING.has(first.name)) {
+    const attrs = value.slice(0, first.end);
+    const metadata = [...attrs.matchAll(ATTRIBUTE)].some(item => !/^(?:href|style)$/i.test(item[1]!));
+    const end = tags.find(tag => tag.closing && tag.name === first.name)?.start ?? 0;
+    if (!metadata && !tags.some(tag => tag.paired && tag.start < end && BLOCK_TAGS.has(tag.name))) return null;
+  }
+  return tags;
 }
 
 export function isRichText(value: string): boolean {
@@ -415,10 +444,13 @@ function richDescriptionBlocks(trimmed: string): string[] | null {
   for (const tag of tags) {
     if (!tag.paired) continue;
     const between = trimmed.slice(copied, tag.start);
-    if (depth || between.trim() || !DESCRIPTION_BLOCKS.has(tag.name)) block += between.replace(/</g, '&lt;');
+    // Paragraph separators in plain and rich versions must compare equally.
+    // Keep whitespace around clipboard comments, metadata and other imports.
+    const separator = !depth && blocks.at(-1)?.endsWith('</p>') && trimmed.startsWith('<p>', tag.start);
+    if (!separator || between.trim()) block += between.replace(/</g, '&lt;');
     block += trimmed.slice(tag.start, tag.end);
     copied = tag.end;
-    if (!VOID_TAGS.has(tag.name)) depth += tag.closing ? -1 : 1;
+    if (!tag.single) depth += tag.closing ? -1 : 1;
     if (!depth) { blocks.push(block); block = ''; }
   }
   return blocks;
@@ -427,7 +459,18 @@ function richDescriptionBlocks(trimmed: string): string[] | null {
 /** Whole editor blocks for conflict resolution. Never parse unwrapped text as HTML. */
 export function taskDescriptionBlocks(value: string): string[] {
   const trimmed = value.trim();
-  return trimmed ? richDescriptionBlocks(trimmed) ?? plainTextBlocks(trimmed) : [];
+  if (!trimmed) return [];
+  const blocks = richDescriptionBlocks(trimmed);
+  if (!blocks) return plainTextBlocks(trimmed);
+  // Recognise a fragment without its surrounding whitespace. Keep those bytes
+  // attached to the original blocks when both versions are saved together.
+  if (value !== trimmed) {
+    const offset = value.indexOf(trimmed);
+    const last = blocks.length - 1;
+    blocks[0] = value.slice(0, offset) + blocks[0]!;
+    blocks[last] = blocks[last]! + value.slice(offset + trimmed.length);
+  }
+  return blocks;
 }
 
 /** Still untrusted: show the result through the editor or a sanitizer. */

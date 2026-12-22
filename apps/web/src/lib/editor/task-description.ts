@@ -30,7 +30,10 @@ function features(root: ParentNode) {
     const kind = context ? `${context.localName} > ${tag}` : tag;
     parts.add(kind);
     for (const { name, value } of element.attributes) {
-      if (name === 'class' || name === 'contenteditable') continue;
+      if (name === 'class') {
+        for (const token of element.classList) parts.add(`${kind}.${token}`);
+        continue;
+      }
       if (tag === 'ol' && (name === 'start' || name === 'type') && value === '1') continue;
       parts.add(`${kind} ${name}=${name === 'open' ? '' : value}`);
     }
@@ -62,7 +65,9 @@ export function taskDescriptionPreview(html: string): string | null {
     const parsed = DOMParser.fromSchema(schema).parse(input);
     const output = DOMSerializer.fromSchema(schema).serializeFragment(parsed.content, { document: source.content.ownerDocument });
     const kept = features(output);
-    if ([...features(source.content)].every(part => kept.has(part)) && comparableText(input) === comparableText(output)) return null;
+    // A DOM round-trip already folds tag names to lowercase, and the editor removes fragment comments.
+    if (!/<!--|<\/?[a-z]*[A-Z]/.test(html)
+      && [...features(source.content)].every(part => kept.has(part)) && comparableText(input) === comparableText(output)) return null;
   } catch {
     // If the schema cannot read the saved version, leave it intact.
   }
