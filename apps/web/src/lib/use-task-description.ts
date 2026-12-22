@@ -301,7 +301,8 @@ export function useTaskDescription(options: Options) {
     if (!other || writing.refusal) return;
     const base = writing.base?.description ?? '';
     writing.base = other;
-    writing.useMine = choice === 'mine' && writing.preview !== null;
+    writing.useMine = choice === 'mine'
+      && (writing.preview !== null || taskDescriptionPreview(taskDescriptionHtml(other.description)) !== null);
     writing.recovery = null;
     offerOtherDescription(null);
     ++writing.revision;

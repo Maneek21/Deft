@@ -1375,6 +1375,26 @@ for (const reopen of [false, true]) {
   });
 }
 
+test('Use mine can retry an editable draft over a protected description after reopening', async t => {
+  const { page } = await open(t, { at: AT_T4, keeps: true, failing: ['PATCH /api/tasks/t4'] });
+  await typeAtEnd(page, ' My notes.');
+  await elsewhere(page, { description: table });
+  await otherVersion(page).getByRole('button', { name: 'Use mine' }).click();
+  await panelOf(page).getByText('Description not saved. Try again before leaving.').waitFor();
+  await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+  await works(page);
+  await page.getByRole('button', { name: 'Open FEST-4: Saddle stitch and trim' }).click();
+  await panelOf(page).getByText('Your draft has not been saved.').waitFor();
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 1);
+  assert.equal(await onServer(page), table);
+  const save = panelOf(page).getByRole('button', { name: 'Save description' });
+  assert.equal(await save.count(), 1);
+  await save.click();
+  await panelOf(page).getByText('Description saved').waitFor();
+  assert.equal(await onServer(page), '<p>Two colours, coated stock. My notes.</p>');
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 2);
+});
+
 for (const reopen of [false, true]) {
   test(`Keep both retries a protected description after a failed save ${reopen ? 'on reopen' : 'in place'}`, async t => {
     const { page, errors } = await open(t, { at: AT_T4, keeps: true, failing: ['PATCH /api/tasks/t4'] });
