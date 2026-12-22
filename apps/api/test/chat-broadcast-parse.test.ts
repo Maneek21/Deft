@@ -103,9 +103,29 @@ test('code inside a blockquote is still code; CRLF fences close', () => {
 });
 
 test('inline HTML elements do not separate a broadcast handle from a word', () => {
-  for (const tag of ['STRONG', 'Section', 'iframe sandbox', 'button disabled']) {
+  for (const tag of ['STRONG', 'section', 'SECTION', 'iframe sandbox', 'button disabled']) {
     assert.deepEqual(parseBroadcast(`word<${tag}>@all`), none, tag);
     assert.deepEqual(parseBroadcast(`@here<${tag}>now`), none, tag);
   }
   assert.deepEqual(parseBroadcast('word<BR>@all'), { here: false, all: true });
+});
+
+test('a PascalCase type separates a broadcast from a word unless it is paired markup', () => {
+  assert.deepEqual(parseBroadcast('word<Section>@all'), { here: false, all: true });
+  assert.deepEqual(parseBroadcast('@here<Section>now'), { here: true, all: false });
+  assert.deepEqual(parseBroadcast('word<Section>@all</Section>'), none);
+  assert.deepEqual(parseBroadcast('@here<Section>now</Section>'), none);
+});
+
+test('underscores in the last two host labels leave code and emphasis in effect', () => {
+  for (const text of ['http://a_b` @here`', 'https://a_b.example` @here`', 'http://a.b_c/path` @here`',
+    'www.a_b.example` @here`', 'www._` @here`']) {
+    assert.deepEqual(parseBroadcast(text), none, text);
+  }
+  for (const text of ['http://l_]_| @all_', '_@all www.a_@', '_@all www._@', 'a@.http://a]_| @all_']) {
+    assert.deepEqual(parseBroadcast(text), { here: false, all: true }, text);
+  }
+  for (const text of ['http://a_b.docs.example` @here`', 'https://docs.example/a_b` @here`', 'www.a.b` @here`']) {
+    assert.deepEqual(parseBroadcast(text), { here: true, all: false }, text);
+  }
 });

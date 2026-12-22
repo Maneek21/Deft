@@ -1428,7 +1428,24 @@ for (const char of 'hHwW') SPECIAL[char.charCodeAt(0)] = 4;
 // GFM keeps references and formatting marks inside bare web addresses literal.
 // A URL can start after a non-letter, but www. has fewer allowed predecessors.
 const BARE_ADDRESS_START = /(?<![a-z])https?:\/\/[^\p{P}\p{S}\p{Cc}\s]|(?<![^\s(*_[\]~])www\./iuy;
+const BARE_HOST = /[\p{L}\p{M}\p{N}._-]+/uy;
 const ANGLE_HTTP = /<https?:\/\/[^\s<>]*>/iy;
+
+// GFM can already have consumed "http" as the end of an email like a@work.http.
+// Look back only at a complete protocol prefix, so successive scans stop at its slashes.
+function protocolInEmail(s: string, at: number): boolean {
+  let dotted = false;
+  while (at > 0 && /[\w.-]/.test(s[at - 1]!)) {
+    if (s[--at] === '.') {
+      if (!/[a-z0-9]/i.test(s[at + 1]!)) return false;
+      dotted = true;
+    }
+  }
+  if (!dotted || s[at - 1] !== '@') return false;
+  const end = --at;
+  while (at > 0 && /[\w.+-]/.test(s[at - 1]!)) at--;
+  return at < end && s[at - 1] !== '/';
+}
 
 /** The first character at or after `at` that may mean something, or the text's length. */
 function nextSpecial(s: string, at: number, bracketOpen: boolean): number {
@@ -1439,7 +1456,7 @@ function nextSpecial(s: string, at: number, bracketOpen: boolean): number {
     if (kind === 1 || (kind === 2 && bracketOpen) || (kind === 3 && s.charCodeAt(i + 1) === 91)) return i;
     if (kind === 4 && !bracketOpen) {
       BARE_ADDRESS_START.lastIndex = i;
-      if (BARE_ADDRESS_START.test(s)) return i;
+      if (BARE_ADDRESS_START.test(s) && (c === 87 || c === 119 || !protocolInEmail(s, i))) return i;
     }
   }
   return s.length;
@@ -1509,6 +1526,7 @@ class Inline {
   private legacy: LegacyTokens | null = null;
   private tags: TagMemory | null = null;
   private typeArguments: Set<number> | null = null;
+  private invalidHostThrough = -1;
   private codeStack: string[] = [];
   private openCount = new Map<string, number>();
   private chipDepth = 0;
@@ -1546,6 +1564,7 @@ class Inline {
     this.bracketCount = this.nextBracket = this.linkBarrier = 0;
     this.labelTypes.length = 0;
     this.ticks = this.legacy = this.tags = this.typeArguments = null;
+    this.invalidHostThrough = -1;
     this.codeStack = [];
     this.openCount.clear();
     this.chipDepth = 0;
@@ -1632,6 +1651,23 @@ class Inline {
 
   private bareAddress(i: number): number {
     const s = this.s;
+    // GFM allows underscores in subdomains and paths, but not in either
+    // of the final two host labels. The www prefix counts as a label.
+    if (i > this.invalidHostThrough) {
+      const hostStart = s[i] === 'w' || s[i] === 'W' ? i : s.indexOf('/', i) + 2;
+      BARE_HOST.lastIndex = hostStart;
+      const host = BARE_HOST.exec(s)?.[0] ?? '';
+      const underscore = host.lastIndexOf('_');
+      const dot = host.lastIndexOf('.');
+      if (underscore !== -1 && (dot < 0 || underscore > host.lastIndexOf('.', dot - 1))) {
+        // Repeated www prefixes before this underscore share the same invalid suffix.
+        this.invalidHostThrough = hostStart + underscore;
+      }
+    }
+    if (i <= this.invalidHostThrough) {
+      this.copy(i, i + 1);
+      return i + 1;
+    }
     let end = i;
     let depth = 0;
     // Only internal punctuation and references belong to the link. A Markdown
