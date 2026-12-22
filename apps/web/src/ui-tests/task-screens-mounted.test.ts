@@ -6,6 +6,7 @@ import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 import { takes44, tapFaults } from '../../test/mounted/tap-area';
 import { chatDraftKey } from '../lib/chat-drafts';
+import { descriptionImports } from '../../../../packages/shared/test/helpers/description-imports';
 
 // The Tasks screens (170) in a browser: the real page, with the network, socket and sign-in replaced (test/mounted).
 // Measured here: how wide the columns are, a drop on a folded column, where the open task sits, what a failed read
@@ -1306,6 +1307,53 @@ const table = '<table><tbody><tr><td><p>Desk</p></td><td><p>Reception</p></td></
 const checklist = '<ul data-type="taskList"><li data-type="taskItem" data-checked="true"><p>Books packed</p></li></ul>';
 const handout = picture + table + checklist + '<p>End</p>';
 const savedView = (page: any) => panelOf(page).getByRole('group', { name: 'Task description', exact: true });
+
+for (const [kind, description, sample] of descriptionImports) {
+  test(`imported description survives a field change and Keep both (${kind})`, async t => {
+    const { page } = await open(t, { keeps: true, tasks: [{ ...TASKS[0], description }] });
+    const outside: string[] = [];
+    page.on('request', (request: { url(): string }) => {
+      if (request.url().includes('outside.example')) outside.push(request.url());
+    });
+    await page.getByRole('button', { name: 'Open FEST-4: Saddle stitch and trim' }).click();
+    const panel = panelOf(page);
+    const shown = panel.locator('[aria-label="Task description"]');
+    const checkPreview = async () => {
+      await shown.waitFor();
+      if (kind === 'GFM aligned table') {
+        assert.deepEqual(await shown.locator('th').allTextContents(), ['Name', 'Count']);
+        assert.deepEqual(await shown.locator('td').allTextContents(), ['Paper', '5']);
+      }
+      if (kind === 'relative link') assert.equal(await shown.locator('a').getAttribute('href'), 'guide.html');
+      else if (kind === 'formatted relative directory link') assert.equal(await shown.locator('a').getAttribute('href'), 'guide/');
+      else assert.equal(await descriptionOf(page).count(), 0, kind);
+      const text = await shown.textContent();
+      assert.doesNotMatch(text, /<\/?[a-z!]/i);
+      if (sample === null) assert.equal(await shown.locator('img').count(), 1);
+      else assert.ok(text.includes(sample), text);
+      assert.equal(await shown.locator('script, source, [srcset], [src*="outside.example"], [style], .MsoNormal, .hidden').count(), 0);
+    };
+    await checkPreview();
+    assert.equal(await onServer(page), description);
+    assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
+    const repeats = panel.getByRole('group', { name: 'Repeats', exact: true }).getByRole('button');
+    await repeats.click();
+    await page.getByRole('dialog', { name: 'Repeats' }).getByRole('button', { name: 'Every 2 weeks' }).click();
+    await repeats.getByText('Every 2 weeks').waitFor();
+    await page.waitForFunction(() => (window as any).__deftLastPatch?.recurrence === 'biweekly');
+    assert.equal(await onServer(page), description);
+
+    await elsewhere(page, { description: '<p>Start</p>' });
+    await descriptionOf(page).getByText('Start').waitFor();
+    await typeAtEnd(page, ' here.');
+    await elsewhere(page, { description });
+    await otherVersion(page).getByRole('button', { name: 'Keep both' }).click();
+    await panel.getByText('Description saved').waitFor();
+    assert.equal(await onServer(page), '<p>Start here.</p>' + description);
+    await checkPreview();
+    assert.deepEqual(outside, []);
+  });
+}
 
 test('protected description keeps local images and never requests outside images', async t => {
   const { page } = await open(t, { at: AT_T4, keeps: true });
