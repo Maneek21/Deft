@@ -475,6 +475,73 @@ test('a stopped and paused agent needs a restart before it can resume', async ()
   }
 });
 
+test('the line about a personal agent names the one person who can act, and says "you" where only they read it', async () => {
+  const guest = randomUUID(), rooms: string[] = [];
+  await db.execute(sql`INSERT INTO users (id, email, name, kind, is_agent, email_verified) VALUES (${guest}, ${`${guest}@test.invalid`}, 'Gil', 'human', false, true)`);
+  await db.execute(sql`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (${randomUUID()}, ${org}, ${guest}, 'guest', true)`);
+  /** The owner's question in a new room, and its event. */
+  const askIn = async (type: string, people: string[]) => {
+    const space = randomUUID(), question = randomUUID(), event = randomUUID();
+    rooms.push(space);
+    await db.execute(sql`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES (${space}, ${org}, ${type}, ${type}, ${owner})`);
+    for (const user of people) await db.execute(sql`INSERT INTO space_members (id, space_id, user_id) VALUES (${randomUUID()}, ${space}, ${user})`);
+    await db.insert(messages).values({ id: question, org_id: org, space_id: space, user_id: owner, content: '@robin help' });
+    await db.execute(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, idempotency_key, status)
+      VALUES (${event}, ${org}, ${employeeId}, 'message.created', 'message', ${question}, ${space}, ${owner}, ${event}, 'pending')`);
+    return event;
+  };
+  const read = async (event: string) => {
+    await refresh(event);
+    const [line] = await db.select().from(messages).where(and(eq(messages.id, `agent-line:${event}`), eq(messages.is_deleted, false)));
+    return line?.content;
+  };
+  const agentIs = (change: ReturnType<typeof sql>) => db.execute(sql`UPDATE agent_employees SET is_active = true, unhealthy = false, daily_action_count = 0,
+    runtime_kind = 'claude_code', created_by = ${owner} WHERE id = ${employeeId}`).then(() => db.execute(sql`UPDATE agent_employees SET ${change} WHERE id = ${employeeId}`));
+  const { rows: [before] } = await db.execute(sql`SELECT runtime_kind FROM agent_employees WHERE id = ${employeeId}`);
+  const paused = sql`is_active = false`, stopped = sql`unhealthy = true`;
+  const limit = sql`daily_action_count = max_daily_actions, daily_action_reset_at = now() AT TIME ZONE 'UTC'`;
+  const reached = "Robin has reached today's limit and will continue after the daily reset";
+  try {
+    const shared = await askIn('private', [owner, member, agent]);
+    const alone = await askIn('dm', [owner, agent]);
+    // The guest shares this room with the agent, and none with its owner.
+    const stranger = await askIn('public', [guest, agent]);
+    for (const [state, inRoom, toOwner, unnamed] of [
+      [paused, 'Robin is paused. Only Olu can resume it.', 'Robin is paused. Only you can resume it.', 'Robin is paused. Only its owner can resume it.'],
+      [stopped, 'Robin is stopped. Only Olu can restart it.', 'Robin is stopped. Only you can restart it.', 'Robin is stopped. Only its owner can restart it.'],
+      [limit, `${reached}, or when Olu raises it.`, `${reached}, or when you raise it.`, `${reached}, or when its owner raises it.`],
+    ] as const) {
+      await agentIs(state);
+      assert.deepEqual([await read(shared), await read(alone), await read(stranger)], [inRoom, toOwner, unnamed]);
+    }
+
+    // Where a reader may not see the agent, its owner alone is told.
+    const hidden = await askIn('public', [owner, guest]);
+    await db.execute(sql`DELETE FROM space_members WHERE user_id = ${agent} AND space_id = ${rooms[2]}`);
+    await agentIs(paused);
+    assert.equal(await read(hidden), undefined);
+    const { rows: told } = await db.execute(sql`SELECT user_id, body FROM notifications WHERE id = ${`agent-line:${hidden}:paused`}`);
+    assert.deepEqual(told, [{ user_id: owner, body: 'Robin is paused. Only you can resume it.' }]);
+
+    // Raising the limit takes an owner or admin of the workspace: a member's own agent waits for the reset.
+    await agentIs(sql`created_by = ${member}, ${limit}`);
+    assert.equal(await read(shared), `${reached}.`);
+    await agentIs(sql`created_by = ${member}, ${paused}`);
+    assert.equal(await read(shared), 'Robin is paused. Only Mia can resume it.');
+    // Its owner is a guest now, and so owns no agent.
+    await agentIs(sql`created_by = ${guest}, ${paused}`);
+    assert.equal(await read(shared), 'Robin is paused. Its owner has left. An owner or admin can take it over.');
+    await agentIs(sql`created_by = ${guest}, ${stopped}`);
+    assert.equal(await read(shared), 'Robin is stopped. Its owner has left. An owner or admin can take it over.');
+  } finally {
+    await agentIs(sql`runtime_kind = ${before!.runtime_kind}`);
+    await db.execute(sql`DELETE FROM agent_channel_events WHERE org_id = ${org} AND space_id IN (${sql.join(rooms.map((id) => sql`${id}`), sql`, `)})`);
+    await db.execute(sql`DELETE FROM space_members WHERE space_id IN (${sql.join(rooms.map((id) => sql`${id}`), sql`, `)})`);
+    await db.execute(sql`DELETE FROM org_members WHERE user_id = ${guest}`);
+    await db.execute(sql`DELETE FROM users WHERE id = ${guest}`);
+  }
+});
+
 test('personal app pause releases the claim and restart and resume refresh the same line', async () => {
   const { humanAgentEmployeeUpdateState } = await import('../src/lib/mcp-tools/human/domains/agents.js');
   const change = async (state: string) => {

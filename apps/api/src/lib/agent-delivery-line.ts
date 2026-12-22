@@ -9,7 +9,7 @@
 import { isConversationMessageSql } from './thread-turns.js';
 import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelEvents, messages, notifications, users } from '@deft/db/schema';
-import { STILL_RUNNING_MS } from './agent-personal-program.js';
+import { agentOwnership, STILL_RUNNING_MS } from './agent-personal-program.js';
 import { acceptedAutonomousEventSql } from './agent-work-lease.js';
 import { atDailyLimit, dailyLimitLine, nextDailyResetIso, tellAgentAdmins, openQuestion } from './agent-daily-limit.js';
 import { db } from './db.js';
@@ -23,15 +23,23 @@ export type DeliveryState = 'waiting' | 'checks_in' | 'working' | 'off' | 'limit
 /** Where the answer comes: right here (a direct message), in this thread, or in the thread under a question asked in the room. */
 export type AnswerPlace = 'here' | 'thread' | 'room';
 
-export function deliveryLine(agent: string, state: DeliveryState, place: AnswerPlace, ownerOnly = false): string {
+/**
+ * `personalOwner` is given for an agent that answers only its owner, since
+ * nobody else can act on it: "you", a name or "its owner", as the readers may
+ * read them, or null when there is no such person.
+ */
+export function deliveryLine(agent: string, state: DeliveryState, place: AnswerPlace, ownerOnly = false, personalOwner?: string | null): string {
+  const manager = ownerOnly ? 'The workspace owner' : 'An owner or admin';
+  const whoCan = (act: string) => personalOwner === undefined ? `${manager} can ${act} it.`
+    : personalOwner === null ? `Its owner has left. ${manager} can take it over.` : `Only ${personalOwner} can ${act} it.`;
   switch (state) {
     case 'waiting': return `Sent to ${agent}.${place === 'here' ? '' : place === 'thread' ? ' The answer comes in this thread.' : ' The answer comes in a thread under the question.'}`;
     case 'checks_in': return `Sent to ${agent}. It answers the next time it checks for messages.`;
     case 'working': return `${agent} is working on it.`;
     case 'off': return `${agent} isn't running right now. It will answer when it's back.`;
-    case 'limit': return dailyLimitLine(agent);
-    case 'stopped': return ownerOnly ? `${agent} is stopped. The workspace owner can restart it.` : `${agent} is stopped. An owner or admin can restart it.`;
-    case 'paused': return ownerOnly ? `${agent} is paused. The workspace owner can resume it.` : `${agent} is paused. An owner or admin can resume it.`;
+    case 'limit': return dailyLimitLine(agent, personalOwner);
+    case 'stopped': return `${agent} is stopped. ${whoCan('restart')}`;
+    case 'paused': return `${agent} is paused. ${whoCan('resume')}`;
     case 'failed': return `${agent} couldn't finish this answer. Ask again.`;
   }
 }
@@ -66,6 +74,8 @@ type Facts = {
   question_id: string; asker: string; agent_user: string; asked_in_thread: string | null; asked: boolean; employee_id: string; agent: string; paused: boolean; unhealthy: boolean; at_limit: boolean; next_reset: string;
   lease_ms: number | null; accepted: boolean; closed: boolean; silence_ms: number; answered: boolean; failed: boolean;
   busy: boolean; channel: string | null; channel_ms: number | null; call_ms: number | null;
+  /** Answers only its owner, who may raise its limit only as an owner or admin of the workspace. */
+  personal: boolean; owner_id: string | null; owner_name: string | null; owner_raises: boolean | null;
 };
 
 /** What the line says now, or null when there is nothing left to say; and when to look again. */
@@ -96,6 +106,7 @@ export async function refreshDeliveryLine(eventId: string, options?: { retry?: b
     .where(and(eq(agentChannelEvents.id, eventId), eq(agentChannelEvents.kind, 'message.created'))).limit(1);
   if (!event) return null;
   const deftyId = await ensureDeftyMembership(event.org_id);
+  const { personal, liveOwner } = agentOwnership('agent');
   let warnOffline = false;
   const { state, change, notice } = await db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 0))`);
@@ -119,7 +130,8 @@ export async function refreshDeliveryLine(eventId: string, options?: { retry?: b
           AND other.status IN ('pending', 'delivered', 'running', 'acknowledged', 'approval_pending')
           AND ((other.claim_owner NOT LIKE 'mcp-manual:%' AND other.lease_expires_at > now())
             OR (${acceptedAutonomousEventSql('other')} AND (other.payload->>'accepted_until')::timestamp > now()))) AS busy,
-        channel.status AS channel, ${ms(sql`channel.last_seen_at`, sql`now()`)} AS channel_ms, ${ms(sql`agent.last_mcp_call_at`, sql`now()`)} AS call_ms
+        channel.status AS channel, ${ms(sql`channel.last_seen_at`, sql`now()`)} AS channel_ms, ${ms(sql`agent.last_mcp_call_at`, sql`now()`)} AS call_ms,
+        ${personal} AS personal, owner.id AS owner_id, owner.name AS owner_name, seat.role IN ('owner', 'admin') AS owner_raises
       FROM agent_channel_events event
       JOIN agent_employees agent ON agent.id = event.agent_employee_id AND agent.org_id = event.org_id
       LEFT JOIN LATERAL (
@@ -129,6 +141,8 @@ export async function refreshDeliveryLine(eventId: string, options?: { retry?: b
       ) reply ON true
       LEFT JOIN messages question ON question.id = event.source_id AND question.org_id = event.org_id
       LEFT JOIN agent_channel_connections channel ON channel.agent_employee_id = agent.id AND channel.org_id = agent.org_id
+      LEFT JOIN users owner ON owner.id = ${liveOwner}
+      LEFT JOIN org_members seat ON seat.user_id = owner.id AND seat.org_id = agent.org_id
       WHERE event.id = ${eventId}`);
     const facts = result.rows[0] as Facts | undefined;
     if (!facts) return { state: null, change: null };
@@ -146,11 +160,21 @@ export async function refreshDeliveryLine(eventId: string, options?: { retry?: b
     let notice: typeof notifications.$inferSelect | undefined;
     let inRoom = false;
     let ownerOnly = false;
+    let ownerNamed = false;
+    let ownerAlone = false;
+    /** The owner of a personal agent for somebody who reads the line; undefined for a shared agent. */
+    const personalOwner = (isReader: boolean, named: boolean) => !facts.personal ? undefined
+      : !facts.owner_id || (state === 'limit' && !facts.owner_raises) ? null
+      : isReader ? 'you' : (named && facts.owner_name?.trim()) || 'its owner';
+    const place = facts.answer_thread === null ? 'here' : facts.asked_in_thread ? 'thread' : 'room';
     if (state) {
       const { deftyConversationAudience, personVisibleToAudienceSql } = await import('./defty-audience.js');
       const audience = await deftyConversationAudience(facts.org_id, facts.space_id, facts.asker, tx);
-      const visible = personVisibleToAudienceSql({ ...audience, shared: true }, sql`${facts.agent_user}::text`);
-      inRoom = (await tx.execute<{ allowed: boolean }>(sql`select ${visible} as allowed`)).rows[0]?.allowed === true;
+      const visible = (person: string | null) => personVisibleToAudienceSql({ ...audience, shared: true }, sql`${person}::text`);
+      const [seen] = (await tx.execute<{ agent: boolean; owner: boolean | null }>(sql`select ${visible(facts.agent_user)} as agent, ${visible(facts.owner_id)} as owner`)).rows;
+      inRoom = seen?.agent === true;
+      ownerNamed = seen?.owner === true;
+      ownerAlone = place === 'here' && audience.readerIds.every((id) => id === facts.owner_id || id === facts.agent_user);
       if (state === 'paused' || state === 'stopped') {
         const { agentManagementView } = await import('./agent-management.js');
         ownerOnly = (await agentManagementView({ orgId: facts.org_id, userId: facts.asker, role: null }, facts.agent_user, tx)).owner_only;
@@ -163,7 +187,8 @@ export async function refreshDeliveryLine(eventId: string, options?: { retry?: b
         [notice] = await tx.insert(notifications).values({
           id: `${id}:${state}`, org_id: facts.org_id, user_id: facts.asker, type: 'system', title: 'Your message',
           link: `/chat?space=${encodeURIComponent(facts.space_id)}&message=${encodeURIComponent(facts.question_id)}`,
-          body: deliveryLine(agent, state, 'here', ownerOnly), metadata: { subtype: 'agent_message_waiting' },
+          body: deliveryLine(agent, state, 'here', ownerOnly, personalOwner(facts.asker === facts.owner_id, canSeePerson(people, facts.owner_id ?? ''))),
+          metadata: { subtype: 'agent_message_waiting' },
         }).onConflictDoNothing().returning();
       }
     }
@@ -174,8 +199,7 @@ export async function refreshDeliveryLine(eventId: string, options?: { retry?: b
       await tx.update(messages).set({ is_deleted: true }).where(eq(messages.id, id));
       return { state, notice, change: { event: 'message:deleted' as const, line } };
     }
-    const place = facts.answer_thread === null ? 'here' : facts.asked_in_thread ? 'thread' : 'room';
-    const content = deliveryLine(facts.agent, state, place, ownerOnly);
+    const content = deliveryLine(facts.agent, state, place, ownerOnly, personalOwner(ownerAlone, ownerNamed));
     // Serialized by the line lock. A status change is not a user edit.
     const previous = line?.metadata as { delivery_revision?: number; delivery_reset_at?: string } | null;
     const resetAt = state === 'limit' ? facts.next_reset : undefined;

@@ -24,9 +24,9 @@ export const currentDailyUsage = {
   daily_cost_cents: nextDailyCost,
 };
 
-/** What the person who asked is told. The agent is not offline: the work waits for the daily reset, or for an admin. */
-export const dailyLimitLine = (agentName: string) =>
-  `${agentName} has reached today's limit and will continue after the daily reset, or when an owner or admin raises it.`;
+/** What the person who asked is told. The agent is not offline: the work waits for the daily reset, or for `raisedBy` (null: nobody can). */
+export const dailyLimitLine = (agentName: string, raisedBy: string | null = 'an owner or admin') =>
+  `${agentName} has reached today's limit and will continue after the daily reset${raisedBy === null ? '' : `, or when ${raisedBy} ${raisedBy === 'you' ? 'raise' : 'raises'} it`}.`;
 
 export const unansweredWorkSql = (event: ReturnType<typeof sql>) => sql`NOT (${event}.payload ? 'manual_answer_id')`;
 
