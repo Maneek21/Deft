@@ -6,6 +6,7 @@ import { db } from './db.js';
 import { OBSERVE_CHAT_MESSAGE_JOB, markObservationFailedFromJobData } from './chat-observation.js';
 import { queueWakeNotify, queueWakeReplyRelease } from './queue-wake-sql.js';
 import { reportQueueNext } from './queue-wake.js';
+import { logJobName } from './log-metadata.js';
 
 export const QUEUE_NAMES = {
   AGENT_JOBS: 'agent-jobs',
@@ -436,7 +437,7 @@ async function noticeFailedAgentWork(row: Record<string, unknown>): Promise<void
       await showFailedTaskHandOver(data);
     }
   } catch (err) {
-    console.warn(`[queues] ${row.name} failure notice not posted`);
+    console.warn(`[queues] ${logJobName(row.name)} failure notice not posted`);
   }
 }
 

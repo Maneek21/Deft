@@ -1347,7 +1347,10 @@ for (const [kind, description, sample] of descriptionImports) {
       assert.doesNotMatch(text, /<\/?[a-z!]/i);
       if (sample === null) assert.equal(await shown.locator('img').count(), 1);
       else assert.ok(text.includes(sample), text);
-      assert.equal(await shown.locator('script, source, [srcset], [src*="outside.example"], [style], .MsoNormal, .hidden').count(), 0);
+      assert.equal(await shown.locator('script, source, [srcset], [src*="outside.example"], .MsoNormal, .hidden').count(), 0);
+      // The one inline style that comes through here: the `<b>` Google Docs puts around everything is not bold.
+      assert.deepEqual(await shown.locator('[style]').evaluateAll((all: Element[]) => all.map(node => `${node.localName} ${node.getAttribute('style')}`)),
+        kind === 'Docs wrapper' ? ['b font-weight:normal'] : [], kind);
     };
     await checkPreview();
     assert.equal(await onServer(page), description);
