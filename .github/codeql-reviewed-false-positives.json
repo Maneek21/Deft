@@ -98,9 +98,9 @@
       "rule": "js/insufficient-password-hash",
       "path": "examples/apps/email/providers/oauth-contract.mjs",
       "line": 12,
-      "fingerprint_v2": "8667144ef18ae08e75495ff67b0db009114ea4c6d11b1f4f42461dc9d6a09fc4",
+      "fingerprint_v2": "5399f876728380e97edc82ffb69df5d8b6f11a10310dd14813ec01222d508835",
       "disposition": "false_positive",
-      "justification": "oauthDigest derives scoped account/storage identity and client-policy fingerprints. validateOAuthBinding contains only public binding metadata; oauthClientFingerprint explicitly omits client_secret. This is not a password verifier and cannot be changed without breaking retained account keys; caller inputs are pinned below. The 2026-12-22 review of runs 50913083865 and 50917008331 found no email code changes, but CodeQL replaced the custody-encrypted.mjs:63 account binding path with native-connection-retained.mjs:8 through oauth-provider.mjs:16, which hashes the provider, client ID, redirect URI, tenant and alias policy and excludes the client secret."
+      "justification": "oauthDigest derives scoped account/storage identity and client-policy fingerprints. validateOAuthBinding contains only public binding metadata; oauthClientFingerprint explicitly omits client_secret. This is not a password verifier and cannot be changed without breaking retained account keys; caller inputs are pinned below. The 2026-12-22 review of runs 50913083865 and 50917008331 found no email code changes, but CodeQL replaced the custody-encrypted.mjs:63 account binding path with native-connection-retained.mjs:8 through oauth-provider.mjs:16, which hashes the provider, client ID, redirect URI, tenant and alias policy and excludes the client secret. Run 50936972638 on unchanged email code reported the same six validateOAuthClient and validateOAuthBinding sources and the same sink, but sampled a different four of the six paths (custody-file-store.mjs:27 through oauth-contract.mjs:21 instead of connection-http.mjs:93)."
     },
     {
       "id": "FP-012",
