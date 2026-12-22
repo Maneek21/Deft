@@ -764,3 +764,21 @@ test('a slow mention cannot replace a newer task dialog and waiting for projects
     assert.equal(await title.inputValue({ timeout: 1500 }), 'Keep my words');
   } finally { await close(); }
 });
+
+test('sending a message sends no "stopped typing": nothing here ever says that somebody started', async () => {
+  const { page, errors, close } = await open();
+  try {
+    await page.evaluate(() => {
+      const w = window as any, before = w.__deftApiOverride;
+      w.__deftApiOverride = (method: string, url: string) => (method === 'POST' && url.startsWith('/api/messages')
+        ? { status: 201, body: { id: 'm5', space_id: 's1', content: '<p>See you Friday</p>', user_id: 'u-priya', user_name: 'Priya Shah', user_kind: 'human', user_avatar: null, is_deleted: false, edited_at: null, created_at: '2026-10-22T10:05:00.000Z', reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [] } }
+        : before(method, url));
+    });
+    await page.locator('.deft-editor').first().click();
+    await page.keyboard.type('See you Friday');
+    await page.getByRole('button', { name: /^Send message/ }).first().click();
+    await page.waitForFunction(() => (window as any).__deftLastPost?.content?.includes('See you Friday'));
+    assert.deepEqual(await page.evaluate(() => (window as any).__deftEmitted().filter((event: string) => event.startsWith('typing:'))), []);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
