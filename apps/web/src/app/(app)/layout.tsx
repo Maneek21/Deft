@@ -130,6 +130,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   spacesRef.current = spaces;
   const activeSpaceIdRef = useRef<string | null>(null);
   activeSpaceIdRef.current = activeSpaceId;
+  const pathnameRef = useRef(pathname);
+  pathnameRef.current = pathname;
   // A new screen fades in with a small rise (motion 170): another place, or another channel; never on a re-render. The
   // chat page announces the channel it shows (its URL first), so a channel plays once, when its own messages are there.
   const screenRef = useRef<HTMLDivElement>(null);
@@ -353,7 +355,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       if (data.parent_id) return; // thread replies don't count as unread for the space
       // Sent before its notifications (api routes/messages.ts), so the pop-up for it can tell it is on screen.
       rememberRecent(topLevelMessageIds.current, data.id);
-      const inChat = window.location.pathname.startsWith('/chat');
+      // Seen only when the address and the page drawn both say chat: on a browser Back the address goes first. A message
+      // counted in between is cleared when its room opens.
+      const inChat = window.location.pathname.startsWith('/chat') && pathnameRef.current.startsWith('/chat');
 
       setActiveSpaceId((currentActive) => {
         if (data.space_id !== currentActive || !inChat) {

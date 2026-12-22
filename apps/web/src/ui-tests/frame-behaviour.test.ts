@@ -518,5 +518,8 @@ test('unread counts follow the page: in the open chat, out of it, and as the pag
   await goTo(app, '/tasks');
   await says(4, 'the chat was just left');
   await goTo(app, '/chat?space=space-a');
-  await says(4, 'the chat was just opened, which reads it');
+  await says(5, 'the address says chat, the page is still Tasks: no chat is shown yet');
+  app.window.history.pushState = push;
+  arrives();
+  await says(5, 'the chat is there and open: it is read');
 });
