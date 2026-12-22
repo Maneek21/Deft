@@ -750,15 +750,19 @@ async function readChannelEvents(c: Context, afterWait = false): Promise<Respons
   const legacy = !onlyKind && olderBridge(compatibility.adapterVersion, compatibility.capabilities);
   const signal = c.req.raw.signal;
   const closed = () => signal.aborted || programPolls.stopping;
-  const empty = (older = false) => c.json({
-    ok: true,
-    protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
-    capabilities: [...AGENT_CHANNEL_CAPABILITIES],
-    adapter_mode: compatibility.adapterMode,
-    cursor: null,
-    events: [],
-    ...(older ? { older_program_running: true } : {}),
-  });
+  const empty = (older = false) => {
+    // A program that keeps asking on this connection would hold up a server that is stopping.
+    if (programPolls.stopping) c.header('Connection', 'close');
+    return c.json({
+      ok: true,
+      protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
+      capabilities: [...AGENT_CHANNEL_CAPABILITIES],
+      adapter_mode: compatibility.adapterMode,
+      cursor: null,
+      events: [],
+      ...(older ? { older_program_running: true } : {}),
+    });
+  };
   const hermes = !onlyKind && principal.runtime_kind === 'hermes';
   if ((personal || legacy || hermes) && principal.channel_token_id) {
     const queue = await checkProgramQueue(principal, workerId, personal, compatibility.adapterMode);

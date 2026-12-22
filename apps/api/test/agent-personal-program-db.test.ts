@@ -970,6 +970,12 @@ test('shutdown drains held polls and admits no more', async () => {
   await heardSecondsAgo(2);
   const polls = [window.look(), window.look()];
   await waitForPolls(2);
+  // A program that keeps asking on one open connection, as the bridge does.
+  const http = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' });
+  await once(http, 'listening');
+  const address = `http://127.0.0.1:${(http.address() as { port: number }).port}${window.eventsPath}`;
+  const overHttp = fetch(address, { headers: { authorization: `Bearer ${bearer}` } });
+  await waitForPolls(3);
   let checking!: () => void;
   const inFlight = new Promise<void>(resolve => { checking = resolve; });
   let release!: () => void;
@@ -989,4 +995,9 @@ test('shutdown drains held polls and admits no more', async () => {
   await assertUnclaimed(id);
   assert.equal(await programPolls.wait({ org_id: orgId, employee_id: employeeId }, new AbortController().signal, async () => false), false);
   assert.ok(performance.now() - start < 1000);
+  // The answer also ends its connection. Otherwise the next poll arrives on it, and the server never finishes closing.
+  const response = await overHttp;
+  assert.deepEqual((await response.json() as { events: unknown[] }).events, []);
+  assert.equal(response.headers.get('connection'), 'close');
+  await new Promise<void>((resolve, reject) => { http.close(error => error ? reject(error) : resolve()); });
 });
