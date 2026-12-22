@@ -85,7 +85,7 @@ after(async () => {
   if (server) await new Promise(resolve => { server.closeAllConnections(); server.close(resolve); });
 });
 
-async function open(path, token, withSession = false) {
+async function open(path, token, withSession = false, form = 'token') {
   const context = await browser.newContext();
   if (withSession) await context.addInitScript(() => localStorage.setItem('deft-access-token', 'fixture-session-credential'));
   const page = await context.newPage();
@@ -98,7 +98,7 @@ async function open(path, token, withSession = false) {
     await route.fulfill({ status: identityStatus, contentType: 'application/json', body: JSON.stringify({ user: { id: 'fixture-user', timezone: 'UTC' }, org: { id: 'fixture-org' } }) });
   });
   if (token) oneTimeTokens.push(token);
-  await page.goto(`${origin}${path}${token ? `#token=${token}` : ''}`);
+  await page.goto(`${origin}${path}${token ? `#${form}=${token}` : ''}`);
   await page.waitForFunction(() => window.fixtureBoot && !location.hash);
   return { context, page, releaseFailure: () => release(), async reconnect() {
     identityStatus = 200;
@@ -173,6 +173,29 @@ for (const path of ['/invite', '/reset-password']) {
     } finally { await flow.context.close(); }
   });
 }
+
+// The link in an invitation email writes the token in hexadecimal. The API gets the token itself, and neither
+// form stays in the address, the history, storage or a request's address.
+test('/invite: an emailed link opens the invitation with the token it was made from', { timeout: 30000 }, async () => {
+  const mailed = kind => {
+    const token = ['{"alg":"HS256"}', `{"for":"${kind}"}`, `${kind}-signature-\u00ff\u00fe`].map(part => Buffer.from(part).toString('base64url')).join('.');
+    const link = token.split('.').map(part => Buffer.from(part, 'base64url').toString('hex')).join('.');
+    oneTimeTokens.push(token, link);
+    return { token, link };
+  };
+  const first = mailed('first'), second = mailed('second');
+  const flow = await open('/invite', first.link, false, 'mail');
+  try {
+    await flow.page.locator('input[type=password]').first().waitFor();
+    assert.equal(requests.filter(req => req.target === '/api/invites/preview').at(-1).token, first.token);
+    assert.equal(await fillAndSubmit(flow.page, '/invite'), first.token);
+    await flow.page.goto(`${origin}/invite#mail=${second.link}`);
+    await flow.page.waitForFunction(() => !location.hash);
+    await flow.page.locator('input[type=password]').first().waitFor();
+    assert.equal(await fillAndSubmit(flow.page, '/invite'), second.token);
+    await assertPrivate(flow.page);
+  } finally { await flow.context.close(); }
+});
 
 test('identity failure still hides protected workspace content until reconnect', { timeout: 30000 }, async () => {
   const flow = await open('/protected', null, true);

@@ -9,6 +9,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { captureLinkToken, readLinkToken, type LinkTokenBox } from './link-token';
+import { takeSetupTokenFromAddress } from './setup-link';
 import nextConfig from '../../next.config';
 
 test('reads the token from the fragment', () => {
@@ -72,6 +73,48 @@ test('captures old-style links and strips them too', () => {
   const invite = fakeBrowser('/invite/path-token');
   assert.equal(captureLinkToken({ current: undefined }, invite.location, invite.history, '/invite', 'path-token'), 'path-token');
   assert.equal(invite.address(), '/invite');
+});
+
+// The link in an invitation email: the token's three parts, each written as lower-case hexadecimal.
+const MAILED_TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJhIjoxfQ.AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
+const MAILED_LINK = '7b22616c67223a224853323536227d.7b2261223a317d.000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f';
+const asMailed = (token: string) => token.split('.').map((part) => Buffer.from(part, 'base64url').toString('hex')).join('.');
+
+test('an emailed link gives exactly the token that was sent, and leaves the address', () => {
+  assert.equal(asMailed(MAILED_TOKEN), MAILED_LINK);
+  // Every byte value, and parts of every length modulo 3 (base64url without padding, with - and _).
+  const bytes = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+  const every = [bytes, bytes.subarray(1), bytes.subarray(2)].map((part) => part.toString('base64url')).join('.');
+  assert.match(every, /-/);
+  assert.match(every, /_/);
+  for (const token of [MAILED_TOKEN, every]) {
+    const b = fakeBrowser(`/invite#mail=${asMailed(token)}`);
+    const box: LinkTokenBox = { current: undefined };
+    assert.equal(captureLinkToken(box, b.location, b.history, '/invite'), token);
+    assert.equal(b.address(), '/invite');
+    assert.equal(captureLinkToken(box, b.location, b.history, '/invite'), token, 'kept once the address is clean');
+  }
+});
+
+test('anything else after #mail= is no token', () => {
+  const long = (chars: number) => `ab.cd.${'0'.repeat(chars - 6)}`;
+  assert.ok(captureLinkToken({ current: undefined }, fakeBrowser(`/invite#mail=${long(4096)}`).location, fakeBrowser('/invite').history, '/invite'));
+  for (const mail of [
+    '', 'ab', 'ab.cd', 'ab.cd.ef.01', '.ab.cd', 'ab..cd', 'ab.cd.', 'ab.cd.e', 'AB.cd.ef', 'ab.cd.eg', 'ab.cd.ef%0A', 'ab.cd.ef%20',
+    MAILED_TOKEN, long(4098),
+  ]) {
+    const b = fakeBrowser(`/invite#mail=${mail}`);
+    assert.equal(captureLinkToken({ current: undefined }, b.location, b.history, '/invite'), null, mail.slice(0, 40));
+  }
+});
+
+test('only /invite knows the emailed form, and a copied link beside it wins', () => {
+  const reset = fakeBrowser(`/reset-password#mail=${MAILED_LINK}`);
+  assert.equal(captureLinkToken({ current: undefined }, reset.location, reset.history, '/reset-password'), null);
+  assert.equal(takeSetupTokenFromAddress(fakeBrowser(`/signup#mail=${MAILED_LINK}`).location, { replaceState: () => assert.fail('nothing to take') }), null);
+  const both = fakeBrowser(`/invite#token=copied&mail=${MAILED_LINK}`);
+  assert.equal(captureLinkToken({ current: undefined }, both.location, both.history, '/invite'), 'copied');
+  assert.equal(both.address(), '/invite');
 });
 
 test('a missing or malformed fragment gives null and leaves the address alone', () => {

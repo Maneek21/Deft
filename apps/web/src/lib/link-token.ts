@@ -17,6 +17,22 @@ export type LinkTokenBox = { current: string | null | undefined };
 type LinkLocation = { hash: string; search: string; pathname: string };
 type LinkHistory = { replaceState(data: unknown, unused: string, url?: string | null): void };
 
+// The three parts of a token, each byte as two lower-case hexadecimal digits.
+const MAILED_TOKEN = /^(?:[0-9a-f]{2})+(?:\.(?:[0-9a-f]{2})+){2}$/;
+const MAILED_TOKEN_MAX = 4096;
+
+/**
+ * Reads the token of an invitation email's link, `/invite#mail=<hex>.<hex>.<hex>`:
+ * the parts of the token, each decoded from base64url and written in
+ * hexadecimal. Anything but that form is no token.
+ */
+function readMailedToken(hash: string): string | null {
+  const mail = new URLSearchParams(hash.replace(/^#/, '')).get('mail') ?? '';
+  if (mail.length > MAILED_TOKEN_MAX || !MAILED_TOKEN.test(mail)) return null;
+  return mail.split('.').map((part) => btoa(part.replace(/../g, (byte) => String.fromCharCode(parseInt(byte, 16))))
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')).join('.');
+}
+
 /**
  * Captures a newly supplied token and removes it from the address bar
  * (and so from history, the screen and later same-origin Referers) by
@@ -25,6 +41,7 @@ type LinkHistory = { replaceState(data: unknown, unused: string, url?: string | 
  * `box` remembers the current token when the address was already stripped
  * (including StrictMode effect replay), but a replacement link supersedes it.
  * A legacy path token applies only while that path is still in the address.
+ * Only the invitation page knows the form an invitation email writes.
  */
 export function captureLinkToken(
   box: LinkTokenBox,
@@ -34,6 +51,7 @@ export function captureLinkToken(
   pathToken: string | null = null,
 ): string | null {
   const token = readLinkToken(location.hash, location.search)
+    ?? (cleanPath === '/invite' ? readMailedToken(location.hash) : null)
     ?? (location.pathname !== cleanPath ? pathToken : null);
   if (token || box.current === undefined) box.current = token;
   if (token && (location.hash || location.search || location.pathname !== cleanPath)) {
