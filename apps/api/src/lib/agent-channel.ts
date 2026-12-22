@@ -523,7 +523,7 @@ export async function publishAgentChannelEvent(input: PublishAgentChannelEventIn
     .returning();
 
   if (insertRows[0]) {
-    programPolls.notify(input.orgId, input.employeeId);
+    if (!input.executor) programPolls.notify(input.orgId, input.employeeId);
     return { event: insertRows[0], created: true };
   }
 
@@ -552,6 +552,7 @@ export async function touchAgentChannelConnection(
     workerId?: string | null;
     /** A late answer or sign of life from an earlier window cannot speak for the current one. */
     fromWorker?: string | null;
+    fromHeldPoll?: boolean;
     executor?: DbTransaction;
   },
 ) {
@@ -606,9 +607,13 @@ export async function touchAgentChannelConnection(
         : opts.metadata?.program_state === 'not_installed' && opts.status === 'disconnected'
           ? sql`${agentChannelConnections.status} = 'disconnected' OR ${agentChannelConnections.last_seen_at} IS NULL
               OR ${agentChannelConnections.last_seen_at} <= clock_timestamp() - (${STILL_RUNNING_MS} * interval '1 millisecond')`
-          : sql`NOT (${agentChannelConnections.metadata} ? 'program_reset') AND (
-              (${agentChannelConnections.metadata}->'runtime_capabilities' ? ${PERSONAL_PROGRAM_CAPABILITY}) IS NOT TRUE
-              OR ${agentChannelConnections.metadata}->>'worker_id' = ${opts.fromWorker})`,
+          : and(
+              // An offline report can land between the queue read and this heartbeat.
+              opts.fromHeldPoll ? sql`${agentChannelConnections.status} <> 'disconnected'` : undefined,
+              sql`NOT (${agentChannelConnections.metadata} ? 'program_reset') AND (
+                (${agentChannelConnections.metadata}->'runtime_capabilities' ? ${PERSONAL_PROGRAM_CAPABILITY}) IS NOT TRUE
+                OR ${agentChannelConnections.metadata}->>'worker_id' = ${opts.fromWorker})`,
+            ),
       set: {
         runtime_kind: principal.runtime_kind,
         status: opts?.status ?? 'connected',

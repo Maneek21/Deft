@@ -69,6 +69,7 @@ interface PersonalProgram {
   worker_id: string;
   since: string | null;
   running: boolean;
+  disconnected: boolean;
 }
 
 /** Whether `agent_channel_connections.metadata` is of a person's own program. */
@@ -112,6 +113,7 @@ export async function warnAboutOlderBridge(tx: Pick<typeof db, 'select' | 'updat
 export async function personalProgramOf(agent: AgentKey, reader: Pick<typeof db, 'select'> = db): Promise<PersonalProgram | null> {
   const [connection] = await reader
     .select({
+      status: agentChannelConnections.status,
       running: sql<boolean>`${agentChannelConnections.status} <> 'disconnected'
         AND ${agentChannelConnections.last_seen_at} > clock_timestamp() - (${STILL_RUNNING_MS} * interval '1 millisecond')`,
       metadata: agentChannelConnections.metadata,
@@ -128,6 +130,7 @@ export async function personalProgramOf(agent: AgentKey, reader: Pick<typeof db,
     worker_id: metadata.worker_id,
     since: typeof metadata.connected_at === 'string' ? metadata.connected_at : null,
     running: connection?.running === true,
+    disconnected: connection?.status === 'disconnected',
   };
 }
 
@@ -236,6 +239,8 @@ export async function checkProgramQueue(
     : sql`('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')`;
   const [row] = await db.select({
     metadata: agentChannelConnections.metadata,
+    status: agentChannelConnections.status,
+    recent: sql<boolean>`${agentChannelConnections.last_seen_at} > clock_timestamp() - interval '1 second'`,
     heartbeat: sql<boolean>`${agentChannelConnections.status} IS DISTINCT FROM 'connected'
       OR ${agentChannelConnections.last_seen_at} IS NULL
       OR ${agentChannelConnections.last_seen_at} <= clock_timestamp() - interval '15 seconds'`,
@@ -256,9 +261,9 @@ export async function checkProgramQueue(
   return row;
 }
 
-// No connection is held between checks. A publish can precede its transaction's
-// commit, and a lease can expire without a publish, so also check once a second.
-const held = new Set<{ agent: AgentKey; wake: () => void }>();
+// No connection is held between checks. Notifications prompt an extra look
+// without moving the regular checks for missed commits and expired leases.
+const held = new Set<{ agent: AgentKey; wake: () => void; check: () => void }>();
 let stopping = false;
 
 export const programPolls = {
@@ -270,27 +275,31 @@ export const programPolls = {
     for (const poll of held) poll.wake();
   },
   notify(orgId: string, employeeId: string) {
-    for (const { agent, wake } of held) {
-      if (agent.org_id === orgId && agent.employee_id === employeeId) wake();
+    for (const { agent, check } of held) {
+      if (agent.org_id === orgId && agent.employee_id === employeeId) check();
     }
   },
   async wait(agent: AgentKey, signal: AbortSignal, changed: () => Promise<boolean>) {
     if (stopping || signal.aborted || held.size >= this.limit) return false;
-    let tick: ReturnType<typeof setTimeout> | undefined;
     let wake!: () => void;
+    let check!: () => void;
     const ready = new Promise<void>((resolve, reject) => {
       wake = resolve;
-      const check = async (remaining: number) => {
+      let checking = false;
+      check = async () => {
+        if (checking) return;
+        checking = true;
         try {
           if (await changed()) resolve();
-          else if (remaining > 1 && held.has(poll)) tick = setTimeout(check, 1000, remaining - 1);
         } catch (error) {
           reject(error);
+        } finally {
+          checking = false;
         }
       };
-      tick = setTimeout(check, 1000, 4);
     });
-    const poll = { agent, wake };
+    const poll = { agent, wake, check };
+    const ticks = [1000, 2000, 3000, 4000].map(ms => setTimeout(check, ms));
     const deadline = setTimeout(wake, 5000);
     held.add(poll);
     signal.addEventListener('abort', wake, { once: true });
@@ -299,7 +308,7 @@ export const programPolls = {
       return true;
     } finally {
       held.delete(poll);
-      clearTimeout(tick);
+      for (const tick of ticks) clearTimeout(tick);
       clearTimeout(deadline);
       signal.removeEventListener('abort', wake);
     }

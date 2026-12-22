@@ -21,6 +21,7 @@ import { eq, and } from 'drizzle-orm';
 import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import { emitTaskAgentProgress } from '../../socket.js';
 import { publishAgentChannelEvent } from '../../lib/agent-channel.js';
+import { programPolls } from '../../lib/agent-personal-program.js';
 import { employeeCanAccessProject } from '../../lib/mcp-tools/employee-project-access.js';
 import { readTaskAssignmentRevisionId } from '../../lib/task-assignment-revision.js';
 
@@ -233,6 +234,7 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
       return true;
     });
     if (!queued) return;
+    programPolls.notify(orgId, employeeId);
   } catch (err) {
     console.error(`[agent-employee-task] failed to queue task ${logId(taskId)} for ${logId(employeeId)}:`);
     throw err;

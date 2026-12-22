@@ -13,7 +13,6 @@ import { z } from 'zod';
 import { and, eq, getTableColumns, inArray, isNotNull, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from '../lib/db.js';
 import { closeExpiredRequests } from '../lib/agent-work-lease.js';
-import { isPausedStart, PAUSED_ERROR } from '../lib/paused-start.js';
 import { logId } from '../lib/log-metadata.js';
 import { employeeNotPostingOnlyCondition } from '../lib/agent-posting-only.js';
 import {
@@ -729,14 +728,9 @@ agentChannelRoutes.get('/connect', async (c) => {
 
 agentChannelRoutes.get('/events', (c) => readChannelEvents(c));
 
-async function readChannelEvents(c: Context, heldFor?: AgentChannelPrincipal): Promise<Response> {
-  if (heldFor && isPausedStart()) return c.json(PAUSED_ERROR, 503);
+async function readChannelEvents(c: Context, afterWait = false): Promise<Response> {
   const principal = await resolveChannelPrincipal(c, c.req.query('caller_employee_slug'));
   if (isResponse(principal)) return principal;
-  if (heldFor && (principal.org_id !== heldFor.org_id || principal.employee_id !== heldFor.employee_id
-    || principal.channel_token_id !== heldFor.channel_token_id)) {
-    return errorResponse(c, 401, 'UNAUTHORIZED', 'This key is no longer active.');
-  }
   const compatibility = channelCompatibility(c);
   if (isResponse(compatibility)) return compatibility;
 
@@ -771,15 +765,16 @@ async function readChannelEvents(c: Context, heldFor?: AgentChannelPrincipal): P
     if (!queue) return errorResponse(c, 401, 'UNAUTHORIZED', 'This key is no longer active.');
     const current = isPersonalProgram(queue.metadata) ? queue.metadata?.worker_id : undefined;
     if (personal && current !== workerId) return programChanged(c, current);
-    if (personal && closed()) return empty();
+    if (personal && (closed() || (afterWait && queue.status === 'disconnected'))) return empty();
     if (legacy && current && queue.running) {
       if (queue.metadata?.older_program_running !== true) await warnAboutOlderBridge(db, principal);
       return errorResponse(c, 409, 'AGENT_STARTED_ELSEWHERE', 'Close this older program. A new one is running.');
     }
     if (!queue.available) {
-      if (queue.heartbeat) await touchAgentChannelConnection(principal, { fromWorker: workerId });
-      // A slow caller already due for a heartbeat should start its next sleep immediately.
-      if (!heldFor && !queue.heartbeat && personal && principal.runtime_kind !== 'hermes' && compatibility.adapterMode === 'supervised_runtime') {
+      if (queue.heartbeat) await touchAgentChannelConnection(principal, { fromWorker: workerId, fromHeldPoll: afterWait });
+      // Just after connect we don't yet know how long the program sleeps between polls.
+      if (!afterWait && !queue.recent && !queue.heartbeat && personal
+        && principal.runtime_kind !== 'hermes' && compatibility.adapterMode === 'supervised_runtime') {
         const waited = await programPolls.wait(principal, signal, async () => {
           const hint = await checkProgramQueue(principal, workerId, true);
           return !hint || hint.available || hint.heartbeat
@@ -787,7 +782,7 @@ async function readChannelEvents(c: Context, heldFor?: AgentChannelPrincipal): P
         });
         if (closed()) return empty();
         // A notification is only a hint. Repeat the entire request once with fresh authority.
-        if (waited) return readChannelEvents(c, principal);
+        if (waited) return readChannelEvents(c, true);
       }
       return empty(personal && queue.metadata?.older_program_running === true);
     }
@@ -808,6 +803,7 @@ async function readChannelEvents(c: Context, heldFor?: AgentChannelPrincipal): P
       if (latest?.worker_id !== workerId) {
         return programChanged(c, latest?.worker_id);
       }
+      if (afterWait && latest.disconnected) return empty();
       waiting = await earlierProgramIsAnswering(tx, principal, workerId);
     }
     checkOpen();

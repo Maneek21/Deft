@@ -20,9 +20,8 @@ import { Hono } from 'hono';
 import pg from 'pg';
 import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelConnections, agentChannelEvents } from '@deft/db/schema';
-import { db } from '../src/lib/db.js';
+import { db, type DbTransaction } from '../src/lib/db.js';
 import { tellAgentAdmins } from '../src/lib/agent-daily-limit.js';
-import { _setPausedStartForTest } from '../src/lib/paused-start.js';
 import {
   AGENT_CHANNEL_AUTONOMOUS_REQUIRED_RUNTIME_CAPABILITIES, AGENT_CHANNEL_CAPABILITIES,
   AGENT_CHANNEL_PROTOCOL_VERSION, AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, issueAgentChannelToken, publishAgentChannelEvent,
@@ -80,10 +79,11 @@ after(async () => {
 });
 
 /** A question from the owner that waits for the agent. */
-async function ask(content: string): Promise<string> {
+async function ask(content: string, executor?: DbTransaction): Promise<string> {
   const messageId = randomUUID();
-  await db.execute(sql`INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES (${messageId}, ${orgId}, ${room}, ${owner}, ${content})`);
+  await (executor ?? db).execute(sql`INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES (${messageId}, ${orgId}, ${room}, ${owner}, ${content})`);
   const { event } = await publishAgentChannelEvent({
+    executor,
     orgId, employeeId, kind: 'message.created', sourceKind: 'message', sourceId: messageId, spaceId: room, actorUserId: owner,
     payload: { content }, idempotencyKey: `message:${messageId}:employee:${employeeId}`,
   });
@@ -173,16 +173,96 @@ for (const state of ['disconnected', 'incompatible', 'Hermes disconnected']) {
   }
 }
 
-test('a mid-hold disconnect ends the wait and the current poll restores presence', async () => {
+test('an offline report during a hold wins until the next new poll', async () => {
   const window = program('sleeping');
   await window.connect();
+  await heardSecondsAgo(2);
   const poll = window.look();
   await waitForPolls(1);
-  await markOffline();
+  assert.equal((await window.offline()).status, 200);
+  const offline = await connection();
+  const id = await ask('after goodbye');
   const start = performance.now();
   assert.deepEqual((await poll).body.events, []);
   assert.ok(performance.now() - start < 2000);
+  assert.equal(offline.status, 'disconnected');
+  assert.deepEqual(await connection(), offline);
+  await assertUnclaimed(id);
+  assert.equal((await window.look()).body.events[0]?.id, id);
   assert.equal((await connection()).status, 'connected');
+});
+
+for (const timing of ['after', 'before']) {
+  test(`a transaction notice ${timing} commit delivers the question once on the same poll`, async (t) => {
+    const window = program('waiting');
+    await window.connect();
+    await heardSecondsAgo(2);
+    const poll = window.look();
+    await waitForPolls(1);
+    const notify = t.mock.method(programPolls, 'notify');
+    const id = await db.transaction(async tx => {
+      const question = await ask('committed question', tx);
+      if (timing === 'before') programPolls.notify(orgId, employeeId);
+      await new Promise(resolve => setTimeout(resolve, 300));
+      return question;
+    });
+    const committed = performance.now();
+    if (timing === 'after') programPolls.notify(orgId, employeeId);
+    const result = await poll;
+    const elapsed = performance.now() - committed;
+    t.diagnostic(`notice ${timing} commit, delivery ${Math.round(elapsed)} ms after commit`);
+    assert.deepEqual(result.body.events.map((event: { id: string }) => event.id), [id]);
+    assert.equal(notify.mock.calls.length, 1);
+    assert.ok(elapsed < (timing === 'after' ? 800 : 2000));
+    const [row] = await db.select().from(agentChannelEvents).where(eq(agentChannelEvents.id, id));
+    assert.equal(row!.delivery_count, 1);
+  });
+}
+
+test('a notification during a queue check does not start a second check or end the hold', async () => {
+  const controller = new AbortController();
+  let checks = 0;
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const poll = programPolls.wait({ org_id: orgId, employee_id: employeeId }, controller.signal, async () => {
+    checks++;
+    await blocked;
+    return false;
+  });
+  try {
+    programPolls.notify(orgId, employeeId);
+    programPolls.notify(orgId, employeeId);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(checks, 1);
+    release();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(checks, 1);
+    assert.equal(programPolls.size, 1);
+  } finally {
+    release();
+    controller.abort();
+    await poll;
+  }
+});
+
+test('the first poll after connect or a long sleep answers immediately and the default rhythm waits', async (t) => {
+  const window = program('cadence');
+  await window.connect();
+  const first = performance.now();
+  assert.deepEqual((await window.look()).body.events, []);
+  const elapsed = performance.now() - first;
+  t.diagnostic(`first poll ${Math.round(elapsed)} ms`);
+  assert.ok(elapsed < 1000);
+  await heardSecondsAgo(42);
+  const slow = performance.now();
+  assert.deepEqual((await window.look()).body.events, []);
+  assert.ok(performance.now() - slow < 1000);
+  assert.ok((await connection()).last_seen_at!.getTime() > Date.now() - 15_000);
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  const poll = window.look();
+  await waitForPolls(1);
+  const id = await ask('default');
+  assert.equal((await poll).body.events[0]?.id, id);
 });
 
 test('the program and Deft use the same word for it', () => {
@@ -192,6 +272,7 @@ test('the program and Deft use the same word for it', () => {
 test('an idle personal poll waits five seconds, a probe and an older bridge answer immediately', async (t) => {
   const window = program('quiet');
   await window.connect();
+  await heardSecondsAgo(2);
   const start = performance.now();
   assert.deepEqual((await window.look()).body.events, []);
   const elapsed = performance.now() - start;
@@ -212,6 +293,7 @@ test('an idle personal poll waits five seconds, a probe and an older bridge answ
 test('two waiting polls deliver one new question once', async (t) => {
   const window = program('waiting');
   await window.connect();
+  await heardSecondsAgo(2);
   const polls = [window.look(), window.look()];
   await waitForPolls(2);
   const start = performance.now();
@@ -242,7 +324,6 @@ for (const [change, status, code] of [
   ['changed bearer hash', 401, 'UNAUTHORIZED'],
   ['takeover', 409, 'AGENT_STARTED_ELSEWHERE'],
   ['access reset', 409, 'AGENT_ACCESS_CHANGED'],
-  ['paused install', 503, 'PAUSED'],
   ['paused employee', 403, 'AGENT_PAUSED'],
   ['removed employee', 401, 'AGENT_REMOVED'],
   ['lost owner membership', 200, undefined],
@@ -252,6 +333,7 @@ for (const [change, status, code] of [
   test(`a held poll rechecks authority after ${change}`, async () => {
     const window = program('current');
     await window.connect();
+    await heardSecondsAgo(2);
     const id = await ask('still allowed?');
     await db.execute(sql`UPDATE agent_channel_events SET status = 'delivered', claim_owner = 'current',
       claim_token = ${randomUUID()}, claimed_at = now(), lease_expires_at = now() + interval '1 minute' WHERE id = ${id}`);
@@ -271,7 +353,6 @@ for (const [change, status, code] of [
         case 'paused employee': await db.execute(sql`UPDATE agent_employees SET is_active = false WHERE id = ${employeeId}`); break;
         case 'removed employee': await db.execute(sql`UPDATE agent_employees SET is_deleted = true WHERE id = ${employeeId}`); break;
         case 'lost owner membership': await db.execute(sql`UPDATE org_members SET is_active = false WHERE org_id = ${orgId} AND user_id = ${owner}`); break;
-        case 'paused install': _setPausedStartForTest(true); break;
         case 'unhealthy employee': await db.execute(sql`UPDATE agent_employees SET unhealthy = true WHERE id = ${employeeId}`); break;
         case 'lost room access':
           await db.execute(sql`UPDATE spaces SET type = 'private' WHERE id = ${room}`);
@@ -284,7 +365,6 @@ for (const [change, status, code] of [
       assert.deepEqual([result.status, result.body.code, result.body.events ?? []], [status, code, []]);
       await assertUnclaimed(id);
     } finally {
-      if (change === 'paused install') _setPausedStartForTest(false);
       if (change === 'lost owner membership') await db.execute(sql`UPDATE org_members SET is_active = true WHERE org_id = ${orgId} AND user_id = ${owner}`);
       if (change === 'changed bearer hash') await db.execute(sql`UPDATE agent_channel_tokens SET token_hash = ${key.rows[0]!.token_hash} WHERE agent_employee_id = ${employeeId} AND is_active`);
       if (change === 'lost room access') {
@@ -298,6 +378,7 @@ for (const [change, status, code] of [
 test('a caller closing its HTTP connection releases its place and leaves the question pending', async (t) => {
   const window = program('gone');
   await window.connect();
+  await heardSecondsAgo(2);
   const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 });
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
   await once(server, 'listening');
@@ -314,9 +395,44 @@ test('a caller closing its HTTP connection releases its place and leaves the que
   await assertUnclaimed(await ask('after disconnect'));
 });
 
+async function waitForBlockedPoll(tx: DbTransaction) {
+  for (let i = 0; i < 100; i++) {
+    const waiting = await tx.execute(sql`SELECT pid FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
+    if (waiting.rows.length) return;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.fail('the poll did not reach the lock');
+}
+
+for (const step of ['claim', 'heartbeat']) {
+  test(`a held poll respects an offline report committed while its ${step} waits for a lock`, async () => {
+    const window = program('closing');
+    await window.connect();
+    await heardSecondsAgo(2);
+    const poll = window.look();
+    await waitForPolls(1);
+    if (step === 'heartbeat') await heardSecondsAgo(16);
+    let id: string | undefined;
+    const offline = await db.transaction(async tx => {
+      // Like /status, hold the program lock until the offline write commits.
+      await tx.execute(sql`SELECT id FROM users WHERE id = ${agent} FOR NO KEY UPDATE`);
+      const [row] = await tx.update(agentChannelConnections).set({ status: 'disconnected' })
+        .where(eq(agentChannelConnections.org_id, orgId)).returning();
+      if (step === 'claim') id = await ask('closing');
+      else programPolls.notify(orgId, employeeId);
+      await waitForBlockedPoll(tx);
+      return row;
+    });
+    assert.deepEqual((await poll).body.events, []);
+    assert.deepEqual(await connection(), offline);
+    if (id) await assertUnclaimed(id);
+  });
+}
+
 test('disconnect while the program lock is busy does not consume a delivery', async () => {
   const window = program('lock');
   await window.connect();
+  await heardSecondsAgo(2);
   const controller = new AbortController();
   const poll = window.look({}, controller.signal);
   await waitForPolls(1);
@@ -324,15 +440,8 @@ test('disconnect while the program lock is busy does not consume a delivery', as
   await db.transaction(async tx => {
     await tx.execute(sql`SELECT id FROM users WHERE id = ${agent} FOR NO KEY UPDATE`);
     id = await ask('lock race');
-    for (let i = 0; i < 100; i++) {
-      const waiting = await tx.execute(sql`SELECT pid FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
-      if (waiting.rows.length) {
-        controller.abort();
-        return;
-      }
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
-    assert.fail('the claim did not reach the lock');
+    await waitForBlockedPoll(tx);
+    controller.abort();
   });
   await poll;
   await assertUnclaimed(id);
@@ -343,6 +452,7 @@ test('a change without a publish signal is found on the next queue check', async
   await window.connect();
   const id = await ask('leased');
   await window.look();
+  await heardSecondsAgo(2);
   const poll = window.look();
   await waitForPolls(1);
   const start = performance.now();
@@ -356,6 +466,7 @@ test('a change without a publish signal is found on the next queue check', async
 test('at capacity the ordinary three-read idle path answers immediately', async (t) => {
   const window = program('full');
   await window.connect();
+  await heardSecondsAgo(2);
   const controllers = Array.from({ length: programPolls.limit }, () => new AbortController());
   const holds = controllers.map(controller => programPolls.wait(
     { org_id: orgId, employee_id: employeeId }, controller.signal, async () => false,
@@ -377,6 +488,7 @@ test('at capacity the ordinary three-read idle path answers immediately', async 
 test('the heartbeat does not wait for another long poll when it comes due mid-hold', async () => {
   const window = program('pulse');
   await window.connect();
+  await heardSecondsAgo(2);
   const poll = window.look();
   await waitForPolls(1);
   await heardSecondsAgo(16);
@@ -420,6 +532,7 @@ test('Hermes polls return the same idle answer without writing until the heartbe
 test('a warm idle check reads current authority without locking or writing', async (t) => {
   const window = program('idle');
   await window.connect();
+  await heardSecondsAgo(2);
   const query = t.mock.method(pg.Client.prototype, 'query');
   const idle = await window.look();
   const commands = query.mock.calls.map(call => {
@@ -854,6 +967,7 @@ test('two real windows: the second takes over, both questions are answered once'
 test('shutdown drains held polls and admits no more', async () => {
   const window = program('stopping');
   await window.connect();
+  await heardSecondsAgo(2);
   const polls = [window.look(), window.look()];
   await waitForPolls(2);
   let checking!: () => void;
