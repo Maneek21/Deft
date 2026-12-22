@@ -32,7 +32,10 @@ Redis and BullMQ are not runtime dependencies. See the
 | AI provider | Optional; configure later from Settings -> AI configuration |
 
 Start with 2 vCPU / 4 GB RAM for a small evaluation and measure resource use on
-your workload. This is a starting configuration, not a capacity guarantee.
+your workload. Capacity depends on your hardware and how people use Deft.
+In a test with one shared CPU, 12 people worked at once without errors.
+With about 25 people active at once, Deft slowed down sharply after a few
+minutes. Give a busy workspace more CPU.
 Commands below use Bash; Windows users can use Git Bash with Docker Desktop.
 
 ## First Boot
@@ -491,9 +494,10 @@ Codex, follow the [bridge setup](agent-bridge.md). Run the command from
 computer and enter the setup code when prompted. Reverse proxies must send
 `/downloads/` to the web app so it can serve the matching bridge.
 
-New agents start **Private**. **Agent access** shows who gains or loses
-access before you share with a team or the workspace. The personal Claude
-Code and Codex programs answer only their owner even with wider access.
+New agents start **Private**. An agent running on a person's own Claude Code
+or Codex answers only its owner, even if it was shared before the upgrade.
+**Agent access** explains why you can't share it. For other agents, it shows
+who gains or loses access before you share with a team or the workspace.
 Check the [limits on what an agent can read](agent-bridge.md#what-it-can-read-in-deft)
 before asking about private information in a room or document comment.
 
@@ -519,9 +523,13 @@ Personal ChatGPT and other MCP connections act as the authorizing user. Scopes
 limit available tools; handlers also enforce the user's organization, role,
 membership, and resource access. Personal native writes execute under that user
 and do **not** automatically enter the Agent Employee approval queue.
+Deft offers no approval tools to guests' AI apps. For other users,
 `read:workspace` lets a client list and read approvals. Grant `approve:actions`
 to let it approve or reject proposals the user may decide. Existing
 `write:workspace` grants also allow these decisions.
+
+If your AI app stops waiting for an answer, Deft may still make the change.
+Check the result before asking again.
 
 Defty and Agent Employees use agent identities. The API routes governed writes
 through tool tiers and trust policy, then resolves required approvals on the
@@ -1199,6 +1207,9 @@ and `0.3.0-preview.170.1` for both `schema_head` and `schema_applied`.
   whose owner left before the upgrade can still be running. Choose **Pause**
   or **Take over**. From 171, removing someone pauses their agents and revokes
   their keys. After a takeover, issue new keys before reconnecting.
+- Existing agents keep their names. If a name is blank, reserved (such as
+  Defty) or already in use, an owner or admin must rename the agent before
+  choosing **Take over**.
 - The person who asked now decides on the proposal. Owners and admins step
   in only when that person cannot decide or nobody asked. Guests cannot
   approve or reject proposals.

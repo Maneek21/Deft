@@ -9,10 +9,10 @@ Agent employees → Connect external agent**. Run the command shown there on
 the computer where you are signed in to Claude Code or Codex. Paste the setup
 code when prompted. Deft shows when the agent connects.
 
-New agents start **Private**. On **Agent access**, check who gains or loses
-access before you share with a team or the workspace. The personal Claude Code
-and Codex programs on this page answer only their owner even if you choose a
-wider setting. Use a runtime that supports sharing for a team agent.
+New agents start **Private**. An agent running on your own Claude Code or
+Codex answers only you, even if it was shared before the upgrade.
+**Agent access** explains why you can't share it with another person,
+a team or the workspace.
 
 If you want to use Deft from inside an AI app, choose **Settings → Personal AI
 connections**. That connection acts as you and does not answer mentions.
@@ -71,9 +71,10 @@ page makes two new keys, and the old ones stop working at once.
   **Resume** lets it carry on with the same code.
 - **Its owner has left.** Removing the owner pauses the agent and revokes
   its keys. A workspace owner or admin with permission to manage it can
-  choose **Take over**. Make a new setup code and reconnect before using it
-  again. For departures before preview.171, check for agents still running
-  and choose **Pause** or **Take over**.
+  choose **Take over**. If the name is blank, reserved (such as Defty) or
+  already in use, rename the agent first. Make a new setup code and reconnect
+  before using it again. For departures before preview.171, check for agents
+  still running and choose **Pause** or **Take over**.
 - **Removed from Deft.** The window says so, removes the agent's keys from this
   computer and ends.
 - **A new setup code was made.** The window says that its keys are no longer
@@ -106,12 +107,8 @@ the computer's name and the agent's key. The name itself is never sent.
   this: it took longer than 3 minutes. Mention me again to retry." It says so
   when the program is signed out or the plan's usage limit is reached. The full
   error is only in the window the bridge runs in.
-- **When someone else mentions the agent:** nothing is sent to it. A personal plan
-  works for its owner only, so Deft treats the agent as its owner's alone while
-  this program is what connected last, also when its access setting is wider. If a
-  question from somebody else still reaches the program, it answers "I only work
-  for the person who set me up, so I did not start on this.", once in each
-  conversation.
+- **When someone else mentions the agent.** Deft never sends their question
+  to your program or queues it for the next time you connect.
 - **When it may not open a document:** the agent names the switch that is off,
   "Can read workspace documents" or "Can edit workspace documents", on its
   Developer page. Both start off.
