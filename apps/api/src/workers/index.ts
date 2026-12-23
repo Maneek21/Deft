@@ -947,6 +947,9 @@ async function runStaleMaintenance(): Promise<void> {
     !due || due.approvals
       ? import('../routes/agent.js').then(mod => mod.recoverInterruptedApprovalsNow()).then(() => undefined, (err) => console.warn('[workers] interrupted approval recovery failed:'))
       : Promise.resolve(),
+    // Whether the files came near the storage limit (hosted installs only; reads the disk, not the database).
+    Promise.all([import('../lib/workspace-limits.js'), import('../lib/uploads-root.js')])
+      .then(([limits, root]) => limits.checkStorageUse(root.uploadsRoot())),
   ]);
 }
 

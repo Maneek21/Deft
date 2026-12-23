@@ -1,6 +1,6 @@
 import { workerStartup } from './lib/worker-startup.js';
-import { setWorkspaceLimitNotifier } from './lib/workspace-limits.js';
-import { noticeWorkspaceAdmins } from './lib/workspace-limit-notice.js';
+import { setStorageUseNotifier, setWorkspaceLimitNotifier } from './lib/workspace-limits.js';
+import { noticeStorageUse, noticeWorkspaceAdmins } from './lib/workspace-limit-notice.js';
 import {createNativeAdoptionSourceRoutes} from './routes/email-native-adoption-source.js';
 import {appIntegrationToolRoutes} from './routes/app-integration-tools.js';
 import {appLocalJobRoutes} from './routes/app-local-jobs.js';
@@ -28,6 +28,7 @@ import { attentionRoutes } from './routes/attention.js';
 import { pushRoutes } from './routes/push.js';
 import { huddleRoutes } from './routes/huddles.js';
 import { orgRoutes } from './routes/org.js';
+import { storageRoutes } from './routes/storage.js';
 import { icsRoutes, icsPublicRoutes } from './routes/ics.js';
 import { inviteRoutes } from './routes/invites.js';
 import { uploadRoutes, fileServingRoutes } from './routes/upload.js';
@@ -162,6 +163,7 @@ import { corsAllowedWebOrigins } from './lib/web-origins.js';
 
 // The admins' notice when a hosted workspace reaches a limit (workspace-limits.ts does not import it: see there).
 setWorkspaceLimitNotifier(noticeWorkspaceAdmins);
+setStorageUseNotifier(noticeStorageUse);
 
 const app = new Hono();
 app.onError(contentFreeErrorHandler);
@@ -358,6 +360,7 @@ app.route('/api/attention', attentionRoutes);
 app.route('/api/push', pushRoutes);
 app.route('/api/huddles', huddleRoutes);
 app.route('/api/org', orgRoutes);
+app.route('/api/storage', storageRoutes);
 app.route('/api/ics', icsRoutes);
 app.route('/api/upload', uploadRoutes);
 app.route('/api/files/emoji', emojiFileRoutes);
