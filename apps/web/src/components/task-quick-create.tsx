@@ -14,7 +14,7 @@ import { TemplatePickerModal } from './template-picker-modal';
 import { AppDialog } from './overlay-primitives';
 import { PersonAvatar } from './person-avatar';
 import { StatusMark } from './status-mark';
-import { PriorityTag } from './task-card-unified';
+import { PriorityTag } from './priority-tag';
 import { TaskFieldMenu } from './task-field-menu';
 import { taskDescriptionWithSource, type TaskSourceLink } from '@/lib/task-source-link';
 

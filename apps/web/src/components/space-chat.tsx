@@ -66,7 +66,6 @@ import { Lightbox } from './lightbox';
 import { EmptyState } from './empty-state';
 import { RichComposer, SCHEDULE_WITH_DOCUMENTS } from './rich-composer';
 import { SpaceMembersPanel } from './space-members-panel';
-import { TaskFromChat } from './task-from-chat';
 import { PinnedBar } from './pinned-messages';
 import { MenuKeys, moveInToolbar } from './message-tools';
 import { SidePanelPlace, type PanelLies } from './side-panel-place';
@@ -117,7 +116,7 @@ import { MESSAGE_TEXT } from './message-text';
 import { JumpToLatestPill } from './jump-to-latest-pill';
 import { CALL_ROOM } from '@/lib/bottom-dock';
 import { DocumentPicker, PendingDocuments, type PickedDocument } from './documents/document-picker';
-import { SpaceDocsTab } from './documents/space-docs-tab';
+import { SpaceDocsTab, TaskFromChat } from './chat-parts';
 import {
   approvalContinuationGate,
   approvalContinuationIdempotencyKey,
