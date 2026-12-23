@@ -29,6 +29,8 @@ const CHECK: ImportCheck = {
   preview: [{ line: 2, title: '<b>Bold</b>', has_description: false, status: 'done', priority: 'p2', assignee: null, other_assignees: [], start_date: null, due_date: '2026-04-03', estimate: null, labels: [], parent: null }],
   existing: [{ line: 3, title: 'Old one' }], problems: [{ line: 5, title: '', messages: ['No title. This row is left out.'], left_out: true }], digest: 'd'.repeat(64),
 };
+/** The answer once the status and the date order were chosen. */
+const CHECKED: ImportCheck = { ...CHECK, missing: [], statuses: [{ value: 'Stuck', count: 2, to: 'todo' }, { value: 'Done', count: 1, to: 'done' }], dates: { order: 'dmy', ask: '03/04/2026' } };
 const MADE = { id: 'i1', project: PROJECT, file_name: 'tasks.csv', task_count: 2, imported_at: '2026-12-23T10:00:00.000Z', undo_until: '2026-12-24T10:00:00.000Z', undone: null };
 
 let css = '', js = '', browser: any;
@@ -54,7 +56,7 @@ async function open(t: any, answers: Record<string, Answer[]> = {}, { projects =
   await page.goto(`${ORIGIN}/tasks`);
   await page.evaluate((data: any) => { Object.assign(window as any, data); }, {
     __projects: projects, __canCreate: canCreate,
-    __answers: { 'POST /api/task-imports/check': [{ body: CHECK }], 'POST /api/task-imports': [{ status: 201, body: { import: MADE } }], ...answers },
+    __answers: { 'POST /api/task-imports/check': [{ body: CHECK }, { body: CHECKED }], 'POST /api/task-imports': [{ status: 201, body: { import: MADE } }], ...answers },
   });
   // Each answer of a list is given once, the last one from then on.
   await page.evaluate(`window.__deftApiOverride = (method, bare) => { const list = window.__answers[method + ' ' + bare]; return list ? (list.length > 1 ? list.shift() : list[0]) : { body: {} }; }`);
@@ -103,6 +105,46 @@ test('match, check and import: an unknown status and an unclear date have to be 
   assert.deepEqual(await said(page), ['changed', 'show p1']);
 });
 
+test('Check stays on the matching step while the answer still names something to match', async (t) => {
+  const page = await open(t, { 'POST /api/task-imports/check': [{ body: CHECK }, { body: { ...CHECKED, missing: ['statuses'], statuses: [...CHECKED.statuses, { value: 'Blocked', count: 1, to: null }] } }, { body: CHECKED }] });
+  await choose(page);
+  await press(page, 'Continue');
+  await page.getByLabel(/^Stuck/).selectOption('todo');
+  await page.getByLabel(/day first/).check();
+  await press(page, 'Check');
+  await page.getByRole('button', { name: 'Choose a status for 1 value.' }).waitFor();
+  assert.equal(await page.getByText('Step 2 of 3').count(), 1);
+  await page.getByLabel(/^Blocked/).selectOption('done');
+  await press(page, 'Check');
+  await page.getByText('Step 3 of 3').waitFor();
+});
+
+test('a name without a match says so, and Nobody is an answer of its own', async (t) => {
+  const page = await open(t);
+  await choose(page);
+  await press(page, 'Continue');
+  const ana = page.getByLabel(/^Ana/);
+  assert.equal(await ana.locator('option:checked').textContent(), 'No match');
+  await ana.selectOption({ label: 'Nobody' });
+  await page.getByLabel(/^Stuck/).selectOption('todo');
+  await page.getByLabel(/day first/).check();
+  await press(page, 'Check');
+  await page.getByText('Step 3 of 3').waitFor();
+  assert.deepEqual(JSON.parse((await uploads(page)).at(-1).fields.options).people, [{ value: 'Ana', to: null }]);
+});
+
+test('columns changed one after the other are read once, and too many files in a minute is said in words', async (t) => {
+  const page = await open(t, { 'POST /api/task-imports/check': [{ body: CHECK }, { status: 429, body: { error: 'Upload rate limit hit.', code: 'UPLOAD_RATE_LIMITED' } }] });
+  await choose(page);
+  await press(page, 'Continue');
+  await page.getByText('Ignored: Colour').click();
+  for (const field of ['description', 'estimate', 'labels']) await page.getByLabel(/^Colour/).selectOption(field);
+  await page.getByRole('alert').getByText('That was a lot of files in one minute. Wait a moment and try again.').waitFor();
+  const sent = await uploads(page);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(JSON.parse(sent[1].fields.options).columns, ['title', 'status', 'due_date', 'labels']);
+});
+
 test('a lost answer: pressing Import again sends the same key', async (t) => {
   const page = await open(t, { 'POST /api/task-imports': ['network-error', { status: 200, body: { import: MADE } }] });
   await toCheck(page);
@@ -118,7 +160,7 @@ test('a lost answer: pressing Import again sends the same key', async (t) => {
 
 test('when something changed since the check, the file is checked again before anything is imported', async (t) => {
   const page = await open(t, {
-    'POST /api/task-imports/check': [{ body: CHECK }, { body: CHECK }, { body: { ...CHECK, counts: { ...CHECK.counts, tasks: 1 }, digest: 'e'.repeat(64) } }],
+    'POST /api/task-imports/check': [{ body: CHECK }, { body: CHECKED }, { body: { ...CHECKED, counts: { ...CHECK.counts, tasks: 1 }, digest: 'e'.repeat(64) } }],
     'POST /api/task-imports': [{ status: 409, body: { error: 'Something changed since you checked this file.', code: 'IMPORT_CHANGED' } }],
   });
   await toCheck(page);
@@ -156,7 +198,9 @@ test('on a phone nothing is wider than the screen, and a new project needs its n
   await choose(page);
   assert.ok(await page.getByRole('button', { name: 'Continue' }).isDisabled());
   await page.getByLabel('Project name').fill('Van trips');
-  await page.getByLabel('Prefix').fill('van');
+  assert.equal(await page.getByLabel('Project name').getAttribute('maxlength'), '120');
+  await page.getByLabel('Prefix').fill('v-a n!');
+  assert.equal(await page.getByLabel('Prefix').inputValue(), 'VAN');
   await press(page, 'Continue');
   await page.getByText('Step 2 of 3').waitFor();
   const [back, next] = await Promise.all(['Back', 'Check'].map((name) => page.getByRole('button', { name, exact: true }).boundingBox()));

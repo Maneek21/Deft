@@ -5,7 +5,7 @@ import { FileUp, Loader2, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatDueDate } from '@/lib/due-date';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
-import { PREFIX_MIN, projectPrefixFrom } from '@/lib/project-prefix';
+import { PREFIX_MIN, PROJECT_NAME_MAX, projectPrefixFrom } from '@/lib/project-prefix';
 import {
   bothReadings, countOf, IMPORT_FIELDS, importOptions, NO_CHOICES, stillToMatch, undoneText, withColumn,
   type ImportCheck, type ImportChoices, type ImportField, type ImportPriority, type ImportTarget, type TaskImport,
@@ -34,9 +34,14 @@ type Props = {
 type Step = 'file' | 'match' | 'check' | 'done';
 
 const NEW_PROJECT = 'new';
+const NOBODY = 'nobody';
 const MAX_BYTES = 5 * 1024 * 1024;
 const STEP_TEXT: Partial<Record<Step, string>> = { file: 'Step 1 of 3: choose a file', match: 'Step 2 of 3: match the columns', check: 'Step 3 of 3: check' };
 const OFFLINE = 'Deft could not be reached. Check your connection and try again.';
+/** Columns changed one after the other are sent as one: every reading sends the file again. */
+const READ_AFTER_MS = 400;
+const refusalOf = (body: { error?: string; code?: string } | null) => (body?.code === 'UPLOAD_RATE_LIMITED'
+  ? 'That was a lot of files in one minute. Wait a moment and try again.' : body?.error);
 const SECTION = 'text-[13px] font-semibold leading-5 text-[var(--on-surface)]';
 const QUIET = 'text-[13px] leading-5 text-[var(--on-surface-variant)]';
 const BOX = 'overflow-hidden rounded-[var(--radius-md)] border border-[var(--ghost-border)]';
@@ -94,6 +99,7 @@ export function TaskImportDialog({ projects, projectId, canCreateProject, onClos
   const [undoing, setUndoing] = useState<TaskImport | null>(null);
   const intent = useRef(createNativeCreateIntent('task-import'));
   const asked = useRef(0);
+  const nextRead = useRef<ReturnType<typeof setTimeout>>(undefined);
   const readFrom = useRef<File | null>(null);
   const topRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -102,7 +108,7 @@ export function TaskImportDialog({ projects, projectId, canCreateProject, onClos
     let here = true;
     // What can be undone is an extra here: without it the import works as before.
     api.get('/api/task-imports').then(async (res) => { if (res.ok && here) setRecent((await res.json()).imports ?? []); }).catch(() => {});
-    return () => { here = false; };
+    return () => { here = false; clearTimeout(nextRead.current); };
   }, []);
 
   // A new step starts at its top, and says where it is.
@@ -121,6 +127,7 @@ export function TaskImportDialog({ projects, projectId, canCreateProject, onClos
 
   /** Has the server read the file with these choices. The answer to an older question is dropped. */
   const read = useCallback(async (from: File, to: ImportTarget, chosen: ImportChoices): Promise<ImportCheck | null> => {
+    clearTimeout(nextRead.current);
     const turn = ++asked.current;
     setBusy('reading');
     setError(null);
@@ -128,7 +135,7 @@ export function TaskImportDialog({ projects, projectId, canCreateProject, onClos
       const res = await api.upload('/api/task-imports/check', from, { fields: { options: JSON.stringify(importOptions(to, chosen)) } });
       const body = await res.json().catch(() => null);
       if (turn !== asked.current) return null;
-      if (!res.ok || !body) { setError(body?.error ?? 'This file could not be read. Try again.'); return null; }
+      if (!res.ok || !body) { setError(refusalOf(body) ?? 'This file could not be read. Try again.'); return null; }
       setCheck(body);
       return body;
     } catch {
@@ -139,6 +146,13 @@ export function TaskImportDialog({ projects, projectId, canCreateProject, onClos
       if (turn === asked.current) setBusy(null);
     }
   }, []);
+
+  /** The answer that is on its way, or not asked for yet, is not waited for any more. */
+  const stopReading = () => {
+    clearTimeout(nextRead.current);
+    asked.current += 1;
+    setBusy(null);
+  };
 
   const start = async () => {
     if (!file) return;
@@ -162,10 +176,15 @@ export function TaskImportDialog({ projects, projectId, canCreateProject, onClos
     const next = { ...choices, columns: withColumn(check.columns.map((column) => column.field), at, field) };
     setChoices(next);
     setCheck({ ...check, columns: check.columns.map((column, index) => ({ ...column, field: next.columns[index]! })) });
-    void read(file, importTarget, next);
+    stopReading();
+    setBusy('reading');
+    nextRead.current = setTimeout(() => void read(file, importTarget, next), READ_AFTER_MS);
   };
 
-  const goToCheck = async () => { if (file && await read(file, importTarget, choices)) setStep('check'); };
+  const goToCheck = async () => {
+    const answer = file && await read(file, importTarget, choices);
+    if (answer && answer.missing.length === 0) setStep('check');
+  };
 
   const runImport = async () => {
     if (!file || !check || busy) return;
@@ -185,7 +204,7 @@ export function TaskImportDialog({ projects, projectId, canCreateProject, onClos
       } else if (body?.code === 'IMPORT_CHANGED') {
         if (await read(file, importTarget, choices)) setError(body.error);
       } else {
-        setError(body?.error ?? 'The import did not finish. Press Import again: nothing is imported twice.');
+        setError(refusalOf(body) ?? 'The import did not finish. Press Import again: nothing is imported twice.');
       }
     } catch {
       setError('Deft did not answer, so the tasks may be there already. Press Import again: nothing is imported twice.');
@@ -251,7 +270,7 @@ export function TaskImportDialog({ projects, projectId, canCreateProject, onClos
             <div className="grid grid-cols-[minmax(0,1fr)_96px] gap-3">
               <label className="block">
                 <span className="deft-label mb-1 block">Project name</span>
-                <input className="deft-input" value={newName} placeholder="e.g. Mobile App" onChange={(event) => { setNewName(event.target.value); setError(null); }} />
+                <input className="deft-input" value={newName} maxLength={PROJECT_NAME_MAX} placeholder="e.g. Mobile App" onChange={(event) => { setNewName(event.target.value); setError(null); }} />
               </label>
               <label className="block">
                 <span className="deft-label mb-1 block">Prefix</span>
@@ -372,15 +391,19 @@ export function TaskImportDialog({ projects, projectId, canCreateProject, onClos
           <section aria-label="People">
             <h3 className={`mb-1.5 ${SECTION}`}>People</h3>
             <ul className={BOX}>
-              {check.people.map(({ value, count, to }, at) => (
-                <MatchRow key={value} id={`${ids}-person-${at}`} name={value} detail={countOf(count, 'task')}>
-                  <select id={`${ids}-person-${at}`} className="deft-input" value={(Object.hasOwn(choices.people, value) ? choices.people[value] : to) ?? ''}
-                    onChange={(event) => setChoices((now) => ({ ...now, people: { ...now.people, [value]: event.target.value || null } }))}>
-                    <option value="">Nobody</option>
-                    {check.members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
-                  </select>
-                </MatchRow>
-              ))}
+              {check.people.map(({ value, count, to }, at) => {
+                const chosen = Object.hasOwn(choices.people, value);
+                return (
+                  <MatchRow key={value} id={`${ids}-person-${at}`} name={value} detail={countOf(count, 'task')}>
+                    <select id={`${ids}-person-${at}`} className="deft-input" value={chosen ? choices.people[value] ?? NOBODY : to ?? ''}
+                      onChange={(event) => setChoices((now) => ({ ...now, people: { ...now.people, [value]: event.target.value === NOBODY ? null : event.target.value } }))}>
+                      {!chosen && !to && <option value="" disabled>No match</option>}
+                      <option value={NOBODY}>Nobody</option>
+                      {check.members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
+                    </select>
+                  </MatchRow>
+                );
+              })}
             </ul>
           </section>
         )}
@@ -388,7 +411,7 @@ export function TaskImportDialog({ projects, projectId, canCreateProject, onClos
     );
     footer = (
       <>
-        <button type="button" className="deft-btn deft-btn-secondary" onClick={() => { asked.current += 1; setBusy(null); setError(null); setStep('file'); }}>Back</button>
+        <button type="button" className="deft-btn deft-btn-secondary" onClick={() => { stopReading(); setError(null); setStep('file'); }}>Back</button>
         <button type="button" className="deft-btn deft-btn-primary" disabled={open !== null || busy !== null} aria-busy={busy === 'reading' || undefined} aria-describedby={open ? `${ids}-open` : undefined} onClick={() => void goToCheck()}>
           {busy === 'reading' ? 'Reading...' : 'Check'}
         </button>
@@ -471,7 +494,7 @@ export function TaskImportDialog({ projects, projectId, canCreateProject, onClos
     );
     footer = (
       <>
-        <button type="button" className="deft-btn deft-btn-secondary" disabled={busy === 'importing'} onClick={() => { asked.current += 1; setBusy(null); setError(null); setStep('match'); }}>Back</button>
+        <button type="button" className="deft-btn deft-btn-secondary" disabled={busy === 'importing'} onClick={() => { stopReading(); setError(null); setStep('match'); }}>Back</button>
         <button type="button" className="deft-btn deft-btn-primary" disabled={counts.tasks === 0 || busy !== null} aria-busy={busy === 'importing' || undefined} onClick={() => void runImport()}>
           {busy === 'importing' ? 'Importing...' : `Import ${countOf(counts.tasks, 'task')}`}
         </button>

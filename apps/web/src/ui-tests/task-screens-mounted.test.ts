@@ -138,8 +138,8 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 // 1190 px is the page's panel on a 1440 px screen with the side menu open, 1030 px on a 1280 px screen.
-type Options = { touch?: boolean; height?: number; at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown>; records?: Record<string, unknown>; unlisted?: unknown[]; projectsLater?: unknown[] | null; keeps?: boolean; offline?: boolean };
-async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, height = 800, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, unlisted = [], pages, records, projectsLater, touch = false, keeps = false, offline = false }: Options = {}) {
+type Options = { touch?: boolean; height?: number; at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown>; records?: Record<string, unknown>; unlisted?: unknown[]; projectsLater?: unknown[] | null; keeps?: boolean; offline?: boolean; user?: { role?: string } };
+async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, height = 800, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, unlisted = [], pages, records, projectsLater, touch = false, keeps = false, offline = false, user = {} }: Options = {}) {
   const session = await browser.newContext({ viewport: { width: Math.max(width, 390), height }, hasTouch: touch });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -152,8 +152,9 @@ async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190,
   await page.evaluate((data: any) => {
     (window as any).__deftTestData = data;
     (window as any).__deftOffline = data.offline;
+    (window as any).__deftTestUser = data.user;
     localStorage.setItem('tasks:folded-columns', JSON.stringify(data.folded));
-  }, { width, folded, projects, failing, tasks, refused, answers, unlisted, pages, records, projectsLater, keeps, offline });
+  }, { width, folded, projects, failing, tasks, refused, answers, unlisted, pages, records, projectsLater, keeps, offline, user });
   await page.evaluate(`window.__deftApiOverride = ${SERVER}`);
   await page.addScriptTag({ content: js });
   return { page, errors };
@@ -218,6 +219,15 @@ test('Import CSV is in a project, on My Tasks and where there is no project yet,
   const { page: seen } = await open(t, { projects: [{ ...PROJECT, can_add_tasks: false }] });
   await seen.locator('[data-task-card="t4"]').first().waitFor();
   assert.equal(await seen.getByRole('button', { name: 'Import CSV' }).count(), 0);
+});
+
+test('Import CSV on an address that names no project is there only for someone it works for', async (t) => {
+  const { page } = await open(t, { at: '/tasks?project=gone' });
+  await page.getByRole('button', { name: 'Import CSV' }).click();
+  await page.getByRole('dialog', { name: 'Import tasks from CSV' }).waitFor();
+  const { page: guest } = await open(t, { at: '/tasks?project=gone', user: { role: 'guest' }, projects: [{ ...PROJECT, can_add_tasks: false }] });
+  await guest.getByText('This project or task is not here').waitFor();
+  assert.equal(await guest.getByRole('button', { name: 'Import CSV' }).count(), 0);
 });
 
 test('projects that cannot load say so with a Retry, and never offer a first project', async (t) => {

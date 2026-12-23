@@ -1455,7 +1455,7 @@ export default function TasksPage() {
                   />
                 </>
               )}
-              {canAddTasks && importButton}
+              {canImport && canAddTasks && importButton}
               {canAddTasks && <button type="button" disabled={noProject} onClick={() => setPasteCreateOpen(true)} className="deft-btn deft-btn-secondary max-md:hidden">Paste tasks</button>}
               {canAddTasks && <button type="button" disabled={noProject} onClick={openQuickCreate} className="deft-btn deft-btn-primary">
                 <Plus size={15} aria-hidden="true" />
