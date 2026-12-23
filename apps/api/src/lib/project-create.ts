@@ -7,7 +7,10 @@ import type { db } from './db.js';
 export const GUEST_PROJECT_CREATE_REFUSAL = { error: "Guests can't create projects; ask a member", code: 'FORBIDDEN' } as const;
 export const PROJECT_PREFIX_TAKEN = { error: 'Prefix already in use', code: 'PREFIX_EXISTS' } as const;
 
-export const projectNamingSchema = z.object({ name: z.string().min(1), prefix: z.string().min(2).max(6) });
+export const projectNamingSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  prefix: z.string().trim().toUpperCase().regex(/^[A-Z0-9]{2,6}$/),
+});
 
 /** Adds a project for a caller who may make one. Null when the workspace already uses its prefix. */
 export async function insertProject(
