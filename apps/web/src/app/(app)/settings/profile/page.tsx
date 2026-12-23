@@ -3,6 +3,7 @@
 import { useRef, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
+import { avatarDataUrl } from '@/lib/avatar-image';
 import { PersonAvatar } from '@/components/person-avatar';
 import { useAuth } from '@/lib/auth-context';
 import { CheckCircle2, Clock, KeyRound, Loader2, Save, X } from 'lucide-react';
@@ -90,6 +91,8 @@ export default function ProfileSettingsPage() {
   const [name, setName] = useState('');
   const [title, setTitle] = useState('');
   const [avatarUrl, setAvatarUrl] = useState('');
+  // A chosen photo is still being made smaller: nothing to save or replace yet.
+  const [readingAvatar, setReadingAvatar] = useState(false);
   const [timezone, setTimezone] = useState('UTC');
   const [profileSummary, setProfileSummary] = useState('');
   const [expertiseTags, setExpertiseTags] = useState('');
@@ -208,25 +211,17 @@ export default function ProfileSettingsPage() {
     }
   };
 
-  const handleAvatarUpload = (file: File | null) => {
+  const handleAvatarUpload = async (file: File | null) => {
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setError('Choose an image file for your avatar.');
-      return;
+    setReadingAvatar(true);
+    try {
+      setAvatarUrl(await avatarDataUrl(file));
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not read that image.');
+    } finally {
+      setReadingAvatar(false);
     }
-    if (file.size > 1_500_000) {
-      setError('Avatar image must be under 1.5MB.');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setAvatarUrl(reader.result);
-        setError('');
-      }
-    };
-    reader.onerror = () => setError('Could not read that image.');
-    reader.readAsDataURL(file);
   };
 
   const handlePasswordChange = async () => {
@@ -297,6 +292,7 @@ export default function ProfileSettingsPage() {
                           key={avatar}
                           type="button"
                           onClick={() => setAvatarUrl(avatar)}
+                          disabled={readingAvatar}
                           aria-label={`Choose avatar option ${index + 1}`}
                           title={`Avatar option ${index + 1}`}
                           className="flex h-20 w-20 shrink-0 items-center justify-center rounded-xl p-2 transition hover:scale-[1.02]"
@@ -321,6 +317,7 @@ export default function ProfileSettingsPage() {
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
+                      disabled={readingAvatar}
                       className="deft-btn deft-btn-secondary"
                     >
                       Upload image
@@ -329,12 +326,13 @@ export default function ProfileSettingsPage() {
                       <button
                         type="button"
                         onClick={() => setAvatarUrl('')}
+                        disabled={readingAvatar}
                         className="deft-btn deft-btn-secondary"
                       >
                         Remove avatar
                       </button>
                     )}
-                    <span className="text-[11px]" style={{ color: 'var(--muted)' }}>PNG, JPG, WebP, or GIF under 1.5MB.</span>
+                    <span className="text-[11px]" style={{ color: 'var(--muted)' }}>PNG, JPG, WebP, or GIF under 20MB. Larger photos are cropped to a square.</span>
                   </div>
                 </div>
                 <label className="space-y-1.5 md:col-span-2">
@@ -461,7 +459,7 @@ export default function ProfileSettingsPage() {
                 {saveMessage}
               </div>
             )}
-            <button type="submit" disabled={saving || !name.trim()} className="deft-btn deft-btn-primary">
+            <button type="submit" disabled={saving || readingAvatar || !name.trim()} className="deft-btn deft-btn-primary">
               {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
               Save profile & preferences
             </button>

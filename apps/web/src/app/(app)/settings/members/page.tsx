@@ -1012,6 +1012,11 @@ export default function MembersPage() {
                 {inviteLoading ? 'Generating...' : 'Generate'}
               </button>
             </div>
+            {inviteRole === 'guest' && (
+              <p className="mt-2 text-[12px] leading-5" style={{ color: 'var(--on-surface-variant)' }}>
+                A guest starts with no channels. Add them to the ones they should see once you have the link.
+              </p>
+            )}
           </form>
         )}
 
