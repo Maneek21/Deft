@@ -44,6 +44,8 @@ const PASS_THROUGH_ENTITY_TYPES: ReadonlySet<string> = new Set([
   'app_runtime_registration',
   'app_runtime_session',
   'resource_relation_set',
+  // An import of tasks: the project's id and how many tasks and labels.
+  'task_import',
   'org',
 ]);
 
