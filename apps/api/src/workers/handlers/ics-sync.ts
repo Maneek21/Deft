@@ -134,13 +134,14 @@ export async function syncOne(sub: {
         });
     }
 
-    // Dates of a series that the calendar no longer has, and dates now too far
-    // back. A date with notes stays when it has begun, or when it may only have
-    // been left out of a feed read in part. A single event that is gone from
-    // the feed stays, since many feeds list only recent events.
+    // What the calendar no longer has: dates of a series, with those now too
+    // far back, and single events. A date with notes stays when it has begun,
+    // or when it may only have been left out of a feed read in part. A single
+    // event that has begun stays, since many feeds list only recent events.
     if (feed.complete) {
       const gone = [...stored.values()].filter((row) => !wanted.has(row.external_id) && row.uid
-        && (feed.series.has(row.uid) || row.external_id !== externalId(sub.id, row.uid, null)));
+        && (feed.series.has(row.uid) || row.external_id !== externalId(sub.id, row.uid, null)
+          || (row.starts_at >= now.getTime() && !feed.unread.has(row.uid))));
       const keepNoted = (row: StoredRow) => feed.limited || row.starts_at < now.getTime();
       await removeEvents(tx, gone.filter((row) => !keepNoted(row)).map((row) => row.id), false);
       await removeEvents(tx, gone.filter(keepNoted).map((row) => row.id), true);

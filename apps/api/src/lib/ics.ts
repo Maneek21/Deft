@@ -37,6 +37,8 @@ export type ParsedFeed = {
   events: ParsedEvent[];
   /** The ids of the repeating events in the feed, with or without a date in the period read. */
   series: Set<string>;
+  /** The ids of events that are in the feed but whose start cannot be read. */
+  unread: Set<string>;
   /** The feed was read to its end, in time, so what it does not list is gone from the calendar. */
   complete: boolean;
   /** Some dates of repeating events were left out (limits, or a rule that cannot be read); the nearest are kept. */
@@ -68,12 +70,16 @@ export function readICSFeed(text: string, now = new Date()): ParsedFeed {
   const out: ParsedEvent[] = [];
   const series: Array<{ uid: string; event: FeedEvent }> = [];
   const seriesIds = new Set<string>();
+  const unread = new Set<string>();
   for (const key of Object.keys(raw)) {
     const item = raw[key] as Record<string, unknown> | undefined;
     if (!item || item.type !== 'VEVENT') continue;
 
     const uid = shortUid(typeof item.uid === 'string' && item.uid ? item.uid : key);
-    if (!validDate(item.start)) continue; // skip events with no parseable start
+    if (!validDate(item.start)) { // skip events with no parseable start
+      unread.add(uid);
+      continue;
+    }
     const event = item as unknown as FeedEvent;
 
     if (event.recurrenceid !== undefined && !event.rrule && !event.rdate) {
@@ -103,7 +109,7 @@ export function readICSFeed(text: string, now = new Date()): ParsedFeed {
 
   const { dates, limited, outOfTime } = seriesDates(series, now);
   for (const date of dates) out.push(seriesEvent(date));
-  return { events: out, series: seriesIds, complete: !outOfTime && /^END:VCALENDAR\s*$/im.test(text), limited };
+  return { events: out, series: seriesIds, unread, complete: !outOfTime && /^END:VCALENDAR\s*$/im.test(text), limited };
 }
 
 /** Every date of a series carries its id, and an index entry holds under 2,700 bytes: a longer id is kept as its hash. */
