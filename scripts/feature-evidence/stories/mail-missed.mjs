@@ -16,7 +16,7 @@ export async function setup({ api, mail, until, company }) {
 export async function run({ open, visitor, api, photo, video, step, check, seen, mail, mailApp, clock, until, sleep, company, web }) {
   const { member: priya, member2: tomas, guest: hana } = company.people;
   const unreadMails = async (person) => (await mail()).filter((one) => one.kind === 'unread' && (!person || one.to === person.email));
-  const offLink = (one) => `${web}/email-off#mail=${hex(one.token)}`;
+  const offLink = (one) => `${web}/stop-emails#mail=${hex(one.token)}`;
   const letter = (one) => ({
     subject: `${words(one.unread_count, 'unread direct message')} and ${words(one.mention_count, 'mention')}`, link: offLink(one), button: 'Stop these emails',
   });
