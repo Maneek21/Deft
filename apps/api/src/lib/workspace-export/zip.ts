@@ -19,11 +19,11 @@ async function* filesIn(root: string, prefix = ''): AsyncGenerator<string> {
 /**
  * Packs `folder` into the new file `zipPath` under one top folder, read and
  * written in pieces so memory does not grow with it. Only its owner can read
- * the file. `check` runs before every piece: one that throws stops it, and the
+ * the file. `check` is told the zip's size before every piece: one that throws stops it, and the
  * caller removes what was written. The content must be under 4 GB, and
  * `tooMany` is thrown above ZIP_MAX_FILES files.
  */
-export async function packZip(folder: string, zipPath: string, topName: string, mtime: Date, check: () => void, tooMany: () => Error): Promise<number> {
+export async function packZip(folder: string, zipPath: string, topName: string, mtime: Date, check: (zipBytes: number) => void, tooMany: () => Error): Promise<number> {
   const out = createWriteStream(zipPath, { flags: 'wx', mode: 0o600, flush: true });
   out.on('error', () => undefined);
   let ready: Uint8Array[] = [];
@@ -33,8 +33,8 @@ export async function packZip(folder: string, zipPath: string, topName: string, 
     if (chunk.length) ready.push(chunk);
   });
   const drain = async () => {
-    check();
     const chunks = ready;
+    check(bytes + chunks.reduce((sum, chunk) => sum + chunk.length, 0));
     ready = [];
     for (const chunk of chunks) {
       if (out.errored) throw out.errored;

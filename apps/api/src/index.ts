@@ -39,7 +39,7 @@ import { memberRoutes } from './routes/members.js';
 import { projectRoutes } from './routes/projects.js';
 import { taskRoutes } from './routes/tasks.js';
 import { taskImportRoutes } from './routes/task-imports.js';
-import { memberExportRoutes } from './routes/member-exports.js';
+import { memberExportDownloadRoutes, memberExportRoutes } from './routes/member-exports.js';
 import { agentRoutes } from './routes/agent.js';
 import { dashboardRoutes } from './routes/dashboard.js';
 import { searchRoutes } from './routes/search.js';
@@ -313,6 +313,11 @@ app.route('/api/invites', inviteRoutes);
 // limits per client address and per link; the routes to manage links are
 // mounted after authMiddleware below.
 app.route('/api/file-links', createPublicFileLinkRoutes());
+
+// A person's download of their own data: the browser sends a form with a pass
+// that works once (routes/member-exports.ts). Exactly this POST is open.
+app.on('POST', '/api/member-exports/download', defaultLimiter);
+app.route('/api/member-exports', memberExportDownloadRoutes);
 
 // Browser errors, reported by the web app to its own cell, signed in or not.
 // Hosted cells scrub and forward them; every other install keeps nothing.

@@ -126,7 +126,7 @@ const server = serve({ fetch: app.fetch, port }, async (info) => {
     if (shuttingDown) { await stopWorkers({ timeoutMs: 10_000 }); throw Error('Server stopping'); }
   }, { keepRetrying: true, onFailure: (attempt) => console.warn(`[startup] Job workers attempt ${logNumber(attempt)} failed`) });
   if (shuttingDown) return;
-  // Downloads of a person's own data (lib/member-exports.ts); a paused start makes and deletes none.
+  // Makes downloads of a person's own data (lib/member-exports.ts); a paused start makes none.
   if (workersReady && startupPlan.initScheduler) {
     const { startMemberExports } = await import('./lib/member-exports.js');
     await startMemberExports();

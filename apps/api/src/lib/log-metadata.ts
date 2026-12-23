@@ -1,3 +1,5 @@
+import { constants } from 'node:os';
+
 // Runtime validation matters here: even typed job records can originate in a
 // database or external runtime. Never stringify arbitrary values or errors.
 export function logNumber(value: unknown): number | '<redacted>' {
@@ -37,7 +39,7 @@ export function logQueueName(value: unknown): string {
 }
 
 export function logSignal(value: unknown): string {
-  return value === 'SIGTERM' || value === 'SIGINT' ? value : 'unknown-signal';
+  return typeof value === 'string' && Object.hasOwn(constants.signals, value) ? value : 'unknown-signal';
 }
 
 const CAPACITY_FIELDS = {

@@ -18,13 +18,15 @@ import { packZip } from './zip.js';
 export type DownloadLimits = Readonly<{
   /** The most content, before packing. A plain zip holds less than 4 GB. */
   maxBytes: number;
-  /** Room the disk must have to start, and room that always stays free. */
-  startBytes: number;
+  /** Room that always stays free, however much there is. With less than that to spare, it takes at most `roomShare` of what is free. */
   keepFreeBytes: number;
+  roomShare: number;
   maxMs: number;
 }>;
 export type DownloadRequest = Readonly<{
   folder: string; id: string; orgId: string; userId: string; topName: string; uploads: string; deftVersion: string | null; limits: DownloadLimits;
+  /** The largest zip there may ever be, and what fits beside the ones that are kept now. */
+  zip: Readonly<{ mostBytes: number; roomBytes: number }>;
 }>;
 export type DownloadAnswer = { ok: true; size: number } | { ok: false; failure: 'too_large' | 'no_space' | 'error' };
 
@@ -44,25 +46,34 @@ export async function makeDownload(request: DownloadRequest, databaseUrl: string
   const content = join(folder, `${id}.tmp`);
   const partial = join(folder, `${id}.zip.partial`);
   let stopped: Stopped | null = null;
-  const check = () => { if (stopped) throw stopped; };
+  // What it needs is counted as it is written: the content, and beside it the zip.
+  let written = 0;
+  let zipped = 0;
+  let mayTake = 0;
+  const check = () => {
+    if (written > limits.maxBytes || zipped > request.zip.mostBytes) stopped ??= new Stopped('too_large');
+    else if (written + zipped > mayTake || zipped > request.zip.roomBytes) stopped ??= new Stopped('no_space');
+    if (stopped) throw stopped;
+  };
   let timer: ReturnType<typeof setInterval> | undefined;
   try {
-    if (await roomIn(folder) < limits.startBytes) return { ok: false, failure: 'no_space' };
+    const room = await roomIn(folder);
+    mayTake = Math.max(room - limits.keepFreeBytes, Math.floor(room * limits.roomShare));
+    if (mayTake <= 0) return { ok: false, failure: 'no_space' };
+    // Others write to the disk too.
     timer = setInterval(() => {
-      roomIn(folder).then((room) => { if (room < limits.keepFreeBytes) stopped ??= new Stopped('no_space'); }, () => undefined);
+      roomIn(folder).then((now) => { if (now < room - mayTake) stopped ??= new Stopped('no_space'); }, () => undefined);
     }, 500);
-    let written = 0;
     const { manifest } = await exportWorkspace({
       databaseUrl, workspace: request.orgId, scope: { kind: 'member', member: request.userId }, uploadsDir: request.uploads, outDir: content,
       deftVersion: request.deftVersion,
       filesLeftOutReason: 'Files are not part of this download. Each one you can see is listed in data/files.jsonl; download it in Deft.',
       onBytes: (bytes) => {
         written += bytes;
-        if (written > limits.maxBytes) stopped ??= new Stopped('too_large');
         check();
       },
     });
-    const size = await packZip(content, partial, request.topName, new Date(manifest.as_of), check, () => new Stopped('too_large'));
+    const size = await packZip(content, partial, request.topName, new Date(manifest.as_of), (bytes) => { zipped = bytes; check(); }, () => new Stopped('too_large'));
     await rm(content, { recursive: true, force: true });
     await rename(partial, join(folder, `${id}.zip`));
     return { ok: true, size };
