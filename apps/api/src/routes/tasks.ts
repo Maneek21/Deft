@@ -1,5 +1,4 @@
 import { ADDED_AN_ASSIGNEE, personalWorkAllowedSql } from '../lib/agent-personal-work.js';
-import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import {createNativeTask} from '../lib/native-task-create.js';
 import { Hono } from 'hono';
 import { isTaskCommentTooLong, stripNativeMentionAtoms, NativeMentionLimitError, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
@@ -13,8 +12,8 @@ import { reviewableApprovalCountsByEmployee } from '../lib/pending-approval-audi
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { accessHints, agentAccessLine, agentAccessNotice, personalAgentLine, taskDispatchNotice, type TaskDispatchNotice } from '../lib/agent-access-hint.js';
 import { PERSONAL_AGENT_REFUSAL } from '../lib/agent-management.js';
-import { projects, tasks, taskComments, taskActivity, taskLabels, labels, users, projectSpaces, messages, taskRelationships, files, taskAttachments, savedViews, taskWatchers, taskAssignees, taskReactions, wikiPages, wikiCitations, orgMembers, workflowRules, agentEmployees, agentActions, agentChannelDeliveryAttempts, agentChannelEvents, agentCooperativeLog, spaces } from '@deft/db/schema';
-import { getIO, emitToUser, emitOrgTaskEvent } from '../socket.js';
+import { projects, tasks, taskComments, taskActivity, taskLabels, labels, users, messages, taskRelationships, files, taskAttachments, savedViews, taskWatchers, taskAssignees, taskReactions, wikiPages, wikiCitations, orgMembers, agentEmployees, agentActions, agentChannelDeliveryAttempts, agentChannelEvents, agentCooperativeLog, spaces } from '@deft/db/schema';
+import { emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canChangeTaskAudience, canDeleteTask, taskAudienceChanged } from '../lib/task-permissions.js';
 import { taskAliasColumns, taskRestrictionMetadata, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
@@ -64,6 +63,7 @@ import {
 import { bulkTaskUpdateSchema, bulkUpdateTasks, BulkTaskUpdateError } from '../lib/task-bulk-update.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
 import { restrictionForCopy, spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
+import { enqueueTaskStatusEffects, releaseTaskStatusEffects } from '../lib/task-status-effects.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 import { readableRecordIds } from '../lib/agent-activity.js';
 
@@ -71,8 +71,8 @@ export const taskRoutes = new Hono();
 
 // Whatever a request would change about a task, nothing changes in a deleted
 // project. Names that share the place of a task's id ("bulk", "labels") are
-// the id of no task and go on.
-taskRoutes.on(['POST', 'PUT', 'PATCH', 'DELETE'], ['/:id', '/:id/*'], async (c, next) => {
+// the id of no task and go on. The pattern also matches `/:id` itself.
+taskRoutes.on(['POST', 'PUT', 'PATCH', 'DELETE'], '/:id/*', async (c, next) => {
   const user = c.get('user');
   const taskId = c.req.param('id');
   if (user && taskId && await inDeletedProject([taskId], user.org_id, user.id)) return c.json(PROJECT_DELETED, 409);
@@ -185,31 +185,34 @@ async function getLabelsForTasks(taskIds: string[]) {
   return result;
 }
 
-async function getVisibleTaskForOrg(taskId: string, orgId: string, userId: string) {
-  const [task] = await db.select({
-    id: tasks.id,
-    org_id: tasks.org_id,
-    project_id: tasks.project_id,
-    number: tasks.number,
-    title: tasks.title,
-    description: tasks.description,
-    status: tasks.status,
-    priority: tasks.priority,
-    assignee_id: tasks.assignee_id,
-    created_by: tasks.created_by,
-    due_date: tasks.due_date,
-    start_date: tasks.start_date,
-    estimation: tasks.estimation,
-    is_template: tasks.is_template,
-    recurrence: tasks.recurrence,
-    recurrence_source_id: tasks.recurrence_source_id,
-    sort_order: tasks.sort_order,
-    source_message_id: tasks.source_message_id,
-    parent_task_id: tasks.parent_task_id,
-    is_deleted: tasks.is_deleted,
-    metadata: tasks.metadata,
-    created_at: tasks.created_at,
-    updated_at: tasks.updated_at,
+async function getVisibleTaskWithProject(taskId: string, orgId: string, userId: string) {
+  const [found] = await db.select({
+    task: {
+      id: tasks.id,
+      org_id: tasks.org_id,
+      project_id: tasks.project_id,
+      number: tasks.number,
+      title: tasks.title,
+      description: tasks.description,
+      status: tasks.status,
+      priority: tasks.priority,
+      assignee_id: tasks.assignee_id,
+      created_by: tasks.created_by,
+      due_date: tasks.due_date,
+      start_date: tasks.start_date,
+      estimation: tasks.estimation,
+      is_template: tasks.is_template,
+      recurrence: tasks.recurrence,
+      recurrence_source_id: tasks.recurrence_source_id,
+      sort_order: tasks.sort_order,
+      source_message_id: tasks.source_message_id,
+      parent_task_id: tasks.parent_task_id,
+      is_deleted: tasks.is_deleted,
+      metadata: tasks.metadata,
+      created_at: tasks.created_at,
+      updated_at: tasks.updated_at,
+    },
+    project: { prefix: projects.prefix, name: projects.name },
   })
     .from(tasks)
     .innerJoin(projects, eq(tasks.project_id, projects.id))
@@ -221,7 +224,11 @@ async function getVisibleTaskForOrg(taskId: string, orgId: string, userId: strin
       )
     )
     .limit(1);
-  return task ?? null;
+  return found ?? null;
+}
+
+async function getVisibleTaskForOrg(taskId: string, orgId: string, userId: string) {
+  return (await getVisibleTaskWithProject(taskId, orgId, userId))?.task ?? null;
 }
 
 /**
@@ -2178,10 +2185,11 @@ taskRoutes.patch('/:id', async (c) => {
       return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
     }
 
-    const existingTask = await getVisibleTaskForOrg(taskId, user.org_id, user.id);
-    if (!existingTask) {
+    const found = await getVisibleTaskWithProject(taskId, user.org_id, user.id);
+    if (!found) {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
+    const { task: existingTask, project } = found;
 
     // Task 0.6 — reject cross-project moves.
     // Cross-references (PREFIX-N) are keyed to the project. Changing project_id
@@ -2406,8 +2414,30 @@ taskRoutes.patch('/:id', async (c) => {
     let assigneeActuallyChanged = assigneeRequestedChange;
     const statusRequestedChange = updateData.status !== undefined;
     let statusActuallyChanged = statusRequestedChange;
-    let committedPreviousStatus = existingTask.status;
     let committedAssignmentRevisionId: string | null = null;
+    // Telling others about the new status is a job written with the change. It
+    // is held while the request still does what comes first: closing Inbox
+    // items, making the next recurring task, handing the task to its agent.
+    const statusActivityId = crypto.randomUUID();
+    const statusNoticeId = crypto.randomUUID();
+    let heldEffectsJobId: string | null = null;
+    const writeActivity = async (executor: Pick<typeof db, 'insert'>) => {
+      if (activityEntries.length === 0) return;
+      await executor.insert(taskActivity).values(
+        activityEntries.map((entry) => ({
+          id: entry.action === 'status_changed' ? statusActivityId : crypto.randomUUID(),
+          org_id: user.org_id,
+          task_id: taskId,
+          user_id: user.id,
+          action: entry.action,
+          field: entry.field,
+          old_value: entry.old_value,
+          new_value: entry.new_value,
+          // Under the task's row lock, so the rows of one task are in the order of its changes.
+          created_at: sql`statement_timestamp()`,
+        }))
+      );
+    };
     // A person tagged in a saved description is told without a separate
     // action. The description autosaves as the person types, so the
     // publication waits; a later save replaces the content and the earlier
@@ -2427,7 +2457,6 @@ taskRoutes.patch('/:id', async (c) => {
         if (expectedUpdatedAt && lockedTask.updated_at.getTime() !== expectedUpdatedAt.getTime()) {
           return null;
         }
-        committedPreviousStatus = lockedTask.status;
         if (statusRequestedChange) {
           if (updateData.status === lockedTask.status) {
             delete updateData.status;
@@ -2491,6 +2520,22 @@ taskRoutes.patch('/:id', async (c) => {
             await tx.insert(taskLabels).values(nextLabelIds.map((labelId) => ({ task_id: taskId, label_id: labelId })));
           }
         }
+        await writeActivity(tx);
+        if (typeof updateData.status === 'string') {
+          const hold = ['done', 'cancelled'].includes(updateData.status) || assigneeActuallyChanged || parsed.data.due_date !== undefined;
+          const jobId = await enqueueTaskStatusEffects(tx, {
+            org_id: user.org_id,
+            task_id: taskId,
+            actor_user_id: user.id,
+            old_status: lockedTask.status,
+            new_status: updateData.status,
+            assignee_id: updated.assignee_id,
+            activity_id: statusActivityId,
+            notice_id: statusNoticeId,
+            handed_over: assigneeActuallyChanged,
+          }, { hold });
+          if (hold) heldEffectsJobId = jobId;
+        }
         return updated;
       });
     } else {
@@ -2499,6 +2544,7 @@ taskRoutes.patch('/:id', async (c) => {
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
         .returning();
       if (!updated) taskDeleted = true;
+      else await writeActivity(db);
       updatedTask = updated ?? null;
     }
 
@@ -2541,6 +2587,8 @@ taskRoutes.patch('/:id', async (c) => {
               ? 'task_reassigned'
               : 'task_due_date_changed',
         actorUserId: user.id,
+        // A job whose hold ran out may have told the assignee already.
+        exceptSourceEventId: `notification:${statusNoticeId}`,
       });
     }
 
@@ -2552,23 +2600,6 @@ taskRoutes.patch('/:id', async (c) => {
           eq(taskAssignees.task_id, taskId),
           eq(taskAssignees.user_id, updatedTask.assignee_id),
         ));
-    }
-
-    let activityRows: { id: string; action: string; field: string | null }[] = [];
-
-    // Create activity log entries for each changed field
-    if (activityEntries.length > 0) {
-      activityRows = await db.insert(taskActivity).values(
-        activityEntries.map((entry) => ({
-          org_id: user.org_id,
-          task_id: taskId,
-          user_id: user.id,
-          action: entry.action,
-          field: entry.field,
-          old_value: entry.old_value,
-          new_value: entry.new_value,
-        }))
-      ).returning({ id: taskActivity.id, action: taskActivity.action, field: taskActivity.field });
     }
 
     // Task 6.4 — dispatch mention notifications on description edits. With
@@ -2607,15 +2638,6 @@ taskRoutes.patch('/:id', async (c) => {
       });
     }
 
-    // Get project info for broadcasts
-    const [project] = await db.select({
-      prefix: projects.prefix,
-      name: projects.name,
-    })
-      .from(projects)
-      .where(eq(projects.id, updatedTask!.project_id))
-      .limit(1);
-
     // Notify assignee (if changed)
     let agentDispatchOnUpdate: Awaited<ReturnType<typeof dispatchAgentEmployeeTask>> | null = null;
     if (assigneeActuallyChanged) {
@@ -2653,121 +2675,19 @@ taskRoutes.patch('/:id', async (c) => {
       }
     }
 
-    // Notify assignee of status change (if they didn't make the change themselves)
-    const committedNextStatus = statusActuallyChanged && typeof updateData.status === 'string'
-      ? updateData.status
-      : null;
-    if (committedNextStatus) {
-      const assignee = updatedTask!.assignee_id;
-      if (assignee && assignee !== user.id) {
-        try {
-          const [changerUser] = await db.select({ name: users.name }).from(users).where(eq(users.id, user.id)).limit(1);
-          const taskId_str = `${project?.prefix || ''}-${updatedTask!.number}`;
-          const statusLabel = { backlog:'Backlog', todo:'To Do', in_progress:'In Progress', in_review:'In Review', done:'Done', cancelled:'Cancelled' }[committedNextStatus] || committedNextStatus;
-          const notification = await createNotificationIfAllowed({
-            org_id: user.org_id,
-            user_id: assignee,
-            type: 'task_updated',
-            title: `${await noticeSenderName(user.org_id, { id: user.id, name: changerUser?.name }, assignee)} moved ${taskId_str} to ${statusLabel}`,
-            body: updatedTask!.title,
-            link: `/tasks?task=${taskId_str}`,
-            metadata: { task_id: updatedTask!.id },
-          }, { channel: 'tasks' });
-          if (notification) {
-            emitToUser(notification.org_id, assignee, 'notification:new', notification);
-          }
-        } catch {}
-      }
-
-      const statusActivity = activityRows.find((row) => row.action === 'status_changed');
-      await publishTaskChannelEventForAssignee({
-        orgId: user.org_id,
-        task: updatedTask!,
-        projectPrefix: project?.prefix ?? null,
-        actorUserId: user.id,
-        kind: 'task.status_changed',
-        idempotencyKey: `activity:${statusActivity?.id ?? `${taskId}:${committedPreviousStatus}:${committedNextStatus}`}`,
-        payload: {
-          old_status: committedPreviousStatus,
-          new_status: committedNextStatus,
-        },
-      });
+    if (heldEffectsJobId) {
+      // The change is saved; without the release the job runs when its hold is over.
+      await releaseTaskStatusEffects(heldEffectsJobId)
+        .catch(() => console.warn('[tasks] status effects not released early'));
     }
-
-    const io = getIO();
 
     // Whoever has the task open sees the new text.
     if (updateData.description !== undefined) {
       emitOrgTaskEvent(user.org_id, 'task:description_changed', { id: taskId, project_id: existingTask.project_id });
     }
 
-    // If status changed: broadcast and post system message in linked spaces
-    if (committedNextStatus) {
+    if (statusActuallyChanged) {
       emitOrgTaskEvent(user.org_id, 'task:updated', { id: taskId, project_id: existingTask.project_id, changed_fields: ['status'] });
-
-      // Task 5.7 — enqueue workflow-execute for rules matching this
-      // status change (trigger_type='task.status_changed' +
-      // trigger_config.to_status === new status).
-      try {
-        const matchingRules = await db
-          .select({ id: workflowRules.id, trigger_config: workflowRules.trigger_config })
-          .from(workflowRules)
-          .where(and(
-            eq(workflowRules.org_id, user.org_id),
-            eq(workflowRules.trigger_type, 'task.status_changed'),
-            eq(workflowRules.is_active, true),
-          ));
-
-        for (const rule of matchingRules) {
-          const cfg = (rule.trigger_config ?? {}) as Record<string, unknown>;
-          const toStatus = (cfg as any).to_status;
-          if (toStatus && toStatus !== committedNextStatus) continue;
-          await enqueue(QUEUE_NAMES.AGENT_JOBS, 'workflow-execute', {
-            workflow_id: rule.id,
-            task_id: taskId,
-            actor_user_id: user.id,
-            org_id: user.org_id,
-          });
-        }
-      } catch (err) {
-        console.error('Failed to enqueue workflow-execute:');
-      }
-
-      // Post system message in linked spaces
-      const linkedSpaces = await db.select({ space_id: projectSpaces.space_id })
-        .from(projectSpaces)
-        .where(eq(projectSpaces.project_id, updatedTask!.project_id));
-
-      if (linkedSpaces.length > 0) {
-        const [userData] = await db.select({ name: users.name })
-          .from(users)
-          .where(eq(users.id, user.id))
-          .limit(1);
-
-        const taskIdentifier = `${project?.prefix ?? ''}-${updatedTask!.number}`;
-        const statusLabel = committedNextStatus.replace(/_/g, ' ');
-        const messageContent = `${userData?.name ?? 'Someone'} changed ${taskIdentifier} status to ${statusLabel}`;
-
-        for (const { space_id } of linkedSpaces) {
-          const [sysMessage] = await db.insert(messages).values({
-            org_id: user.org_id,
-            space_id,
-            user_id: user.id,
-            content: messageContent,
-          }).returning();
-
-          if (io) {
-            await emitCurrentMessageToSpaceViewers(io, space_id, 'message:new', {
-              ...sysMessage,
-              user_name: userData?.name ?? null,
-              user_avatar: null,
-              reactions: [],
-              reply_count: 0,
-              latest_reply_at: null,
-            });
-          }
-        }
-      }
     }
 
     const agentDispatchNoticeOnUpdate = await taskDispatchNotice(agentDispatchOnUpdate, { orgId: user.org_id, assignedBy: user.id, assigneeUserId: updatedTask.assignee_id });

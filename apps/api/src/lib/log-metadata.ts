@@ -16,7 +16,7 @@ const JOB_NAMES = new Set([
   'embed-content', 'document-attachments-reconcile', 'picture-preview', 'memory-extract', 'memory-capture', 'chat-knowledge-batch',
   'blocked-alert', 'duplicate-detect', 'clip-process', 'agent-employee-message', 'agent-delivery-line',
   'agent-employee-task', 'plan-executor', 'agent-employee-trigger', 'employee-trigger',
-  'workflow-execute', 'app-run-attempt', 'app-run-attention', 'app-public-ingress',
+  'workflow-execute', 'task-status-effects', 'app-run-attempt', 'app-run-attention', 'app-public-ingress',
   'certification-noop', 'app-integration-knowledge', 'app-integration-knowledge-repair',
   'app-resource-sync-scan', 'app-automation-scan', 'app-automation-fire',
   'standup-generate', 'nudge-check', 'meeting-prep-check', 'people-graph',
@@ -33,7 +33,7 @@ export function logJobName(value: unknown): string {
 }
 
 export function logQueueName(value: unknown): string {
-  return value === 'agent-jobs' || value === 'scheduled-jobs' ? value : 'unknown-queue';
+  return value === 'agent-jobs' || value === 'scheduled-jobs' || value === 'task-effects' ? value : 'unknown-queue';
 }
 
 export function logSignal(value: unknown): string {

@@ -126,6 +126,8 @@ const WORKER_POLL_INTERVAL_MS = Number.parseInt(process.env.DEFT_WORKER_POLL_INT
 // fixed WORKER_POLL_INTERVAL_MS loop above.
 const QUEUE_WAKE = resolveQueueWakeConfig(process.env);
 const WORKER_BATCH_SIZE = Math.max(1, Number.parseInt(process.env.DEFT_WORKER_BATCH_SIZE ?? '5', 10));
+// Telling others about status changes leaves the database to people's requests.
+const TASK_EFFECTS_BATCH_SIZE = 2;
 const JOB_LEASE_MS = Math.max(
   10_000,
   Number.parseInt(process.env.DEFT_JOB_LEASE_MS ?? '60000', 10),
@@ -539,6 +541,9 @@ export async function _getAgentJobHandlerForTest(jobName: string): Promise<JobHa
 async function getHandler(queueName: string, jobName: string): Promise<JobHandler | null> {
   if (queueName === QUEUE_NAMES.AGENT_JOBS) return getAgentJobHandler(jobName);
   if (queueName === QUEUE_NAMES.SCHEDULED_JOBS) return getScheduledJobHandler(jobName);
+  if (queueName === QUEUE_NAMES.TASK_EFFECTS && jobName === 'task-status-effects') {
+    return (await import('./handlers/task-status-effects.js')).handleTaskStatusEffects;
+  }
   return null;
 }
 
@@ -745,7 +750,8 @@ function launchClaimedGroup(queueName: QueueName, jobs: DequeuedJob[], grouped: 
 }
 
 function queueBatchSize(queueName: QueueName): number {
-  return queueName === QUEUE_NAMES.SCHEDULED_JOBS ? ATTENTION_PROJECTION_BATCH_SIZE : WORKER_BATCH_SIZE;
+  if (queueName === QUEUE_NAMES.SCHEDULED_JOBS) return ATTENTION_PROJECTION_BATCH_SIZE;
+  return queueName === QUEUE_NAMES.TASK_EFFECTS ? Math.min(TASK_EFFECTS_BATCH_SIZE, WORKER_BATCH_SIZE) : WORKER_BATCH_SIZE;
 }
 
 /** Resolves true when the poll stopped at capacity (work may be waiting), or left previews out for theirs. */

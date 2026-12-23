@@ -1460,6 +1460,8 @@ export async function transitionAttentionItem(params: {
   viewerId?: string;
   /** Background cleanup must not resolve a newer reply that reused this id. */
   expectedVersion?: number;
+  /** Nothing changes while the item shows this event. */
+  exceptSourceEventId?: string;
 }) {
   const now = new Date();
   const allowedFrom: Record<AttentionState, AttentionState[]> = {
@@ -1503,6 +1505,8 @@ export async function transitionAttentionItem(params: {
       inArray(attentionItems.state, allowedFrom[params.state]),
       params.viewerId ? visibleAttentionCondition(params.viewerId, viewerSourceTypes) : sql`true`,
       params.expectedVersion === undefined ? undefined : eq(attentionItems.version, params.expectedVersion),
+      params.exceptSourceEventId === undefined ? undefined
+        : sql`${attentionItems.source_event_id} IS DISTINCT FROM ${params.exceptSourceEventId}`,
     ))
     .returning();
   const [item] = params.viewerId
@@ -1598,6 +1602,8 @@ export async function resolveAttentionBySource(params: {
   resolution: string;
   actorUserId?: string;
   excludeKind?: string;
+  /** The event of the change that closes the rest: an item that shows it by now stays open. */
+  exceptSourceEventId?: string;
 }) {
   const rows = await db
     .select()
@@ -1616,6 +1622,7 @@ export async function resolveAttentionBySource(params: {
     state: 'resolved',
     resolution: params.resolution,
     actorUserId: params.actorUserId,
+    exceptSourceEventId: params.exceptSourceEventId,
   })));
 }
 
