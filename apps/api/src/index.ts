@@ -141,6 +141,7 @@ import { getSchemaApplied } from './lib/schema-applied.js';
 import {
   authLimiter,
   authRefreshLimiter,
+  forgotPasswordLimiter,
   inviteLimiter,
   appRuntimeLimiter,
   loginIpLimiter,
@@ -230,7 +231,7 @@ app.use('/api/auth/signup', authLimiter);
 // office behind one address can refresh at once (middleware/rate-limit.ts).
 app.use('/api/auth/refresh', authRefreshLimiter);
 app.use('/api/auth/logout', authLimiter);
-app.use('/api/auth/forgot-password', authLimiter);
+app.use('/api/auth/forgot-password', forgotPasswordLimiter);
 app.use('/api/auth/reset-password', authLimiter);
 app.use('/api/auth/has-workspace', defaultLimiter);
 app.use('/api/auth/me', defaultLimiter);

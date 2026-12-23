@@ -155,12 +155,26 @@ function withAuditBypass(limiter: MiddlewareHandler): MiddlewareHandler {
   };
 }
 
-// Per-IP for unauthenticated routes (signup, logout, forgot-password,
-// reset-password, app-developer). Refresh has its own per-session limiter.
+// Per-IP for unauthenticated routes (signup, logout, reset-password,
+// app-developer). Refresh has its own per-session limiter, forgot-password its own below.
 // 10 requests / minute is enough for a human and brutal on a brute-forcer.
 export const authLimiter = withAuditBypass(rateLimiter({
   windowMs: 60 * 1000,
   limit: AUTH_LIMIT_PER_MINUTE,
+  standardHeaders: 'draft-7',
+  keyGenerator: ipKey,
+  handler: (c) => c.json({
+    error: 'Too many requests. Try again in a minute.',
+    code: 'RATE_LIMITED',
+  }, 429),
+}));
+
+// Asking for a password reset. Apart from authLimiter, so that these requests never use up the sign-ups, sign-outs
+// and new passwords of others behind the same address. On a hosted workspace only ten an hour from one address are
+// acted on (lib/password-reset-mail.ts).
+export const forgotPasswordLimiter = withAuditBypass(rateLimiter({
+  windowMs: 60 * 1000,
+  limit: 30,
   standardHeaders: 'draft-7',
   keyGenerator: ipKey,
   handler: (c) => c.json({
