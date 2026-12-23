@@ -123,7 +123,7 @@ export function PinnedBar({ spaceId, pins, onUnpinned, onGoTo, expanded, onExpan
         {bar.links.length > 0 && (
           <div data-pinned-links="" className={`order-last flex min-w-0 basis-full items-center gap-x-3 pl-[22px] text-[13px] md:order-none md:max-w-[65%] md:flex-shrink-0 md:basis-auto md:pl-1 ${bar.links.some((link) => link.kind === 'link' && link.site) ? 'flex-wrap' : ''}`}>
             {bar.links.map((link, index) => (link.kind === 'link' ? (
-              <MessageLink key={index} link={link} onFollow={close} className={`relative inline-flex min-h-9 min-w-0 max-w-[16rem] items-center max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11 ${link.bare ? 'shrink-[99]' : ''}`}>
+              <MessageLink key={index} link={link} onFollow={close} className={`relative inline-flex min-h-9 min-w-0 max-w-[16rem] items-center max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11 ${link.bare ? 'shrink-[99999]' : ''}`}>
                 <span className="truncate underline">{link.label}</span>
                 {link.site && <span className="flex-shrink-0 pl-1">({link.site})</span>}
               </MessageLink>

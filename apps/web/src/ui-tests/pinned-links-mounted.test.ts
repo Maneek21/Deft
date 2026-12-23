@@ -319,7 +319,12 @@ test('on a phone every link takes a finger, and the bar is at most two lines abo
     assert.equal(await row.count(), 4);
     assert.deepEqual(await tapFaults(row), []);
     // The address is cut, the words are not.
-    assert.deepEqual(await row.locator('.truncate').evaluateAll((all: HTMLElement[]) => all.map((el) => el.scrollWidth > el.clientWidth)), [false, true, false]);
+    assert.deepEqual(await row.locator('.truncate').evaluateAll((all: HTMLElement[]) => all.map((el) => {
+      const words = document.createRange();
+      words.selectNodeContents(el);
+      // A hundredth of a pixel too little already draws "…".
+      return words.getBoundingClientRect().width > el.getBoundingClientRect().width + 0.01;
+    })), [false, true, false]);
     for (const control of [...await row.all(), all]) {
       const size = await tapSize(control);
       assert.ok(size.width >= 43.5 && size.height >= 43.5, JSON.stringify(size));
