@@ -1,0 +1,112 @@
+{
+  "version": "172",
+  "about": "What one open tab of the web app asks for. browser.mts explains the fields; sources are under apps/web/src.",
+  "accept": "application/json;avatars=address, */*",
+  "socketQuery": { "avatars": "address" },
+  "notes": [
+    "accept (lib/api.ts, on every request) and socketQuery (lib/socket.ts) ask for short photo addresses instead of the photos. run.mts and browser.mts of 751c7593 do not send them yet: without them the API answers with whole photos, as for an old web app.",
+    "The photo addresses under load belong to the workspace of --seed 1 (user id and SHA-256 of the stored photo).",
+    "Not in the fields of this table: a room opened again shows its last messages at once (lib/room-history-cache.ts) and a board its last tasks (lib/task-board-memory.ts); an opening room also reads its history without waiting when the join takes over 500 ms (lib/space-socket.ts); the 120 s timer starts over with each read (hooks/use-message-knowledge.ts)."
+  ],
+  "badge": "GET /api/attention?",
+  "load": [
+    { "request": "GET /api/auth/me", "id": "me", "source": "lib/auth-context.tsx" },
+    { "request": "GET /api/attention?lane=needs_you&limit=1&count_only=1", "after": "me", "source": "hooks/use-inbox-count.ts" },
+    { "request": "GET /api/modules", "after": "me", "source": "hooks/use-modules.ts" },
+    { "request": "GET /api/members", "id": "members", "after": "me", "source": "app/(app)/layout.tsx" },
+    { "request": "GET /api/support/config", "after": "me", "source": "components/report-problem-dialog.tsx" },
+    { "request": "GET /api/spaces", "id": "spaces", "after": "me", "source": "app/(app)/layout.tsx" },
+    { "request": "GET /api/spaces/unread", "after": "spaces", "source": "app/(app)/layout.tsx" },
+    { "request": "GET /api/native-mentions/capabilities", "after": "spaces", "source": "lib/native-mentions.ts" },
+    { "request": "GET /api/avatars/29a5e49f-8e6d-45a6-ab5c-4416f2c09b23/ee0714dbf7ea9143edaf6e7ed4cf2bf1423fddb1256af9e9c0d8f210220ec2a4", "after": "members", "source": "lib/avatar-photos.ts, each photo once per page load" },
+    { "request": "GET /api/avatars/7620ad34-454e-4c49-aad1-58f99fc170e8/e99db97bd67e74986b4957cc5ed2395aa3371d85cb5c78daecd9f163c7ea59ff", "after": "members", "source": "lib/avatar-photos.ts, each photo once per page load" },
+    { "request": "GET /api/avatars/78f65cfc-bd08-4c79-a05c-fb05dbd4bd1e/4d1cdf7792a2e6d337d2267c6521b923889ea4f6607c9d973054a377259a2630", "after": "members", "source": "lib/avatar-photos.ts, each photo once per page load" },
+    { "request": "GET /api/avatars/892f8a4a-0caa-42ad-a943-6287e79a636c/dac80647dfdcfa3d1bc842782cb198739bfdc11d3849a60c1d8fc15466453952", "after": "members", "source": "lib/avatar-photos.ts, each photo once per page load" },
+    { "request": "GET /api/avatars/e2659ee4-3d31-45de-a0eb-dd8ca8a01fc2/958d9a0e1a21219be220f1120d7d471644d6c38c83680432c3083257cb2a9659", "after": "members", "source": "lib/avatar-photos.ts, each photo once per page load" },
+    { "request": "GET /api/avatars/66ad669e-c9dc-4ef3-a921-e116dc72a311/8a3e76abc7dbb849c7bbdd7679d9ed8da6d9ce54c5738f25e75091b83d780763", "after": "members", "source": "lib/avatar-photos.ts, each photo once per page load" },
+    { "request": "GET /api/avatars/1fb21e0f-3fa2-4585-af94-b2883ce3f958/75834d20aac6ea23f832427a63d1a823dfa717b0c8e8c1c296b57ee28a587fe9", "after": "members", "source": "lib/avatar-photos.ts, each photo once per page load" },
+    { "request": "GET /api/avatars/97500ae1-33e6-4576-a0bc-5e022532fcdf/fb2a900b47e694ecee4a12548d5dd1d057c349b4ffe12ee2e43f98fa576aaad1", "after": "members", "source": "lib/avatar-photos.ts, each photo once per page load" },
+    { "request": "GET /api/avatars/513e2fb4-300d-41db-a522-b5d91cefecc3/d94e527855ed53fea97b0d3df82f5431e5a8cc53630cd358395475c559b1ab25", "after": "members", "source": "lib/avatar-photos.ts, each photo once per page load" },
+    { "request": "GET /api/avatars/4a378220-c3d0-4165-a540-04b5ed0b0f3c/996d03302499a5598bab7eafd1cedeb8cca65cc13ffd25788a190180a8e96659", "after": "members", "source": "lib/avatar-photos.ts, each photo once per page load" }
+  ],
+  "openRoom": [
+    { "request": "GET /api/agent-employees?expand=sidebar", "from": "elsewhere", "source": "components/sidebar.tsx" },
+    { "request": "GET /api/bookmarks", "from": "elsewhere", "source": "components/space-chat.tsx" },
+    { "request": "GET /api/spaces/{room}/knowledge/sources?ids={messageIds}", "from": "room", "source": "hooks/use-message-knowledge.ts, the new room with the ids still on screen" },
+    { "request": "GET /api/agent/actions/pending-by-space?space_id={room}", "from": "room", "source": "hooks/use-room-receipts.ts" },
+    { "request": "GET /api/agent/actions/settled-by-space?space_id={room}", "source": "hooks/use-room-receipts.ts" },
+    { "request": "GET /api/spaces/{room}/pins", "source": "hooks/use-pins.ts" },
+    { "request": "GET /api/spaces/{room}/members", "source": "components/space-chat.tsx" },
+    { "request": "POST /api/spaces/{room}/read", "source": "app/(app)/layout.tsx" },
+    { "request": "GET /api/spaces/{room}/pins", "after": "joined", "source": "components/space-chat.tsx, catch-up" },
+    { "request": "GET /api/messages/{room}?limit=100", "id": "catch-up", "history": true, "shows": true, "after": "joined", "source": "components/space-chat.tsx, takes the place of the first read once the join is handled" },
+    { "request": "GET /api/agent/actions/pending-by-space?space_id={room}", "after": "joined", "source": "components/space-chat.tsx, catch-up" },
+    { "request": "POST /api/spaces/{room}/read", "body": { "through": "{newest}" }, "after": "catch-up", "source": "lib/chat-read-while-open.ts" },
+    { "request": "GET /api/spaces/{room}/knowledge/sources?ids={messageIds}", "after": "catch-up", "source": "hooks/use-message-knowledge.ts" }
+  ],
+  "openBoard": [
+    { "request": "GET /api/linked-documents/capabilities", "source": "components/documents/linked-docs.tsx" },
+    { "request": "GET /api/projects", "source": "components/sidebar.tsx" },
+    { "request": "GET /api/projects", "id": "projects", "source": "app/(app)/tasks/page.tsx" },
+    { "request": "GET /api/members", "source": "app/(app)/tasks/page.tsx" },
+    { "request": "GET /api/tasks/labels", "source": "app/(app)/tasks/page.tsx" },
+    { "request": "GET /api/members", "after": "projects", "source": "components/task-filters.tsx" },
+    { "request": "GET /api/tasks/labels", "after": "projects", "source": "components/task-filters.tsx" },
+    { "request": "GET /api/tasks/saved-views", "after": "projects", "source": "components/task-filters.tsx" },
+    { "request": "GET /api/projects/{project}/velocity", "after": "projects", "source": "app/(app)/tasks/page.tsx" },
+    { "request": "GET /api/projects/{project}/tasks?without=description", "after": "projects", "shows": true, "source": "app/(app)/tasks/page.tsx" }
+  ],
+  "focus": [
+    { "request": "GET /api/attention?lane=needs_you&limit=1&count_only=1", "source": "hooks/use-inbox-count.ts" },
+    { "request": "GET /api/modules", "source": "hooks/use-modules.ts" },
+    { "request": "GET /api/members", "source": "app/(app)/layout.tsx, the cache's own read on focus" },
+    { "request": "GET /api/agent-employees?expand=sidebar", "view": "room", "source": "hooks/use-agent-status-poll.ts" },
+    { "request": "GET /api/spaces/{room}/knowledge/sources?ids={messageIds}", "view": "room", "source": "hooks/use-message-knowledge.ts" },
+    { "request": "GET /api/agent/actions/pending-by-space?space_id={room}", "view": "room", "source": "hooks/use-room-receipts.ts" },
+    { "request": "GET /api/agent/actions/settled-by-space?space_id={room}", "view": "room", "source": "hooks/use-room-receipts.ts" }
+  ],
+  "timers": [
+    { "request": "GET /api/attention?lane=needs_you&limit=1&count_only=1", "everyMs": 90000, "source": "hooks/use-inbox-count.ts" },
+    { "request": "GET /api/agent-employees?expand=sidebar", "view": "room", "everyMs": 30000, "source": "components/sidebar.tsx" },
+    { "request": "GET /api/spaces/{room}/knowledge/sources?ids={messageIds}", "view": "room", "everyMs": 120000, "source": "hooks/use-message-knowledge.ts, while connected" },
+    { "request": "GET /api/agent/actions/pending-by-space?space_id={room}", "view": "room", "everyMs": 30000, "source": "hooks/use-room-receipts.ts" },
+    { "request": "GET /api/agent/actions/settled-by-space?space_id={room}", "view": "room", "everyMs": 30000, "source": "hooks/use-room-receipts.ts" }
+  ],
+  "events": [
+    {
+      "on": "message:new", "where": { "space_id": "{room}", "parent_id": null },
+      "request": "GET /api/spaces/{room}/knowledge/sources?ids={event.id}", "view": "room",
+      "source": "lib/knowledge-dot-reads.ts, only the message not asked about before"
+    },
+    {
+      "on": "message:new", "where": { "space_id": "{room}", "parent_id": null }, "not": { "user_id": "{me}" },
+      "request": "POST /api/spaces/{room}/read", "body": { "through": "{newest}" }, "view": "room", "hidden": "wait", "rateMs": 1000,
+      "source": "lib/chat-read-while-open.ts"
+    },
+    {
+      "on": "notification:new", "not": { "type": "message", "metadata.space_id": "{room}" },
+      "request": "POST /api/notifications/{event.id}/shown", "hidden": "skip",
+      "source": "app/(app)/layout.tsx"
+    },
+    {
+      "on": "notification:new", "not": { "type": "message", "metadata.is_direct_message": false },
+      "request": "GET /api/attention?lane=needs_you&limit=1&count_only=1", "joinMs": 400,
+      "source": "hooks/use-inbox-count.ts"
+    },
+    {
+      "on": "attention:new", "not": { "lane": "updates" },
+      "request": "GET /api/attention?lane=needs_you&limit=1&count_only=1", "joinMs": 400,
+      "source": "hooks/use-inbox-count.ts"
+    },
+    {
+      "on": "attention:updated",
+      "request": "GET /api/attention?lane=needs_you&limit=1&count_only=1", "joinMs": 400,
+      "source": "hooks/use-inbox-count.ts"
+    },
+    {
+      "on": "task:updated", "where": { "project_id": "{project}" },
+      "request": "GET /api/projects/{project}/tasks?without=description&ids={event.id}", "view": "board", "pauseMs": 1000, "maxMs": 1000,
+      "source": "lib/task-list-changes.ts and app/(app)/tasks/page.tsx, only the changed task"
+    }
+  ]
+}
