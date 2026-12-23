@@ -295,6 +295,21 @@ test('explicit create-task fallback handles assign-name and tomorrow phrasing', 
   assert.match(action.params.title, /Recent Blocker/i);
 });
 
+test('today, tomorrow and next Friday are days where the person who asked is', () => {
+  // Thursday 9 July 2026, 20:00 UTC: already Friday in Kolkata, still Thursday in New York.
+  const now = new Date('2026-07-09T20:00:00.000Z');
+  const due = (when: string, timezone?: string) => extractExplicitCreateTaskAction(
+    `@Defty create a task called "Pack crates" due ${when}`, 'msg_zone', { projectName: 'Packing', now, timezone })?.params.due_date;
+  for (const [timezone, today, tomorrow, friday] of [
+    ['Asia/Kolkata', '2026-07-10', '2026-07-11', '2026-07-17'],
+    ['America/New_York', '2026-07-09', '2026-07-10', '2026-07-10'],
+    [undefined, '2026-07-09', '2026-07-10', '2026-07-10'],
+  ] as const) {
+    assert.deepEqual([due('today', timezone), due('tomorrow', timezone), due('next Friday', timezone), due('2026-08-01', timezone)],
+      [today, tomorrow, friday, '2026-08-01'], timezone);
+  }
+});
+
 test('status update fallback creates update_task_status approval action', () => {
   const action = extractStatusUpdateAction('@Defty mark MKT-18 done once the final buyer copy ships.', 'msg_status_123');
 

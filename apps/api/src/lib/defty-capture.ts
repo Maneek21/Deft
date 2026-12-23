@@ -9,6 +9,7 @@ import { approveAction } from './agent-approval-resolver.js';
 import { ensureDeftyEmployee } from './ensure-defty-membership.js';
 import { toPlainText, truncatePlainText } from './plain-text.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
+import { calendarDayInZone, getOrgTimezone } from './task-dates.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { canAddTasksToProjectSql } from './project-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
@@ -740,7 +741,7 @@ async function queueDeftyKnowledgeUpdateCapture(params: {
     return { queued: false, skippedReason: 'knowledge_update_version_missing' };
   }
   const updatedBody = preferUpdate
-    ? `${targetPage.content}\n\n## Update ${new Date().toISOString().slice(0, 10)}\n\n${updateText}`
+    ? `${targetPage.content}\n\n## Update ${calendarDayInZone(await getOrgTimezone(orgId))}\n\n${updateText}`
     : updateText;
 
   const dedupeKey = dedupeKeyOverride

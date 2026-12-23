@@ -37,6 +37,7 @@ import { ownMailSettings } from '../lib/account-mail.js';
 import { mailTarget } from '../lib/hosted-mail.js';
 import { readPasswordResetLink, requestPasswordReset, resetPasswordByLink } from '../lib/password-reset-mail.js';
 import { createRateLimitClientKey } from '../lib/invite-client-ip.js';
+import { workspaceTimezoneSchema } from '../lib/workspace-identity.js';
 import { isInstallPingOn, sendInstallPing } from '../lib/telemetry/install-ping.js';
 
 export const authRoutes = new Hono();
@@ -47,6 +48,8 @@ const signupSchema = z.object({
   email: z.string().email().max(320),
   password: z.string().min(8).max(1024),
   org_name: z.string().min(1).max(160),
+  // The browser's zone. One that cannot be used is left out: it never stops a sign-up.
+  timezone: workspaceTimezoneSchema.optional().catch(undefined),
 });
 
 // Hosted mode only: the one-time token from the setup link. Parsed apart from
@@ -96,7 +99,7 @@ authRoutes.post('/signup', async (c) => {
     return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
   }
 
-  const { name, email, password, org_name } = parsed.data;
+  const { name, email, password, org_name, timezone } = parsed.data;
   // Defty's email is reserved for Defty, in any letter case.
   if (isReservedAccountEmail(email)) {
     return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
@@ -176,6 +179,7 @@ authRoutes.post('/signup', async (c) => {
     const [org] = await tx.insert(orgs).values({
       name: org_name,
       slug: `${slug}-${user!.id.slice(0, 8)}`,
+      ...(timezone ? { timezone } : {}),
     }).returning();
 
     // Add user as org owner
@@ -403,6 +407,7 @@ authRoutes.get('/me', async (c) => {
       id: orgs.id,
       name: orgs.name,
       slug: orgs.slug,
+      logo_url: orgs.logo_url,
     }).from(orgs).where(eq(orgs.id, payload.org_id)).limit(1);
     // Defty's user id, for every signed-in viewer, guests included (M9 fix round 1, I2): Defty is the
     // workspace's assistant, not a person, so the web names it "Defty" even where the people rule hides

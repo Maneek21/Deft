@@ -24,6 +24,7 @@ import {
 } from '../../lib/agent-tool-history.js';
 import { isReadOnlyAgentRequest } from '../../lib/agent-request-policy.js';
 import { ensureDeftyMembership, DEFTY_NAME } from '../../lib/ensure-defty-membership.js';
+import { calendarDayInZone, resolveViewerTimezone } from '../../lib/task-dates.js';
 import { getActiveOrgMembership } from '../../lib/org-membership.js';
 import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
 import { normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
@@ -292,8 +293,9 @@ function inferAssigneeName(content: string): string | undefined {
   return match?.trim();
 }
 
-function nextWeekdayIso(now: Date, weekday: number): string {
-  const date = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+/** The next `weekday` after `today` (YYYY-MM-DD). */
+function nextWeekdayIso(today: string, weekday: number): string {
+  const date = new Date(today);
   const current = date.getUTCDay();
   let delta = (weekday - current + 7) % 7;
   if (delta === 0) delta = 7;
@@ -301,25 +303,21 @@ function nextWeekdayIso(now: Date, weekday: number): string {
   return date.toISOString().slice(0, 10);
 }
 
-function addDaysIso(now: Date, days: number): string {
-  const date = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  date.setUTCDate(date.getUTCDate() + days);
-  return date.toISOString().slice(0, 10);
-}
-
-function inferDueDate(content: string, now = new Date()): string | undefined {
+/** The day a request names, where the person who asked is (`timezone`). */
+function inferDueDate(content: string, timezone = 'UTC', now = new Date()): string | undefined {
   const plain = stripMentionSyntax(content);
   const iso = plain.match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1];
   if (iso) return iso;
-  if (/\btoday\b/i.test(plain)) return addDaysIso(now, 0);
-  if (/\btomorrow\b/i.test(plain)) return addDaysIso(now, 1);
-  if (/\bnext\s+monday\b/i.test(plain)) return nextWeekdayIso(now, 1);
-  if (/\bnext\s+tuesday\b/i.test(plain)) return nextWeekdayIso(now, 2);
-  if (/\bnext\s+wednesday\b/i.test(plain)) return nextWeekdayIso(now, 3);
-  if (/\bnext\s+thursday\b/i.test(plain)) return nextWeekdayIso(now, 4);
-  if (/\bnext\s+friday\b/i.test(plain)) return nextWeekdayIso(now, 5);
-  if (/\bnext\s+saturday\b/i.test(plain)) return nextWeekdayIso(now, 6);
-  if (/\bnext\s+sunday\b/i.test(plain)) return nextWeekdayIso(now, 0);
+  if (/\btoday\b/i.test(plain)) return calendarDayInZone(timezone, 0, now);
+  if (/\btomorrow\b/i.test(plain)) return calendarDayInZone(timezone, 1, now);
+  const today = calendarDayInZone(timezone, 0, now);
+  if (/\bnext\s+monday\b/i.test(plain)) return nextWeekdayIso(today, 1);
+  if (/\bnext\s+tuesday\b/i.test(plain)) return nextWeekdayIso(today, 2);
+  if (/\bnext\s+wednesday\b/i.test(plain)) return nextWeekdayIso(today, 3);
+  if (/\bnext\s+thursday\b/i.test(plain)) return nextWeekdayIso(today, 4);
+  if (/\bnext\s+friday\b/i.test(plain)) return nextWeekdayIso(today, 5);
+  if (/\bnext\s+saturday\b/i.test(plain)) return nextWeekdayIso(today, 6);
+  if (/\bnext\s+sunday\b/i.test(plain)) return nextWeekdayIso(today, 0);
   return undefined;
 }
 
@@ -805,7 +803,7 @@ function normalizePendingApprovalTier(action: any) {
 export function extractExplicitCreateTaskAction(
   content: string,
   sourceMessageId: string,
-  options: { projectName?: string | null; now?: Date; callerName?: string | null } = {},
+  options: { projectName?: string | null; now?: Date; callerName?: string | null; timezone?: string } = {},
 ) {
   if (!hasExplicitCreateTaskIntent(content)) {
     return null;
@@ -827,7 +825,7 @@ export function extractExplicitCreateTaskAction(
   const assigneeName = normalizedAssigneeToken && /^(?:me|myself)$/i.test(normalizedAssigneeToken)
     ? options.callerName ?? undefined
     : inferredAssigneeName;
-  const dueDate = inferDueDate(content, options.now);
+  const dueDate = inferDueDate(content, options.timezone, options.now);
   const description = stripMentionSyntax(content);
 
   return {
@@ -2250,6 +2248,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       ? extractExplicitCreateTaskAction(discussionFallbackContent, messageId, {
         projectName: discussionFallbackProjectName,
         callerName: callerUser?.name ?? null,
+        timezone: await resolveViewerTimezone({ userId, orgId }),
       })
       : null;
     const runnerSettledWrite = hasRunnerSettledWrite([
@@ -2338,6 +2337,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         : extractExplicitCreateTaskAction(promptContent, messageId, {
           projectName: fallbackProjectName,
           callerName: callerUser?.name ?? null,
+          timezone: await resolveViewerTimezone({ userId, orgId }),
         })
       : null;
     const fallbackWriteAction = fallbackStatusUpdate ?? fallbackPostMessage ?? fallbackCreateTask;

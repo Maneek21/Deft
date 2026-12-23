@@ -10,6 +10,7 @@ import { getSettingsNavGroups } from '@/lib/settings-navigation';
 import {
   Bot,
   Boxes,
+  Building2,
   CalendarDays,
   ChevronRight,
   Moon,
@@ -23,6 +24,7 @@ import {
 
 const overviewLinks = [
   { href: '/settings/profile', icon: UserRound },
+  { href: '/settings/workspace', icon: Building2 },
   { href: '/settings/members', icon: Users },
   { href: '/settings/teams', icon: Users },
   { href: '/settings/apps', icon: Boxes },
