@@ -97,6 +97,19 @@ test('a read ahead is sent once when the network fails; the get keeps its retrie
   assert.equal(count(), 4, 'the get is sent three times');
 });
 
+test('a read that asks for no retry is sent once when the network fails, and a failure of the server is still reported', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const { count } = serve(lost);
+  const refused = assert.rejects(api.fetch(PATH, { once: true }), TypeError);
+  for (let second = 0; second < 5; second += 1) { await settle(); mock.timers.tick(1000); }
+  await refused;
+  assert.equal(count(), 1);
+  const busy = serve(says('busy', 503));
+  assert.equal((await api.fetch(PATH, { once: true })).status, 503);
+  assert.equal(busy.count(), 1);
+  assert.equal(busy.count(CLIENT_ERROR_PATH), 1);
+});
+
 test('a 429 is handed to the get and not asked again at once', async () => {
   const { count } = serve(says('Slow down', 429), says('asked again'));
   api.readAhead(PATH);
