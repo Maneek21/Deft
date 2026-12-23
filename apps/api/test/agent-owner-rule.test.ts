@@ -40,7 +40,6 @@ const inventory: Record<string, Read[]> = {
     ['eq(agentEmployees.created_by, ownerId)', 'personalAgentsOfSql leaves out agents whose owner left.'],
   ],
   'lib/personal-agents.ts': [
-    ['ownerId: agentEmployees.created_by }', 'Named when the switch cancels waiting work.'],
     ['eq(agentEmployees.created_by, ownerId)', 'Rename the agents that carry the name of the person who made them.'],
   ],
   'lib/module-action-visibility.ts': [['private_agent.created_by', 'Hides what a personal agent did from everyone else, owners and admins included.']],
