@@ -270,7 +270,7 @@ function ChatSidebarContent({
                 onClick={(event) => handleSpaceLinkClick(event, space.id)}
                 aria-current={active ? 'page' : undefined}
                 className={`deft-nav-row ${rowWeight(hasUnread)}`}
-                style={{ paddingRight: `calc(${HUDDLES_ENABLED && activeHuddles.has(space.id) ? '3.25rem' : '10px'} + var(--row-options, 0px))` }}
+                style={{ paddingRight: `calc(${HUDDLES_ENABLED && activeHuddles.has(space.id) ? '3.25rem + 10px' : '10px'} + var(--row-options, 0px))` }}
               >
                 {space.type === 'private'
                   ? <Lock size={16} strokeWidth={1.5} aria-label="Private channel" role="img" />

@@ -1,17 +1,26 @@
 // A person's own sections for their channels in the side menu: how the list is parted, and what each change makes of it.
 
+import { sessionSWRPath, sessionSWRScope } from './session-cache';
+
+export const SPACE_SECTIONS_PATH = '/api/space-sections';
 export const MAX_SPACE_SECTIONS = 20;
 export const MAX_SECTION_NAME = 40;
 
 export type SpaceSection = { id: string; name: string; is_open: boolean; space_ids: string[] };
 
+/** Whether a cached SWR key is the person's sections. */
+export const isSpaceSectionsKey = (key: unknown): boolean => sessionSWRScope(key) !== null && sessionSWRPath(key as string) === SPACE_SECTIONS_PATH;
+
+/** Whether a name is too long, counted as the server does (nameSchema in apps/api/src/lib/space-sections.ts): an emoji is one character. */
+export const isSectionNameTooLong = (name: string): boolean => [...name.normalize('NFC').replace(/\s+/gu, ' ').trim()].length > MAX_SECTION_NAME;
+
 /** The channels of each section and those in none, each in the order the list came in. */
 export function partSpaces<T extends { id: string }>(spaces: readonly T[], sections: readonly SpaceSection[]) {
-  const sectionOf = new Map(sections.flatMap((section) => section.space_ids.map((id) => [id, section.id] as const)));
-  return {
-    sections: sections.map((section) => ({ ...section, spaces: spaces.filter((space) => sectionOf.get(space.id) === section.id) })),
-    rest: spaces.filter((space) => !sectionOf.has(space.id)),
-  };
+  const parted = sections.map((section) => ({ ...section, spaces: [] as T[] }));
+  const listOf = new Map(parted.flatMap((section) => section.space_ids.map((id) => [id, section.spaces] as const)));
+  const rest: T[] = [];
+  for (const space of spaces) (listOf.get(space.id) ?? rest).push(space);
+  return { sections: parted, rest };
 }
 
 /** The sections with the channel in `sectionId`, or in none (null). */

@@ -16,13 +16,16 @@ const channel = (id: string, more = {}) => ({ id, name: id, type: 'public', desc
 const CHANNELS = [channel('general'), channel('design', { type: 'private' }), channel('launch'), channel('random', { is_muted: true }), channel('dm-0', { name: 'Person 00', type: 'dm', member_ids: ['u-priya', 'u-0'] })];
 const section = (id: string, name: string, space_ids: string[] = [], is_open = true): SpaceSection => ({ id, name, is_open, space_ids });
 
-/** The section routes, on window.__sections; `__refuse` answers the next change with it, `__asked` holds what was sent. */
-const SECTIONS = `(() => { const rest = ${SERVER}; window.__asked = []; return (method, bare, full) => {
+/** The section routes, on window.__sections; `__refuse` answers the next change with it, `__late` holds each answer to a change that many ms, `__asked` holds what was sent. */
+const SECTIONS = `(() => { const rest = ${SERVER}; window.__asked = []; const answer = (method, bare, full) => {
   if (!bare.startsWith('/api/space-sections')) return rest(method, bare, full);
   if (method === 'GET') { if (window.__sectionsDown) return { status: 500, body: { error: 'No', code: 'NO' } }; return { body: { sections: JSON.parse(JSON.stringify(window.__sections)) } }; }
   const body = { POST: window.__deftLastPost, PATCH: window.__deftLastPatch, PUT: window.__deftLastPut }[method]; window.__asked.push([method, bare.replace('/api/space-sections', ''), body]);
   if (window.__refuse) { const answer = window.__refuse; window.__refuse = null; return answer; }
   const id = bare.split('/').pop();
+  const missing = { status: 404, body: { error: 'Section not found', code: 'NOT_FOUND' } }; const has = (one) => window.__sections.some((held) => held.id === one);
+  if (method === 'PUT' ? body.section_id && !has(body.section_id) : method !== 'POST' && !has(id)) return missing;
+  if (bare.endsWith('/order') && !(body.ids.length === window.__sections.length && body.ids.every(has))) return { status: 409, body: { error: 'Your sections changed in the meantime. Try again.', code: 'SECTIONS_CHANGED' } };
   const put = (space, to) => { for (const one of window.__sections) one.space_ids = one.space_ids.filter((x) => x !== space).concat(one.id === to ? [space] : []); };
   if (method === 'POST') { const made = { id: 'new-' + window.__sections.length, name: body.name, is_open: true, space_ids: [] }; window.__sections.push(made); if (body.space_id) put(body.space_id, made.id); return { status: 201, body: { section: made } }; }
   if (method === 'DELETE') window.__sections = window.__sections.filter((one) => one.id !== id);
@@ -30,7 +33,7 @@ const SECTIONS = `(() => { const rest = ${SERVER}; window.__asked = []; return (
   else if (method === 'PUT') put(id, body.section_id);
   else Object.assign(window.__sections.find((one) => one.id === id), body);
   return { body: { ok: true } };
-}; })()`;
+}; return (method, bare, full) => { const now = answer(method, bare, full); return window.__late && method !== 'GET' ? new Promise((go) => setTimeout(() => go(now), window.__late)) : now; }; })()`;
 
 let css = ''; let js = ''; let browser: any;
 before(async () => {
@@ -39,8 +42,8 @@ before(async () => {
 });
 after(() => browser?.close());
 
-type Options = { sections?: SpaceSection[]; unread?: Record<string, number>; phone?: boolean; down?: boolean; at?: string; role?: string };
-async function open(t: any, { sections = [], unread = {}, phone = false, down = false, at = 'general', role = 'member' }: Options = {}) {
+type Options = { sections?: SpaceSection[]; unread?: Record<string, number>; phone?: boolean; down?: boolean; at?: string; role?: string; channels?: typeof CHANNELS; calls?: string[] };
+async function open(t: any, { sections = [], unread = {}, phone = false, down = false, at = 'general', role = 'member', channels = CHANNELS, calls = [] }: Options = {}) {
   const session = await browser.newContext({ reducedMotion: 'reduce', viewport: phone ? { width: 390, height: 844 } : { width: 1280, height: 900 }, hasTouch: phone, isMobile: phone });
   t.after(() => session.close());
   await session.addInitScript('globalThis.__name = (value) => value;');
@@ -55,13 +58,14 @@ async function open(t: any, { sections = [], unread = {}, phone = false, down = 
     const w = window as any;
     w.__deftTestData = data; w.__sections = data.sections; w.__sectionsDown = data.down; w.__deftTestUser = { timezone: 'Europe/Paris', role: data.role };
     localStorage.setItem('deft-sidebar-collapsed', 'false');
-  }, { spaces: CHANNELS, people: PEOPLE, sections, down, role, unread: Object.entries(unread).map(([space_id, count]) => ({ space_id, unread: count })) });
+  }, { spaces: channels, people: PEOPLE, sections, down, role, unread: Object.entries(unread).map(([space_id, count]) => ({ space_id, unread: count })) });
   await page.evaluate(`window.__deftApiOverride = ${SECTIONS}`);
-  await page.addScriptTag({ content: js });
+  await page.addScriptTag({ content: calls.length ? js.replace('NODE_ENV: "test" }', 'NODE_ENV: "test", NEXT_PUBLIC_FEATURE_HUDDLES: "true" }') : js });
   await page.locator('#page').waitFor();
   if (phone) await page.getByRole('button', { name: /navigation|menu/i }).first().click();
   const menu = page.locator('aside');
   await menu.getByText('Direct messages').waitFor();
+  if (calls.length) await page.evaluate((ids: string[]) => (window as any).__deftDeliver('huddle:snapshot', { huddles: ids.map((id) => ({ huddle_id: `call-${id}`, space_id: id, participants: [{ user_id: 'u-1', name: 'Person 01' }] })) }), calls);
   /** Each list with the channels it shows, "Spaces" last. */
   const lists = () => menu.evaluate((aside: HTMLElement) => {
     const names = (root: Element) => [...root.querySelectorAll('a[href^="/chat?space="]')].map((a) => a.getAttribute('href')!.split('=')[1]);
@@ -101,7 +105,11 @@ test('a closed section counts what is unread and keeps those channels, and the o
   await app.shows([['Work', ['general', 'design', 'random']], ['Spaces', []]]);
   const toggle = app.menu.getByRole('button', { name: /^Work/ });
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
-  assert.equal((await toggle.textContent()).trim(), 'Work5unread messages');
+  const named = app.menu.getByRole('button', { name: 'Work 5 unread messages', exact: true });
+  await named.waitFor();
+  assert.match(await toggle.textContent(), / 5 unread messages$/, 'the name, the number and the words are read apart');
+  await toggle.hover();
+  assert.equal(await named.count(), 1, 'also while the options stand in place of the number');
   await app.page.evaluate(() => (window as any).__deftDeliver('message:new', { id: 'm-1', space_id: 'launch', user_id: 'u-1', has_mention: true }));
   await app.shows([['Work', ['general', 'design', 'launch', 'random']], ['Spaces', []]]);
   await app.menu.getByRole('link', { name: /launch/ }).click();
@@ -195,4 +203,152 @@ test('on a phone a guest moves a channel through its options, which are in sight
   await button.tap();
   await app.page.getByRole('menuitemradio', { name: 'Work' }).tap();
   await app.shows([['Work', ['launch']], ['Spaces', ['general', 'design', 'random']]]);
+});
+
+/** The channel is taken from this person, or given back to them, as the server does and says it. */
+const access = (page: any, event: string, id: string, kept: typeof CHANNELS, sections: SpaceSection[]) => page.evaluate((now: any) => {
+  const w = window as any;
+  w.__deftTestData.spaces = now.kept; w.__sections = now.sections;
+  w.__deftDeliver(now.event, { space_id: now.id, id: now.id, user_id: 'u-priya' });
+}, { event, id, kept, sections });
+
+test('a channel left and joined again starts in Spaces and can go into its old section; one put in a section elsewhere shows there', async (t) => {
+  const app = await open(t, { sections: [section('s1', 'Work', ['launch']), section('s2', 'Later', ['design'])] });
+  await app.shows([['Work', ['launch']], ['Later', ['design']], ['Spaces', ['general', 'random']]]);
+  const empty = [section('s1', 'Work'), section('s2', 'Later')];
+  await access(app.page, 'space:access_lost', 'launch', CHANNELS.filter((one) => one.id !== 'launch'), [empty[0]!, section('s2', 'Later', ['design'])]);
+  await app.shows([['Work', []], ['Later', ['design']], ['Spaces', ['general', 'random']]]);
+  await access(app.page, 'space:member_joined', 'launch', CHANNELS, [empty[0]!, section('s2', 'Later', ['design'])]);
+  await app.shows([['Work', []], ['Later', ['design']], ['Spaces', ['general', 'launch', 'random']]]);
+  await app.options('launch').click({ force: true });
+  await app.page.getByRole('menuitemradio', { name: 'Work' }).click();
+  await app.shows([['Work', ['launch']], ['Later', ['design']], ['Spaces', ['general', 'random']]]);
+  assert.deepEqual(await app.asked(), [['PUT', '/channels/launch', { section_id: 's1' }]]);
+
+  await access(app.page, 'space:deleted', 'design', CHANNELS.filter((one) => one.id !== 'design'), empty);
+  await app.shows([['Work', []], ['Later', []], ['Spaces', ['general', 'launch', 'random']]]);
+  await access(app.page, 'space:member_joined', 'design', CHANNELS, [section('s1', 'Work', ['design']), empty[1]!]);
+  await app.shows([['Work', ['design']], ['Later', []], ['Spaces', ['general', 'launch', 'random']]]);
+});
+
+test('after a refused change the sections of the server show: an order, a deleted section', async (t) => {
+  const app = await open(t, { sections: [section('s1', 'Work', ['launch']), section('s2', 'Later')] });
+  const moveUp = async () => { await app.menu.getByRole('button', { name: 'Options for section Later' }).focus(); await app.page.keyboard.press('Enter'); await app.page.getByRole('menuitem', { name: 'Move up' }).click(); };
+  await app.page.evaluate(() => { (window as any).__sections.push({ id: 's3', name: 'Third', is_open: true, space_ids: [] }); });
+  await moveUp();
+  await app.page.getByText('Your sections changed in the meantime. Try again.').first().waitFor();
+  await app.shows([['Work', ['launch']], ['Later', []], ['Third', []], ['Spaces', ['general', 'design', 'random']]]);
+  await moveUp();
+  await app.shows([['Later', []], ['Work', ['launch']], ['Third', []], ['Spaces', ['general', 'design', 'random']]]);
+
+  await app.page.evaluate(() => { (window as any).__sections = (window as any).__sections.filter((one: any) => one.id !== 's1'); });
+  await app.options('general').click({ force: true });
+  await app.page.getByRole('menuitemradio', { name: 'Work' }).click();
+  await app.page.getByText('Section not found').first().waitFor();
+  await app.shows([['Later', []], ['Third', []], ['Spaces', ['general', 'design', 'launch', 'random']]]);
+
+  // A refused name too: the section made elsewhere shows beside the message.
+  await app.page.evaluate(() => { const w = window as any; w.__sections.push({ id: 's4', name: 'Fourth', is_open: true, space_ids: [] }); w.__refuse = { status: 409, body: { error: 'There is already a section with this name.', code: 'NAME_TAKEN' } }; });
+  await app.menu.getByRole('button', { name: 'New section' }).click();
+  await app.page.getByRole('dialog').getByLabel('Name').fill('fourth');
+  await app.page.keyboard.press('Enter');
+  await app.page.getByRole('dialog').getByRole('alert').waitFor();
+  await app.shows([['Later', []], ['Third', []], ['Fourth', []], ['Spaces', ['general', 'design', 'launch', 'random']]]);
+});
+
+test('a saved move stays where it is when the next one is refused', async (t) => {
+  const app = await open(t, { sections: [section('s1', 'Work'), section('s2', 'Later')] });
+  await app.page.evaluate(() => {
+    const w = window as any;
+    w.__late = 150; w.__back = 0;
+    w.__sections = w.__sections.filter((one: any) => one.id !== 's2');
+    // How often launch is outside its section again once it was in it.
+    new MutationObserver(() => {
+      const link = document.querySelector('aside a[href="/chat?space=launch"]');
+      const inside = link?.closest('[role="group"]');
+      if (inside) w.__in = true; else if (w.__in) w.__back += 1;
+    }).observe(document.querySelector('aside')!, { childList: true, subtree: true });
+  });
+  for (const [name, to] of [['launch', 'Work'], ['design', 'Later']] as const) {
+    await app.options(name).click({ force: true });
+    await app.page.getByRole('menuitemradio', { name: to }).click();
+  }
+  await app.page.getByText('Section not found').first().waitFor();
+  await app.shows([['Work', ['launch']], ['Spaces', ['general', 'design', 'random']]]);
+  assert.equal(await app.page.evaluate(() => (window as any).__back), 0);
+});
+
+for (const phone of [false, true]) test(`with a running call the options stand beside what the row shows (${phone ? 'phone' : 'desktop'})`, async (t) => {
+  const app = await open(t, { phone, sections: [section('s1', 'Work')], unread: { launch: 120 }, calls: ['launch'] });
+  const link = app.menu.getByRole('link', { name: /launch/ });
+  await app.menu.getByRole('button', { name: /^Join huddle in launch/ }).waitFor();
+  await link.hover();
+  const button = await app.options('launch').boundingBox();
+  const end = await link.evaluate((row: HTMLElement) => row.getBoundingClientRect().right - parseFloat(getComputedStyle(row).paddingRight));
+  assert.ok(end <= button.x + 0.5, `the row's content ends at ${end}, the options start at ${button.x}`);
+  if (!phone) return;
+  const count = await link.locator('.deft-count').boundingBox();
+  assert.ok(count.x + count.width <= button.x + 0.5, 'the count stands beside it');
+});
+
+test('a channel with a running call stays in sight under a closed section', async (t) => {
+  const app = await open(t, { sections: [section('s1', 'Work', ['design', 'launch'], false)], calls: ['launch'] });
+  await app.shows([['Work', ['launch']], ['Spaces', ['general', 'random']]]);
+  await app.page.evaluate(() => (window as any).__deftDeliver('huddle:snapshot', { huddles: [] }));
+  await app.shows([['Work', []], ['Spaces', ['general', 'random']]]);
+});
+
+for (const phone of [false, true]) test(`an open menu closes with its channel or section, and another row's opens in its place (${phone ? 'phone' : 'desktop'})`, async (t) => {
+  const app = await open(t, { phone, sections: [section('s1', 'Work', ['launch']), section('s2', 'Later')] });
+  const menus = app.page.locator('[role="menu"]');
+  const isGone = async () => { await app.page.waitForFunction(() => !document.querySelector('[role="menu"], [role="dialog"]')).catch(async () => assert.equal(await menus.count(), 0)); };
+  const press = (target: any) => (phone ? target.tap() : target.click({ force: true }));
+  await press(app.options('launch'));
+  await app.page.getByRole('menu', { name: 'Options for launch' }).waitFor();
+  await access(app.page, 'space:access_lost', 'launch', CHANNELS.filter((one) => one.id !== 'launch'), [section('s1', 'Work'), section('s2', 'Later')]);
+  await isGone();
+  await app.page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'New section');
+
+  await press(app.menu.getByRole('button', { name: 'Options for section Later' }));
+  await app.page.getByRole('menuitem', { name: 'Rename' }).waitFor();
+  await access(app.page, 'space:member_joined', 'launch', CHANNELS, [section('s1', 'Work')]);
+  await app.shows([['Work', []], ['Spaces', ['general', 'design', 'launch', 'random']]]);
+  await isGone();
+
+  if (phone) return;
+  await press(app.options('launch'));
+  await app.page.getByRole('menu', { name: 'Options for launch' }).waitFor();
+  await press(app.options('design'));
+  await app.page.getByRole('menu', { name: 'Options for design' }).waitFor();
+  await app.page.waitForTimeout(200);
+  assert.equal(await menus.count(), 1);
+});
+
+test('the name field takes 40 characters as the server counts them, and says so past that', async (t) => {
+  const app = await open(t);
+  await app.menu.getByRole('button', { name: 'New section' }).click();
+  const dialog = app.page.getByRole('dialog', { name: 'New section' });
+  const save = dialog.getByRole('button', { name: 'Create section' });
+  for (const [name, fits] of [['🌊'.repeat(40), true], ['🌊'.repeat(41), false], [`  ${'x'.repeat(20)}   ${'e\u0301'.repeat(19)} `, true], ['x'.repeat(41), false]] as const) {
+    await dialog.getByLabel('Name').fill(name);
+    assert.equal(await dialog.getByLabel('Name').inputValue(), name);
+    assert.equal(await save.isEnabled(), fits, name);
+    assert.equal(await dialog.getByText('A name can have up to 40 characters.').count(), fits ? 0 : 1, name);
+  }
+  await dialog.getByLabel('Name').fill('🌊'.repeat(40));
+  await save.click();
+  await app.shows([['🌊'.repeat(40), []], ['Spaces', ['general', 'design', 'launch', 'random']]]);
+});
+
+test('300 channels in 20 sections: sorted in one pass over the list, and all in the menu', async (t) => {
+  const many = Array.from({ length: 300 }, (_, i) => channel(`c-${String(i).padStart(3, '0')}`));
+  const sections = Array.from({ length: 20 }, (_, i) => section(`s${i}`, `Section ${i}`, many.filter((__, at) => at % 21 === i).map((one) => one.id)));
+  let reads = 0;
+  const counted = many.map((one) => ({ ...one, get id() { reads += 1; return one.id; } }));
+  const parted = partSpaces(counted, sections);
+  assert.ok(reads <= 600, `${reads} reads for 300 channels`);
+  const wanted = [...sections.map((one) => [one.name, one.space_ids]), ['Spaces', many.filter((_, at) => at % 21 === 20).map((one) => one.id)]];
+  assert.deepEqual([...parted.sections.map((one) => [one.name, one.spaces.map((space) => space.id)]), ['Spaces', parted.rest.map((space) => space.id)]], wanted);
+  const app = await open(t, { channels: many, sections, at: 'c-000' });
+  await app.shows(wanted);
 });

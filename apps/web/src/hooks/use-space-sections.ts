@@ -5,9 +5,7 @@ import useSWR from 'swr';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { sessionSWRKey } from '@/lib/session-cache';
-import type { SpaceSection } from '@/lib/space-sections';
-
-const PATH = '/api/space-sections';
+import { SPACE_SECTIONS_PATH as PATH, type SpaceSection } from '@/lib/space-sections';
 
 async function readSections(): Promise<SpaceSection[]> {
   const res = await api.get(PATH);
@@ -38,16 +36,27 @@ export function useSpaceSections() {
   const { sessionCacheScope } = useAuth();
   const { data, error, mutate } = useSWR<SpaceSection[]>(sessionSWRKey(sessionCacheScope, PATH), readSections);
 
-  /** Shows `next` at once and sends the change; a refusal puts the list back and throws. */
+  /** Shows `next` at once and sends the change; a refusal shows the server's list instead, and throws. */
   const change = useCallback(async (next: (sections: SpaceSection[]) => SpaceSection[], send: () => Promise<Response>) => {
-    await mutate(async () => { await inTurn(() => accepted(send())); return undefined; }, {
-      optimisticData: (saved, shown) => next(shown ?? saved ?? []), populateCache: false, rollbackOnError: true, revalidate: true,
-    });
+    let after: SpaceSection[] = [];
+    let refused: { cause: unknown } | undefined;
+    await mutate(async () => {
+      try {
+        await inTurn(() => accepted(send()));
+        return after;
+      } catch (cause) {
+        refused = { cause };
+        // An earlier change that was saved is in this list. Going back to the one before would take it away for a moment.
+        return readSections().catch(() => { throw cause; });
+      }
+    }, { optimisticData: (saved, shown) => (after = next(shown ?? saved ?? [])), rollbackOnError: true, revalidate: true });
+    if (refused) throw refused.cause;
   }, [mutate]);
 
   /** Makes a section, with a channel in it when one is given, and shows it once the server has it. */
   const create = useCallback(async (name: string, spaceId?: string): Promise<string> => {
-    const res = await inTurn(() => accepted(api.post(PATH, { name, ...(spaceId ? { space_id: spaceId } : {}) })));
+    const res = await inTurn(() => accepted(api.post(PATH, { name, ...(spaceId ? { space_id: spaceId } : {}) })))
+      .catch(async (cause: unknown) => { await mutate().catch(() => undefined); throw cause; });
     const { section } = await res.json() as { section: SpaceSection };
     await mutate().catch(() => undefined);
     return section.id;

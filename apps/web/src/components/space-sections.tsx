@@ -1,10 +1,10 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, type CSSProperties, type DragEvent, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type DragEvent, type FormEvent, type ReactNode } from 'react';
 import { ChevronRight, FolderPlus, MoreHorizontal, Plus } from 'lucide-react';
 import { SectionRefusal, useSpaceSections } from '@/hooks/use-space-sections';
 import { api } from '@/lib/api';
-import { MAX_SECTION_NAME, MAX_SPACE_SECTIONS, partSpaces, withChannelIn, withSectionMoved, type SpaceSection } from '@/lib/space-sections';
+import { isSectionNameTooLong, MAX_SECTION_NAME, MAX_SPACE_SECTIONS, partSpaces, SPACE_SECTIONS_PATH as PATH, withChannelIn, withSectionMoved, type SpaceSection } from '@/lib/space-sections';
 import ConfirmDialog from './confirm-dialog';
 import { AppDialog, AppMenu, type AppMenuItem } from './overlay-primitives';
 import { useToast } from './toast';
@@ -15,7 +15,6 @@ type News = { unread: number; stays: boolean };
 type Menu = { of: 'channel' | 'section'; id: string };
 type NameDialog = { rename?: SpaceSection; channel?: Channel };
 
-const PATH = '/api/space-sections';
 const note = 'px-2.5 py-1 text-[0.75rem] text-[var(--outline)]';
 // The options button of a row shows on hover and focus, and always on touch. While it shows, the row makes room for it
 // (--row-options); with a mouse the count gives way to it, on touch both are there.
@@ -38,9 +37,11 @@ function SectionNameDialog({ dialog, onClose, onSave }: { dialog: NameDialog; on
   const [name, setName] = useState(dialog.rename?.name ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const tooLong = isSectionNameTooLong(name);
+  const problem = tooLong ? `A name can have up to ${MAX_SECTION_NAME} characters.` : error;
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!name.trim() || busy) return;
+    if (!name.trim() || tooLong || busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -60,7 +61,7 @@ function SectionNameDialog({ dialog, onClose, onSave }: { dialog: NameDialog; on
       footer={(
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" onClick={onClose} className="deft-btn deft-btn-secondary">Cancel</button>
-          <button type="submit" form={formId} disabled={!name.trim() || busy} aria-busy={busy} className="deft-btn deft-btn-primary">
+          <button type="submit" form={formId} disabled={!name.trim() || tooLong || busy} aria-busy={busy} className="deft-btn deft-btn-primary">
             {dialog.rename ? 'Save' : 'Create section'}
           </button>
         </div>
@@ -68,9 +69,9 @@ function SectionNameDialog({ dialog, onClose, onSave }: { dialog: NameDialog; on
     >
       <form id={formId} onSubmit={submit}>
         <label htmlFor={`${formId}-name`} className="mb-1 block text-[12px] font-medium" style={{ color: 'var(--on-surface-variant)' }}>Name</label>
-        <input id={`${formId}-name`} ref={nameRef} value={name} onChange={(event) => setName(event.target.value)} maxLength={MAX_SECTION_NAME}
-          aria-invalid={error ? true : undefined} aria-describedby={error ? `${formId}-error` : undefined} className="deft-input" />
-        {error && <p id={`${formId}-error`} role="alert" className="mt-2 text-[13px]" style={{ color: 'var(--danger)' }}>{error}</p>}
+        <input id={`${formId}-name`} ref={nameRef} value={name} onChange={(event) => setName(event.target.value)}
+          aria-invalid={problem ? true : undefined} aria-describedby={problem ? `${formId}-error` : undefined} className="deft-input" />
+        {problem && <p id={`${formId}-error`} role="alert" className="mt-2 text-[13px]" style={{ color: 'var(--danger)' }}>{problem}</p>}
       </form>
     </AppDialog>
   );
@@ -120,6 +121,13 @@ export function SpaceSections<T extends Channel>({ spaces, news, header, renderS
       const buttons = [...(rootRef.current?.querySelectorAll<HTMLElement>('[data-options-for]') ?? [])];
       wanted.map((one) => buttons.find((button) => button.dataset.optionsFor === one)).find(Boolean)?.focus();
     }));
+  });
+
+  // The row of an open menu is gone: its channel or section went, or it is in another list now. Its menu goes too.
+  useLayoutEffect(() => {
+    if (!menu || anchorRef.current?.isConnected) return;
+    focusNext.current ??= [menu.id, 'new'];
+    setMenu(null);
   });
 
   const parted = partSpaces(spaces, sections ?? []);
@@ -242,8 +250,8 @@ export function SpaceSections<T extends Channel>({ spaces, news, header, renderS
                 <ChevronRight size={12} strokeWidth={1.5} aria-hidden="true" className="flex-shrink-0" style={{ color: 'var(--outline)', transform: section.is_open ? 'rotate(90deg)' : undefined }} />
                 {!section.is_open && unread > 0 && (
                   <span className="ms-auto flex flex-shrink-0">
-                    <span className="deft-count">{unread > 99 ? '99+' : unread}</span>
-                    <span className="sr-only">{unread === 1 ? 'unread message' : 'unread messages'}</span>
+                    <span aria-hidden="true" className="deft-count">{unread > 99 ? '99+' : unread}</span>
+                    <span className="sr-only">{` ${unread > 99 ? '99+' : unread} unread ${unread === 1 ? 'message' : 'messages'}`}</span>
                   </span>
                 )}
               </button>
