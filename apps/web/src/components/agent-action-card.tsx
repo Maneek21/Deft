@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { ReceiptViewer } from './receipt-viewer';
 import { ExternalDecisionCard } from './external-decision-card';
-import { AppRunInspector } from './apps/app-run-inspector';
+import { partOnDemand } from '@/lib/load-part';
 import { RuntimeAppInputReview, type RuntimeReviewIdentity } from './runtime-app-input-review';
 import { NativeAppInputReview, type NativeReviewIdentity } from './native-app-input-review';
 import { neutralDocumentEditParams } from './documents/document-edit-preview';
@@ -58,6 +58,9 @@ import {
   retriesImport,
   stricterLevel,
 } from '@/lib/agent-action-presentation';
+
+/** The receipts of an app's run, with the code that checks them: fetched when they are opened. */
+const AppRunInspector = partOnDemand(() => import('./apps/app-run-inspector').then((part) => part.AppRunInspector));
 
 const NO_PLACE = 'Deft cannot tell where this will go.';
 const NO_THREAD = 'Deft cannot tell which thread this answers.';
@@ -656,9 +659,9 @@ export function AgentActionCard({
       {getAppRunInspectorLabel(resolvedStatus, appRunReference.runState)}
     </button>
   ) : null;
-  const appRunInspector = isAppRunAction ? (
+  const appRunInspector = isAppRunAction && showAppRunInspector && appRunReference?.runId ? (
     <AppRunInspector
-      runId={showAppRunInspector ? appRunReference?.runId ?? null : null}
+      runId={appRunReference.runId}
       onClose={() => setShowAppRunInspector(false)}
     />
   ) : null;

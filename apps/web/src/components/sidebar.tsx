@@ -16,7 +16,7 @@ import {
   type ModuleNavigationItem,
 } from '@/lib/module-navigation';
 import { useInstalledModules, useModuleRealtime } from '@/hooks/use-modules';
-import { useAppNavigation, useAppRealtime } from '@/hooks/use-apps';
+import { useAppNavigation, useAppRealtime } from '@/hooks/use-app-navigation';
 import { appNavigationLinkKey, appNavigationModuleSlug, getAppNavigationItems, getAppNavigationModuleOwner, getVisibleModuleNavigationItems, isAppNavigationGroupActive, isAppNavigationLinkActive, type AppNavigationItem } from '@/lib/app-navigation';
 import { useTheme } from './theme-provider';
 import { Logo } from './brand/logo';

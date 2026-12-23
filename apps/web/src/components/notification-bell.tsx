@@ -2,8 +2,11 @@
 
 import { useCallback, useRef, useState } from 'react';
 import { Bell } from 'lucide-react';
-import { NotificationPanel } from './notification-panel';
+import { partOnDemand } from '@/lib/load-part';
 import { useInboxCount } from '@/hooks/use-inbox-count';
+
+/** The panel brings the approval cards with it: fetched when it is first opened, or when the bell is about to be pressed. */
+const NotificationPanel = partOnDemand(() => import('./notification-panel').then((part) => part.NotificationPanel));
 
 /**
  * The bell, its count and its quick panel: in the side menu from 768 px, in the bar on a phone. The count stands beside
@@ -20,6 +23,8 @@ export function NotificationBell({ stacked = false, className = '' }: { stacked?
       <button
         ref={bellRef}
         type="button"
+        onPointerEnter={NotificationPanel.preload}
+        onFocus={NotificationPanel.preload}
         onClick={() => setOpen((current) => !current)}
         aria-label={count > 0 ? `Notifications, ${count} unread` : 'Notifications'}
         aria-expanded={open}

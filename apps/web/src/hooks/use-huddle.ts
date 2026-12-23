@@ -31,7 +31,9 @@ import {
   type PeerLinkStatus,
 } from '@/lib/huddle-call';
 import { api } from '@/lib/api';
-import SimplePeer from 'simple-peer';
+import type SimplePeer from 'simple-peer';
+import { callParts, loadCallParts } from '@/lib/call-parts';
+import { PART_MISSING } from '@/lib/load-part';
 
 type HuddleState = {
   active: boolean;
@@ -175,7 +177,9 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
   // ═══ Create peer — uses refs to avoid stale closures ═══
   const createPeer = useCallback((targetUserId: string, initiator: boolean): SimplePeer.Instance => {
     setLink(targetUserId, 'connecting');
-    const peer = new SimplePeer({
+    // Fetched before the call was joined (startHuddle, joinHuddle).
+    const { Peer } = callParts()!;
+    const peer = new Peer({
       initiator,
       trickle: true,
       stream: streamRef.current || undefined,
@@ -535,6 +539,12 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
     };
   }, [armResponseWatchdog, clearResponseWatchdog, createPeer, cleanup, enabled, forgetRemote, reportError, resetLocalSession, turnCameraOff]);
 
+  // A ringing call shows at once; what joining it needs is fetched while it rings.
+  const ringing = pendingRings.length > 0;
+  useEffect(() => {
+    if (ringing) void loadCallParts().catch(() => {});
+  }, [ringing]);
+
   // ═══ Actions ═══
 
   const startHuddle = useCallback(async (spaceId: string) => {
@@ -562,8 +572,12 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
     pendingRef.current = pending;
     setBusy(true);
     setError(null);
-    const [stream, iceServers] = await Promise.all([acquireMicrophone(), fetchHuddleIceServers((path) => api.get(path))]);
-    if (!stream) {
+    const [stream, iceServers, parts] = await Promise.all([
+      acquireMicrophone(), fetchHuddleIceServers((path) => api.get(path)), loadCallParts().catch(() => null),
+    ]);
+    if (!stream || !parts) {
+      stream?.getTracks().forEach(track => track.stop());
+      if (stream) reportError('connection', PART_MISSING);
       if (pendingRef.current === pending) pendingRef.current = null;
       setBusy(false);
       return;
@@ -608,8 +622,12 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
     pendingRef.current = pending;
     setBusy(true);
     setError(null);
-    const [stream, iceServers] = await Promise.all([acquireMicrophone(), fetchHuddleIceServers((path) => api.get(path))]);
-    if (!stream) {
+    const [stream, iceServers, parts] = await Promise.all([
+      acquireMicrophone(), fetchHuddleIceServers((path) => api.get(path)), loadCallParts().catch(() => null),
+    ]);
+    if (!stream || !parts) {
+      stream?.getTracks().forEach(track => track.stop());
+      if (stream) reportError('connection', PART_MISSING);
       if (pendingRef.current === pending) pendingRef.current = null;
       setBusy(false);
       return;

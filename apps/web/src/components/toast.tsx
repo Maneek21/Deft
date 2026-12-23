@@ -9,6 +9,8 @@ export type ToastInput = {
   tone?: 'info' | 'error';
   /** One thing to do about it. When it fails, the toast says so and stays, to try again. */
   action?: { label: string; run: () => Promise<void> };
+  /** Takes the place of a toast already on screen with the same name, so that pressing a button again does not stack them. */
+  once?: string;
 };
 type Toast = ToastInput & { id: number; /** The keyboard is or was on it, or its action is running, or failed and can be tried again. */ kept?: boolean; /** The pointer is on it. */ pointed?: boolean };
 
@@ -35,7 +37,7 @@ function show(person: string | undefined, toast: ToastInput) {
   if (!person || person !== reader) return;
   // Over three, the oldest that only said something makes room. Errors and the like all stay: the column scrolls.
   const old = toasts.length < TOAST_MAX ? undefined : toasts.find((one) => one.tone !== 'error' && !one.kept && !one.pointed);
-  set([...toasts.filter((one) => one !== old), { ...toast, id: nextId++ }]);
+  set([...toasts.filter((one) => one !== old && !(toast.once && one.once === toast.once)), { ...toast, id: nextId++ }]);
 }
 
 /** Says something in passing to the person signed in, in the shell's bottom notice column: "Post undone", or an error with "Try again". */
