@@ -122,10 +122,15 @@ before(async () => {
       [randomUUID(), fx.orgId, fx.spaces.team, fx.people.member, `${randomUUID()}.webm`, size, deleted]);
   }
   await file(9_000_000, { orgId: fx.otherOrgId });
+  // Zips people made of their own data: the ones that are kept.
+  for (const [orgId, person, status, size] of [[fx.orgId, fx.people.member, 'ready', 5_000_000], [fx.orgId, fx.people.member, 'deleted', 700], [fx.otherOrgId, fx.people.outsider, 'ready', 90]] as const) {
+    await fx.client.query(`INSERT INTO member_exports (id, org_id, user_id, status, deleted_reason, size_bytes, ready_at, expires_at)
+      VALUES ($1, $2, $3, $4, CASE WHEN $4 = 'deleted' THEN 'person' END, $5, now(), now() + interval '1 day')`, [randomUUID(), orgId, person, status, size]);
+  }
 });
 
-const SUMS = { drive_files: 1000, older_versions: 300, trash: 35, attachments: 8_657_000, clips: 70_400_000, other: 30_000 };
-const TOTAL = 79_088_335;
+const SUMS = { drive_files: 1000, older_versions: 300, trash: 35, attachments: 8_657_000, clips: 70_400_000, downloads: 5_000_000, other: 30_000 };
+const TOTAL = 84_088_335;
 
 beforeEach(() => {
   _resetStorageSumsForTest();
@@ -144,7 +149,7 @@ after(async () => {
     await fx.client.query(`DELETE FROM attention_items WHERE source_id IN (SELECT id FROM notifications WHERE ${NOTICE})`);
     await fx.client.query(`DELETE FROM notifications WHERE ${NOTICE}`);
     await fx.client.query('DELETE FROM workspace_storage_warnings');
-    for (const table of ['clips', 'document_attachments', 'message_attachments', 'task_attachments', 'note_files', 'notes', 'drive_file_versions', 'drive_files', 'files', 'tasks', 'projects', 'messages', 'web_sessions']) {
+    for (const table of ['member_exports', 'clips', 'document_attachments', 'message_attachments', 'task_attachments', 'note_files', 'notes', 'drive_file_versions', 'drive_files', 'files', 'tasks', 'projects', 'messages', 'web_sessions']) {
       await fx.client.query(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [orgs]);
     }
     await fx.teardown();
@@ -178,8 +183,8 @@ test('each file counts once under one kind, and another workspace counts its own
   assert.equal(body.files_bytes, TOTAL);
   const outside = await get('outsider');
   assert.equal(outside.status, 200);
-  assert.equal(outside.body.files_bytes, 9_000_000);
-  assert.deepEqual(outside.body.kinds, { drive_files: 0, older_versions: 0, trash: 0, attachments: 0, clips: 0, other: 9_000_000 });
+  assert.equal(outside.body.files_bytes, 9_000_090);
+  assert.deepEqual(outside.body.kinds, { drive_files: 0, older_versions: 0, trash: 0, attachments: 0, clips: 0, downloads: 90, other: 9_000_000 });
 });
 
 test('the answer holds numbers only: no name of a file, drive or person', options, async () => {

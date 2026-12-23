@@ -1,6 +1,6 @@
 // What GET /api/storage answers (Settings → Storage), and how sizes are shown there.
 
-export type StorageKind = 'drive_files' | 'older_versions' | 'trash' | 'attachments' | 'clips' | 'other';
+export type StorageKind = 'drive_files' | 'older_versions' | 'trash' | 'attachments' | 'clips' | 'downloads' | 'other';
 
 type StorageBase = { files_bytes: number; kinds: Record<StorageKind, number> };
 export type HostedDisk = { used_bytes: number; limit_bytes: number; remaining_bytes: number; warning: 'near' | 'full' | null };
