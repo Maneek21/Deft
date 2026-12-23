@@ -15,7 +15,9 @@ import { after, before, test } from 'node:test';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import pg from 'pg';
 import { attentionItems, notifications } from '@deft/db/schema';
-import { attentionItemStillVisible, readAttentionWithSourceTypes, visibleAttentionCondition } from '../src/lib/attention.js';
+import {
+  attentionItemStillVisible, filterVisibleAttentionItemsForDelivery, readAttentionWithSourceTypes, transitionAttentionItem, visibleAttentionCondition,
+} from '../src/lib/attention.js';
 import { markChatMentionsSeen, markDeliveredMentionSeenIfRead } from '../src/lib/chat-mention-seen.js';
 import { closeDb, db } from '../src/lib/db.js';
 import { messageKnowledgeSources } from '../src/lib/message-knowledge-sources.js';
@@ -49,6 +51,7 @@ const chance = (share: number) => next() < share;
 const some = <T,>(list: readonly T[], share: number) => list.filter(() => chance(share));
 
 let fx: DrivesFixture;
+let employee = '';
 const removed = randomUUID();
 const archivedRoom = randomUUID(), quietRoom = randomUUID(), foreignRoom = randomUUID();
 let readers: Record<string, string> = {};
@@ -67,6 +70,7 @@ before(async () => {
     routes: [{ path: '/api/notifications', app: notificationRoutes }, { path: '/api/agent', app: agentRoutes }],
   });
   const { people, spaces, orgId, otherOrgId } = fx;
+  employee = (await q('SELECT id FROM agent_employees WHERE org_id=$1', [orgId])).rows[0].id as string;
   await q("INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$2,'Removed','human',false)", [removed, `${removed}@example.test`]);
   await q("INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'member',false)", [randomUUID(), orgId, removed]);
   readers = { owner: people.owner, admin: people.admin, member: people.member, member2: people.member2, guest: people.guest,
@@ -117,17 +121,30 @@ after(async () => {
   await closeDb();
 });
 
-/** What the API sends to the database while `run` runs. */
-async function statementsOf<T>(run: () => Promise<T>): Promise<{ answer: T; statements: string[] }> {
-  const statements: string[] = [];
+/** What the API sends to the database while `run` runs, and how many rows each statement gave. */
+async function statementsOf<T>(run: () => Promise<T>): Promise<{ answer: T; statements: string[]; rowCounts: number[] }> {
+  const statements: string[] = [], rowCounts: number[] = [];
   const original = pg.Client.prototype.query;
   (pg.Client.prototype as { query: unknown }).query = function record(this: pg.Client, ...parts: unknown[]) {
-    if (this !== fx.client) statements.push(typeof parts[0] === 'string' ? parts[0] : String((parts[0] as { text?: string }).text));
-    return (original as (...args: unknown[]) => unknown).apply(this, parts);
+    const result = (original as (...args: unknown[]) => unknown).apply(this, parts);
+    if (this !== fx.client) {
+      const at = statements.push(typeof parts[0] === 'string' ? parts[0] : String((parts[0] as { text?: string }).text)) - 1;
+      rowCounts[at] = 0;
+      if (result instanceof Promise) result.then((given: pg.QueryResult) => { rowCounts[at] = given?.rows?.length ?? 0; }, () => undefined);
+    }
+    return result;
   };
-  try { return { answer: await run(), statements }; } finally { (pg.Client.prototype as { query: unknown }).query = original; }
+  try { return { answer: await run(), statements, rowCounts }; } finally { (pg.Client.prototype as { query: unknown }).query = original; }
 }
 const longest = (statements: string[]) => Math.max(0, ...statements.map((text) => text.length));
+/** Without the transaction's own begin and commit. */
+const reads = (statements: string[]) => statements.filter((text) => /^\s*select/i.test(text));
+/** The tables only one check of the notice rule reads. */
+const CHECKS: Record<'wiki' | 'delivery' | 'message' | 'document' | 'drive' | 'work', RegExp> = {
+  wiki: /\bwiki_pages\b/, delivery: /\bnative_mention_deliveries\b/, message: /\bnlm\b/, document: /\bdocument_shares\b/,
+  drive: /\bdrive_id\b[^;]*\bdrive_members\b/, work: /jsonb_each_text/,
+};
+const checksIn = (statements: string[]) => (Object.keys(CHECKS) as Array<keyof typeof CHECKS>).filter((name) => statements.some((text) => CHECKS[name].test(text)));
 
 /** Notices naming anything a notice can name, alone and together, for every reader. */
 async function seedNotices(): Promise<void> {
@@ -259,6 +276,20 @@ test('the notice rule planned for what the notices name shows exactly what the w
     assert.deepEqual(sorted(await shownBy(nativeNotificationAccessSql(recipient, metadata, org, undefined, undefined, shape), ids)),
       sorted(ids.filter((id) => oldVisible.has(id))), JSON.stringify(shape));
   }
+  // What a notice names besides its mention delivery, or besides its document, is no part of its rule.
+  const raw = new Map((await db.select({ id: notifications.id, metadata: notifications.metadata }).from(notifications)
+    .where(inArray(notifications.id, noticeIds))).map((row) => [row.id, (row.metadata ?? {}) as Record<string, unknown>]));
+  const naming = (key: string, also: string[]) => rows.filter((row) => typeof raw.get(row.id)![key] === 'string' && also.some((name) => name in raw.get(row.id)!));
+  const delivered = naming('native_mention_delivery_id', ['space_id', 'message_id']), documented = naming('document_id', ['drive_id']);
+  assert.ok(delivered.length > 0 && documented.length > 0, `${delivered.length} with a delivery and a place, ${documented.length} with a document and a drive`);
+  for (const row of delivered) assert.deepEqual([row.delivery, row.space, row.message], [true, false, false]);
+  for (const row of documented) assert.deepEqual([row.document, row.drive], [true, false]);
+  // Each rule on every notice: those inside its shape are answered as before, every other is hidden.
+  for (const key of groups.keys()) {
+    const shape = JSON.parse(key) as NoticeShape;
+    assert.deepEqual(sorted(await shownBy(nativeNotificationAccessSql(recipient, metadata, org, undefined, undefined, shape), noticeIds)),
+      sorted([...oldVisible].filter((id) => parts.every((part) => shape[part] || !shapes.get(id)![part]))), `every notice under ${key}`);
+  }
   // Fail closed: a row naming something the rule was not planned for is hidden; every other row is answered as before.
   for (const part of parts) {
     const without = await shownBy(nativeNotificationAccessSql(recipient, metadata, org, undefined, undefined, { ...EVERY_NOTICE, [part]: false }), noticeIds);
@@ -277,6 +308,9 @@ test('live delivery of notices reaches the recipients it reached before', { skip
   const [target] = await db.select({ id: notifications.id, org_id: notifications.org_id, user_id: notifications.user_id }).from(notifications).where(eq(notifications.id, chat));
   const sent = await statementsOf(() => emitVisibleNotifications([target!]));
   assert.ok(longest(sent.statements) < whole / 4, `a chat notice: ${longest(sent.statements)} characters, the whole rule ${whole}`);
+  const gone = await statementsOf(() => emitVisibleNotifications([{ ...target!, id: randomUUID() }]));
+  assert.equal(gone.answer, 0);
+  assert.equal(reads(gone.statements).length, 1, 'no notice left: only the short statement');
 });
 
 test('marking a notice shown answers and writes as before, for its recipient and nobody else', { skip }, async () => {
@@ -301,6 +335,25 @@ test('marking a notice shown answers and writes as before, for its recipient and
   assert.ok(tally.shown > 10 && tally.hidden > 10, JSON.stringify(tally));
 });
 
+/** Waiting actions of every requester, some an agent's and some it was asked for in a room; the first is the member's own. */
+async function seedWaitingActions(): Promise<string[]> {
+  const { people, orgId } = fx;
+  const actions: string[] = [];
+  for (let at = 0; at < 24; at += 1) {
+    const id = randomUUID(), byAgent = at > 0 && chance(0.4), event = byAgent && chance(0.5) ? randomUUID() : null, asked = pick(roots.filter(({ room }) => room !== foreignRoom));
+    if (event) {
+      await q(`INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,source_kind,source_id,space_id,actor_user_id,idempotency_key) VALUES($1,$2,$3,'mention','message',$4,$5,$6,$1)`,
+        [event, orgId, employee, asked.id, asked.room, people.member2]);
+    }
+    await q(`INSERT INTO agent_actions(id,org_id,user_id,action,params,approval_tier,source,message_id,agent_employee_id,channel_event_id)
+      VALUES($1,$2,$3,$4,'{"title":"t"}'::jsonb,'quick',$5,$6,$7,$8)`,
+    [id, orgId, at === 0 ? people.member : pick([people.owner, people.member, people.member2, people.guest, removed]), pick(['create_task', 'post_message']),
+      at > 0 && !byAgent && chance(0.3) ? 'defty_capture' : 'mention', at > 0 && !event && chance(0.5) ? asked.id : null, byAgent ? employee : null, event]);
+    actions.push(id);
+  }
+  return actions;
+}
+
 test('Inbox items show exactly what the whole rule shows, read together and one by one', { skip }, async () => {
   // Each notice as the item it becomes, under several source types, and the same item without a notice.
   await q(`INSERT INTO attention_items(id,org_id,user_id,kind,lane,dedupe_key,source_type,source_id,title,link,metadata)
@@ -311,10 +364,25 @@ test('Inbox items show exactly what the whole rule shows, read together and one 
         || CASE WHEN right(n.id, 1) < '3' THEN '{}'::jsonb ELSE jsonb_build_object('legacy_notification_id', n.id) END
     FROM notifications n CROSS JOIN (VALUES ('notification'), ('message'), ('task'), ('native_mention'), ('document')) s(type)
     WHERE n.id = ANY($1::text[]) AND (s.type = 'notification' OR hashtext(n.id || s.type) % 3 = 0)`, [noticeIds]);
+  // Approvals and requests for access, in everyone's Inbox: on their own, and as the item of a notice.
+  const requests = (await q('SELECT id FROM document_access_requests WHERE org_id=$1', [fx.orgId])).rows.map((row) => row.id as string);
+  for (const [type, sources] of [['agent_action', await seedWaitingActions()], ['document_access_request', requests]] as const) {
+    await q(`INSERT INTO attention_items(id,org_id,user_id,kind,lane,dedupe_key,source_type,source_id,title,link,metadata)
+      SELECT gen_random_uuid()::text, $1, person, 'approval', 'needs_you', gen_random_uuid()::text, $2, source, 'item', n.link,
+        CASE WHEN n.id IS NULL THEN '{}'::jsonb ELSE n.metadata || jsonb_build_object('legacy_notification_id', n.id) END
+      FROM unnest($3::text[]) source CROSS JOIN unnest($4::text[]) person
+      CROSS JOIN LATERAL (SELECT NULL::text AS id, NULL::text AS link, NULL::jsonb AS metadata
+        UNION ALL (SELECT id, link, metadata FROM notifications WHERE user_id = person AND id = ANY($5::text[]) AND jsonb_typeof(metadata) = 'object'
+          ORDER BY hashtext(id || source) LIMIT 1)) n`,
+    [fx.orgId, type, sources, Object.values(readers).filter((person) => person !== fx.people.outsider), noticeIds]);
+  }
+  const everyone: Array<typeof attentionItems.$inferSelect> = [], shown = new Set<string>();
   for (const [name, person] of Object.entries(readers)) {
     const mine = eq(attentionItems.user_id, person);
     const items = await db.select().from(attentionItems).where(mine);
     const expected = new Set((await db.select({ id: attentionItems.id }).from(attentionItems).where(and(mine, wholeAttentionRule(person, 'all')))).map((row) => row.id));
+    everyone.push(...items);
+    for (const id of expected) shown.add(id);
     for (const share of [1, 0.3, 0.1, 0.05, 0.02]) {
       const ids = some(items, share).map((item) => item.id);
       if (ids.length === 0) continue;
@@ -326,6 +394,71 @@ test('Inbox items show exactly what the whole rule shows, read together and one 
     for (const item of some(items, 0.3)) assert.equal(await attentionItemStillVisible(item), expected.has(item.id), `${name}, ${item.source_type} ${item.id}`);
     assert.equal(await attentionItemStillVisible({ ...items[0]!, version: items[0]!.version + 1 }), false, 'a changed item');
   }
+  for (const type of ['agent_action', 'document_access_request']) {
+    const ofType = everyone.filter((item) => item.source_type === type);
+    assert.ok(ofType.some((item) => shown.has(item.id)) && ofType.some((item) => !shown.has(item.id)), `${type}: some shown, some hidden`);
+    assert.deepEqual(sorted((await filterVisibleAttentionItemsForDelivery(ofType)).map((item) => item.id)), sorted(ofType.map((item) => item.id).filter((id) => shown.has(id))), type);
+  }
+  // A fan-out: each item under its own owner.
+  for (const share of [1, 0.2, 0.05, 0.01, 0.01, 0.005, 0.005]) {
+    const items = some(everyone, share);
+    assert.deepEqual(sorted((await filterVisibleAttentionItemsForDelivery(items)).map((item) => item.id)),
+      sorted(items.map((item) => item.id).filter((id) => shown.has(id))), `${items.length} items of everyone`);
+  }
+});
+
+test('an Inbox read, a check before delivery and a fan-out hold only the checks their items need', { skip }, async () => {
+  const { people, spaces, orgId } = fx;
+  const message = randomUUID();
+  await q("INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,'hello')", [message, orgId, spaces.team, people.member2]);
+  const add = async (person: string, type: string, source: string, named: Record<string, unknown>) => {
+    const id = randomUUID();
+    await q(`INSERT INTO attention_items(id,org_id,user_id,kind,lane,dedupe_key,source_type,source_id,title,metadata) VALUES($1,$2,$3,'mention','needs_you',$1,$4,$5,'item',$6::jsonb)`,
+      [id, orgId, person, type, source, JSON.stringify(named)]);
+    return (await db.select().from(attentionItems).where(eq(attentionItems.id, id)))[0]!;
+  };
+  const place = { space_id: spaces.team, message_id: message };
+  const chat: Array<typeof attentionItems.$inferSelect> = [];
+  for (const person of [people.member, people.member2, people.guest]) chat.push(await add(person, 'message', message, { ...place, legacy_notification_id: randomUUID() }));
+  const listOf = (items: Array<{ id: string }>) => {
+    const these = inArray(attentionItems.id, items.map((item) => item.id));
+    return readAttentionWithSourceTypes(these, (tx, scope) => tx.select({ id: attentionItems.id }).from(attentionItems).where(and(these, visibleAttentionCondition(people.member, scope))));
+  };
+  // The rule of a message item with every check for its notice: what each of these sent before.
+  const whole = db.select().from(attentionItems).where(visibleAttentionCondition(people.member, ['message'])).toSQL().sql;
+  assert.deepEqual(checksIn([whole]), Object.keys(CHECKS), 'the whole rule holds every check');
+  const one = chat[0]!;
+  const asked: Array<[string, () => Promise<unknown>]> = [
+    ['a read', () => listOf([one])],
+    ['a check before a push', async () => assert.equal(await attentionItemStillVisible(one), true)],
+    ['a fan-out', async () => assert.equal((await filterVisibleAttentionItemsForDelivery(chat)).length, chat.length)],
+  ];
+  for (const [name, run] of asked) {
+    const { statements } = await statementsOf(run);
+    assert.equal(reads(statements).length, 2, name);
+    assert.deepEqual(checksIn(statements), ['message'], name);
+    assert.ok(longest(statements) < whole.length / 2, `${name}: ${longest(statements)} characters, with every check ${whole.length}`);
+  }
+  // The item sent back after a change of its owner's, and the live event of that change (the change itself takes a lock and holds the whole rule).
+  const changed = await statementsOf(() => transitionAttentionItem({ orgId, userId: people.member, itemId: one.id, state: 'open_seen', viewerId: people.member }));
+  assert.equal(changed.answer?.state, 'open_seen');
+  assert.deepEqual(checksIn(reads(changed.statements)), ['message'], 'the item after a change');
+
+  // An item that no notice made: nothing of a notice's rule, and what it names is not worked out.
+  const plain = [];
+  for (const named of [{}, place, { task_id: randomUUID() }, { drive_id: randomUUID() }]) plain.push(await add(people.member, 'message', message, named));
+  const without = await statementsOf(() => filterVisibleAttentionItemsForDelivery(plain));
+  assert.equal(without.answer.length, plain.length);
+  assert.deepEqual(checksIn(without.statements), []);
+  assert.equal(without.rowCounts[without.statements.findIndex((text) => /^\s*select distinct/i.test(text))], 1, 'the same row for each');
+
+  // Nothing left to check: only the short statement.
+  for (const [name, run] of [
+    ['a changed item', async () => assert.equal(await attentionItemStillVisible({ ...one, version: one.version + 100 }), false)],
+    ['removed items', async () => assert.deepEqual(await filterVisibleAttentionItemsForDelivery([{ ...one, id: randomUUID() }]), [])],
+  ] as Array<[string, () => Promise<unknown>]>) {
+    assert.equal(reads((await statementsOf(run)).statements).length, 1, name);
+  }
 });
 
 test('the Knowledge marks of a chat are the ones all its statements gave', { skip }, async () => {
@@ -335,6 +468,12 @@ test('the Knowledge marks of a chat are the ones all its statements gave', { ski
   const quiet = await statementsOf(() => messageKnowledgeSources(orgId, people.member, spaces.team, team));
   assert.deepEqual(quiet.answer, []);
   assert.equal(quiet.statements.length, 1, 'no message is a source of a page: one short statement');
+  const elsewhere = randomUUID();
+  await q("INSERT INTO wiki_pages(id,org_id,scope,user_id,type,title,slug,content) VALUES($1,$2,'org',$3,'fact','page',$1,'Body')", [elsewhere, otherOrgId, people.outsider]);
+  await q("INSERT INTO wiki_citations(id,org_id,page_id,source_type,source_id) VALUES($1,$2,$3,'message',$4)", [randomUUID(), otherOrgId, elsewhere, team[0]]);
+  const foreign = await statementsOf(() => messageKnowledgeSources(orgId, people.member, spaces.team, team));
+  assert.deepEqual(foreign.answer, []);
+  assert.equal(foreign.statements.length, 1, 'a page of another workspace is no source here');
   for (let at = 0; at < 120; at += 1) {
     const home = chance(0.85), id = randomUUID(), slug = `mark-${id}`;
     const scope = home ? pick(['org', 'org', 'org', 'user', 'space'] as const) : 'org';
@@ -434,8 +573,40 @@ test('the finished actions of a room are the ones listed before', { skip }, asyn
         [randomUUID(), room === foreignRoom ? otherOrgId : orgId, id, people.owner, settledAt]);
     }
   }
+  // Placed only by the message the agent was answering, and dismissed only by a signed receipt.
+  const placedByEvent = new Set<string>(), dismissedByReceipt = new Set<string>();
+  const settle = async (at: { message: string; room: string; byEvent: boolean; rejected: boolean; signedBy: string | null; settledAt: Date; kind?: string; toldRoom?: string | null }) => {
+    const id = randomUUID(), event = at.byEvent ? randomUUID() : null;
+    if (event) {
+      await q(`INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,source_kind,source_id,space_id,actor_user_id,idempotency_key) VALUES($1,$2,$3,'mention',$4,$5,$6,$7,$1)`,
+        [event, orgId, employee, at.kind ?? 'message', at.message, at.toldRoom === undefined ? at.room : at.toldRoom, people.member2]);
+      placedByEvent.add(id);
+    }
+    await q(`INSERT INTO agent_actions(id,org_id,user_id,action,params,approval_tier,approval_status,source,message_id,agent_employee_id,channel_event_id,approved_by_user_id,executed_at)
+      VALUES($1,$2,$3,'create_task','{"title":"t"}'::jsonb,'quick',$4,'mention',$5,$6,$7,$8,$9)`,
+    [id, orgId, people.member, at.rejected ? 'rejected' : 'approved', event ? null : at.message, employee, event, at.rejected ? null : people.owner, at.rejected ? null : at.settledAt]);
+    if (at.rejected) {
+      await q(`INSERT INTO action_receipts(id,org_id,action_id,employee_id,proposer,approver_id,decision,action_name,action_params_json,signature_hmac,signed_at)
+        VALUES($1,$2,$3,$4,'agent',$5,'rejected','create_task','{}'::jsonb,'signature',$6)`, [randomUUID(), orgId, id, employee, at.signedBy, at.settledAt]);
+      dismissedByReceipt.add(id);
+    }
+    return id;
+  };
+  // Each alone in a quiet room first: the short read in front must find it.
+  const lonely = { message: randomUUID(), room: quietRoom, signedBy: people.owner };
+  await q("INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,'hello')", [lonely.message, orgId, quietRoom, people.member2]);
+  const receiptOnly = await settle({ ...lonely, byEvent: false, rejected: true, settledAt: new Date(Date.now() - 7_200_000) });
+  assert.deepEqual(await listed(people.member, quietRoom), [receiptOnly]);
+  const eventOnly = await settle({ ...lonely, byEvent: true, rejected: false, settledAt: new Date() });
+  assert.deepEqual(await listed(people.member, quietRoom, new Date(Date.now() - 600_000).toISOString()), [eventOnly]);
+  for (let at = 0; at < 60; at += 1) {
+    const { id: message, room } = pick(roots.filter(({ room: home }) => home !== foreignRoom));
+    await settle({ message, room, byEvent: chance(0.6), rejected: chance(0.5), signedBy: chance(0.8) ? people.owner : null,
+      settledAt: new Date(Date.now() - Math.floor(next() * 7_200_000)), kind: chance(0.1) ? 'task' : 'message', toldRoom: pick([room, room, null, fx.spaces.other]) });
+  }
   const roles = new Map((await q('SELECT user_id, role FROM org_members WHERE user_id = ANY($1::text[])', [Object.values(readers)])).rows.map((row) => [row.user_id as string, row.role as string]));
   let found = 0;
+  const special = { event: 0, receipt: 0 };
   for (const [name, person] of Object.entries(readers)) {
     for (const room of [...rooms, quietRoom]) {
       for (const since of [undefined, new Date(Date.now() - 3_600_000).toISOString(), new Date(Date.now() + 60_000).toISOString()]) {
@@ -444,8 +615,10 @@ test('the finished actions of a room are the ones listed before', { skip }, asyn
         const answer = await listed(person, room, since);
         assert.deepEqual(answer, expected, `${name}, room ${rooms.indexOf(room)}, since ${since}`);
         found += answer.length;
+        for (const id of answer) for (const [kind, of] of [['event', placedByEvent], ['receipt', dismissedByReceipt]] as const) if (of.has(id)) special[kind] += 1;
       }
     }
   }
   assert.ok(found > 15, `${found} listed`);
+  assert.ok(special.event > 0 && special.receipt > 0, JSON.stringify(special));
 });

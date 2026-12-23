@@ -16,9 +16,10 @@ export async function emitVisibleNotifications(targets: NotificationTarget[]): P
   const theseRows = inArray(notifications.id, [...expected.keys()]);
   // What the notifications name is read on the same snapshot, so the access rule is planned for that alone.
   const visible = await db.transaction(async (tx) => {
-    const shape = noticeShapeOf(await tx.selectDistinct(notificationShapeColumns).from(notifications).where(theseRows));
+    const named = await tx.selectDistinct(notificationShapeColumns).from(notifications).where(theseRows);
+    if (named.length === 0) return [];
     return tx.select().from(notifications).where(and(theseRows, nativeNotificationAccessSql(
-      sql`${notifications.user_id}`, sql`${notifications.metadata}`, sql`${notifications.org_id}`, undefined, undefined, shape)));
+      sql`${notifications.user_id}`, sql`${notifications.metadata}`, sql`${notifications.org_id}`, undefined, undefined, noticeShapeOf(named))));
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
   let sent = 0;
   // Owner review (c): a request's requester only for a recipient who can see them.

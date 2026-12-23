@@ -43,7 +43,8 @@ export async function messageKnowledgeSources(
   // Few messages are a source of any page: the statements below, which carry the access rules and take long to plan,
   // are sent only for the messages, and the kinds of link, that this finds.
   const linked = await db.execute<{ via: 'citation' | 'origin' | 'receipt'; message_id: string }>(sql`
-    SELECT 'citation' AS via, source_id AS message_id FROM wiki_citations WHERE source_type = 'message' AND source_id = ANY(${sql.param(ids)}::text[])
+    SELECT 'citation' AS via, source_id AS message_id FROM wiki_citations
+      WHERE (org_id = ${orgId} OR org_id IS NULL) AND source_type = 'message' AND source_id = ANY(${sql.param(ids)}::text[])
     UNION SELECT 'origin', origin_message_id FROM wiki_pages
       WHERE org_id = ${orgId} AND is_deleted = false AND origin_message_id = ANY(${sql.param(ids)}::text[])
     UNION SELECT 'receipt', source_message_id FROM work_intents
