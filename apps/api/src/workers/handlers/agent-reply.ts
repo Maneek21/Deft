@@ -926,44 +926,57 @@ function hasNegatedStatusUpdateIntent(content: string): boolean {
   return /\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:mark|move|set|change|update|transition|close|reopen)\b/i.test(plain);
 }
 
+const SMALL_COUNT = String.raw`(one|two|three|four|five|\d+)`;
+
+/**
+ * The status asked for the tasks of an earlier answer, where `words` stand for them. They count only as what the verb acts
+ * on, with the status in the same clause: "close both", "set the status of those tasks to done". Elsewhere they speak of
+ * something else, as in "a plan with these steps: ... move Test C to to do".
+ */
+function statusAskedOf(words: string, plain: string): { new_status: string; match: RegExpMatchArray } | null {
+  const asked = new RegExp(
+    String.raw`\b(mark|move|set|change|update|transition|close|reopen)\s+(?:(?:only|just|up)\s+)*(?:(?:the\s+)?status\s+(?:of|for)\s+)?(?:${words})\b`
+    + String.raw`(?:\s+of\s+(?:these|those|them)\b)?(?:\s+(?:all|both|two|three|four|five|\d+|open|tasks?|items?|ones|cards?|tickets?|issues?)\b)*`
+    + String.raw`((?:\s+(?:now|please|back|over|again|too)\b)*(?:\s+(?:as|to|into|status|done|completed?|closed|finished|in\s+(?:progress|review)|todo|backlog|cancell?ed)\b[^,.;:!?\n]*)?)\s*(?=$|[,.;:!?)\n]|(?:and|then|for\s+me)\b)`,
+    'gi',
+  );
+  for (const match of plain.matchAll(asked)) {
+    const clause = match.at(-1)!.split(/\s(?:and|then)\s/i)[0]!;
+    const newStatus = inferStatusUpdateTargetStatus(`${match[1]}${clause}`);
+    if (newStatus) return { new_status: newStatus, match };
+  }
+  return null;
+}
+
 export function extractReferentialStatusUpdateRequest(content: string): {
   new_status: string;
   selector: ReferentialStatusSelector;
 } | null {
   if (hasNegatedStatusUpdateIntent(content)) return null;
   const plain = stripMentionSyntax(content);
-  if (!/\b(?:mark|move|set|change|update|transition|close|reopen)\b/i.test(plain)) return null;
 
-  const newStatus = inferStatusUpdateTargetStatus(plain);
-  if (!newStatus) return null;
-
-  const firstLastMatch = plain.match(/\b(?:the\s+)?(first|last)\s+(one|two|three|four|five|\d+)\b/i);
-  if (firstLastMatch) {
-    const count = parseSmallCount(firstLastMatch[2]);
+  const firstLast = statusAskedOf(String.raw`(?:the\s+)?(first|last)\s+${SMALL_COUNT}`, plain);
+  if (firstLast) {
+    const count = parseSmallCount(firstLast.match[3]);
     if (!count) return null;
     return {
-      new_status: newStatus,
-      selector: {
-        mode: firstLastMatch[1]!.toLowerCase() === 'last' ? 'last' : 'first',
-        count,
-      },
+      new_status: firstLast.new_status,
+      selector: { mode: firstLast.match[2]!.toLowerCase() === 'last' ? 'last' : 'first', count },
     };
   }
 
-  const allCountMatch = plain.match(/\ball\s+(one|two|three|four|five|\d+)\b/i);
-  if (allCountMatch) {
-    const count = parseSmallCount(allCountMatch[1]);
+  const allCount = statusAskedOf(String.raw`all\s+${SMALL_COUNT}`, plain);
+  if (allCount) {
+    const count = parseSmallCount(allCount.match[2]);
     if (!count) return null;
-    return { new_status: newStatus, selector: { mode: 'all', count } };
+    return { new_status: allCount.new_status, selector: { mode: 'all', count } };
   }
 
-  if (/\bboth\b/i.test(plain)) {
-    return { new_status: newStatus, selector: { mode: 'all', count: 2 } };
-  }
+  const both = statusAskedOf('both', plain);
+  if (both) return { new_status: both.new_status, selector: { mode: 'all', count: 2 } };
 
-  if (/\b(?:all\s+of\s+)?(?:these|those|them|the above|the listed tasks|the tasks)\b/i.test(plain)) {
-    return { new_status: newStatus, selector: { mode: 'all' } };
-  }
+  const listed = statusAskedOf(String.raw`(?:all\s+(?:of\s+)?)?(?:these|those|them|the\s+above|the\s+listed\s+tasks|the\s+tasks)`, plain);
+  if (listed) return { new_status: listed.new_status, selector: { mode: 'all' } };
 
   return null;
 }

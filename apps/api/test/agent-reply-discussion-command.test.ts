@@ -357,6 +357,45 @@ test('referential status fallback supports first two and both without inventing 
   assert.equal(both[0].params.new_status, 'done');
 });
 
+test('referential status fallback follows the words people use for the tasks just listed', () => {
+  const asked: Array<[string, string, object]> = [
+    ['mark those as done', 'done', { mode: 'all' }],
+    ['Can you mark them all as done?', 'done', { mode: 'all' }],
+    ['please close all of those tasks', 'done', { mode: 'all' }],
+    ['mark all of the above complete, please', 'done', { mode: 'all' }],
+    ['set the status of those tasks to in progress', 'in_progress', { mode: 'all' }],
+    ['move these back to to do', 'todo', { mode: 'all' }],
+    ['change the tasks to in review', 'in_review', { mode: 'all' }],
+    ['mark all three of them done', 'done', { mode: 'all', count: 3 }],
+    ['change the status for all 3 to backlog', 'backlog', { mode: 'all', count: 3 }],
+    ['reopen the last 2 please', 'todo', { mode: 'last', count: 2 }],
+    ['move only the first two tasks into in review', 'in_review', { mode: 'first', count: 2 }],
+    ['close both and post a summary in #random', 'done', { mode: 'all', count: 2 }],
+    ['mark them done, then move Test C to backlog', 'done', { mode: 'all' }],
+  ];
+  for (const [words, new_status, selector] of asked) {
+    assert.deepEqual(extractReferentialStatusUpdateRequest(`@Defty ${words}`), { new_status, selector }, words);
+  }
+});
+
+test('referential status fallback leaves a request alone that names its own task', () => {
+  for (const words of [
+    'Make a plan with these steps: set the priority of Test C to p1, then move Test C to to do, then post a summary in #random.',
+    'move Test C to to do and add these labels to it',
+    'move Test C to done with both labels',
+    'update these labels and move Test C to done',
+    'set both to p1, then move Test C to done',
+    'set the priority of all three to p1 and close Test C',
+    'post the first two lines in #random and mark Test C as done',
+    'mark the tasks Test C and Test D as done',
+    'close the tasks for Kai in Beacon',
+    'tell them that I will move Test C to done',
+  ]) {
+    assert.equal(extractReferentialStatusUpdateRequest(`@Defty ${words}`), null, words);
+    assert.equal(buildReferentialStatusUpdateActions(`@Defty ${words}`, 'msg_own_task', ['BUY-1']), null, words);
+  }
+});
+
 test('referential status fallback rejects negation and overlarge ambiguous sets', () => {
   assert.equal(
     extractReferentialStatusUpdateRequest('@Defty do not mark all 3 complete.'),
