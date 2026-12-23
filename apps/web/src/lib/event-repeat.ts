@@ -25,9 +25,10 @@ export function repeatSummary(repeat: EventRepeat): string {
   return label;
 }
 
-/** An accepted invitation keeps the rhythm its sender gave it; any other event of Deft can repeat. */
+const DEFT_FIELDS = ['start', 'end', 'location', 'attendees', 'hangoutLink', 'status', 'allDay', 'repeat'];
+/** An accepted invitation keeps the rhythm its sender gave it. Only an event made in Deft can repeat: it has no other fields. */
 export const canRepeat = (event: Pick<CalEvent, 'metadata'>): boolean =>
-  !Object.keys(event.metadata ?? {}).some((key) => /^(email_invitation|app_)/.test(key));
+  Object.keys(event.metadata ?? {}).every((key) => DEFT_FIELDS.includes(key));
 
 /** One entry of the calendar: an event, or one date of it. */
 export const eventKey = (event: Pick<CalEvent, 'id' | 'event_date'>): string => event.event_date ? `${event.id}#${event.event_date}` : event.id;

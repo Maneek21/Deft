@@ -2,6 +2,7 @@ import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { and, eq } from 'drizzle-orm';
 import { events } from '@deft/db/schema';
 import { db } from './db.js';
+import { removeEventReminders } from './event-reminders.js';
 import type { EventRepeat } from './event-repeat.js';
 
 type Transaction = CoreDatabaseTransaction;
@@ -46,5 +47,6 @@ export async function cancelNativeCalendarEventInTransaction(tx: Transaction, op
     ? event.metadata as Record<string, unknown> : {};
   const [updated] = await tx.update(events).set({ metadata: { ...metadata, status: 'canceled' } })
     .where(and(eq(events.id, event.id), eq(events.org_id, options.orgId), eq(events.user_id, options.userId))).returning();
+  await removeEventReminders({ orgId: options.orgId, eventId: event.id }, tx);
   return updated;
 }

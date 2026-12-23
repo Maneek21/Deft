@@ -8,6 +8,8 @@ import { validateCalendarEventRange } from '../lib/calendar-event-range.js';
 import { deleteOwnEventDate, deleteOwnNativeEvent } from '../lib/native-event-delete.js';
 import { changeOwnNativeEvent, newRepeat, repeatRefusal } from '../lib/native-event-update.js';
 import { repeatSchema } from '../lib/event-repeat.js';
+import { readEventReminder, REMINDER_MINUTES, setEventReminder } from '../lib/event-reminders.js';
+import { limitResponse, WorkspaceLimitError } from '../lib/workspace-limits.js';
 import { jsonBody } from '../lib/request-body.js';
 
 export const eventRoutes = new Hono();
@@ -131,4 +133,28 @@ eventRoutes.delete('/:id', async (c) => {
   }
 
   return c.json({ deleted: true });
+});
+
+const reminderSchema = z.object({ minutes_before: z.literal(REMINDER_MINUTES).nullable() }).strict();
+
+// GET /:id/reminder — the caller's own reminder on an event they see.
+eventRoutes.get('/:id/reminder', async (c) => {
+  const user = c.get('user');
+  const reminder = await readEventReminder({ orgId: user.org_id, userId: user.id }, c.req.param('id'));
+  return reminder ? c.json(reminder) : c.json({ error: 'Event not found', code: 'NOT_FOUND' }, 404);
+});
+
+// PUT /:id/reminder { minutes_before } — sets it, before every date of the
+// event; null removes it.
+eventRoutes.put('/:id/reminder', async (c) => {
+  const user = c.get('user');
+  const parsed = reminderSchema.safeParse(await jsonBody(c));
+  if (!parsed.success) return c.json({ error: 'Invalid reminder', code: 'VALIDATION_ERROR' }, 400);
+  try {
+    const reminder = await setEventReminder({ orgId: user.org_id, userId: user.id }, c.req.param('id'), parsed.data.minutes_before);
+    return reminder ? c.json(reminder) : c.json({ error: 'Event not found', code: 'NOT_FOUND' }, 404);
+  } catch (error) {
+    if (error instanceof WorkspaceLimitError) return limitResponse(c, error);
+    throw error;
+  }
 });

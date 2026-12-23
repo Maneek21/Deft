@@ -30,6 +30,6 @@ test('an edit is of the whole series, each date has a key of its own, and an acc
     ['2026-03-02T09:00:00.000Z', '2026-03-02T09:00:00.000Z', '2026-03-02T10:00:00.000Z']);
   assert.deepEqual([eventKey(date), eventKey({ id: 'e' })], ['e#2026-03-16', 'e']);
   assert.ok(canRepeat(date));
-  assert.ok(!canRepeat({ metadata: { start: 'x', email_invitation_response: 'accepted' } }));
+  assert.ok(!canRepeat({ metadata: { start: 'x', source_ref: 'another-app' } }));
   assert.deepEqual(['2026-01-28', '2026-01-29'].map(isLateMonthDay), [false, true]);
 });

@@ -217,7 +217,7 @@ export function CreateEventModal({
                 <div className="min-w-0">
                   <span className={LABEL} aria-hidden="true">Ends</span>
                   <MenuSelect ariaLabel="Ends" fullWidth value={repeat.ends}
-                    options={[{ value: 'never', label: 'Never' }, { value: 'until', label: 'On a date' }, { value: 'count', label: 'After some times' }]}
+                    options={[{ value: 'never', label: 'Never' }, { value: 'until', label: 'On a date' }, { value: 'count', label: 'After X times' }]}
                     onChange={(ends) => setRepeat((current) => ({ ...current, ends }))} />
                 </div>
               )}

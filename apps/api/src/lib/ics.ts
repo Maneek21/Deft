@@ -189,9 +189,9 @@ export type OutboundEvent = {
 };
 
 /**
- * Generate an RFC 5545 VCALENDAR document. Emits UTC, which Apple, Google and
- * Outlook all accept; only an event that repeats has its time zone, so that its
- * clock time stays the same when clocks change. Unfolds long lines correctly so
+ * Generate an RFC 5545 VCALENDAR document. An event that repeats has its time
+ * zone, so that its clock time stays the same; anything else is in UTC
+ * — Apple/Google/Outlook all accept this. Unfolds long lines correctly so
  * subscribers don't reject the feed.
  */
 export function generateICS(events: OutboundEvent[], opts: { name: string; description?: string }): string {

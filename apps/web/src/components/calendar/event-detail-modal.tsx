@@ -31,6 +31,7 @@ import {
   Clock, Edit2, Repeat, Trash2,
 } from 'lucide-react';
 import { CreateEventModal } from './create-event-modal';
+import { EventReminder } from './event-reminder';
 
 type ResponseStatus = keyof typeof RESPONSE_LABEL;
 const responseOf = (status: unknown): ResponseStatus =>
@@ -241,6 +242,9 @@ export function EventDetailModal({
               <p className="min-w-0 text-[13px]" style={{ color: 'var(--on-surface)' }}>{repeatSummary(repeat)}</p>
             </div>
           )}
+
+          {/* The viewer's own reminder */}
+          {event.event_type === 'calendar_event' && <EventReminder event={event} scope={scope} />}
 
           {/* Location */}
           {meta.location && (

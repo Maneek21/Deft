@@ -21,7 +21,7 @@
  *   is skipped and a feed sync waits; owners and admins get one notice an hour.
  * - Scheduled items: at most DEFT_HOSTED_LIMIT_SCHEDULED_MESSAGES (500)
  *   scheduled messages and DEFT_HOSTED_LIMIT_REMINDERS (2,000) reminders
- *   waiting at once.
+ *   waiting at once, those on events included (one for each person and event).
  *
  * Each setting is hosted-only (hosted-settings.ts) and strict: anything but a
  * whole number in range stops startup (validateWorkspaceLimitEnvironment).
@@ -29,7 +29,8 @@
  */
 import { statfs } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, sql, type SQL } from 'drizzle-orm';
+import { eventReminders } from '@deft/db/event-reminders';
 import { reminders, scheduledMessages } from '@deft/db/schema';
 import { isHostedMode } from './hosted-mode.js';
 
@@ -411,7 +412,8 @@ export async function assertScheduleRoom(tx: LimitExecutor, orgId: string, kind:
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`deft:workspace-limit:${kind}:${orgId}`}, 0))`);
   const waiting = kind === 'scheduled_messages'
     ? sql`SELECT count(*)::int AS n FROM ${scheduledMessages} WHERE ${and(eq(scheduledMessages.org_id, orgId), inArray(scheduledMessages.status, ['pending', 'sending']))}`
-    : sql`SELECT count(*)::int AS n FROM ${reminders} WHERE ${and(eq(reminders.org_id, orgId), eq(reminders.is_sent, false))}`;
+    : sql`SELECT (SELECT count(*) FROM ${reminders} WHERE ${and(eq(reminders.org_id, orgId), eq(reminders.is_sent, false))})::int
+        + (SELECT count(*) FROM ${eventReminders} WHERE ${and(eq(eventReminders.org_id, orgId), isNotNull(eventReminders.remind_at))})::int AS n`;
   const count = Number(rowsOf(await tx.execute(waiting))[0]?.n ?? 0);
   const limit = kind === 'scheduled_messages' ? limits.scheduledMessages : limits.reminders;
   if (count < limit) return;

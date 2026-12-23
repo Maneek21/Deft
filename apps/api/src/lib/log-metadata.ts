@@ -21,7 +21,7 @@ const JOB_NAMES = new Set([
   'app-resource-sync-scan', 'app-automation-scan', 'app-automation-fire',
   'standup-generate', 'nudge-check', 'meeting-prep-check', 'people-graph',
   'manager-pulse', 'burnout-detect', 'weekly-digest', 'wiki-lint', 'agent-daily-reset',
-  'reminder-fire', 'scheduled-message-send', 'agent-schedule-scan', 'agent-schedule-run', 'agent-heartbeat', 'heartbeat-native',
+  'reminder-fire', 'event-reminder-fire', 'scheduled-message-send', 'agent-schedule-scan', 'agent-schedule-run', 'agent-heartbeat', 'heartbeat-native',
   'trigger-dispatch', 'ics-sync', 'github-sync-scan', 'github-sync-connection',
   'chat-observation-backfill', 'attention-maintenance', 'stopped-agent-work-sweep', 'document-suggestion-expiry', 'document-suggestion-expired-notice', 'document-notice', 'document-history-retention',
   'app-integration-notification',

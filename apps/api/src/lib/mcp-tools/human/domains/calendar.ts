@@ -95,17 +95,17 @@ export async function humanCalendarEventUpdate(args: Record<string, unknown>, ct
   return withIdempotency('calendar_event_update', args, ctx, async () => {
     const refuse = (error: string) => ({ status: 400 as const, code: 'INVALID', error });
     const result = await changeOwnNativeEvent({ orgId: ctx.org_id, userId: ctx.user_id }, args.event_id as string, (current) => {
-    const { repeat, ...metadata } = { ...(current.metadata as Record<string, unknown>) };
-    if (repeat && args.all_dates !== true) return refuse(`This event repeats, so a change applies to every date, and start and end are those of its first date (now ${String(metadata.start)}). Send all_dates: true to change every date. One date cannot be changed on its own.`);
-    const updates: { title?: string; body?: string | null; timestamp?: Date } = {};
-    if (typeof args.title === 'string' && args.title.trim()) updates.title = args.title.trim();
-    if (args.description !== undefined) updates.body = typeof args.description === 'string' ? args.description : null;
-    if (args.start !== undefined) { const start = parseRequiredDate(args.start, 'start'); if (!(start instanceof Date)) return refuse('start must be a valid ISO timestamp'); updates.timestamp = start; metadata.start = start.toISOString(); }
-    if (args.end !== undefined) { const end = parseRequiredDate(args.end, 'end'); if (!(end instanceof Date)) return refuse('end must be a valid ISO timestamp'); metadata.end = end.toISOString(); }
-    if (args.location !== undefined) metadata.location = typeof args.location === 'string' ? args.location : null;
-    const startValue = new Date(String(metadata.start ?? current.timestamp)); const endValue = new Date(String(metadata.end ?? current.timestamp));
-    if (!Number.isNaN(endValue.getTime()) && endValue <= startValue) return refuse('end must be after start');
-    return { set: updates, metadata };
+      const { repeat, ...metadata } = { ...(current.metadata as Record<string, unknown>) };
+      if (repeat && args.all_dates !== true) return refuse(`This event repeats, so a change applies to every date, and start and end are those of its first date (now ${String(metadata.start)}). Send all_dates: true to change every date. One date cannot be changed on its own.`);
+      const updates: { title?: string; body?: string | null; timestamp?: Date } = {};
+      if (typeof args.title === 'string' && args.title.trim()) updates.title = args.title.trim();
+      if (args.description !== undefined) updates.body = typeof args.description === 'string' ? args.description : null;
+      if (args.start !== undefined) { const start = parseRequiredDate(args.start, 'start'); if (!(start instanceof Date)) return refuse('start must be a valid ISO timestamp'); updates.timestamp = start; metadata.start = start.toISOString(); }
+      if (args.end !== undefined) { const end = parseRequiredDate(args.end, 'end'); if (!(end instanceof Date)) return refuse('end must be a valid ISO timestamp'); metadata.end = end.toISOString(); }
+      if (args.location !== undefined) metadata.location = typeof args.location === 'string' ? args.location : null;
+      const startValue = new Date(String(metadata.start ?? current.timestamp)); const endValue = new Date(String(metadata.end ?? current.timestamp));
+      if (!Number.isNaN(endValue.getTime()) && endValue <= startValue) return refuse('end must be after start');
+      return { set: updates, metadata };
     });
     if ('error' in result) return errorResult(result.status === 404 ? 'Native event not found or not editable' : result.error);
     return textResult({ updated: true, event: result.event, url: `/calendar?event=${result.event.id}` });

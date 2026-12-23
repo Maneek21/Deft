@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { events, meetingBriefs } from '@deft/db/schema';
 import { db } from './db.js';
+import { removeEventReminders, rescheduleEventReminders } from './event-reminders.js';
 import { eventRepeat, lastSeriesDate, MAX_SKIPPED_DATES, seriesDateOn } from './event-repeat.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -27,6 +28,7 @@ export async function deleteOwnNativeEvent(
 
 async function deleteInTx(tx: Tx, orgId: string, eventId: string): Promise<{ id: string; title: string | null } | null> {
   await tx.delete(meetingBriefs).where(and(eq(meetingBriefs.org_id, orgId), eq(meetingBriefs.event_id, eventId)));
+  await removeEventReminders({ orgId, eventId }, tx);
   const [deleted] = await tx.delete(events).where(and(eq(events.id, eventId), eq(events.org_id, orgId)))
     .returning({ id: events.id, title: events.title });
   return deleted ?? null;
@@ -49,6 +51,7 @@ export async function deleteOwnEventDate(
     const endless = repeat.until === null && repeat.count === null;
     if (!endless && !lastSeriesDate({ timestamp: existing.timestamp, metadata })) return deleteInTx(tx, orgId, existing.id);
     await tx.update(events).set({ metadata }).where(and(eq(events.id, existing.id), eq(events.org_id, orgId)));
+    await rescheduleEventReminders({ orgId, eventId: existing.id }, tx);
     return { id: existing.id, title: existing.title };
   });
 }

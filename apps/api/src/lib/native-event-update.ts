@@ -4,6 +4,7 @@ import { documentEventLinks } from '@deft/db/documents';
 import { db } from './db.js';
 import { isDeftMadeEvent } from './calendar-event-visibility.js';
 import { eventRepeat, lastSeriesDate, movedDate, seriesDates, type EventRepeat, type EventRow, type RepeatInput } from './event-repeat.js';
+import { rescheduleEventReminders } from './event-reminders.js';
 import { resolveViewerTimezone } from './task-dates.js';
 
 export type EventRefusal = { status: 400 | 404; code: string; error: string };
@@ -16,8 +17,8 @@ export type EventChange = {
 };
 
 /** What is stored for a new repeat rule: its times are of the zone they were chosen in, else the person's own. */
-export async function newRepeat(input: RepeatInput, person: { orgId: string; userId: string }): Promise<EventRepeat> {
-  const timezone = input.timezone ?? await resolveViewerTimezone(person);
+export async function newRepeat(input: RepeatInput, person: { orgId: string; userId: string }, reader?: Pick<typeof db, 'select'>): Promise<EventRepeat> {
+  const timezone = input.timezone ?? await resolveViewerTimezone({ ...person, reader });
   return { frequency: input.frequency, timezone, until: input.until ?? null, count: input.count ?? null, skipped: [] };
 }
 
@@ -52,7 +53,7 @@ export async function changeOwnNativeEvent(
     if (change.repeat) {
       if (!isDeftMadeEvent(existing)) return { status: 400, code: 'INVALID_REPEAT', error: 'An accepted invitation cannot be made to repeat' } as const;
       // The time zone and the dates left out stay with the event.
-      const stored = await newRepeat({ ...change.repeat, timezone: before?.timezone ?? change.repeat.timezone }, person);
+      const stored = await newRepeat({ ...change.repeat, timezone: before?.timezone ?? change.repeat.timezone }, person, tx);
       repeat = { ...stored, skipped: before?.skipped ?? [] };
     }
     const next = { timestamp: change.set.timestamp ?? existing.timestamp, metadata: repeat ? { ...change.metadata, repeat } : change.metadata };
@@ -72,6 +73,7 @@ export async function changeOwnNativeEvent(
       if (refusal) return refusal;
     }
     const [event] = await tx.update(events).set({ ...change.set, metadata: next.metadata }).where(own).returning();
+    await rescheduleEventReminders({ orgId: person.orgId, eventId: existing.id }, tx);
     return { event: event! };
   });
 }
