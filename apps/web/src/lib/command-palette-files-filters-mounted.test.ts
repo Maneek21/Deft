@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appStyles } from '../../test/mounted/app-styles';
 
-// The command palette's Files group. The real CommandPalette is mounted in
+// The command palette's Files group and its message filters. The real CommandPalette is mounted in
 // Chromium with the network, socket, auth and router boundaries replaced
 // (test/mounted), and answers from a fake server in the page.
 //
@@ -58,17 +58,47 @@ async function bundle(): Promise<{ js: string; css: string }> {
   return bundled;
 }
 
-/** The fake server, in the page: every search finds one decision and two files. */
+/**
+ * The fake server, in the page. A search with words finds one decision and two
+ * files, or with a filter only messages: fifteen, ten to a page. Two people are
+ * called Asha Rao, one Ben Ode, and there is one space, general. Every search
+ * address is kept in `__searches`.
+ */
 const SERVER = `(() => {
   const none = { spaces: [], tasks: [], people: [], messages: [], tags: [], modules: [], wiki: [], documents: [], decisions: [], files: [] };
+  const note = (n) => ({ id: 'm' + n, content: 'Note ' + n, space_id: 's1', space_name: 'general', user_name: 'Ben Ode' });
+  const notes = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => note(from + i));
+  const people = [['u-asha-1', 'Asha Rao', 'asha@one.test'], ['u-asha-2', 'Asha Rao', 'asha@two.test'], ['u-ben', 'Ben Ode', 'ben@one.test'], ['u-priya', 'Priya Shah', 'priya@deft.test']]
+    .map(([id, name, detail]) => ({ id, name, detail, kind: 'human' }));
+  const spaces = [{ id: 's1', name: 'general', detail: 'Public · 3 members', kind: 'public' }];
+  const matchOf = (name, q) => name.toLowerCase() === q ? 'exact' : name.toLowerCase().split(' ').includes(q) ? 'word' : 'part';
+  window.__searches = [];
   return (method, bare, full) => {
     if (method !== 'GET') return { body: {} };
-    if (bare === '/api/search') return { body: { ...none, messages_next_cursor: null,
-      decisions: [{ id: 'd1', title: 'Lease decision', summary: null, slug: 'lease', source_id: 'd1' }],
-      files: [
-        { id: 'f1', name: 'Lease.pdf', mime_type: 'application/pdf', url: '/f/f1', folder_name: 'Contracts', drive: { name: 'Workspace', kind: 'open', is_mine: false, owner_name: null } },
-        { id: 'f2', name: 'Old lease.png', mime_type: 'image/png', url: '/f/f2', folder_name: 'From the room', drive: null },
-      ] } };
+    const params = new URL(full, 'http://x').searchParams;
+    if (bare === '/api/search/suggestions') {
+      if (window.__failSuggestions) return { status: 500, body: { error: 'Suggestions failed', code: 'INTERNAL_ERROR' } };
+      const q = params.get('q').toLowerCase();
+      const items = (params.get('kind') === 'from' ? people : spaces).filter((one) => one.name.toLowerCase().includes(q)).map((one) => ({ ...one, match: matchOf(one.name, q) }));
+      return { body: { items } };
+    }
+    if (bare === '/api/search/messages') {
+      window.__searches.push(full);
+      return { body: { messages: notes(11, 15), next_cursor: null } };
+    }
+    if (bare === '/api/search') {
+      window.__searches.push(full);
+      if (['author_id', 'space_id', 'before', 'after'].some((key) => params.has(key))) {
+        const empty = params.get('author_id') === 'u-priya';
+        return { body: { ...none, messages: empty ? [] : notes(1, 10), messages_next_cursor: empty ? null : 'c10' } };
+      }
+      return { body: { ...none, messages_next_cursor: null,
+        decisions: [{ id: 'd1', title: 'Lease decision', summary: null, slug: 'lease', source_id: 'd1' }],
+        files: [
+          { id: 'f1', name: 'Lease.pdf', mime_type: 'application/pdf', url: '/f/f1', folder_name: 'Contracts', drive: { name: 'Workspace', kind: 'open', is_mine: false, owner_name: null } },
+          { id: 'f2', name: 'Old lease.png', mime_type: 'image/png', url: '/f/f2', folder_name: 'From the room', drive: null },
+        ] } };
+    }
     return bare.startsWith('/api/') ? { body: [] } : undefined;
   };
 })()`;
@@ -113,6 +143,144 @@ test('files are listed after the other groups, with where they are, and open the
     await input.press('ArrowDown');
     await input.press('Enter');
     await page.waitForFunction(() => window.location.pathname === '/f/f2');
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+const pill = (page: any, name: string) => page.getByRole('button', { name, exact: true });
+const lastSearch = (page: any): Promise<Record<string, string>> => page.evaluate(() =>
+  Object.fromEntries(new URL((window as any).__searches.at(-1), 'http://x').searchParams));
+const searches = (page: any): Promise<number> => page.evaluate(() => (window as any).__searches.length);
+
+test('typing from: suggests people; the arrows and Enter choose one, and only messages are searched', async () => {
+  const { page, errors, input } = await openPalette();
+  try {
+    await input.pressSequentially('launch from:asha');
+    const options = page.getByRole('option');
+    await options.nth(1).waitFor();
+    assert.deepEqual(await options.allTextContents(), ['Asha Raoasha@one.test', 'Asha Raoasha@two.test'], 'namesakes are told apart');
+    await page.getByText('Several people fit “asha”. Choose one.').waitFor();
+    await input.press('Enter');
+    assert.equal(await input.inputValue(), 'launch from:asha', 'Enter does not take the first of several');
+    await input.press('ArrowDown');
+    await input.press('ArrowDown');
+    assert.equal(await input.getAttribute('aria-activedescendant'), await options.nth(1).getAttribute('id'));
+    await input.press('Enter');
+    await pill(page, 'Remove filter From: Asha Rao').waitFor();
+    assert.equal(await input.inputValue(), 'launch ');
+    await page.getByText('Note 10', { exact: true }).waitFor();
+    assert.deepEqual(await lastSearch(page), { q: 'launch ', author_id: 'u-asha-2' });
+    assert.equal(await page.getByText('Lease.pdf').count(), 0);
+    // More results keep the filter.
+    await page.getByRole('button', { name: 'Show more messages' }).click();
+    await page.getByText('Note 15', { exact: true }).waitFor();
+    const more = await lastSearch(page);
+    assert.deepEqual([more.author_id, more.cursor, more.q], ['u-asha-2', 'c10', 'launch ']);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test('a name typed in full is taken when it fits one person, and asks when it fits several', async () => {
+  const { page, errors, input } = await openPalette();
+  try {
+    await input.fill('from:"Ben Ode" plan');
+    await pill(page, 'Remove filter From: Ben Ode').waitFor();
+    assert.equal(await input.inputValue(), 'plan');
+    await input.fill('from:asha plan');
+    await page.getByText('Several people fit “asha”. Choose one.').waitFor();
+    const before = await searches(page);
+    await input.press('Enter');
+    await page.waitForTimeout(300);
+    assert.equal(await searches(page), before, 'Enter does not guess');
+    assert.equal(await pill(page, 'Remove filter From: Ben Ode').count(), 1);
+    await input.press('ArrowDown');
+    await input.press('Enter');
+    await pill(page, 'Remove filter From: Asha Rao').waitFor();
+    assert.equal(await input.inputValue(), 'plan');
+    await input.fill('from:nobody plan');
+    await page.getByText('No one is called “nobody”.').waitFor();
+    await input.fill('in:secret plan');
+    await page.getByText('No space is called “secret”.').waitFor();
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test('from:me, a space and a day, without words; the answer says when nothing matches', async () => {
+  const { page, errors, input } = await openPalette();
+  try {
+    await input.fill('from:me in:general after:2026-01-31 ');
+    await pill(page, 'Remove filter After: 2026-01-31').waitFor();
+    await pill(page, 'Remove filter In: general').waitFor();
+    await pill(page, 'Remove filter From: Me').waitFor();
+    await page.getByText('No messages match.').waitFor();
+    assert.equal(await input.inputValue(), '');
+    const { tz, ...asked } = await lastSearch(page);
+    assert.deepEqual(asked, { q: '', author_id: 'u-priya', space_id: 's1', after: '2026-01-31' });
+    assert.ok(tz);
+    // The same filter twice is one filter.
+    await input.fill('from:me from:me after:2026-01-31 after:2026-01-31 in:general in:general plan');
+    await page.waitForFunction(() => (document.querySelector('input') as HTMLInputElement).value === 'plan');
+    await input.fill('before:2026-02-30 x');
+    await page.getByText('“2026-02-30” is not a date.').waitFor();
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test('a pill starts its filter; Backspace, Delete and Enter remove one and keep the keyboard in the field', async () => {
+  const { page, errors, input } = await openPalette();
+  const focused = () => input.evaluate((field: Element) => field === document.activeElement);
+  try {
+    await pill(page, 'Filter messages: In').click();
+    assert.equal(await input.inputValue(), 'in:');
+    assert.ok(await focused());
+    await page.getByRole('option', { name: /general/ }).click();
+    await pill(page, 'Remove filter In: general').waitFor();
+    await pill(page, 'Filter messages: Before').click();
+    await page.getByRole('option', { name: /Yesterday/ }).click();
+    await page.getByRole('button', { name: /^Remove filter Before/ }).waitFor();
+    assert.ok(await focused());
+    await input.press('Backspace');
+    await pill(page, 'Filter messages: Before').waitFor();
+    assert.equal(await pill(page, 'Remove filter In: general').count(), 1, 'one at a time, the last first');
+    await pill(page, 'Remove filter In: general').press('Delete');
+    await pill(page, 'Filter messages: In').waitFor();
+    assert.ok(await focused());
+    await page.getByText('Start typing to search...').waitFor();
+    await input.fill('from:ben ');
+    await pill(page, 'Remove filter From: Ben Ode').press('Enter');
+    await pill(page, 'Filter messages: From').waitFor();
+    // Closing forgets the filters.
+    await input.fill('from:ben ');
+    await pill(page, 'Remove filter From: Ben Ode').waitFor();
+    await input.press('Escape');
+    await page.evaluate(() => document.dispatchEvent(new Event('deft:open-command-palette')));
+    await pill(page, 'Filter messages: From').waitFor();
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test('ordinary colons search as before, and a failed suggestion says so', async () => {
+  const { page, errors, input } = await openPalette();
+  try {
+    for (const text of ['fix: login', '10:30', 'https://deft.test/from:x']) {
+      await input.fill(text);
+      await page.waitForFunction((q: string) => new URL((window as any).__searches.at(-1) ?? '/', 'http://x').searchParams.get('q') === q, text);
+      await page.getByText('Lease.pdf', { exact: true }).waitFor();
+      assert.deepEqual(await lastSearch(page), { q: text });
+    }
+    await page.evaluate(() => { (window as any).__failSuggestions = true; });
+    await input.fill('in:gen');
+    await page.getByText('Suggestions are unavailable. Please try again.').waitFor();
     assert.deepEqual(errors, []);
   } finally {
     await page.close();

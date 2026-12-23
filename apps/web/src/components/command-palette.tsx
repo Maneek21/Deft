@@ -28,6 +28,13 @@ import { paletteFiles, type PaletteFile } from '@/lib/palette-files';
 import { isQuickFindShortcut, SEARCH_OPENED_EVENT } from '@/lib/global-shortcuts';
 import { DO_NOT_DISTURB, NO_STATUS, useOwnStatus } from '@/hooks/use-own-status';
 import { printCurrentDocument } from '@/lib/document-export';
+import {
+  FILTER_LABEL, filterParams, nextSearchStep, removeToken, withFilter,
+  type FilterKey, type FilterSuggestion, type SearchFilter, type SearchStep,
+} from '@/lib/search-filters';
+import { getUserTimezone } from '@/lib/time';
+import { useFilterChoices } from '@/hooks/use-filter-choices';
+import { FILTER_CHOICES_ID, FilterBar, FilterChoiceList, filterChoiceId } from './search-filters';
 import { parseReminderTime } from './slash-command-autocomplete';
 import { DriveFileIcon } from './drive/drive-file-icon';
 
@@ -90,6 +97,8 @@ function isSafeInternalPath(value: unknown): value is string {
   return typeof value === 'string' && value.startsWith('/') && !value.startsWith('//');
 }
 
+const SEARCHING: SearchStep = { kind: 'search' };
+
 export function CommandPalette() {
   const router = useRouter();
   const pathname = usePathname();
@@ -101,6 +110,11 @@ export function CommandPalette() {
   const { toggleTheme } = useTheme();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  // Where the caret is in the field: the filter it stands in is the one being typed.
+  const [caret, setCaret] = useState(0);
+  const caretAfterRef = useRef<number | null>(null);
+  // Message filters (lib/search-filters.ts). With one set, only messages are searched.
+  const [filters, setFilters] = useState<SearchFilter[]>([]);
   const [searchNotice, setSearchNotice] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<SearchResults>(NO_RESULTS);
@@ -126,6 +140,7 @@ export function CommandPalette() {
     searchRequestRef.current += 1;
     setOpen(false);
     setQuery('');
+    setFilters([]);
     setResults(NO_RESULTS);
     setMessagesCursor(null);
     setLoadingMoreMessages(false);
@@ -138,6 +153,47 @@ export function CommandPalette() {
   }, []);
 
   const mode = activePrompt ? 'prompt' : query.startsWith('/') ? 'commands' : 'search';
+
+  const step = useMemo(() => (open && mode === 'search' ? nextSearchStep(query, caret) : SEARCHING), [open, mode, query, caret]);
+
+  /** Puts `text` in the field with the caret at `at`, and the keyboard back in it. */
+  const writeQuery = useCallback((text: string, at: number) => {
+    setQuery(text);
+    setCaret(at);
+    caretAfterRef.current = at;
+    inputRef.current?.focus();
+  }, []);
+  // The caret goes where writeQuery asked, once the field holds its text.
+  useLayoutEffect(() => {
+    const at = caretAfterRef.current;
+    caretAfterRef.current = null;
+    if (at !== null) inputRef.current?.setSelectionRange(at, at);
+  }, [query, caret]);
+
+  const setFilter = useCallback((filter: SearchFilter) => {
+    if (step.kind === 'search') return;
+    setFilters((current) => withFilter(current, filter));
+    const rest = removeToken(query, step.token);
+    writeQuery(rest.text, rest.caret);
+  }, [step, query, writeQuery]);
+  const chooseFilter = useCallback((item: FilterSuggestion) => {
+    if (step.kind === 'search') return;
+    setFilter({ key: step.token.key, value: item.id, label: item.kind === 'day' ? item.id : item.name });
+  }, [step, setFilter]);
+  const startFilter = useCallback((key: FilterKey) => {
+    const text = `${query.trim() ? `${query.trimEnd()} ` : ''}${key}:`;
+    writeQuery(text, text.length);
+  }, [query, writeQuery]);
+  const removeFilter = useCallback((key: FilterKey) => {
+    setFilters((current) => current.filter((filter) => filter.key !== key));
+    inputRef.current?.focus();
+  }, []);
+
+  const me = useMemo(() => (user ? { id: user.id, name: user.name } : null), [user?.id, user?.name]);
+  const choices = useFilterChoices(step, query, me, setFilter);
+  // What the search routes are asked: the words, then the filters. Null while a filter is being typed or chosen.
+  const searchParams = mode === 'search' && step.kind === 'search' && (query || filters.length > 0)
+    ? `q=${encodeURIComponent(query)}${filterParams(filters, getUserTimezone())}` : null;
 
   const COMMANDS: Command[] = useMemo(() => [
     {
@@ -275,7 +331,7 @@ export function CommandPalette() {
     setLoadingMoreMessages(false);
     setMoreMessagesError(null);
     selectAfterLoadRef.current = null;
-    if (!query || query.startsWith('/') || activePrompt) {
+    if (searchParams === null) {
       setSearching(false);
       setResults(NO_RESULTS);
       return;
@@ -284,7 +340,7 @@ export function CommandPalette() {
     setResults(NO_RESULTS);
     const timer = setTimeout(async () => {
       try {
-        const res = await api.get(`/api/search?q=${encodeURIComponent(query)}`);
+        const res = await api.get(`/api/search?${searchParams}`);
         if (!res.ok) throw new Error('Search unavailable');
         if (res.ok) {
           const data = await res.json();
@@ -311,16 +367,16 @@ export function CommandPalette() {
       }
     }, 200);
     return () => clearTimeout(timer);
-  }, [query, activePrompt]);
+  }, [searchParams]);
 
   // "Show more messages": the next page of the messages group, added under the ones listed.
   const loadMoreMessages = useCallback(async (selectIndex: number) => {
-    if (!messagesCursor || loadingMoreMessages) return;
+    if (!messagesCursor || loadingMoreMessages || searchParams === null) return;
     const requestId = searchRequestRef.current;
     setLoadingMoreMessages(true);
     setMoreMessagesError(null);
     try {
-      const res = await api.get(`/api/search/messages?q=${encodeURIComponent(query)}&cursor=${encodeURIComponent(messagesCursor)}&limit=20`);
+      const res = await api.get(`/api/search/messages?${searchParams}&cursor=${encodeURIComponent(messagesCursor)}&limit=20`);
       if (!res.ok) throw new Error('Search unavailable');
       const data = await res.json();
       if (requestId !== searchRequestRef.current) return;
@@ -336,7 +392,7 @@ export function CommandPalette() {
     } finally {
       if (requestId === searchRequestRef.current) setLoadingMoreMessages(false);
     }
-  }, [messagesCursor, loadingMoreMessages, query]);
+  }, [messagesCursor, loadingMoreMessages, searchParams]);
 
   // Build flat items list for keyboard navigation
   const flatItems = useMemo(() => {
@@ -347,6 +403,7 @@ export function CommandPalette() {
         .filter((c) => !commandQuery || c.label.toLowerCase().includes(commandQuery))
         .map((c, i) => ({ type: 'command' as const, item: c, index: i }));
     }
+    if (step.kind !== 'search') return choices.items.map((item, index) => ({ type: 'filterChoice', item, index }));
     const items: { type: string; item: any; index: number }[] = [];
     let idx = 0;
     results.spaces.forEach((s) => items.push({ type: 'space', item: s, index: idx++ }));
@@ -361,7 +418,7 @@ export function CommandPalette() {
     (results.decisions ?? []).forEach((d) => items.push({ type: 'decision', item: d, index: idx++ }));
     results.files.forEach((f) => items.push({ type: 'file', item: f, index: idx++ }));
     return items;
-  }, [mode, query, results, messagesCursor, COMMANDS]);
+  }, [mode, query, results, messagesCursor, COMMANDS, step.kind, choices.items]);
 
   // Reset selected index when results change (after "Show more", to the first new message)
   useEffect(() => {
@@ -369,6 +426,10 @@ export function CommandPalette() {
     selectAfterLoadRef.current = null;
     setSelectedIndex(keep !== null && keep < flatItems.length ? keep : 0);
   }, [flatItems.length]);
+  // Other choices for a filter start at the first; where a typed name fits several, at none, so Enter never guesses.
+  useEffect(() => {
+    if (step.kind !== 'search') setSelectedIndex(choices.ambiguous ? -1 : 0);
+  }, [step.kind, choices.items, choices.ambiguous]);
 
   // Escape from a prompt rolls back to the commands list, not all the
   // way out — gives the user a way to cancel without re-typing `>`.
@@ -408,6 +469,14 @@ export function CommandPalette() {
         setSelectedIndex((prev) => Math.max(prev - 1, 0));
         return;
       }
+      if (e.key === 'Backspace' && mode === 'search' && filters.length > 0) {
+        const field = inputRef.current;
+        if (field && field.selectionStart === 0 && field.selectionEnd === 0) {
+          e.preventDefault();
+          removeFilter(filters[filters.length - 1]!.key);
+          return;
+        }
+      }
       if (e.key === 'Enter') {
         e.preventDefault();
         // Prompt mode: submit the typed args (current query) to the active prompt.
@@ -426,7 +495,9 @@ export function CommandPalette() {
         }
         const selected = flatItems[selectedIndex];
         if (!selected) return;
-        if (selected.type === 'command') {
+        if (selected.type === 'filterChoice') {
+          chooseFilter(selected.item as FilterSuggestion);
+        } else if (selected.type === 'command') {
           const cmd = selected.item as Command;
           if (cmd.prompt) {
             // Enter sub-mode: blank the input, swap to prompt placeholder.
@@ -475,7 +546,7 @@ export function CommandPalette() {
         }
       }
     },
-    [flatItems, selectedIndex, router, close, activePrompt, query, openDmWith, loadMoreMessages]
+    [flatItems, selectedIndex, router, close, activePrompt, query, openDmWith, loadMoreMessages, mode, filters, removeFilter, chooseFilter]
   );
 
   // Scroll selected item into view
@@ -492,7 +563,8 @@ export function CommandPalette() {
   const hasResults = flatItems.length > 0;
   // The messages group's rows: its messages, and "Show more messages" while more match.
   const messageRows = results.messages.length + (messagesCursor && results.messages.length > 0 ? 1 : 0);
-  const hasQuery = query.length > 0;
+  const hasQuery = query.length > 0 || filters.length > 0;
+  const choosing = step.kind !== 'search';
 
   return (
     <div
@@ -535,10 +607,16 @@ export function CommandPalette() {
             ref={inputRef}
             type="text"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => { setQuery(e.target.value); setCaret(e.target.selectionStart ?? e.target.value.length); }}
+            onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
             onKeyDown={handleKeyDown}
             placeholder={activePrompt ? activePrompt.placeholder : 'Search anything...'}
             aria-describedby={promptError ? 'command-palette-prompt-error' : undefined}
+            role="combobox"
+            aria-expanded={choosing && choices.items.length > 0}
+            aria-controls={choosing ? FILTER_CHOICES_ID : undefined}
+            aria-autocomplete="list"
+            aria-activedescendant={choosing && choices.items[selectedIndex] ? filterChoiceId(selectedIndex) : undefined}
             className="flex-1 bg-transparent text-[13px] outline-none"
             style={{
               color: 'var(--on-surface)',
@@ -565,6 +643,11 @@ export function CommandPalette() {
             {promptError}
           </p>
         )}
+
+        {mode === 'search' && <FilterBar filters={filters} onStart={startFilter} onRemove={removeFilter} />}
+        <span role="status" className="sr-only">
+          {filters.map((filter) => `${FILTER_LABEL[filter.key]}: ${filter.label}`).join(', ')}
+        </span>
 
         {/* Results */}
         <div
@@ -624,6 +707,14 @@ export function CommandPalette() {
                 );
               })}
             </>
+          ) : step.kind !== 'search' ? (
+            <FilterChoiceList
+              filterKey={step.token.key}
+              choices={choices}
+              selectedIndex={selectedIndex}
+              onSelect={setSelectedIndex}
+              onChoose={chooseFilter}
+            />
           ) : hasQuery && hasResults ? (
             <>
               {searchNotice && <p role="status" className="px-4 py-3 text-xs" style={{ color: 'var(--on-surface-variant)' }}>{searchNotice}</p>}
@@ -920,7 +1011,7 @@ export function CommandPalette() {
           ) : hasQuery && !hasResults ? (
             <div className="py-8 text-center">
               <p className="text-[13px]" style={{ color: 'var(--outline)' }}>
-                {searching ? 'Searching…' : searchNotice || <>No results for &ldquo;{query}&rdquo;</>}
+                {searching ? 'Searching…' : searchNotice || (filters.length > 0 ? 'No messages match.' : <>No results for &ldquo;{query}&rdquo;</>)}
               </p>
             </div>
           ) : (
