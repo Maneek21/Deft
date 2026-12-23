@@ -4,7 +4,7 @@ import { api } from './api';
 export type DocumentExportFormat = 'markdown' | 'docx';
 
 /** Extracts a download filename from Content-Disposition (RFC 5987 filename* or filename=), falling back to title + ext. */
-export function parseExportFilename(header: string | null, fallbackTitle: string, format: DocumentExportFormat | 'csv'): string {
+export function parseExportFilename(header: string | null, fallbackTitle: string, format: DocumentExportFormat | 'csv' | 'zip'): string {
   if (header) {
     const star = /filename\*\s*=\s*UTF-8''([^;\r\n]+)/i.exec(header);
     if (star?.[1]) {

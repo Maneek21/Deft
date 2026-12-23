@@ -11,6 +11,7 @@ import { LoadFailed } from '@/components/load-failed';
 import { TimeZonePicker, ZoneTime } from '@/components/time-zone-picker';
 import { useToast } from '@/components/toast';
 import { WorkspaceLogo } from '@/components/workspace-logo';
+import { YourDataSwitch } from '@/components/your-data-switch';
 import { Logo } from '@/components/brand/logo';
 
 type Workspace = {
@@ -173,6 +174,8 @@ export default function WorkspaceSettingsPage() {
                     {problem('timezone')}
                   </form>
                 </section>
+
+                <YourDataSwitch />
               </div>
             )}
 
