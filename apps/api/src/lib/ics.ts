@@ -11,7 +11,7 @@
 //   - generateICS(...) → text/calendar string for the outbound feed
 //   - newPublishToken() / hashPublishToken() helpers used by the routes layer
 
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import nodeIcal from 'node-ical';
 import { dateOnlyUtc, isCancelled, isSeries, keepExdateText, seriesDates, type FeedDate, type FeedEvent, type SeriesDate } from './ics-series.js';
 import { PublicFetchError } from './public-http-fetch.js';
@@ -36,7 +36,7 @@ export type ParsedFeed = {
   events: ParsedEvent[];
   /** The ids of the repeating events in the feed, with or without a date in the period read. */
   series: Set<string>;
-  /** The feed was read to its end, so what it does not list is gone from the calendar. */
+  /** The feed was read to its end, in time, so what it does not list is gone from the calendar. */
   complete: boolean;
   /** Some dates of repeating events were left out (limits, or a rule that cannot be read); the nearest are kept. */
   limited: boolean;
@@ -71,7 +71,7 @@ export function readICSFeed(text: string, now = new Date()): ParsedFeed {
     const item = raw[key] as Record<string, unknown> | undefined;
     if (!item || item.type !== 'VEVENT') continue;
 
-    const uid = typeof item.uid === 'string' && item.uid ? item.uid : key;
+    const uid = shortUid(typeof item.uid === 'string' && item.uid ? item.uid : key);
     if (!validDate(item.start)) continue; // skip events with no parseable start
     const event = item as unknown as FeedEvent;
 
@@ -100,10 +100,13 @@ export function readICSFeed(text: string, now = new Date()): ParsedFeed {
     out.push({ ...eventFields(uid, event), start, end: eventEnd(event), all_day: allDay, occurrence: null, first: true });
   }
 
-  const { dates, limited } = seriesDates(series, now);
+  const { dates, limited, outOfTime } = seriesDates(series, now);
   for (const date of dates) out.push(seriesEvent(date));
-  return { events: out, series: seriesIds, complete: /^END:VCALENDAR\s*$/im.test(text), limited };
+  return { events: out, series: seriesIds, complete: !outOfTime && /^END:VCALENDAR\s*$/im.test(text), limited };
 }
+
+/** Every date of a series carries its id, and an index entry holds under 2,700 bytes: a longer id is kept as its hash. */
+const shortUid = (uid: string): string => Buffer.byteLength(uid) > 2_000 ? createHash('sha256').update(uid).digest('hex') : uid;
 
 /** A date that can be stored. */
 function validDate(value: unknown): value is FeedDate {
@@ -133,7 +136,7 @@ function eventFields(uid: string, event: FeedEvent) {
     summary: cut(event.summary, 500) ?? '',
     description: cut(event.description, 5000),
     location: cut(event.location, 500),
-    organizer: extractOrganizer(event.organizer),
+    organizer: cut(extractOrganizer(event.organizer), 500),
   };
 }
 

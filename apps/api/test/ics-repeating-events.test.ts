@@ -5,7 +5,7 @@
  * Run: pnpm --filter @deft/api exec tsx --test test/ics-repeating-events.test.ts
  */
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import { parseICS, readICSFeed } from '../src/lib/ics.js';
 
 const NOW = new Date('2026-03-02T12:00:00Z');
@@ -139,16 +139,53 @@ test('limits: a dense rule keeps the nearest dates and says so', () => {
 
 test('limits: a feed with very many series keeps the nearest 20,000 dates, in bounded time', () => {
   for (const [count, rule] of [[25_000, 'FREQ=DAILY'], [2_000, 'FREQ=DAILY'], [20_000, 'FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30'], [3_000, 'FREQ=SECONDLY']] as const) {
-    const began = performance.now();
-    const { events, limited } = readICSFeed(many(count, NY + '20160104T090000', `RRULE:${rule}`), NOW);
-    assert.ok(performance.now() - began < 25_000, `${count} ${rule}`);
+    const began = Date.now();
+    // With the clock held still a slow machine reads the 2,000 to the end as well.
+    const still = count === 2_000 ? mock.method(performance, 'now', () => 0) : null;
+    const { events, limited, complete } = readICSFeed(many(count, NY + '20160104T090000', `RRULE:${rule}`), NOW);
+    still?.mock.restore();
+    assert.ok(Date.now() - began < 25_000, `${count} ${rule}`);
     assert.ok(events.length <= 20_000);
     assert.equal(limited, true, `${count} ${rule}`);
-    if (rule === 'FREQ=DAILY') {
+    assert.ok(complete || count !== 2_000);
+    if (rule === 'FREQ=DAILY' && complete) {
       assert.equal(events.length, 20_000);
       assert.ok(farthest(events) <= Math.ceil(10_000 / count) + 1);
     }
   }
+});
+
+test('limits: many rules with several dates a day are read in bounded time, and do not shorten the others', () => {
+  const rules = (count: number, rule: string) => Array.from({ length: count }, (_, i) => event(`UID:r${rule.length}-${i}`, 'DTSTART:20260201T090000Z', `RRULE:${rule}`).filter((line) => line !== 'UID:series'));
+  const every = rules(500, 'FREQ=SECONDLY');
+  const began = Date.now();
+  assert.equal(readICSFeed(feed(...every), NOW).limited, true);
+  assert.ok(Date.now() - began < 10_000, `${Date.now() - began} ms`);
+  const still = mock.method(performance, 'now', () => 0);
+  const dense = readICSFeed(feed(...every), NOW);
+  const mixed = readICSFeed(feed(...rules(5, 'FREQ=DAILY;BYHOUR=9,17'), ...rules(200, 'FREQ=WEEKLY')), NOW);
+  still.mock.restore();
+  assert.deepEqual([dense.events.length, dense.limited], [20_000, true]);
+  assert.equal(mixed.limited, false, 'twice a day, for the whole period');
+});
+
+test('limits: when the time is up, what was read so far stays and the feed counts as not read to its end', () => {
+  const series = Array.from({ length: 600 }, (_, i) => event(`UID:t${i}`, 'DTSTART:20260201T090000Z', 'RRULE:FREQ=DAILY').filter((line) => line !== 'UID:series'));
+  for (const [name, count, step, dates] of [
+    // Each look at the clock is one step; the limit is 3,000 ms.
+    ['while the series are prepared', 100, 100, 0],
+    ['in the only pass over them', 100, 20, 398 * 48],
+    ['in a later pass of many', 600, 2, 600 * 2],
+  ] as const) {
+    let clock = 0;
+    const watch = mock.method(performance, 'now', () => (clock += step));
+    const read = readICSFeed(feed(...series.slice(0, count)), NOW);
+    watch.mock.restore();
+    assert.deepEqual([read.complete, read.limited], [false, true], name);
+    assert.ok(Math.abs(read.events.length - dates) <= dates / 20, `${name}: ${read.events.length}`);
+  }
+  const whole = readICSFeed(feed(...series.slice(0, 40)), NOW);
+  assert.deepEqual([whole.complete, whole.limited], [true, false]);
 });
 
 test('limits: many series that fit are read in full', () => {

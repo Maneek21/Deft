@@ -117,7 +117,38 @@ test('the period moves on with each sync; a passed date with meeting notes stays
   assert.ok(ids.has(before[0]!.id), 'its notes keep it');
   assert.deepEqual([ids.has(before[1]!.id), ids.has(before[2]!.id), ids.has(before[3]!.id)], [false, false, true]);
   assert.equal(after.filter((row) => !before.some((old) => old.id === row.id)).length, 3, 'new dates at the far end');
-  assert.deepEqual(await sync(sub, event('other', `DTSTART:${stamp(at(1))}`)).then((left) => left.map((row) => row.title)), ['other'], 'the series is gone, notes or not');
+});
+
+test('meeting notes keep their meeting: a date that has begun, and one that a feed read in part may have left out', async () => {
+  const sub = await subscribe();
+  const other = event('other', `DTSTART:${stamp(at(1))}`);
+  const before = await sync(sub, weekly());
+  const id = (days: number) => before.find((row) => row.start === at(days).toISOString())!.id;
+  for (const days of [-14, 14, 280]) await note(id(days));
+  // Dates every minute are not all kept, so the feed is read in part and names no reason for what is missing.
+  const partly = await sync(sub, other, event('dense', `DTSTART:${stamp(at(-2))}`, 'RRULE:FREQ=MINUTELY'));
+  assert.match(await lastError(sub), /^Some repeating dates are left out/);
+  assert.deepEqual(partly.filter((row) => row.title === 'weekly').map((row) => row.id), [id(-14), id(14), id(280)]);
+  // Read in full, without the series: only what has begun keeps its row.
+  assert.deepEqual((await sync(sub, other)).map((row) => row.id), [id(-14), partly.find((row) => row.title === 'other')!.id]);
+  // The same for one date taken out of a series that goes on.
+  const again = await sync(sub, weekly());
+  const [past, next] = [-7, 7].map((days) => again.find((row) => row.start === at(days).toISOString())!.id);
+  await note(past!);
+  await note(next!);
+  const left = new Set((await sync(sub, weekly(`EXDATE:${stamp(at(-7))},${stamp(at(7))}`))).map((row) => row.id));
+  assert.deepEqual([left.has(past!), left.has(next!)], [true, false]);
+});
+
+test('a calendar that takes too long to read removes nothing', async () => {
+  const sub = await subscribe();
+  const before = await sync(sub, weekly());
+  const clock = mock.method(performance, 'now', () => clock.mock.callCount() * 1_000);
+  const after = await sync(sub, ...Array.from({ length: 9 }, (_, i) => event(`daily ${i}`, `DTSTART:${stamp(at(1))}`, 'RRULE:FREQ=DAILY;COUNT=2')));
+  clock.mock.restore();
+  assert.ok(before.every((row) => after.some((now) => now.id === row.id)));
+  assert.match(await lastError(sub), /^Some repeating dates are left out/);
+  assert.deepEqual((await sync(sub)).length, 0, 'read in time again');
 });
 
 test('the row an event had before it was stored date by date becomes its first date', async () => {
@@ -153,8 +184,13 @@ test('a series that left the calendar loses all its dates; a single event stays;
 
 test('an event with a very long id, a NUL or a cut emoji does not stop the others', async () => {
   const sub = await subscribe();
-  const odd = [event(Array.from({ length: 400 }, () => randomUUID()).join(''), `DTSTART:${stamp(at(1))}`, `LOCATION:${'x'.repeat(499)}😀`, 'DESCRIPTION:a\0b'), weekly()];
+  const long = Array.from({ length: 400 }, () => randomUUID()).join('');
+  const odd = [event(long, `DTSTART:${stamp(at(1))}`, `LOCATION:${'x'.repeat(499)}😀`, 'DESCRIPTION:a\0b'), weekly(),
+    event(`${long}2`, `DTSTART:${stamp(at(1))}`, 'RRULE:FREQ=DAILY', `ORGANIZER;CN=${long}:mailto:team@example.test`), event('語'.repeat(900), `DTSTART:${stamp(at(1))}`)];
   const stored = await sync(sub, ...odd);
+  const [size] = (await c.query(`SELECT max(length(metadata->>'ics_uid'))::int AS uid, max(length(actor))::int AS actor, count(*) FILTER (WHERE length(actor)=500)::int AS daily
+    FROM events WHERE org_id=$1`, [org])).rows;
+  assert.deepEqual([size.uid, size.actor, size.daily > 300], [64, 500, true], 'no date carries the whole text');
   assert.ok(stored.length > 50);
   assert.deepEqual(await sync(sub, ...odd), stored);
 });

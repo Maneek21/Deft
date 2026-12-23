@@ -17,7 +17,6 @@ import { db } from '../../lib/db.js';
 import { icsSubscriptions, events, meetingBriefs } from '@deft/db/schema';
 import { documentEventLinks } from '@deft/db/documents';
 import { humanizeIcsError, occurrenceKey, readICSFeed, type ParsedEvent } from '../../lib/ics.js';
-import { REPEAT_DAYS_BACK } from '../../lib/ics-series.js';
 import { fetchCalendarFeedText } from '../../lib/public-http-fetch.js';
 import { WorkspaceLimitError } from '../../lib/workspace-limits.js';
 import type { JobData } from '../types.js';
@@ -132,15 +131,15 @@ export async function syncOne(sub: {
     }
 
     // Dates of a series that the calendar no longer has, and dates now too far
-    // back unless they have notes. A single event that is gone from the feed
-    // stays, since many feeds list only recent events.
+    // back. A date with notes stays when it has begun, or when it may only have
+    // been left out of a feed read in part. A single event that is gone from
+    // the feed stays, since many feeds list only recent events.
     if (feed.complete) {
       const gone = [...stored.values()].filter((row) => !wanted.has(row.external_id) && row.uid
         && (feed.series.has(row.uid) || row.external_id !== externalId(sub.id, row.uid, null)));
-      const old = now.getTime() - REPEAT_DAYS_BACK * 86_400_000;
-      const passed = (row: StoredRow) => feed.series.has(row.uid!) && row.starts_at < old;
-      await removeEvents(tx, gone.filter((row) => !passed(row)).map((row) => row.id), false);
-      await removeEvents(tx, gone.filter(passed).map((row) => row.id), true);
+      const keepNoted = (row: StoredRow) => feed.limited || row.starts_at < now.getTime();
+      await removeEvents(tx, gone.filter((row) => !keepNoted(row)).map((row) => row.id), false);
+      await removeEvents(tx, gone.filter(keepNoted).map((row) => row.id), true);
     }
 
     await tx
@@ -160,9 +159,8 @@ const WRITE_BATCH = 500;
 /** Shown on the calendar's row in Settings, which has room for 80 characters. */
 export const DATES_LEFT_OUT = 'Some repeating dates are left out. The dates nearest to today are shown.';
 
-// An index entry holds under 2,700 bytes: a longer uid is stored by its hash.
 const externalId = (subscriptionId: string, uid: string, occurrence: string | null): string =>
-  `${subscriptionId}:${uid.length > 2_000 ? createHash('sha256').update(uid).digest('hex') : uid}${occurrence === null ? '' : `#${occurrence}`}`;
+  `${subscriptionId}:${uid}${occurrence === null ? '' : `#${occurrence}`}`;
 
 type StoredEvent = ReturnType<typeof storedEvent>;
 
