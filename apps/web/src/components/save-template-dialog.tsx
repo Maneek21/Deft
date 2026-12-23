@@ -18,6 +18,11 @@ import { useToast } from './toast';
 type SourceTask = { id: string; number: number; title: string; status: string; parent_task_id: string | null };
 type Draft = { tasks: TemplateTask[]; start_date: string | null; restricted_count: number; fingerprint: string };
 
+const FIRST_DAY = '1900-01-01';
+const LAST_DAY = '2200-12-31';
+/** False while a year is being typed by hand: 0002, 0020, 0202. */
+const isStartDay = (day: string) => day >= FIRST_DAY && day <= LAST_DAY;
+
 const isOpen = (task: SourceTask) => task.status !== 'done' && task.status !== 'cancelled';
 
 /** Saves tasks of a project as a template: choose the tasks, look at what is stored, save. */
@@ -79,14 +84,28 @@ export function SaveTemplateDialog({ project, onClose }: { project: { id: string
     if (ask !== asked.current) return;
     setBusy(null);
     if (answer.ok) { setDraft(answer.data); setStart(answer.data.start_date ?? ''); return; }
-    setError(says ?? answer.reason);
-    if (draft) setStart(draft.start_date ?? '');
-    else void load(chosen);
+    if (draft && answer.code !== 'TASKS_CHANGED') {
+      setError(says ?? answer.reason);
+      setStart(draft.start_date ?? '');
+      return;
+    }
+    // Back to the list as it is now: a task that is gone is no longer in it.
+    setError(answer.reason);
+    setDraft(null);
+    void load(chosen);
+  }
+
+  function changeStart(day: string) {
+    setStart(day);
+    // An answer about the day before no longer counts.
+    asked.current++;
+    setBusy(null);
+    if (isStartDay(day)) void preview(day);
   }
 
   async function save() {
     if (!draft || running.current) return;
-    let refused: string | null = null;
+    let changed: string | null = null;
     running.current = true;
     setBusy('save');
     setError(null);
@@ -97,7 +116,11 @@ export function SaveTemplateDialog({ project, onClose }: { project: { id: string
       };
       const key = await intent.current.keyFor(body);
       const answer = await read<{ template: TaskTemplate }>(api.post('/api/task-templates', body, { headers: { 'Idempotency-Key': key } }));
-      if (!answer.ok) { refused = answer.reason; return; }
+      if (!answer.ok) {
+        // After any other failure the preview stays, so a retry is the same request with the same key.
+        if (answer.code === 'TASKS_CHANGED') changed = answer.reason; else setError(answer.reason);
+        return;
+      }
       intent.current.acknowledgeSuccess(key);
       toast({ message: `“${answer.data.template.name}” saved. It is in Settings, under Task templates.` });
       onClose();
@@ -106,8 +129,8 @@ export function SaveTemplateDialog({ project, onClose }: { project: { id: string
     } finally {
       running.current = false;
       setBusy(null);
-      // The tasks may have changed: what is shown is what the next press stores.
-      if (refused) void preview(draft.start_date ?? undefined, refused);
+      // What is shown is what the next press stores.
+      if (changed) void preview(draft.start_date ?? undefined, changed);
     }
   }
 
@@ -129,7 +152,7 @@ export function SaveTemplateDialog({ project, onClose }: { project: { id: string
               {draft ? (
                 <>
                   <button ref={backRef} type="button" onClick={() => { asked.current++; setBusy(null); setDraft(null); setError(null); }} disabled={busy === 'save'} className="deft-btn deft-btn-secondary">Back</button>
-                  <button type="button" onClick={() => void save()} disabled={busy !== null || (draft.start_date !== null && !start)} aria-busy={busy === 'save'} className="deft-btn deft-btn-primary">{busy === 'save' ? 'Saving…' : 'Save template'}</button>
+                  <button type="button" onClick={() => void save()} disabled={busy !== null || start !== (draft.start_date ?? '')} aria-busy={busy === 'save'} className="deft-btn deft-btn-primary">{busy === 'save' ? 'Saving…' : 'Save template'}</button>
                 </>
               ) : (
                 <>
@@ -160,10 +183,10 @@ export function SaveTemplateDialog({ project, onClose }: { project: { id: string
           {draft.start_date !== null ? (
             <label className="block">
               <span className="deft-label mb-1 block">Day the template starts</span>
-              <input type="date" min="1900-01-01" max="2200-12-31" value={start} disabled={busy === 'save'} onChange={(event) => { setStart(event.target.value); if (event.target.value) void preview(event.target.value); }} className="deft-input deft-num w-[160px]" />
+              <input type="date" min={FIRST_DAY} max={LAST_DAY} value={start} disabled={busy === 'save'} onChange={(event) => changeStart(event.target.value)} className="deft-input deft-num w-[160px]" />
               <span className="mt-1 block text-[12px] leading-4 text-[var(--outline)]">Due dates are stored as days from this day.</span>
             </label>
-          ) : <p className="text-[12px] leading-4 text-[var(--outline)]">None of these tasks has a date, so the template has no due dates.</p>}
+          ) : <p className="text-[12px] leading-4 text-[var(--outline)]">None of these tasks has a due date, so the template has no due dates.</p>}
           <TemplateTaskList tasks={draft.tasks} />
         </div>
       ) : (

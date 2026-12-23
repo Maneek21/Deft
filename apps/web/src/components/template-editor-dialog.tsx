@@ -6,6 +6,7 @@ import { descriptionToPlainText } from '@deft/shared/rich-text';
 import { api } from '@/lib/api';
 import { read } from '@/lib/settings-request';
 import { MAX_TEMPLATE_TASKS, taskCount, type TaskTemplate, type TemplateSubtask, type TemplateTask } from '@/lib/task-templates';
+import { STATUS_LABELS } from '@/lib/task-status-labels';
 import { MenuSelect } from './controls/menu-select';
 import { Callout } from './controls/callout';
 import ConfirmDialog from './confirm-dialog';
@@ -14,31 +15,38 @@ import { PriorityTag } from './priority-tag';
 import { TaskLabelChip } from './task-label-chip';
 
 type Label = { name: string; color: string };
-/** `rest` is what is stored but not changed here: status and estimate. */
+/** `typedLabel` is in the label field but not added yet. `rest` is what is stored but not changed here: status and estimate. */
 type Row = {
-  key: string; title: string; description: string; priority: string; labels: string[]; days: string;
+  key: string; title: string; description: string; priority: string; labels: string[]; typedLabel: string; days: string;
   rest: Pick<TemplateSubtask, 'status' | 'estimation'>; subtasks: Row[];
 };
 
 const PRIORITIES = ['p0', 'p1', 'p2', 'p3'].map((value) => ({ value, label: value.toUpperCase() }));
 const MAX_DAYS = 3650;
 let nextKey = 0;
-const newRow = (): Row => ({ key: `row-${nextKey++}`, title: '', description: '', priority: 'p2', labels: [], days: '', rest: {}, subtasks: [] });
+const newRow = (): Row => ({ key: `row-${nextKey++}`, title: '', description: '', priority: 'p2', labels: [], typedLabel: '', days: '', rest: {}, subtasks: [] });
+/** A template in an older shape can hold a status or priority that is no longer one: the first is dropped, the second is P2. */
 const toRow = (task: TemplateTask): Row => ({
   ...newRow(),
   title: task.title,
   description: descriptionToPlainText(task.description),
-  priority: task.priority ?? 'p2',
+  priority: PRIORITIES.find(({ value }) => value === task.priority)?.value ?? 'p2',
   labels: task.labels ?? [],
   days: typeof task.due_offset_days === 'number' ? String(task.due_offset_days) : '',
-  rest: { ...(task.status ? { status: task.status } : {}), ...(task.estimation ? { estimation: task.estimation } : {}) },
+  rest: { ...(task.status && Object.hasOwn(STATUS_LABELS, task.status) ? { status: task.status } : {}), ...(task.estimation ? { estimation: task.estimation } : {}) },
   subtasks: (task.subtasks ?? []).map(toRow),
 });
-const fromSubtask = (row: Row): TemplateSubtask => ({
-  title: row.title.trim(), description: row.description.trim() || null, priority: row.priority, labels: row.labels,
+/** `names` with the typed one, once, spelled as the workspace's label when there is one. */
+const withLabel = (names: string[], typed: string, known: Label[]) => {
+  const name = typed.trim();
+  const same = (one: string) => one.toLowerCase() === name.toLowerCase();
+  return !name || names.some(same) ? names : [...names, known.find((label) => same(label.name))?.name ?? name];
+};
+const fromSubtask = (row: Row, known: Label[]): TemplateSubtask => ({
+  title: row.title.trim(), description: row.description.trim() || null, priority: row.priority, labels: withLabel(row.labels, row.typedLabel, known),
   due_offset_days: row.days.trim() === '' ? null : Number(row.days), ...row.rest,
 });
-const fromRow = (row: Row): TemplateTask => ({ ...fromSubtask(row), subtasks: row.subtasks.map(fromSubtask) });
+const fromRow = (row: Row, known: Label[]): TemplateTask => ({ ...fromSubtask(row, known), subtasks: row.subtasks.map((subtask) => fromSubtask(subtask, known)) });
 const daysWrong = (days: string) => days.trim() !== '' && !(/^-?\d+$/.test(days.trim()) && Math.abs(Number(days)) <= MAX_DAYS);
 const eachRow = (rows: Row[]) => rows.flatMap((row) => [row, ...row.subtasks]);
 
@@ -128,7 +136,7 @@ export function TemplateEditorDialog({ template: opened, onClose, onSaved }: {
     setError(null);
     try {
       const res = await api.patch(`/api/task-templates/${template.id}`, {
-        expected_updated_at: template.updated_at, name: name.trim(), description: description.trim() || null, tasks: rows.map(fromRow),
+        expected_updated_at: template.updated_at, name: name.trim(), description: description.trim() || null, tasks: rows.map((row) => fromRow(row, labels)),
       });
       const body = await res.json().catch(() => null) as { template?: TaskTemplate; error?: string; code?: string } | null;
       if (res.ok && body?.template) { onSaved(body.template); return; }
@@ -254,7 +262,7 @@ function RowList({ parent, rows, ...props }: ListProps & { parent: string | null
                   <input type="text" inputMode="numeric" value={row.days} onChange={(event) => set({ days: event.target.value })} aria-label={`Days from start for ${what}`} aria-invalid={daysWrong(row.days) ? true : undefined} placeholder="–" className="deft-input deft-num min-h-7 w-16 px-2 text-[13px]" />
                   <span aria-hidden="true">days from start</span>
                 </label>
-                <LabelNames names={row.labels} known={labels} listId={labelListId} what={what} onChange={(names) => set({ labels: names })} />
+                <LabelNames names={row.labels} typed={row.typedLabel} known={labels} listId={labelListId} what={what} onChange={(names) => set({ labels: names })} onType={(typedLabel) => set({ typedLabel })} onAdd={() => set({ labels: withLabel(row.labels, row.typedLabel, labels), typedLabel: '' })} />
               </div>
               {parent === null && (
                 <>
@@ -270,15 +278,12 @@ function RowList({ parent, rows, ...props }: ListProps & { parent: string | null
   );
 }
 
-function LabelNames({ names, known, listId, what, onChange }: { names: string[]; known: Label[]; listId: string; what: string; onChange: (names: string[]) => void }) {
-  const [typed, setTyped] = useState('');
+function LabelNames({ names, typed, known, listId, what, onChange, onType, onAdd }: {
+  names: string[]; typed: string; known: Label[]; listId: string; what: string;
+  onChange: (names: string[]) => void; onType: (typed: string) => void; onAdd: () => void;
+}) {
   const input = useRef<HTMLInputElement>(null);
-  const has = (name: string) => names.some((one) => one.toLowerCase() === name.toLowerCase());
-  const add = () => {
-    const name = typed.trim();
-    setTyped('');
-    if (name && !has(name)) onChange([...names, known.find((label) => label.name.toLowerCase() === name.toLowerCase())?.name ?? name]);
-  };
+  const add = () => { if (typed) onAdd(); };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
     event.preventDefault();
@@ -291,7 +296,7 @@ function LabelNames({ names, known, listId, what, onChange }: { names: string[];
           <button type="button" onClick={() => { onChange(names.filter((one) => one !== name)); input.current?.focus(); }} aria-label={`Remove label ${name} from ${what}`} className="deft-slim -mr-1 inline-flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full"><X size={11} aria-hidden="true" /></button>
         </TaskLabelChip>
       ))}
-      <input ref={input} type="text" list={listId} value={typed} maxLength={200} onChange={(event) => setTyped(event.target.value)} onKeyDown={onKeyDown} onBlur={add} aria-label={`Add a label to ${what}`} placeholder="Add label" className="deft-input min-h-7 w-28 px-2 text-[13px]" />
+      <input ref={input} type="text" list={listId} value={typed} maxLength={200} onChange={(event) => onType(event.target.value)} onKeyDown={onKeyDown} onBlur={add} aria-label={`Add a label to ${what}`} placeholder="Add label" className="deft-input min-h-7 w-28 px-2 text-[13px]" />
     </div>
   );
 }

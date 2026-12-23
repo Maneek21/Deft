@@ -4,7 +4,9 @@
  */
 export type Answer<T> =
   | { ok: true; data: T }
-  | { ok: false; refused: boolean; reason: string };
+  | Refusal;
+/** `code` is the server's name for what went wrong, when it gave one. */
+type Refusal = { ok: false; refused: boolean; reason: string; code?: string };
 
 /** For something to show: good only with an answer that can be read. Never throws. */
 export async function read<T>(request: Promise<Response>): Promise<Answer<T>> {
@@ -34,15 +36,16 @@ export function bringIntoView(message: HTMLElement | null): void {
   message?.scrollIntoView({ block: 'nearest' });
 }
 
-function no(status: number, body: unknown): { ok: false; refused: boolean; reason: string } {
+function no(status: number, body: unknown): Refusal {
   const refused = status === 403;
   const said = (body as { error?: unknown } | undefined)?.error;
   const reason = typeof said === 'string' && said
     ? said
     : refused ? 'You don’t have access to do this.' : 'The server could not do it. Try again.';
-  return { ok: false, refused, reason };
+  const code = (body as { code?: unknown } | undefined)?.code;
+  return { ok: false, refused, reason, ...(typeof code === 'string' ? { code } : {}) };
 }
 
-function unreachable(): { ok: false; refused: boolean; reason: string } {
+function unreachable(): Refusal {
   return { ok: false, refused: false, reason: 'Check your connection and try again.' };
 }
