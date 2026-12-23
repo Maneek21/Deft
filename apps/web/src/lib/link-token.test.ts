@@ -115,9 +115,14 @@ test('a damaged emailed link is passed on as it stands, for the server to refuse
   assert.deepEqual(empty.calls, []);
 });
 
-test('only /invite knows the emailed form, and a copied link beside it wins', () => {
-  const reset = fakeBrowser(`/reset-password#mail=${MAILED_LINK}`);
-  assert.equal(captureLinkToken({ current: undefined }, reset.location, reset.history, '/reset-password'), null);
+test('only the pages an email links to know the emailed form, and a copied link beside it wins', () => {
+  for (const page of ['/reset-password', '/confirm-email']) {
+    const mailed = fakeBrowser(`${page}#mail=${MAILED_LINK}`);
+    assert.equal(captureLinkToken({ current: undefined }, mailed.location, mailed.history, page), MAILED_TOKEN);
+    assert.equal(mailed.address(), page);
+  }
+  const other = fakeBrowser(`/login#mail=${MAILED_LINK}`);
+  assert.equal(captureLinkToken({ current: undefined }, other.location, other.history, '/login'), null);
   assert.equal(takeSetupTokenFromAddress(fakeBrowser(`/signup#mail=${MAILED_LINK}`).location, { replaceState: () => assert.fail('nothing to take') }), null);
   const both = fakeBrowser(`/invite#token=copied&mail=${MAILED_LINK}`);
   assert.equal(captureLinkToken({ current: undefined }, both.location, both.history, '/invite'), 'copied');

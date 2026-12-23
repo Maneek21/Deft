@@ -34,9 +34,13 @@ import { createRoot } from 'react-dom/client';
 import { AuthProvider } from ${src('lib/auth-context.tsx')};
 import { LinkTokenBoundary } from ${src('lib/use-link-token.tsx')};
 import ConfirmPage from ${src('app/confirm-email/page.tsx')};
+import ForgotPage from ${src('app/forgot-password/page.tsx')};
+import ResetPage from ${src('app/reset-password/page.tsx')};
 import { EmailAddressField, ConfirmEmailLine } from ${src('components/confirm-email.tsx')};
 const PAGES = {
   '/confirm-email': ConfirmPage,
+  '/forgot-password': ForgotPage,
+  '/reset-password': ResetPage,
   '/profile': EmailAddressField,
   '/settings': ConfirmEmailLine,
   '/home': () => h(ConfirmEmailLine, { closable: true }),
@@ -134,6 +138,32 @@ for (const page of LINK_PAGES) {
     await again.tab.getByRole('heading', { name: page.done }).waitFor();
   });
 }
+
+test('Forgot password: a hosted workspace emails a link and says the same whatever the address; elsewhere the page names whom to ask', async (t) => {
+  const hosted = await open(t, '/forgot-password', { signedIn: false, answer: (path) => ({ body: path.endsWith('has-workspace') ? { hasWorkspace: true, password_email: true } : { success: true } }) });
+  await hosted.tab.getByRole('heading', { name: 'Reset your password' }).waitFor();
+  await hosted.tab.getByLabel('Email').fill('ada@example.test');
+  await hosted.tab.keyboard.press('Enter');
+  await hosted.tab.getByRole('status').filter({ hasText: 'If this address is confirmed in this workspace, an email is on its way. Otherwise ask an owner or admin for a recovery link.' }).waitFor();
+  assert.deepEqual(hosted.seen.at(-1), { method: 'POST', path: '/api/auth/forgot-password', body: { email: 'ada@example.test' } });
+
+  for (const answer of [() => ({ body: { hasWorkspace: true } }), () => 'refuse' as const]) {
+    const other = await open(t, '/forgot-password', { signedIn: false, answer });
+    await other.tab.getByRole('heading', { name: 'Ask your admin for a recovery link' }).waitFor();
+    await other.tab.waitForTimeout(300);
+    assert.equal(await other.tab.getByRole('textbox').count(), 0);
+    assert.deepEqual(other.seen.map((call) => call.method), ['GET']);
+  }
+});
+
+test('Reset password: the link of an email sets the password', async (t) => {
+  const { tab, seen } = await open(t, `/reset-password#mail=${MAILED}`, { signedIn: false });
+  await tab.getByLabel('New password').fill('Another-password-2026!');
+  await tab.getByLabel('Confirm password').fill('Another-password-2026!');
+  await tab.getByRole('button', { name: 'Reset password' }).click();
+  await tab.getByText('Password has been reset successfully.').waitFor();
+  assert.deepEqual(seen, [{ method: 'POST', path: '/api/auth/reset-password', body: { token: TOKEN, password: 'Another-password-2026!' } }]);
+});
 
 test('Profile: confirm your email, then Confirmed once the link was opened in another tab', async (t) => {
   let confirmed = false;

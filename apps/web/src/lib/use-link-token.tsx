@@ -10,7 +10,7 @@ const LinkTokenContext = createContext<string | null | undefined>(undefined);
 /** Keep transient credential memory above ThemeProvider's hydration remount. */
 export function LinkTokenBoundary({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  const cleanPath = pathname === '/signup' || pathname === '/reset-password' || MAILED_LINK_PAGES.has(pathname ?? '') ? pathname : null;
+  const cleanPath = pathname === '/signup' || MAILED_LINK_PAGES.has(pathname ?? '') ? pathname : null;
   const captured = useRef<string | null | undefined>(undefined);
   const scope = useRef<string | null>(null);
   const [credential, setCredential] = useState<{ path: string; token: string | null }>();
