@@ -19,6 +19,7 @@ import { useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import ChatPage from '@/app/(app)/chat/page';
 import { ChatContext } from '@/lib/chat-context';
+import { api } from '@/lib/api';
 import { SPACES } from './test/mounted/deft-chat-fixtures';
 import './test/mounted/toasts';
 
@@ -44,10 +45,21 @@ w.__deftApiOverride = (method, bare, full) => {
     const answer = { body: { messages: rows, next_cursor: rows.length === limit ? rows[0].created_at + '|' + rows[0].id : null } };
     return w.__holdReads ? new Promise((resolve) => w.__heldReads.push(() => resolve(answer))) : answer;
   }
+  // A post waits for the test, which answers with w.__answer(status or 'offline', what the message is saved as).
+  const post = /^\\/api\\/messages\\/(s\\d)$/.exec(bare);
+  if (post && method === 'POST') {
+    const body = w.__deftLastPost;
+    return new Promise((resolve) => w.__posts.push({ room: post[1], body, key: w.__lastKey, answer: resolve }));
+  }
+  if (bare === '/api/upload' && method === 'POST') return { status: 201, body: { id: 'f1', url: '/api/files/f1', name: 'plan.txt', type: 'text/plain', size: 12 } };
   const part = /^\\/api\\/spaces\\/(s\\d)\\/(members|pins|documents)$/.exec(bare);
   if (part) return { body: part[2] === 'documents' ? { linked_drive: null, can_link: false, shared: [], next_cursor: null } : [] };
   return undefined;
 };
+w.__posts = [];
+const plainPost = api.post;
+api.post = (path, body, options) => { w.__lastKey = options && options.headers && options.headers['Idempotency-Key']; return plainPost(path, body, options); };
+w.__saved = (at, id, extra = {}) => w.__message(id, w.__posts[at].room, { content: w.__posts[at].body.content, user_id: 'u-priya', user_name: 'Priya Shah', ...extra });
 // The server's answer to a join: at once, or when the test gives it.
 w.__holdJoins = false; w.__heldJoins = [];
 const emit = w.__deftSocket.emit;
@@ -357,4 +369,200 @@ test('a link to a message opens as before: read first, then the message', async 
   assert.deepEqual(await ids(page), []);
   await release(page);
   await page.locator('[data-message-id="a1"] .message-highlight').waitFor();
+});
+
+const box = (page: any) => page.locator('.deft-editor');
+const sending = (page: any) => page.locator('[data-sending]');
+const send = async (page: any, words: string, nth = 1) => {
+  await box(page).click();
+  await page.keyboard.type(words);
+  await page.keyboard.press('Enter');
+  await page.waitForFunction((count: number) => (window as any).__posts.length === count, nth);
+};
+/** The server saves post `at` as `id` and answers it. */
+const accept = (page: any, at: number, id: string, extra: object = {}) => page.evaluate(([i, mid, more]: [number, string, object]) => {
+  const w = window as any;
+  w.__posts[i].answer({ status: 201, body: { ...w.__saved(i, mid), ...more } });
+}, [at, id, extra] as [number, string, object]);
+/** The live event for post `at`, saved as `id`. */
+const echo = (page: any, at: number, id: string) => page.evaluate(([i, mid]: [number, string]) => {
+  const w = window as any;
+  w.__deftDeliver('message:new', w.__saved(i, mid));
+}, [at, id] as [number, string]);
+const texts = (page: any): Promise<string[]> => page.locator('[data-message-id] .message-content').evaluateAll((all: Element[]) => all.map((el) => el.textContent!.trim()));
+/** Every list the page showed while the test ran, so a copy or a jump that lasted one frame is seen. */
+const watchList = (page: any) => page.evaluate(() => {
+  const w = window as any;
+  w.__lists = [];
+  const note = () => {
+    const now = [...document.querySelectorAll('[data-message-id] .message-content')].map((el) => el.textContent!.trim()).join('|');
+    if (w.__lists.at(-1) !== now) w.__lists.push(now);
+  };
+  note();
+  new MutationObserver(note).observe(document.getElementById('root')!, { subtree: true, childList: true, characterData: true });
+});
+const lists = (page: any): Promise<string[]> => page.evaluate(() => (window as any).__lists);
+
+test('my message shows at once, quietly, with nothing to do on it, and becomes the saved one in place', async (t) => {
+  const page = await open(t);
+  await watchList(page);
+  await send(page, 'On my way');
+  assert.deepEqual(await texts(page), ['Text a1', 'Text a2', 'On my way']);
+  assert.equal((await box(page).innerText()).trim(), '', 'the box is empty');
+  await sending(page).hover();
+  assert.match(await sending(page).innerText(), /Sending/);
+  assert.equal(await page.getByRole('status').filter({ hasText: 'Sending' }).count(), 1);
+  assert.equal(await sending(page).getByRole('button', { name: /actions/i }).count(), 0);
+  assert.equal(await sending(page).getByTitle('React').count(), 0);
+  await sending(page).evaluate((el: any) => { el.__same = true; });
+  await accept(page, 0, 'm10');
+  await row(page, 'm10').waitFor();
+  assert.equal(await sending(page).count(), 0);
+  assert.equal(await page.getByRole('status').filter({ hasText: 'Sending' }).count(), 0);
+  assert.equal(await row(page, 'm10').evaluate((el: Element) => [...el.children].some((child: any) => child.__same)), true, 'the same row, not a new one');
+  await echo(page, 0, 'm10');
+  await page.waitForTimeout(100);
+  assert.deepEqual(await lists(page), ['Text a1|Text a2', 'Text a1|Text a2|On my way'], 'one copy, one place, all along');
+  await row(page, 'm10').hover();
+  await row(page, 'm10').getByTitle('React').waitFor();
+});
+
+test('the live event before the answer, with another message after it: no second copy and no jump', async (t) => {
+  const page = await open(t);
+  await watchList(page);
+  await send(page, 'First');
+  await echo(page, 0, 'm10');
+  await deliver(page, 'a20', 's1');
+  await row(page, 'a20').waitFor();
+  await accept(page, 0, 'm10');
+  await row(page, 'm10').waitFor();
+  assert.deepEqual(await lists(page), ['Text a1|Text a2', 'Text a1|Text a2|First', 'Text a1|Text a2|First|Text a20']);
+});
+
+test('a catch-up that brings the saved message before the answer makes no second copy', async (t) => {
+  const page = await open(t);
+  await watchList(page);
+  await send(page, 'Caught');
+  await page.evaluate(() => { const w = window as any; w.__rooms.s1.push(w.__saved(0, 'm10'), w.__message('a20', 's1')); w.__deftDeliver('disconnect'); w.__deftDeliver('connect'); });
+  await row(page, 'a20').waitFor();
+  await accept(page, 0, 'm10');
+  await row(page, 'm10').waitFor();
+  assert.deepEqual((await lists(page)).at(-1), 'Text a1|Text a2|Caught|Text a20');
+  assert.ok((await lists(page)).every((list) => list.split('Caught').length <= 2));
+});
+
+test('two quick messages keep their order', async (t) => {
+  const page = await open(t);
+  await send(page, 'One');
+  await accept(page, 0, 'm10');
+  await row(page, 'm10').waitFor();
+  await send(page, 'Two', 2);
+  await accept(page, 1, 'm11');
+  await row(page, 'm11').waitFor();
+  await echo(page, 1, 'm11');
+  await echo(page, 0, 'm10');
+  assert.deepEqual(await ids(page), ['a1', 'a2', 'm10', 'm11']);
+});
+
+for (const [status, words] of [
+  ['offline', 'Failed to fetch'], [409, 'This room is archived'], [409, 'Use the reviewed private context turn'], [413, 'Message is too long'], [429, 'Too many requests'], [400, 'Invalid message'],
+] as const) test(`not sent (${status}: ${words}): the row goes, the words are back, and sending again uses the same key`, async (t) => {
+  const page = await open(t);
+  await send(page, 'Keep me');
+  await page.evaluate(([how, error]: [unknown, string]) => (window as any).__posts[0].answer(how === 'offline' ? 'network-error' : { status: how, body: { error, code: 'X' } }), [status, words] as [unknown, string]);
+  await page.getByRole('alert').filter({ hasText: words }).waitFor();
+  assert.deepEqual(await ids(page), ['a1', 'a2']);
+  assert.equal((await box(page).innerText()).trim(), 'Keep me');
+  await box(page).click();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => (window as any).__posts.length === 2);
+  const keys = await page.evaluate(() => (window as any).__posts.map((post: any) => post.key));
+  assert.ok(keys[0]);
+  assert.equal(keys[0], keys[1]);
+  await accept(page, 1, 'm10');
+  await row(page, 'm10').waitFor();
+  assert.deepEqual(await ids(page), ['a1', 'a2', 'm10']);
+});
+
+test('a quote and a file go with the message, and come back if it is not sent', async (t) => {
+  const page = await open(t);
+  await row(page, 'a1').hover();
+  await row(page, 'a1').getByRole('button', { name: 'More message actions' }).click();
+  await page.getByRole('menuitem', { name: 'Quote' }).click();
+  await page.locator('input[type=file]').first().setInputFiles({ name: 'plan.txt', mimeType: 'text/plain', buffer: Buffer.from('a plan here') });
+  await page.getByText('plan.txt').waitFor();
+  await send(page, 'See this');
+  assert.equal(await sending(page).getByText('plan.txt').count(), 1);
+  assert.match(await sending(page).innerText(), /Text a1/);
+  assert.equal(await page.getByText('plan.txt').count(), 1, 'in the row only');
+  assert.equal(await page.getByRole('button', { name: 'Remove quote' }).count(), 0);
+  await page.evaluate(() => (window as any).__posts[0].answer({ status: 429, body: { error: 'Too many requests', code: 'X' } }));
+  await page.getByRole('button', { name: 'Remove quote' }).waitFor();
+  assert.equal(await page.getByText('plan.txt').count(), 1, 'in the box again');
+  assert.deepEqual(await ids(page), ['a1', 'a2']);
+  await box(page).click();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => (window as any).__posts.length === 2);
+  assert.deepEqual(await page.evaluate(() => { const [a, b] = (window as any).__posts; return [a.key === b.key, b.body.file_ids]; }), [true, ['f1']]);
+  await accept(page, 1, 'm10', { file_ids: ['f1'], files: [{ id: 'f1', url: '/api/files/f1', name: 'plan.txt', type: 'text/plain', size: 12 }] });
+  await row(page, 'm10').getByText('plan.txt').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Remove quote' }).count(), 0);
+  assert.equal(await page.getByText('plan.txt').count(), 1);
+});
+
+test('leaving the room while sending: the row stays with its room, and is there on return', async (t) => {
+  const page = await open(t);
+  await send(page, 'Left behind');
+  await leaveAndChange(page);
+  assert.deepEqual(await ids(page), ['b1']);
+  await select(page, 's1');
+  await sending(page).waitFor();
+  assert.deepEqual(await texts(page), ['Text a1', 'Text a2', 'Left behind']);
+  await settled(page);
+  await accept(page, 0, 'm10');
+  await row(page, 'm10').waitFor();
+  assert.deepEqual(await texts(page), ['Text a1', 'Text a2', 'Left behind']);
+});
+
+test('answered after leaving: the other room shows nothing of it', async (t) => {
+  const page = await open(t);
+  await send(page, 'Left behind');
+  await leaveAndChange(page);
+  await accept(page, 0, 'm10');
+  await settled(page);
+  assert.deepEqual(await ids(page), ['b1']);
+});
+
+test('edit last message does not take the one being sent', async (t) => {
+  const page = await open(t);
+  await send(page, 'Mine before');
+  await accept(page, 0, 'm10');
+  await row(page, 'm10').waitFor();
+  await send(page, 'Mine now', 2);
+  await page.evaluate(() => (window as any).__posts[1].answer({ status: 429, body: { error: 'Too many requests', code: 'X' } }));
+  await page.getByRole('alert').filter({ hasText: 'Too many requests' }).waitFor();
+  await box(page).click();
+  await page.keyboard.press('Control+A');
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('ArrowUp');
+  await row(page, 'm10').getByText('Editing').waitFor();
+});
+
+test('what the answer says about agents still appears', async (t) => {
+  const page = await open(t);
+  await send(page, 'Hello agent');
+  await accept(page, 0, 'm10', { agent_access_notice: 'Flint does not take messages from you.', agents_not_in_room: [{ user_id: 'u-reed', message: 'Reed is not in this room.', can_add: true }] });
+  await page.getByText('Flint does not take messages from you.').waitFor();
+  await page.getByText('Reed is not in this room.').waitFor();
+  await page.getByRole('button', { name: 'Add to room' }).waitFor();
+});
+
+test('the first message of an empty room replaces its opening words at once', async (t) => {
+  const page = await open(t);
+  await select(page, 's3');
+  await page.getByText('This is the start of #quiet').waitFor();
+  await send(page, 'Hello');
+  assert.equal(await page.getByText('This is the start of #quiet').count(), 0);
+  await accept(page, 0, 'm10');
+  await row(page, 'm10').waitFor();
 });

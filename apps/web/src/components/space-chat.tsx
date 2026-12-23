@@ -114,6 +114,7 @@ import {
   readHistoryPage,
 } from '@/lib/chat-history-merge';
 import { forgetRoomHistory, visitRoomHistory } from '@/lib/room-history-cache';
+import { beginSend, endSend, withPendingSends, type PendingSend } from '@/lib/pending-sends';
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
 import { MESSAGE_TEXT } from './message-text';
@@ -189,6 +190,9 @@ type Message = {
   files?: FileAttachment[];
   metadata?: Record<string, unknown> | null;
 };
+
+/** A message being sent, and what it takes out of the message box meanwhile. */
+type OwnSend = PendingSend<Message> & { fileIds: ReadonlySet<string>; documentIds: ReadonlySet<string>; quoted: object | null };
 
 /** A new message as the live list holds it, whether it came from a socket `message:new` or a post's answer. */
 function normalizeLiveMessage(msg: Message): Message {
@@ -546,6 +550,17 @@ export function SpaceChat({
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const { setThreadMessage, markSpaceRead, presence, spaces, notificationLevels, refreshSpaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
   const [messages, setMessages] = useState<Message[]>([]);
+  // The person's messages on their way to the server (lib/pending-sends.ts), in whichever room they were sent.
+  const [sends, setSends] = useState<OwnSend[]>([]);
+  const sendsRef = useRef<OwnSend[]>(sends);
+  const changeSends = useCallback((change: (current: OwnSend[]) => OwnSend[]) => {
+    sendsRef.current = change(sendsRef.current);
+    setSends(sendsRef.current);
+  }, []);
+  const sendsHere = useMemo(() => sends.filter((send) => send.spaceId === spaceId && send.scope === sessionCacheScope), [sends, spaceId, sessionCacheScope]);
+  const drawnMessages = useMemo(() => withPendingSends(messages, sendsHere).filter((m) => isDrawnChatMessage(m as { metadata?: unknown })), [messages, sendsHere]);
+  // A saved message goes on in the row it was sent in.
+  const rowKeys = useRef(new Map<string, string>());
   const deftyUserId = org?.defty_user_id ?? null;
   // Defty has no such state; a connected agent in the list may be paused, stopped or over budget.
   const connectedAgentShown = messages.some((message) => {
@@ -1293,7 +1308,9 @@ export function SpaceChat({
       // top-level message for this space is also buffered for replay.
       if (!msg.parent_id && visit.accepts(msg.space_id)) {
         historyReadsRef.current.record({ type: 'new', message: normalizeLiveMessage(msg) });
-        if (visit.isCurrent()) noteArrival(msg.id);
+        // The person's own message on its way is on screen already.
+        const sending = msg.user_id === user?.id && sendsRef.current.some((send) => send.spaceId === spaceId);
+        if (visit.isCurrent() && !sending) noteArrival(msg.id);
       }
       onNew(msg);
     };
@@ -1491,14 +1508,41 @@ export function SpaceChat({
       messageIntentRef.current = { spaceId: requestSpaceId, intent: createNativeCreateIntent(`message:${requestSpaceId}`) };
     }
     const intent = messageIntentRef.current.intent;
-    const intentKey = await intent.keyFor(body);
-    const response = await api.post(`/api/messages/${requestSpaceId}`, body, {
-      headers: { 'Idempotency-Key': intentKey },
-    });
-    if (!response.ok) {
-      throw new Error(await apiErrorMessage(response, 'Failed to send message'));
+    const send: OwnSend | null = user ? {
+      ...beginSend<Message>(normalizeLiveMessage({
+        id: `sending:${crypto.randomUUID()}`, space_id: requestSpaceId, parent_id: null, content: body.content,
+        user_id: user.id, user_name: user.name, user_avatar: user.avatar_url ?? null, user_kind: 'human',
+        is_deleted: false, edited_at: null, created_at: new Date().toISOString(), reactions: [], reply_count: 0, latest_reply_at: null,
+        file_ids: body.file_ids, files: pendingFilesToSend,
+        metadata: pendingDocumentsToSend.length > 0 ? { documents: pendingDocumentsToSend.map((doc) => ({ id: doc.id })) } : null,
+      }), messagesRef.current, { spaceId: requestSpaceId, scope: sessionCacheScope }),
+      fileIds: new Set(body.file_ids), documentIds: new Set(pendingDocumentsToSend.map((doc) => doc.id)), quoted: quotedMessageToSend,
+    } : null;
+    if (send) {
+      noteArrival(send.message.id);
+      changeSends((current) => [...current, send]);
+      setTimeout(scrollToBottom, 50);
     }
-    const createdMessage = await response.json() as Message;
+    let createdMessage: Message;
+    let intentKey: string;
+    try {
+      intentKey = await intent.keyFor(body);
+      const response = await api.post(`/api/messages/${requestSpaceId}`, body, {
+        headers: { 'Idempotency-Key': intentKey },
+      });
+      if (!response.ok) {
+        throw new Error(await apiErrorMessage(response, 'Failed to send message'));
+      }
+      createdMessage = await response.json() as Message;
+    } catch (error) {
+      // Not sent: the row goes, and the box has the words and attachments again.
+      if (send) changeSends((current) => endSend(current, send.message.id) as OwnSend[]);
+      throw error;
+    }
+    if (send) {
+      rowKeys.current.set(createdMessage.id, send.message.id);
+      changeSends((current) => endSend(current, send.message.id, createdMessage.id) as OwnSend[]);
+    }
     intent.acknowledgeSuccess(intentKey);
     const accessLine = agentAccessNotice(createdMessage);
     if (accessLine) sayFailed(accessLine);
@@ -1514,7 +1558,7 @@ export function SpaceChat({
     if (quotedMessageToSend) {
       setQuotedMessage((current) => current === quotedMessageToSend ? null : current);
     }
-    noteArrival(createdMessage.id);
+    if (!send) noteArrival(createdMessage.id);
     setMessages((prev) => (
       prev.some((message) => message.id === createdMessage.id)
         ? prev
@@ -1526,7 +1570,7 @@ export function SpaceChat({
             file_ids: createdMessage.file_ids ?? [],
           }]
     ));
-    setTimeout(scrollToBottom, 50);
+    if (!send) setTimeout(scrollToBottom, 50);
   };
 
   const handleEditLastMessage = useCallback(() => {
@@ -1616,6 +1660,11 @@ export function SpaceChat({
     const results = await uploadFiles(files);
     if (results.length > 0) setPendingFiles((prev) => [...prev, ...results]);
   };
+
+  // What is being sent is in the list, not in the message box.
+  const boxFiles = pendingFiles.filter((file) => !sendsHere.some((send) => send.fileIds.has(file.id)));
+  const boxDocuments = pendingDocuments.filter((doc) => !sendsHere.some((send) => send.documentIds.has(doc.id)));
+  const boxQuote = quotedMessage && !sendsHere.some((send) => send.quoted === quotedMessage) ? quotedMessage : null;
 
   const typingText = Array.from(typingUsers.values());
   const isDm = spaceType === 'dm' || spaceType === 'group_dm';
@@ -1842,7 +1891,7 @@ export function SpaceChat({
               onRetry={() => { if (pendingBySpaceKey) void swrMutate(pendingBySpaceKey).catch(() => undefined); }}
             />
           )}
-          {historyStatus === 'ready' && messages.length === 0 && (
+          {historyStatus === 'ready' && messages.length === 0 && sendsHere.length === 0 && (
             <EmptyState
               icon={<MessageSquare size={20} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />}
               title={`This is the start of ${isDm ? displayName : '#' + spaceName}`}
@@ -1850,9 +1899,7 @@ export function SpaceChat({
             />
           )}
           </div>
-          {messages
-            .filter((m) => isDrawnChatMessage(m as { metadata?: unknown }))
-            .map((msg, i, visibleMessages) => {
+          {drawnMessages.map((msg, i, visibleMessages) => {
             const prev = i > 0 ? visibleMessages[i - 1] : null;
             const grouped = prev ? shouldGroup(prev, msg) : false;
             const showDaySeparator = !prev || !isSameDay(prev.created_at, msg.created_at);
@@ -1860,7 +1907,9 @@ export function SpaceChat({
             // The row's actions stay while its menu or emoji picker is open: the picker draws on the page, so the pointer
             // leaves the row to reach it, and the toolbar it hangs from must not unmount under it.
             const isHovered = hoveredId === msg.id || focusedId === msg.id || moreMenuId === msg.id || emojiPickerMsgId === msg.id;
-            const hasActions = !msg.is_deleted && editingId !== msg.id;
+            // On its way to the server: nothing can be done with it yet.
+            const isSending = sendsHere.some((send) => send.message.id === msg.id);
+            const hasActions = !msg.is_deleted && !isSending && editingId !== msg.id;
             const sender = messageSender(msg, deftyUserId);
             // A deleted message keeps no dot.
             const knowledgeMark = msg.is_deleted ? undefined : knowledgeMarks[msg.id];
@@ -1886,7 +1935,7 @@ export function SpaceChat({
               && msg.user_id !== user?.id;
 
             return (
-              <div key={msg.id} data-message-id={msg.id}>
+              <div key={rowKeys.current.get(msg.id) ?? msg.id} data-message-id={msg.id}>
                 {/* Day separator */}
                 {showDaySeparator && (
                   <div className={`my-5 flex items-center justify-center ${clearOfPanel}`}>
@@ -1931,7 +1980,8 @@ export function SpaceChat({
 
                 {/* Message row */}
                 {!isSystemMessage && <div
-                  className={`relative px-3 -mx-2 md:-mx-1 rounded-[var(--radius-md)] ${highlightedId === msg.id ? 'message-highlight' : ''}`}
+                  className={`relative px-3 -mx-2 md:-mx-1 rounded-[var(--radius-md)] ${highlightedId === msg.id ? 'message-highlight' : ''} ${isSending ? 'opacity-60' : ''}`}
+                  data-sending={isSending ? '' : undefined}
                   style={{
                     background: highlightedId === msg.id ? 'var(--accent-subtle)' : 'transparent',
                     marginTop: grouped || i === 0 || showDaySeparator ? '0px' : '6px',
@@ -1950,6 +2000,7 @@ export function SpaceChat({
                   }}
                   onMouseLeave={() => { if (moreMenuId !== msg.id && emojiPickerMsgId !== msg.id) setHoveredId(null); }}
                 >
+                  {isSending && <span className="sr-only">Sending</span>}
                   {/* Mobile action button — always visible on touch. A captured message's green dot is a badge on it. */}
                   {hasActions && (
                     <button
@@ -2165,7 +2216,7 @@ export function SpaceChat({
                       <div className="flex-1 min-w-0">
                         {/* A phone's "…" has this corner to itself: the words go round it, and the message is as high as it.
                             The corner is the same with a green dot (a badge on the "…"), so a capture moves no word. */}
-                        {hasActions && <span aria-hidden="true" data-phone-room="" className="float-right h-10 w-8 md:hidden" />}
+                        {(hasActions || isSending) && <span aria-hidden="true" data-phone-room="" className="float-right h-10 w-8 md:hidden" />}
                         {msg.is_deleted ? (
                           <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>
                         ) : editingId === msg.id ? (
@@ -2306,7 +2357,7 @@ export function SpaceChat({
                         )}
                       </div>
                       <div className="flex-1 min-w-0">
-                        {hasActions && <span aria-hidden="true" data-phone-room="" className="float-right h-10 w-8 md:hidden" />}
+                        {(hasActions || isSending) && <span aria-hidden="true" data-phone-room="" className="float-right h-10 w-8 md:hidden" />}
                         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                           <button
                             type="button"
@@ -2460,6 +2511,7 @@ export function SpaceChat({
             );
           })}
           <div ref={messagesEndRef} className={CALL_ROOM} />
+          <span role="status" className="sr-only">{sendsHere.length > 0 ? 'Sending' : ''}</span>
           {showJumpToLatest && <JumpToLatestPill onClick={scrollToBottom} besidePanel={over} />}
           </div>
         </div>
@@ -2503,12 +2555,12 @@ export function SpaceChat({
         )}
 
         {/* Quote preview */}
-        {quotedMessage && (
+        {boxQuote && (
           <div className="mx-4 mb-1.5 flex items-center gap-2 rounded-[var(--radius-md)] py-1 pl-3 pr-1 text-[13px]"
             style={{ background: 'var(--surface-container-high)' }}>
             <div className="min-w-0 flex-1 truncate">
-              <span className="font-semibold" style={{ color: 'var(--on-surface)' }}>{quotedMessage.userName}</span>
-              <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}>{quotedMessage.content}</span>
+              <span className="font-semibold" style={{ color: 'var(--on-surface)' }}>{boxQuote.userName}</span>
+              <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}>{boxQuote.content}</span>
             </div>
             <button type="button" onClick={() => setQuotedMessage(null)} aria-label="Remove quote" className="deft-icon-button flex-shrink-0">
               <X size={16} strokeWidth={1.7} />
@@ -2516,7 +2568,7 @@ export function SpaceChat({
           </div>
         )}
 
-        <PendingDocuments documents={pendingDocuments} onRemove={(id) => setPendingDocuments((current) => current.filter((doc) => doc.id !== id))} />
+        <PendingDocuments documents={boxDocuments} onRemove={(id) => setPendingDocuments((current) => current.filter((doc) => doc.id !== id))} />
 
         {/* Rich text composer — hidden while recording so the recorder
             owns the input area (single focused interaction). */}
@@ -2528,11 +2580,12 @@ export function SpaceChat({
           onSend={handleRichSend}
           onScheduleSend={handleScheduleSend}
           onEditLastMessage={handleEditLastMessage}
-          pendingFiles={pendingFiles}
+          emptyWhileSending
+          pendingFiles={boxFiles}
           onRemovePendingFile={(id) => setPendingFiles((prev) => prev.filter((f) => f.id !== id))}
           onFileSelect={() => fileInputRef.current?.click()}
           onAttachDocument={() => setDocumentPickerOpen(true)}
-          pendingDocumentCount={pendingDocuments.length}
+          pendingDocumentCount={boxDocuments.length}
           onPaste={handlePaste}
           uploading={uploading}
           uploadProgress={progress}

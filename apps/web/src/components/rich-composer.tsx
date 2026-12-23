@@ -135,6 +135,8 @@ type Props = {
   mentionReach?: MentionReachContext | null;
   /** Keeps the half-written text in this tab under this key (lib/chat-drafts.ts); null keeps nothing. */
   draftKey?: string | null;
+  /** The page shows the message while it is sent: the box is empty meanwhile, and has the text again if the send fails. */
+  emptyWhileSending?: boolean;
 };
 
 /** Why scheduling is off while documents are attached: scheduled messages don't carry them yet. */
@@ -173,6 +175,7 @@ export function RichComposer({
   broadcasts = true,
   mentionReach = null,
   draftKey = null,
+  emptyWhileSending = false,
 }: Props) {
   const isMac = useIsMac();
   // Kept draft: saved 400 ms after typing stops, and at once on unmount
@@ -483,6 +486,7 @@ export function RichComposer({
     sendInFlightRef.current = false;
     if (!editor) return;
     const here = mountedRef.current && !editor.isDestroyed;
+    if (emptyWhileSending && !accepted && here && editor.getHTML() !== html) editor.commands.setContent(sent.doc);
     if (accepted && here && editor.getHTML() === html) {
       editor.commands.clearContent();
       flushDraft();
@@ -490,7 +494,7 @@ export function RichComposer({
       pendingDraftRef.current = { key: sent.key, doc: editor.isEmpty ? null : editor.getJSON() };
       flushDraft();
     } else if (!accepted && !readChatDraft(sent.key)) writeChatDraft(sent.key, sent.doc);
-  }, [editor, flushDraft]);
+  }, [editor, emptyWhileSending, flushDraft]);
 
   const handleSend = useCallback(async () => {
     if (!editor || sending || disabled) return;
@@ -546,6 +550,8 @@ export function RichComposer({
 
     setSending(true);
     setSendError('');
+    // Before the send locks the box.
+    if (emptyWhileSending) editor.commands.clearContent();
     takeDraftForSend(sent);
     try {
       await onSend(html, text);
@@ -556,7 +562,7 @@ export function RichComposer({
     } finally {
       setSending(false);
     }
-  }, [disabled, editor, onSend, onSlashCommand, slashCommandsOnly, pendingDocumentCount, pendingFiles.length, sending, settleSend, takeDraftForSend]);
+  }, [disabled, editor, onSend, onSlashCommand, slashCommandsOnly, pendingDocumentCount, pendingFiles.length, sending, settleSend, takeDraftForSend, emptyWhileSending]);
 
   const handleScheduleSend = useCallback(async (isoTime: string) => {
     if (!editor || !onScheduleSend || sending || disabled) return;
