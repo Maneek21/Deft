@@ -42,6 +42,7 @@ import { resolveVisibleWikiSlugs, visibleWikiPageCondition } from './wiki-visibi
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember, orgAgentMemoryReadableSql } from './guest-org-memory.js';
 import { logDeprecatedNoteTool, readCanvasDocument, readNoteDocument, searchNoteDocuments, WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
 import { runDocumentReadTool } from './agent-document-tools.js';
+import { deftyReader } from './document-agent-reads.js';
 import { readSheetRangeForAgent } from './sheet-agent-tools.js';
 import { holdDocumentToolResponse, type DocumentRef, type WithheldRef } from './document-audience.js';
 import { guardedSpaceIdSql } from './wiki-provenance.js';
@@ -2820,7 +2821,7 @@ async function executeToolCallFor(
     case 'search_documents':
     case 'read_document':
     case 'list_drive':
-      return holdDocuments(await runDocumentReadTool(toolName, params, orgId, _userId));
+      return holdDocuments(await runDocumentReadTool(toolName, params, orgId, _userId, undefined, deftyReader(_userId, conversationId)));
 
     case 'read_sheet_range':
       return holdDocuments(await readSheetRangeForAgent(orgId, _userId, params));
