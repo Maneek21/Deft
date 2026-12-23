@@ -217,6 +217,7 @@ const importQuerySchema = z.object({
   folder_id: idSchema.optional(),
   filename: z.string().trim().min(1).max(300),
   format: importFormatSchema.optional(),
+  again: z.literal('1').optional(),
 });
 const versionNameSchema = z.object({ name: z.string().trim().min(1).max(200) });
 const versionPageSchema = z.object({
@@ -333,7 +334,8 @@ documentRoutes.get('/capabilities', (c) => c.json({
   import_export_enabled: docsImportExportEnabled(),
 }));
 
-// POST /api/documents/import?filename=...&drive_id=...&folder_id=...&format=...
+// POST /api/documents/import?filename=...&drive_id=...&folder_id=...&format=...&again=1
+// (again=1 imports a zip this person already imported into the drive, as a second copy; without it that is 409 ALREADY_IMPORTED.)
 // Streams raw file bytes to staging storage, parses in an isolated Worker, and
 // creates document(s) + initial 'import' versions + audit events.
 documentRoutes.post('/import', async (c) => {
@@ -346,6 +348,7 @@ documentRoutes.post('/import', async (c) => {
       folder_id: c.req.query('folder_id') || undefined,
       filename: c.req.query('filename') || '',
       format: c.req.query('format') || undefined,
+      again: c.req.query('again') || undefined,
     });
     if (!parsed.success) return invalid(c);
 
@@ -373,6 +376,7 @@ documentRoutes.post('/import', async (c) => {
       folderId: parsed.data.folder_id ?? null,
       filename: parsed.data.filename,
       formatHint: parsed.data.format ?? null,
+      importAgain: parsed.data.again === '1',
       contentLength,
       body: c.req.raw.body,
       signal: c.req.raw.signal,

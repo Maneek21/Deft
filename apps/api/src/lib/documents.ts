@@ -766,12 +766,15 @@ async function lockFolderForEditInTx(tx: Tx, actor: DriveActor, folderId: string
 
 /** Creates a folder in `driveId`, at its root or in `parentFolderId` (edit on the drive). */
 export async function createFolder(input: { orgId: string; userId: string; driveId: string; parentFolderId?: string | null; name: string }): Promise<DocFolderRow> {
+  return db.transaction((tx) => createFolderInTx(tx, input));
+}
+
+/** createFolder in the caller's transaction. */
+export async function createFolderInTx(tx: Tx, input: Parameters<typeof createFolder>[0]): Promise<DocFolderRow> {
   const actor = actorOf(input.orgId, input.userId);
-  return db.transaction(async (tx) => {
-    await lockActorInTx(tx, actor);
-    await lockDriveForEditInTx(tx, actor, input.driveId);
-    return insertFolderInTx(tx, input);
-  });
+  await lockActorInTx(tx, actor);
+  await lockDriveForEditInTx(tx, actor, input.driveId);
+  return insertFolderInTx(tx, input);
 }
 
 /**
