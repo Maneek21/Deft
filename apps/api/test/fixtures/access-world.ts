@@ -147,6 +147,8 @@ export async function createAccessWorld(client: pg.Client, seed: number, headcou
     const lowered = people.filter((id) => roleOf.get(id) === 'member' && chance(0.15));
     await q("UPDATE org_members SET role='guest' WHERE org_id=$1 AND user_id=ANY($2::text[])", [org, lowered]);
     for (const id of lowered) roleOf.set(id, 'guest');
+    // The agent is paused.
+    await update('agent_employees', 'is_active=false', [employee]);
   }
 
   async function remove() {
@@ -166,7 +168,7 @@ export async function createAccessWorld(client: pg.Client, seed: number, headcou
     } finally { await q('SET session_replication_role = origin'); }
   }
 
-  return { org, people, agent, roleOf, rooms, messages, tasks, projects, drives, documents, requests, wiki, deliveries, actions, random, insert, loseAccess, remove };
+  return { org, people, agent, employee, roleOf, rooms, messages, tasks, projects, drives, documents, requests, wiki, deliveries, actions, random, insert, loseAccess, remove };
 }
 
 export type AccessWorld = Awaited<ReturnType<typeof createAccessWorld>>;

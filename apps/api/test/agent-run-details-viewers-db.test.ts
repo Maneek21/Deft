@@ -5,10 +5,11 @@
  *
  * In random workspaces with fixed seeds, replies of every shape (answers,
  * drafts, tool results, results of an action, replies an action hangs on) are
- * asked about for every person of every role, a person of no workspace role
- * and an agent, and compared with the copy of the one-viewer check, as made
- * and again after people left rooms, were deactivated or became guests, and
- * messages, tasks and documents were deleted. The live event is compared with
+ * asked about for every person of every role and an agent, and compared with
+ * the copy of the one-viewer check, as made and again after people left rooms,
+ * were deactivated or became guests, the agent was paused, and messages, tasks
+ * and documents were deleted. A viewer with no role in the workspace gets
+ * nothing, whoever they are. The live event is compared with
  * what a read gives each viewer, document citations included.
  *
  * Run alone against a disposable database:
@@ -18,8 +19,9 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
 import pg from 'pg';
-import { eq } from 'drizzle-orm';
-import { messages } from '@deft/db/schema';
+import { and, eq, sql } from 'drizzle-orm';
+import { agentActions, messages } from '@deft/db/schema';
+import { currentAgentActionSourceAuthoritySql } from '../src/lib/agent-channel-authority.js';
 import { agentRunDetailAudience, agentRunDetailViewers, emitMessageToSpaceViewers, projectMessagesForViewer } from '../src/lib/agent-message-run-details.js';
 import { closeDb, db } from '../src/lib/db.js';
 import { createAccessWorld, type AccessWorld } from './fixtures/access-world.js';
@@ -74,7 +76,10 @@ for (const seed of [20261223, 11, 909]) {
       const tally = new Map<string, { shown: number; withheld: number }>();
       const compare = async (when: string) => {
         const viewers = [...world.people.map((id) => ({ id, org_id: world.org, role: world.roleOf.get(id)! as string | null })),
-          { id: world.agent, org_id: world.org, role: 'member' }, { id: randomUUID(), org_id: world.org, role: null }];
+          { id: world.agent, org_id: world.org, role: 'member' }];
+        // A stranger, and everyone here as if their membership had ended.
+        const withoutRole = [randomUUID(), ...world.people, world.agent].map((id) => ({ id, org_id: world.org, role: null }));
+        for (const viewer of withoutRole) assert.deepEqual([...await agentRunDetailAudience(viewer, replies)], [], `${when}: a viewer without a role`);
         const alone = new Map<string, Set<string>>();
         for (const viewer of viewers) {
           const audience = await audienceOfOne(viewer, replies);
@@ -82,6 +87,7 @@ for (const seed of [20261223, 11, 909]) {
           assert.deepEqual([...await agentRunDetailAudience(viewer, replies)].sort(), [...audience].sort(), `${when}: a page read by ${viewer.role}`);
         }
         for (const [at, reply] of replies.entries()) {
+          assert.deepEqual([...await agentRunDetailViewers(withoutRole, reply)], [], `${when}: viewers without a role`);
           const together = await agentRunDetailViewers(viewers, reply);
           for (const viewer of viewers) {
             const label = `${when}: reply ${at} (${JSON.stringify(reply.metadata)}) for ${viewer.role}`;
@@ -123,3 +129,32 @@ for (const seed of [20261223, 11, 909]) {
     } finally { await world.remove(); }
   });
 }
+
+test('an action proposed in a public room is read by its workspace: not by a person outside it, or no longer in it', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const world = await createAccessWorld(client, 5);
+  const stranger = randomUUID();
+  try {
+    const room = world.rooms.find((one) => one.type === 'public')!;
+    const member = world.people.find((id) => world.roleOf.get(id) === 'member')!;
+    const guest = world.people.find((id) => world.roleOf.get(id) === 'guest')!;
+    const [message, action] = [randomUUID(), randomUUID()];
+    await world.insert('users', [{ id: stranger, email: `${stranger}@example.test`, name: 'Stranger', kind: 'human', is_agent: false }]);
+    await world.insert('messages', [{ id: message, org_id: world.org, space_id: room.id, user_id: world.people[0], content: 'hello' }]);
+    await world.insert('agent_actions', [{ id: action, org_id: world.org, user_id: world.people[0], action: 'create_task', approval_tier: 'quick', approval_status: 'pending',
+      source: 'mcp', agent_employee_id: world.employee, message_id: message, params: { title: 'Count crates' } }]);
+    await client.query('DELETE FROM space_members WHERE space_id=$1', [room.id]);
+    const reads = async (userId: string) => (await db.select({ id: agentActions.id }).from(agentActions)
+      .where(and(eq(agentActions.id, action), currentAgentActionSourceAuthoritySql('agent_actions', sql`${userId}`)))).length === 1;
+    assert.deepEqual(await Promise.all([member, guest, stranger, randomUUID()].map(reads)), [true, false, false, false]);
+    assert.equal(await reads(world.agent), true, 'an agent reads every public room');
+    await client.query('UPDATE org_members SET is_active=false WHERE org_id=$1 AND user_id=ANY($2::text[])', [world.org, [member, world.agent]]);
+    assert.deepEqual(await Promise.all([member, world.agent].map(reads)), [false, true]);
+    // A seat in the room still reads it.
+    await world.insert('space_members', [{ id: randomUUID(), space_id: room.id, user_id: guest }]);
+    assert.equal(await reads(guest), true);
+  } finally {
+    await world.remove();
+    await client.query('DELETE FROM users WHERE id=$1', [stranger]);
+  }
+});

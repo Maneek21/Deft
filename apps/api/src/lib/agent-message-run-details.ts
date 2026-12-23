@@ -203,14 +203,14 @@ export async function agentRunDetailViewers(viewers: readonly MessageDetailViewe
  * The rule itself: for each of `viewers`, who share a workspace and a role,
  * the ids of `rows` whose run details they may receive. Every statement
  * answers for all of them at once, one row per viewer and thing they may see;
- * for a single viewer it names them directly.
+ * for a single viewer it names them directly. Viewers with no role in the
+ * workspace receive none.
  */
 async function runDetailAudiences(viewers: readonly MessageDetailViewer[], rows: readonly DetailMessage[]): Promise<Map<string, Set<string>>> {
   const audiences = new Map(viewers.map((viewer) => [viewer.id, new Set<string>()]));
   const candidates = rows.filter((row) => hasAgentRunDetails(row.metadata));
-  if (candidates.length === 0 || viewers.length === 0) return audiences;
-  const { org_id: orgId } = viewers[0]!;
-  const role = viewers[0]!.role ?? undefined;
+  if (candidates.length === 0 || !viewers[0]?.role) return audiences;
+  const { org_id: orgId, role } = viewers[0];
   const reader: string | SQL = viewers.length === 1 ? viewers[0]!.id : sql.raw('run_viewer.user_id');
   const readers = viewers.length === 1 ? sql`` : sql` CROSS JOIN unnest(${sql.param([...audiences.keys()])}::text[]) AS run_viewer(user_id)`;
   const reading = { userId: reader, orgId };
