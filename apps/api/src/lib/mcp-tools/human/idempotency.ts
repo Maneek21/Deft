@@ -112,7 +112,8 @@ function fallbackDedupeInput(toolName: string, args: Record<string, unknown>): R
     case 'calendar_event_update':
       return { event_id: args.event_id ?? null, fields: args };
     case 'calendar_event_cancel':
-      return { event_id: args.event_id ?? null };
+      // Two dates of one repeating event are two requests.
+      return { event_id: args.event_id ?? null, ...(args.date === undefined ? {} : { date: args.date }), ...(args.all_dates === undefined ? {} : { all_dates: args.all_dates }) };
     case 'inbox_mark_read':
       return { notification_id: args.notification_id ?? null };
     case 'inbox_mark_all_read':

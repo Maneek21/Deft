@@ -83,6 +83,8 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - Native Slack, Gmail, GitHub, Google Calendar OAuth, Linear, and Notion connectors are not part of the current self-hosted v1 promise.
 - External tools should be connected through a customer-owned agent runtime or MCP server.
 - Calendar subscriptions through ICS are read-only and are fetched only from public internet addresses on ports 80 and 443, except exact feed URLs a self-hosted operator lists in `DEFT_CALENDAR_PRIVATE_URL_ALLOWLIST`; native Deft calendar events are writable inside Deft.
+- A Deft event repeats every day, week or month, on the day of its first date. The 31st falls on the last day of a shorter month. An edit changes all its dates; one date can be deleted but not changed on its own. The clock time follows the time zone of the person who made it.
+- The published calendar feed has a repeating event as one series, with its deleted dates left out.
 
 ## Apps and Modules
 

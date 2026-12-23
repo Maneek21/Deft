@@ -54,7 +54,7 @@ function scalar(object: SQL, key: string): SQL {
  * key was written by another part of Deft and is left out of the member scope.
  */
 const CORE_EVENT_KEYS = ['start', 'end', 'location', 'attendees', 'hangoutLink', 'status', 'allDay', 'all_day',
-  'ics_uid', 'ics_subscription_id', 'ics_label', 'app_calendar_source'];
+  'ics_uid', 'ics_subscription_id', 'ics_label', 'app_calendar_source', 'repeat'];
 /** The keys github-sync.ts writes. Accepted only on events whose source is GitHub, since the names are general. */
 const GITHUB_EVENT_KEYS = ['repo', 'number', 'state', 'merged', 'head_branch', 'additions', 'deletions', 'draft', 'labels', 'requested_reviewers'];
 
@@ -156,6 +156,7 @@ export const NOTES_WIKI_EVENTS: readonly Dataset[] = [
             'rrule', ${scalar(model, 'rrule')}, 'recurrence_id', ${calendarTime(sql`${model}->'recurrence_id'`)},
             'exdates', (SELECT jsonb_agg(${calendarTime(sql`exdate.value`)}) FROM jsonb_array_elements(
               CASE WHEN jsonb_typeof(${model}->'exdates') = 'array' THEN ${model}->'exdates' ELSE '[]'::jsonb END) exdate)) END AS recurrence,
+          event.metadata->'repeat' AS repeat,
           event.created_at, event.updated_at
         FROM events event
         WHERE event.org_id = ${ctx.orgId}

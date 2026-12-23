@@ -89,7 +89,8 @@ import {
 import { buildNativeAppActionActor } from './agent-app-action-actor.js';
 import { resolveNativeWikiReader, readNativeWiki, searchNativeWiki, writableNativeWikiPageCondition } from './native-wiki-owner.js';
 import { liveHumanCalendarEventCondition, liveEmployeeCalendarEventCondition } from './calendar-event-visibility.js';
-import { calendarDayInZone, eventOnDaysSql, getDayBoundaries, overdueSql, resolveViewerTimezone } from './task-dates.js';
+import { datesOnDays, DAYS_ROW_LIMIT, eventsOnDaysSql, repeatingFirstSql } from './event-repeat.js';
+import { calendarDayInZone, getDayBoundaries, overdueSql, resolveViewerTimezone } from './task-dates.js';
 import { deftyMessageCitation, deftyMessageSourceLabel } from './defty-message-source.js';
 import { documentTextParamsForViewer } from './document-draft-params.js';
 import {
@@ -911,10 +912,10 @@ async function executeToolCallFor(
       const day = params.date ? String(params.date).slice(0, 10) : today;
       const bounds = getDayBoundaries(tz, (Date.parse(day) - Date.parse(today)) / 86_400_000);
 
+      const days = { ...bounds, from: day, to: day };
       const conditions: any[] = [
         inArray(events.source, ['google_calendar', 'ics', 'native']),
         eq(events.event_type, 'calendar_event'),
-        eventOnDaysSql({ ...bounds, from: day, to: day }),
         agentEmployeeId
           ? liveEmployeeCalendarEventCondition(orgId, agentEmployeeId)
           : liveHumanCalendarEventCondition(orgId, _userId),
@@ -924,9 +925,10 @@ async function executeToolCallFor(
         conditions.push(ilike(events.title, `%${params.query}%`));
       }
 
-      const results = await db.select({
+      const rows = await db.select({
         title: events.title, url: events.url, timestamp: events.timestamp, source: events.source, metadata: events.metadata,
-      }).from(events).where(and(...conditions)).orderBy(events.timestamp).limit(20);
+      }).from(events).where(and(...conditions, eventsOnDaysSql(days))).orderBy(repeatingFirstSql, events.timestamp).limit(DAYS_ROW_LIMIT);
+      const results = datesOnDays(rows, days).slice(0, 20);
 
       results.forEach(e => citations.push({ type: 'event', id: e.url || '', title: e.title || 'Calendar event' }));
       return { result: results, citations };

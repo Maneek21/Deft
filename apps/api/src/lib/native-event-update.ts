@@ -1,0 +1,77 @@
+import { and, eq, isNotNull } from 'drizzle-orm';
+import { events } from '@deft/db/schema';
+import { documentEventLinks } from '@deft/db/documents';
+import { db } from './db.js';
+import { isDeftMadeEvent } from './calendar-event-visibility.js';
+import { eventRepeat, lastSeriesDate, movedDate, seriesDates, type EventRepeat, type EventRow, type RepeatInput } from './event-repeat.js';
+import { resolveViewerTimezone } from './task-dates.js';
+
+export type EventRefusal = { status: 400 | 404; code: string; error: string };
+export type EventChange = {
+  set: { title?: string; body?: string | null; timestamp?: Date };
+  /** The whole metadata, without `repeat`. */
+  metadata: Record<string, unknown>;
+  /** Left out: as it is. Null: it stops repeating. */
+  repeat?: RepeatInput | null;
+};
+
+/** What is stored for a new repeat rule: its times are of the zone they were chosen in, else the person's own. */
+export async function newRepeat(input: RepeatInput, person: { orgId: string; userId: string }): Promise<EventRepeat> {
+  const timezone = input.timezone ?? await resolveViewerTimezone(person);
+  return { frequency: input.frequency, timezone, until: input.until ?? null, count: input.count ?? null, skipped: [] };
+}
+
+/** Why this repeating event could not be stored, or null. */
+export function repeatRefusal(event: { timestamp: Date; metadata: unknown }): EventRefusal | null {
+  const repeat = eventRepeat(event.metadata);
+  if (!repeat || (repeat.until === null && repeat.count === null)) return null;
+  const from = event.timestamp;
+  if (seriesDates({ ...event, metadata: { ...(event.metadata as object), repeat: { ...repeat, skipped: [] } } }, from, new Date(from.getTime() + 1), 1).length === 0) {
+    return { status: 400, code: 'INVALID_REPEAT', error: 'The last date must not be before the first' };
+  }
+  return lastSeriesDate(event) ? null : { status: 400, code: 'INVALID_REPEAT', error: 'No date of this event would be left' };
+}
+
+/**
+ * Changes a native event its owner made, as a whole: a repeating event changes
+ * on every date. The dates left out and the meeting notes of single dates move
+ * along (movedDate). The row is held, so two changes follow each other.
+ */
+export async function changeOwnNativeEvent(
+  person: { orgId: string; userId: string }, eventId: string, plan: (existing: EventRow) => EventChange | EventRefusal,
+): Promise<{ event: EventRow } | EventRefusal> {
+  return db.transaction(async (tx) => {
+    const own = and(eq(events.id, eventId), eq(events.org_id, person.orgId), eq(events.user_id, person.userId), eq(events.source, 'native'));
+    const [existing] = await tx.select().from(events).where(own).limit(1).for('update');
+    if (!existing) return { status: 404, code: 'NOT_FOUND', error: 'Event not found or not editable' } as const;
+    const change = plan(existing);
+    if ('error' in change) return change;
+
+    const before = eventRepeat(existing.metadata);
+    let repeat = change.repeat === undefined ? before : null;
+    if (change.repeat) {
+      if (!isDeftMadeEvent(existing)) return { status: 400, code: 'INVALID_REPEAT', error: 'An accepted invitation cannot be made to repeat' } as const;
+      // The time zone and the dates left out stay with the event.
+      const stored = await newRepeat({ ...change.repeat, timezone: before?.timezone ?? change.repeat.timezone }, person);
+      repeat = { ...stored, skipped: before?.skipped ?? [] };
+    }
+    const next = { timestamp: change.set.timestamp ?? existing.timestamp, metadata: repeat ? { ...change.metadata, repeat } : change.metadata };
+    if (before && repeat) {
+      const move = movedDate(existing, next);
+      repeat = { ...repeat, skipped: [...new Set(repeat.skipped.flatMap((date) => move(date) ?? []))].sort() };
+      next.metadata = { ...change.metadata, repeat };
+      const links = await tx.select({ id: documentEventLinks.id, date: documentEventLinks.event_date }).from(documentEventLinks)
+        .where(and(eq(documentEventLinks.org_id, person.orgId), eq(documentEventLinks.event_id, existing.id), isNotNull(documentEventLinks.event_date)));
+      for (const link of links) {
+        const date = move(link.date!) ?? link.date!;
+        if (date !== link.date) await tx.update(documentEventLinks).set({ event_date: date }).where(eq(documentEventLinks.id, link.id));
+      }
+    }
+    if (repeat) {
+      const refusal = repeatRefusal(next);
+      if (refusal) return refusal;
+    }
+    const [event] = await tx.update(events).set({ ...change.set, metadata: next.metadata }).where(own).returning();
+    return { event: event! };
+  });
+}

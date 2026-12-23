@@ -2,8 +2,8 @@
 //
 // Parsing uses node-ical (battle-tested against real-world feeds from Google,
 // Apple, Outlook). Generation is hand-rolled — the subset Deft emits is a
-// minimal VCALENDAR with VEVENT children, no recurrence, no timezones beyond
-// UTC. Anything more is over-scope for v1.
+// minimal VCALENDAR with VEVENT children in UTC; an event that repeats in Deft
+// is one VEVENT with its rule, in its own time zone (event-repeat.ts).
 //
 // What we expose:
 //   - readICSFeed(text), parseICS(text) → normalised events, a repeating event
@@ -14,6 +14,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import nodeIcal from 'node-ical';
 import { dateOnlyUtc, isCancelled, isSeries, keepExdateText, seriesDates, type FeedDate, type FeedEvent, type SeriesDate } from './ics-series.js';
+import { icsZoneOf, repeatingIcsLines, zoneIcsLines } from './event-repeat.js';
 import { PublicFetchError } from './public-http-fetch.js';
 import { WorkspaceLimitError } from './workspace-limits.js';
 
@@ -177,11 +178,14 @@ export type OutboundEvent = {
   end?: Date | null;
   all_day?: boolean;
   url?: string | null;
+  /** An event that repeats: its row, instead of start, end and all_day. */
+  repeating?: { timestamp: Date; metadata: unknown };
 };
 
 /**
- * Generate an RFC 5545 VCALENDAR document. Always emits UTC, never DTSTART;TZID
- * — Apple/Google/Outlook all accept this. Unfolds long lines correctly so
+ * Generate an RFC 5545 VCALENDAR document. Emits UTC, which Apple, Google and
+ * Outlook all accept; only an event that repeats has its time zone, so that its
+ * clock time stays the same when clocks change. Unfolds long lines correctly so
  * subscribers don't reject the feed.
  */
 export function generateICS(events: OutboundEvent[], opts: { name: string; description?: string }): string {
@@ -196,12 +200,24 @@ export function generateICS(events: OutboundEvent[], opts: { name: string; descr
   ];
   if (opts.description) lines.push(`X-WR-CALDESC:${escapeText(opts.description)}`);
 
+  const zones = new Map<string, number>();
+  for (const { repeating } of events) {
+    const zone = repeating && icsZoneOf(repeating);
+    if (zone) zones.set(zone, Math.min(zones.get(zone) ?? Infinity, repeating.timestamp.getTime()));
+  }
+  const now = Date.now();
+  for (const [zone, first] of zones) {
+    lines.push(...zoneIcsLines(zone, new Date(Math.min(now, Math.max(first, now - 5 * YEAR))), new Date(now + 2 * YEAR), new Date(first)));
+  }
+
   for (const e of events) {
     if (!e.start || !(e.start instanceof Date)) continue;
     lines.push('BEGIN:VEVENT');
     lines.push(`UID:${escapeText(e.uid)}`);
     lines.push(`DTSTAMP:${stamp}`);
-    if (e.all_day) {
+    if (e.repeating) {
+      lines.push(...repeatingIcsLines(e.repeating));
+    } else if (e.all_day) {
       lines.push(`DTSTART;VALUE=DATE:${formatDate(e.start)}`);
       if (e.end) lines.push(`DTEND;VALUE=DATE:${formatDate(e.end)}`);
     } else {
@@ -219,6 +235,8 @@ export function generateICS(events: OutboundEvent[], opts: { name: string; descr
   // RFC 5545 §3.1: lines longer than 75 octets MUST be folded with CRLF + space.
   return lines.map(foldLine).join('\r\n') + '\r\n';
 }
+
+const YEAR = 366 * 86_400_000;
 
 function formatUTC(d: Date): string {
   const pad = (n: number, w = 2) => String(n).padStart(w, '0');

@@ -5,6 +5,7 @@ import { HOUR_LABEL_ROOM, ROW_HEIGHT, START_TIME_FROM_MIN, boxPlacement, eventNa
 import { CalEvent, DayBucket, HOURS, calNoteHref, formatHourLabel, toDateKey, getEventTint, isAllDayEvent, plural, type ItemTint } from '@/lib/calendar';
 import { ALL_DAY_LIMIT, layoutDayEventsCapped, maxDayColumns, moreAllDayLabel, moreDocumentsLabel, moreEventsLabel } from '@/lib/day-event-layout';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
+import { eventKey } from '@/lib/event-repeat';
 import { MapPin, ExternalLink, FileText } from 'lucide-react';
 import Link from 'next/link';
 import { StatusMark } from '@/components/status-mark';
@@ -111,7 +112,7 @@ export function DayView({
           <span className="deft-label">All day</span>
 
           {shownEvents.map((e) => (
-            <div key={e.id} className="flex min-w-0 items-center gap-2">
+            <div key={eventKey(e)} className="flex min-w-0 items-center gap-2">
               <button type="button" className="flex min-w-0 items-center gap-2 py-1 text-left cursor-pointer hover:opacity-80"
                 style={allDayRowStyle} onClick={() => onEventClick?.(e)}>
                 <span aria-hidden="true" className="w-2 h-2 flex-shrink-0 rounded-full" style={{ background: getEventTint(e.source).fg }} />
@@ -222,7 +223,7 @@ export function DayView({
             // Polish3 D8 (b): a box too short for the title and the time on two lines reads on one (title · time).
             if (place.height < TWO_LINE_MIN_HEIGHT) {
               return (
-                <button type="button" key={e.id} data-testid="day-event" data-compact="" aria-label={name} title={name}
+                <button type="button" key={eventKey(e)} data-testid="day-event" data-compact="" aria-label={name} title={name}
                   className="deft-cal-item absolute flex items-center rounded-[var(--radius-sm)] overflow-hidden text-left cursor-pointer hover:opacity-90 z-[1]"
                   style={{ top: place.top, height: place.height, ...boxPlacement(place), ...eventFill(tint) }}
                   onClick={() => onEventClick?.(e)}>
@@ -245,7 +246,7 @@ export function DayView({
             // and the count come after: what has no room wraps into a column outside the box, whole or not at all.
             const titleLines = Math.max(1, Math.floor((place.height - 23) / 18));
             return (
-              <button type="button" key={e.id} data-testid="day-event" aria-label={name} title={name}
+              <button type="button" key={eventKey(e)} data-testid="day-event" aria-label={name} title={name}
                 className="deft-cal-item absolute flex flex-col items-stretch justify-start rounded-[var(--radius-sm)] overflow-hidden text-left cursor-pointer hover:opacity-90 z-[1]"
                 style={{ top: place.top, height: place.height, ...boxPlacement(place), ...eventFill(tint) }}
                 onClick={() => onEventClick?.(e)}>

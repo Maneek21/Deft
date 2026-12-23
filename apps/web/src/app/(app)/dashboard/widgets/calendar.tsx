@@ -12,6 +12,7 @@ import {
   bucketByDay, CAL_DAYS_SHORT, isAllDayEvent, ITEM_COLORS,
 } from '@/lib/calendar';
 import { dateKeyInUserTimezone } from '@/lib/time';
+import { eventKey } from '@/lib/event-repeat';
 
 function CalendarWidget(_props: WidgetProps) {
   const { widgetContext } = useDashboardData();
@@ -131,7 +132,7 @@ function CalendarWidget(_props: WidgetProps) {
           </div>
           <div className="flex flex-col">
             {selectedBucket.events.map(e => (
-              <div key={e.id} className={HOME_ROW}>
+              <div key={eventKey(e)} className={HOME_ROW}>
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: ITEM_COLORS.event }} />
                 <span className="deft-label deft-num shrink-0">
                   {isAllDayEvent(e) ? 'All day' : new Date(e.timestamp).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}

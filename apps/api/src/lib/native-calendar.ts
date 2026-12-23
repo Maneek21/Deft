@@ -2,11 +2,13 @@ import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { and, eq } from 'drizzle-orm';
 import { events } from '@deft/db/schema';
 import { db } from './db.js';
+import type { EventRepeat } from './event-repeat.js';
 
 type Transaction = CoreDatabaseTransaction;
 type CalendarInput = {
   title: string; start: string; end: string; description?: string; location?: string;
   attendees?: { email: string; displayName?: string; name?: string }[];
+  repeat?: EventRepeat;
 };
 
 /** Authorization and validation belong to the caller. No notifications or external effects. */
@@ -24,6 +26,7 @@ export async function createNativeCalendarEventInTransaction(tx: Transaction, op
       attendees: (input.attendees ?? []).map(attendee => ({ email: attendee.email,
         displayName: attendee.displayName ?? attendee.name ?? attendee.email.split('@')[0] })),
       hangoutLink: null, status: 'confirmed', allDay: false,
+      ...(input.repeat ? { repeat: input.repeat } : {}),
     },
   }).returning();
   return created!;

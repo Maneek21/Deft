@@ -8,7 +8,7 @@ import { createCoalescedRefetch, taskEventTouches, type TaskEventPayload } from 
 import { getUserTimezone } from '@/lib/time';
 import {
   CalendarView, CalendarData, CalBrief, CalEvent, DayBucket,
-  bucketByDay, getDateRangeForView, parseCalendarDateParam, toDateKey,
+  briefFor, bucketByDay, getDateRangeForView, parseCalendarDateParam, toDateKey,
 } from '@/lib/calendar';
 import { CalendarHeader } from '@/components/calendar/calendar-header';
 import { MonthView } from '@/components/calendar/month-view';
@@ -110,7 +110,7 @@ export default function CalendarPage() {
 
   useEffect(() => {
     if (!calData?.events.length) { setBriefs(new Map()); return; }
-    const eventIds = calData.events.map((e) => e.id).join(',');
+    const eventIds = [...new Set(calData.events.map((e) => e.id))].join(',');
     api.get(`/api/calendar/briefs?event_ids=${eventIds}`).then(async (res) => {
       if (res.ok) {
         const data = await res.json();
@@ -126,10 +126,11 @@ export default function CalendarPage() {
     const token = localStorage.getItem('deft-access-token');
     if (!token) return;
     const socket = getSocket(token);
-    const handler = (data: { event_id: string; brief_text: string; generator?: CalBrief['generator'] }) => {
+    const handler = (data: { event_id: string; event_date?: string; brief_text: string; generator?: CalBrief['generator'] }) => {
       setBriefs((prev) => new Map(prev).set(data.event_id, {
         id: data.event_id,
         event_id: data.event_id,
+        event_date: data.event_date,
         brief_text: data.brief_text,
         created_at: new Date().toISOString(),
         generator: data.generator,
@@ -401,8 +402,8 @@ export default function CalendarPage() {
       {selectedEvent && (
         <EventDetailModal
           event={selectedEvent}
-          briefText={briefs.get(selectedEvent.id)?.brief_text}
-          briefGenerator={briefs.get(selectedEvent.id)?.generator}
+          briefText={briefFor(briefs, selectedEvent)?.brief_text}
+          briefGenerator={briefFor(briefs, selectedEvent)?.generator}
           onClose={() => setSelectedEvent(null)}
           onDeleted={handleEventDeleted}
           onUpdated={handleEventUpdated}

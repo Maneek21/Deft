@@ -474,6 +474,7 @@ jobs:
           src/lib/native-create-intent.test.ts
           src/lib/time.test.ts
           src/lib/calendar-event-form.test.ts
+          src/lib/event-repeat.test.ts
           src/lib/app-connection-reconnect.test.ts
           src/lib/wiki-detail-loader.test.tsx
           'src/app/(app)/settings/api-access/service-api-access-intro.test.tsx'
