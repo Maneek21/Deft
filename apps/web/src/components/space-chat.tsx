@@ -2887,6 +2887,7 @@ const MessageRow = memo(function MessageRow({
                         tokens_in={tokensIn ?? null}
                         tokens_out={tokensOut ?? null}
                         document_edits={meta.document_edits}
+                        web_search={meta.web_search}
                       />
                     );
                   })()}
@@ -3058,6 +3059,7 @@ const MessageRow = memo(function MessageRow({
                         tokens_in={tokensIn ?? null}
                         tokens_out={tokensOut ?? null}
                         document_edits={meta.document_edits}
+                        web_search={meta.web_search}
                       />
                     );
                   })()}

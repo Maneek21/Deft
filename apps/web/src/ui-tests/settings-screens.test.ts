@@ -29,7 +29,7 @@ const SETTINGS_FILES = [
     .filter((file) => file.endsWith('.tsx') && !file.endsWith('.test.tsx') && !file.startsWith('appearance/'))
     .map((file) => `app/(app)/settings/${file}`),
   ...['agent-employee-access-form', 'browser-notification-settings', 'bulk-invite-panel', 'mcp-connection-form',
-    'personal-agents-card', 'personal-agents-switch', 'session-turn-card', 'settings-section-nav', 'settings-steps', 'trust-level-control'].map((name) => `components/${name}.tsx`),
+    'personal-agents-card', 'personal-agents-switch', 'session-turn-card', 'settings-section-nav', 'settings-steps', 'trust-level-control', 'web-search-setting'].map((name) => `components/${name}.tsx`),
 ];
 const sources = SETTINGS_FILES.map((file) => ({ file, text: readFileSync(src(file), 'utf8').replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '') }));
 
@@ -1368,4 +1368,55 @@ test('template picker: a list that does not load says so and can be tried again;
   const guest = await picker((_method, at) => at === '/api/task-templates' ? { body: { templates: [] } } : undefined, 'guest');
   await guest.page.until('the empty list', () => guest.page.text().includes('No templates available.'));
   assert.doesNotMatch(guest.page.text(), /Save as template/);
+});
+
+const typeKey = async (page: Awaited<ReturnType<typeof show>>, value: string) => {
+  const field: any = await page.until('the key field', () => page.document.querySelector('input[type="password"]'));
+  Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+  field.dispatchEvent(new page.window.Event('input', { bubbles: true }));
+};
+
+test('web search: says what leaves Deft, keeps a key only when it works, turns off at once and deletes the key after asking', async () => {
+  let state = { enabled: false, has_key: false, searches_today: 0, searches_per_day: 100 };
+  let refuse = true;
+  const page = await show('components/web-search-setting.tsx', { named: 'WebSearchSetting', api: (method, at) => {
+    if (method === 'PUT' && refuse) return { status: 400, body: { error: 'Tavily did not accept this key. Check it and try again.', code: 'KEY_REFUSED' } };
+    if (method === 'PUT') state = { ...state, enabled: true, has_key: true, searches_today: 1 };
+    if (method === 'PATCH') state = { ...state, enabled: !state.enabled };
+    if (method === 'DELETE') state = { ...state, enabled: false, has_key: false };
+    return at.startsWith('/api/web-search') ? { body: state } : undefined;
+  } });
+  await page.until('the setting', () => page.text().includes('Defty sends the words it searches for to Tavily.'));
+  assert.equal(page.all('[role="switch"]').length, 0, 'no switch without a key');
+  assert.equal((page.button('Save and turn on') as any).disabled, true);
+  await typeKey(page, ' tvly-made-up ');
+  await page.click('Save and turn on');
+  await page.until('the refusal', () => page.document.querySelector('[role="alert"]')?.textContent.includes('did not accept this key'));
+  assert.equal(page.document.querySelector('input[type="password"]').value, ' tvly-made-up ', 'what was typed stays');
+  refuse = false;
+  await page.click('Save and turn on');
+  await page.until('the saved key', () => page.text().includes('Tavily key saved. 1 search today.'));
+  assert.deepEqual({ ...page.calls.filter((call) => call.method === 'PUT').at(-1)!.body as object }, { api_key: 'tvly-made-up' });
+  assert.equal(page.document.querySelector('input[type="password"]'), null);
+  const toggle: any = page.document.querySelector('[role="switch"]');
+  assert.equal(toggle.getAttribute('aria-checked'), 'true');
+  toggle.click();
+  await page.until('off', () => page.document.querySelector('[role="switch"]')?.getAttribute('aria-checked') === 'false');
+  assert.match(page.document.querySelector('[role="status"]').textContent, /Web search is off/);
+  await page.click('Delete key');
+  const dialog: any = await page.until('a confirm box', () => page.document.querySelector('[role="dialog"], [role="alertdialog"]'));
+  assert.equal(page.calls.filter((call) => call.method === 'DELETE').length, 0);
+  await page.click('Delete key', dialog);
+  await page.until('the empty field', () => page.button('Save and turn on'));
+  assert.deepEqual(page.calls.filter((call) => call.method === 'DELETE').map((call) => call.path), ['/api/web-search/key']);
+});
+
+test('web search: a setting that does not load says so and can be tried again', async () => {
+  let fail = true;
+  const page = await show('components/web-search-setting.tsx', { named: 'WebSearchSetting', api: () => fail
+    ? { status: 500, body: {} } : { body: { enabled: false, has_key: false, searches_today: 0, searches_per_day: 100 } } });
+  await page.until('the failure', () => page.text().includes('Could not load the web search setting.'));
+  fail = false;
+  await page.click('Try again');
+  await page.until('the setting', () => page.text().includes('Defty can search the web'));
 });

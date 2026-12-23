@@ -278,6 +278,7 @@ export function ThreadMessageContent({ content, metadata, broadcasts = true, asT
       tokens_in={metadata?.tokens_in}
       tokens_out={metadata?.tokens_out}
       document_edits={metadata?.document_edits}
+      web_search={metadata?.web_search}
     />
   </>;
 }
