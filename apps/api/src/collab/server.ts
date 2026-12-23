@@ -58,7 +58,10 @@
 //   measurement, plus the charge of every change admitted since, charged
 //   when admitted (never when Yjs integrates it, which it may hold back). A
 //   measurement re-bases only when it is exact (derived, nothing held back),
-//   and only by what it covers;
+//   and only by what it covers. A spreadsheet's update must also leave a
+//   valid sheet within its row, column and cell limits: decided from the
+//   update alone where that is certain (collab/sheet-update-check.ts), else
+//   on a scratch copy, as is one that may pass the size threshold;
 // - last, the expiry once more, after all of that work: a frame that passes
 //   it counts as received before the expiry. From the fence on nothing awaits.
 // A refused frame closes the socket, detaches the connection and marks it
@@ -177,12 +180,13 @@ import {
   MAX_FRAME_BYTES, SHEET_HEAP_FACTOR, withinSizeCap, type CollabCloseCode,
 } from './limits.js';
 import {
-  applyRowToDoc, deriveContentForKind, derivedIsBehindForKind, lockDocumentState, markSizeWarning, readDocumentKind, readDocumentState, runStoredListeners, SYSTEM_ORIGIN,
+  applyRowToDoc, deriveContentForKind, derivedIsBehindForKind, hasSizeWarning, lockDocumentState, markSizeWarning, readDocumentKind, readDocumentState, runStoredListeners, SYSTEM_ORIGIN,
   WRITER_ORIGIN, writeInitialState, writeStore, type BlockCredit, type DerivedContent, type DocumentStateRow, type DocumentStoredEvent, type JSONContent,
 } from './persistence.js';
 import { withinSheetCellCap } from './format-adapter.js';
 import { deriveDue, markDerived, trackLiveChange, type DeriveSchedule } from './derive-schedule.js';
-import { boundFor, chargeFor, SizeAccount } from './size-account.js';
+import { boundFor, chargeFor, SizeAccount, type DecodedUpdate } from './size-account.js';
+import { holdsOrdinaryStructs, sheetCellsAfter } from './sheet-update-check.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -301,6 +305,8 @@ type Admission = {
   measured: { bytes: number; covered: number } | null;
   /** What Yjs held back before the frame applied: a frame it only holds back still changes the state to store. */
   heldBack: readonly [Uint8Array | null, Uint8Array | null];
+  /** For a spreadsheet: DocSlot.sheetCells once the frame has applied. */
+  sheetCells: number | null;
 };
 
 type DocSlot = DeriveSchedule & {
@@ -324,6 +330,12 @@ type DocSlot = DeriveSchedule & {
    * as the next derive does). A new one at every load.
    */
   size: SizeAccount;
+  /**
+   * For a spreadsheet: an upper bound on its populated cells while the live state is known to pass the full check
+   * (checkSize) and may be checked from a frame alone, else null. Any change other than a checked frame clears it, and
+   * the next frame takes the full check.
+   */
+  sheetCells: number | null;
   revision: number;
   stateDirty: boolean;
   lastDerivedJson: JSONContent | null;
@@ -590,6 +602,24 @@ function createCollabServer(): CollabServer {
   };
   /** Until a document has loaded its size is unknown, so it counts the largest a document of its kind may be. */
   const provisionalEstimate = (kind: DocumentKind = 'document') => COLLAB_LIMITS.docMaxBytes * heapFactorFor(kind);
+  /**
+   * True when holding `need()` more bytes would pass the memory budget. A
+   * spreadsheet frame that passed without a copy left its charge, an upper
+   * bound, on the estimate: before answering yes, those sheets are measured, so
+   * the answer rests on their exact sizes. `need` is read again after that.
+   */
+  const overBudget = (need: () => number): boolean => {
+    const over = () => memoryEstimate() + need() > COLLAB_LIMITS.memoryBudgetBytes;
+    if (!over()) return false;
+    let measured = false;
+    for (const slot of docs.values()) {
+      const document = slot.loaded && slot.kind === 'spreadsheet' && slot.size.loose ? hocuspocus.documents.get(slot.name) : undefined;
+      if (!document) continue;
+      slot.size.rebase(sheetBound(document), slot.size.covered());
+      measured = true;
+    }
+    return measured ? over() : true;
+  };
   const notePeak = () => {
     testState.peakDocuments = Math.max(testState.peakDocuments, docs.size);
     testState.peakReservedBytes = Math.max(testState.peakReservedBytes, memoryEstimate());
@@ -598,7 +628,7 @@ function createCollabServer(): CollabServer {
   function newSlot(documentId: string): DocSlot {
     return {
       documentId, name: `doc:${documentId}`, orgId: null, kind: 'document', loaded: false, loading: null, unloading: false,
-      connections: 0, writers: 0, estimateBytes: provisionalEstimate(), scratchBytes: 0, size: new SizeAccount(0), revision: 0,
+      connections: 0, writers: 0, estimateBytes: provisionalEstimate(), scratchBytes: 0, size: new SizeAccount(0), sheetCells: null, revision: 0,
       changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null, lastDerivedAt: 0, lastDerivedJson: null, lastDerivedSnapshot: null,
       editors: new Map(), blockCredits: new Map(), creditsInFlight: [], mentionCredits: new Map(), lastEdit: null, emptySince: null, unloadTimer: null, retryAttempt: 0, retryTimer: null,
       deriveTimer: null,
@@ -610,7 +640,7 @@ function createCollabServer(): CollabServer {
     let slot = docs.get(documentId);
     if (!slot) {
       if (docs.size >= COLLAB_LIMITS.maxLoadedDocuments) return 'busy';
-      if (memoryEstimate() + provisionalEstimate() > COLLAB_LIMITS.memoryBudgetBytes) return 'busy';
+      if (overBudget(() => provisionalEstimate())) return 'busy';
       slot = newSlot(documentId);
       docs.set(documentId, slot);
     } else if (slot.connections >= COLLAB_LIMITS.maxConnectionsPerDocument) {
@@ -820,6 +850,14 @@ function createCollabServer(): CollabServer {
     }
   }
 
+  /** An upper bound on a live spreadsheet's normalized size, exact when Yjs holds nothing back: what a full check of it measures. */
+  function sheetBound(document: Y.Doc): number {
+    const bytes = encodedStateBytes(document);
+    // Normalizing would add the size warning: measured on a copy.
+    if (bytes >= COLLAB_LIMITS.docWarnBytes && !hasSizeWarning(document)) return normalizedCopyBytes(document, 'spreadsheet').bound;
+    return heldBackNothing(document) ? bytes : boundFor(document, bytes);
+  }
+
   /**
    * The estimate a load starts from. A state stored by a derived store
    * (`mayHoldBlocksWithoutIds` false) with nothing held back is normalized:
@@ -851,29 +889,38 @@ function createCollabServer(): CollabServer {
     // it carries and each live struct it deletes. Decoded, not applied; a
     // frame that doesn't decode is refused as one that wouldn't apply.
     let charge: number;
+    let decoded: DecodedUpdate;
     try {
-      charge = chargeFor(update, document);
+      decoded = Y.decodeUpdate(update);
+      charge = chargeFor(update, document, decoded);
     } catch {
       return dropFrame(entry, connection, 'tooLarge');
     }
     const heldBack = heldBackOf(document);
-    // Spreadsheets never take the fitsFast shortcut (spec §1.4): every writable
-    // socket frame is structurally validated (and cell-cap checked) on a scratch
-    // copy before Hocuspocus applies or broadcasts it.
+    // A spreadsheet frame needs more than fitsFast (spec §1.4): it is also
+    // structurally validated and cell-cap checked before Hocuspocus applies or
+    // broadcasts it, from the frame alone where that is certain
+    // (collab/sheet-update-check.ts), else in full on a scratch copy.
     if (slot.kind !== 'spreadsheet' && account.fitsFast(charge)) {
-      admissions.set(connection, { slot, account, seq: account.admit(charge), measured: null, heldBack });
+      admissions.set(connection, { slot, account, seq: account.admit(charge), measured: null, heldBack, sheetCells: null });
       return true;
     }
     let after: { bytes: number; exact: boolean; bound: number };
     let before = Infinity;
     let withUpdate: Y.Doc | null = null;
+    let sheetCells: number | null = null;
     const prevScratch = slot.scratchBytes;
     if (slot.kind === 'spreadsheet') {
-      const scratchNeed = Math.max(slot.estimateBytes, (account.estimate + charge) * SHEET_HEAP_FACTOR);
-      if (memoryEstimate() + scratchNeed > COLLAB_LIMITS.memoryBudgetBytes) {
-        return dropFrame(entry, connection, 'busy');
+      // Asked for every frame, copied or not, so the budget refuses the same frames either way.
+      const copyBytes = () => Math.max(slot.estimateBytes, (account.estimate + charge) * SHEET_HEAP_FACTOR);
+      if (overBudget(copyBytes)) return dropFrame(entry, connection, 'busy');
+      const cells = slot.sheetCells !== null && account.fitsFast(charge) ? sheetCellsAfter(document, decoded, slot.sheetCells) : null;
+      if (cells !== null) {
+        admissions.set(connection, { slot, account, seq: account.admit(charge), measured: null, heldBack, sheetCells: cells });
+        return true;
       }
-      slot.scratchBytes += scratchNeed;
+      testState.sheetFullChecks += 1;
+      slot.scratchBytes += copyBytes();
       notePeak();
     }
     try {
@@ -884,6 +931,7 @@ function createCollabServer(): CollabServer {
         const beforeCells = countPopulatedCellsInYDoc(document);
         const { populatedCells: afterCells } = validateSheetYDoc(withUpdate, { allowOverCellCap: true });
         if (!withinSheetCellCap(beforeCells, afterCells)) return dropFrame(entry, connection, 'tooLarge');
+        sheetCells = holdsOrdinaryStructs(document, decoded) ? afterCells : null;
         markSizeWarning(withUpdate, encodedStateBytes(withUpdate));
         const bytes = encodedStateBytes(withUpdate);
         const exact = heldBackNothing(withUpdate);
@@ -909,7 +957,7 @@ function createCollabServer(): CollabServer {
     const seq = account.admit(charge);
     // The measurement covers this frame and everything applied before it; its
     // bound (exact, or boundFor) re-bases the estimate once the frame has been applied.
-    admissions.set(connection, { slot, account, seq, measured: { bytes: after.bound, covered: account.covered(seq) }, heldBack });
+    admissions.set(connection, { slot, account, seq, measured: { bytes: after.bound, covered: account.covered(seq) }, heldBack, sheetCells });
     return true;
   }
 
@@ -922,6 +970,8 @@ function createCollabServer(): CollabServer {
    * reservation), because Yjs fires no event for structs it holds back.
    */
   function trackUpdate(slot: DocSlot, origin: unknown, transaction: Y.Transaction): void {
+    // A checked frame sets it again once it has applied (afterHandleMessage).
+    slot.sheetCells = null;
     // Server-made changes (block ids, the size warning, writes) are stored by whoever made them.
     if (isOwnOrigin(origin)) return;
     trackLiveChange(slot, transaction, slot.kind !== 'spreadsheet' && process.env.DEFT_NATIVE_MENTIONS_ENABLED === 'true'
@@ -1303,6 +1353,7 @@ function createCollabServer(): CollabServer {
         // Settled before the writer lock is let go, so the next frame's measurement sees it applied.
         const applied = !connection.readOnly;
         admitted.account.settle(admitted.seq, applied);
+        if (applied) admitted.slot.sheetCells = admitted.sheetCells;
         // The reconcile: the frame was measured with the state it landed on
         // (nothing else applied in between: it held the writer lock).
         if (applied && admitted.measured) admitted.account.rebase(admitted.measured.bytes, admitted.measured.covered);
@@ -1359,7 +1410,7 @@ function createCollabServer(): CollabServer {
         throw LOAD_REFUSED;
       }
       Object.assign(slot, {
-        orgId, kind: 'document' as DocumentKind, unloading: false, size: new SizeAccount(0), changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null,
+        orgId, kind: 'document' as DocumentKind, unloading: false, size: new SizeAccount(0), sheetCells: null, changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null,
         lastDerivedAt: 0, lastDerivedJson: null, lastDerivedSnapshot: null, editors: new Map(), blockCredits: new Map(), creditsInFlight: [], mentionCredits: new Map(), lastEdit: null, estimateBytes: provisionalEstimate(),
         retryAttempt: 0, pendingMentionAt: undefined,
       });
@@ -1706,10 +1757,9 @@ function createCollabServer(): CollabServer {
         const previousJson = slot.lastDerivedJson;
         const counter = slot.changeCounter;
         const account = slot.size;
-        const scratchNeed = Math.max(slot.estimateBytes, account.estimate * heapFactorFor(slot.kind));
-        if (slot.kind === 'spreadsheet' && memoryEstimate() + scratchNeed > COLLAB_LIMITS.memoryBudgetBytes) {
-          throw new DocumentWriteRefused('BUSY');
-        }
+        const copyBytes = () => Math.max(slot.estimateBytes, account.estimate * heapFactorFor(slot.kind));
+        if (slot.kind === 'spreadsheet' && overBudget(copyBytes)) throw new DocumentWriteRefused('BUSY');
+        const scratchNeed = copyBytes();
         const scratch = new Y.Doc();
         // The scratch copy is a second copy of the document in memory while the write runs.
         slot.scratchBytes = scratchNeed;
@@ -1855,7 +1905,7 @@ function createCollabServer(): CollabServer {
       // A cold write holds a document's worth of memory while it runs (20× for spreadsheets, 13× for docs).
       const coldKind = await readDocumentKind(i.documentId, i.orgId);
       const reserved = provisionalEstimate(coldKind ?? 'document');
-      if (memoryEstimate() + reserved > COLLAB_LIMITS.memoryBudgetBytes) throw new DocumentWriteRefused('BUSY');
+      if (overBudget(() => reserved)) throw new DocumentWriteRefused('BUSY');
       coldReservedBytes += reserved;
       notePeak();
       let outcome: Written | null;
@@ -2305,7 +2355,7 @@ function describeSlots(docs: Map<string, DocSlot>): string {
   })));
 }
 
-const testState = { peakDocuments: 0, peakReservedBytes: 0, storeFailures: 0, underivedFinals: 0, derivedFallbacks: 0 };
+const testState = { peakDocuments: 0, peakReservedBytes: 0, storeFailures: 0, underivedFinals: 0, derivedFallbacks: 0, sheetFullChecks: 0 };
 let testHandles: {
   docs: Map<string, DocSlot>;
   approxBytes(documentId: string): number | null;
@@ -2331,6 +2381,8 @@ export function collabStateForTest() {
     storeFailures: testState.storeFailures,
     underivedFinals: testState.underivedFinals,
     derivedFallbacks: testState.derivedFallbacks,
+    /** Spreadsheet frames checked in full, on a copy of the sheet. */
+    sheetFullChecks: testState.sheetFullChecks,
     approxBytes: (documentId: string) => handles?.approxBytes(documentId) ?? null,
     /** How many entries the document's size accounting keeps (collab/size-account.ts), or null when it isn't loaded. */
     accountRetained: (documentId: string) => handles?.accountRetained(documentId) ?? null,

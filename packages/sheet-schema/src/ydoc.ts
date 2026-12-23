@@ -310,7 +310,8 @@ const ALLOWED_COL_META_KEYS = new Set(['name', 'type', 'width', 'format', 'optio
 const ALLOWED_COL_FORMAT_KEYS = new Set(['decimals', 'currency', 'thousands', 'dateFormat']);
 const ALLOWED_OPTION_KEYS = new Set(['id', 'label', 'color']);
 
-function assertStrictColumnMeta(colId: string, raw: unknown): void {
+/** Throws unless `raw` is a column metadata object this schema stores as it is, under a valid column id. */
+export function assertStrictColumnMeta(colId: string, raw: unknown): void {
   if (!isValidColId(colId)) {
     throw new SheetValidationError('INVALID_SHEET', 'Invalid column ID in sheet_col_meta');
   }

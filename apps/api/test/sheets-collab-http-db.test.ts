@@ -509,6 +509,86 @@ test('writeDocument mutates an unloaded spreadsheet and broadcasts to live clien
   });
 });
 
+test('edits to an open sheet are checked without copying it, and a refused one leaves the sheet and later edits as they were', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+
+  await withSheetsFlag('true', async () => {
+    const createRes = await fx!.request(fx!.people.member, 'POST', '/api/documents', {
+      drive_id: fx!.workspaceDriveId,
+      kind: 'spreadsheet',
+      title: 'Checked Edits',
+    });
+    assert.equal(createRes.status, 201);
+    const { document: doc } = (await createRes.json()) as { document: { id: string } };
+    const observer = connectCollab({ url: srv!.url, documentId: doc.id, token: await tokenFor(fx!.people.member, fx!.orgId) });
+    const editor = connectCollab({ url: srv!.url, documentId: doc.id, token: await tokenFor(fx!.people.admin, fx!.orgId) });
+    const seen = (key: string) => observer.ydoc.getMap(SHEET_YDOC_KEYS.cells).get(key);
+    const arrives = (key: string, value: unknown) => pollUntil(() => seen(key) === value, `the observer receives ${String(value)}`);
+    const fullChecks = () => collabStateForTest().sheetFullChecks;
+    let restoreBudget: (() => void) | undefined;
+    try {
+      await Promise.all([observer.waitSynced(), editor.waitSynced()]);
+      const rows = editor.ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray();
+      const cols = editor.ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray();
+      const cells = editor.ydoc.getMap(SHEET_YDOC_KEYS.cells);
+      const at = (row: number, col: number) => cellKey(rows[row]!, cols[col]!);
+      cells.set(at(0, 0), 'first');
+      await arrives(at(0, 0), 'first');
+
+      const before = fullChecks();
+      for (let i = 0; i < 40; i += 1) cells.set(at(i, 1), i);
+      editor.ydoc.getArray(SHEET_YDOC_KEYS.rows).insert(3, ['rInserted']);
+      cells.delete(at(0, 0));
+      cells.set(at(1, 0), 'last');
+      await arrives(at(1, 0), 'last');
+      assert.equal(fullChecks(), before, 'none of these copied the sheet');
+      assert.equal(seen(at(39, 1)), 39);
+      assert.equal(seen(at(0, 0)), undefined);
+
+      // A write by the server: the next edit is checked in full, the one after it isn't.
+      await writeDocument({
+        documentId: doc.id, orgId: fx!.orgId, actor: { kind: 'user', userId: fx!.people.member }, reason: 'restore',
+        mutate: (ydoc) => { ydoc.getMap(SHEET_YDOC_KEYS.cells).set(at(2, 0), 'written'); },
+      });
+      await arrives(at(2, 0), 'written');
+      assert.equal(observer.ydoc.getArray(SHEET_YDOC_KEYS.rows).length, rows.length + 1);
+      cells.set(at(3, 0), 'after the write');
+      await arrives(at(3, 0), 'after the write');
+      assert.equal(fullChecks(), before + 1);
+      cells.set(at(4, 0), 'and again');
+      await arrives(at(4, 0), 'and again');
+      assert.equal(fullChecks(), before + 1);
+
+      // The budget weighs the sheet's exact size, not what the edits since were charged.
+      const exact = collabStateForTest().encodedBytes(doc.id)!;
+      restoreBudget = setCollabLimitsForTest({ memoryBudgetBytes: Math.ceil((exact * 2 + 1_000) * SHEET_HEAP_FACTOR) });
+      cells.set(at(5, 0), 'within the budget');
+      await arrives(at(5, 0), 'within the budget');
+      restoreBudget();
+      restoreBudget = undefined;
+
+      // Refused before anyone sees it; the sheet stays, and the next edit is taken.
+      cells.set(at(6, 0), { nested: { deeply: true } });
+      assert.equal((await editor.waitClosed(3000)).code, 4413);
+      assert.equal(seen(at(6, 0)), undefined);
+      const next = connectCollab({ url: srv!.url, documentId: doc.id, token: await tokenFor(fx!.people.admin, fx!.orgId) });
+      try {
+        await next.waitSynced();
+        assert.equal(next.ydoc.getMap(SHEET_YDOC_KEYS.cells).get(at(6, 0)), undefined);
+        next.ydoc.getMap(SHEET_YDOC_KEYS.cells).set(at(7, 0), 'good');
+        await arrives(at(7, 0), 'good');
+      } finally {
+        next.destroy();
+      }
+    } finally {
+      restoreBudget?.();
+      editor.destroy();
+      observer.destroy();
+    }
+    await collabStateForTest().unloadIdle(5000);
+  });
+});
+
 test('spreadsheet scratch memory budget refuses socket updates with 4429 when memory is tight and releases reservations', async (t) => {
   if (!fx || !srv) return t.skip(SKIP);
 
