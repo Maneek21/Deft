@@ -163,10 +163,11 @@ export async function deftyUsage(orgId: string, now = new Date()): Promise<Defty
       FROM messages m
       -- Read once: this metadata also holds everything the answer looked up.
       CROSS JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(m.metadata) = 'object' THEN m.metadata END)
-        AS reply(is_agent_reply jsonb, model text, tokens_in jsonb, tokens_out jsonb)
+        AS reply(model text, tokens_in jsonb, tokens_out jsonb)
       WHERE m.org_id = ${orgId} AND m.user_id = (SELECT id FROM users WHERE email = ${DEFTY_EMAIL})
         AND m.created_at >= (${dates[0]}::timestamp AT TIME ZONE ${timezone})
-        AND reply.is_agent_reply = 'true'::jsonb
+        -- The condition of message_agent_reply_usage_idx (upgrade .172.17), written out.
+        AND m.metadata -> 'is_agent_reply' = 'true'::jsonb
     ) answers
     WHERE tokens_in + tokens_out > 0
     GROUP BY date, model`);

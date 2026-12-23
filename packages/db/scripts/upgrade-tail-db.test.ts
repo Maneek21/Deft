@@ -132,7 +132,8 @@ test('a .131 head applies the tail once and the second run is a no-op',
         to_regclass('workspace_storage_warnings') IS NOT NULL AS storage_warnings,
         to_regclass('agent_schedules') IS NOT NULL AS agent_schedules,
         to_regclass('drive_file_links') IS NOT NULL AND to_regclass('drive_file_link_settings') IS NOT NULL AS file_links,
-        to_regclass('agent_action_usage_idx') IS NOT NULL AND to_regclass('agent_action_failed_usage_idx') IS NOT NULL AS usage_indexes`);
+        to_regclass('agent_action_usage_idx') IS NOT NULL AND to_regclass('agent_action_failed_usage_idx') IS NOT NULL
+          AND to_regclass('message_agent_reply_usage_idx') IS NOT NULL AS usage_indexes`);
       assert.deepEqual(late.rows[0], { note_files: true, tables: true, label: true, event_links: true, edit_settings: true, suggestions: true,
         comments: true, comment_labels: true, access_requests: true, access_labels: true, project_docs: true, read_indexes: true, account_mail: true, storage_warnings: true, agent_schedules: true, file_links: true, usage_indexes: true },
         'the .154 note file links, the .155 drives tables and label, the .156 meeting-notes links, edit settings and suggestions, the .157 comments, block authors and labels, the .158 access requests and labels, the .162 project and task document links, the .172 read indexes, the .172.1 account mail tables, the .172.3 storage warnings, the .172.5 agent schedules, the .172.9 file links and the .172.17 usage indexes exist after upgrade');
@@ -179,7 +180,7 @@ async function tailState(client: pg.Client) {
     to_regclass('workspace_storage_warnings') IS NOT NULL AS storage_warnings,
     to_regclass('agent_schedules') IS NOT NULL AS agent_schedules,
     to_regclass('drive_file_links') IS NOT NULL AS file_links,
-    (SELECT count(*)::int FROM pg_class WHERE relkind = 'i' AND relname IN ('agent_action_usage_idx', 'agent_action_failed_usage_idx')) AS usage_indexes`)).rows[0];
+    (SELECT count(*)::int FROM pg_class WHERE relkind = 'i' AND relname IN ('agent_action_usage_idx', 'agent_action_failed_usage_idx', 'message_agent_reply_usage_idx')) AS usage_indexes`)).rows[0];
   return { ledger, shape };
 }
 
@@ -245,7 +246,7 @@ test('PR424-F13: concurrent upgrades of a .131 head both succeed and apply the t
       assert.equal(state.shape.storage_warnings, true);
       assert.equal(state.shape.agent_schedules, true);
       assert.equal(state.shape.file_links, true);
-      assert.equal(state.shape.usage_indexes, 2, 'the .172.17 usage indexes are built once');
+      assert.equal(state.shape.usage_indexes, 3, 'the .172.17 usage indexes are built once');
     } finally {
       await finish(client, name);
     }
