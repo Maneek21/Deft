@@ -24,7 +24,7 @@ export type AgentSchedule = {
 };
 export type AgentScheduleList = {
   /** `can_add`: false for a manager of a shared agent who may not use it. */
-  agent: { id: string; name: string; can_add: boolean } | null;
+  agent: { id: string; name: string; own_program: boolean; can_add: boolean } | null;
   rooms: Array<{ id: string; name: string }>;
   /** The person's own webhooks of the agent, which can also start a schedule. */
   webhooks: Array<{ id: string; label: string | null }>;
@@ -73,11 +73,13 @@ export function skippedText({ last_skipped_at: skipped, last_run: run }: Pick<Ag
 }
 
 /** Why the last run has no answer yet, or null when it has one. */
-export function waitingText(schedule: Pick<AgentSchedule, 'last_run'>, agent: { name: string }): string | null {
+export function waitingText(schedule: Pick<AgentSchedule, 'last_run'>, agent: { name: string; own_program: boolean }): string | null {
   if (!schedule.last_run?.waiting) return null;
   switch (schedule.last_run.waiting_state) {
     case 'working': return `${agent.name} is working on the last run.`;
-    case 'off': return `The last run waits for ${agent.name}, which isn't running now.`;
+    case 'off': return agent.own_program
+      ? `The last run waits for ${agent.name}. Open its window on your computer to get the answer.`
+      : `The last run waits for ${agent.name}, which isn't running now.`;
     case 'limit': return `The last run waits: ${agent.name} has reached today's limit.`;
     case 'paused': return `The last run waits: ${agent.name} is paused.`;
     case 'stopped': return `The last run waits: ${agent.name} is stopped.`;
