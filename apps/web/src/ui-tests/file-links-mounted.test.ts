@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { fetchOutsideFile, openOutsideFile } from '../lib/file-links';
 
 // Download links for files in drives, mounted in Chromium with the API mocked:
 // the page someone with a link sees, the file page's links and Share outside,
@@ -142,6 +143,17 @@ test('a link that stopped, a wrong one and none at all show the same words; so d
   await tab.getByRole('heading', { name: GONE }).waitFor();
   assert.equal(await tab.getByText('Depot plan.pdf').count(), 0);
   await tab.context().close();
+});
+
+test('every refusal is read to its end, so its request is finished', async (t) => {
+  for (const status of [400, 404, 413, 429, 503]) {
+    const answers: Response[] = [];
+    t.mock.method(globalThis, 'fetch', async () => { answers.push(Response.json({ error: 'x', code: 'x' }, { status })); return answers.at(-1)!; });
+    assert.equal((await openOutsideFile(TOKEN)).ok, false);
+    assert.equal((await fetchOutsideFile(TOKEN, new AbortController().signal)).ok, false);
+    assert.deepEqual(answers.map((answer) => answer.bodyUsed), [true, true], String(status));
+    t.mock.restoreAll();
+  }
 });
 
 test('a busy or unreachable server offers another try, and a new link in the same tab opens that one', async () => {

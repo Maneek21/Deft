@@ -61,10 +61,11 @@ function send(path: string, token: string, signal?: AbortSignal): Promise<Respon
 
 async function refusal(res: Response): Promise<OutsideRefusal> {
   const { status } = res;
+  // Read whatever the status: an answer nobody reads keeps its request open.
+  const code = (await res.json().catch(() => null) as { code?: unknown } | null)?.code;
   // 404: it doesn't work any more. 400 and 413: what is after `#` was never a link of ours.
   if (status === 404 || status === 400 || status === 413) return { ok: false, gone: true, message: '' };
   if (status === 429) return { ok: false, gone: false, message: 'Too many tries. Wait a minute, then try again.' };
-  const code = (await res.json().catch(() => null) as { code?: unknown } | null)?.code;
   if (code === 'BUSY') return { ok: false, gone: false, message: 'Too many downloads are running. Try again in a moment.' };
   // A paused workspace: a try in a moment won't help.
   if (code === 'PAUSED') return { ok: false, gone: false, message: 'Downloads are paused for now. Try again later.' };
