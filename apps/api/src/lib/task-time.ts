@@ -11,7 +11,7 @@
 // are read by people who may not know that there are hours.
 import { and, desc, eq, gte, lte, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { z } from 'zod';
-import { orgs, projects, tasks, users } from '@deft/db/schema';
+import { orgMembers, orgs, projects, tasks, users } from '@deft/db/schema';
 import { taskTimeEntries } from '@deft/db/task-time';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db } from './db.js';
@@ -133,11 +133,13 @@ async function openTask(reader: Reader, viewer: TimeViewer, taskId: string, hold
   return task;
 }
 
-/** Refuses a day that has not come yet where the person is, and more than 24 hours in one. */
+/** One write of a person at a time, until the transaction ends: two at once would each find room in a day for itself. */
+const holdTurn = (tx: CoreDatabaseTransaction, viewer: TimeViewer) =>
+  tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`task-time:${viewer.org_id}:${viewer.id}`}, 0))`);
+
+/** Refuses a day that has not come yet where the person is, and more than 24 hours in one. Needs `holdTurn` first. */
 async function requireRoom(tx: CoreDatabaseTransaction, viewer: TimeViewer, input: TimeEntryInput, today: string, entry?: OwnEntry) {
   if (input.day > today && input.day !== entry?.day) throw new TimeError(400, 'DAY_IN_FUTURE', 'The day can’t be in the future.');
-  // One write of a person at a time, or two at once would each find room for itself.
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`task-time:${viewer.org_id}:${viewer.id}`}, 0))`);
   const [taken] = await tx.select({ minutes: sql<number>`COALESCE(sum(${taskTimeEntries.minutes}), 0)::int` }).from(taskTimeEntries)
     .where(and(ownEntries(viewer), eq(taskTimeEntries.day, input.day), entry ? sql`${taskTimeEntries.id} <> ${entry.id}` : undefined));
   if (taken!.minutes + input.minutes > DAY_MINUTES) {
@@ -164,6 +166,7 @@ export async function logTime(viewer: TimeViewer, taskId: string, sent: TimeEntr
       orgId: viewer.org_id, userId: viewer.id, operation: 'task-time', key, payload: { task_id: taskId, ...input },
       replay: async (_tx, id) => (await tx.select(ENTRY).from(taskTimeEntries).where(and(eq(taskTimeEntries.id, id), ownEntries(viewer))).limit(1))[0],
       create: async () => {
+        await holdTurn(tx, viewer);
         await requireRoom(tx, viewer, input, today);
         const [made] = await tx.insert(taskTimeEntries).values({ org_id: viewer.org_id, task_id: taskId, user_id: viewer.id, ...input }).returning(ENTRY);
         return made!;
@@ -180,6 +183,8 @@ export async function changeTime(viewer: TimeViewer, entryId: string, sent: Time
   return db.transaction(async (transaction) => {
     const tx = transaction as CoreDatabaseTransaction;
     await requireTimeRole(tx, viewer);
+    // Before the entry is read: a change just ahead of this one may have moved it.
+    await holdTurn(tx, viewer);
     const mine = and(eq(taskTimeEntries.id, entryId), ownEntries(viewer));
     const [entry] = await tx.select(ENTRY).from(taskTimeEntries).where(mine).limit(1);
     if (!entry) throw notFound('Entry not found');
@@ -339,15 +344,19 @@ export async function timeFilters(viewer: TimeViewer) {
   await requireTimeRole(db, viewer);
   const [asked] = await db.select({ all: seesEveryoneSql(viewer) }).from(orgs).where(eq(orgs.id, viewer.org_id)).limit(1);
   const byName = (name: SQLWrapper, id: SQLWrapper) => [sql`lower(${name})`, sql`${id}`] as const;
-  const withHours = sql`EXISTS (SELECT 1 FROM ${taskTimeEntries} JOIN ${tasks} ON ${tasks.id} = ${taskTimeEntries.task_id}
-    WHERE ${tasks.project_id} = ${projects.id} AND ${taskTimeEntries.org_id} = ${viewer.org_id} AND ${taskTimeEntries.is_deleted} = false`;
   const project = { id: projects.id, name: projects.name };
+  // An array, so that only the person's own entries are read, and once.
   const myProjects = await db.select(project).from(projects)
-    .where(and(eq(projects.org_id, viewer.org_id), sql`${withHours} AND ${taskTimeEntries.user_id} = ${viewer.id})`)).orderBy(...byName(projects.name, projects.id));
+    .where(and(eq(projects.org_id, viewer.org_id), sql`${projects.id} = ANY(ARRAY(SELECT DISTINCT ${tasks.project_id} FROM ${taskTimeEntries} JOIN ${tasks} ON ${tasks.id} = ${taskTimeEntries.task_id}
+      WHERE ${tasks.org_id} = ${viewer.org_id} AND ${ownEntries(viewer)}))`)).orderBy(...byName(projects.name, projects.id));
   const shown = await db.select(project).from(projects)
-    .where(and(eq(projects.org_id, viewer.org_id), seesProjectSql(viewer), sql`(${projects.is_deleted} = false OR ${withHours}))`)).orderBy(...byName(projects.name, projects.id));
-  const people = shown.length === 0 ? [] : await db.select({ id: users.id, name: users.name }).from(users)
-    .where(sql`${users.id} IN (SELECT ${taskTimeEntries.user_id} FROM ${FROM_TIME} WHERE ${visibleTimeSql(viewer)} AND ${seesProjectSql(viewer)})`)
+    .where(and(eq(projects.org_id, viewer.org_id), seesProjectSql(viewer), sql`(${projects.is_deleted} = false OR EXISTS (SELECT 1 FROM ${taskTimeEntries} JOIN ${tasks} ON ${tasks.id} = ${taskTimeEntries.task_id}
+      WHERE ${tasks.org_id} = ${viewer.org_id} AND ${tasks.project_id} = ${projects.id} AND ${taskTimeEntries.org_id} = ${viewer.org_id} AND ${taskTimeEntries.is_deleted} = false))`)).orderBy(...byName(projects.name, projects.id));
+  // Also those who left. For each the first entry the viewer sees is enough.
+  const people = shown.length === 0 ? [] : await db.select({ id: users.id, name: users.name }).from(orgMembers)
+    .innerJoin(users, eq(users.id, orgMembers.user_id))
+    .where(and(eq(orgMembers.org_id, viewer.org_id), sql`EXISTS (SELECT 1 FROM ${FROM_TIME}
+      WHERE ${taskTimeEntries.user_id} = ${orgMembers.user_id} AND ${visibleTimeSql(viewer)} AND ${seesProjectSql(viewer)})`))
     .orderBy(...byName(users.name, users.id));
   return { see_everyone: asked!.all, my_projects: myProjects, projects: shown, people };
 }

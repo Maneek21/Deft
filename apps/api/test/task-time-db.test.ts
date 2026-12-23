@@ -438,3 +438,91 @@ test('the database refuses hours over the limits and across workspaces', async (
   await assert.rejects(insert(T.foreign, P.member, 5), /not in workspace/);
   await assert.rejects(insert(T.web1, P.outsider, 5), /not in workspace/);
 });
+
+/** Holds the turn of a person's writes, so that what is sent meanwhile waits in the order it came. */
+async function holdTurn(user: string) {
+  const holder = new pg.Client({ connectionString: DATABASE_URL! });
+  await holder.connect();
+  await holder.query('BEGIN');
+  await holder.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`task-time:${org}:${user}`]);
+  return {
+    async waiting(count: number) {
+      for (let tries = 0; tries < 200; tries += 1) {
+        const [found] = await q(`SELECT count(*)::int AS count FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`);
+        if (found.count === count) return;
+        await new Promise((done) => setTimeout(done, 25));
+      }
+      throw new Error(`Not ${count} waiting`);
+    },
+    async release() { await holder.query('COMMIT'); await holder.end(); },
+  };
+}
+
+test('of two changes at once the second sees what the first saved', async () => {
+  const entry = (await log(P.member, T.web1, 60)).body.entry.id;
+  const ahead = day(-3);
+  await q('UPDATE task_time_entries SET day = $2 WHERE id = $1', [entry, ahead]);
+  const turn = await holdTurn(P.member);
+  const first = change(P.member, entry, { day: today, minutes: 20 });
+  await turn.waiting(1);
+  // It may keep a day ahead of today only while the entry has it.
+  const second = change(P.member, entry, { day: ahead, minutes: 40 });
+  await turn.waiting(2);
+  await turn.release();
+  assert.equal((await first).status, 200);
+  assert.deepEqual([(await second).status, (await second).body.code], [400, 'DAY_IN_FUTURE']);
+  assert.deepEqual((await report(P.member, { scope: 'mine' })).body.entries.map((e: any) => [e.day, e.minutes]), [[today, 20]]);
+});
+
+test('who was deactivated changes and deletes nothing, and can again after coming back', async () => {
+  const entry = (await log(P.left, T.web1, 60, { day: day(30) })).body.entry.id;
+  await q('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [org, P.left]);
+  for (const answer of [await change(P.left, entry, { day: day(30) }), await remove(P.left, entry)]) assert.deepEqual([answer.status, answer.body.code], [404, 'NOT_FOUND']);
+  const [row] = await rows();
+  assert.deepEqual([row.minutes, row.is_deleted], [60, false]);
+  await q('UPDATE org_members SET is_active = true WHERE org_id = $1 AND user_id = $2', [org, P.left]);
+  assert.equal((await change(P.left, entry, { day: day(30), minutes: 45 })).status, 200);
+  assert.equal((await remove(P.left, entry)).status, 200);
+});
+
+test('an entry written further east keeps its day after travelling west, and moves to no other day ahead', async () => {
+  const [east, west] = ['Pacific/Kiritimati', 'Pacific/Pago_Pago'];
+  const [saved, here] = [calendarDayInZone(east, 0), calendarDayInZone(west, 0)];
+  assert.ok(saved > here);
+  const send = (method: string, path: string, zone: string, body: unknown) => call(P.member, method, `/api/time/${path}?tz=${encodeURIComponent(zone)}`, body, { 'Idempotency-Key': id() });
+  const made = await send('POST', `tasks/${T.web1}`, east, { day: saved, minutes: 60, note: null });
+  assert.equal(made.status, 201);
+  const path = `entries/${made.body.entry.id}`;
+  const changed = await send('PATCH', path, west, { day: saved, minutes: 45, note: 'on the plane' });
+  assert.deepEqual([changed.status, changed.body.entry.day, changed.body.entry.minutes], [200, saved, 45]);
+  assert.equal((await send('PATCH', path, west, { day: calendarDayInZone(east, 1), minutes: 45, note: null })).body.code, 'DAY_IN_FUTURE');
+  assert.equal((await send('PATCH', path, west, { day: here, minutes: 45, note: null })).status, 200);
+  assert.equal((await send('PATCH', path, west, { day: saved, minutes: 45, note: null })).body.code, 'DAY_IN_FUTURE', 'once moved, the day ahead is like any other');
+});
+
+test('a person has one download at a time, two people have theirs side by side', async () => {
+  await log(P.member, T.web1, 60);
+  const [a, b] = await Promise.all([file(P.owner, { scope: 'everyone' }), file(P.owner, { scope: 'everyone' })]);
+  assert.deepEqual([a.status, b.status].sort(), [200, 409]);
+  assert.equal(JSON.parse((a.status === 409 ? a : b).text).code, 'EXPORT_RUNNING');
+  const both = await Promise.all([file(P.owner, { scope: 'everyone' }), file(P.member, { scope: 'mine' })]);
+  assert.deepEqual(both.map((one) => [one.status, one.lines.length]), [[200, 2], [200, 2]], 'the first one is over, so the next can start');
+  assert.equal(Number((await q(`SELECT count(*) FROM audit_log WHERE org_id = $1 AND action = 'hours.exported'`, [org]))[0].count), 3);
+});
+
+test('the people to choose from are those of this workspace with hours in a project the viewer sees', async () => {
+  await log(P.lead, T.app1, 10);
+  await log(P.second, T.app1, 20);
+  await remove(P.admin, (await log(P.admin, T.web1, 30)).body.entry.id);
+  await log(P.left, T.web1, 40);
+  await q('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [org, P.left]);
+  await log(P.outsider, T.foreign, 50, {}, id(), otherOrg);
+  const names = async (user: string, orgId = org) => (await call(user, 'GET', '/api/time/filters', undefined, {}, orgId)).body.people.map((person: any) => person.name);
+  assert.deepEqual(await names(P.lead), ['Lee Left'], 'not their own hours elsewhere, nor a deleted entry');
+  assert.deepEqual(await names(P.owner), ['Lee Left', 'Lena Lead', 'Sam Second']);
+  assert.deepEqual(await names(P.outsider, otherOrg), ['Otto Outsider']);
+  // The same person in both workspaces: each has only its own hours.
+  await q(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES ($1, $2, $3, 'member', true)`, [`both-${tag}`, org, P.outsider]);
+  assert.ok(!(await names(P.owner)).includes('Otto Outsider'));
+  await q('DELETE FROM org_members WHERE id = $1', [`both-${tag}`]);
+});
