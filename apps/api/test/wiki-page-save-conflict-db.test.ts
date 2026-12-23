@@ -229,6 +229,16 @@ test('the history of a page starts where its present readers got it', { skip }, 
     assert.equal(status, 200);
     return body.versions.map((v: any) => [v.version, v.content]);
   };
+  const log = (pageId: string, operation: string, details: object) => q(
+    "INSERT INTO wiki_ops_log(id,org_id,operation,page_id,details,performed_by) VALUES($1,$2,$3,$4,$5::jsonb,'system')",
+    [randomUUID(), orgId, operation, pageId, JSON.stringify(details)]);
+  /** All that the activity log, the contradictions, the health check and the export tell this person. */
+  const told = async (user: string) => JSON.stringify(await Promise.all(['log?limit=100', 'contradictions', 'doctor', 'export'].map(async (path) => {
+    const { status, body } = await call(user, 'GET', `/api/wiki/${path}`);
+    assert.equal(status, 200, path);
+    return body;
+  })));
+  const open = await page();
   const memory = (slug: string, patch: Record<string, unknown>) => executeMemoryUpdate({ slug, patch } as any, ctx, { skipReceipt: true });
   for (const [name, change, text] of [
     ['memory_update', memory, undefined], ['memory_update with a new text', memory, 'Text for all.'],
@@ -240,11 +250,23 @@ test('the history of a page starts where its present readers got it', { skip }, 
     assert.equal((await call(ana, 'PATCH', p.path, { content: 'Text by Ben.' })).status, 200);
     assert.deepEqual(await versions(ben, p), [[2, 'Text by Ana.'], [1, 'First text.']], `${name}: control, the room has its history`);
     assert.equal((await call(cleo, 'GET', p.path)).status, 404, `${name}: control`);
+    // What the log keeps of a page: a text, and what it says against another page, which it names by id or by slug.
+    const words = ['Draft', 'Clash by id', 'Clash by slug'].map((word) => `${word} ${p.id}`);
+    await log(p.id, 'suggest_update', { suggested_content: words[0] });
+    await log(open.id, 'contradiction', { page_a: { id: open.id, slug: open.slug }, page_b: { id: p.id, slug: p.slug }, description: words[1] });
+    await log(open.id, 'contradiction', { page_a: p.slug, page_b: open.slug, description: words[2] });
+    const before = await told(ben);
+    assert.deepEqual(words.filter((word) => !before.includes(word)), [], `${name}: control, the room reads them`);
     const done = await change(p.slug, { scope: 'org', ...(text ? { [change === memory ? 'body' : 'content']: text } : {}) });
     assert.ok(!done.isError, `${name}: ${done.content[0]?.text}`);
     for (const user of [cleo, ben]) {
       const { status, body } = await call(user, 'GET', p.path);
-      assert.deepEqual([status, body.content, body.previous_content], [200, now, null], name);
+      assert.deepEqual([status, body.content, 'previous_content' in body], [200, now, false], name);
+      const all = await told(user);
+      assert.deepEqual(words.filter((word) => all.includes(word)), [], `${name}: entries from before`);
+      assert.ok(!all.includes('"previous_content":'), name);
+      const { entries } = (await call(user, 'GET', '/api/wiki/log?limit=100')).body;
+      assert.equal(entries.filter((entry: any) => entry.page_id === p.id).length, 1, `${name}: the change itself`);
       assert.deepEqual(await versions(user, p), [], name);
       for (const version of [1, 2, 3]) assert.equal((await call(user, 'GET', `${p.path}/history/${version}`)).status, 404, `${name}: version ${version}`);
     }
@@ -252,7 +274,8 @@ test('the history of a page starts where its present readers got it', { skip }, 
     assert.equal((await call(cleo, 'PATCH', p.path, { content: 'Text by Cleo.' })).status, 200);
     assert.deepEqual(await versions(ana, p), [[4, now]], name);
     assert.equal((await call(cleo, 'GET', `${p.path}/history/4`)).body.content, now, name);
-    assert.equal((await call(cleo, 'GET', p.path)).body.previous_content, now, name);
+    await log(open.id, 'contradiction', { page_a: { id: open.id, slug: open.slug }, page_b: { id: p.id, slug: p.slug }, description: `New clash ${p.id}` });
+    assert.ok((await told(cleo)).includes(`New clash ${p.id}`), name);
   }
   // Another room: the same. A change that keeps the readers keeps the history.
   const p = await page('fact', 'space');
