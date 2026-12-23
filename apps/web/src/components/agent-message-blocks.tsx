@@ -29,10 +29,11 @@ export type AgentMessageBlocksProps = {
 /** What an answer says about its web searches, or null when it made none. */
 export function webSearchLine(value: unknown): string | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const { queries, failed } = value as { queries?: unknown; failed?: unknown };
+  const { queries, failed, some_failed: someFailed } = value as { queries?: unknown; failed?: unknown; some_failed?: unknown };
+  const partly = someFailed === true ? ' Not every search worked.' : '';
   const words = Array.isArray(queries) ? queries.filter((query): query is string => typeof query === 'string' && query !== '') : [];
-  if (words.length > 0) return `Searched the web for: ${words.map((query) => `“${query}”`).join(', ')}${failed === true ? '. The search didn’t work.' : ''}`;
-  return failed === true ? 'The web could not be searched.' : 'This answer used a web search.';
+  if (words.length > 0) return `Searched the web for: ${words.map((query) => `“${query}”`).join(', ')}${failed === true ? `. The ${words.length > 1 ? 'searches' : 'search'} didn’t work.` : partly && `.${partly}`}`;
+  return failed === true ? 'The web could not be searched.' : `This answer used a web search.${partly}`;
 }
 
 /** One-click undo of an agent's direct document edit (spec 5.7), from the reply's structured reference. */

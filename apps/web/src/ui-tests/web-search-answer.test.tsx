@@ -23,11 +23,18 @@ test('a link in the answer to a page that was found stays, also when its path lo
   const found = [web('1', 'https://pages.test/tasks/tax')];
   assert.equal(resolveAgentCitationLink('https://pages.test/tasks/tax', found), 'https://pages.test/tasks/tax');
   assert.equal(resolveAgentCitationLink('https://pages.test/tasks/other', found), null);
+  // Without the sources, in an answer whose addresses the server has checked.
+  assert.equal(resolveAgentCitationLink('https://pages.test/tasks/tax', undefined, true), 'https://pages.test/tasks/tax');
+  assert.equal(resolveAgentCitationLink('https://pages.test/tasks/tax', undefined), null);
+  assert.equal(resolveAgentCitationLink('/tasks?task=1', undefined, true), null, 'a record of Deft still needs its source');
 });
 
 test('the words, the failure, or only that the web was used', () => {
   assert.equal(webSearchLine({ queries: ['tax rules', 'vat'] }), 'Searched the web for: “tax rules”, “vat”');
   assert.equal(webSearchLine({ queries: ['tax'], failed: true }), 'Searched the web for: “tax”. The search didn’t work.');
+  assert.equal(webSearchLine({ queries: ['tax', 'vat'], failed: true }), 'Searched the web for: “tax”, “vat”. The searches didn’t work.');
+  assert.equal(webSearchLine({ queries: ['tax', 'vat'], some_failed: true }), 'Searched the web for: “tax”, “vat”. Not every search worked.');
+  assert.equal(webSearchLine({ some_failed: true }), 'This answer used a web search. Not every search worked.');
   assert.equal(webSearchLine({ queries: [], failed: true }), 'The web could not be searched.');
   assert.equal(webSearchLine({}), 'This answer used a web search.');
   for (const none of [undefined, null, 'x', [], 1]) assert.equal(webSearchLine(none), null);

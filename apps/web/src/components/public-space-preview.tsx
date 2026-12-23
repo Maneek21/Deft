@@ -42,14 +42,14 @@ type Props = {
 
 const EMPTY = 'Select a space to start chatting';
 
-function PreviewMessageBody({ message }: { message: PreviewMessage }) {
+function PreviewMessageBody({ message, deftyUserId }: { message: PreviewMessage; deftyUserId: string | null }) {
   if (message.is_deleted) return <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>;
   const clip = message.content.match(/^\[\[clip:([^:]+):([^\]]+)\]\]/);
   return (
     <div className={MESSAGE_TEXT}>
       {clip
         ? <ClipCard clipId={clip[1]!} clipStatus={clip[2]!} clipUserName={message.user_name} />
-        : <ThreadMessageContent content={message.content} metadata={message.metadata} asTyped={messageSender(message, null).kind === 'human'} />}
+        : <ThreadMessageContent content={message.content} metadata={message.metadata} asTyped={messageSender(message, null).kind === 'human'} fromDefty={messageSender(message, deftyUserId).isDefty} />}
       {(message.files ?? []).map((file) => (
         <ProtectedDownload key={file.id} file={file} className="block text-[12px] underline">{file.name}</ProtectedDownload>
       ))}
@@ -97,7 +97,7 @@ function PreviewThread({ parentId, highlightMessageId, onClose }: { parentId: st
               <p className="text-[14px] font-semibold">
                 {reply.user_name} {messageSender(reply, deftyUserId).isAgent && <AIBadge />} <span className="deft-num text-[12px] font-normal" style={{ color: 'var(--outline)' }}>{formatMessageTime(reply.created_at)}</span>
               </p>
-              <PreviewMessageBody message={reply} />
+              <PreviewMessageBody message={reply} deftyUserId={deftyUserId} />
             </div>
           ))}
     </section>
@@ -257,7 +257,7 @@ export function PublicSpacePreview({ spaceId, ready, highlightMessageId, initial
                     {sender.isAgent && <AIBadge className="ml-2" />}
                     <span className="deft-num ml-2 text-[12px]" style={{ color: 'var(--outline)' }}>{formatMessageTime(message.created_at)}</span>
                   </p>
-                  <PreviewMessageBody message={message} />
+                  <PreviewMessageBody message={message} deftyUserId={deftyUserId} />
                   {(message.reply_count ?? 0) > 0 && (
                     <button type="button" onClick={() => setThreadId(message.id)} className="deft-btn deft-btn-ghost deft-btn-sm -ml-2">
                       {message.reply_count} {message.reply_count === 1 ? 'reply' : 'replies'}

@@ -239,13 +239,13 @@ function renderSimpleMarkdown(text: string, resolveHref?: (href: string) => stri
   return htmlParts.join('');
 }
 
-function renderContent(content: string, broadcasts: boolean, asTyped: boolean, metadata?: Message['metadata']) {
+function renderContent(content: string, broadcasts: boolean, asTyped: boolean, metadata: Message['metadata'] | undefined, ownPicturesOnly: boolean) {
   if (!content) return null;
 
   // Detect HTML content (from TipTap)
   const isHtml = content.startsWith('<') && /<\/?[a-z][\s>]/i.test(content);
   if (isHtml && (content.includes('data-deft-ref-kind') || content.includes('[[deft:'))) {
-    return <span className="message-content"><NativeMentionContent html={isHtml ? content : renderSimpleMarkdown(content)} /></span>;
+    return <span className="message-content"><NativeMentionContent html={isHtml ? content : renderSimpleMarkdown(content)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
   }
 
   if (isHtml) {
@@ -255,12 +255,12 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, m
         '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>')
       .replace(/<@([^|]+)\|([^>]+)>/g,
         '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>');
-    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed) }} />;
+    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed, undefined, ownPicturesOnly ? 'own-pictures' : undefined) }} />;
   }
 
-  return <div className="message-content"><NativeMentionMarkdown content={content} chat broadcasts={broadcasts} asTyped={asTyped}
+  return <div className="message-content"><NativeMentionMarkdown content={content} chat broadcasts={broadcasts} asTyped={asTyped} ownPicturesOnly={ownPicturesOnly}
     linkifyTasks={shouldLinkifyTaskReferences(metadata)}
-    resolveHref={metadata?.is_agent_reply ? href => resolveAgentCitationLink(href, metadata.citations) : undefined} />
+    resolveHref={metadata?.is_agent_reply ? href => resolveAgentCitationLink(href, metadata.citations, Boolean(metadata.web_search)) : undefined} />
   </div>;
 }
 
@@ -268,9 +268,9 @@ export function shouldLinkifyTaskReferences(metadata?: Message['metadata']): boo
   return metadata?.is_agent_reply !== true;
 }
 
-export function ThreadMessageContent({ content, metadata, broadcasts = true, asTyped = false }: Pick<Message, 'content' | 'metadata'> & { broadcasts?: boolean; asTyped?: boolean }) {
+export function ThreadMessageContent({ content, metadata, broadcasts = true, asTyped = false, fromDefty = false }: Pick<Message, 'content' | 'metadata'> & { broadcasts?: boolean; asTyped?: boolean; fromDefty?: boolean }) {
   return <>
-    {renderContent(content, broadcasts, asTyped, metadata)}
+    {renderContent(content, broadcasts, asTyped, metadata, fromDefty || metadata?.is_agent_reply === true)}
     <AgentMessageBlocks
       blocks={metadata?.agent_blocks}
       citations={metadata?.citations}
@@ -917,7 +917,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
                 {settledNote
                   // Settled: the agent answered. Its words, muted, in the note's own row.
                   ? <span data-agent-note="settled" style={{ color: 'var(--outline)' }}>{settledNote}</span>
-                  : <ThreadMessageContent content={displayContent} metadata={msg.metadata} broadcasts={isParent && broadcasts} asTyped={sender.kind === 'human'} />}
+                  : <ThreadMessageContent content={displayContent} metadata={msg.metadata} broadcasts={isParent && broadcasts} asTyped={sender.kind === 'human'} fromDefty={sender.isDefty} />}
                 {msg.edited_at && (
                   <span className="text-[12px] ml-1.5" style={{ color: 'var(--outline)' }}>
                     (edited)

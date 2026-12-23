@@ -32,8 +32,12 @@ function webCitationUrl(citation: AgentCitation): URL | null {
   } catch { return null; }
 }
 
-/** Correct model-invented hosts only when the exact local destination is a returned source. */
-export function resolveAgentCitationLink(href: string, citations: readonly AgentCitation[] | null | undefined): string | null {
+/**
+ * Correct model-invented hosts only when the exact local destination is a returned source. `searchedWeb`: the answer
+ * searched the web, so the server already took every address out that was not found (web-answer-links.ts), and a page
+ * of another site stays a link for everybody, also for those who are not shown the sources.
+ */
+export function resolveAgentCitationLink(href: string, citations: readonly AgentCitation[] | null | undefined, searchedWeb = false): string | null {
   if (/[\\\u0000-\u0020]/u.test(href) || href.startsWith('//')) return null;
   let local: string;
   try {
@@ -44,6 +48,7 @@ export function resolveAgentCitationLink(href: string, citations: readonly Agent
   const source = normalizeAgentCitations(citations).find(citation => citation.href === local);
   if (source) return source.href;
   if ((citations ?? []).some(citation => citation && webCitationUrl(citation)?.href === new URL(href, 'https://deft.invalid/').href)) return href;
+  if (searchedWeb && /^https?:\/\//iu.test(href)) return href;
   // Native-record destinations are not evidence unless the tool returned them.
   if (/^\/(modules|tasks|knowledge|calendar|chat|notes)(\/|\?|#|$)/u.test(local)) return null;
   return /^(https?:\/\/)/iu.test(href) ? href : null;
