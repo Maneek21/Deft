@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { api } from '@/lib/api';
-import { bringIntoView, read, send } from '@/lib/settings-request';
+import { bringIntoView, read } from '@/lib/settings-request';
 import { YOUR_DATA_PATH } from '@/lib/your-data';
 
 const PATH = `${YOUR_DATA_PATH}/setting`;
@@ -27,7 +27,7 @@ export function YourDataSwitch() {
   const save = async (next: boolean) => {
     setSaving(true);
     setProblem(null);
-    const answer = await send(api.put(PATH, { enabled: next }));
+    const answer = await read(api.put(PATH, { enabled: next }));
     if (answer.ok) setEnabled(next); else setProblem(answer.reason);
     setSaving(false);
   };

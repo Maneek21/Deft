@@ -11,7 +11,7 @@ import useSWR from 'swr';
 import { api, isSameWebSession } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { sessionSWRKey } from '@/lib/session-cache';
-import { bringIntoView, read, send } from '@/lib/settings-request';
+import { bringIntoView, read } from '@/lib/settings-request';
 import { formatStorage } from '@/lib/storage-use';
 import { formatDateTime } from '@/lib/time';
 import { askAgainIn, isUnderWay, YOUR_DATA_PATH, yourDataStatus, type YourData } from '@/lib/your-data';
@@ -74,13 +74,13 @@ function YourDataCards({ data, reload }: { data: YourData; reload: () => Promise
     setBusy(null);
   };
   const ask = () => run('ask', async () => {
-    const answer = await send(api.post(YOUR_DATA_PATH, {}));
+    const answer = await read(api.post(YOUR_DATA_PATH, {}));
     // The button goes, so the keyboard moves to what takes its place.
     if (answer.ok) statusRef.current?.focus();
     return answer.ok ? null : answer.reason;
   });
   const remove = () => run('delete', async () => {
-    const answer = await send(api.delete(`${YOUR_DATA_PATH}/${file!.id}`));
+    const answer = await read(api.delete(`${YOUR_DATA_PATH}/${file!.id}`));
     if (answer.ok) statusRef.current?.focus();
     return answer.ok ? null : answer.reason;
   });
