@@ -251,6 +251,9 @@ jobs:
         name: Verify container process supervision
         run: node --test scripts/docker-entrypoint.test.mjs
       - if: needs.changes.outputs.docs_only != 'true'
+        name: Verify the image's compiled API sources are used and never stale
+        run: node --test scripts/api-compile-cache.test.mjs
+      - if: needs.changes.outputs.docs_only != 'true'
         name: Verify public URL and page policy injection
         run: pnpm test:public-env
       - if: needs.changes.outputs.docs_only != 'true'
@@ -1645,6 +1648,16 @@ jobs:
             test "$(cat apps/api/uploads/clips/newer-upload)" = new
             test -w apps/web/.next/cache
             pnpm --version
+          '
+      - name: Verify the API started from the sources the image holds compiled
+        # tsx's folder: links are files from the image, plain files are ones
+        # this start had to compile. A few plain files may come from packages.
+        run: |
+          docker exec deft-browser-app sh -c '
+            held="$(find /tmp/tsx-1000 -type l | wc -l)"
+            compiled="$(find /tmp/tsx-1000 -type f | wc -l)"
+            echo "held by the image: $held, compiled at start: $compiled"
+            test "$held" -gt 1000 && test "$compiled" -lt 20
           '
       - name: Import a document inside the image through the prebuilt worker entry
         # Fails unless the API server chose the prebuilt entry at start (its

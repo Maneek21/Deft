@@ -55,7 +55,8 @@ if [ "${1:-}" != servers ]; then
   fi
 fi
 
-(cd /app/apps/api && exec node --import tsx src/server.ts) &
+# The image holds the API's sources already compiled; the first import finds them for tsx.
+(cd /app/apps/api && exec node --import /app/scripts/use-api-compile-cache.mjs --import tsx src/server.ts) &
 api_pid=$!
 
 # Keep idle connections open longer than a reverse proxy's (Caddy: 120 s), as the API does.
