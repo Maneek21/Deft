@@ -1,11 +1,13 @@
 /**
- * The badge's read (GET /api/attention?count_only=1, routes/attention.ts):
+ * The counts alone (GET /api/attention?count_only=1, routes/attention.ts):
  *
- * - It answers the same counts as the list route, for the owner, an admin, a
- *   member and a guest, over private rooms, a room left, a document no longer
- *   shared, a closed approval that opens again, and more than 250 unread
- *   notices. Each time it is asked first, so what it answers rests on its own
- *   back-fill, not on the list's.
+ * - Without a lane they are the list route's two lanes; the badge's address,
+ *   which names Needs you, answers that lane as the list does and holds no
+ *   other. For the owner, an admin, a member and a guest, over private rooms,
+ *   a room left, a document no longer shared, a closed approval that opens
+ *   again, and more than 250 unread notices. In each case the badge's address
+ *   is asked first for one person and the one without a lane for the next, so
+ *   what each answers rests on its own back-fill, not on the list's.
  * - The read right after access ends no longer counts the item.
  * - It answers the counts alone, for fewer statements than the list.
  *
@@ -31,7 +33,8 @@ const otherRoom = randomUUID();
 const drive = randomUUID();
 const document = randomUUID();
 const LIST = '/api/attention?lane=needs_you&limit=1';
-const COUNT = `${LIST}&count_only=1`;
+const BADGE = `${LIST}&count_only=1`;
+const COUNT = '/api/attention?limit=1&count_only=1';
 type Counts = Record<'needs_you' | 'updates', { count: number; unseen: number }>;
 let client: pg.Client | undefined;
 let seeded = false;
@@ -51,11 +54,21 @@ async function get(userId: string, path: string) {
   return JSON.parse(text) as { counts: Counts };
 }
 
-/** The counts alone, asked first; the list route must then say the same. */
+/** How many times each case was read: the badge's address goes first for the first person, the other for the next. */
+const reads = new Map<string, number>();
+
+/** The counts alone, asked before the list; the list route must then say the same. */
 async function counts(userId: string, when: string): Promise<Counts> {
-  const alone = await get(userId, COUNT);
-  assert.deepEqual(Object.keys(alone), ['counts'], `${when}: the counts and nothing else`);
-  assert.deepEqual(alone.counts, (await get(userId, LIST)).counts, `${roles[userId]}, ${when}: as the list route`);
+  const nth = reads.get(when) ?? 0;
+  reads.set(when, nth + 1);
+  const answers = new Map<string, { counts: Counts }>();
+  for (const path of nth % 2 === 0 ? [BADGE, COUNT] : [COUNT, BADGE]) answers.set(path, await get(userId, path));
+  const alone = answers.get(COUNT)!;
+  const badge = answers.get(BADGE)!;
+  const list = (await get(userId, LIST)).counts;
+  for (const answer of [alone, badge]) assert.deepEqual(Object.keys(answer), ['counts'], `${when}: the counts and nothing else`);
+  assert.deepEqual(alone.counts, list, `${roles[userId]}, ${when}: as the list route`);
+  assert.deepEqual(badge.counts, { needs_you: list.needs_you }, `${roles[userId]}, ${when}: the badge's lane as the list route, and no other lane`);
   return alone.counts;
 }
 
@@ -206,8 +219,10 @@ test('the counts alone take fewer statements than the list route', async (t) => 
   };
   for (const id of everyone) {
     const list = await statements(id, LIST);
-    const alone = await statements(id, COUNT);
-    t.diagnostic(`${roles[id]}: ${list} statements for the list, ${alone} for the counts alone`);
-    assert.ok(alone < list, `${roles[id]}: ${alone} against ${list}`);
+    for (const [name, path] of [['the counts alone', COUNT], ['the badge', BADGE]] as const) {
+      const alone = await statements(id, path);
+      t.diagnostic(`${roles[id]}: ${list} statements for the list, ${alone} for ${name}`);
+      assert.ok(alone < list, `${roles[id]}, ${name}: ${alone} against ${list}`);
+    }
   }
 });
