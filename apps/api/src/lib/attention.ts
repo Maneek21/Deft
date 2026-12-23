@@ -341,8 +341,12 @@ export function attentionSourceTypesOf(rows: ReadonlyArray<{ source_type: string
 
 export type AttentionTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-/** What the notice an item came from names. */
-const itemNoticeColumns = noticeShapeColumns(sql`${attentionItems.metadata}`, sql`${attentionItems.link}`, sql`${attentionItems.kind}`);
+const fromNoticeSql = sql<boolean>`(${attentionItems.metadata}->>'legacy_notification_id' IS NOT NULL)`;
+
+/** What the notice an item came from names; nothing for an item that came from none, whose own names no rule asks about. */
+const itemNoticeColumns = Object.fromEntries(Object.entries(
+  noticeShapeColumns(sql`${attentionItems.metadata}`, sql`${attentionItems.link}`, sql`${attentionItems.kind}`),
+).map(([part, names]) => [part, sql<boolean>`(CASE WHEN ${fromNoticeSql} THEN ${names} ELSE false END)`])) as ReturnType<typeof noticeShapeColumns>;
 
 /**
  * For a read that cannot know its rows' types in advance (a list, a count, a
@@ -367,11 +371,11 @@ export async function readAttentionWithSourceTypes<T>(
   return db.transaction(async (tx) => {
     const rows = await tx.selectDistinct({
       source_type: attentionItems.source_type,
-      legacy: sql<boolean>`${attentionItems.metadata}->>'legacy_notification_id' IS NOT NULL`,
+      legacy: fromNoticeSql,
       ...itemNoticeColumns,
     }).from(attentionItems).where(where);
     const types = attentionSourceTypesOf(rows);
-    const notices = noticeShapeOf(rows.filter((row) => row.legacy));
+    const notices = noticeShapeOf(rows);
     const approvals = types.includes('agent_action')
       ? await readReviewGateScope(tx, sql`FROM ${attentionItems}
         JOIN ${agentActions} approval_action
@@ -1157,14 +1161,14 @@ async function scheduleVisibleNotificationItems(items: Array<typeof attentionIte
 /**
  * Of `items`, just made for any number of people, the current rows their
  * owners may see: each row is checked for its own `user_id`, all in one
- * statement. A row that changed since is left out.
+ * statement, which plans only the checks these rows need
+ * (readAttentionWithSourceTypes). A row that changed since is left out.
  */
 export async function filterVisibleAttentionItemsForDelivery(items: Array<typeof attentionItems.$inferSelect>) {
   if (items.length === 0) return [];
-  const rows = await db.select().from(attentionItems).where(and(
-    lockedAttentionIdsSql(items.map((item) => item.id)),
-    visibleAttentionCondition(sql`${attentionItems.user_id}`, attentionSourceTypesOf(items)),
-  ));
+  const theseRows = lockedAttentionIdsSql(items.map((item) => item.id));
+  const rows = await readAttentionWithSourceTypes(theseRows, async (tx, scope) => scope.types.length === 0 ? []
+    : tx.select().from(attentionItems).where(and(theseRows, visibleAttentionCondition(sql`${attentionItems.user_id}`, scope))));
   const visible = new Map(rows.map((row) => [row.id, row]));
   return items.flatMap((item) => {
     const row = visible.get(item.id);
@@ -1255,8 +1259,8 @@ async function loadVisibleAttentionSnapshot(item: { id: string; org_id: string; 
     eq(attentionItems.id, item.id), eq(attentionItems.org_id, item.org_id), eq(attentionItems.user_id, item.user_id),
     eq(attentionItems.version, item.version),
   );
-  const [row] = await readAttentionWithSourceTypes(thisVersion, (tx, sourceTypes) => tx.select().from(attentionItems)
-    .where(and(thisVersion, visibleAttentionCondition(item.user_id, sourceTypes))).limit(1));
+  const [row] = await readAttentionWithSourceTypes(thisVersion, async (tx, scope) => scope.types.length === 0 ? []
+    : tx.select().from(attentionItems).where(and(thisVersion, visibleAttentionCondition(item.user_id, scope))).limit(1));
   return row;
 }
 

@@ -208,16 +208,21 @@ export const EVERY_NOTICE: NoticeShape = Object.freeze({
   wiki: true, delivery: true, space: true, message: true, document: true, drive: true, work: true,
 });
 
-/** What a notice names, from its own columns: each test is never null. `work`: a task or a project (noticeNamesGuestHiddenTaskSql). */
+/**
+ * What a notice names, from its own columns: each test is never null. `work`: a task or a project (noticeNamesGuestHiddenTaskSql).
+ * `space` and `message` only without a mention delivery, `drive` only without a document: the rule (noticeAccessSql) asks
+ * for a place only in the ELSE of its delivery check and for a drive only after its document check, so a notice naming
+ * both is answered without them, and is outside every shape that lacks the delivery or the document.
+ */
 export function noticeShapeColumns(metadata: SQL, link: SQL, type: SQL): Record<keyof NoticeShape, SQL<boolean>> {
   const named = noticeReferences(metadata, link);
   return {
     wiki: sql<boolean>`(${type} IS NOT DISTINCT FROM 'wiki_update')`,
     delivery: sql<boolean>`(${named.deliveryId} IS NOT NULL)`,
-    space: sql<boolean>`(${named.spaceId} IS NOT NULL)`,
-    message: sql<boolean>`(${named.messageId} IS NOT NULL)`,
+    space: sql<boolean>`(${named.deliveryId} IS NULL AND ${named.spaceId} IS NOT NULL)`,
+    message: sql<boolean>`(${named.deliveryId} IS NULL AND ${named.messageId} IS NOT NULL)`,
     document: sql<boolean>`(${named.documentId} IS NOT NULL)`,
-    drive: sql<boolean>`(${named.driveId} IS NOT NULL)`,
+    drive: sql<boolean>`(${named.documentId} IS NULL AND ${named.driveId} IS NOT NULL)`,
     work: sql<boolean>`(COALESCE(${link} LIKE '/tasks?%', false) OR COALESCE((
       SELECT bool_or(right(noticed_key, 7) = 'task_id' OR right(noticed_key, 10) = 'project_id'
         OR noticed_key IN ('taskId', 'task_ids', 'blocking_deps', 'projectId'))
