@@ -122,5 +122,34 @@ test('closing the chooser is not an error; a browser or system that says no is',
   assert.equal(screenErrorMessage('NotAllowedError', 'Permission denied by user'), null);
   assert.match(screenErrorMessage('NotAllowedError', 'Permission denied by system') ?? '', /system settings/);
   assert.match(screenErrorMessage('NotReadableError', '') ?? '', /Try again/);
+  // Firefox and Safari: one text for "Cancel" and for every refusal.
+  for (const words of ['The request is not allowed by the user agent or the platform in the current context.', 'The request is not allowed by the user agent or the platform in the current context, possibly because the user denied permission.', '']) {
+    assert.equal(screenErrorMessage('NotAllowedError', words), 'Nothing was chosen, or your browser or computer did not allow it.');
+  }
+  assert.match(screenErrorMessage('NotAllowedError', 'Access to the feature "display-capture" is disallowed by permissions policy.') ?? '', /not allowed on this page/);
+  assert.match(screenErrorMessage('NotFoundError', 'The object can not be found here.') ?? '', /system settings/);
   assert.equal(huddleErrorTitle('screen'), 'Screen not shared');
+});
+
+test('after Stop the camera button waits for the call and says so', () => {
+  const v = views(render({ screen: screen({ ending: true }) }));
+  for (const name of OPEN) {
+    assert.match(button(v[name], 'Turn camera on') ?? '', /disabled=""/);
+    assert.match(text(v[name]), /You can turn on your camera in a moment\./);
+  }
+});
+
+test('a name with a space in front is said, and a long one is cut without its sentence', () => {
+  const long = 'Wolfeschlegelsteinhausenbergerdorff'.repeat(2);
+  for (const [name, said] of [['  Mei Tan', 'Mei'], [long, long]]) {
+    for (const expanded of [false, true]) {
+      const orgMembers = [{ id: 'user-mei', name }] as Props['orgMembers'];
+      const v = views(render({ expanded, orgMembers, screen: screen({ sharer: 'user-mei' }) }));
+      for (const view of expanded ? OPEN : ['compact-phone', 'compact-laptop']) {
+        assert.ok(text(v[view]).includes(` ${said} is sharing their screen`), view);
+        assert.match(v[view], new RegExp(`truncate">${said}</span>`));
+        if (!expanded) assert.ok(button(v[view], `Watch ${said}&#x27;s screen`), view);
+      }
+    }
+  }
 });

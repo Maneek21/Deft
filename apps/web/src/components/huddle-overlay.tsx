@@ -6,8 +6,10 @@ import { useChatContext } from '@/lib/chat-context';
 import { chatPlace } from '@/lib/chat-place';
 import {
   callStatusText,
+  firstName,
   HUDDLE_CANT_CONNECT_HELP,
   huddlePlace,
+  SCREEN_ENDING_NOTE,
   SCREEN_LIMIT_NOTE,
   videoAllowed,
   videoLimitMessage,
@@ -49,6 +51,8 @@ type OverlayProps = {
     sharer: string | null;
     /** You do, and it is being sent. */
     mine: boolean;
+    /** You stopped, and the call has not confirmed it yet. */
+    ending?: boolean;
     /** This browser can share a screen (phones cannot). */
     supported: boolean;
     onToggle: () => void;
@@ -107,13 +111,14 @@ export function HuddleOverlayView({
   const sharer = participants.find(p => p.user_id === screen?.sharer && p.user_id !== selfUserId);
   const sharerName = sharer && (orgMembers.find(m => m.id === sharer.user_id)?.name || sharer.user_name || 'User');
   const watching = sharer && sharerName && !sharingScreen
-    ? { userId: sharer.user_id, name: sharerName, firstName: sharerName.split(' ')[0], stream: remoteVideos.get(sharer.user_id) ?? null }
+    ? { userId: sharer.user_id, name: sharerName, firstName: firstName(sharerName), stream: remoteVideos.get(sharer.user_id) ?? null }
     : null;
   const tooMany = !videoAllowed(participants.length);
   // Turning the camera off is always allowed; turning it on is for calls of up to four.
   const cameraBlockedReason = cameraOn ? null
     : tooMany ? videoLimitMessage(participants.length)
-      : sharingScreen ? 'Stop sharing your screen to turn on your camera.' : null;
+      : sharingScreen ? 'Stop sharing your screen to turn on your camera.'
+        : screen?.ending ? SCREEN_ENDING_NOTE : null;
   const videoFor = (userId: string): MediaStream | null => {
     // The picture of whoever shares is their screen, shown on its own.
     if (userId === screen?.sharer || (sharingScreen && userId === selfUserId)) return null;
@@ -318,6 +323,16 @@ function VideoView({ stream, mirrored = false, label, whole = false, onShape }: 
   );
 }
 
+/** On one line: a long name is cut, never what it is about. */
+function WhoShares({ name }: { name: string }) {
+  return (
+    <span className="flex min-w-0" title={name}>
+      <span className="min-w-0 truncate">{name}</span>
+      <span className="flex-shrink-0 whitespace-pre"> is sharing their screen</span>
+    </span>
+  );
+}
+
 /** Somebody else's screen: as large as --screen-room allows, never cropped, with who shares it. */
 function SharedScreen({ watching }: { watching: NonNullable<CallView['watching']> }) {
   const [shape, setShape] = useState(16 / 9);
@@ -325,7 +340,7 @@ function SharedScreen({ watching }: { watching: NonNullable<CallView['watching']
     <div role="group" aria-label={`${watching.name}'s screen`} className="min-w-0 flex-1">
       <p role="status" className="mb-2 flex items-center gap-1.5 text-[13px] font-medium" style={{ color: 'var(--on-surface)' }}>
         <ScreenShare size={14} className="flex-shrink-0" aria-hidden />
-        <span className="min-w-0 truncate">{watching.firstName} is sharing their screen</span>
+        <WhoShares name={watching.firstName} />
       </p>
       <div
         className="relative w-full overflow-hidden rounded-lg"
@@ -354,7 +369,7 @@ function ShareBar({ call, onWatch }: { call: CallView; onWatch?: () => void }) {
     >
       <ScreenShare size={16} className="flex-shrink-0" aria-hidden style={{ color: sharingScreen ? 'var(--danger)' : 'var(--on-surface-variant)' }} />
       <p role="status" className="min-w-0 flex-1 text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>
-        {sharingScreen ? "You're sharing your screen" : `${watching!.firstName} is sharing their screen`}
+        {sharingScreen ? "You're sharing your screen" : <WhoShares name={watching!.firstName} />}
       </p>
       {sharingScreen ? (
         <button type="button" onClick={call.onToggleScreen!} aria-label="Stop sharing your screen" className="deft-btn deft-btn-danger flex-shrink-0">Stop</button>
