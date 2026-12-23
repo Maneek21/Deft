@@ -66,8 +66,12 @@ export class SheetValidationError extends Error {
   }
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
+/** True for a plain object: only its own keys are stored, so a value may not take any from a prototype. */
+const isRecord = (v: unknown): v is Record<string, unknown> => {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
+  const prototype: unknown = Object.getPrototypeOf(v);
+  return prototype === Object.prototype || prototype === null;
+};
 
 /** Default column metadata for a column at 0-based `index`. */
 export function defaultColumnMeta(index: number): ColumnMeta {

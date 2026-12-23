@@ -236,3 +236,38 @@ test('validateSheetYDoc strictly rejects invalid meta bounds, formatVersion, mal
     doc.getMap('sheet_cells').set(`r_orphan12:${snap.cols[0]!}`, { nested: true });
   });
 });
+
+test('column settings, their format and their options are plain objects', () => {
+  const settings = (type: string, extra: object = {}) => ({ name: 'A', type, width: 120, ...extra });
+  const derived = (own: object) => Object.assign(Object.create({}), own) as object;
+  const option = { id: 'a', label: 'A' };
+  const isAccepted = (value: unknown): boolean => {
+    const snap = createEmptySheetSnapshot(2, 1);
+    const doc = sheetToYDoc(snap);
+    try {
+      doc.getMap('sheet_col_meta').set(snap.cols[0]!, value);
+      validateSheetYDoc(doc);
+      return true;
+    } catch (error) {
+      assert.ok(error instanceof SheetValidationError && error.code === 'INVALID_SHEET');
+      return false;
+    } finally {
+      doc.destroy();
+    }
+  };
+
+  assert.equal(isAccepted(settings('number', { format: { decimals: 2 } })), true);
+  assert.equal(isAccepted(settings('select', { options: [option] })), true);
+  assert.equal(isAccepted(settings('number', { format: Object.assign(Object.create(null), { decimals: 2 }) })), true);
+  assert.equal(isAccepted(derived(settings('number'))), false);
+  assert.equal(isAccepted(settings('number', { format: derived({ decimals: 2 }) })), false);
+  assert.equal(isAccepted(settings('select', { options: [derived(option)] })), false);
+
+  // A snapshot keeps nothing of settings that aren't plain.
+  const snap = createEmptySheetSnapshot(2, 1);
+  const col = snap.cols[0]!;
+  const kept = (value: unknown) => validateSheetSnapshot({ ...snap, colMeta: { [col]: value } }).colMeta[col];
+  assert.deepEqual(kept(derived(settings('number', { name: 'Mine' }))), { name: 'A', type: 'auto', width: SHEET_LIMITS.defaultColWidth });
+  assert.deepEqual(kept(settings('number', { format: derived({ decimals: 2 }) })), settings('number'));
+  assert.deepEqual(kept(settings('select', { options: [derived(option)] })), settings('select', { options: [] }));
+});
