@@ -87,6 +87,19 @@ export function visibleWikiPageCondition(userId: string | SQLWrapper, orgId?: st
 }
 
 /** A space page is changed or linked only by a current member of its space, its author included; one with no space stays with its author. */
+/**
+ * The first version of a page that its present readers may see in the history.
+ * A page that got other readers (its scope or its room changed) is logged with
+ * those fields and its new version; the versions before stay out of the history.
+ */
+export function firstReadableWikiVersionSql(pageId: string | SQLWrapper): SQL<number> {
+  return sql<number>`COALESCE((
+    SELECT max((audience.details->>'version')::int) FROM wiki_ops_log audience
+    WHERE audience.page_id = ${pageId}
+      AND (audience.details->'changed_fields' @> '["scope"]'::jsonb OR audience.details->'changed_fields' @> '["space_id"]'::jsonb)
+  ), 0)`;
+}
+
 export function currentSpaceMemberCondition(userId: string | SQLWrapper, orgId: string) {
   return or(ne(wikiPages.scope, 'space'), isNull(wikiPages.space_id), sql`exists (select 1 from ${spaces}
     inner join ${spaceMembers} on ${spaceMembers.space_id} = ${spaces.id}

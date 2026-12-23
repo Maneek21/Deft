@@ -17,6 +17,9 @@ const orgId = randomUUID();
 const room = randomUUID();
 const ana = randomUUID();
 const ben = randomUUID();
+/** In the workspace, not in the room. */
+const cleo = randomUUID();
+const otherRoom = randomUUID();
 const scout = { employee: randomUUID(), user: randomUUID(), slug: `scout-${randomUUID()}` };
 let client: pg.Client;
 let seeded = false;
@@ -80,12 +83,14 @@ before(async () => {
   await client.connect();
   await q('INSERT INTO orgs(id,name,slug) VALUES($1,$2,$3)', [orgId, 'Page saves', `page-saves-${orgId}`]);
   seeded = true;
-  for (const [id, name] of [[ana, 'Ana'], [ben, 'Ben']]) {
+  for (const [id, name] of [[ana, 'Ana'], [ben, 'Ben'], [cleo, 'Cleo']]) {
     await q("INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$2,$3,'human',false)", [id, `${id}@example.test`, name]);
     await q("INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'member',true)", [randomUUID(), orgId, id]);
   }
-  await q("INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,'Office room','public',$3)", [room, orgId, ana]);
+  await q("INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,'Office room','private',$3)", [room, orgId, ana]);
   for (const id of [ana, ben]) await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), room, id]);
+  await q("INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,'Other room','private',$3)", [otherRoom, orgId, cleo]);
+  await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), otherRoom, cleo]);
   await q("INSERT INTO users(id,email,name,kind,is_agent,agent_employee_id) VALUES($1,$2,'Scout','agent',true,$3)", [scout.user, `${scout.user}@example.test`, scout.employee]);
   await q("INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'member',true)", [randomUUID(), orgId, scout.user]);
   await q(`INSERT INTO agent_employees(id,org_id,user_id,name,slug,role,system_prompt,trust_level,is_active,is_byoa,runtime_kind,created_by)
@@ -99,12 +104,12 @@ before(async () => {
 after(async () => {
   if (seeded) {
     await q('DELETE FROM wiki_page_versions WHERE page_id IN (SELECT id FROM wiki_pages WHERE org_id=$1)', [orgId]);
-    await q('DELETE FROM space_members WHERE space_id=$1', [room]);
-    for (const table of ['attention_deliveries', 'attention_events', 'attention_items', 'wiki_links', 'wiki_ops_log', 'agent_actions', 'wiki_pages', 'notifications', 'spaces', 'org_members', 'agent_employees']) {
+    await q('DELETE FROM space_members WHERE space_id=ANY($1::text[])', [[room, otherRoom]]);
+    for (const table of ['action_receipts', 'attention_deliveries', 'attention_events', 'attention_items', 'wiki_links', 'wiki_ops_log', 'agent_actions', 'wiki_pages', 'notifications', 'spaces', 'org_members', 'agent_employees']) {
       await q(`DELETE FROM ${table} WHERE org_id=$1`, [orgId]);
     }
     await q('DELETE FROM orgs WHERE id=$1', [orgId]);
-    await q('DELETE FROM users WHERE id=ANY($1::text[])', [[ana, ben, scout.user]]);
+    await q('DELETE FROM users WHERE id=ANY($1::text[])', [[ana, ben, cleo, scout.user]]);
   }
   await client?.end();
   await closeDb();
@@ -211,6 +216,53 @@ test('a private memory made workspace-wide does not bring its earlier text into 
   }
   assert.equal((await stored(p.id)).content, 'Text for everyone.');
   assert.deepEqual(await history(p.id), []);
+});
+
+test('the history of a page starts where its present readers got it', { skip }, async () => {
+  const { executeMemoryUpdate } = await import('../src/lib/mcp-tools/memory-update.js');
+  const { wikiUpdate } = await import('../src/lib/mcp-tools/wiki-create.js');
+  const ctx = { org_id: orgId, employee_id: scout.employee, employee_slug: scout.slug, trust_level: 'autonomous' } as any;
+  const agent = (slug: string, patch: Record<string, unknown>) => wikiUpdate({ caller_employee_slug: scout.slug, slug, patch } as any, ctx);
+  await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), room, scout.user]);
+  const versions = async (user: string, p: { path: string }) => {
+    const { status, body } = await call(user, 'GET', `${p.path}/history`);
+    assert.equal(status, 200);
+    return body.versions.map((v: any) => [v.version, v.content]);
+  };
+  const memory = (slug: string, patch: Record<string, unknown>) => executeMemoryUpdate({ slug, patch } as any, ctx, { skipReceipt: true });
+  for (const [name, change, text] of [
+    ['memory_update', memory, undefined], ['memory_update with a new text', memory, 'Text for all.'],
+    ['wiki_update', agent, undefined], ['wiki_update with a new text', agent, 'Text for all.'],
+  ] as const) {
+    const now = text ?? 'Text by Ben.';
+    const p = await page('fact', 'space');
+    assert.equal((await call(ana, 'PATCH', p.path, { content: 'Text by Ana.' })).status, 200);
+    assert.equal((await call(ana, 'PATCH', p.path, { content: 'Text by Ben.' })).status, 200);
+    assert.deepEqual(await versions(ben, p), [[2, 'Text by Ana.'], [1, 'First text.']], `${name}: control, the room has its history`);
+    assert.equal((await call(cleo, 'GET', p.path)).status, 404, `${name}: control`);
+    const done = await change(p.slug, { scope: 'org', ...(text ? { [change === memory ? 'body' : 'content']: text } : {}) });
+    assert.ok(!done.isError, `${name}: ${done.content[0]?.text}`);
+    for (const user of [cleo, ben]) {
+      const { status, body } = await call(user, 'GET', p.path);
+      assert.deepEqual([status, body.content, body.previous_content], [200, now, null], name);
+      assert.deepEqual(await versions(user, p), [], name);
+      for (const version of [1, 2, 3]) assert.equal((await call(user, 'GET', `${p.path}/history/${version}`)).status, 404, `${name}: version ${version}`);
+    }
+    // From here on it has a history again, for everyone.
+    assert.equal((await call(cleo, 'PATCH', p.path, { content: 'Text by Cleo.' })).status, 200);
+    assert.deepEqual(await versions(ana, p), [[4, now]], name);
+    assert.equal((await call(cleo, 'GET', `${p.path}/history/4`)).body.content, now, name);
+    assert.equal((await call(cleo, 'GET', p.path)).body.previous_content, now, name);
+  }
+  // Another room: the same. A change that keeps the readers keeps the history.
+  const p = await page('fact', 'space');
+  assert.equal((await call(ana, 'PATCH', p.path, { content: 'Text by Ana.' })).status, 200);
+  assert.ok(!(await agent(p.slug, { title: 'Opening hours' })).isError);
+  assert.deepEqual((await versions(ben, p)).map(([version]: [number]) => version), [2, 1]);
+  await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), otherRoom, scout.user]);
+  const moved = await agent(p.slug, { space_id: otherRoom });
+  assert.ok(!moved.isError, moved.content[0]?.text);
+  assert.deepEqual(await versions(cleo, p), []);
 });
 
 test('an edit in the channel panel is a new version with the text before it in the history', { skip }, async () => {

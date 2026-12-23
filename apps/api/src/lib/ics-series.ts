@@ -9,6 +9,7 @@
 // read for fewer days, a feed with many series is read outwards from now until
 // it has enough dates, and a feed keeps at most MAX_REPEATING_DATES. The
 // dates nearest to now are kept, and `limited` says that some were left out.
+// Reading stops after MAX_EXPANSION_MS with what was found (`outOfTime`).
 
 import type { RRule } from 'node-ical';
 
@@ -19,7 +20,7 @@ export const REPEAT_DAYS_AHEAD = 366;
 export const MAX_REPEATING_DATES = 20_000;
 /** Dates read from one rule with several dates a day, and from all such rules of a feed. */
 const MAX_DATES_PER_DENSE_RULE = 4_000;
-const MAX_DATES_OF_DENSE_RULES = 500_000;
+const MAX_DATES_OF_DENSE_RULES = 2 * MAX_REPEATING_DATES;
 /** Up to this many series are read for the whole period at once. */
 const MAX_SERIES_AT_ONCE = 500;
 const MAX_EXPANSION_MS = 3_000;
@@ -146,12 +147,11 @@ class Series {
   private readonly excluded = new Set<number>();
   private readonly changed = new Map<number, FeedEvent>();
 
-  constructor(readonly uid: string, readonly event: FeedEvent, from: number, to: number, maxDates: number) {
+  constructor(readonly uid: string, readonly event: FeedEvent, perDay: number, from: number, to: number, maxDates: number) {
     this.allDay = event.start.dateOnly === true;
     this.zone = event.start.tz;
     this.first = this.allDay ? dateOnlyUtc(event.start) : event.start.getTime();
     this.duration = event.end instanceof Date ? (this.allDay ? dateOnlyUtc(event.end) : event.end.getTime()) - this.first : null;
-    const perDay = event.rrule ? datesPerDay(event.rrule) : 0;
     // An all-day event cannot repeat within a day: such a rule is not read.
     this.failed = this.allDay && perDay > 1;
     this.reach = perDay <= 1 || perDay * (REPEAT_DAYS_BACK + REPEAT_DAYS_AHEAD) <= maxDates ? REPEAT_DAYS_AHEAD : maxDates / perDay / 2;
@@ -214,11 +214,22 @@ class Series {
 // ─── All series of a feed ────────────────────────────────────────────────────
 
 /** The dates of `series` from about a month before `now` to about a year after it. */
-export function seriesDates(series: Array<{ uid: string; event: FeedEvent }>, now: Date): { dates: SeriesDate[]; limited: boolean } {
+export function seriesDates(series: Array<{ uid: string; event: FeedEvent }>, now: Date): { dates: SeriesDate[]; limited: boolean; outOfTime: boolean } {
+  const deadline = performance.now() + MAX_EXPANSION_MS;
   const from = now.getTime() - REPEAT_DAYS_BACK * DAY;
   const to = now.getTime() + REPEAT_DAYS_AHEAD * DAY;
-  const maxDates = Math.max(20, Math.min(MAX_DATES_PER_DENSE_RULE, MAX_DATES_OF_DENSE_RULES / Math.max(1, series.length)));
-  const read = series.map(({ uid, event }) => new Series(uid, event, from, to, maxDates));
+  const perDay = series.map(({ event }) => event.rrule ? datesPerDay(event.rrule) : 0);
+  const dense = perDay.filter((dates) => dates > 1).length;
+  const maxDates = Math.max(20, Math.min(MAX_DATES_PER_DENSE_RULE, MAX_DATES_OF_DENSE_RULES / Math.max(1, dense)));
+  const read: Series[] = [];
+  let outOfTime = false;
+  for (const [i, { uid, event }] of series.entries()) {
+    if (performance.now() > deadline) {
+      outOfTime = true;
+      break;
+    }
+    read.push(new Series(uid, event, perDay[i]!, from, to, maxDates));
+  }
 
   type Found = { series: Series; original: number; start: number; change: FeedEvent | null };
   const changes: Found[] = [];
@@ -229,7 +240,6 @@ export function seriesDates(series: Array<{ uid: string; event: FeedEvent }>, no
     }
   }
 
-  const deadline = performance.now() + MAX_EXPANSION_MS;
   const radii = read.length > MAX_SERIES_AT_ONCE ? [1, 7, REPEAT_DAYS_BACK, REPEAT_DAYS_AHEAD] : [REPEAT_DAYS_AHEAD];
   let found: Found[] = [];
   let limited = false;
@@ -237,8 +247,10 @@ export function seriesDates(series: Array<{ uid: string; event: FeedEvent }>, no
     const ringDates: Found[] = [];
     limited = radius < REPEAT_DAYS_AHEAD;
     for (const one of read) {
-      if (ring > 0 && performance.now() > deadline) {
-        limited = true;
+      if (performance.now() > deadline) {
+        outOfTime = true;
+        // What the first ring has so far; later, the ring before is the same period of every series.
+        if (ring === 0) found = ringDates;
         break outward;
       }
       const days = Math.min(radius, one.reach) * DAY;
@@ -249,7 +261,7 @@ export function seriesDates(series: Array<{ uid: string; event: FeedEvent }>, no
     found = ringDates;
     if (found.length + changes.length >= MAX_REPEATING_DATES) break;
   }
-  if (read.some((one) => one.failed)) limited = true;
+  if (outOfTime || read.some((one) => one.failed)) limited = true;
 
   found = found.concat(changes);
   if (found.length > MAX_REPEATING_DATES) {
@@ -260,6 +272,7 @@ export function seriesDates(series: Array<{ uid: string; event: FeedEvent }>, no
 
   return {
     limited,
+    outOfTime,
     dates: found.map(({ series: one, original, start, change }) => {
       const allDay = change ? change.start.dateOnly === true : one.allDay;
       const end = change
