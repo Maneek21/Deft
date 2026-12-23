@@ -4,7 +4,7 @@
 import { sql } from 'drizzle-orm';
 import { db } from './db.js';
 import { OBSERVE_CHAT_MESSAGE_JOB, markObservationFailedFromJobData } from './chat-observation.js';
-import { queueWakeNotify, queueWakeReplyRelease } from './queue-wake-sql.js';
+import { queueWakeNextTaskChange, queueWakeNotify, queueWakeReplyRelease } from './queue-wake-sql.js';
 import { reportQueueNext } from './queue-wake.js';
 import { logJobName } from './log-metadata.js';
 
@@ -259,6 +259,24 @@ export async function dequeueJob(
               )
           )
         )
+        -- One task's status changes are told in the order they were made:
+        -- skip a change while an earlier one of the same org and task is
+        -- pending (due or not) or running (lease live or not). One that
+        -- failed for good no longer holds up the next. Same cost and index
+        -- as the reply check above.
+        AND (
+          candidate.name <> 'task-status-effects'
+          OR candidate.queue <> ${QUEUE_NAMES.TASK_EFFECTS}
+          OR NOT EXISTS (
+            SELECT 1 FROM job_queue earlier
+            WHERE earlier.status IN ('running', 'pending')
+              AND earlier.queue = ${QUEUE_NAMES.TASK_EFFECTS}
+              AND earlier.name = 'task-status-effects'
+              AND earlier.org_id = candidate.org_id
+              AND earlier.data->>'task_id' = candidate.data->>'task_id'
+              AND (earlier.created_at, earlier.id) < (candidate.created_at, candidate.id)
+          )
+        )
       ORDER BY
         CASE
           WHEN queue = ${QUEUE_NAMES.AGENT_JOBS} AND name IN ('agent-reply', 'agent-employee-message', 'agent-employee-task') THEN 0
@@ -353,7 +371,9 @@ export async function completeJob(
       AND lock_expires_at > now()
     RETURNING id, queue, name, org_id, data
     )
-    SELECT settled.id, ${queueWakeReplyRelease(sql`settled`)} AS released FROM settled
+    SELECT settled.id, ${queueWakeReplyRelease(sql`settled`)} AS released,
+      ${queueWakeNextTaskChange(sql`settled`)} AS next_change
+    FROM settled
   `);
   return resultRows(result).length === 1;
 }
@@ -405,7 +425,8 @@ export async function failJob(
     SELECT settled.name, settled.data, settled.status,
       CASE WHEN settled.status = 'pending'
         THEN ${queueWakeNotify(sql`settled.queue`, sql`settled.run_at`)} END AS woke,
-      ${queueWakeReplyRelease(sql`settled`)} AS released
+      ${queueWakeReplyRelease(sql`settled`)} AS released,
+      CASE WHEN settled.status = 'failed' THEN ${queueWakeNextTaskChange(sql`settled`)} END AS next_change
     FROM settled
   `);
 
@@ -530,11 +551,12 @@ export async function cleanupStaleJobs(): Promise<number> {
         lock_expires_at = NULL
     WHERE status = 'running'
       AND (lock_expires_at IS NULL OR lock_expires_at <= now())
-    RETURNING name, data, status, error, queue, run_at
+    RETURNING id, org_id, name, data, status, error, queue, run_at
     )
     SELECT recovered.name, recovered.data, recovered.status, recovered.error,
       CASE WHEN recovered.status = 'pending'
-        THEN ${queueWakeNotify(sql`recovered.queue`, sql`recovered.run_at`)} END AS woke
+        THEN ${queueWakeNotify(sql`recovered.queue`, sql`recovered.run_at`)} END AS woke,
+      CASE WHEN recovered.status = 'failed' THEN ${queueWakeNextTaskChange(sql`recovered`)} END AS next_change
     FROM recovered
   `);
   const rows = resultRows(result);

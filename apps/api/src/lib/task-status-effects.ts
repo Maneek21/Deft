@@ -22,6 +22,8 @@ export type TaskStatusEffects = {
   activity_id: string;
   /** The id the assignee's notice takes, so a repeated run finds it. */
   notice_id: string;
+  /** The same request gave the task to this assignee: an agent hears of both in the handover. */
+  handed_over: boolean;
 };
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];

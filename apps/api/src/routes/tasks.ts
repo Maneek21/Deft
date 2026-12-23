@@ -2418,7 +2418,25 @@ taskRoutes.patch('/:id', async (c) => {
     // is held while the request still does what comes first: closing Inbox
     // items, making the next recurring task, handing the task to its agent.
     const statusActivityId = crypto.randomUUID();
+    const statusNoticeId = crypto.randomUUID();
     let heldEffectsJobId: string | null = null;
+    const writeActivity = async (executor: Pick<typeof db, 'insert'>) => {
+      if (activityEntries.length === 0) return;
+      await executor.insert(taskActivity).values(
+        activityEntries.map((entry) => ({
+          id: entry.action === 'status_changed' ? statusActivityId : crypto.randomUUID(),
+          org_id: user.org_id,
+          task_id: taskId,
+          user_id: user.id,
+          action: entry.action,
+          field: entry.field,
+          old_value: entry.old_value,
+          new_value: entry.new_value,
+          // Under the task's row lock, so the rows of one task are in the order of its changes.
+          created_at: sql`statement_timestamp()`,
+        }))
+      );
+    };
     // A person tagged in a saved description is told without a separate
     // action. The description autosaves as the person types, so the
     // publication waits; a later save replaces the content and the earlier
@@ -2501,6 +2519,7 @@ taskRoutes.patch('/:id', async (c) => {
             await tx.insert(taskLabels).values(nextLabelIds.map((labelId) => ({ task_id: taskId, label_id: labelId })));
           }
         }
+        await writeActivity(tx);
         if (typeof updateData.status === 'string') {
           const hold = ['done', 'cancelled'].includes(updateData.status) || assigneeActuallyChanged || parsed.data.due_date !== undefined;
           const jobId = await enqueueTaskStatusEffects(tx, {
@@ -2511,7 +2530,8 @@ taskRoutes.patch('/:id', async (c) => {
             new_status: updateData.status,
             assignee_id: updated.assignee_id,
             activity_id: statusActivityId,
-            notice_id: crypto.randomUUID(),
+            notice_id: statusNoticeId,
+            handed_over: assigneeActuallyChanged,
           }, { hold });
           if (hold) heldEffectsJobId = jobId;
         }
@@ -2523,6 +2543,7 @@ taskRoutes.patch('/:id', async (c) => {
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
         .returning();
       if (!updated) taskDeleted = true;
+      else await writeActivity(db);
       updatedTask = updated ?? null;
     }
 
@@ -2565,6 +2586,8 @@ taskRoutes.patch('/:id', async (c) => {
               ? 'task_reassigned'
               : 'task_due_date_changed',
         actorUserId: user.id,
+        // A job whose hold ran out may have told the assignee already.
+        exceptSourceEventId: `notification:${statusNoticeId}`,
       });
     }
 
@@ -2576,22 +2599,6 @@ taskRoutes.patch('/:id', async (c) => {
           eq(taskAssignees.task_id, taskId),
           eq(taskAssignees.user_id, updatedTask.assignee_id),
         ));
-    }
-
-    // Create activity log entries for each changed field
-    if (activityEntries.length > 0) {
-      await db.insert(taskActivity).values(
-        activityEntries.map((entry) => ({
-          id: entry.action === 'status_changed' ? statusActivityId : crypto.randomUUID(),
-          org_id: user.org_id,
-          task_id: taskId,
-          user_id: user.id,
-          action: entry.action,
-          field: entry.field,
-          old_value: entry.old_value,
-          new_value: entry.new_value,
-        }))
-      );
     }
 
     // Task 6.4 — dispatch mention notifications on description edits. With
@@ -2667,7 +2674,11 @@ taskRoutes.patch('/:id', async (c) => {
       }
     }
 
-    if (heldEffectsJobId) await releaseTaskStatusEffects(heldEffectsJobId);
+    if (heldEffectsJobId) {
+      // The change is saved; without the release the job runs when its hold is over.
+      await releaseTaskStatusEffects(heldEffectsJobId)
+        .catch(() => console.warn('[tasks] status effects not released early'));
+    }
 
     // Whoever has the task open sees the new text.
     if (updateData.description !== undefined) {

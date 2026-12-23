@@ -54,6 +54,22 @@ export function queueWakeReplyRelease(row: SQL): SQL {
 }
 
 /**
+ * The same for a task's status change that has ended (completed, or failed
+ * for good; `row`: id, queue, name, org_id, data): the task's next change is
+ * claimable only now, so when one is due, send a due-now notice.
+ */
+export function queueWakeNextTaskChange(row: SQL): SQL {
+  return sql`CASE WHEN ${row}.name = 'task-status-effects' THEN coalesce((
+    SELECT ${queueWakeNotify(sql`${row}.queue`, sql`now()`)}
+    WHERE EXISTS (
+      SELECT 1 FROM job_queue waiting
+      WHERE waiting.status = 'pending' AND waiting.queue = ${row}.queue AND waiting.name = 'task-status-effects'
+        AND waiting.id <> ${row}.id AND waiting.run_at <= now()
+        AND waiting.org_id = ${row}.org_id AND waiting.data->>'task_id' = ${row}.data->>'task_id'
+    )), true) END`;
+}
+
+/**
  * For a Drizzle `insert(jobQueue)` or `update(jobQueue)`: a RETURNING column
  * that sends the written row's wake notice inside the write statement itself
  * (no extra statement; only rows really written send one).

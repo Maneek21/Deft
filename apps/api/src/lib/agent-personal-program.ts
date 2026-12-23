@@ -152,8 +152,8 @@ export async function resetPersonalProgram(tx: DbTransaction, agent: AgentKey) {
 
 // Callers may have loaded only the access policy. Check the employee itself,
 // even before its first connection, and do not grant access to a missing row.
-export async function answersOnlyItsOwner(orgId: string, employeeId: string): Promise<boolean> {
-  const [shareable] = await db.select({ shareableId: agentEmployees.id }).from(agentEmployees).where(and(
+export async function answersOnlyItsOwner(orgId: string, employeeId: string, reader: Pick<typeof db, 'select'> = db): Promise<boolean> {
+  const [shareable] = await reader.select({ shareableId: agentEmployees.id }).from(agentEmployees).where(and(
     eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employeeId), eq(agentEmployees.is_deleted, false),
     not(personalEmployeeSql()),
   )).limit(1);
