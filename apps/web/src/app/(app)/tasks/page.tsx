@@ -36,6 +36,7 @@ import {
   GanttChartSquare,
   CalendarDays,
   FileText,
+  FileStack,
 } from 'lucide-react';
 import { TaskBulkBar } from '@/components/task-bulk-bar';
 import { segmentedTabId } from '@/components/segmented-tabs';
@@ -47,6 +48,8 @@ import { FocusFirst } from '@/components/focus-first';
 import { useToast } from '@/components/toast';
 import { CreateProjectModal } from '@/components/create-project-modal';
 import ConfirmDialog from '@/components/confirm-dialog';
+import { OverflowMenu } from '@/components/overflow-menu';
+import { SaveTemplateDialog } from '@/components/save-template-dialog';
 import {
   DEFAULT_TASK_VIEW_CONFIG,
   normalizeTaskViewConfig,
@@ -288,6 +291,7 @@ export default function TasksPage() {
   const [pasteTaskText, setPasteTaskText] = useState('');
   const [pasteCreating, setPasteCreating] = useState(false);
   const [templatesDropdownOpen, setTemplatesDropdownOpen] = useState(false);
+  const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
   const [quickCreateStatus, setQuickCreateStatus] = useState<string | undefined>(undefined);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
@@ -1420,6 +1424,9 @@ export default function TasksPage() {
                 <Plus size={15} aria-hidden="true" />
                 New task
               </button>}
+              {selectedProject && user?.role !== 'guest' && (
+                <OverflowMenu label="Project actions" items={[{ label: 'Save as template', icon: <FileStack size={15} aria-hidden="true" />, onClick: () => setSaveTemplateOpen(true) }]} />
+              )}
             </div>
           )}
         </header>
@@ -1705,6 +1712,8 @@ export default function TasksPage() {
           onCreated={handleTaskCreated}
         />
       )}
+
+      {saveTemplateOpen && selectedProject && <SaveTemplateDialog key={selectedProject.id} project={selectedProject} onClose={() => setSaveTemplateOpen(false)} />}
 
       {selectionMode && (
         <TaskBulkBar
