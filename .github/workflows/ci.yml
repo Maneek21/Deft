@@ -1071,9 +1071,16 @@ jobs:
       - name: Build App Kit
         run: pnpm --filter @deft/app-kit build
       - name: Build production Web
+        # With the addresses the production image is built with (Dockerfile).
+        env:
+          NEXT_PUBLIC_APP_URL: __DEFT_APP_URL__
+          NEXT_PUBLIC_API_URL: __DEFT_API_URL__
+          NEXT_PUBLIC_WS_URL: __DEFT_WS_URL__
         run: |
           pnpm --filter @deft/web exec node scripts/pdf-viewer/build.mjs
           pnpm --filter @deft/web exec next build --webpack
+      - name: Verify the policy of the page for people outside in the built Web
+        run: node --test scripts/outside-page-built.test.mjs
 
   versioned-upgrade:
     name: Versioned Upgrade
