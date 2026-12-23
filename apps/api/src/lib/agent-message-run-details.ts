@@ -445,9 +445,13 @@ export async function emitMessageToSpaceViewers(io: SpaceEmitter, input: {
     emitToRoom(io, room, input.event, redacted);
     return;
   }
+  // Every copy below has the same sender, so the photo's address is worked out once.
+  const stored = input.message.user_avatar;
+  const address = typeof stored === 'string' && current.some((socket) => socket.rooms.has(AVATAR_ADDRESS_SOCKETS))
+    ? avatarAddress(input.message.user_id, stored) : stored;
   for (const socket of current) {
     const userId = socketUser(socket.rooms, input.orgId);
     const message = (userId && allowed.get(userId)) || redacted;
-    socket.emit(input.event, (socket.rooms.has(AVATAR_ADDRESS_SOCKETS) && withAvatarAddress(message)) || message);
+    socket.emit(input.event, address !== stored && socket.rooms.has(AVATAR_ADDRESS_SOCKETS) ? { ...message, user_avatar: address } : message);
   }
 }

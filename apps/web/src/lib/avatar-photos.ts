@@ -6,32 +6,57 @@ import { onSessionEnd } from './session-local-data';
  * Uploaded profile photos. Lists and live messages name one by a short address
  * whose last part changes with the photo. An <img> cannot send the sign-in
  * header, so the photo is read here, once, and every avatar on the page shows
- * the same local copy; the browser keeps the answer for the next page load.
+ * the same local copy. Only this page keeps it: the browser stores no answer,
+ * so the next page load reads the photo again.
  */
 const ADDRESS = /^\/api\/avatars\/[A-Za-z0-9_-]+\/[0-9a-f]{64}$/;
 const PICTURE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const READS_AT_ONCE = 6;
 const RETRY_MS = 30_000;
+/** Photos kept, and addresses remembered as missing. Photos on screen stay, even beyond it. */
+const KEPT = 200;
 
+/** The local copies, longest unused first. */
 const shown = new Map<string, string>();
 /** Photos the server does not have (any more): asking again would not help. */
 const gone = new Set<string>();
 const watchers = new Map<string, Set<() => void>>();
 const waiting = new Set<string>();
-const reading = new Set<string>();
-let session = 0;
+/** Addresses with a later try already set. */
+const later = new Set<string>();
+/** The reads of this session. One of an ended session keeps its own set, so it holds nothing up here. */
+let reading = new Set<string>();
 
 onSessionEnd(() => {
-  session += 1;
-  for (const url of shown.values()) URL.revokeObjectURL(url);
+  const copies = [...shown.values()];
   shown.clear();
   gone.clear();
+  waiting.clear();
+  reading = new Set();
+  // Every avatar on screen goes back to its initials before its copy is
+  // released, and asks again once somebody is signed in.
+  for (const [address, watching] of watchers) {
+    askLater(address);
+    for (const changed of watching) changed();
+  }
+  for (const copy of copies) URL.revokeObjectURL(copy);
 });
 
 function ask(address: string): void {
   if (!watchers.has(address) || shown.has(address) || gone.has(address) || reading.has(address)) return;
   waiting.add(address);
   readNext();
+}
+
+function askLater(address: string): void {
+  if (later.has(address)) return;
+  later.add(address);
+  setTimeout(() => {
+    later.delete(address);
+    if (!watchers.has(address)) return;
+    if (api.getAccessToken()) ask(address);
+    else askLater(address);
+  }, RETRY_MS);
 }
 
 function readNext(): void {
@@ -43,27 +68,55 @@ function readNext(): void {
   }
 }
 
+/** The API's own "no such photo". A server without this route answers plain text, and may know it after its update. */
+async function isMissing(response: Response): Promise<boolean> {
+  if (response.status !== 404 || !response.headers.get('Content-Type')?.includes('application/json')) return false;
+  const body = await response.json() as { code?: unknown } | null;
+  return body?.code === 'NOT_FOUND';
+}
+
 async function read(address: string): Promise<void> {
-  reading.add(address);
-  const startedIn = session;
-  let again = false;
+  const session = reading;
+  session.add(address);
+  let picture: Blob | null = null;
+  let missing = false;
   try {
     const response = await api.get(address);
     if (response.ok) {
-      const picture = await response.blob();
-      if (startedIn !== session) again = true;
-      else if (PICTURE_TYPES.has(picture.type)) shown.set(address, URL.createObjectURL(picture));
-      else gone.add(address);
-    } else if (response.status === 404) gone.add(address);
-    else again = true;
+      picture = await response.blob();
+      missing = !PICTURE_TYPES.has(picture.type);
+    } else missing = await isMissing(response);
   } catch {
-    again = true;
-  } finally {
-    reading.delete(address);
+    // Asked again later.
   }
-  if (again) setTimeout(() => ask(address), RETRY_MS);
+  // Read for a session that has ended: the new one asks for itself.
+  if (session !== reading) return;
+  session.delete(address);
+  if (missing) {
+    gone.add(address);
+    for (const oldest of gone) {
+      if (gone.size <= KEPT) break;
+      gone.delete(oldest);
+    }
+  } else if (picture) {
+    shown.set(address, URL.createObjectURL(picture));
+    releaseUnused();
+  } else askLater(address);
   for (const changed of watchers.get(address) ?? []) changed();
   readNext();
+}
+
+/** Beyond the limit, releases the longest unused photos that no avatar shows. */
+function releaseUnused(): void {
+  // After the drawing under way, whose avatars may not be watching yet.
+  if (shown.size > KEPT) setTimeout(() => {
+    for (const [address, copy] of shown) {
+      if (shown.size <= KEPT) return;
+      if (watchers.has(address)) continue;
+      shown.delete(address);
+      URL.revokeObjectURL(copy);
+    }
+  });
 }
 
 function watch(address: string, changed: () => void): () => void {
@@ -74,7 +127,14 @@ function watch(address: string, changed: () => void): () => void {
   else ask(address);
   return () => {
     watching.delete(changed);
-    if (watching.size === 0) watchers.delete(address);
+    if (watching.size > 0) return;
+    watchers.delete(address);
+    const copy = shown.get(address);
+    if (!copy) return;
+    // Last used now.
+    shown.delete(address);
+    shown.set(address, copy);
+    releaseUnused();
   };
 }
 

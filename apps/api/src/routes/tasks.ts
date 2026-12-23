@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { eq, and, desc, asc, sql, inArray, ilike, lt, or, isNull, type SQL } from 'drizzle-orm';
 import { loadMessageForMember, readableSpaceSql } from '../lib/space-membership.js';
 import { db } from '../lib/db.js';
-import { avatarColumn } from '../lib/avatar-address.js';
+import { avatarInRows, withAvatars } from '../lib/avatar-address.js';
 import { reviewableApprovalCountsByEmployee } from '../lib/pending-approval-audience.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { accessHints, agentAccessLine, agentAccessNotice, personalAgentLine, taskDispatchNotice, type TaskDispatchNotice } from '../lib/agent-access-hint.js';
@@ -771,7 +771,7 @@ taskRoutes.get('/table', async (c) => {
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
       assignee_name: users.name,
-      assignee_avatar: avatarColumn(c),
+      assignee_avatar: avatarInRows(c),
       assignee_kind: users.kind,
       project_name: projects.name,
       project_prefix: projects.prefix,
@@ -787,7 +787,7 @@ taskRoutes.get('/table', async (c) => {
       .orderBy(...keys.map((key) => sql`${tableOrderExpression(key, days)} ${sql.raw(key.direction.toUpperCase())} NULLS ${sql.raw(key.nulls.toUpperCase())}`))
       .limit(query.pageSize + 1);
 
-    const pageRows = rows.slice(0, query.pageSize);
+    const pageRows = await withAvatars(c, rows.slice(0, query.pageSize), 'assignee_id', 'assignee_avatar');
     const taskIds = pageRows.map((task) => task.id);
     const labelsMap = await getLabelsForTasks(taskIds);
     const subtaskCounts = taskIds.length ? await db.select({
@@ -1473,7 +1473,7 @@ taskRoutes.get('/:id/comments', async (c) => {
       created_at: taskComments.created_at,
       updated_at: taskComments.updated_at,
       user_name: users.name,
-      user_avatar: avatarColumn(c),
+      user_avatar: avatarInRows(c),
       user_kind: users.kind,
     })
       .from(taskComments)
@@ -1486,7 +1486,7 @@ taskRoutes.get('/:id/comments', async (c) => {
       )
       .orderBy(taskComments.created_at);
 
-    return c.json(result);
+    return c.json(await withAvatars(c, result, 'user_id', 'user_avatar'));
   } catch (err) {
     console.error('Failed to fetch task comments:');
     return c.json({ error: 'Failed to fetch comments', code: 'INTERNAL_ERROR' }, 500);
@@ -1853,7 +1853,7 @@ taskRoutes.get('/project/:projectId', async (c) => {
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
       assignee_name: users.name,
-      assignee_avatar: avatarColumn(c),
+      assignee_avatar: avatarInRows(c),
       assignee_kind: users.kind,
     })
       .from(tasks)
@@ -1906,7 +1906,7 @@ taskRoutes.get('/project/:projectId', async (c) => {
       subtaskCounts.map((s) => [s.parent_task_id, { total: s.total, done: s.done }])
     );
 
-    const tasksWithExtras = result.map((t) => ({
+    const tasksWithExtras = (await withAvatars(c, result, 'assignee_id', 'assignee_avatar')).map((t) => ({
       ...t,
       creator_name: creatorMap.get(t.created_by) ?? null,
       labels: labelsMap.get(t.id) ?? [],

@@ -8,10 +8,10 @@
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/avatar-address-db.test.ts
  */
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
+import crypto, { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { createRequire } from 'node:module';
-import test, { after, before } from 'node:test';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+import test, { after, before, mock } from 'node:test';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
 import { emitCurrentMessageToSpaceViewers } from '../src/lib/agent-message-run-details.js';
@@ -27,13 +27,18 @@ const ACCEPT = 'application/json;avatars=address, */*';
 const org = randomUUID(), otherOrg = randomUUID();
 const viewer = randomUUID(), author = randomUUID(), removed = randomUUID(), linked = randomUUID(), drawn = randomUUID();
 const guest = randomUUID(), outsider = randomUUID();
-const room = randomUUID(), project = randomUUID(), task = randomUUID(), group = randomUUID(), team = randomUUID();
+const room = randomUUID(), otherRoom = randomUUID(), project = randomUUID(), task = randomUUID(), group = randomUUID(), team = randomUUID();
 const parent = randomUUID();
+// Not members of anything: an agent employee, a channel webhook's sender and a system account, here and elsewhere.
+const agent = randomUUID(), hook = randomUUID(), system = randomUUID();
+const otherAgent = randomUUID(), otherHook = randomUUID(), otherSystem = randomUUID();
+const people = [viewer, author, removed, linked, drawn, guest, outsider, agent, hook, system, otherAgent, otherHook, otherSystem];
 const photo = (seed: string) => `data:image/png;base64,${createHash('sha512').update(seed).digest('base64')}`;
 const SVG = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>';
 const stored: Record<string, string> = {
   [author]: photo('author'), [removed]: photo('removed').replace('image/png', 'image/jpg'),
   [linked]: 'https://pictures.test/a.png', [drawn]: SVG,
+  ...Object.fromEntries([agent, hook, system, otherAgent, otherHook, otherSystem].map((id) => [id, photo(id)])),
 };
 const addressOf = (id: string, value = stored[id]!) => `/api/avatars/${id}/${createHash('sha256').update(value).digest('hex')}`;
 
@@ -62,15 +67,26 @@ before(async () => {
     await client.query('INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES ($1, $2, $3, $4, $5)', [randomUUID(), where, id, role, active]);
     if (active) tokens.set(id, (await createWebSession({ id, email: `${id}@test.local`, org_id: where })).accessToken);
   }
-  await client.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'photos', 'public', $3)`, [room, org, viewer]);
+  for (const [id, where, who] of [[room, org, viewer], [otherRoom, otherOrg, outsider]]) await client.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'photos', 'public', $3)`, [id, where, who]);
+  for (const [id, where, kind] of [
+    [agent, org, 'agent'], [otherAgent, otherOrg, 'agent'], [hook, org, 'system'], [otherHook, otherOrg, 'system'], [system, org, 'system'], [otherSystem, otherOrg, 'system'],
+  ] as const) {
+    await client.query('INSERT INTO users (id, email, name, kind, avatar_url) VALUES ($1, $2, $3, $4, $5)', [id, `${id}@test.local`, `P-${id}`, kind, stored[id]]);
+    if (kind === 'agent') await client.query(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, created_by) VALUES ($1, $2, $3, 'A', $1, 'custom', 'x', $4)`, [randomUUID(), where, id, where === org ? viewer : outsider]);
+    else if (id === hook || id === otherHook) await client.query(`INSERT INTO channel_hooks (id, org_id, space_id, name, sender_user_id, token_hash, token_last4, created_by) VALUES ($1, $2, $3, 'H', $4, $5, 'last', $6)`, [randomUUID(), where, where === org ? room : otherRoom, id, createHash('sha256').update(id).digest('hex'), where === org ? viewer : outsider]);
+    else await client.query('INSERT INTO org_members (id, org_id, user_id, is_active) VALUES ($1, $2, $3, false)', [randomUUID(), where, id]);
+  }
   for (const id of [viewer, author, linked, drawn, guest]) await client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), room, id]);
   await client.query(`INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, 'first')`, [parent, org, room, author]);
-  for (const id of [removed, linked, drawn]) await client.query(`INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, 'more')`, [randomUUID(), org, room, id]);
-  await client.query(`INSERT INTO messages (id, org_id, space_id, user_id, content, parent_id) VALUES ($1, $2, $3, $4, 'reply', $5)`, [randomUUID(), org, room, removed, parent]);
+  // Everybody wrote more than once.
+  for (const id of [author, author, removed, removed, linked, linked, drawn, viewer]) await client.query(`INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, 'more')`, [randomUUID(), org, room, id]);
+  await client.query(`INSERT INTO messages (id, org_id, space_id, user_id, content, parent_id) VALUES ($1, $2, $3, $4, 'reply', $5), ($6, $2, $3, $7, 'reply', $5)`, [randomUUID(), org, room, removed, parent, randomUUID(), author]);
   await client.query('INSERT INTO pinned_messages (id, space_id, message_id, pinned_by) VALUES ($1, $2, $3, $4)', [randomUUID(), room, parent, viewer]);
+  await client.query(`INSERT INTO pinned_messages (id, space_id, message_id, pinned_by) SELECT gen_random_uuid()::text, space_id, id, $2 FROM messages WHERE space_id = $1 AND parent_id IS NULL AND id <> $3`, [room, viewer, parent]);
   await client.query(`INSERT INTO projects (id, org_id, name, prefix) VALUES ($1, $2, 'P', 'PH')`, [project, org]);
   await client.query(`INSERT INTO tasks (id, org_id, project_id, number, title, assignee_id, created_by) VALUES ($1, $2, $3, 1, 'T', $4, $5)`, [task, org, project, author, viewer]);
-  await client.query(`INSERT INTO task_comments (id, org_id, task_id, user_id, content) VALUES ($1, $2, $3, $4, 'c')`, [randomUUID(), org, task, author]);
+  for (const [at, assignee] of [author, linked, drawn, null].entries()) await client.query(`INSERT INTO tasks (id, org_id, project_id, number, title, assignee_id, created_by, sort_order) VALUES ($1, $2, $3, $4::int, 'T', $5, $6, $4::int)`, [randomUUID(), org, project, at + 2, assignee, viewer]);
+  for (const id of [author, author, linked]) await client.query(`INSERT INTO task_comments (id, org_id, task_id, user_id, content) VALUES ($1, $2, $3, $4, 'c')`, [randomUUID(), org, task, id]);
   await client.query(`INSERT INTO user_groups (id, org_id, name, handle, created_by) VALUES ($1, $2, 'G', $3, $4)`, [group, org, `g-${group.slice(0, 8)}`, viewer]);
   await client.query('INSERT INTO user_group_members (id, group_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), group, author]);
   await client.query(`INSERT INTO teams (id, org_id, name, handle, created_by, lead_user_id) VALUES ($1, $2, 'T', $3, $4, $5)`, [team, org, `t-${team.slice(0, 8)}`, viewer, author]);
@@ -79,7 +95,6 @@ before(async () => {
 
 after(async () => {
   if (!skip && client) {
-    const people = [viewer, author, removed, linked, drawn, guest, outsider];
     for (const [table, column, value] of [
       ['team_members', 'org_id', [org]], ['teams', 'org_id', [org]], ['user_group_members', 'group_id', [group]], ['user_groups', 'org_id', [org]],
       ['task_comments', 'task_id', [task]], ['tasks', 'org_id', [org]], ['projects', 'org_id', [org]],
@@ -87,21 +102,28 @@ after(async () => {
     ] as const) await client.query(`DELETE FROM ${table} WHERE ${column} = ANY($1)`, [value]);
     await client.query('DELETE FROM messages WHERE org_id = $1 AND parent_id IS NOT NULL', [org]);
     for (const [table, column, value] of [
-      ['messages', 'org_id', [org]], ['space_members', 'space_id', [room]], ['spaces', 'org_id', [org]],
-      ['web_sessions', 'user_id', people], ['org_members', 'user_id', people],
+      ['messages', 'org_id', [org]], ['space_members', 'space_id', [room]], ['channel_hooks', 'org_id', [org, otherOrg]], ['spaces', 'org_id', [org, otherOrg]],
+      ['notifications', 'org_id', [org]], ['web_sessions', 'user_id', people], ['org_members', 'user_id', people],
+      ['agent_employees', 'org_id', [org, otherOrg]], ['users', 'id', people], ['orgs', 'id', [org, otherOrg]],
     ] as const) await client.query(`DELETE FROM ${table} WHERE ${column} = ANY($1)`, [value]);
+    // What the posts queued.
+    await client.query('DELETE FROM job_queue WHERE position($1 in data::text) > 0', [org]);
     await client.end();
   }
   await closeDb();
 });
 
+const repeating = [
+  `/api/messages/${room}`, `/api/messages/${room}?around=${parent}`, `/api/messages/${parent}/thread`, `/api/spaces/${room}/pins`,
+  `/api/projects/${project}/tasks`, `/api/tasks/project/${project}`, `/api/tasks/table?project_id=${project}`, `/api/tasks/${task}/comments`,
+];
+const lists = [
+  ...repeating, `/api/messages/${room}/read-receipts`,
+  '/api/members', '/api/members/directory', `/api/members/${author}`, `/api/members/${author}/detail`,
+  `/api/spaces/${room}/members`, `/api/groups/${group}`, `/api/teams/${team}`,
+];
+
 test('lists and threads carry the short address for a client that asks, and the stored photo for any other', { skip }, async () => {
-  const lists = [
-    `/api/messages/${room}`, `/api/messages/${room}?around=${parent}`, `/api/messages/${parent}/thread`, `/api/messages/${room}/read-receipts`,
-    '/api/members', '/api/members/directory', `/api/members/${author}`, `/api/members/${author}/detail`,
-    `/api/spaces/${room}/members`, `/api/spaces/${room}/pins`, `/api/groups/${group}`, `/api/teams/${team}`,
-    `/api/projects/${project}/tasks`, `/api/tasks/${task}/comments`,
-  ];
   for (const path of lists) {
     const short = await get(path, viewer, ACCEPT);
     const body = await short.text();
@@ -112,8 +134,40 @@ test('lists and threads carry the short address for a client that asks, and the 
       const asBefore = await (await get(path, viewer, accept)).text();
       assert.ok(asBefore.includes(stored[author]!), `${path} answers ${accept} as stored`);
       assert.ok(!asBefore.includes('/api/avatars/'), `${path} answers ${accept} without an address`);
-      assert.equal(body.replaceAll(addressOf(author), stored[author]!).replaceAll(addressOf(removed), stored[removed]!), asBefore, `${path} differs in nothing else`);
+      assert.equal(body.replaceAll(addressOf(author), stored[author]!).replaceAll(addressOf(removed), stored[removed]!).replaceAll(addressOf(agent), stored[agent]!), asBefore, `${path} differs in nothing else`);
     }
+  }
+});
+
+test('an answer that depends on Accept says so once, beside Origin, asked for addresses or not', { skip }, async () => {
+  const varies = (response: Response) => (response.headers.get('vary') ?? '').split(',').map((name) => name.trim().toLowerCase()).sort();
+  for (const accept of [ACCEPT, undefined]) {
+    for (const path of lists) assert.deepEqual(varies(await get(path, viewer, accept)), ['accept', 'origin'], `${path}, ${accept}`);
+    const posted = await get(`/api/messages/${room}`, author, accept, { method: 'POST', body: JSON.stringify({ content: 'varies' }) });
+    assert.equal(posted.status, 201);
+    assert.deepEqual(varies(posted), ['accept', 'origin'], `a post, ${accept}`);
+  }
+});
+
+test('a list that repeats people reads their photos in one query, one row for each person', { skip }, async () => {
+  for (const path of repeating) {
+    const asked: { text: string; people: unknown[] }[] = [];
+    const query = pg.Client.prototype.query;
+    const spy = mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: any[]) {
+      const text = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
+      if (/"avatar_url"/.test(text)) asked.push({ text, people: (args[0].values ?? args[1] ?? []).filter((value: unknown) => people.includes(value as string)) });
+      return (query as any).apply(this, args);
+    });
+    try {
+      assert.equal((await get(path, viewer, ACCEPT)).status, 200);
+    } finally {
+      spy.mock.restore();
+    }
+    assert.equal(asked.length, 1, `${path}: ${asked.map((one) => one.text).join('\n')}`);
+    assert.match(asked[0]!.text, /sha256\(/);
+    assert.doesNotMatch(asked[0]!.text, /join/i, path);
+    assert.ok(asked[0]!.people.includes(author), path);
+    assert.equal(new Set(asked[0]!.people).size, asked[0]!.people.length, `${path} asks for each person once`);
   }
 });
 
@@ -125,12 +179,13 @@ test('web addresses and drawings stay as they are', { skip }, async () => {
   assert.equal(avatars.get(removed), addressOf(removed));
 });
 
-test('the address answers the picture, to be kept by this browser alone', { skip }, async () => {
-  for (const [who, id, type] of [[viewer, author, 'image/png'], [guest, author, 'image/png'], [guest, removed, 'image/jpeg'], [viewer, removed, 'image/jpeg']] as const) {
+test('the address answers the picture, which no cache stores', { skip }, async () => {
+  for (const [who, id, type] of [[viewer, author, 'image/png'], [guest, author, 'image/png'], [guest, removed, 'image/jpeg'], [viewer, removed, 'image/jpeg'],
+    [viewer, agent, 'image/png'], [viewer, hook, 'image/png'], [viewer, system, 'image/png'], [outsider, otherAgent, 'image/png'], [outsider, otherHook, 'image/png']] as const) {
     const response = await get(addressOf(id), who);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('content-type'), type);
-    assert.equal(response.headers.get('cache-control'), 'private, max-age=31536000, immutable');
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
     assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
     assert.match(response.headers.get('content-security-policy') ?? '', /default-src 'none'; sandbox/);
     assert.equal(Buffer.from(await response.arrayBuffer()).toString('base64'), stored[id]!.split(',')[1]);
@@ -142,11 +197,13 @@ test('nobody else reads it: signed out, another workspace, a wrong version, a dr
   const refusals = [
     await get(addressOf(author), outsider), await get(addressOf(author, photo('guess')), viewer),
     await get(addressOf(drawn), viewer), await get(addressOf(linked), viewer), await get(addressOf(randomUUID(), 'x'), viewer),
+    await get(addressOf(otherAgent), viewer), await get(addressOf(otherHook), viewer), await get(addressOf(otherSystem), viewer),
+    await get(addressOf(agent), outsider), await get(addressOf(hook), outsider), await get(addressOf(system), outsider),
   ];
   const bodies = new Set<string>();
   for (const response of refusals) {
     assert.equal(response.status, 404);
-    assert.match(response.headers.get('cache-control') ?? '', /no-store/);
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
     bodies.add(await response.text());
   }
   assert.equal(bodies.size, 1);
@@ -168,22 +225,36 @@ test('a live message carries the address only to the pages that asked for it', {
     for (let i = 0; i < 400 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
   };
   const asked = await open(viewer, { avatars: 'address' });
+  const alsoAsked = await open(linked, { avatars: 'address' });
   const older = await open(guest, {});
   try {
-    await until(() => sockets.sockets.adapter.rooms.get(`space:${room}`)?.size === 2);
+    await until(() => sockets.sockets.adapter.rooms.get(`space:${room}`)?.size === 3);
+    let hashed = 0;
+    const original = crypto.createHash;
+    mock.method(crypto, 'createHash', (...args: Parameters<typeof original>) => {
+      const hash = original(...args);
+      const update = hash.update.bind(hash) as any;
+      hash.update = ((value: unknown, ...rest: unknown[]) => { if (value === stored[author]) hashed += 1; return update(value, ...rest); }) as any;
+      return hash;
+    });
+    syncBuiltinESMExports();
     // Without run details it is one broadcast; with them each page is sent its own copy.
     for (const metadata of [{}, { is_agent_reply: true, tool_calls: [{ id: 't', name: 'look', input: { q: 1 } }] }]) {
-      asked.got.length = older.got.length = 0;
+      asked.got.length = alsoAsked.got.length = older.got.length = hashed = 0;
       const id = randomUUID();
       await client.query(`INSERT INTO messages (id, org_id, space_id, user_id, content, metadata) VALUES ($1, $2, $3, $4, 'live', $5)`, [id, org, room, author, metadata]);
       await emitCurrentMessageToSpaceViewers(sockets, room, 'message:new', { id, user_avatar: stored[author] });
-      await until(() => asked.got.length > 0 && older.got.length > 0);
+      await until(() => asked.got.length > 0 && alsoAsked.got.length > 0 && older.got.length > 0);
       await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(hashed, 1, 'one message, one address, however many pages');
       assert.deepEqual(asked.got.map((m) => [m.id, m.user_avatar]), [[id, addressOf(author)]]);
+      assert.deepEqual(alsoAsked.got.map((m) => [m.id, m.user_avatar]), [[id, addressOf(author)]]);
       assert.deepEqual(older.got.map((m) => [m.id, m.user_avatar]), [[id, stored[author]]]);
     }
   } finally {
-    asked.page.close(); older.page.close();
+    mock.restoreAll();
+    syncBuiltinESMExports();
+    asked.page.close(); alsoAsked.page.close(); older.page.close();
     await new Promise<void>((resolve) => sockets.close(() => resolve()));
   }
 });

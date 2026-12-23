@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
-import { and, eq, exists, ne, or } from 'drizzle-orm';
-import { orgMembers, users } from '@deft/db/schema';
+import { and, eq, exists, or } from 'drizzle-orm';
+import { agentEmployees, orgMembers, users } from '@deft/db/schema';
+import { channelHooks } from '@deft/db/channel-hooks';
 import { db } from '../lib/db.js';
 import { avatarPicture } from '../lib/avatar-address.js';
 
@@ -11,30 +12,33 @@ export const avatarRoutes = new Hono();
 // that list's own rules on who sees whom, and its version cannot be guessed
 // (lib/avatar-address.ts). So there is no second people rule here that could
 // differ from them: a guest still sees the author of an old message, and
-// anyone still sees a removed member's. The person must be, or have been, in
-// the caller's workspace. Any other request gets one identical 404.
+// anyone still sees a removed member's. The person, whether human, agent or
+// system account, must belong to the caller's workspace: a membership there
+// (also an ended one), an agent employee of it, or the sender of one of its
+// channel webhooks. Any other request gets one identical 404. As with other
+// files, no answer is stored by the browser: the page keeps what it has read
+// (apps/web/src/lib/avatar-photos.ts).
 avatarRoutes.get('/:userId/:version', async (c) => {
+  c.header('Cache-Control', 'private, no-store');
   try {
     const user = c.get('user');
     const [row] = await db.select({ stored: users.avatar_url }).from(users).where(and(
       eq(users.id, c.req.param('userId')),
       or(
-        ne(users.kind, 'human'),
         exists(db.select({ id: orgMembers.id }).from(orgMembers)
           .where(and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, user.org_id)))),
+        exists(db.select({ id: agentEmployees.id }).from(agentEmployees)
+          .where(and(eq(agentEmployees.user_id, users.id), eq(agentEmployees.org_id, user.org_id)))),
+        exists(db.select({ id: channelHooks.id }).from(channelHooks)
+          .where(and(eq(channelHooks.sender_user_id, users.id), eq(channelHooks.org_id, user.org_id)))),
       ),
     )).limit(1);
     const picture = avatarPicture(row?.stored, c.req.param('version'));
-    if (!picture) {
-      c.header('Cache-Control', 'private, no-store');
-      return c.json({ error: 'Photo not found', code: 'NOT_FOUND' }, 404);
-    }
+    if (!picture) return c.json({ error: 'Photo not found', code: 'NOT_FOUND' }, 404);
     return new Response(new Uint8Array(picture.bytes), { headers: {
       'Content-Type': picture.type,
       'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': "default-src 'none'; sandbox",
-      // The address changes with the photo, so a kept copy never goes stale.
-      'Cache-Control': 'private, max-age=31536000, immutable',
     } });
   } catch {
     console.error('Failed to read profile photo:');
