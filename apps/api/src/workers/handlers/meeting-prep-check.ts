@@ -1,5 +1,5 @@
 import { logId, logNumber } from '../../lib/log-metadata.js';
-import { and, eq, gte, inArray, lt } from 'drizzle-orm';
+import { and, eq, gte, inArray, lt, sql } from 'drizzle-orm';
 import { events, orgMembers } from '@deft/db/schema';
 import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
@@ -20,6 +20,9 @@ export async function handleMeetingPrepCheck(_job: JobData): Promise<void> {
     eq(events.event_type, 'calendar_event'),
     gte(events.timestamp, window.from),
     lt(events.timestamp, window.to),
+    // An all-day date of a connected calendar (a birthday, a holiday) is not a
+    // meeting that is about to start.
+    sql`(${events.source} <> 'ics' OR ${events.metadata}->>'all_day' IS DISTINCT FROM 'true')`,
   ));
 
   console.log(`[meeting-prep-check] Found ${logNumber(upcoming.length)} meeting(s) in the next 30 minutes`);
