@@ -1616,6 +1616,54 @@ test('protected description never auto-saves a flattened draft from an older edi
   assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
 });
 
+// The page never shows a space at the edge of a line, and the editor drops it. That is not a loss worth locking for.
+const spacedDescriptions = [
+  ['space after a line', '<p>Order the paper </p><p>Ask the printer</p>'],
+  ['space before a line', '<p>Order the paper</p><p> Ask the printer</p>'],
+  ['space after a list item', '<ul><li><p>Order the paper </p></li><li><p>Ask the printer</p></li></ul><p></p>'],
+  ['space around a line break', '<p>Order the paper <br> Ask the printer</p>'],
+  ['space after a heading and a quotation', '<h2>Paper </h2><blockquote><p>Order it </p></blockquote><p>Ask the printer</p>'],
+  ['space after a mention', '<p><span data-deft-ref-kind="person" data-deft-ref-id="u-priya">@Priya</span> </p><p>Ask the printer</p>'],
+  ['space in a toggle and a callout', '<details open=""><summary>More </summary><div data-type="detailsContent"><p>Paper </p></div></details><div data-callout="" data-emoji="💡"><p>Note </p></div><p>Ask the printer</p>'],
+  ['answer of an AI action', '<p>get paper. cheap ok.</p><p>\n\nPlease order paper at a low price.\nAsk the printer</p>'],
+  ['blocks on lines of their own', '<h2>Paper</h2>\n<ul>\n  <li><p>Order it</p></li>\n</ul>\n<p>Ask the printer</p>\n'],
+] as const;
+
+test('a description with spaces at the edge of a line stays editable', async t => {
+  const { page, errors } = await open(t, { at: AT_T4, keeps: true });
+  await descriptionOf(page).waitFor();
+  for (const [kind, html] of spacedDescriptions) {
+    // Another person's change that does lock it, so that the editor has to come back each time.
+    await elsewhere(page, { description: picture });
+    await savedView(page).locator('img').waitFor({ state: 'attached' });
+    await elsewhere(page, { description: html });
+    await panelOf(page).getByText(/Ask the printer/).first().waitFor();
+    assert.equal(await descriptionOf(page).count(), 1, kind);
+    assert.equal(await savedView(page).count(), 0, kind);
+  }
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('typing goes on after a line that ends with a space was saved', async t => {
+  const { page, errors } = await open(t, { at: AT_T4, keeps: true, tasks: [{ ...TASKS[0], description: '<p>Paper</p>' }] });
+  await descriptionOf(page).waitFor();
+  await typeAtEnd(page, ' first ');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Then ink');
+  await panelOf(page).getByText('Description saved').waitFor();
+  assert.equal(await onServer(page), '<p>Paper first </p><p>Then ink</p>');
+  await page.keyboard.type(' and glue');
+  await page.waitForFunction(() => (window as any).__deftTestData.tasks.find((one: any) => one.id === 't4').description.includes('and glue'));
+  await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+  await page.getByRole('button', { name: 'Open FEST-4: Saddle stitch and trim' }).click();
+  await descriptionOf(page).getByText('Then ink and glue', { exact: true }).waitFor();
+  await typeAtEnd(page, ' again');
+  await page.waitForFunction(() => (window as any).__deftTestData.tasks.find((one: any) => one.id === 't4').description.includes('glue again'));
+  assert.equal(await savedView(page).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
 test('ordinary rich description still edits and saves headings, lists, links, code, callouts, toggles and mentions', async t => {
   const description = '<h2>Plan</h2><ul><li><p>First</p></li></ul><ol start="1" type="1"><li><p>Next</p></li></ol>'
     + '<p><a href="https://example.com">Source</a> <code>example</code></p><pre><code>const n = 1;</code></pre>'
