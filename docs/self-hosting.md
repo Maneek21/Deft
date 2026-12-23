@@ -387,6 +387,26 @@ only control host-side published ports.
 For a full VPS, DNS, reverse proxy, and HTTPS runbook, see
 [`docs/self-hosting-vps-domain-https.md`](./self-hosting-vps-domain-https.md).
 
+## Workspace Name, Logo And Time Zone
+
+Owners and admins set these in **Settings → Workspace**. Each change is recorded
+in the audit log.
+
+- **Name:** 1 to 80 characters. The sidebar shows it, and everybody who is
+  online sees a new name at once. Invitation pages show it too. The workspace's
+  address does not change.
+- **Logo:** a PNG, JPEG or WebP file up to 2 MB, shown whole in a square in the
+  sidebar and on open invitations. Files are kept in `workspace-logos` in the
+  uploads volume. Without a logo, Deft's own is shown.
+- **Time zone:** the daily standup is posted at 09:00 in this time zone, and
+  meeting notes and agents use its dates. A change applies from the next check
+  for due standups, within about five minutes. Each calendar day there has one
+  standup, including the day of the change. If one was already posted that day,
+  the next comes the day after.
+
+A new workspace starts in the time zone of the browser that signs up. An older
+workspace stays on UTC until an owner or admin changes it.
+
 ## Invites And Password Recovery
 
 After the first account is created, direct signup is blocked. Add teammates from
