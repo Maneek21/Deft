@@ -146,6 +146,9 @@ test('statements for one message in a room of 25 with 5 online', async (t) => {
   // The Inbox entries of a message are checked for everyone in one statement, however many people it tells.
   assert.equal(texts['a message, its jobs']!.filter((text) => /^select .* from "attention_items"/s.test(text)).length, 1);
 
+  // An agent's reply: the message twice, the members once, then at most two statements for each of the four roles online.
+  assert.ok(cost['an agent reply to 5 people']! <= 3 + 2 * 4, String(cost['an agent reply to 5 people']));
+
   // The room is read once: archived, sealed for private context or not.
   const roomReads = texts['a message, answered']!.filter((text) => /select "is_archived"/.test(text));
   assert.equal(roomReads.length, 1);
