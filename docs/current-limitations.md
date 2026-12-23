@@ -87,6 +87,8 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - Native Slack, Gmail, GitHub, Google Calendar OAuth, Linear, and Notion connectors are not part of the current self-hosted v1 promise.
 - External tools should be connected through a customer-owned agent runtime or MCP server.
 - Calendar subscriptions through ICS are read-only and are fetched only from public internet addresses on ports 80 and 443, except exact feed URLs a self-hosted operator lists in `DEFT_CALENDAR_PRIVATE_URL_ALLOWLIST`; native Deft calendar events are writable inside Deft.
+- People on a Deft event say yes, maybe or no in Notifications or in the event, until it ends. Everybody on the event sees the answers, and its organizer has one notice with them. A guest answers and joins the meeting in Notifications only, because guests do not see calendar events. A guest who organizes an event gets answers only from people they share a room with. Agents and people outside the workspace are not told, no email is sent, and events from subscribed calendars, accepted invitations and events made by apps take no answer.
+- An event's meeting link is an https address or a channel. A channel's name shows only to people who can open it. Deft does not create Google Meet, Zoom or Microsoft Teams meetings.
 
 ## Apps and Modules
 

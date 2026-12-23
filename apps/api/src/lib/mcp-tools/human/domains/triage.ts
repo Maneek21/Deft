@@ -11,6 +11,7 @@ import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { enrichOAuthAuditActions } from '../../../oauth-audit-receipts.js';
 import { calendarDayInZone, resolveViewerTimezone } from '../../../task-dates.js';
 import { liveHumanCalendarEventCondition } from '../../../calendar-event-visibility.js';
+import { withMeetingChannels } from '../../../meeting-link.js';
 import { readableSpaceSql } from '../../../space-membership.js';
 import { Context } from 'hono';
 import { approvalEmployeeStateSql } from '../../../approval-review-facts.js';
@@ -226,7 +227,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
       ORDER BY events.timestamp ASC
       LIMIT ${Math.min(limit, 20)}
     `);
-    digest.upcoming_events = (eventRows as any).rows ?? [];
+    digest.upcoming_events = await withMeetingChannels({ orgId: ctx.org_id, userId: ctx.user_id }, (eventRows as any).rows ?? []);
   }
 
   const unreadCount = Array.isArray(digest.unread_messages) ? digest.unread_messages.length : 0;

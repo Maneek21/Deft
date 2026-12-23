@@ -69,8 +69,9 @@ import {
   type AttentionSourceScope,
 } from '../src/lib/attention.js';
 import {
-  nativeNotificationAccessSql as referenceNotificationAccessSql, visibleAttentionCondition as referenceVisibleAttentionCondition,
+  nativeNotificationAccessSql as referenceNotificationAccessSql, visibleAttentionCondition as release170AttentionCondition,
 } from './fixtures/attention-rule-170-reference.js';
+import { visibleAttentionCondition as referenceVisibleAttentionCondition } from './fixtures/attention-rule-with-calendar-reference.js';
 import { planningGrowth as statementPlanningGrowth, type Growth } from './fixtures/planning-growth.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -656,19 +657,22 @@ test('the notice rule other statements use is release 170\'s and the check of a 
   for (const [name, build] of shapes) {
     assert.deepEqual(dialect.sqlToQuery(build(nativeNotificationAccessSql)), dialect.sqlToQuery(build(withSignOffs)), name);
   }
-  // A scope that asks none of the checks the rule now shares plans exactly the reference's statement.
+  // A scope that asks none of the checks the rule now shares plans exactly release 170's statement, but for that check
+  // and the names of the two types that have got a rule since.
+  const named = "NOT IN ('task', 'task_sign_off', 'agent_channel_event', 'calendar', ";
   for (const scope of [[], ['message'], ['space'], ['agent_action'], ['task'], ['agent_channel_event'],
     { types: ['agent_action'], approvals: { employeeActions: false, captures: false } }] as AttentionSourceScope[]) {
     const reader = people.member, metadata = sql`${attentionItems.metadata}`, org = sql`${attentionItems.org_id}`;
     const place = [sql`${attentionItems.link}`, sql`${attentionItems.kind}`] as const;
-    const reference = dialect.sqlToQuery(referenceVisibleAttentionCondition(reader, scope));
-    // The same statement with that check in its notice rule, and the new type among those with a rule.
+    const reference = dialect.sqlToQuery(release170AttentionCondition(reader, scope));
+    // The same statement with that check in its notice rule, and the new types among those with a rule.
     const text = (rule: SQL) => dialect.sqlToQuery(rule);
     const notice = text(referenceNotificationAccessSql(reader, metadata, org, ...place)), now = text(withSignOffs(reader, metadata, org, ...place));
     const unnumbered = (query: string) => query.replace(/\$\d+/g, '$');
-    const expected = unnumbered(reference.sql).replace(unnumbered(notice.sql), () => unnumbered(now.sql))
-      .replace("'task', 'agent_channel_event'", "'task', 'task_sign_off', 'agent_channel_event'");
     const actual = text(visibleAttentionCondition(reader, scope));
+    assert.equal(actual.sql.split(named).length, 2, 'each new type is named once');
+    const expected = unnumbered(reference.sql).replace(unnumbered(notice.sql), () => unnumbered(now.sql))
+      .replace("NOT IN ('task', 'agent_channel_event', ", named);
     assert.equal(unnumbered(actual.sql), expected, JSON.stringify(scope));
     assert.deepEqual(new Set(actual.params), new Set(reference.params), JSON.stringify(scope));
   }

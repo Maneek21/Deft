@@ -12,6 +12,7 @@ import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js';
 import { messagePreviewTexts } from '../lib/message-preview-text.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
+import { withMeetingChannels } from '../lib/meeting-link.js';
 import { calendarDayInZone, dueDaySql, eventOnDaysSql, getDayBoundaries, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
 import { visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { projectOrder } from '../lib/project-order.js';
@@ -451,7 +452,7 @@ dashboardRoutes.get('/', async (c) => {
             .orderBy(events.timestamp)
             .limit(10);
           const invitationOccurrences=await readEmailCalendarOccurrences(db,{org_id:user.org_id,owner_user_id:user.id,from:todayStart,to:todayEnd});
-          calendarEvents=[...calendarEvents,...invitationOccurrences].sort((a,b)=>new Date(a.timestamp).getTime()-new Date(b.timestamp).getTime()).slice(0,10);
+          calendarEvents=[...await withMeetingChannels({orgId:user.org_id,userId:user.id},calendarEvents),...invitationOccurrences].sort((a,b)=>new Date(a.timestamp).getTime()-new Date(b.timestamp).getTime()).slice(0,10);
         } catch {}
         return calendarEvents;
       },

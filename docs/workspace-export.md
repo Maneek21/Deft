@@ -185,6 +185,7 @@ after switching them off.
   connected accounts. Text that people typed into messages, notes or other
   content is exported as written, even if it contains a password.
 - Updates on how a project is doing.
+- Answers to events (going, maybe, declined) and their meeting links.
 - Links for people outside the workspace.
 - Schedules of agents, and records Deft keeps for its own work, such as those of
   imports of tasks, email it sent and downloads of a person's data.

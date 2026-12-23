@@ -4,9 +4,13 @@ import { events, users } from '@deft/db/schema';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { eventDistanceSql, liveHumanCalendarEventCondition } from '../../../calendar-event-visibility.js';
 import { deleteOwnNativeEvent } from '../../../native-event-delete.js';
+import { changeOwnNativeEvent } from '../../../event-replies.js';
+import { withMeetingChannels } from '../../../meeting-link.js';
 import { type HumanToolContext, requireScope, userCanSeeEvent, requireAnyScope, type HumanToolDescriptor } from '../shared.js';
 import { withIdempotency } from '../idempotency.js';
 import { read, write, id, limit, iso } from '../schema-helpers.js';
+
+const readerOf = (ctx: HumanToolContext) => ({ orgId: ctx.org_id, userId: ctx.user_id });
 
 export async function humanEventsQuery(args: { limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireAnyScope(ctx, ['read:calendar', 'read:workspace']);
@@ -21,7 +25,7 @@ export async function humanEventsQuery(args: { limit?: number }, ctx: HumanToolC
     ) nearest
     ORDER BY nearest.timestamp DESC NULLS LAST, nearest.created_at DESC
   `);
-  return textResult((rows as any).rows ?? []);
+  return textResult(await withMeetingChannels(readerOf(ctx), (rows as any).rows ?? []));
 }
 
 function parseRequiredDate(value: unknown, field: string): Date | ToolResult {
@@ -42,15 +46,15 @@ export async function humanCalendarList(args: { from?: string; until?: string; l
       AND events.event_type = 'calendar_event' AND events.timestamp >= ${from} AND events.timestamp <= ${until}
     ORDER BY events.timestamp ASC LIMIT ${Math.min(Math.max(1, args.limit ?? 100), 200)}
   `);
-  return textResult((rows as any).rows ?? []);
+  return textResult(await withMeetingChannels(readerOf(ctx), (rows as any).rows ?? []));
 }
 
 export async function humanCalendarGet(args: { event_id?: string }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:calendar');
   if (scopeError) return scopeError;
   if (!args.event_id || !(await userCanSeeEvent(ctx, args.event_id))) return errorResult('Event not found or not visible');
-  const [row] = await db.select().from(events).where(eq(events.id, args.event_id)).limit(1);
-  return textResult(row);
+  const rows = await db.select().from(events).where(and(eq(events.id, args.event_id), eq(events.org_id, ctx.org_id))).limit(1);
+  return textResult((await withMeetingChannels(readerOf(ctx), rows))[0]);
 }
 
 export async function humanCalendarAvailability(args: { from?: string; until?: string }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -79,20 +83,22 @@ export async function humanCalendarEventUpdate(args: Record<string, unknown>, ct
   if (scopeError) return scopeError;
   if (typeof args.event_id !== 'string') return errorResult('event_id is required');
   return withIdempotency('calendar_event_update', args, ctx, async () => {
-    const [current] = await db.select().from(events).where(and(eq(events.id, args.event_id as string), eq(events.org_id, ctx.org_id), eq(events.user_id, ctx.user_id), eq(events.source, 'native'))).limit(1);
-    if (!current) return errorResult('Native event not found or not editable');
-    const metadata = { ...(current.metadata as Record<string, unknown>) };
-    const updates: Record<string, unknown> = {};
-    if (typeof args.title === 'string' && args.title.trim()) updates.title = args.title.trim();
-    if (args.description !== undefined) updates.body = typeof args.description === 'string' ? args.description : null;
-    if (args.start !== undefined) { const start = parseRequiredDate(args.start, 'start'); if (!(start instanceof Date)) return start; updates.timestamp = start; metadata.start = start.toISOString(); }
-    if (args.end !== undefined) { const end = parseRequiredDate(args.end, 'end'); if (!(end instanceof Date)) return end; metadata.end = end.toISOString(); }
-    if (args.location !== undefined) metadata.location = typeof args.location === 'string' ? args.location : null;
-    const startValue = new Date(String(metadata.start ?? current.timestamp)); const endValue = new Date(String(metadata.end ?? current.timestamp));
-    if (!Number.isNaN(endValue.getTime()) && endValue <= startValue) return errorResult('end must be after start');
-    updates.metadata = metadata;
-    const [updated] = await db.update(events).set(updates).where(eq(events.id, current.id)).returning();
-    return textResult({ updated: true, event: updated, url: `/calendar?event=${updated!.id}` });
+    const changed = await changeOwnNativeEvent<ToolResult>({ orgId: ctx.org_id, userId: ctx.user_id }, args.event_id as string, (current) => {
+      const metadata = { ...(current.metadata as Record<string, unknown>) };
+      const updates: Partial<typeof events.$inferInsert> = {};
+      if (typeof args.title === 'string' && args.title.trim()) updates.title = args.title.trim();
+      if (args.description !== undefined) updates.body = typeof args.description === 'string' ? args.description : null;
+      if (args.start !== undefined) { const start = parseRequiredDate(args.start, 'start'); if (!(start instanceof Date)) return { refused: start }; updates.timestamp = start; metadata.start = start.toISOString(); }
+      if (args.end !== undefined) { const end = parseRequiredDate(args.end, 'end'); if (!(end instanceof Date)) return { refused: end }; metadata.end = end.toISOString(); }
+      if (args.location !== undefined) metadata.location = typeof args.location === 'string' ? args.location : null;
+      const startValue = new Date(String(metadata.start ?? current.timestamp)); const endValue = new Date(String(metadata.end ?? current.timestamp));
+      if (!Number.isNaN(endValue.getTime()) && endValue <= startValue) return { refused: errorResult('end must be after start') };
+      return { updates: { ...updates, metadata } };
+    });
+    if (!changed) return errorResult('Native event not found or not editable');
+    if ('refused' in changed) return changed.refused;
+    const [updated] = await withMeetingChannels(readerOf(ctx), [changed.event]);
+    return textResult({ updated: true, event: updated, url: `/calendar?event=${changed.event.id}` });
   });
 }
 

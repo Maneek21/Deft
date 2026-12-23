@@ -6,12 +6,15 @@ import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { calendarMemberDisplayName, calendarMemberMatches } from '@/lib/calendar-members';
 import type { CalEvent } from '@/lib/calendar';
 import { eventFormDefaults, eventSaveTarget } from '@/lib/calendar-event-form';
+import { channelIdOf, CLOSED_CHANNEL, meetingLinkChange, webAddress } from '@/lib/meeting-link';
+import { MenuSelect } from '@/components/controls/menu-select';
 import { dateKeyInUserTimezone, getUserTimezone, userWallTimeToIso } from '@/lib/time';
 import { X, Users } from 'lucide-react';
 import { PersonAvatar } from '../person-avatar';
 import { AIBadge } from '../ai-badge';
 import { AppDialog } from '../overlay-primitives';
 import { useDeftyUserId } from '@/hooks/use-defty-user-id';
+import { useIsGuest } from '@/hooks/use-is-guest';
 
 type OrgMember = { id: string; name: string | null; email: string | null; avatar_url: string | null; kind?: string | null };
 
@@ -40,8 +43,16 @@ export function CreateEventModal({
   const [endTime, setEndTime] = useState(initial?.endTime ?? defaultEnd ?? '10:00');
   const [description, setDescription] = useState(initial?.description ?? '');
   const [location, setLocation] = useState(initial?.location ?? '');
+  const [linkBefore] = useState(() => {
+    const stored: unknown = editEvent?.metadata?.hangoutLink;
+    const channel = editEvent?.meeting_channel === null ? CLOSED_CHANNEL : channelIdOf(stored) ?? '';
+    return { url: channel || typeof stored !== 'string' ? '' : stored, channel };
+  });
+  const [link, setLink] = useState(linkBefore);
+  const [channels, setChannels] = useState<Array<{ value: string; label: string }>>([]);
   const [attendees, setAttendees] = useState<OrgMember[]>(initial?.attendees ?? []);
   const [allMembers, setAllMembers] = useState<OrgMember[]>([]);
+  const [membersRead, setMembersRead] = useState(false);
   const [attendeeSearch, setAttendeeSearch] = useState('');
   const [showAttendeeDropdown, setShowAttendeeDropdown] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -55,7 +66,16 @@ export function CreateEventModal({
 
   useEffect(() => {
     api.get('/api/members').then(async res => {
-      if (res.ok) setAllMembers(await res.json());
+      if (!res.ok) return;
+      setAllMembers(await res.json());
+      setMembersRead(true);
+    }).catch(() => {});
+    // The channels the person is in: without them the field takes a web address.
+    api.get('/api/spaces').then(async res => {
+      if (!res.ok) return;
+      const spaces = await res.json() as Array<{ id: string; name: string | null; type: string }>;
+      setChannels(spaces.filter((space) => space.type === 'public' || space.type === 'private')
+        .map((space) => ({ value: space.id, label: `#${space.name ?? ''}` })).sort((a, b) => a.label.localeCompare(b.label)));
     }).catch(() => {});
   }, []);
 
@@ -66,6 +86,16 @@ export function CreateEventModal({
     !attendees.some(a => a.id === m.id) &&
     calendarMemberMatches(m, attendeeSearch)
   );
+
+  // Known only once the members are read, and never to a guest, whose list leaves people and their addresses out.
+  const isGuest = useIsGuest();
+  const outside = !membersRead || isGuest ? [] : attendees.filter((a) =>
+    !allMembers.some((m) => m.email && a.email && m.email.trim().toLowerCase() === a.email.trim().toLowerCase()));
+
+  // A stored channel that is not in the person's own list keeps its place in the menu, by name only when they can open it.
+  const kept = linkBefore.channel && !channels.some((channel) => channel.value === linkBefore.channel)
+    ? [{ value: linkBefore.channel, label: editEvent?.meeting_channel?.name ? `#${editEvent.meeting_channel.name}` : 'A channel you can’t open' }] : [];
+  const linkPlaces = [{ value: '', label: 'A web address' }, ...[...kept, ...channels].map((channel) => ({ ...channel, group: 'Channels' }))];
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -78,6 +108,11 @@ export function CreateEventModal({
       const start = userWallTimeToIso(date, startTime);
       const end = userWallTimeToIso(endDate, endTime);
       if (end <= start) throw new Error('End must be after start');
+
+      const linkChange = meetingLinkChange(linkBefore, link);
+      if (linkChange.meeting_link && 'url' in linkChange.meeting_link && webAddress(linkChange.meeting_link.url)?.protocol !== 'https:') {
+        throw new Error('The meeting link must start with https://');
+      }
 
       const originalAttendeeEmails = editEvent
         ? (editEvent.metadata?.attendees ?? []).map((a: { email?: string }) => a.email ?? '').filter(Boolean).sort()
@@ -97,6 +132,7 @@ export function CreateEventModal({
             email: a.email ?? '',
           })),
         } : undefined,
+        ...linkChange,
       };
       const target = eventSaveTarget(editEvent?.id);
       const intentKey = editEvent ? null : await createIntentRef.current.keyFor(body);
@@ -196,6 +232,21 @@ export function CreateEventModal({
           />
         </div>
 
+        <div role="group" aria-labelledby={`${fieldId}-link-label`}>
+          <span id={`${fieldId}-link-label`} className={LABEL}>Meeting link</span>
+          {linkPlaces.length > 1 && (
+            <MenuSelect ariaLabel="Where the meeting is" value={link.channel} options={linkPlaces} fullWidth
+              onChange={(channel) => setLink((now) => ({ ...now, channel }))} />
+          )}
+          {/* A text field: the form checks the address itself, and an old one stays as it is until it is changed. */}
+          {!link.channel && (
+            <input aria-label="Meeting link address" type="text" inputMode="url" maxLength={2000} value={link.url} onChange={(e) => setLink({ url: e.target.value, channel: '' })}
+              placeholder="https://"
+              className={`deft-input ${linkPlaces.length > 1 ? 'mt-2' : ''}`}
+            />
+          )}
+        </div>
+
         <div>
           <label htmlFor={`${fieldId}-description`} className={LABEL}>Description</label>
           <textarea id={`${fieldId}-description`} value={description} onChange={(e) => setDescription(e.target.value)}
@@ -229,6 +280,12 @@ export function CreateEventModal({
                 );
               })}
             </div>
+          )}
+          {outside.length > 0 && (
+            <p role="note" className="mb-2 text-[12px] leading-4 [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
+              <span className="font-semibold">{outside.map(calendarMemberDisplayName).join(', ')}</span>
+              {' '}Not in this workspace: they won&apos;t be told.
+            </p>
           )}
           <div className="relative">
             <input

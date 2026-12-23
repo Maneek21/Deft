@@ -7,6 +7,7 @@ import { retrieveContext, type ContextResult } from '../../../retrieve-context.j
 import { visibleWikiPageCondition } from '../../../wiki-visibility.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { eventDistanceSql, liveHumanCalendarEventCondition } from '../../../calendar-event-visibility.js';
+import { withMeetingChannels } from '../../../meeting-link.js';
 import { readableSpaceSql } from '../../../space-membership.js';
 import { parseModuleRecordResourceId } from '@deft/shared/modules';
 import { humanModuleActor, getModuleRecord } from '../../../module-service.js';
@@ -207,7 +208,7 @@ export async function humanFetch(args: { id?: string }, ctx: HumanToolContext): 
         AND events.id = ${rawId}
       LIMIT 1
     `);
-    const row = ((rows as any).rows ?? [])[0];
+    const [row] = await withMeetingChannels({ orgId: ctx.org_id, userId: ctx.user_id }, (rows as any).rows ?? []);
     return row ? textResult(row) : errorResult('fetch: event not found');
   }
 

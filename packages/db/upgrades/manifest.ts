@@ -359,6 +359,7 @@ export const upgradeManifest = {
     {version:'0.3.0-preview.172.17',file:'0.3.0-preview.172.17-agent-usage-indexes.sql',description:'Index the actions of agents by workspace and time, and the failed ones, so the counts for the last 30 days are read without the actions, and the answers of agents'},
     {version:'0.3.0-preview.172.19',file:'0.3.0-preview.172.19-member-exports.sql',description:'Remember each time a person asks to download what they can see, one made at a time, with a workspace check on the person, and the workspace switch for it'},
     {version:'0.3.0-preview.172.21',file:'0.3.0-preview.172.21-workspace-web-search.sql',description:'Remember whether Defty may search the web in a workspace, its encrypted search key and how many searches it made that day'},
+    {version:'0.3.0-preview.172.22',file:'0.3.0-preview.172.22-calendar-app-events.sql',description:'Index the events apps made, so the calendar finds those on screen without reading every request of the workspace'},
   ] satisfies UpgradeMigration[],
 } as const;
 

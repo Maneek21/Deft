@@ -29,6 +29,10 @@ import {
   Clock, Edit2, Trash2,
 } from 'lucide-react';
 import { CreateEventModal } from './create-event-modal';
+import { EventReply } from './event-reply';
+import { MeetingLinkButton } from './meeting-link-button';
+import { eventAnswer, type EventAnswer } from '@/lib/event-reply';
+import { meetingButton, webAddress } from '@/lib/meeting-link';
 
 type ResponseStatus = keyof typeof RESPONSE_LABEL;
 const responseOf = (status: unknown): ResponseStatus =>
@@ -46,7 +50,7 @@ const RESPONSE_TONE: Record<ResponseStatus, 'done' | 'blocked' | 'review' | 'neu
 type VisibleMember = { id: string; name: string | null; email?: string | null; avatar_url?: string | null; kind?: string | null };
 
 export function EventDetailModal({
-  event, briefText, briefGenerator, onClose, onDeleted, onUpdated,
+  event, briefText, briefGenerator, onClose, onDeleted, onUpdated, onAnswered,
 }: {
   event: CalEvent;
   briefText?: string;
@@ -54,6 +58,8 @@ export function EventDetailModal({
   onClose: () => void;
   onDeleted?: () => void;
   onUpdated?: () => void;
+  /** The viewer answered: the event stays open. */
+  onAnswered?: () => void;
 }) {
   const [showEdit, setShowEdit] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -85,13 +91,21 @@ export function EventDetailModal({
   const startTime = formatEventTime(meta.start || event.timestamp);
   const endTime = meta.end ? formatEventTime(meta.end) : null;
   const allDay = isAllDayEvent(event);
+  const meeting = meetingButton(event);
+  const locationLink = webAddress(meta.location);
   const dateLabel = allDay ? formatCalendarDateLong(eventDayKey(event)) : formatFullDateLong(new Date(meta.start || event.timestamp));
   const attendees: Array<{ email?: string; displayName?: string; responseStatus?: string }> = Array.isArray(meta.attendees) ? meta.attendees : [];
+
+  // The viewer's own entry, by the address they sign in with, and the answer they gave here a moment ago.
+  const auth = useContext(AuthContext);
+  const ownEmail = attendeeEmailKey(auth?.user?.email ?? '');
+  const isOwn = (a: { email?: string }) => Boolean(ownEmail && a.email && attendeeEmailKey(a.email) === ownEmail);
+  const [answered, setAnswered] = useState<EventAnswer | null>(null);
+  const ownAnswer = answered ?? eventAnswer(attendees.find(isOwn)?.responseStatus);
 
   // U15 (rule C4): attendees are named only from the viewer's own GET
   // /api/members, which lists the people the viewer may see and masks the
   // emails a guest may not see; a member without an email can't match.
-  const auth = useContext(AuthContext);
   const scope = auth?.sessionCacheScope ?? null;
   const members = useSWR<VisibleMember[]>(attendees.length > 0 ? membersKey(scope) : null, fetchScopedJson, { revalidateOnFocus: false });
   const memberByEmail = useMemo(() => {
@@ -203,22 +217,30 @@ export function EventDetailModal({
             </div>
           </div>
 
+          {event.viewer_can_reply && (
+            <section aria-label="Your answer">
+              <p className="mb-1.5 text-[12px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>Are you going?</p>
+              <EventReply eventId={event.id} title={event.title} answer={ownAnswer} onAnswered={(answer) => { setAnswered(answer); onAnswered?.(); }} />
+            </section>
+          )}
+
           {/* Location */}
           {meta.location && (
             <div className="flex items-center gap-2.5">
               <MapPin size={14} aria-hidden="true" className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
-              <p className="min-w-0 text-[13px]" style={{ color: 'var(--on-surface)' }}>{meta.location}</p>
+              <p className="min-w-0 text-[13px]" style={{ color: 'var(--on-surface)' }}>
+                {locationLink
+                  ? <a href={locationLink.href} target="_blank" rel="noopener noreferrer" className="[overflow-wrap:anywhere] hover:underline" style={{ color: 'var(--primary)' }}>{meta.location}</a>
+                  : meta.location}
+              </p>
             </div>
           )}
 
-          {/* Google Meet */}
-          {meta.hangoutLink && (
-            <div className="flex items-center gap-2.5">
-              <Video size={14} aria-hidden="true" style={{ color: 'var(--primary)' }} />
-              <a href={meta.hangoutLink} target="_blank" rel="noopener noreferrer"
-                className="deft-control inline-flex items-center text-[13px] hover:underline" style={{ color: 'var(--primary)' }}>
-                Join Google Meet
-              </a>
+          {/* Meeting link: one button that says where it goes */}
+          {meeting && (
+            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+              <Video size={14} aria-hidden="true" className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
+              <MeetingLinkButton meeting={meeting} />
             </div>
           )}
 
@@ -234,7 +256,7 @@ export function EventDetailModal({
               <ul className="ml-6 space-y-1.5" aria-label="Attendees">
                 {attendees.map((a, i) => {
                   const member = a.email?.trim() ? memberByEmail.get(attendeeEmailKey(a.email)) : undefined;
-                  const response = responseOf(a.responseStatus);
+                  const response = responseOf(event.viewer_can_reply && isOwn(a) ? ownAnswer : a.responseStatus);
                   return (
                     <li key={`${a.email ?? ''}-${i}`} data-testid="event-attendee" className="flex min-w-0 items-center gap-2">
                       {member && <PersonAvatar name={member.name} avatarUrl={member.avatar_url} kind={member.kind} isDefty={member.id === deftyUserId} size={20} />}

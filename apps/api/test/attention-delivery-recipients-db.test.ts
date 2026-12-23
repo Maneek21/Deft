@@ -24,7 +24,7 @@ import {
 } from '../src/lib/attention.js';
 import { closeDb, db } from '../src/lib/db.js';
 import { createAccessWorld, type AccessWorld } from './fixtures/access-world.js';
-import { visibleAttentionCondition as referenceCondition } from './fixtures/attention-rule-170-reference.js';
+import { visibleAttentionCondition as referenceCondition } from './fixtures/attention-rule-with-calendar-reference.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const url = safeTestDatabaseUrl();

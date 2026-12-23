@@ -70,6 +70,7 @@ export const NOT_INCLUDED: readonly string[] = [
   'Deleted items (anything deleted in Deft before the export, including documents in a drive\'s trash and the notes they were moved from).',
   'Scheduled messages that have not been sent, and reminders.',
   'Hours written down on tasks, sign-offs of tasks (the requests, the answers and their comments), and updates on how a project is doing.',
+  'Answers to events (going, maybe, declined) and their meeting links.',
   'Links for people outside the workspace.',
   'Notifications, agent actions and approvals, agent run history, AI memory, generated briefings and standups.',
   'Integration settings, schedules of agents, connected accounts, and every credential or secret Deft stores (passwords, sessions, tokens, keys, invite and recovery links, two-step secrets).',

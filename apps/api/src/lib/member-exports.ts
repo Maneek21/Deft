@@ -103,6 +103,8 @@ export const PLAIN_WORDS: Readonly<Record<string, string>> = {
     'Scheduled messages that have not been sent, and reminders.',
   'Hours written down on tasks, sign-offs of tasks (the requests, the answers and their comments), and updates on how a project is doing.':
     'Hours on tasks, sign-offs of tasks and updates on projects. The Hours page has a download of its own.',
+  'Answers to events (going, maybe, declined) and their meeting links.':
+    'Answers to events (going, maybe, declined) and their meeting links.',
   'Links for people outside the workspace.':
     'Links for people outside the workspace.',
   'Notifications, agent actions and approvals, agent run history, AI memory, generated briefings and standups.':
