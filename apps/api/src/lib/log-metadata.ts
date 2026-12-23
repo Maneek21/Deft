@@ -25,7 +25,7 @@ const JOB_NAMES = new Set([
   'trigger-dispatch', 'ics-sync', 'github-sync-scan', 'github-sync-connection',
   'chat-observation-backfill', 'attention-maintenance', 'stopped-agent-work-sweep', 'document-suggestion-expiry', 'document-suggestion-expired-notice', 'document-notice', 'document-history-retention',
   'app-integration-notification',
-  'attention-delivery', 'notification-attention-sync', 'message-alerts',
+  'attention-delivery', 'notification-attention-sync', 'message-alerts', 'missed-mail',
 ]);
 
 export function logJobName(value: unknown): string {

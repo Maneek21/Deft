@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
+import { useMailPresence } from '@/hooks/use-mail-presence';
 import { useAuth } from '@/lib/auth-context';
 import { useOwnStatus } from '@/hooks/use-own-status';
 
@@ -89,7 +90,8 @@ function AppHeaderHost({ onMenuClick }: { onMenuClick?: () => void }) {
 }
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
-  const { user, org, loading, paused, sessionCacheScope } = useAuth();
+  const { user, org, loading, paused, mail, sessionCacheScope } = useAuth();
+  useMailPresence(Boolean(mail) && !paused);
   const { confirmStatus } = useOwnStatus();
   const docHistoryRef = useRef<DocumentHistoryStack>(new DocumentHistoryStack());
   const router = useRouter();

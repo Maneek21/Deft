@@ -10,6 +10,7 @@ import { CheckCircle2, Clock, KeyRound, Loader2, Save, X } from 'lucide-react';
 import { SettingsSectionNav } from '@/components/settings-section-nav';
 import { BrowserNotificationSettings } from '@/components/browser-notification-settings';
 import { EmailAddressField } from '@/components/confirm-email';
+import { MissedMailSetting } from '@/components/missed-mail-setting';
 import { TwoStepSettings } from '@/components/two-step-settings';
 
 const COMMON_TIMEZONES = [
@@ -407,6 +408,7 @@ export default function ProfileSettingsPage() {
                     <span className="block text-[11px]" style={{ color: 'var(--muted)' }}>Comma separated. A message in a channel you're in that uses one of these words or phrases alerts you. Muted channels stay silent.</span>
                   </label>
                   <BrowserNotificationSettings />
+                  <MissedMailSetting />
                 </div>
                 <p className="min-w-0 text-[12px] md:col-span-2">
                   <Link href="/settings/documents#agent-edits" className="font-medium underline-offset-2 hover:underline" style={{ color: 'var(--primary)' }}>

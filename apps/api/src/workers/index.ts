@@ -19,6 +19,7 @@ import { sweepExpiredStagedAttachments } from '../lib/attachment-retention.js';
 import { APP_AUTOMATIONS_ENABLED, APP_RUNS_ENABLED, isAppAttachmentBrokerEnabled, isAppResourceSyncSchedulerEnabled } from '../lib/env.js';
 import { APP_RESOURCE_SYNC_SCAN_CRON, APP_RESOURCE_SYNC_SCAN_JOB, ensureAppResourceSyncScan } from '../lib/app-resource-sync-scanner.js';
 import { APP_AUTOMATION_SCAN_CRON, APP_AUTOMATION_SCAN_INTERVAL_MS, APP_AUTOMATION_SCAN_JOB, ensureAppAutomationScan } from '../lib/app-automation-scan-progress.js';
+import { MISSED_MAIL_CRON_KEY, MISSED_MAIL_EVERY_MS, MISSED_MAIL_JOB, missedMailDue } from '../lib/missed-mail.js';
 import { GITHUB_SYNC_SCAN_JOB, GITHUB_SYNC_SCAN_MS, githubSyncIntervalMs } from './handlers/github-sync-schedule.js';
 import { cronTriggerDue } from './handlers/trigger-dispatch.js';
 import { appAutomationScanGoesOn, checkUpkeep, SCAN_CRON_KEYS, type RecurringKeys, type UpkeepDue } from './upkeep-check.js';
@@ -97,6 +98,8 @@ const ON_DEMAND_SCANS: Record<string, { cronKey: string; everyMs: number; due(up
     cronKey: SCAN_CRON_KEYS.githubConnections, everyMs: GITHUB_SYNC_SCAN_MS,
     due: (upkeep) => githubSyncIntervalMs() > 0 && (upkeep?.githubConnections ?? true),
   },
+  // Hosted workspaces only.
+  [MISSED_MAIL_JOB]: { cronKey: MISSED_MAIL_CRON_KEY, everyMs: MISSED_MAIL_EVERY_MS, due: missedMailDue },
 };
 /** When each on-demand scan last ended (performance.now()). */
 const scanEndedAt = new Map<string, number>();
@@ -524,6 +527,10 @@ async function getScheduledJobHandler(jobName: string): Promise<JobHandler | nul
     case 'message-alerts': {
       const mod = await import('./handlers/message-alerts.js');
       return mod.handleMessageAlerts;
+    }
+    case 'missed-mail': {
+      const mod = await import('./handlers/missed-mail.js');
+      return mod.handleMissedMail;
     }
     case 'notification-attention-sync': {
       const mod = await import('./handlers/notification-attention-sync.js');

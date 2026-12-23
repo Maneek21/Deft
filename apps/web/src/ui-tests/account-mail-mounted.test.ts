@@ -34,11 +34,17 @@ import { createRoot } from 'react-dom/client';
 import { AuthProvider } from ${src('lib/auth-context.tsx')};
 import { LinkTokenBoundary } from ${src('lib/use-link-token.tsx')};
 import ConfirmPage from ${src('app/confirm-email/page.tsx')};
+import OffPage from ${src('app/email-off/page.tsx')};
+import { MissedMailSetting } from ${src('components/missed-mail-setting.tsx')};
+import { useMailPresence } from ${src('hooks/use-mail-presence.ts')};
 import ForgotPage from ${src('app/forgot-password/page.tsx')};
 import ResetPage from ${src('app/reset-password/page.tsx')};
 import { EmailAddressField, ConfirmEmailLine } from ${src('components/confirm-email.tsx')};
 const PAGES = {
   '/confirm-email': ConfirmPage,
+  '/email-off': OffPage,
+  '/switch': MissedMailSetting,
+  '/app': () => { useMailPresence(true); return h('p', null, 'at work'); },
   '/forgot-password': ForgotPage,
   '/reset-password': ResetPage,
   '/profile': EmailAddressField,
@@ -96,6 +102,7 @@ async function open(t: any, address: string, options: { mail?: () => unknown; an
 
 const LINK_PAGES = [
   { path: '/confirm-email', endpoint: '/api/auth/email/confirm', button: 'Confirm my email', done: 'Email confirmed' },
+  { path: '/email-off', endpoint: '/api/auth/email/missed-off', button: 'Stop these emails', done: 'These emails are off' },
 ];
 
 for (const page of LINK_PAGES) {
@@ -199,9 +206,40 @@ test('Settings has one line, Home one that stays closed; confirmed or self-hoste
   await home.tab.waitForTimeout(400);
   assert.equal(await home.tab.getByTestId('confirm-email-line').count(), 0, 'closed for good');
 
-  for (const [address, state] of [['/settings', () => ({ confirmed: true, missed_messages: true })], ['/home', undefined], ['/settings', undefined], ['/profile', undefined]] as const) {
+  for (const [address, state] of [['/settings', () => ({ confirmed: true, missed_messages: true })], ['/home', undefined], ['/settings', undefined], ['/profile', undefined], ['/switch', undefined]] as const) {
     const { tab } = await open(t, address, { mail: state });
     await tab.waitForTimeout(400);
     assert.equal(await tab.locator('#root').innerText(), '', `${address} shows nothing`);
   }
+});
+
+test('the switch in Notifications: on by default, saved when pressed, back when it could not be saved', async (t) => {
+  let on = true;
+  let reply: Reply = {};
+  const { tab, seen } = await open(t, '/switch', { mail: () => ({ confirmed: false, missed_messages: on }), answer: () => reply });
+  const box = tab.getByRole('checkbox', { name: /^Email me about messages I missed/ });
+  assert.equal(await box.isChecked(), true);
+  await tab.getByText('Starts once your email is confirmed.', { exact: false }).waitFor();
+  reply = { status: 500 };
+  await box.click();
+  await tab.getByRole('alert').filter({ hasText: 'not saved' }).waitFor();
+  assert.equal(await box.isChecked(), true);
+  reply = {};
+  on = false;
+  await box.press('Space');
+  await tab.waitForFunction(() => !(document.querySelector('input') as HTMLInputElement).checked && !(document.querySelector('input') as HTMLInputElement).disabled);
+  assert.deepEqual(seen.filter((call) => call.path.startsWith('/api/auth/')).map((call) => [call.method, call.path, call.body]), Array(2).fill(['PATCH', '/api/auth/email/missed', { enabled: false }]));
+});
+
+test('use is reported when the app opens and then at most once a minute, not while the tab is left alone', async (t) => {
+  const { tab, seen } = await open(t, '/app');
+  await tab.getByText('at work').waitFor();
+  await tab.waitForTimeout(150);
+  assert.deepEqual(seen.map((call) => call.path), ['/api/auth/email/used']);
+  await tab.evaluate(() => { const real = performance.now.bind(performance); performance.now = () => real() + 61_000; });
+  await tab.waitForTimeout(300);
+  assert.equal(seen.length, 1, 'nobody touched it');
+  for (let i = 0; i < 5; i += 1) await tab.mouse.move(10 + i, 10);
+  await tab.waitForTimeout(150);
+  assert.equal(seen.length, 2);
 });

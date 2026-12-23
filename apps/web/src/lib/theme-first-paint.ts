@@ -31,7 +31,7 @@ export const DEVICE_DARK = '(prefers-color-scheme: dark)';
 
 /** Pages anyone can open: always the default highlight, also for a person who is signed in. */
 export const PUBLIC_PATHS = [
-  '/login', '/signup', '/invite', '/forgot-password', '/reset-password', '/confirm-email', '/setup', '/setup-ai', '/two-step-setup',
+  '/login', '/signup', '/invite', '/forgot-password', '/reset-password', '/confirm-email', '/email-off', '/setup', '/setup-ai', '/two-step-setup',
   '/welcome', '/license', '/oauth',
 ] as const;
 
@@ -59,7 +59,7 @@ export const THEME_FIRST_PAINT_SCRIPT = `(function(){var m='${DEFAULT_MODE}',a=n
   + `if(a[1])'${CUSTOM_VARIABLES.join(' ')}'.split(' ').forEach(function(n,i){r.style.setProperty(n,a[i+1])})}})()`;
 
 /** base64 of the SHA-256 of THEME_FIRST_PAINT_SCRIPT, as a Content-Security-Policy hash wants it. */
-export const THEME_FIRST_PAINT_SCRIPT_SHA256 = 'bIn/8l2VcP4DT9Z+TaUg5gyYxanfwnigtjDyBLZSaow=';
+export const THEME_FIRST_PAINT_SCRIPT_SHA256 = 'H+SQvMrX7VaQbPEVm15d0hXUWp527/5LlkktOQesrgM=';
 
 /**
  * The script-src source for the script. The page policy allows inline scripts with 'unsafe-inline' today

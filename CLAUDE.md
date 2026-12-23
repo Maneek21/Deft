@@ -34,7 +34,7 @@ deft/
 - Background jobs: PostgreSQL `job_queue` with in-process workers
 - File storage: Cloudflare R2 or local (presigned uploads)
 - AI: Anthropic Claude API (Sonnet for reasoning, Haiku for classification)
-- Email: none. Invites and password recovery are admin-generated one-time URLs (`apps/api/src/routes/invites.ts`, `POST /api/members/:id/recovery-url`), shared out-of-band. A hosted workspace also has the invitation link emailed (`apps/api/src/lib/invite-mail.ts`). Self-hosted Deft never sends mail.
+- Email: none. Invites and password recovery are admin-generated one-time URLs (`apps/api/src/routes/invites.ts`, `POST /api/members/:id/recovery-url`), shared out-of-band. A hosted workspace also has the invitation link emailed (`apps/api/src/lib/invite-mail.ts`), and emails address confirmations, password resets and one late notice of unread messages through its hosting service (`apps/api/src/lib/hosted-mail.ts` describes every request). Self-hosted Deft never sends mail.
 - Monorepo: pnpm workspaces
 
 ## Database Design Principles

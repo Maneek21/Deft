@@ -208,6 +208,7 @@ const AUTH_PAGE_PATHS = new Set([
   '/forgot-password',
   '/reset-password',
   '/confirm-email',
+  '/email-off',
 ]);
 
 export function safePostLoginDestination(value: unknown): string | null {
@@ -254,7 +255,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const firstPathname = useRef(pathname);
   // These public forms do not require an authenticated session. Keeping them
   // mounted retains their in-memory credential while identity checks retry.
-  const credentialPage = pathname === '/reset-password' || pathname === '/confirm-email' || pathname === '/invite' || pathname?.startsWith('/invite/');
+  const credentialPage = pathname === '/reset-password' || pathname === '/confirm-email' || pathname === '/email-off' || pathname === '/invite' || pathname?.startsWith('/invite/');
   const authGeneration = useRef(new AuthRequestGeneration());
   const sessionCacheEpoch = useRef(0);
   const identityRequest = useRef<string | null>(null);

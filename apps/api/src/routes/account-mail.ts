@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { confirmAddress, makeMailLink, sendMailLink } from '../lib/account-mail.js';
 import { isDatabaseFailure } from '../lib/database-connection-errors.js';
 import { mailTarget } from '../lib/hosted-mail.js';
+import { recordUse, setMissedMail, switchOffMissedMail } from '../lib/missed-mail.js';
 import { OrgMembershipError } from '../lib/org-membership.js';
 import { verifyWebAccess } from '../lib/web-sessions.js';
 
@@ -62,3 +63,25 @@ accountMailRoutes.post('/confirm', async (c) => {
   if (!parsed.success) return c.json(invalidInput, 400);
   return await confirmAddress(parsed.data.token) ? c.json({ success: true }) : c.json(deadLink, 400);
 });
+
+// PATCH /api/auth/email/missed — the switch "Email me about messages I missed", the caller's own.
+const missedSchema = z.object({ enabled: z.boolean() }).strict();
+accountMailRoutes.patch('/missed', signedIn(async (c, person) => {
+  const parsed = missedSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json(invalidInput, 400);
+  await setMissedMail(person.id, parsed.data.enabled);
+  return c.json({ missed_messages: parsed.data.enabled });
+}));
+
+// POST /api/auth/email/missed-off — the button of the page the email about missed messages links to.
+accountMailRoutes.post('/missed-off', async (c) => {
+  const parsed = tokenSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json(invalidInput, 400);
+  return await switchOffMissedMail(parsed.data.token) ? c.json({ success: true }) : c.json(deadLink, 400);
+});
+
+// POST /api/auth/email/used — the web app says that the caller is at it, at most once a minute.
+accountMailRoutes.post('/used', signedIn(async (c, person) => {
+  await recordUse(person.id);
+  return c.json({ success: true });
+}));

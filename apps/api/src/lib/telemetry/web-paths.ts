@@ -17,7 +17,7 @@ export const WEB_PAGE_PATTERNS: readonly string[] = [
   '/apps/:installationId/:experienceKey', '/apps/action-batches/:batchId', '/apps/connections/callback',
   '/apps/integration-preparations/:invocationId', '/apps/recovery/native-email/:accountId', '/apps/source/:sourceId',
   '/apps/source/attention/:sourceId', '/apps/source/native-email/:sourceId', '/apps/source/transfer/:sourceId',
-  '/calendar', '/chat', '/confirm-email', '/dashboard', '/email', '/email/connections/callback', '/forgot-password', '/inbox', '/invite',
+  '/calendar', '/chat', '/confirm-email', '/dashboard', '/email', '/email-off', '/email/connections/callback', '/forgot-password', '/inbox', '/invite',
   '/invite/:token', '/knowledge', '/library', '/license', '/login', '/modules', '/modules/:slug',
   '/modules/:slug/:collectionKey', '/modules/:slug/:collectionKey/:recordId', '/notes', '/oauth/authorize',
   '/private-app-resources/mcp/:appId', '/private-app-resources/shared', '/private-app-resources/shared/:grantId',

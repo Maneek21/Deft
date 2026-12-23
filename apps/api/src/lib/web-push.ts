@@ -112,6 +112,12 @@ function inQuietHours(date: Date, timezone: string, start: string, end: string) 
     : current >= startMinute || current < endMinute;
 }
 
+/** Whether the person's quiet hours run now. */
+export function isQuietNow(preferences: unknown, timezone: string | null, now: Date): boolean {
+  const { quiet_hours: quiet } = normalizedPreferences(preferences).push;
+  return quiet.enabled && inQuietHours(now, timezone ?? 'UTC', quiet.start, quiet.end);
+}
+
 function quietHoursDelay(now: Date, timezone: string, start: string, end: string) {
   if (!inQuietHours(now, timezone, start, end)) return 0;
   for (let minutes = 15; minutes <= 24 * 60; minutes += 15) {
