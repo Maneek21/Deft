@@ -27,6 +27,7 @@ import {
   getProjectResolvedConfig,
 } from '../lib/project-resolved-config.js';
 import { reserveNextTaskNumber } from '../lib/task-numbering.js';
+import { newTaskChanges, startTaskRules } from '../lib/task-rules.js';
 import { assigneeRefusal, resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
 import { taskDispatchNotice, type TaskDispatchNotice } from '../lib/agent-access-hint.js';
@@ -781,6 +782,7 @@ projectRoutes.post('/:id/tasks', async (c) => {
         await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
           { kind: 'task', id: task!.id }, task!.description, { previous: null });
       }
+      await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, changes: newTaskChanges([task!]) });
 
         return task!;
     } });

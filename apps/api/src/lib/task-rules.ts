@@ -4,7 +4,7 @@ import { queueWakeNotify } from './queue-wake-sql.js';
 import { QUEUE_NAMES } from './queues.js';
 
 /** What a workspace's task rules can start from (workflow_rules.trigger_type). */
-export const TASK_RULE_STARTS = ['task.status_changed'] as const;
+export const TASK_RULE_STARTS = ['task.status_changed', 'task.created', 'task.assigned'] as const;
 export type TaskRuleStart = (typeof TASK_RULE_STARTS)[number];
 
 /** One change of one task that rules may start from. */
@@ -17,6 +17,14 @@ export type TaskRuleChange = {
 
 /** What a rule's run is told of the change that started it. */
 export type TaskRuleEvent = { id: string; kind: TaskRuleStart; at: string; status: string };
+
+/** A new task counts as created and, when it already has an assignee, as assigned. */
+export function newTaskChanges(tasks: ReadonlyArray<{ id: string; assignee_id: string | null }>): TaskRuleChange[] {
+  return tasks.flatMap((task): TaskRuleChange[] => [
+    { taskId: task.id, start: 'task.created' },
+    ...(task.assignee_id ? [{ taskId: task.id, start: 'task.assigned' as const }] : []),
+  ]);
+}
 
 type RuleTransaction = Pick<typeof db, 'execute'>;
 
@@ -31,10 +39,12 @@ const secondsFromNow = (ms: number): SQL => sql`(clock_timestamp() + (${ms} * in
 
 /**
  * Starts the workspace's rules on these changes. Every path that changes a
- * task's status calls it, in the transaction that makes the change: the runs
- * are queued with the change or not at all, once for each rule and change.
- * Call it after the write, and only for a task that really changed. The steps
- * of a rule never call it (workers/handlers/workflow-execute.ts).
+ * task's status, makes a task or gives one to somebody calls it, in the
+ * transaction that does so: the runs are queued with the change or not at all,
+ * once for each rule and change. Call it after the write, and only for a task
+ * that really changed. The steps of a rule never call it
+ * (workers/handlers/workflow-execute.ts), nor do imports and templates
+ * (test/task-rule-starts-listed.test.ts lists every place).
  *
  * `hold`: the request still has work that comes first; it calls
  * `releaseTaskRules` with the returned ids when that is done.
@@ -62,8 +72,10 @@ export async function startTaskRules(
       FROM jsonb_to_recordset(${JSON.stringify(changes)}::jsonb) AS c(task_id text, start text, status text, event_id text)
       JOIN tasks t ON t.id = c.task_id AND t.org_id = ${input.orgId}
       JOIN workflow_rules r ON r.org_id = t.org_id AND r.is_active AND r.trigger_type = c.start
-      WHERE c.start <> 'task.status_changed'
-        OR coalesce(r.trigger_config->>'to_status', '') IN ('', coalesce(c.status, t.status::text))
+      LEFT JOIN workflow_rule_settings s ON s.rule_id = r.id AND s.org_id = r.org_id
+      WHERE (s.project_id IS NULL OR s.project_id = t.project_id)
+        AND (c.start <> 'task.status_changed'
+          OR coalesce(r.trigger_config->>'to_status', '') IN ('', coalesce(c.status, t.status::text)))
       RETURNING id, queue, run_at
     )
     SELECT started.id, ${queueWakeNotify(sql`started.queue`, sql`started.run_at`)} AS woke FROM started`);

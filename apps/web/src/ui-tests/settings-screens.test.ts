@@ -1369,3 +1369,53 @@ test('template picker: a list that does not load says so and can be tried again;
   await guest.page.until('the empty list', () => guest.page.text().includes('No templates available.'));
   assert.doesNotMatch(guest.page.text(), /Save as template/);
 });
+
+const RULE_PAGE = 'app/(app)/settings/workflows/page.tsx';
+const RULE = { id: 'r1', name: 'Ship on done', trigger_type: 'task.status_changed', trigger_config: { to_status: 'done' }, action_type: 'notify',
+  action_config: { kind: 'notify', user_id: 'u1', title: 'It shipped' }, is_active: true, project_id: 'p1', project_name: 'Launch' };
+const ruleApi = (rules: object[]) => (method: string, at: string) => at === '/api/workflows' && method === 'GET' ? { body: rules }
+  : at === '/api/projects' ? { body: [{ id: 'p1', name: 'Launch' }, { id: 'p2', name: 'Website' }] }
+    : at === '/api/members' ? { body: [{ id: 'u1', name: 'Ada', email: 'ada@example.test' }] }
+      : at.startsWith('/api/workflows') ? { body: {} } : undefined;
+const pickOption = (page: Awaited<ReturnType<typeof show>>, id: string, value: string) => {
+  const select = page.document.querySelector(`#${id}`) as any;
+  select.value = value;
+  select.dispatchEvent(new page.window.Event('change', { bubbles: true }));
+};
+const written = (page: Awaited<ReturnType<typeof show>>, method: string) => page.calls.filter((call) => call.method === method).map((call) => JSON.parse(JSON.stringify(call.body)));
+
+test('task rules: a rule can start from a new task of one project', async () => {
+  const page = await show(RULE_PAGE, { api: ruleApi([]) });
+  await page.click('New task rule');
+  fill(page, await page.until('the form', () => page.document.querySelector('#task-rule-name')), 'Welcome');
+  pickOption(page, 'task-rule-start', 'task.created');
+  await page.until('no status is asked for', () => !page.document.querySelector('[aria-label="Status that starts the rule"]'));
+  pickOption(page, 'task-rule-project', 'p2');
+  page.all('input[type="checkbox"]')[0].click();
+  fill(page, page.document.querySelector('input[placeholder="Comment text..."]'), 'Hello');
+  await page.click('Create task rule');
+  await page.until('it is sent', () => written(page, 'POST').length === 1);
+  assert.deepEqual(written(page, 'POST')[0], { name: 'Welcome', trigger_type: 'task.created', trigger_config: {}, project_id: 'p2',
+    action_type: 'add_comment', action_config: { kind: 'add_comment', template: 'Hello' }, is_active: true });
+});
+
+test('task rules: editing one keeps what the form does not show', async () => {
+  const page = await show(RULE_PAGE, { api: ruleApi([RULE]) });
+  await page.until('what it does, in words', () => page.text().includes('When a task moves to Done in Launch: notify someone'));
+  await page.click('Edit Ship on done');
+  await page.until('its values', () => (page.document.querySelector('#task-rule-name') as any)?.value === 'Ship on done');
+  pickOption(page, 'task-rule-project', '');
+  await page.click('Save task rule');
+  await page.until('it is sent', () => written(page, 'PATCH').length === 1);
+  assert.deepEqual(written(page, 'PATCH')[0], { name: 'Ship on done', trigger_type: 'task.status_changed', trigger_config: { to_status: 'done' },
+    project_id: null, action_type: 'notify', action_config: { kind: 'notify', user_id: 'u1', title: 'It shipped' } });
+});
+
+test('task rules: actions the form has no line for stay as they are', async () => {
+  const page = await show(RULE_PAGE, { api: ruleApi([{ ...RULE, action_type: 'unblock_dependents', action_config: {} }]) });
+  await page.click('Edit Ship on done');
+  await page.until('it says so', () => page.text().includes('This rule has actions that can’t be edited here.'));
+  await page.click('Save task rule');
+  await page.until('it is sent', () => written(page, 'PATCH').length === 1);
+  assert.deepEqual(Object.keys(written(page, 'PATCH')[0] as object).sort(), ['name', 'project_id', 'trigger_config', 'trigger_type']);
+});

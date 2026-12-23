@@ -546,12 +546,13 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
           .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)))
           .returning();
         if (!updated) return { task: undefined, wrote: false };
-        if (statusChanged && committedNextStatus) {
-          await startTaskRules(tx, {
-            orgId: ctx.org_id, actorUserId: ctx.user_id,
-            changes: [{ taskId, start: 'task.status_changed', status: committedNextStatus }],
-          });
-        }
+        await startTaskRules(tx, {
+          orgId: ctx.org_id, actorUserId: ctx.user_id,
+          changes: [
+            ...(statusChanged && committedNextStatus ? [{ taskId, start: 'task.status_changed' as const, status: committedNextStatus }] : []),
+            ...(assigneeChanged && updated.assignee_id ? [{ taskId, start: 'task.assigned' as const }] : []),
+          ],
+        });
         return { task: updated, wrote: true };
       });
       task = txResult.task;

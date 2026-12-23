@@ -39,8 +39,9 @@ test('Task details are bounded, task-only and included in review and original-re
 
 test('actual Task adapter checks current assignee membership and forwards reviewed details to native constructor',async()=>{
  const source=readFileSync(new URL('../src/lib/app-integration-task.ts',import.meta.url),'utf8'),start=source.indexOf('export const appIntegrationTaskAdapter'),end=source.indexOf('export async function afterAppIntegrationTaskCommit');
- const nativeSource=readFileSync(new URL('../src/lib/native-task-create.ts',import.meta.url),'utf8'),nativeBody=stripTypeScriptTypes(nativeSource.slice(nativeSource.indexOf('export async function createNativeTask')).replace('export async function','async function'),{mode:'transform'});
- const createNative=new Function('reserveNextTaskNumber','tasks','taskActivity','taskPrioritySchema','taskStatusSchema',nativeBody+';return createNativeTask;')(async()=>7,'tasks','activity',taskPrioritySchema,taskStatusSchema);
+ let rulesStartedFor=0;const nativeSource=readFileSync(new URL('../src/lib/native-task-create.ts',import.meta.url),'utf8'),nativeBody=stripTypeScriptTypes(nativeSource.slice(nativeSource.indexOf('export async function createNativeTask')).replace('export async function','async function'),{mode:'transform'});
+ const createNative=new Function('reserveNextTaskNumber','tasks','taskActivity','taskPrioritySchema','taskStatusSchema','newTaskChanges','startTaskRules',nativeBody+';return createNativeTask;')(async()=>7,'tasks','activity',taskPrioritySchema,taskStatusSchema,
+  (made:unknown[])=>made,async(_tx:unknown,input:{changes:unknown[]})=>{rulesStartedFor+=input.changes.length;return [];});
  const adapter=new Function('and','eq','orgMembers','projects','createNativeTask',stripTypeScriptTypes(source.slice(start,end).replace('export const','const'),{mode:'transform'})+';return appIntegrationTaskAdapter;')((...v:unknown[])=>v,(...v:unknown[])=>v,{}, {},createNative);
  const pgSource=readFileSync(new URL('../src/lib/app-integration-destination-postgres.ts',import.meta.url),'utf8'),pgBody=stripTypeScriptTypes(pgSource.slice(pgSource.indexOf('export function appIntegrationDestinationPostgres')).replace('export function','function'),{mode:'transform'});
  const postgres=new Function('deny',pgBody+';return appIntegrationDestinationPostgres;')(()=>Error('denied'))({task:adapter});
@@ -49,7 +50,7 @@ test('actual Task adapter checks current assignee membership and forwards review
  const audienceTx=()=>{let calls=0;return {select:()=>({from:()=>({where:()=>({for:async()=>++calls===1?[{id:uuid(40),name:'Project'}]:[{id:uuid(51),user_id:caller.user_id},...(member?[{id:uuid(52),user_id:details.assignee_id}]:[])]})})})};};
  await postgres.audience(audienceTx(),caller,destination,details);member=false;await assert.rejects(postgres.audience(audienceTx(),caller,destination,details),/CHANGED_OR_DENIED/);member=true;
  await postgres.create(tx,caller,{destination,title:'Follow up',mode:'source_link',task_details:details},{publication:{observed_at:'2026-10-16T00:00:00Z',partial:true}},uuid(60));
- assert.equal(created.assignee_id,details.assignee_id);assert.equal(created.status,'todo');assert.equal(created.priority,'p1');assert.equal(created.due_date.toISOString(),'2026-10-20T00:00:00.000Z');assert.match(created.description,/Review proposal/);assert.ok(created.description.includes('/apps/source/transfer/'+uuid(60)));assert.equal(created.source_message_id,undefined);assert.equal(created.org_id,caller.org_id);
+ assert.equal(created.assignee_id,details.assignee_id);assert.equal(created.status,'todo');assert.equal(created.priority,'p1');assert.equal(created.due_date.toISOString(),'2026-10-20T00:00:00.000Z');assert.match(created.description,/Review proposal/);assert.ok(created.description.includes('/apps/source/transfer/'+uuid(60)));assert.equal(created.source_message_id,undefined);assert.equal(created.org_id,caller.org_id);assert.equal(rulesStartedFor,1,'the new task starts the task rules');
 });
 
 test('both status interfaces require current source access after a successful original commit',async()=>{

@@ -2513,6 +2513,7 @@ export async function executeAction(
             assignee_id: newAssigneeId,
             metadata: buildTaskAssignmentRevisionMetadataSql(nextAssignmentRevisionId),
           }).where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()));
+          await startTaskRules(tx, { orgId, actorUserId: userId, changes: [{ taskId, start: 'task.assigned' }] });
         });
         if (!lockedTaskFound) return { success: false, result: null, error: 'Task not found' };
 

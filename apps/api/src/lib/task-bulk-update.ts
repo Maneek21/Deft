@@ -10,7 +10,7 @@ import {
 } from '@deft/db/schema';
 import { db } from './db.js';
 import { PROJECT_DELETED } from './deleted-project.js';
-import { startTaskRules } from './task-rules.js';
+import { startTaskRules, type TaskRuleChange } from './task-rules.js';
 import { taskPrioritySchema, taskStatusSchema } from './task-priority.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
@@ -407,8 +407,9 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
     // The live rows decided what really changed.
     await startTaskRules(tx, {
       orgId: actor.orgId, actorUserId: actor.userId,
-      changes: finalActivityRows.filter((row) => row.action === 'status_changed')
-        .map((row) => ({ taskId: row.task_id, start: 'task.status_changed', status: updates.status })),
+      changes: finalActivityRows.flatMap((row): TaskRuleChange[] =>
+        row.action === 'status_changed' ? [{ taskId: row.task_id, start: 'task.status_changed', status: updates.status }]
+          : row.action === 'assigned' && row.new_value ? [{ taskId: row.task_id, start: 'task.assigned' }] : []),
     });
   });
 

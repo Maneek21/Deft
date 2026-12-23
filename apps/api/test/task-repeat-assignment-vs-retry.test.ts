@@ -899,6 +899,7 @@ describe('repeat task assignment vs job retry', () => {
             from: (t: unknown) => { table = t; return q; },
             where: () => q,
             innerJoin: () => q,
+            for: async () => q.limit(),
             limit: async () => {
               if (table === schema.tasks) return [structuredClone(liveRow)];
               if (table === schema.workflowRules) {
@@ -1076,7 +1077,7 @@ describe('repeat task assignment vs job retry', () => {
       };
       const mockDb = {
         select: () => {
-          const q: any = { from: () => q, innerJoin: () => q, where: () => q, limit: async () => [structuredClone(liveRow)] };
+          const q: any = { from: () => q, innerJoin: () => q, where: () => q, limit: async () => [structuredClone(liveRow)], for: async () => [structuredClone(liveRow)] };
           return q;
         },
         update: () => ({

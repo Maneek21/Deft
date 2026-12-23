@@ -17,6 +17,11 @@ const STARTS = 'startTaskRules';
 
 /** `file > function`: why its writes start no rule. */
 const NO_RULES: Record<string, string> = {
+  'workers/handlers/workflow-execute.ts > handleWorkflowExecute': 'the steps of a rule never start rules',
+  'lib/task-imports.ts > writeTaskImport': 'imported tasks do not start rules',
+  'routes/task-templates.ts > POST /:id/apply-template': 'tasks from a template do not start rules',
+  'lib/workspace-plan-import.ts > executeWorkspacePlanImport': 'imported tasks do not start rules',
+  'lib/agent-ownership.ts > transferTasks': 'the same agent keeps its tasks under a new account',
 };
 
 type Write = { at: string; line: number; columns: string[] | null; starts: boolean };
@@ -99,12 +104,12 @@ export function taskWrites(path: string, text: string): Write[] {
 const RAW_TABLE = String.raw`(public\.)?("?(tasks|task_assignees)"?|\$\{(tasks|taskAssignees)\})`;
 const RAW_WRITE = new RegExp(String.raw`\bupdate\s+${RAW_TABLE}(\s+(as\s+)?\w+)?\s+set\b|\binsert\s+into\s+${RAW_TABLE}`, 'i');
 /** Columns whose change a rule can start from. */
-const WATCHED = ['status'];
-const METHODS_THAT_MAKE: Array<[string, string]> = [];
+const WATCHED = ['status', 'assignee_id'];
+const METHODS_THAT_MAKE: Array<[string, string]> = [['insert', 'tasks'], ['insert', 'taskAssignees'], ['update', 'taskAssignees']];
 
 test('every place that changes a task starts the task rules', () => {
   const writes = files(src).flatMap((path) => taskWrites(path, readFileSync(path, 'utf8')));
-  assert.ok(writes.length >= 9, `only ${writes.length} writes were found`);
+  assert.ok(writes.length >= 24, `only ${writes.length} writes were found`);
   const missing = writes.filter((write) => !write.starts && !NO_RULES[write.at]).map((write) => `${write.at} (line ${write.line})`);
   assert.deepEqual(missing, [], 'call startTaskRules in the same transaction, or list the place in NO_RULES with the reason');
   const used = new Set(writes.filter((write) => !write.starts).map((write) => write.at));
@@ -118,6 +123,9 @@ test('a new place that does not start them is found', () => {
   assert.deepEqual(found(`await db.update(tasks).set({ status: 'done' });`), [{ at, starts: false }]);
   assert.deepEqual(found('await db.update(tasks).set(changes);'), [{ at, starts: false }]);
   assert.deepEqual(found("await db.execute(sql`UPDATE tasks SET status = 'done'`);"), [{ at, starts: false }]);
+  assert.deepEqual(found(`await db.insert(tasks).values(rows);`), [{ at, starts: false }]);
+  assert.deepEqual(found(`await db.insert(taskAssignees).values(rows);`), [{ at, starts: false }]);
+  assert.deepEqual(found(`await db.update(tasks).set({ assignee_id: null });`), [{ at, starts: false }]);
   assert.deepEqual(found("await db.execute(sql`UPDATE ${tasks} SET status = 'done'`);"), [{ at, starts: false }]);
   assert.deepEqual(found(`await db.update(tasks).set({ title: 'x' }); throw Error('Could not update tasks');`), []);
   assert.deepEqual(found(`await db.transaction(async (tx) => { await tx.update(tasks).set({ status: 'done' }); await startTaskRules(tx, x); });`), [{ at, starts: true }]);

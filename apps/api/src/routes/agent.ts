@@ -2227,6 +2227,9 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
             old_value: afterState?.assignee_id ?? null,
             new_value: oldAssigneeId,
           });
+          if (oldAssigneeId) {
+            await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, changes: [{ taskId: targetId!, start: 'task.assigned' }] });
+          }
           await logUndo('task', beforeState);
           return () => emitOrgTaskEvent(user.org_id, 'task:updated', { id: targetId, changed_fields: ['assignee_id'] });
         }
