@@ -1,0 +1,440 @@
+// Hours written down on tasks (lib/task-time.ts): who may write and see them,
+// limits for a day, no entry twice, totals that add up, and the CSV file.
+// Run: DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/task-time-db.test.ts
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, before, beforeEach, test } from 'node:test';
+import { Hono } from 'hono';
+import pg from 'pg';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { closeDb } from '../src/lib/db.js';
+import { authMiddleware } from '../src/middleware/auth.js';
+import { calendarDayInZone } from '../src/lib/task-dates.js';
+import { auditRoutes } from '../src/routes/audit.js';
+import { taskRoutes } from '../src/routes/tasks.js';
+import { taskImportRoutes } from '../src/routes/task-imports.js';
+import { timeRoutes } from '../src/routes/time.js';
+
+const DATABASE_URL = safeTestDatabaseUrl();
+if (!DATABASE_URL) throw new Error('This test needs a disposable DEFT_TEST_DATABASE_URL');
+
+const c = new pg.Client({ connectionString: DATABASE_URL });
+const q = async (text: string, values: unknown[] = []) => (await c.query(text, values)).rows;
+const id = () => randomUUID();
+const org = id(), otherOrg = id();
+const tag = org.slice(0, 6);
+const P = { owner: id(), admin: id(), lead: id(), member: id(), second: id(), guest: id(), left: id(), agent: id(), employee: id(), outsider: id() };
+const web = id(), app = id(), foreign = id();
+const T = { web1: id(), web2: id(), app1: id(), hidden: id(), foreign: id() };
+const today = calendarDayInZone('UTC', 0);
+const day = (back: number) => calendarDayInZone('UTC', -back);
+const room = id();
+
+function as(userId: string, orgId = org) {
+  const server = new Hono();
+  server.use('*', async (ctx, next) => { ctx.set('user', { id: userId, org_id: orgId, email: 'x@test.local', sid: 's', role: 'owner' } as never); await next(); });
+  server.route('/api/time', timeRoutes);
+  server.route('/api/tasks', taskRoutes);
+  server.route('/api/task-imports', taskImportRoutes);
+  server.route('/api/audit', auditRoutes);
+  return server;
+}
+type Answer = { status: number; body: any };
+async function call(user: string, method: string, path: string, body?: unknown, headers: Record<string, string> = {}, orgId = org): Promise<Answer> {
+  const res = await as(user, orgId).request(path, { method, headers: { 'Content-Type': 'application/json', ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+  return { status: res.status, body: await res.json() };
+}
+const log = (user: string, task: string, minutes: number, extra: Record<string, unknown> = {}, key: string = id(), orgId = org) =>
+  call(user, 'POST', `/api/time/tasks/${task}?tz=UTC`, { day: today, minutes, note: null, ...extra }, { 'Idempotency-Key': key }, orgId);
+const change = (user: string, entry: string, body: Record<string, unknown>, orgId = org) =>
+  call(user, 'PATCH', `/api/time/entries/${entry}?tz=UTC`, { day: today, minutes: 30, note: null, ...body }, {}, orgId);
+const remove = (user: string, entry: string, orgId = org) => call(user, 'DELETE', `/api/time/entries/${entry}`, undefined, {}, orgId);
+const onTask = (user: string, task: string, orgId = org) => call(user, 'GET', `/api/time/tasks/${task}`, undefined, {}, orgId);
+const query = (params: Record<string, string>) => new URLSearchParams({ from: day(400), to: today, ...params }).toString();
+const report = (user: string, params: Record<string, string>, orgId = org) => call(user, 'GET', `/api/time?${query(params)}`, undefined, {}, orgId);
+async function file(user: string, params: Record<string, string>) {
+  const res = await as(user).request(`/api/time/export?${query(params)}`);
+  // Not res.text(), which takes off the mark a spreadsheet reads the encoding by.
+  const text = Buffer.from(await res.arrayBuffer()).toString('utf8');
+  return { status: res.status, headers: res.headers, text, lines: text.replace(/^\uFEFF/, '').trimEnd().split('\r\n') };
+}
+const rows = () => q('SELECT * FROM task_time_entries WHERE org_id = $1 ORDER BY created_at', [org]);
+const role = (user: string, to: string) => q('UPDATE org_members SET role = $3 WHERE org_id = $1 AND user_id = $2', [org, user, to]);
+const sum = (list: Array<{ minutes: number }>) => list.reduce((all, one) => all + one.minutes, 0);
+
+before(async () => {
+  await c.connect();
+  await q(`INSERT INTO orgs (id, name, slug) VALUES ($1, 'Hours', $2), ($3, 'Elsewhere', $4)`, [org, `hours-${tag}`, otherOrg, `hours-x-${tag}`]);
+  const people: Array<[string, string, string, string, string]> = [
+    [P.owner, 'Olive Owner', 'owner', 'human', org], [P.admin, 'Ada Admin', 'admin', 'human', org], [P.lead, 'Lena Lead', 'member', 'human', org],
+    [P.member, 'Mo Member', 'member', 'human', org], [P.second, 'Sam Second', 'member', 'human', org], [P.guest, 'Gus Guest', 'guest', 'human', org],
+    [P.left, 'Lee Left', 'member', 'human', org], [P.agent, 'Rob Agent', 'member', 'agent', org], [P.employee, 'Emp Loyee', 'member', 'human', org],
+    [P.outsider, 'Otto Outsider', 'owner', 'human', otherOrg],
+  ];
+  for (const [who, name, as_, kind, where] of people) {
+    await q(`INSERT INTO users (id, email, name, kind, is_agent) VALUES ($1, $2, $3, $4, $5)`, [who, `${who}@test.local`, name, kind, kind === 'agent']);
+    await q(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, $3, true)`, [where, who, as_]);
+  }
+  await q(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, expertise_description, system_prompt, created_by) VALUES ($1, $2, $3, 'Emp Loyee', $4, 'custom', 'x', 'x', $5)`, [id(), org, P.employee, `emp-${tag}`, P.owner]);
+  await q(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'shared', 'public', $3)`, [room, org, P.owner]);
+  await q(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [room, P.guest]);
+});
+async function clear() {
+  for (const table of ['task_time_entries', 'task_imports', 'native_create_requests', 'audit_log', 'task_activity', 'notifications', 'attention_events', 'attention_items', 'job_queue']) {
+    await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [[org, otherOrg]]);
+  }
+  await q(`DELETE FROM tasks WHERE org_id = ANY($1::text[])`, [[org, otherOrg]]);
+  await q(`DELETE FROM project_spaces WHERE space_id = $1`, [room]);
+  await q(`DELETE FROM projects WHERE org_id = ANY($1::text[])`, [[org, otherOrg]]);
+}
+beforeEach(async () => {
+  await clear();
+  for (const [where, own, name, prefix, lead] of [[web, org, 'Website', 'WEB', P.lead], [app, org, 'App', 'APP', null], [foreign, otherOrg, 'Foreign', 'WEB', P.outsider]]) {
+    await q(`INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, $3, $4, $5)`, [where, own, name, prefix, lead]);
+  }
+  await q(`INSERT INTO project_spaces (id, project_id, space_id) VALUES (gen_random_uuid()::text, $1, $2)`, [web, room]);
+  for (const [task, own, project, number, title, by, metadata] of [
+    [T.web1, org, web, 1, 'Plan the site', P.owner, {}], [T.web2, org, web, 2, '=Copy, "final"', P.owner, {}], [T.app1, org, app, 1, 'Ship', P.owner, {}],
+    [T.hidden, org, app, 2, 'Secret deal', P.member, { visibility: 'restricted', visible_user_ids: [] }], [T.foreign, otherOrg, foreign, 1, 'Elsewhere', P.outsider, {}],
+  ]) await q(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, metadata) VALUES ($1, $2, $3, $4, $5, $6, $7)`, [task, own, project, number, title, by, metadata]);
+  for (const [who, to] of [[P.owner, 'owner'], [P.admin, 'admin'], [P.lead, 'member'], [P.member, 'member'], [P.guest, 'guest'], [P.left, 'member']] as const) await role(who, to);
+  await q('UPDATE org_members SET is_active = true WHERE org_id = $1', [org]);
+});
+after(async () => {
+  await clear();
+  await q('DELETE FROM space_members WHERE space_id = $1', [room]);
+  await q('DELETE FROM spaces WHERE id = $1', [room]);
+  await q('DELETE FROM agent_employees WHERE org_id = $1', [org]);
+  await q('DELETE FROM org_members WHERE org_id = ANY($1::text[])', [[org, otherOrg]]);
+  await q('DELETE FROM orgs WHERE id = ANY($1::text[])', [[org, otherOrg]]);
+  await q('DELETE FROM users WHERE id = ANY($1::text[])', [Object.values(P)]);
+  await c.end();
+  await closeDb();
+});
+
+test('a person writes down, changes and deletes their own hours, and the task keeps no trace of it', async () => {
+  const before = (await q('SELECT updated_at FROM tasks WHERE id = $1', [T.web1]))[0].updated_at.getTime();
+  const made = await log(P.member, T.web1, 90, { note: 'First draft\nsecond line' });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  assert.deepEqual({ ...made.body.entry, id: null }, { id: null, day: today, minutes: 90, note: 'First draft\nsecond line' });
+  const seen = await onTask(P.member, T.web1);
+  assert.deepEqual(seen.body, { can_log: true, my_minutes: 90, entries: [made.body.entry], older: 0 });
+
+  const changed = await change(P.member, made.body.entry.id, { day: day(1), minutes: 45, note: '' });
+  assert.deepEqual(changed.body.entry, { id: made.body.entry.id, day: day(1), minutes: 45, note: null });
+  assert.equal((await onTask(P.member, T.web1)).body.my_minutes, 45);
+
+  assert.equal((await remove(P.member, made.body.entry.id)).status, 200);
+  assert.equal((await remove(P.member, made.body.entry.id)).status, 200, 'a second click is no failure');
+  assert.deepEqual((await onTask(P.member, T.web1)).body, { can_log: true, my_minutes: 0, entries: [], older: 0 });
+  assert.equal((await change(P.member, made.body.entry.id, {})).status, 404, 'a deleted entry stays deleted');
+  assert.equal((await rows())[0].is_deleted, true);
+  assert.equal(Number((await q('SELECT count(*) FROM task_activity WHERE org_id = $1', [org]))[0].count), 0);
+  assert.equal((await q('SELECT updated_at FROM tasks WHERE id = $1', [T.web1]))[0].updated_at.getTime(), before);
+});
+
+test('the same send makes one entry, also when both arrive at once', async () => {
+  const key = id();
+  const [a, b] = await Promise.all([log(P.member, T.web1, 30, {}, key), log(P.member, T.web1, 30, {}, key)]);
+  assert.deepEqual([a.status, b.status].sort(), [200, 201]);
+  assert.equal(a.body.entry.id, b.body.entry.id);
+  assert.equal((await rows()).length, 1);
+  assert.equal((await log(P.member, T.web1, 31, {}, key)).status, 409);
+  const without = await call(P.member, 'POST', `/api/time/tasks/${T.web1}`, { day: today, minutes: 5, note: null });
+  assert.equal(without.status, 400);
+  await remove(P.member, a.body.entry.id);
+  assert.equal((await log(P.member, T.web1, 30, {}, key)).status, 404, 'an old send does not bring back a deleted entry');
+  assert.equal((await rows()).length, 1);
+});
+
+test('length, day and note have limits', async () => {
+  for (const wrong of [{ minutes: 0 }, { minutes: -5 }, { minutes: 1441 }, { minutes: 1.5 }, { minutes: '30' }, { day: '2026-02-30' }, { day: 'today' }, { day: '1999-12-31' }, { note: 'x'.repeat(501) }, { note: 'a\u0000b' }, { user_id: P.owner }]) {
+    const answer = await log(P.member, T.web1, 10, wrong);
+    assert.equal(answer.status, 400, JSON.stringify(wrong));
+    assert.equal(typeof answer.body.code, 'string');
+  }
+  assert.equal((await log(P.member, T.web1, 10, { note: 'x'.repeat(500) })).status, 201);
+  const broken = await as(P.member).request(`/api/time/tasks/${T.web1}`, { method: 'POST', body: '{', headers: { 'Idempotency-Key': id() } });
+  assert.equal(broken.status, 400);
+});
+
+test("a day is not in the future where the person is", async () => {
+  const zones = ['Pacific/Kiritimati', 'Pacific/Pago_Pago'] as const;
+  const [ahead, behind] = [calendarDayInZone(zones[0], 0), calendarDayInZone(zones[1], 0)];
+  assert.ok(ahead > behind);
+  const send = (zone: string, when: string) => call(P.member, 'POST', `/api/time/tasks/${T.web1}?tz=${encodeURIComponent(zone)}`, { day: when, minutes: 5, note: null }, { 'Idempotency-Key': id() });
+  assert.equal((await send(zones[0], ahead)).status, 201);
+  const refused = await send(zones[1], ahead);
+  assert.deepEqual([refused.status, refused.body.code], [400, 'DAY_IN_FUTURE']);
+  // Without a zone from the browser, the one on the profile.
+  await q('UPDATE users SET timezone = $2 WHERE id = $1', [P.member, zones[1]]);
+  const saved = await call(P.member, 'POST', `/api/time/tasks/${T.web1}`, { day: ahead, minutes: 5, note: null }, { 'Idempotency-Key': id() });
+  assert.equal(saved.body.code, 'DAY_IN_FUTURE');
+  await q("UPDATE users SET timezone = 'UTC' WHERE id = $1", [P.member]);
+});
+
+test('a person has at most 24 hours in a day, over all tasks and sends at once', async () => {
+  assert.equal((await log(P.member, T.web1, 1440)).status, 201);
+  const full = await log(P.member, T.app1, 1);
+  assert.deepEqual([full.status, full.body.code], [409, 'DAY_FULL']);
+  assert.equal((await log(P.member, T.app1, 60, { day: day(1) })).status, 201);
+  assert.equal((await log(P.second, T.app1, 60)).status, 201, 'the day of somebody else is their own');
+  const other = (await log(P.member, T.app1, 60, { day: day(1) })).body.entry.id;
+  assert.equal((await change(P.member, other, { day: today, minutes: 60 })).body.code, 'DAY_FULL', 'moving to a full day');
+  assert.equal((await change(P.member, other, { day: day(1), minutes: 1381 })).body.code, 'DAY_FULL');
+  assert.equal((await change(P.member, other, { day: day(1), minutes: 1380 })).status, 200, 'its own length is not counted twice');
+  const race = await Promise.all(Array.from({ length: 5 }, () => log(P.second, T.web1, 700, { day: day(3) })));
+  assert.equal(race.filter((answer) => answer.status === 201).length, 2);
+});
+
+test('nobody changes or deletes the hours of somebody else', async () => {
+  const entry = (await log(P.member, T.web1, 60)).body.entry.id;
+  for (const who of [P.owner, P.admin, P.lead, P.second, P.guest, P.agent, P.employee]) {
+    assert.equal((await change(who, entry, {})).status, 404);
+    assert.equal((await remove(who, entry)).status, 404);
+  }
+  assert.equal((await change(P.outsider, entry, {}, otherOrg)).status, 404);
+  assert.equal((await remove(P.outsider, entry, otherOrg)).status, 404);
+  const [row] = await rows();
+  assert.deepEqual([row.minutes, row.is_deleted], [60, false]);
+});
+
+test('on a task everyone sees their own, and owners, admins and its lead what each person has', async () => {
+  await log(P.member, T.web1, 60);
+  await log(P.second, T.web1, 30);
+  for (const who of [P.owner, P.admin, P.lead]) {
+    const seen = (await onTask(who, T.web1)).body;
+    assert.deepEqual(seen.people.map((person: any) => [person.name, person.minutes]), [['Mo Member', 60], ['Sam Second', 30]]);
+    assert.deepEqual([seen.my_minutes, seen.total_minutes, seen.entries], [0, 90, []]);
+  }
+  const own = (await onTask(P.member, T.web1)).body;
+  assert.deepEqual(Object.keys(own), ['can_log', 'my_minutes', 'entries', 'older'], 'no word of anybody else');
+  assert.equal(own.my_minutes, 60);
+  assert.ok(!('people' in (await onTask(P.lead, T.app1)).body), 'a lead of another project');
+});
+
+test('guests, agents, people who left and other workspaces get nothing, the same as for what does not exist', async () => {
+  await log(P.member, T.web1, 60);
+  await log(P.left, T.web1, 15);
+  await q('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [org, P.left]);
+  for (const who of [P.guest, P.agent, P.employee, P.left]) {
+    for (const answer of [await onTask(who, T.web1), await log(who, T.web1, 5), await report(who, { scope: 'mine' }), await report(who, { scope: 'everyone' }),
+      await report(who, { scope: 'project', project_id: web }), await call(who, 'GET', '/api/time/filters')]) {
+      assert.deepEqual([answer.status, answer.body.code], [404, 'NOT_FOUND']);
+    }
+    assert.equal((await file(who, { scope: 'mine' })).status, 404);
+  }
+  assert.equal((await onTask(P.outsider, T.web1, otherOrg)).status, 404);
+  assert.equal((await log(P.outsider, T.web1, 5, {}, id(), otherOrg)).status, 404);
+  assert.equal((await report(P.outsider, { scope: 'project', project_id: web }, otherOrg)).status, 404);
+  assert.equal((await report(P.outsider, { scope: 'everyone' }, otherOrg)).body.total_minutes, 0);
+  assert.equal((await rows()).length, 2);
+});
+
+test('a guest who leads the project sees nothing either, nor in the activity of the task', async () => {
+  await log(P.member, T.web1, 60);
+  await q('UPDATE projects SET lead_id = $2 WHERE id = $1', [web, P.guest]);
+  assert.equal((await onTask(P.guest, T.web1)).status, 404);
+  assert.equal((await report(P.guest, { scope: 'project', project_id: web })).status, 404);
+  const task = await call(P.guest, 'GET', `/api/tasks/${T.web1}`);
+  assert.equal(task.status, 200);
+  assert.doesNotMatch(JSON.stringify(task.body), /minutes|hours|time_entr/i);
+  const activity = await call(P.guest, 'GET', `/api/tasks/${T.web1}/activity`);
+  assert.doesNotMatch(JSON.stringify(activity.body), /minutes|hours|time_entr/i);
+});
+
+test('without a session there is no answer, also for the key of an agent', async () => {
+  const server = new Hono();
+  server.use('*', authMiddleware);
+  server.route('/api/time', timeRoutes);
+  for (const Authorization of ['', 'Bearer deft_mcp_0123456789abcdef', 'Bearer nonsense']) {
+    assert.equal((await server.request(`/api/time?${query({ scope: 'everyone' })}`, { headers: { Authorization } })).status, 401);
+  }
+});
+
+test('who stops being lead or admin stops seeing at once', async () => {
+  await log(P.member, T.web1, 60);
+  assert.equal((await report(P.lead, { scope: 'project', project_id: web })).body.total_minutes, 60);
+  await q('UPDATE projects SET lead_id = $2 WHERE id = $1', [web, P.second]);
+  assert.deepEqual([(await report(P.lead, { scope: 'project', project_id: web })).status, (await report(P.second, { scope: 'project', project_id: web })).body.total_minutes], [403, 60]);
+  assert.ok(!('people' in (await onTask(P.lead, T.web1)).body));
+  assert.equal((await report(P.admin, { scope: 'everyone' })).body.total_minutes, 60);
+  await role(P.admin, 'member');
+  assert.equal((await report(P.admin, { scope: 'everyone' })).status, 403);
+  assert.equal((await file(P.admin, { scope: 'everyone' })).status, 403);
+  await role(P.admin, 'guest');
+  assert.equal((await report(P.admin, { scope: 'mine' })).status, 404);
+});
+
+test('the refusal says nothing about whether there are hours', async () => {
+  const empty = await report(P.member, { scope: 'project', project_id: web });
+  await log(P.second, T.web1, 60);
+  assert.deepEqual(await report(P.member, { scope: 'project', project_id: web }), empty);
+  assert.equal(empty.status, 403);
+  assert.equal((await report(P.member, { scope: 'project', project_id: foreign })).status, 404);
+  // Asking for somebody else inside "mine" answers with nothing of theirs.
+  assert.equal((await report(P.member, { scope: 'mine', user_id: P.second })).body.total_minutes, 0);
+  const choices = (await call(P.member, 'GET', '/api/time/filters')).body;
+  assert.deepEqual(choices, { see_everyone: false, my_projects: [], projects: [], people: [] });
+});
+
+test('the choices of the page are what the person may see', async () => {
+  await log(P.member, T.web1, 60);
+  await log(P.second, T.app1, 60);
+  const lead = (await call(P.lead, 'GET', '/api/time/filters')).body;
+  assert.deepEqual([lead.see_everyone, lead.projects.map((p: any) => p.name), lead.people.map((p: any) => p.name)], [false, ['Website'], ['Mo Member']]);
+  const owner = (await call(P.owner, 'GET', '/api/time/filters')).body;
+  assert.deepEqual([owner.see_everyone, owner.projects.map((p: any) => p.name), owner.people.map((p: any) => p.name)], [true, ['App', 'Website'], ['Mo Member', 'Sam Second']]);
+  assert.deepEqual((await call(P.member, 'GET', '/api/time/filters')).body.my_projects, [{ id: web, name: 'Website' }]);
+});
+
+test('totals for each project, person and task add up, over a period, a project and a person', async () => {
+  await log(P.member, T.web1, 60);
+  await log(P.member, T.web2, 20, { day: day(10) });
+  await log(P.member, T.app1, 5);
+  await log(P.second, T.web1, 100);
+  await log(P.second, T.app1, 7, { day: day(20) });
+  const all = (await report(P.owner, { scope: 'everyone' })).body;
+  assert.deepEqual([all.total_minutes, all.total_entries, all.entries.length], [192, 5, 5]);
+  assert.deepEqual(all.by_project.rows.map((r: any) => [r.name, r.minutes]), [['Website', 180], ['App', 12]]);
+  assert.deepEqual(all.by_person.rows.map((r: any) => [r.name, r.minutes]), [['Sam Second', 107], ['Mo Member', 85]]);
+  assert.deepEqual(all.by_task.rows.map((r: any) => [r.key, r.minutes]), [['WEB-1', 160], ['WEB-2', 20], ['APP-1', 12]]);
+  assert.deepEqual(all.entries.map((e: any) => e.day), [today, today, today, day(10), day(20)]);
+  const narrow = (await report(P.owner, { scope: 'everyone', from: day(10), project_id: web, user_id: P.member })).body;
+  assert.deepEqual([narrow.total_minutes, sum(narrow.entries), sum(narrow.by_task.rows)], [80, 80, 80]);
+  assert.equal((await report(P.owner, { scope: 'everyone', to: day(11) })).body.total_minutes, 7);
+  const led = (await report(P.lead, { scope: 'project', project_id: web })).body;
+  assert.deepEqual([led.total_minutes, led.by_project.rows.length], [180, 1]);
+  assert.equal((await report(P.member, { scope: 'mine' })).body.total_minutes, 85);
+  for (const wrong of [{ scope: 'all' }, { scope: 'project' }, { scope: 'mine', from: today, to: day(1) }, { scope: 'mine', from: '2026-13-01' }, { scope: 'mine', page: '0' }, { scope: 'mine', page: 'x' }]) {
+    const answer = await report(P.owner, wrong as never);
+    assert.deepEqual([answer.status, answer.body.code], [400, 'VALIDATION_ERROR'], JSON.stringify(wrong));
+  }
+});
+
+test('totals are of every entry, not of the page, and long lists end with the rest', async () => {
+  await q(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by) SELECT 'many-' || $1 || n, $2, $3, 100 + n, 'Task ' || n, $4 FROM generate_series(1, 70) n`, [tag, org, app, P.owner]);
+  await q(`INSERT INTO task_time_entries (id, org_id, task_id, user_id, day, minutes) SELECT 'entry-' || $1 || n, $2, 'many-' || $1 || n, $3, $4::date - n, n FROM generate_series(1, 70) n`, [tag, org, P.member, today]);
+  const first = (await report(P.owner, { scope: 'everyone' })).body;
+  assert.deepEqual([first.total_minutes, first.total_entries, first.entries.length, first.page_size], [2485, 70, 50, 50]);
+  assert.equal(first.by_task.rows.length, 50);
+  assert.deepEqual(first.by_task.rest, { count: 20, minutes: 210 });
+  assert.equal(sum(first.by_task.rows) + first.by_task.rest.minutes, 2485);
+  const second = (await report(P.owner, { scope: 'everyone', page: '2' })).body;
+  assert.equal(second.entries.length, 20);
+  assert.equal(second.total_minutes, 2485);
+  assert.equal(new Set([...first.entries, ...second.entries].map((e: any) => e.id)).size, 70);
+  assert.equal(sum(first.entries) + sum(second.entries), 2485);
+  assert.deepEqual((await report(P.owner, { scope: 'everyone', page: '3' })).body.entries, []);
+});
+
+test('hours follow the task to another project, and so does who may see them', async () => {
+  await log(P.member, T.app1, 60);
+  assert.equal((await report(P.lead, { scope: 'project', project_id: web })).body.total_minutes, 0);
+  await q('UPDATE tasks SET project_id = $2, number = 9 WHERE id = $1', [T.app1, web]);
+  const led = (await report(P.lead, { scope: 'project', project_id: web })).body;
+  assert.deepEqual([led.total_minutes, led.entries[0].task.key, led.entries[0].project.name], [60, 'WEB-9', 'Website']);
+  assert.equal((await report(P.owner, { scope: 'project', project_id: app })).body.total_minutes, 0);
+});
+
+test('a deleted task keeps its hours without its name, and they can still be changed', async () => {
+  const entry = (await log(P.member, T.web1, 60, { note: 'mine' })).body.entry.id;
+  await q('UPDATE tasks SET is_deleted = true WHERE id = $1', [T.web1]);
+  assert.equal((await onTask(P.member, T.web1)).status, 404);
+  assert.equal((await log(P.member, T.web1, 5)).status, 404);
+  for (const [who, scope] of [[P.member, 'mine'], [P.owner, 'everyone']] as const) {
+    const seen = (await report(who, { scope })).body;
+    assert.deepEqual([seen.total_minutes, seen.entries[0].task, seen.by_task.rows], [60, { state: 'deleted', key: null, title: null }, [{ state: 'deleted', key: null, title: null, minutes: 60 }]]);
+    assert.doesNotMatch(JSON.stringify(seen), /Plan the site|WEB-1/);
+  }
+  assert.match((await file(P.owner, { scope: 'everyone' })).lines[1]!, /,Website,,Deleted task,60,1\.00,mine$/);
+  assert.equal((await change(P.member, entry, { minutes: 20 })).status, 200);
+  assert.equal((await remove(P.member, entry)).status, 200);
+});
+
+test("the hours of a task the viewer can't open count, without its key, title and note, in the file too", async () => {
+  await log(P.member, T.hidden, 60, { note: 'talked to the buyer' });
+  await log(P.member, T.app1, 30, { note: 'open work' });
+  const owner = (await report(P.owner, { scope: 'everyone' })).body;
+  assert.equal(owner.total_minutes, 90);
+  assert.deepEqual(owner.by_task.rows[0], { state: 'hidden', key: null, title: null, minutes: 60 });
+  const row = owner.entries.find((e: any) => e.task.state === 'hidden');
+  assert.deepEqual([row.minutes, row.note, row.project.name], [60, null, 'App']);
+  assert.doesNotMatch(JSON.stringify(owner), new RegExp(`Secret deal|APP-2|buyer|${T.hidden}`));
+  const text = (await file(P.owner, { scope: 'everyone' })).text;
+  assert.match(text, /App,,A task you can't open,60,1\.00,\r\n/);
+  assert.doesNotMatch(text, /Secret deal|APP-2|buyer/);
+  assert.equal((await onTask(P.owner, T.hidden)).status, 404);
+  // The person sees their own words, also when the task is closed to them later.
+  await q(`UPDATE tasks SET created_by = $2 WHERE id = $1`, [T.hidden, P.second]);
+  const own = (await report(P.member, { scope: 'mine' })).body.entries.find((e: any) => e.task.state === 'hidden');
+  assert.equal(own.note, 'talked to the buyer');
+});
+
+test('who left keeps their hours in the reports under their name', async () => {
+  await log(P.left, T.web1, 60);
+  await q('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [org, P.left]);
+  const seen = (await report(P.owner, { scope: 'everyone', user_id: P.left })).body;
+  assert.deepEqual([seen.total_minutes, seen.by_person.rows[0].name, seen.entries[0].person.name], [60, 'Lee Left', 'Lee Left']);
+  assert.ok((await call(P.owner, 'GET', '/api/time/filters')).body.people.some((p: any) => p.name === 'Lee Left'));
+});
+
+test('a deleted project takes no more hours and keeps those it has', async () => {
+  await log(P.member, T.web1, 60);
+  await q('UPDATE projects SET is_deleted = true WHERE id = $1', [web]);
+  assert.deepEqual([(await log(P.member, T.web1, 5)).body.code, (await onTask(P.member, T.web1)).body.can_log], ['PROJECT_DELETED', false]);
+  assert.equal((await report(P.owner, { scope: 'project', project_id: web })).body.total_minutes, 60);
+});
+
+test('the file has one row for each entry of the page, safe to open in a spreadsheet, and an audit entry', async () => {
+  await log(P.member, T.web2, 100, { note: '=HYPERLINK("x"), "a"\nb' });
+  await log(P.member, T.web1, 20, { day: day(1) });
+  await log(P.second, T.web1, 45, { day: day(2) });
+  const made = await file(P.owner, { scope: 'everyone' });
+  assert.equal(made.status, 200);
+  assert.equal(made.headers.get('content-type'), 'text/csv; charset=utf-8');
+  assert.match(made.headers.get('content-disposition')!, new RegExp(`everyone-hours-${day(400)}-to-${today}\\.csv`));
+  assert.equal(made.text, `\uFEFF${[
+    'Day,Person,Project,Task key,Task title,Minutes,Hours,Note',
+    `${today},Mo Member,Website,WEB-2,"'=Copy, ""final""",100,1.67,"'=HYPERLINK(""x""), ""a""\nb"`,
+    `${day(1)},Mo Member,Website,WEB-1,Plan the site,20,0.33,`,
+    `${day(2)},Sam Second,Website,WEB-1,Plan the site,45,0.75,`,
+  ].join('\r\n')}\r\n`);
+  const [entry] = await q(`SELECT * FROM audit_log WHERE org_id = $1 AND action = 'hours.exported'`, [org]);
+  assert.deepEqual([entry.actor_id, entry.metadata.rows, entry.metadata.list], [P.owner, 3, 'everyone']);
+  const audit = (await call(P.owner, 'GET', '/api/audit?limit=50')).body;
+  const line = (Array.isArray(audit) ? audit : Object.values(audit).find(Array.isArray) as any[]).find((e: any) => e.action === 'hours.exported');
+  assert.deepEqual(line.metadata, { rows: 3, list: 'everyone' });
+  assert.equal((await file(P.member, { scope: 'mine', project_id: web })).lines.length, 3);
+  assert.equal((await file(P.lead, { scope: 'project', project_id: web, user_id: P.second })).lines.length, 2);
+  const none = await file(P.lead, { scope: 'mine' });
+  assert.deepEqual([none.status, JSON.parse(none.text).code], [422, 'NOTHING_TO_EXPORT']);
+  assert.equal((await file(P.member, { scope: 'project', project_id: web })).status, 403);
+});
+
+test('undoing an import keeps a task with hours, and deletes one whose hours were deleted', async () => {
+  const form = (digest?: string) => {
+    const body = new FormData();
+    body.set('file', new File(['Title\nKept\nGone\n'], 'tasks.csv', { type: 'text/csv' }));
+    body.set('options', JSON.stringify({ project_id: app }));
+    if (digest) body.set('digest', digest);
+    return body;
+  };
+  const checked = await (await as(P.member).request('/api/task-imports/check', { method: 'POST', body: form() })).json() as any;
+  const made = await (await as(P.member).request('/api/task-imports', { method: 'POST', body: form(checked.digest), headers: { 'Idempotency-Key': id() } })).json() as any;
+  const [gone, kept] = await q(`SELECT id, title FROM tasks WHERE org_id = $1 AND title IN ('Kept', 'Gone') ORDER BY title`, [org]);
+  assert.equal((await log(P.second, kept.id, 10)).status, 201);
+  await remove(P.second, (await log(P.second, gone.id, 10)).body.entry.id);
+  const undone = await call(P.member, 'POST', `/api/task-imports/${made.import.id}/undo`);
+  assert.equal(undone.status, 200, JSON.stringify(undone.body));
+  assert.deepEqual((await q(`SELECT title FROM tasks WHERE id = ANY($1::text[]) AND is_deleted = false`, [[gone.id, kept.id]])).map((r) => r.title), ['Kept']);
+});
+
+test('the database refuses hours over the limits and across workspaces', async () => {
+  const insert = (task: string, user: string, minutes: number, where = org) =>
+    q(`INSERT INTO task_time_entries (id, org_id, task_id, user_id, day, minutes) VALUES (gen_random_uuid()::text, $1, $2, $3, $4, $5)`, [where, task, user, today, minutes]);
+  await assert.rejects(insert(T.web1, P.member, 0), /minutes_check/);
+  await assert.rejects(insert(T.web1, P.member, 1441), /minutes_check/);
+  await assert.rejects(insert(T.foreign, P.member, 5), /not in workspace/);
+  await assert.rejects(insert(T.web1, P.outsider, 5), /not in workspace/);
+});
