@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState, useImperativeHandle, forwardRef, useMemo, useRef } from 'react';
-import * as Icons from 'lucide-react';
+import { Square } from 'lucide-react';
 import type { SlashCommand } from '@/lib/editor/commands';
 
 type Props = {
@@ -91,7 +91,7 @@ export const SlashMenuPopup = forwardRef<SlashMenuRef, Props>(function SlashMenu
           {cmds.map(cmd => {
             const myIndex = flatIndex++;
             const isSelected = myIndex === selectedIndex;
-            const Icon = (cmd.iconName && (Icons as any)[cmd.iconName]) || Icons.Square;
+            const Icon = cmd.icon ?? Square;
             return (
               <button
                 key={cmd.id}
