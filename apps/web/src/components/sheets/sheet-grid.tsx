@@ -25,6 +25,7 @@ import {
 } from '@deft/sheet-schema';
 import { AppMenu, type AppMenuItem } from '@/components/overlay-primitives';
 import { collaboratorName } from '@/lib/collab-people';
+import { LAST_DATE, typedDate } from '@/lib/typed-date';
 import { isSheetRangeAnchor, type CommentDraft, type CommentThread } from '@/lib/document-comments';
 import {
   buildSheetCommentDraftFromSelection,
@@ -136,6 +137,11 @@ export function SheetGrid({
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
+  // A date cell opened by a key that is no digit takes text, so nothing typed is lost.
+  const [dateAsText, setDateAsText] = useState(false);
+  // The digit that opened a date field and should have landed in it. A 0 is left out: the field shows nothing for it, and
+  // a date without it is the same date.
+  const openedByRef = useRef<string | null>(null);
   const [openColMenuId, setOpenColMenuId] = useState<string | null>(null);
   const [rowMenuId, setRowMenuId] = useState<string | null>(null);
   const [draggingSelection, setDraggingSelection] = useState(false);
@@ -347,7 +353,7 @@ export function SheetGrid({
   }, []);
 
   const beginEdit = useCallback(
-    (seed?: string, source: 'inline' | 'bar' = 'inline') => {
+    (seed?: string, source: 'inline' | 'bar' = 'inline', digit: string | null = null) => {
       if (!canEdit || !activeRowId || !activeColId) return;
       cancellingRef.current = false;
       editingRef.current = true;
@@ -358,6 +364,8 @@ export function SheetGrid({
         raw: snapshot.cells[cellKey(activeRowId, activeColId)] ?? null,
         text: activeCellFormulaOrRaw,
       };
+      openedByRef.current = digit === '0' ? null : digit;
+      setDateAsText(seed !== undefined && digit === null);
       setDraft(seed !== undefined ? seed : activeCellFormulaOrRaw);
       setEditing(true);
       if (source === 'inline') showActiveCell();
@@ -372,7 +380,13 @@ export function SheetGrid({
       stopFormulaPick();
       // An edit that changed nothing just ends: writing it back could undo someone else's change.
       const target = editTargetRef.current;
-      const typed = draftRef.current;
+      let typed = draftRef.current;
+      const field = editSourceRef.current === 'inline' ? inlineInputRef.current : null;
+      if (target && field?.type === 'date') {
+        const date = typedDate(field);
+        if (date === null) model.showNotice('That date was not finished, so it was not saved.');
+        if (date === null || typed !== target.text) typed = date ?? target.text;
+      }
       if (canEdit && target && typed !== target.text
         && !model.setCellInputIfUnchanged(target.rowId, target.colId, typed, target.raw)) {
         model.showNotice(`Someone else changed or removed that cell, so your text was not saved: “${typed}”`);
@@ -717,8 +731,10 @@ export function SheetGrid({
         return;
       }
       if (!mod && !e.altKey && e.key.length === 1) {
-        e.preventDefault();
-        if (canWriteSelection()) beginEdit(e.key, 'inline');
+        // A digit is left to the browser: the date field that opens has the focus by the time it is written.
+        const digit = activeColMeta?.type === 'date' && /^\d$/.test(e.key) ? e.key : null;
+        if (digit === null) e.preventDefault();
+        if (canWriteSelection()) beginEdit(digit === null ? e.key : '', 'inline', digit);
       }
     },
     [editing, canEdit, visibleRowIndices.length, snapshot.cols.length, setSelection, beginEdit, model, activeRowId, activeColId, activeColMeta?.type, selectAll, toggleCheckbox, canWriteSelection],
@@ -986,7 +1002,8 @@ export function SheetGrid({
           ) : (
             <input
               ref={inlineInputRef}
-              type={meta?.type === 'date' && !draft.startsWith('=') ? 'date' : 'text'}
+              type={meta?.type === 'date' && !dateAsText && !draft.startsWith('=') ? 'date' : 'text'}
+              max={meta?.type === 'date' ? LAST_DATE : undefined}
               value={draft}
               onMouseDown={(e) => e.stopPropagation()}
               onFocus={() => { editSourceRef.current = 'inline'; }}
@@ -996,6 +1013,15 @@ export function SheetGrid({
               }}
               onKeyDown={(e) => {
                 e.stopPropagation();
+                const digit = openedByRef.current;
+                openedByRef.current = null;
+                if (digit !== null && !e.currentTarget.value && !e.currentTarget.validity.badInput && /^[^\s]$/.test(e.key)) {
+                  // This browser did not hand the first digit on: go on as text rather than save another day.
+                  e.preventDefault();
+                  setDateAsText(true);
+                  setDraft(digit + e.key);
+                  return;
+                }
                 if (e.key === 'Enter') { e.preventDefault(); commitEdit(true); }
                 else if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
                 else if (e.key === 'Tab') {

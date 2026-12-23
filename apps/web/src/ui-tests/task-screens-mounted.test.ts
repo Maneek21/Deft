@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { dateKeys } from '../../test/mounted/date-keys';
 import { takes44, tapFaults } from '../../test/mounted/tap-area';
 import { chatDraftKey } from '../lib/chat-drafts';
 import { descriptionImports, literalDescriptions } from '../../../../packages/shared/test/helpers/description-imports';
@@ -2371,4 +2372,63 @@ test('a file just added can be removed at once, and stays while the list is read
   await (await askToRemove(page)).getByRole('button', { name: 'Remove' }).click();
   await fileRow(page, 'proof.pdf').waitFor({ state: 'detached' });
   assert.equal(await fileRow(page, 'quote.pdf').count(), 1);
+});
+
+test('a date typed into the task table is saved once, when the typing ends', async (t) => {
+  const tasks = [{ ...task(4, 'Saddle stitch and trim', 'todo'), due_date: '2026-11-05T00:00:00.000Z' }, TASKS[1]];
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=table', tasks, keeps: true });
+  const { keyboard } = page;
+  const keys = await dateKeys(page);
+  const saves = () => sent(page, 'PATCH', '/api/tasks/t4');
+  const last = () => page.evaluate(() => (window as any).__deftLastPatch);
+  const saved = (count: number) => page.waitForFunction((n: number) => (window as any).__deftApiCalls.filter((c: any) => c.method === 'PATCH').length === n, count);
+  const due = page.getByLabel('Due date for Saddle stitch and trim', { exact: true });
+  await due.focus();
+  await keyboard.type(keys('2026-12-26'), { delay: 20 });
+  assert.equal(await saves(), 0, 'nothing is saved on the way');
+  await keyboard.press('Enter');
+  await saved(1);
+  assert.equal((await last()).due_date, '2026-12-26');
+  await page.waitForFunction(() => (document.querySelector('[aria-label="Due date for Saddle stitch and trim"]') as HTMLInputElement).value === '2026-12-26');
+
+  const start = page.getByLabel('Start date for Saddle stitch and trim', { exact: true });
+  await start.focus();
+  await keyboard.type(keys('26-12-01'), { delay: 20 });
+  await page.getByLabel('Due date for Print run on Press 2', { exact: true }).focus();
+  await saved(2);
+  assert.equal((await last()).start_date, '2026-12-01');
+
+  // Half typed, or taken back with Escape: the old date stands and nothing is sent.
+  await page.waitForFunction(() => !(document.querySelector('[aria-label="Due date for Saddle stitch and trim"]') as HTMLInputElement).disabled);
+  await due.focus();
+  await keyboard.press('Backspace');
+  await start.focus();
+  assert.equal(await due.inputValue(), '2026-12-26');
+  await due.focus();
+  await keyboard.type(keys('2027-01-15').slice(0, 4));
+  await keyboard.press('Escape');
+  assert.equal(await due.inputValue(), '2026-12-26');
+  await start.focus();
+  assert.equal(await saves(), 2);
+
+  // One chosen in the calendar, as the browser hands it over, is saved at once.
+  await due.fill('2026-12-30');
+  await saved(3);
+  assert.equal((await last()).due_date, '2026-12-30');
+  assert.deepEqual(errors, []);
+});
+
+test('a date typed into the due date filter stays as typed, and the list follows whole dates only', async (t) => {
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=table' });
+  await page.getByRole('row', { name: /Saddle stitch and trim/ }).waitFor();
+  const keys = await dateKeys(page);
+  await page.getByRole('button', { name: /^Due/ }).first().click();
+  const from = page.getByLabel('From', { exact: true });
+  await from.focus();
+  await page.keyboard.type(keys('2026-12-26'), { delay: 60 });
+  assert.equal(await from.inputValue(), '2026-12-26');
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.path.includes('date_from=2026-12-26')));
+  const asked = await page.evaluate(() => (window as any).__deftApiCalls.map((c: any) => /date_from=([^&]*)/.exec(c.path)?.[1]).filter(Boolean));
+  assert.ok(asked.every((date: string) => date.startsWith('2026')), asked.join(' '));
+  assert.deepEqual(errors, []);
 });

@@ -84,6 +84,7 @@ import { deletedProjectText } from '@/lib/deleted-project';
 import { runtimeLabel } from '@/lib/agent-runtime-catalog';
 import { dueDateKey, formatDueDate } from '@/lib/due-date';
 import { StatusMark } from '@/components/status-mark';
+import { DateField } from '@/components/controls/date-field';
 import { taskDue } from '@/lib/task-due';
 import { priorityVisual } from '@/lib/task-visuals';
 import { createTaskUploads, sendTaskUpload, type TaskAttachment } from '@/lib/task-uploads';
@@ -532,10 +533,9 @@ function CustomFieldRow({
       break;
     case 'date':
       inputCell = (
-        <input
-          type="date"
+        <DateField
           value={value ? String(value).slice(0, 10) : ''}
-          onChange={(e) => onChange(e.target.value || null)}
+          onCommit={onChange}
           {...input}
         />
       );

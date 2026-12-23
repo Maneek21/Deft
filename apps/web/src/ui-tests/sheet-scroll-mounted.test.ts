@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { dateKeys } from '../../test/mounted/date-keys';
 
 // Scrolling a sheet away from its selected cell, in a real browser with real wheel, touch and key events.
 const web = fileURLToPath(new URL('../..', import.meta.url));
@@ -17,11 +18,12 @@ import { createRoot } from 'react-dom/client';
 import { cellKey, createEmptySnapshot, SHEET_YDOC_KEYS, snapshotToYDoc, yDocToSnapshot } from '@deft/sheet-schema';
 import { SheetEditor } from './src/components/sheets/sheet-editor';
 
-const { rows, cols, frozenRows = 0, frozenCols = 0, wide } = window.__sheet;
+const { rows, cols, frozenRows = 0, frozenCols = 0, wide, dates } = window.__sheet;
 const snap = createEmptySnapshot(rows, cols);
 snap.meta.frozenRows = frozenRows;
 snap.meta.frozenCols = frozenCols;
 if (wide) snap.colMeta[snap.cols[1]].width = wide;
+if (dates !== undefined) snap.colMeta[snap.cols[dates]].type = 'date';
 const key = (r, c) => cellKey(snap.rows[r], snap.cols[c]);
 for (let r = 0; r < Math.min(rows, 200); r += 1) snap.cells[key(r, 0)] = r % 2 ? 'odd' : 'even';
 snap.cells[key(4, 1)] = 'Tea';
@@ -51,7 +53,7 @@ createRoot(document.getElementById('root')).render(
     <input aria-label="After" />
   </main>);`;
 
-type Sheet = { rows: number; cols: number; frozenRows?: number; frozenCols?: number; wide?: number };
+type Sheet = { rows: number; cols: number; frozenRows?: number; frozenCols?: number; wide?: number; dates?: number };
 let css = '';
 let js = '';
 let browser: any;
@@ -418,4 +420,66 @@ test('focus that has left for another field is not taken back when the selected 
   await wheel('up', 700);
   await page.keyboard.type('note');
   assert.equal(await page.getByLabel('Before', { exact: true }).inputValue(), 'note');
+});
+
+test('a date typed on a selected cell is the date that was typed', async (t) => {
+  const { page, cell, at, errors } = await open(t, { ...SHEET, dates: 2 });
+  const { keyboard } = page;
+  const keys = await dateKeys(page);
+  await cell('C3').click();
+  await keyboard.type(keys('2026-12-25'));
+  await keyboard.press('Enter');
+  assert.equal(await at(2, 2), '2026-12-25');
+  // The next cell is selected: a two-digit year is of this century.
+  await keyboard.type(keys('26-10-07'));
+  await keyboard.press('Enter');
+  assert.equal(await at(3, 2), '2026-10-07');
+  // Over a date that is there; left by a click elsewhere.
+  await cell('C3').click();
+  await keyboard.type(keys('2027-01-31'));
+  await cell('A1').click();
+  assert.equal(await at(2, 2), '2027-01-31');
+  // Opened with a double-click.
+  await cell('C6').dblclick();
+  await keyboard.type(keys('2026-11-30'));
+  await keyboard.press('Enter');
+  assert.equal(await at(5, 2), '2026-11-30');
+  assert.deepEqual(errors, []);
+});
+
+test('a date left half typed changes nothing and says so; Escape and other text work as before', async (t) => {
+  const { page, cell, at } = await open(t, { ...SHEET, dates: 2 });
+  const { keyboard } = page;
+  const keys = await dateKeys(page);
+  await cell('C3').click();
+  await keyboard.type(keys('2026-12-25'));
+  await keyboard.press('Enter');
+  await cell('C3').click();
+  await keyboard.type('11');
+  await keyboard.press('Enter');
+  await page.getByText('That date was not finished, so it was not saved.').waitFor();
+  assert.equal(await at(2, 2), '2026-12-25');
+  await cell('C3').click();
+  await keyboard.type('11');
+  await keyboard.press('Escape');
+  assert.equal(await at(2, 2), '2026-12-25');
+  await cell('C4').click();
+  await keyboard.type('after lunch 2');
+  await keyboard.press('Enter');
+  assert.equal(await at(3, 2), 'after lunch 2');
+  await cell('C5').click();
+  await keyboard.type('=1+1');
+  await keyboard.press('Enter');
+  assert.equal(await at(4, 2), '=1+1');
+});
+
+test('where the first digit does not reach the date field, the typing goes on as text with every digit', async (t) => {
+  const { page, cell, at } = await open(t, { ...SHEET, dates: 2 });
+  await cell('C3').click();
+  // A key event made by a script opens the field and writes nothing, as in such a browser.
+  await cell('C3').evaluate((el: HTMLElement) => el.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true, cancelable: true })));
+  await page.locator('[data-cell="2:2"] input[type="date"]').waitFor();
+  await page.keyboard.type('026-12-25');
+  await page.keyboard.press('Enter');
+  assert.equal(await at(2, 2), '2026-12-25');
 });
