@@ -83,6 +83,20 @@ Tasks get new numbers. Subtasks go one level deep. Missing labels are created. E
 
 For 24 hours, **Undo import** deletes the tasks again. The person who imported them, owners and admins can use it, also later from **Recent imports** in the same dialog. Tasks that somebody changed, commented on, watches or linked since are kept, and so are labels and a project that the import created.
 
+### Bring in your documents
+
+Open a drive you can edit and choose **Import**. It takes one Word (.docx), Markdown (.md) or HTML (.html) file, or a zip of them, up to 50 MB and 200 documents:
+
+- **Google Docs:** in Google Drive, choose the files or a folder, then **Download**. Google makes a zip of Word files.
+- **Confluence:** export the space as HTML. For one page, export to Word, then open the file in Word and save it as .docx.
+- **Notion:** export as Markdown & CSV, or as HTML.
+
+Each file becomes a document named after it, with its pictures. Pages exported from Notion and Confluence keep their own titles. Folders stay folders; a folder beside a document of the same name becomes its sub-pages.
+
+When the import is done, Deft lists every file it skipped and why: spreadsheets, presentations, PDFs, pictures no document uses, and files that are damaged, protected by a password or too big. It also lists what it left out of the documents it made, such as comments and drawings. **Copy list** copies both. Pictures linked from outside a Word file are never loaded.
+
+An import is saved whole or not at all: if it is interrupted, nothing is added and you can try again. If you import the same zip into the same drive again, Deft tells you first and makes a second copy only if you choose **Import a second copy**. A zip that you download anew counts as a new one.
+
 ## 4. Invite a teammate
 
 Open **Settings → People** and choose **Invite teammate**. Enter their email and role, and choose **Generate** to create an invitation link. Share the link directly: a self-hosted Deft sends no email. A hosted workspace also emails the link to them.

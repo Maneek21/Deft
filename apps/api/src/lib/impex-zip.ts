@@ -34,6 +34,8 @@ export class ZipSecurityError extends Error {
 
 export type ZipBudget = {
   maxEntries: number;
+  /** All entries, those left out without a word included (isIgnoredArchiveEntry): a zip made on a Mac has one beside each file. */
+  maxAllEntries: number;
   maxTotalUncompressedBytes: number;
   maxEntryBytes: number;
   maxCompressionRatio: number;
@@ -45,6 +47,7 @@ export type ZipBudget = {
 
 export const NOTION_ZIP_BUDGET: ZipBudget = {
   maxEntries: 1_000,
+  maxAllEntries: 3_000,
   maxTotalUncompressedBytes: 150 * 1024 * 1024,
   maxEntryBytes: 10 * 1024 * 1024,
   maxCompressionRatio: 100,
@@ -52,6 +55,7 @@ export const NOTION_ZIP_BUDGET: ZipBudget = {
 
 export const DOCX_ZIP_BUDGET: ZipBudget = {
   maxEntries: 500,
+  maxAllEntries: 1_500,
   maxTotalUncompressedBytes: 50 * 1024 * 1024,
   maxEntryBytes: 10 * 1024 * 1024,
   maxCompressionRatio: 100,
@@ -67,6 +71,8 @@ export const DOCX_LIMITS = {
 const RATIO_CHECK_MIN_BYTES = 1 * 1024 * 1024;
 const UNIX_SYMLINK_MASK = 0o170000;
 const UNIX_SYMLINK_MODE = 0o120000;
+
+export type UnpackMeter = { bytes: number };
 
 /** Inspects file header magic bytes to distinguish ZIP, OLE encrypted Office, or other. */
 export async function checkArchiveMagic(filePath: string): Promise<'zip' | 'ole' | 'other'> {
@@ -167,6 +173,12 @@ export function openZipFile(filePath: string): Promise<ZipFile> {
   });
 }
 
+/** Refuses an archive with more entries than `budget.maxAllEntries` before one is looked at. yauzl reads exactly `entryCount` entries. */
+function assertEntryCount(zipfile: ZipFile, budget: ZipBudget): void {
+  if (zipfile.entryCount <= budget.maxAllEntries) return;
+  throw new ZipSecurityError(413, 'TOO_MANY_ENTRIES', `Archive exceeds the maximum of ${budget.maxAllEntries} entries, hidden files included`);
+}
+
 function openEntryStream(zipfile: ZipFile, entry: Entry): Promise<NodeJS.ReadableStream> {
   return new Promise((resolve, reject) => {
     zipfile.openReadStream(entry, (err, stream) => {
@@ -194,6 +206,8 @@ export async function streamValidatedEntry(
     totalUncompressedSoFar: number;
     checkXmlSafety?: boolean;
     onChunk?: (chunk: Buffer) => void;
+    /** Counts every unpacked byte, also those of an entry that is refused halfway. */
+    meter?: UnpackMeter;
   },
 ): Promise<{ actualBytes: number }> {
   // Fast pre-check on declared sizes before allocating stream.
@@ -219,6 +233,7 @@ export async function streamValidatedEntry(
       if (settled) return;
       const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
       actualBytes += chunk.byteLength;
+      if (opts.meter) opts.meter.bytes += chunk.byteLength;
       if (actualBytes > opts.entryMaxBytes) {
         fail(new ZipSecurityError(413, 'ARCHIVE_ENTRY_TOO_LARGE', 'An archive entry exceeds the size limit'));
         return;
@@ -299,6 +314,7 @@ export async function readValidatedEntryBuffer(
     outerCompressedBytes?: number;
     totalUncompressedSoFar: number;
     checkXmlSafety?: boolean;
+    meter?: UnpackMeter;
   },
 ): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -349,7 +365,23 @@ export type ScannedZipEntry = {
   canonicalKey: string;
   isDir: boolean;
   entry: Entry;
+  /** Bytes counted while unpacking; for an entry `lenient.reads` leaves out, the size its header declares. */
   actualBytes: number;
+  /** Lenient scans only: why this entry can't be read. The rest of the archive still can. */
+  problem?: ZipSecurityError;
+};
+
+/**
+ * A scan that names the entries it can't read (`problem`) instead of refusing
+ * the archive for them: a password, damage, an entry over its limit, a second
+ * entry with the same name. Unsafe paths, symbolic links, and the caps on the
+ * number of entries and on the total size still refuse the whole archive.
+ */
+export type LenientZipScan = {
+  /** Entries this answers false for are listed and never unpacked. */
+  reads: (canonicalKey: string) => boolean;
+  /** An entry's own limit, where it differs from the budget's `maxEntryBytes`. */
+  entryMaxBytes?: (canonicalKey: string) => number | undefined;
 };
 
 /**
@@ -362,6 +394,7 @@ export type ScannedZipEntry = {
 export async function scanZipArchive(
   filePath: string,
   budget: ZipBudget,
+  lenient?: LenientZipScan,
 ): Promise<{ zipfile: ZipFile; entries: ScannedZipEntry[]; totalUncompressedBytes: number }> {
   const magic = await checkArchiveMagic(filePath);
   if (magic === 'ole') {
@@ -375,9 +408,12 @@ export async function scanZipArchive(
   const entries: ScannedZipEntry[] = [];
   const seenKeys = new Set<string>();
   let totalUncompressedBytes = 0;
+  /** What an entry refused halfway had unpacked: part of the size cap, not of the other entries' ratio. */
+  let refusedBytes = 0;
   let wrapperZipUsed = false;
 
   try {
+    assertEntryCount(zipfile, budget);
     await new Promise<void>((resolve, reject) => {
       let finished = false;
       const done = (err?: unknown) => {
@@ -414,13 +450,28 @@ export async function scanZipArchive(
             done(new ZipSecurityError(413, 'TOO_MANY_ENTRIES', `Archive exceeds the maximum of ${budget.maxEntries} entries`));
             return;
           }
-          assertSafeEntryFlags(entry);
+          let problem: ZipSecurityError | undefined;
+          try {
+            assertSafeEntryFlags(entry);
+          } catch (err) {
+            if (!lenient || !(err instanceof ZipSecurityError) || err.code !== 'ENCRYPTED_ARCHIVE') throw err;
+            problem = err;
+          }
           const { normalized, canonicalKey, isDir } = validateZipEntryPath(entry.fileName);
           if (seenKeys.has(canonicalKey)) {
-            done(new ZipSecurityError(400, 'DUPLICATE_ARCHIVE_ENTRY', 'Archive contains colliding or duplicate entry names'));
-            return;
+            const duplicate = new ZipSecurityError(400, 'DUPLICATE_ARCHIVE_ENTRY', 'Archive contains colliding or duplicate entry names');
+            if (!lenient) {
+              done(duplicate);
+              return;
+            }
+            problem ??= duplicate;
           }
           seenKeys.add(canonicalKey);
+          if (lenient && (problem || (!isDir && !lenient.reads(canonicalKey)))) {
+            entries.push({ normalizedPath: normalized, canonicalKey, isDir, entry, actualBytes: entry.uncompressedSize, ...(problem ? { problem } : {}) });
+            zipfile.readEntry();
+            return;
+          }
 
           let actualBytes = 0;
           if (!isDir) {
@@ -429,17 +480,26 @@ export async function scanZipArchive(
               wrapperZipUsed = true;
               entryLimit = Math.max(budget.maxEntryBytes, budget.maxWrapperZipEntryBytes);
             }
-            const res = await streamValidatedEntry(zipfile, entry, {
-              entryMaxBytes: entryLimit,
-              remainingTotalBytes: budget.maxTotalUncompressedBytes - totalUncompressedBytes,
-              maxCompressionRatio: budget.maxCompressionRatio,
-              outerCompressedBytes: budget.outerCompressedBytes,
-              totalUncompressedSoFar: totalUncompressedBytes,
-            });
-            actualBytes = res.actualBytes;
-            totalUncompressedBytes += actualBytes;
+            entryLimit = lenient?.entryMaxBytes?.(canonicalKey) ?? entryLimit;
+            const meter: UnpackMeter = { bytes: 0 };
+            try {
+              const res = await streamValidatedEntry(zipfile, entry, {
+                entryMaxBytes: entryLimit,
+                remainingTotalBytes: budget.maxTotalUncompressedBytes - totalUncompressedBytes - refusedBytes,
+                maxCompressionRatio: budget.maxCompressionRatio,
+                outerCompressedBytes: budget.outerCompressedBytes,
+                totalUncompressedSoFar: totalUncompressedBytes,
+                meter,
+              });
+              actualBytes = res.actualBytes;
+              totalUncompressedBytes += actualBytes;
+            } catch (err) {
+              if (!lenient || !(err instanceof ZipSecurityError) || err.code === 'ARCHIVE_TOO_LARGE') throw err;
+              problem = err;
+              refusedBytes += meter.bytes;
+            }
           }
-          entries.push({ normalizedPath: normalized, canonicalKey, isDir, entry, actualBytes });
+          entries.push({ normalizedPath: normalized, canonicalKey, isDir, entry, actualBytes, ...(problem ? { problem } : {}) });
           zipfile.readEntry();
         })().catch(done);
       });
@@ -451,6 +511,42 @@ export async function scanZipArchive(
     throw err;
   }
 }
+
+/** What a Word file holds that a doc has no place for. */
+export type DocxLosses = { comments: number; drawings: number; equations: number; headersOrFooters: number };
+
+const countOf = (text: string, pattern: RegExp): number => {
+  let count = 0;
+  for (const _ of text.matchAll(pattern)) count += 1;
+  return count;
+};
+
+/** Counts the content the Word reader leaves out without a word, from the file's own parts. */
+function docxLosses(parts: Record<string, Uint8Array>): DocxLosses {
+  const lost: DocxLosses = { comments: 0, drawings: 0, equations: 0, headersOrFooters: 0 };
+  for (const [name, bytes] of Object.entries(parts)) {
+    const key = name.toLowerCase();
+    if (key === 'word/comments.xml') {
+      lost.comments = countOf(decodeXml(bytes), /<w:comment[\s>]/g);
+    } else if (key === 'word/document.xml') {
+      const xml = decodeXml(bytes);
+      // A drawing that is not a plain picture: a shape, a group, a chart, SmartArt.
+      for (const [tag] of xml.matchAll(/<a:graphicData\s[^>]{0,400}>/g)) {
+        const uri = /\suri\s*=\s*["']([^"']*)["']/.exec(tag)?.[1];
+        if (uri && !uri.endsWith('/picture')) lost.drawings += 1;
+      }
+      lost.drawings += countOf(xml, /<w:object[\s>]/g);
+      lost.equations = countOf(xml, /<m:oMath[\s>]/g);
+    } else if (/^word\/(?:header|footer)\d*\.xml$/.test(key)) {
+      // A page number alone is not worth a line.
+      const text = [...decodeXml(bytes).matchAll(/<w:t(?:\s[^>]*)?>([^<]*)/g)].map((m) => m[1]).join('');
+      if (/\p{L}/u.test(text)) lost.headersOrFooters += 1;
+    }
+  }
+  return lost;
+}
+
+const decodeXml = (bytes: Uint8Array): string => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8');
 
 /** Allowlisted OOXML part predicate for canonical `.docx` repackaging. */
 function isAllowlistedDocxPart(canonicalKey: string): 'xml' | 'media' | null {
@@ -470,7 +566,9 @@ function isAllowlistedDocxPart(canonicalKey: string): 'xml' | 'media' | null {
 export async function validateAndRepackageDocx(
   filePath: string,
   compressedFileBytes: number,
-): Promise<{ canonicalBuffer: Buffer; skippedMacroOrExtraParts: number }> {
+  /** Word files read one after another out of one archive share `total.maxBytes` of unpacked content. */
+  { total }: { total?: { meter: UnpackMeter; maxBytes: number } } = {},
+): Promise<{ canonicalBuffer: Buffer; skippedMacroOrExtraParts: number; lost: DocxLosses }> {
   const magic = await checkArchiveMagic(filePath);
   if (magic === 'ole') {
     throw new ZipSecurityError(400, 'ENCRYPTED_ARCHIVE', 'Password-protected or legacy binary .doc/.docx files are not supported');
@@ -490,8 +588,13 @@ export async function validateAndRepackageDocx(
   let hasContentTypes = false;
   let hasDocumentXml = false;
   let skippedMacroOrExtraParts = 0;
+  const remainingBytes = () => Math.min(
+    DOCX_ZIP_BUDGET.maxTotalUncompressedBytes - totalUncompressed,
+    total ? Math.max(0, total.maxBytes - total.meter.bytes) : Infinity,
+  );
 
   try {
+    assertEntryCount(zipfile, DOCX_ZIP_BUDGET);
     await new Promise<void>((resolve, reject) => {
       let finished = false;
       const done = (err?: unknown) => {
@@ -543,10 +646,11 @@ export async function validateAndRepackageDocx(
             skippedMacroOrExtraParts += 1;
             const res = await streamValidatedEntry(zipfile, entry, {
               entryMaxBytes: DOCX_ZIP_BUDGET.maxEntryBytes,
-              remainingTotalBytes: DOCX_ZIP_BUDGET.maxTotalUncompressedBytes - totalUncompressed,
+              remainingTotalBytes: remainingBytes(),
               maxCompressionRatio: DOCX_ZIP_BUDGET.maxCompressionRatio,
               outerCompressedBytes: compressedFileBytes,
               totalUncompressedSoFar: totalUncompressed,
+                meter: total?.meter,
             });
             totalUncompressed += res.actualBytes;
             zipfile.readEntry();
@@ -563,10 +667,11 @@ export async function validateAndRepackageDocx(
             }
             const buf = await readValidatedEntryBuffer(zipfile, entry, {
               entryMaxBytes: perEntryMax,
-              remainingTotalBytes: DOCX_ZIP_BUDGET.maxTotalUncompressedBytes - totalUncompressed,
+              remainingTotalBytes: remainingBytes(),
               maxCompressionRatio: DOCX_ZIP_BUDGET.maxCompressionRatio,
               outerCompressedBytes: compressedFileBytes,
               totalUncompressedSoFar: totalUncompressed,
+                meter: total?.meter,
               checkXmlSafety: true,
             });
             totalXmlBytes += buf.byteLength;
@@ -584,10 +689,11 @@ export async function validateAndRepackageDocx(
               // Validate against zip bombs and omit excess media (mammoth will skip missing image gracefully).
               const res = await streamValidatedEntry(zipfile, entry, {
                 entryMaxBytes: DOCX_ZIP_BUDGET.maxEntryBytes,
-                remainingTotalBytes: DOCX_ZIP_BUDGET.maxTotalUncompressedBytes - totalUncompressed,
+                remainingTotalBytes: remainingBytes(),
                 maxCompressionRatio: DOCX_ZIP_BUDGET.maxCompressionRatio,
                 outerCompressedBytes: compressedFileBytes,
                 totalUncompressedSoFar: totalUncompressed,
+                meter: total?.meter,
               });
               totalUncompressed += res.actualBytes;
               skippedMacroOrExtraParts += 1;
@@ -597,10 +703,11 @@ export async function validateAndRepackageDocx(
             const remainingMedia = DOCX_LIMITS.maxTotalMediaBytes - totalMediaBytes;
             const buf = await readValidatedEntryBuffer(zipfile, entry, {
               entryMaxBytes: Math.min(DOCX_ZIP_BUDGET.maxEntryBytes, remainingMedia),
-              remainingTotalBytes: DOCX_ZIP_BUDGET.maxTotalUncompressedBytes - totalUncompressed,
+              remainingTotalBytes: remainingBytes(),
               maxCompressionRatio: DOCX_ZIP_BUDGET.maxCompressionRatio,
               outerCompressedBytes: compressedFileBytes,
               totalUncompressedSoFar: totalUncompressed,
+                meter: total?.meter,
             });
             totalMediaBytes += buf.byteLength;
             totalUncompressed += buf.byteLength;
@@ -620,9 +727,13 @@ export async function validateAndRepackageDocx(
     throw new ZipSecurityError(400, 'INVALID_DOCX', 'The file is missing required Word (.docx) parts');
   }
 
+  const lost = docxLosses(parts);
   const repackaged = zipSync(parts, { level: 0 });
+  // The packed copy is all that is needed now, and the closed zip's listeners still hold this object.
+  for (const name of Object.keys(parts)) delete parts[name];
   return {
     canonicalBuffer: Buffer.from(repackaged.buffer, repackaged.byteOffset, repackaged.byteLength),
     skippedMacroOrExtraParts,
+    lost,
   };
 }

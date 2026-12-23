@@ -355,7 +355,7 @@ function initialSpreadsheetContent(sheet: SheetSnapshotV1 | undefined) {
  * document schema is refused, and so is content larger than the live size
  * cap (413 TOO_LARGE), measured by the same helper writeDocument uses.
  */
-function initialContent(json: JSONContent | undefined) {
+export function initialContent(json: JSONContent | undefined) {
   const source = json ?? EMPTY_DOCUMENT;
   try {
     if (source.type !== 'doc') throw new Error('not a document');
@@ -468,6 +468,43 @@ export async function createDocumentInTx(tx: Tx, input: CreateDocumentInput): Pr
       emitDocumentEvent({ type: 'created', orgId, documentIds: [document.id], toDriveId: document.drive_id, actorId: userId });
       await emitDocumentUpdated(orgId, [document.id]);
     },
+  };
+}
+
+/**
+ * An import's first locks, in the one order (lib/drive-locks.ts), held for
+ * all its folders and documents: the person, then the drive, with edit on it.
+ * `folderId`, when given, is a live folder of the drive.
+ */
+export async function lockDriveForImportInTx(tx: Tx, input: { orgId: string; userId: string; driveId: string; folderId: string | null }): Promise<void> {
+  const actor = actorOf(input.orgId, input.userId);
+  await lockActorInTx(tx, actor);
+  await lockDriveForEditInTx(tx, actor, input.driveId);
+  if (input.folderId && !(await liveFolderInDrive(tx, input.orgId, input.driveId, input.folderId))) throw folderNotInDrive();
+}
+
+/**
+ * Inserts documents for a caller holding lockDriveForImportInTx's locks.
+ * `content` was built before them (initialContent), so that the drive is held
+ * for the writes alone. The folder of each is one lockDriveForImportInTx
+ * checked or the same transaction made; its parent page is one inserted here
+ * before it, so there is no access to check and no share to copy.
+ */
+export function documentInserterInTx(tx: Tx, input: { orgId: string; userId: string; driveId: string; existingFolderId: string | null }) {
+  const { orgId, userId, driveId, existingFolderId } = input;
+  const lastPosition = new Map<string, number>();
+  return async (doc: { id: string; folderId: string | null; parentDocumentId: string | null; title: string; content: ReturnType<typeof initialContent> }): Promise<void> => {
+    const { id, folderId, parentDocumentId } = doc;
+    const home = parentDocumentId ?? folderId ?? '';
+    // A folder or page made in this transaction starts empty.
+    const isNew = home !== '' && home !== existingFolderId;
+    const position = (lastPosition.get(home) ?? (isNew ? 0 : await nextDocumentPosition(tx, orgId, driveId, folderId, parentDocumentId) - 1)) + 1;
+    lastPosition.set(home, position);
+    await tx.insert(documents).values({
+      id, org_id: orgId, drive_id: driveId, folder_id: folderId, parent_document_id: parentDocumentId,
+      kind: 'document', title: doc.title, position, ...doc.content, is_template: false, use_in_knowledge: null,
+      created_by: userId, last_edited_by: userId, last_edited_at: new Date(),
+    });
   };
 }
 
