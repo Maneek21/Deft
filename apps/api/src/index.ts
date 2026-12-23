@@ -309,9 +309,10 @@ app.route('/api/invites', inviteRoutes);
 
 // Download links for files in drives: whoever has the token opens the link and
 // downloads its file with no session. The token travels in the POST body, never
-// in a URL. The same for links to a copy of a document. Exactly these four POSTs are open (request-gate.ts), with their own
-// limits per client address and per link; the routes to manage links are
-// mounted after authMiddleware below.
+// in a URL. The same for links to a copy of a document. Exactly these four
+// POSTs are open (request-gate.ts), with their own limits per client address
+// and per link; the routes to manage links are mounted after authMiddleware
+// below.
 app.route('/api/file-links', createPublicFileLinkRoutes());
 
 // Browser errors, reported by the web app to its own cell, signed in or not.

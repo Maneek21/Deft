@@ -60,7 +60,7 @@ export function send(path: string, token: string, signal?: AbortSignal, more: Re
   });
 }
 
-export async function refusal(res: Response): Promise<OutsideRefusal> {
+export async function refusal(res: Response, paused = 'Downloads are paused for now. Try again later.'): Promise<OutsideRefusal> {
   const { status } = res;
   // Read whatever the status: an answer nobody reads keeps its request open.
   const code = (await res.json().catch(() => null) as { code?: unknown } | null)?.code;
@@ -69,7 +69,7 @@ export async function refusal(res: Response): Promise<OutsideRefusal> {
   if (status === 429) return { ok: false, gone: false, message: 'Too many tries. Wait a minute, then try again.' };
   if (code === 'BUSY') return { ok: false, gone: false, message: 'Too many downloads are running. Try again in a moment.' };
   // A paused workspace: a try in a moment won't help.
-  if (code === 'PAUSED') return { ok: false, gone: false, message: 'Downloads are paused for now. Try again later.' };
+  if (code === 'PAUSED') return { ok: false, gone: false, message: paused };
   return { ok: false, gone: false, message: 'Something went wrong. Try again in a moment.' };
 }
 export const unreachable: OutsideRefusal = { ok: false, gone: false, message: 'Could not reach the server. Check your connection and try again.' };

@@ -163,6 +163,9 @@ test('a link that stopped shows the page of a file’s link; a limit can be trie
     await tab.getByRole('heading', { name: 'This link doesn’t work any more' }).waitFor();
     await tab.context().close();
   }
+  const paused = await openPage(browser, `/d-shared#${TOKEN}`, () => ({ status: 503, body: { error: 'x', code: 'PAUSED' } }));
+  await paused.tab.getByText('This page is paused for now. Try again later.').waitFor();
+  await paused.tab.context().close();
   let tries = 0;
   const { tab } = await openPage(browser, `/d-shared#${TOKEN}`, (r) => {
     if (r.path === '/api/file-links/document-image') return { bytes: Buffer.from('<svg/>'), type: 'image/svg+xml' };

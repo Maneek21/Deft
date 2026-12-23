@@ -52,6 +52,7 @@ test('a link into the workspace goes with its words, however it is written', () 
     ['https://work.example.com/dashboard', 'link'], ['d/doc_1', 'document'], ['  /d/doc_1', 'document'], ['/\\work.example.com/d/doc_1', 'document'], ['https://work.example.com./d/doc_1', 'document'],
     ['https://x@work.example.com/d/doc_1', 'document'], ['https://other.example.net/go?to=https%3A%2F%2Fwork.example.com%2Fd%2Fdoc_1', 'link'],
     ['https://other.example.net/go?to=https%253A%252F%252Fwork.example.com%252Fd', 'link'], ['/f/link#token_1', 'file'], ['/d-shared#token_1', 'link'], ['deft:task:t_1', 'link'],
+    ['mailto:a@example.net?body=https%3A%2F%2Fwork.example.com%2Fd%2Fdoc_1', 'link'],
   ];
   for (const [href, kind] of cases) {
     const made = copy([p(t('a '), t('Secret ', link(href)), t('title', link(href), { type: 'bold' }), t(' z'))]);
@@ -74,7 +75,9 @@ test('an address of the workspace written as words is left out, also across mark
     assert.equal(words(made.content), 'go ▢ now', JSON.stringify(content));
     assert.equal(made.leftOut.reduce((sum, item) => sum + item.count, 0), 1);
   }
-  const kept = 'ana@work.example.com, homework.example.com and work.example.community';
+  // A path of the app on its own, by the id in it.
+  assert.equal(words(copy([p(t('go /d/4b8c24e5-f25c-41a7-8e76-27ed5943dd7c now'))]).content), 'go ▢ now');
+  const kept = 'and/or /d/x, ana@work.example.com, homework.example.com and work.example.community';
   assert.equal(words(copy([p(t(kept))]).content), kept);
   assert.equal(copy([p(t('x'))], { title: 'Notes on https://work.example.com/d/doc_1' }).title, 'Notes on Not part of this copy');
   assert.equal(copy([p(t('x'))], { title: '  ' }).title, 'Untitled');

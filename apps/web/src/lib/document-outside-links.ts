@@ -58,7 +58,7 @@ export function leftOutLabel({ kind, count }: LeftOut): string {
 export async function openOutsideDocument(token: string, signal?: AbortSignal): Promise<{ ok: true; page: OutsideDocumentPage } | OutsideRefusal> {
   try {
     const res = await send('document', token, signal);
-    return res.ok ? { ok: true, page: await res.json() as OutsideDocumentPage } : await refusal(res);
+    return res.ok ? { ok: true, page: await res.json() as OutsideDocumentPage } : await refusal(res, 'This page is paused for now. Try again later.');
   } catch {
     return unreachable;
   }

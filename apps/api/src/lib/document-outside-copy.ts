@@ -76,7 +76,8 @@ const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\
 
 /** Matches the workspace's addresses and mention tokens written as words. */
 function workspaceWords(hosts: ReadonlySet<string>): RegExp {
-  const token = String.raw`\[\[deft:[^\]\n]{0,300}\]\]`;
+  // A mention token, or a path of the app with an id in it.
+  const token = String.raw`\[\[deft:[^\]\n]{0,300}\]\]|(?<![\w.\/-])\/(?:d|f|drive|chat|api\/files|api\/documents)\/[0-9a-f]{8}-[0-9a-f-]{27}[^\s<>"']*`;
   if (hosts.size === 0) return new RegExp(token, 'gi');
   const host = [...hosts].sort((a, b) => b.length - a.length).map(escapeRegExp).join('|');
   // Not part of a longer host name, nor what follows the @ of an email address.
@@ -118,12 +119,13 @@ function addressOf(href: unknown, hosts: ReadonlySet<string>, own: RegExp): Addr
   let url: URL;
   try { url = new URL(href, `${INSIDE}/`); } catch { return { to: 'nowhere' }; }
   if (url.protocol === 'deft:') return { to: 'inside', kind: 'link' };
-  if (url.protocol === 'mailto:' || url.protocol === 'tel:') return { to: 'outside', href: url.href };
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') return { to: 'nowhere' };
+  const mail = url.protocol === 'mailto:' || url.protocol === 'tel:';
+  if (!mail && url.protocol !== 'https:' && url.protocol !== 'http:') return { to: 'nowhere' };
   const host = url.host.replace(/\.(?=:|$)/, '');
-  if (host === new URL(INSIDE).host || hosts.has(host)) return { to: 'inside', kind: insideKind(url) };
-  // An address outside that carries one of the workspace's own (a redirect, a translation service).
+  if (host !== '' && (host === new URL(INSIDE).host || hosts.has(host))) return { to: 'inside', kind: insideKind(url) };
+  // An address outside that carries one of the workspace's own (a redirect, the text of an email).
   if (decoded(url.href).search(own) >= 0) return { to: 'inside', kind: 'link' };
+  if (mail) return { to: 'outside', href: url.href };
   // No name before the host: it makes one address look like another.
   url.username = '';
   url.password = '';
@@ -157,7 +159,7 @@ export function outsideCopy(input: OutsideCopyInput): OutsideCopy {
   const scrubbed = (run: OutsideNode[]): OutsideNode[] => {
     const text = run.map((piece) => piece.text ?? '').join('');
     const ranges = [...text.matchAll(own)].map((match) => {
-      const address = addressOf(/^\[\[/.test(match[0]) ? 'deft:' : /^https?:/i.test(match[0]) ? match[0] : `https://${match[0]}`, hosts, own);
+      const address = addressOf(/^\[\[/.test(match[0]) ? 'deft:' : /^(?:https?:|\/)/i.test(match[0]) ? match[0] : `https://${match[0]}`, hosts, own);
       return { from: match.index, to: match.index + match[0].length, kind: address.to === 'inside' ? address.kind : 'link' as const };
     });
     if (ranges.length === 0) return run;
