@@ -540,6 +540,7 @@ export function SpaceChat({
   spaceTopic,
   spaceDescription,
   highlightMessageId,
+  highlightVisit = 0,
   threadLies = 'beside',
   onNoteRoom,
   threadNoteEmployeeIds = NO_NOTE_IDS,
@@ -550,6 +551,8 @@ export function SpaceChat({
   spaceTopic?: string | null;
   spaceDescription?: string | null;
   highlightMessageId?: string;
+  /** Another number goes to that message again. */
+  highlightVisit?: number;
   /** How the thread's panel stands with this conversation. */
   threadLies?: PanelLies;
   /**
@@ -1294,7 +1297,7 @@ export function SpaceChat({
       // Only what a read has answered for is worth showing next time.
       if (answered) history.keep(messagesRef.current);
     };
-  }, [spaceId, sessionCacheScope, scrollToBottom, listEnd, highlightMessageId, trackReplacingRead, setEarlierCursor, takeKept, dropKept]);
+  }, [spaceId, sessionCacheScope, scrollToBottom, listEnd, highlightMessageId, highlightVisit, trackReplacingRead, setEarlierCursor, takeKept, dropKept]);
 
   // Retry a failed history read without resetting the conversation: shown
   // messages (for example ones the socket delivered) and the draft stay, and

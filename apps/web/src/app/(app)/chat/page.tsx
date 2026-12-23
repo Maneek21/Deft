@@ -49,6 +49,15 @@ export default function ChatPage() {
   if (openedUnder.message !== threadMessage || (threadMessage && urlThreadId === threadMessage.id && openedUnder.urlThreadId !== urlThreadId)) {
     setOpenedUnder({ message: threadMessage, urlThreadId });
   }
+  // The message the channel was last sent to. A thread that opens or closes over the channel, also with a link to one of
+  // its replies, sends it nowhere: what it shows stays. `visit` counts the links, so one followed again goes there again.
+  const linkedMessageId = urlMessageId && (!urlThreadId || urlThreadId === urlMessageId) ? urlMessageId : null;
+  const [sentTo, setSentTo] = useState({ urlSpaceId, urlThreadId, linkedMessageId, messageId: linkedMessageId, visit: 0 });
+  if (sentTo.urlSpaceId !== urlSpaceId || sentTo.urlThreadId !== urlThreadId || sentTo.linkedMessageId !== linkedMessageId) {
+    const stays = !linkedMessageId && sentTo.urlSpaceId === urlSpaceId && !!(urlThreadId || sentTo.urlThreadId);
+    setSentTo({ urlSpaceId, urlThreadId, linkedMessageId, messageId: stays ? sentTo.messageId : linkedMessageId,
+      visit: linkedMessageId && linkedMessageId !== sentTo.linkedMessageId ? sentTo.visit + 1 : sentTo.visit });
+  }
   const [messageLinkUnavailable, setMessageLinkUnavailable] = useState(false);
 
   // Bound both unavailable space discovery and a stalled message lookup.
@@ -200,7 +209,8 @@ export default function ChatPage() {
             spaceType={activeSpace.type}
             spaceTopic={activeSpace.topic}
             spaceDescription={activeSpace.description}
-            highlightMessageId={urlMessageId || undefined}
+            highlightMessageId={sentTo.messageId || undefined}
+            highlightVisit={sentTo.visit}
             threadLies={threadLies}
             onNoteRoom={setNoteRoom}
             threadNoteEmployeeIds={threadNoteIds?.spaceId === effectiveSpaceId && threadNoteIds.threadId === threadMessage?.id
