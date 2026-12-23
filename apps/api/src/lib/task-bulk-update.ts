@@ -7,6 +7,7 @@ import {
   taskAssignees,
   taskLabels,
   tasks,
+  users,
 } from '@deft/db/schema';
 import { db } from './db.js';
 import { PROJECT_DELETED } from './deleted-project.js';
@@ -225,6 +226,8 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   const committedAssigneeChangedIds = new Set<string>();
 
   await db.transaction(async (tx) => {
+    // The account before the tasks, as someone's removal holds them (membership-guard.ts).
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, actor.userId)).for('key share');
     // Lock and re-read all live batch rows inside the transaction so:
     // 1) concurrently deleted tasks are excluded before any write or side effect,
     // 2) status transitions are revalidated against live statuses (rejecting

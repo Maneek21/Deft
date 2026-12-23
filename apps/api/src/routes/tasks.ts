@@ -2419,6 +2419,8 @@ taskRoutes.patch('/:id', async (c) => {
     const publishDescription = typeof updateData.description === 'string';
     if (expectedUpdatedAt || labelsChanged || metadataPatch !== undefined || assigneeRequestedChange || statusRequestedChange || publishDescription) {
       updatedTask = await db.transaction(async (tx) => {
+        // The account before the task, as someone's removal holds them (membership-guard.ts).
+        await tx.select({ id: users.id }).from(users).where(eq(users.id, user.id)).for('key share');
         const [lockedTask] = await tx.select()
           .from(tasks)
           .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))

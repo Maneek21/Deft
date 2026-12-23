@@ -11,32 +11,47 @@ import { randomUUID } from 'node:crypto';
 import { after, before, beforeEach, test } from 'node:test';
 import { Hono } from 'hono';
 import { sql } from 'drizzle-orm';
+import { strToU8, zipSync } from 'fflate';
 import { userMail } from '@deft/db/account-mail';
 import { AGENT_CHANNEL_PROTOCOL_VERSION, AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES } from '../src/lib/agent-channel.js';
 import { PERSONAL_PROGRAM_CAPABILITY, programPolls } from '../src/lib/agent-personal-program.js';
 import { runDueSchedules } from '../src/lib/agent-schedules.js';
 import { closeDb, db } from '../src/lib/db.js';
+import { findDocumentLink } from '../src/lib/document-outside-links.js';
+import { reschedulePersonZone, rescheduleWorkspaceZone } from '../src/lib/event-reminders.js';
 import { forgetMailPauseForTest, hostedMailDeps } from '../src/lib/hosted-mail.js';
 import { issueEmployeeToken, issuePersonalMcpToken } from '../src/lib/mcp-token.js';
 import { HUMAN_READ_TOOLS } from '../src/lib/mcp-tools/human.js';
 import { READ_ONLY_TOOLS } from '../src/lib/mcp-tools/index.js';
 import { sendMissedMail } from '../src/lib/missed-mail.js';
+import { memberExportsSettled } from '../src/lib/member-exports.js';
 import { endOtherSignIns } from '../src/lib/sign-ins.js';
+import { deliverWebSend } from '../src/lib/task-rule-web-sends.js';
 import { agentChannelRoutes } from '../src/routes/agent-channel.js';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
 import { agentScheduleRoutes } from '../src/routes/agent-schedules.js';
 import { agentWebhookRoutes } from '../src/routes/agent-webhooks.js';
+import { documentOutsideLinkRoutes } from '../src/routes/document-outside-links.js';
+import { documentRoutes } from '../src/routes/documents.js';
+import { driveRoutes } from '../src/routes/drives.js';
+import { eventRoutes } from '../src/routes/events.js';
 import { inboxRoutes } from '../src/routes/inbox.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
+import { memberExportRoutes } from '../src/routes/member-exports.js';
 import { memberRoutes } from '../src/routes/members.js';
 import { personalAgentRoutes } from '../src/routes/personal-agents.js';
 import { projectHealthRoutes, projectUpdateRoutes } from '../src/routes/project-updates.js';
 import { spaceSectionRoutes } from '../src/routes/space-sections.js';
 import { spaceRoutes } from '../src/routes/spaces.js';
 import { taskImportRoutes } from '../src/routes/task-imports.js';
+import { taskSignOffRoutes } from '../src/routes/task-sign-offs.js';
+import { taskRoutes } from '../src/routes/tasks.js';
 import { timeRoutes } from '../src/routes/time.js';
 import { usageRoutes } from '../src/routes/usage.js';
+import { workflowRoutes } from '../src/routes/workflows.js';
 import { workspaceRoutes } from '../src/routes/workspace.js';
+import { eventReminderFireHandler } from '../src/workers/handlers/event-reminder-fire.js';
+import { handleWorkflowExecute } from '../src/workers/handlers/workflow-execute.js';
 import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
 import { inviteMailService } from './fixtures/invite-mail-service.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -58,7 +73,10 @@ app.use('/web/*', async (c, next) => {
 app.route('/web/personal', personalAgentRoutes).route('/web/agents', agentEmployeeRoutes).route('/web/schedules', agentScheduleRoutes)
   .route('/web/webhooks', agentWebhookRoutes).route('/web/members', memberRoutes).route('/web/spaces', spaceRoutes).route('/web/workspace', workspaceRoutes)
   .route('/web/inbox', inboxRoutes).route('/web/projects', projectUpdateRoutes).route('/web/health', projectHealthRoutes).route('/web/sections', spaceSectionRoutes)
-  .route('/web/imports', taskImportRoutes).route('/web/time', timeRoutes).route('/web/usage', usageRoutes);
+  .route('/web/imports', taskImportRoutes).route('/web/time', timeRoutes).route('/web/usage', usageRoutes)
+  .route('/web/events', eventRoutes).route('/web/tasks', taskRoutes).route('/web/tasks', taskSignOffRoutes).route('/web/rules', workflowRoutes)
+  .route('/web/drives', driveRoutes).route('/web/documents/:id/outside-links', documentOutsideLinkRoutes).route('/web/documents', documentRoutes)
+  .route('/web/exports', memberExportRoutes);
 
 async function web(actor: string, method: string, path: string, body?: object, headers: Record<string, string> = {}) {
   const res = await app.request(`/web${path}`, { method, headers: { 'content-type': 'application/json', 'x-user': actor, ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -102,6 +120,7 @@ before(async () => {
 beforeEach(async () => { if (!options.skip) await db.delete(userMail); });
 after(async () => {
   Object.assign(hostedMailDeps, savedMail);
+  if (ws) await memberExportsSettled();
   if (ws) {
     const made = await rows(sql`SELECT user_id FROM agent_employees WHERE org_id = ${ws.orgId}`);
     await ws.run(sql`DELETE FROM agent_employee_skills WHERE agent_employee_id IN (SELECT id FROM agent_employees WHERE org_id = ${ws.orgId})`);
@@ -432,6 +451,7 @@ async function together(name: string, round: () => Promise<{ first: Work; second
       return work();
     }));
     for (const answer of answers) assert.ok(allowed.includes(answer.status), `${name}: ${answer.status} ${JSON.stringify(answer.body)}`);
+    assert.ok(answers.some((answer) => answer.status < 300), `${name}: one of them is done`);
     await undo?.();
   }
   // A backend reports what it broke off about a second later.
@@ -543,4 +563,283 @@ for (const what of ['posts a project update', 'corrects a project update', 'writ
       },
     };
   }));
+}
+
+// ─── Events, sign-offs, task rules, links and imports ─────────────────────
+
+const HOUR = 3_600_000;
+/** An event of `organizer` two days from now, every day, with `invited` on it. */
+async function meeting(organizer: string, invited: string[], extra: object = {}): Promise<string> {
+  const start = new Date(Math.ceil(Date.now() / HOUR) * HOUR + 48 * HOUR);
+  const made = await web(organizer, 'POST', '/events', {
+    title: 'Planning', start: start.toISOString(), end: new Date(start.getTime() + HOUR).toISOString(), repeat: { frequency: 'daily', timezone: 'UTC' },
+    metadata: { attendees: invited.map((id) => ({ email: `${id}@test.invalid` })) }, ...extra,
+  });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  return made.body.id;
+}
+const reply = (person: string, event: string, response = 'accepted') => web(person, 'POST', `/events/${event}/reply`, { response });
+const remind = (person: string, event: string, minutes: number | null) => web(person, 'PUT', `/events/${event}/reminder`, { minutes_before: minutes });
+const reminder = async (person: string, event: string) => (await rows(sql`SELECT id, remind_at FROM event_reminders WHERE user_id = ${person} AND event_id = ${event}`))[0] as { id: string; remind_at: string } | undefined;
+/** A reminder of theirs that is due now, and the worker's delivery of it. */
+async function dueReminder(person: string, event: string): Promise<Work> {
+  assert.equal((await remind(person, event, 10)).status, 200);
+  const { id } = (await reminder(person, event))!;
+  const at = new Date(Date.now() - 1_000);
+  // The event starts in nine minutes, so that its reminder is due.
+  await ws.run(sql`UPDATE events SET timestamp = ${new Date(at.getTime() + 10 * 60_000).toISOString()} WHERE id = ${event}`);
+  await ws.run(sql`UPDATE event_reminders SET remind_at = ${at.toISOString()}, event_start = ${new Date(at.getTime() + 10 * 60_000).toISOString()} WHERE id = ${id}`);
+  return async () => { await eventReminderFireHandler({ data: { eventReminderId: id, remindAt: at.toISOString() } } as never); return { status: 200, body: null }; };
+}
+const remove = (person: string): Work => () => web(owner, 'DELETE', `/members/${person}`, { replacement_user_id: owner });
+const guest = (person: string): Work => () => web(owner, 'PATCH', `/members/${person}`, { role: 'guest' });
+const zoneOf = (person: string, zone: string): Work => async () => {
+  await db.transaction(async (tx) => { await tx.execute(sql`UPDATE users SET timezone = ${zone} WHERE id = ${person}`); await reschedulePersonZone(person, tx); });
+  return { status: 200, body: null };
+};
+
+const calendarPairs: Record<string, (people: { organizer: string; person: string }) => Promise<{ first: Work; second: Work }>> = {
+  'an event is answered and moved': async ({ organizer, person }) => {
+    const event = await meeting(organizer, [person]);
+    await remind(person, event, 10);
+    return { first: () => reply(person, event), second: () => web(organizer, 'PATCH', `/events/${event}`, { title: 'Moved', start: new Date(Date.now() + 90 * HOUR).toISOString(), end: new Date(Date.now() + 91 * HOUR).toISOString(), all_dates: true }) };
+  },
+  'an event is answered and deleted': async ({ organizer, person }) => {
+    const event = await meeting(organizer, [person]);
+    await remind(person, event, 10);
+    return { first: () => reply(person, event), second: () => web(organizer, 'DELETE', `/events/${event}?all_dates=true`) };
+  },
+  'an event is answered while the person is removed': async ({ organizer, person }) => {
+    const event = await meeting(organizer, [person]);
+    return { first: () => reply(person, event), second: remove(person) };
+  },
+  'an event is answered while its organizer is removed': async ({ organizer, person }) => {
+    const event = await meeting(organizer, [person]);
+    return { first: () => reply(person, event), second: remove(organizer) };
+  },
+  'two people answer an event': async ({ organizer, person }) => {
+    const event = await meeting(organizer, [person, member]);
+    return { first: () => reply(person, event), second: () => reply(member, event, 'declined') };
+  },
+  'a reminder is set while the event is moved': async ({ organizer, person }) => {
+    const event = await meeting(organizer, [person]);
+    return { first: () => remind(person, event, 30), second: () => web(organizer, 'PATCH', `/events/${event}`, { title: 'Moved', all_dates: true }) };
+  },
+  'a reminder is set while the person is removed': async ({ organizer, person }) => {
+    const event = await meeting(organizer, [person]);
+    return { first: () => remind(person, event, 30), second: remove(person) };
+  },
+  'a reminder is sent while the event is deleted': async ({ organizer, person }) => {
+    const event = await meeting(organizer, [person]);
+    return { first: await dueReminder(person, event), second: () => web(organizer, 'DELETE', `/events/${event}?all_dates=true`) };
+  },
+  'a reminder is sent while the event is answered': async ({ organizer, person }) => {
+    const event = await meeting(organizer, [person]);
+    return { first: await dueReminder(person, event), second: () => reply(person, event) };
+  },
+  'a reminder is sent while the person is removed': async ({ organizer, person }) => {
+    const event = await meeting(organizer, [person]);
+    return { first: await dueReminder(person, event), second: remove(person) };
+  },
+  'a time zone changes while a reminder is sent': async ({ organizer, person }) => {
+    const event = await meeting(organizer, [person]), day = await meeting(organizer, [person], { metadata: { all_day: true, attendees: [{ email: `${person}@test.invalid` }] } });
+    await remind(person, day, 60);
+    return { first: zoneOf(person, 'Asia/Tokyo'), second: await dueReminder(person, event) };
+  },
+  'a time zone changes while the event is moved': async ({ organizer, person }) => {
+    const start = `${new Date(Date.now() + 72 * HOUR).toISOString().slice(0, 10)}T00:00:00.000Z`;
+    const day = await meeting(organizer, [person], { start, end: new Date(Date.parse(start) + 24 * HOUR).toISOString(), metadata: { all_day: true, attendees: [{ email: `${person}@test.invalid` }] } });
+    for (const one of [organizer, person]) await remind(one, day, 60);
+    return { first: zoneOf(person, 'Asia/Tokyo'), second: () => web(organizer, 'PATCH', `/events/${day}`, { title: 'Moved', all_dates: true }) };
+  },
+  'the zone of the workspace changes while a person changes theirs': async ({ organizer, person }) => {
+    const start = `${new Date(Date.now() + 72 * HOUR).toISOString().slice(0, 10)}T00:00:00.000Z`;
+    for (let i = 0; i < 3; i += 1) {
+      const day = await meeting(organizer, [person], { start, end: new Date(Date.parse(start) + 24 * HOUR).toISOString(), metadata: { all_day: true, attendees: [{ email: `${person}@test.invalid` }] } });
+      for (const one of [organizer, person]) await remind(one, day, 60);
+    }
+    return { first: zoneOf(person, 'Asia/Tokyo'), second: async () => { await rescheduleWorkspaceZone(ws.orgId, 2); return { status: 200, body: null }; } };
+  },
+};
+for (const [what, pair] of Object.entries(calendarPairs)) {
+  test(`${what} at once`, options, () => together(what, async () => ({
+    ...await pair({ organizer: await ws.person('Orla', 'admin'), person: await ws.person('Nia', 'admin') }), allowed: [200, 201, 204, 403, 404],
+  })));
+}
+
+/** A rule on every status change that comments, tells the owner and, with `sends`, has a web address. */
+async function rule(savedBy: string, sends = false): Promise<string> {
+  const made = await web(savedBy, 'POST', '/rules', { name: 'On a move', trigger_type: 'task.status_changed', trigger_config: {}, action_type: 'composite',
+    action_config: { actions: [{ kind: 'add_comment', template: 'Moved' }, { kind: 'notify', user_id: owner }] } });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  if (sends) await ws.run(sql`UPDATE workflow_rule_settings SET web_url = 'https://hooks.example.invalid/x', web_secret_encrypted = 'x' WHERE rule_id = ${made.body.id}`);
+  return made.body.id;
+}
+/** The waiting run of a rule, as the worker delivers it. */
+async function run(id: string, task: string, actor: string): Promise<Work> {
+  const deliver = () => handleWorkflowExecute({ id: randomUUID(), data: { workflow_id: id, task_id: task, actor_user_id: actor, org_id: ws.orgId,
+      event: { id: randomUUID(), kind: 'task.status_changed', at: new Date().toISOString(), status: 'in_progress' } }, org_id: ws.orgId } as never);
+  // One that fails is delivered again, as the queue does.
+  return async () => { await deliver().catch(deliver); return { status: 200, body: null }; };
+}
+/** A message of the rule whose tries are used up: its delivery ends it and counts it. */
+async function lastTry(id: string, task: string): Promise<Work> {
+  const send = randomUUID();
+  await ws.run(sql`INSERT INTO workflow_web_sends (id, org_id, rule_id, task_id, event_id, kind, event_at, task_status, attempts)
+    VALUES (${send}, ${ws.orgId}, ${id}, ${task}, ${randomUUID()}, 'task.status_changed', now(), 'todo', 5)`);
+  return async () => { await deliverWebSend(ws.orgId, send); return { status: 200, body: null }; };
+}
+const move = (person: string, task: string): Work => () => web(person, 'PATCH', `/tasks/${task}`, { status: 'in_progress', title: 'Pick a better name' });
+const ask = (from: string, task: string, person: string) => web(from, 'POST', `/tasks/${task}/sign-offs`, { person_id: person });
+const waitingSignOff = async (task: string) => (await rows(sql`SELECT id, version FROM task_sign_offs WHERE task_id = ${task} AND status = 'waiting'`))[0] as { id: string; version: string };
+const answer = (person: string, task: string, asked: { id: string; version: string }): Work => () => web(person, 'POST', `/tasks/${task}/sign-offs/${asked.id}/answer`, { answer: 'signed_off', version: asked.version });
+
+const taskPairs: Record<string, (people: { person: string; other: string }) => Promise<{ first: Work; second: Work }>> = {
+  'a task with a rule is moved while its person is removed': async ({ person, other }) => {
+    const [mine, further] = [await ws.task(other, { assigneeId: person }), await ws.task(other, { assigneeId: person })];
+    await rule(other);
+    return { first: move(other, further), second: async () => (await Promise.all([remove(person)(), move(other, mine)()])).find((one) => one.status !== 200) ?? { status: 200, body: null } };
+  },
+  'a rule runs while its task is moved': async ({ person, other }) => {
+    const task = await ws.task(other, { assigneeId: person });
+    return { first: await run(await rule(other), task, other), second: move(other, task) };
+  },
+  'a rule runs while who saved it is removed': async ({ person, other }) => {
+    const task = await ws.task(other, { assigneeId: person });
+    return { first: await run(await rule(person, true), task, other), second: remove(person) };
+  },
+  'a rule runs while it is deleted': async ({ person, other }) => {
+    const task = await ws.task(other), id = await rule(person, true);
+    return { first: await run(id, task, other), second: () => web(owner, 'DELETE', `/rules/${id}`) };
+  },
+  'a message of a rule ends while the rule is deleted': async ({ person, other }) => {
+    const task = await ws.task(other), id = await rule(person, true);
+    return { first: await lastTry(id, task), second: () => web(owner, 'DELETE', `/rules/${id}`) };
+  },
+  'a message of a rule ends while the rule is saved': async ({ person, other }) => {
+    const task = await ws.task(other), id = await rule(person, true);
+    return { first: await lastTry(id, task), second: () => web(owner, 'PATCH', `/rules/${id}`, { name: 'Again', is_active: false }) };
+  },
+  'a sign-off is asked for while the person is removed': async ({ person, other }) => {
+    const task = await ws.task(other, { assigneeId: person });
+    return { first: () => ask(other, task, person), second: remove(person) };
+  },
+  'a sign-off is asked for while the task is moved': async ({ person, other }) => {
+    const task = await ws.task(other);
+    return { first: () => ask(other, task, person), second: move(person, task) };
+  },
+  'a sign-off is taken back while who asked is removed': async ({ person, other }) => {
+    const task = await ws.task(other, { assigneeId: other });
+    assert.equal((await ask(other, task, person)).status, 201);
+    const { id } = await waitingSignOff(task);
+    return { first: () => web(other, 'POST', `/tasks/${task}/sign-offs/${id}/take-back`), second: remove(other) };
+  },
+  'somebody moves their task and is removed': async ({ person, other }) => {
+    const task = await ws.task(other, { assigneeId: person });
+    await rule(other);
+    return { first: move(person, task), second: remove(person) };
+  },
+  'somebody moves several tasks and is removed': async ({ person, other }) => {
+    const all = [await ws.task(other, { assigneeId: person }), await ws.task(other, { assigneeId: person })];
+    await rule(other);
+    return { first: () => web(person, 'PATCH', '/tasks/bulk', { task_ids: all, updates: { status: 'in_progress' } }), second: remove(person) };
+  },
+  'a sign-off is answered while the task is moved': async ({ person, other }) => {
+    const task = await ws.task(other);
+    await rule(other);
+    assert.equal((await ask(other, task, person)).status, 201);
+    return { first: answer(person, task, await waitingSignOff(task)), second: move(other, task) };
+  },
+  'a sign-off is answered while who asked is removed': async ({ person, other }) => {
+    const task = await ws.task(other, { assigneeId: other });
+    assert.equal((await ask(other, task, person)).status, 201);
+    return { first: answer(person, task, await waitingSignOff(task)), second: remove(other) };
+  },
+  'a sign-off is answered while the person becomes a guest': async ({ person, other }) => {
+    const task = await ws.task(other, { assigneeId: person });
+    assert.equal((await ask(other, task, person)).status, 201);
+    return { first: answer(person, task, await waitingSignOff(task)), second: guest(person) };
+  },
+};
+for (const [what, pair] of Object.entries(taskPairs)) {
+  test(`${what} at once`, options, () => together(what, async () => ({
+    ...await pair({ person: await ws.person('Tia', 'admin'), other: await ws.person('Ugo', 'admin') }), allowed: [200, 201, 400, 403, 404, 409],
+    undo: async () => {
+      await ws.run(sql`DELETE FROM workflow_runs WHERE rule_id IN (SELECT id FROM workflow_rules WHERE org_id = ${ws.orgId})`);
+      await ws.run(sql`DELETE FROM workflow_rules WHERE org_id = ${ws.orgId}`);
+    },
+  })));
+}
+
+/** A zip of two Markdown files into the drive. */
+const importZip = (person: string, drive: string): Work => async () => {
+  const zip = zipSync({ 'One.md': strToU8(`# ${randomUUID()}`), 'Plans/Two.md': strToU8('Two') });
+  const res = await app.request(`/web/documents/import?${new URLSearchParams({ filename: 'Handbook.zip', drive_id: drive })}`, {
+    method: 'POST', headers: { 'x-user': person, 'content-type': 'application/octet-stream', 'content-length': String(zip.byteLength) }, body: new Uint8Array(zip),
+  });
+  return { status: res.status, body: await res.json() };
+};
+/** Makes a link to the document's copy, as the dialog does after its preview. */
+async function link(person: string, document: string): Promise<Work> {
+  const seen = await web(person, 'POST', `/documents/${document}/outside-links/preview`);
+  assert.equal(seen.status, 200, JSON.stringify(seen.body));
+  return () => web(person, 'POST', `/documents/${document}/outside-links`, { days: 7, fingerprint: seen.body.fingerprint });
+}
+
+const documentPairs: Record<string, (person: string, at: { driveId: string; documentId: string }) => Promise<{ first: Work; second: Work }>> = {
+  'a zip is imported while the person is removed': async (person, { driveId }) => ({ first: importZip(person, driveId), second: remove(person) }),
+  'a zip is imported while the person becomes a guest': async (person, { driveId }) => ({ first: importZip(person, driveId), second: guest(person) }),
+  'a zip is imported while the drive is deleted': async (person, { driveId }) => ({ first: importZip(person, driveId), second: () => web(owner, 'DELETE', `/drives/${driveId}`) }),
+  'a zip is imported while another document is made': async (person, { driveId }) => ({ first: importZip(person, driveId), second: () => web(owner, 'POST', '/documents', { drive_id: driveId, title: 'Notes' }) }),
+  'a document gets a link while the person is removed': async (person, { documentId }) => ({ first: await link(person, documentId), second: remove(person) }),
+  'a document gets a link while the person becomes a guest': async (person, { documentId }) => ({ first: await link(person, documentId), second: guest(person) }),
+  'a download is asked for while the person is removed': async (person) => ({ first: () => web(person, 'POST', '/exports'), second: remove(person) }),
+  'a download is asked for while the person becomes a guest': async (person) => ({ first: () => web(person, 'POST', '/exports'), second: guest(person) }),
+};
+for (const [what, pair] of Object.entries(documentPairs)) {
+  test(`${what} at once`, options, () => together(what, async () => {
+    const person = await ws.person('Vic', 'member');
+    return { ...await pair(person, await ws.commentedDocument(owner, [owner, person])), allowed: [200, 201, 202, 204, 403, 404, 409] };
+  }));
+}
+
+for (const how of ['removed', 'made a guest'] as const) {
+  test(`somebody ${how}: what they were asked, set, saved and shared ends, and what they answered stays`, options, async () => {
+    const person = await ws.person('Lea', 'admin'), task = await ws.task(owner);
+    assert.equal((await ask(owner, task, person)).status, 201);
+    const asked = await waitingSignOff(task);
+    const event = await meeting(owner, [person]);
+    assert.equal((await reply(person, event)).status, 200);
+    const send = await dueReminder(person, event);
+    const id = await rule(person, true), waiting = randomUUID();
+    await ws.run(sql`INSERT INTO workflow_web_sends (id, org_id, rule_id, task_id, event_id, kind, event_at, task_status) VALUES (${waiting}, ${ws.orgId}, ${id}, ${task}, ${randomUUID()}, 'task.status_changed', now(), 'todo')`);
+    const { documentId } = await ws.commentedDocument(owner, [owner, person]);
+    const made = await (await link(person, documentId))();
+    const token = (made.body as { path: string }).path.split(/[/#]/).at(-1)!;
+    assert.ok(await findDocumentLink(token));
+    assert.equal((await web(person, 'POST', '/exports')).status, 202);
+
+    assert.equal((await (how === 'removed' ? remove(person) : guest(person))()).status, 200);
+    await memberExportsSettled();
+
+    // The request stays, says that they cannot answer, and somebody else can be asked.
+    const { requests, can_ask } = (await web(owner, 'GET', `/tasks/${task}/sign-offs`)).body;
+    assert.deepEqual([requests[0].status, requests[0].person_unavailable, can_ask], ['waiting', true, true]);
+    assert.ok([403, 404, 409].includes((await answer(person, task, asked)()).status));
+    // No reminder comes, and none is kept.
+    await send();
+    assert.equal(await reminder(person, event), undefined);
+    assert.equal((await rows(sql`SELECT 1 FROM notifications WHERE user_id = ${person} AND type = 'reminder'`)).length, 0);
+    // The rule sends nothing for them, neither what waited nor something new.
+    await deliverWebSend(ws.orgId, waiting);
+    assert.deepEqual(await rows(sql`SELECT status, reason FROM workflow_web_sends WHERE id = ${waiting}`), [{ status: 'stopped', reason: 'saver' }]);
+    await (await run(id, task, owner))();
+    assert.equal((await rows(sql`SELECT 1 FROM workflow_web_sends WHERE rule_id = ${id} AND id <> ${waiting}`)).length, 0);
+    assert.equal((await rows(sql`SELECT web_pause_reason AS why FROM workflow_rule_settings WHERE rule_id = ${id}`))[0].why, 'saver');
+    assert.equal(await findDocumentLink(token), null);
+    assert.equal((await rows(sql`SELECT 1 FROM member_exports WHERE user_id = ${person} AND status <> 'deleted'`)).length, 0);
+    const [{ attendees }] = await rows(sql`SELECT metadata->'attendees' AS attendees FROM events WHERE id = ${event}`);
+    assert.equal(attendees.find((one: { email: string }) => one.email === `${person}@test.invalid`).responseStatus, 'accepted');
+    await ws.run(sql`DELETE FROM workflow_runs WHERE rule_id = ${id}`);
+  });
 }

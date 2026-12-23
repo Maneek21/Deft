@@ -187,6 +187,8 @@ export async function deliverWebSend(orgId: string, sendId: string): Promise<voi
 /** Ends a message once, and counts it for the step: twenty that failed in a row pause it. */
 async function finish(send: Send, outcome: { status: 'sent' | 'failed' | 'stopped'; response_status?: number | null; reason?: WebSendReason | null }): Promise<void> {
   await db.transaction(async (tx) => {
+    // The rule first: deleting it holds it, and then what belongs to it.
+    await tx.select({ id: workflowRules.id }).from(workflowRules).where(and(eq(workflowRules.id, send.rule_id), eq(workflowRules.org_id, send.org_id))).for('key share');
     const [ended] = await tx.update(workflowWebSends)
       .set({ status: outcome.status, response_status: outcome.response_status ?? null, reason: outcome.reason ?? null, finished_at: new Date() })
       .where(and(eq(workflowWebSends.id, send.id), eq(workflowWebSends.org_id, send.org_id), eq(workflowWebSends.status, 'waiting')))
