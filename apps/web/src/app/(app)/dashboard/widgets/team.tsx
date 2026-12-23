@@ -10,7 +10,7 @@ import { normalizePrepList, resolvePrepReportName } from '../lib/dashboard-helpe
 import { useDialogA11y } from '../lib/use-dialog-a11y';
 import { HOME_NOTE } from '../lib/shared';
 import { PersonAvatar } from '@/components/person-avatar';
-import { formatDueDate } from '@/lib/due-date';
+import { formatDayRange } from '@/lib/due-date';
 import { personTasksHref } from '@/lib/task-surface-url';
 import { formatDateTime } from '@/lib/time';
 
@@ -21,10 +21,17 @@ const TEAM_LEGEND = [
 ] as const;
 
 const TASK_COUNTS = [
-  { key: 'overdue', label: 'Overdue', said: 'overdue' },
-  { key: 'due_this_week', label: 'This week', said: 'due this week' },
-  { key: 'active', label: 'Active', said: 'active' },
+  { key: 'overdue', label: 'Overdue', said: 'overdue', width: 'w-[52px]' },
+  { key: 'due_this_week', label: 'This week', said: 'due this week', width: 'w-[64px]' },
+  { key: 'active', label: 'Active', said: 'active', width: 'w-[48px]' },
 ] as const;
+
+/**
+ * In a narrow card a person's name takes the line above their numbers. A row
+ * laid out as a grid is no table row to a screen reader, so each part of the
+ * table says what it is (`role`).
+ */
+const NARROW_ROW = '@max-[300px]:grid @max-[300px]:grid-cols-3';
 
 function TeamWidget(_props: WidgetProps) {
   const { teamHealth, teamError, teamWorkload, teamWorkloadError, oneonePreps } = useDashboardData();
@@ -65,7 +72,7 @@ function TeamWidget(_props: WidgetProps) {
 
   return (
     <>
-      <div className="flex flex-col">
+      <div className="@container flex flex-col">
         {healthCards.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2 pb-1 text-[12px] text-[var(--on-surface-variant)]">
             <div className="flex items-center gap-2.5">
@@ -85,26 +92,26 @@ function TeamWidget(_props: WidgetProps) {
         )}
         {teamError && <p role="alert" className={HOME_NOTE}>Couldn’t load team health.</p>}
 
-        <table aria-label="Tasks of each person" className="w-full table-fixed border-collapse text-[14px] leading-5 text-[var(--on-surface)]">
-          <thead>
-            <tr className="border-b border-[var(--ghost-border)]">
-              <th scope="col" className="deft-label py-1 text-left">Person</th>
-              {TASK_COUNTS.map(({ key, label }) => (
-                <th key={key} scope="col" className="deft-label w-[68px] py-1 text-right">{label}</th>
+        <table role="table" aria-label="Tasks of each person" className="w-full table-fixed border-collapse text-[14px] leading-5 text-[var(--on-surface)] @max-[300px]:block">
+          <thead role="rowgroup" className="@max-[300px]:block">
+            <tr role="row" className={`border-b border-[var(--ghost-border)] ${NARROW_ROW}`}>
+              <th scope="col" role="columnheader" className="deft-label py-1 text-left @max-[300px]:sr-only">Person</th>
+              {TASK_COUNTS.map(({ key, label, width }) => (
+                <th key={key} scope="col" role="columnheader" className={`deft-label whitespace-nowrap py-1 text-right ${width} @max-[300px]:w-auto`}>{label}</th>
               ))}
             </tr>
           </thead>
-          <tbody>
+          <tbody role="rowgroup" className="@max-[300px]:block">
             {teamWorkload.people.map((person) => {
               const card = healthCards.find((entry) => entry.userId === person.user_id);
               const health = card && TEAM_LEGEND[card.status === 'green' ? 0 : card.status === 'yellow' ? 1 : 2];
               return (
-                <tr key={person.user_id} className="border-b border-[var(--ghost-border)] last:border-b-0">
-                  <th scope="row" className="py-1 text-left font-normal">
+                <tr key={person.user_id} role="row" className={`border-b border-[var(--ghost-border)] last:border-b-0 ${NARROW_ROW}`}>
+                  <th scope="row" role="rowheader" className="py-1 text-left font-normal @max-[300px]:col-span-3 @max-[300px]:pb-0">
                     <span className="flex min-h-8 items-center gap-2.5">
                       <PersonAvatar name={person.name} size={22} />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate" title={person.name}>{person.name}</span>
+                        <span className="line-clamp-2 break-words" title={person.name}>{person.name}</span>
                         {health && (
                           <span className="deft-label flex items-center gap-1">
                             <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full" style={{ background: health.color }} />
@@ -118,7 +125,7 @@ function TeamWidget(_props: WidgetProps) {
                     const count = person[key];
                     const late = key === 'overdue' && count > 0;
                     return (
-                      <td key={key} className="p-0 text-right">
+                      <td key={key} role="cell" className="p-0 text-right">
                         {count === 0 ? <span className="text-[var(--outline)]">0</span> : (
                           <Link
                             href={personTasksHref(person.user_id, key, teamWorkload)}
@@ -137,7 +144,7 @@ function TeamWidget(_props: WidgetProps) {
           </tbody>
         </table>
         <p className={HOME_NOTE}>
-          Counts tasks you can see. This week is today to {formatDueDate(teamWorkload.week_end, { month: 'short', day: 'numeric' })}. A task with two people counts for both.
+          Counts tasks you can see. This week is {formatDayRange(teamWorkload.today, teamWorkload.week_end)}. A task with two people counts for both.
         </p>
         {oneonePreps.length > 0 && (
           <div className="mt-1 flex flex-col items-start gap-1 border-t border-[var(--ghost-border)] pt-2">

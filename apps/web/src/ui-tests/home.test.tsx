@@ -661,7 +661,8 @@ test('the Team card gives each person overdue, due this week and active tasks, a
     ['Ravi Lund: 5 active', { view: 'my', person: 'u1', status: 'todo,in_progress,in_review' }],
   ], 'nothing to open where there is no task');
   assert.equal([...markup.matchAll(/A task with two people counts for both\./g)].length, 1);
-  assert.match(markup, /Counts tasks you can see\./);
+  assert.match(markup, /Counts tasks you can see\. This week is 14 to 21 Dec\./);
+  assert.match(card({ teamWorkload: { ...teamWorkload(), today: '2026-12-28', week_end: '2027-01-04' } }), /This week is 28 Dec to 4 Jan\./);
   assert.doesNotMatch(markup, /On track/, 'no key to a health that is not there');
   assert.match(card({}), /role="status"[^>]*>Loading/);
   assert.match(card({ teamWorkloadError: 'Couldn’t load the team’s tasks.' }), /role="alert"[^>]*>Couldn’t load the team’s tasks\./);
