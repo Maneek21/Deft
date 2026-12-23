@@ -165,6 +165,16 @@ async function loadReadableEntities(events: readonly AuditEvent[], user: AuthUse
 }
 
 /**
+ * An export of tasks (lib/task-csv-export.ts) is about a project or a person, kinds that are not on the list above.
+ * Its number of rows and which list it was name nothing in the workspace, so these two are shown, and only these.
+ */
+function taskExportDetails(event: AuditEvent): Record<string, unknown> | null {
+  if (event.action !== 'tasks.exported' || !['project', 'user'].includes(event.entity_type)) return null;
+  const details = pickFields(event.metadata, ['rows', 'list']);
+  return typeof details?.rows === 'number' && (details.list === 'project' || details.list === 'my_tasks') ? details : null;
+}
+
+/**
  * An entry keeps its states and metadata only when the viewer can read the
  * item it is about (`loadReadableEntities`). Otherwise it keeps who, when,
  * the action and the entity, and is marked `content_omitted`. A message
@@ -174,6 +184,8 @@ async function projectAuditEntries(events: AuditEvent[], user: AuthUser) {
   const canRead = await loadReadableEntities(events, user);
   return events.map((event) => {
     if (canRead(event)) return event;
+    const exported = taskExportDetails(event);
+    if (exported) return { ...event, before_state: null, after_state: null, metadata: exported };
     if (event.entity_type === 'message') {
       return {
         ...event,
