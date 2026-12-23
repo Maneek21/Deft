@@ -1,4 +1,4 @@
-import { and, inArray, notInArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, notInArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { agentActionApprovers, agentActions, attentionItems, notes, wikiPages } from '@deft/db/schema';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
 import { visibleDocumentIdSql } from './document-access-sql.js';
@@ -10,7 +10,7 @@ import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql, currentU
 import { currentRoleReviewableActionSql } from './agent-action-review-gate.js';
 import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
 import { postingOnlyColumnSql } from './agent-posting-only.js';
-import { actionRequesterIdSql, actionReviewerSql } from './agent-action-requester.js';
+import { actionRequesterIdSql, actionReviewerSql, CAPTURE_ACTION_SOURCE } from './agent-action-requester.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { readableSpaceSql } from './space-visibility.js';
 import { actionPlanRoomsReadableSql } from './plan-room-access.js';
@@ -479,6 +479,39 @@ function privateDeftyActionAudienceSql(
     NOT (${agentActions.agent_employee_id} IS NULL OR ${canonicalDeftyActionSql()})
     OR ${audience}
   )`;
+}
+
+/**
+ * True for every row `visibleModuleActionSql(role, { userId, orgId })` lets
+ * `userId` see in `orgId`, and cheap to test, or undefined when no such test
+ * applies (an owner or admin). It may also be true for rows the rule hides, so
+ * it is only ever ANDed with the rule: that changes no result, and spares most
+ * hidden rows the rule's lookups.
+ *
+ * Why it is wider: a row the rule shows passes `privateDeftyActionAudienceSql`.
+ * There a row with no employee is Defty's own, so it needs its requester to be
+ * the reader or, except for a guest, an approver assignment of the reader. The
+ * requester is the row's `user_id` or, for a capture only, the
+ * `source_user_id` or `origin_user_id` of its params. A row with an employee
+ * always passes here. Change it with those two rules.
+ */
+export function moduleActionCandidateSql(
+  role: string | undefined,
+  options: { userId: string; orgId: string },
+): SQL | undefined {
+  if (role === 'owner' || role === 'admin') return undefined;
+  return or(
+    isNotNull(agentActions.agent_employee_id),
+    eq(agentActions.user_id, options.userId),
+    and(
+      eq(agentActions.source, CAPTURE_ACTION_SOURCE),
+      sql`(${agentActions.params}->>'source_user_id' = ${options.userId} OR ${agentActions.params}->>'origin_user_id' = ${options.userId})`,
+    ),
+    // One list for the statement, not a lookup per row.
+    role === 'guest' ? undefined : sql`${agentActions.id} IN (
+      SELECT ${agentActionApprovers.action_id} FROM ${agentActionApprovers}
+      WHERE ${agentActionApprovers.org_id} = ${options.orgId} AND ${agentActionApprovers.user_id} = ${options.userId})`,
+  );
 }
 
 /** The requester of one of Defty's own actions. */

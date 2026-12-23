@@ -7,7 +7,7 @@ import { withActionReceipts } from '../lib/agent-action-receipts.js';
 import { withApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, notifications, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../lib/standup-automation.js';
-import { actionContentVisibleSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
+import { actionContentVisibleSql, moduleActionCandidateSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js';
 import { messagePreviewTexts } from '../lib/message-preview-text.js';
@@ -375,10 +375,12 @@ dashboardRoutes.get('/', async (c) => {
           .leftJoin(agentEmployees, eq(agentActions.agent_employee_id, agentEmployees.id))
           .where(and(
             eq(agentActions.org_id, user.org_id),
+            // Wider than the rules below, which decide: it only spares hidden rows their lookups.
+            moduleActionCandidateSql(user.role, { userId: user.id, orgId: user.org_id }),
             visibleCaptureActionSql(user),
             visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }),
           ))
-          .orderBy(desc(agentActions.created_at))
+          .orderBy(desc(agentActions.created_at), desc(agentActions.id))
           .limit(12);
         const shown = await withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(redactActionContent)));
         return shown;
