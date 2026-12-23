@@ -229,7 +229,11 @@ export async function fetchDriveFileBlob(fileId: string, type: string, versionId
 
 /** Downloads a version under `name`: always as application/octet-stream, so the browser saves it and never shows it here. */
 export async function downloadDriveFile(fileId: string, name: string, versionId?: string | null): Promise<void> {
-  const blob = await fetchDriveFileBlob(fileId, 'application/octet-stream', versionId);
+  saveBlob(await fetchDriveFileBlob(fileId, 'application/octet-stream', versionId), name);
+}
+
+/** Has the browser save `blob` as `name`. The caller made it application/octet-stream. */
+export function saveBlob(blob: Blob, name: string): void {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;

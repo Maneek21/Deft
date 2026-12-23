@@ -41,6 +41,7 @@ import {
 import { DriveFileTrashList } from '@/components/drive/drive-file-trash-list';
 import { useDriveFavorites } from '@/components/drive/drive-favorites';
 import { DriveFileDeleteDialog, DriveFileMoveDialog } from '@/components/drive/drive-file-dialogs';
+import { ShareOutsideDialog } from '@/components/drive/file-links';
 import {
   downloadDriveFile, driveFileKey, driveFilesKey, driveFileTrashKey, type DriveFileDto, type DriveFileTrashItem,
 } from '@/lib/drive-files';
@@ -146,6 +147,7 @@ export default function DriveDetailPage() {
   const [pickFolder, setPickFolder] = useState<string | null>(null);
   /** The file whose Move or Delete dialog is open, from its row menu; and the one asked to be deleted forever, from Trash. */
   const [movingFile, setMovingFile] = useState<DriveFileDto | null>(null);
+  const [sharingFile, setSharingFile] = useState<DriveFileDto | null>(null);
   const [deletingFile, setDeletingFile] = useState<string | null>(null);
   const [purgingFile, setPurgingFile] = useState<string | null>(null);
   const nodes = useMemo(() => (tree.data ? buildDriveTree({ ...tree.data, files: driveFiles.data?.files ?? [] }) : []), [tree.data, driveFiles.data]);
@@ -426,6 +428,7 @@ export default function DriveDetailPage() {
                       onMove={canEdit ? setMoving : undefined} onDelete={canEdit ? setDeleting : undefined}
                       onFileDownload={downloadFile}
                       onFileMove={canEdit ? (id) => setMovingFile(fileById(id)) : undefined}
+                      onFileShare={canEdit && user && user.role !== 'guest' ? (id) => setSharingFile(fileById(id)) : undefined}
                       onFileDelete={canEdit ? setDeletingFile : undefined}
                       onUploadInto={canUpload ? (folderId) => { setPickFolder(folderId); folderPicker.current?.click(); } : undefined}
                       onDropInto={canUpload ? dropInto : undefined}
@@ -485,6 +488,7 @@ export default function DriveDetailPage() {
           onMove={(target) => { void moveFile(target); }} onClose={() => setMovingFile(null)}
         />
       )}
+      {sharingFile !== null && canEdit && <ShareOutsideDialog file={sharingFile} onClose={() => setSharingFile(null)} />}
       {deletingFile !== null && canEdit && (
         <DriveFileDeleteDialog busy={busy} onConfirm={() => { void trashFile(deletingFile); }} onClose={() => setDeletingFile(null)} />
       )}

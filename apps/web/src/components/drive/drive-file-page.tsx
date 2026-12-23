@@ -3,7 +3,7 @@
 // /f/<fileId>: one file in a drive (lib/drive-files.ts). Where it is (its
 // drive and folders), a preview or its download, its details and, for
 // editors who aren't guests, its versions. Editors also replace it with a
-// new version, rename, move and delete it.
+// new version, rename, move, delete it and share it outside the workspace.
 //
 // Previews (chooseDrivePreview): a PNG, JPEG, GIF or WebP image in <img>,
 // from a Blob whose type comes from this app's own allowlist; text and CSV
@@ -34,6 +34,7 @@ import { fetchScopedJson, membersKey } from '@/components/documents/document-key
 import { DriveFileIcon } from './drive-file-icon';
 import { DriveFileDeleteDialog, DriveFileMoveDialog, DriveFileRenameDialog } from './drive-file-dialogs';
 import { useDriveFilesCapabilities } from './drive-upload';
+import { FileLinksCard, ShareOutsideDialog, useFileLinks } from './file-links';
 import { PdfViewer } from './pdf-viewer';
 
 const CONTAINER = 'mx-auto w-full max-w-[1120px] px-4 md:px-8';
@@ -136,12 +137,15 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
   const fileCaps = useDriveFilesCapabilities();
   const detail = useSWR<DriveFileDetail>(driveFilePageKey(fileId, fileCaps.enabled), fetchJson, { shouldRetryOnError: (err) => !isNoAccess(err) });
   const versions = useSWR<{ versions: DriveFileVersion[] }>(detail.data?.can_see_versions ? driveFileVersionsKey(fileId) : null, fetchJson);
+  // Links outside: edit on the drive, and not a guest, as for versions. The card reads the same key.
+  const canShareOutside = Boolean(detail.data?.can_edit && detail.data.can_see_versions);
+  const links = useFileLinks(canShareOutside ? fileId : null);
   const people = useSWR<Array<{ id: string; name: string | null }>>(detail.data ? membersKey(sessionCacheScope) : null, fetchScopedJson, { revalidateOnFocus: false });
   const names = useMemo(() => namesWithDefty(new Map((Array.isArray(people.data) ? people.data : [])
     .filter((m) => typeof m.name === 'string' && m.name.trim()).map((m) => [m.id, m.name!] as const)), org?.defty_user_id ?? null), [people.data, org?.defty_user_id]);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [dialog, setDialog] = useState<'rename' | 'move' | 'delete' | null>(null);
+  const [dialog, setDialog] = useState<'rename' | 'move' | 'delete' | 'share' | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [uploading, setUploading] = useState<{ sent: number; total: number } | null>(null);
   const menuAnchor = useRef<HTMLButtonElement>(null);
@@ -231,6 +235,7 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
   const menuItems: AppMenuItem[] = [
     { label: 'Rename', onSelect: () => setDialog('rename') },
     { label: 'Move…', onSelect: () => setDialog('move') },
+    ...(canShareOutside && links.data?.enabled ? [{ label: 'Share outside', onSelect: () => setDialog('share') }] : []),
     { label: 'Delete', danger: true, separatorBefore: true, onSelect: () => setDialog('delete') },
   ];
 
@@ -337,6 +342,7 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
                 <Detail label="Versions">{file.version_count}</Detail>
               </dl>
             </section>
+            {canShareOutside && <FileLinksCard fileId={file.id} onShare={() => setDialog('share')} />}
             {canSeeVersions && (
               <section aria-labelledby="file-versions-heading" className="deft-soft-card p-4">
                 <h2 id="file-versions-heading" className="deft-section-title pb-2" style={{ color: 'var(--on-surface)' }}>Versions</h2>
@@ -399,6 +405,7 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
           }}
         />
       )}
+      {dialog === 'share' && canShareOutside && <ShareOutsideDialog file={file} onClose={() => setDialog(null)} />}
       {dialog === 'delete' && (
         <DriveFileDeleteDialog busy={busy} onClose={() => setDialog(null)} onConfirm={() => {
           void write(async () => {
