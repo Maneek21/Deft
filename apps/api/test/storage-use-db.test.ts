@@ -16,14 +16,16 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import test, { after, before, beforeEach } from 'node:test';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { after, before, beforeEach, mock } from 'node:test';
 import { Hono } from 'hono';
-import { closeDb } from '../src/lib/db.js';
-import { storageSumRuns, _resetStorageSumsForTest } from '../src/lib/storage-use.js';
+import { closeDb, db } from '../src/lib/db.js';
+import { storageSumRuns, storageSums, _resetStorageSumsForTest } from '../src/lib/storage-use.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
 import { noticeStorageUse } from '../src/lib/workspace-limit-notice.js';
 import {
-  DEFAULT_WORKSPACE_LIMITS, _setStorageUseNotifierForTest, _setVolumeStatsForTest, _setWorkspaceLimitsForTest, checkStorageUse, reserveStorage,
+  DEFAULT_WORKSPACE_LIMITS, _setStorageUseNotifierForTest, _setVolumeStatsForTest, _setWorkspaceLimitsForTest, checkStorageUse, measureStorage, reserveStorage,
 } from '../src/lib/workspace-limits.js';
 import { authMiddleware } from '../src/middleware/auth.js';
 import { storageRoutes } from '../src/routes/storage.js';
@@ -58,10 +60,10 @@ async function get(who: string): Promise<{ status: number; body: any; text: stri
   return { status: res.status, body: JSON.parse(text), text };
 }
 
-async function file(size: number, set: { orgId?: string; messageId?: string; name?: string } = {}): Promise<string> {
+async function file(size: number, set: { orgId?: string; messageId?: string; taskId?: string; name?: string } = {}): Promise<string> {
   const id = randomUUID();
-  await fx.client.query(`INSERT INTO files (id, org_id, uploaded_by, filename, mime_type, size_bytes, storage_key, message_id) VALUES ($1, $2, $3, $4, 'text/plain', $5, $6, $7)`,
-    [id, set.orgId ?? fx.orgId, fx.people.member, set.name ?? 'secret-plan.txt', size, `${id}-secret-key`, set.messageId ?? null]);
+  await fx.client.query(`INSERT INTO files (id, org_id, uploaded_by, filename, mime_type, size_bytes, storage_key, message_id, task_id) VALUES ($1, $2, $3, $4, 'text/plain', $5, $6, $7, $8)`,
+    [id, set.orgId ?? fx.orgId, fx.people.member, set.name ?? 'secret-plan.txt', size, `${id}-secret-key`, set.messageId ?? null, set.taskId ?? null]);
   return id;
 }
 
@@ -105,14 +107,25 @@ before(async () => {
     const documentId = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Secret document' });
     await fx.client.query('INSERT INTO document_attachments (id, org_id, document_id, file_id) VALUES ($1, $2, $3, $4)', [randomUUID(), fx.orgId, documentId, shared]);
   }
+  // On a task, by the attachment row and by the file's own task_id, and in a note.
+  const [projectId, taskId, noteId] = [randomUUID(), randomUUID(), randomUUID()];
+  await fx.client.query(`INSERT INTO projects (id, org_id, name, prefix) VALUES ($1, $2, 'Secret project', 'SP')`, [projectId, fx.orgId]);
+  await fx.client.query(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by) VALUES ($1, $2, $3, 1, 'Secret task', $4)`, [taskId, fx.orgId, projectId, fx.people.member]);
+  await fx.client.query('INSERT INTO task_attachments (org_id, task_id, file_id) VALUES ($1, $2, $3)', [fx.orgId, taskId, await file(50_000)]);
+  await file(600_000, { taskId });
+  await fx.client.query(`INSERT INTO notes (id, org_id, user_id, title) VALUES ($1, $2, $3, 'Secret note')`, [noteId, fx.orgId, fx.people.member]);
+  await fx.client.query('INSERT INTO note_files (org_id, note_id, file_id) VALUES ($1, $2, $3)', [fx.orgId, noteId, await file(8_000_000)]);
   await file(30_000); // on nothing yet
-  await fx.client.query(`INSERT INTO clips (id, org_id, context_type, context_id, created_by, file_key, file_size) VALUES ($1, $2, 'space', $3, $4, $5, 400000)`,
-    [randomUUID(), fx.orgId, fx.spaces.team, fx.people.member, `${randomUUID()}.webm`]);
+  // A deleted clip's recording is still on disk; one without a size adds nothing.
+  for (const [size, deleted] of [[400_000, false], [70_000_000, true], [null, false]] as const) {
+    await fx.client.query(`INSERT INTO clips (id, org_id, context_type, context_id, created_by, file_key, file_size, is_deleted) VALUES ($1, $2, 'space', $3, $4, $5, $6, $7)`,
+      [randomUUID(), fx.orgId, fx.spaces.team, fx.people.member, `${randomUUID()}.webm`, size, deleted]);
+  }
   await file(9_000_000, { orgId: fx.otherOrgId });
 });
 
-const SUMS = { drive_files: 1000, older_versions: 300, trash: 35, attachments: 7000, clips: 400_000, other: 30_000 };
-const TOTAL = 438_335;
+const SUMS = { drive_files: 1000, older_versions: 300, trash: 35, attachments: 8_657_000, clips: 70_400_000, other: 30_000 };
+const TOTAL = 79_088_335;
 
 beforeEach(() => {
   _resetStorageSumsForTest();
@@ -131,7 +144,7 @@ after(async () => {
     await fx.client.query(`DELETE FROM attention_items WHERE source_id IN (SELECT id FROM notifications WHERE ${NOTICE})`);
     await fx.client.query(`DELETE FROM notifications WHERE ${NOTICE}`);
     await fx.client.query('DELETE FROM workspace_storage_warnings');
-    for (const table of ['clips', 'document_attachments', 'message_attachments', 'drive_file_versions', 'drive_files', 'files', 'messages', 'web_sessions']) {
+    for (const table of ['clips', 'document_attachments', 'message_attachments', 'task_attachments', 'note_files', 'notes', 'drive_file_versions', 'drive_files', 'files', 'tasks', 'projects', 'messages', 'web_sessions']) {
       await fx.client.query(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [orgs]);
     }
     await fx.teardown();
@@ -218,6 +231,47 @@ test('the sums are kept for a minute, and requests at the same time share one ru
   assert.equal(storageSumRuns() - before, 1);
 });
 
+test('after a minute the sums run again, with what changed since', options, async () => {
+  const before = storageSumRuns();
+  const start = 1_000_000;
+  assert.equal((await storageSums(fx.orgId, start)).other, SUMS.other);
+  const added = await file(4);
+  try {
+    assert.equal((await storageSums(fx.orgId, start + 59_999)).other, SUMS.other);
+    assert.equal(storageSumRuns() - before, 1);
+    assert.equal((await storageSums(fx.orgId, start + 60_000)).other, SUMS.other + 4);
+    assert.equal(storageSumRuns() - before, 2);
+  } finally {
+    await fx.client.query('DELETE FROM files WHERE id = $1', [added]);
+  }
+});
+
+test('sums that failed are not kept: the next request reads them again', options, async () => {
+  const failing = mock.method(db, 'execute', async () => { throw new Error('database away'); });
+  try {
+    const { status, body } = await get('owner');
+    assert.equal(status, 500);
+    assert.deepEqual(body, { error: 'Failed to read the storage use', code: 'INTERNAL_ERROR' });
+    assert.equal(failing.mock.callCount(), 1);
+  } finally {
+    failing.mock.restore();
+  }
+  const { status, body } = await get('owner');
+  assert.equal(status, 200);
+  assert.deepEqual(body.kinds, SUMS);
+});
+
+test('before the first upload the folder is not there yet: the disk it will be made on is measured', async () => {
+  _setVolumeStatsForTest(null);
+  const measured = await measureStorage(join(tmpdir(), `storage-use-${randomUUID()}`));
+  assert.ok(measured && !measured.hosted && measured.freeBytes > 0);
+  // Only a missing folder is measured by its parent; any other error is not.
+  const asked: string[] = [];
+  _setVolumeStatsForTest(async (dir) => { asked.push(dir); throw Object.assign(new Error('no'), { code: 'EACCES' }); });
+  assert.equal(await measureStorage('/data/uploads'), null);
+  assert.deepEqual(asked, ['/data/uploads']);
+});
+
 async function notices(): Promise<Array<{ user_id: string; title: string; body: string; link: string | null }>> {
   return (await fx.client.query(`SELECT user_id, title, body, link FROM notifications WHERE org_id = $1 AND ${NOTICE} ORDER BY created_at`, [fx.orgId])).rows;
 }
@@ -258,6 +312,22 @@ test('an upload finds that use passed 80 %, without waiting for the regular chec
   (await reserveStorage('/uploads', 1))();
   (await reserveStorage('/uploads', 1))();
   assert.deepEqual(seen, ['above']);
+});
+
+test('space held for a running upload does not count towards the notice; it does on the page', options, async () => {
+  hosted();
+  const seen: string[] = [];
+  volume(50);
+  const release = await reserveStorage('/uploads', 30 * GB);
+  _setStorageUseNotifierForTest(async (state) => { seen.push(state); return true; });
+  await checkStorageUse('/uploads');
+  assert.deepEqual((await get('owner')).body.disk, { used_bytes: 80 * GB, limit_bytes: 90 * GB, remaining_bytes: 10 * GB, warning: 'near' });
+  release(); // it failed: the disk is as before
+  await checkStorageUse('/uploads');
+  assert.deepEqual(seen, ['below']);
+  volume(80); // the files take that much now
+  await checkStorageUse('/uploads');
+  assert.deepEqual(seen, ['below', 'above']);
 });
 
 test('a notice that could not be stored is tried again, and self-hosted installs get none', options, async () => {
