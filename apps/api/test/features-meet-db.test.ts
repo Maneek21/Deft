@@ -383,6 +383,7 @@ test('Usage counts what an agent does for a schedule or a webhook, not the work 
   assert.equal((await counts()).last_7_days.actions, 1);
   assert.equal((await counts()).today.actions, 1);
   // Of a member's own agent an admin and the owner see today's count only.
+  await freeAgents(member);
   const own = await connect(member);
   for (const who of [owner, admin]) {
     const row = ((await web(who, 'GET', '/usage')).body.agents as any[]).find((each) => each.id === own.id)!;

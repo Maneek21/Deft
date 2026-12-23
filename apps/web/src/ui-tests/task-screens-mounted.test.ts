@@ -236,6 +236,33 @@ test('on a phone Import CSV is in the menu of a project beside Save as template,
   await mine.getByRole('button', { name: 'Import CSV' }).waitFor();
 });
 
+test('import, export, hours and the project update stand together at each width, and a phone has one main button and one menu', async (t) => {
+  const update = { id: 'pu1', health: 'at_risk', note: '<p>The paper is late, and the press has asked for a new date twice this week already.</p>', author_id: 'u-priya', author_name: 'Priya Shah',
+    author_avatar: null, edited: false, created_at: new Date().toISOString(), can_edit: false, can_delete: false };
+  const answers = { 'GET /api/projects/p1/updates': { updates: [update], next_cursor: null, can_post: true, archived: false } };
+  // The page's panel on screens of 1440 and 1024 px with the side menu open, and a phone.
+  for (const width of [1190, 774, 390]) {
+    const phone = width === 390;
+    const { page, errors } = await open(t, { width, answers, touch: phone, at: '/tasks?project=p1&view=table' });
+    const button = (name: string | RegExp) => page.getByRole('button', { name, exact: typeof name === 'string' });
+    const row = [button('New task'), button('Project actions'), button('Add an update'), page.getByText('At risk')];
+    if (phone) {
+      for (const name of ['Import CSV', 'Paste tasks', 'Templates']) assert.equal(await button(name).filter({ visible: true }).count(), 0, name);
+      assert.equal(await page.locator('header .deft-btn').filter({ visible: true }).count(), 1);
+      await button(/view/i).filter({ hasText: 'Table' }).click();
+      await page.getByRole('menuitem', { name: 'Hours' }).or(page.getByRole('menuitemradio', { name: 'Hours' })).waitFor();
+      await page.keyboard.press('Escape');
+    } else row.push(button('Import CSV'), button('Paste tasks'), button('Export CSV'), page.getByRole('link', { name: 'Hours' }));
+    const places = [];
+    for (const one of row) places.push(await box(one.first()));
+    for (const [i, a] of places.entries()) {
+      assert.ok(a.x >= 0 && a.x + a.width <= width, `${width}: ${i} is inside`);
+      for (const b of places.slice(i + 1)) assert.ok(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y, `${width}: nothing covers ${i}`);
+    }
+    assert.deepEqual(errors, []);
+  }
+});
+
 test('Import CSV on an address that names no project is there only for someone it works for', async (t) => {
   const { page } = await open(t, { at: '/tasks?project=gone' });
   await page.getByRole('button', { name: 'Import CSV' }).click();

@@ -56,7 +56,8 @@ import { TaskImportDialog } from '@/components/task-import-dialog';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { OverflowMenu } from '@/components/overflow-menu';
 import { SaveTemplateDialog } from '@/components/save-template-dialog';
-import { ProjectHealthPill, ProjectUpdateLine, useProjectHealth } from '@/components/project-updates';
+import { ProjectHealthPill, useProjectHealth } from '@/components/project-health';
+import { ProjectUpdateLine } from '@/components/project-updates';
 import {
   DEFAULT_TASK_VIEW_CONFIG,
   normalizeTaskViewConfig,
