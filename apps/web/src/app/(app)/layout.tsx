@@ -32,6 +32,7 @@ import {
   mustLeaveLostSpace,
   onSpaceAccessLost,
 } from '@/lib/space-access';
+import { forgetRoomHistory } from '@/lib/room-history-cache';
 import useSWR, { mutate as swrMutate } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
 import { ACTIVITY_EVENTS, CHAT_LIST_SHOWN_EVENT, CHAT_SHOWN_EVENT, createActivityFilter, createLiveReader, roomListShown, shownFor } from '@/lib/chat-read-while-open';
@@ -541,6 +542,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       const wasActive = open || activeSpaceIdRef.current === spaceId;
       // Recorded first, so no list read already in flight can bring it back.
       lostSpaces.current.lose(spaceId);
+      forgetRoomHistory(spaceId);
       if (reopenAfterReadd.current === spaceId) reopenAfterReadd.current = null;
       // An archive is announced to the whole workspace; most people never had
       // the room, and the record above is all they need. An access-lost event

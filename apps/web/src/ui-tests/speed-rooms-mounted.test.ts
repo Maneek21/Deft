@@ -36,8 +36,10 @@ w.__deftApiOverride = (method, bare, full) => {
     w.__reads.push(read[1]);
     if (w.__refuse[read[1]] === 'offline') return 'network-error';
     if (w.__refuse[read[1]]) return { status: w.__refuse[read[1]], body: { error: 'Refused', code: 'X' } };
-    const limit = Number(new URL(full, 'http://x').searchParams.get('limit') || 50);
-    const all = w.__rooms[read[1]];
+    const query = new URL(full, 'http://x').searchParams;
+    const limit = Number(query.get('limit') || 50);
+    const before = (query.get('cursor') || '').split('|')[1];
+    const all = before ? w.__rooms[read[1]].slice(0, w.__rooms[read[1]].findIndex((m) => m.id === before)) : w.__rooms[read[1]];
     const rows = JSON.parse(JSON.stringify(all.slice(-limit)));
     const answer = { body: { messages: rows, next_cursor: rows.length === limit ? rows[0].created_at + '|' + rows[0].id : null } };
     return w.__holdReads ? new Promise((resolve) => w.__heldReads.push(() => resolve(answer))) : answer;
@@ -57,7 +59,10 @@ w.__deftSocket.emit = (event, ...args) => {
 
 const noop = () => {};
 const none = new Map();
-const spaces = [...SPACES, { ...SPACES[0], id: 's2', name: 'yard', is_default: false }, { ...SPACES[0], id: 's3', name: 'quiet', is_default: false }];
+// Where the person had read to in a room, as the space list says it.
+w.__lastRead = {};
+const spaces = [...SPACES, { ...SPACES[0], id: 's2', name: 'yard', is_default: false }, { ...SPACES[0], id: 's3', name: 'quiet', is_default: false }]
+  .map((space) => Object.defineProperty({ ...space }, 'last_read_message_id', { get: () => w.__lastRead[space.id] ?? null }));
 function Shell() {
   const [activeSpaceId, setActiveSpaceId] = useState(new URLSearchParams(location.search).get('space') || 's1');
   const [threadMessage, setThreadMessage] = useState(null);
@@ -212,4 +217,144 @@ test('a link to a message in the open room reads it once more and does not wait 
   await page.locator('[data-message-id="a1"] .message-highlight').waitFor();
   await settled(page);
   assert.equal(await reads(page, 's1'), 2);
+});
+
+const hold = (page: any) => page.evaluate(() => { const w = window as any; w.__holdReads = true; w.__heldReads.length = 0; });
+const release = (page: any) => page.evaluate(() => { const w = window as any; w.__holdReads = false; for (const answer of w.__heldReads.splice(0)) answer(); });
+const refuse = (page: any, room: string, how: unknown) => page.evaluate(([id, why]: [string, unknown]) => { (window as any).__refuse[id] = why; }, [room, how] as [string, unknown]);
+const leaveAndChange = async (page: any) => {
+  await select(page, 's2');
+  await row(page, 'b1').waitFor();
+};
+
+test('a room opened again shows its messages before the read, and then what the server says now', async (t) => {
+  const page = await open(t);
+  await leaveAndChange(page);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__rooms.s1[0].is_deleted = true; w.__rooms.s1[0].content = '';
+    w.__rooms.s1[1].content = 'Edited meanwhile'; w.__rooms.s1[1].edited_at = '2026-10-22T11:30:00.000Z';
+    w.__rooms.s1.push(w.__message('a3', 's1'));
+  });
+  await hold(page);
+  await select(page, 's1');
+  await row(page, 'a2').waitFor({ timeout: 2000 });
+  assert.deepEqual(await ids(page), ['a1', 'a2'], 'at once, with the read still out');
+  await release(page);
+  await row(page, 'a3').waitFor();
+  assert.deepEqual(await ids(page), ['a1', 'a2', 'a3']);
+  assert.match(await row(page, 'a1').innerText(), /This message was deleted/);
+  assert.match(await row(page, 'a2').innerText(), /Edited meanwhile/);
+  await settled(page);
+  assert.equal(await reads(page, 's1'), 2, 'one read per visit');
+  const stored = await page.evaluate(() => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }));
+  assert.doesNotMatch(stored, /Text a|Text b/, 'nothing in browser storage');
+});
+
+test('a message the server no longer lists goes; one that arrived live during the read stays', async (t) => {
+  const page = await open(t);
+  await leaveAndChange(page);
+  await page.evaluate(() => { (window as any).__rooms.s1.shift(); });
+  await hold(page);
+  await select(page, 's1');
+  await row(page, 'a1').waitFor();
+  await deliver(page, 'a9', 's1');
+  await row(page, 'a9').waitFor();
+  await release(page);
+  await row(page, 'a1').waitFor({ state: 'detached' });
+  assert.deepEqual(await ids(page), ['a2', 'a9']);
+});
+
+for (const status of [403, 404]) test(`a read refused with ${status} takes the kept messages away, for the next visit too`, async (t) => {
+  const page = await open(t);
+  await leaveAndChange(page);
+  await refuse(page, 's1', status);
+  await select(page, 's1');
+  await page.getByText('Could not load messages.').waitFor();
+  assert.deepEqual(await ids(page), []);
+  await leaveAndChange(page);
+  await refuse(page, 's1', null);
+  await hold(page);
+  await select(page, 's1');
+  await settled(page);
+  assert.deepEqual(await ids(page), []);
+});
+
+test('a read that does not reach the server leaves the kept messages, says so, and Retry reads again', async (t) => {
+  const page = await open(t);
+  await leaveAndChange(page);
+  await refuse(page, 's1', 'offline');
+  await select(page, 's1');
+  await page.getByText('Could not load messages.').waitFor();
+  assert.deepEqual(await ids(page), ['a1', 'a2']);
+  await refuse(page, 's1', null);
+  await page.evaluate(() => { (window as any).__rooms.s1.shift(); });
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await row(page, 'a1').waitFor({ state: 'detached' });
+  assert.deepEqual(await ids(page), ['a2']);
+});
+
+test('kept messages are not announced as shown, and no divider stands among them, before the read', async (t) => {
+  const page = await open(t);
+  await leaveAndChange(page);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__shown = [];
+    window.addEventListener('deft:chat-shown', (event) => w.__shown.push((event as CustomEvent).detail.messageId));
+    w.__lastRead.s1 = 'a1';
+  });
+  await hold(page);
+  await select(page, 's1');
+  await row(page, 'a2').waitFor();
+  await settled(page);
+  assert.deepEqual(await page.evaluate(() => (window as any).__shown), []);
+  assert.equal(await page.getByText('New messages', { exact: true }).count(), 0);
+  await release(page);
+  await page.getByText('New messages', { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => (window as any).__shown), ['a2']);
+});
+
+const away = (page: any): Promise<number> => page.evaluate(() => {
+  let el = document.querySelector('[data-message-id]') as HTMLElement;
+  while (el && !(el.scrollHeight > el.clientHeight + 1 && getComputedStyle(el).overflowY === 'auto')) el = el.parentElement!;
+  return el.scrollHeight - el.scrollTop - el.clientHeight;
+});
+
+test('a long room opens again at its end, keeps a person who scrolls up during the read, and still loads earlier messages', async (t) => {
+  const page = await open(t);
+  await page.evaluate(() => { const w = window as any; w.__rooms.s3 = Array.from({ length: 130 }, (_, i) => w.__message(`c${i + 1}`, 's3', { created_at: new Date(Date.UTC(2026, 9, 22, 9, 0, i)).toISOString() })); });
+  await select(page, 's3');
+  await row(page, 'c130').waitFor();
+  await settled(page);
+  await leaveAndChange(page);
+  await hold(page);
+  await select(page, 's3');
+  await row(page, 'c130').waitFor();
+  assert.equal((await ids(page)).length, 100, 'the newest page');
+  await page.waitForTimeout(100);
+  assert.ok(await away(page) <= 2, 'at its end');
+  assert.equal(await page.getByRole('button', { name: 'Load earlier messages' }).count(), 0, 'not before the read');
+  await row(page, 'c120').hover();
+  await page.mouse.wheel(0, -600);
+  await page.waitForTimeout(200);
+  const up = await away(page);
+  assert.ok(up > 300);
+  await release(page);
+  await page.getByRole('button', { name: 'Load earlier messages' }).waitFor();
+  await page.waitForTimeout(300);
+  assert.ok(await away(page) > 300, 'left where the person is');
+  await page.getByRole('button', { name: 'Load earlier messages' }).click();
+  await row(page, 'c1').waitFor({ state: 'attached' });
+  assert.equal(new Set(await ids(page)).size, 130);
+});
+
+test('a link to a message opens as before: read first, then the message', async (t) => {
+  const page = await open(t);
+  await leaveAndChange(page);
+  await hold(page);
+  await page.evaluate(() => (window as any).__deftRouter.push('/chat?space=s1&message=a1'));
+  await page.waitForFunction(() => (window as any).__heldReads.length === 1);
+  assert.deepEqual(await ids(page), []);
+  await release(page);
+  await page.locator('[data-message-id="a1"] .message-highlight').waitFor();
 });

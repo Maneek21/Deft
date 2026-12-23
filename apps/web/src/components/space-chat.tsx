@@ -105,12 +105,15 @@ import {
   ConversationReads,
   applyHistoryRead,
   cursorAfterMergingRead,
+  historyRefused,
+  HistoryReadError,
   mergeMessagesById,
   serverNextCursor,
   oldestHistoryCursor,
   readHistoryBackTo,
   readHistoryPage,
 } from '@/lib/chat-history-merge';
+import { forgetRoomHistory, visitRoomHistory } from '@/lib/room-history-cache';
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
 import { MESSAGE_TEXT } from './message-text';
@@ -1033,6 +1036,20 @@ export function SpaceChat({
   // Orders this conversation's history reads and remembers live socket
   // changes, so a slow or superseded read never undoes newer state.
   const historyReadsRef = useRef(new ConversationReads<MessageEvent<Message>>());
+  // This visit's kept messages (lib/room-history-cache.ts): shown at once, and until a read says what the room holds
+  // now they count for nothing else. `ids` are the ones still waiting for that read.
+  const keptRef = useRef<{ ids: ReadonlySet<string>; forget: () => void }>({ ids: new Set(), forget: () => {} });
+  /** What is shown without the kept messages, which the read being applied replaces. Call once per applied read. */
+  const takeKept = useCallback(() => {
+    const { ids } = keptRef.current;
+    keptRef.current.ids = new Set();
+    return (shown: Message[]) => (ids.size > 0 ? shown.filter((message) => !ids.has(message.id)) : shown);
+  }, []);
+  /** The server refused to show this room: nothing kept of it stays, on screen or for later. */
+  const dropKept = useCallback(() => {
+    keptRef.current.forget();
+    setMessages(takeKept());
+  }, [takeKept]);
   const messagesRef = useRef<Message[]>([]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
   // A message that arrives live rises into the list once (motion 170): from the socket or a post's answer, once the
@@ -1119,7 +1136,13 @@ export function SpaceChat({
 
   useEffect(() => {
     const visit = messageEventScopeRef.current.capture(spaceId, sessionCacheScope);
-    setMessages([]);
+    // A room opened a moment ago shows what it last showed while it is read. A link to one message waits for the read.
+    const history = visitRoomHistory<Message>(sessionCacheScope, spaceId);
+    const kept = highlightMessageId ? [] : history.kept;
+    keptRef.current = { ids: new Set(kept.map((message) => message.id)), forget: () => forgetRoomHistory(spaceId) };
+    if (kept.length > 0) listEnd.open(true);
+    let answered = false;
+    setMessages(kept);
     setHistoryStatus('loading');
     setHasEarlierHistory(false);
     earlierCursorRef.current = null;
@@ -1151,6 +1174,7 @@ export function SpaceChat({
       const res = await api.get(`/api/messages/${spaceId}`);
       if (cancelled || !visit.isCurrent() || !reads.isLatest(ticket)) return;
       if (!res.ok) {
+        if (historyRefused(res.status)) dropKept();
         setHistoryStatus('error');
         return;
       }
@@ -1158,17 +1182,20 @@ export function SpaceChat({
       const events = reads.settle(ticket);
       if (cancelled || !visit.isCurrent() || !reads.isLatest(ticket)) return;
       const loaded: Message[] = data.messages || data || [];
+      const withoutKept = takeKept();
       // Fetched rows are authoritative; live events received during the read
       // are replayed on top.
       setMessages(previous => visit.isCurrent()
-        ? replayMessageEvents(mergeMessagesById(previous, loaded), events)
+        ? replayMessageEvents(mergeMessagesById(withoutKept(previous), loaded), events)
         : previous);
       setEarlierCursor(serverNextCursor(data));
       setHistoryStatus('ready');
       reads.finishInitialLoad(ticket);
     }
     function positionInitialHistory() {
-      listEnd.open(!highlightMessageId);
+      answered = true;
+      // Kept messages opened at their end already; a person who has scrolled since stays there.
+      if (kept.length === 0) listEnd.open(!highlightMessageId);
       if (highlightMessageId) {
         // Scroll to the highlighted message after render
         setTimeout(() => {
@@ -1192,8 +1219,13 @@ export function SpaceChat({
     void load().catch(() => {
       if (!cancelled && visit.isCurrent() && reads.isLatest(ticket)) setHistoryStatus('error');
     }).finally(() => { reads.settle(ticket); releaseLoad(); });
-    return () => { cancelled = true; visit.dispose(); };
-  }, [spaceId, sessionCacheScope, scrollToBottom, listEnd, highlightMessageId, trackReplacingRead, setEarlierCursor]);
+    return () => {
+      cancelled = true;
+      visit.dispose();
+      // Only what a read has answered for is worth showing next time.
+      if (answered) history.keep(messagesRef.current);
+    };
+  }, [spaceId, sessionCacheScope, scrollToBottom, listEnd, highlightMessageId, trackReplacingRead, setEarlierCursor, takeKept, dropKept]);
 
   // Retry a failed history read without resetting the conversation: shown
   // messages (for example ones the socket delivered) and the draft stay, and
@@ -1208,6 +1240,7 @@ export function SpaceChat({
       const res = await api.get(`/api/messages/${spaceId}`);
       if (!visit.isCurrent() || !reads.isLatest(ticket)) return;
       if (!res.ok) {
+        if (historyRefused(res.status)) dropKept();
         setHistoryStatus('error');
         return;
       }
@@ -1215,7 +1248,8 @@ export function SpaceChat({
       const events = reads.settle(ticket);
       if (!visit.isCurrent() || !reads.isLatest(ticket)) return;
       const loaded: Message[] = data.messages || data || [];
-      setMessages((prev) => replayMessageEvents(mergeMessagesById(prev, loaded), events));
+      const withoutKept = takeKept();
+      setMessages((prev) => replayMessageEvents(mergeMessagesById(withoutKept(prev), loaded), events));
       setEarlierCursor(serverNextCursor(data));
       setHistoryStatus('ready');
       reads.finishInitialLoad(ticket);
@@ -1226,7 +1260,7 @@ export function SpaceChat({
       releaseRetry();
       setHistoryRetrying(false);
     }
-  }, [spaceId, sessionCacheScope, trackReplacingRead, setEarlierCursor]);
+  }, [spaceId, sessionCacheScope, trackReplacingRead, setEarlierCursor, takeKept, dropKept]);
 
   useEffect(() => {
     if (!sessionCacheScope) return;
@@ -1337,12 +1371,13 @@ export function SpaceChat({
         // Page back until the read reaches the oldest shown message (bounded by
         // CATCH_UP_MAX_PAGES), so a long outage leaves no hole and older shown
         // messages get their current content, deletion and thread counts.
-        const shownBefore = messagesRef.current;
+        const shownBefore = messagesRef.current.filter((message) => !keptRef.current.ids.has(message.id));
         const read = await readHistoryBackTo<Message>((path: string) => api.get(path), `/api/messages/${spaceId}`, shownBefore);
         const events = reads.settle(ticket);
         if (!visit.isCurrent() || !reads.isLatest(ticket)) return 'superseded';
+        const withoutKept = takeKept();
         setMessages((prev) => visit.isCurrent()
-          ? replayMessageEvents(applyHistoryRead(prev, read), events)
+          ? replayMessageEvents(applyHistoryRead(withoutKept(prev), read), events)
           : prev);
         // Messages sent while the socket was down: the live reader learns how far the screen now goes.
         const newest = newestShown(read.messages);
@@ -1356,9 +1391,10 @@ export function SpaceChat({
         setCatchUpError(false);
         reads.finishInitialLoad(ticket);
         return 'ok';
-      } catch {
+      } catch (error) {
         reads.settle(ticket);
         if (!visit.isCurrent() || !reads.isLatest(ticket)) return 'superseded';
+        if (error instanceof HistoryReadError && historyRefused(error.status)) dropKept();
         // This read superseded any initial read still loading. If nothing
         // loaded yet, show the full load error (its Retry reads history);
         // otherwise keep what is shown and offer the catch-up Retry.
@@ -1399,7 +1435,7 @@ export function SpaceChat({
       socket.off('message:pinned', onMessagePinned);
       socket.off('message:unpinned', onMessageUnpinned);
     };
-  }, [spaceId, sessionCacheScope, user?.id, scrollToBottom, trackReplacingRead, setEarlierCursor, noteArrival]);
+  }, [spaceId, sessionCacheScope, user?.id, scrollToBottom, trackReplacingRead, setEarlierCursor, noteArrival, takeKept, dropKept]);
 
   const serializeMentions = (html: string) => html.replace(
     /<span[^>]*data-mention-uuid="([^"]+)"[^>]*data-mention-name="([^"]+)"[^>]*>[^<]*<\/span>/g,
@@ -1845,7 +1881,7 @@ export function SpaceChat({
             });
 
             // Show "New messages" divider after the last-read message
-            const showUnreadDivider = lastReadMsgIdRef.current
+            const showUnreadDivider = historyStatus === 'ready' && lastReadMsgIdRef.current
               && prev?.id === lastReadMsgIdRef.current
               && msg.user_id !== user?.id;
 
