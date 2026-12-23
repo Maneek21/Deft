@@ -58,6 +58,8 @@ async function call(method: string, path: string): Promise<Response> {
   // and release it later. 'network-error' models a failed fetch.
   const override = typeof window !== 'undefined' ? await window.__deftApiOverride?.(method, bare, path) : undefined;
   if (override === 'network-error') throw new TypeError('Failed to fetch');
+  // A whole answer, for a test that reads its headers or its bytes.
+  if ((override as unknown) instanceof Response) return override as unknown as Response;
   const found = override ?? route(bare, method);
   return jsonResponse(found.body, found.status ?? 200);
 }

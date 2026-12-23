@@ -488,6 +488,70 @@ test('Next moves when its rows are there; a page that fails says so and offers R
   await page.getByText('Page 1 · 3 tasks').waitFor();
 });
 
+const EXPORT = '/api/tasks/table/export';
+/** Answers the export with a file, or with `refusal`; keeps it back until `letGo`. */
+const answerExport = (page: any, refusal?: { status: number; body: unknown }) => page.evaluate(([path, no]: any[]) => {
+  const w = window as any;
+  const rest = w.__deftApiOverride;
+  const held = new Promise((resolve) => { w.__deftLetGo = resolve; });
+  w.__deftApiOverride = (method: string, bare: string, full: string) => bare !== path ? rest(method, bare, full) : held.then(() => no
+    ?? new Response('\uFEFFKey,Title\r\nFEST-4,Saddle stitch and trim\r\n', { headers: { 'Content-Disposition': `attachment; filename="harbor-tasks-2026-12-23.csv"; filename*=UTF-8''harbor-lit-tasks-2026-12-23.csv` } }));
+}, [EXPORT, refusal ?? null]);
+const exportQuery = (page: any) => page.evaluate((path: string) => Object.fromEntries(new URLSearchParams((window as any).__deftApiCalls.find((c: any) => c.path.startsWith(path)).path.split('?')[1])), EXPORT);
+
+test('Export CSV sends the filters and the sort of the table, says it is busy, and saves the file once', async (t) => {
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=table&status=todo&priority=p1' });
+  await answerExport(page);
+  await page.getByRole('columnheader').getByRole('button', { name: 'Title' }).click();
+  const button = page.getByRole('button', { name: 'Export CSV' });
+  await button.focus();
+  await page.keyboard.press('Enter');
+  const busy = page.getByRole('button', { name: 'Exporting...' });
+  await busy.waitFor();
+  assert.equal(await busy.getAttribute('aria-busy'), 'true');
+  assert.ok(await busy.evaluate((el: Element) => el === document.activeElement), 'the keyboard stays on it');
+  await page.keyboard.press('Enter');
+  assert.equal(await sent(page, 'GET', EXPORT), 1, 'a second press starts nothing');
+  const { tz, ...asked } = await exportQuery(page);
+  assert.ok(tz);
+  assert.deepEqual(asked, { project_id: 'p1', status: 'todo', priority: 'p1', sort: 'title:asc:last' });
+  const download = page.waitForEvent('download');
+  await letGo(page);
+  assert.equal((await download).suggestedFilename(), 'harbor-lit-tasks-2026-12-23.csv');
+  await page.getByText('Tasks exported to harbor-lit-tasks-2026-12-23.csv').waitFor();
+  await button.waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('an export that has nothing in it, is too large or fails says so', async (t) => {
+  for (const [status, body, shown] of [
+    [422, { error: 'No tasks match. Change the filters and try again.', code: 'NOTHING_TO_EXPORT' }, 'No tasks match. Change the filters and try again.'],
+    [422, { error: 'This is more than 10,000 tasks, subtasks included. Add a filter, then export again.', code: 'EXPORT_TOO_LARGE' }, 'This is more than 10,000 tasks'],
+    [500, { error: 'Unavailable', code: 'INTERNAL_ERROR' }, 'The export did not finish. Try again.'],
+  ] as const) {
+    const { page } = await open(t, { at: '/tasks?project=p1&view=table' });
+    await answerExport(page, { status, body });
+    await page.getByRole('button', { name: 'Export CSV' }).click();
+    await letGo(page);
+    await page.getByRole('region', { name: 'Messages' }).getByText(shown).waitFor();
+    await page.getByRole('button', { name: 'Export CSV' }).waitFor();
+  }
+});
+
+test('Export CSV is on the Table view and My Tasks, also on a phone, and nowhere else', async (t) => {
+  for (const [at, width, shown] of [['view=table&project=p1', 390, 1], ['view=my', 390, 1], ['view=my', 1190, 1], ['view=board&project=p1', 1190, 0], ['view=calendar&project=p1', 1190, 0]] as const) {
+    const { page } = await open(t, { at: `/tasks?${at}`, width });
+    await page.getByRole('button', { name: 'Priority', exact: true }).first().waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Export CSV' }).count(), shown, `${at} at ${width}`);
+    if (at !== 'view=my') continue;
+    await answerExport(page);
+    await page.getByRole('button', { name: 'Export CSV' }).click();
+    await page.getByRole('button', { name: 'Exporting...' }).waitFor();
+    const { tz: _tz, ...asked } = await exportQuery(page);
+    assert.deepEqual(asked, { mine: 'true', group: 'project:asc' });
+  }
+});
+
 test('Escape while dragging puts the card back, and closes nothing else', async (t) => {
   const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4' });
   await heading(page, 'Saddle stitch and trim').waitFor();
