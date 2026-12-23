@@ -5,12 +5,12 @@
 //   pnpm --filter @deft/api exec tsx --test --test-force-exit test/picture-preview-slots-db.test.ts
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import test, { after, before } from 'node:test';
+import test, { after, before, beforeEach } from 'node:test';
 import { sql } from 'drizzle-orm';
 import { closeDb, db } from '../src/lib/db.js';
 import { dequeueJob, enqueue, QUEUE_NAMES } from '../src/lib/queues.js';
 import { enqueuePicturePreview, PICTURE_PREVIEW_JOB } from '../src/lib/picture-preview.js';
-import { _pollQueueBatchForTest } from '../src/workers/index.js';
+import { _pollQueueBatchForTest, _resetPreviewTurnForTest, getWorkerStatus } from '../src/workers/index.js';
 
 const target = process.env.DEFT_TEST_DATABASE_URL ?? '';
 const safe = target !== '' && process.env.DATABASE_URL === target;
@@ -23,6 +23,8 @@ const ASIDE = `aside:${org}`;
 before(async () => {
   if (safe) await db.execute(sql`UPDATE job_queue SET queue = ${ASIDE} WHERE queue = ${QUEUE} AND status = 'pending'`);
 });
+
+beforeEach(() => _resetPreviewTurnForTest());
 
 after(async () => {
   if (safe) await db.execute(sql`UPDATE job_queue SET queue = ${QUEUE} WHERE queue = ${ASIDE}`);
@@ -96,7 +98,8 @@ function heldJobs() {
   } };
   const names = () => [...running.keys()].sort();
   const finish = () => { for (const end of running.values()) end(); };
-  return { seen, overrides, names, finish };
+  const finishOne = (key: string) => running.get(key)!();
+  return { seen, overrides, names, finish, finishOne };
 }
 
 test('four replies of one workspace and another job run while previews queued before them wait; then the previews run', { skip }, async () => {
@@ -152,3 +155,58 @@ test('with other jobs in four slots a preview waits, and it runs once they end',
     held.finish();
   }
 });
+
+for (const withPreview of [true, false]) {
+  test(withPreview
+    ? 'while one workspace keeps four replies going, a waiting preview gets the next slot that frees, then the next reply runs'
+    : 'with no preview waiting, each reply that ends is followed by the next one', { skip }, async () => {
+    await db.execute(sql`DELETE FROM job_queue WHERE org_id = ${org}`);
+    const held = heldJobs();
+    const preview = `${PICTURE_PREVIEW_JOB}:waiting`;
+    const replies = (...ids: number[]) => ids.map((id) => `agent-reply:${id}`);
+    const poll = () => _pollQueueBatchForTest(QUEUE, held.overrides, { backgroundDispatch: true });
+    const settled = (count: number) => eventually(() => getWorkerStatus().inFlight === count, `not ${count} slots in use`);
+    const running = async (names: string[]) => {
+      await eventually(() => held.names().length === names.length, `not ${names.length} jobs running: ${held.names().join()}`);
+      assert.deepEqual(held.names(), [...names].sort());
+      assert.equal(getWorkerStatus().inFlight, names.length, 'nothing else was claimed');
+    };
+    try {
+      for (let i = 0; i < 7; i += 1) {
+        await enqueue(QUEUE, 'agent-reply', { n: i, spaceId: 'space', messageId: `message-${i}`, parentId: `thread-${i}` }, { orgId: org });
+      }
+      if (withPreview) await enqueuePicturePreview(org, 'waiting');
+      // Four replies run; the fifth slot stays empty, also with a preview waiting.
+      assert.equal(await poll(), true);
+      await running(replies(0, 1, 2, 3));
+
+      held.finishOne('agent-reply:0');
+      await settled(3);
+      assert.equal(await poll(), true);
+      await running([...replies(1, 2, 3, 4), ...(withPreview ? [preview] : [])]);
+      if (withPreview) {
+        const { rows: [order] } = await db.execute(sql`SELECT
+          (SELECT started_at FROM job_queue WHERE org_id = ${org} AND name = ${PICTURE_PREVIEW_JOB})
+          < (SELECT started_at FROM job_queue WHERE org_id = ${org} AND name = 'agent-reply' AND data->>'n' = '4') AS preview_first`);
+        assert.equal(order!.preview_first, true, 'the preview was claimed before the next reply');
+        held.finishOne(preview);
+        await settled(4);
+      }
+
+      held.finishOne('agent-reply:1');
+      await settled(3);
+      assert.equal(await poll(), true);
+      await running(replies(2, 3, 4, 5));
+      held.finish();
+      await settled(0);
+      await poll();
+      await running(replies(6));
+      held.finish();
+      await settled(0);
+      assert.ok((await rows()).every((row) => row.status === 'completed' && Number(row.attempts) === 1));
+    } finally {
+      held.finish();
+      await settled(0);
+    }
+  });
+}

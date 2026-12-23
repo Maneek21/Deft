@@ -295,3 +295,40 @@ test('the author is not told of a page they cannot open, nor of a chat they cann
     assert.ok(!rooms!.heard(person).some((h) => h.data.id === elsewhere || h.data.id === mine), `${person} heard nothing of the other chat's page or the DM's`);
   }
 });
+
+test('a page that came out of a room, saved from a person\'s own app without naming a message: the room hears of a workspace page, only the author of a private one', { skip }, async () => {
+  const ctx = { org_id: fx.orgId, user_id: fx.people.member, role: 'member' as const, scopes: ['write:wiki', 'read:wiki', 'read:chat'] };
+  const save = async (args: Parameters<typeof humanWikiUpsert>[0], operation: string) => {
+    const result = await humanWikiUpsert(args, ctx);
+    assert.ok(!result.isError, JSON.stringify(result));
+    const page = JSON.parse((result.content[0] as { text: string }).text) as { id: string; operation: string };
+    assert.equal(page.operation, operation);
+    return page.id;
+  };
+  const heard = (person: string, event: string, id: string) => rooms!.heard(person).filter((h) => h.event === event && h.data.id === id).map((h) => h.data);
+  const team = fx.spaces.team;
+  const everyone = [fx.people.member, fx.people.member2, fx.people.guest];
+
+  // The private page first: once the room hears of the later ones, it would have heard of this one too.
+  const source = await message(team, fx.people.member, 'Parking is behind the depot.');
+  const mine = await save({ title: 'My parking', content: 'Behind the depot.', scope: 'user', source_message_id: source }, 'created');
+  assert.equal(await save({ title: 'My parking', content: 'Behind the depot, bay 4.', scope: 'user' }, 'updated'), mine);
+  await waitUntil(() => heard(fx.people.member, 'knowledge:updated', mine).length === 1, 'the author heard the private update');
+  assert.deepEqual(heard(fx.people.member, 'knowledge:updated', mine), [{ id: mine, space_id: team, source_message_id: null }]);
+
+  // Made with a message, updated without one.
+  const shared = await save({ title: 'Depot parking', content: 'Behind the depot.', source_message_id: source }, 'created');
+  assert.equal(await save({ title: 'Depot parking', content: 'Behind the depot, left side.' }, 'updated'), shared);
+  // Made for the room without a message.
+  const made = await save({ title: 'Depot hours', content: 'Seven to five.', space_id: team }, 'created');
+  for (const person of everyone) {
+    for (const [event, id] of [['knowledge:updated', shared], ['knowledge:created', made]] as const) {
+      await waitUntil(() => heard(person, event, id).length === 1, `${person} heard ${event}`);
+      assert.deepEqual(heard(person, event, id), [{ id, space_id: team, source_message_id: null }]);
+    }
+  }
+  for (const person of [fx.people.member2, fx.people.guest]) {
+    assert.ok(!rooms!.heard(person).some((h) => h.data.id === mine), `${person} heard nothing of the private page`);
+  }
+  onlyNotices(rooms!.heard(fx.people.guest), ['parking', 'Depot', 'depot']);
+});
