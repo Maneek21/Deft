@@ -15,6 +15,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { eq, sql } from 'drizzle-orm';
 import { jobQueue, orgMembers, orgs, projects, tasks, users, wikiPages } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
+import { encrypt } from '../src/lib/encryption.js';
 import { embed, embedQuiet, EMBED_BACKGROUND_TIMEOUT_MS, EMBED_WAITING_TIMEOUT_MS } from '../src/lib/embed.js';
 import { dequeueJob, enqueue, QUEUE_NAMES } from '../src/lib/queues.js';
 import { retrieveContext } from '../src/lib/retrieve-context.js';
@@ -37,6 +38,18 @@ async function connectionsClosed(): Promise<void> {
     await delay(10);
   }
   assert.fail('the connection of the request is still open');
+}
+
+/** While `run` runs, the background time limit passes a hundred times faster; every other timer keeps its time. */
+async function withFastBackgroundLimit<T>(run: () => Promise<T>): Promise<T> {
+  const real = globalThis.setTimeout;
+  const faster = mock.method(globalThis, 'setTimeout', ((work: () => void, ms?: number, ...rest: unknown[]) =>
+    real(work, ms === EMBED_BACKGROUND_TIMEOUT_MS ? ms / 100 : ms, ...rest)) as typeof setTimeout);
+  try {
+    return await run();
+  } finally {
+    faster.mock.restore();
+  }
 }
 
 async function sourceId(source: 'wiki_page' | 'task'): Promise<string> {
@@ -100,14 +113,34 @@ for (const stalled of ['silent', 'half', 'half-error'] as const) {
   });
 }
 
-test('a search falls back to text ranking when the provider never answers', { timeout: 20_000 }, async () => {
+test('a search falls back to text ranking after about five seconds when the provider never answers', { timeout: 20_000 }, async () => {
+  const [stored] = await db.select({ ai_config: orgs.ai_config }).from(orgs).where(eq(orgs.id, orgId));
+  await db.update(orgs).set({ ai_config: { api_keys: { openai: encrypt('embed-test-key') } } } as never).where(eq(orgs.id, orgId));
+  const asked: string[] = [];
+  const silent = mock.method(globalThis, 'fetch', ((url: string, init: RequestInit) => {
+    asked.push(url);
+    return new Promise((_, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason)));
+  }) as typeof fetch);
+  try {
+    const started = performance.now();
+    const found = await retrieveContext({ query: 'quasar rota', org_id: orgId, user_id: userId, types: ['wiki'] });
+    const took = performance.now() - started;
+    assert.deepEqual(asked, ['https://api.openai.com/v1/embeddings']);
+    assert.ok(took >= 4_500 && took < 8_000, `took ${Math.round(took)} ms`);
+    assert.ok(JSON.stringify(found).includes('Quasar handbook'));
+  } finally {
+    silent.mock.restore();
+    await db.update(orgs).set({ ai_config: stored!.ai_config } as never).where(eq(orgs.id, orgId));
+  }
+});
+
+test('a search gives a server of your own the longer time, then falls back too', { timeout: 20_000 }, async () => {
   mode = 'silent';
   requests = 0;
   const started = performance.now();
-  const found = await retrieveContext({ query: 'quasar rota', org_id: orgId, user_id: userId, types: ['wiki'] });
-  const took = performance.now() - started;
+  const found = await withFastBackgroundLimit(() => retrieveContext({ query: 'quasar rota', org_id: orgId, user_id: userId, types: ['wiki'] }));
   assert.equal(requests, 1);
-  assert.ok(took >= 4_500 && took < 8_000, `took ${Math.round(took)} ms`);
+  assert.ok(performance.now() - started < 4_000, 'the longer limit, made fast here, and not the five seconds');
   assert.ok(JSON.stringify(found).includes('Quasar handbook'));
   await connectionsClosed();
 });
@@ -152,15 +185,7 @@ test('an embed-content job whose request times out is retried, not failed for go
   await enqueue(QUEUE_NAMES.AGENT_JOBS, 'embed-content', { source_type: 'wiki_page', source_id: id }, { orgId });
   const claimed = await dequeueJob(QUEUE_NAMES.AGENT_JOBS, { orgId, jobName: 'embed-content' });
   assert.ok(claimed);
-  // The background time limit, a hundred times faster; every other timer keeps its time.
-  const real = globalThis.setTimeout;
-  const faster = mock.method(globalThis, 'setTimeout', ((work: () => void, ms?: number, ...rest: unknown[]) =>
-    real(work, ms === EMBED_BACKGROUND_TIMEOUT_MS ? ms / 100 : ms, ...rest)) as typeof setTimeout);
-  try {
-    await _processDequeuedJobForTest(QUEUE_NAMES.AGENT_JOBS, claimed);
-  } finally {
-    faster.mock.restore();
-  }
+  await withFastBackgroundLimit(() => _processDequeuedJobForTest(QUEUE_NAMES.AGENT_JOBS, claimed));
   const { rows } = await db.execute(sql`SELECT status, attempts, error, run_at > now() AS later FROM job_queue WHERE id = ${claimed.id}`);
   assert.deepEqual(rows[0], { status: 'pending', attempts: 1, error: `Embedding openai timed out after ${EMBED_BACKGROUND_TIMEOUT_MS} ms`, later: true });
   await connectionsClosed();

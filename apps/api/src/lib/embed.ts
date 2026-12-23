@@ -42,7 +42,7 @@ export type EmbedConfig = {
   api_key: string;
 };
 
-/** How long one embedding request may take while a person waits for a search. */
+/** How long one embedding request may take while a person waits for a search. A workspace's own server gets the time below: it may be slow and still answer. */
 export const EMBED_WAITING_TIMEOUT_MS = 5_000;
 /** The same in a background job; shorter than the job timeout, so the job fails and is retried. */
 export const EMBED_BACKGROUND_TIMEOUT_MS = 30_000;
@@ -114,13 +114,14 @@ async function loadOrgEmbedConfig(orgId: string | null | undefined): Promise<Emb
  *     OpenAI address (local OpenAI-compatible servers usually don't require a key)
  *
  * Throws on network/HTTP failure, or when the whole answer has not arrived
- * within `timeoutMs` (its connection is then closed), so worker queues can retry.
+ * in time (its connection is then closed), so worker queues can retry. `waiting`:
+ * a person waits for it. `timeoutMs` sets the time itself.
  * A caller's own `signal` stops the request in the same way, with its reason.
  */
 export async function embed(
   text: string,
   orgId: string | null | undefined,
-  { timeoutMs = EMBED_BACKGROUND_TIMEOUT_MS, signal }: { timeoutMs?: number; signal?: AbortSignal } = {},
+  { waiting = false, timeoutMs, signal }: { waiting?: boolean; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<number[] | null> {
   assertNotPaused('the embedding provider');
   const cfg = await loadOrgEmbedConfig(orgId);
@@ -142,7 +143,8 @@ export async function embed(
 
   const url = `${cfg.base_url.replace(/\/+$/u, '')}/embeddings`;
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), timeoutMs);
+  const limitMs = timeoutMs ?? (waiting && isStandardOpenAI ? EMBED_WAITING_TIMEOUT_MS : EMBED_BACKGROUND_TIMEOUT_MS);
+  const timer = setTimeout(() => abort.abort(), limitMs);
   let json: { data?: { embedding?: number[] }[] };
   try {
     const res = await globalThis.fetch(url, {
@@ -162,7 +164,7 @@ export async function embed(
     }
     json = (await res.json()) as typeof json;
   } catch (err) {
-    if (abort.signal.aborted) throw new Error(`Embedding ${cfg.provider} timed out after ${timeoutMs} ms`);
+    if (abort.signal.aborted) throw new Error(`Embedding ${cfg.provider} timed out after ${limitMs} ms`);
     throw err;
   } finally {
     clearTimeout(timer);
@@ -183,8 +185,8 @@ export async function embed(
 }
 
 /**
- * Quiet variant for query-time use, where a person waits: it has the short
- * time limit. Returns null on any failure so the caller
+ * Quiet variant for query-time use, where a person waits. Returns null on any
+ * failure, no answer in time included, so the caller
  * gracefully falls back to FTS-only ranking. Use this in retrieve-context.ts;
  * use `embed()` directly in workers where job-retry is desired.
  */
@@ -192,7 +194,7 @@ export async function embedQuiet(text: string, orgId: string | null | undefined)
   // A paused start sends nothing outward: search falls back to full-text only.
   if (isPausedStart()) return null;
   try {
-    return await embed(text, orgId, { timeoutMs: EMBED_WAITING_TIMEOUT_MS });
+    return await embed(text, orgId, { waiting: true });
   } catch (err) {
     console.warn('[embed] quiet failure — falling back:');
     return null;
