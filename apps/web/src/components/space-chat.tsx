@@ -4,6 +4,7 @@ import { isThreadlessChannelMessageDestination, navigateMessageLink } from './me
 import { DeftyWorkingIndicator, useDeftyWorking, visibleDeftyWork } from './defty-working-indicator';
 import { splitChatMarkdownBlocks, escapeChatCode } from '@/lib/chat-markdown-blocks';
 import { NativeMentionContent } from '@/components/native-mention-content';
+import { SentBySchedule } from '@/components/sent-by-schedule';
 import { AnchoredOverlay } from '@/components/overlay-primitives';
 
 import { decorateSpaceChatHtml, formatChatInline, isSafeChatHref } from '@/lib/chat-links';
@@ -2841,6 +2842,7 @@ const MessageRow = memo(function MessageRow({
                         {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
                         <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${words}`} />
                         <KnowledgeDotLine mark={knowledgeMark} />
+                        <SentBySchedule metadata={meta} />
                         <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
                         {messageLinkPreviews(previews, meta, msg.content).map((preview, pi) => (
                           <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
@@ -3011,6 +3013,7 @@ const MessageRow = memo(function MessageRow({
                         {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
                         <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${words}`} />
                         <KnowledgeDotLine mark={knowledgeMark} />
+                        <SentBySchedule metadata={meta} />
                         <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
                         {messageLinkPreviews(previews, meta, msg.content).map((preview, pi) => (
                           <LinkPreviewCard key={`lp-${pi}`} preview={preview} />

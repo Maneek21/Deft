@@ -1,0 +1,62 @@
+import { formatDayLabel, formatMessageTime } from '@/lib/time';
+
+export type Repeats = 'daily' | 'weekly' | 'monthly';
+export type AgentSchedule = {
+  id: string;
+  /** False for one that another manager of a shared agent made: it can be paused or deleted, not changed. */
+  mine: boolean;
+  owner_name: string | null;
+  prompt: string | null;
+  room: { id: string; name: string } | null;
+  repeats: Repeats;
+  weekdays: number[] | null;
+  month_day: number | null;
+  time_of_day: string;
+  timezone: string;
+  status: 'active' | 'paused' | 'stopped' | 'ended';
+  stop_text: string | null;
+  next_run_at: string | null;
+  last_skipped_at: string | null;
+  ends_at: string;
+  ends_soon: boolean;
+  last_run: { at: string; message_id: string | null; space_id: string | null; waiting: boolean; waiting_state: string | null } | null;
+};
+export type AgentScheduleList = {
+  agent: { id: string; name: string; own_program: boolean } | null;
+  rooms: Array<{ id: string; name: string }>;
+  schedules: AgentSchedule[];
+  timezone: string;
+};
+
+/** Monday first; the number is the server's (Sunday is 0). */
+export const WEEKDAYS = [[1, 'Monday'], [2, 'Tuesday'], [3, 'Wednesday'], [4, 'Thursday'], [5, 'Friday'], [6, 'Saturday'], [0, 'Sunday']] as const;
+
+/** "Every Monday and Friday at 09:00 (Europe/Berlin)" */
+export function scheduleTimes(schedule: Pick<AgentSchedule, 'repeats' | 'weekdays' | 'month_day' | 'time_of_day' | 'timezone'>): string {
+  const days = WEEKDAYS.filter(([day]) => schedule.weekdays?.includes(day)).map(([, name]) => name);
+  const when = schedule.repeats === 'daily' || days.length === 7 ? 'Every day'
+    : schedule.repeats === 'weekly' ? `Every ${days.length > 1 ? `${days.slice(0, -1).join(', ')} and ` : ''}${days.at(-1)}`
+      : `Every month on day ${schedule.month_day}`;
+  return `${when} at ${schedule.time_of_day} (${schedule.timezone.replaceAll('_', ' ')})`;
+}
+
+export const at = (time: string): string => `${formatDayLabel(time)}, ${formatMessageTime(time)}`;
+
+/** Why the last run has no answer yet, or null when it has one. */
+export function waitingText(schedule: Pick<AgentSchedule, 'last_run'>, agent: { name: string; own_program: boolean }): string | null {
+  if (!schedule.last_run?.waiting) return null;
+  switch (schedule.last_run.waiting_state) {
+    case 'working': return `${agent.name} is working on the last run.`;
+    case 'off': return agent.own_program
+      ? `The last run waits for ${agent.name}. Open its window on your computer to get the answer.`
+      : `The last run waits for ${agent.name}, which isn't running now.`;
+    case 'limit': return `The last run waits: ${agent.name} has reached today's limit.`;
+    case 'paused': return `The last run waits: ${agent.name} is paused.`;
+    case 'stopped': return `The last run waits: ${agent.name} is stopped.`;
+    default: return `The last run waits for ${agent.name}.`;
+  }
+}
+
+export function threadHref(run: AgentSchedule['last_run']): string | null {
+  return run?.message_id && run.space_id ? `/chat?space=${encodeURIComponent(run.space_id)}&thread=${encodeURIComponent(run.message_id)}` : null;
+}

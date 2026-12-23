@@ -116,6 +116,22 @@ the computer's name and the agent's key. The name itself is never sent.
   "Can read workspace documents" or "Can edit workspace documents", on its
   Developer page. Both start off.
 
+## Start it on a schedule
+
+An agent can start by itself at a set time. Open **Settings → Personal AI connections** for your own Claude Code or
+Codex, or the agent's Developer page, and choose **Add schedule**: a prompt, a room, the days, a time and a time zone.
+
+- At that time Deft posts the prompt in the room as you, mentions the agent and marks the message **Sent by a schedule**.
+  The agent answers it like any other mention, with the same access, daily limit and approvals.
+- Only the agent's owner has schedules for an agent that answers only them. For a shared agent, its owner and the
+  workspace's owners and admins can add their own. They can pause or delete each other's, but not edit or start them.
+- The room must be one that you and the agent can both post in. This is checked again for every run. If either of you
+  loses the room, you leave, or the agent gets a new owner, the schedule stops and says why.
+- Claude Code and Codex answer only while their window is open. Until the last run is answered, the next ones are skipped.
+- After Deft was down, a missed run is still made if it is less than an hour late, and only once.
+- A schedule keeps its local time when the clocks change. In a month without the chosen day it runs on the last day.
+- A schedule ends after 90 days. You are told a week before, and **Keep going** gives it another 90 days.
+
 ## What it can reach on your computer
 
 People write the threads, tasks and documents it reads, and some of that text may

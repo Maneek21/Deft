@@ -37,7 +37,7 @@ export type AgentContact = { runtime_kind?: string | null; last_mcp_call_at?: st
  */
 export function setupCodeNote(agent: AgentContact): string | null {
   if (!ownAgentKind(agent.runtime_kind) || (agent.last_mcp_call_at && !agent.channel_last_seen_at)) return null;
-  return 'Claude Code and Codex connected with the setup code answer mentions, tasks and comments. They do not start on a schedule, webhook or trigger yet.';
+  return 'Claude Code and Codex connected with the setup code answer mentions, tasks and comments. Schedules can start them. Heartbeats, webhooks and triggers do not yet.';
 }
 
 export type OwnAgent = { kind: OwnAgentKind; name: string; slug: string; mcpUrl: string; channelUrl: string };

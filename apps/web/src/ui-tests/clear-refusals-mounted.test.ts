@@ -359,8 +359,8 @@ test('the usage page offers another admin no reset or restart of someone’s per
   await shared.tab.close();
 });
 
-test('an agent started with the setup code is said not to start by itself, where its schedule, webhooks and triggers are', async () => {
-  const says = 'Claude Code and Codex connected with the setup code answer mentions, tasks and comments. They do not start on a schedule, webhook or trigger yet.';
+test('an agent started with the setup code is said to start only on a schedule, where its schedule, webhooks and triggers are', async () => {
+  const says = 'Claude Code and Codex connected with the setup code answer mentions, tasks and comments. Schedules can start them. Heartbeats, webhooks and triggers do not yet.';
   const [called, seenAt] = ['2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'];
   const kinds = [
     ['not started yet', personal('rowan', 'Rowan', 'viewer'), null, 1],

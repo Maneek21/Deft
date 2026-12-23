@@ -10,6 +10,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { AgentSchedules } from '@/components/agent-schedules';
 import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { canManageAgent, othersPersonalAgentNote, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { bringIntoView } from '@/lib/settings-request';
@@ -664,6 +665,8 @@ export default function DeveloperPage() {
           />
         </section>
       )}
+
+      {!needsOwner && <div className="mb-6"><AgentSchedules agentId={employeeId} /></div>}
 
       <section className="space-y-3">
         <Field
