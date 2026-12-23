@@ -1,7 +1,7 @@
 // Routes: Manager tools — 1:1 prep, team health, manager settings
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { eq, and, desc, sql } from 'drizzle-orm';
+import { DrizzleQueryError, eq, and, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import {
   oneonePreps,
@@ -354,7 +354,11 @@ managerRoutes.get('/team-workload', async (c) => {
     }
     return c.json(await teamCard(user.org_id, user.id));
   } catch (err) {
-    console.error('Failed to get team workload:', logRouteFailure('GET', '/api/manager/team-workload', err));
+    const failure = err instanceof DrizzleQueryError ? err.cause : err;
+    // Only words written here are logged: the database's own can hold values of the query.
+    if (failure instanceof Error && failure.message === 'canceling statement due to statement timeout') {
+      console.error('Failed to get team workload:', logRouteFailure('GET', '/api/manager/team-workload', err), 'canceling statement due to statement timeout');
+    } else console.error('Failed to get team workload:', logRouteFailure('GET', '/api/manager/team-workload', err));
     return c.json({ error: 'Failed to get team workload', code: 'INTERNAL_ERROR' }, 500);
   }
 });
