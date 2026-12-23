@@ -29,8 +29,9 @@ before(async () => {
 import { createRoot } from 'react-dom/client';
 import { AuthProvider } from ${src('lib/auth-context.tsx')};
 import { SignIns } from ${src('components/sign-ins.tsx')};
+import Profile from ${src('app/(app)/settings/profile/page.tsx')};
 const Page = () => { const [moved, setMoved] = useState(false); return moved ? h('p', null, 'notification settings') : h(SignIns, { onOpenNotifications: () => setMoved(true) }); };
-createRoot(document.getElementById('root')).render(h(AuthProvider, null, h(Page)));`,
+createRoot(document.getElementById('root')).render(h(AuthProvider, null, h(window.__wholePage ? Profile : Page)));`,
       resolveDir: web, loader: 'tsx',
     },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent',
@@ -47,20 +48,20 @@ createRoot(document.getElementById('root')).render(h(AuthProvider, null, h(Page)
 });
 after(async () => { await browser?.close(); });
 
-const later = (ms: number) => new Date(Date.now() + ms).toISOString();
-const HERE = { id: 'a'.repeat(64), signed_in_at: '2026-12-20T09:15:00.000Z', expires_at: later(86400_000), current: true, workspace: null };
-const OLD = { id: 'b'.repeat(64), signed_in_at: '2026-12-18T14:30:00.000Z', expires_at: later(86400_000), current: false, workspace: null };
-const OTHER = { id: 'c'.repeat(64), signed_in_at: '2026-12-10T08:05:00.000Z', expires_at: later(86400_000), current: false, workspace: 'Harbor Bakery' };
+const DAY = 86400_000;
+const HERE = { id: 'a'.repeat(64), signed_in_at: '2026-12-20T09:15:00.000Z', expires_in_ms: DAY, current: true, workspace: null };
+const OLD = { id: 'b'.repeat(64), signed_in_at: '2026-12-18T14:30:00.000Z', expires_in_ms: DAY, current: false, workspace: null };
+const OTHER = { id: 'c'.repeat(64), signed_in_at: '2026-12-10T08:05:00.000Z', expires_in_ms: DAY, current: false, workspace: 'Harbor Bakery' };
 type Reply = { status?: number; body: unknown };
-/** `push`: this browser's notification subscription; `null` has none, 'broken' cannot be read. */
-type Options = { rows: unknown[]; role?: string; answer?: (method: string, path: string) => Reply | null; push?: string | null; clock?: boolean };
+/** `push`: this browser's notification subscription; `null` has none, 'broken' cannot be read, 'held' waits for window.__tellPush(). `clock`: what the device's clock says. */
+type Options = { rows: unknown[]; role?: string; answer?: (method: string, path: string) => Reply | null | Promise<Reply>; push?: string | null; clock?: Date; wholePage?: boolean };
 
 async function open(t: { after(run: () => Promise<void>): void }, options: Options) {
   const context = await browser.newContext();
   t.after(() => context.close());
   const tab = await context.newPage();
   tab.setDefaultTimeout(6000);
-  if (options.clock) await tab.clock.install();
+  if (options.clock) await tab.clock.install({ time: options.clock });
   const seen: Array<{ method: string; path: string; body: any }> = [];
   await tab.route('**/*', async (route: any) => {
     const request = route.request();
@@ -71,16 +72,18 @@ async function open(t: { after(run: () => Promise<void>): void }, options: Optio
       return json({ body: { user: { id: 'user-a', name: 'Ada', email: 'ada@example.test', timezone: 'UTC', role: options.role ?? 'member' }, org: { id: 'org', name: 'Org', slug: 'org' } } });
     }
     if (request.method() !== 'GET') seen.push({ method: request.method(), path: target.pathname, body: request.postDataJSON() });
-    return json(options.answer?.(request.method(), target.pathname) ?? { body: request.method() === 'GET' ? { sign_ins: options.rows } : {} });
+    return json(await options.answer?.(request.method(), target.pathname) ?? { body: request.method() === 'GET' ? { sign_ins: options.rows } : {} });
   });
   // Text, not a function: what compiles this file wraps functions in a helper the page does not have.
   await tab.addInitScript(`
+    window.__wholePage = ${options.wholePage === true};
     const session = ${JSON.stringify(SESSION)}, push = ${JSON.stringify(options.push ?? null)};
     localStorage.setItem('deft-access-token', session);
     localStorage.setItem('deft-refresh-token', session);
     Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: {
       async getRegistration() {
         if (push === 'broken') throw new Error('no');
+        if (push === 'held') { await new Promise((resolve) => { window.__tellPush = resolve; }); return undefined; }
         return { pushManager: { getSubscription: async () => (push ? { endpoint: push } : null) } };
       },
       addEventListener() {},
@@ -168,7 +171,7 @@ test('one that is already over just leaves the list; a refusal is said and keeps
 });
 
 test('one that runs out while the page is open disappears', async (t) => {
-  const { tab } = await open(t, { clock: true, rows: [HERE, { ...OLD, expires_at: later(60_000) }] });
+  const { tab } = await open(t, { clock: new Date(), rows: [HERE, { ...OLD, expires_in_ms: 60_000 }] });
   await tab.getByRole('listitem').nth(1).waitFor();
   await tab.clock.runFor(100_000);
   await tab.getByText('You’re not signed in anywhere else.').waitFor();
@@ -183,4 +186,130 @@ test('a list that could not be loaded says so and can be tried again', async (t)
   await tab.getByRole('button', { name: 'Try again' }).click();
   await tab.getByRole('listitem').waitFor();
   assert.equal(await tab.getByRole('alert').count(), 0);
+});
+
+const END = (tab: any, name: RegExp) => tab.getByRole('button', { name }).click().then(() => tab.getByRole('dialog').getByRole('button', { name: 'Sign out' }).click());
+
+test('an answer that comes late does not bring back what was ended', async (t) => {
+  let release: (reply: Reply) => void = () => {};
+  let loads = 0;
+  const { tab } = await open(t, { rows: [], answer: (method) => {
+    if (method !== 'GET') return null;
+    loads += 1;
+    // The second one is asked for before the sign-out and answered after everything else.
+    if (loads === 2) return new Promise((resolve) => { release = resolve; });
+    return { body: { sign_ins: loads === 1 ? [HERE, OLD, OTHER] : [HERE, OTHER] } };
+  } });
+  await tab.getByRole('listitem').nth(2).waitFor();
+  await tab.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+  await END(tab, /Dec 18/);
+  await tab.getByText('Signed out there.').waitFor();
+  while (loads < 3) await tab.waitForTimeout(20);
+  const late = tab.waitForResponse('**/api/auth/sign-ins');
+  release({ body: { sign_ins: [HERE, OLD, OTHER] } });
+  await (await late).finished();
+  await tab.waitForTimeout(150);
+  assert.equal(await tab.getByRole('listitem').count(), 2);
+  assert.equal(await tab.getByText('Dec 18, 2:30 PM').count(), 0);
+});
+
+test('what was ended leaves the list at once, also when the list cannot be loaded again', async (t) => {
+  for (const [status, body] of [[200, {}], [404, { error: 'Sign-in not found', code: 'NOT_FOUND' }]] as const) {
+    let loads = 0;
+    let release: (reply: Reply) => void = () => {};
+    const { tab } = await open(t, { rows: [], answer: (method) => {
+      if (method !== 'GET') return { status: method === 'DELETE' ? status : 200, body };
+      loads += 1;
+      return loads === 1 ? { body: { sign_ins: [HERE, OLD, OTHER] } } : new Promise((resolve) => { release = resolve; });
+    } });
+    await tab.getByRole('listitem').nth(2).waitFor();
+    await END(tab, /Dec 18/);
+    await tab.getByText('Dec 18, 2:30 PM').first().waitFor({ state: 'detached' });
+    assert.equal(await tab.getByRole('listitem').count(), 2, 'before the new list came');
+    while (loads < 2) await tab.waitForTimeout(20);
+    release({ status: 500, body: { error: 'x', code: 'INTERNAL_ERROR' } });
+    await tab.getByRole('alert').filter({ hasText: 'Could not load where you’re signed in.' }).waitFor();
+    assert.equal(await tab.getByRole('listitem').count(), 2);
+    await tab.getByRole('button', { name: 'Sign out everywhere else' }).click();
+    await tab.getByRole('dialog').getByRole('button', { name: 'Sign out everywhere else' }).click();
+    await tab.getByText('You’re not signed in anywhere else.').waitFor();
+    assert.equal(await tab.getByRole('listitem').count(), 1);
+  }
+});
+
+test('notifications of another workspace are not sent to this workspace’s settings', async (t) => {
+  const only = await open(t, { rows: [HERE, OTHER] });
+  await only.tab.getByText('Notifications of Harbor Bakery go on until you remove that browser').waitFor();
+  assert.equal(await only.tab.getByRole('button', { name: 'Availability & notifications' }).count(), 0);
+  await only.tab.getByRole('button', { name: /Dec 10/ }).click();
+  const text = await only.tab.getByRole('dialog').innerText();
+  assert.match(text, /Notifications of Harbor Bakery in that browser go on until you remove it under Availability & notifications in that workspace, or choose “Sign out everywhere else”\./);
+
+  const both = await open(t, { rows: [HERE, OLD, OTHER] });
+  await both.tab.getByRole('button', { name: 'Availability & notifications' }).waitFor();
+  assert.equal(await both.tab.getByText('Notifications of Harbor Bakery go on').count(), 1);
+  await both.tab.getByRole('button', { name: /Dec 18/ }).click();
+  assert.doesNotMatch(await both.tab.getByRole('dialog').innerText(), /Harbor Bakery/);
+
+  const here = await open(t, { rows: [HERE, OLD] });
+  await here.tab.getByRole('button', { name: 'Availability & notifications' }).waitFor();
+  assert.equal(await here.tab.getByText(/in that workspace/).count(), 0);
+
+  const unknown = await open(t, { rows: [HERE, OTHER], push: 'broken' });
+  await unknown.tab.getByRole('button', { name: 'Sign out everywhere else' }).click();
+  await unknown.tab.getByRole('dialog').getByText('under Availability & notifications in each workspace.', { exact: false }).waitFor();
+});
+
+test('a device clock that is wrong changes nothing', async (t) => {
+  for (const days of [400, -400]) {
+    const { tab } = await open(t, { clock: new Date(Date.now() + days * DAY), rows: [HERE, { ...OLD, expires_in_ms: 60_000 }, OTHER] });
+    await tab.getByRole('listitem').nth(2).waitFor();
+    await tab.clock.runFor(30_000);
+    assert.equal(await tab.getByRole('listitem').count(), 3, `${days} days off`);
+    await tab.clock.runFor(70_000);
+    await tab.getByText('Dec 18, 2:30 PM').waitFor({ state: 'detached' });
+    assert.equal(await tab.getByRole('listitem').count(), 2, `${days} days off`);
+  }
+});
+
+test('with more than five others the button for all of them stands above the list', async (t) => {
+  const others = (count: number) => Array.from({ length: count }, (_, n) => ({ ...OLD, id: String(n).repeat(64) }));
+  for (const [count, above] of [[5, false], [6, true]] as const) {
+    const { tab } = await open(t, { rows: [HERE, ...others(count)] });
+    const button = tab.getByRole('button', { name: 'Sign out everywhere else' });
+    await button.waitFor();
+    assert.equal(await button.count(), 1);
+    const [at, list] = [await button.boundingBox(), await tab.getByRole('list').boundingBox()];
+    assert.equal(at.y < list.y, above, `${count} others`);
+  }
+});
+
+test('while this browser’s notifications are looked up, no other question can open', async (t) => {
+  const { tab, seen } = await open(t, { rows: [HERE, OLD], push: 'held' });
+  const all = tab.getByRole('button', { name: 'Sign out everywhere else' });
+  const one = tab.getByRole('button', { name: /Dec 18/ });
+  await all.click();
+  await tab.waitForFunction(() => 'function' === typeof (window as any).__tellPush);
+  assert.equal(await one.isDisabled(), true);
+  assert.equal(await all.evaluate((button: Element) => button === document.activeElement), true, 'the pressed one keeps the focus');
+  await all.click();
+  await tab.evaluate(() => { (window as any).__tellPush(); });
+  await tab.getByRole('dialog', { name: 'Sign out everywhere else?' }).waitFor();
+  assert.equal(await tab.getByRole('dialog').count(), 1);
+  await tab.keyboard.press('Escape');
+  await tab.getByRole('dialog').waitFor({ state: 'detached' });
+  assert.equal(await one.isDisabled(), false);
+  assert.deepEqual(seen, []);
+});
+
+test('Availability & notifications opens that section with the focus on its heading', async (t) => {
+  const { tab } = await open(t, { rows: [HERE, OLD], wholePage: true });
+  await tab.getByRole('tab', { name: 'Security' }).or(tab.getByRole('button', { name: 'Security' })).first().click();
+  await tab.getByRole('listitem').nth(1).waitFor();
+  const link = tab.locator('section[aria-labelledby="sign-ins-heading"]').getByRole('button', { name: 'Availability & notifications' });
+  await link.focus();
+  await tab.keyboard.press('Enter');
+  const heading = tab.getByRole('heading', { name: 'Availability and preferences' });
+  await heading.waitFor();
+  assert.equal(await heading.evaluate((element: Element) => element === document.activeElement), true);
 });
