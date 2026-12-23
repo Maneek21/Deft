@@ -14,6 +14,7 @@ import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js';
 import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { noticeSenderName, peopleViewer } from '../lib/people-visibility.js';
+import { GUEST_PROJECT_CREATE_REFUSAL, insertProject, projectNamingSchema, PROJECT_PREFIX_TAKEN } from '../lib/project-create.js';
 import { projectOrder } from '../lib/project-order.js';
 import { canAddTasksToProjectSql, projectAliasColumns, projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
@@ -147,9 +148,7 @@ async function isActiveProjectLead(orgId: string, userId: string): Promise<boole
   return !!newLead;
 }
 
-const createProjectSchema = z.object({
-  name: z.string().min(1),
-  prefix: z.string().min(2).max(6),
+const createProjectSchema = projectNamingSchema.extend({
   description: z.string().optional(),
   icon: z.string().optional(),
   color: z.string().optional(),
@@ -174,7 +173,7 @@ projectRoutes.post('/', async (c) => {
     // check below would tell them which prefixes other projects use. The
     // role is read from org_members, not the session.
     if ((await peopleViewer(user.org_id, user.id)).guest) {
-      return c.json({ error: "Guests can't create projects; ask a member", code: 'FORBIDDEN' }, 403);
+      return c.json(GUEST_PROJECT_CREATE_REFUSAL, 403);
     }
 
     if (lead_id && !(await isActiveProjectLead(user.org_id, lead_id))) {
@@ -183,28 +182,16 @@ projectRoutes.post('/', async (c) => {
     const personal = lead_id ? await personalAccountRefusal(db, user.org_id, [lead_id], user.id, 'project') : null;
     if (personal) return c.json({ error: personal, code: 'FORBIDDEN' }, 403);
 
-    // Ensure prefix is uppercase
-    const uppercasePrefix = prefix.toUpperCase();
-
-    // Check prefix uniqueness
-    const existing = await db.select({ id: projects.id })
-      .from(projects)
-      .where(and(eq(projects.org_id, user.org_id), eq(projects.prefix, uppercasePrefix)))
-      .limit(1);
-
-    if (existing.length > 0) {
-      return c.json({ error: 'Prefix already in use', code: 'PREFIX_EXISTS' }, 409);
-    }
-
-    const [project] = await db.insert(projects).values({
+    const project = await insertProject(db, {
       org_id: user.org_id,
       name,
-      prefix: uppercasePrefix,
+      prefix,
       description: description || null,
       icon: icon || null,
       color: color || null,
       lead_id: lead_id || null,
-    }).returning();
+    });
+    if (!project) return c.json(PROJECT_PREFIX_TAKEN, 409);
 
     return c.json(project, 201);
   } catch (err) {

@@ -491,7 +491,8 @@ class ApiClient {
     });
   }
 
-  async upload(path: string, file: File): Promise<Response> {
+  /** Sends a file, with other fields of its form in `fields`. */
+  async upload(path: string, file: File, options?: { fields?: Record<string, string>; headers?: Record<string, string> }): Promise<Response> {
     if (typeof window !== 'undefined') {
       this.accessToken = readStoredAccessToken();
       this.refreshToken = localStorage.getItem('deft-refresh-token');
@@ -520,6 +521,8 @@ class ApiClient {
     // Don't set Content-Type — let browser set it with boundary for multipart
     const formData = new FormData();
     formData.append('file', file);
+    for (const [name, value] of Object.entries(options?.fields ?? {})) formData.append(name, value);
+    for (const [name, value] of Object.entries(options?.headers ?? {})) headers.set(name, value);
 
     let response = await this.fetchWithRetry(`${API_URL}${path}`, {
       method: 'POST',

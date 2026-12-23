@@ -27,10 +27,24 @@ export type CsvImportOptions = {
   importFormulas?: boolean;
 };
 
-/** Parses RFC 4180 CSV text into a 2D string matrix, enforcing byte/row/col/cell limits. */
-export function parseCsvMatrix(rawInput: string, opts: { delimiter?: ',' | ';' | '\t' } = {}): string[][] {
-  if (new TextEncoder().encode(rawInput).byteLength > SHEET_LIMITS.maxCsvImportBytes) {
-    throw new CsvLimitError('PAYLOAD_TOO_LARGE', `CSV exceeds ${SHEET_LIMITS.maxCsvImportBytes} bytes`);
+/** How large a CSV may be. The defaults are what a spreadsheet can hold. */
+export type CsvMatrixLimits = { maxBytes: number; maxRows: number; maxCols: number; maxCellChars: number };
+
+const SPREADSHEET_CSV_LIMITS: CsvMatrixLimits = {
+  maxBytes: SHEET_LIMITS.maxCsvImportBytes,
+  maxRows: SHEET_LIMITS.maxRows,
+  maxCols: SHEET_LIMITS.maxCols,
+  maxCellChars: SHEET_LIMITS.maxCellChars,
+};
+
+/**
+ * Parses RFC 4180 CSV text into a 2D string matrix, enforcing byte/row/col/cell limits.
+ * `lines`, when given, receives the line of the file each row starts on, counted from 1.
+ */
+export function parseCsvMatrix(rawInput: string, opts: { delimiter?: ',' | ';' | '\t'; limits?: CsvMatrixLimits; lines?: number[] } = {}): string[][] {
+  const limits = opts.limits ?? SPREADSHEET_CSV_LIMITS;
+  if (new TextEncoder().encode(rawInput).byteLength > limits.maxBytes) {
+    throw new CsvLimitError('PAYLOAD_TOO_LARGE', `CSV exceeds ${limits.maxBytes} bytes`);
   }
   const delimiter = opts.delimiter ?? ',';
   // Strip optional UTF-8 BOM
@@ -43,10 +57,12 @@ export function parseCsvMatrix(rawInput: string, opts: { delimiter?: ',' | ';' |
   let fieldStarted = false;
   let inQuotes = false;
   let afterClosingQuote = false;
+  let line = 1;
+  let rowLine = 1;
 
   const pushField = () => {
-    if (field.length > SHEET_LIMITS.maxCellChars) {
-      throw new CsvLimitError('SHEET_LIMIT_EXCEEDED', `CSV cell exceeds ${SHEET_LIMITS.maxCellChars} characters`);
+    if (field.length > limits.maxCellChars) {
+      throw new CsvLimitError('SHEET_LIMIT_EXCEEDED', `CSV cell exceeds ${limits.maxCellChars} characters`);
     }
     row.push(field);
     field = '';
@@ -55,18 +71,21 @@ export function parseCsvMatrix(rawInput: string, opts: { delimiter?: ',' | ';' |
   };
 
   const pushRow = () => {
-    if (row.length > SHEET_LIMITS.maxCols) {
-      throw new CsvLimitError('SHEET_LIMIT_EXCEEDED', `CSV exceeds ${SHEET_LIMITS.maxCols} columns`);
+    if (row.length > limits.maxCols) {
+      throw new CsvLimitError('SHEET_LIMIT_EXCEEDED', `CSV exceeds ${limits.maxCols} columns`);
     }
     rows.push(row);
-    if (rows.length > SHEET_LIMITS.maxRows + 1) {
-      throw new CsvLimitError('SHEET_LIMIT_EXCEEDED', `CSV exceeds ${SHEET_LIMITS.maxRows} rows`);
+    opts.lines?.push(rowLine);
+    if (rows.length > limits.maxRows + 1) {
+      throw new CsvLimitError('SHEET_LIMIT_EXCEEDED', `CSV exceeds ${limits.maxRows} rows`);
     }
     row = [];
   };
 
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]!;
+    if (row.length === 0 && !fieldStarted) rowLine = line;
+    if (ch === '\n' || (ch === '\r' && text[i + 1] !== '\n')) line += 1;
     if (inQuotes) {
       if (ch === '"') {
         if (text[i + 1] === '"') {
@@ -88,7 +107,7 @@ export function parseCsvMatrix(rawInput: string, opts: { delimiter?: ',' | ';' |
         continue;
       }
       if (ch === '\r') {
-        if (text[i + 1] === '\n') i += 1;
+        if (text[i + 1] === '\n') { i += 1; line += 1; }
         pushField();
         pushRow();
         continue;
@@ -111,7 +130,7 @@ export function parseCsvMatrix(rawInput: string, opts: { delimiter?: ',' | ';' |
     } else if (ch === delimiter) {
       pushField();
     } else if (ch === '\r') {
-      if (text[i + 1] === '\n') i += 1;
+      if (text[i + 1] === '\n') { i += 1; line += 1; }
       pushField();
       pushRow();
     } else if (ch === '\n') {

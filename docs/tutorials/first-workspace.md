@@ -38,6 +38,18 @@ Choose **Create task**, then open the task. Check the project, assignee, and des
 
 Move the task to **In Progress** in Board. Switch to Table and confirm it has the same status. Both views show the same task.
 
+### Bring tasks from another tool
+
+Choose **Import CSV** in a project or on **My Tasks** to add up to 1,000 tasks from one CSV file of up to 5 MB. Anyone who can add tasks to the project can import, and anyone who can create projects can choose **New project** as the place for them. Exports from Asana, Trello, Jira, Linear, ClickUp and monday.com are recognized.
+
+1. **Choose a file.** It can be saved as UTF-8 or Windows-1252, with commas, semicolons or tabs.
+2. **Match the columns.** Deft guesses what each column, status, priority and person means, and you can change every guess. Choose a status for each value Deft does not know. A person who is not an active member becomes nobody, and agents cannot be chosen. If the day and month of a date could be swapped, say once which comes first.
+3. **Check.** See the first 20 tasks, and the line of every row with a problem, such as a name that is nobody here. A task takes up to 20 labels and 20 other assignees. Tasks whose title is already in the project are skipped unless you clear **Skip**. Nothing is added before you choose **Import**.
+
+Tasks get new numbers. Subtasks go one level deep. Missing labels are created. Each assignee gets one notification for the whole import, and no automation or agent starts because of it.
+
+For 24 hours, **Undo import** deletes the tasks again. The person who imported them, owners and admins can use it, also later from **Recent imports** in the same dialog. Tasks that somebody changed, commented on, watches or linked since are kept, and so are labels and a project that the import created.
+
 ## 4. Invite a teammate
 
 Open **Settings → People** and choose **Invite teammate**. Enter their email and role, and choose **Generate** to create an invitation link. Share the link directly: a self-hosted Deft sends no email. A hosted workspace also emails the link to them.

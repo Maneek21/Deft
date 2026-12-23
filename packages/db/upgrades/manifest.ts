@@ -349,6 +349,7 @@ export const upgradeManifest = {
     {version:'0.3.0-preview.172.1',file:'0.3.0-preview.172.1-account-mail.sql',description:'Remember which address a person confirmed, the one-time links emailed to it and the email about missed messages'},
     {version:'0.3.0-preview.172.3',file:'0.3.0-preview.172.3-workspace-storage-warnings.sql',description:'Remember that a workspace was told its file storage is nearly used, so owners and admins are told once'},
     {version:'0.3.0-preview.172.5',file:'0.3.0-preview.172.5-agent-schedules.sql',description:'Add schedules that start an agent, with a workspace check on the agent, room, webhook and person they name'},
+    {version:'0.3.0-preview.172.6',file:'0.3.0-preview.172.6-task-imports.sql',description:'Remember each import of tasks from a file and the tasks it made, so it can be undone for a day, with a workspace check on the project and the people'},
   ] satisfies UpgradeMigration[],
 } as const;
 

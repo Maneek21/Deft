@@ -17,7 +17,8 @@
     "./user-appearance": "./src/user-appearance-schema.ts",
     "./account-mail": "./src/account-mail-schema.ts",
     "./storage-warnings": "./src/storage-warning-schema.ts",
-    "./agent-schedules": "./src/agent-schedule-schema.ts"
+    "./agent-schedules": "./src/agent-schedule-schema.ts",
+    "./task-imports": "./src/task-import-schema.ts"
   },
   "scripts": {
     "assert-fresh": "tsx scripts/assert-fresh.ts",

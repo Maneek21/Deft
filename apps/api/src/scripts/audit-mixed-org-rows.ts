@@ -228,6 +228,7 @@ export const FK_PAIRS: Array<[child: string, col: string, parent: string]> = [
   ['task_reactions', 'task_id', 'tasks'],
   ['tasks', 'parent_task_id', 'tasks'],
   ['tasks', 'project_id', 'projects'],
+  ['task_imports', 'project_id', 'projects'],
   ['tasks', 'source_message_id', 'messages'],
   ['team_dashboard_snapshots', 'team_id', 'teams'],
   ['team_members', 'team_id', 'teams'],
@@ -447,6 +448,8 @@ const MEMBER_COLUMNS: Array<[table: string, col: string]> = [
   ['task_document_links', 'linked_by'],
   ['doc_folder_links', 'linked_by'],
   ['drive_file_favorites', 'user_id'],
+  ['task_imports', 'created_by'],
+  ['task_imports', 'undone_by'],
   ['channel_hooks', 'created_by'],
   ['channel_hooks', 'revoked_by'],
   // A hook's sender is a users.kind = system row with no org_members row by

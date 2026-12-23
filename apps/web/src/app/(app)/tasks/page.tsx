@@ -36,6 +36,7 @@ import {
   GanttChartSquare,
   CalendarDays,
   FileText,
+  FileUp,
 } from 'lucide-react';
 import { TaskBulkBar } from '@/components/task-bulk-bar';
 import { segmentedTabId } from '@/components/segmented-tabs';
@@ -46,6 +47,7 @@ import { EmptyState } from '@/components/empty-state';
 import { FocusFirst } from '@/components/focus-first';
 import { useToast } from '@/components/toast';
 import { CreateProjectModal } from '@/components/create-project-modal';
+import { TaskImportDialog } from '@/components/task-import-dialog';
 import ConfirmDialog from '@/components/confirm-dialog';
 import {
   DEFAULT_TASK_VIEW_CONFIG,
@@ -285,6 +287,9 @@ export default function TasksPage() {
   const [projectDropdownOpen, setProjectDropdownOpen] = useState(false);
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
   const [pasteCreateOpen, setPasteCreateOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  /** An import made a project that neither this page nor the sidebar knows: both read it when the page loads again. */
+  const importMadeProject = useRef(false);
   const [pasteTaskText, setPasteTaskText] = useState('');
   const [pasteCreating, setPasteCreating] = useState(false);
   const [templatesDropdownOpen, setTemplatesDropdownOpen] = useState(false);
@@ -699,12 +704,11 @@ export default function TasksPage() {
     });
   }, [user]);
 
-  useEffect(() => {
-    if (!user) return;
-    api.get('/api/tasks/labels').then(async (res) => {
-      if (res.ok) setOrgLabels(await res.json());
-    });
-  }, [user]);
+  const readLabels = useCallback(async () => {
+    const res = await api.get('/api/tasks/labels');
+    if (res.ok) setOrgLabels(await res.json());
+  }, []);
+  useEffect(() => { if (user) void readLabels(); }, [user, readLabels]);
 
   // Fetch rolling velocity for selected project
   useEffect(() => {
@@ -1282,9 +1286,37 @@ export default function TasksPage() {
     );
   }
 
+  // Guests can't make projects, and add tasks only where the server says so.
+  const canCreateProject = user?.role !== 'guest';
+  const canAddTo = (project: Project | null | undefined) => project?.can_add_tasks !== false;
+  const importProjects = projects.filter(canAddTo);
+  const canImport = canCreateProject || importProjects.length > 0;
+  const importDialog = importOpen && canImport && (
+    <TaskImportDialog
+      projects={importProjects}
+      projectId={!isMyTasksView && selectedProject && canAddTo(selectedProject) ? selectedProject.id : null}
+      canCreateProject={canCreateProject}
+      onClose={() => { setImportOpen(false); if (importMadeProject.current) window.location.reload(); }}
+      onChanged={(projectId) => {
+        if (!projects.some((project) => project.id === projectId)) importMadeProject.current = true;
+        void loadTasks();
+        void readLabels();
+      }}
+      onShow={(projectId) => {
+        const address = `/tasks?project=${encodeURIComponent(projectId)}`;
+        if (importMadeProject.current) { window.location.assign(address); return; }
+        setImportOpen(false);
+        if (!isMyTasksView && projectId === selectedProject?.id) return;
+        setUserSelectedView(false);
+        router.push(address);
+      }}
+    />
+  );
+
   if (projects.length === 0 && !isMyTasksView) {
     return (
       <>
+        {importDialog}
         {/* Guests can't create projects (the API refuses with 403): they see the projects they lead and those of their tasks. */}
         <EmptyState
           icon={<CheckSquare size={20} strokeWidth={1.5} aria-hidden="true" />}
@@ -1293,6 +1325,7 @@ export default function TasksPage() {
             ? "Guests can't create projects. Ask a member to assign you a task or make you the lead of a project."
             : 'Projects organize your tasks into manageable workstreams.'}
           action={user?.role === 'guest' ? undefined : { label: 'Create project', onClick: () => setCreateProjectOpen(true) }}
+          second={canImport ? { label: 'Import tasks from CSV', onClick: () => setImportOpen(true) } : undefined}
         />
         {createProjectOpen && (
           <CreateProjectModal
@@ -1316,8 +1349,14 @@ export default function TasksPage() {
   const note = noProject ? '' : taskLoad === 'error' ? 'Tasks could not load'
     : taskLoad === 'loading' ? 'Loading tasks'
       : `${taskCountNote(filteredTasks, total)}${filtered ? ', filtered' : ''}`;
-  const canAddTo = (project: Project | null | undefined) => project?.can_add_tasks !== false;
   const canAddTasks = canAddTo(selectedProject);
+  // On a phone the header has room for the icon alone.
+  const importButton = (
+    <button type="button" onClick={() => setImportOpen(true)} aria-label="Import CSV" title="Import CSV" className="deft-btn deft-btn-secondary flex-shrink-0">
+      <FileUp size={15} aria-hidden="true" className="md:hidden" />
+      <span className="max-md:hidden">Import CSV</span>
+    </button>
+  );
   const openQuickCreate = () => {
     setQuickCreateStatus(undefined);
     setQuickCreateDueDate(undefined);
@@ -1388,6 +1427,7 @@ export default function TasksPage() {
             </AnchoredOverlay>
           </div>
 
+          {isMyTasksView && canImport && importButton}
           {!isMyTasksView && (
             <div className="flex flex-shrink-0 items-center gap-2 pt-0.5">
               {selectedProject && canAddTasks && (resolvedConfig?.task_templates?.length ?? 0) > 0 && (
@@ -1415,6 +1455,7 @@ export default function TasksPage() {
                   />
                 </>
               )}
+              {canImport && canAddTasks && importButton}
               {canAddTasks && <button type="button" disabled={noProject} onClick={() => setPasteCreateOpen(true)} className="deft-btn deft-btn-secondary max-md:hidden">Paste tasks</button>}
               {canAddTasks && <button type="button" disabled={noProject} onClick={openQuickCreate} className="deft-btn deft-btn-primary">
                 <Plus size={15} aria-hidden="true" />
@@ -1720,6 +1761,8 @@ export default function TasksPage() {
           onCancel={() => { setSelectedTaskIds(new Set()); setSelectionMode(false); }}
         />
       )}
+
+      {importDialog}
 
       {pasteCreateOpen && selectedProject && (
         <AppDialog
