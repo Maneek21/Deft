@@ -445,7 +445,7 @@ test('an Inbox read, a check before delivery and a fan-out hold only the checks 
   assert.deepEqual(checksIn(reads(changed.statements)), ['message'], 'the item after a change');
 
   // An item that no notice made: nothing of a notice's rule, and what it names is not worked out.
-  const plain = [];
+  const plain: Array<typeof attentionItems.$inferSelect> = [];
   for (const named of [{}, place, { task_id: randomUUID() }, { drive_id: randomUUID() }]) plain.push(await add(people.member, 'message', message, named));
   const without = await statementsOf(() => filterVisibleAttentionItemsForDelivery(plain));
   assert.equal(without.answer.length, plain.length);
