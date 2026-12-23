@@ -3,11 +3,8 @@
 -- Plain CREATE INDEX, as in .136: the upgrade runner applies each file inside
 -- one transaction with its ledger row, where CONCURRENTLY is not allowed. No
 -- IF NOT EXISTS: a same-named index left over from elsewhere fails the upgrade
--- instead of being recorded.
-CREATE INDEX message_top_level_org_space_created_idx
-  ON public.messages (org_id, space_id, created_at DESC, id DESC)
-  WHERE parent_id IS NULL;
-
+-- instead of being recorded. Each index blocks writes to its table until the
+-- transaction ends, so the one on messages is built last.
 CREATE INDEX agent_action_org_created_idx
   ON public.agent_actions (org_id, created_at DESC, id DESC);
 
@@ -17,3 +14,7 @@ CREATE INDEX notification_unread_org_user_created_idx
 
 CREATE INDEX space_member_user_idx
   ON public.space_members (user_id);
+
+CREATE INDEX message_top_level_org_space_created_idx
+  ON public.messages (org_id, space_id, created_at DESC, id DESC)
+  WHERE parent_id IS NULL;

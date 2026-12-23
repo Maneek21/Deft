@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import pg from 'pg';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -31,4 +32,11 @@ test('a fresh install has the valid read indexes', { skip: !url }, async () => {
   } finally {
     await client.end();
   }
+});
+
+test('the upgrade builds the index on messages last, so chat waits for that one only', () => {
+  const file = new URL('../../../packages/db/upgrades/0.3.0-preview.172-chat-and-action-read-indexes.sql', import.meta.url);
+  const built = [...readFileSync(file, 'utf8').matchAll(/^CREATE INDEX (\w+)\s+ON public\.(\w+)/gm)].map((match) => match[1]);
+  assert.deepEqual([...built].sort(), NAMES);
+  assert.equal(built.at(-1), 'message_top_level_org_space_created_idx');
 });
