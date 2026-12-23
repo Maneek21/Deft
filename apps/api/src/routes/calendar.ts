@@ -14,9 +14,39 @@ import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibilit
 import { assignedToUserSql, liveProjectSql } from '../lib/my-tasks.js';
 import { loadVisibleReminderSources } from '../lib/reminder-source.js';
 import { eventsToAnswer } from '../lib/event-replies.js';
-import { meetingChannels } from '../lib/meeting-link.js';
+import { withMeetingChannels } from '../lib/meeting-link.js';
 
 export const calendarRoutes = new Hono();
+
+/** What the calendar reads of an event. */
+const eventColumns = (viewerId: string) => ({
+  id: events.id,
+  title: events.title,
+  body: events.body,
+  event_type: events.event_type,
+  url: events.url,
+  timestamp: events.timestamp,
+  metadata: events.metadata,
+  source: events.source,
+  // An attendee sees someone else's event read-only (calendar-event-visibility.ts).
+  viewer_is_owner: sql<boolean>`${events.user_id} = ${viewerId}`,
+});
+/** An accepted invitation is shown once for each of its dates instead (lib/email-calendar-projection.ts). */
+const notAnInvitationSql = sql`${events.metadata}->'email_invitation'->>'schema_version' IS DISTINCT FROM 'deft.email_calendar_event.v1'`;
+
+/** The events as the calendar gives them to `user`. `stored`: those that are rows of their own. */
+async function calendarEventsFor<T extends { id: string; metadata: unknown }>(
+  user: { id: string; org_id: string }, rows: readonly T[], stored: Parameters<typeof eventsToAnswer>[1],
+) {
+  const reader = { orgId: user.org_id, userId: user.id };
+  // Each event's meeting notes this viewer can open (M2), in one query.
+  const linkedDocuments = await linkedDocumentsByEvent(user.id, user.org_id, rows.map((event) => event.id));
+  // The events the viewer is on and can answer (lib/event-replies.ts).
+  const toAnswer = await eventsToAnswer(reader, stored);
+  return (await withMeetingChannels(reader, rows)).map((event) => ({
+    ...event, viewer_can_reply: toAnswer.has(event.id), documents: linkedDocuments.get(event.id) ?? [],
+  }));
+}
 
 // GET /?from=ISO&to=ISO — unified calendar data for a date range
 calendarRoutes.get('/', async (c) => {
@@ -62,22 +92,11 @@ calendarRoutes.get('/', async (c) => {
       .orderBy(tasks.due_date),
 
     // Events for this user in range
-    db.select({
-      id: events.id,
-      title: events.title,
-      body: events.body,
-      event_type: events.event_type,
-      url: events.url,
-      timestamp: events.timestamp,
-      metadata: events.metadata,
-      source: events.source,
-      // An attendee sees someone else's event read-only (calendar-event-visibility.ts).
-      viewer_is_owner: sql<boolean>`${events.user_id} = ${user.id}`,
-    }).from(events)
+    db.select(eventColumns(user.id)).from(events)
       .where(and(
         liveHumanCalendarEventCondition(user.org_id, user.id),
         eventOnDaysSql(range),
-        sql`${events.metadata}->'email_invitation'->>'schema_version' IS DISTINCT FROM 'deft.email_calendar_event.v1'`,
+        notAnInvitationSql,
       ))
       .orderBy(events.timestamp),
 
@@ -115,15 +134,8 @@ calendarRoutes.get('/', async (c) => {
       .orderBy(reminders.remind_at),
     readEmailCalendarOccurrences(db,{org_id:user.org_id,owner_user_id:user.id,from,to}),
   ]);
-  const calendarEvents = [...eventRows,...invitationOccurrences].sort((a,b)=>a.timestamp.getTime()-b.timestamp.getTime());
-  // Each event's meeting notes this viewer can open (M2), in one query.
-  const linkedDocuments = await linkedDocumentsByEvent(user.id, user.org_id, calendarEvents.map((event) => event.id));
-
-  // The events the viewer is on and can answer (lib/event-replies.ts).
-  const toAnswer = await eventsToAnswer({ orgId: user.org_id, userId: user.id }, eventRows);
-
-  // The channel an event meets in, named only for a viewer who can open it.
-  const channels = await meetingChannels({ orgId: user.org_id, userId: user.id }, eventRows);
+  const calendarRows = [...eventRows,...invitationOccurrences].sort((a,b)=>a.timestamp.getTime()-b.timestamp.getTime());
+  const calendarEvents = await calendarEventsFor(user, calendarRows, eventRows);
 
   // A message reminder shows its source message while the user can still
   // read it, and is hidden otherwise, as on the Reminders page.
@@ -140,12 +152,24 @@ calendarRoutes.get('/', async (c) => {
 
   return c.json({
     tasks: taskRows,
-    events: calendarEvents.map((event) => ({ ...event, viewer_can_reply: toAnswer.has(event.id), ...(channels.has(event.id) ? { meeting_channel: channels.get(event.id) } : {}), documents: linkedDocuments.get(event.id) ?? [] })),
+    events: calendarEvents,
     documents: documentRows.map((row) => ({ ...row, url: `/d/${row.id}` })),
     // Empty, for clients that still read the old key until the web reads documents (F16).
     notes: [],
     reminders: visibleReminders,
   });
+});
+
+// GET /events/:eventId — one event as the calendar gives it, whatever days are on screen (a notice's link).
+calendarRoutes.get('/events/:eventId', async (c) => {
+  const user = c.get('user');
+  const rows = await db.select(eventColumns(user.id)).from(events).where(and(
+    eq(events.id, c.req.param('eventId')),
+    liveHumanCalendarEventCondition(user.org_id, user.id),
+    notAnInvitationSql,
+  )).limit(1);
+  const [event] = await calendarEventsFor(user, rows, rows);
+  return event ? c.json({ event }) : c.json({ error: 'Event not found', code: 'NOT_FOUND' }, 404);
 });
 
 const meetingNotesSchema = z.object({

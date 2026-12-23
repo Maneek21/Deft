@@ -61,12 +61,44 @@ export async function storedMeetingLink(
   return (await openChannels(editor, [link.space_id], executor)).has(link.space_id) ? { link: stored } : null;
 }
 
-/** For each event that meets in a channel: that channel, or null when `reader` can't open it. */
-export async function meetingChannels(reader: { orgId: string; userId: string }, rows: ReadonlyArray<{ id: string; metadata: unknown }>) {
-  const wanted = rows.flatMap((row) => {
-    const channel = channelIdOf((row.metadata as { hangoutLink?: unknown } | null)?.hangoutLink);
-    return channel ? [{ event: row.id, channel }] : [];
+type Reader = { orgId: string; userId: string };
+type Channel = { id: string; name: string | null };
+const linkOf = (row: { metadata: unknown }): unknown => (row.metadata as { hangoutLink?: unknown } | null)?.hangoutLink;
+
+async function channelsOf(reader: Reader, rows: ReadonlyArray<{ metadata: unknown }>) {
+  return openChannels(reader, [...new Set(rows.flatMap((row) => channelIdOf(linkOf(row)) ?? []))]);
+}
+
+/**
+ * The events as `reader` is given them. One that meets in a channel also has
+ * `meeting_channel`: that channel, or null for somebody who can't open it, who
+ * then gets no link. Every answer with an event's metadata goes through here.
+ */
+export async function withMeetingChannels<T extends { metadata: unknown }>(
+  reader: Reader, rows: readonly T[],
+): Promise<Array<T & { meeting_channel?: Channel | null }>> {
+  const open = await channelsOf(reader, rows);
+  return rows.map((row) => {
+    const id = channelIdOf(linkOf(row));
+    if (!id) return row;
+    const channel = open.get(id);
+    if (channel) return { ...row, meeting_channel: channel };
+    const { hangoutLink: _closed, ...metadata } = row.metadata as Record<string, unknown>;
+    return { ...row, metadata, meeting_channel: null };
   });
-  const open = await openChannels(reader, [...new Set(wanted.map((one) => one.channel))]);
-  return new Map(wanted.map((one) => [one.event, open.get(one.channel) ?? null]));
+}
+
+/** Where a meeting is, for one person. */
+export type MeetingPlace = { url: string } | { channel: Channel };
+
+/** Where each event meets, by its id: a web address, or a channel `reader` can open. */
+export async function meetingPlaces(reader: Reader, rows: ReadonlyArray<{ id: string; metadata: unknown }>): Promise<Map<string, MeetingPlace>> {
+  const open = await channelsOf(reader, rows);
+  return new Map(rows.flatMap((row): Array<[string, MeetingPlace]> => {
+    const link = linkOf(row);
+    const channel = open.get(channelIdOf(link) ?? '');
+    if (channel) return [[row.id, { channel }]];
+    // An address from before the form asked for https is still an address.
+    return typeof link === 'string' && /^https?:\/\/\S+$/i.test(link) && URL.canParse(link) ? [[row.id, { url: link }]] : [];
+  }));
 }

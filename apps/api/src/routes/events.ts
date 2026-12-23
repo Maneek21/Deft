@@ -5,9 +5,9 @@ import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-
 import { events } from '@deft/db/schema';
 import { createNativeCalendarEventInTransaction } from '../lib/native-calendar.js';
 import { validateCalendarEventRange } from '../lib/calendar-event-range.js';
-import { meetingLinkSchema, storedMeetingLink } from '../lib/meeting-link.js';
+import { meetingLinkSchema, storedMeetingLink, withMeetingChannels } from '../lib/meeting-link.js';
 import { deleteOwnNativeEvent } from '../lib/native-event-delete.js';
-import { changeOwnNativeEvent, EVENT_ANSWERS, keepAnswers, replyToEvent, tellNewEvent, type AfterCommit } from '../lib/event-replies.js';
+import { changeOwnNativeEvent, EVENT_ANSWERS, keepAnswers, onePerAddress, replyToEvent, tellNewEvent, type AfterCommit } from '../lib/event-replies.js';
 
 export const eventRoutes = new Hono();
 
@@ -60,12 +60,13 @@ eventRoutes.post('/', async (c) => {
     replay: async (tx, id) => (await tx.select().from(events).where(and(eq(events.id, id), eq(events.org_id, user.org_id), eq(events.user_id, user.id), eq(events.source, 'native'))).limit(1))[0],
     create: async (tx) => {
       const event = await createNativeCalendarEventInTransaction(tx, { orgId: user.org_id, userId: user.id, email: user.email,
-        input: { title, start, end, description, location, attendees: metadata?.attendees, meetingLink: link.link } });
+        input: { title, start, end, description, location, attendees: onePerAddress(metadata?.attendees ?? []), meetingLink: link.link } });
       return tellNewEvent(tx, event, afterCommit);
     },
   });
   for (const effect of afterCommit) await effect();
-  return c.json(created, 201);
+  const [answer] = await withMeetingChannels({ orgId: user.org_id, userId: user.id }, [created!]);
+  return c.json(answer, 201);
   } catch (err) {
     if (err instanceof NativeCreateError) return c.json({ error: err.message, code: err.code }, err.status);
     throw err;
@@ -104,7 +105,7 @@ eventRoutes.patch('/:id', async (c) => {
       metaUpdates.location = body.location || null;
     }
     if (body.metadata?.attendees !== undefined) {
-      metaUpdates.attendees = keepAnswers(existing, body.metadata.attendees.map((attendee) => ({
+      metaUpdates.attendees = keepAnswers(existing, onePerAddress(body.metadata.attendees).map((attendee) => ({
         email: attendee.email,
         displayName: attendee.displayName ?? attendee.name ?? attendee.email.split('@')[0]!,
       })), user.email);
@@ -121,7 +122,8 @@ eventRoutes.patch('/:id', async (c) => {
     return c.json({ error: 'Event not found or not editable', code: 'NOT_FOUND' }, 404);
   }
   if ('refused' in changed) return c.json(changed.refused, 400);
-  return c.json(changed.event);
+  const [answer] = await withMeetingChannels({ orgId: user.org_id, userId: user.id }, [changed.event]);
+  return c.json(answer);
 });
 
 // DELETE /:id — delete a native event

@@ -13,6 +13,8 @@ import { calendarRoutes } from '../src/routes/calendar.js';
 import { eventRoutes } from '../src/routes/events.js';
 import { attentionRoutes } from '../src/routes/attention.js';
 import { authMiddleware } from '../src/middleware/auth.js';
+import { env } from '../src/lib/env.js';
+import { sendAttentionDelivery } from '../src/lib/web-push.js';
 import { humanCalendarEventCancel, humanCalendarEventUpdate, humanCalendarGet, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
 
 const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
@@ -47,6 +49,7 @@ before(async () => {
   }
   for (const id of [else_, mia]) await c.query(`INSERT INTO org_members (id, org_id, user_id, role) VALUES (gen_random_uuid()::text, $1, $2, 'member')`, [otherOrg, id]);
   await c.query(`UPDATE users SET notification_preferences = '{"channels":{"calendar":false}}'::jsonb WHERE id = $1`, [quiet]);
+  await c.query(`UPDATE users SET notification_preferences = '{"push":{"enabled":true,"calendar":true}}'::jsonb WHERE id = ANY($1::text[])`, [[adam, noah]]);
 });
 
 after(async () => {
@@ -392,4 +395,171 @@ test('the inbox gives each person their own notices only', async () => {
   await reply(mia, id, 'accepted');
   assert.deepEqual(await list(mia), []);
   assert.deepEqual(await list(olivia), ['event_replies']);
+});
+
+/** A room both are in, for as long as `work` runs. */
+async function sharingARoom<T>(members: string[], type: 'public' | 'private', work: (room: string) => Promise<T>): Promise<T> {
+  const room = randomUUID();
+  await c.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, $4, $5)`, [room, org, `evr-room-${room.slice(0, 6)}`, type, olivia]);
+  for (const id of members) await c.query(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [room, id]);
+  try {
+    return await work(room);
+  } finally {
+    await c.query(`DELETE FROM space_members WHERE space_id = $1`, [room]);
+    await c.query(`DELETE FROM spaces WHERE id = $1`, [room]);
+  }
+}
+
+/** How often the event is in the viewer's inbox and in its counts, and whether a waiting browser alert about it would leave. */
+async function reach(viewer: string, id: string) {
+  const [{ id: itemId, version }] = await items(viewer, id);
+  const before = Object.assign({}, { VAPID_PUBLIC_KEY: env.VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY: env.VAPID_PRIVATE_KEY, VAPID_SUBJECT: env.VAPID_SUBJECT });
+  // Set, so that a delivery is worked on; there is no device, so nothing is ever sent.
+  Object.assign(env, { VAPID_PUBLIC_KEY: 'x', VAPID_PRIVATE_KEY: 'x', VAPID_SUBJECT: 'mailto:x@example.test' });
+  const delivery = randomUUID();
+  try {
+    await c.query(`UPDATE attention_items SET state = 'open_unseen' WHERE id = $1`, [itemId]);
+    await c.query(`INSERT INTO attention_deliveries (id, org_id, attention_item_id, user_id, channel, status, delivery_version, next_attempt_at) VALUES ($1, $2, $3, $4, 'web_push', 'queued', $5, now())`, [delivery, org, itemId, viewer, version]);
+    const counts = (await call(viewer, 'GET', '/api/attention?count_only=1')).body.counts;
+    const push = await sendAttentionDelivery(delivery) as { reason?: string };
+    await c.query(`UPDATE attention_items SET state = 'open_unseen', version = $2 WHERE id = $1`, [itemId, version]);
+    const listed = ((await call(viewer, 'GET', '/api/attention?state=open&limit=100')).body.items as any[]).some((one) => one.source_id === id);
+    return { listed, counted: counts.needs_you.count + counts.updates.count, push: push.reason };
+  } finally {
+    Object.assign(env, before);
+    await c.query(`DELETE FROM attention_deliveries WHERE id = $1`, [delivery]);
+  }
+}
+
+test('a notice about an event is read, counted and sent only while its reader is active here and still on the event', async () => {
+  await c.query(`DELETE FROM attention_items WHERE org_id = $1`, [org]);
+  const id = await makeEvent([noah]);
+  assert.deepEqual(await reach(noah, id), { listed: true, counted: 1, push: 'no_devices' });
+  const hidden = { listed: false, counted: 0, push: 'source_access_revoked' };
+  await c.query(`UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2`, [org, noah]);
+  try {
+    assert.deepEqual(await reach(noah, id), hidden, 'no longer in the workspace');
+  } finally {
+    await c.query(`UPDATE org_members SET is_active = true WHERE org_id = $1 AND user_id = $2`, [org, noah]);
+  }
+  await c.query(`UPDATE users SET email = $2 WHERE id = $1`, [noah, `moved-${emailOf(noah)}`]);
+  try {
+    assert.deepEqual(await reach(noah, id), hidden, 'the address on the event is no longer theirs');
+  } finally {
+    await c.query(`UPDATE users SET email = $2 WHERE id = $1`, [noah, emailOf(noah)]);
+  }
+  assert.equal((await reach(noah, id)).listed, true);
+  // Without its event an invitation goes; a cancellation stays.
+  await call(olivia, 'DELETE', `/api/events/${id}`);
+  assert.deepEqual(await reach(noah, id), { listed: true, counted: 1, push: 'no_devices' });
+  await c.query(`UPDATE attention_items SET metadata = metadata || '{"notice":"invite"}' WHERE source_id = $1`, [id]);
+  assert.deepEqual(await reach(noah, id), hidden);
+});
+
+test('the answers are read only by who organizes the event now', async () => {
+  await c.query(`DELETE FROM attention_items WHERE org_id = $1`, [org]);
+  const id = await makeEvent([mia], { organizer: adam });
+  await reply(mia, id, 'accepted');
+  assert.equal((await reach(adam, id)).listed, true);
+  await c.query(`UPDATE events SET user_id = $2 WHERE id = $1`, [id, olivia]);
+  assert.deepEqual(await reach(adam, id), { listed: false, counted: 0, push: 'source_access_revoked' });
+});
+
+test('somebody a guest who organizes may not see gets no buttons, and is not on the event for an answer', async () => {
+  const id = await makeEvent([mia, noah], { organizer: gus });
+  const canReply = async (viewer: string) => (await call(viewer, 'GET', `/api/calendar?from=${at(0)}&to=${at(72)}`)).body.events.find((e: any) => e.id === id)?.viewer_can_reply;
+  assert.equal(await canReply(mia), false);
+  const refused = await reply(mia, id, 'accepted');
+  const stranger = await reply(adam, id, 'accepted');
+  assert.deepEqual([refused.status, refused.body], [stranger.status, stranger.body]);
+  assert.equal(refused.status, 404);
+  assert.deepEqual(await stored(id), { Mia: null, Noah: null });
+  assert.deepEqual(await items(gus, id), []);
+  await sharingARoom([gus, mia], 'private', async () => {
+    assert.equal(await canReply(mia), true);
+    assert.equal(await canReply(noah), false);
+    assert.equal((await reply(mia, id, 'accepted')).status, 200);
+    assert.equal((await reply(noah, id, 'accepted')).status, 404);
+  });
+});
+
+test('people who were never told get an invitation when a past event moves ahead', async () => {
+  const id = await makeEvent([mia, noah], { start: -3 });
+  assert.deepEqual(await told(id), []);
+  await edit(id, { start: at(30), end: at(31) });
+  assert.equal((await item(mia, id)).title, 'Invitation: Planning');
+  assert.equal((await item(noah, id)).metadata.notice, 'invite');
+  await edit(id, { start: at(32), end: at(33) });
+  assert.equal((await item(mia, id)).title, 'New time: Planning');
+  // An answer given in the calendar says that they knew.
+  const known = await makeEvent([mia]);
+  await reply(mia, known, 'accepted');
+  await c.query(`DELETE FROM attention_items WHERE source_id = $1`, [known]);
+  await edit(known, { start: at(30), end: at(31) });
+  assert.equal((await item(mia, known)).title, 'New time: Planning');
+});
+
+test('the same address twice on one event is one person', async () => {
+  const twice = (id: string) => [{ email: emailOf(id), name: 'Mia' }, { email: emailOf(id).toUpperCase(), name: 'Mia again' }];
+  const made = await call(olivia, 'POST', '/api/events', { title: 'Twice', start: at(24), end: at(25), metadata: { attendees: twice(mia) } });
+  assert.deepEqual(made.body.metadata.attendees, [{ email: emailOf(mia), displayName: 'Mia' }]);
+  const id = await makeEvent([noah]);
+  const changed = await edit(id, { metadata: { attendees: twice(mia) } });
+  assert.equal(changed.body.metadata.attendees.length, 1);
+  // One stored twice before is named once.
+  await c.query(`UPDATE events SET metadata = jsonb_set(metadata, '{attendees}', $2::jsonb) WHERE id = $1`, [id, JSON.stringify(twice(mia).map(({ name, email }) => ({ displayName: name, email })))]);
+  await reply(mia, id, 'accepted');
+  assert.equal((await item(olivia, id)).body, 'Going: Mia');
+});
+
+test('one event is read by its id, by the people who see it on the calendar', async () => {
+  const id = await makeEvent([olivia, mia, gus], { start: 24 * 60 });
+  const one = (viewer: string, orgId = org) => call(viewer, 'GET', `/api/calendar/events/${id}`, undefined, orgId);
+  const mine = await one(mia);
+  assert.equal(mine.status, 200);
+  const day = (await call(mia, 'GET', `/api/calendar?from=${at(24 * 60)}&to=${at(24 * 60 + 1)}`)).body.events.find((e: any) => e.id === id);
+  assert.deepEqual(mine.body.event, day);
+  assert.equal(mine.body.event.viewer_can_reply, true);
+  assert.equal((await one(olivia)).body.event.viewer_is_owner, true);
+  for (const [viewer, orgId] of [[noah, org], [gus, org], [dee, org], [else_, otherOrg], [mia, otherOrg]] as const) {
+    const refused = await one(viewer, orgId);
+    assert.deepEqual([refused.status, refused.body.code], [404, 'NOT_FOUND'], people.find(([p]) => p === viewer)![1]);
+  }
+});
+
+test('a guest\'s own notice has the way into the meeting, read at that moment', async () => {
+  const url = 'https://meet.google.com/abc-defg-hij';
+  const meetingOf = async (viewer: string, id: string) => {
+    const [stored] = await items(viewer, id);
+    assert.doesNotMatch(JSON.stringify(stored), /meet\.google|\/chat\?space/, 'the notice itself does not hold it');
+    const listed = ((await call(viewer, 'GET', '/api/attention?state=all&limit=100')).body.items as any[]).find((one) => one.source_id === id);
+    const single = await call(viewer, 'GET', `/api/attention/${stored.id}`);
+    assert.deepEqual(single.body?.item?.meeting, listed?.meeting);
+    return listed?.meeting;
+  };
+  const id = await makeEvent([mia, gus]);
+  assert.equal(await meetingOf(gus, id), undefined);
+  await edit(id, { meeting_link: { url } });
+  assert.deepEqual(await meetingOf(gus, id), { url });
+  assert.equal(await meetingOf(mia, id), undefined, 'a member opens it from the calendar');
+  await reply(gus, id, 'accepted');
+  assert.deepEqual(await meetingOf(gus, id), { url }, 'also after the answer');
+  await sharingARoom([olivia], 'private', async (room) => {
+    await edit(id, { meeting_link: { space_id: room } });
+    assert.equal(await meetingOf(gus, id), undefined, 'a channel the guest is not in');
+    await c.query(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [room, gus]);
+    assert.deepEqual(await meetingOf(gus, id), { channel: { id: room, name: `evr-room-${room.slice(0, 6)}` } });
+  });
+  await sharingARoom([olivia], 'public', async (room) => {
+    await edit(id, { meeting_link: { space_id: room } });
+    assert.equal(await meetingOf(gus, id), undefined, 'a public channel the guest is not in');
+  });
+  await edit(id, { meeting_link: { url } });
+  await c.query(`UPDATE events SET metadata = metadata || jsonb_build_object('start', $2::text, 'end', $3::text) WHERE id = $1`, [id, at(-2), at(-1)]);
+  assert.equal(await meetingOf(gus, id), undefined, 'over');
+  await c.query(`UPDATE events SET metadata = metadata || jsonb_build_object('start', $2::text, 'end', $3::text, 'hangoutLink', 'javascript:alert(1)') WHERE id = $1`, [id, at(2), at(3)]);
+  assert.equal(await meetingOf(gus, id), undefined, 'not a web address');
+  await edit(id, { meeting_link: { url } });
+  await call(olivia, 'DELETE', `/api/events/${id}`);
+  assert.equal(await meetingOf(gus, id), undefined, 'cancelled');
 });

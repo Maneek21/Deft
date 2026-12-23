@@ -21,7 +21,8 @@ import { emitAttention, upsertAttentionItem } from './attention.js';
 import { DEFT_EVENT_FIELD_NAMES } from './calendar-event-visibility.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db } from './db.js';
-import { peopleViewer, personVisibleSql } from './people-visibility.js';
+import { knownToOrganizerSql, onEventSql } from './event-people.js';
+import { meetingPlaces, type MeetingPlace } from './meeting-link.js';
 import { calendarDayInZone, isValidTimezone } from './task-dates.js';
 
 type Tx = CoreDatabaseTransaction;
@@ -83,6 +84,18 @@ async function madeByApps(executor: Pick<typeof db, 'select'>, orgId: string, id
 
 const isAnswered = async (tx: Tx, event: Event) => isDeftEvent(event) && !(await madeByApps(tx, event.org_id, [event.id])).has(event.id);
 
+/** Each address once, as it was first written. */
+export function onePerAddress<T extends { email?: string }>(list: readonly T[]): T[] {
+  const seen = new Set<string>();
+  return list.filter((entry) => {
+    const key = emailKey(entry.email);
+    if (!key) return true;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 /**
  * The new list of people with the answers already given: matched by address,
  * never read from the request. An organizer on their own list is going.
@@ -102,10 +115,9 @@ export function keepAnswers(event: Event, next: Array<{ email: string; displayNa
 async function peopleOn(tx: Tx, event: Event): Promise<Person[]> {
   const emails = [...new Set(attendeesOf(event).map((entry) => emailKey(entry.email)).filter(Boolean))];
   if (emails.length === 0 || !event.user_id) return [];
-  const organizer = await peopleViewer(event.org_id, event.user_id, tx);
   const rows = await tx.select({
     id: users.id, email: users.email, role: orgMembers.role, timezone: users.timezone,
-    told: sql<boolean>`((${users.notification_preferences}->'channels'->>'calendar') IS DISTINCT FROM 'false' AND ${personVisibleSql(organizer, sql`${users.id}`)})`,
+    told: sql<boolean>`((${users.notification_preferences}->'channels'->>'calendar') IS DISTINCT FROM 'false' AND ${knownToOrganizerSql(sql`${event.user_id}`, sql`${event.org_id}`, sql`${users.id}`)})`,
   }).from(users).innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, event.org_id), eq(orgMembers.is_active, true)))
     .where(and(inArray(sql`lower(${users.email})`, emails), eq(users.kind, 'human')));
   return rows.filter((row) => row.id !== event.user_id)
@@ -175,7 +187,7 @@ async function remove(tx: Tx, item: Item, afterCommit: AfterCommit) {
 /** "Going: Mia, Noah. Declined: Gus", in the order of the list; null while nobody has answered. */
 function answersText(event: Event, organizerEmail: string): string | null {
   const parts = EVENT_ANSWERS.flatMap((answer) => {
-    const names = attendeesOf(event).filter((entry) => entry.responseStatus === answer && emailKey(entry.email) !== organizerEmail)
+    const names = onePerAddress(attendeesOf(event)).filter((entry) => entry.responseStatus === answer && emailKey(entry.email) !== organizerEmail)
       .map((entry) => entry.displayName?.trim() || entry.name?.trim() || entry.email || '');
     return names.length > 0 ? [`${ANSWER_LABEL[answer]}: ${names.join(', ')}`] : [];
   });
@@ -224,6 +236,7 @@ async function tellChange(tx: Tx, before: Event | null, event: Event, afterCommi
   const organizer = await organizerOf(tx, event);
   await lockAccounts(tx, [...asked.map((person) => person.id), ...(organizer ? [organizer.id] : [])]);
   const notices = before ? await noticesOf(tx, event) : [];
+  const invited = new Set(notices.filter((item) => item.dedupe_key === inviteKey(event.id)).map((item) => item.user_id));
   const orgZone = await orgZoneOf(tx, event.org_id);
   const answers = new Map(attendeesOf(event).map((entry) => [emailKey(entry.email), answerOf(entry.responseStatus)]));
   const askedIds = new Set(asked.map((person) => person.id));
@@ -243,8 +256,10 @@ async function tellChange(tx: Tx, before: Event | null, event: Event, afterCommi
     }
   }
   for (const person of asked) {
-    const notice = already.has(person.email) ? 'new_time' : 'invite';
-    await tell(tx, event, person.id, notice, contentOf(event, notice, person, orgZone, { reply: answers.get(person.email) }), afterCommit, true);
+    // A new time is news only to somebody who knew of the event: they were told, or they answered in the calendar.
+    const reply = answers.get(person.email);
+    const notice = already.has(person.email) && (invited.has(person.id) || reply) ? 'new_time' : 'invite';
+    await tell(tx, event, person.id, notice, contentOf(event, notice, person, orgZone, { reply }), afterCommit, true);
   }
 }
 
@@ -297,7 +312,7 @@ export async function replyToEvent(caller: { orgId: string; userId: string }, ev
   const outcome = await db.transaction(async (tx): Promise<ReplyOutcome> => {
     const [event] = await tx.select().from(events).where(and(eq(events.id, eventId), eq(events.org_id, caller.orgId))).limit(1).for('update');
     if (!event || !isDeftEvent(event)) return NOT_ON_IT;
-    const [me] = await tx.select({ email: users.email }).from(users)
+    const [me] = await tx.select({ email: users.email, known: knownToOrganizerSql(sql`${event.user_id}`, sql`${event.org_id}`, sql`${users.id}`).mapWith(Boolean) }).from(users)
       .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, caller.orgId), eq(orgMembers.is_active, true)))
       .where(and(eq(users.id, caller.userId), eq(users.kind, 'human'))).limit(1);
     if (!me) return NOT_ON_IT;
@@ -305,7 +320,7 @@ export async function replyToEvent(caller: { orgId: string; userId: string }, ev
     const mine = emailKey(me.email);
     const attendees = attendeesOf(event);
     const before = attendees.find((entry) => emailKey(entry.email) === mine);
-    if (!mine || !before) return NOT_ON_IT;
+    if (!mine || !before || !me.known) return NOT_ON_IT;
     if ((await madeByApps(tx, event.org_id, [event.id])).has(event.id)) {
       return { ok: false, status: 409, error: 'This event can’t be answered here', code: 'CANNOT_REPLY' };
     }
@@ -353,9 +368,32 @@ export async function eventsToAnswer(
 ): Promise<Set<string>> {
   const others = rows.filter((row) => row.viewer_is_owner === false && isDeftEvent(row) && !isOver(row));
   if (others.length === 0) return new Set();
-  const [me] = await db.select({ email: users.email }).from(users).where(and(eq(users.id, caller.userId), eq(users.kind, 'human'))).limit(1);
-  const mine = emailKey(me?.email);
-  const on = others.filter((row) => mine && attendeesOf(row).some((entry) => emailKey(entry.email) === mine)).map((row) => row.id);
+  const on = (await db.select({ id: events.id }).from(events).where(and(
+    eq(events.org_id, caller.orgId), inArray(events.id, others.map((row) => row.id)), onEventSql('events', caller.userId),
+    sql`(SELECT caller.kind = 'human' FROM users caller WHERE caller.id = ${caller.userId})`))).map((row) => row.id);
   const apps = await madeByApps(db, caller.orgId, on);
   return new Set(on.filter((id) => !apps.has(id)));
+}
+
+/**
+ * For a guest's own notices about events: the way into each meeting, by the
+ * notice's id. A guest does not see the calendar, so this is the only one they
+ * have. Read when the notice is read and never stored in it: only while the
+ * event is there, is not over and has this guest on it, and only a web address
+ * or a channel the guest is in.
+ */
+export async function guestMeetings(
+  reader: { orgId: string; userId: string }, items: ReadonlyArray<Pick<Item, 'id' | 'kind' | 'source_type' | 'source_id'>>,
+): Promise<Map<string, MeetingPlace>> {
+  const notices = items.filter((item) => item.source_type === 'calendar' && item.kind === 'event_invite');
+  if (notices.length === 0) return new Map();
+  const rows = await db.select({ id: events.id, source: events.source, event_type: events.event_type, metadata: events.metadata, timestamp: events.timestamp })
+    .from(events)
+    .innerJoin(orgMembers, and(eq(orgMembers.org_id, events.org_id), eq(orgMembers.user_id, reader.userId), eq(orgMembers.is_active, true), eq(orgMembers.role, 'guest')))
+    .where(and(eq(events.org_id, reader.orgId), inArray(events.id, [...new Set(notices.map((item) => item.source_id))]), onEventSql('events', reader.userId)));
+  const places = await meetingPlaces(reader, rows.filter((row) => isDeftEvent(row) && !isOver(row)));
+  return new Map(notices.flatMap((item) => {
+    const place = places.get(item.source_id);
+    return place ? [[item.id, place] as const] : [];
+  }));
 }

@@ -10,7 +10,11 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { Hono } from 'hono';
 import { calendarRoutes } from '../src/routes/calendar.js';
+import { dashboardRoutes } from '../src/routes/dashboard.js';
 import { eventRoutes } from '../src/routes/events.js';
+import { executeToolCall } from '../src/lib/agent-context.js';
+import { humanCalendarEventUpdate, humanCalendarGet, humanCalendarList, humanEventsQuery, humanFetch, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
+import { humanAttentionDigest } from '../src/lib/mcp-tools/human/domains/triage.js';
 
 const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
 const run = randomUUID().slice(0, 8);
@@ -53,6 +57,7 @@ async function call(viewer: string, method: string, path: string, body?: unknown
   });
   app.route('/api/events', eventRoutes);
   app.route('/api/calendar', calendarRoutes);
+  app.route('/api/dashboard', dashboardRoutes);
   const res = await app.request(path, { method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: res.status, body: await res.json().catch(() => null) as any };
 }
@@ -128,5 +133,50 @@ test('the channel\'s name reaches only somebody who can open it', async () => {
 test('an event with a web address, or none, names no channel', async () => {
   for (const link of [{ url: 'https://example.test/chat?space=1' }, undefined]) {
     assert.equal('meeting_channel' in await read(olivia, (await create(link)).body.id), false);
+  }
+});
+
+test('every answer to somebody who can\'t open the channel leaves its link out', async () => {
+  const soon = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+  const made = await call(olivia, 'POST', '/api/events', { title: 'Closed door', start: soon(0), end: soon(2), meeting_link: { space_id: secret },
+    metadata: { attendees: [olivia, adam].map((id) => ({ email: emailOf(id) })) } });
+  const id = made.body.id as string;
+  const tools = (viewer: string): HumanToolContext => ({ org_id: org, user_id: viewer, role: 'member', scopes: ['read:calendar', 'read:workspace', 'write:calendar'] });
+  const said = async (viewer: string): Promise<Record<string, unknown>> => {
+    const parse = (result: { content: Array<{ text?: string }> }) => JSON.parse(result.content[0]!.text!);
+    const mine = (rows: any[]) => rows.find((row) => row.id === id || row.title === 'Closed door');
+    return {
+      calendar: await read(viewer, id),
+      one: (await call(viewer, 'GET', `/api/calendar/events/${id}`)).body.event,
+      home: mine((await call(viewer, 'GET', '/api/dashboard')).body.calendar_events),
+      list: mine(parse(await humanCalendarList({}, tools(viewer)))),
+      get: parse(await humanCalendarGet({ event_id: id }, tools(viewer))),
+      query: mine(parse(await humanEventsQuery({}, tools(viewer)))),
+      fetch: parse(await humanFetch({ id: `event:${id}` }, tools(viewer))),
+      digest: mine(parse(await humanAttentionDigest({}, tools(viewer))).upcoming_events),
+      defty: mine((await executeToolCall('check_calendar', {}, org, viewer)).result as any[]),
+    };
+  };
+  for (const [where, event] of Object.entries(await said(adam)) as Array<[string, any]>) {
+    assert.ok(event, where);
+    assert.doesNotMatch(JSON.stringify(event), new RegExp(`${secret}|merger`), where);
+    assert.equal('hangoutLink' in event.metadata, false, where);
+    assert.equal(event.meeting_channel, null, where);
+  }
+  for (const [where, event] of Object.entries(await said(olivia)) as Array<[string, any]>) {
+    assert.deepEqual(event.meeting_channel, { id: secret, name: 'merger' }, where);
+    assert.equal(event.metadata.hangoutLink, `/chat?space=${secret}`, where);
+  }
+  // Its owner, who left the channel, is answered the same way, and the event keeps it.
+  await c.query(`DELETE FROM space_members WHERE space_id = $1 AND user_id = $2`, [secret, olivia]);
+  try {
+    const changed = await edit(id, { description: 'Agenda' });
+    const updated = JSON.parse((await humanCalendarEventUpdate({ event_id: id, location: 'Room 3' }, tools(olivia))).content[0]!.text!).event;
+    for (const event of [changed.body, updated]) {
+      assert.deepEqual([event.meeting_channel, 'hangoutLink' in event.metadata], [null, false]);
+    }
+    assert.equal(await linkOf(id), `/chat?space=${secret}`);
+  } finally {
+    await c.query(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [secret, olivia]);
   }
 });
