@@ -33,6 +33,10 @@ import { revokeWebSession, changeWebPassword, verifyWebAccess, WebCredentialsCha
 import { issueSession, issuedSessionBody } from '../lib/session-issuance.js';
 import { SecondStepRequiredError } from '../lib/two-step-policy.js';
 import { pausedNotice } from '../lib/paused-start.js';
+import { ownMailSettings } from '../lib/account-mail.js';
+import { mailTarget } from '../lib/hosted-mail.js';
+import { readPasswordResetLink, requestPasswordReset, resetPasswordByLink } from '../lib/password-reset-mail.js';
+import { createRateLimitClientKey } from '../lib/invite-client-ip.js';
 import { isInstallPingOn, sendInstallPing } from '../lib/telemetry/install-ping.js';
 
 export const authRoutes = new Hono();
@@ -80,7 +84,8 @@ authRoutes.get('/has-workspace', async (c) => {
   const { countOrgs } = await import('../lib/single-org-guard.js');
   // install_ping (present only when true): the setup screen says that this
   // install sends the anonymous install ping (lib/telemetry/install-ping.ts).
-  return c.json({ hasWorkspace: (await countOrgs()) > 0, ...(isInstallPingOn() ? { install_ping: true } : {}) });
+  // password_email (present only when true): the Forgot password page can send an email.
+  return c.json({ hasWorkspace: (await countOrgs()) > 0, ...(isInstallPingOn() ? { install_ping: true } : {}), ...(mailTarget() ? { password_email: true } : {}) });
 });
 
 // POST /api/auth/signup
@@ -415,10 +420,13 @@ authRoutes.get('/me', async (c) => {
 
     // A paused install tells its signed-in people why, so the app can say so.
     const paused = pausedNotice();
+    // Hosted only: the person's own email settings. Left out when they cannot be read.
+    const mail = mailTarget() ? await ownMailSettings(user.id).catch(() => undefined) : undefined;
     return c.json({
       user: { ...user, role: membership.role, appearance },
       org: org ? { ...org, defty_user_id: defty?.id ?? null } : org,
       ...(paused ? { paused } : {}),
+      ...(mail ? { mail } : {}),
     });
   } catch (err) {
     if (isDatabaseFailure(err)) return c.json({ error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' }, 503);
@@ -552,7 +560,23 @@ function cleanStringArray(values: string[] | undefined): string[] | undefined {
 // Returns a generic 200 so the public surface keeps the same shape, but no
 // link is generated and no message is sent. Users locked out should ask an
 // admin to generate a recovery URL via Settings → People.
+//
+// On a hosted workspace the person may get an email (lib/password-reset-mail.ts).
+// The answer is always the same and comes before the address is looked at.
+const forgotPasswordSchema = z.object({ email: z.string().trim().email().max(320) });
+const callerKey = createRateLimitClientKey();
+
 authRoutes.post('/forgot-password', async (c) => {
+  if (mailTarget()) {
+    const parsed = forgotPasswordSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'Enter an email address.', code: 'VALIDATION_ERROR' }, 400);
+    requestPasswordReset(parsed.data.email, await callerKey(c));
+    return c.json({
+      success: true,
+      message: 'If this address is confirmed in this workspace, an email is on its way. Otherwise ask an owner or admin for a recovery link.',
+      self_service: true,
+    });
+  }
   return c.json({
     success: true,
     message: 'Password reset is handled by your workspace admin. Ask an admin to generate a recovery link from Settings → People (open the person, then Recovery link).',
@@ -576,6 +600,12 @@ authRoutes.post('/reset-password', async (c) => {
   const { token, password } = parsed.data;
 
   try {
+    // Such a link exists only where this workspace sends email.
+    const mailed = mailTarget() ? readPasswordResetLink(token) : null;
+    if (mailed) {
+      await resetPasswordByLink(mailed, await bcrypt.hash(password, 12));
+      return c.json({ success: true, message: 'Password has been reset. You can now log in.' });
+    }
     const payload = z.object({ id: z.string().min(1), org_id: z.string().min(1), purpose: z.literal('password-reset'), password_version: z.number().int().nonnegative(), issued_by: z.string().min(1).max(256).optional() }).parse(jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] }));
 
     const passwordHash = await bcrypt.hash(password, 12);

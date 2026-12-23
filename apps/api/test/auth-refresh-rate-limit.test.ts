@@ -3,7 +3,7 @@
  *
  * POST /api/auth/refresh is limited per signed-in session, with a broad
  * per-address ceiling, so a whole office behind one address can refresh at
- * once. Signup, logout, forgot-password, reset-password and app-developer keep
+ * once. Signup, logout, reset-password and app-developer keep
  * the shared per-address auth limiter.
  */
 import assert from 'node:assert/strict';
@@ -220,10 +220,11 @@ test('limiter keys never contain a refresh token, its signature or its session i
   }
 });
 
-test('signup and forgot-password keep the shared per-address auth limit; refresh no longer spends it', async () => {
+test('signup and reset-password keep the shared per-address auth limit; refresh and forgot-password do not spend it', async () => {
   const app = new Hono();
   app.use('/api/auth/signup', rateLimit.authLimiter);
-  app.use('/api/auth/forgot-password', rateLimit.authLimiter);
+  app.use('/api/auth/reset-password', rateLimit.authLimiter);
+  app.use('/api/auth/forgot-password', rateLimit.forgotPasswordLimiter);
   app.use('/api/auth/refresh', rateLimit.authRefreshLimiter);
   app.post('/api/auth/*', (c) => c.json({ ok: true }));
   const send = (path: string, body: unknown) => app.fetch(new Request(`http://api.test${path}`, {
@@ -233,10 +234,11 @@ test('signup and forgot-password keep the shared per-address auth limit; refresh
   }), { incoming: { socket: { remoteAddress: '192.0.2.44' } } });
 
   for (let i = 0; i < 12; i++) assert.equal((await send('/api/auth/refresh', { refreshToken: refreshToken() })).status, 200);
+  for (let i = 0; i < 12; i++) assert.equal((await send('/api/auth/forgot-password', {})).status, 200);
   assert.equal((await send('/api/auth/signup', {})).status, 200);
-  assert.equal((await send('/api/auth/forgot-password', {})).status, 200);
+  assert.equal((await send('/api/auth/reset-password', {})).status, 200);
   assert.equal((await send('/api/auth/signup', {})).status, 200);
-  const limited = await send('/api/auth/forgot-password', {});
+  const limited = await send('/api/auth/reset-password', {});
   assert.equal(limited.status, 429);
   assert.ok(Number(limited.headers.get('Retry-After')) >= 1);
 });
@@ -245,7 +247,7 @@ test('the API mounts the session limiter on refresh and keeps the auth limiter o
   const source = await readFile(new URL('../src/index.ts', import.meta.url), 'utf8');
   assert.match(source, /app\.use\('\/api\/auth\/refresh', authRefreshLimiter\);/);
   assert.doesNotMatch(source, /app\.use\('\/api\/auth\/refresh', authLimiter\);/);
-  for (const path of ['/api/auth/signup', '/api/auth/logout', '/api/auth/forgot-password', '/api/auth/reset-password', '/api/app-developer/*']) {
+  for (const path of ['/api/auth/signup', '/api/auth/logout', '/api/auth/reset-password', '/api/app-developer/*']) {
     assert.ok(source.includes(`app.use('${path}', authLimiter);`), `${path} keeps authLimiter`);
   }
 });

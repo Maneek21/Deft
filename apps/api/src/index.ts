@@ -20,6 +20,7 @@ import {
 } from './lib/agent-channel.js';
 import { authRoutes } from './routes/auth.js';
 import { twoStepRoutes } from './routes/two-step.js';
+import { accountMailRoutes } from './routes/account-mail.js';
 import { spaceRoutes } from './routes/spaces.js';
 import { messageRoutes } from './routes/messages.js';
 import { notificationRoutes } from './routes/notifications.js';
@@ -140,6 +141,7 @@ import { getSchemaApplied } from './lib/schema-applied.js';
 import {
   authLimiter,
   authRefreshLimiter,
+  forgotPasswordLimiter,
   inviteLimiter,
   appRuntimeLimiter,
   loginIpLimiter,
@@ -229,7 +231,7 @@ app.use('/api/auth/signup', authLimiter);
 // office behind one address can refresh at once (middleware/rate-limit.ts).
 app.use('/api/auth/refresh', authRefreshLimiter);
 app.use('/api/auth/logout', authLimiter);
-app.use('/api/auth/forgot-password', authLimiter);
+app.use('/api/auth/forgot-password', forgotPasswordLimiter);
 app.use('/api/auth/reset-password', authLimiter);
 app.use('/api/auth/has-workspace', defaultLimiter);
 app.use('/api/auth/me', defaultLimiter);
@@ -239,6 +241,10 @@ app.use('/api/auth/onboarding', defaultLimiter);
 // guard; wrong codes are limited per account (lib/two-step-service.ts).
 app.use('/api/auth/two-step/*', loginIpLimiter);
 app.route('/api/auth/two-step', twoStepRoutes);
+// A person's own emails on a hosted workspace; each kind has its own limits (lib/account-mail.ts).
+// The web app reports use here all day, so it never spends the budget of sign-in.
+app.use('/api/auth/email/*', defaultLimiter);
+app.route('/api/auth/email', accountMailRoutes);
 app.route('/api/auth', authRoutes);
 
 // The old MCP address: switched off, names the current one

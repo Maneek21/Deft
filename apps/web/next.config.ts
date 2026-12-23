@@ -195,7 +195,7 @@ const nextConfig: NextConfig = {
       // token in the address (old-style links). Send no Referer from them,
       // so the token cannot leak onward. Later entries override the
       // site-wide Referrer-Policy above.
-      ...['/invite', '/invite/:path*', '/reset-password'].map((source) => ({
+      ...['/invite', '/invite/:path*', '/reset-password', '/confirm-email', '/email-off'].map((source) => ({
         source,
         headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
       })),

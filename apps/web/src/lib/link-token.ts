@@ -2,7 +2,7 @@
  * Invite and password recovery links carry their one-time token after `#`
  * (`/invite#token=...`, `/reset-password#token=...`). Browsers never send the
  * fragment to a server, so the token stays out of web-server and proxy logs.
- * The link of an invitation email carries it as `/invite#mail=...` (below).
+ * The link in an email carries it as `#mail=...` (below).
  *
  * Reads the token from the fragment, falling back to a `?token=` query
  * parameter for links issued before the change.
@@ -14,6 +14,9 @@ export function readLinkToken(hash: string, search = ''): string | null {
   return fromSearch || null;
 }
 
+/** The pages an email links to (apps/api/src/lib/hosted-mail.ts). */
+export const MAILED_LINK_PAGES: ReadonlySet<string> = new Set(['/invite', '/confirm-email', '/reset-password', '/email-off']);
+
 export type LinkTokenBox = { current: string | null | undefined };
 type LinkLocation = { hash: string; search: string; pathname: string };
 type LinkHistory = { replaceState(data: unknown, unused: string, url?: string | null): void };
@@ -23,7 +26,7 @@ const MAILED_TOKEN = /^(?:[0-9a-f]{2})+(?:\.(?:[0-9a-f]{2})+){2}$/;
 const MAILED_TOKEN_MAX = 4096;
 
 /**
- * Reads the token of an invitation email's link, `/invite#mail=<hex>.<hex>.<hex>`:
+ * Reads the token of an email's link, `/invite#mail=<hex>.<hex>.<hex>`:
  * the parts of the token, each decoded from base64url and written in
  * hexadecimal. A damaged one (cut off, wrapped) is passed on as it stands, like
  * a damaged `#token=`: the server refuses it and the page says so.
@@ -44,7 +47,7 @@ function readMailedToken(hash: string): string | null {
  * `box` remembers the current token when the address was already stripped
  * (including StrictMode effect replay), but a replacement link supersedes it.
  * A legacy path token applies only while that path is still in the address.
- * Only the invitation page knows the form an invitation email writes.
+ * Only the pages an email links to (MAILED_LINK_PAGES) know the form an email writes.
  */
 export function captureLinkToken(
   box: LinkTokenBox,
@@ -54,7 +57,7 @@ export function captureLinkToken(
   pathToken: string | null = null,
 ): string | null {
   const token = readLinkToken(location.hash, location.search)
-    ?? (cleanPath === '/invite' ? readMailedToken(location.hash) : null)
+    ?? (MAILED_LINK_PAGES.has(cleanPath) ? readMailedToken(location.hash) : null)
     ?? (location.pathname !== cleanPath ? pathToken : null);
   if (token || box.current === undefined) box.current = token;
   if (token && (location.hash || location.search || location.pathname !== cleanPath)) {

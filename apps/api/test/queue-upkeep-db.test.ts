@@ -9,11 +9,13 @@ import { sql, type SQL } from 'drizzle-orm';
 import pg from 'pg';
 import { db, closeDb } from '../src/lib/db.js';
 import { onQueueNext } from '../src/lib/queue-wake.js';
+import { hostedMailDeps } from '../src/lib/hosted-mail.js';
 import { completeJob, dequeueJob, queuesWithDueJobs, QUEUE_NAMES, type QueueName } from '../src/lib/queues.js';
 import { AppRunMaintenance } from '../src/lib/app-run-maintenance.js';
 import { _processDequeuedJobForTest, _runUpkeepForTest, stopWorkers } from '../src/workers/index.js';
 import { cronTriggerDue, handleTriggerDispatch } from '../src/workers/handlers/trigger-dispatch.js';
 import { appAutomationScanGoesOn, checkUpkeep, type UpkeepDue } from '../src/workers/upkeep-check.js';
+import { HOSTED_ENV } from './fixtures/telemetry.js';
 import { insertBareRow } from './fixtures/bare-row.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -344,6 +346,29 @@ test('an on-demand scan is not queued again while one is pending or running, and
   await db.execute(sql`DELETE FROM ics_subscriptions WHERE id = ${feed}`);
   await db.execute(sql`DELETE FROM connected_accounts WHERE id = ${account}`);
   await db.execute(sql`DELETE FROM app_integration_capture_policies WHERE id = ${policy}`);
+});
+
+test('the pass over missed messages is queued only on a hosted workspace where somebody confirmed their address, once', async (t) => {
+  const key = 'cron:missed-mail';
+  const saved = hostedMailDeps.env;
+  await db.execute(sql`DELETE FROM user_mail`);
+  try {
+    await db.execute(sql`INSERT INTO user_mail (user_id, confirmed_email, confirmed_at) VALUES (${user}, ${`${user}@t.local`}, now())`);
+    assert.equal((await check()).missedMail, false, 'self-hosted');
+    hostedMailDeps.env = HOSTED_ENV;
+    await db.execute(sql`UPDATE user_mail SET confirmed_email = NULL, confirmed_at = NULL`);
+    await _runUpkeepForTest();
+    assert.equal(await active(key), undefined, 'nobody confirmed');
+    await db.execute(sql`UPDATE user_mail SET confirmed_email = 'x', confirmed_at = now()`);
+    await _runUpkeepForTest();
+    assert.equal((await active(key))?.status, 'pending');
+    const statements = countStatements(t);
+    await _runUpkeepForTest();
+    assert.equal(statements().length, 1, 'one waits: the look and nothing else');
+  } finally {
+    hostedMailDeps.env = saved;
+    await db.execute(sql`DELETE FROM user_mail`);
+  }
 });
 
 test('with App automations off nothing is asked about their scan', async (t) => {

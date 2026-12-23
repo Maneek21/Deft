@@ -414,6 +414,7 @@ const MEMBER_COLUMNS: Array<[table: string, col: string]> = [
   ['web_push_subscriptions', 'user_id'],
   ['web_sessions', 'user_id'],
   ['two_step_challenges', 'user_id'],
+  ['user_mail_links', 'user_id'],
   ['drives', 'owner_user_id'],
   ['drives', 'created_by'],
   ['doc_favorites', 'user_id'],
