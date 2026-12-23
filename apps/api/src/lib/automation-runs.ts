@@ -64,6 +64,9 @@ export async function claimAutomationRun(input: {
       .update(automationRuns)
       .set({
         status: 'scheduled',
+        // It counts for the time it is tried now (standupRunKeyFor).
+        scheduled_for: input.scheduledFor,
+        context: input.context ?? {},
         error: null,
         started_at: null,
         completed_at: null,
