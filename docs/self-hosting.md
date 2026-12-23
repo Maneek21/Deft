@@ -685,6 +685,8 @@ The hosted service's per-workspace limits (hosted only; each a whole number, any
 | `DEFT_HOSTED_LIMIT_STORAGE_PERCENT` | `90` | 1 to 99 | How full the uploads volume may get before a file is refused |
 | `DEFT_HOSTED_LIMIT_STORAGE_FREE_MB` | `200` | 1 to 1000000 | The free space a file write must leave |
 
+Owners and admins see the storage limit in **Settings → Storage** and get one notice when more than 80% of it is used. They get the next one only after use was below 75%.
+
 ### Job notifications, imports and request limits
 
 | Variable | Default | When to change it |
@@ -971,6 +973,20 @@ Deft team, exists only on the hosted service.
 
 **Counters.** `/api/metrics` (with `METRICS_SCRAPE_TOKEN`) shows how many
 pings were sent and how many failed: `deft_telemetry_install_pings_total`.
+
+## Storage use
+
+**Settings → Storage** shows owners and admins how much space files take and how much is free on
+the disk that holds the uploads volume. Self-hosted Deft sets no limit. If the disk can't be
+measured, the page says so and still shows what files take.
+
+The page lists the space by kind: files in drives, older versions, trash, files in chat, tasks and
+documents, clips, and other. It shows sums only, never the name of a file, drive or person. The
+sums come from the database and are kept for a minute. They leave out custom emoji and files of
+apps, so the uploads volume can hold more than the page shows.
+
+To make room, delete files from a drive and then from its **Trash** with **Delete forever**. A
+file's older versions are deleted with it. Deft empties the trash by itself after 30 days.
 
 ## Backups
 
