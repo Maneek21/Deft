@@ -7,7 +7,7 @@ import { X, Plus, BookOpen, Pencil, Trash2, ExternalLink, ChevronDown, RefreshCw
 import { Callout } from '@/components/controls/callout';
 import { WikiTypeTile, refusalWords, wikiTypeVisual } from '@/components/wiki-marks';
 import { useAuth } from '@/lib/auth-context';
-import { canWriteMemoryScope } from '@deft/shared';
+import { canWriteMemoryScope } from '@deft/shared/memory-scope';
 
 function useIsMobile(breakpoint = 768) {
   const [isMobile, setIsMobile] = useState(false);

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ModelRouteSchema, type ModelRoute } from '@deft/shared';
+import { ModelRouteSchema, type ModelRoute } from '@deft/shared/ai-config';
 import { api } from '@/lib/api';
 import { loadAiConfig } from '@/lib/ai-config-load';
 import { useAuth } from '@/lib/auth-context';

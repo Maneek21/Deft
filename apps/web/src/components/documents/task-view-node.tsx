@@ -38,7 +38,7 @@ import {
   TaskViewConfigV1Schema,
   type TaskViewConfigV1 as DocumentTaskViewConfig,
   type TaskViewRow,
-} from '@deft/shared';
+} from '@deft/shared/task-view-config';
 import { api } from '@/lib/api';
 import { askForAccess } from '@/lib/agent-access';
 import { useAuth } from '@/lib/auth-context';

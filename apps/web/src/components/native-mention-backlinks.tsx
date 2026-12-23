@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { nativeMentionRef, type NativeMentionKind } from '@deft/shared';
+import { nativeMentionRef, type NativeMentionKind } from '@deft/shared/native-mentions';
 import { api } from '@/lib/api';
 import { nativeMentionSessionKey } from '@/lib/native-mentions';
 import { getSocket } from '@/lib/socket';

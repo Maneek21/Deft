@@ -1,7 +1,7 @@
 'use client';
 import { api } from './api';
 import { useEffect, useState } from 'react';
-import { type NativeMentionRef, nativeMentionKey } from '@deft/shared';
+import { type NativeMentionRef, nativeMentionKey } from '@deft/shared/native-mentions';
 import { refreshWhileVisible } from './visible-refresh';
 
 export type NativeProjection = {

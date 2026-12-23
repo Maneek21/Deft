@@ -21,7 +21,7 @@ import {
   Minus,
   Quote,
 } from 'lucide-react';
-import { DEFAULT_TASK_VIEW_CONFIG } from '@deft/shared';
+import { DEFAULT_TASK_VIEW_CONFIG } from '@deft/shared/task-view-config';
 import { slashRegistry, type SlashCommand } from './commands';
 
 const COMMON_SURFACES: SlashCommand['surfaces'] = ['chat', 'note', 'task', 'task-comment', 'canvas', 'document'];

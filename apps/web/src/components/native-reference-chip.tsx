@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { FileText } from 'lucide-react';
-import { nativeMentionRef, type NativeMentionKind } from '@deft/shared';
+import { nativeMentionRef, type NativeMentionKind } from '@deft/shared/native-mentions';
 import { nativeMentionSessionKey, watchNativeReference, type NativeProjection, type NativeReferenceAnswer } from '@/lib/native-mentions';
 import { UserProfileCard } from './user-profile-card';
 import { useChatContext } from '@/lib/chat-context';
