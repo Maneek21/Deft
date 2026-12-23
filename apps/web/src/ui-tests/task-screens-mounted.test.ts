@@ -2415,6 +2415,26 @@ test('a date typed into the task table is saved once, when the typing ends', asy
   await due.fill('2026-12-30');
   await saved(3);
   assert.equal((await last()).due_date, '2026-12-30');
+
+  // Year first, as Deft writes dates: the same date whatever order the browser has; no whole date changes nothing.
+  await page.waitForFunction(() => !(document.querySelector('[aria-label="Due date for Saddle stitch and trim"]') as HTMLInputElement).disabled);
+  await start.focus();
+  await due.focus();
+  await keyboard.type('2027-02-28', { delay: 20 });
+  assert.equal(await due.inputValue(), '2027-02-28');
+  await keyboard.press('Enter');
+  await saved(4);
+  assert.equal((await last()).due_date, '2027-02-28');
+  await page.waitForFunction(() => {
+    const field = document.querySelector('[aria-label="Due date for Saddle stitch and trim"]') as HTMLInputElement;
+    return !field.disabled && field.type === 'date' && field.value === '2027-02-28';
+  });
+  await start.focus();
+  await due.focus();
+  await keyboard.type('2027-03-', { delay: 20 });
+  await start.focus();
+  assert.deepEqual([await due.inputValue(), await due.getAttribute('type')], ['2027-02-28', 'date']);
+  assert.equal(await saves(), 4);
   assert.deepEqual(errors, []);
 });
 
@@ -2430,5 +2450,13 @@ test('a date typed into the due date filter stays as typed, and the list follows
   await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.path.includes('date_from=2026-12-26')));
   const asked = await page.evaluate(() => (window as any).__deftApiCalls.map((c: any) => /date_from=([^&]*)/.exec(c.path)?.[1]).filter(Boolean));
   assert.ok(asked.every((date: string) => date.startsWith('2026')), asked.join(' '));
+  const to = page.getByLabel('To', { exact: true });
+  await to.focus();
+  await page.keyboard.type('2027-01-15', { delay: 60 });
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.path.includes('date_to=2027-01-15')));
+  await page.keyboard.press('Tab');
+  assert.deepEqual([await to.inputValue(), await to.getAttribute('type'), await from.inputValue()], ['2027-01-15', 'date', '2026-12-26']);
+  const until = await page.evaluate(() => (window as any).__deftApiCalls.map((c: any) => /date_to=([^&]*)/.exec(c.path)?.[1]).filter(Boolean));
+  assert.ok(until.every((date: string) => date === '2027-01-15'), until.join(' '));
   assert.deepEqual(errors, []);
 });
