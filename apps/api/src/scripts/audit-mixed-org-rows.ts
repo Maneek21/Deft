@@ -229,6 +229,7 @@ export const FK_PAIRS: Array<[child: string, col: string, parent: string]> = [
   ['tasks', 'parent_task_id', 'tasks'],
   ['tasks', 'project_id', 'projects'],
   ['task_imports', 'project_id', 'projects'],
+  ['task_sign_offs', 'file_id', 'files'],
   ['task_sign_offs', 'task_id', 'tasks'],
   ['tasks', 'source_message_id', 'messages'],
   ['team_dashboard_snapshots', 'team_id', 'teams'],
