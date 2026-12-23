@@ -6,7 +6,8 @@ import path from 'node:path';
 
 // The event window, an inbox row and the event form, mounted in Chromium: a
 // person on an event answers in both places and can change it; its organizer
-// sees the answers and no buttons; the form says who won't be told.
+// sees the answers and no buttons; the form says who won't be told. The
+// meeting link and a location that is a web address open from the window.
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
@@ -167,4 +168,62 @@ test('event form: it says who is not in the workspace, except to a guest, who ca
   await guest.tab.waitForTimeout(300);
   assert.equal(await guest.tab.getByRole('note').count(), 0);
   await guest.tab.close();
+});
+
+const meeting = (tab: any) => tab.getByRole('link', { name: /Join|Open/ });
+
+test('event window: one meeting button, in a new tab and with no referrer', async () => {
+  for (const [link, name, href] of [
+    ['https://us02web.zoom.us/j/1', 'Join Zoom (opens in a new tab)', 'https://us02web.zoom.us/j/1'],
+    ['https://meet.jit.si/Room', 'Open meeting link on meet.jit.si (opens in a new tab)', 'https://meet.jit.si/Room'],
+  ]) {
+    const { tab } = await open('event', { ...EVENT, metadata: { ...EVENT.metadata, hangoutLink: link, location: 'https://maps.example.test/hall' } });
+    const found = meeting(tab);
+    await found.waitFor();
+    assert.equal(await found.count(), 1);
+    assert.equal(await tab.getByRole('link', { name, exact: true }).getAttribute('href'), href);
+    for (const one of [found, tab.getByRole('link', { name: 'https://maps.example.test/hall' })]) {
+      assert.deepEqual([await one.getAttribute('target'), await one.getAttribute('rel')], ['_blank', 'noopener noreferrer']);
+    }
+    await tab.close();
+  }
+});
+
+test('event window: a channel opens in Deft, or says only that the reader is not in it', async () => {
+  const inChannel = { ...EVENT, metadata: { ...EVENT.metadata, hangoutLink: '/chat?space=s1', location: 'Room 3' } };
+  const mine = await open('event', { ...inChannel, meeting_channel: { id: 's1', name: 'design' } });
+  assert.equal(await mine.tab.getByRole('link', { name: 'Open #design', exact: true }).getAttribute('href'), '/chat?space=s1');
+  assert.equal(await mine.tab.getByRole('link').count(), 1, 'an ordinary location is no link');
+  await mine.tab.close();
+  const closed = await open('event', { ...inChannel, meeting_channel: null });
+  await closed.tab.getByText("You're not in this channel").waitFor();
+  assert.equal(await closed.tab.getByRole('link').count(), 0);
+  await closed.tab.close();
+});
+
+test('event form: the link is sent only when it changed, as https or a channel', async () => {
+  const stored = { ...EVENT, viewer_is_owner: true, metadata: { ...EVENT.metadata, hangoutLink: 'http://old.example.test/room' } };
+  const spaces = [{ id: 's1', name: 'design', type: 'private' }, { id: 'd1', name: null, type: 'dm' }];
+  const { tab, sent } = await open('form', stored, { spaces });
+  const field = tab.getByRole('textbox', { name: 'Meeting link address' });
+  const save = () => tab.getByRole('button', { name: 'Save changes' }).click();
+  await save();
+  await tab.waitForFunction(() => (window as any).saved === true);
+  assert.equal('meeting_link' in sent[0]!.body, false);
+  await field.fill('http://new.example.test');
+  await save();
+  await tab.getByRole('alert').getByText('The meeting link must start with https://').waitFor();
+  assert.equal(sent.length, 1);
+  await field.fill('https://meet.google.com/abc');
+  await save();
+  await tab.waitForTimeout(200);
+  assert.deepEqual(sent[1]!.body.meeting_link, { url: 'https://meet.google.com/abc' });
+  await tab.getByRole('button', { name: /Where the meeting is/ }).click();
+  await tab.getByRole('menuitemradio').first().waitFor();
+  assert.deepEqual(await tab.getByRole('menuitemradio').allInnerTexts(), ['A web address', '#design']);
+  await tab.getByRole('menuitemradio', { name: '#design' }).click();
+  await save();
+  await tab.waitForTimeout(200);
+  assert.deepEqual(sent[2]!.body.meeting_link, { space_id: 's1' });
+  await tab.close();
 });

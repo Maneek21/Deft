@@ -14,6 +14,7 @@ import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibilit
 import { assignedToUserSql, liveProjectSql } from '../lib/my-tasks.js';
 import { loadVisibleReminderSources } from '../lib/reminder-source.js';
 import { eventsToAnswer } from '../lib/event-replies.js';
+import { meetingChannels } from '../lib/meeting-link.js';
 
 export const calendarRoutes = new Hono();
 
@@ -121,6 +122,9 @@ calendarRoutes.get('/', async (c) => {
   // The events the viewer is on and can answer (lib/event-replies.ts).
   const toAnswer = await eventsToAnswer({ orgId: user.org_id, userId: user.id }, eventRows);
 
+  // The channel an event meets in, named only for a viewer who can open it.
+  const channels = await meetingChannels({ orgId: user.org_id, userId: user.id }, eventRows);
+
   // A message reminder shows its source message while the user can still
   // read it, and is hidden otherwise, as on the Reminders page.
   const sources = await loadVisibleReminderSources({
@@ -136,7 +140,7 @@ calendarRoutes.get('/', async (c) => {
 
   return c.json({
     tasks: taskRows,
-    events: calendarEvents.map((event) => ({ ...event, viewer_can_reply: toAnswer.has(event.id), documents: linkedDocuments.get(event.id) ?? [] })),
+    events: calendarEvents.map((event) => ({ ...event, viewer_can_reply: toAnswer.has(event.id), ...(channels.has(event.id) ? { meeting_channel: channels.get(event.id) } : {}), documents: linkedDocuments.get(event.id) ?? [] })),
     documents: documentRows.map((row) => ({ ...row, url: `/d/${row.id}` })),
     // Empty, for clients that still read the old key until the web reads documents (F16).
     notes: [],

@@ -476,6 +476,7 @@ jobs:
           src/lib/time.test.ts
           src/lib/calendar-event-form.test.ts
           src/lib/event-reply.test.ts
+          src/lib/meeting-link.test.ts
           src/lib/app-connection-reconnect.test.ts
           src/lib/wiki-detail-loader.test.tsx
           'src/app/(app)/settings/api-access/service-api-access-intro.test.tsx'

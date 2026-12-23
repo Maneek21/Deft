@@ -18,6 +18,8 @@ export type CalEvent = {
   viewer_is_owner?: boolean;
   /** True when the viewer is on someone else's event and can say yes, maybe or no. */
   viewer_can_reply?: boolean;
+  /** Set when the event meets in a channel: that channel, or null when the viewer can't open it. */
+  meeting_channel?: { id: string; name: string | null } | null;
 };
 
 /** `legacy`: the id is an old note id (from the API's `notes` key), not a document id. */

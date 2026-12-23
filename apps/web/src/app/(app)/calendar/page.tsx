@@ -286,16 +286,29 @@ export default function CalendarPage() {
     setSelectedEvent(event);
   }, []);
 
-  // ?event=<id> (a notice, an assistant's link) opens that event once its day is read.
+  // ?event=<id> (a notice, an assistant's link) opens that event once its day is read, also when the calendar is open already.
   const linkedEvent = searchParams.get('event');
+  const linkedDate = searchParams.get('date');
   const [openedLink, setOpenedLink] = useState<string | null>(null);
   useEffect(() => {
-    if (!linkedEvent || openedLink === linkedEvent || !calData) return;
+    const day = linkedEvent ? parseCalendarDateParam(linkedDate) : null;
+    if (!day) return;
+    setView('day');
+    setAnchor((prev) => (toDateKey(prev) === toDateKey(day) ? prev : day));
+  }, [linkedDate, linkedEvent]);
+  useEffect(() => {
+    // The address let go of it: the same notice opens it again.
+    if (!linkedEvent) { setOpenedLink(null); return; }
+    if (openedLink === linkedEvent || !calData) return;
     const event = calData.events.find((one) => one.id === linkedEvent);
     if (!event) return;
     setOpenedLink(linkedEvent);
     setSelectedEvent(event);
   }, [calData, linkedEvent, openedLink]);
+  const closeEvent = useCallback(() => {
+    setSelectedEvent(null);
+    if (linkedEvent) setQuery(view, anchor);
+  }, [anchor, linkedEvent, setQuery, view]);
 
   const handleEventDeleted = useCallback(async () => {
     setSelectedEvent(null);
@@ -414,7 +427,7 @@ export default function CalendarPage() {
           event={selectedEvent}
           briefText={briefs.get(selectedEvent.id)?.brief_text}
           briefGenerator={briefs.get(selectedEvent.id)?.generator}
-          onClose={() => setSelectedEvent(null)}
+          onClose={closeEvent}
           onDeleted={handleEventDeleted}
           onUpdated={handleEventUpdated}
           onAnswered={() => { void refetchCalData(); }}

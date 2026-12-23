@@ -262,6 +262,8 @@ export async function tellEventDeleted(tx: Tx, event: Event, afterCommit: AfterC
   for (const person of told) await tell(tx, event, person.id, 'cancelled', contentOf(event, 'cancelled', person, orgZone), afterCommit, true);
 }
 
+type Change<R> = { updates: Partial<typeof events.$inferInsert> } | { refused: R };
+
 /**
  * Changes a native event of `userId` under its lock: `change` gets the event
  * as it is now and answers what to store, or a refusal. Null when they have
@@ -269,14 +271,14 @@ export async function tellEventDeleted(tx: Tx, event: Event, afterCommit: AfterC
  */
 export async function changeOwnNativeEvent<R>(
   owner: { orgId: string; userId: string }, eventId: string,
-  change: (event: Event) => { updates: Partial<typeof events.$inferInsert> } | { refused: R },
+  change: (event: Event, tx: Tx) => Change<R> | Promise<Change<R>>,
 ): Promise<{ event: Event } | { refused: R } | null> {
   const afterCommit: AfterCommit = [];
   const result = await db.transaction(async (tx) => {
     const own = and(eq(events.id, eventId), eq(events.org_id, owner.orgId), eq(events.user_id, owner.userId), eq(events.source, 'native'));
     const [existing] = await tx.select().from(events).where(own).limit(1).for('update');
     if (!existing) return null;
-    const outcome = change(existing);
+    const outcome = await change(existing, tx);
     if ('refused' in outcome) return outcome;
     const [event] = await tx.update(events).set(outcome.updates).where(own).returning();
     await tellChange(tx, existing, event!, afterCommit);

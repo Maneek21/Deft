@@ -7,6 +7,8 @@ type Transaction = CoreDatabaseTransaction;
 type CalendarInput = {
   title: string; start: string; end: string; description?: string; location?: string;
   attendees?: { email: string; displayName?: string; name?: string }[];
+  /** As lib/meeting-link.ts stores it. */
+  meetingLink?: string | null;
 };
 
 /** Authorization and validation belong to the caller. No notifications or external effects. */
@@ -23,7 +25,7 @@ export async function createNativeCalendarEventInTransaction(tx: Transaction, op
       start: start.toISOString(), end: new Date(input.end).toISOString(), location: input.location || null,
       attendees: (input.attendees ?? []).map(attendee => ({ email: attendee.email,
         displayName: attendee.displayName ?? attendee.name ?? attendee.email.split('@')[0] })),
-      hangoutLink: null, status: 'confirmed', allDay: false,
+      hangoutLink: input.meetingLink ?? null, status: 'confirmed', allDay: false,
     },
   }).returning();
   return created!;

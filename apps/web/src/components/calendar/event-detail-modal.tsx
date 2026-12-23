@@ -31,6 +31,7 @@ import {
 import { CreateEventModal } from './create-event-modal';
 import { EventReply } from './event-reply';
 import { eventAnswer, type EventAnswer } from '@/lib/event-reply';
+import { meetingButton, webAddress } from '@/lib/meeting-link';
 
 type ResponseStatus = keyof typeof RESPONSE_LABEL;
 const responseOf = (status: unknown): ResponseStatus =>
@@ -89,6 +90,8 @@ export function EventDetailModal({
   const startTime = formatEventTime(meta.start || event.timestamp);
   const endTime = meta.end ? formatEventTime(meta.end) : null;
   const allDay = isAllDayEvent(event);
+  const meeting = meetingButton(event);
+  const locationLink = webAddress(meta.location);
   const dateLabel = allDay ? formatCalendarDateLong(eventDayKey(event)) : formatFullDateLong(new Date(meta.start || event.timestamp));
   const attendees: Array<{ email?: string; displayName?: string; responseStatus?: string }> = Array.isArray(meta.attendees) ? meta.attendees : [];
 
@@ -224,18 +227,32 @@ export function EventDetailModal({
           {meta.location && (
             <div className="flex items-center gap-2.5">
               <MapPin size={14} aria-hidden="true" className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
-              <p className="min-w-0 text-[13px]" style={{ color: 'var(--on-surface)' }}>{meta.location}</p>
+              <p className="min-w-0 text-[13px]" style={{ color: 'var(--on-surface)' }}>
+                {locationLink
+                  ? <a href={locationLink.href} target="_blank" rel="noopener noreferrer" className="[overflow-wrap:anywhere] hover:underline" style={{ color: 'var(--primary)' }}>{meta.location}</a>
+                  : meta.location}
+              </p>
             </div>
           )}
 
-          {/* Google Meet */}
-          {meta.hangoutLink && (
-            <div className="flex items-center gap-2.5">
-              <Video size={14} aria-hidden="true" style={{ color: 'var(--primary)' }} />
-              <a href={meta.hangoutLink} target="_blank" rel="noopener noreferrer"
-                className="deft-control inline-flex items-center text-[13px] hover:underline" style={{ color: 'var(--primary)' }}>
-                Join Google Meet
-              </a>
+          {/* Meeting link: one button that says where it goes */}
+          {meeting && (
+            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+              <Video size={14} aria-hidden="true" className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
+              {meeting.kind === 'web' && (
+                <>
+                  <a href={meeting.href} target="_blank" rel="noopener noreferrer" className="deft-btn deft-btn-secondary deft-btn-sm">
+                    {meeting.label}
+                    {meeting.site && <span className="sr-only"> on {meeting.site}</span>}
+                    <span className="sr-only"> (opens in a new tab)</span>
+                  </a>
+                  {meeting.site && <span aria-hidden="true" className="min-w-0 text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>{meeting.site}</span>}
+                </>
+              )}
+              {meeting.kind === 'channel' && (
+                <Link href={meeting.href} className="deft-btn deft-btn-secondary deft-btn-sm min-w-0 max-w-full"><span className="truncate">{meeting.label}</span></Link>
+              )}
+              {meeting.kind === 'closed' && <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>You&apos;re not in this channel</p>}
             </div>
           )}
 

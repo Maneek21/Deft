@@ -5,10 +5,13 @@ import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-
 import { events } from '@deft/db/schema';
 import { createNativeCalendarEventInTransaction } from '../lib/native-calendar.js';
 import { validateCalendarEventRange } from '../lib/calendar-event-range.js';
+import { meetingLinkSchema, storedMeetingLink } from '../lib/meeting-link.js';
 import { deleteOwnNativeEvent } from '../lib/native-event-delete.js';
 import { changeOwnNativeEvent, EVENT_ANSWERS, keepAnswers, replyToEvent, tellNewEvent, type AfterCommit } from '../lib/event-replies.js';
 
 export const eventRoutes = new Hono();
+
+const CLOSED_CHANNEL = { error: 'You can’t open this channel', code: 'CHANNEL_NOT_FOUND' };
 
 const attendeeSchema = z.object({
   email: z.string().trim().email(),
@@ -26,6 +29,8 @@ export const createEventSchema = z.object({
   metadata: z.object({
     attendees: z.array(attendeeSchema).max(100).optional(),
   }).optional(),
+  // Left out, a stored link stays (lib/meeting-link.ts).
+  meeting_link: meetingLinkSchema.optional(),
 });
 
 // POST / — create a native calendar event
@@ -40,10 +45,13 @@ eventRoutes.post('/', async (c) => {
     return c.json({ error: firstError || 'Validation error', code: 'VALIDATION_ERROR' }, 400);
   }
 
-  const { title, start, end, description, location, metadata } = parsed.data;
+  const { title, start, end, description, location, metadata, meeting_link } = parsed.data;
 
   const range = validateCalendarEventRange(start, end);
   if (!range.ok) return c.json({ error: range.error, code: range.code }, 400);
+
+  const link = await storedMeetingLink({ orgId: user.org_id, userId: user.id }, meeting_link ?? null, null);
+  if (!link) return c.json(CLOSED_CHANNEL, 400);
 
   const afterCommit: AfterCommit = [];
   const { value: created } = await nativeCreate({
@@ -52,7 +60,7 @@ eventRoutes.post('/', async (c) => {
     replay: async (tx, id) => (await tx.select().from(events).where(and(eq(events.id, id), eq(events.org_id, user.org_id), eq(events.user_id, user.id), eq(events.source, 'native'))).limit(1))[0],
     create: async (tx) => {
       const event = await createNativeCalendarEventInTransaction(tx, { orgId: user.org_id, userId: user.id, email: user.email,
-        input: { title, start, end, description, location, attendees: metadata?.attendees } });
+        input: { title, start, end, description, location, attendees: metadata?.attendees, meetingLink: link.link } });
       return tellNewEvent(tx, event, afterCommit);
     },
   });
@@ -75,7 +83,7 @@ eventRoutes.patch('/:id', async (c) => {
   const body = parsed.data;
 
   // Read and written under one lock, so that an answer given meanwhile stays (lib/event-replies.ts).
-  const changed = await changeOwnNativeEvent<{ error: string; code: string }>({ orgId: user.org_id, userId: user.id }, id, (existing) => {
+  const changed = await changeOwnNativeEvent<{ error: string; code: string }>({ orgId: user.org_id, userId: user.id }, id, async (existing, tx) => {
     const updates: Partial<typeof events.$inferInsert> = {};
     const metaUpdates = { ...(existing.metadata as any) };
 
@@ -100,6 +108,11 @@ eventRoutes.patch('/:id', async (c) => {
         email: attendee.email,
         displayName: attendee.displayName ?? attendee.name ?? attendee.email.split('@')[0]!,
       })), user.email);
+    }
+    if (body.meeting_link !== undefined) {
+      const link = await storedMeetingLink({ orgId: user.org_id, userId: user.id }, body.meeting_link, metaUpdates.hangoutLink, tx);
+      if (!link) return { refused: CLOSED_CHANNEL };
+      metaUpdates.hangoutLink = link.link;
     }
     return { updates: { ...updates, metadata: metaUpdates } };
   });

@@ -1,12 +1,13 @@
 'use client';
 
-import { useState, useContext, useEffect, useRef, useCallback, useId } from 'react';
+import { useState, useEffect, useRef, useCallback, useId } from 'react';
 import { api } from '@/lib/api';
-import { AuthContext } from '@/lib/auth-context';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { calendarMemberDisplayName, calendarMemberMatches } from '@/lib/calendar-members';
 import type { CalEvent } from '@/lib/calendar';
 import { eventFormDefaults, eventSaveTarget } from '@/lib/calendar-event-form';
+import { channelIdOf, meetingLinkChange, webAddress } from '@/lib/meeting-link';
+import { MenuSelect } from '@/components/controls/menu-select';
 import { dateKeyInUserTimezone, getUserTimezone, userWallTimeToIso } from '@/lib/time';
 import { X, Users } from 'lucide-react';
 import { PersonAvatar } from '../person-avatar';
@@ -41,10 +42,16 @@ export function CreateEventModal({
   const [endTime, setEndTime] = useState(initial?.endTime ?? defaultEnd ?? '10:00');
   const [description, setDescription] = useState(initial?.description ?? '');
   const [location, setLocation] = useState(initial?.location ?? '');
+  const [linkBefore] = useState(() => {
+    const stored: unknown = editEvent?.metadata?.hangoutLink;
+    const channel = channelIdOf(stored) ?? '';
+    return { url: channel || typeof stored !== 'string' ? '' : stored, channel };
+  });
+  const [link, setLink] = useState(linkBefore);
+  const [channels, setChannels] = useState<Array<{ value: string; label: string }>>([]);
   const [attendees, setAttendees] = useState<OrgMember[]>(initial?.attendees ?? []);
   const [allMembers, setAllMembers] = useState<OrgMember[]>([]);
   const [membersRead, setMembersRead] = useState(false);
-  const viewerRole = useContext(AuthContext)?.user?.role;
   const [attendeeSearch, setAttendeeSearch] = useState('');
   const [showAttendeeDropdown, setShowAttendeeDropdown] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -62,6 +69,13 @@ export function CreateEventModal({
       setAllMembers(await res.json());
       setMembersRead(true);
     }).catch(() => {});
+    // The channels the person is in: without them the field takes a web address.
+    api.get('/api/spaces').then(async res => {
+      if (!res.ok) return;
+      const spaces = await res.json() as Array<{ id: string; name: string | null; type: string }>;
+      setChannels(spaces.filter((space) => space.type === 'public' || space.type === 'private')
+        .map((space) => ({ value: space.id, label: `#${space.name ?? ''}` })).sort((a, b) => a.label.localeCompare(b.label)));
+    }).catch(() => {});
   }, []);
 
   // Attendees are invited by email address. A guest receives no one's email
@@ -72,9 +86,14 @@ export function CreateEventModal({
     calendarMemberMatches(m, attendeeSearch)
   );
 
-  // Known only once the members are read, and not to a guest, who receives no one's email.
-  const outside = !membersRead || viewerRole === 'guest' ? [] : attendees.filter((a) =>
+  // Known only once the members are read, and not to a guest, whose list hides the others' addresses.
+  const outside = !membersRead || allMembers.some((m) => !m.email) ? [] : attendees.filter((a) =>
     !allMembers.some((m) => m.email && a.email && m.email.trim().toLowerCase() === a.email.trim().toLowerCase()));
+
+  // A stored channel the person isn't in keeps its place in the menu, by name only when they can open it.
+  const kept = linkBefore.channel && !channels.some((channel) => channel.value === linkBefore.channel)
+    ? [{ value: linkBefore.channel, label: editEvent?.meeting_channel?.name ? `#${editEvent.meeting_channel.name}` : 'A channel you’re not in' }] : [];
+  const linkPlaces = [{ value: '', label: 'A web address' }, ...[...kept, ...channels].map((channel) => ({ ...channel, group: 'Channels' }))];
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -87,6 +106,11 @@ export function CreateEventModal({
       const start = userWallTimeToIso(date, startTime);
       const end = userWallTimeToIso(endDate, endTime);
       if (end <= start) throw new Error('End must be after start');
+
+      const linkChange = meetingLinkChange(linkBefore, link);
+      if (linkChange.meeting_link && 'url' in linkChange.meeting_link && webAddress(linkChange.meeting_link.url)?.protocol !== 'https:') {
+        throw new Error('The meeting link must start with https://');
+      }
 
       const originalAttendeeEmails = editEvent
         ? (editEvent.metadata?.attendees ?? []).map((a: { email?: string }) => a.email ?? '').filter(Boolean).sort()
@@ -106,6 +130,7 @@ export function CreateEventModal({
             email: a.email ?? '',
           })),
         } : undefined,
+        ...linkChange,
       };
       const target = eventSaveTarget(editEvent?.id);
       const intentKey = editEvent ? null : await createIntentRef.current.keyFor(body);
@@ -203,6 +228,20 @@ export function CreateEventModal({
             placeholder="Add location"
             className="deft-input"
           />
+        </div>
+
+        <div role="group" aria-labelledby={`${fieldId}-link-label`}>
+          <span id={`${fieldId}-link-label`} className={LABEL}>Meeting link</span>
+          {linkPlaces.length > 1 && (
+            <MenuSelect ariaLabel="Where the meeting is" value={link.channel} options={linkPlaces} fullWidth
+              onChange={(channel) => setLink((now) => ({ ...now, channel }))} />
+          )}
+          {!link.channel && (
+            <input aria-label="Meeting link address" type="url" inputMode="url" maxLength={2000} value={link.url} onChange={(e) => setLink({ url: e.target.value, channel: '' })}
+              placeholder="https://"
+              className={`deft-input ${linkPlaces.length > 1 ? 'mt-2' : ''}`}
+            />
+          )}
         </div>
 
         <div>
