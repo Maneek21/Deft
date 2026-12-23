@@ -44,9 +44,9 @@ In Table, **Export CSV** downloads every task that matches the current filters a
 
 Anyone who can open a task can choose **Ask for sign-off** on it. Pick one person who can open the task (guests too, never an agent), then either the title and description or one file attached to the task, and add a note if you like. One request can be open at a time, and whoever asked can take it back.
 
-The person you asked finds it in **Notifications** and on the task. Only they can answer: **Sign off**, or **Ask for changes** with a comment. You get the answer in **Notifications**. The status of the task does not change.
+The person you asked finds it in **Notifications** and on the task. Only they can answer: **Sign off**, or **Ask for changes** with a comment. You get the answer in **Notifications**. Both notices show only while their reader can open the task. The status of the task does not change.
 
-A sign-off counts for exactly what was asked about. When the title or description changes, when a file with the same name is added, or when the file is removed, the task says **Changed since** and offers **Ask again**. A file with another name counts as another file. An answer that arrives after such a change is refused. If the person can no longer open the task, it says so and you can ask somebody else.
+A sign-off counts for exactly what was asked about. When the title or description changes, when a file with the same name is added, or when the file is removed or can no longer be opened, the task says **Changed since** and offers **Ask again**. A file with another name counts as another file, and one that Deft refuses to open is no newer version. The question then leaves **Notifications** of the person you asked until you ask again, and an answer that arrives after such a change is refused. If the person can no longer open the task, it says so and you can ask somebody else.
 
 Cards on the board and rows in the table show a small mark: waiting, signed off, changes wanted or changed since. **Show history** on the task lists every request and answer with names and times. An agent that can read the task sees where the sign-off stands, but not the note or the comment, and it can neither ask nor answer.
 
