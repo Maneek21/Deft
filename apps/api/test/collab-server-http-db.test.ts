@@ -32,6 +32,7 @@ import { _setPausedStartForTest } from '../src/lib/paused-start.js';
 import { revokeMemberWebSessions } from '../src/lib/web-sessions.js';
 import { documentRoutes } from '../src/routes/documents.js';
 import { driveRoutes } from '../src/routes/drives.js';
+import { signInRoutes } from '../src/routes/sign-ins.js';
 import { spaceRoutes } from '../src/routes/spaces.js';
 import { bumpRealtimeAccessGeneration, getIO } from '../src/socket.js';
 import {
@@ -747,6 +748,30 @@ test('a revoked web session closes its connections', { skip: !url && SKIP }, asy
   const client = await open(t, doc, fx!.people.member2);
   await revokeMemberWebSessions(fx!.orgId, fx!.people.member2);
   assert.equal((await client.waitClosed()).code, 4401);
+});
+
+test('an open document closes when its sign-in is ended from another browser; the document in that browser stays open', { skip: !url && SKIP }, async (t) => {
+  const user = fx!.people.member2;
+  const doc = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Open in three browsers' });
+  const tokens = [await tokenFor(user, fx!.orgId), await tokenFor(user, fx!.orgId), await tokenFor(user, fx!.orgId)];
+  const clients = tokens.map((token) => connectCollab({ url: srv!.url, documentId: doc, token }));
+  t.after(() => { for (const client of clients) client.destroy(); });
+  await Promise.all(clients.map((client) => client.waitSynced()));
+  const [here, one, rest] = clients as [CollabTestClient, CollabTestClient, CollabTestClient];
+  const signIns = (method: string, path = '', body?: unknown) => signInRoutes.request(`/${path}`, {
+    method, headers: { authorization: `Bearer ${tokens[0]}`, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  // Newest first: the second one made is in the middle.
+  const listed = (await (await signIns('GET')).json()).sign_ins as Array<{ id: string; current: boolean }>;
+  assert.deepEqual(listed.map((row) => row.current), [false, false, true]);
+  assert.equal((await signIns('DELETE', listed[1]!.id)).status, 200);
+  assert.equal((await one.waitClosed()).code, 4401);
+  assert.deepEqual([here.closes.length, rest.closes.length], [0, 0]);
+  assert.equal((await signIns('POST', 'end-others', {})).status, 200);
+  assert.equal((await rest.waitClosed()).code, 4401);
+  here.typeText('Still writing here');
+  await pollUntil(async () => (await stored(doc)).content_text.includes('Still writing here'), 'the edit is stored', 10_000);
+  assert.equal(here.closes.length, 0);
 });
 
 test('token sync keeps a connection open past 15 minutes without reconnecting', { skip: !url && SKIP }, async (t) => {

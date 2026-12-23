@@ -1,6 +1,7 @@
 'use client';
 
 import { useRef, useEffect, useMemo, useState } from 'react';
+import { flushSync } from 'react-dom';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { avatarDataUrl } from '@/lib/avatar-image';
@@ -12,6 +13,7 @@ import { BrowserNotificationSettings } from '@/components/browser-notification-s
 import { EmailAddressField } from '@/components/confirm-email';
 import { MissedMailSetting } from '@/components/missed-mail-setting';
 import { TwoStepSettings } from '@/components/two-step-settings';
+import { SignIns } from '@/components/sign-ins';
 
 const COMMON_TIMEZONES = [
   'UTC',
@@ -89,6 +91,7 @@ function joinList(value: string[] | null | undefined): string {
 export default function ProfileSettingsPage() {
   const [section, setSection] = useState<'identity' | 'preferences' | 'security'>('identity');
   const { user, refreshUser, replaceUser, logout } = useAuth();
+  const preferencesHeading = useRef<HTMLHeadingElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [name, setName] = useState('');
   const [title, setTitle] = useState('');
@@ -248,6 +251,12 @@ export default function ProfileSettingsPage() {
     }
   };
 
+  // The pressed link is gone with its section, so the focus goes on at the one that opens.
+  const openNotifications = () => {
+    flushSync(() => setSection('preferences'));
+    preferencesHeading.current?.focus();
+  };
+
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-4xl px-4 py-6 md:px-6 md:py-8">
@@ -351,7 +360,7 @@ export default function ProfileSettingsPage() {
             </div>
 
             <div hidden={section !== 'preferences'} className="deft-soft-card p-5">
-              <h2 className="mb-4 deft-section-title">
+              <h2 ref={preferencesHeading} tabIndex={-1} className="mb-4 deft-section-title outline-none">
                 Availability and preferences
               </h2>
               <div className="grid gap-4 md:grid-cols-2">
@@ -488,6 +497,7 @@ export default function ProfileSettingsPage() {
               </div>
             </div>
             {section === 'security' && <TwoStepSettings />}
+            {section === 'security' && <SignIns onOpenNotifications={openNotifications} />}
         </section>
       </div>
     </div>

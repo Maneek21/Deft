@@ -181,6 +181,16 @@ function taskExportDetails(event: AuditEvent): Record<string, unknown> | null {
 }
 
 /**
+ * Sign-ins a person ended (lib/sign-ins.ts) are about that person, a kind that is not on the list above.
+ * How many and whether it was every other one name nothing in the workspace, so these two are shown, and only these.
+ */
+function endedSignInsDetails(event: AuditEvent): Record<string, unknown> | null {
+  if (event.action !== 'sign_ins.ended' || event.entity_type !== 'user') return null;
+  const details = pickFields(event.metadata, ['count', 'everywhere_else']);
+  return typeof details?.count === 'number' && typeof details.everywhere_else === 'boolean' ? details : null;
+}
+
+/**
  * An entry keeps its states and metadata only when the viewer can read the
  * item it is about (`loadReadableEntities`). Otherwise it keeps who, when,
  * the action and the entity, and is marked `content_omitted`. A message
@@ -193,8 +203,8 @@ async function projectAuditEntries(events: AuditEvent[], user: AuthUser) {
   return events.map((entry) => {
     const event = entry.actor_type === 'someone_with_a_link' ? { ...entry, actor_name: 'Someone with a link' } : entry;
     if (canRead(event)) return event;
-    const exported = taskExportDetails(event);
-    if (exported) return { ...event, before_state: null, after_state: null, metadata: exported };
+    const details = taskExportDetails(event) ?? endedSignInsDetails(event);
+    if (details) return { ...event, before_state: null, after_state: null, metadata: details };
     if (event.entity_type === 'message') {
       return {
         ...event,
