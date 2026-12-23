@@ -9,10 +9,11 @@
  * of the answer but its status.
  *
  * A message goes out only for a task that whoever saved the rule last may open
- * at that moment, and only while they are an owner or admin.
+ * at that moment, and only while they are an owner or admin. A test holds only
+ * made-up values, so it goes out for whoever asks for it.
  */
 import crypto from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, sql, type SQLWrapper } from 'drizzle-orm';
 import { orgMembers, projects, taskAssignees, tasks, users, workflowRules } from '@deft/db/schema';
 import { workflowRuleSettings, workflowWebSends } from '@deft/db/task-rules';
 import { db } from './db.js';
@@ -75,12 +76,13 @@ export async function queueWebSend(tx: Transaction, rule: { id: string; org_id: 
   return send;
 }
 
-const isAdminSql = (orgId: string, userId: string) => sql<boolean>`EXISTS (SELECT 1 FROM ${orgMembers}
+/** Whether this person is an owner or admin now, as a condition. */
+export const managesRulesSql = (orgId: string | SQLWrapper, userId: string | SQLWrapper) => sql<boolean>`EXISTS (SELECT 1 FROM ${orgMembers}
   WHERE ${orgMembers.org_id} = ${orgId} AND ${orgMembers.user_id} = ${userId} AND ${orgMembers.is_active} AND ${orgMembers.role} IN ('owner', 'admin'))`;
 
 /** Whether this person is an owner or admin now. */
 export async function stillManagesRules(orgId: string, userId: string, executor: Pick<typeof db, 'execute'> = db): Promise<boolean> {
-  const { rows: [row] } = await executor.execute<{ ok: boolean }>(sql`SELECT ${isAdminSql(orgId, userId)} AS ok`);
+  const { rows: [row] } = await executor.execute<{ ok: boolean }>(sql`SELECT ${managesRulesSql(orgId, userId)} AS ok`);
   return row?.ok === true;
 }
 
@@ -133,8 +135,8 @@ export async function deliverWebSend(orgId: string, sendId: string): Promise<voi
   const test = send.kind === 'test';
 
   if (!rule?.url || !rule.secret) return finish(send, { status: 'stopped', reason: 'address_removed' });
-  if (!await stillManagesRules(orgId, rule.saved_by)) {
-    if (!test) await pauseForSaver(orgId, send.rule_id, rule.saved_by);
+  if (!test && !await stillManagesRules(orgId, rule.saved_by)) {
+    await pauseForSaver(orgId, send.rule_id, rule.saved_by);
     return finish(send, { status: 'stopped', reason: 'saver' });
   }
   if (!test && !rule.is_active) return finish(send, { status: 'stopped', reason: 'rule_off' });
@@ -201,7 +203,7 @@ async function finish(send: Send, outcome: { status: 'sent' | 'failed' | 'stoppe
       }
     }
     await tx.delete(workflowWebSends).where(and(eq(workflowWebSends.rule_id, send.rule_id), eq(workflowWebSends.org_id, send.org_id), isNotNull(workflowWebSends.finished_at),
-      sql`${workflowWebSends.id} NOT IN (SELECT kept.id FROM workflow_web_sends kept WHERE kept.rule_id = ${send.rule_id} ORDER BY kept.created_at DESC, kept.id DESC LIMIT ${WEB_SENDS_KEPT})`));
+      sql`${workflowWebSends.id} NOT IN (SELECT kept.id FROM workflow_web_sends kept WHERE kept.rule_id = ${send.rule_id} AND kept.org_id = ${send.org_id} ORDER BY kept.created_at DESC, kept.id DESC LIMIT ${WEB_SENDS_KEPT})`));
   });
 }
 
@@ -235,13 +237,13 @@ export async function listWebSends(orgId: string, ruleId: string, viewerId: stri
     may_open: sql<boolean>`coalesce(${visibleTaskCondition(viewerId)}, false)` })
     .from(workflowWebSends)
     .leftJoin(tasks, and(eq(tasks.id, workflowWebSends.task_id), eq(tasks.org_id, workflowWebSends.org_id), eq(tasks.is_deleted, false)))
-    .leftJoin(projects, and(eq(projects.id, tasks.project_id), eq(projects.org_id, tasks.org_id)))
+    .leftJoin(projects, and(eq(projects.id, tasks.project_id), eq(projects.org_id, tasks.org_id), eq(projects.is_deleted, false)))
     .where(and(eq(workflowWebSends.rule_id, ruleId), eq(workflowWebSends.org_id, orgId)))
     .orderBy(desc(workflowWebSends.created_at), desc(workflowWebSends.id))
     .limit(WEB_SENDS_SHOWN);
   return rows.map(({ send, number, title, prefix, may_open }) => ({
     id: send.id, event_id: send.event_id, kind: send.kind, time: send.event_at, status: send.status, attempts: send.attempts,
     response_status: send.response_status, reason: send.reason, finished_at: send.finished_at,
-    task: number !== null && may_open ? { key: `${prefix}-${number}`, title } : null,
+    task: prefix !== null && may_open ? { key: `${prefix}-${number}`, title } : null,
   }));
 }

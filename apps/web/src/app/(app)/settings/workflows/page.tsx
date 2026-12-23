@@ -223,7 +223,7 @@ export default function TaskRulesPage() {
               Task rules
             </h1>
             <p className="lede mt-0.5">
-              Let Deft take a simple, repeatable step when a task is created, assigned or moved.
+              Let Deft take a simple, repeatable step when a task is created, assigned or moved. A rule acts for the person who saved it last.
             </p>
             {readOnlyReason && (
               <p className="text-[12px] mt-2 text-[var(--on-surface-variant)]">
@@ -286,8 +286,8 @@ export default function TaskRulesPage() {
             <select id="task-rule-project" value={projectId} onChange={(e) => setProjectId(e.target.value)}
               className="deft-input w-full sm:w-auto sm:min-w-[220px] max-w-full mb-4">
               <option value="">All projects</option>
-              {projectId && !projects.some((p) => p.id === projectId) && (
-                <option value={projectId}>{editing?.project_name ?? 'This project'}</option>
+              {editing?.project_id && !projects.some((p) => p.id === editing.project_id) && (
+                <option value={editing.project_id}>{editing.project_name ?? 'This project'}{editing.project_deleted ? ' (deleted)' : ''}</option>
               )}
               {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>

@@ -7,7 +7,7 @@ import { workflowRuleSettings, workflowWebSends } from '@deft/db/task-rules';
 import { logAuditEvent } from '../lib/audit.js';
 import { TASK_RULE_STARTS } from '../lib/task-rules.js';
 import {
-  checkedWebAddress, listWebSends, newWebSecret, queueWebSend, sealWebSecret, stillManagesRules, testMessage, WEB_SEND_STEP,
+  checkedWebAddress, listWebSends, managesRulesSql, newWebSecret, queueWebSend, sealWebSecret, testMessage, WEB_SEND_STEP,
 } from '../lib/task-rule-web-sends.js';
 import { limitResponse, WorkspaceLimitError } from '../lib/workspace-limits.js';
 import { taskStatusSchema } from '../lib/task-priority.js';
@@ -118,7 +118,8 @@ async function checkProject(tx: RuleTransaction, orgId: string, projectId: strin
 function rulesOf(orgId: string, executor: Pick<typeof db, 'select'> = db) {
   return executor.select({
     ...getTableColumns(workflowRules), project_id: workflowRuleSettings.project_id, project_name: projects.name,
-    saved_by: workflowRuleSettings.saved_by, saved_by_name: users.name, web_url: workflowRuleSettings.web_url,
+    project_deleted: sql<boolean>`coalesce(${projects.is_deleted}, false)`, saved_by_name: users.name,
+    saver_manages: managesRulesSql(workflowRules.org_id, workflowRuleSettings.saved_by), web_url: workflowRuleSettings.web_url,
     web_paused_at: workflowRuleSettings.web_paused_at, web_pause_reason: workflowRuleSettings.web_pause_reason,
   })
     .from(workflowRules)
@@ -137,11 +138,11 @@ type StoredRule = Awaited<ReturnType<typeof rulesOf>>[number];
  * a web address; the address itself, which can hold a key, only an owner or
  * admin. The secret is in no answer but the one that made it.
  */
-async function shownRule(user: { org_id: string; role?: string }, { web_url, web_paused_at, web_pause_reason, saved_by, saved_by_name, ...rule }: StoredRule) {
+function shownRule(user: { role?: string }, { web_url, web_paused_at, web_pause_reason, saver_manages, saved_by_name, ...rule }: StoredRule) {
   const manages = user.role === 'owner' || user.role === 'admin';
   if (!manages || !web_url) return { ...rule, sends_to_address: web_url !== null };
   // Said as soon as it is so, not only once a task has started the rule.
-  const stopped = web_pause_reason ?? (await stillManagesRules(user.org_id, saved_by!) ? null : 'saver' as const);
+  const stopped = web_pause_reason ?? (saver_manages ? null : 'saver' as const);
   return { ...rule, sends_to_address: true, web_address: { url: web_url, stopped, stopped_at: web_paused_at, saved_by_name } };
 }
 
@@ -174,7 +175,7 @@ workflowRoutes.get('/', async (c) => {
   // are. Only an owner or admin changes them (requireOrgAdmin, below).
   if ((await peopleViewer(user.org_id, user.id)).guest) return c.json([]);
 
-  return c.json(await Promise.all((await rulesOf(user.org_id)).map((rule) => shownRule(user, rule))));
+  return c.json((await rulesOf(user.org_id)).map((rule) => shownRule(user, rule)));
 });
 
 // POST /api/workflows — create rule
@@ -206,7 +207,7 @@ workflowRoutes.post('/', async (c) => {
       return ruleById(user.org_id, made!.id, tx);
     });
     // Shown once: the secret that signs what the rule sends.
-    return c.json({ ...await shownRule(user, rule), ...(secret ? { web_address_secret: secret } : {}) }, 201);
+    return c.json({ ...shownRule(user, rule), ...(secret ? { web_address_secret: secret } : {}) }, 201);
   } catch (error) {
     return answerRefusal(c, error);
   }
@@ -242,7 +243,8 @@ workflowRoutes.patch('/:id', async (c) => {
         ?? (changesSteps || (url === null && current.action_type === WEB_SEND_STEP)
           ? validateActionConfig(next.action_type, next.action_config, Boolean(addressAfter)) : null);
       if (refusal) throw new RuleRefusal(refusal, 'VALIDATION_ERROR', 400);
-      if (project_id) await checkProject(tx, user.org_id, project_id);
+      // The project it already has may have been deleted since.
+      if (project_id && project_id !== settings?.project_id) await checkProject(tx, user.org_id, project_id);
       await tx.update(workflowRules).set({ ...fields, updated_at: new Date() })
         .where(and(eq(workflowRules.id, id), eq(workflowRules.org_id, user.org_id)));
       if (addressAfter && !addressBefore) secret = newWebSecret();
@@ -265,7 +267,7 @@ workflowRoutes.patch('/:id', async (c) => {
       });
       return ruleById(user.org_id, id, tx);
     });
-    return c.json({ ...await shownRule(user, rule), ...(secret ? { web_address_secret: secret } : {}) });
+    return c.json({ ...shownRule(user, rule), ...(secret ? { web_address_secret: secret } : {}) });
   } catch (error) {
     return answerRefusal(c, error);
   }

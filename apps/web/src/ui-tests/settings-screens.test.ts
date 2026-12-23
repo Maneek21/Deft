@@ -1479,3 +1479,20 @@ test('task rules: a member reads that a rule sends to a web address, not where',
   await page.until('the rule', () => page.text().includes('notify someone, send to a web address'));
   for (const name of ['Last sends', 'Send a test', 'New secret']) assert.equal(page.button(name), undefined, name);
 });
+
+test('task rules: the project of a rule that was deleted is shown as such, and another can be chosen', async () => {
+  const page = await show(RULE_PAGE, { api: ruleApi([{ ...RULE, project_id: 'p9', project_name: 'Old', project_deleted: true }]) });
+  await page.click('Edit Ship on done');
+  await page.until('its project', () => (page.document.querySelector('#task-rule-project') as any)?.value === 'p9');
+  const options = () => [...page.document.querySelectorAll('#task-rule-project option')].map((one) => one.textContent);
+  assert.deepEqual(options(), ['All projects', 'Old (deleted)', 'Launch', 'Website']);
+  pickOption(page, 'task-rule-project', 'p2');
+  await page.click('Save task rule');
+  await page.until('it is sent', () => written(page, 'PATCH').length === 1);
+  assert.equal((written(page, 'PATCH')[0] as any).project_id, 'p2');
+});
+
+test('task rules: the page says who a rule acts for', async () => {
+  const page = await show(RULE_PAGE, { api: ruleApi([RULE]) });
+  await page.until('it says so', () => page.text().includes('A rule acts for the person who saved it last.'));
+});

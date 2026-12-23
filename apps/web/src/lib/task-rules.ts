@@ -13,6 +13,7 @@ export type TaskRule = {
   /** Null or absent: every project. */
   project_id?: string | null;
   project_name?: string | null;
+  project_deleted?: boolean;
   /** Whether it also sends to a web address; the address itself only for owners and admins. */
   sends_to_address?: boolean;
   web_address?: WebAddress;

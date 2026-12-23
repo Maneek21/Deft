@@ -409,3 +409,47 @@ test('at the workspace’s limit of outside requests a message waits, which is n
     _setWorkspaceLimitsForTest(undefined);
   }
 });
+
+test('a rule acts for who saved it last: its maker may be a guest by then', async () => {
+  const boss = randomUUID();
+  await w.q(`INSERT INTO users (id, email, name, kind) VALUES ($1, $1 || '@rules.test', 'Bea Boss', 'human')`, [boss]);
+  await w.q(`INSERT INTO org_members (id, org_id, user_id, role) VALUES (gen_random_uuid()::text, $1, $2, 'admin')`, [w.org, boss]);
+  const rule = await ruleWithAddress({ action_type: 'add_comment', action_config: { template: 'The rule ran.' } }, boss);
+  const commented = async (task: string) => (await w.q(`SELECT 1 FROM task_comments WHERE task_id = $1 AND content = 'The rule ran.'`, [task])).length;
+  await w.q(`UPDATE org_members SET role = 'guest' WHERE user_id = $1`, [boss]);
+  const [early, late] = [await w.task({ status: 'in_progress' }), await w.task({ status: 'in_progress' })];
+  await close(early);
+  assert.deepEqual([await commented(early), (await sends(rule.id)).length], [0, 0], 'the guest cannot see the task');
+  assert.equal((await (await as(w.P.owner))('PATCH', `/api/workflows/${rule.id}`, { web_address_resume: true })).status, 200);
+  await close(late);
+  assert.equal(await commented(late), 1);
+  assert.equal(await deliver(), 1);
+  assert.deepEqual((await sends(rule.id)).map(outcome), [['sent', 1, 200, null]]);
+});
+
+test('a test goes out although who saved the rule last is no longer an owner or admin', async () => {
+  const boss = randomUUID();
+  await w.q(`INSERT INTO users (id, email, name, kind) VALUES ($1, $1 || '@rules.test', 'Bea Boss', 'human')`, [boss]);
+  await w.q(`INSERT INTO org_members (id, org_id, user_id, role) VALUES (gen_random_uuid()::text, $1, $2, 'admin')`, [w.org, boss]);
+  const rule = await ruleWithAddress({}, boss);
+  await w.q(`UPDATE org_members SET role = 'member' WHERE user_id = $1`, [boss]);
+  assert.equal((await (await as(w.P.admin))('POST', `/api/workflows/${rule.id}/web-address/test`)).status, 202);
+  await deliver();
+  assert.deepEqual((await sends(rule.id)).map(outcome), [['sent', 1, 200, null]]);
+  assert.equal(JSON.parse(got[0]!.body).task.key, 'EXAMPLE-1');
+  await close(await w.task({ status: 'in_progress' }));
+  await deliver();
+  assert.equal(got.length, 1, 'a task still does not');
+});
+
+test('the last sends name no task of a deleted project', async () => {
+  const rule = await ruleWithAddress();
+  const gone = randomUUID();
+  await w.q(`INSERT INTO projects (id, org_id, name, prefix) VALUES ($1, $2, 'Old', 'RUO')`, [gone, w.org]);
+  await close(await w.task({ status: 'in_progress', project_id: gone, title: 'Old plan' }));
+  await deliver();
+  const list = async () => (await (await as(w.P.admin))('GET', `/api/workflows/${rule.id}/sends`)).body.sends.map((one: any) => one.task);
+  assert.deepEqual(await list(), [{ key: 'RUO-1', title: 'Old plan' }]);
+  await w.q('UPDATE projects SET is_deleted = true WHERE id = $1', [gone]);
+  assert.deepEqual(await list(), [null]);
+});

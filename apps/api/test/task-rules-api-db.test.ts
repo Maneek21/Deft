@@ -4,7 +4,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, beforeEach, test } from 'node:test';
+import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
+import { publicFetchDeps } from '../src/lib/public-http-fetch.js';
 import { workflowRoutes } from '../src/routes/workflows.js';
 import { taskRulesWorkspace } from './fixtures/task-rules-workspace.js';
 
@@ -73,4 +75,53 @@ test('only an owner or admin of the workspace changes a rule; a guest is shown n
   assert.equal((await (await as(w.P.member))('GET', '/api/workflows')).body.length, 1);
   assert.equal((await (await as(w.P.admin))('DELETE', path)).status, 200);
   assert.equal(await settings(made.body.id), undefined);
+});
+
+test('the list takes as many queries for one rule as for twenty-five', async () => {
+  const api = await as(w.P.admin);
+  publicFetchDeps.lookup = async () => [{ address: '93.184.216.34', family: 4 }];
+  const make = async () => {
+    const made = await api('POST', '/api/workflows', rule({ web_address: 'https://hooks.example.com/deft' }));
+    assert.equal(made.status, 201, made.text);
+  };
+  const proto = pg.Client.prototype as unknown as { query: (...args: unknown[]) => unknown };
+  const original = proto.query;
+  const count = async () => {
+    let queries = 0;
+    proto.query = function (this: pg.Client, ...args: unknown[]) {
+      const text = typeof args[0] === 'string' ? args[0] : (args[0] as { text?: string }).text ?? '';
+      if (!text.startsWith('SET ')) queries += 1;
+      return original.apply(this, args);
+    };
+    try {
+      const { body } = await api('GET', '/api/workflows');
+      return { rules: body.length, stopped: [...new Set(body.map((one: any) => one.web_address.stopped))], queries };
+    } finally {
+      proto.query = original;
+    }
+  };
+  await make();
+  const one = await count();
+  for (let more = 0; more < 24; more += 1) await make();
+  assert.deepEqual(await count(), { rules: 25, stopped: [null], queries: one.queries });
+  assert.equal(one.rules, 1);
+  await w.q(`UPDATE workflow_rule_settings SET saved_by = $2 WHERE org_id = $1`, [w.org, w.P.member]);
+  assert.deepEqual((await count()).stopped, ['saver'], 'and still says when who saved it is no longer an owner or admin');
+});
+
+test('a rule of a deleted project can be edited and given another one', async () => {
+  const api = await as(w.P.admin);
+  const [gone, alsoGone] = [randomUUID(), randomUUID()];
+  await w.q(`INSERT INTO projects (id, org_id, name, prefix) VALUES ($1, $3, 'Old', 'RUO'), ($2, $3, 'Older', 'RUP')`, [gone, alsoGone, w.org]);
+  const { body: made } = await api('POST', '/api/workflows', rule({ project_id: gone }));
+  assert.equal(made.project_deleted, false);
+  await w.q('UPDATE projects SET is_deleted = true WHERE id = ANY($1)', [[gone, alsoGone]]);
+  const path = `/api/workflows/${made.id}`;
+  const renamed = await api('PATCH', path, { ...rule({ name: 'Renamed' }), project_id: gone });
+  assert.equal(renamed.status, 200, renamed.text);
+  assert.deepEqual([renamed.body.name, renamed.body.project_id, renamed.body.project_name, renamed.body.project_deleted], ['Renamed', gone, 'Old', true]);
+  assert.deepEqual([(await api('PATCH', path, { project_id: alsoGone })).status, (await settings(made.id)).project_id], [404, gone], 'another deleted project');
+  assert.equal((await api('POST', '/api/workflows', rule({ project_id: gone }))).status, 404, 'a new rule');
+  const moved = await api('PATCH', path, { project_id: w.project });
+  assert.deepEqual([moved.body.project_name, moved.body.project_deleted], ['Launch', false]);
 });
