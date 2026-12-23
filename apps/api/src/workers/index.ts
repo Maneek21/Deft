@@ -357,6 +357,10 @@ async function getAgentJobHandler(jobName: string): Promise<JobHandler | null> {
       const mod = await import('./handlers/employee-trigger.js');
       return mod.handleEmployeeTrigger;
     }
+    case 'agent-schedule-run': {
+      const mod = await import('./handlers/agent-schedule-run.js');
+      return mod.handleAgentScheduleRun;
+    }
     case 'workflow-execute': {
       // Task 5.7 — basic workflows executor. Runs the actions for a
       // workflow_rule whose trigger matched (currently only

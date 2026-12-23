@@ -19,11 +19,14 @@ export type AgentSchedule = {
   last_skipped_at: string | null;
   ends_at: string;
   ends_soon: boolean;
+  webhook: { id: string; label: string | null } | null;
   last_run: { at: string; message_id: string | null; space_id: string | null; waiting: boolean; waiting_state: string | null } | null;
 };
 export type AgentScheduleList = {
   agent: { id: string; name: string; own_program: boolean } | null;
   rooms: Array<{ id: string; name: string }>;
+  /** The person's own webhooks of the agent, which can also start a schedule. */
+  webhooks: Array<{ id: string; label: string | null }>;
   schedules: AgentSchedule[];
   timezone: string;
 };
@@ -39,6 +42,8 @@ export function scheduleTimes(schedule: Pick<AgentSchedule, 'repeats' | 'weekday
       : `Every month on day ${schedule.month_day}`;
   return `${when} at ${schedule.time_of_day} (${schedule.timezone.replaceAll('_', ' ')})`;
 }
+
+export const webhookName = (webhook: { label: string | null }): string => webhook.label || 'Unnamed webhook';
 
 export const at = (time: string): string => `${formatDayLabel(time)}, ${formatMessageTime(time)}`;
 

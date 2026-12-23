@@ -7,7 +7,7 @@ import ConfirmDialog from '@/components/confirm-dialog';
 import { AppDialog } from '@/components/overlay-primitives';
 import { api } from '@/lib/api';
 import { bringIntoView, read, send } from '@/lib/settings-request';
-import { at, scheduleTimes, threadHref, waitingText, WEEKDAYS, type AgentSchedule, type AgentScheduleList, type Repeats } from '@/lib/agent-schedules';
+import { at, scheduleTimes, threadHref, waitingText, webhookName, WEEKDAYS, type AgentSchedule, type AgentScheduleList, type Repeats } from '@/lib/agent-schedules';
 
 const REFRESH_MS = 30_000;
 const STATUS: Record<AgentSchedule['status'], { label: string; tone: string }> = {
@@ -134,6 +134,7 @@ export function AgentSchedules({ agentId, title = 'Schedules' }: { agentId: stri
                 <dl className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-[var(--on-surface-variant)] [&_dd]:inline [&_dt]:inline [&_dt]:after:content-[':_']">
                   {!schedule.mine && <div><dt>Made by</dt><dd>{schedule.owner_name ?? 'Someone who left'}</dd></div>}
                   <div className="[overflow-wrap:anywhere]"><dt>Room</dt><dd>{schedule.room?.name ?? (schedule.mine ? 'Not available to you' : 'Private')}</dd></div>
+                  {schedule.webhook && <div className="[overflow-wrap:anywhere]"><dt>Also started by</dt><dd>{webhookName(schedule.webhook)}</dd></div>}
                   {schedule.next_run_at && <div><dt>Next run</dt><dd>{at(schedule.next_run_at)}</dd></div>}
                   <div>
                     <dt>Last run</dt>
@@ -202,6 +203,7 @@ function ScheduleForm({ agent, list, schedule, onClose, onSaved }: {
   const [time, setTime] = useState(schedule?.time_of_day ?? '09:00');
   // UTC is also what an account has before a time zone is chosen.
   const [timezone, setTimezone] = useState(schedule?.timezone ?? (list.timezone !== 'UTC' ? list.timezone : browserZone));
+  const [webhook, setWebhook] = useState(schedule?.webhook?.id ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const formId = useId();
@@ -214,7 +216,7 @@ function ScheduleForm({ agent, list, schedule, onClose, onSaved }: {
     setSaving(true);
     setError(null);
     const fields = {
-      prompt, space_id: room, repeats, time_of_day: time, timezone,
+      prompt, space_id: room, repeats, time_of_day: time, timezone, webhook_id: webhook || null,
       ...(repeats === 'weekly' ? { weekdays } : {}), ...(repeats === 'monthly' ? { month_day: monthDay } : {}),
     };
     const answer = await send(schedule
@@ -296,6 +298,22 @@ function ScheduleForm({ agent, list, schedule, onClose, onSaved }: {
             {zones.map((zone) => <option key={zone} value={zone}>{zone.replaceAll('_', ' ')}</option>)}
           </select>
         </label>
+        {list.webhooks.length > 0 && (
+          <div>
+            <label className={label}>
+              Also start it with a webhook
+              <select value={webhook} onChange={(event) => setWebhook(event.target.value)} className="deft-input mt-1 font-normal">
+                <option value="">No webhook</option>
+                {list.webhooks.map((each) => <option key={each.id} value={each.id}>{webhookName(each)}</option>)}
+              </select>
+            </label>
+            {webhook && (
+              <p className="mt-1 text-xs text-[var(--on-surface-variant)]">
+                A call posts this prompt. What the caller sent is attached as a file marked as coming from outside, which everyone in the room can open. The webhook then starts this schedule only.
+              </p>
+            )}
+          </div>
+        )}
         {error && <p role="alert" ref={bringIntoView} className="text-sm text-[var(--danger)]">{error}</p>}
       </form>
     </AppDialog>

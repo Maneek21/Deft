@@ -129,7 +129,7 @@ export default function WebhooksPage() {
           Expose this agent to external systems. POSTing JSON to the webhook URL, signed with the HMAC key as
           <code className="mx-1">x-deft-webhook-signature: sha256=&lt;HMAC-SHA256 of the body&gt;</code>,
           fires the agent&apos;s <code>trigger_kind=&quot;webhook&quot;</code> playbook over the payload.
-          Requests without a valid signature are refused.
+          Requests without a valid signature are refused. A webhook chosen in one of the agent&apos;s schedules starts that schedule instead.
         </p>
         {startNote && <p className="mt-2 text-sm text-[var(--on-surface)]">{startNote}</p>}
       </div>

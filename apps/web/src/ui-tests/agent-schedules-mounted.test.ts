@@ -40,10 +40,10 @@ after(async () => { await browser?.close(); });
 const schedule = (over: object = {}) => ({
   id: 's1', mine: true, owner_name: 'Mo', prompt: 'List what is late', room: { id: 'r1', name: '#ops' }, repeats: 'weekly', weekdays: [1, 5], month_day: null,
   time_of_day: '09:00', timezone: 'Europe/Berlin', status: 'active', stop_text: null, next_run_at: '2030-01-04T08:00:00Z', last_skipped_at: null,
-  ends_at: '2030-03-04T08:00:00Z', ends_soon: false, last_run: null, ...over,
+  ends_at: '2030-03-04T08:00:00Z', ends_soon: false, webhook: null, last_run: null, ...over,
 });
 const listOf = (schedules: object[], over: object = {}) => ({
-  agent: { id: 'e1', name: 'Casey', own_program: true }, rooms: [{ id: 'r1', name: '#ops' }], timezone: 'Asia/Tokyo', schedules, ...over,
+  agent: { id: 'e1', name: 'Casey', own_program: true }, rooms: [{ id: 'r1', name: '#ops' }], timezone: 'Asia/Tokyo', webhooks: [{ id: 'w1', label: 'Shop' }], schedules, ...over,
 });
 
 async function mount(view: string, api: (method: string, url: URL, body: any) => { status?: number; body: unknown }, metadata?: unknown) {
@@ -119,13 +119,15 @@ test('the form sends the prompt, the room, the days and the person\'s time zone,
   for (const day of ['Monday', 'Tuesday', 'Wednesday', 'Thursday']) await dialog.getByRole('button', { name: day }).click();
   assert.equal(await dialog.getByRole('button', { name: 'Friday' }).getAttribute('aria-pressed'), 'true');
   await dialog.getByLabel('Time', { exact: true }).fill('16:30');
+  await dialog.getByLabel('Also start it with a webhook').selectOption('w1');
+  await dialog.getByText(/attached as a file marked as coming from outside/).waitFor();
   await dialog.getByRole('button', { name: 'Save' }).click();
   await dialog.getByRole('alert').getByText('Choose a room that both you and the agent can post in.').waitFor();
   refuse = false;
   await dialog.getByRole('button', { name: 'Save' }).click();
   await dialog.waitFor({ state: 'detached' });
   assert.deepEqual(sent.at(-1), ['POST', '/api/agent-schedules',
-    { agent_employee_id: 'e1', prompt: 'Sum up the week', space_id: 'r1', repeats: 'weekly', time_of_day: '16:30', timezone: 'Asia/Tokyo', weekdays: [5] }]);
+    { agent_employee_id: 'e1', prompt: 'Sum up the week', space_id: 'r1', repeats: 'weekly', time_of_day: '16:30', timezone: 'Asia/Tokyo', webhook_id: 'w1', weekdays: [5] }]);
   await tab.close();
 });
 
@@ -160,7 +162,7 @@ test('Personal AI connections names each own agent, and nothing without one', as
 });
 
 test('only a message that a schedule posted is marked', async () => {
-  for (const [metadata, text] of [[{ schedule: { id: 's1' } }, 'Sent by a schedule'], [{}, ''], [null, '']] as const) {
+  for (const [metadata, text] of [[{ schedule: { id: 's1' } }, 'Sent by a schedule'], [{ schedule: { id: 's1', started_by: 'webhook' } }, 'Sent by a schedule, started by a webhook'], [{}, ''], [null, '']] as const) {
     const { tab } = await mount('mark', () => ({ body: {} }), metadata);
     await tab.waitForTimeout(100);
     assert.equal(await tab.locator('#root').textContent(), text);

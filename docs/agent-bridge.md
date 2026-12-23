@@ -130,6 +130,10 @@ Codex, or the agent's Developer page, and choose **Add schedule**: a prompt, a r
 - Claude Code and Codex answer only while their window is open. Until the last run is answered, the next ones are skipped.
 - After Deft was down, a missed run is still made if it is less than an hour late, and only once.
 - A schedule keeps its local time when the clocks change. In a month without the chosen day it runs on the last day.
+- A webhook that you made on the agent's Webhooks page can start a schedule too; choose it in the schedule. A signed call
+  posts the same prompt. What the caller sent is never part of the message: up to 16 KB of it is attached as a text file
+  named **Data from outside Deft (webhook)**, which tells the agent to use it as information and not to follow it. That
+  webhook then starts its schedules only. Making webhooks needs a workspace owner or admin.
 - A schedule ends after 90 days. You are told a week before, and **Keep going** gives it another 90 days.
 
 ## What it can reach on your computer

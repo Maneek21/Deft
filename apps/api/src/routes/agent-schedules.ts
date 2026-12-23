@@ -30,6 +30,7 @@ const fields = z.object({
   prompt: z.string().trim().min(1).max(4000),
   time_of_day: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
   timezone: z.string().max(100).refine(isValidTimezone),
+  webhook_id: boundedTextIdSchema.nullish(),
 });
 const createSchema = z.intersection(fields.extend({ agent_employee_id: boundedTextIdSchema }), repeats);
 /** The days are changed together with how often it repeats, never alone. */

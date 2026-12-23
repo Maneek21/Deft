@@ -12,10 +12,17 @@
  * has schedules of its owner only. On a shared agent an owner or admin has
  * their own, and may pause or delete, but never edit or start, another's: that
  * would put words in that person's mouth.
+ *
+ * A webhook of the agent that the same person made can start a schedule too. It
+ * posts the same prompt. What the caller sent goes along as a file marked as
+ * coming from outside (agent-schedule-outside-data.ts), never in the message.
  */
+import { createHash, randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, inArray, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
 import { agentSchedules, type AgentScheduleRow } from '@deft/db/agent-schedules';
-import { agentEmployees, messages, notifications, orgMembers, spaceMembers, spaces, users } from '@deft/db/schema';
+import {
+  agentEmployees, agentWebhooks, attachmentDerivatives, files, messageAttachments, messages, orgMembers, spaceMembers, spaces, users,
+} from '@deft/db/schema';
 import { canActorInvokeEmployee } from './agent-access-policy.js';
 import { unansweredWorkSql } from './agent-daily-limit.js';
 import { manageAgent, refuseAgentManagement, type AgentManagementTx, type ManagementActor } from './agent-management.js';
@@ -23,15 +30,20 @@ import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js
 import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
 import { personalEmployeeSql } from './agent-personal-program.js';
 import { isPostMessagesOnly } from './agent-posting-only.js';
+import { OUTSIDE_DATA_FILENAME, outsideDataFile, outsideDataFrom } from './agent-schedule-outside-data.js';
 import { nextScheduleRun, type ScheduleTiming } from './agent-schedule-time.js';
+import { processAttachment } from './attachment-processor.js';
 import { privateDeftySpaceSql } from './app-private-defty-message-guard.js';
 import { db } from './db.js';
+import { localFileStore } from './file-store.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { enqueueAgentEmployeeMessageJobs } from './dispatch-agent-message.js';
 import { employeeCanAccessSpace } from './mcp-tools/employee-space-access.js';
 import { announcingMessage, enqueueMessageAlerts } from './message-alerts.js';
+import { getMessageAttachments } from './message-attachments.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
+import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
 import { canReadSpace } from './space-membership.js';
 import { getIO } from '../socket.js';
 
@@ -54,7 +66,7 @@ const STOPPED = {
 export type StopReason = keyof typeof STOPPED;
 const stopText = (reason: string | null) => STOPPED[reason as StopReason] ?? 'It could not run.';
 
-export type ScheduleChanges = Partial<ScheduleTiming & { space_id: string; prompt: string }>;
+export type ScheduleChanges = Partial<ScheduleTiming & { space_id: string; prompt: string; webhook_id: string | null }>;
 type Person = { userId: string; orgId: string };
 
 /** Setting, changing or starting a schedule gives the agent work, so it needs what giving it work needs. */
@@ -96,6 +108,19 @@ async function lockSharedRoom(tx: AgentManagementTx, person: Person, agent: Star
     && await canActorInvokeEmployee(person.orgId, agent, person.userId, tx) ? room : null;
 }
 
+/** The person's own webhook of this agent: whoever holds another's key could otherwise post as them. */
+async function ownWebhook(tx: AgentManagementTx, person: Person, employeeId: string, webhookId: string) {
+  const [hook] = await tx.select({ id: agentWebhooks.id }).from(agentWebhooks).where(and(
+    eq(agentWebhooks.org_id, person.orgId), eq(agentWebhooks.id, webhookId), eq(agentWebhooks.agent_employee_id, employeeId),
+    eq(agentWebhooks.created_by, person.userId), eq(agentWebhooks.enabled, true))).for('share');
+  return Boolean(hook);
+}
+async function requireOwnWebhook(tx: AgentManagementTx, person: Person, employeeId: string, webhookId: string | null | undefined) {
+  if (webhookId && !await ownWebhook(tx, person, employeeId, webhookId)) {
+    throw new ScheduleRefusal(400, 'WEBHOOK_UNAVAILABLE', 'Choose a webhook that you made for this agent.');
+  }
+}
+
 const noRoom = () => new ScheduleRefusal(400, 'ROOM_UNAVAILABLE', 'Choose a room that both you and the agent can post in.');
 
 export class ScheduleRefusal extends Error {
@@ -131,10 +156,11 @@ async function requireAgent(tx: AgentManagementTx, person: Person, employeeId: s
   return agent;
 }
 
-export async function createSchedule(person: Person, employeeId: string, fields: ScheduleTiming & { space_id: string; prompt: string }) {
+export async function createSchedule(person: Person, employeeId: string, fields: ScheduleTiming & { space_id: string; prompt: string; webhook_id?: string | null }) {
   return managed(mayGiveWork(person, employeeId), employeeId, async (tx) => {
     const agent = await requireAgent(tx, person, employeeId);
     if (!await lockSharedRoom(tx, person, agent, fields.space_id)) throw noRoom();
+    await requireOwnWebhook(tx, person, employeeId, fields.webhook_id);
     // manageAgent holds the agent, so two creates count one after the other.
     const existing = await tx.select({ id: agentSchedules.id }).from(agentSchedules)
       .where(live(person.orgId, eq(agentSchedules.agent_employee_id, employeeId))).limit(MAX_SCHEDULES_PER_AGENT);
@@ -167,6 +193,7 @@ async function changeOwn(person: Person, scheduleId: string,
 
 export const editSchedule = (person: Person, scheduleId: string, changes: ScheduleChanges) => changeOwn(person, scheduleId, async (tx, row, agent) => {
   if (!await lockSharedRoom(tx, person, agent, changes.space_id ?? row.space_id)) throw noRoom();
+  await requireOwnWebhook(tx, person, row.agent_employee_id, changes.webhook_id);
   return { ...changes, ...(row.status === 'active' ? { next_run_at: nextScheduleRun({ ...row, ...changes }, new Date()) } : {}) };
 });
 
@@ -239,10 +266,12 @@ function promptMessage(agent: StartableAgent, prompt: string): string {
 }
 
 type Posted = { outcome: 'posted'; message: typeof messages.$inferSelect };
+/** A run that a webhook started. Its message has one id however often the job runs, so it is posted once. */
+type WebhookStart = { webhookId: string; messageId: string; calledAt: Date; file: Buffer | null; storageKey: string };
 type RunOutcome = Posted | { outcome: 'waiting' } | { outcome: 'none' } | { outcome: 'stopped'; reason: StopReason };
 
 /** Posts the prompt, or says why not. The caller holds the schedule's row and saves what changed on it. */
-async function postRun(tx: AgentManagementTx, row: AgentScheduleRow): Promise<RunOutcome> {
+async function postRun(tx: AgentManagementTx, row: AgentScheduleRow, webhook?: WebhookStart): Promise<RunOutcome> {
   const person = { userId: row.owner_user_id, orgId: row.org_id };
   const agent = await loadAgent(tx, row.org_id, row.agent_employee_id);
   if (!agent) return { outcome: 'stopped', reason: 'agent_gone' };
@@ -254,9 +283,11 @@ async function postRun(tx: AgentManagementTx, row: AgentScheduleRow): Promise<Ru
 
   const content = promptMessage(agent, row.prompt);
   const [message] = await tx.insert(messages).values({
-    org_id: row.org_id, space_id: room.id, user_id: row.owner_user_id, content, metadata: { schedule: { id: row.id } },
+    ...(webhook ? { id: webhook.messageId } : {}), org_id: row.org_id, space_id: room.id, user_id: row.owner_user_id, content,
+    metadata: { schedule: { id: row.id, ...(webhook ? { started_by: 'webhook' } : {}) } },
   }).returning();
   if (!message) throw new Error('Schedule message insert returned no row');
+  if (webhook?.file) await attachOutsideData(tx, message, webhook.file, webhook.storageKey);
   await enqueueMessageAlerts(tx, {
     orgId: row.org_id, spaceId: room.id, messageId: message.id, mentionedUserIds: [agent.user_id], nativeRecipientIds: [], content, parentId: null,
   });
@@ -265,13 +296,29 @@ async function postRun(tx: AgentManagementTx, row: AgentScheduleRow): Promise<Ru
   return { outcome: 'posted', message };
 }
 
+async function attachOutsideData(tx: AgentManagementTx, message: Posted['message'], bytes: Buffer, storageKey: string) {
+  const processed = processAttachment({ filename: OUTSIDE_DATA_FILENAME, declaredMimeType: 'text/plain', bytes });
+  await localFileStore.put(storageKey, bytes);
+  const [file] = await tx.insert(files).values({
+    org_id: message.org_id, uploaded_by: message.user_id, filename: OUTSIDE_DATA_FILENAME, mime_type: 'text/plain', size_bytes: bytes.byteLength,
+    storage_key: storageKey, detected_mime_type: processed.detectedMimeType, attachment_kind: processed.kind, content_sha256: processed.contentSha256,
+    processing_status: processed.status, processing_error: processed.error, processed_at: new Date(), staged_expires_at: null, message_id: message.id,
+  }).returning({ id: files.id });
+  if (processed.derivative) {
+    const { kind, mimeType, content, sizeBytes, metadata } = processed.derivative;
+    await tx.insert(attachmentDerivatives).values({ org_id: message.org_id, file_id: file!.id, kind, mime_type: mimeType, content, size_bytes: sizeBytes, metadata });
+  }
+  await tx.insert(messageAttachments).values({ org_id: message.org_id, message_id: message.id, file_id: file!.id, position: 0 });
+}
+
 /** Shows a posted run in the room. The message is saved: a viewer who misses this sees it on the next load. */
 async function announce(message: Posted['message'], announced: () => void) {
   try {
     const [author] = await db.select({ user_name: users.name, user_avatar: users.avatar_url, user_kind: users.kind })
       .from(users).where(eq(users.id, message.user_id)).limit(1);
+    const attached = (await getMessageAttachments([message.id], message.org_id)).get(message.id) ?? [];
     await emitCurrentMessageToSpaceViewers(getIO(), message.space_id, 'message:new', {
-      ...message, ...author, reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [], files: [],
+      ...message, ...author, reactions: [], reply_count: 0, latest_reply_at: null, file_ids: attached.map((file) => file.id), files: attached,
     });
   } catch {
     console.warn('[agent-schedules] a run could not be shown live');
@@ -302,29 +349,40 @@ export async function runScheduleNow(person: Person, scheduleId: string): Promis
   }
 }
 
-/** Starts one schedule whose time has come. Its row is claimed and moved on in the transaction that posts, so a time runs once. */
-async function runDue(due: { id: string; org_id: string; agent_employee_id: string; owner_user_id: string }): Promise<void> {
+type ScheduleKey = { id: string; org_id: string; agent_employee_id: string; owner_user_id: string };
+/**
+ * Starts one schedule: its time has come, or a webhook was called. The row is
+ * held, and for its time moved on, in the transaction that posts, so a time
+ * or a call runs once.
+ */
+async function runDue(due: ScheduleKey, webhook?: WebhookStart): Promise<void> {
   const person = { userId: due.owner_user_id, orgId: due.org_id };
   let announced = () => {};
   try {
     const result = await manageAgent(mayGiveWork(person, due.agent_employee_id), due.agent_employee_id, async (tx): Promise<RunOutcome> => {
       const row = await lockSchedule(tx, due.org_id, due.id);
       const now = new Date();
-      if (row?.status !== 'active' || row.next_run_at! > now || row.owner_user_id !== due.owner_user_id) return { outcome: 'none' };
+      if (row?.status !== 'active' || row.owner_user_id !== due.owner_user_id) return { outcome: 'none' };
+      if (webhook) {
+        // The webhook may have been revoked, or taken off the schedule, since the call. Made already: the job ran again.
+        const [made] = await tx.select({ id: messages.id }).from(messages).where(and(eq(messages.id, webhook.messageId), eq(messages.org_id, due.org_id))).limit(1);
+        if (made || row.webhook_id !== webhook.webhookId || !await ownWebhook(tx, person, row.agent_employee_id, webhook.webhookId)) return { outcome: 'none' };
+      } else if (row.next_run_at! > now) return { outcome: 'none' };
       const save = (changes: Partial<AgentScheduleRow>) => tx.update(agentSchedules).set(changes).where(live(due.org_id, eq(agentSchedules.id, due.id)));
       if (row.ends_at <= now) {
         await save({ status: 'ended', next_run_at: null });
         return { outcome: 'none' };
       }
-      const late = now.getTime() - row.next_run_at!.getTime() >= LATEST_MS;
-      const run: RunOutcome = late ? { outcome: 'none' } : await postRun(tx, row);
+      const late = now.getTime() - (webhook?.calledAt ?? row.next_run_at!).getTime() >= LATEST_MS;
+      if (late && webhook) return { outcome: 'none' };
+      const run: RunOutcome = late ? { outcome: 'none' } : await postRun(tx, row, webhook);
       if (run.outcome === 'stopped') {
         await save({ status: 'stopped', stop_reason: run.reason, next_run_at: null });
         return run;
       }
       if (run.outcome === 'posted') announced = announcingMessage(run.message.id);
       await save({
-        next_run_at: nextScheduleRun(row, now),
+        ...(webhook ? {} : { next_run_at: nextScheduleRun(row, now) }),
         ...(run.outcome === 'waiting' ? { last_skipped_at: now } : {}),
         ...(run.outcome === 'posted' ? { last_run_at: now, last_message_id: run.message.id } : {}),
       });
@@ -346,7 +404,7 @@ async function runDue(due: { id: string; org_id: string; agent_employee_id: stri
 }
 
 /** In the words of the schedule's list: manageAgent answers a request, not a person who is away. */
-async function whyRefused(due: { org_id: string; agent_employee_id: string; owner_user_id: string; id: string }): Promise<StopReason> {
+async function whyRefused(due: ScheduleKey): Promise<StopReason> {
   const [seat] = await db.select({ role: orgMembers.role }).from(orgMembers)
     .where(and(eq(orgMembers.org_id, due.org_id), eq(orgMembers.user_id, due.owner_user_id), eq(orgMembers.is_active, true))).limit(1);
   if (!seat || seat.role === 'guest') return 'owner_left';
@@ -358,7 +416,7 @@ async function whyRefused(due: { org_id: string; agent_employee_id: string; owne
 }
 
 /** One notice each time a schedule stops, and one before it ends. A person who has left gets none. */
-async function tellOwner(schedule: { id: string; org_id: string; agent_employee_id: string; owner_user_id: string }, about: 'stopped' | 'ending', reason?: StopReason) {
+async function tellOwner(schedule: ScheduleKey, about: 'stopped' | 'ending', reason?: StopReason) {
   const [seat] = await db.select({ agent: agentEmployees.name, own: personalEmployeeSql(), ends_at: agentSchedules.ends_at }).from(orgMembers)
     .innerJoin(agentEmployees, and(eq(agentEmployees.id, schedule.agent_employee_id), eq(agentEmployees.org_id, orgMembers.org_id)))
     .innerJoin(agentSchedules, and(eq(agentSchedules.id, schedule.id), eq(agentSchedules.org_id, orgMembers.org_id)))
@@ -373,6 +431,48 @@ async function tellOwner(schedule: { id: string; org_id: string; agent_employee_
     metadata: { subtype: 'agent_schedule', agent_employee_id: schedule.agent_employee_id },
   }, { onConflictDoNothing: true });
   if (notice) await emitVisibleNotifications([notice]).catch(() => console.warn('[agent-schedules] a notice could not be shown live'));
+}
+
+export const SCHEDULE_RUN_JOB = 'agent-schedule-run';
+
+/**
+ * On the transaction that accepts a webhook's call: queues a run of each
+ * schedule that uses it. True when there is one, also when it is paused or
+ * stopped: such a webhook starts its schedules and nothing else.
+ */
+export async function queueWebhookRuns(executor: QueueExecutor & Pick<typeof db, 'select'>, hook: { id: string; org_id: string }, body: string): Promise<boolean> {
+  const linked = await executor.select({ id: agentSchedules.id, status: agentSchedules.status }).from(agentSchedules)
+    .where(live(hook.org_id, eq(agentSchedules.webhook_id, hook.id)));
+  const outside = outsideDataFrom(body);
+  for (const schedule of linked) {
+    if (schedule.status !== 'active') continue;
+    await enqueue(QUEUE_NAMES.AGENT_JOBS, SCHEDULE_RUN_JOB,
+      { org_id: hook.org_id, schedule_id: schedule.id, webhook_id: hook.id, called_at: new Date().toISOString(), outside },
+      { orgId: hook.org_id, executor });
+  }
+  return linked.length > 0;
+}
+
+/** One queued call (workers/handlers/agent-schedule-run.ts). */
+export async function runWebhookCall(jobId: string, call: {
+  org_id: string; schedule_id: string; webhook_id: string; called_at: string; outside: { text: string; cut: boolean } | null;
+}): Promise<void> {
+  const [schedule] = await db.select({ id: agentSchedules.id, org_id: agentSchedules.org_id, agent_employee_id: agentSchedules.agent_employee_id, owner_user_id: agentSchedules.owner_user_id })
+    .from(agentSchedules).where(live(call.org_id, eq(agentSchedules.id, call.schedule_id))).limit(1);
+  if (!schedule) return;
+  const hex = createHash('sha256').update(`${SCHEDULE_RUN_JOB}\u0000${jobId}`).digest('hex');
+  const messageId = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20, 32)].join('-');
+  const storageKey = `${randomUUID()}.txt`;
+  try {
+    await runDue(schedule, {
+      webhookId: call.webhook_id, messageId, calledAt: new Date(call.called_at), file: call.outside && outsideDataFile(call.outside), storageKey,
+    });
+  } catch (error) {
+    // The file is written before the message commits. Without its row nobody can reach it.
+    const kept = await db.select({ id: files.id }).from(files).where(and(eq(files.org_id, call.org_id), eq(files.storage_key, storageKey))).limit(1).catch(() => null);
+    if (kept?.length === 0) await localFileStore.delete(storageKey).catch(() => undefined);
+    throw error;
+  }
 }
 
 /** Something for the scan to do, in this table alone (workers/upkeep-check.ts). */
@@ -419,8 +519,8 @@ const roomLabel = (room: { type: string; name: string | null }, agentName: strin
 export async function listSchedules(person: Person, employeeId: string) {
   const { agent, ownedByActor } = await managed(mayManage(person), employeeId, async (tx, held) =>
     ({ agent: await loadAgent(tx, person.orgId, employeeId), ownedByActor: held.ownedByActor }));
-  if (!agent) return { agent: null, rooms: [], schedules: [], timezone: 'UTC' };
-  const [rows, rooms, [me]] = await Promise.all([
+  if (!agent) return { agent: null, rooms: [], webhooks: [], schedules: [], timezone: 'UTC' };
+  const [rows, rooms, webhooks, [me]] = await Promise.all([
     db.select({
       row: agentSchedules, owner_name: users.name, room_type: spaces.type, room_name: spaces.name, waiting: waitingSql,
       // The line under the question says why it waits (agent-delivery-line.ts).
@@ -437,6 +537,9 @@ export async function listSchedules(person: Person, employeeId: string) {
         sql`not ${privateDeftySpaceSql(sql.raw('spaces.org_id'), sql.raw('spaces.id'))}`,
         or(eq(spaces.type, 'public'), sql`exists (select from space_members seat where seat.space_id = ${spaces.id} and seat.user_id = ${agent.user_id})`)))
       .orderBy(spaces.name, spaces.id),
+    db.select({ id: agentWebhooks.id, label: agentWebhooks.label }).from(agentWebhooks).where(and(
+      eq(agentWebhooks.org_id, person.orgId), eq(agentWebhooks.agent_employee_id, employeeId), eq(agentWebhooks.created_by, person.userId), eq(agentWebhooks.enabled, true),
+    )).orderBy(desc(agentWebhooks.created_at)),
     db.select({ timezone: users.timezone }).from(users).where(eq(users.id, person.userId)).limit(1),
   ]);
   const schedules = [];
@@ -451,6 +554,7 @@ export async function listSchedules(person: Person, employeeId: string) {
       room: row.space_id && seesRoom ? { id: row.space_id, name: roomLabel({ type: room_type!, name: room_name }, agent.name) } : null,
       repeats, weekdays, month_day, time_of_day, timezone, status, stop_text: status === 'stopped' ? stopText(row.stop_reason) : null,
       next_run_at, last_skipped_at, ends_at, ends_soon: ends_at.getTime() - Date.now() <= END_NOTICE_DAYS * DAY_MS,
+      webhook: mine ? webhooks.find((hook) => hook.id === row.webhook_id) ?? null : null,
       last_run: row.last_run_at && (mine || seesRoom) ? {
         at: row.last_run_at, message_id: await reads(last_room) ? row.last_message_id : null, space_id: await reads(last_room) ? last_room : null,
         waiting, waiting_state: waiting ? waiting_state : null,
@@ -459,6 +563,6 @@ export async function listSchedules(person: Person, employeeId: string) {
   }
   return {
     agent: { id: agent.id, name: agent.name, own_program: agent.own_program, mine: ownedByActor },
-    rooms: rooms.map((room) => ({ id: room.id, name: roomLabel(room, agent.name) })), schedules, timezone: me?.timezone ?? 'UTC',
+    rooms: rooms.map((room) => ({ id: room.id, name: roomLabel(room, agent.name) })), webhooks, schedules, timezone: me?.timezone ?? 'UTC',
   };
 }
