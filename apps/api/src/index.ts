@@ -21,6 +21,7 @@ import {
 import { authRoutes } from './routes/auth.js';
 import { twoStepRoutes } from './routes/two-step.js';
 import { accountMailRoutes } from './routes/account-mail.js';
+import { signInRoutes } from './routes/sign-ins.js';
 import { spaceRoutes } from './routes/spaces.js';
 import { messageRoutes } from './routes/messages.js';
 import { notificationRoutes } from './routes/notifications.js';
@@ -253,6 +254,9 @@ app.route('/api/auth/two-step', twoStepRoutes);
 // The web app reports use here all day, so it never spends the budget of sign-in.
 app.use('/api/auth/email/*', defaultLimiter);
 app.route('/api/auth/email', accountMailRoutes);
+// Where a person is signed in; ending sign-ins has its own limit (middleware/rate-limit.ts).
+app.use('/api/auth/sign-ins/*', defaultLimiter);
+app.route('/api/auth/sign-ins', signInRoutes);
 app.route('/api/auth', authRoutes);
 
 // The old MCP address: switched off, names the current one

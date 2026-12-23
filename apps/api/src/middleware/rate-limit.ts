@@ -776,3 +776,12 @@ export const oauthTokenGlobalLimiter = withAuditBypass(rateLimiter({
   keyGenerator: () => 'oauth-token-global',
   handler: oauthLimitResponse,
 }));
+
+// Ending sign-ins (routes/sign-ins.ts), per person: the list itself is not counted.
+export const signInChangeLimiter = withAuditBypass(rateLimiter({
+  windowMs: 60 * 1000,
+  limit: 30,
+  standardHeaders: 'draft-7',
+  keyGenerator: userOrIpKey,
+  handler: (c) => c.json({ error: 'Too many requests. Try again in a minute.', code: 'RATE_LIMITED' }, 429),
+}));
