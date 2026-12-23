@@ -300,8 +300,8 @@ export async function executeWikiWriteAction(input: {
         if (content && content !== locked.content) {
           updates.content = content;
           updates.previous_content = locked.content;
-          updates.version = locked.version + 1;
         }
+        if (updates.content || (title && title !== locked.title)) updates.version = locked.version + 1;
         if (Object.keys(updates).length > 0) {
           if (updates.version !== undefined) {
             await tx.insert(wikiPageVersions).values({

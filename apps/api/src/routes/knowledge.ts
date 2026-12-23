@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { eq, and, desc, ilike, ne, or, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { wikiPages, wikiCitations, messages, users, spaces } from '@deft/db/schema';
+import { wikiPages, wikiPageVersions, wikiCitations, messages, users, spaces } from '@deft/db/schema';
 import { emitKnowledgeChange } from '../lib/knowledge-events.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
@@ -477,11 +477,16 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
 
     let tooLong = false;
     const updated = await db.transaction(async (tx) => {
-      const [before] = body.content === undefined ? [] : await tx.select({ content: wikiPages.content }).from(wikiPages)
+      const [before] = body.content === undefined && body.title === undefined ? [] : await tx.select({
+        title: wikiPages.title, content: wikiPages.content, summary: wikiPages.summary, version: wikiPages.version,
+      }).from(wikiPages)
         .where(and(eq(wikiPages.id, entryId), eq(wikiPages.org_id, user.org_id))).for('update');
       // Another save may have made an over-limit page shorter in the meantime.
       tooLong = isKnowledgePageTooLong(body.content, before?.content);
       if (tooLong) return undefined;
+      const newText = before !== undefined
+        && ((body.content !== undefined && body.content !== before.content) || (body.title !== undefined && body.title !== before.title));
+      if (newText) updates.version = before.version + 1;
       const [row] = await tx.update(wikiPages)
         .set(updates)
         .where(and(
@@ -494,6 +499,10 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
           ...(isGuestRole(user.role) ? [ne(wikiPages.scope, 'org')] : []),
         ))
         .returning();
+      // A new text or title is a new version, and the one before stays in the history, as on the Knowledge page.
+      if (row && newText) {
+        await tx.insert(wikiPageVersions).values({ page_id: row.id, ...before, edited_by: user.id }).onConflictDoNothing();
+      }
       // A person tagged in the saved page is told, as on the Knowledge page.
       if (row && body.content !== undefined && typeof row.content === 'string') {
         await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
