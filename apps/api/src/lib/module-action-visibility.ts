@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, notInArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, inArray, notInArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { agentActionApprovers, agentActions, attentionItems, notes, wikiPages } from '@deft/db/schema';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
 import { visibleDocumentIdSql } from './document-access-sql.js';
@@ -492,8 +492,10 @@ function privateDeftyActionAudienceSql(
  * There a row with no employee is Defty's own, so it needs its requester to be
  * the reader or, except for a guest, an approver assignment of the reader. The
  * requester is the row's `user_id` or, for a capture only, the
- * `source_user_id` or `origin_user_id` of its params. A row with an employee
- * always passes here. Change it with those two rules.
+ * `source_user_id` or `origin_user_id` of its params. A row under the
+ * workspace's own Defty employee is Defty's own too (a capture has that id),
+ * while that employee is active, as `canonicalDeftyActionSql` has it. A row
+ * with any other employee always passes here. Change it with those rules.
  */
 export function moduleActionCandidateSql(
   role: string | undefined,
@@ -501,7 +503,12 @@ export function moduleActionCandidateSql(
 ): SQL | undefined {
   if (role === 'owner' || role === 'admin') return undefined;
   return or(
-    isNotNull(agentActions.agent_employee_id),
+    // One list for the statement here too. A row with no employee is not in it, and does not pass by this.
+    sql`${agentActions.agent_employee_id} NOT IN (
+      SELECT internal_employee.id FROM agent_employees internal_employee
+      WHERE internal_employee.org_id = ${options.orgId}
+        AND internal_employee.runtime_kind = ${DEFTY_SYSTEM_RUNTIME_KIND} AND internal_employee.slug = ${DEFTY_SYSTEM_EMPLOYEE_SLUG}
+        AND internal_employee.is_byoa = false AND internal_employee.is_active = true)`,
     eq(agentActions.user_id, options.userId),
     and(
       eq(agentActions.source, CAPTURE_ACTION_SOURCE),
