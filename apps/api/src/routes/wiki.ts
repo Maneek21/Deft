@@ -1,13 +1,13 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { eq, and, desc, gt, ne, sql, or, ilike, inArray, getTableColumns, isNull, isNotNull } from 'drizzle-orm';
+import { eq, and, desc, gt, gte, ne, sql, or, ilike, inArray, getTableColumns, isNull, isNotNull } from 'drizzle-orm';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR, nativeMentionIdsAmong } from '@deft/shared';
 import { alias } from 'drizzle-orm/pg-core';
 import { db } from '../lib/db.js';
 import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, orgMembers, messages } from '@deft/db/schema';
 import { createNotificationsIfAllowed } from '../lib/notification-policy.js';
 import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
-import { visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
+import { firstReadableWikiVersionSql, visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import {
   guardedOriginMessageIdSql,
@@ -1483,7 +1483,7 @@ wikiRoutes.get('/:slug/history', async (c) => {
 
     const versions = await db.select()
       .from(wikiPageVersions)
-      .where(eq(wikiPageVersions.page_id, page.id))
+      .where(and(eq(wikiPageVersions.page_id, page.id), gte(wikiPageVersions.version, firstReadableWikiVersionSql(page.id))))
       .orderBy(desc(wikiPageVersions.version));
 
     return c.json({ versions });
@@ -1511,7 +1511,11 @@ wikiRoutes.get('/:slug/history/:version', async (c) => {
 
     const [version] = await db.select()
       .from(wikiPageVersions)
-      .where(and(eq(wikiPageVersions.page_id, page.id), eq(wikiPageVersions.version, versionNum)))
+      .where(and(
+        eq(wikiPageVersions.page_id, page.id),
+        eq(wikiPageVersions.version, versionNum),
+        gte(wikiPageVersions.version, firstReadableWikiVersionSql(page.id)),
+      ))
       .limit(1);
 
     if (!version) {
