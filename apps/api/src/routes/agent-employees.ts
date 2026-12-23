@@ -86,11 +86,12 @@ import { loadAgentActivity, readableEventTextIds, readableRecordIds, sessionTurn
 import { describeAgentRuntimeRecovery, isOwnAgent } from '../lib/agent-runtime-recovery.js';
 import { agentProgramStatuses } from '../lib/agent-program-status.js';
 import { currentDailyUsage } from '../lib/agent-daily-limit.js';
+import { nextDailyReset, oneAgentUsage, personRole } from '../lib/agent-usage.js';
 import { agentDiagnosticsVisibleSql, agentForViewer } from '../lib/agent-diagnostics.js';
 import { personalEmployeeSql, personalProgramOf, resetPersonalProgram, takeOverFromEarlierProgram } from '../lib/agent-personal-program.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
-import { currentAgentOwnerId, currentEmployeeOwnerSql } from '../lib/agent-owner-rule.js';
+import { currentAgentOwnerId, currentEmployeeOwnerSql, employeeOwnerSql } from '../lib/agent-owner-rule.js';
 import { agentsWhoseOwnerLeft, takeOverAgent } from '../lib/agent-ownership.js';
 import { stopSchedulesInTx, tellSchedulesStopped, type StoppedSchedule } from '../lib/agent-schedules.js';
 import { findPersonalAgent, FIXED_AGENT_REFUSAL, isPausedByAdmin, isPersonalAgent, PAUSED_BY_ADMIN_MESSAGE, personalAgentProgram } from '../lib/personal-agent-rule.js';
@@ -632,6 +633,35 @@ agentEmployeeRoutes.get('/:id/heartbeats', async (c) => {
   } catch (err) {
     console.error('Failed to list heartbeat turns:');
     return c.json({ error: 'Failed to list heartbeat turns', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
+// The agent's numbers of Settings, Usage, for its own page: for whoever may
+// manage it, and for its owner, who may be a member. One that is for the
+// workspace owner only is not for its own owner either.
+agentEmployeeRoutes.get('/:id/usage', async (c) => {
+  try {
+    const user = c.get('user');
+    const id = c.req.param('id');
+    const viewer = await peopleViewer(user.org_id, user.id);
+    const role = await personRole(user.org_id, user.id);
+    const [agent] = await db.select({ userId: agentEmployees.user_id, ownerId: employeeOwnerSql(user.org_id) }).from(agentEmployees).where(and(
+      eq(agentEmployees.id, id),
+      eq(agentEmployees.org_id, user.org_id),
+      eq(agentEmployees.is_deleted, false),
+      personVisibleSql(viewer, agentEmployees.user_id),
+    )).limit(1);
+    if (!agent) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
+    const management = await agentManagementView({ userId: user.id, orgId: user.org_id, role }, agent.userId);
+    if (role === null || !(management.can_manage || (!management.owner_only && agent.ownerId === user.id))) {
+      return c.json({ error: 'Only people who can manage this agent can see its usage.', code: 'FORBIDDEN' }, 403);
+    }
+    const usage = await oneAgentUsage(user.org_id, id);
+    if (!usage) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
+    return c.json({ agent: usage, resets_at: nextDailyReset() });
+  } catch {
+    console.error('Failed to read agent usage:');
+    return c.json({ error: 'Failed to read the usage', code: 'INTERNAL_ERROR' }, 500);
   }
 });
 

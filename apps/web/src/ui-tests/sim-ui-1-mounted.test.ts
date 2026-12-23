@@ -508,6 +508,54 @@ test('F-cap-2: someone who may not manage an agent gets no usage link and no rec
   await tab.close();
 });
 
+test('someone who owns an agent and does not manage agents sees its page without the checks, by a link in the list', async () => {
+  const fleet = await bundle('src/app/(app)/settings/agent-employees/page.tsx');
+  const heartbeats = await bundle('src/app/(app)/settings/agent-employees/[id]/heartbeats/page.tsx');
+  const profile = (owner: string) => ({ access_profile: { owner_user_id: owner, owner_name: 'Somebody', preset: 'private' } });
+  const cannot = (ownerOnly = false) => ({ management: { owner_only: ownerOnly, can_manage: false } });
+  const mine = agent('mine', 'My Agent', 'admin', { daily_action_count: 7, ...cannot(), ...profile('viewer') });
+  const list = [
+    mine,
+    agent('theirs', 'Their Agent', 'admin', { ...cannot(), ...profile('someone-else') }),
+    agent('kept', 'Kept Agent', 'admin', { ...cannot(true), ...profile('viewer') }),
+  ];
+  const listed = await mount(fleet, 'member' as never, {}, (method, p) => (method === 'GET' && p === '/api/agent-employees' ? { body: list } : undefined));
+  await listed.tab.getByRole('link', { name: 'Usage for My Agent' }).waitFor();
+  assert.deepEqual(await listed.tab.locator('a[href$="/heartbeats"]').evaluateAll((links: HTMLAnchorElement[]) => links.map((link) => link.getAttribute('href'))),
+    ['/settings/agent-employees/mine/heartbeats'], 'nobody else’s, and none for the workspace owner only');
+  assert.equal(await listed.tab.getByRole('button', { name: /^(Pause|Resume|Delete) My Agent/ }).count(), 0, 'the link brings no controls');
+  await listed.tab.close();
+
+  const asked: string[] = [];
+  const counts = { actions: 12, waited: 0, refused: 0, failed: 0 };
+  const page = await mount(heartbeats, 'member' as never, { id: 'mine' }, (_method, p) => {
+    asked.push(p);
+    if (p.endsWith('/usage')) return { body: { agent: { ...mine, last_7_days: counts, last_30_days: counts, last_active_at: null }, resets_at: '2026-12-24T00:00:00Z' } };
+    if (p.endsWith('/heartbeats')) return { status: 403, body: { error: 'Only people who can manage this agent can see its usage.', code: 'FORBIDDEN' } };
+    return p === '/api/agent-employees/mine' ? { body: mine } : undefined;
+  });
+  await page.tab.getByRole('heading', { level: 1, name: 'Usage for My Agent' }).waitFor();
+  await page.tab.locator('[data-agent-usage]').getByText('Last 30 days').waitFor();
+  await page.tab.getByText('7 / 40').waitFor();
+  assert.equal(asked.filter((p) => p.endsWith('/heartbeats')).length, 0, 'the checks are not asked for');
+  assert.equal(await page.tab.getByRole('alert').count(), 0);
+  assert.equal(await page.tab.getByRole('combobox', { name: 'Filter by outcome' }).count(), 0);
+  assert.doesNotMatch(await page.tab.locator('body').innerText(), /check|Loading/i);
+  assert.equal(await page.tab.getByRole('button', { name: /Reset action count|Restart/ }).count(), 0);
+  assert.deepEqual(page.errors, []);
+  await page.tab.close();
+
+  // Not its owner: the refusal alone, and no numbers above it.
+  const refused = await mount(heartbeats, 'member' as never, { id: 'theirs' }, (_method, p) => {
+    if (p.endsWith('/heartbeats') || p.endsWith('/usage')) return { status: 403, body: { error: 'Only people who can manage this agent can see its usage.', code: 'FORBIDDEN' } };
+    return p === '/api/agent-employees/theirs' ? { body: list[1] } : undefined;
+  });
+  await refused.tab.getByRole('alert').getByText('Only people who can manage this agent can see its usage.').waitFor();
+  assert.equal(await refused.tab.locator('[data-agent-usage]').count(), 0);
+  assert.equal(await refused.tab.getByText('No checks yet').count(), 0);
+  await refused.tab.close();
+});
+
 test('F-cap-2: the usage page marks the limit beside the reset, asks before resetting, and Cancel sends nothing', async () => {
   const heartbeats = await bundle('src/app/(app)/settings/agent-employees/[id]/heartbeats/page.tsx');
   let current = agent('capped', 'Capped Agent', 'admin', { daily_action_count: 40 });

@@ -97,8 +97,6 @@ type AgentEmployee = AgentEmployeeHealth & {
   role: string;
   avatar_url: string | null;
   is_active: boolean;
-  daily_cost_cents?: number;
-  daily_budget_cents?: number;
   personal_agent?: string | null;
   access_profile?: { owner_user_id?: string | null } | null;
 };

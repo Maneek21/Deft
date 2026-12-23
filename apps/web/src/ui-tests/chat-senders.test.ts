@@ -157,7 +157,7 @@ async function show(surface: 'channel' | 'thread' | 'side menu' | 'members' | 'n
   open.push(async () => { window.__senders.root?.unmount(); await window.happyDOM.close(); });
   const started = Date.now();
   // The last thing to arrive: an agent's state, or where no state shows, the last row.
-  const last = { names: 'Flint', preview: 'Hello from hook', channel: 'Over budget', thread: 'Over budget', 'side menu': 'Over budget', members: 'Over budget' }[surface];
+  const last = { names: 'Flint', preview: 'Hello from hook', channel: 'Stopped', thread: 'Stopped', 'side menu': 'Stopped', members: 'Stopped' }[surface];
   while (!window.document.body.textContent.includes(last)) {
     assert.ok(Date.now() - started < 15_000, `the rows and the agents' states: ${window.document.body.textContent.slice(0, 600)}\n${problems.join('\n')}`);
     await new Promise((resolve) => setTimeout(resolve, 25));
@@ -201,7 +201,7 @@ for (const surface of ['channel', 'thread'] as const) {
       forge: agent,
       paused: { ...agent, words: ['Agent', 'Paused'] },
       stopped: { ...agent, words: ['Agent', 'Stopped'] },
-      over: { ...agent, words: ['Agent', 'Over budget'] },
+      over: agent,
       hook: { shape: 'full', fill: '--surface-container-high', plug: true, online: false, words: [] },
     });
   });
@@ -237,7 +237,7 @@ test('the profile card keeps the shape and says the state, and only a person is 
   assert.deepEqual(await facts('nadia', 'Nadia'), { square: false, dot: true, active: true, offline: false, message: true, words: [] });
   // Not in the member list: what the message said of its sender, and nothing to do.
   assert.deepEqual(await facts('paused', 'Fern'), { ...agent, message: false, words: ['Agent', 'Paused'] });
-  assert.deepEqual(await facts('over', 'Flint'), { ...agent, words: ['Agent', 'Over budget'] });
+  assert.deepEqual(await facts('over', 'Flint'), { ...agent, words: ['Agent'] });
   assert.deepEqual(await facts('defty', 'Defty'), { ...agent, words: ['Agent'] });
   assert.deepEqual(await facts('hook', 'Deploys'), { ...agent, square: false, message: false, words: [] });
 });

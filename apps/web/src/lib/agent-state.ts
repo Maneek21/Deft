@@ -7,14 +7,11 @@ export type AgentStateFacts = Pick<AgentEmployeeHealth, 'program_status' | 'prog
   is_active?: boolean | null;
   /** True once Deft has stopped the agent after repeated errors. */
   unhealthy?: boolean | null;
-  daily_cost_cents?: number | null;
-  daily_budget_cents?: number | null;
 };
 
 /**
  * The agent's state in words, or null when it can work. Stopped comes first,
- * as on the agents page: resuming a stopped agent does not start it. Over
- * budget is the server's own rule (today's cost has reached the daily budget).
+ * as on the agents page: resuming a stopped agent does not start it.
  */
 export function agentStateLabel(agent: AgentStateFacts): AgentStateLabel | null {
   if (agent.program_status) {
@@ -23,8 +20,6 @@ export function agentStateLabel(agent: AgentStateFacts): AgentStateLabel | null 
   }
   if (agent.unhealthy) return 'Stopped';
   if (agent.is_active === false) return 'Paused';
-  if (typeof agent.daily_budget_cents === 'number' && typeof agent.daily_cost_cents === 'number'
-    && agent.daily_cost_cents >= agent.daily_budget_cents) return 'Over budget';
   return null;
 }
 

@@ -34,7 +34,7 @@ function useAgentRows(wanted: boolean): { rows: AgentRow[] | undefined; failed: 
 }
 
 /**
- * Which connected agents are paused, stopped or over budget, by user id. If the
+ * Which connected agents are paused or stopped, by user id. If the
  * first read fails, nothing is said rather than something guessed.
  */
 export function useAgentStates(wanted: boolean): AgentStates {
