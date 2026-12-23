@@ -482,7 +482,7 @@ export function TaskImportDialog({ projects, projectId, canCreateProject, onClos
                       <td className="px-3 py-1.5">{task.assignee ?? <span className="text-[var(--outline)]">Nobody</span>}{task.other_assignees.length > 0 && <span title={task.other_assignees.join(', ')} className="text-[var(--outline)]"> +{task.other_assignees.length}<span className="sr-only"> more: {task.other_assignees.join(', ')}</span></span>}</td>
                       <td className="whitespace-nowrap px-3 py-1.5">{[task.start_date, task.due_date].some(Boolean) && <>{task.start_date && `${formatDueDate(task.start_date)} – `}{task.due_date ? formatDueDate(task.due_date) : 'open'}</>}</td>
                       <td className="px-3 py-1.5">{task.estimate}</td>
-                      <td className="max-w-48 px-3 py-1.5 [overflow-wrap:anywhere]">{task.labels.join(', ')}</td>
+                      <td className="min-w-28 max-w-48 px-3 py-1.5 [overflow-wrap:anywhere]">{task.labels.join(', ')}</td>
                     </tr>
                   ))}
                 </tbody>
