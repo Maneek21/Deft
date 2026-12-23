@@ -94,6 +94,20 @@ export function templateDescription(value: string | null | undefined, names: Rea
   return plainTextToHtml(plain) || undefined;
 }
 
+const MAX_OFFSET_TEXT = MAX_OFFSET_DAYS.toLocaleString('en-US');
+const dayText = (day: string) => new Date(day).toLocaleDateString('en-US', { timeZone: 'UTC', year: 'numeric', month: 'short', day: 'numeric' });
+
+/** Refuses due dates the editor would refuse. `chosen` is the start day the person picked, if any. */
+function assertOffsets(start: string, dueDays: string[], chosen: string | undefined) {
+  const away = (day: string) => Math.abs(Date.parse(day) - Date.parse(start));
+  const far = dueDays.reduce((one, other) => (away(other) > away(one) ? other : one));
+  if (away(far) <= MAX_OFFSET_DAYS * DAY_MS) return;
+  throw new TaskTemplateError(chosen
+    ? `A due date can be up to ${MAX_OFFSET_TEXT} days from the start, and one of these tasks is due ${dayText(far)}. Choose a start day closer to it.`
+    : `A due date can be up to ${MAX_OFFSET_TEXT} days from the start, but these tasks have dates from ${dayText(start)} to ${dayText(far)}. Leave out the tasks that are far off, or change their dates.`,
+  'DATES_TOO_FAR', 400);
+}
+
 const mentionedPeople = (value: string | null) =>
   value ? [...nativeMentionChipsToTokens(value).matchAll(/\[\[deft:person:([^\]\s]+)\]\]/g)].map((match) => match[1]!) : [];
 
@@ -238,7 +252,7 @@ export async function listSourceTasks(editor: TemplateEditor, projectId: string)
 
 export type TemplateDraft = {
   tasks: TemplateTask[];
-  /** The day the stored days count from. Null when no chosen task has a date. */
+  /** The day the stored days count from. Null when no chosen task has a due date. */
   start_date: string | null;
   /** How many chosen tasks only some people can see now. */
   restricted_count: number;
@@ -279,7 +293,10 @@ export async function draftFromProject(
   const names = new Map(people.map((person) => [person.id, person.name.trim()]));
 
   const days = rows.flatMap((row) => [row.start_date, row.due_date]).filter((day): day is Date => day !== null).map(dueDay).sort();
-  const start = days.length ? input.start_date ?? days[0]! : null;
+  const dueDays = rows.flatMap((row) => (row.due_date ? [dueDay(row.due_date)] : [])).sort();
+  // Only due dates are counted from the start.
+  const start = dueDays.length ? input.start_date ?? days[0]! : null;
+  if (start) assertOffsets(start, dueDays, input.start_date);
   const store = (row: typeof rows[number]): TemplateSubtask => {
     const description = templateDescription(row.description, names);
     const own = uniqueLabels(labelsOf.get(row.id));

@@ -164,6 +164,34 @@ test('the start can be changed, and a subtask chosen without its parent stands o
   assert.equal(undated.body.start_date, null);
 });
 
+test('without a due date there is no start day, even when a task has a start date', async () => {
+  await c.query(`UPDATE tasks SET start_date = '2026-03-10' WHERE id = $1`, [T.plain]);
+  try {
+    const preview = await call(author, 'POST', `${BASE}/preview`, { project_id: source, task_ids: [T.plain] });
+    assert.equal(preview.body.start_date, null);
+    const both = await call(author, 'POST', `${BASE}/preview`, { project_id: source, task_ids: [T.plain, T.outline] });
+    assert.equal(both.body.start_date, '2026-03-04', 'with one, the earliest start or due date');
+  } finally { await c.query(`UPDATE tasks SET start_date = NULL WHERE id = $1`, [T.plain]); }
+});
+
+test('a due date more than 3,650 days from the start is refused at the preview, with what to change', async () => {
+  const body = { project_id: source, task_ids: [T.brief, T.outline] };
+  for (const [start, status] of [['2016-03-07', 200], ['2016-03-06', 400], ['2036-03-02', 400]] as const) {
+    const answer = await call(author, 'POST', `${BASE}/preview`, { ...body, start_date: start });
+    assert.equal(answer.status, status, `${start} ${answer.text}`);
+    if (status === 200) continue;
+    assert.equal(answer.body.code, 'DATES_TOO_FAR');
+    assert.match(answer.body.error, /3,650 days.*Choose a start day closer/);
+    assert.equal((await call(author, 'POST', BASE, { ...body, name: 'Far', start_date: start })).status, 400);
+  }
+  await c.query(`UPDATE tasks SET start_date = '2010-01-04' WHERE id = $1`, [T.brief]);
+  try {
+    const apart = await call(author, 'POST', `${BASE}/preview`, body);
+    assert.equal(apart.status, 400, apart.text);
+    assert.match(apart.body.error, /3,650 days.*Jan 4, 2010.*Mar 5, 2026.*Leave out/);
+  } finally { await c.query(`UPDATE tasks SET start_date = '2026-03-02' WHERE id = $1`, [T.brief]); }
+});
+
 test('a task the person cannot see, from another project or another workspace is refused and nothing is stored', async () => {
   const before = await count('task_templates WHERE org_id = $1', [org]);
   for (const id of [T.hidden, T.other, T.foreign, 'nothing']) {
@@ -354,11 +382,24 @@ test('pressing twice applies once, also when a task was deleted in between', asy
   await c.query(`UPDATE tasks SET is_deleted = true WHERE project_id = $1 AND number = 1`, [project]);
   const again = await call(member, 'POST', `/api/projects/${project}/apply-template`, body, key);
   assert.equal(again.status, 201);
+  assert.deepEqual(again.body, both[0]!.body);
   assert.equal((await tasksIn(project)).length, 1);
   // The same key for something else is refused, and a new key applies again.
   assert.equal((await call(member, 'POST', `/api/projects/${project}/apply-template`, { ...body, start_date: '2027-01-11' }, key)).status, 409);
   assert.equal((await call(member, 'POST', `/api/projects/${project}/apply-template`, body, randomUUID())).status, 201);
   assert.equal((await tasksIn(project)).length, 3);
+});
+
+test('a repeated apply answers with the tasks of that apply alone, also after its first task moved to another project', async () => {
+  const project = await newProject();
+  const body = { template_id: oldShape, start_date: '2027-01-10' };
+  const apply = (key: string) => call(member, 'POST', `/api/projects/${project}/apply-template`, body, key);
+  const [one, two] = [randomUUID(), randomUUID()];
+  const [first, second] = [await apply(one), await apply(two)];
+  assert.deepEqual([(await apply(one)).body, (await apply(two)).body], [first.body, second.body]);
+  const elsewhere = await newProject();
+  await c.query(`UPDATE tasks SET project_id = $2, number = 900 WHERE id = $1`, [first.body.tasks[0].id, elsewhere]);
+  assert.deepEqual((await apply(one)).body.tasks, [first.body.tasks[1]]);
 });
 
 test('a template in the old shape still applies: existing labels are found by name, missing ones are made once', async () => {
@@ -399,9 +440,12 @@ test('a guest who may not make labels is told which were left out', async () => 
   await c.query(`INSERT INTO task_templates (id, org_id, name, slug, source, tasks) VALUES ($1, NULL, 'Built-in with labels', $1, 'bundled', $2)`,
     [id, JSON.stringify([{ title: 'Labelled', labels: ['LAUNCH', `Guest ${run}`] }])]);
   try {
-    const applied = await call(guest, 'POST', `/api/projects/${guestProject}/apply-template`, { template_id: id });
+    const key = randomUUID();
+    const applied = await call(guest, 'POST', `/api/projects/${guestProject}/apply-template`, { template_id: id }, key);
     assert.equal(applied.status, 201, applied.text);
     assert.deepEqual(applied.body.labels_not_added, [`Guest ${run}`]);
+    const repeated = await call(guest, 'POST', `/api/projects/${guestProject}/apply-template`, { template_id: id }, key);
+    assert.deepEqual(repeated.body, applied.body, 'a repeated request gets the same answer');
     assert.deepEqual((await tasksIn(guestProject)).at(-1).labels, ['Launch']);
     assert.equal(await count('labels WHERE org_id = $1 AND name = $2', [org, `Guest ${run}`]), 0);
   } finally { await c.query(`DELETE FROM task_templates WHERE id = $1`, [id]); }

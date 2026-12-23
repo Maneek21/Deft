@@ -16,7 +16,7 @@
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, lt, sql } from 'drizzle-orm';
 import type { CoreDatabaseTransaction } from '../lib/database-transaction.js';
 import { db } from '../lib/db.js';
 import { labels, projects, taskLabels, tasks, taskActivity, taskTemplates } from '@deft/db/schema';
@@ -30,7 +30,7 @@ import { visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
 import { calendarDayInZone, resolveViewerTimezone } from '../lib/task-dates.js';
 import {
-  calendarDateSchema, canManageTemplate, countTemplateTasks, dueFromStart, readTemplateTasks, visibleTemplateSql,
+  calendarDateSchema, canManageTemplate, countTemplateTasks, dueFromStart, MAX_TEMPLATE_TASKS, readTemplateTasks, visibleTemplateSql,
   type TemplateSubtask,
 } from '../lib/task-templates.js';
 
@@ -81,31 +81,30 @@ taskTemplateRoutes.get('/:id', async (c) => {
 /** The colour a label gets when a template brings it. */
 const NEW_LABEL_COLOR = '#94a3b8';
 
+const labelKey = (name: string) => name.trim().toLowerCase();
+
 /**
- * The workspace's label ids for these names, whatever their case. A missing
- * label is made unless `mayCreate` is false; then it is left out and named in
- * `notAdded`.
+ * The workspace's label ids for the names in `wanted`, whatever their case. A
+ * missing label is made unless `mayCreate` is false; then it is left out.
  */
-async function labelIdsByName(tx: CoreDatabaseTransaction, orgId: string, names: string[], mayCreate: boolean) {
+async function labelIdsByName(tx: CoreDatabaseTransaction, orgId: string, wanted: ReadonlyMap<string, string>, mayCreate: boolean) {
   const ids = new Map<string, string>();
-  const wanted = new Map(names.map((name) => [name.trim().toLowerCase(), name.trim()]));
-  if (wanted.size === 0) return { ids, notAdded: [] as string[] };
+  if (wanted.size === 0) return ids;
   // Two applies at once make a missing label once.
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`template-labels:${orgId}`}, 0))`);
   const found = await tx.select({ id: labels.id, name: labels.name }).from(labels)
     .where(and(eq(labels.org_id, orgId), inArray(sql`lower(trim(${labels.name}))`, [...wanted.keys()])))
     .orderBy(asc(labels.created_at), asc(labels.id));
   for (const label of found) {
-    const key = label.name.trim().toLowerCase();
+    const key = labelKey(label.name);
     if (!ids.has(key)) ids.set(key, label.id);
   }
   const missing = [...wanted].filter(([key]) => !ids.has(key));
-  if (!mayCreate) return { ids, notAdded: missing.map(([, name]) => name) };
-  if (missing.length) {
+  if (mayCreate && missing.length) {
     const made = await tx.insert(labels).values(missing.map(([, name]) => ({ org_id: orgId, name, color: NEW_LABEL_COLOR }))).returning();
     made.forEach((label) => ids.set(label.name.toLowerCase(), label.id));
   }
-  return { ids, notAdded: [] as string[] };
+  return ids;
 }
 
 // POST /api/projects/:id/apply-template
@@ -151,23 +150,35 @@ taskTemplateRoutes.post('/:id/apply-template', async (c) => {
       ?? calendarDayInZone(await resolveViewerTimezone({ userId: user.id, orgId: user.org_id }));
     // A guest does not add labels to the workspace.
     const mayCreateLabels = !(await peopleViewer(user.org_id, user.id)).guest;
-    let labelsNotAdded: string[] = [];
+    const wantedLabels = new Map(templateTasks.flatMap((task) => [task, ...(task.subtasks ?? [])])
+      .flatMap((task) => task.labels ?? []).map((name) => [labelKey(name), name.trim()]));
 
-    const { value: { tasks: createdTasks }, replayed } = await nativeCreate({
+    const { value: { tasks: createdTasks, labels: labelsThere }, replayed } = await nativeCreate({
       orgId: user.org_id, userId: user.id, operation: `apply-template:${projectId}`, key, payload: parsed.data,
       // One apply writes all its activity rows at one time: the first task finds the rest.
       replay: async (tx, firstTaskId) => {
-        const [first] = await tx.select({ at: sql<string>`${taskActivity.created_at}::text` }).from(taskActivity)
+        const [first] = await tx.select({
+          at: sql<string>`${taskActivity.created_at}::text`, project_id: tasks.project_id, number: tasks.number,
+        }).from(taskActivity)
+          .innerJoin(tasks, and(eq(tasks.id, taskActivity.task_id), eq(tasks.org_id, user.org_id)))
           .where(and(eq(taskActivity.task_id, firstTaskId), eq(taskActivity.org_id, user.org_id), eq(taskActivity.field, 'template'))).limit(1);
         if (!first) return undefined;
-        const rows = await tx.select({ task: tasks }).from(taskActivity)
-          .innerJoin(tasks, and(eq(tasks.id, taskActivity.task_id), eq(tasks.org_id, user.org_id), eq(tasks.project_id, projectId)))
+        // Their numbers follow the first one's, unless that task has moved to another project.
+        const span = Math.max(MAX_TEMPLATE_TASKS, countTemplateTasks(templateTasks));
+        const rows = await tx.select({ task: tasks }).from(tasks)
+          .innerJoin(taskActivity, eq(taskActivity.task_id, tasks.id))
           .where(and(
+            eq(tasks.org_id, user.org_id), eq(tasks.project_id, projectId),
+            ...(first.project_id === projectId ? [gte(tasks.number, first.number), lt(tasks.number, first.number + span)] : []),
             eq(taskActivity.org_id, user.org_id), eq(taskActivity.user_id, user.id), eq(taskActivity.action, 'created'),
             eq(taskActivity.field, 'template'), eq(taskActivity.new_value, parsed.data.template_id),
             sql`${taskActivity.created_at} = ${first.at}::timestamp`,
           )).orderBy(asc(tasks.number));
-        return { id: firstTaskId, tasks: rows.map((row) => row.task) };
+        const made = rows.map((row) => row.task);
+        const attached = mayCreateLabels || !made.length ? [] : await tx.select({ name: labels.name }).from(taskLabels)
+          .innerJoin(labels, and(eq(labels.id, taskLabels.label_id), eq(labels.org_id, user.org_id)))
+          .where(inArray(taskLabels.task_id, made.map((task) => task.id)));
+        return { id: firstTaskId, tasks: made, labels: new Set(attached.map((label) => labelKey(label.name))) };
       },
       create: async (tx) => {
         const { firstNumber } = await reserveTaskNumberRange({
@@ -176,9 +187,7 @@ taskTemplateRoutes.post('/:id/apply-template', async (c) => {
           count: countTemplateTasks(templateTasks),
           executor: tx,
         });
-        const { ids: labelIds, notAdded } = await labelIdsByName(tx, user.org_id,
-          templateTasks.flatMap((task) => [task, ...(task.subtasks ?? [])]).flatMap((task) => task.labels ?? []), mayCreateLabels);
-        labelsNotAdded = notAdded;
+        const labelIds = await labelIdsByName(tx, user.org_id, wantedLabels, mayCreateLabels);
 
         const rows: Array<typeof tasks.$inferInsert & { id: string }> = [];
         const attached: Array<{ task_id: string; label_id: string }> = [];
@@ -200,7 +209,7 @@ taskTemplateRoutes.post('/:id/apply-template', async (c) => {
             sort_order: (order + 1) * 1000,
           });
           for (const name of task.labels ?? []) {
-            const labelId = labelIds.get(name.trim().toLowerCase());
+            const labelId = labelIds.get(labelKey(name));
             if (labelId) attached.push({ task_id: id, label_id: labelId });
           }
           return id;
@@ -230,7 +239,7 @@ taskTemplateRoutes.post('/:id/apply-template', async (c) => {
           .set({ usage_count: sql`${taskTemplates.usage_count} + 1`, updated_at: sql`${taskTemplates.updated_at}` })
           .where(eq(taskTemplates.id, template.id));
 
-        return { id: rows[0]!.id, tasks: inserted.sort((a, b) => a.number - b.number) };
+        return { id: rows[0]!.id, tasks: inserted.sort((a, b) => a.number - b.number), labels: new Set(labelIds.keys()) };
       },
     });
 
@@ -242,7 +251,8 @@ taskTemplateRoutes.post('/:id/apply-template', async (c) => {
       {
         template_id: template.id,
         count: createdTasks.length,
-        labels_not_added: labelsNotAdded,
+        // Whoever may make labels has none left out.
+        labels_not_added: mayCreateLabels ? [] : [...wantedLabels].filter(([key]) => !labelsThere.has(key)).map(([, name]) => name),
         tasks: createdTasks.map((t) => ({
           id: t.id,
           number: t.number,
