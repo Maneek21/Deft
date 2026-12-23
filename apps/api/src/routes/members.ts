@@ -40,7 +40,7 @@ import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { buildTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
-import { evictActiveHuddleParticipants } from '../socket.js';
+import { emitSpaceMemberAdded, evictActiveHuddleParticipants } from '../socket.js';
 import { emitWebSessionRevocations } from '../lib/web-sessions.js';
 import { buySeatsUrlFor, getSeatStatus, reserveSeat, withSeatRetry, type SeatReservation } from '../lib/seat-limit.js';
 import { buildInviteUrl as buildSecretInviteUrl, buildRecoveryUrl as buildSecretRecoveryUrl } from '../lib/secret-links.js';
@@ -62,7 +62,7 @@ import { canHoldDocumentAccessSql } from '../lib/document-access.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { readableSpaceSql } from '../lib/space-membership.js';
-import { canSignIn, isReservedAccountEmail } from '../lib/account-sign-in.js';
+import { canSignIn, findAccountByEmail, isReservedAccountEmail } from '../lib/account-sign-in.js';
 import { syncNotificationToAttention } from '../lib/attention.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { AssigneeRefusedError, assertStillAssignable } from '../lib/resolve-assignee.js';
@@ -79,6 +79,19 @@ const offboardingPayloadSchema = z.object({
   // (the default when there is one), or frozen until the owner hands it on.
   personal_drive: z.enum(['hand_over', 'freeze']).optional(),
 });
+
+/** Puts a person in every default space of the workspace; returns the ones they were not in yet. */
+async function joinDefaultSpaces(executor: Pick<typeof db, 'select' | 'insert'>, orgId: string, userId: string): Promise<string[]> {
+  const defaultSpaces = await executor.select({ id: spaces.id })
+    .from(spaces)
+    .where(and(eq(spaces.org_id, orgId), eq(spaces.is_default, true)));
+  if (defaultSpaces.length === 0) return [];
+  const joined = await executor.insert(spaceMembers)
+    .values(defaultSpaces.map((space) => ({ space_id: space.id, user_id: userId })))
+    .onConflictDoNothing()
+    .returning({ spaceId: spaceMembers.space_id });
+  return joined.map((row) => row.spaceId);
+}
 
 function buildInviteUrl(token: string): string {
   return buildSecretInviteUrl(env.NEXT_PUBLIC_APP_URL, token);
@@ -1503,7 +1516,7 @@ memberRoutes.post('/invite', async (c) => {
       // owner's; an admin may grant admin to someone never privileged), then
       // the writes, the record of the grant and the link, all under the same
       // locks. Membership row before the seat lock.
-      const [byEmail] = await tx.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
+      const byEmail = await findAccountByEmail(tx, email);
       const locked = byEmail ? await lockMembership(tx, { orgId: currentUser.org_id, targetUserId: byEmail.id }) : null;
       // An agent or system account is never invited: it never takes a password.
       if (locked?.account && !canSignIn(locked.account.kind)) return { notAPerson: true as const };
@@ -1596,17 +1609,8 @@ memberRoutes.post('/invite', async (c) => {
       return seatRefused(c, added.seatRefusal, callerRole);
     }
     await finishMembershipNotice(added.notice);
-    // Add to all default (public) spaces
-    const defaultSpaces = await db.select({ id: spaces.id })
-      .from(spaces)
-      .where(and(eq(spaces.org_id, currentUser.org_id), eq(spaces.is_default, true)));
-
-    for (const space of defaultSpaces) {
-      await db.insert(spaceMembers).values({
-        space_id: space.id,
-        user_id: added.userId,
-      }).onConflictDoNothing();
-    }
+    // A guest sees only the spaces someone adds them to, so never the default ones.
+    if (role !== 'guest') await joinDefaultSpaces(db, currentUser.org_id, added.userId);
 
     return c.json(
       {
@@ -1655,8 +1659,7 @@ memberRoutes.post('/invites/:id/reissue', async (c) => {
       let userId = claims?.user_id ?? null;
       const email = found.email ?? claims?.email;
       if (!userId && email) {
-        const [byEmail] = await tx.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
-        userId = byEmail?.id ?? null;
+        userId = (await findAccountByEmail(tx, email))?.id ?? null;
       }
       if (!userId || !email) return { failure: 'INVITE_INVALID' as const };
       const locked = await lockMembership(tx, { orgId: currentUser.org_id, targetUserId: userId });
@@ -1723,9 +1726,7 @@ memberRoutes.delete('/invites/:id', async (c) => {
       let userId = claims?.user_id ?? null;
       const email = found.email ?? claims?.email;
       if (!userId && email) {
-        const [byEmail] = await tx.select({ id: users.id }).from(users)
-          .where(eq(users.email, email)).limit(1);
-        userId = byEmail?.id ?? null;
+        userId = (await findAccountByEmail(tx, email))?.id ?? null;
       }
       // DFX2: the person's room-access lock first (lib/room-access-lock.ts).
       if (userId) await lockRoomAccessChange(tx, currentUser.org_id, userId);
@@ -1909,6 +1910,10 @@ memberRoutes.patch('/:id', async (c) => {
       await tx.update(orgMembers)
         .set({ role: parsed.data.role })
         .where(eq(orgMembers.id, targetMembership.id));
+      // Their invite left a guest out of the default spaces; a member belongs in them.
+      const joinedSpaceIds = targetMembership.role === 'guest' && parsed.data.role !== 'guest' && targetMembership.kind === 'human'
+        ? await joinDefaultSpaces(tx, currentUser.org_id, memberId)
+        : [];
       const becomingGuest = parsed.data.role === 'guest' && targetMembership.role !== 'guest';
       const { pausedAccounts, pausedEmployeeIds } = becomingGuest
         ? await endAgentsOfDepartedInTx(tx, currentUser.org_id, memberId, new Date(), true)
@@ -1924,7 +1929,7 @@ memberRoutes.patch('/:id', async (c) => {
         const change = { orgId: currentUser.org_id, userIds: [memberId, ...pausedAccounts] };
         documentLoss = { change, result: await applyAccessLossInTx(tx, change) };
       }
-      return { previousRole: targetMembership.role, role: parsed.data.role, pausedEmployeeIds, notice };
+      return { previousRole: targetMembership.role, role: parsed.data.role, pausedEmployeeIds, joinedSpaceIds, notice };
     }), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
 
     if ('failure' in changed) {
@@ -1944,6 +1949,7 @@ memberRoutes.patch('/:id', async (c) => {
     }
     await finishMembershipNotice(changed.notice);
     for (const id of changed.pausedEmployeeIds) await refreshDeliveryLines(currentUser.org_id, id);
+    for (const spaceId of changed.joinedSpaceIds) emitSpaceMemberAdded(currentUser.org_id, memberId, spaceId);
     if (changed.role !== changed.previousRole) {
       await evictActiveHuddleParticipants({
         orgId: currentUser.org_id,

@@ -3,6 +3,7 @@
 import { useRef, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
+import { avatarDataUrl } from '@/lib/avatar-image';
 import { PersonAvatar } from '@/components/person-avatar';
 import { useAuth } from '@/lib/auth-context';
 import { CheckCircle2, Clock, KeyRound, Loader2, Save, X } from 'lucide-react';
@@ -208,25 +209,14 @@ export default function ProfileSettingsPage() {
     }
   };
 
-  const handleAvatarUpload = (file: File | null) => {
+  const handleAvatarUpload = async (file: File | null) => {
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setError('Choose an image file for your avatar.');
-      return;
+    try {
+      setAvatarUrl(await avatarDataUrl(file));
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not read that image.');
     }
-    if (file.size > 1_500_000) {
-      setError('Avatar image must be under 1.5MB.');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setAvatarUrl(reader.result);
-        setError('');
-      }
-    };
-    reader.onerror = () => setError('Could not read that image.');
-    reader.readAsDataURL(file);
   };
 
   const handlePasswordChange = async () => {
@@ -334,7 +324,7 @@ export default function ProfileSettingsPage() {
                         Remove avatar
                       </button>
                     )}
-                    <span className="text-[11px]" style={{ color: 'var(--muted)' }}>PNG, JPG, WebP, or GIF under 1.5MB.</span>
+                    <span className="text-[11px]" style={{ color: 'var(--muted)' }}>PNG, JPG, WebP, or GIF under 20MB. Larger photos are cropped to a square.</span>
                   </div>
                 </div>
                 <label className="space-y-1.5 md:col-span-2">

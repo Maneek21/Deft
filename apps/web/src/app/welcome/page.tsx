@@ -39,9 +39,14 @@ export default function WelcomePage() {
     });
   }, [user, router]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const step = STEP_ORDER[stepIdx]!;
+  // A guest starts in no space, #general included, so there is nowhere to say hello.
+  const steps = user?.role === 'guest' ? STEP_ORDER.filter((key) => key !== 'first_message') : STEP_ORDER;
+  const step = steps[stepIdx]!;
 
-  const advance = () => setStepIdx((i) => Math.min(i + 1, STEP_ORDER.length - 1));
+  const advance = () => {
+    if (stepIdx < steps.length - 1) setStepIdx(stepIdx + 1);
+    else void finish();
+  };
 
   const finish = async () => {
     await api.patch('/api/auth/onboarding', { completed: true }).catch(() => {});
@@ -117,7 +122,7 @@ export default function WelcomePage() {
     <AuthScreen width="lg">
       {/* Progress dots */}
       <div className="flex items-center gap-2">
-        {STEP_ORDER.map((_, i) => (
+        {steps.map((_, i) => (
           <div
             key={i}
             className={`h-1.5 rounded-full transition-all ${i === stepIdx ? 'w-6' : 'w-2'} ${i <= stepIdx ? 'bg-[var(--primary-container)]' : 'bg-[var(--outline-variant)]'}`}
