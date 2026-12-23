@@ -12,6 +12,10 @@ export const REPEAT_LABEL: Record<RepeatFrequency, string> = { daily: 'Every day
 /** "Jun 1, 2026", of a day rather than an instant. */
 export const shortDay = (day: string): string => new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(day));
 
+/** The day (YYYY-MM-DD) an instant is on in a time zone. */
+export const dayInZone = (instant: string, timeZone: string): string =>
+  new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(instant));
+
 export function repeatOf(event: Pick<CalEvent, 'metadata'>): EventRepeat | null {
   const repeat = event.metadata?.repeat;
   return repeat && typeof repeat === 'object' && repeat.frequency in REPEAT_LABEL ? repeat : null;
@@ -51,7 +55,7 @@ export function repeatForm(repeat: EventRepeat | null): RepeatForm {
   };
 }
 
-/** What is saved, or what is still wrong. `date` is the first date. */
+/** What is saved, or what is still wrong. `date` is the first date, in the time zone of the series. */
 export function repeatToSave(form: RepeatForm, date: string, timezone: string):
   { repeat: { frequency: RepeatFrequency; until: string | null; count: number | null; timezone: string } | null } | { error: string } {
   if (form.frequency === 'none') return { repeat: null };

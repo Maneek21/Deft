@@ -21,7 +21,7 @@ import { AuthContext } from '@/lib/auth-context';
 import CalendarPage from ${JSON.stringify(path.join(web, 'src/app/(app)/calendar/page.tsx'))};
 setActiveSessionCacheScope('mounted-session');
 localStorage.setItem('deft-access-token', 'mounted-test-token');
-setUserTimezone('UTC');
+setUserTimezone(window.__zone);
 createRoot(document.getElementById('root')).render(createElement(AuthContext.Provider, { value: { sessionCacheScope: 'mounted-session' } }, createElement(CalendarPage)));`;
 
 const repeat = { frequency: 'weekly', timezone: 'UTC', until: '2026-06-01', count: null, skipped: [] };
@@ -51,11 +51,13 @@ before(async () => {
 });
 after(() => browser?.close());
 
-async function calendar(events: unknown[]) {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+type Screen = { theme?: 'light' | 'dark'; phone?: boolean; zone?: string };
+async function calendar(events: unknown[], { theme = 'light', phone = false, zone = 'UTC' }: Screen = {}) {
+  const page = await browser.newPage(phone ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } : { viewport: { width: 1440, height: 900 } });
+  await page.addInitScript((name: string) => { (window as any).__zone = name; }, zone);
   const errors: string[] = [];
   page.on('pageerror', (error: Error) => errors.push(error.message));
-  await page.route('**/*', (route: any) => (route.request().url().startsWith(`${ORIGIN}/`) ? route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) }) : route.abort()));
+  await page.route('**/*', (route: any) => (route.request().url().startsWith(`${ORIGIN}/`) ? route.fulfill({ contentType: 'text/html', body: appHtml({ theme, css }) }) : route.abort()));
   await page.goto(`${ORIGIN}/calendar?view=month&date=2026-03-01`);
   await page.evaluate((rows: unknown[]) => {
     (window as any).__reminder = () => ({ body: { minutes_before: null, next_at: null } });
@@ -103,7 +105,7 @@ test('each date is an entry; one date or all are deleted after asking', async ()
   await page.keyboard.press('ArrowDown');
   assert.ok(await ask.getByRole('radio', { name: /All dates/ }).isChecked(), 'the choice answers the keyboard');
   await ask.getByRole('button', { name: 'Delete' }).click();
-  assert.deepEqual((await writes(2)).calls, [['DELETE', '/api/events/sync?date=2026-03-09'], ['DELETE', '/api/events/sync']]);
+  assert.deepEqual((await writes(2)).calls, [['DELETE', '/api/events/sync?date=2026-03-09'], ['DELETE', '/api/events/sync?all_dates=true']]);
   assert.deepEqual(errors, []);
   await page.close();
 });
@@ -119,7 +121,7 @@ test('an edit starts from the first date, says that all dates change, and sends 
   await form.getByLabel('Title').fill('Weekly sync');
   await form.getByRole('button', { name: 'Save changes' }).click();
   const { calls, patch } = await writes(1);
-  assert.deepEqual([calls, patch.title, patch.start, patch.repeat], [[['PATCH', '/api/events/sync']], 'Weekly sync', '2026-03-02T09:00:00.000Z', undefined]);
+  assert.deepEqual([calls, patch.title, patch.start, patch.repeat, patch.all_dates], [[['PATCH', '/api/events/sync']], 'Weekly sync', '2026-03-02T09:00:00.000Z', undefined, true]);
   assert.deepEqual(errors, []);
   await page.close();
 });
@@ -163,11 +165,124 @@ test('a new event can repeat, with an end that is checked; someone invited reads
   await page.getByRole('menuitemradio', { name: 'Every month' }).click();
   await form.getByText('In a shorter month it is on the last day.').waitFor();
   await form.getByRole('button', { name: 'Ends: Never' }).click();
-  await page.getByRole('menuitemradio', { name: 'After X times' }).click();
-  await form.getByLabel('Number of times').fill('12');
+  await page.getByRole('menuitemradio', { name: 'After a number of times' }).click();
+  await form.getByLabel('Number of times', { exact: true }).fill('12');
   await form.getByRole('button', { name: 'Create event' }).click();
   const { calls, post } = await writes(1);
   assert.deepEqual([calls, post.start, post.repeat], [[['POST', '/api/events']], '2026-03-31T09:00:00.000Z', { frequency: 'monthly', until: null, count: 12, timezone: 'UTC' }]);
   assert.deepEqual(errors, []);
   await page.close();
 });
+
+test('when the event has another time zone than the person, the form names it and checks the last date in it', async () => {
+  // 23:00 on Mondays in New York is Tuesday in Berlin.
+  const late = { ...date('2026-03-10'), timestamp: '2026-03-10T03:00:00.000Z', event_date: '2026-03-09', series: { start: '2026-03-03T04:00:00.000Z', end: '2026-03-03T05:00:00.000Z' },
+    metadata: { start: '2026-03-10T03:00:00.000Z', end: '2026-03-10T04:00:00.000Z', attendees: [], status: 'confirmed', repeat: { ...repeat, timezone: 'America/New_York' } } };
+  const { page, errors, writes } = await calendar([late], { zone: 'Europe/Berlin' });
+  await page.getByRole('button', { name: /Team sync/ }).first().click();
+  await page.getByRole('dialog', { name: 'Team sync' }).getByRole('button', { name: 'Edit' }).click();
+  const form = page.getByRole('dialog', { name: 'Edit event' });
+  await form.getByText('Times in Europe/Berlin').waitFor();
+  await form.getByText('The dates it repeats on are in America/New_York time.').waitFor();
+  assert.equal(await form.getByLabel('First date').inputValue(), '2026-03-03');
+  await form.getByLabel('Last date').fill('2026-03-01');
+  assert.equal(await form.getByLabel('Last date').evaluate((field: HTMLInputElement) => field.validity.rangeUnderflow), true);
+  // The first date is 2 March there, so an event with that as its last date is held once.
+  await form.getByLabel('Last date').fill('2026-03-02');
+  await form.getByRole('button', { name: 'Save changes' }).click();
+  const { patch } = await writes(1);
+  assert.deepEqual([patch.start, patch.repeat, patch.all_dates], ['2026-03-03T04:00:00.000Z', { frequency: 'weekly', until: '2026-03-02', count: null, timezone: 'America/New_York' }, true]);
+  // A date or time that is still being typed does not break the form.
+  await page.getByRole('button', { name: /Team sync/ }).first().click();
+  await page.getByRole('dialog', { name: 'Team sync' }).getByRole('button', { name: 'Edit' }).click();
+  await form.getByLabel('First date').fill('');
+  await form.getByLabel('First date').fill('2026-03-29');
+  await form.getByLabel('Start', { exact: true }).fill('02:30');
+  assert.ok(await form.getByRole('button', { name: 'Save changes' }).isVisible());
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
+test('the person\'s own time zone is named once', async () => {
+  const { page } = await calendar([date('2026-03-09')]);
+  await page.getByRole('button', { name: /Team sync/ }).first().click();
+  await page.getByRole('dialog', { name: 'Team sync' }).getByRole('button', { name: 'Edit' }).click();
+  await page.getByRole('dialog', { name: 'Edit event' }).getByText('Times in UTC').waitFor();
+  assert.equal(await page.getByText('The dates it repeats on').count(), 0);
+  await page.close();
+});
+
+/** The contrast of an element's text with what is behind it. */
+const contrast = (target: any): Promise<number> => target.evaluate((element: Element) => {
+  (window as any).__name ??= (value: unknown) => value;
+  const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+  const over = (colours: string[]) => {
+    canvas.clearRect(0, 0, 1, 1);
+    for (const colour of colours) { canvas.fillStyle = colour; canvas.fillRect(0, 0, 1, 1); }
+    return [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3);
+  };
+  const light = (rgb: number[]): number => rgb.map((value) => value / 255).map((value) => (value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4))
+    .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index]!, 0);
+  const behind: string[] = [];
+  for (let node: Element | null = element; node; node = node.parentElement) behind.unshift(getComputedStyle(node).backgroundColor);
+  const [back, text] = [light(over(['#fff', ...behind])), light(over(['#fff', ...behind, getComputedStyle(element).color]))];
+  return (Math.max(back, text) + 0.05) / (Math.min(back, text) + 0.05);
+});
+
+for (const screen of [{ theme: 'light', phone: true }, { theme: 'dark', phone: true }, { theme: 'dark' }] as Screen[]) {
+  test(`the calendar, an event and the form fit and are readable: ${screen.theme}, ${screen.phone ? '390 px' : '1440 px'} wide`, async () => {
+    const { page, errors, writes } = await calendar(['2026-03-02', '2026-03-09', '2026-03-16'].map((day) => date(day)), screen);
+    const width = screen.phone ? 390 : 1440;
+    const fits = async (what: string) => {
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth) <= width, `${what}: nothing is wider than the screen`);
+      for (const box of await page.locator('[role="dialog"] :is(button, input, textarea, p, label)').evaluateAll((all: Element[]) => all.filter((one) => one.checkVisibility()).map((one) => one.getBoundingClientRect().toJSON()))) {
+        assert.ok(box.left >= -1 && box.right <= width + 1, `${what}: ${JSON.stringify(box)}`);
+      }
+    };
+    const entries = page.getByRole('button', { name: /Team sync/ });
+    if (screen.phone) {
+      // On a phone a day of the month has a dot, and its events open under it.
+      const dots = page.getByRole('img', { name: '1 event' });
+      await dots.first().waitFor();
+      assert.equal(await dots.count(), 3);
+      await fits('the month');
+      await dots.nth(1).click();
+    }
+    await entries.first().waitFor();
+    await fits('the days');
+    if (process.env.DEFT_SHOTS) await page.screenshot({ path: `${process.env.DEFT_SHOTS}/${screen.theme}-${width}-days.png` });
+    await entries.first().click();
+    const detail = page.getByRole('dialog', { name: 'Team sync' });
+    for (const text of ['Every week until Jun 1, 2026', 'Before every date. Only you see this.']) {
+      await detail.getByText(text).waitFor();
+      assert.ok(await contrast(detail.getByText(text)) >= 4.5, text);
+    }
+    await fits('the event');
+    await detail.getByRole('button', { name: 'Delete' }).click();
+    const ask = page.getByRole('dialog', { name: 'Delete this repeating event?' });
+    await ask.getByText('All dates', { exact: true }).click();
+    assert.ok(await ask.getByRole('radio', { name: /All dates/ }).isChecked());
+    await fits('the question');
+    await ask.getByRole('button', { name: 'Cancel' }).click();
+    await detail.getByRole('button', { name: 'Edit' }).click();
+    const form = page.getByRole('dialog', { name: 'Edit event' });
+    const says = form.getByText('This event repeats. What you change here changes on all its dates.');
+    await says.waitFor();
+    assert.ok(await contrast(says) >= 4.5);
+    await fits('the form');
+    await form.getByRole('button', { name: 'Ends: On a date' }).click();
+    const choice = page.getByRole('menuitemradio', { name: 'After a number of times' });
+    await choice.waitFor();
+    const box = (await choice.boundingBox())!;
+    assert.ok(box.x >= 0 && box.x + box.width <= width);
+    assert.ok(await contrast(choice) >= 4.5);
+    await choice.click();
+    await form.getByLabel('Number of times', { exact: true }).fill('4');
+    await fits('the form with a number of times');
+    if (process.env.DEFT_SHOTS) await page.screenshot({ path: `${process.env.DEFT_SHOTS}/${screen.theme}-${width}-form.png` });
+    await form.getByRole('button', { name: 'Save changes' }).click();
+    assert.deepEqual((await writes(1)).patch.repeat, { frequency: 'weekly', until: null, count: 4, timezone: 'UTC' });
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+}

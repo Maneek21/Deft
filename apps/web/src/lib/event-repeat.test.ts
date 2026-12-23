@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { canRepeat, eventKey, isLateMonthDay, repeatForm, repeatOf, repeatSummary, repeatToSave, wholeEvent, type EventRepeat } from './event-repeat';
+import { canRepeat, dayInZone, eventKey, isLateMonthDay, repeatForm, repeatOf, repeatSummary, repeatToSave, wholeEvent, type EventRepeat } from './event-repeat';
 
 const weekly: EventRepeat = { frequency: 'weekly', timezone: 'Europe/Berlin', until: null, count: null, skipped: [] };
 
@@ -21,6 +21,11 @@ test('the form saves what it shows, and says what is missing', () => {
   assert.deepEqual(repeatToSave(form, '2026-03-02', 'UTC'), { error: 'Choose the last date' });
   assert.deepEqual(repeatToSave({ ...form, until: '2026-03-01' }, '2026-03-02', 'UTC'), { error: 'The last date must not be before the first' });
   for (const count of ['', '0', '366', '2.5', 'x']) assert.ok('error' in repeatToSave({ ...form, ends: 'count', count }, '2026-03-02', 'UTC'), count);
+});
+
+test('a day is the one in the time zone asked for', () => {
+  assert.deepEqual(['UTC', 'Asia/Tokyo', 'America/New_York'].map((zone) => dayInZone('2026-03-02T23:30:00.000Z', zone)), ['2026-03-02', '2026-03-03', '2026-03-02']);
+  assert.equal(dayInZone('2026-03-02T01:00:00.000Z', 'America/New_York'), '2026-03-01');
 });
 
 test('an edit is of the whole series, each date has a key of its own, and an accepted invitation cannot repeat', () => {

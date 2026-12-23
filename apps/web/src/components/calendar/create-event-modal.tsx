@@ -7,7 +7,7 @@ import { calendarMemberDisplayName, calendarMemberMatches } from '@/lib/calendar
 import type { CalEvent } from '@/lib/calendar';
 import { eventFormDefaults, eventSaveTarget } from '@/lib/calendar-event-form';
 import { dateKeyInUserTimezone, getUserTimezone, userWallTimeToIso } from '@/lib/time';
-import { canRepeat, isLateMonthDay, MAX_REPEAT_COUNT, REPEAT_LABEL, repeatForm, repeatOf, repeatToSave, wholeEvent } from '@/lib/event-repeat';
+import { canRepeat, dayInZone, isLateMonthDay, MAX_REPEAT_COUNT, REPEAT_LABEL, repeatForm, repeatOf, repeatToSave, wholeEvent } from '@/lib/event-repeat';
 import { X, Users } from 'lucide-react';
 import { PersonAvatar } from '../person-avatar';
 import { AIBadge } from '../ai-badge';
@@ -19,6 +19,15 @@ import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 type OrgMember = { id: string; name: string | null; email: string | null; avatar_url: string | null; kind?: string | null };
 
 const LABEL = 'deft-label mb-1 block';
+
+/** The day in `zone` on which an event at this date and time begins; the date itself while they are not a time yet. */
+function firstDayIn(zone: string, date: string, time: string): string {
+  try {
+    return dayInZone(userWallTimeToIso(date, time), zone);
+  } catch {
+    return date;
+  }
+}
 
 export function CreateEventModal({
   onClose, onCreated, defaultDate, defaultStart, defaultEnd, editEvent,
@@ -39,6 +48,8 @@ export function CreateEventModal({
   const savedRepeat = editEvent ? repeatOf(editEvent) : null;
   const [repeat, setRepeat] = useState(() => repeatForm(savedRepeat));
   const repeats = repeat.frequency !== 'none';
+  // A series keeps the time zone it was made in: its days are days there.
+  const zone = savedRepeat?.timezone ?? getUserTimezone();
   const [title, setTitle] = useState(initial?.title ?? '');
   const [date, setDate] = useState(initial?.date ?? defaultDate ?? todayStr);
   const [endDate, setEndDate] = useState(initial?.endDate ?? defaultDate ?? todayStr);
@@ -73,6 +84,9 @@ export function CreateEventModal({
     calendarMemberMatches(m, attendeeSearch)
   );
 
+  /** The first date where the series is. */
+  const firstDay = firstDayIn(zone, date, startTime);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim() || !date || !endDate || !startTime || !endTime || submitting) return;
@@ -84,7 +98,7 @@ export function CreateEventModal({
       const start = userWallTimeToIso(date, startTime);
       const end = userWallTimeToIso(endDate, endTime);
       if (end <= start) throw new Error('End must be after start');
-      const repeatChoice = repeatToSave(repeat, date, getUserTimezone());
+      const repeatChoice = repeatToSave(repeat, firstDay, zone);
       if ('error' in repeatChoice) throw new Error(repeatChoice.error);
       const repeatChanged = editEvent ? JSON.stringify(repeat) !== JSON.stringify(repeatForm(savedRepeat)) : repeats;
 
@@ -107,6 +121,7 @@ export function CreateEventModal({
           })),
         } : undefined,
         repeat: repeatChanged ? repeatChoice.repeat : undefined,
+        all_dates: savedRepeat ? true : undefined,
       };
       const target = eventSaveTarget(editEvent?.id);
       const intentKey = editEvent ? null : await createIntentRef.current.keyFor(body);
@@ -160,6 +175,9 @@ export function CreateEventModal({
       <form id={`${fieldId}-form`} onSubmit={handleSubmit} className="space-y-3">
         {savedRepeat && <Callout tone="info">This event repeats. What you change here changes on all its dates.</Callout>}
         <p className="deft-label">Times in {getUserTimezone()}</p>
+        {repeats && zone !== getUserTimezone() && (
+          <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>The dates it repeats on are in {zone} time.</p>
+        )}
         <div>
           <label htmlFor={`${fieldId}-title`} className={LABEL}>Title</label>
           <input id={`${fieldId}-title`} ref={inputRef} value={title} onChange={(e) => setTitle(e.target.value)}
@@ -201,7 +219,7 @@ export function CreateEventModal({
 
         {(!editEvent || canRepeat(editEvent)) && (
           <div className="space-y-3">
-            <div className={repeats ? 'grid grid-cols-2 gap-3' : undefined}>
+            <div className={repeats ? 'grid gap-3 sm:grid-cols-2' : undefined}>
               <div className="min-w-0">
                 <span className={LABEL} aria-hidden="true">Repeats</span>
                 <MenuSelect ariaLabel="Repeats" fullWidth value={repeat.frequency}
@@ -217,7 +235,7 @@ export function CreateEventModal({
                 <div className="min-w-0">
                   <span className={LABEL} aria-hidden="true">Ends</span>
                   <MenuSelect ariaLabel="Ends" fullWidth value={repeat.ends}
-                    options={[{ value: 'never', label: 'Never' }, { value: 'until', label: 'On a date' }, { value: 'count', label: 'After X times' }]}
+                    options={[{ value: 'never', label: 'Never' }, { value: 'until', label: 'On a date' }, { value: 'count', label: 'After a number of times' }]}
                     onChange={(ends) => setRepeat((current) => ({ ...current, ends }))} />
                 </div>
               )}
@@ -225,7 +243,7 @@ export function CreateEventModal({
             {repeats && repeat.ends === 'until' && (
               <div>
                 <label htmlFor={`${fieldId}-until`} className={LABEL}>Last date</label>
-                <input id={`${fieldId}-until`} type="date" value={repeat.until} min={date} required
+                <input id={`${fieldId}-until`} type="date" value={repeat.until} min={firstDay} required
                   onChange={(e) => { const until = e.target.value; setRepeat((current) => ({ ...current, until })); }}
                   className="deft-input"
                 />
@@ -240,7 +258,7 @@ export function CreateEventModal({
                 />
               </div>
             )}
-            {repeat.frequency === 'monthly' && isLateMonthDay(date) && (
+            {repeat.frequency === 'monthly' && isLateMonthDay(firstDay) && (
               <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>In a shorter month it is on the last day.</p>
             )}
           </div>

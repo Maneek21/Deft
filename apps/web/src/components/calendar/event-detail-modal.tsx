@@ -142,7 +142,8 @@ export function EventDetailModal({
     setDeleting(true);
     setDeleteFailed(false);
     try {
-      const res = await api.delete(`/api/events/${event.id}${onlyThisDate && event.event_date ? `?date=${event.event_date}` : ''}`);
+      const which = !event.event_date ? '' : onlyThisDate ? `?date=${event.event_date}` : '?all_dates=true';
+      const res = await api.delete(`/api/events/${event.id}${which}`);
       if (res.ok) onDeleted?.();
       else setDeleteFailed(true);
     } catch {
