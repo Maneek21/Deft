@@ -265,6 +265,10 @@ async function getAgentJobHandler(jobName: string): Promise<JobHandler | null> {
       const mod = await import('./handlers/document-attachments-reconcile.js');
       return mod.handleDocumentAttachmentsReconcile;
     }
+    case 'picture-preview': {
+      const mod = await import('./handlers/picture-preview.js');
+      return mod.handlePicturePreview;
+    }
     case 'memory-extract': {
       const mod = await import('./handlers/memory-extract.js');
       return mod.handleMemoryExtract;

@@ -77,6 +77,9 @@ type FileAttachment = {
   name: string;
   type: string;
   size: number;
+  /** A picture's size, once known (ProtectedImage keeps its place). */
+  width?: number;
+  height?: number;
 };
 
 type Message = {

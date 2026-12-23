@@ -549,3 +549,52 @@ test('a new reply with a picture arriving while a preview is open keeps the prev
     assert.equal(await preview(page).getAttribute('src'), src, 'the open preview is unchanged');
     await escapeTwice(page);
   }));
+
+test('a picture with a preview keeps its place while it loads, and opening it loads the full picture at the same size', (t) =>
+  run(t, () => {
+    window.heldPreview = [];
+    window.heldFull = [];
+    window.fileResponder = (id, options) => new Promise((resolve) => {
+      if (new Headers(options?.headers).get('X-Deft-Picture') === 'preview') {
+        window.heldPreview.push(async () => {
+          const small = await window.fileKit.canvas(800, 600);
+          resolve(new Response(await small.blob(), { headers: { 'content-type': 'image/webp', 'X-Deft-Picture': '1600x1200' } }));
+        });
+      } else window.heldFull.push(async (ok) => resolve(ok ? await window.fileKit.canvas(1600, 1200) : window.fileKit.status(404)));
+    });
+    window.buildThreads = ({ ROOT, REPLY }) => ({ t1: { parent: { ...ROOT, content: 'Orchard', files: [] }, replies: [{ ...REPLY, content: 'Survey',
+      files: [{ id: 'pic-big', name: 'big.jpg', type: 'image/jpeg', size: 1_500_000, url: '/api/files/pic-big', width: 1600, height: 1200 }] }] } });
+  }, async (page, { width }) => {
+    const waiting = page.getByRole('status', { name: 'Loading big.jpg' });
+    await waiting.waitFor();
+    const reserved = await waiting.boundingBox();
+    await page.evaluate(() => window.heldPreview.shift()());
+    await loaded(page, 'big.jpg');
+    const shown = await thumb(page, 'big.jpg').locator('img').boundingBox();
+    assert.deepEqual([Math.round(shown.width), Math.round(shown.height)], [Math.round(reserved.width), Math.round(reserved.height)], 'the page does not move');
+    assert.ok(Math.abs(shown.width / shown.height - 4 / 3) < 0.02 && shown.height <= 300.5);
+    assert.equal(await page.evaluate(() => window.fileRequests.length), 1, 'the list never loads the full file');
+
+    const small = await openByClick(page, 'big.jpg');
+    await page.getByText('Loading the full picture').waitFor();
+    const before = await preview(page).boundingBox();
+    assert.ok(before.width <= width * 0.9 + 1);
+    await page.evaluate(() => window.heldFull.shift()(true));
+    await page.waitForFunction(() => [...document.images].some((i) => i.alt === 'Image preview' && i.naturalWidth === 1600));
+    assert.equal(await page.getByText('Loading the full picture').count(), 0);
+    const after = await preview(page).boundingBox();
+    assert.deepEqual([Math.round(after.width), Math.round(after.height)], [Math.round(before.width), Math.round(before.height)]);
+    const full = await preview(page).getAttribute('src');
+    assert.notEqual(full, small);
+    await page.keyboard.press('Escape');
+    await preview(page).waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate((s) => window.revoked.includes(s), full), true, 'the full picture is let go when it closes');
+
+    await openByClick(page, 'big.jpg');
+    await page.waitForFunction(() => window.heldFull.length === 1);
+    await page.evaluate(() => window.heldFull.shift()(false));
+    await page.getByRole('alert').filter({ hasText: 'Could not load the full picture' }).waitFor();
+    assert.equal(await preview(page).count(), 1, 'the small preview stays');
+    await escapeTwice(page);
+    await noRevokedImages(page);
+  }));

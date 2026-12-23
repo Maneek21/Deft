@@ -17,6 +17,7 @@ import { deliverWithRelease } from '../lib/drive-file-store.js';
 import { localFileStore, StoredFileChangedError } from '../lib/file-store.js';
 import { logId } from '../lib/log-metadata.js';
 import { MAX_ATTACHMENT_BYTES, processAttachment } from '../lib/attachment-processor.js';
+import { canHavePicturePreview, enqueuePicturePreview, readPicturePreview } from '../lib/picture-preview.js';
 import { stagedAttachmentExpiry } from '../lib/attachment-retention.js';
 import { documentRoleFor, roleAtLeast } from '../lib/document-access.js';
 import { DocumentRefusal, lockDocumentForEditInTx } from '../lib/documents.js';
@@ -148,6 +149,10 @@ uploadRoutes.post(
           });
         }
 
+        // Chat shows a small preview, made by a worker after this commits. A
+        // task lists its files by name and a document shows the file itself.
+        if (!taskId && !documentId && canHavePicturePreview(row)) await enqueuePicturePreview(user.org_id, row.id, tx);
+
         if (messageId) {
           await tx.insert(messageAttachments).values({
             org_id: user.org_id,
@@ -246,6 +251,12 @@ fileServingRoutes.delete('/:id', async (c) => {
 });
 
 // GET /api/files/:id — serve a file visible to the authenticated caller.
+//
+// With the request header `X-Deft-Picture: preview` a picture is answered as
+// its small preview (lib/picture-preview.ts) once it has one, under the same
+// checks; the answer's own X-Deft-Picture header then holds the full
+// picture's size as WIDTHxHEIGHT. Without a preview the answer is the file,
+// with no such header.
 fileServingRoutes.get('/:id', async (c) => {
   c.header('Cache-Control', 'private, no-store');
   try {
@@ -266,12 +277,20 @@ fileServingRoutes.get('/:id', async (c) => {
       return c.json({ error: 'File is blocked by attachment safety policy', code: 'FILE_BLOCKED' }, 423);
     }
 
+    const preview = c.req.header('X-Deft-Picture') === 'preview' && canHavePicturePreview(fileRecord)
+      ? await readPicturePreview(user.org_id, fileRecord.id) : 'none';
+    if (preview === 'missing') {
+      await enqueuePicturePreview(user.org_id, fileRecord.id)
+        .catch(() => console.warn('[files] could not queue a picture preview; the file is shown instead'));
+    }
+
     try {
       const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(10_000)]);
       if (fileRecord.size_bytes < 0 || fileRecord.size_bytes > MAX_ATTACHMENT_BYTES) throw new Error('Invalid file size');
       // The size and hash are checked before anything is sent, holding one small
       // piece at a time, and checked again as the pieces go out.
-      const stream = await localFileStore.openVerified(fileRecord.storage_key, fileRecord.size_bytes, fileRecord.content_sha256, signal);
+      const stream = typeof preview === 'object' ? null
+        : await localFileStore.openVerified(fileRecord.storage_key, fileRecord.size_bytes, fileRecord.content_sha256, signal);
       let delivery: Awaited<ReturnType<typeof authorizeAttachmentDownload>>;
       try {
         delivery = await authorizeAttachmentDownload({ org_id: user.org_id, user_id: user.id, sid: user.sid,
@@ -279,11 +298,22 @@ fileServingRoutes.get('/:id', async (c) => {
         signal.throwIfAborted();
         if (delivery.expires_at <= Date.now()) throw new AttachmentDownloadAuthorityError('INVALID_TOKEN', 401);
       } catch (error) {
-        await stream.cancel().catch(() => undefined);
+        await stream?.cancel().catch(() => undefined);
         throw error;
       }
+      if (typeof preview === 'object') {
+        return new Response(new Uint8Array(preview.data), {
+          headers: {
+            'Content-Type': preview.mimeType,
+            'Content-Disposition': 'attachment; filename="preview.webp"',
+            'Cache-Control': 'private, no-store',
+            'X-Content-Type-Options': 'nosniff',
+            'X-Deft-Picture': `${preview.size.width}x${preview.size.height}`,
+          },
+        });
+      }
       // Ends the transfer if the bytes changed after the first check, or the reader goes away or stops reading.
-      const body = deliverWithRelease(stream, () => undefined, { signal: c.req.raw.signal, onFailure: (error) => {
+      const body = deliverWithRelease(stream!, () => undefined, { signal: c.req.raw.signal, onFailure: (error) => {
         if (error instanceof StoredFileChangedError) console.error(`[files] ${logId(fileRecord.id)} changed while it was being sent; the transfer was ended`);
       } });
       return new Response(body, {
