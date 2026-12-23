@@ -347,6 +347,7 @@ export const upgradeManifest = {
     {version:'0.3.0-preview.170.1',file:'0.3.0-preview.170.1-chat-folder-links.sql',description:'Add the folder linked to a chat, giving its members a role on that folder and everything under it, with org-qualified drive and folder keys and the chat principal check'},
     {version:'0.3.0-preview.172',file:'0.3.0-preview.172-chat-and-action-read-indexes.sql',description:'Index top-level messages by chat and time, agent actions by workspace and time, unread notifications by person, and chat memberships by person'},
     {version:'0.3.0-preview.172.1',file:'0.3.0-preview.172.1-account-mail.sql',description:'Remember which address a person confirmed, the one-time links emailed to it and the email about missed messages'},
+    {version:'0.3.0-preview.172.3',file:'0.3.0-preview.172.3-workspace-storage-warnings.sql',description:'Remember that a workspace was told its file storage is nearly used, so owners and admins are told once'},
   ] satisfies UpgradeMigration[],
 } as const;
 

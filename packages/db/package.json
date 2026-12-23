@@ -15,7 +15,8 @@
     "./two-step": "./src/two-step-schema.ts",
     "./note-files": "./src/note-file-schema.ts",
     "./user-appearance": "./src/user-appearance-schema.ts",
-    "./account-mail": "./src/account-mail-schema.ts"
+    "./account-mail": "./src/account-mail-schema.ts",
+    "./storage-warnings": "./src/storage-warning-schema.ts"
   },
   "scripts": {
     "assert-fresh": "tsx scripts/assert-fresh.ts",
