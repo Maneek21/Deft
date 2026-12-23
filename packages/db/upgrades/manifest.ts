@@ -351,6 +351,7 @@ export const upgradeManifest = {
     {version:'0.3.0-preview.172.5',file:'0.3.0-preview.172.5-agent-schedules.sql',description:'Add schedules that start an agent, with a workspace check on the agent, room, webhook and person they name'},
     {version:'0.3.0-preview.172.6',file:'0.3.0-preview.172.6-task-imports.sql',description:'Remember each import of tasks from a file and the tasks it made, so it can be undone for a day, with a workspace check on the project and the people'},
     {version:'0.3.0-preview.172.9',file:'0.3.0-preview.172.9-drive-file-links.sql',description:'Add download links for files in drives, with org-qualified file and version keys, a hashed token, an end date and a workspace check on who made or turned off each one, and the workspace switch for them'},
+    {version:'0.3.0-preview.172.11',file:'0.3.0-preview.172.11-task-sign-offs.sql',description:'Add sign-offs of tasks: who was asked about which version, and the answer, one waiting per task, with an org-qualified task key and a workspace check on the people and the file'},
   ] satisfies UpgradeMigration[],
 } as const;
 
