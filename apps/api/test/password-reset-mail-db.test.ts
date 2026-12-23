@@ -221,6 +221,32 @@ test('the service is down or does not know the kind: the same answer, no crash',
   }
 });
 
+test('one try without an answer does not hold up the next person, and an email never sent does not count', async () => {
+  await world.confirm('member', 'guest');
+  world.service.always = 500;
+  await forgot(world.address('guest'));
+  assert.equal((await db.select().from(userMailLinks)).length, 1, 'it may have been sent');
+  world.service.always = 202;
+  await forgot(world.address('member'));
+  assert.equal(world.service.personMails.at(-1)!.to, world.address('member'));
+  await db.delete(userMailLinks);
+  world.fresh().always = 400;
+  for (let i = 0; i < 4; i += 1) await forgot(world.address('member'));
+  assert.equal(world.service.personMails.length, 4);
+  world.service.always = 202;
+  await forgot(world.address('member'));
+  assert.equal((await reset(world.service.personMails.at(-1)!.token)).status, 200);
+});
+
+test('a workspace that sends no email takes no emailed link', async () => {
+  const token = await linkFor('member');
+  world.fresh(SELF_HOSTED_ENV);
+  assert.deepEqual([(await reset(token)).status, (await reset(token)).body.code], [400, 'INVALID_TOKEN']);
+  assert.ok((await login('member', PASSWORD)).body.accessToken, 'the password is as it was');
+  world.fresh();
+  assert.equal((await reset(token)).status, 200);
+});
+
 test('a request that is not an address is refused; nothing about it is logged', async () => {
   const lines: string[] = [];
   const saved = { log: console.log, warn: console.warn, error: console.error };

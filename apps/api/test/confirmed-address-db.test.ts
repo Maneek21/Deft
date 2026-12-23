@@ -164,6 +164,20 @@ test('the service is down or does not know the kind: a clear answer, no crash', 
   }
 });
 
+test('an email that was never sent does not count towards the three', async () => {
+  for (const always of [400, 404]) {
+    world.fresh().always = always;
+    for (let i = 0; i < 4; i += 1) assert.equal((await ask('member')).body.code, 'MAIL_UNAVAILABLE');
+    assert.equal(world.service.personMails.length, 4);
+    assert.equal((await db.select().from(userMailLinks)).length, 0);
+  }
+  // No answer: it may have been sent, so that one counts. The pause after it does not.
+  world.fresh().always = 500;
+  for (let i = 0; i < 5; i += 1) assert.equal((await ask('member')).body.code, 'MAIL_UNAVAILABLE');
+  assert.equal(world.service.personMails.length, 2, 'asked once, then paused');
+  assert.equal((await db.select().from(userMailLinks)).length, 1);
+});
+
 test('self-hosted: no such thing, and /me says what it always said', async () => {
   world.fresh(SELF_HOSTED_ENV);
   const as = await world.session('member');

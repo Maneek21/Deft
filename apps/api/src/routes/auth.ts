@@ -600,7 +600,8 @@ authRoutes.post('/reset-password', async (c) => {
   const { token, password } = parsed.data;
 
   try {
-    const mailed = readPasswordResetLink(token);
+    // Such a link exists only where this workspace sends email.
+    const mailed = mailTarget() ? readPasswordResetLink(token) : null;
     if (mailed) {
       await resetPasswordByLink(mailed, await bcrypt.hash(password, 12));
       return c.json({ success: true, message: 'Password has been reset. You can now log in.' });

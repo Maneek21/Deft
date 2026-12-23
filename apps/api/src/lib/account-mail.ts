@@ -27,7 +27,7 @@ import { orgMembers, users } from '@deft/db/schema';
 import { canSignIn } from './account-sign-in.js';
 import { db } from './db.js';
 import { env } from './env.js';
-import { askForPersonMail, type MailAnswer } from './hosted-mail.js';
+import { askForPersonMail, neverSent, type MailAnswer } from './hosted-mail.js';
 import { isPausedStart } from './paused-start.js';
 
 export type MailTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -117,9 +117,9 @@ export async function makeMailLink(
   });
 }
 
-/** Ask the hosting service for the email of a link just made. Never throws. */
-export function sendMailLink(kind: LinkKind, link: MadeLink): Promise<MailAnswer> {
-  return askForPersonMail({
+/** Ask the hosting service for the email of a link just made. A link that was never sent is taken away, so it does not count towards LINKS_PER_HOUR. */
+export async function sendMailLink(kind: LinkKind, link: MadeLink): Promise<MailAnswer> {
+  const answer = await askForPersonMail({
     kind, personId: link.personId, to: link.to, token: link.token, expiresAt: link.expiresAt,
     linkStands: async () => {
       const [row] = await db.select({ id: userMailLinks.id }).from(userMailLinks)
@@ -128,6 +128,8 @@ export function sendMailLink(kind: LinkKind, link: MadeLink): Promise<MailAnswer
       return Boolean(row);
     },
   });
+  if (neverSent(answer)) await db.delete(userMailLinks).where(and(eq(userMailLinks.id, link.id), eq(userMailLinks.user_id, link.personId), isNull(userMailLinks.used_at)));
+  return answer;
 }
 
 const claimsSchema = z.object({ purpose: z.string(), link: z.string().min(1), id: z.string().min(1), org_id: z.string().min(1) });
