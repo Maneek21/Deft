@@ -5,6 +5,7 @@
 // a row it cannot see yet, and never for a row that was not written.
 import { sql, type SQL } from 'drizzle-orm';
 import { jobQueue } from '@deft/db/schema';
+import { workspaceRepliesAtLimitSql } from './agent-reply-limit.js';
 import { QUEUE_WAKE_CHANNEL } from './queue-wake.js';
 
 /**
@@ -34,9 +35,10 @@ function queueWakeSend(payload: SQL): SQL {
 
 /**
  * For a reply that stops running (completed, retried, deferred; `row`: id,
- * queue, name, org_id, data): when a reply of the same space is due and
- * waiting in the settling statement's snapshot, the space is free now, so
- * send a due-now notice (`<queue>:<ms>!`). Nothing otherwise, and nothing
+ * queue, name, org_id, data): when a reply of the same space, or of the same
+ * workspace if that was at its limit, is due and waiting in the settling
+ * statement's snapshot, it may run now, so send a due-now notice
+ * (`<queue>:<ms>!`). Nothing otherwise, and nothing
  * for any other job. Inside the settling statement: no extra statement. A
  * waiter the statement cannot see (committed after its snapshot) is claimed
  * by the poll at the holder's lease end, which the queue's empty claims
@@ -49,7 +51,9 @@ export function queueWakeReplyRelease(row: SQL): SQL {
       SELECT 1 FROM job_queue waiting
       WHERE waiting.status = 'pending' AND waiting.queue = ${row}.queue AND waiting.name = 'agent-reply'
         AND waiting.id <> ${row}.id AND waiting.run_at <= now()
-        AND waiting.org_id = ${row}.org_id AND waiting.data->>'spaceId' = ${row}.data->>'spaceId'
+        AND waiting.org_id = ${row}.org_id
+        AND (waiting.data->>'spaceId' = ${row}.data->>'spaceId'
+          OR ${workspaceRepliesAtLimitSql(sql`${row}.queue`, sql`${row}.org_id`)})
     )), true) END`;
 }
 
