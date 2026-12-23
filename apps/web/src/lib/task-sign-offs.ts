@@ -1,3 +1,5 @@
+import { dateKeyInUserTimezone, formatFullDate, formatShortDate } from './time';
+
 export type SignOffMark = { state: 'waiting' | 'signed_off' | 'changes_wanted' | 'changed'; person_name: string };
 
 type Person = { id: string; name: string };
@@ -25,15 +27,22 @@ export function currentSignOff(requests: readonly SignOff[]): SignOff | null {
   return requests.filter((request) => request.status !== 'taken_back' && request.status !== 'replaced').at(-1) ?? null;
 }
 
+/** The mark of a task with these requests, as the lists get it from the server. */
+export function signOffMarkOf(requests: readonly SignOff[]): SignOffMark | null {
+  const current = currentSignOff(requests);
+  return current && { state: current.changed ? 'changed' : current.status as SignOffMark['state'], person_name: current.person.name };
+}
+
+/** The day in the reader's time zone, with the year when it is another one there. */
 export function signOffDay(at: string, now = new Date()): string {
-  const day = new Date(at);
-  return day.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(day.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
+  const year = (time: string | Date) => dateKeyInUserTimezone(time).slice(0, 4);
+  return year(at) === year(now) ? formatShortDate(at) : formatFullDate(at);
 }
 
 const CHANGED: Record<NonNullable<SignOff['changed']>, string> = {
   text: 'Changed since.',
   file_newer: 'Changed since: there is a newer version of the file.',
-  file_gone: 'Changed since: the file is no longer on this task.',
+  file_gone: 'Changed since: the file can no longer be opened.',
 };
 export const changedText = (request: SignOff) => (request.changed ? CHANGED[request.changed] : null);
 
@@ -41,19 +50,25 @@ export const changedText = (request: SignOff) => (request.changed ? CHANGED[requ
 export function signOffHeadline(request: SignOff, now = new Date()): string {
   if (request.status === 'signed_off') return `Signed off by ${request.person.name} on ${signOffDay(request.closed_at!, now)}.`;
   if (request.status === 'changes_wanted') return `${request.person.name} asked for changes on ${signOffDay(request.closed_at!, now)}.`;
-  return request.changed ? `${request.person.name} was asked to sign off on ${signOffDay(request.asked_at, now)}.` : `Waiting for ${request.person.name} to sign off.`;
+  return request.changed || request.person_unavailable ? `${request.person.name} was asked to sign off on ${signOffDay(request.asked_at, now)}.` : `Waiting for ${request.person.name} to sign off.`;
 }
 
-type NamedFile = { id: string; filename: string; created_at: string };
-/** The files that can be asked about: of files with the same name, the newest. */
+type NamedFile = { id: string; filename: string; created_at: string; refused?: boolean };
+/**
+ * The files that can be asked about: none that Deft refuses to open, and of
+ * files with the same name the newest, by time and then by id, as the server
+ * has it (newerFileSql).
+ */
 export function filesToAsk<T extends NamedFile>(files: readonly T[]): T[] {
   const newest = new Map<string, T>();
-  for (const file of files) {
+  const later = (one: T, other: T) => (Date.parse(one.created_at) - Date.parse(other.created_at) || (one.id > other.id ? 1 : -1)) > 0;
+  const open = files.filter((file) => !file.refused);
+  for (const file of open) {
     const name = file.filename.toLowerCase();
     const known = newest.get(name);
-    if (!known || Date.parse(file.created_at) >= Date.parse(known.created_at)) newest.set(name, file);
+    if (!known || later(file, known)) newest.set(name, file);
   }
-  return files.filter((file) => newest.get(file.filename.toLowerCase()) === file);
+  return open.filter((file) => newest.get(file.filename.toLowerCase()) === file);
 }
 
 /** The activity of a sign-off in words, or null for any other activity. `about` is what the entry names: who was asked, and the file. */

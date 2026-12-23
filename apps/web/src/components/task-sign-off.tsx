@@ -5,17 +5,18 @@ import { X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { read, send } from '@/lib/settings-request';
 import { getSocket } from '@/lib/socket';
-import { changedText, currentSignOff, filesToAsk, signOffDay, signOffHeadline, type SignOff } from '@/lib/task-sign-offs';
+import { changedText, currentSignOff, filesToAsk, signOffDay, signOffHeadline, signOffMarkOf, type SignOff, type SignOffMark } from '@/lib/task-sign-offs';
+import { formatFullDate, formatMessageTime } from '@/lib/time';
 import { LoadFailed } from './load-failed';
 import { AppDialog } from './overlay-primitives';
 import { ProtectedDownload } from './protected-file';
 import { SignOffIcon, signOffTone } from './sign-off-mark';
 
-type TaskFile = { id: string; filename: string; created_at: string };
+type TaskFile = { id: string; filename: string; created_at: string; refused?: boolean };
 type Answer = { requests: SignOff[]; can_ask: boolean };
 
 const MAX_TEXT = 2000;
-const time = (at: string) => new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+const time = (at: string) => `${formatFullDate(at)}, ${formatMessageTime(at)}`;
 
 /**
  * One person signs off the task, or one file on it. The server decides who may
@@ -23,12 +24,20 @@ const time = (at: string) => new Date(at).toLocaleDateString('en-US', { month: '
  * the version of the title and description on this screen: an answer about them
  * names it, so nobody signs a text they were not shown.
  */
-export function TaskSignOff({ taskId, files, textVersion, onTextOutdated }: {
+export function TaskSignOff({ taskId, files, textVersion, changes = 0, onTextOutdated, onFilesOutdated, onMark, onActed }: {
   taskId: string;
   files: readonly TaskFile[];
   textVersion: string | undefined;
   /** The text on this screen is not the one that was asked about: read the task again. */
   onTextOutdated: () => void;
+  /** Goes up with every change this person made to the task here: what is said of it is read again, also without the live connection. */
+  changes?: number;
+  /** The files on this screen are not the ones on the task any more. */
+  onFilesOutdated?: () => void;
+  /** What the cards and rows of the task show, after every read. */
+  onMark?: (mark: SignOffMark | null) => void;
+  /** Somebody asked, answered or took a request back here. */
+  onActed?: () => void;
 }) {
   const [shown, setShown] = useState<{ taskId: string; answer: Answer } | null>(null);
   const [failed, setFailed] = useState(false);
@@ -41,6 +50,8 @@ export function TaskSignOff({ taskId, files, textVersion, onTextOutdated }: {
   const historyId = useId();
   const stateRef = useRef<HTMLParagraphElement>(null);
   const reads = useRef(0);
+  const markRef = useRef(onMark);
+  markRef.current = onMark;
 
   const load = useCallback(async () => {
     const mine = ++reads.current;
@@ -48,7 +59,9 @@ export function TaskSignOff({ taskId, files, textVersion, onTextOutdated }: {
     if (mine !== reads.current) return;
     const good = answer.ok && Array.isArray(answer.data.requests);
     setFailed(!good);
-    if (answer.ok && good) setShown({ taskId, answer: answer.data });
+    if (!answer.ok || !good) return;
+    setShown({ taskId, answer: answer.data });
+    markRef.current?.(signOffMarkOf(answer.data.requests));
   }, [taskId]);
 
   useEffect(() => {
@@ -56,6 +69,13 @@ export function TaskSignOff({ taskId, files, textVersion, onTextOutdated }: {
     void load();
     return () => { reads.current++; };
   }, [load]);
+
+  const changesRead = useRef(changes);
+  useEffect(() => {
+    if (changesRead.current === changes) return;
+    changesRead.current = changes;
+    void load();
+  }, [changes, load]);
 
   useEffect(() => {
     const token = localStorage.getItem('deft-access-token');
@@ -86,7 +106,7 @@ export function TaskSignOff({ taskId, files, textVersion, onTextOutdated }: {
   }
 
   const askDialog = asking && (
-    <AskDialog taskId={taskId} files={files} previous={current} onClose={() => setAsking(false)} onAsked={() => { setAsking(false); void load(); }} />
+    <AskDialog taskId={taskId} files={files} previous={current} onClose={() => setAsking(false)} onFilesOutdated={onFilesOutdated} onAsked={() => { setAsking(false); void load(); onActed?.(); }} />
   );
   if (state.requests.length === 0) {
     return !state.can_ask ? null : (
@@ -108,7 +128,7 @@ export function TaskSignOff({ taskId, files, textVersion, onTextOutdated }: {
     const answer = await send(what === 'take-back' ? api.post(`${path}/take-back`)
       : api.post(`${path}/answer`, { answer: what, version, ...(what === 'changes_wanted' ? { comment: comment.trim() } : {}) }));
     setBusy(null);
-    if (answer.ok) { setDeclining(false); setComment(''); } else setProblem(answer.reason);
+    if (answer.ok) { setDeclining(false); setComment(''); onActed?.(); } else setProblem(answer.reason);
     await load();
     // The button that was pressed is gone.
     if (answer.ok) stateRef.current?.focus();
@@ -196,8 +216,8 @@ function historyOf(request: SignOff) {
   return lines;
 }
 
-function AskDialog({ taskId, files, previous, onClose, onAsked }: {
-  taskId: string; files: readonly TaskFile[]; previous: SignOff | null; onClose: () => void; onAsked: () => void;
+function AskDialog({ taskId, files, previous, onFilesOutdated, onClose, onAsked }: {
+  taskId: string; files: readonly TaskFile[]; previous: SignOff | null; onFilesOutdated?: () => void; onClose: () => void; onAsked: () => void;
 }) {
   const choices = filesToAsk(files);
   const [people, setPeople] = useState<{ id: string; name: string }[] | null>(null);
@@ -226,16 +246,22 @@ function AskDialog({ taskId, files, previous, onClose, onAsked }: {
     setProblem(null);
     const answer = await send(api.post(`/api/tasks/${taskId}/sign-offs`, { person_id: person, file_id: file || null, note: note.trim() || null }));
     setBusy(false);
-    if (answer.ok) onAsked(); else setProblem(answer.reason);
+    if (answer.ok) { onAsked(); return; }
+    // The files on this screen are old: once they are read again, the window says which one is gone.
+    if (answer.code === 'FILE_UNAVAILABLE' || answer.code === 'FILE_REPLACED') onFilesOutdated?.();
+    setProblem(answer.reason);
   }
 
-  const fileGone = file !== '' && !choices.some((one) => one.id === file);
+  const chosen = choices.find((one) => one.id === file);
+  const fileGone = file !== '' && !chosen;
+  const chosenName = useRef('');
+  if (chosen) chosenName.current = chosen.filename;
   return (
     <AppDialog onClose={() => { if (!busy) onClose(); }} title="Ask for sign-off" initialFocusRef={firstRef}
       headerActions={<button type="button" onClick={onClose} disabled={busy} aria-label="Close" className="deft-icon-button"><X size={16} aria-hidden="true" /></button>}
       footer={
         <div className="flex flex-col gap-3">
-          {problem && <p role="alert" className="text-[13px] leading-5 text-[var(--danger)]">{problem}</p>}
+          {problem && !fileGone && <p role="alert" className="text-[13px] leading-5 text-[var(--danger)]">{problem}</p>}
           <div className="flex justify-end gap-2">
             <button type="button" onClick={onClose} disabled={busy} className="deft-btn deft-btn-secondary">Cancel</button>
             <button type="submit" form={formId} disabled={!person || fileGone || busy} aria-busy={busy} className="deft-btn deft-btn-primary">{busy ? 'Asking…' : 'Ask'}</button>
@@ -255,10 +281,15 @@ function AskDialog({ taskId, files, previous, onClose, onAsked }: {
           </div>
           <div>
             <label htmlFor={`${formId}-what`} className="deft-label mb-1 block">What to sign off</label>
-            <select id={`${formId}-what`} value={fileGone ? '' : file} onChange={(event) => setFile(event.target.value)} className="deft-input">
+            <select id={`${formId}-what`} aria-invalid={fileGone || undefined} aria-describedby={fileGone ? `${formId}-gone` : undefined}
+              value={file} onChange={(event) => { setFile(event.target.value); setProblem(null); }} className="deft-input">
+              {fileGone && <option value={file} disabled>Choose again</option>}
               <option value="">Title and description, as they are now</option>
               {choices.map((one) => <option key={one.id} value={one.id}>{one.filename} (added {signOffDay(one.created_at)})</option>)}
             </select>
+            <div role="alert">
+              {fileGone && <p id={`${formId}-gone`} className="mt-1 text-[13px] leading-5 text-[var(--danger)] [overflow-wrap:anywhere]">{chosenName.current} was removed, or there is a newer version. Choose again.</p>}
+            </div>
           </div>
           <label className="block">
             <span className="deft-label mb-1 block">Note (optional)</span>

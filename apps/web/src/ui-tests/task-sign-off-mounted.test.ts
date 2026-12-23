@@ -3,7 +3,8 @@ import test, { after, afterEach, before } from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { currentSignOff, filesToAsk, signOffActivityText, signOffHeadline, type SignOff } from '../lib/task-sign-offs';
+import { setUserTimezone } from '../lib/time';
+import { currentSignOff, filesToAsk, signOffActivityText, signOffDay, signOffHeadline, signOffMarkOf, type SignOff } from '../lib/task-sign-offs';
 
 // The sign-off of an open task, mounted in Chromium with the network replaced. Made-up names only.
 const web = fileURLToPath(new URL('../..', import.meta.url));
@@ -22,8 +23,8 @@ import { createRoot } from 'react-dom/client';
 import { TaskSignOff } from ${from('components/task-sign-off.tsx')};
 import { SignOffMark } from ${from('components/sign-off-mark.tsx')};
 const root = createRoot(document.getElementById('root'));
-window.draw = (textVersion) => root.render(createElement('div', null,
-  createElement(TaskSignOff, { taskId: 't1', files: window.files, textVersion, onTextOutdated: () => { window.outdated = (window.outdated ?? 0) + 1; } }),
+window.draw = (textVersion, changes) => root.render(createElement('div', null,
+  createElement(TaskSignOff, { taskId: 't1', files: window.files, textVersion, changes, onFilesOutdated: () => { window.filesOutdated = (window.filesOutdated ?? 0) + 1; }, onMark: (mark) => { window.mark = mark; }, onTextOutdated: () => { window.outdated = (window.outdated ?? 0) + 1; } }),
   createElement(SignOffMark, { mark: { state: 'changed', person_name: 'Mei Tan' }, iconOnly: true })));
 window.draw(window.textVersion);`,
       resolveDir: web, loader: 'tsx',
@@ -82,6 +83,76 @@ test('words: the current request, its day, its files and its activity', () => {
   assert.deepEqual(filesToAsk(files).map((file) => file.id), ['f2']);
   assert.equal(signOffActivityText('sign_off_asked', 'Mei Tan: poster.pdf'), 'asked for sign-off from Mei Tan: poster.pdf');
   assert.equal(signOffActivityText('status_changed', 'done'), null);
+});
+
+test('days are those of the time zone of the app, the year too', () => {
+  try {
+    setUserTimezone('Pacific/Auckland');
+    const late = '2025-12-31T12:00:00.000Z';
+    assert.equal(signOffDay(late, new Date('2026-06-01T10:00:00.000Z')), 'Jan 1');
+    assert.equal(signOffDay('2026-01-12T20:00:00.000Z', new Date('2026-02-01T10:00:00.000Z')), 'Jan 13');
+    setUserTimezone('America/New_York');
+    assert.equal(signOffDay(late, new Date('2026-06-01T10:00:00.000Z')), 'Dec 31, 2025');
+    assert.equal(signOffDay('2026-01-01T03:00:00.000Z', new Date('2026-01-01T04:00:00.000Z')), 'Dec 31', 'the same year there');
+  } finally { setUserTimezone(Intl.DateTimeFormat().resolvedOptions().timeZone); }
+});
+
+test('the files to choose from: none that is refused, and of one name the later by time, then by id', () => {
+  const file = (id: string, second: number, over: object = {}) => ({ id, filename: 'plan.pdf', created_at: `2026-01-01T10:00:0${second}.000Z`, ...over });
+  const ids = (...list: Array<ReturnType<typeof file>>) => filesToAsk(list).map((one) => one.id);
+  assert.deepEqual(ids(file('a', 1), file('b', 2, { refused: true })), ['a']);
+  assert.deepEqual(ids(file('b', 1), file('a', 1)), ['b']);
+  assert.deepEqual(ids(file('a', 1), file('b', 1)), ['b']);
+  assert.deepEqual(ids(file('a', 2), file('b', 1)), ['a']);
+});
+
+test('the mark a card shows follows the current request', () => {
+  assert.equal(signOffMarkOf([request({ status: 'taken_back' })]), null);
+  assert.deepEqual(signOffMarkOf([signed(), request({ changed: 'text' })]), { state: 'changed', person_name: 'Mei Tan' });
+  assert.deepEqual(signOffMarkOf([signed()]), { state: 'signed_off', person_name: 'Mei Tan' });
+});
+
+test('somebody who can no longer open the task was asked: nobody waits for them', () => {
+  assert.equal(signOffHeadline(request({ person_unavailable: true }), new Date('2026-02-01T10:00:00.000Z')), 'Mei Tan was asked to sign off on Jan 10.');
+});
+
+test('what this person changes is read again at once', async () => {
+  const server: Server = { requests: [signed()], calls: [] };
+  const tab = await mount(server);
+  await tab.getByText(/^Signed off by Mei Tan on/).waitFor();
+  server.requests = [signed({ changed: 'text' })];
+  server.can_ask = true;
+  await tab.evaluate(() => (window as any).draw('v2', 1));
+  await button(tab, 'Ask again').waitFor();
+  assert.deepEqual(await tab.evaluate(() => (window as any).mark), { state: 'changed', person_name: 'Mei Tan' });
+});
+
+test('a chosen file that is gone is said in the window, and another choice can be sent', async () => {
+  const server: Server = { requests: [], can_ask: true, calls: [] };
+  const tab = await mount(server);
+  await button(tab, 'Ask for sign-off').click();
+  await tab.getByLabel('Who signs off').selectOption('mei');
+  const what = tab.getByLabel('What to sign off');
+  await what.selectOption('f2');
+  await tab.evaluate(() => { (window as any).files = []; (window as any).draw('v1'); });
+  await tab.getByRole('alert').getByText('poster.pdf was removed, or there is a newer version. Choose again.').waitFor();
+  assert.equal(await button(tab, 'Ask').isDisabled(), true);
+  assert.equal(await what.locator('option:checked').textContent(), 'Choose again');
+  await what.selectOption('');
+  await tab.getByText('Choose again').waitFor({ state: 'detached' });
+  await button(tab, 'Ask').click();
+  await tab.getByRole('dialog').waitFor({ state: 'detached' });
+  assert.deepEqual(server.calls, [['/api/tasks/t1/sign-offs', { person_id: 'mei', file_id: null, note: null }]]);
+});
+
+test('a file the server no longer has makes the files be read again', async () => {
+  const tab = await mount({ requests: [], can_ask: true, calls: [], refuse: { status: 400, body: { error: 'That file is not on this task, or cannot be opened.', code: 'FILE_UNAVAILABLE' } } });
+  await button(tab, 'Ask for sign-off').click();
+  await tab.getByLabel('Who signs off').selectOption('mei');
+  await tab.getByLabel('What to sign off').selectOption('f2');
+  await button(tab, 'Ask').click();
+  await tab.getByRole('alert').getByText('That file is not on this task, or cannot be opened.').waitFor();
+  assert.equal(await tab.evaluate(() => (window as any).filesOutdated), 1);
 });
 
 test('asking names a person, the newest version of a file and a note', async () => {
@@ -144,6 +215,7 @@ test('changed since, a person who cannot open it, and everything that happened i
     requests: [signed({ changed: 'file_newer', file: { id: 'f1', name: 'Poster.pdf' } }), request({ id: 'r2', person: { id: 'lee', name: 'Lee Moss' }, person_unavailable: true, note: 'Second look' })],
   });
   await tab.getByText('Lee Moss can no longer open this task. Ask somebody else.').waitFor();
+  await tab.getByText(/^Lee Moss was asked to sign off on Jan 10/).waitFor();
   await button(tab, 'Show history').click();
   const lines = await tab.getByRole('listitem').allTextContents();
   assert.equal(lines.length, 3);
