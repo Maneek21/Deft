@@ -195,3 +195,64 @@ test('the "Mentioned in" panel asks every 60 seconds while visible, on focus and
   assert.equal(reads.panel, hidden + 2, 'and one on focus');
   assert.deepEqual(errors, []);
 });
+
+test('the open Inbox reloads at once for the first live notice, then every 3 seconds, and once after the last', async (t) => {
+  const { tab, server, reads, errors, pass, hide, deliver, settle } = await open(t, 'inbox');
+  await tab.getByRole('button', { name: 'First' }).waitFor();
+  await pass(5000);
+  let before = reads.inbox;
+  server.items = [{ id: 'a1', title: 'First' }, { id: 'a2', title: 'Second' }];
+  await deliver('attention:new');
+  await tab.getByRole('button', { name: 'Second' }).waitFor();
+  assert.equal(reads.inbox, before + 1);
+  // Twenty more notices in two seconds.
+  for (let n = 0; n < 20; n += 1) { await deliver('attention:updated'); await tab.clock.runFor(100); }
+  await settle();
+  assert.equal(reads.inbox, before + 1);
+  server.items = [{ id: 'a3', title: 'Third' }, ...server.items];
+  await pass(1500);
+  await tab.getByRole('button', { name: 'Third' }).waitFor();
+  assert.equal(reads.inbox, before + 2, 'one read after the last notice');
+  await pass(6000);
+  assert.equal(reads.inbox, before + 2);
+
+  // What the person does themselves shows at once, whatever was just reloaded.
+  await deliver('attention:updated');
+  await settle();
+  before = reads.inbox;
+  await tab.getByRole('button', { name: 'Third' }).click();
+  await tab.getByRole('button', { name: 'Third' }).waitFor({ state: 'detached' });
+  assert.equal(reads.inbox, before + 1);
+
+  await pass(5000);
+  await hide(true);
+  before = reads.inbox;
+  for (let n = 0; n < 5; n += 1) { await deliver('attention:new'); await pass(4000); }
+  await pass(2 * 60_000);
+  assert.equal(reads.inbox, before, 'nothing while hidden');
+  await hide(false);
+  assert.equal(reads.inbox, before + 1, 'one read on return');
+  assert.deepEqual(errors, []);
+});
+
+test('a grouped reload reads every page that is open, as before', async (t) => {
+  const { tab, server, pass, hide, deliver } = await open(t, 'inbox');
+  await tab.getByRole('button', { name: 'First' }).waitFor();
+  server.pageSize = 2;
+  server.items = ['One', 'Two', 'Three', 'Four'].map((title, n) => ({ id: `p${n}`, title }));
+  await deliver('attention:new');
+  await tab.getByRole('button', { name: 'Two' }).waitFor();
+  await tab.getByRole('button', { name: 'More' }).click();
+  await tab.getByRole('button', { name: 'Four' }).waitFor();
+  server.items = server.items.map((item) => (item.title === 'Four' ? { ...item, title: 'Four again' } : item));
+  await pass(4000);
+  await deliver('attention:updated');
+  await tab.getByRole('button', { name: 'Four again' }).waitFor();
+  await pass(4000);
+  await hide(true);
+  server.items = server.items.map((item) => (item.title === 'Four again' ? { ...item, title: 'Four at last' } : item));
+  await deliver('attention:updated');
+  await pass(4000);
+  await hide(false);
+  await tab.getByRole('button', { name: 'Four at last' }).waitFor();
+});
