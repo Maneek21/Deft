@@ -41,9 +41,10 @@ export function YourDataSwitch() {
             Members can download what they themselves can see, without the files. Guests can’t.
           </p>
         </div>
+        {enabled === null && !unread && <div role="status" aria-label="Loading" className="skeleton h-5 w-9 shrink-0 rounded-full" />}
         {enabled !== null && (
           <button ref={button} type="button" role="switch" aria-checked={enabled} aria-labelledby="your-data-switch" aria-describedby="your-data-switch-help"
-            disabled={saving} onClick={() => (enabled ? setAsking(true) : void save(true))} className="deft-control deft-control-sm flex shrink-0 items-center justify-center">
+            disabled={saving} aria-busy={saving} onClick={() => (enabled ? setAsking(true) : void save(true))} className="deft-control deft-control-sm flex shrink-0 items-center justify-center">
             <span className="deft-switch relative block h-5 w-9 rounded-full border" style={{ background: enabled ? 'var(--accent-fill)' : 'var(--outline)', borderColor: enabled ? 'var(--primary-container)' : 'var(--input-border)' }}>
               <span className="deft-switch-thumb absolute h-4 w-4 rounded-full bg-white" style={{ top: 1, left: 1, transform: enabled ? 'translateX(16px)' : 'translateX(0)' }} />
             </span>

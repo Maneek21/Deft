@@ -37,7 +37,10 @@ test('page may connect only to itself and the configured API and live-connection
   // policy does not stop every way a page script could leak data.
   assert.match(policy, /img-src 'self' data: blob: https:/);
   assert.match(policy, /frame-ancestors 'none'/);
-  assert.match(policy, /form-action 'self'/);
+  // Forms and frames: this site and the API, for downloads the browser saves itself.
+  for (const name of ['form-action', 'frame-src']) {
+    assert.equal(policy.split('; ').find((part) => part.startsWith(`${name} `)), `${name} 'self' https://api.acme.deft.example`);
+  }
   assert.match(policy, /base-uri 'self'/);
 });
 
@@ -57,6 +60,7 @@ test('prebuilt image: placeholders in the policy become the real origins at star
   const policy = pagePolicy({ NEXT_PUBLIC_API_URL: '__DEFT_API_URL__', NEXT_PUBLIC_WS_URL: '__DEFT_WS_URL__', NEXT_PUBLIC_APP_URL: '__DEFT_APP_URL__' });
   assert.equal(connectSrc(policy),
     "connect-src 'self' __DEFT_API_ORIGIN__ __DEFT_API_WS_ORIGIN__ __DEFT_WS_ORIGIN__ __DEFT_WS_WS_ORIGIN__");
+  assert.match(policy, /form-action 'self' __DEFT_API_ORIGIN__; frame-src 'self' __DEFT_API_ORIGIN__;/);
   // Run the image's start-time injection over a routes manifest carrying the policy.
   const { injectPublicEnv } = await import('../../../../scripts/inject-public-env.mjs');
   const root = await mkdtemp(join(tmpdir(), 'deft-csp-'));

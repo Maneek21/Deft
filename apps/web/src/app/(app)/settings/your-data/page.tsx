@@ -5,29 +5,29 @@
 // while it is. The key is scoped to the session and null for a guest, who
 // makes no request, also on a direct visit.
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import useSWR from 'swr';
 import { api, isSameWebSession } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
-import { parseExportFilename, saveBlob } from '@/lib/document-export';
 import { sessionSWRKey } from '@/lib/session-cache';
-import { bringIntoView, send } from '@/lib/settings-request';
+import { bringIntoView, read, send } from '@/lib/settings-request';
 import { formatStorage } from '@/lib/storage-use';
 import { formatDateTime } from '@/lib/time';
-import { isUnderWay, YOUR_DATA_PATH, yourDataStatus, type YourData } from '@/lib/your-data';
+import { askAgainIn, isUnderWay, YOUR_DATA_PATH, yourDataStatus, type YourData } from '@/lib/your-data';
+import { startYourDataDownload } from '@/lib/your-data-download';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { fetchScopedJson } from '@/components/documents/document-keys';
-import { useToast } from '@/components/toast';
 
 const muted = { color: 'var(--on-surface-variant)' };
-const DOWNLOAD_FAILED = 'The download did not finish. Try again.';
+const NOT_STARTED = 'The download did not start. Try again.';
+const BUSY = { ask: 'Asking…', download: 'Starting…', delete: 'Deleting…' } as const;
 
 export default function YourDataPage() {
   const { user, sessionCacheScope } = useAuth();
   const allowed = user?.role === 'owner' || user?.role === 'admin' || user?.role === 'member';
   const { data, error, mutate } = useSWR<YourData>(allowed ? sessionSWRKey(sessionCacheScope, YOUR_DATA_PATH) : null, fetchScopedJson, {
-    refreshInterval: (latest) => (isUnderWay(latest) ? 3000 : 0),
+    refreshInterval: (latest) => askAgainIn(latest),
   });
 
   return (
@@ -52,20 +52,23 @@ export default function YourDataPage() {
 }
 
 function YourDataCards({ data, reload }: { data: YourData; reload: () => Promise<void> }) {
-  const toast = useToast();
-  const [busy, setBusy] = useState<'ask' | 'download' | 'delete' | null>(null);
+  const [busy, setBusy] = useState<keyof typeof BUSY | null>(null);
+  const [started, setStarted] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const statusRef = useRef<HTMLHeadingElement>(null);
   const deleteRef = useRef<HTMLButtonElement>(null);
+  const here = useRef(true);
+  useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
   const file = data.export;
-  const status = data.enabled || isUnderWay(data) ? yourDataStatus(file) : null;
+  const status = yourDataStatus(file);
   const canAsk = data.enabled && !isUnderWay(data) && file?.status !== 'ready';
 
-  const run = async (what: 'ask' | 'download' | 'delete', work: () => Promise<string | null>) => {
+  const run = async (what: keyof typeof BUSY, work: () => Promise<string | null>) => {
     if (busy) return;
     setBusy(what);
     setProblem(null);
+    setStarted(false);
     setProblem(await work());
     await reload();
     setBusy(null);
@@ -83,22 +86,13 @@ function YourDataCards({ data, reload }: { data: YourData; reload: () => Promise
   });
   const download = () => run('download', async () => {
     const session = api.getAccessToken();
-    try {
-      const response = await api.fetch(`${YOUR_DATA_PATH}/${file!.id}/download`, { once: true });
-      if (!response.ok) {
-        const refusal = await response.json().catch(() => null) as { error?: unknown } | null;
-        return response.status < 500 && typeof refusal?.error === 'string' ? refusal.error : DOWNLOAD_FAILED;
-      }
-      const zip = await response.blob();
-      // Not for the next person who signs in here.
-      if (!isSameWebSession(session, api.getAccessToken())) return null;
-      const name = parseExportFilename(response.headers.get('Content-Disposition'), 'deft-data', 'zip');
-      saveBlob(zip, name);
-      toast({ message: `Saved as ${name}`, once: 'your-data' });
-      return null;
-    } catch {
-      return DOWNLOAD_FAILED;
-    }
+    const answer = await read<{ pass: string }>(api.post(`${YOUR_DATA_PATH}/${file!.id}/pass`, {}));
+    if (!answer.ok) return answer.reason;
+    // Not for the next person who signs in here, and not after the page was left.
+    if (!here.current || !isSameWebSession(session, api.getAccessToken())) return null;
+    startYourDataDownload(answer.data.pass, () => { setStarted(false); setProblem(NOT_STARTED); void reload(); });
+    setStarted(true);
+    return null;
   });
 
   return (
@@ -115,19 +109,22 @@ function YourDataCards({ data, reload }: { data: YourData; reload: () => Promise
         </p>
         {data.enabled && file?.status === 'ready' && (
           <div className="mt-4 flex flex-wrap gap-2">
-            <button type="button" className="deft-btn deft-btn-primary" aria-disabled={busy !== null || undefined} aria-busy={busy === 'download'} onClick={() => void download()}>Download</button>
-            <button ref={deleteRef} type="button" className="deft-btn deft-btn-secondary" aria-disabled={busy !== null || undefined} aria-busy={busy === 'delete'} onClick={() => { if (!busy) setDeleting(true); }}>Delete</button>
+            <button type="button" className="deft-btn deft-btn-primary" aria-disabled={busy !== null || undefined} aria-busy={busy === 'download'} onClick={() => void download()}>{busy === 'download' ? BUSY.download : 'Download'}</button>
+            <button ref={deleteRef} type="button" className="deft-btn deft-btn-secondary" aria-disabled={busy !== null || undefined} aria-busy={busy === 'delete'} onClick={() => { if (!busy) setDeleting(true); }}>{busy === 'delete' ? BUSY.delete : 'Delete'}</button>
           </div>
         )}
         {canAsk && (
           <div className="mt-4">
-            <button type="button" className="deft-btn deft-btn-primary" disabled={data.ask_again_at !== null} aria-busy={busy === 'ask'}
+            <button type="button" className="deft-btn deft-btn-primary" disabled={data.ask_again_at !== null} aria-disabled={busy !== null || undefined} aria-busy={busy === 'ask'}
               aria-describedby={data.ask_again_at ? 'your-data-again' : undefined} onClick={() => void ask()}>
-              {file?.status === 'failed' ? 'Try again' : 'Make my file'}
+              {busy === 'ask' ? BUSY.ask : file?.status === 'failed' ? 'Try again' : 'Make my file'}
             </button>
             {data.ask_again_at && <p id="your-data-again" className="mt-2 text-[12px]" style={muted}>You can ask once in 24 hours. Next: {formatDateTime(data.ask_again_at)}.</p>}
           </div>
         )}
+        <p role="status" className={started ? 'mt-3 text-[13px] leading-5' : 'sr-only'} style={{ color: 'var(--on-surface)' }}>
+          {busy ? BUSY[busy] : started ? 'The download has started. Your browser saves the file; you can leave this page.' : ''}
+        </p>
         {problem && <p role="alert" ref={bringIntoView} className="mt-3 text-[13px] text-[var(--danger)] [overflow-wrap:anywhere]">{problem}</p>}
       </section>
 

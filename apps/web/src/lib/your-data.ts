@@ -20,6 +20,13 @@ export type YourData = {
 
 export const isUnderWay = (data: YourData | undefined): boolean => data?.export?.status === 'waiting' || data?.export?.status === 'working';
 
+/** When the page asks again, in ms: soon while a file is made, when a ready one ends, else never (0). */
+export function askAgainIn(data: YourData | undefined, now = Date.now()): number {
+  if (isUnderWay(data)) return 3000;
+  const ends = data?.export?.status === 'ready' && data.export.expires_at ? Date.parse(data.export.expires_at) - now : null;
+  return ends === null ? 0 : Math.min(Math.max(ends + 500, 3000), 60 * 60_000);
+}
+
 /** The one line that says how it is, for the page and for a screen reader. */
 export function yourDataStatus(file: YourDataFile | null): { title: string; detail: string } | null {
   switch (file?.status) {
@@ -29,7 +36,8 @@ export function yourDataStatus(file: YourDataFile | null): { title: string; deta
     case 'failed': return { title: 'Your file was not made', detail: file.message ?? 'Something went wrong. Try again.' };
     case 'deleted': return {
       title: 'Your file was deleted',
-      detail: file.deleted_reason === 'person' ? 'You deleted it.' : file.deleted_reason === 'expired' ? 'Files are kept for 48 hours.' : 'It is no longer on the server.',
+      detail: file.deleted_reason === 'person' ? 'You deleted it.' : file.deleted_reason === 'expired' ? 'Files are kept for 48 hours.'
+        : file.deleted_reason === 'room' ? 'You had downloaded it, and its space was needed for another file.' : 'It is no longer on the server.',
     };
     default: return null;
   }
